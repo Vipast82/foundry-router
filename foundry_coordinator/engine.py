@@ -461,6 +461,8 @@ class Coordinator:
             __import__(f"{__package__}.slotfill", fromlist=["step"]).step(self, P)
             # the slots' copies, disks and versions (slotkeep.py; its work runs in threads)
             __import__(f"{__package__}.slotkeep", fromlist=["tick"]).tick(self, P)
+            # a trial merge per running lane (lane_drift.py; off unless lane_drift_check)
+            __import__(f"{__package__}.lane_drift", fromlist=["sweep"]).sweep(self, P)
             try:
                 # build replay: finished tasks' Blender journals by age and count (hourly)
                 build_journal.sweep(self, P)
