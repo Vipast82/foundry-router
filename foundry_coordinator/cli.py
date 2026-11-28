@@ -35,6 +35,9 @@ Commands
   orders add PROJECT keep_going --task T   until its end, then reports (orders.py)
   orders add PROJECT pause_all (--minutes N | --until-reset BACKEND)
   orders add PROJECT claude_agents --n N [--minutes N]
+  orders add PROJECT standing_budget --sprints A,B [--grant-minutes N|auto]
+             [--progress plan_step,studio_gate_pass] [--per-day N] [--total N]
+             [--until-complete | --minutes N]  (needs [automation] standing_budget_orders)
                 [--by NAME] [--note TEXT] [--gap-minutes N] [--per-day N]
   orders cancel ORDER_ID [--by NAME] [--why TEXT]
   log [--lines N]                          the watch log: what the coordinator did by
@@ -466,8 +469,13 @@ def _orders_cmd(c, a) -> int:
                 until["minutes"] = a.minutes
             if a.until_reset:
                 until["reset"] = a.until_reset
+            if getattr(a, "until_complete", False):
+                until["type"] = "complete"
             params = {k: v for k, v in (("n", a.n), ("gap_minutes", a.gap_minutes),
-                                        ("per_day", a.per_day)) if v is not None}
+                                        ("per_day", a.per_day), ("sprints", a.sprints or None),
+                                        ("minutes", a.grant_minutes), ("progress", a.progress
+                                                                       or None),
+                                        ("total", a.total)) if v is not None}
             o = O.add(c, c.projects[a.project], a.kind, task_id=a.task, until=until or None,
                       params=params, by=a.by, note=a.note)
             print(f"{o['order_id']}: {O.describe(o)}")
@@ -1036,7 +1044,15 @@ def main(argv=None, clients=None, foundry=None) -> int:
     x = osub.add_parser("list"); x.add_argument("project", nargs="?", default="")
     x.add_argument("--json", action="store_true")
     x = osub.add_parser("add"); x.add_argument("project")
-    x.add_argument("kind", choices=["keep_going", "pause_all", "claude_agents"])
+    x.add_argument("kind", choices=["keep_going", "pause_all", "claude_agents",
+                                    "standing_budget"])
+    x.add_argument("--sprints", default="", help="standing_budget: ids or globs, comma separated")
+    x.add_argument("--grant-minutes", default=None, help="standing_budget: minutes per time "
+                                                         "grant (30-1440) or auto")
+    x.add_argument("--progress", default="", help="standing_budget: plan_step, studio_gate_pass")
+    x.add_argument("--total", type=int, default=None, help="standing_budget: grants per sprint")
+    x.add_argument("--until-complete", action="store_true",
+                   help="standing_budget: until every named sprint is COMPLETE")
     x.add_argument("--task", default=""); x.add_argument("--minutes", type=float, default=None)
     x.add_argument("--until-reset", default="", metavar="BACKEND",
                    help="until this backend's usage window resets (claude, gpt, ...)")
