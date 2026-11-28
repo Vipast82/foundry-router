@@ -1,9 +1,22 @@
-# Native operator helpers: design (awaiting owner approval)
+# Native operator helpers: design
 
-Status: **design only, nothing implemented.** Branch `design/native-operator-helpers`, cut from
-`origin/main` 3209067 (v0.181.272). The live coordinator runs v0.181.271; per the .272 commit
-message the coordinator code is the same apart from `__version__`, so the line numbers below
-hold for both.
+Status: **approved by the owner on 2026-11-28 and implemented** on branch
+`feat/native-operator-helpers`, one commit per feature. Every switch is off. Nothing is released
+or deployed. The line numbers below are from `origin/main` 3209067 (v0.181.272), *before* the
+change. The live coordinator runs v0.181.271; per the .272 commit message its coordinator code is
+the same apart from `__version__`.
+
+Section 7's open questions were not answered, so the implementation takes this design's own
+defaults:
+* the clock fix is behind `merge_window`;
+* the live database was not read;
+* the standing budget defaults are `per_day` 4, `total` 12, 360 minutes.
+
+**Section 1.1 caveat:** the engine's tick runs `tracks.tick` (the merge step) before the task
+steps, so a main sprint that stays CHANGES_REQUIRED for a whole tick should already let a merge
+start. The clock bug is real and fixed, but it is still unproven why the lanes missed those gaps.
+The merge window works whatever the cause, because it holds the session boundary, which is what
+the script's pause did. The `track_merge_waiting` reasons from 2026-11-27/28 would settle it.
 
 ## 0. Why
 

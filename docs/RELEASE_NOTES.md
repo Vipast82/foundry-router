@@ -1,3 +1,28 @@
+## Unreleased - native operator helpers (five switches, all off)
+
+On 2026-11-27/28 five operator-side scripts kept the AnimalUprising sprints moving: sprint-hours spent BLOCKED fell
+from 52 in a day to about 4, and all three slots stayed busy. They only worked while an operator session was open.
+Each is now a coordinator feature behind its own `[automation]` switch, **off by default**, so this release changes
+nothing until a switch is turned on. Design, rollout order and rollback: `docs/NATIVE_OPERATOR_HELPERS.md`.
+
+- **Merge window (`merge_window`), replacing `merge_window.py`.** The landing drain timed a waiting merge from the
+  track row's last change, and every change of its wait reason ("main sprint busy: FIN-6 IMPLEMENTING" -> "...
+  VERIFYING") restarted that clock. A lane merge now carries `merge_wait_since`, stamped once. With the switch on, the
+  main line yields at its next session boundary after 10 minutes, for at most 25, then goes on with one notice.
+- **Standing budget orders (`standing_budget_orders`), replacing `budget_keeper.py`.** `orders add PROJECT
+  standing_budget --sprints ...`: a named sprint out of sessions or attempts gets its budget back, and one over its
+  minutes gets 360 more, only when it ticked a plan step or passed a scripted Studio gate since the last grant. It acts
+  before the stop (no Lead recovery calls). Caps: 4 a day, 20 min apart, 12 per sprint. Every grant is in the digest.
+- **Lane plans (`planned_lanes`), replacing `lane_conductor.py` and `start_tour1b.py`.** `tracks plan PROJECT LANE
+  SPRINT --after A,B [--then-approve RDY-1:FIN-6s]`: the lane starts by itself on a free slot once what it waits for is
+  COMPLETE and merged.
+- **Repair on a slot (`merge_red_repair_slot`).** A red merge Studio batch's Lead repair runs on a repair lane on a
+  free slot instead of waiting behind the main sprint.
+- **Lane drift (`lane_drift_check`).** A trial `git merge-tree` per running lane; real conflicts (not memory files,
+  union files or count pins) queue one next-session note telling the lane to merge master now.
+
+38 tests.
+
 ## v0.181.272 - create_short_film: no "wordless" in a talking film
 
 In round 14 of the Media_Gen chat test the chat model sent create_short_film the tone "warm and whimsical, wordless,
