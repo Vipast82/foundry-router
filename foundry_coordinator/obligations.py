@@ -100,6 +100,11 @@ INFRA_REFUNDS_PER_DAY = 12
 # engine's validator finds a plan step ticked since the task's last renewal.
 RENEWAL_ACTOR = "renewal"
 RENEWAL_REF = "renewal:"
+# NATIVE_OPERATOR_HELPERS 2: a `standing:<counter>:<order id>:<key>` row is written by the
+# standing_budget actor only, for a renewable counter, and only while the engine confirms an
+# active standing_budget order covers the task (its own caps and progress are checked before)
+STANDING_ACTOR = "standing_budget"
+STANDING_REF = "standing:"
 RENEWAL_COUNTERS = ("sessions", "attempt_ordinary", "review_calls")
 
 def budget_epoch(trow) -> Optional[float]:
@@ -445,7 +450,7 @@ class Obligations:
     def __init__(self, store, clock=time.time, *, operator_actors: Optional[Iterable[str]] = None,
                  unblock_validator=None, lead_validator=None, decision_policy=None,
                  policy_cap=None, policy_validator=None, infra_validator=None,
-                 renewal_cap=None, renewal_validator=None):
+                 renewal_cap=None, renewal_validator=None, standing_validator=None):
         """operator_actors: names allowed to carry `operator` authority outside
         the control channel (default none: only channel='control' answers
         carry it). unblock_validator(project, task, ref, actor) -> bool checks
@@ -474,6 +479,7 @@ class Obligations:
         # renewal_validator(project, task, ref, counter) -> bool: a plan step was ticked
         # since the task's last renewal. Without both no renewal row is valid.
         self.renewal_cap = renewal_cap
+        self.standing_validator = standing_validator
         self.renewal_validator = renewal_validator
         migrate(store)
 
@@ -1310,6 +1316,9 @@ class Obligations:
         if decision_id.startswith(RENEWAL_REF):
             self._require_renewal(project, task, decision_id, actor, counter, n)
             return
+        if decision_id.startswith(STANDING_REF):
+            self._require_standing(project, task, decision_id, actor, counter, n)
+            return
         if decision_id.startswith("unblock:"):
             if callable(self.unblock_validator):
                 try:
@@ -1391,6 +1400,26 @@ class Obligations:
                 ok = False
         if not ok:
             raise LedgerRefused(f"{ref}: no plan step was ticked since the last renewal")
+
+    def _require_standing(self, project, task, ref: str, actor: str, counter: str,
+                          n: int) -> None:
+        if actor != STANDING_ACTOR:
+            raise LedgerRefused(f"{ref}: only the {STANDING_ACTOR!r} actor writes standing "
+                                f"rows (not {actor!r})")
+        parts = ref.split(":")
+        if len(parts) < 4 or not parts[2] or not parts[3] or parts[1] != counter or \
+                counter not in RENEWAL_COUNTERS:
+            raise LedgerRefused(f"{ref} does not name a renewable counter, an order and a key")
+        if int(n) < 1:
+            raise LedgerRefused(f"{ref}: nothing to grant")
+        ok = False
+        if callable(self.standing_validator):
+            try:
+                ok = bool(self.standing_validator(project, task, ref, counter))
+            except Exception:                                     # noqa: BLE001
+                ok = False
+        if not ok:
+            raise LedgerRefused(f"{ref}: no active standing_budget order covers {task}")
 
     def _require_infra(self, project, task, ref: str, actor: str, counter: str,
                        n: int) -> None:

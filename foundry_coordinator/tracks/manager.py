@@ -1209,7 +1209,9 @@ class TrackManager:
                 return
             if all(st == S.COMPLETE for st in states.values()):
                 self.resources.release_for_track(P, row["name"])
-                self.store.merge_track_data(P.id, row["name"], merge_stage="wait")
+                self.store.merge_track_data(P.id, row["name"], merge_stage="wait",
+                                            merge_wait_since=self.clock(),
+                                            merge_hold_since=None, merge_hold_expired=None)
                 row = self.store.update_track(P.id, row["name"], state="merging",
                                               current_sprint="")
                 self.store.event(P.id, "", "track_ready_to_merge", detail={"track": row["name"]})

@@ -271,6 +271,22 @@ AUTOMATION_DEFAULTS: dict = {
     "reword_commits": False,
     # 2026-10-29: a track merge / prep landing waiting this long gets the main checkout next
     "landing_drain_minutes": 30,
+    # NATIVE_OPERATOR_HELPERS 1: a lane merge waiting in stage `wait` takes the main line's next
+    # session boundary, on a clock that survives the wait reason changing, and for a bounded time
+    "merge_window": False,
+    "merge_window_minutes": 10,
+    "merge_window_hold_max_minutes": 25,
+    "merge_window_cooldown_minutes": 60,
+    # NATIVE_OPERATOR_HELPERS 2: the owner's standing budget approval as a standing order
+    "standing_budget_orders": False,
+    # NATIVE_OPERATOR_HELPERS 3: planned slot lanes start themselves when their deps merged
+    "planned_lanes": False,
+    # NATIVE_OPERATOR_HELPERS 4: a red merge gate's Lead repair goes to a free slot
+    "merge_red_repair_slot": False,
+    # NATIVE_OPERATOR_HELPERS 5: a trial merge per running lane; real conflicts -> a note
+    "lane_drift_check": False,
+    "lane_drift_every_minutes": 60,
+    "lane_drift_min_behind": 25,
     # 2026-10-29: tool-written task files the coordinator commits itself when a sprint
     # reaches verification ({task} = sprint id). plan_new.py --set-next writes the plan
     # history; local sessions left it uncommitted 3x (AS-D13, AS-V03, AS-R7), each a
@@ -1025,6 +1041,37 @@ _AUTO_DESC = {
                           "lines[] (regexes), json_paths_in_plan, reason}.",
     "auto_commit_task_files": "Tool-written task files ({task} = sprint id) the coordinator "
                               "commits itself when a sprint reaches verification.",
+    "merge_window": "A lane merge waiting for a quiet main checkout is timed from when it "
+                    "started waiting (not from its last change), takes the main line's next "
+                    "session boundary after merge_window_minutes, and holds it at most "
+                    "merge_window_hold_max_minutes. Off: the landing drain as before.",
+    "merge_window_minutes": "With merge_window: how long a lane merge waits in stage wait "
+                            "before the main line yields to it at its next session boundary.",
+    "merge_window_hold_max_minutes": "With merge_window: the longest the main line yields to "
+                                     "one lane merge; then it goes on and one notice says why "
+                                     "the merge did not start.",
+    "merge_window_cooldown_minutes": "With merge_window: after an expired hold, how long "
+                                     "before the same lane may hold the main line again.",
+    "standing_budget_orders": "Standing orders of kind standing_budget may be given and act: "
+                              "a named sprint out of sessions, attempts or minutes that made "
+                              "progress since the order's last grant (a plan step ticked or a "
+                              "scripted Studio gate PASS) gets its budget back or more minutes, "
+                              "before the stop, within the order's per-day and total caps.",
+    "planned_lanes": "Lane plans (tracks plan) start by themselves on a free slot once every "
+                     "sprint they wait for is COMPLETE and merged and their plans are on the "
+                     "project branch. Off: the board only says what would start.",
+    "merge_red_repair_slot": "With merge_red_repair: the reopened sprints of a red merge "
+                             "Studio batch go on a repair lane on a free slot instead of the "
+                             "main line, unless workstation-only, no slot or seat is free, or "
+                             "their plans share a file with other open work.",
+    "lane_drift_check": "Every lane_drift_every_minutes a running lane is trial-merged with the "
+                        "project branch (git merge-tree, no ref changes); conflicts outside "
+                        "memory, union files and count pins queue a next-session note to merge "
+                        "the branch early.",
+    "lane_drift_every_minutes": "With lane_drift_check: how often each running lane is "
+                                "trial-merged.",
+    "lane_drift_min_behind": "With lane_drift_check: commits the project branch must be ahead "
+                             "of the lane before a trial merge runs.",
     "landing_drain_minutes": "A finished track's merge or a prep-queue landing that has waited "
                              "this many minutes for a quiet main checkout stops new main-sprint "
                              "sessions from starting until it lands (0 = never drain). Back-to-"

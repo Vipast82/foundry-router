@@ -461,6 +461,8 @@ class Coordinator:
             __import__(f"{__package__}.slotfill", fromlist=["step"]).step(self, P)
             # the slots' copies, disks and versions (slotkeep.py; its work runs in threads)
             __import__(f"{__package__}.slotkeep", fromlist=["tick"]).tick(self, P)
+            # a trial merge per running lane (lane_drift.py; off unless lane_drift_check)
+            __import__(f"{__package__}.lane_drift", fromlist=["sweep"]).sweep(self, P)
             try:
                 # build replay: finished tasks' Blender journals by age and count (hourly)
                 build_journal.sweep(self, P)
@@ -805,6 +807,20 @@ class Coordinator:
 
     # -- READY / CHANGES_REQUIRED -> IMPLEMENTING ---------------------------------
 
+    @staticmethod
+    def _standing_allowance(t: dict, what: str) -> int:
+        from . import budget_policy
+        return budget_policy.standing_allowance(t, what)
+
+    def _standing_now(self, P: Project, t: dict, counter: str) -> bool:
+        """Projects without the ledger: a standing_budget order gives the room back now."""
+        from . import budget_policy
+        try:
+            return budget_policy.try_standing(self, P, t, counter)
+        except Exception as e:                                    # noqa: BLE001
+            self.log(f"{P.id}/{t['task_id']}: standing budget: {type(e).__name__}: {e}")
+            return False
+
     def _start_implementation(self, P: Project, t: dict) -> None:
         pid, tid = P.id, t["task_id"]
         if not int(t.get("attempt") or 0) and not t.get("started_ts"):
@@ -840,7 +856,11 @@ class Coordinator:
                 if stop:
                     return
         elif attempt > lim.limit("max_attempts", 3) + self.retry_guidance.allowance(t) \
-                + self._lead_allowance(t):
+                + self._lead_allowance(t) + self._standing_allowance(t, "attempts") and not (
+                    self._standing_now(P, t, "attempt_ordinary")
+                    and attempt <= lim.limit("max_attempts", 3) + self.retry_guidance.allowance(t)
+                    + self._lead_allowance(t) + self._standing_allowance(
+                        self.store.task(pid, tid) or t, "attempts")):
             if self.retry_guidance.consult(P, t):
                 return
             if ((self.store.task(pid, tid).get("data") or {}).get("retry_guidance") or {}).get(
@@ -854,10 +874,17 @@ class Coordinator:
                           + (f", lead extra {lead_extra}" if lead_extra else "") + ")"},
                 cls="attempts_exhausted")
         if not lc_budget and t["sessions"] >= lim.limit("max_sessions_per_task", 8) \
-                + self._lead_allowance(t):
+                + self._lead_allowance(t) + self._standing_allowance(t, "sessions") and not (
+                    self._standing_now(P, t, "sessions")
+                    and t["sessions"] < lim.limit("max_sessions_per_task", 8)
+                    + self._lead_allowance(t) + self._standing_allowance(
+                        self.store.task(pid, tid) or t, "sessions")):
             return self._stop(P, t, S.FAILED, {
                 "reason": f"{t['sessions']} sessions used (max_sessions_per_task)"},
                 cls="sessions_exhausted")
+        # a standing_budget grant just above wrote task data (standing_allowance): the
+        # session start below writes the row's data from `t`, so read it again
+        t = self.store.task(pid, tid) or t
         from . import budget_policy, infra
         minutes = budget_policy.minutes_limit(P, t)       # the project's + this sprint's own
         if minutes and t["started_ts"]:
@@ -865,6 +892,8 @@ class Coordinator:
             if active > minutes * 60:
                 # active time only: overnight idle, parked, paused and waiting time is free
                 why = budget_policy.try_extend_time(self, P, t, active)
+                if why and budget_policy.try_standing_time(self, P, t, active):
+                    why = ""
                 if why:
                     return self._stop(P, t, S.FAILED, {
                         "reason": budget_policy.stop_reason(self, P, t, active, why)},
@@ -5025,13 +5054,19 @@ class Coordinator:
                                             policy_validator=self._policy_ref_ok,
                                             infra_validator=self._infra_ref_ok,
                                             renewal_cap=self._renewal_cap,
-                                            renewal_validator=self._renewal_ref_ok)
+                                            renewal_validator=self._renewal_ref_ok,
+                                            standing_validator=self._standing_ref_ok)
         return self._obligations
 
     def _renewal_cap(self, project: str) -> int:
         from .automation import get as auto_get
         P = self.projects.get(project)
         return int(auto_get(P, "budget_renewals_per_day") or 0) if P is not None else 0
+
+    def _standing_ref_ok(self, project: str, task: str, ref: str, counter: str) -> bool:
+        from . import budget_policy
+        P = self.projects.get(project)
+        return P is not None and budget_policy.standing_ref_ok(self, P, task, ref)
 
     def _renewal_ref_ok(self, project: str, task: str, ref: str, counter: str) -> bool:
         from . import budget_policy
@@ -5297,7 +5332,9 @@ class Coordinator:
         self._lc_backfill(P, t)
         L = self.obligations.effective_limits(P, t)
         from . import budget_policy
-        if L["sessions"]["remaining"] <= 0 and budget_policy.try_renew(self, P, t, "sessions"):
+        if L["sessions"]["remaining"] <= 0 and (budget_policy.try_renew(self, P, t, "sessions")
+                                                or budget_policy.try_standing(self, P, t,
+                                                                              "sessions")):
             L = self.obligations.effective_limits(P, t)
         if L["sessions"]["remaining"] <= 0:
             self._stop(P, t, S.FAILED, {
@@ -5311,6 +5348,8 @@ class Coordinator:
         if L["guided_extra"]["remaining"] > 0:
             return "attempt_guided", False
         if budget_policy.try_renew(self, P, t, "attempt_ordinary"):
+            return "attempt_ordinary", False
+        if budget_policy.try_standing(self, P, t, "attempt_ordinary"):
             return "attempt_ordinary", False
         if self.retry_guidance.consult(P, t):
             return None, True             # one guided extra granted: next tick charges it
@@ -7774,20 +7813,33 @@ class Coordinator:
         main checkout."""
         if self.tracks.is_track(P):
             return ""
+        from . import automation as A
         try:
-            from . import automation as A
             minutes = float(A.get(P, "landing_drain_minutes") or 0)
         except Exception:                                         # noqa: BLE001
             minutes = 30.0
+        try:
+            window = bool(A.get(P, "merge_window"))
+        except Exception:                                         # noqa: BLE001
+            window = False
+        if window:
+            # NATIVE_OPERATOR_HELPERS 1: lane merges on their own stable clock, bounded
+            got = self._merge_window_hold(P)
+            if got:
+                return got
         if minutes <= 0:
             return ""
         cutoff = self.clock() - minutes * 60
         try:
-            for row in self.store.q("SELECT name, updated_ts, data FROM tracks WHERE "
-                                    "project_id=? AND state='merging'", (P.id,)):
+            rows = [] if window else self.store.q(
+                "SELECT name, updated_ts, data FROM tracks WHERE project_id=? AND "
+                "state='merging'", (P.id,))
+            for row in rows:
                 raw = row.get("data")
                 d = (json.loads(raw) if isinstance(raw, str) and raw else raw) or {}
-                since = float(d.get("merge_wait_since") or row.get("updated_ts") or 0)
+                # merge_window off: timed from the row's last change, as before the stamp
+                # existed (merge_wait_since is read only by _merge_window_hold)
+                since = float(row.get("updated_ts") or 0)
                 if d.get("merge_stage") in (None, "", "wait", "studio_batch") and since and \
                         since < cutoff:
                     return f"track {row['name']}'s merge"
@@ -7801,6 +7853,65 @@ class Coordinator:
                 return f"prep entry {r[0]['id']}"
         except Exception:                                         # noqa: BLE001
             pass
+        return ""
+
+    def _merge_window_hold(self, P: Project) -> str:
+        """[automation] merge_window (NATIVE_OPERATOR_HELPERS 1, what merge_window.py did by
+        pausing FIN-6 between sessions on 2026-11-27/28): a lane merge that has waited in stage
+        `wait` for merge_window_minutes, timed from `merge_wait_since`, makes the main line
+        yield at its next session boundary ('' = nothing to yield to). The hold is bounded:
+        after merge_window_hold_max_minutes with the merge still in `wait` (a slot away, a
+        dirty checkout) the main line goes on, one notice says why, and that lane does not
+        hold again for merge_window_cooldown_minutes. A merge that waits on a conflict
+        decision or a Lead repair cannot use the gap and holds nothing."""
+        from . import automation as A
+        from .tracks.merge import _repair_running
+        now = self.clock()
+
+        def num(key: str, default: float) -> float:
+            try:
+                return max(0.0, float(A.get(P, key)))
+            except Exception:                                     # noqa: BLE001
+                return default
+        wait_s = num("merge_window_minutes", 10) * 60
+        hold_s = num("merge_window_hold_max_minutes", 25) * 60
+        cool_s = num("merge_window_cooldown_minutes", 60) * 60
+        for row in self.store.tracks(P.id):
+            if row["state"] != "merging":
+                continue
+            d = row.get("data") or {}
+            if d.get("merge_stage") not in (None, "", "wait"):
+                continue
+            since = float(d.get("merge_wait_since") or 0)
+            if not since or now - since < wait_s:
+                continue
+            if (d.get("decision") or {}).get("status") == "open" or _repair_running(d):
+                continue
+            expired = float(d.get("merge_hold_expired") or 0)
+            if expired and now - expired < cool_s:
+                continue
+            held = float(d.get("merge_hold_since") or 0)
+            if not held:
+                held = now
+                self.store.merge_track_data(P.id, row["name"], merge_hold_since=now)
+                self.store.event(P.id, "", "track_merge_window_hold", detail={
+                    "track": row["name"], "waited_min": int((now - since) // 60),
+                    "why": str(d.get("merge_wait") or "")[:300]})
+            elif hold_s and now - held >= hold_s:
+                self.store.merge_track_data(P.id, row["name"], merge_hold_since=None,
+                                            merge_hold_expired=now)
+                why = str(d.get("merge_wait") or "no reason recorded")[:300]
+                self.store.event(P.id, "", "operator_notice", detail={
+                    "kind": "merge_window_expired", "alert_class": "watch", "digest": True,
+                    "track": row["name"],
+                    "title": f"lane {row['name']}: merge did not start in its window",
+                    "text": (f"The main line gave lane {row['name']}'s merge "
+                             f"{int(hold_s // 60)} min between sessions, but the merge stayed "
+                             f"in stage wait: {why}. The main line goes on; the lane may hold "
+                             f"it again in {int(cool_s // 60)} min.")[:900]})
+                continue
+            return (f"track {row['name']}'s merge (merge window, "
+                    f"{int((now - held) // 60)}/{int(hold_s // 60)} min)")
         return ""
 
     def _main_sprint_in_flight(self, P: Project, t: dict) -> str:

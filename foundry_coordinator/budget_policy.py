@@ -161,6 +161,99 @@ def try_renew(c, P, t: dict, counter: str) -> bool:
     return True
 
 
+STANDING_ACTOR = "standing_budget"
+STANDING_REF = "standing:"
+
+
+def try_standing(c, P, t: dict, counter: str) -> bool:
+    """`counter` ran out and the built-in renewal said no: an active standing_budget order
+    (orders.py) that covers the sprint, with progress since its last grant, gives the budget
+    back before the stop. True = renewed (the caller reads the limits again and goes on)."""
+    from . import orders as O
+    pid, tid = P.id, t["task_id"]
+    for o in O.covering(c, P, tid):
+        ok, why, prog = O.standing_check(c, P, o, t)
+        if not ok:
+            O.standing_refused(c, P, o, tid, f"{counter} ran out", why)
+            continue
+        if c._lc(P, "obligations"):
+            from .obligations import LedgerRefused
+            key = str(int(c.clock()))
+            got: dict = {}
+            before = c.obligations.effective_limits(P, t)
+            names = {v["counter"]: k for k, v in before.items()
+                     if isinstance(v, dict) and "counter" in v}
+            for ctr in RENEWAL_COUNTERS:
+                lim = before[names[ctr]]
+                n = int(lim["used"]) - int(lim["authorized"])     # brings the room to its base
+                if n <= 0:
+                    continue
+                try:
+                    c.obligations.reset(
+                        P, t, ctr, f"standing order {o['order_id']}: {counter} ran out; "
+                                   f"{len(prog.get('steps') or [])} step(s), "
+                                   f"{len(prog.get('passes') or [])} gate PASS since the last "
+                                   f"grant", STANDING_ACTOR,
+                        f"{STANDING_REF}{ctr}:{o['order_id']}:{key}")
+                except LedgerRefused as e:
+                    if ctr == counter:
+                        O.standing_refused(c, P, o, tid, f"{counter} ran out", str(e)[:200])
+                    continue
+                got[ctr] = n
+            if counter not in got:
+                continue
+            what = "budget back (" + ", ".join(f"+{n} {k}" for k, n in got.items()) + ")"
+        else:
+            cur = c.store.task(pid, tid) or t
+            allow = {"sessions": int(cur.get("sessions") or 0),
+                     "attempts": int(cur.get("attempt") or 0)}
+            c.store.merge_data(pid, tid, standing_allowance=allow)
+            what = "budget back (sessions and attempts to their base room)"
+        O.standing_record(c, P, o, tid, what, prog, "before the stop")
+        return True
+    return False
+
+
+def try_standing_time(c, P, t: dict, active_s: float) -> bool:
+    """Over max_task_minutes and not extended by itself: an active standing_budget order
+    that covers the sprint, with progress since its last grant, adds its minutes."""
+    from . import orders as O
+    for o in O.covering(c, P, t["task_id"]):
+        ok, why, prog = O.standing_check(c, P, o, t)
+        if not ok:
+            O.standing_refused(c, P, o, t["task_id"], "over its minutes", why)
+            continue
+        m = (o.get("params") or {}).get("minutes")
+        if m == "auto":
+            m, basis = suggest_minutes(c, P, t, active_s)
+        else:
+            basis = "the order's grant"
+        _grant(c, P, t, int(m), f"order:{o['order_id']}", f"standing order; {basis}")
+        O.standing_record(c, P, o, t["task_id"], f"{int(m)} more minutes", prog,
+                          "before the stop")
+        return True
+    return False
+
+
+def standing_ref_ok(c, P, tid: str, ref: str) -> bool:
+    """The ledger's question for a `standing:<counter>:<order>:<key>` row: is that order
+    active, switched on, and does it cover the sprint?"""
+    from . import orders as O
+    parts = ref.split(":")
+    if len(parts) < 4:
+        return False
+    return any(o["order_id"] == parts[2] for o in O.covering(c, P, tid))
+
+
+def standing_allowance(t: dict, what: str) -> int:
+    """Projects without the ledger: the room a standing order gave back (task data)."""
+    a = ((t or {}).get("data") or {}).get("standing_allowance") or {}
+    try:
+        return int(a.get(what) or 0) if isinstance(a, dict) else 0
+    except (TypeError, ValueError):
+        return 0
+
+
 def _once(c, pid: str, tid: str, kind: str, key: str, detail: dict) -> None:
     """One event per (task, key) per hour: the stop that follows is retried by other rules,
     and each retry asks again."""

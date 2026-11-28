@@ -23,6 +23,19 @@ when it closed. Three kinds, from the orders that were actually given:
   claude_agents  resources.claude_agents is held at `n` until a time or until cancelled,
                  then put back. Re-applied every tick, so a settings deploy in between
                  does not undo it.
+  standing_budget  the owner's standing budget approval (2026-11-28, "Yes, standing
+                 approval"; NATIVE_OPERATOR_HELPERS 2, what _scratch/budget_keeper.py did).
+                 For the sprints it names (ids or globs, `*` = all): out of sessions or
+                 attempts -> the budget back; over max_task_minutes -> `minutes` more (a
+                 number, or "auto" = what the open steps need). Only when the sprint made
+                 progress since this order's last grant for it (or since the order was
+                 given): a plan step ticked (`plan_step`) and/or a scripted Studio gate PASS
+                 (`studio_gate_pass`). It acts BEFORE the stop (budget_policy.try_standing,
+                 try_standing_time), so the Lead spends no recovery calls, and also puts
+                 back a sprint already stopped on a budget limit (the sweep). Any other stop,
+                 or no progress: nothing, one notice ("needs owner"). At most `per_day`
+                 grants a day, `gap_minutes` apart, `total` per sprint over the order's
+                 life. Needs [automation] standing_budget_orders on.
 
 An order's end condition (`until`): {"type": "complete"} (keep_going), {"type": "time",
 "ts"}, or {"type": "cancel"}. Every order, every action it takes and its end is an event
@@ -47,7 +60,8 @@ CREATE TABLE IF NOT EXISTS standing_orders (
   result TEXT, state TEXT);
 CREATE INDEX IF NOT EXISTS idx_orders_project ON standing_orders(project_id, status);
 """
-KINDS = ("keep_going", "pause_all", "claude_agents")
+KINDS = ("keep_going", "pause_all", "claude_agents", "standing_budget")
+STANDING_PROGRESS = ("plan_step", "studio_gate_pass")
 ACTIVE, DONE, CANCELLED = "active", "done", "cancelled"
 EVERY_S = 30.0
 DAY_S = 86400.0
@@ -118,6 +132,11 @@ def describe(o: dict) -> str:
     p, u = o.get("params") or {}, o.get("until") or {}
     if o["kind"] == "keep_going":
         what = f"keep {o['task_id']} going"
+    elif o["kind"] == "standing_budget":
+        m = p.get("minutes")
+        what = (f"standing budget for {', '.join(p.get('sprints') or [])} (budget reset or "
+                f"{'the minutes the open steps need' if m == 'auto' else f'+{m} min'} on "
+                f"progress: {' or '.join(p.get('progress') or [])})")
     elif o["kind"] == "pause_all":
         what = "pause all sprints"
     else:
@@ -194,7 +213,7 @@ def _until(c, P, kind: str, until) -> dict:
         if ts <= c.clock() or ts > c.clock() + MAX_MINUTES * 60:
             raise OrderError("until: a time in the next 14 days")
         return {"type": "time", "ts": ts}
-    if kind == "keep_going":
+    if kind == "keep_going" or (kind == "standing_budget" and u.get("type") == "complete"):
         return {"type": "complete"}
     if kind == "pause_all":
         raise OrderError("pause_all needs an end: minutes, a time, or a backend whose window "
@@ -237,6 +256,8 @@ def add(c, P, kind: str, *, task_id: str = "", until=None, params: Optional[dict
         task_id = ""
         if any(o["kind"] == kind for o in live):
             raise OrderError(f"a {kind} order is active already; cancel it first")
+    if kind == "standing_budget":
+        p.update(_standing_params(P, params))
     if kind == "claude_agents":
         try:
             n = int(params.get("n"))
@@ -327,7 +348,8 @@ def _apply(c, P, o: dict, first: bool = False) -> Optional[dict]:
     if u.get("type") == "time" and now >= float(u.get("ts") or 0) and not first:
         return _end(c, P, o, DONE, "the time is up" if not u.get("why") else f"{u['why']}: done")
     return {"keep_going": _keep_going, "pause_all": _pause_all,
-            "claude_agents": _claude_agents}[o["kind"]](c, P, o, now)
+            "claude_agents": _claude_agents,
+            "standing_budget": _standing_budget}[o["kind"]](c, P, o, now)
 
 
 def _undo(c, P, o: dict) -> str:
@@ -498,6 +520,236 @@ def _keep_going(c, P, o: dict, now: float) -> Optional[dict]:
     _save(c.store, oid, state=st)
     return _action(c, P, o, what, reason, task=tid, stop_class=cls,
                    acts_today=len(st["acts"]), per_day=per_day)
+
+
+# ---------------------------------------------------------------------------- standing_budget
+
+def _standing_on(P) -> bool:
+    try:
+        from .automation import get as auto_get
+        return bool(auto_get(P, "standing_budget_orders"))
+    except Exception:                                            # noqa: BLE001
+        return False
+
+
+def _standing_params(P, params: dict) -> dict:
+    if not _standing_on(P):
+        raise OrderError("standing_budget orders are switched off ([automation] "
+                         "standing_budget_orders)")
+    raw = params.get("sprints")
+    if isinstance(raw, str):
+        raw = [s for s in raw.replace(" ", ",").split(",")]
+    sprints = sorted({str(s).strip() for s in raw or [] if str(s).strip()})
+    if not sprints:
+        raise OrderError("standing_budget needs the sprints it covers (ids or globs; * = all)")
+    if any(len(s) > 64 for s in sprints) or len(sprints) > 40:
+        raise OrderError("standing_budget: at most 40 sprint ids or globs of 64 characters")
+    m = params.get("minutes", 360)
+    if str(m).strip().lower() != "auto":
+        try:
+            m = int(m)
+        except (TypeError, ValueError):
+            raise OrderError("minutes must be a whole number or auto") from None
+        if not 30 <= m <= 1440:
+            raise OrderError("minutes: 30 to 1440 per grant")
+    else:
+        m = "auto"
+    prog = params.get("progress") or list(STANDING_PROGRESS)
+    if isinstance(prog, str):
+        prog = [x for x in prog.replace(" ", ",").split(",") if x]
+    prog = [str(x).strip() for x in prog]
+    bad = [x for x in prog if x not in STANDING_PROGRESS]
+    if bad or not prog:
+        raise OrderError(f"progress: one or more of {', '.join(STANDING_PROGRESS)}")
+    out: dict = {"sprints": sprints, "minutes": m, "progress": sorted(set(prog))}
+    for key, default, lo, hi in (("per_day", 4, 1, 48), ("gap_minutes", 20, 0, 720),
+                                 ("total", 12, 0, 500)):
+        try:
+            v = int(params.get(key, default))
+        except (TypeError, ValueError):
+            raise OrderError(f"{key} must be a whole number") from None
+        if not lo <= v <= hi:
+            raise OrderError(f"{key}: {lo} to {hi}")
+        out[key] = v
+    return out
+
+
+def _covers(o: dict, tid: str) -> bool:
+    import fnmatch
+    return any(fnmatch.fnmatchcase(tid, g) for g in (o.get("params") or {}).get("sprints") or [])
+
+
+def covering(c, P, tid: str) -> list:
+    """The active standing_budget orders that cover sprint `tid` (none while switched off)."""
+    if not _standing_on(P):
+        return []
+    try:
+        ensure(c.store)
+        return [o for o in orders(c.store, P.id, ACTIVE)
+                if o["kind"] == "standing_budget" and _covers(o, tid)]
+    except Exception:                                            # noqa: BLE001
+        return []
+
+
+def _grants(o: dict, tid: str) -> list:
+    return [float(x) for x in ((o.get("state") or {}).get("grants") or {}).get(tid) or []]
+
+
+def gate_passes_since(c, pid: str, tid: str, since: float) -> list:
+    """Run ids of the sprint's scripted Studio gate runs that passed after `since`."""
+    out = []
+    try:
+        rows = c.store.q("SELECT detail FROM events WHERE project_id=? AND task_id=? AND "
+                         "kind='studio_calls_done' AND ts>?", (pid, tid, float(since)))
+    except Exception:                                            # noqa: BLE001
+        return out
+    for r in rows:
+        d = r.get("detail")
+        try:
+            d = json.loads(d) if isinstance(d, str) else (d or {})
+        except ValueError:
+            continue
+        if isinstance(d, dict) and str(d.get("result") or "").upper() == "PASS":
+            out.append(str(d.get("run_id") or "pass"))
+    return out
+
+
+def standing_check(c, P, o: dict, t: dict) -> tuple:
+    """(ok, why, progress) for one grant of order `o` to sprint `t` now."""
+    from . import budget_policy
+    pid, tid = P.id, t["task_id"]
+    params = o.get("params") or {}
+    now = c.clock()
+    g = _grants(o, tid)
+    total = int(params.get("total") or 0)
+    if total and len(g) >= total:
+        return False, f"{len(g)}/{total} grants over this order's life", {}
+    today = [x for x in g if now - x < DAY_S]
+    if len(today) >= int(params.get("per_day") or 4):
+        return False, f"{len(today)} grants in the last day (per_day {params.get('per_day')})", {}
+    gap = float(params.get("gap_minutes") or 0) * 60
+    if g and now - g[-1] < gap:
+        return False, f"the last grant was {int((now - g[-1]) // 60)} min ago", {}
+    since = max(g + [float(o.get("created_ts") or 0)])
+    want = params.get("progress") or list(STANDING_PROGRESS)
+    prog = {"steps": budget_policy.steps_since(c, pid, tid, since) if "plan_step" in want else [],
+            "passes": gate_passes_since(c, pid, tid, since) if "studio_gate_pass" in want
+            else [], "since": since}
+    if not prog["steps"] and not prog["passes"]:
+        return False, (f"no progress since {time.strftime('%m-%d %H:%M', time.localtime(since))} "
+                       f"(no {' and no '.join(want)})"), prog
+    return True, "", prog
+
+
+def standing_record(c, P, o: dict, tid: str, what: str, prog: dict, how: str) -> dict:
+    """Book one grant on the order and report it (digest + watch log)."""
+    now = c.clock()
+    cur = get(c.store, o["order_id"]) or o
+    st = dict(cur.get("state") or {})
+    grants = dict(st.get("grants") or {})
+    grants[tid] = (_grants(cur, tid) + [now])[-60:]
+    st["grants"] = grants
+    st["acts"] = [float(x) for x in st.get("acts") or [] if now - float(x) < 14 * DAY_S] + [now]
+    st.pop("waiting", None)
+    _save(c.store, o["order_id"], state=st)
+    progress = (f"{len(prog.get('steps') or [])} plan step(s) ticked"
+                + (f", {len(prog['passes'])} Studio gate PASS" if prog.get("passes") else ""))
+    text = (f"{tid}: {what} by standing order {o['order_id']} from {o['created_by']}"
+            + (f" ({o['note']})" if o.get("note") else "") + f"; progress since the last grant: "
+            f"{progress}. Grant {len(grants[tid])} for {tid}"
+            + (f" of {o['params'].get('total')}" if (o.get('params') or {}).get('total') else "")
+            + f" ({how}).")
+    c.store.event(P.id, tid, "operator_notice", detail={
+        "text": text[:900], "kind": "standing_budget_granted", "digest": True,
+        "order_id": o["order_id"], "by": o["created_by"], "note": o.get("note") or "",
+        "what": what, "how": how, "steps": (prog.get("steps") or [])[:12],
+        "gate_passes": (prog.get("passes") or [])[:12], "grants": len(grants[tid])})
+    return _action(c, P, cur, what, progress, task=tid, how=how)
+
+
+def standing_refused(c, P, o: dict, tid: str, what: str, why: str) -> None:
+    """One 'needs owner' notice per (order, sprint, reason) an hour."""
+    from . import budget_policy
+    budget_policy._once(c, P.id, tid, "operator_notice", f"standing|{o['order_id']}|{why[:60]}", {
+        "text": (f"{tid}: {what}; standing order {o['order_id']} did not grant more: {why}. "
+                 f"Needs the owner.")[:900],
+        "kind": "standing_budget_declined", "digest": True, "order_id": o["order_id"],
+        "why": why[:300]})
+
+
+def _standing_budget(c, P, o: dict, now: float) -> Optional[dict]:
+    """The sweep: a covered sprint already BLOCKED / FAILED on a budget or time limit (the
+    stop came before the order, or while it was switched off) is put back, with the same
+    waits as keep_going. Every other stop is left to its owner."""
+    from . import budget_policy, infra, selfheal
+    from .decision_policy import BUDGET_TRIGGERS
+    if not _standing_on(P):
+        return None
+    pid, oid = P.id, o["order_id"]
+    params = o.get("params") or {}
+    u = o.get("until") or {}
+    if u.get("type") == "complete":
+        named = [s for s in params.get("sprints") or [] if not any(ch in s for ch in "*?[")]
+        if named and all((c.store.task(pid, s) or {}).get("state") in (S.COMPLETE, S.CANCELLED)
+                         for s in named):
+            return _end(c, P, o, DONE, f"{', '.join(named)} finished")
+    if (c.store.project(pid) or {}).get("paused"):
+        return None
+    for t in c.store.tasks(pid):
+        if t["state"] not in (S.BLOCKED, S.FAILED) or not _covers(o, t["task_id"]):
+            continue
+        tid = t["task_id"]
+        d = t.get("data") or {}
+        if d.get("auto_heal") or d.get("hold") or selfheal._owner_decision_open(c, P, tid):
+            continue
+        if d.get("recovery_case"):
+            L = c._lead_any()
+            case = L.case(str(d["recovery_case"])) if L is not None else None
+            try:
+                busy = bool(case) and any(a.get("status") in ("started", "uncertain")
+                                          for a in L.actions(case["case_id"]))
+            except Exception:                                    # noqa: BLE001
+                busy = True
+            if busy:
+                continue
+        hist = c.store.history(pid, tid)
+        _, episode = selfheal._episode(hist)
+        last = (hist[-1].get("evidence") or {}) if hist else {}
+        stop = selfheal.first_stop(c, P, t, episode) if episode else {
+            "class": str(last.get("blocker_class") or ""),
+            "reason": str(last.get("reason") or last.get("blocker") or t.get("blocker") or "")}
+        cls, reason = stop["class"], stop["reason"]
+        timed = cls == "task_minutes" or "over max_task_minutes" in reason
+        budget = cls in BUDGET_TRIGGERS or any(x in reason for x in (
+            "sessions used", "implementation attempts used", "review budget used"))
+        if not timed and not budget:
+            standing_refused(c, P, o, tid, "stopped on something other than a budget",
+                             f"not a budget stop ({reason[:160]})")
+            continue
+        o = get(c.store, oid) or o
+        ok, why, prog = standing_check(c, P, o, t)
+        if not ok:
+            standing_refused(c, P, o, tid, "out of its budget" if budget else "over its minutes",
+                             why)
+            continue
+        actor = f"order:{oid}"
+        Pt = c.tracks.project_for(P, t)
+        if timed:
+            m = params.get("minutes")
+            if m == "auto":
+                m, basis = budget_policy.suggest_minutes(c, Pt, t, infra.active_seconds(c, t))
+            else:
+                basis = "the order's grant"
+            c.extend_time(pid, tid, int(m), actor=actor, note=f"{describe(o)}; {basis}")
+            what = f"{int(m)} more minutes"
+        else:
+            c.unblock(pid, tid, f"Standing order from {o['created_by']}: {describe(o)}. The "
+                                f"budget is back; continue from the committed work and the "
+                                f"plan's next open step. What stopped it: {reason[:600]}",
+                      reset_attempts=True, actor=actor)
+            what = "the budget reset and put back"
+        return standing_record(c, P, o, tid, what, prog, "after the stop")
+    return None
 
 
 # ---------------------------------------------------------------------------- view

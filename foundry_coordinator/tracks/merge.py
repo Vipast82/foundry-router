@@ -232,6 +232,24 @@ TIMEOUT_ACTOR = "coordinator (decision timeout)"
 TIMEOUT_RETRIES = 2
 
 
+WAIT_CLOCK_KEYS = ("merge_wait_since", "merge_hold_since")
+
+
+def wait_clock(data: dict, stage, now: float) -> dict:
+    """NATIVE_OPERATOR_HELPERS 1: the fields that go with a change of merge stage. Entering
+    stage `wait` from anything else stamps `merge_wait_since` once; staying in `wait` (only its
+    reason changing) keeps the stamp; leaving `wait` clears it and the merge window's hold.
+    Before this, the landing drain timed the wait from the row's `updated_ts`, which every
+    `_wait` reason change ("main sprint busy: FIN-6 IMPLEMENTING" -> "... VERIFYING") reset,
+    so a lane waiting for hours never looked 30 minutes old (vis2a, tour1a: 2026-11-27/28)."""
+    if stage == "wait":
+        if (data or {}).get("merge_stage") in (None, "", "wait") and \
+                (data or {}).get("merge_wait_since"):
+            return {}
+        return {"merge_wait_since": now, "merge_hold_since": None}
+    return {k: None for k in WAIT_CLOCK_KEYS}
+
+
 def _repair_running(data: dict) -> Optional[dict]:
     """The conflict's Lead repair while it runs, else None."""
     lr = ((data or {}).get("conflict") or {}).get("lead_repair")
@@ -286,8 +304,9 @@ class MergeManager:
         data = {k: v for k, v in row["data"].items()
                 if k not in ("conflict", "decision", "gate", "failed", "merge_wait",
                              "gate_retries", "gate_retry_at", "merge_bg", "studio_batch",
-                             "timeout_retries", "stopped")}
-        data.update(merge_stage="wait", merge_requested_by=actor)
+                             "timeout_retries", "stopped", "merge_wait_since",
+                             "merge_hold_since", "merge_hold_expired")}
+        data.update(merge_stage="wait", merge_requested_by=actor, merge_wait_since=self.clock())
         row = self.store.update_track(P.id, name, state="merging", data=data)
         self.store.event(P.id, "", "track_merge_requested", detail={"track": name, "actor": actor})
         return row
@@ -369,6 +388,9 @@ class MergeManager:
             self._finish(P, row)
 
     def _set(self, P, row: dict, **kv) -> dict:
+        if "merge_stage" in kv:
+            kv = {**wait_clock((self.store.track(P.id, row["name"]) or row).get("data") or {},
+                               kv["merge_stage"], self.clock()), **kv}
         return self.store.merge_track_data(P.id, row["name"], **kv)
 
     def _wait(self, P, row: dict, why: str) -> None:
@@ -1132,9 +1154,13 @@ class MergeManager:
                 "track": name, "sprints": sorted({c for r in red for c in r.get("covers") or [r["sprint"]]}),
                 "findings": findings[:10]})
             repaired = self._repair_red(P, row, red)
+            moved = ((self.store.track(P.id, name) or {}).get("data") or {}).get(
+                "repair_on_slot") or {}
+            where = (f"on {moved['slot']} (lane {moved['lane']})" if moved.get("lane")
+                     else "on main")
             self.tm.fail(P, self.store.track(P.id, name),
                          "merge Studio batch red: " + " | ".join(findings[:4])
-                         + (f" (Lead repair on main: {', '.join(repaired)})" if repaired else ""))
+                         + (f" (Lead repair {where}: {', '.join(repaired)})" if repaired else ""))
             return
         gate.update(result=PASS)
         self._set(P, row, studio_batch=batch, gate=gate, merge_stage="done")
@@ -1189,9 +1215,73 @@ class MergeManager:
                     "merge_repair": f"{type(e).__name__}: {e}"[:300], "track": name})
                 continue
             out.append(sid)
+        slot = self._repair_to_slot(P, row, out) if out else {}
         self.store.event(P.id, "", "track_studio_repair", detail={
-            "track": name, "reopened": out, "owed": owed})
+            "track": name, "reopened": out, "owed": owed, **slot})
         return out
+
+    def _repair_to_slot(self, P, row: dict, sids: list) -> dict:
+        """[automation] merge_red_repair_slot (NATIVE_OPERATOR_HELPERS 4): the reopened sprints
+        go on one repair lane `<lane>r` bound to a free slot (the failed lane's own slot first,
+        its Studio place copy is warm), instead of waiting on the main queue behind the running
+        main sprint (2026-11-28 TOUR-1a: the operator ran `tracks start --slot` by hand, lane
+        tour1ar). They stay on the main line, as before, when the switch is off, a sprint is
+        workstation-only, no slot or agent seat is free, or a plan shares a file with other
+        open work. {"repair_lane", "repair_slot"} or {"repair_slot_why"}."""
+        from .. import slotfill
+        from ..board import _workstation_only
+        if not self.tm.setting(P, "merge_red_repair_slot"):
+            return {}
+        name = row["name"]
+
+        def stay(why: str) -> dict:
+            return {"repair_slot_why": why[:300]}
+        own = str((row.get("data") or {}).get("slot") or "")
+        ws = [s for s in sids if _workstation_only(P, s)]
+        if ws:
+            return stay(f"{', '.join(ws)} workstation-only")
+        tm = self.tm
+        if tm.agents_running() >= tm.max_agents():
+            return stay(f"max_agents {tm.max_agents()} is in use")
+        free = slotfill.free_slots(self.c, P)
+        others = {str((r.get("data") or {}).get("slot") or "") for r in self.store.tracks(P.id)
+                  if r["name"] != name and r["state"] in ("planned", "running", "merging")}
+        if own and own not in others and own not in free:
+            free = [own] + free                    # held only by the lane that is failing now
+        if not free:
+            return stay("no slot is free")
+        slot = own if own and own in free else free[0]
+        try:
+            an = tm.analyze(P)
+            open_ids = [t["task_id"] for t in self.store.tasks(P.id)
+                        if t["state"] not in S.TERMINAL and t["task_id"] not in sids]
+            for sid in sids:
+                clash = slotfill._clash(an, sid, open_ids)
+                if clash:
+                    return stay(clash if clash.startswith(sid) else f"{sid} {clash}")
+        except Exception as e:                                    # noqa: BLE001
+            return stay(f"the plans could not be read: {type(e).__name__}: {e}")
+        base, lane, n = f"{name}r"[:40], f"{name}r"[:40], 1
+        while self.store.track(P.id, lane):
+            n += 1
+            lane = f"{base[:36]}-{n}"
+        try:
+            tm.create(P, lane, list(sids), None, "merge_repair", slot=slot)
+            tm.start(P, lane, "merge_repair")
+        except Exception as e:                                    # noqa: BLE001
+            left = self.store.track(P.id, lane)
+            if left and left["state"] == "planned":
+                try:
+                    tm.stop(P, lane, "merge_repair", "could not start")
+                except Exception:                                 # noqa: BLE001
+                    pass
+            return stay(f"the repair lane did not start: {type(e).__name__}: {e}")
+        self._set(P, row, repair_on_slot={"lane": lane, "slot": slot, "sprints": list(sids)})
+        self.store.event(P.id, "", "merge_repair_on_slot", detail={
+            "track": name, "lane": lane, "slot": slot, "sprints": list(sids), "digest": True,
+            "text": f"lane {name}'s red merge Studio batch: the Lead repair of "
+                    f"{', '.join(sids)} runs on {slot} (lane {lane}), not behind the main line"})
+        return {"repair_lane": lane, "repair_slot": slot}
 
     def _plan_deps(self, P, sid: str) -> list:
         try:

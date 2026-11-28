@@ -35,6 +35,9 @@ Commands
   orders add PROJECT keep_going --task T   until its end, then reports (orders.py)
   orders add PROJECT pause_all (--minutes N | --until-reset BACKEND)
   orders add PROJECT claude_agents --n N [--minutes N]
+  orders add PROJECT standing_budget --sprints A,B [--grant-minutes N|auto]
+             [--progress plan_step,studio_gate_pass] [--per-day N] [--total N]
+             [--until-complete | --minutes N]  (needs [automation] standing_budget_orders)
                 [--by NAME] [--note TEXT] [--gap-minutes N] [--per-day N]
   orders cancel ORDER_ID [--by NAME] [--why TEXT]
   log [--lines N]                          the watch log: what the coordinator did by
@@ -372,6 +375,7 @@ _WRITING = {("unblock", None), ("extend-time", None), ("approve", None), ("rejec
             ("queue", "set-deps"),
             ("studio-reserve", None), ("studio-release", None),
             ("tracks", "start"), ("tracks", "stop"), ("tracks", "merge"),
+            ("tracks", "plan"), ("tracks", "unplan"),
             ("tracks", "set-max-agents"), ("frontier", "request"), ("frontier", "return"),
             ("prep", "add"), ("prep", "remove"), ("prep", "move"), ("prep", "run-now"),
             ("orders", "add"), ("orders", "cancel")}
@@ -466,8 +470,13 @@ def _orders_cmd(c, a) -> int:
                 until["minutes"] = a.minutes
             if a.until_reset:
                 until["reset"] = a.until_reset
+            if getattr(a, "until_complete", False):
+                until["type"] = "complete"
             params = {k: v for k, v in (("n", a.n), ("gap_minutes", a.gap_minutes),
-                                        ("per_day", a.per_day)) if v is not None}
+                                        ("per_day", a.per_day), ("sprints", a.sprints or None),
+                                        ("minutes", a.grant_minutes), ("progress", a.progress
+                                                                       or None),
+                                        ("total", a.total)) if v is not None}
             o = O.add(c, c.projects[a.project], a.kind, task_id=a.task, until=until or None,
                       params=params, by=a.by, note=a.note)
             print(f"{o['order_id']}: {O.describe(o)}")
@@ -957,6 +966,18 @@ def main(argv=None, clients=None, foundry=None) -> int:
     x1.add_argument("--move-started", action="store_true",
                     help="also move a main-line sprint that already ran sessions, when it is "
                          "READY and its last session has ended (its commits are on master)")
+    x1 = xs.add_parser("plan", help="a lane that starts by itself on a free slot once the "
+                                    "sprints it waits for merged ([automation] planned_lanes)")
+    x1.add_argument("project"); x1.add_argument("name"); x1.add_argument("sprints", nargs="+")
+    x1.add_argument("--after", default="", help="sprints that must be COMPLETE and merged")
+    x1.add_argument("--slot", default="any", help="a slot id, or any (the first free one)")
+    x1.add_argument("--then-approve", action="append", default=[], metavar="TASK[:DEP,DEP]",
+                    help="queue this task once the lane started")
+    x1.add_argument("--by", default="operator"); x1.add_argument("--note", default="")
+    x1 = xs.add_parser("plans", help="the lane plans and what each waits for")
+    x1.add_argument("project"); x1.add_argument("--json", action="store_true")
+    x1 = xs.add_parser("unplan"); x1.add_argument("project"); x1.add_argument("name")
+    x1.add_argument("--by", default="operator")
     x1 = xs.add_parser("stop"); x1.add_argument("project"); x1.add_argument("name")
     x1.add_argument("--reason", default=""); x1.add_argument("--by", default="operator")
     x1 = xs.add_parser("merge"); x1.add_argument("project"); x1.add_argument("name")
@@ -1036,7 +1057,15 @@ def main(argv=None, clients=None, foundry=None) -> int:
     x = osub.add_parser("list"); x.add_argument("project", nargs="?", default="")
     x.add_argument("--json", action="store_true")
     x = osub.add_parser("add"); x.add_argument("project")
-    x.add_argument("kind", choices=["keep_going", "pause_all", "claude_agents"])
+    x.add_argument("kind", choices=["keep_going", "pause_all", "claude_agents",
+                                    "standing_budget"])
+    x.add_argument("--sprints", default="", help="standing_budget: ids or globs, comma separated")
+    x.add_argument("--grant-minutes", default=None, help="standing_budget: minutes per time "
+                                                         "grant (30-1440) or auto")
+    x.add_argument("--progress", default="", help="standing_budget: plan_step, studio_gate_pass")
+    x.add_argument("--total", type=int, default=None, help="standing_budget: grants per sprint")
+    x.add_argument("--until-complete", action="store_true",
+                   help="standing_budget: until every named sprint is COMPLETE")
     x.add_argument("--task", default=""); x.add_argument("--minutes", type=float, default=None)
     x.add_argument("--until-reset", default="", metavar="BACKEND",
                    help="until this backend's usage window resets (claude, gpt, ...)")
@@ -1378,6 +1407,30 @@ def _tracks(c: Coordinator, a) -> int:
             for r in rows:
                 print(f"track {r['name']} {r['state']}: {r['branch']} at {r['worktree']}; "
                       f"sprints {', '.join(r['sprints'])}")
+        elif a.tcmd in ("plan", "plans", "unplan"):
+            from . import lane_plans as LPL
+            try:
+                if a.tcmd == "plan":
+                    p = LPL.add(c, P, a.name, a.sprints, a.after, a.slot, a.then_approve,
+                                a.by, a.note)
+                    print(f"lane plan {p['lane']}: {', '.join(p['sprints'])} on {p['slot']}"
+                          + (f" after {', '.join(p['after'])}" if p["after"] else "")
+                          + (f"; then approves {', '.join(x['task'] for x in p['then_approve'])}"
+                             if p["then_approve"] else ""))
+                elif a.tcmd == "unplan":
+                    p = LPL.drop(c, P, a.name, a.by)
+                    print(f"lane plan {p['lane']} dropped")
+                else:
+                    rows = LPL.view(c, P)
+                    if a.json:
+                        print(json.dumps(rows, indent=2, default=str))
+                    for p in rows if not a.json else []:
+                        print(f"  {p.get('lane', '?'):<14} {p.get('status', ''):<8} "
+                              f"{', '.join(p.get('sprints') or [])}  "
+                              + (p.get("why") or str((p.get("started") or {}).get("slot") or "")))
+            except LPL.PlanError as e:
+                print(f"error: {e}", file=sys.stderr)
+                return 2
         elif a.tcmd == "stop":
             r = tm.stop(P, a.name, a.by, a.reason)
             print(f"track {r['name']} {r['state']}")

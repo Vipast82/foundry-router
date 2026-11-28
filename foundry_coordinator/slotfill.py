@@ -120,6 +120,8 @@ def pick(c, P) -> dict:
     order_marks = {k: set((d or {}).get("order_deps") or [])
                    for k, d in (an.get("sprints") or {}).items()}
     early_ok = _on(P, "order_deps_early")
+    from . import lane_plans
+    planned = lane_plans.planned_sprints(c, P)
     ready, moved, early, whys = [], [], [], []
     # The main checkout takes the first runnable main-line sprint itself: when nothing holds
     # it, that sprint is the workstation's, not a slot's.
@@ -138,6 +140,9 @@ def pick(c, P) -> dict:
             continue
         if tid == for_main:
             whys.append(f"{tid} runs on the main checkout")
+            continue
+        if tid in planned:
+            whys.append(f"{tid} waits for its lane plan")
             continue
         if now - refused.get((pid, tid), -1e18) < REFUSED_AGAIN_S:
             whys.append(f"{tid} was refused a lane less than 30 min ago")
@@ -178,12 +183,17 @@ def pick(c, P) -> dict:
 
 def state(c, P) -> dict:
     """For the board: {"on", "free": [...], "next": pick() | None, "why"} without acting."""
-    out = {"on": _on(P, "slot_auto_fill"), "free": [], "why": ""}
+    out = {"on": _on(P, "slot_auto_fill"), "free": [], "why": "", "lane_plans": []}
     cache = c.__dict__.setdefault("_slotfill_state", {})
     hit = cache.get(P.id)
     if hit and 0 <= c.clock() - hit[0] < STATE_CACHE_S and hit[1]["on"] == out["on"]:
         return hit[1]
     cache[P.id] = (c.clock(), out)
+    try:
+        from . import lane_plans
+        out["lane_plans"] = [p for p in lane_plans.view(c, P) if p.get("status") == "waiting"]
+    except Exception:                                            # noqa: BLE001
+        pass
     try:
         out["free"] = free_slots(c, P)
         if not out["free"]:
@@ -212,6 +222,17 @@ def _lane_name(c, P, tid: str) -> str:
 
 def step(c, P) -> Optional[dict]:
     """Start one sprint on one free slot when the rules above allow. Never raises."""
+    try:
+        # a lane plan first (lane_plans.py, [automation] planned_lanes): the owner named it
+        from . import lane_plans
+        got = lane_plans.step(c, P)
+        if got:
+            return got
+    except Exception as e:                                       # noqa: BLE001
+        try:
+            c.log(f"{P.id}: lane plans failed: {type(e).__name__}: {e}")
+        except Exception:                                        # noqa: BLE001
+            pass
     try:
         if not _on(P, "slot_auto_fill") or c.tracks.is_track(P):
             return None

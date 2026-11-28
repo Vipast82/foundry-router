@@ -650,7 +650,12 @@ class ControlChannel:
         try:
             if kind == "order_add":
                 until = {k: p[k] for k in ("minutes", "reset", "ts") if p.get(k) not in (None, "")}
+                if p.get("until_complete"):
+                    until["type"] = "complete"
                 params = {k: p[k] for k in ("n", "gap_minutes", "per_day") if p.get(k) is not None}
+                # standing_budget (NATIVE_OPERATOR_HELPERS 2)
+                params.update({k: p[f"sb_{k}"] for k in ("sprints", "minutes", "progress", "total")
+                               if p.get(f"sb_{k}") is not None})
                 o = O.add(self.c, P, str(p.get("kind") or ""), task_id=str(p.get("task") or ""),
                           until=until or None, params=params, by=actor,
                           note=str(p.get("note") or ""))
