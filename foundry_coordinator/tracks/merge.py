@@ -232,6 +232,24 @@ TIMEOUT_ACTOR = "coordinator (decision timeout)"
 TIMEOUT_RETRIES = 2
 
 
+WAIT_CLOCK_KEYS = ("merge_wait_since", "merge_hold_since")
+
+
+def wait_clock(data: dict, stage, now: float) -> dict:
+    """NATIVE_OPERATOR_HELPERS 1: the fields that go with a change of merge stage. Entering
+    stage `wait` from anything else stamps `merge_wait_since` once; staying in `wait` (only its
+    reason changing) keeps the stamp; leaving `wait` clears it and the merge window's hold.
+    Before this, the landing drain timed the wait from the row's `updated_ts`, which every
+    `_wait` reason change ("main sprint busy: FIN-6 IMPLEMENTING" -> "... VERIFYING") reset,
+    so a lane waiting for hours never looked 30 minutes old (vis2a, tour1a: 2026-11-27/28)."""
+    if stage == "wait":
+        if (data or {}).get("merge_stage") in (None, "", "wait") and \
+                (data or {}).get("merge_wait_since"):
+            return {}
+        return {"merge_wait_since": now, "merge_hold_since": None}
+    return {k: None for k in WAIT_CLOCK_KEYS}
+
+
 def _repair_running(data: dict) -> Optional[dict]:
     """The conflict's Lead repair while it runs, else None."""
     lr = ((data or {}).get("conflict") or {}).get("lead_repair")
@@ -286,8 +304,9 @@ class MergeManager:
         data = {k: v for k, v in row["data"].items()
                 if k not in ("conflict", "decision", "gate", "failed", "merge_wait",
                              "gate_retries", "gate_retry_at", "merge_bg", "studio_batch",
-                             "timeout_retries", "stopped")}
-        data.update(merge_stage="wait", merge_requested_by=actor)
+                             "timeout_retries", "stopped", "merge_wait_since",
+                             "merge_hold_since", "merge_hold_expired")}
+        data.update(merge_stage="wait", merge_requested_by=actor, merge_wait_since=self.clock())
         row = self.store.update_track(P.id, name, state="merging", data=data)
         self.store.event(P.id, "", "track_merge_requested", detail={"track": name, "actor": actor})
         return row
@@ -369,6 +388,9 @@ class MergeManager:
             self._finish(P, row)
 
     def _set(self, P, row: dict, **kv) -> dict:
+        if "merge_stage" in kv:
+            kv = {**wait_clock((self.store.track(P.id, row["name"]) or row).get("data") or {},
+                               kv["merge_stage"], self.clock()), **kv}
         return self.store.merge_track_data(P.id, row["name"], **kv)
 
     def _wait(self, P, row: dict, why: str) -> None:

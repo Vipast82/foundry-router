@@ -7774,20 +7774,33 @@ class Coordinator:
         main checkout."""
         if self.tracks.is_track(P):
             return ""
+        from . import automation as A
         try:
-            from . import automation as A
             minutes = float(A.get(P, "landing_drain_minutes") or 0)
         except Exception:                                         # noqa: BLE001
             minutes = 30.0
+        try:
+            window = bool(A.get(P, "merge_window"))
+        except Exception:                                         # noqa: BLE001
+            window = False
+        if window:
+            # NATIVE_OPERATOR_HELPERS 1: lane merges on their own stable clock, bounded
+            got = self._merge_window_hold(P)
+            if got:
+                return got
         if minutes <= 0:
             return ""
         cutoff = self.clock() - minutes * 60
         try:
-            for row in self.store.q("SELECT name, updated_ts, data FROM tracks WHERE "
-                                    "project_id=? AND state='merging'", (P.id,)):
+            rows = [] if window else self.store.q(
+                "SELECT name, updated_ts, data FROM tracks WHERE project_id=? AND "
+                "state='merging'", (P.id,))
+            for row in rows:
                 raw = row.get("data")
                 d = (json.loads(raw) if isinstance(raw, str) and raw else raw) or {}
-                since = float(d.get("merge_wait_since") or row.get("updated_ts") or 0)
+                # merge_window off: timed from the row's last change, as before the stamp
+                # existed (merge_wait_since is read only by _merge_window_hold)
+                since = float(row.get("updated_ts") or 0)
                 if d.get("merge_stage") in (None, "", "wait", "studio_batch") and since and \
                         since < cutoff:
                     return f"track {row['name']}'s merge"
@@ -7801,6 +7814,65 @@ class Coordinator:
                 return f"prep entry {r[0]['id']}"
         except Exception:                                         # noqa: BLE001
             pass
+        return ""
+
+    def _merge_window_hold(self, P: Project) -> str:
+        """[automation] merge_window (NATIVE_OPERATOR_HELPERS 1, what merge_window.py did by
+        pausing FIN-6 between sessions on 2026-11-27/28): a lane merge that has waited in stage
+        `wait` for merge_window_minutes, timed from `merge_wait_since`, makes the main line
+        yield at its next session boundary ('' = nothing to yield to). The hold is bounded:
+        after merge_window_hold_max_minutes with the merge still in `wait` (a slot away, a
+        dirty checkout) the main line goes on, one notice says why, and that lane does not
+        hold again for merge_window_cooldown_minutes. A merge that waits on a conflict
+        decision or a Lead repair cannot use the gap and holds nothing."""
+        from . import automation as A
+        from .tracks.merge import _repair_running
+        now = self.clock()
+
+        def num(key: str, default: float) -> float:
+            try:
+                return max(0.0, float(A.get(P, key)))
+            except Exception:                                     # noqa: BLE001
+                return default
+        wait_s = num("merge_window_minutes", 10) * 60
+        hold_s = num("merge_window_hold_max_minutes", 25) * 60
+        cool_s = num("merge_window_cooldown_minutes", 60) * 60
+        for row in self.store.tracks(P.id):
+            if row["state"] != "merging":
+                continue
+            d = row.get("data") or {}
+            if d.get("merge_stage") not in (None, "", "wait"):
+                continue
+            since = float(d.get("merge_wait_since") or 0)
+            if not since or now - since < wait_s:
+                continue
+            if (d.get("decision") or {}).get("status") == "open" or _repair_running(d):
+                continue
+            expired = float(d.get("merge_hold_expired") or 0)
+            if expired and now - expired < cool_s:
+                continue
+            held = float(d.get("merge_hold_since") or 0)
+            if not held:
+                held = now
+                self.store.merge_track_data(P.id, row["name"], merge_hold_since=now)
+                self.store.event(P.id, "", "track_merge_window_hold", detail={
+                    "track": row["name"], "waited_min": int((now - since) // 60),
+                    "why": str(d.get("merge_wait") or "")[:300]})
+            elif hold_s and now - held >= hold_s:
+                self.store.merge_track_data(P.id, row["name"], merge_hold_since=None,
+                                            merge_hold_expired=now)
+                why = str(d.get("merge_wait") or "no reason recorded")[:300]
+                self.store.event(P.id, "", "operator_notice", detail={
+                    "kind": "merge_window_expired", "alert_class": "watch", "digest": True,
+                    "track": row["name"],
+                    "title": f"lane {row['name']}: merge did not start in its window",
+                    "text": (f"The main line gave lane {row['name']}'s merge "
+                             f"{int(hold_s // 60)} min between sessions, but the merge stayed "
+                             f"in stage wait: {why}. The main line goes on; the lane may hold "
+                             f"it again in {int(cool_s // 60)} min.")[:900]})
+                continue
+            return (f"track {row['name']}'s merge (merge window, "
+                    f"{int((now - held) // 60)}/{int(hold_s // 60)} min)")
         return ""
 
     def _main_sprint_in_flight(self, P: Project, t: dict) -> str:
