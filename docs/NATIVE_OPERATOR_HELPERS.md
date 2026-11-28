@@ -306,9 +306,11 @@ Switch: `[automation] merge_red_repair_slot` = **false**. It only acts when `mer
 on too.
 
 In `_repair_red`, after the reopen loop (`tracks/merge.py:1192`), when the switch is on:
-* Take the reopened sprints (`out`, already in batch/dependency order). Drop any that are
-  workstation-only. A lane with no slot of its own (a studio-less lane) also keeps its repair on
-  the main line, because its Studio gate is the workstation's.
+* Take the reopened sprints (`out`, already in batch/dependency order). If any is
+  workstation-only, the repair stays on the main line. (Implementation note: the design first
+  kept a studio-less lane's repair on the main line too. That was dropped, because the merge
+  Studio batch runs on the workstation for every lane, so a lane's own slot says nothing about
+  where its repair can run.)
 * Find a free slot (`slotfill.free_slots`) and a free agent seat. Run the clash check from
   `slotfill._clash` against open sprints other than these. If no slot is free, a seat is full, or
   a plan clashes, nothing changes from today: the repair stays on the main line, and the reason
