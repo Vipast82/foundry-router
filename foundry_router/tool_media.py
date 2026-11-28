@@ -962,6 +962,33 @@ def refused_before(server: str, tool: str, args):
                          f"same call was refused earlier in this reply.]", err.result)
 
 
+# -- a finished job's report (v0.181.273) ------------------------------------------------------
+
+# Round 16 of the Media_Gen chat test: the chat model said a comic was "drawn at ~44 minutes"
+# (it took 31.5, and the report gives no run time), and on a film with three narrated lines it
+# offered, unasked, a re-render "without spoken lines". A job report that says STATUS: done
+# gets this note, on every path a tool call takes (agent.call_tool_rich).
+_DONE_TIME_NOTE = ("[Foundry: say how long this job took only if the lines above state it; "
+                   "never work it out or guess it.")
+_DONE_LINES_NOTE = (" Never suggest taking out the spoken lines, narration or music it has "
+                    "unless the user asked for that.")
+
+
+def note_done(rich):
+    """Add the finished-job note to a Media_Gen job report (a job_id with STATUS: done);
+    anything else, an error, or a report that has the note already is left as it is."""
+    text = getattr(rich, "text", None)
+    if not isinstance(text, str) or getattr(rich, "is_error", False) or _DONE_TIME_NOTE in text:
+        return rich
+    from .media import _MG_JOB, _MG_STATUS
+    if not _MG_JOB.search(text) or not any(
+            s.lower() == "done" for s in _MG_STATUS.findall(text)):
+        return rich
+    lines = bool(re.search(r"\bspoken line|\bnarrat|\bvoice line", text, re.I))
+    rich.text = f"{text}\n{_DONE_TIME_NOTE}{_DONE_LINES_NOTE if lines else ''}]"
+    return rich
+
+
 def _server_has_tool(svc, server: str, tool: str) -> bool:
     try:
         return any(t.server == server and (t.mcp_tool or t.name) == tool

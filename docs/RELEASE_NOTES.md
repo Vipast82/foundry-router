@@ -1,3 +1,26 @@
+## v0.181.273 - a finished media job: no made-up run time, no unasked offer to take out spoken lines
+
+In round 16 of the Media_Gen chat test the chat model reported a fox comic as "drawn at ~44 minutes". The job took
+31.5 minutes, and media_check_job's report gives no run time, so the 44 was made up. On a film with three narrated lines,
+its done reply said "I didn't ask for narration" and offered a re-render "without spoken lines". The user had asked for
+neither.
+
+- **A Media_Gen job report that says STATUS: done** (a `job_id` with `STATUS: done`, from media_check_job or from a
+  create tool the router waited for) gets a note:
+  - say how long the job took only if the report states it; never work it out or guess it;
+  - when the report mentions spoken lines, narration or voice lines, never suggest taking out the spoken lines,
+    narration or music unless the user asked for that.
+- **The note is added in `agent.call_tool_rich`**, so it is on every path a tool call takes:
+  - the chat paths with media handling;
+  - the plain call;
+  - the tool finder;
+  - the MCP aggregator.
+
+  It is added once, even through the finder.
+- **Queued, running, failed and error reports get no note.**
+
+5 tests.
+
 ## v0.181.272 - create_short_film: no "wordless" in a talking film
 
 In round 14 of the Media_Gen chat test the chat model sent create_short_film the tone "warm and whimsical, wordless,
