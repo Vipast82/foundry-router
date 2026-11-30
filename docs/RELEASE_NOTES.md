@@ -1,3 +1,15 @@
+## v0.181.275 - Studio gate: the sprint's plan glob wins over the regression-frame skip
+
+v0.181.274 kept the "another sprint's frame" NOTE first, and that was wrong for FIN-6s2: it re-shoots VIS-2a's frames by
+running VIS-2a's own suite (`VIS_2a`), so the suite name matches the folder and all 38 captures of requests 17 and 18
+were skipped as a regression suite's frame although the plan lists `docs/evidence/VIS-2a/**/*.png` (a coordinator scope
+grant). The VIS-1 frames passed only because their suites are named `VIS_1a_s0` and the like.
+
+- **A frame the sprint's own plan lists by image glob is taken even when the suite is that other sprint's.** A
+  regression suite's frame that the plan does not list is still noted and skipped, as before; every other rule stays.
+
+1 test.
+
 ## v0.181.274 - Studio gate: a capture the sprint's own plan lists by image glob is taken
 
 Sprint FIN-6s2 re-shoots the VIS-1 action-matrix frames, whose paths the test library fixes under

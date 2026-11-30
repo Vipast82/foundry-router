@@ -1610,6 +1610,11 @@ class Gate:
             other = (len(parts) >= 4 and parts[0] == "docs" and parts[1] == "evidence"
                      and ".." not in parts and bool(suite)
                      and norm(parts[2]) == norm(suite) and norm(suite) != norm(self.sprint))
+            # 2026-11-30 FIN-6s2: a sprint that re-shoots another sprint's frames runs that
+            # sprint's suite (VIS_2a) and lists its frames by image glob in its own plan: the
+            # plan wins over the regression skip, else the granted glob is never reached.
+            if other and self._plan_capture_glob(relp, path):
+                other = False
             if other:
                 # 2026-11-02 AS-AI1: a regression suite (AS_P5) staged its own sprint's frame;
                 # the refusal was a FAIL line and turned a gate red whose suites all passed.

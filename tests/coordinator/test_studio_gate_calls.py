@@ -947,6 +947,20 @@ def test_a_capture_the_sprints_plan_lists_by_image_glob_is_taken(tmp_path):
     assert (tmp_path / "docs/evidence/CS/own_1920x1080.png").is_file()
 
 
+def test_a_plan_glob_wins_over_the_other_sprints_regression_skip(tmp_path):
+    """2026-11-30 FIN-6s2: run as VIS-1a's own suite (VIS_1a), the frame was skipped as "another
+    sprint's frame" before the plan glob was looked at; a frame the plan does not list still is."""
+    g, _ = _plan_gate(tmp_path)
+    rel = "docs/evidence/VIS-1a/inv_shop/INV.open__1_before_1920x1080.png"
+    g.capture_ready(f"CAPTURE_READY {rel} runtime=playtest", suite="VIS_1a")
+    assert (tmp_path / rel).is_file(), g.capture_log
+    assert not any("skipped" in ln for ln in g.capture_log), g.capture_log
+    g.capture_log.clear()
+    g.capture_ready("CAPTURE_READY docs/evidence/VIS-1c/a_1920x1080.png runtime=playtest", suite="VIS_1c")
+    assert any("skipped: another sprint's frame" in ln for ln in g.capture_log), g.capture_log
+    assert not (tmp_path / "docs/evidence/VIS-1c/a_1920x1080.png").exists()
+
+
 def test_a_capture_the_plan_does_not_list_is_still_refused(tmp_path):
     g, sized = _plan_gate(tmp_path)
     for bad in ("docs/evidence/VIS-1c/x/a_1920x1080.png",        # not listed
