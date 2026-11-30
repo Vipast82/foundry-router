@@ -260,6 +260,67 @@ def capture_size(relp: str, rest: str = "") -> Optional[tuple]:
     return (w, h) if ok else None
 
 
+def plan_files(plan_text: str) -> list:
+    """The backticked paths of a plan's `## Files this sprint may change` section, parsed as
+    AnimalUprising's tools/guard/done_check.py plan_files does: the bullet's leading run of
+    backticked paths counts, later backticks are prose."""
+    entries, on = [], False
+    for line in (plan_text or "").splitlines():
+        s = line.strip()
+        if re.match(r"^#{2,4}\s+Files this sprint may change", s, re.I):
+            on = True
+            continue
+        if on and s.startswith("#"):
+            break
+        if on:
+            m = re.match(r"^[-*]\s+((?:`[^`]+`\s*(?:,|\+|&|and)?\s*)+)", s)
+            if m:
+                for p in re.findall(r"`([^`]+)`", m.group(1)):
+                    entries.append(p.strip())
+    return entries
+
+
+def glob_regex(pat: str):
+    """A path glob as a regex: `**` any depth (`**/` also none), `*` and `?` within one part."""
+    out, i = [], 0
+    while i < len(pat):
+        if pat.startswith("**/", i):
+            out.append("(?:[^/]+/)*")
+            i += 3
+        elif pat.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif pat[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif pat[i] == "?":
+            out.append("[^/]")
+            i += 1
+        else:
+            out.append(re.escape(pat[i]))
+            i += 1
+    return re.compile("".join(out) + r"\Z")
+
+
+def plan_capture_glob(plan_text: str, relp: str) -> Optional[str]:
+    """2026-11-30 FIN-6s2: the image glob of the sprint's own plan (`## Files this sprint may
+    change`, under docs/evidence/, ending .png/.jpg/.jpeg) that a capture path matches, or
+    None. A sprint that re-shoots another sprint's frames (VIS-1a/b/c, whose paths the test
+    library fixes) lists those folders' images; only those are let through."""
+    parts = relp.split("/")
+    if ".." in parts or "." in parts or not relp.startswith("docs/evidence/") \
+            or not re.search(r"\.(?:png|jpe?g)$", relp, re.I):
+        return None
+    for g in plan_files(plan_text):
+        g = g.replace("\\", "/")
+        if (not g.startswith("docs/evidence/") or ".." in g.split("/")
+                or not re.search(r"\.(?:png|jpe?g)$", g, re.I)):
+            continue
+        if glob_regex(g).match(relp):
+            return g
+    return None
+
+
 def png_size(data: bytes) -> Optional[tuple]:
     if len(data) >= 24 and data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR":
         return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
@@ -1513,6 +1574,21 @@ class Gate:
         if self.lines is not None:
             self.lines.line(text)
 
+    def _plan_capture_glob(self, relp: str, path: str) -> Optional[str]:
+        """The image glob under docs/evidence/ in the sprint's own plan
+        (docs/progress/<sprint>_PLAN.md in the gate's repo) that `relp` matches, if the
+        resolved `path` stays inside the repo's docs/evidence/; else None."""
+        ev = os.path.abspath(os.path.join(self.repo, "docs", "evidence"))
+        if not path.startswith(ev + os.sep):
+            return None
+        try:
+            with open(os.path.join(self.repo, "docs", "progress", f"{self.sprint}_PLAN.md"),
+                      encoding="utf-8", errors="replace") as f:
+                plan = f.read()
+        except OSError:
+            return None
+        return plan_capture_glob(plan, relp)
+
     def capture_ready(self, text: str, suite: str = "") -> None:
         """2026-10-29 AS-P5: a suite CALL that stages a frame prints `CAPTURE_READY <path> ...`
         and expects the host to take it before the next CALL restores the scene; the runner
@@ -1541,10 +1617,15 @@ class Gate:
                 out.append(f"NOTE: CAPTURE {relp} - skipped: another sprint's frame "
                            f"({parts[2]}, staged by its regression suite); not "
                            f"{self.sprint}'s evidence, nothing written")
-            elif not relp.startswith(want) or ".." in parts or not path.startswith(
-                    os.path.abspath(os.path.join(self.repo, *want.rstrip("/").split("/")))):
+            elif not (own := (relp.startswith(want) and ".." not in parts and path.startswith(
+                    os.path.abspath(os.path.join(self.repo, *want.rstrip("/").split("/")))))) \
+                    and not (by_plan := self._plan_capture_glob(relp, path)):
                 out.append(f"FAIL: CAPTURE {relp} - refused: a capture path must be under {want}")
             else:
+                if not own:
+                    # 2026-11-30 FIN-6s2: the sprint's own plan lists this image glob
+                    out.append(f"CAPTURE {relp} allowed by plan glob {by_plan} "
+                               f"(docs/progress/{self.sprint}_PLAN.md)")
                 # 2026-10-31 GF-RT1: phone frames (lunchbox_390x844.png) were taken at the
                 # play viewport (1920x1080) and saved under phone names; the sprint could
                 # never make a valid one (23 attempts). A frame names its size with

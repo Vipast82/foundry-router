@@ -905,6 +905,84 @@ def test_a_regression_suites_own_frame_is_skipped_not_failed(tmp_path):
         g.capture_ready(f"CAPTURE_READY {bad} runtime=playtest", suite=suite)
         assert any(ln.startswith(f"FAIL: CAPTURE {bad}") for ln in g.capture_log), (bad, suite)
 
+_PLAN_6S2 = """# FIN-6s2
+
+## Files this sprint may change
+- `docs/progress/CS_PLAN.md`
+- `docs/evidence/VIS-1a/**/*.png`, `docs/evidence/VIS-1b/**/*.png` (the re-shot frames)
+- `docs/evidence/VIS-9/**` (no image glob)
+- `docs/evidence/VIS-8/**/*.lua`
+- `src/x/**/*.png`
+
+## Acceptance
+- `docs/evidence/VIS-7/**/*.png` (outside the section)
+"""
+
+
+def _plan_gate(tmp_path):
+    g, sized = _capture_gate(tmp_path, lambda s: _png(1920, 1080))
+    (tmp_path / "docs/progress").mkdir(parents=True)
+    (tmp_path / "docs/progress/CS_PLAN.md").write_text(_PLAN_6S2, encoding="utf-8")
+    return g, sized
+
+
+def test_a_capture_the_sprints_plan_lists_by_image_glob_is_taken(tmp_path):
+    """2026-11-30 FIN-6s2: the sprint re-shoots VIS-1a's frames, whose paths the test library
+    fixes under docs/evidence/VIS-1a/; its plan lists docs/evidence/VIS-1a/**/*.png, yet every
+    capture was refused as "not under docs/evidence/FIN-6s2/"."""
+    g, _ = _plan_gate(tmp_path)
+    rel = "docs/evidence/VIS-1a/inv_shop/INV.open__1_before_1920x1080.png"
+    g.capture_ready(f"CAPTURE_READY {rel} runtime=playtest", suite="VIS_1a_s0")
+    assert (tmp_path / rel).is_file(), g.capture_log
+    assert f"CAPTURE {rel} allowed by plan glob docs/evidence/VIS-1a/**/*.png "         "(docs/progress/CS_PLAN.md)" in g.capture_log
+    assert f"PASS: CAPTURE {rel} 1920x1080 written by the runner at CAPTURE_READY" in g.capture_log
+    g.capture_log.clear()                                  # `**` is any depth, none too
+    g.capture_ready("CAPTURE_READY docs/evidence/VIS-1b/a/b/c_1920x1080.png runtime=playtest")
+    g.capture_ready("CAPTURE_READY docs/evidence/VIS-1b/top_1920x1080.png runtime=playtest")
+    assert not any(ln.startswith("FAIL:") for ln in g.capture_log), g.capture_log
+    # the sprint's own folder needs no plan line, as before
+    g.capture_log.clear()
+    g.capture_ready("CAPTURE_READY docs/evidence/CS/own_1920x1080.png runtime=playtest")
+    assert not any("plan glob" in ln for ln in g.capture_log)
+    assert (tmp_path / "docs/evidence/CS/own_1920x1080.png").is_file()
+
+
+def test_a_capture_the_plan_does_not_list_is_still_refused(tmp_path):
+    g, sized = _plan_gate(tmp_path)
+    for bad in ("docs/evidence/VIS-1c/x/a_1920x1080.png",        # not listed
+                "docs/evidence/VIS-7/a_1920x1080.png",           # listed outside the section
+                "docs/evidence/VIS-1a/a_1920x1080.jpg",          # listed glob is .png only
+                "src/x/a.png"):                                  # listed, not under docs/evidence/
+        g.capture_log.clear()
+        g.capture_ready(f"CAPTURE_READY {bad} runtime=playtest", suite="VIS_1c_s0")
+        assert any(ln.startswith(f"FAIL: CAPTURE {bad} - refused") for ln in g.capture_log), bad
+        assert not (tmp_path / bad).exists()
+    assert not sized
+
+
+def test_a_plan_glob_never_lets_dotdot_out(tmp_path):
+    g, _ = _plan_gate(tmp_path)
+    for bad in ("docs/evidence/VIS-1a/../../../src/a.png",
+                "docs/evidence/VIS-1a/../VIS-1c/a.png",
+                "docs/evidence/VIS-1a/x/../../../../outside.png"):
+        g.capture_log.clear()
+        g.capture_ready(f"CAPTURE_READY {bad} runtime=playtest")
+        assert any(ln.startswith(f"FAIL: CAPTURE {bad} - refused") for ln in g.capture_log), bad
+    assert not (tmp_path / "src").exists() and not (tmp_path.parent / "outside.png").exists()
+
+
+def test_a_listed_glob_that_is_not_an_image_glob_lets_nothing_in(tmp_path):
+    from foundry_coordinator.projects.animaluprising.studio_gate import plan_capture_glob
+    g, _ = _plan_gate(tmp_path)
+    for bad in ("docs/evidence/VIS-9/a_1920x1080.png",            # `docs/evidence/VIS-9/**`
+                "docs/evidence/VIS-8/a.png"):                    # `.../**/*.lua`
+        g.capture_log.clear()
+        g.capture_ready(f"CAPTURE_READY {bad} runtime=playtest")
+        assert any(ln.startswith(f"FAIL: CAPTURE {bad} - refused") for ln in g.capture_log), bad
+    assert plan_capture_glob(_PLAN_6S2, "docs/evidence/VIS-9/a.png") is None
+    assert plan_capture_glob(_PLAN_6S2, "docs/evidence/VIS-1a/q/a.png") ==         "docs/evidence/VIS-1a/**/*.png"
+
+
 def test_a_red_run_on_code_the_sprints_base_never_had_is_not_a_baseline(tmp_path, monkeypatch):
     """2026-10-31 MV2-V1: MV2-11's UseV2-on run was red on S15/UI_02a..05a/UI_POLISH1, MV2-11
     reverted the flip, and MV2-V1 flipped it again: those reds were MV2-V1's own change, yet

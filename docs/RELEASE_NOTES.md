@@ -1,3 +1,21 @@
+## v0.181.274 - Studio gate: a capture the sprint's own plan lists by image glob is taken
+
+Sprint FIN-6s2 re-shoots the VIS-1 action-matrix frames, whose paths the test library fixes under
+`docs/evidence/VIS-1a|VIS-1b|VIS-1c/<group>/...`, and its plan lists `docs/evidence/VIS-1a/**/*.png` and the like. The
+runner took a frame only under `docs/evidence/<sprint>/`, so every capture was refused ("a capture path must be under
+docs/evidence/FIN-6s2/"). Victor approved the change on 2026-11-30.
+
+- **A CAPTURE_READY path is also taken when it matches an image glob** (`.png`, `.jpg`, `.jpeg`) under `docs/evidence/`
+  that the sprint's own plan (`docs/progress/<sprint>_PLAN.md` in the gate's repo) lists in
+  `## Files this sprint may change`. The plan's paths are read the way AnimalUprising's `tools/guard/done_check.py
+  plan_files` reads them; `**` matches any depth. The lines file says which rule let it through:
+  `CAPTURE <path> allowed by plan glob <glob> (docs/progress/<sprint>_PLAN.md)`.
+- **Every other rule stays:** no `..`, the resolved path inside the repo's `docs/evidence/`, image files only, the
+  "another sprint's frame" NOTE for a regression suite's own frame (checked first, as before), and the old refusal for
+  anything else, including a listed glob that is not an image glob.
+
+4 tests.
+
 ## v0.181.273 - a finished media job: no made-up run time, no unasked offer to take out spoken lines
 
 In round 16 of the Media_Gen chat test the chat model reported a fox comic as "drawn at ~44 minutes". The job took
