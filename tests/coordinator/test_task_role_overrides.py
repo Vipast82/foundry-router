@@ -121,3 +121,31 @@ def test_binding_failure_never_sends_resumed_turn(tmp_path):
         c.resume("game", "UI-01")
     assert len(client.sessions[sid]["prompts"]) == before
     assert c.store.task("game", "UI-01")["state"] == S.PAUSED
+
+
+def test_resume_lands_when_the_agent_server_refuses_this_process(tmp_path):
+    """2026-12-01: an operator CLI without the agent server's credentials got HTTP 401 on
+    the session lookup and the resume failed, leaving the task PAUSED; it now counts the
+    session as gone, so the task goes back to work and the coordinator starts a fresh one."""
+    from foundry_coordinator.adapters.oc1 import AgentServerError
+    root, _ = make_repo(tmp_path, "game", [TASK])
+    prof = write_profile(tmp_path, "game", root)
+
+    class Hang(ScriptedClient):
+        refuse = False
+
+        def state(self, sid, *, directory, since_ts):
+            if self.refuse:
+                raise AgentServerError(f"GET /session/{sid}: HTTP 401 b''")
+            return SessionState(status="busy")
+
+    client = Hang(lambda ctx: {})
+    c = coordinator(tmp_path, [prof], {"game": client}, foundry={"game": FakeFoundry()})
+    c.approve("game", "UI-01", [], "Victor")
+    assert run_until(c, lambda: c.store.task("game", "UI-01")["state"] == S.IMPLEMENTING)
+    c.pause("game", "UI-01", "operator hold")
+    client.refuse = True
+    c.resume("game", "UI-01")
+    assert c.store.task("game", "UI-01")["state"] == S.CHANGES_REQUIRED
+    assert any(e["kind"] == "resume_session_unreachable" and e["task_id"] == "UI-01"
+               for e in c.store.events("game", 200))

@@ -1,3 +1,15 @@
+## v0.181.276 - a resume lands when this process cannot reach the agent server
+
+The operator's `resume` from a shell without the agent server's credentials failed with `GET /session/<id>: HTTP 401`
+on the session lookup, so a task paused for a merge window stayed PAUSED until the self-repair sweep resumed it, and
+that sweep has a daily cap per task (PT-4 hit it on 2026-11-30 and held the main checkout for hours).
+
+- **An unreachable agent server counts as a gone session in `resume`:** the task goes back to work (CHANGES_REQUIRED, or
+  CLOSING for a closeout) and the running coordinator starts a fresh session from the recorded state, as it already did
+  for a missing session. The event `resume_session_unreachable` records the error.
+
+1 test.
+
 ## v0.181.275 - Studio gate: the sprint's plan glob wins over the regression-frame skip
 
 v0.181.274 kept the "another sprint's frame" NOTE first, and that was wrong for FIN-6s2: it re-shoots VIS-2a's frames by

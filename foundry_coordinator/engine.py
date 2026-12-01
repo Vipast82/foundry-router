@@ -34,6 +34,7 @@ from .adapters.clientset import worker_client_of
 from .adapters.base import (FAIL, PASS, UNKNOWN, SessionState, VerificationResult,
                             blocker_kind)
 from .adapters.foundry import FoundryDenied, FoundryError
+from .adapters.oc1 import AgentServerError
 from .adapters.git import GitError
 from .adapters.project import AdapterError, failed_findings
 from .profile import matches_any
@@ -4159,9 +4160,17 @@ class Coordinator:
         if target in (S.IMPLEMENTING, S.CLOSING) and action == "continue" and sid:
             # Continue the same session (its context holds the work so far),
             # unless it is gone: then a fresh session starts from the recorded state.
-            if P.client.state(sid, directory=P.profile.workspace,
-                              since_ts=0).status == "missing" or \
-                    self._acquire(P, t, self._session_locks(P, t), writer=True):
+            # 2026-12-01: an agent server this process cannot reach (an operator CLI
+            # without the server's credentials: HTTP 401) counts as a gone session, so
+            # the resume still lands and the running coordinator starts the fresh one.
+            try:
+                gone = P.client.state(sid, directory=P.profile.workspace,
+                                      since_ts=0).status == "missing"
+            except AgentServerError as e:
+                self.store.event(project_id, task_id, "resume_session_unreachable",
+                                 session_id=sid, detail={"error": str(e)[:300]})
+                gone = True
+            if gone or self._acquire(P, t, self._session_locks(P, t), writer=True):
                 target = S.CHANGES_REQUIRED if target == S.IMPLEMENTING else S.CLOSING
                 self._notes_undeliverable(project_id, task_id, sid)
                 data["findings"] = data.get("findings") or ["continue the interrupted work"]
