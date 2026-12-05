@@ -145,8 +145,9 @@ def test_the_container_has_an_archive_mount():
 class FakeSmb:
     """smbclient's calls, on a local folder: \\\\server\\share\\... -> <root>/share/..."""
 
-    def __init__(self, root, deny=False):
+    def __init__(self, root, deny=False, samba=False):
         self.root, self.deny, self.sessions = root, deny, []
+        self.samba = samba          # Samba on a POSIX dataset: no replacing an existing file
 
     def _local(self, p):
         parts = [x for x in p.strip("\\").split("\\") if x]
@@ -168,9 +169,14 @@ class FakeSmb:
 
     def replace(self, a, b):
         import os as _os
+        if self.samba and self._local(b).exists():
+            raise OSError("[Error 0] [NtStatus 0xc0000022] Unknown NtStatus error returned "
+                          "'STATUS_ACCESS_DENIED': '" + b + "'")
         _os.replace(self._local(a), self._local(b))
 
     def remove(self, p):
+        if getattr(self, "deny_remove", False):
+            raise OSError("[NtStatus 0xc0000022] STATUS_ACCESS_DENIED: '" + p + "'")
         self._local(p).unlink()
 
     def stat(self, p):
@@ -261,3 +267,29 @@ def test_smb_settings_route_and_page():
     import smbclient                                                 # the library is installed
     assert hasattr(smbclient, "register_session") and hasattr(smbclient, "stat_volume")
 
+
+
+def test_a_samba_share_that_refuses_replacing_a_file_still_gets_the_new_copy(tmp_path, monkeypatch):
+    """v0.181.280: TrueNAS Samba on a POSIX dataset refused renaming the finished .part over
+    the old copy (STATUS_ACCESS_DENIED), so the archive stayed at 2026-11-16 for weeks."""
+    svc, cfg, fake = _smb_svc(tmp_path, monkeypatch)
+    _fill(svc, tmp_path)
+    assert ta.run(svc)["ok"]
+    fake.samba = True
+    base = tmp_path / "nas" / "finetuning" / "foundry" / "archive"
+    body = json.dumps({"request": {"messages": [{"role": "user", "content": "y" * 900}]}})
+    svc.capture.store.insert({"record_uid": "u-new", "ts": time.time(), "kind": "backend_call",
+                              "project_id": "p", "body": body, "bytes": len(body), "truncated": 0,
+                              "redaction": "{}", "purpose": "agent_turn"})
+    ds = tmp_path / "data" / "training" / "datasets" / "p" / "all-sessions" / "train.jsonl"
+    ds.write_text('{"messages": []}\n{"messages": [{"role": "user", "content": "new"}]}\n')
+    out = ta.run(svc)
+    assert out["ok"], out["errors"]
+    assert not list(base.rglob("*.part"))                 # every copy renamed into place
+    copy = sqlite3.connect(base / "capture" / "capture.sqlite")
+    assert copy.execute("SELECT COUNT(*) FROM capture_records").fetchone()[0] == 6   # the new copy
+    copy.close()
+    assert (base / "datasets" / "p" / "all-sessions" / "train.jsonl").read_text() == ds.read_text()
+    fake.samba, fake.deny_remove = True, True             # a real denial is still reported
+    ds.write_text("changed again\n")
+    assert ta.run(svc)["ok"] is False

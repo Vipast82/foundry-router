@@ -113,6 +113,12 @@ class Folder:
             pass
 
 
+def _denied(e: BaseException) -> bool:
+    """An SMB access-denied answer (smbprotocol's SMBOSError carries NtStatus 0xc0000022)."""
+    text = f"{type(e).__name__} {e}".lower()
+    return isinstance(e, PermissionError) or "access_denied" in text or "0xc0000022" in text
+
+
 class Smb:
     """An SMB share reached with smbprotocol's `smbclient` (pure Python: no mount,
     no kernel support, no privileges)."""
@@ -182,7 +188,18 @@ class Smb:
                     break
                 dst.write(b)
                 n += len(b)
-        c.replace(part, target)
+        try:
+            c.replace(part, target)
+        except Exception as e:                                    # noqa: BLE001
+            if not _denied(e):
+                raise
+            # v0.181.280: Samba on a POSIX dataset (TrueNAS) maps an rw- file to read and
+            # write but not "delete", and replacing an existing file needs delete on it, so
+            # every copy after the first was refused (STATUS_ACCESS_DENIED; the archive had
+            # been stuck since 2026-11-16). Deleting it is allowed by write access on the
+            # folder, so the old copy goes first and the finished .part is renamed into place.
+            c.remove(target)
+            c.replace(part, target)
         return n
 
     def write_text(self, rel: str, text: str) -> None:

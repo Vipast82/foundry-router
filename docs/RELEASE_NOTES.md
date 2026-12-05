@@ -1,3 +1,22 @@
+## v0.181.280 - the training archive copies to TrueNAS again
+
+The training archive to `\\192.168.0.206\finetuning-data\router` had failed every run since
+2026-11-16. The capture store, the prepared store and the datasets all stopped with
+`STATUS_ACCESS_DENIED`, while "Test connection" kept saying the connection worked.
+
+- **Cause.** Samba on a POSIX dataset (TrueNAS) turns an `rw-` file into read and write
+  rights, but not "delete". Replacing an existing file needs delete rights on it. So the
+  first copy of each file worked, and every later rename of the finished `.part` over the
+  old copy was refused. Checked on TrueNAS:
+  - the files and folders all belong to `foundry` (the router's SMB user);
+  - the finished `.part` files from 2026-12-04 were still there;
+  - no client had the old files open.
+- **Fix.** When the replace is refused, the old copy is deleted (Samba allows this with
+  write access on the folder), and the `.part` is renamed into place. Any other refusal is
+  still reported as before. No TrueNAS change is needed.
+
+1 test.
+
 ## v0.181.279 - what the compatibility sweep had left
 
 - **Speech-to-text:** `/v1/audio/transcriptions` runs on Media_Gen. The recording is uploaded
