@@ -220,6 +220,12 @@ class AgentBrainConfig(BaseModel):
     # v0.181.158: helpers the main model asks for in one turn run at the same
     # time. Off = one after another.
     helpers_parallel: bool = True
+    # Models (a part of the model id, any case) whose thinking is turned off on a turn
+    # that offers tools: Qwen3.5 on llama.cpp can write its tool call inside the
+    # thinking block, where it never runs (llama.cpp issue 20837). Turns without tools
+    # keep the model's thinking. Note a thinking change between turns re-reads the
+    # prompt on llama.cpp, so list only models that need it.
+    no_think_with_tools: list[str] = Field(default_factory=lambda: ["qwen3.5"])
     # Input-side twin of tool_result_limit_chars: caps what the brain sees of
     # a large pasted user message (file/code) before its FIRST routing
     # decision — otherwise a 23k-char paste blows the brain's context before

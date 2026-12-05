@@ -1240,6 +1240,25 @@ class AgentRunner:
             btype = ""
         return thinking.think_value(eff, model_id, meta.get("capabilities"), btype)
 
+    def _think_with_tools(self, model_id: str, offer) -> Any:
+        """_think_for, but off on a turn that offers tools for a model listed in
+        agent_brain.no_think_with_tools (Qwen3.5 on llama.cpp writes tool calls inside
+        its thinking block, where they never run; llama.cpp issue 20837)."""
+        think = self._think_for(model_id)
+        if not offer:
+            return think
+        pats = [str(p).strip().lower() for p in
+                (getattr(self.brain.cfg, "no_think_with_tools", None) or []) if str(p).strip()]
+        if not any(p in (model_id or "").lower() for p in pats):
+            return think
+        from .. import thinking
+        meta = self.model_registry.get(model_id) or {}
+        try:
+            btype = (self.pool.backend_info(model_id) or {}).get("type", "") if self.pool else ""
+        except Exception:                                        # noqa: BLE001
+            btype = ""
+        return thinking.think_value("off", model_id, meta.get("capabilities"), btype)
+
     async def _dispatch_worker(self, model_id: str, prompt: str,
                                max_tokens: Optional[int] = None,
                                images: Optional[list] = None,
@@ -2233,11 +2252,11 @@ class AgentRunner:
                         hb = min(hb, tick) if hb else tick
                     src = (self.pool.chat_stream(
                         worker, messages, tools=offer, options=wt_options,
-                        think=self._think_for(worker),
+                        think=self._think_with_tools(worker, offer),
                         max_tokens=self.brain.cfg.worker_max_tokens) if stream_answer
                         else self.pool.chat_stream(
                             worker, messages, tools=offer, options=wt_options,
-                            think=self._think_for(worker)))
+                            think=self._think_with_tools(worker, offer)))
                     async for kind, chunk in keepalive.stream_with_heartbeat(
                             src, hb, t_hb, progress=prog if tick else None):
                         if kind == "beat" and tick:
@@ -2275,7 +2294,7 @@ class AgentRunner:
                 task = asyncio.create_task(self.pool.chat(
                     worker, messages, tools=offer, options=wt_options,
                     max_tokens=self.brain.cfg.worker_max_tokens,
-                    think=self._think_for(worker)))
+                    think=self._think_with_tools(worker, offer)))
                 async for hb in self._heartbeat_events(task, f"{worker} (tool step {step}/{cap})"):
                     yield hb
                 try:

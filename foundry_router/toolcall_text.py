@@ -25,7 +25,9 @@ The model also misspells the opening tags now and then (v0.181.261): on 2026-11-
 Media_Gen chat test got `<function(foundry_call_tool>` and the call went to the user as
 text. `<function(NAME>`, `<function(NAME)>`, `<function: NAME>` and `<function NAME>`
 (and the same for `<parameter`) are read as `<function=NAME>`; the space form only
-inside a <tool_call> block, since on its own it is too close to ordinary prose.
+inside a <tool_call> block, since on its own it is too close to ordinary prose. Outside a
+block (Media_Gen 5.29 router prompt, item 7) a bare `<function NAME>` is read only when NAME
+is exactly one of the offered tools and a `<parameter` tag follows it.
 
 It is strict about what counts: tools must have been offered in the request, every
 block must parse, and every name must be one of the offered tools. Otherwise the
@@ -41,7 +43,7 @@ import json
 import re
 from typing import Any, Optional
 
-MARKERS = ("<tool_call>", "<function=", "<function(")
+MARKERS = ("<tool_call>", "<function=", "<function(", "<function ")
 _BLOCK = re.compile(r"<tool_call>(.*?)(?:</tool_call>|(?=<tool_call>)|\Z)", re.S)
 _BARE = re.compile(r"<function=[^>\s]+\s*>.*?(?:</function>|(?=<function=)|\Z)", re.S)
 _FUNC = re.compile(r"<function=([^>\s]+)\s*>", re.S)
@@ -50,15 +52,36 @@ _JUNK = re.compile(r"</?(?:parameter|function|tool_call)[^>]*>")
 # misspelt opening tags (v0.181.261): "(" or ":" instead of "=", or a space
 _TAG_PAREN = re.compile(r"<(function|parameter)\s*(?:\(|:)\s*([A-Za-z0-9_.\-]+)\s*\)?\s*>")
 _TAG_SPACE = re.compile(r"<(function|parameter)\s+([A-Za-z0-9_.\-]+)\s*>")
+# a bare space-form function tag outside a <tool_call> block, with a parameter tag after it
+_BARE_SPACE = re.compile(r"<function\s+([A-Za-z0-9_.\-]+)\s*>(?=\s*<parameter[\s=(:])")
+_PARAM_SPACE = re.compile(r"<parameter\s+([A-Za-z0-9_.\-]+)\s*>")
 
 
-def _norm(text: str) -> str:
+def _bare_space(text: str, names) -> str:
+    """`<function NAME>` outside <tool_call> as `<function=NAME>`, only for an exact
+    offered name with a parameter tag after it; that text's `<parameter KEY>` tags too."""
+    if not names or "<function " not in text or "<tool_call>" in text:
+        return text
+    hit = []
+
+    def fix(m: re.Match) -> str:
+        if m.group(1) in names:
+            hit.append(m.group(1))
+            return f"<function={m.group(1)}>"
+        return m.group(0)
+    text = _BARE_SPACE.sub(fix, text)
+    return _PARAM_SPACE.sub(r"<parameter=\1>", text) if hit else text
+
+
+def _norm(text: str, names=None) -> str:
     """The text with misspelt opening tags written the standard way, `<function=NAME>`
-    and `<parameter=KEY>`. "(" and ":" forms everywhere; the space form only inside
-    <tool_call> blocks."""
+    and `<parameter=KEY>`. "(" and ":" forms everywhere; the space form inside
+    <tool_call> blocks, and outside them only for an offered tool's exact name
+    (`names`) followed by a parameter tag."""
     if not text or ("<function" not in text and "<parameter" not in text):
         return text
     text = _TAG_PAREN.sub(r"<\1=\2>", text)
+    text = _bare_space(text, names)
     if "<tool_call>" in text:
         def _inner(m: re.Match) -> str:
             a, b = m.start(1) - m.start(0), m.end(1) - m.start(0)
@@ -177,8 +200,8 @@ def why_unread(content: str, tools: Optional[list]) -> str:
                 "resolved - the model called a tool it was not given")
     if not has_marker(content):
         return "no <tool_call> or <function= marker"
-    content = _norm(content)
     schemas = _schemas(tools)
+    content = _norm(content, set(schemas))
     if not schemas:
         return f"{len(tools)} tool(s) offered but none had a usable name"
     wrapped = "<tool_call>" in content
@@ -227,7 +250,7 @@ def extract(content: str, tools: Optional[list]) -> tuple[list, str]:
     schemas = _schemas(tools)
     if not schemas:
         return [], content
-    text = _norm(content)
+    text = _norm(content, set(schemas))
     wrapped = "<tool_call>" in text
     bodies = _BLOCK.findall(text) if wrapped else _BARE.findall(text)
     calls = [_one(b, schemas) for b in bodies]

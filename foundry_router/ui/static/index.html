@@ -6461,7 +6461,9 @@ async function tabBackends() {
         <label title="Main-model personas: while the model shows nothing (it is reading the prompt or writing a tool call), a status line goes to the chat this often, saying what it is doing. 0 = only the ordinary keep-alive lines.">status line while silent, every (s)</label>
         <input id="brain-mps" type="number" min="0" max="120" step="1" size="4">
         <label title="Main-model personas: when the model asks several helpers in one turn, they run at the same time. Off = one after another.">ask helpers at the same time</label>
-        <input type="checkbox" id="brain-hpar"></div>
+        <input type="checkbox" id="brain-hpar">
+        <label title="Models (part of the model id, comma-separated) whose thinking is off on turns that offer tools. Qwen3.5 on llama.cpp can write its tool call inside the thinking block, where it never runs. Turns without tools keep thinking. A thinking change between turns makes llama.cpp read the prompt again, so list only models that need it.">no thinking with tools for</label>
+        <input id="brain-ntwt" size="24"></div>
       <div class="row tight">
         <label title="Backend read timeout (seconds): the MAX gap Foundry waits for the next streamed token from a backend (Ollama/Claude) before failing with ReadTimeout. Too low + heavy prompt-eval or reasoning = dropped streams. Old installs default to 300; try 1800. Baked into the HTTP client at startup, so a change needs a Restart (button below the aggregator).">backend read timeout (s)</label>
         <input id="brain-rto" type="number" min="30" step="60" style="width:90px">
@@ -6589,6 +6591,7 @@ async function tabBackends() {
   $("#brain-swr").checked = !!cfg.agent_brain.stream_worker_reasoning;
   $("#brain-sa").checked = cfg.agent_brain.stream_answers !== false;
   $("#brain-mps").value = cfg.agent_brain.main_progress_seconds ?? 3;
+  $("#brain-ntwt").value = (cfg.agent_brain.no_think_with_tools || []).join(", ");
   $("#brain-hpar").checked = cfg.agent_brain.helpers_parallel !== false;
   { const cc = cfg.code_checks || {};
     $("#cc-on").checked = !!cc.enabled;
@@ -6848,6 +6851,7 @@ async function tabBackends() {
       stream_answers: $("#brain-sa").checked,
       main_progress_seconds: Math.max(0, +$("#brain-mps").value || 0),
       helpers_parallel: $("#brain-hpar").checked,
+      no_think_with_tools: $("#brain-ntwt").value.split(",").map(s => s.trim()).filter(Boolean),
       reasoning_effort: $("#brain-re").value.trim() || null,
       sampling_defaults: JSON.parse($("#brain-samp").value || "{}")}}));
   $("#cc-save").onclick = async () => {
