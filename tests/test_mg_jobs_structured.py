@@ -90,7 +90,10 @@ def test_a_structured_job_reply_is_waited_for_and_shown(svc, client, monkeypatch
         restore()
     assert calls == ["generate_image", "media_check_job", "media_check_job"]
     assert any("running 50%" in s for s in said)
-    assert len(sink) == 1 and sink[0].kind == "image" and fetched == [url]
+    # the picture is fetched and shown; the .json (application/json) is a download link
+    assert sink[0].kind == "image" and fetched == [url]
+    assert [(type(i).__name__, i.url) for i in sink[1:]] == [
+        ("FileLink", f"{MG}/personal/image/fox_0123.json")]
     assert res.structured == {"jobs": [mg_jobs.structured_jobs(_r("", DONE_STRUCT))[0]]}
 
 
@@ -121,3 +124,32 @@ def test_the_speech_job_takes_its_file_from_the_structured_content():
         return None
     url = asyncio.run(audio_api.run_job(svc, "Media_Gen", {"text": "hi"}, "mp3", sleep=no_sleep))
     assert url == f"{MG}/personal/speech/hi.mp3"
+
+
+def test_build_vehicle_files_are_download_links_and_never_fetched(svc, client):
+    """Item 8: .lua, .json and .fbx results reach the user as download links, never
+    fetched; the .glb is stored and gets its download link and 3D view."""
+    base = f"{MG}/game/vehicles/car_7"
+    files = [{"key": "glb", "url": f"{base}.glb", "mime": "model/gltf-binary"},
+             {"key": "fbx", "url": f"{base}.fbx", "mime": "application/octet-stream"},
+             {"key": "lua", "url": f"{base}.lua", "mime": "text/x-lua"},
+             {"key": "vehicle_json", "url": f"{base}_vehicle.json", "mime": "application/json"},
+             {"key": "preview_png", "url": f"{base}_preview.png", "mime": "image/png"}]
+    res = _r(f"job_id: {JID}\nSTATUS: done\ntool: build_vehicle",
+             {"job_id": JID, "status": "done", "tool": "build_vehicle", "files": files})
+    restore, fetched = _fetching(svc, {f"{base}.glb": b"glTF" + b"\0" * 60,
+                                       f"{base}_preview.png": png(tag=b"car")})
+    try:
+        cap = run(client, tool_media.store_result, svc, "tts", "build_vehicle", {}, res)
+    finally:
+        restore()
+    # the GLB is the main file; preview_png is a labelled side file and stays a link (as before)
+    assert fetched == [f"{base}.glb"]
+    assert [i.kind for i in cap.items] == ["model"]
+    assert [(l.label, l.url) for l in cap.links if isinstance(l, tool_media.FileLink)] == [
+        ("build_vehicle fbx", f"{base}.fbx"), ("build_vehicle lua", f"{base}.lua"),
+        ("build_vehicle vehicle_json", f"{base}_vehicle.json")]
+    md = tool_media.render(svc, cap.items + cap.links)
+    assert f"📎 [build_vehicle lua]({base}.lua)" in md and "🧊" in md
+    note = tool_media.model_note(cap.items, cap.notes, cap.links)
+    assert "3 download link(s)" in note

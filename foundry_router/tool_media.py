@@ -146,6 +146,20 @@ class LinkOnly:
 
 
 @dataclass
+class FileLink:
+    """A result file that is not a picture, sound, video or GLB (build_vehicle's .lua
+    script and vehicle .json, an .fbx from rig_3d_model / convert_3d_model): shown under
+    the reply as a download link to the tool server's own file, never fetched into
+    Foundry or the model's context."""
+    url: str
+    label: str
+
+
+# files given to the user as download links (by extension, or by a structured mime)
+DOWNLOAD_EXT = {"lua", "luau", "json", "fbx", "obj", "usdz", "zip", "rbxm"}
+
+
+@dataclass
 class PendingJob:
     """A long-running tool job still working when the reply went out."""
     job_id: str
@@ -294,6 +308,11 @@ def render(svc, sink: list) -> str:
                 continue
             seen.add(("link", it.url))
             lines.append(f"🧊 [{_md(it.label)} (large file, opens on your network)]({it.url})")
+        elif isinstance(it, FileLink):
+            if ("file", it.url) in seen:
+                continue
+            seen.add(("file", it.url))
+            lines.append(f"📎 [{_md(it.label)}]({it.url}) (download, opens on your network)")
         elif isinstance(it, PendingJob):
             if ("job", it.job_id) in seen:
                 continue
@@ -331,14 +350,17 @@ def model_note(items: list, notes: list, links: Optional[list] = None) -> str:
         n_vid = sum(1 for i in items if i.kind == "video")
         n_mod = sum(1 for i in items if i.kind == "model")
         n_aud = len(items) - n_img - n_vid - n_mod
-        n_lnk = len(links or [])
+        n_file = sum(1 for x in (links or []) if isinstance(x, FileLink))
+        n_lnk = len(links or []) - n_file
         what = ", ".join(p for p in (f"{n_img} image(s)" if n_img else "",
                                      f"{n_vid} video(s)" if n_vid else "",
                                      f"{n_mod} 3D model(s) (a download link and a 3D view)"
                                      if n_mod else "",
                                      f"{n_aud} audio file(s)" if n_aud else "",
                                      f"{n_lnk} link(s) to a detailed mesh (large, link only)"
-                                     if n_lnk else "") if p)
+                                     if n_lnk else "",
+                                     f"{n_file} download link(s) (script, data or model files)"
+                                     if n_file else "") if p)
         out.append(f"[Foundry: {what} from this tool are shown to the user automatically "
                    f"under your reply. Don't repeat or invent links to them; just say what "
                    f"you made.]")
@@ -602,6 +624,15 @@ async def _collect(svc, server: str, tool: str, rich,
         joined = "\n".join(texts)
         labels = url_labels(texts)
         links = [LinkOnly(u, f"{tool} {lab}") for u, lab in detail_links(texts, hosts)]
+        # script, data and model files (build_vehicle's .lua and .json, an .fbx): a download
+        # link under the reply to the server's own file, never fetched
+        for u in dict.fromkeys(x.rstrip(".,;:!?") for x in _URL_RE.findall(joined)):
+            if (urlsplit(u).hostname or "").lower() not in hosts:
+                continue
+            name = urlsplit(u).path.rsplit("/", 1)[-1]
+            ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+            if ext in DOWNLOAD_EXT and not _shown_type(mimes.get(u)):
+                links.append(FileLink(u, f"{tool} {labels.get(u) or ext}"))
         for u in pick_urls(texts, hosts, mimes)[:_MAX_URLS]:
             raw, why = await _fetch(svc, u, cap)
             if raw is None and why == _NO_STORE:

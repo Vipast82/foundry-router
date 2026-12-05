@@ -8714,7 +8714,7 @@ async function tabMCP() {
       <label title="Base seconds to wait between 429 retries; escalates each attempt (attempt×base). Default 30.">429 backoff (s)</label>
       <input id="mcp-backoff" type="number" step="1" size="5" value="30"></div>
       <div class="row">
-      <label title="Auth token stored in the DB (NOT config.yaml — stored in plaintext, same as config). Sent as 'Authorization: Bearer <token>' by default, or as the raw value of the header you name. Leave blank when editing a server to keep its existing token.">auth token</label>
+      <label title="Auth token stored in the DB (NOT config.yaml — stored in plaintext, same as config). Sent as 'Authorization: Bearer <token>' by default, or as the raw value of the header you name. Leave blank when editing a server to keep its existing token. Media_Gen 5.29: when its MCP_TOKEN is set, put the same token here (header Authorization); its ALLOWED_HOSTS should list the host name this router uses for it (with * its Host and Origin checks are off).">auth token</label>
       <input id="mcp-token" type="password" size="38" placeholder="secret — saved to DB, leave blank to keep">
       <label title="Header the token is sent in. 'Authorization' (default) sends 'Bearer <token>'; any other name (e.g. x-api-key) sends the raw token.">header</label>
       <input id="mcp-hdr" size="16" value="Authorization"></div>
