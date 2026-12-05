@@ -129,7 +129,7 @@ async def test_call_tool_rich_routes_finder_calls_through_the_persona_gate(tmp_p
 
 def test_persona_rules_accept_the_mode_and_every_server():
     from foundry_router import persona_rules as PR
-    assert PR.ENUMS["mcp_tool_mode"] == (None, "finder")
+    assert PR.ENUMS["mcp_tool_mode"] == (None, "finder", "core")   # core: Media_Gen 5.29 item 6
     assert PR.ALIASES["mcp_tool_mode"]["full"] is None
 
 

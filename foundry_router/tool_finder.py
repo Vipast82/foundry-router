@@ -27,7 +27,15 @@ from typing import Awaitable, Callable, Optional
 FINDER_SERVER = "foundry-finder"          # pseudo MCP server, never synced
 FIND_TOOL = "foundry_find_tools"
 CALL_TOOL = "foundry_call_tool"
-MODES = ("full", "finder")
+MODES = ("full", "finder", "core")
+# mcp_tool_mode "core" (Media_Gen 5.29 router prompt, item 6): the Media_Gen tools a small
+# model is given up front, at most 15 (tool choice gets worse as the list grows). A server
+# counts as Media_Gen when it has media_status. media.core_tools overrides this list.
+CORE_TOOLS = ("generate_image", "edit_image", "generate_music", "generate_speech",
+              "generate_sfx", "generate_video", "generate_3d_model",
+              "preview_3d_model", "rig_3d_model", "convert_3d_model", "build_vehicle",
+              "search_library", "media_status", "media_check_job")
+MEDIA_GEN_MARK = "media_status"
 DEFAULT_LIMIT = 8
 MAX_LIMIT = 20
 # v0.181.111: a search result keeps its schemas whole (the brain's MCP preview is 2k chars),
@@ -69,6 +77,14 @@ CALL_DESC = ("Run a tool that foundry_find_tools returned, by its exact name, wi
 def mode(persona: Optional[dict]) -> str:
     raw = str((persona or {}).get("mcp_tool_mode") or "").strip().lower()
     return raw if raw in MODES else "full"
+
+
+def core_filter(tools: list, core=None) -> list:
+    """`tools` with each Media_Gen server's tools cut to the core list (in the list's
+    order of appearance); other servers' tools, and Foundry's own, are kept."""
+    names = {str(n).strip() for n in (core if core else CORE_TOOLS) if str(n).strip()}
+    mg = {t.server for t in tools if (t.mcp_tool or t.name) == MEDIA_GEN_MARK}
+    return [t for t in tools if t.server not in mg or (t.mcp_tool or t.name) in names]
 
 
 def is_finder(persona: Optional[dict]) -> bool:

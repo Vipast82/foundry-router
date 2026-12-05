@@ -949,6 +949,15 @@ class MediaConfig(BaseModel):
     # without one, unsigned deliveries are accepted. v1 signatures (no timestamp,
     # so a replayed body passes) only when accept_v1 is on.
     job_webhook: bool = True
+    # A persona whose MCP tool loading is "Media_Gen core up front" (mcp_tool_mode core)
+    # gets only these of a Media_Gen server's tools, at most 15: a small model picks worse
+    # from a long list. Empty = the built-in list (tool_finder.CORE_TOOLS). check_media_job
+    # is added by the persona's "job tool for small models" switch.
+    core_tools: list[str] = Field(default_factory=lambda: [
+        "generate_image", "edit_image", "generate_music", "generate_speech", "generate_sfx",
+        "generate_video", "generate_3d_model", "preview_3d_model", "rig_3d_model",
+        "convert_3d_model", "build_vehicle", "search_library", "media_status",
+        "media_check_job"])
     job_webhook_accept_v1: bool = False
     job_no_wait_tools: list[str] = Field(default_factory=lambda: [
         "generate_3d_model", "create_music_video", "create_parody_music_video",

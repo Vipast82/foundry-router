@@ -162,3 +162,44 @@ def test_the_persona_switch_is_a_setting(client):
     assert r.status_code == 400 or chat()["media_job_tool"] in (0, 1)
     client.post("/admin/api/personas", json={"virtual_name": "Foundry-Chat", "media_job_tool": 0})
     assert chat()["media_job_tool"] == 0
+
+
+# -- item 6: Media_Gen core tools up front for a small model -----------------------------
+
+def test_core_mode_cuts_only_media_gens_tools(tmp_path):
+    from foundry_router import tool_finder
+    from foundry_router.db import Database
+    from foundry_router.registry.models_db import ModelRegistry
+    from foundry_router.tools.sync import ToolRegistry
+    db = Database(tmp_path / "c.sqlite")
+    reg = ToolRegistry(db, ModelRegistry(db), SimpleNamespace(servers={}))
+    mg = ["media_status", "generate_image", "create_comic", "build_vehicle", "media_list_jobs",
+          "media_check_job", "create_private_image"]
+    for n in mg:
+        reg.tools[f"Media_Gen_{n}"] = ToolDef(name=f"Media_Gen_{n}", kind="mcp", description="",
+                                              parameters={"type": "object", "properties": {}},
+                                              server="Media_Gen", mcp_tool=n)
+    reg.tools["searxng_search"] = ToolDef(name="searxng_search", kind="mcp", description="",
+                                          parameters={"type": "object", "properties": {}},
+                                          server="searxng", mcp_tool="search")
+    persona = {"preferred_mcp_tools": json.dumps(["*"]), "mcp_tool_mode": "core"}
+    names = [t.mcp_tool for t in reg.mcp_tools_for_persona(persona)]
+    assert names == ["media_status", "generate_image", "build_vehicle", "media_check_job", "search"]
+    reg.core_source = lambda: ["generate_image"]
+    assert [t.mcp_tool for t in reg.mcp_tools_for_persona(persona)] == ["generate_image", "search"]
+    assert len(tool_finder.CORE_TOOLS) <= 15 and "build_vehicle" in tool_finder.CORE_TOOLS
+    persona["mcp_tool_mode"] = None
+    assert len(reg.mcp_tools_for_persona(persona)) == len(mg) + 1
+
+
+def test_core_mode_and_the_core_list_are_settings(client):
+    r = client.post("/admin/api/personas", json={"virtual_name": "Foundry-Chat", "mcp_tool_mode": "core"})
+    assert r.status_code == 200, r.text
+    got = next(p for p in client.get("/admin/api/personas").json()["personas"]
+               if p["virtual_name"] == "Foundry-Chat")
+    assert got["mcp_tool_mode"] == "core"
+    client.post("/admin/api/personas", json={"virtual_name": "Foundry-Chat", "mcp_tool_mode": None})
+    r = client.post("/admin/api/config/media", json={"core_tools": "generate_image, build_vehicle"})
+    assert r.json()["media"]["core_tools"] == ["generate_image", "build_vehicle"]
+    many = ", ".join(f"t{i}" for i in range(16))
+    assert client.post("/admin/api/config/media", json={"core_tools": many}).status_code == 400

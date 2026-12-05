@@ -257,6 +257,8 @@ class ToolRegistry:
         # by refresh_notes(); main.py sets it. The server's own text is kept so a
         # changed or removed note is applied without a sync.
         self.notes_source = None
+        # mcp_tool_mode "core": () -> media.core_tools (main.py sets it; None = the default list)
+        self.core_source = None
         self._mcp_base: dict[str, str] = {}
 
     # -- tool notes (v0.181.269) --------------------------------------------------
@@ -366,6 +368,12 @@ class ToolRegistry:
         if out and self._has_long_running(out):
             from ..tool_media import status_tooldef
             out.append(status_tooldef())
+        # mcp_tool_mode "core": a Media_Gen server's tools are cut to media.core_tools (a
+        # small model picks worse from a long list); other servers' tools are as granted
+        from .. import tool_finder
+        if tool_finder.mode(persona) == "core":
+            core = self.core_source() if callable(self.core_source) else None
+            out = tool_finder.core_filter(out, core)
         # persona switch media_job_tool: Media_Gen's job tools become check_media_job, which
         # takes only the job ids this conversation got (media_job_tool.py)
         from .. import media_job_tool

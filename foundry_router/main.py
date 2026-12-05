@@ -105,6 +105,9 @@ class Services:
         self.tool_registry = ToolRegistry(db, self.registry, self.mcp)
         self.tool_registry.notes_source = (                  # v0.181.269
             lambda: getattr(self.config_store.config.media, "tool_notes", None) or {})
+        # mcp_tool_mode "core": the Media_Gen tools a small model gets (media.core_tools)
+        self.tool_registry.core_source = (
+            lambda: getattr(self.config_store.config.media, "core_tools", None))
         self.meridian_usage = MeridianUsage(cfg.meridian, self.http, db)
         self.cliproxy_usage = CliproxyUsage(
             lambda: self.config_store.config.subscription_usage, self.http, db)

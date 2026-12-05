@@ -1820,7 +1820,7 @@ async def set_media(request: Request):
             return JSONResponse({"error": "model_viewer_url must start with https://"},
                                 status_code=400)
         updates["model_viewer_url"] = url
-    for key in ("job_no_wait_tools", "no_fetch_tools"):
+    for key in ("job_no_wait_tools", "no_fetch_tools", "core_tools"):
         if key in body:
             names = body[key]
             if isinstance(names, str):
@@ -1828,6 +1828,9 @@ async def set_media(request: Request):
             if not isinstance(names, list):
                 return JSONResponse({"error": f"{key} must be a list"}, status_code=400)
             updates[key] = [str(n).strip() for n in names if str(n).strip()]
+    if len(updates.get("core_tools") or []) > 15:
+        return JSONResponse({"error": "core_tools: at most 15 tools (a small model picks worse "
+                                      "from a longer list)"}, status_code=400)
     if "tool_notes" in body:
         # v0.181.269: {tool: note}, or text with one "tool: note" per line
         notes = body["tool_notes"]
