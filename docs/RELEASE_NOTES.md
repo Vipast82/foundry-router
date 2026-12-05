@@ -1,3 +1,37 @@
+## v0.181.277 - Media_Gen 5.29 and current MCP
+
+Media_Gen 5.29.0 sends structured job results, waits on the server for a job, and can call a
+webhook when a job ends. The router now uses all three, and the round 18 chat test's R18.2 is
+fixed (a fresh chat checked another chat's comic, and the reply was that check's raw report).
+Everything falls back to what the router did before when Media_Gen is older.
+
+- **MCP SDK 1.9.4 -> 1.30** (protocol 2025-11-25; pydantic 2.11.10). A `resource_link` block no
+  longer fails a whole call, and Media_Gen's `structuredContent` arrives.
+- **Job state from `structuredContent` first** (`mg_jobs.py`): job ids, status, progress and
+  files with their type, else the text as before; a leading `STOP:` line is ignored. Used by the
+  image fallback, the speech API, the queued-job wait, the done note and the chat's file handling.
+- **Long-poll.** The queued-job wait calls `media_check_job` with `wait_seconds` (at most 15 s a
+  call) when the tool takes it, instead of a 10 s poll; an early answer is never looped.
+- **Job webhook** `POST /hooks/media-gen`: HMAC v2 with a timestamp (300 s), v1 only when
+  allowed, unsigned only without a secret. A job a chat left running gets a "ready" notice, with
+  its files, at the top of that conversation's next reply, once. Media page: the switch, the
+  write-only secret, "accept v1 signatures". Point Media_Gen's Notifications page at the route.
+- **`check_media_job` for small models** (persona switch "job tool for small models"): Media_Gen's
+  job tools are replaced by one whose `job_id` is an enum of this conversation's own jobs; a
+  fresh chat gets none.
+- **Poll guard in main-model mode:** an identical repeated call no longer ends the turn with the
+  raw tool result; the model is asked for its answer, and a reply with none says what the text is.
+- **"Media_Gen core up front"** tool loading (`media.core_tools`, at most 15, with build_vehicle).
+- **Qwen:** a bare `<function NAME>` with parameters is read when NAME is an offered tool;
+  `agent_brain.no_think_with_tools` (default qwen3.5) turns thinking off on tool turns.
+- **Files:** `.lua`, `.json`, `.fbx` and other script/data/model files are download links, never
+  fetched; the file's structured type decides first.
+- **Docs:** docs/MEDIA.md (5.29 section, webhook setup, `MCP_TOKEN` and `ALLOWED_HOSTS`),
+  docs/LLAMACPP_VLLM.md (Qwen tool calls, Ollama's qwen3-coder renderer, constrained decoding).
+
+Not done: build_vehicle is not added to the coordinator's Media_Gen sprint families (they are
+sprint permissions); the Ollama renderer check is documented, not automated. 34 new tests.
+
 ## v0.181.276 - a resume lands when this process cannot reach the agent server
 
 The operator's `resume` from a shell without the agent server's credentials failed with `GET /session/<id>: HTTP 401`
