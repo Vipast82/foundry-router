@@ -293,3 +293,44 @@ def test_a_samba_share_that_refuses_replacing_a_file_still_gets_the_new_copy(tmp
     fake.samba, fake.deny_remove = True, True             # a real denial is still reported
     ds.write_text("changed again\n")
     assert ta.run(svc)["ok"] is False
+
+
+def test_the_capture_copy_finishes_while_capture_keeps_writing(tmp_path):
+    """v0.181.281: in steps of 4096 pages the copy restarted on every write by capture and
+    the 3.8 GB store stayed at 2%; one step is one consistent snapshot."""
+    import threading
+    db = tmp_path / "busy.sqlite"
+    con = sqlite3.connect(db)
+    con.execute("PRAGMA journal_mode=WAL")
+    con.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, body BLOB)")
+    con.executemany("INSERT INTO t (body) VALUES (?)", [(b"x" * 4000,) for _ in range(6000)])
+    con.commit()
+    con.close()
+    stop = threading.Event()
+
+    def writer():
+        w = sqlite3.connect(db, timeout=30)
+        while not stop.is_set():
+            w.execute("INSERT INTO t (body) VALUES (?)", (b"y" * 4000,))
+            w.commit()
+            time.sleep(0.002)
+        w.close()
+    th = threading.Thread(target=writer)
+    th.start()
+    seen = []
+    try:
+        t0 = time.time()
+        ta._backup_to(SimpleNamespace(path=db), tmp_path / "copy.sqlite",
+                      lambda done, total: seen.append((done, total)))
+        took = time.time() - t0
+    finally:
+        stop.set()
+        th.join()
+    copy = sqlite3.connect(tmp_path / "copy.sqlite")
+    assert copy.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    assert copy.execute("SELECT COUNT(*) FROM t").fetchone()[0] >= 6000
+    copy.close()
+    assert took < 30 and seen[-1][0] == seen[-1][1]          # done, and reported as done
+    # one pass: the old 4096-page steps restarted on every write (92 steps for 6 of data
+    # here; a 3.8 GB store under live capture never got through)
+    assert len(seen) <= 3, seen

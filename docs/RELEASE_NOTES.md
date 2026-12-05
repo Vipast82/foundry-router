@@ -1,3 +1,19 @@
+## v0.181.281 - the capture store copy finishes while capture keeps writing
+
+On v0.181.280 the archive replaced the datasets on TrueNAS (2026-12-05 00:48), but the copy
+of the 3.8 GB capture store stayed at "capture store 2%" for more than 10 minutes.
+
+- **Cause.** The consistent copy ran in steps of 4096 pages, and SQLite starts such a
+  copy over whenever another connection writes between two steps. Capture writes every few
+  seconds while sprints run, and a full pass is about 230 steps, so it kept going back to
+  the start. The 2026-12-04 copy only got through in a quiet stretch.
+- **Fix.** The copy is now one step: one read transaction, a consistent snapshot. The
+  capture store is in WAL mode, so capture keeps writing meanwhile. The prepared stores use
+  the same copy.
+
+1 test: a store with a writer inserting every 2 ms is copied in one pass (the old steps
+took 92 steps for 6 steps' worth of data).
+
 ## v0.181.280 - the training archive copies to TrueNAS again
 
 The training archive to `\\192.168.0.206\finetuning-data\router` had failed every run since

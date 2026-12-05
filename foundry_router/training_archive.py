@@ -341,7 +341,13 @@ def _backup_to(store, target: Path, progress) -> int:
     try:
         dst.execute("PRAGMA journal_mode=OFF")
         dst.execute("PRAGMA synchronous=OFF")
-        src.backup(dst, pages=4096, sleep=0.01,
+        # v0.181.281: one step. In steps of 4096 pages SQLite starts the copy over whenever
+        # another connection writes between two steps, and capture writes every few seconds
+        # while sprints run: the 3.8 GB copy of 2026-12-05 sat at 2% for good. One step is
+        # one read transaction, a consistent snapshot; the capture store is in WAL mode, so
+        # its writers carry on meanwhile.
+        progress(0, 1)
+        src.backup(dst, pages=-1,
                    progress=lambda _s, remaining, total: progress(total - remaining, total))
         dst.commit()
     finally:
