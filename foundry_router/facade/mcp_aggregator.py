@@ -552,6 +552,36 @@ class MCPAggregator:
 
         return asgi
 
+    def _mount_sse(self, app, server, path: str, cfg) -> None:
+        """The legacy HTTP+SSE transport at {path}/sse (v0.181.279): GET opens the event
+        stream, which names {path}/sse/messages/?session_id=... for the client's POSTs. Same
+        server and the same token guard as the streamable-HTTP endpoint. Mounted before the
+        endpoint's own prefix Mount, which would take {path}/sse otherwise."""
+        try:
+            from mcp.server.sse import SseServerTransport
+            from starlette.routing import Mount, Route
+        except ImportError:
+            return
+        sse = SseServerTransport(f"{path}/sse/messages/")
+
+        async def connect(scope, receive, send):
+            if scope.get("type") != "http":
+                return
+            async with sse.connect_sse({**scope, "root_path": ""}, receive, send) as streams:
+                await server.run(streams[0], streams[1], server.create_initialization_options())
+
+        class _App:                                   # Starlette Route takes an ASGI class
+            def __init__(self, fn):
+                self.fn = fn
+
+            async def __call__(self, scope, receive, send):
+                await self.fn(scope, receive, send)
+        from types import SimpleNamespace
+        app.router.routes.append(Route(f"{path}/sse", endpoint=_App(self._guarded(
+            SimpleNamespace(handle_request=connect), cfg)), methods=["GET"]))
+        app.router.routes.append(Mount(f"{path}/sse/messages", app=self._guarded(
+            SimpleNamespace(handle_request=sse.handle_post_message), cfg)))
+
     async def start(self, app, stack) -> None:
         """Mount the endpoints and open each session manager's lifespan on
         `stack`. No-op when disabled or when the mcp SDK server side is absent."""
@@ -593,6 +623,8 @@ class MCPAggregator:
             manager = StreamableHTTPSessionManager(
                 app=server, json_response=json_response, stateless=stateless)
             await stack.enter_async_context(manager.run())
+            if getattr(cfg, "legacy_sse", True) and scope_name != "persona":
+                self._mount_sse(app, server, path, cfg)
             app.router.routes.append(Mount(path, app=self._guarded(manager, cfg)))
             if scope_name == "media":
                 self._endpoints.append({"scope": "media", "path": path, "servers": None,

@@ -2,8 +2,9 @@
 
   POST /v1/audio/speech            JSON {model, input, voice, response_format, speed}
                                    -> audio bytes (Kokoro / Chatterbox via their MCP server)
-  POST /v1/audio/transcriptions    501: no speech-to-text backend exists yet
-  POST /v1/audio/translations      501: same
+  POST /v1/audio/transcriptions    multipart {file, language?, response_format?} -> the text
+                                   (v0.181.279: Media_Gen transcribe_media, audio.stt_server)
+  POST /v1/audio/translations      501: Media_Gen transcribes, it does not translate
 
 Open WebUI ("OpenAI" TTS engine) and AnythingLLM ("OpenAI compatible" TTS)
 call /v1/audio/speech with these shapes. Both need the `media` client scope.
@@ -296,16 +297,157 @@ async def speech(request: Request):
                                                            "")[:120]})
 
 
-_NO_STT = ("Foundry has no speech-to-text backend yet: /v1/audio/transcriptions and "
-           "/v1/audio/translations are not available. Use your client's own (browser / "
-           "local Whisper) speech-to-text for now.")
+_NO_STT = ("Foundry has no speech-to-text server set (audio.stt_server): "
+           "/v1/audio/transcriptions is not available. Use your client's own (browser / "
+           "local Whisper) speech-to-text, or set the server on the Media page.")
+_NO_TRANSLATE = ("Foundry's speech-to-text (Media_Gen transcribe_media) writes down what is said "
+                 "in its own language; it does not translate to English. Use "
+                 "/v1/audio/transcriptions and translate the text with a chat model.")
+
+
+async def _wait_job(svc, server: str, jid: str, timeout: float, clock=None, sleep=None):
+    """The final media_check_job report of a Media_Gen job, long-polling when the tool
+    takes wait_seconds. Raises RuntimeError on failure or timeout."""
+    import asyncio
+    import time
+    from .. import mg_jobs, tool_media
+    cfg = _cfg(svc)
+    clock = clock or time.monotonic
+    sleep = sleep or asyncio.sleep
+    deadline = clock() + max(5.0, float(timeout))
+    long_poll = tool_media._check_waits(svc, server, cfg.job_check_tool)
+    early = False
+    while True:
+        args = {"job_id": jid}
+        if long_poll:
+            args["wait_seconds"] = max(1, int(min(15, deadline - clock())))
+            if early:
+                await sleep(max(0.2, float(cfg.job_poll_seconds)))
+        else:
+            await sleep(max(0.2, float(cfg.job_poll_seconds)))
+        t_call = clock()
+        chk = await svc.mcp.call_tool_rich(server, cfg.job_check_tool, args)
+        st = mg_jobs.first_status(chk)
+        if st == "done":
+            return chk
+        if st in ("failed", "cancelled", "canceled", "error"):
+            raise RuntimeError(f"job {jid} {st}: {mg_jobs.text_of(chk)[:300]}")
+        if clock() >= deadline:
+            raise RuntimeError(f"job {jid} not done after {int(timeout)} s (status {st or 'unknown'})")
+        early = long_poll and clock() - t_call < args.get("wait_seconds", 0) / 2
+
+
+def _job_file(chk, *keys: str) -> Optional[str]:
+    """The URL of the first of `keys` a finished job lists (structured, else text lines)."""
+    from .. import mg_jobs
+    files = {f["key"]: f["url"] for j in mg_jobs.job_info(chk) for f in j.get("files") or []}
+    return next((files[k] for k in keys if files.get(k)), None)
 
 
 @router.post("/v1/audio/transcriptions")
 async def transcriptions(request: Request):
-    return _error(501, _NO_STT, "no_stt_backend", "not_implemented")
+    """OpenAI speech-to-text (Open WebUI's and AnythingLLM's "OpenAI" STT engine) on
+    Media_Gen's transcribe_media (v0.181.279): multipart `file` (audio or video), optional
+    `language`, `response_format` json (default) / text / srt / vtt / verbose_json. The file is
+    uploaded to Media_Gen's /upload, transcribed on its CPU lane, and the words come back in
+    the asked format."""
+    import hashlib
+    import json as _json
+    from fastapi.responses import PlainTextResponse
+    from .. import media_attachments as ma
+    from .. import mg_jobs, request_context
+    svc = request.app.state.services
+    cfg = _cfg(svc)
+    if not cfg.enabled:
+        return _error(404, "audio endpoints are turned off (audio.enabled)", "audio_disabled")
+    server = (cfg.stt_server or "").strip()
+    if not server or server not in (getattr(svc.mcp, "servers", None) or {}):
+        return _error(501, _NO_STT, "no_stt_backend", "not_implemented")
+    try:
+        form = await request.form()
+    except Exception:                                            # noqa: BLE001
+        return _error(400, "send the audio as multipart/form-data with a `file` field",
+                      "invalid_request")
+    up = form.get("file")
+    if up is None or not hasattr(up, "read"):
+        return _error(400, "a `file` field with the audio is required", "missing_file")
+    data = await up.read()
+    if not data:
+        return _error(400, "the file is empty", "empty_file")
+    if len(data) > cfg.max_audio_mb * 1_000_000:
+        return _error(413, f"the file is larger than {cfg.max_audio_mb:g} MB (audio.max_audio_mb)",
+                      "file_too_large")
+    name = str(getattr(up, "filename", "") or "audio.webm")
+    mime = str(getattr(up, "content_type", "") or "") or ma.sniff_mime(data) or "audio/webm"
+    language = str(form.get("language") or "auto").strip() or "auto"
+    fmt = str(form.get("response_format") or "json").strip().lower()
+    if fmt not in ("json", "text", "srt", "vtt", "verbose_json"):
+        return _error(400, "response_format must be json, text, srt, vtt or verbose_json",
+                      "invalid_response_format")
+    url = ma.upload_url(svc)
+    if not url:
+        return _error(503, "no upload address for the speech-to-text server "
+                           "(media.attachments_upload_url)", "no_upload_url", "api_error")
+    sha = hashlib.sha256(data).hexdigest()
+    a = ma.Attachment(msg=0, kind=ma.kind_of(mime, name) or "audio", data=data, mime=mime,
+                      name=name, sha256=sha)
+    a.ref = ma.cache_get(sha) or ""
+    if not a.ref:
+        await ma._upload(url, [a], svc.http)
+    if not a.ref:
+        return _error(502, f"the upload to {server} failed: {a.error or 'no reference'}",
+                      "upload_failed", "api_error")
+    try:
+        sub = await request_context.mcp_attributed(
+            svc.mcp.call_tool_rich(server, cfg.stt_tool, {
+                "media": a.ref, "library": cfg.job_library, "language": language}),
+            "audio-api", "/v1/audio/transcriptions")
+        ids = mg_jobs.job_ids(sub)
+        if not ids:
+            raise RuntimeError(f"{server}/{cfg.stt_tool} returned no job_id: "
+                               f"{(getattr(sub, 'text', '') or '')[:200]}")
+        chk = await _wait_job(svc, server, ids[0], cfg.stt_timeout_seconds)
+    except Exception as e:                                       # noqa: BLE001
+        from ..errors import describe_exception
+        return _error(502, f"speech-to-text failed: {describe_exception(e)[:300]}",
+                      "stt_failed", "api_error")
+    key = {"srt": "srt", "vtt": "vtt"}.get(fmt, "words_json")
+    furl = _job_file(chk, key) if fmt in ("srt", "vtt") else _job_file(chk, "words_json", "txt")
+    if not furl or not _allowed_host(svc, server, furl):
+        return _error(502, f"{server} finished the transcription but listed no {key} file",
+                      "stt_failed", "api_error")
+    try:
+        raw, _ctype = await _fetch(svc, furl, 20_000_000)
+    except Exception as e:                                       # noqa: BLE001
+        return _error(502, f"could not fetch the transcript ({type(e).__name__})",
+                      "stt_failed", "api_error")
+    text = raw.decode("utf-8", "replace")
+    if fmt in ("srt", "vtt"):
+        return PlainTextResponse(text, media_type="text/vtt" if fmt == "vtt" else "text/plain")
+    lines, duration = [], None
+    if furl == _job_file(chk, "words_json"):
+        try:
+            doc = _json.loads(text)
+            lines = [ln for ln in doc.get("lines") or [] if isinstance(ln, dict)]
+            duration = doc.get("duration")
+        except ValueError:
+            lines = []
+        plain = " ".join(str(ln.get("text") or "").strip() for ln in lines).strip()
+    else:
+        # the txt file: paragraphs with [mm:ss] times in front
+        plain = " ".join(re.sub(r"^\s*\[\d{1,2}:\d{2}(?::\d{2})?\]\s*", "", p).strip()
+                         for p in text.splitlines() if p.strip())
+    if fmt == "text":
+        return PlainTextResponse(plain)
+    if fmt == "verbose_json":
+        return JSONResponse({"task": "transcribe", "language": language, "duration": duration,
+                             "text": plain,
+                             "segments": [{"id": i, "start": ln.get("start"), "end": ln.get("end"),
+                                           "text": ln.get("text") or ""}
+                                          for i, ln in enumerate(lines)]})
+    return JSONResponse({"text": plain})
 
 
 @router.post("/v1/audio/translations")
 async def translations(request: Request):
-    return _error(501, _NO_STT, "no_stt_backend", "not_implemented")
+    return _error(501, _NO_TRANSLATE, "no_translation_backend", "not_implemented")

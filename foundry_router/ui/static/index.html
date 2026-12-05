@@ -5096,6 +5096,8 @@ async function tabClients() {
       <div class="row"><label title="secrets scope: only these secret names (comma-separated; empty = every secret of its groups)">only secret names</label><input id="ed-snames" value="${esc((c.secret_names || []).join(", "))}" placeholder="all of its groups" style="min-width:240px">
         <label title="secrets scope: only these Studio slots (comma-separated; empty = any slot of its projects)">only slots</label><input id="ed-slots" value="${esc((c.slots || []).join(", "))}" placeholder="any slot"></div>
       <div class="row"><label title="Add '— via <model> @ <backend>' under every answer this client gets (and the route line in buffered replies' reasoning). For AnythingLLM / Open WebUI, which hide reasoning."><input type="checkbox" id="ed-footer" ${c.route_footer ? "checked" : ""}> show which model and backend answered</label></div>
+      <div class="row"><label title="Audio and video players (HTML) under the media links this client gets. Default follows the Media page; Open WebUI shows them, AnythingLLM only with its own 'render HTML' option, so links only suits it.">media players</label>
+        <select id="ed-players">${[["", "as the Media page"], ["on", "players"], ["off", "links only"]].map(([v, t]) => `<option value="${v}" ${(c.media_players == null ? "" : c.media_players ? "on" : "off") === v ? "selected" : ""}>${t}</option>`).join("")}</select></div>
       <div class="row"><label title="When this client sends its own tools (AnythingLLM @agent, Cline, Kilo, Open WebUI tools), which of the persona's MCP tools ride along. Wins over the persona's own setting; never adds a tool the persona isn't granted. e.g. Cline/Kilo: off · AnythingLLM: acestep-music, stable-audio, kokoro-tts, chatterbox-tts, searxng · Open WebUI: all.">MCP tools with client tools</label>${_mcpPolicyHTML("ed-mcp", c.mcp_with_client_tools, "follow the persona")}</div>
       <div class="row"><label title="This client's place in a backend queue when the backend is full (Access, Helpers and Limits): A interactive (a person is waiting), B required, C optional, D background (scheduled jobs). Empty = the default class. A coordinator purpose or the persona's own class wins.">queue class</label>
         <select id="ed-qclass">${["", "A", "B", "C", "D"].map(v => `<option value="${v}" ${(c.queue_class || "") === v ? "selected" : ""}>${v ? v + " " + ({A: "interactive", B: "required", C: "optional", D: "background"})[v] : "(default)"}</option>`).join("")}</select></div>
@@ -5106,6 +5108,7 @@ async function tabClients() {
       scopes: scopesOf(".ed-scope"), personas: list($("#ed-personas", body).value), note: $("#ed-note", body).value,
       projects: list($("#ed-projects", body).value), secret_names: list($("#ed-snames", body).value), slots: list($("#ed-slots", body).value),
       enabled: $("#ed-enabled", body).checked, route_footer: $("#ed-footer", body).checked,
+      media_players: ({"": null, on: true, off: false})[$("#ed-players", body).value],
       queue_class: $("#ed-qclass", body).value || null,
       mcp_with_client_tools: _mcpPolicyRead("ed-mcp", body)}}).then(r => { closeModal(); toast((r.warnings || []).join(" ") || "Saved", !!(r.warnings || []).length); render(); }).catch(e => toast(e.message, true));
   });
@@ -6546,7 +6549,8 @@ async function tabBackends() {
         <label title="Keep-alive for long tool calls (music/audio generation). 0 = off (single JSON reply). >0 = endpoints stream (SSE) and emit a progress notification every N seconds while a tool runs, so the client sees 'still working…' and the connection never idles out. Needs a client that sends a progressToken (e.g. 20). Changing this needs a restart.">heartbeat (s)</label>
         <input id="agg-hb" type="number" min="0" step="5" size="6" value="0" style="width:70px">
         <label title="Poll guard: after this many identical (same tool + same args) calls within ~2 minutes, the aggregator stops executing them and returns a 'stop polling' message to the client. Defends against a client agent (AnythingLLM/Cline) tight-polling a status tool (e.g. check_music_job) to its own tool-call limit while a job is still running. 0 = off. Applies immediately, no restart.">poll guard</label>
-        <input id="agg-pg" type="number" min="0" step="1" value="4" style="width:60px"></div>
+        <input id="agg-pg" type="number" min="0" step="1" value="4" style="width:60px">
+        <input type="checkbox" id="agg-sse"><label for="agg-sse" title="Also serve the older HTTP+SSE transport at <endpoint>/sse (Cline's &quot;type&quot;: &quot;sse&quot;, older MCP clients) beside streamable HTTP, on the base, profile and media endpoints. Changing this needs a restart.">legacy SSE at /sse</label></div>
       <div class="row"><button class="act primary" id="save-agg">Save aggregator</button>
         <button class="act" id="restart-foundry" title="Terminate and restart Foundry so endpoint changes take effect. Requires a supervisor (Docker restart policy / systemd) to bring it back.">↻ Restart Foundry</button>
         <span id="agg-restart" class="hint"></span></div>
@@ -6627,6 +6631,7 @@ async function tabBackends() {
   $("#agg-url").value = agg.advertise_url || "";
   $("#agg-hb").value = agg.progress_heartbeat_seconds || 0;
   $("#agg-pg").value = agg.poll_guard_threshold != null ? agg.poll_guard_threshold : 4;
+  $("#agg-sse").checked = agg.legacy_sse !== false;
   $("#agg-profiles").value = JSON.stringify(agg.profiles || {});
   // Live activity poller — self-cleans when the tab is gone (element removed).
   if (window._actTimer) clearInterval(window._actTimer);
@@ -6678,6 +6683,7 @@ async function tabBackends() {
                   advertise_url: $("#agg-url").value.trim() || null,
                   progress_heartbeat_seconds: parseInt($("#agg-hb").value, 10) || 0,
                   poll_guard_threshold: parseInt($("#agg-pg").value, 10) || 0,
+                  legacy_sse: $("#agg-sse").checked,
                   profiles};
     const tok = $("#agg-token").value;                 // blank = leave unchanged
     if (tok) body.token = tok;
@@ -7200,7 +7206,8 @@ function profileCard(pr) {
       <select id="agent-config-format" title="Which agent CLI the provider block is for">
         <option value="kilo">Kilo (kilo.jsonc)</option>
         <option value="opencode">OpenCode 2.x (opencode.jsonc)</option>
-        <option value="opencode1">OpenCode 1.x (opencode.jsonc)</option></select>
+        <option value="opencode1">OpenCode 1.x (opencode.jsonc)</option>
+        <option value="opencode2" title="OpenCode 2.4's own provider shape (providers.foundry with package and settings). Not yet piloted with the coordinator, which uses the 2.x entry above.">OpenCode 2.4+ native (opencode.jsonc)</option></select>
       <button class="act" onclick="showKiloConfig()" title="A Kilo / OpenCode provider block with each persona's real context/output limits and modalities">Provider config</button></div>
     <details${pr.installed ? "" : " open"}><summary style="cursor:pointer">${pr.personas.length} personas</summary>
     <table><tr><th>persona</th><th>model</th><th>backend</th><th>kind</th><th>enabled</th><th>status</th><th></th></tr>${rows}</table></details>
@@ -9793,6 +9800,9 @@ function mediaCard(md) {
       <label title="How long a chat reply waits for a queued job before it says the job is still being made. 0 = never wait.">wait for a job (s)</label><input id="md-wait" type="number" min="0" max="1800" style="width:80px" value="${c.job_wait_seconds}">
       <label title="While a chat waits for a queued job, how often the job is checked. Media_Gen asks for at most every 10-15 s. A check tool with wait_seconds (Media_Gen 5.29) waits on the server instead, up to 15 s a call; this gap is then used only when a check comes back early.">check every (s)</label><input id="md-poll" type="number" min="2" max="60" style="width:60px" value="${c.job_check_every_seconds ?? 10}">
       <label title="The deepest place in the media server's queue a chat still waits for. A job further back (a picture queued behind a 25-minute 3D model) is reported as queued at once, and the person asks later. 0 = always wait.">wait up to queue place</label><input id="md-qmax" type="number" min="0" max="100" style="width:60px" value="${c.job_wait_max_queue ?? 1}">
+      <label title="The MCP server that makes videos for OpenAI's /v1/videos (Open WebUI's video generation): Media_Gen's generate_video. Empty = no /v1/videos.">video server</label><input id="md-vserver" size="12" value="${esc(c.video_server || "")}" placeholder="off">
+      <label title="The library videos from /v1/videos are saved in.">video library</label><input id="md-vlib" size="9" value="${esc(c.video_library || "personal")}">
+      <input type="checkbox" id="md-visfetch" ${c.vision_fetch_urls !== false ? "checked" : ""}><label for="md-visfetch" title="A picture given as an http(s) link (not pasted) is fetched and shown to a persona that takes image input. Only public hosts, Foundry's own links and the attachment fetch hosts; never other local-network addresses; at most 8 pictures of 20 MB.">fetch picture links for vision models</label>
       <label title="A file larger than this is not copied; the chat gets the tool server's own link.">largest file (MB)</label><input id="md-maxmb" type="number" min="1" max="4096" style="width:80px" value="${c.tool_output_max_mb}"></div>
     <div class="row"><label title="The address the links start with: what the browser of the person chatting can reach, e.g. https://foundry.example.com. Empty = the address the chat program used to reach Foundry, which only works on the same network.">address in the links</label><input id="md-base" size="34" value="${esc(c.public_base_url || "")}" placeholder="the address the request came in on">
       <label title="How long a link keeps working.">links last (hours)</label><input id="md-ttl" type="number" min="1" max="8760" style="width:80px" value="${c.public_link_ttl_hours}">
@@ -9808,6 +9818,7 @@ function mediaCard(md) {
     <div class="row"><label title="The Media_Gen tools a persona whose MCP tool loading is 'Media_Gen core up front' gets (a small local model: at most 15, it picks worse from a long list). Other servers' tools are not affected. Comma-separated; empty = the built-in list.">Media_Gen core tools</label><input id="md-core" size="90" value="${esc((c.core_tools || []).join(", "))}" placeholder="the built-in list"></div>
     <div class="row"><label title="Tools whose replies list files rather than make them (Media_Gen: list_assets, search_library). Their links stay links in the reply for the model to pass on; nothing is copied or shown under the reply. Comma-separated.">never copy files from</label><input id="md-nofetch" size="60" value="${esc((c.no_fetch_tools || []).join(", "))}" placeholder="no tools"></div>
     <div class="row"><label title="A note added to a tool's description for every chat model that sees the tool, one per line as 'tool: note' (create_comic: always pass characters with a short description of each). Applied when saved. Empty = no notes.">notes for tools</label><textarea id="md-notes" rows="3" cols="80" placeholder="tool: note (one per line)">${esc(Object.entries(c.tool_notes || {}).map(([k, v]) => `${k}: ${v}`).join("\n"))}</textarea></div>
+    <div class="row" id="md-audio-row"><span class="hint">speech settings loading…</span></div>
     <p class="hint">A timeout is never resubmitted, the same request within ${c.dedupe_minutes} min returns the existing job, and a refused or unavailable model fails without falling back to another model or provider. Kilo/Cline save results into the project via the local media adapter (contrib/media-adapter).</p>
     ${jobs ? `<table><tr><th>time (UTC)</th><th>client</th><th>model</th><th>status</th><th>prompt</th><th>time</th><th>result</th></tr>${jobs}</table>` : '<p class="hint">No image jobs yet.</p>'}
   </div>`;
@@ -9829,6 +9840,8 @@ function bindMediaCard() {
         tool_outputs: $("#md-out").checked, job_check_tool: $("#md-check").value.trim(),
         job_wait_seconds: +$("#md-wait").value, tool_output_max_mb: +$("#md-maxmb").value,
         job_check_every_seconds: +$("#md-poll").value, job_wait_max_queue: +$("#md-qmax").value,
+        video_server: $("#md-vserver").value.trim(), video_library: $("#md-vlib").value.trim() || "personal",
+        vision_fetch_urls: $("#md-visfetch").checked,
         public_base_url: $("#md-base").value.trim(), public_link_ttl_hours: +$("#md-ttl").value,
         video_html: $("#md-vid").checked, audio_html: $("#md-aud").checked,
         tool_fetch_no_store: $("#md-nostore").checked,
@@ -9840,6 +9853,28 @@ function bindMediaCard() {
       toast("Image settings saved"); render();
     } catch (e) { toast(e.message, true); }
   };
+  const audioRow = $("#md-audio-row");
+  if (audioRow) {
+    api("config/audio").then(r => {
+      const a = r.audio || {};
+      audioRow.innerHTML = `<input type="checkbox" id="au-on" ${a.enabled !== false ? "checked" : ""}><label for="au-on" title="The OpenAI audio endpoints: /v1/audio/speech (text to speech) and /v1/audio/transcriptions (speech to text), used by Open WebUI's and AnythingLLM's OpenAI voice engines.">speech endpoints</label>
+        <label title="The MCP server that writes speech down for /v1/audio/transcriptions (Media_Gen: transcribe_media, faster-whisper on its CPU). Empty = no speech-to-text (clients get 501).">speech-to-text server</label><input id="au-stt" size="14" value="${esc(a.stt_server || "")}" placeholder="off">
+        <label title="Longest wait for one transcription.">wait at most (s)</label><input id="au-stt-to" type="number" min="30" max="7200" style="width:70px" value="${a.stt_timeout_seconds ?? 600}">
+        <label title="Media_Gen library speech and transcripts are saved in. Chat audio is never a game asset: personal.">library</label><input id="au-lib" size="9" value="${esc(a.job_library || "personal")}">
+        <label title="Voice used when the client asks for an OpenAI voice name Media_Gen does not have.">default voice</label><input id="au-voice" size="30" value="${esc(a.default_voice_description || "")}">
+        <label title="Largest audio file taken (speech-to-text upload, speech download).">largest file (MB)</label><input id="au-max" type="number" min="1" max="2000" style="width:70px" value="${a.max_audio_mb ?? 50}">
+        <button id="au-save">Save speech</button>`;
+      $("#au-save").onclick = async () => {
+        try {
+          await api("config/audio", {method: "POST", body: {enabled: $("#au-on").checked,
+            stt_server: $("#au-stt").value.trim(), stt_timeout_seconds: +$("#au-stt-to").value,
+            job_library: $("#au-lib").value.trim(), default_voice_description: $("#au-voice").value.trim(),
+            max_audio_mb: +$("#au-max").value}});
+          toast("Speech settings saved");
+        } catch (e) { toast(e.message, true); }
+      };
+    }).catch(() => { audioRow.innerHTML = '<span class="hint">speech settings could not be loaded</span>'; });
+  }
   const hookSave = $("#md-hook-save");
   if (hookSave) {
     api("media/webhook").then(w => {

@@ -552,19 +552,24 @@ MEDIA_GEN_DEFAULT_URL = "http://192.168.0.206:8190/mcp"
 
 
 def models3d_mode(P) -> str:
-    """[automation] media_gen_3d: 'allow' (default) or 'deny'."""
+    """[automation] media_gen_3d: 'allow' (default: generate_3d_model), 'all' (with the
+    follow-up 3D tools, v0.181.279) or 'deny'."""
     from .automation import get as auto_get
     try:
         mode = str(auto_get(P, "media_gen_3d") or "allow").strip().lower()
     except KeyError:
         mode = "allow"
-    return mode if mode in ("allow", "deny") else "allow"
+    return mode if mode in ("allow", "deny", "all") else "allow"
 
 
-def models3d_allowed(P, needs) -> bool:
+def models3d_allowed(P, needs):
     """May this sprint's implementer call Media_Gen generate_3d_model? A sprint that
-    needs `blender` (3D assets), while [automation] media_gen_3d is 'allow'."""
-    return "blender" in (needs or []) and models3d_mode(P) == "allow"
+    needs `blender` (3D assets), while [automation] media_gen_3d is 'allow' (True) or
+    'all' ("all": the follow-up 3D tools too, service_map.MEDIA_GEN_3D_MORE)."""
+    if "blender" not in (needs or []):
+        return False
+    mode = models3d_mode(P)
+    return "all" if mode == "all" else mode == "allow"
 
 
 def media_gen_upload_url() -> str:

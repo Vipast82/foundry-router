@@ -141,6 +141,10 @@ MEDIA_GEN_VIDEO = ("generate_video", "interpolate_video", "add_audio_to_video", 
 MEDIA_GEN_JOBS = ("media_check_job", "media_list_jobs", "media_cancel_job")
 # v0.181.249: one picture -> a GLB (TRELLIS.2 / Pixal3D + Hi3D 1.0, MIT: fine for 'game')
 MEDIA_GEN_3D = ("generate_3d_model",)
+# v0.181.279: the follow-up 3D tools, for [automation] media_gen_3d = "all": check a model
+# for Roblox, preview, convert (FBX/OBJ/STL, quad remesh), rig (auto or R15), cars, textures
+MEDIA_GEN_3D_MORE = ("check_3d_model", "preview_3d_model", "convert_3d_model", "rig_3d_model",
+                     "build_vehicle", "generate_texture")
 # personal-library only (LeVo 2, research licence) and the private-library tools: never
 # sprint (product) work
 MEDIA_GEN_NEVER = ("generate_song_personal", "create_private_image", "create_private_video")
@@ -155,6 +159,8 @@ def _media_gen_allowed(audio: bool, images: bool, models3d: bool = False) -> set
         allow |= set(MEDIA_GEN_IMAGES)
     if models3d:
         allow |= set(MEDIA_GEN_3D)
+    if models3d == "all":
+        allow |= set(MEDIA_GEN_3D_MORE)
     if allow:
         allow |= set(MEDIA_GEN_JOBS)
     return allow - set(MEDIA_GEN_NEVER)
@@ -169,7 +175,7 @@ def media_gen_denied(audio: bool, images: bool, models3d: bool = False) -> list[
     covers tools this list doesn't know yet."""
     allow = _media_gen_allowed(audio, images, models3d)
     every = (MEDIA_GEN_AUDIO + MEDIA_GEN_IMAGES + MEDIA_GEN_VIDEO + MEDIA_GEN_JOBS
-             + MEDIA_GEN_3D + MEDIA_GEN_NEVER)
+             + MEDIA_GEN_3D + MEDIA_GEN_3D_MORE + MEDIA_GEN_NEVER)
     return [f"{MEDIA_GEN_PREFIX}{t}" for t in dict.fromkeys(every) if t not in allow]
 
 

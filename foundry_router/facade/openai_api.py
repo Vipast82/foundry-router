@@ -406,6 +406,13 @@ async def chat_completions(request: Request):
         n = int(body.get("n") or 1)
     except (TypeError, ValueError):
         n = 1
+    if body.get("logprobs") or body.get("top_logprobs"):
+        # v0.181.279: said plainly instead of an answer without them
+        return JSONResponse({"error": {"message": "logprobs are not supported: the backends "
+                                                  "behind Foundry's personas do not all return "
+                                                  "them", "type": "invalid_request_error",
+                                       "code": "unsupported_parameter", "param": "logprobs"}},
+                            status_code=400)
     if n > 1:
         # v0.181.278: one answer per request; n > 1 used to come back as one choice unsaid
         return JSONResponse({"error": {"message": "n > 1 is not supported: Foundry returns one "

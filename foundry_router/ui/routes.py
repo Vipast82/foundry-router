@@ -806,7 +806,7 @@ async def set_mcp_aggregator(request: Request):
     body = await request.json()
     allowed = {"enabled", "token", "token_header", "base_path", "advertise_url",
                "profiles", "progress_heartbeat_seconds", "poll_guard_threshold",
-               "persona_endpoints"}
+               "persona_endpoints", "legacy_sse"}
     updates = {k: v for k, v in body.items() if k in allowed}
 
     def mutate(raw):
@@ -1749,6 +1749,45 @@ async def media_cancel_admin(request: Request, job_id: str):
     return svc.media.view(row)
 
 
+_AUDIO_STR = ("default_speech", "job_library", "default_voice_description", "stt_server", "stt_tool")
+_AUDIO_NUM = {"job_timeout_seconds": (10, 3600), "stt_timeout_seconds": (30, 7200),
+              "max_audio_mb": (1, 2000)}
+
+
+@router.get("/admin/api/config/audio")
+async def get_audio(request: Request):
+    """The speech (TTS) and speech-to-text settings the Media page edits (v0.181.279)."""
+    a = _svc(request).config_store.config.audio
+    return {"audio": a.model_dump()}
+
+
+@router.post("/admin/api/config/audio")
+async def set_audio(request: Request):
+    svc = _svc(request)
+    body = await request.json()
+    updates: dict = {}
+    if "enabled" in body:
+        updates["enabled"] = bool(body["enabled"])
+    for k in _AUDIO_STR:
+        if k in body:
+            updates[k] = str(body[k] or "").strip()
+    for k, (lo, hi) in _AUDIO_NUM.items():
+        if k in body:
+            try:
+                updates[k] = max(lo, min(hi, float(body[k])))
+            except (TypeError, ValueError):
+                return JSONResponse({"error": f"{k} must be a number"}, status_code=400)
+            if k != "max_audio_mb":
+                updates[k] = int(updates[k])
+    if "job_library" in updates and not updates["job_library"]:
+        updates.pop("job_library")                # empty keeps the library it has
+
+    def mutate(raw):
+        raw.setdefault("audio", {}).update(updates)
+    cfg = svc.config_store.save(mutate)
+    return {"ok": True, "audio": cfg.audio.model_dump()}
+
+
 @router.get("/admin/api/media/webhook")
 async def media_webhook_get(request: Request):
     """Whether Media_Gen's job webhook has a secret (never the secret itself)."""
@@ -1796,11 +1835,12 @@ async def set_media(request: Request):
             except (TypeError, ValueError):
                 return JSONResponse({"error": f"{k} must be an integer"}, status_code=400)
     for k in ("enabled", "allow_paid_api", "mcp_tools", "tool_outputs", "audio_html",
-              "video_html", "tool_fetch_no_store", "job_webhook", "job_webhook_accept_v1"):
+              "video_html", "tool_fetch_no_store", "job_webhook", "job_webhook_accept_v1",
+              "vision_fetch_urls"):
         if k in body:
             updates[k] = bool(body[k])
     for k in ("backend", "default_model", "draft_model", "attachments_upload_url",
-              "job_check_tool"):
+              "job_check_tool", "video_server", "video_tool", "video_library"):
         if k in body:
             updates[k] = str(body[k] or "").strip()
     if "public_base_url" in body:
@@ -2408,7 +2448,7 @@ async def kilo_provider_config(request: Request):
     return block
 
 
-AGENT_CONFIG_FORMATS = ("kilo", "opencode", "opencode1")
+AGENT_CONFIG_FORMATS = ("kilo", "opencode", "opencode1", "opencode2")
 
 
 def agent_config_block(block: dict, fmt: str = "kilo") -> dict:
@@ -2420,6 +2460,21 @@ def agent_config_block(block: dict, fmt: str = "kilo") -> dict:
     if fmt == "kilo":
         return block
     import copy
+    if fmt == "opencode2":
+        # v0.181.279: OpenCode 2.x's own provider shape (providers.<id>.package / settings),
+        # for 2.4.x; "opencode" stays the 1.x shape that 2.3.2 migrates (the coordinator's)
+        src = block["provider"]["foundry"]
+        return {"$schema": "https://opencode.ai/config.json", "share": "disabled",
+                "autoupdate": False, "update": "disable",
+                "providers": {"foundry": {
+                    "package": "@opencode/ai/providers/openai-compatible",
+                    "name": src.get("name") or "Foundry Router",
+                    "settings": {"baseURL": src["options"]["baseURL"],
+                                 "apiKey": "{env:FOUNDRY_KEY_OPENCODE}", "encoding": "none"},
+                    "compatibility": {"reasoningField": "reasoning_content"},
+                    "models": copy.deepcopy(src.get("models") or {})}},
+                "enabled_providers": list(block.get("enabled_providers") or ["foundry"]),
+                "experimental": {"subagent_depth": block.get("subagent_depth", 1)}}
     out = copy.deepcopy(block)
     opts = out["provider"]["foundry"]["options"]
     opts["apiKey"] = "{env:FOUNDRY_KEY_OPENCODE}"

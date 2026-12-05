@@ -1,8 +1,9 @@
-# Compatibility check, 2026-12-04 (router v0.181.278)
+# Compatibility check, 2026-12-04 (router v0.181.279)
 
 A read-only audit of the router against the newest client releases and Media_Gen 5.29.0,
-followed by the fixes in v0.181.277 (Media_Gen 5.29) and v0.181.278 (this sweep).
-Status is after v0.181.278. "Left" items are not done, with the reason.
+followed by the fixes in v0.181.277 (Media_Gen 5.29), v0.181.278 (the sweep) and v0.181.279
+(what the sweep had left). Status is after v0.181.279. "Left" items are not done, with the
+reason.
 
 ## Versions checked
 
@@ -34,13 +35,15 @@ Status is after v0.181.278. "Left" items are not done, with the reason.
 | Foundry-MCP auth | fixed | `Authorization: Bearer <token>` accepted beside the configured header (constant-time); 401 with `WWW-Authenticate: Bearer` and a JSON hint |
 | Foundry-MCP results | fixed | `structuredContent` and `resource_link` blocks passed through beside the text |
 | AnythingLLM limits | documented | Generic OpenAI defaults 4096 / 1024 tokens cut answers; Ollama provider caps at 16384 unless `OLLAMA_MODEL_TOKEN_LIMIT`; MCP tool timeout 60 s |
-| OpenCode 2.4.x config block | left | Foundry writes the 1.x provider shape that 2.3.2 migrates; 2.4.x needs a pilot run before the native `providers.<id>` block replaces it |
-| Anthropic `/v1/messages` | left | not served; Kilo, OpenCode and Cline offer an OpenAI-compatible option, which works |
-| Legacy HTTP+SSE MCP transport (Cline `"type":"sse"`) | left | not served; streamable HTTP works in all three |
-| http(s) `image_url` for vision models | left | only data-URI images reach a model; http links go to Media_Gen uploads. Needs a fetch with an SSRF guard |
-| MCP 2026-07-28 (stateless, SDK 2.x) | left | the `mcp<2` pin; clients fall back to 2025-11-25 |
-| Per-client audio/video HTML | left | `media.audio_html` / `video_html` are global; Open WebUI could take them, AnythingLLM shows links |
-| `logprobs`, `/v1/videos`, speech-to-text | left | ignored / not served / 501 |
+| OpenCode 2.4.x config block | fixed (opt-in) | format `opencode2` (Profiles -> Provider config: "OpenCode 2.4+ native") writes `providers.foundry` with package, settings and `reasoningField`; the coordinator keeps the 1.x shape its 2.3.2 pilot passed with until a 2.4.x pilot run |
+| Anthropic `/v1/messages` | fixed | buffered and streamed (message_start ... message_stop), tools / tool_use / tool_result, images, documents, thinking, `count_tokens` (an estimate); key in `x-api-key` |
+| Legacy HTTP+SSE MCP transport (Cline `"type":"sse"`) | fixed | `{endpoint}/sse` on the base, profile and media endpoints (Foundry-MCP panel "legacy SSE at /sse", on); same token guard; checked with the SDK's own SSE client |
+| http(s) `image_url` for vision models | fixed | fetched for a persona that takes image input: public hosts (every resolved address public), Foundry's own links and attachment fetch hosts only, no redirects, 8 pictures of 20 MB, checked to be a picture (Media page switch) |
+| MCP 2026-07-28 (stateless, SDK 2.x) | left | needs the mcp 2.x SDK, which renames FastMCP and changes the server API; the 5.29 prompt says stay on 1.x. Clients fall back to 2025-11-25, which works |
+| Per-client audio/video HTML | fixed | Clients & keys -> Edit -> "media players": as the Media page / players / links only |
+| `logprobs` | fixed | 400 with `param: logprobs` instead of an answer without them |
+| `/v1/videos` | fixed | create / status / content on Media_Gen generate_video (Media page: video server, library); `video_<job id>` ids |
+| Speech-to-text | fixed | `/v1/audio/transcriptions` on Media_Gen transcribe_media: json / text / srt / vtt / verbose_json (Media page: speech-to-text server); translations stay 501 (Media_Gen does not translate) |
 | Foundry-MCP progress heartbeat | setting | off by default; clients with a 60 s tool timeout (TS SDK) need it on for long tools |
 
 ## Media_Gen 5.29.0
@@ -60,8 +63,8 @@ Status is after v0.181.278. "Left" items are not done, with the reason.
 | Uploads (5.28.18), documents, private libraries, refusals | works | |
 | `SERVE_SSE=0` | fixed | an SSE server entry that gets 404 says to switch to streamable HTTP at `/mcp` |
 | `MCP_TOKEN` | works | per-server Bearer token |
-| Coordinator 3D families | left | sprint permissions allow only `generate_3d_model`; adding check/convert/rig/build_vehicle is a policy decision |
+| Coordinator 3D families | fixed (opt-in) | `[automation] media_gen_3d = "all"` also gives check / preview / convert / rig_3d_model, build_vehicle and generate_texture; "allow" (default) stays generate_3d_model only |
 
-Media_Gen-side findings (for the media-gen chat): structured `eta` is never filled in
-(`submit()` keeps it off the job record); the STOP line's clock time is UTC; `.ass` gets
-mime `audio/aac`.
+Media_Gen-side findings, in docs/prompts/MEDIA_GEN_529_ROUTER_FINDINGS_PROMPT.md: structured
+`eta` is never filled in (`submit()` keeps it off the job record); the STOP line's clock time
+is UTC; `.ass` gets mime `audio/aac`; `media_list_jobs` stops at 50.

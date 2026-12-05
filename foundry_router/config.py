@@ -699,6 +699,10 @@ class MCPAggregatorConfig(BaseModel):
     # every call. Lets an external client (AnythingLLM) load a persona's small
     # tool set instead of every tool Foundry knows — context stays low.
     persona_endpoints: bool = True
+    # v0.181.279: also serve the legacy HTTP+SSE transport at {endpoint}/sse (Cline's
+    # "type": "sse", older clients) beside streamable HTTP, for the base, profile and media
+    # endpoints (a persona endpoint is streamable HTTP only). Needs a restart.
+    legacy_sse: bool = True
     # Keep-alive for long tool calls (media generation). 0 = off: single JSON
     # reply (default). >0 = the endpoints run in SSE-streaming mode and emit an
     # MCP progress notification every N seconds while a tool runs, so the client
@@ -812,6 +816,10 @@ class ClientConfig(BaseModel):
     # under each answer, and the route line in a buffered reply's reasoning.
     # For clients that hide reasoning (AnythingLLM's agent view, Open WebUI).
     route_footer: bool = False
+    # v0.181.279: audio/video players (<audio>/<video> HTML) under media links for THIS
+    # client: None = media.audio_html / video_html, True = always, False = links only.
+    # Open WebUI renders them; AnythingLLM shows HTML only with its renderHTML option.
+    media_players: Optional[bool] = None
     # v0.142.0: which persona MCP tools ride along when THIS client sends its
     # own tools: None = follow the persona, "off", "all", "dedupe" (skip ones
     # duplicating the client's own), or a list of MCP server/tool names (only
@@ -964,6 +972,14 @@ class MediaConfig(BaseModel):
     # without one, unsigned deliveries are accepted. v1 signatures (no timestamp,
     # so a replayed body passes) only when accept_v1 is on.
     job_webhook: bool = True
+    # v0.181.279: OpenAI /v1/videos (facade/video_api.py) runs this server's video tool;
+    # "" = no /v1/videos (501). Videos are saved in video_library.
+    # v0.181.279: an http(s) picture link in a chat is fetched and passed to a persona that
+    # takes image input (public hosts, Foundry's own links, attachments_fetch_hosts only)
+    vision_fetch_urls: bool = True
+    video_server: str = "Media_Gen"
+    video_tool: str = "generate_video"
+    video_library: str = "personal"
     # A persona whose MCP tool loading is "Media_Gen core up front" (mcp_tool_mode core)
     # gets only these of a Media_Gen server's tools, at most 15: a small model picks worse
     # from a long list. Empty = the built-in list (tool_finder.CORE_TOOLS). check_media_job
@@ -1308,8 +1324,8 @@ class AudioConfig(BaseModel):
     queues a job: Foundry submits it, waits for `media_check_job` to report it
     done, then fetches the file from the server's own host and returns it. A
     server that answers with a URL directly (the retired Kokoro / Chatterbox)
-    still works when configured. There is no speech-to-text backend:
-    /v1/audio/transcriptions answers 501 until one is configured."""
+    still works when configured. Speech-to-text (v0.181.279): /v1/audio/transcriptions
+    uploads the file to stt_server and runs its transcription tool."""
     enabled: bool = True
     # OpenAI `model` value -> MCP server name. Every old TTS name goes to Media_Gen.
     speech_servers: dict[str, str] = Field(default_factory=lambda: {
@@ -1336,6 +1352,12 @@ class AudioConfig(BaseModel):
     # returned audio URL from (e.g. a file server behind a gateway).
     fetch_hosts: list[str] = Field(default_factory=list)
     max_audio_mb: float = 50.0
+    # v0.181.279: speech-to-text. /v1/audio/transcriptions uploads the file to this MCP
+    # server's /upload and runs its transcription tool (Media_Gen transcribe_media:
+    # faster-whisper on its CPU lane). "" = no speech-to-text (501).
+    stt_server: str = "Media_Gen"
+    stt_tool: str = "transcribe_media"
+    stt_timeout_seconds: int = 600
 
 
 class OperatorChatRoute(BaseModel):

@@ -85,6 +85,10 @@ show anything there.
   (`stream: false`, which @agent mode uses) and is still working after 20 s gets its status
   line and then a space every 20 s until the JSON is ready, so a client or proxy timeout does
   not cut off a long tool turn. Agent brain → "keep buffered replies alive every (s)"; 0 = off.
+- **Voice input (v0.181.279):** Open WebUI's and AnythingLLM's "OpenAI" speech-to-text engine
+  can point at Foundry: `/v1/audio/transcriptions` uploads the recording to Media_Gen and
+  runs `transcribe_media` (faster-whisper on its CPU, beside GPU jobs). Media page →
+  "speech-to-text server". A client key needs the `media` scope, as for speech.
 - **AnythingLLM's own limits (v1.20):** with the **Generic OpenAI** provider, set "Token
   context window" and "Max Tokens" in AnythingLLM: the defaults (4096 / 1024) cut answers at
   1024 tokens, and Foundry obeys the client's cap. With the **Ollama** provider AnythingLLM

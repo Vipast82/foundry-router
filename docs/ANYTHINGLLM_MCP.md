@@ -86,6 +86,11 @@ Who decides / runs what:
    `structuredContent` and `resource_link` blocks (MCP 2025-06-18 and later) beside the
    text, so a client that reads them gets Media_Gen's job fields and file links as they are.
 
+   **Transports (v0.181.279):** streamable HTTP at the endpoint itself, and the older
+   HTTP+SSE transport at `<endpoint>/sse` (e.g. `http://HOST:PORT/mcp/sse`, Cline's
+   `"type": "sse"`) on the base, profile and media endpoints. Persona endpoints are
+   streamable HTTP only. Switch: Foundry-MCP panel → "legacy SSE at /sse" (restart).
+
 ## Cline
 
 Cline can consume the same endpoints as a **remote MCP server**. Paste into

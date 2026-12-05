@@ -108,7 +108,7 @@ def test_router_export_formats():
     oc1 = agent_config_block(block, "opencode1")
     assert oc1["subagent_depth"] == 1 and "experimental" not in oc1
     assert block["provider"]["foundry"]["options"]["apiKey"] == "{env:FOUNDRY_KEY_KILO}"
-    assert AGENT_CONFIG_FORMATS == ("kilo", "opencode", "opencode1")
+    assert AGENT_CONFIG_FORMATS == ("kilo", "opencode", "opencode1", "opencode2")
 
 
 def test_router_session_header_prefers_opencodes_own_id():

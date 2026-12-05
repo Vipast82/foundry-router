@@ -83,6 +83,7 @@ def _view(c, usage: dict, seen: dict) -> dict:
             "secret_names": list(getattr(c, "secret_names", None) or []),
             "slots": list(getattr(c, "slots", None) or []),
             "route_footer": bool(getattr(c, "route_footer", False)),
+            "media_players": getattr(c, "media_players", None),
             "queue_class": getattr(c, "queue_class", None),
             "mcp_with_client_tools": getattr(c, "mcp_with_client_tools", None),
             "key_kind": client_keys.key_kind(c),
@@ -216,6 +217,9 @@ async def update_client(request: Request, name: str):
         upd["enabled"] = bool(body["enabled"])
     if "route_footer" in body:
         upd["route_footer"] = bool(body["route_footer"])
+    if "media_players" in body:
+        mp = body["media_players"]
+        upd["media_players"] = None if mp in (None, "", "default") else bool(mp)
     if "queue_class" in body:
         from .. import queue_class as _qc
         raw_cls = body["queue_class"]

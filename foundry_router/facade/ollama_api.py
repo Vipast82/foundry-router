@@ -753,6 +753,11 @@ async def _chat_dispatch(svc, body: dict):
     # v0.181.117: chat attachments -> media-gen references when Media_Gen is in this request's
     # tool set (media_attachments.py); the same list comes back when nothing applies
     from .. import media_attachments
+    # v0.181.279: http(s) picture links reach a persona that takes image input
+    try:
+        messages = await media_attachments.inline_images(svc, persona, messages)
+    except Exception:                                             # noqa: BLE001
+        log.exception("fetching picture links for a vision model failed")
     messages = await media_attachments.apply(
         svc, persona, body.get("messages") or [], messages, client_tools,
         direct=bool(is_strict(persona) or client_tools or exec_mode == "direct"

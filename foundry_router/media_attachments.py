@@ -31,6 +31,7 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import json
 import logging
 import os
 import re
@@ -573,3 +574,86 @@ async def apply(svc, persona: Optional[dict], raw_messages: list, messages: list
         except Exception:                                         # noqa: BLE001
             pass
     return inject(messages, atts)
+
+
+# ------------------------------------------------------------------ vision: http(s) images
+
+VISION_FETCH_MAX = 20 * 1024 * 1024
+VISION_FETCH_COUNT = 8
+
+
+async def _public_host(host: str) -> bool:
+    """True when every address the host resolves to is a public one (no loopback, private,
+    link-local or reserved address): a picture link in a chat must not make Foundry reach
+    into the local network (SSRF)."""
+    import asyncio
+    import ipaddress
+    if not host:
+        return False
+    try:
+        infos = await asyncio.get_running_loop().getaddrinfo(host, None)
+    except OSError:
+        return False
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(info[4][0])
+        except ValueError:
+            return False
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved \
+                or ip.is_multicast or ip.is_unspecified:
+            return False
+    return bool(infos)
+
+
+async def inline_images(svc, persona: Optional[dict], messages: list, client=None) -> list:
+    """v0.181.279: an OpenAI image_url part with an http(s) link reached no model (only
+    data-URI pictures did). For a persona that takes image input, those pictures are now
+    fetched and passed as images: from a public host, Foundry's own /media/a/ links, or a
+    host in media.attachments_fetch_hosts (a chat front end's file store); at most 8 per
+    request and 20 MB each, image types only. The links stay for media tools as before."""
+    caps = persona.get("capabilities") if persona else None
+    try:
+        caps = json.loads(caps) if isinstance(caps, str) else (caps or [])
+    except ValueError:
+        caps = []
+    if "image_input" not in caps or not getattr(svc.config_store.config.media,
+                                                 "vision_fetch_urls", True):
+        return messages
+    todo = [(i, u) for i, m in enumerate(messages) for u in (m.get("_media_urls") or [])
+            if isinstance(u, str) and u.startswith(("http://", "https://"))]
+    if not todo:
+        return messages
+    client = client or svc.http
+    out = [dict(m) for m in messages]
+    n = 0
+    for i, u in todo:
+        if n >= VISION_FETCH_COUNT:
+            break
+        host = (urlparse(u).hostname or "").lower()
+        if not (_own_url(svc, u) or await _public_host(host)):
+            log.info("vision: %s not fetched (a local-network address)", host)
+            continue
+        try:
+            async with client.stream("GET", u, timeout=FETCH_TIMEOUT_S,
+                                     follow_redirects=False) as r:
+                if r.status_code != 200:
+                    continue
+                ctype = (r.headers.get("content-type") or "").lower()
+                if ctype and not ctype.startswith(("image/", "application/octet-stream")):
+                    continue
+                buf = bytearray()
+                async for chunk in r.aiter_bytes():
+                    buf.extend(chunk)
+                    if len(buf) > VISION_FETCH_MAX:
+                        buf = bytearray()
+                        break
+        except Exception:                                         # noqa: BLE001
+            continue
+        if not buf:
+            continue
+        from .media import sniff_media
+        if not (sniff_media(bytes(buf))[0] or "").startswith("image/"):
+            continue                     # whatever the server called it, it is not a picture
+        out[i]["images"] = list(out[i].get("images") or []) + [base64.b64encode(bytes(buf)).decode()]
+        n += 1
+    return out if n else messages

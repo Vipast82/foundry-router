@@ -14,10 +14,11 @@ usage, timings, finish reason) and re-emits it in the client's own protocol.
 | Kilo (CLI 7.8.x, kilo.jsonc), OpenCode 1.x/2.x, Open WebUI (OpenAI connection), SDKs | OpenAI `/v1/chat/completions` (and `/v1/responses`) | tools → `tool_calls` (original ids), reasoning as `delta.reasoning_content`, `finish_reason` `tool_calls` / `length` / `stop`, `usage` with `prompt_tokens_details.cached_tokens` and `completion_tokens_details.reasoning_tokens`, llama.cpp-style `timings`, `served_by`; `/v1/models` with `context_length`, `name` and `supported_parameters` |
 
 Checked against the client releases of 2026-12-04 (Open WebUI 0.13.5, AnythingLLM 1.20.0,
-OpenCode 2.4.5 / 1.19.6, Kilo CLI 7.8.40, Cline 4.1.28); the findings and what v0.181.278
-changed are in docs/CLIENT_COMPAT_2026-12.md. Not served: Anthropic `/v1/messages` (pick the
-OpenAI-compatible option in Kilo, OpenCode and Cline) and the legacy HTTP+SSE MCP transport
-(use streamable HTTP).
+OpenCode 2.4.5 / 1.19.6, Kilo CLI 7.8.40, Cline 4.1.28); the findings and what v0.181.278 and
+v0.181.279 changed are in docs/CLIENT_COMPAT_2026-12.md. Also served since v0.181.279:
+Anthropic `/v1/messages` (Kilo's, OpenCode's and Cline's Anthropic option), OpenAI
+`/v1/audio/transcriptions` (Media_Gen speech-to-text), OpenAI `/v1/videos` (Media_Gen video),
+and the legacy HTTP+SSE MCP transport at `<endpoint>/sse`.
 
 Both APIs share one dispatcher, so persona routing, direct mode (client tools),
 telemetry and stats are identical whichever protocol a client speaks.

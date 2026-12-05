@@ -121,6 +121,8 @@ def scope_for(path: str) -> Optional[str]:
         return "media"
     if path.startswith("/v1/audio"):
         return "media"         # speech (TTS MCP servers), audio_api.py
+    if path.startswith("/v1/videos"):
+        return "media"         # video jobs on Media_Gen, video_api.py (v0.181.279)
     if path.startswith("/api/") or path.startswith("/v1/"):
         return "inference"
     return None

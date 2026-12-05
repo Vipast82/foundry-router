@@ -274,6 +274,21 @@ def _size(n: int) -> str:
     return f"{n / 1024 / 1024:.1f} MB" if n >= 1024 * 1024 else f"{max(1, n // 1024)} KB"
 
 
+def _players(svc, kind: str) -> bool:
+    """Audio/video players for this request's client (ClientConfig.media_players), else the
+    media.audio_html / video_html switch (v0.181.279)."""
+    cfg = svc.config_store.config
+    try:
+        from .client_auth import current
+        cid = current().get("client_id")
+        c = next((c for c in cfg.clients or [] if c.name == cid), None)
+        if c is not None and getattr(c, "media_players", None) is not None:
+            return bool(c.media_players)
+    except Exception:                                            # noqa: BLE001
+        pass
+    return bool(getattr(cfg.media, f"{kind}_html", False))
+
+
 def render(svc, sink: list) -> str:
     """Markdown to append to the reply for everything in the sink ("" = none)."""
     if not sink:
@@ -299,12 +314,12 @@ def render(svc, sink: list) -> str:
                 ext = it.mime.split("/", 1)[1].replace("quicktime", "mov")
                 lines.append(f"🎬 [{_md(it.label)} ({ext}, {_size(it.bytes)})]({url}) · "
                              f"[download]({url}?download=1)")
-                if getattr(cfg.media, "video_html", False):
+                if _players(svc, "video"):
                     lines.append(f'<video controls preload="metadata" src="{url}"></video>')
             else:
                 ext = it.mime.split("/", 1)[1].replace("mpeg", "mp3")
                 lines.append(f"🔊 [{_md(it.label)} ({ext}, {_size(it.bytes)})]({url})")
-                if getattr(cfg.media, "audio_html", False):
+                if _players(svc, "audio"):
                     lines.append(f'<audio controls src="{url}"></audio>')
         elif isinstance(it, LinkOnly):
             if ("link", it.url) in seen:

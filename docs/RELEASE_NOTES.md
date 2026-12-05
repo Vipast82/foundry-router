@@ -1,3 +1,30 @@
+## v0.181.279 - what the compatibility sweep had left
+
+- **Speech-to-text:** `/v1/audio/transcriptions` runs on Media_Gen. The recording is uploaded
+  to its `/upload`, then `transcribe_media` runs and the router long-polls the job. Formats:
+  json, text, srt, vtt, verbose_json. Media page → "speech-to-text server". Translations
+  stay 501, because Media_Gen does not translate. The speech settings now have a UI too.
+- **Anthropic Messages API:** `POST /v1/messages`, buffered and streamed, plus
+  `/v1/messages/count_tokens` (an estimate). It covers tools, tool results, images,
+  documents and thinking, for the Anthropic option in Kilo, OpenCode and Cline.
+- **OpenAI `/v1/videos`:** create, status and content, on Media_Gen `generate_video`
+  (Media page: video server, video library). Open WebUI 0.13.4's video generation uses it.
+- **Foundry-MCP legacy SSE** at `<endpoint>/sse` for Cline's `"type": "sse"` and older
+  clients. It uses the same token guard (Foundry-MCP panel switch).
+- **Picture links for vision models:** http(s) pictures are fetched for personas that take
+  image input. Only public hosts, Foundry's own links and the attachment fetch hosts; no
+  redirects; 8 pictures of 20 MB; the bytes must be a picture (Media page switch).
+- **Per-client media players:** Clients & keys → Edit → "media players".
+- **`logprobs`** gets a 400 instead of being dropped silently.
+- **OpenCode 2.4+ native config shape:** an opt-in format, `opencode2`.
+- **Coordinator 3D tools:** `[automation] media_gen_3d = "all"` also gives check, preview,
+  convert and rig_3d_model, build_vehicle and generate_texture. "allow" stays the default.
+- **For the media-gen chat:** docs/prompts/MEDIA_GEN_529_ROUTER_FINDINGS_PROMPT.md (structured
+  `eta`, STOP time in UTC, `.ass` mime, the 50-job list).
+
+Left: MCP 2026-07-28 (needs the 2.x SDK, which the 5.29 prompt says not to move to yet). 12
+tests; the coordinator's Media_Gen counts and the config-format list follow the new tools.
+
 ## v0.181.278 - client and Media_Gen compatibility sweep
 
 An audit of 2026-12-04 against Open WebUI 0.13.5, AnythingLLM 1.20.0, OpenCode 2.4.5 /
