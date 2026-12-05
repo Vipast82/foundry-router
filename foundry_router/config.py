@@ -932,7 +932,9 @@ class MediaConfig(BaseModel):
     job_check_tool: str = "media_check_job"
     job_wait_seconds: int = 90
     # v0.181.258: how often the job is checked while waiting (media-gen asks for at
-    # most every 10-15 s; it was every 3 s)
+    # most every 10-15 s; it was every 3 s). Media_Gen 5.29's check tool takes
+    # wait_seconds and waits on the server: then each check waits up to 15 s there
+    # instead, and this gap is only used when a check comes back early.
     job_check_every_seconds: int = 10
     # v0.181.249: tools whose jobs take longer than any chat can wait (a 3D model
     # 10-25 min, a finished video 20 min and more) are never waited for: the reply

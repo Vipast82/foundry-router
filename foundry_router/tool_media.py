@@ -1027,6 +1027,29 @@ def _server_has_tool(svc, server: str, tool: str) -> bool:
         return False
 
 
+_LONG_POLL_MAX = 15.0       # one server-side wait: the stream still gets a line about every 15 s
+
+
+def _check_waits(svc, server: str, tool: str) -> bool:
+    """Media_Gen 5.29: the check tool takes wait_seconds and waits on the server for the
+    job to end. Read from the tool's input schema; a server without it is polled."""
+    try:
+        for t in svc.tool_registry.enabled():
+            if t.server == server and (t.mcp_tool or t.name) == tool:
+                return "wait_seconds" in ((t.parameters or {}).get("properties") or {})
+    except Exception:                                            # noqa: BLE001
+        pass
+    return False
+
+
+def _long_poll_seconds(svc, server: str, left: float) -> int:
+    """One long-poll's wait: at most 15 s, what is left of the chat's wait, and 10 s under
+    the server's own call timeout (whole seconds; 0 = too little left to long-poll)."""
+    cfg = (getattr(svc.mcp, "servers", {}) or {}).get(server)
+    budget = float(getattr(cfg, "timeout_seconds", 300) or 300) - 10
+    return max(0, int(min(_LONG_POLL_MAX, left, budget)))
+
+
 # v0.181.258: media-gen 5.27 words animate_3d_model's estimate "roughly 15-40 minutes"
 _ESTIMATE = re.compile(r"\b(?:about|roughly|around|approximately)\s+(\d+(?:\.\d+)?)(?:\s*(?:-|–|to)\s*\d+(?:\.\d+)?)?\s*"
                        r"(seconds?|secs?|minutes?|mins?|hours?|hrs?)\b", re.I)
@@ -1107,6 +1130,10 @@ async def wait_for_queued(svc, mcp, server: str, tool: str, rich, sink: list,
     # v0.181.258: media-gen asks for a check at most every 10-15 s (this used the 3 s
     # fallback_poll_seconds of the gpt-image fallback)
     poll = max(0.05, float(getattr(mcfg, "job_check_every_seconds", 10) or 10))
+    # Media_Gen 5.29: the check waits on the server (wait_seconds) for the job to end, so a job
+    # done after 20 s is reported after about 20 s with two calls instead of a 10 s poll
+    long_poll = _check_waits(svc, server, check) and _long_poll_seconds(svc, server, wait) > 0
+    early = 0
     t0 = said = time.monotonic()
     reports: dict = {}                    # job id -> the check result that ended it
     last: dict = {}
@@ -1115,12 +1142,25 @@ async def wait_for_queued(svc, mcp, server: str, tool: str, rich, sink: list,
         left = wait - (time.monotonic() - t0)
         if left <= 0:
             break
-        await asyncio.sleep(min(poll, left))
+        if not long_poll or early:
+            # a long-poll that came back early with the job still running (a STOP line, or
+            # a server that ignores wait_seconds) is not repeated at once: never a tight loop
+            await asyncio.sleep(min(poll, left))
+        early = 0
         for jid in ids:
             if jid in reports:
                 continue
+            args = {"job_id": jid}
+            n = 0
+            if long_poll:
+                n = _long_poll_seconds(svc, server, wait - (time.monotonic() - t0))
+                if n <= 0:                       # under a second of the wait left
+                    broken = True
+                    break
+                args["wait_seconds"] = n
+            t_call = time.monotonic()
             try:
-                chk = await raw_call_tool_rich(mcp, server, check, {"job_id": jid})
+                chk = await raw_call_tool_rich(mcp, server, check, args)
             except Exception as e:                               # noqa: BLE001
                 from .errors import describe_exception
                 log.warning("%s/%s for job %s failed while waiting: %s", server, check, jid,
@@ -1140,6 +1180,8 @@ async def wait_for_queued(svc, mcp, server: str, tool: str, rich, sink: list,
             if now != last.get(jid) or time.monotonic() - said >= 15:
                 say(f"⏳ {server} job {jid}: {now} ({int(time.monotonic() - t0)}s)\n")
                 last[jid], said = now, time.monotonic()
+            if long_poll and n and time.monotonic() - t_call < n / 2:
+                early += 1                       # still running, and back in under half its wait
     secs = int(time.monotonic() - t0)
     waiting = [j for j in ids if j not in reports]
     for jid in waiting:
