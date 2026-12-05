@@ -9789,6 +9789,9 @@ function mediaCard(md) {
       <span class="hint">saved with the Save button above</span></div>
     <div class="row"><label title="Tools whose jobs take longer than any chat can wait (a 3D model takes 10-25 minutes, a finished video 20 minutes and more). The reply says the job is queued and the person asks later; nothing holds the chat open. A queued reply whose own estimate is longer than the wait above is not waited for either. Comma-separated.">never wait for</label><input id="md-nowait" size="60" value="${esc((c.job_no_wait_tools || []).join(", "))}" placeholder="no tools">
       <label title="The script the 'view in 3D' page loads to show a .glb a tool made (Google model-viewer), in the browser of the person chatting. Empty = no viewer: a 3D model is a download link only.">3D viewer script</label><input id="md-viewer" size="44" value="${esc(c.model_viewer_url || "")}" placeholder="none: download link only"></div>
+    <div class="row"><input type="checkbox" id="md-hook" ${c.job_webhook !== false ? "checked" : ""}><label for="md-hook" title="Media_Gen 5.29 can call Foundry when a job ends. Point Media_Gen's console Notifications page (or NOTIFY_WEBHOOK_URL) at this router's /hooks/media-gen. A job a chat left running then gets a 'ready' line, with its files, at the top of that chat's next reply.">receive Media_Gen's job webhook (/hooks/media-gen)</label>
+      <label title="The secret Media_Gen signs the webhook with (the same value as its webhook secret). Write-only: it is never shown again. Empty = clear it; without a secret, unsigned calls are accepted.">webhook secret</label><input id="md-hook-secret" type="password" size="24" autocomplete="new-password" placeholder="${c._hook_secret_set ? "set (type to replace)" : "not set"}"><button id="md-hook-save">Set secret</button>
+      <input type="checkbox" id="md-hook-v1" ${c.job_webhook_accept_v1 ? "checked" : ""}><label for="md-hook-v1" title="Also accept the older X-MediaGen-Signature header, which has no timestamp, so a recorded call could be replayed. Off: only the timestamped v2 signature counts.">accept v1 signatures</label></div>
     <div class="row"><label title="Tools whose replies list files rather than make them (Media_Gen: list_assets, search_library). Their links stay links in the reply for the model to pass on; nothing is copied or shown under the reply. Comma-separated.">never copy files from</label><input id="md-nofetch" size="60" value="${esc((c.no_fetch_tools || []).join(", "))}" placeholder="no tools"></div>
     <div class="row"><label title="A note added to a tool's description for every chat model that sees the tool, one per line as 'tool: note' (create_comic: always pass characters with a short description of each). Applied when saved. Empty = no notes.">notes for tools</label><textarea id="md-notes" rows="3" cols="80" placeholder="tool: note (one per line)">${esc(Object.entries(c.tool_notes || {}).map(([k, v]) => `${k}: ${v}`).join("\n"))}</textarea></div>
     <p class="hint">A timeout is never resubmitted, the same request within ${c.dedupe_minutes} min returns the existing job, and a refused or unavailable model fails without falling back to another model or provider. Kilo/Cline save results into the project via the local media adapter (contrib/media-adapter).</p>
@@ -9815,12 +9818,29 @@ function bindMediaCard() {
         public_base_url: $("#md-base").value.trim(), public_link_ttl_hours: +$("#md-ttl").value,
         video_html: $("#md-vid").checked, audio_html: $("#md-aud").checked,
         tool_fetch_no_store: $("#md-nostore").checked,
+        job_webhook: $("#md-hook").checked, job_webhook_accept_v1: $("#md-hook-v1").checked,
         job_no_wait_tools: $("#md-nowait").value, no_fetch_tools: $("#md-nofetch").value,
         tool_notes: $("#md-notes").value,
         model_viewer_url: $("#md-viewer").value.trim()}});
       toast("Image settings saved"); render();
     } catch (e) { toast(e.message, true); }
   };
+  const hookSave = $("#md-hook-save");
+  if (hookSave) {
+    api("media/webhook").then(w => {
+      const el = $("#md-hook-secret");
+      if (el) el.placeholder = w.secret_set ? "set (type to replace)" : "not set";
+    }).catch(() => {});
+    hookSave.onclick = async () => {
+      const v = $("#md-hook-secret").value;
+      if (!v && !confirm("Clear the webhook secret? Unsigned calls will then be accepted.")) return;
+      try {
+        await api("media/webhook", {method: "POST", body: {secret: v}});
+        $("#md-hook-secret").value = "";
+        toast(v ? "Webhook secret set" : "Webhook secret cleared"); render();
+      } catch (e) { toast(e.message, true); }
+    };
+  }
   // Thumbnails go through fetch (it carries the admin key); <img src> can't.
   document.querySelectorAll("img.media-thumb[data-src]").forEach(async img => {
     try {

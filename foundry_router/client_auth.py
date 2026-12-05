@@ -95,6 +95,10 @@ def scope_for(path: str) -> Optional[str]:
         # chat's markdown image sends no Foundry key; the HMAC token in the
         # path is the capability. No listing, nothing else under this prefix.
         return None
+    if path == "/hooks/media-gen":
+        # Media_Gen's job webhook (facade/media_hooks.py): Media_Gen sends no Foundry key;
+        # the HMAC signature with the secret set on the Media page is the credential
+        return None
     if path.startswith("/mcp/media"):
         return "media"         # Foundry's built-in image tools
     if path.startswith("/mcp"):

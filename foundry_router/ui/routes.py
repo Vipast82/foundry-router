@@ -1748,6 +1748,31 @@ async def media_cancel_admin(request: Request, job_id: str):
     return svc.media.view(row)
 
 
+@router.get("/admin/api/media/webhook")
+async def media_webhook_get(request: Request):
+    """Whether Media_Gen's job webhook has a secret (never the secret itself)."""
+    from .. import mg_hooks
+    svc = _svc(request)
+    m = svc.config_store.config.media
+    return {"enabled": m.job_webhook, "accept_v1": m.job_webhook_accept_v1,
+            "secret_set": mg_hooks.has_secret(svc.db), "path": "/hooks/media-gen"}
+
+
+@router.post("/admin/api/media/webhook")
+async def media_webhook_secret(request: Request):
+    """Set ({"secret": "..."}) or clear ({"secret": ""}) the shared secret Media_Gen signs
+    its job webhook with. Write-only: it is never sent back."""
+    from .. import mg_hooks
+    svc = _svc(request)
+    body = await request.json()
+    secret = str((body or {}).get("secret") or "").strip()
+    if secret and len(secret) < 16:
+        return JSONResponse({"error": "use a secret of at least 16 characters"}, status_code=400)
+    mg_hooks.set_secret(svc.db, secret)
+    svc.db.log_event("info", "media", "Media_Gen webhook secret " + ("set" if secret else "cleared"))
+    return {"ok": True, "secret_set": bool(secret)}
+
+
 _MEDIA_INTS = {"max_concurrent": (1, 8), "max_queued": (1, 100), "jobs_per_5h": (0, 10000),
                "jobs_per_day": (0, 100000), "client_jobs_per_day": (0, 100000),
                "max_images_per_job": (1, 10), "job_timeout_seconds": (30, 3600),
@@ -1770,7 +1795,7 @@ async def set_media(request: Request):
             except (TypeError, ValueError):
                 return JSONResponse({"error": f"{k} must be an integer"}, status_code=400)
     for k in ("enabled", "allow_paid_api", "mcp_tools", "tool_outputs", "audio_html",
-              "video_html", "tool_fetch_no_store"):
+              "video_html", "tool_fetch_no_store", "job_webhook", "job_webhook_accept_v1"):
         if k in body:
             updates[k] = bool(body[k])
     for k in ("backend", "default_model", "draft_model", "attachments_upload_url",

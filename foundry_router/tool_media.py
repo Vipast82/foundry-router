@@ -152,6 +152,32 @@ class PendingJob:
     label: str
 
 
+@dataclass
+class ReadyJob:
+    """A Media_Gen job that ended after its chat stopped waiting, reported by the job
+    webhook (mg_hooks.py) and shown once at the top of the conversation's next reply.
+    Its stored files follow it in the sink as MediaItems; links are its other files."""
+    job_id: str
+    label: str
+    status: str
+    name: str = ""
+    warning: str = ""
+    error: str = ""
+    private: bool = False
+    links: list = field(default_factory=list)          # [(key, url)]
+
+
+def _pending(svc, sink: list, job_id: str, server: str, tool: str) -> None:
+    """A job this chat leaves running: shown as "still running", and watched so its
+    webhook can bring the "ready" notice back to this conversation."""
+    sink.append(PendingJob(job_id, f"{server}/{tool}"))
+    try:
+        from . import mg_hooks
+        mg_hooks.watch(svc, job_id, server, tool, f"{server}/{tool}")
+    except Exception:                                            # noqa: BLE001
+        log.exception("watching job %s failed", job_id)
+
+
 def job_ended(sink: Optional[list], job_ids) -> None:
     """v0.181.258: a later check in the same reply found these jobs done, failed or
     cancelled: their PendingJob ("still running") is taken out of the sink. Foundry's own
@@ -274,6 +300,22 @@ def render(svc, sink: list) -> str:
             seen.add(("job", it.job_id))
             lines.append(f"⏳ {it.label} is still running (job `{it.job_id}`) — ask me to "
                          f"check on it.")
+        elif isinstance(it, ReadyJob):
+            # mg_hooks: a job that ended after its chat stopped waiting
+            what = " ".join(p for p in (it.label, _md(it.name) if it.name else "") if p)
+            if it.status == "done":
+                line = f"✅ {what} is ready (job `{it.job_id}`)"
+                if it.private:
+                    line += " — it is in a private library; ask me to check it for the files"
+            else:
+                line = f"⚠️ {what} {it.status or 'ended'} (job `{it.job_id}`)"
+                if it.error:
+                    line += f": {_md(it.error)}"
+            if it.warning:
+                line += f". Note: {_md(it.warning)}"
+            lines.append(line + ".")
+            for key, url in it.links or []:
+                lines.append(f"📎 [{_md(key)}]({url})")
     return ("\n\n" + "\n\n".join(lines)) if lines else ""
 
 
@@ -1119,7 +1161,7 @@ async def wait_for_queued(svc, mcp, server: str, tool: str, rich, sink: list,
         # the turn ends now and the user asks later
         say(f"⏳ {server} queued job {names} for {tool} — {takes}, so not waiting for it\n")
         for jid in ids:
-            sink.append(PendingJob(jid, f"{server}/{tool}"))
+            _pending(svc, sink, jid, server, tool)
         rich.text = (f"{text}\n[Foundry: {tool} {takes}, longer than a chat reply can wait, so "
                      f"Foundry did not wait for job {names}. Tell the user the job id and roughly "
                      f"how long it takes, and stop. When they ask later, call {check} once with "
@@ -1185,7 +1227,7 @@ async def wait_for_queued(svc, mcp, server: str, tool: str, rich, sink: list,
     secs = int(time.monotonic() - t0)
     waiting = [j for j in ids if j not in reports]
     for jid in waiting:
-        sink.append(PendingJob(jid, f"{server}/{tool}"))
+        _pending(svc, sink, jid, server, tool)
     still = ""
     if waiting:
         still = (f"[Foundry: job {', '.join(waiting)} was still "

@@ -706,6 +706,16 @@ async def _chat_dispatch(svc, body: dict):
                          f"persona {persona['virtual_name']}: agent {agent_name!r} "
                          f"not used — {refusal}; routing to a model instead")
 
+    # the client conversation this request belongs to: a Media_Gen job it leaves running is
+    # remembered with it, and the job's webhook notice is shown here later (mg_hooks.py)
+    try:
+        from ..agents import conversation_key as _conv_of
+        _hdrs = request_context.client_headers()
+        request_context.set_conversation(_conv_of(
+            body.get("messages") or messages,
+            next((_hdrs[k] for k in request_context.SESSION_HEADERS if _hdrs.get(k)), "")))
+    except Exception:                                             # noqa: BLE001
+        log.exception("working out the conversation key failed")
     exec_mode = persona.get("execution_mode") or "agent"
     # v0.181.118: this request's queue class (purpose, persona, client, default), read by
     # the pool's slot gate and the ledger's stream wait
@@ -1479,7 +1489,17 @@ async def _agent_events_to_chat_chunks(svc, ctx: RequestContext, model_name: str
 
 def _media_footer(svc, sink: list) -> str:
     """Markdown links for the images/audio persona tools made (tool_media.py);
-    "" when none. Never raises — a link problem must not break the reply."""
+    "" when none. Never raises — a link problem must not break the reply.
+    Media_Gen jobs this conversation left running that have since ended (the job
+    webhook, mg_hooks.py) come first, each once."""
+    try:
+        from .. import mg_hooks
+        ready = mg_hooks.take_ready(svc, request_context.conversation())
+    except Exception:                                             # noqa: BLE001
+        log.exception("reading the ready job notices failed")
+        ready = []
+    if ready:
+        sink = ready + list(sink or [])
     if not sink:
         return ""
     try:

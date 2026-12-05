@@ -182,6 +182,21 @@ def request_id() -> Optional[str]:
     return _request_id.get() or None
 
 
+# The client conversation this chat request belongs to (agents.conversation_key): a
+# Media_Gen job queued in it is remembered with it, so the job's webhook can bring
+# its "ready" notice back to that conversation (mg_hooks.py).
+_conversation: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "foundry_conversation", default="")
+
+
+def set_conversation(key: str) -> contextvars.Token:
+    return _conversation.set(key or "")
+
+
+def conversation() -> str:
+    return _conversation.get()
+
+
 # -- MCP call attribution --------------------------------------------------------
 # Who is making an MCP tool call right now — set by each caller (brain, worker
 # loop, direct mode, aggregator, research, gateway) so the single MCP funnel

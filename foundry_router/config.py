@@ -941,6 +941,15 @@ class MediaConfig(BaseModel):
     # says the job is queued and the user asks later. A queued reply whose own
     # estimate ("about 10-25 minutes") starts above job_wait_seconds is not waited
     # for either, listed or not.
+    # Media_Gen 5.29's job webhook (mg_hooks.py): POST /hooks/media-gen receives
+    # job.done / job.failed for jobs a chat left running and shows a "ready" notice
+    # in that conversation's next reply. Point Media_Gen's console Notifications page
+    # (or NOTIFY_WEBHOOK_URL) at http(s)://<router>/hooks/media-gen. The shared secret
+    # is set on the Media page (write-only, kept in the database, never here);
+    # without one, unsigned deliveries are accepted. v1 signatures (no timestamp,
+    # so a replayed body passes) only when accept_v1 is on.
+    job_webhook: bool = True
+    job_webhook_accept_v1: bool = False
     job_no_wait_tools: list[str] = Field(default_factory=lambda: [
         "generate_3d_model", "create_music_video", "create_parody_music_video",
         "create_short_film", "create_explainer_video", "create_tutorial_video",
