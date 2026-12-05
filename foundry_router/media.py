@@ -180,8 +180,8 @@ def decode_image_input(value, max_bytes: int, what: str = "image") -> bytes:
     return raw
 
 
-_MG_JOB = re.compile(r"job_id:\s*([0-9a-f]{12})")
-_MG_STATUS = re.compile(r"STATUS:\s*([a-z]+)", re.I)
+# kept for older imports; mg_jobs reads structuredContent first and falls back to these
+from .mg_jobs import JOB_ID as _MG_JOB, STATUS as _MG_STATUS  # noqa: E402
 _MG_FILE = re.compile(r"^\s*([a-z0-9]+):\s*(https?://\S+)", re.I | re.M)
 _MG_RATIOS = {"1:1": 1.0, "2:3": 2 / 3, "3:2": 1.5, "3:4": 0.75, "4:3": 4 / 3,
               "9:16": 9 / 16, "16:9": 16 / 9, "21:9": 21 / 9}
@@ -750,17 +750,18 @@ class MediaService:
         self.db.log_event("info", "media", f"image job {row['id']} falls back to {server}"
                           + (f" ({reason})" if reason else ""))
         sub = await self.svc.mcp.call_tool_rich(server, tool, args)
-        m = _MG_JOB.search(getattr(sub, "text", "") or "")
-        if not m:
+        from . import mg_jobs
+        ids = mg_jobs.job_ids(sub)
+        if not ids:
             raise MediaError(502, "fallback_failed",
                              f"{server}/{tool} returned no job_id: {(sub.text or '')[:200]}")
-        jid = m.group(1)
+        jid = ids[0]
         deadline = time.time() + max(10, int(cfg.fallback_timeout_seconds))
         while True:
             await asyncio.sleep(max(0.1, float(cfg.fallback_poll_seconds)))
             chk = await self.svc.mcp.call_tool_rich(server, "media_check_job", {"job_id": jid})
-            text = getattr(chk, "text", "") or ""
-            st = (_MG_STATUS.search(text) or [None, ""])[1].lower()
+            text = mg_jobs.text_of(chk)
+            st = mg_jobs.first_status(chk)
             if st == "done":
                 break
             if st in ("failed", "cancelled", "canceled", "error"):
@@ -769,8 +770,15 @@ class MediaService:
                 raise MediaError(504, "fallback_timeout",
                                  f"{server} job {jid} not done after "
                                  f"{cfg.fallback_timeout_seconds} s (it may still finish there)")
-        urls = [u.rstrip(".,;") for kind, u in _MG_FILE.findall(text)
-                if kind.lower() in ("png", "jpg", "jpeg", "webp")]
+        # structuredContent's files[] (with their mime) first, else the text's "png: <url>" lines
+        sfiles = [f for j in mg_jobs.structured_jobs(chk) for f in j["files"]]
+        if sfiles:
+            urls = [f["url"] for f in sfiles
+                    if (f["mime"] or "").startswith("image/")
+                    or (not f["mime"] and f["key"] in ("png", "jpg", "jpeg", "webp"))]
+        else:
+            urls = [u.rstrip(".,;") for kind, u in _MG_FILE.findall(text)
+                    if kind.lower() in ("png", "jpg", "jpeg", "webp")]
         if not urls:
             raise MediaError(502, "fallback_failed", f"{server} job {jid} lists no image: "
                                                      f"{text[:200]}")

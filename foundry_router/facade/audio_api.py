@@ -162,21 +162,24 @@ async def run_job(svc, server: str, args: dict, fmt: Optional[str], clock=None,
     sleep = sleep or asyncio.sleep
     sub = await request_context.mcp_attributed(
         svc.mcp.call_tool_rich(server, cfg.speech_tool, args), "audio-api", "/v1/audio/speech")
-    m = _JOB_ID.search(sub.text or "")
-    if not m:
+    from .. import mg_jobs
+    ids = mg_jobs.job_ids(sub)
+    if not ids:
         raise RuntimeError(f"{server}/{cfg.speech_tool} returned no job_id: "
                            f"{(sub.text or '')[:200]}")
-    jid = m.group(1)
+    jid = ids[0]
     deadline = clock() + max(5, int(cfg.job_timeout_seconds))
     while True:
         await sleep(max(0.2, float(cfg.job_poll_seconds)))
         chk = await request_context.mcp_attributed(
             svc.mcp.call_tool_rich(server, cfg.job_check_tool, {"job_id": jid}),
             "audio-api", "/v1/audio/speech")
-        text = chk.text or ""
-        st = (_STATUS.search(text) or [None, ""])[1].lower()
+        text = mg_jobs.text_of(chk)
+        st = mg_jobs.first_status(chk)
         if st == "done":
-            files = job_files(text)
+            # structuredContent's files[] first (key = the format), else the text's lines
+            files = {f["key"]: f["url"] for j in mg_jobs.structured_jobs(chk)
+                     for f in j["files"] if f["key"]} or job_files(text)
             for kind in _FORMAT_PREF.get((fmt or "mp3").lower(), ("mp3", "ogg", "flac")):
                 if files.get(kind):
                     return files[kind]

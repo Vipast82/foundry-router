@@ -345,7 +345,24 @@ def _url_stem(url: str) -> str:
     return f"{(parts.hostname or '').lower()}{path}?{'&'.join(names)}"
 
 
-def pick_urls(texts: list, hosts: set) -> list[str]:
+def _mime_ext(mime: Optional[str]) -> str:
+    """The media extension a file type stands for ("" = not a shown media type)."""
+    m = (mime or "").lower().split(";")[0].strip()
+    return {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif",
+            "audio/mpeg": "mp3", "audio/mp3": "mp3", "audio/ogg": "ogg", "audio/flac": "flac",
+            "audio/x-flac": "flac", "audio/wav": "wav", "audio/x-wav": "wav",
+            "audio/mp4": "m4a", "audio/webm": "webm", "audio/opus": "opus",
+            "video/mp4": "mp4", "video/quicktime": "mov", "video/webm": "webm",
+            GLB_MIME: "glb"}.get(m, "")
+
+
+def _shown_type(mime: Optional[str]) -> bool:
+    """A file type the chat shows (picture, sound, video, binary glTF)."""
+    m = (mime or "").lower()
+    return m.startswith(("image/", "audio/", "video/", GLB_MIME))
+
+
+def pick_urls(texts: list, hosts: set, mimes: Optional[dict] = None) -> list[str]:
     """The media links of one tool result that are fetched and shown, in the
     order the tool listed them.
 
@@ -356,13 +373,18 @@ def pick_urls(texts: list, hosts: set) -> list[str]:
     * one link per result: of "x.ogg", "x.mp3" and "x.flac" the first format in
       _FORMAT_ORDER;
     * never a detailed 3D mesh (detail_links): it is hundreds of MB;
-    * the picture a 3D model was built from ("picture_png:") counts as a main file."""
+    * the picture a 3D model was built from ("picture_png:") counts as a main file;
+    * mimes ({url: type}, from a result's structuredContent files[]): a listed type
+      decides whether a link is media at all (a .lua, .json or .fbx never is) and its kind."""
+    mimes = mimes or {}
     cands: list[tuple[str, str, bool]] = []          # (url, ext, plain label)
     labels = url_labels(texts)
     for txt in texts:
         for u in _URL_RE.findall(txt or ""):
             u = u.rstrip(".,;:!?")
             ext = _url_ext(u)
+            if mimes.get(u):
+                ext = (_mime_ext(mimes[u]) or ext) if _shown_type(mimes[u]) else ""
             if not ext or any(c[0] == u for c in cands) \
                     or (urlsplit(u).hostname or "").lower() not in hosts \
                     or _is_detail(u, labels.get(u, "")):
@@ -529,10 +551,16 @@ async def _collect(svc, server: str, tool: str, rich,
                  if b.get("type") == "text"]
         texts += [b.get("uri") or "" for b in getattr(rich, "blocks", None) or []
                   if b.get("type") == "resource_link"]
+        # Media_Gen 5.29 structuredContent: files[] with their type. Links the text lacks are
+        # added as "key: url" lines, so the text handling below sees every file
+        from . import mg_jobs
+        texts += mg_jobs.file_lines(rich)
+        mimes = mg_jobs.file_mimes(rich)
+        jobs_of = mg_jobs.file_jobs(rich)
         joined = "\n".join(texts)
         labels = url_labels(texts)
         links = [LinkOnly(u, f"{tool} {lab}") for u, lab in detail_links(texts, hosts)]
-        for u in pick_urls(texts, hosts)[:_MAX_URLS]:
+        for u in pick_urls(texts, hosts, mimes)[:_MAX_URLS]:
             raw, why = await _fetch(svc, u, cap)
             if raw is None and why == _NO_STORE:
                 notes.append(f"[Foundry: {u} is a private file ({server} marks it as not to be "
@@ -544,7 +572,7 @@ async def _collect(svc, server: str, tool: str, rich,
                 notes.append(f"[Foundry: couldn't fetch {u} to show the user ({why}); give the "
                              f"user that link instead.]")
                 continue
-            ext = _url_ext(u)
+            ext = (_mime_ext(mimes.get(u)) or _url_ext(u)) if mimes.get(u) else _url_ext(u)
             forced = _video_mime(raw, ext) or _model_mime(raw, ext)
             kind = ("video" if (forced or "").startswith("video/") else
                     "3D model" if forced else
@@ -552,7 +580,7 @@ async def _collect(svc, server: str, tool: str, rich,
             # where it came from: Media_Gen's delete notice names the job and the file's key
             add(raw, f"{tool} {kind}", forced,
                 {"source_url": u, "source_key": labels.get(u, ""),
-                 "source_job": _job_at(joined, max(0, joined.find(u)))})
+                 "source_job": jobs_of.get(u) or _job_at(joined, max(0, joined.find(u)))})
     return found, notes, links
 
 
@@ -980,9 +1008,11 @@ def note_done(rich):
     text = getattr(rich, "text", None)
     if not isinstance(text, str) or getattr(rich, "is_error", False) or _DONE_TIME_NOTE in text:
         return rich
-    from .media import _MG_JOB, _MG_STATUS
-    if not _MG_JOB.search(text) or not any(
-            s.lower() == "done" for s in _MG_STATUS.findall(text)):
+    from . import mg_jobs
+    from .media import _MG_STATUS
+    jobs = mg_jobs.job_info(rich)
+    if not jobs or not (any(j.get("status") == "done" for j in jobs)
+                        or any(s.lower() == "done" for s in _MG_STATUS.findall(text))):
         return rich
     lines = bool(re.search(r"\bspoken line|\bnarrat|\bvoice line", text, re.I))
     rich.text = f"{text}\n{_DONE_TIME_NOTE}{_DONE_LINES_NOTE if lines else ''}]"
@@ -1032,27 +1062,25 @@ async def wait_for_queued(svc, mcp, server: str, tool: str, rich, sink: list,
     running: the first reply is returned with a note for the model, and the
     reply to the user says the job is still being made. Nothing is ever
     submitted twice: only the check tool is called."""
-    from .media import _MG_JOB, _MG_STATUS
+    from . import mg_jobs
     mcfg = svc.config_store.config.media
     check = (getattr(mcfg, "job_check_tool", "") or "").strip()
     wait = float(getattr(mcfg, "job_wait_seconds", 0) or 0)
     text = getattr(rich, "text", "") or ""
     if check and tool == check and not getattr(rich, "is_error", False):
         # the model's own check of a job: a final status ends that job's "still running" line
-        st = ((_MG_STATUS.search(text) or [None, ""])[1]).lower()
-        if st in _JOB_FINAL:
-            job_ended(sink, _MG_JOB.findall(text))
+        if mg_jobs.first_status(rich) in _JOB_FINAL:
+            job_ended(sink, mg_jobs.job_ids(rich))
     if not check or wait <= 0 or tool == check or getattr(rich, "is_error", False):
         return rich
-    m = _MG_JOB.search(text)
-    if not m or ((_MG_STATUS.search(text) or [None, ""])[1]).lower() in _JOB_FINAL:
+    if not mg_jobs.job_ids(rich) or mg_jobs.first_status(rich) in _JOB_FINAL:
         return rich
     if not _server_has_tool(svc, server, check):
         return rich
     from .brain.agent import raw_call_tool_rich
     from .tools.mcp_client import ToolResult
     # one reply can queue several jobs (Media_Gen: variations=3 lists three job ids)
-    ids = list(dict.fromkeys(_MG_JOB.findall(text)))[:_MAX_JOBS]
+    ids = mg_jobs.job_ids(rich)[:_MAX_JOBS]
 
     def say(line: str) -> None:
         if progress is not None:
@@ -1099,14 +1127,15 @@ async def wait_for_queued(svc, mcp, server: str, tool: str, rich, sink: list,
                             describe_exception(e))
                 broken = True
                 break
-            ctext = getattr(chk, "text", "") or ""
-            st = ((_MG_STATUS.search(ctext) or [None, ""])[1]).lower()
+            ctext = mg_jobs.text_of(chk)
+            cjobs = mg_jobs.job_info(chk)
+            st = mg_jobs.first_status(chk)
             if st in _JOB_FINAL:
                 reports[jid] = chk
                 say(f"{server} job {jid}: {st} after {int(time.monotonic() - t0)}s\n")
                 continue
-            pct = re.search(r"\b(\d{1,3}) ?%", ctext)
-            now = f"{st or 'working'}{' ' + pct.group(1) + '%' if pct else ''}"
+            pct = mg_jobs.percent(cjobs[0] if cjobs else None, ctext)
+            now = f"{st or 'working'}{' ' + pct + '%' if pct else ''}"
             # a line when the state changes, and one every 15 s so the stream is never silent
             if now != last.get(jid) or time.monotonic() - said >= 15:
                 say(f"⏳ {server} job {jid}: {now} ({int(time.monotonic() - t0)}s)\n")
@@ -1126,10 +1155,13 @@ async def wait_for_queued(svc, mcp, server: str, tool: str, rich, sink: list,
         return rich
     # the finished jobs' reports stand in for the "queued" reply: their files are stored and shown
     done = [reports[j] for j in ids if j in reports]
-    out = ToolResult([blk for r in done for blk in (getattr(r, "blocks", None) or [])])
+    # the finished jobs' structuredContent goes along, so their files keep their types
+    sjobs = [j for r in done for j in mg_jobs.structured_jobs(r)]
+    out = ToolResult([blk for r in done for blk in (getattr(r, "blocks", None) or [])],
+                     structured=({"jobs": sjobs} if sjobs else None))
     out.text = "\n\n".join(p for p in (
         text, f"[Foundry waited {secs}s for job {', '.join(j for j in ids if j in reports)}; "
-              f"{check} now reports:]", *[(getattr(r, "text", "") or "") for r in done], still) if p)
+              f"{check} now reports:]", *[mg_jobs.text_of(r) for r in done], still) if p)
     return out
 
 
