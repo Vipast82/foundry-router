@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from types import SimpleNamespace
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -300,6 +301,11 @@ class ToolRegistry:
             from ..tool_media import status_tooldef     # Foundry-owned, never synced
             return status_tooldef()
         if t is None:
+            from .. import media_job_tool               # Foundry-owned, never synced
+            if name == media_job_tool.TOOL:
+                return media_job_tool.tooldef(media_job_tool.conversation_jobs(
+                    SimpleNamespace(db=self.db)) or [{"job_id": "", "tool": ""}])
+        if t is None:
             from ..tool_finder import tooldef as finder_tooldef   # Foundry-owned, never synced
             f = finder_tooldef(name)
             if f is not None:
@@ -360,6 +366,11 @@ class ToolRegistry:
         if out and self._has_long_running(out):
             from ..tool_media import status_tooldef
             out.append(status_tooldef())
+        # persona switch media_job_tool: Media_Gen's job tools become check_media_job, which
+        # takes only the job ids this conversation got (media_job_tool.py)
+        from .. import media_job_tool
+        if media_job_tool.enabled(persona):
+            out = media_job_tool.apply(SimpleNamespace(db=self.db), persona, out)
         return out
 
     def _report_missing_scoped(self, persona: Optional[dict],

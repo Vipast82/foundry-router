@@ -902,6 +902,11 @@ async def run_tool(svc, mcp, server: str, tool: str, args: Optional[dict], *,
     tool job, every result's media is stored and queued in `sink` for the
     reply, and the returned ToolResult's text says what the model needs."""
     from .tools.mcp_client import ToolResult
+    from . import media_job_tool
+    if server == media_job_tool.SERVER:
+        # check_media_job: only a job this conversation got (media_job_tool.py)
+        return await media_job_tool.run(svc, mcp, args or {}, sink=sink, persona=persona,
+                                        progress=progress)
     if server == JOBS_SERVER:
         got: list = []
         res = ToolResult([{"type": "text", "text": await job_status(svc, args, got, progress)}])
@@ -941,6 +946,7 @@ async def run_tool(svc, mcp, server: str, tool: str, args: Optional[dict], *,
         return res
     from .brain.agent import raw_call_tool_rich
     rich = await raw_call_tool_rich(mcp, server, tool, args or {})
+    media_job_tool.record(svc, server, tool, rich)       # the jobs this conversation got
     rich = await wait_for_queued(svc, mcp, server, tool, rich, sink, progress)
     cap = await store_result(svc, server, tool, args, rich, persona=persona,
                              fetch_urls=fetches_files(svc, tool))

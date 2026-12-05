@@ -682,6 +682,8 @@ class Database:
             # answer_head is 200 characters, which would rank openings.
             ("eval_results", "answer_full", "TEXT DEFAULT ''"),
             ("personas", "lessons", "INTEGER DEFAULT 0"),
+            # Media_Gen job tools become check_media_job (media_job_tool.py)
+            ("personas", "media_job_tool", "INTEGER DEFAULT 0"),
             # v0.181.206: what an agent task produced, so two runs' answers
             # to one task can be compared. A deliverable has no answer key and
             # is never scored; answer_chars alone cannot be compared.

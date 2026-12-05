@@ -65,7 +65,7 @@ BOOL_FIELDS = ("enabled", "force_reasoning_effort", "mcp_tools_in_direct", "quie
                # "code_checks must be text". code_checks had been unsettable since
                # v0.181.164, which is the whole of the time its per-persona opt-out
                # was documented as available (v0.181.181).
-               "code_checks", "recall", "lessons")
+               "code_checks", "recall", "lessons", "media_job_tool")
 STR_LIST_FIELDS = ("pinned_models", "model_allowlist", "required_tags", "escalation_triggers",
                    "capabilities")
 DICT_FIELDS = ("guardrail_overrides", "selection_weights", "client_compat",

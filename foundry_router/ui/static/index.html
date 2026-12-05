@@ -7525,6 +7525,8 @@ async function tabPersonas() {
         <input type="checkbox" id="pe-mcp-direct">
         <label title="When this persona has Media_Gen tools and the chat carries attachments (pictures, audio, video), upload them to media-gen and add a line like [Attached for media tools: image 1 = upload:...] to the message, so the model can pass the picture to a media tool. The picture stays in the message. Default on.">media attachments</label>
         <input type="checkbox" id="pe-media-att">
+        <label title="For a small local model (Qwen class) that makes up Media_Gen job ids or checks jobs in a loop: Media_Gen's media_check_job and media_list_jobs are not offered; the model gets check_media_job instead, which takes only the job ids this conversation got from a Media_Gen tool (a fresh chat gets none, so it cannot check another chat's job). Each call checks once, waiting up to 10 s on the server. Off: Media_Gen's own job tools, as before.">job tool for small models</label>
+        <input type="checkbox" id="pe-media-jobtool">
         <label title="This persona's place in a backend queue when the backend is full: A interactive (a person is waiting), B required, C optional, D background. Empty = the client's class, else the default. A coordinator purpose wins over it.">queue class</label>
         <select id="pe-qclass"><option value="">(client / default)</option><option value="A">A interactive</option><option value="B">B required</option><option value="C">C optional</option><option value="D">D background</option></select>
         <label title="When the local model this request would use has no free stream or slot right now, use another local model on this persona's route that is free (or a free lane for short jobs) instead of waiting. Nothing free: it waits in the queue as before.">divert when busy</label>
@@ -7641,6 +7643,7 @@ async function tabPersonas() {
       parseTags((window._personas[$("#pe-name").value.trim()] || {}).preferred_mcp_tools)),
     mcp_tool_mode: $("#pe-mcp-loading").value || null,
     media_attachments: $("#pe-media-att").checked ? 1 : 0,
+    media_job_tool: $("#pe-media-jobtool").checked ? 1 : 0,
     queue_class: $("#pe-qclass").value || null,
     divert_when_busy: $("#pe-divert").checked ? 1 : 0,
     pin_conversation: $("#pe-pinconv").checked ? 1 : 0,
@@ -7930,6 +7933,7 @@ window.editPersona = name => {
   if ($("#pe-mcp-loading")) $("#pe-mcp-loading").value = p.mcp_tool_mode === "finder" ? "finder" : "";
   if ($("#pe-tsteps")) $("#pe-tsteps").value = p.max_tool_steps || "";
   if ($("#pe-media-att")) $("#pe-media-att").checked = p.media_attachments == null ? true : !!p.media_attachments;
+  if ($("#pe-media-jobtool")) $("#pe-media-jobtool").checked = !!p.media_job_tool;
   if ($("#pe-qclass")) $("#pe-qclass").value = p.queue_class || "";
   if ($("#pe-divert")) $("#pe-divert").checked = !!p.divert_when_busy;
   if ($("#pe-pinconv")) $("#pe-pinconv").checked = !!p.pin_conversation;

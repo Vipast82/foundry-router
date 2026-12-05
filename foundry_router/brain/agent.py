@@ -120,7 +120,9 @@ async def _call_tool_rich(mcp, server: str, tool: str, args: dict, *, sink=None,
             return await call_tool_rich(mcp, td.server, td.mcp_tool or td.name, a, sink=sink,
                                         persona=persona, progress=progress, **kw)
         return await tool_finder.run(granted, tool, args, _inner)
-    if svc is not None and (sink is not None or server == tool_media.JOBS_SERVER):
+    from .. import media_job_tool
+    if svc is not None and (sink is not None or server in (tool_media.JOBS_SERVER,
+                                                           media_job_tool.SERVER)):
         return await tool_media.run_tool(svc, mcp, server, tool, args,
                                          sink=sink if sink is not None else [],
                                          persona=persona, progress=progress)
@@ -2145,6 +2147,7 @@ class AgentRunner:
         expose_trail = bool((ctx.persona or {}).get("expose_tool_trail"))
         trail: list = []            # (label, result excerpt) for the answer footer
         seen_calls: dict = {}       # tool_call_key -> result, for the poll guard
+        repeated: Optional[str] = None  # main mode: the result an identical re-call repeated
 
         async def hand_to_brain(reason: str):
             if on_fail is not None:
@@ -2417,6 +2420,20 @@ class AgentRunner:
                 # burning steps toward the cap (which would hand off to the brain
                 # and risk a duplicate job). The user re-checks in a NEXT turn.
                 key = _tool_call_key(tc["name"], tc.get("arguments") or {})
+                if key in seen_calls and tc["name"] != tool_finder.FIND_TOOL and on_fail is not None:
+                    # main-model mode: the model answers from what it has. Round 18 of the
+                    # Media_Gen chat test: a fresh chat re-ran a media_check_job and the
+                    # user got that check's raw report as the whole reply, with no answer
+                    yield AgentEvent("think",
+                                     f"{worker} re-called {tc['name']} with identical "
+                                     f"arguments — no more tools; asking it for its answer.")
+                    ctx.logger.record_guardrail(f"poll guard: {tc['name']} repeated")
+                    messages.append({"role": "tool", "name": tc["name"],
+                                     "tool_call_id": tc.get("id"),
+                                     "content": "Not run again: you already made this exact call "
+                                                "in this turn and its result is above."})
+                    repeated = seen_calls[key] or ""
+                    continue
                 if key in seen_calls and tc["name"] != tool_finder.FIND_TOOL:
                     yield AgentEvent("think",
                                      f"{worker} re-called {tc['name']} with identical "
@@ -2535,22 +2552,27 @@ class AgentRunner:
                 if rich.images() and _model_has_vision(self.model_registry, worker):
                     tool_msg["images"] = rich.images()[:4]
                 messages.append(tool_msg)
+            if repeated is not None:
+                break                                  # the poll guard: answer now
             if result.tool_calls and free_finds < tool_finder.FREE_FINDS and all(
                     tc["name"] == tool_finder.FIND_TOOL for tc in result.tool_calls):
                 # v0.181.111: a turn that only looked tools up is not a task step
                 free_finds += 1
                 step -= 1
 
-        # Step cap hit without a final answer.
+        # Step cap hit (or, in main-model mode, an identical call repeated) without a final answer.
         if on_fail is not None:
             # main-model mode: the work is done, so the same model answers from it
             # (another model would start the whole loop again)
-            yield AgentEvent("think", f"{worker} used all {cap} tool steps — asking it for "
-                                      f"its answer from what it has.")
+            if repeated is None:
+                yield AgentEvent("think", f"{worker} used all {cap} tool steps — asking it for "
+                                          f"its answer from what it has.")
             messages.append({"role": "user", "content":
-                             "You have used every tool step for this request. Do not call "
-                             "more tools. Answer now from what you already have, and say "
-                             "plainly what is still missing."})
+                             ("You repeated a tool call you had already made. "
+                              if repeated is not None else
+                              "You have used every tool step for this request. ")
+                             + "Do not call more tools. Answer the user now from what you "
+                               "already have, and say plainly what is still missing."})
             task = asyncio.create_task(self.pool.chat(
                 worker, messages, tools=None, options=wt_options,
                 max_tokens=self.brain.cfg.worker_max_tokens, think=self._think_for(worker)))
@@ -2564,7 +2586,12 @@ class AgentRunner:
             _, clean = prompts.split_think(result.content)
             ctx.logger.record_model_call(worker, backend, result.prompt_tokens,
                                          result.completion_tokens, 0.0)
-            final = clean.strip() or "(the model returned no answer)"
+            final = clean.strip()
+            if not final and repeated:
+                # still no answer: the last result, and a line saying what it is
+                final = ("I stopped checking because the same check came back twice; this is "
+                         "what it last said:\n\n" + repeated.strip())
+            final = final or "(the model returned no answer)"
             if expose_trail:
                 final += _tool_trail_footer(trail)
             yield AgentEvent("answer", final)
