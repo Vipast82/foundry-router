@@ -1,3 +1,47 @@
+## v0.181.278 - client and Media_Gen compatibility sweep
+
+An audit of 2026-12-04 against Open WebUI 0.13.5, AnythingLLM 1.20.0, OpenCode 2.4.5 /
+1.19.6, Kilo CLI 7.8.40, Cline 4.1.28, the current Ollama, OpenAI and MCP specs, and every
+Media_Gen feature up to 5.29.0. The full matrix, with what is left and why, is in
+docs/CLIENT_COMPAT_2026-12.md.
+
+- **Clients.**
+  - Buffered (`stream:false`) replies are kept alive after 20 s (status 200, spaces, then
+    the JSON), so AnythingLLM's @agent turns survive client and proxy timeouts.
+  - `/api/show` sends Ollama's `thinking {values, default}`.
+  - Text, Markdown, CSV, code and JSON file parts are read into the message.
+  - `/v1/models` has `name` and `supported_parameters`.
+  - `n` > 1 gets a 400.
+  - Freeform and hosted tools are dropped.
+  - `x-parent-session-id` and `prompt_cache_key` count as the session.
+- **Responses API.** `item_reference` is filled in from the items Foundry sent (an unknown
+  one gets a 400). Array tool outputs become text and image parts. `input_file` is kept.
+- **Foundry-MCP.** `Authorization: Bearer` works beside the configured header; a 401 sends
+  `WWW-Authenticate: Bearer` and a JSON hint. `structuredContent` and `resource_link` pass
+  through.
+- **Media_Gen.**
+  - svg, stl, txt, md, srt, vtt, ass, html and pdf results are download links.
+  - Side files that are not shown are named to the model.
+  - `views_png` and `preview_png` are shown, and a rig keeps its rigged GLB beside the
+    preview.
+  - A job further back in the queue than `media.job_wait_max_queue` (1) is not waited for.
+  - The STOP line's UTC time becomes "in about N minutes".
+  - The speech API and the image fallback use the long-poll.
+  - The webhook notice links only downloads and detail meshes.
+  - An SSE server entry whose endpoint is gone says to switch to `/mcp`.
+- **Settings** (UI and allow-list): `media.job_wait_max_queue` (Media page) and
+  `agent_brain.buffered_keepalive_seconds` (Agent brain page).
+- **Docs:**
+  - COMPATIBILITY.md: Kilo uses OpenAI `/v1`, and what is not served.
+  - OPENCODE.md: 2.4.5 / 1.19.6, and 2.4.x is not yet piloted.
+  - ANYTHINGLLM_MCP.md: Bearer auth and the 60 s tool timeout.
+  - CLIENT_COMPAT.md: AnythingLLM's token defaults.
+
+Left, with reasons in the matrix: an Anthropic `/v1/messages` facade, legacy SSE MCP, fetching
+http(s) images for vision models, OpenCode 2.x's native config block (needs a pilot), MCP
+2026-07-28 (SDK 2.x), per-client media HTML, logprobs, `/v1/videos`, speech-to-text, and the
+coordinator's 3D sprint families (a policy decision). 16 tests.
+
 ## v0.181.277 - Media_Gen 5.29 and current MCP
 
 Media_Gen 5.29.0 sends structured job results, waits on the server for a job, and can call a

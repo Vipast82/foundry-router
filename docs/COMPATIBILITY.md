@@ -8,10 +8,16 @@ usage, timings, finish reason) and re-emits it in the client's own protocol.
 
 | Client | Protocol | Gets |
 |---|---|---|
-| Cline, Kilo | Ollama `/api/chat` | live content + `message.thinking`, tool calls (original ids), real `eval_duration` / `prompt_eval_duration` / `load_duration`, `done_reason: "length"` on truncation |
+| Cline | Ollama `/api/chat` (or its OpenAI-compatible provider) | live content + `message.thinking`, tool calls (original ids), real `eval_duration` / `prompt_eval_duration` / `load_duration`, `done_reason: "length"` on truncation |
 | Open WebUI (Ollama connection) | Ollama `/api/chat`, `/api/generate`, `/api/ps`, `/api/show`, `/api/embed` | same as above; its tok/s badge uses the backend's real decode time; running models from `/api/ps` |
-| AnythingLLM | Ollama API or generic OpenAI | thinking, streaming, embeddings via `/api/embed` |
-| OpenCode, Open WebUI (OpenAI connection), SDKs | OpenAI `/v1/chat/completions` | tools → `tool_calls` (original ids), reasoning as `delta.reasoning_content`, `finish_reason` `tool_calls` / `length` / `stop`, `usage` with `prompt_tokens_details.cached_tokens` and `completion_tokens_details.reasoning_tokens`, llama.cpp-style `timings`, `served_by` |
+| AnythingLLM | Ollama API or generic OpenAI | thinking (and the `/api/show` `thinking` level menu, v0.181.278), streaming, embeddings via `/api/embed`; buffered `stream:false` turns kept alive |
+| Kilo (CLI 7.8.x, kilo.jsonc), OpenCode 1.x/2.x, Open WebUI (OpenAI connection), SDKs | OpenAI `/v1/chat/completions` (and `/v1/responses`) | tools → `tool_calls` (original ids), reasoning as `delta.reasoning_content`, `finish_reason` `tool_calls` / `length` / `stop`, `usage` with `prompt_tokens_details.cached_tokens` and `completion_tokens_details.reasoning_tokens`, llama.cpp-style `timings`, `served_by`; `/v1/models` with `context_length`, `name` and `supported_parameters` |
+
+Checked against the client releases of 2026-12-04 (Open WebUI 0.13.5, AnythingLLM 1.20.0,
+OpenCode 2.4.5 / 1.19.6, Kilo CLI 7.8.40, Cline 4.1.28); the findings and what v0.181.278
+changed are in docs/CLIENT_COMPAT_2026-12.md. Not served: Anthropic `/v1/messages` (pick the
+OpenAI-compatible option in Kilo, OpenCode and Cline) and the legacy HTTP+SSE MCP transport
+(use streamable HTTP).
 
 Both APIs share one dispatcher, so persona routing, direct mode (client tools),
 telemetry and stats are identical whichever protocol a client speaks.

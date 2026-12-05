@@ -174,8 +174,25 @@ def persona_tag_entry(persona: dict) -> dict:
     }
 
 
+def thinking_block(levels: list, default=None) -> Optional[dict]:
+    """Ollama /api/show's `thinking` object ({values, default}) from a level menu
+    (thinking.supported_levels: "off", "on", "low" ... "max"): AnythingLLM builds its
+    reasoning-level menu from it (v0.181.278). None = no thinking."""
+    vals: list = []
+    for lv in levels or []:
+        v = {"off": False, "on": True}.get(str(lv).lower(), str(lv).lower())
+        if v not in vals:
+            vals.append(v)
+    if not vals:
+        return None
+    if default is None:
+        default = "medium" if "medium" in vals else (True if True in vals else vals[-1])
+    return {"values": vals, "default": default}
+
+
 def show_response(persona: dict, context_length: Optional[int] = None,
-                  capabilities: Optional[list] = None) -> dict:
+                  capabilities: Optional[list] = None,
+                  thinking: Optional[dict] = None) -> dict:
     """Minimal /api/show shape — some clients (Open WebUI, AnythingLLM) call it
     per model and read model_info.*.context_length to size their own token
     budget. A persona is virtual, so we surface a value derived from its real
@@ -199,4 +216,5 @@ def show_response(persona: dict, context_length: Optional[int] = None,
         # added when a routable worker declares them — AnythingLLM / Open WebUI
         # gate their image / reasoning / fill-in-middle features on these.
         "capabilities": capabilities or ["completion", "chat", "tools"],
+        **({"thinking": thinking} if thinking else {}),
     }

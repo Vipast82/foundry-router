@@ -143,9 +143,9 @@ def test_build_vehicle_files_are_download_links_and_never_fetched(svc, client):
         cap = run(client, tool_media.store_result, svc, "tts", "build_vehicle", {}, res)
     finally:
         restore()
-    # the GLB is the main file; preview_png is a labelled side file and stays a link (as before)
-    assert fetched == [f"{base}.glb"]
-    assert [i.kind for i in cap.items] == ["model"]
+    # the GLB is the main file; its preview_png is shown beside it (v0.181.278)
+    assert sorted(fetched) == sorted([f"{base}.glb", f"{base}_preview.png"])
+    assert sorted(i.kind for i in cap.items) == ["image", "model"]
     assert [(l.label, l.url) for l in cap.links if isinstance(l, tool_media.FileLink)] == [
         ("build_vehicle fbx", f"{base}.fbx"), ("build_vehicle lua", f"{base}.lua"),
         ("build_vehicle vehicle_json", f"{base}_vehicle.json")]

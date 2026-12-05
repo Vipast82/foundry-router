@@ -21,6 +21,7 @@ serves a curated subset at `{base}/p/{name}` — the "MCP personas" idea.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from typing import Optional
@@ -203,6 +204,12 @@ class MCPAggregator:
                     out.append(types.AudioContent(type="audio", data=b["data"],
                                                   mimeType=b.get("mimeType") or "audio/wav"))
                     continue
+                if t == "resource_link" and b.get("uri") and hasattr(types, "ResourceLink"):
+                    # v0.181.278: kept as a link block (MCP 2025-06-18+), not flattened to text
+                    out.append(types.ResourceLink(type="resource_link", uri=b["uri"],
+                                                  name=b.get("name") or b["uri"].rsplit("/", 1)[-1],
+                                                  mimeType=b.get("mimeType")))
+                    continue
                 if t == "resource" and (b.get("text") is not None or b.get("blob")):
                     res = (types.TextResourceContents(uri=b["uri"], mimeType=b.get("mimeType"),
                                                       text=b["text"])
@@ -222,6 +229,22 @@ class MCPAggregator:
             # their text rendering so nothing is silently lost.
             out = [types.TextContent(type="text", text=result.text)] + out
         return out or [types.TextContent(type="text", text="")]
+
+    @classmethod
+    def _reply(cls, result):
+        """What a tool call returns to the MCP client: the content blocks, plus the upstream
+        tool's structuredContent when it had one (v0.181.278; Media_Gen 5.29's job reports),
+        which the SDK sends as CallToolResult.structuredContent. The text stays in the
+        content, so a client that does not read structured content loses nothing."""
+        import mcp.types as types
+        content = cls._to_mcp_content(result)
+        structured = getattr(result, "structured", None)
+        if isinstance(structured, dict):
+            if not any(getattr(c, "type", "") == "text" for c in content):
+                content = [types.TextContent(type="text", text=json.dumps(
+                    structured, ensure_ascii=False))] + content
+            return content, structured
+        return content
 
     def _tool_meta(self, td):
         import mcp.types as types
@@ -313,11 +336,11 @@ class MCPAggregator:
                     return await self._dispatch_rich(td.name, a, server_filter, names,
                                                      scope, client)
                 result = await tool_finder.run(granted, name, arguments, _inner)
-                return self._to_mcp_content(result)
+                return self._reply(result)
             hb = self.svc.config_store.config.mcp_aggregator.progress_heartbeat_seconds or 0
             result = await self._dispatch_with_heartbeat(
                 server, name, arguments, server_filter, hb, names, scope, client)
-            return self._to_mcp_content(result)
+            return self._reply(result)
 
         return server
 
@@ -497,17 +520,33 @@ class MCPAggregator:
     def _guarded(self, manager, cfg):
         """ASGI wrapper enforcing the shared-secret header before delegating to
         the MCP session manager. Empty token = open (trusted-LAN deployments)."""
+        import hmac as _hmac
         token = (cfg.token or "").encode()
         header = (cfg.token_header or "X-API-KEY").lower().encode()
+
+        def _ok(headers: dict) -> bool:
+            # the configured header, or (v0.181.278) "Authorization: Bearer <token>": Open
+            # WebUI's Bearer auth type, Cline and OpenCode send that form
+            given = headers.get(header) or b""
+            if given and _hmac.compare_digest(given, token):
+                return True
+            auth = headers.get(b"authorization") or b""
+            return auth[:7].lower() == b"bearer " and _hmac.compare_digest(auth[7:].strip(), token)
 
         async def asgi(scope, receive, send):
             if scope["type"] == "http" and token:
                 headers = dict(scope.get("headers") or [])
-                if headers.get(header) != token:
+                if not _ok(headers):
+                    # JSON that says what to send, and WWW-Authenticate so an MCP client
+                    # sees a bearer token and does not start an OAuth flow that cannot work
+                    body = json.dumps({"error": "unauthorized", "message": (
+                        f"foundry-mcp: unauthorized; send the token as "
+                        f"'{header.decode()}: <token>' or 'Authorization: Bearer <token>' "
+                        f"(no OAuth: turn OAuth off for this server in the client)")}).encode()
                     await send({"type": "http.response.start", "status": 401,
-                                "headers": [(b"content-type", b"text/plain")]})
-                    await send({"type": "http.response.body",
-                                "body": b"foundry-mcp: unauthorized"})
+                                "headers": [(b"content-type", b"application/json"),
+                                            (b"www-authenticate", b'Bearer realm="foundry-mcp"')]})
+                    await send({"type": "http.response.body", "body": body})
                     return
             await manager.handle_request(scope, receive, send)
 

@@ -226,6 +226,11 @@ class AgentBrainConfig(BaseModel):
     # keep the model's thinking. Note a thinking change between turns re-reads the
     # prompt on llama.cpp, so list only models that need it.
     no_think_with_tools: list[str] = Field(default_factory=lambda: ["qwen3.5"])
+    # v0.181.278: a request that asks for the whole reply at once (stream false: AnythingLLM
+    # @agent, scripts) and is still working after this many seconds gets status 200 and a
+    # space every this many seconds until the JSON is ready, so a client or proxy timeout
+    # does not drop a long tool turn. A reply ready sooner goes out as before. 0 = off.
+    buffered_keepalive_seconds: float = Field(default=20.0, ge=0, le=600)
     # Input-side twin of tool_result_limit_chars: caps what the brain sees of
     # a large pasted user message (file/code) before its FIRST routing
     # decision — otherwise a 23k-char paste blows the brain's context before
@@ -942,6 +947,10 @@ class MediaConfig(BaseModel):
     # wait_seconds and waits on the server: then each check waits up to 15 s there
     # instead, and this gap is only used when a check comes back early.
     job_check_every_seconds: int = 10
+    # v0.181.278: the deepest queue position a chat still waits for. A job queued behind
+    # others ("queue position 3": a picture behind a 25-minute 3D model) is reported as
+    # queued at once instead of being waited for in vain. 0 = the position is ignored.
+    job_wait_max_queue: int = 1
     # v0.181.249: tools whose jobs take longer than any chat can wait (a 3D model
     # 10-25 min, a finished video 20 min and more) are never waited for: the reply
     # says the job is queued and the user asks later. A queued reply whose own

@@ -206,7 +206,7 @@ async def set_brain(request: Request):
                "routing_mode", "worker_tool_result_chars", "worker_tool_max_steps",
                "main_return_idle_seconds", "main_return_max_tokens", "main_max_tries",
                "stream_answers", "main_progress_seconds", "helpers_parallel",
-               "no_think_with_tools"}
+               "no_think_with_tools", "buffered_keepalive_seconds"}
     updates = {k: v for k, v in body.items() if k in allowed}
     if _is_masked(updates.get("api_key")):
         updates.pop("api_key")                       # masked echo: keep the stored key
@@ -1780,7 +1780,7 @@ _MEDIA_INTS = {"max_concurrent": (1, 8), "max_queued": (1, 100), "jobs_per_5h": 
                "max_attempts": (1, 5), "dedupe_minutes": (0, 1440), "retention_days": (0, 3650),
                # v0.181.136: files tools make in a chat
                "job_wait_seconds": (0, 1800), "tool_inline_wait_seconds": (0, 1800),
-               "job_check_every_seconds": (2, 60),
+               "job_check_every_seconds": (2, 60), "job_wait_max_queue": (0, 100),
                "public_link_ttl_hours": (1, 8760)}
 
 

@@ -81,6 +81,17 @@ Time between steps that AnythingLLM spends running its own tool (Monitor →
 Performance shows it as the client gap) has no request open, so Foundry can't
 show anything there.
 
+- **Buffered requests (v0.181.278):** a request that asks for the whole reply at once
+  (`stream: false`, which @agent mode uses) and is still working after 20 s gets its status
+  line and then a space every 20 s until the JSON is ready, so a client or proxy timeout does
+  not cut off a long tool turn. Agent brain → "keep buffered replies alive every (s)"; 0 = off.
+- **AnythingLLM's own limits (v1.20):** with the **Generic OpenAI** provider, set "Token
+  context window" and "Max Tokens" in AnythingLLM: the defaults (4096 / 1024) cut answers at
+  1024 tokens, and Foundry obeys the client's cap. With the **Ollama** provider AnythingLLM
+  reads the context window from Foundry's `/api/show` but uses at most 16384 unless its
+  `OLLAMA_MODEL_TOKEN_LIMIT` is set. Its reasoning-level menu comes from `/api/show`'s
+  `thinking` object, which Foundry now sends for personas that think.
+
 ## 6. Voice, embeddings, Think toggle, pasted images
 
 **Text to speech** (`/v1/audio/speech`, needs the `media` scope on the key).

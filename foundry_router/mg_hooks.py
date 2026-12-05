@@ -185,15 +185,35 @@ async def receive(svc, payload: dict) -> dict:
             cap = await tool_media.store_result(svc, row["server"], notice["tool"], None, rich)
             notice["items"] = [[i.job_id, i.index, i.mime, i.bytes, i.label] for i in cap.items]
             stored_urls = _stored_urls(svc, cap.items)
-            notice["links"] = [[f["key"], f["url"]] for f in files if f["url"] not in stored_urls]
+            notice["links"] = _leftover_links(files, stored_urls)
         except Exception:                                        # noqa: BLE001
             log.exception("storing the files of job %s failed", jid)
-            notice["links"] = [[f["key"], f["url"]] for f in files]
+            notice["links"] = [[f["key"], f["url"]] for f in files][:8]
     svc.db.execute("UPDATE mg_job_watch SET status='ready', event=?, ready_ts=?, notice=? "
                    "WHERE job_id=?", (event, time.time(), json.dumps(notice), jid))
     svc.db.log_event("info", "media", f"Media_Gen job {jid} {status}: a notice waits for its chat",
                      f"{notice['tool']} {notice['name']}".strip())
     return {"result": f"job {jid} {status}: kept for its conversation"}
+
+
+def _leftover_links(files: list, stored: set) -> list:
+    """[[key, url]] of the files worth a link in the notice: what was not stored and is a
+    download (script, data, model, document, subtitle) or a detailed mesh. Side copies of
+    the result (each shot of a music video, keyframes, a contact sheet) are left out; at
+    most 8."""
+    from . import tool_media
+    out = []
+    for f in files:
+        u = f["url"]
+        if u in stored:
+            continue
+        name = u.split("?", 1)[0].rsplit("/", 1)[-1]
+        ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+        mime = f.get("mime")
+        detail = ext == "glb" and ("detail" in (f.get("key") or "") or "_detail" in name)
+        if detail or ext in tool_media.DOWNLOAD_EXT or (mime and not tool_media._shown_type(mime)):
+            out.append([f["key"], u])
+    return out[:8]
 
 
 def _stored_urls(svc, items) -> set:

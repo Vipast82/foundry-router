@@ -150,6 +150,43 @@ async def retrieve_model(request: Request, model: str):
     return openai_model_entry(svc, persona, _now())
 
 
+_TEXT_EXT = {"txt", "md", "markdown", "csv", "tsv", "json", "jsonl", "yaml", "yml", "xml", "html",
+             "htm", "log", "ini", "toml", "py", "js", "ts", "lua", "luau", "sql", "sh", "ps1",
+             "c", "h", "cpp", "cs", "java", "go", "rs", "srt", "vtt"}
+_TEXT_FILE_MAX = 200_000                # characters of one file read into a message
+
+
+def _file_text(part: dict):
+    """An OpenAI file / input_file part's text when it is a text file (by its data URL's type
+    or its file name), as '[file NAME]' and the content; None for anything else."""
+    import base64
+    import binascii
+    f = part.get("file") if isinstance(part.get("file"), dict) else part
+    data = f.get("file_data") or f.get("data") or ""
+    name = str(f.get("filename") or f.get("name") or "file")
+    if not isinstance(data, str) or not data:
+        return None
+    mime, b64 = "", data.strip()
+    if b64.startswith("data:") and "," in b64:
+        head, b64 = b64[5:].split(",", 1)
+        mime = head.split(";", 1)[0].lower()
+    ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+    textual = mime.startswith("text/") or mime in ("application/json", "application/xml",
+                                                   "application/x-yaml", "application/yaml")
+    if not textual and not (ext in _TEXT_EXT and mime in ("", "application/octet-stream")):
+        return None
+    try:
+        raw = base64.b64decode(b64, validate=False)
+    except (binascii.Error, ValueError):
+        return None
+    if b"\x00" in raw[:4096]:
+        return None                       # binary after all
+    text = raw.decode("utf-8", "replace")
+    cut = len(text) > _TEXT_FILE_MAX
+    return (f"[file {name}]\n{text[:_TEXT_FILE_MAX]}"
+            + (f"\n[... {len(text) - _TEXT_FILE_MAX} more characters not shown]" if cut else ""))
+
+
 def _to_ollama_messages(raw: list) -> list[dict]:
     """OpenAI chat messages -> the Ollama-shaped messages _chat_dispatch takes.
     Text parts are joined, base64 data-URI images become Ollama `images`,
@@ -172,6 +209,13 @@ def _to_ollama_messages(raw: list) -> list[dict]:
             texts = []
             for part in content:
                 if not isinstance(part, dict):
+                    continue
+                if part.get("type") in ("file", "input_file"):
+                    # v0.181.278: a text, Markdown, CSV, code or JSON file is read into the
+                    # message (it was dropped unless Media_Gen took it as an upload)
+                    ftxt = _file_text(part)
+                    if ftxt:
+                        texts.append(ftxt)
                     continue
                 if part.get("type") in ("text", "input_text"):
                     texts.append(part.get("text") or "")
@@ -224,7 +268,10 @@ def _think_from(body: dict):
 def _to_ollama_body(body: dict) -> dict:
     ob: dict = {"model": body.get("model") or "", "stream": bool(body.get("stream", False)),
                 "messages": _to_ollama_messages(body.get("messages") or [])}
-    tools = body.get("tools") or None
+    # v0.181.278: only function tools go on; a freeform ("custom", OpenCode 2.x) or hosted tool
+    # has no meaning on these backends and some reject the whole request for it
+    tools = [t for t in body.get("tools") or [] if isinstance(t, dict)
+             and t.get("type", "function") == "function"] or None
     if tools and body.get("tool_choice") != "none":
         ob["tools"] = tools
     opts = _options(body) or {}
@@ -351,8 +398,31 @@ async def chat_completions(request: Request):
     from .ollama_api import _chat_dispatch
     request_context.capture(request.headers)
     body = await request.json()
+    if isinstance(body, dict):
+        request_context.session_fallback(body.get("prompt_cache_key"))
     if getattr(svc, "capture", None) is not None:
         svc.capture.record_received(body, "openai")
+    try:
+        n = int(body.get("n") or 1)
+    except (TypeError, ValueError):
+        n = 1
+    if n > 1:
+        # v0.181.278: one answer per request; n > 1 used to come back as one choice unsaid
+        return JSONResponse({"error": {"message": "n > 1 is not supported: Foundry returns one "
+                                                  "choice per request",
+                                       "type": "invalid_request_error",
+                                       "code": "unsupported_parameter", "param": "n"}},
+                            status_code=400)
+    if not body.get("stream"):
+        # v0.181.278: a slow buffered reply keeps the connection alive (facade/buffered.py)
+        from . import buffered
+        return await buffered.hold_open(lambda: _chat_completions(svc, body),
+                                        buffered.seconds(svc))
+    return await _chat_completions(svc, body)
+
+
+async def _chat_completions(svc, body: dict):
+    from .ollama_api import _chat_dispatch
     model_name = body.get("model") or ""
     stream = bool(body.get("stream", False))
     include_usage = bool((body.get("stream_options") or {}).get("include_usage"))
@@ -571,6 +641,59 @@ async def completions(request: Request):
 # /v1/responses (OpenAI Responses API)                                        #
 # --------------------------------------------------------------------------- #
 
+# v0.181.278: output items this router sent, by id, so a later request's item_reference finds
+# them. The AI SDK's openai provider (OpenCode, Kilo's "OpenAI Responses" option) sends earlier
+# assistant text, reasoning and tool calls as {"type": "item_reference", "id": ...} while
+# store is on; they were dropped and earlier turns went missing from the history.
+_ITEMS: dict = {}
+_ITEMS_TTL = 6 * 3600.0
+_ITEMS_MAX = 20000
+
+
+def _remember_items(output: list) -> None:
+    import time as _t
+    now = _t.time()
+    for it in output or []:
+        if isinstance(it, dict) and it.get("id"):
+            _ITEMS[it["id"]] = (now, it)
+    if len(_ITEMS) > _ITEMS_MAX:
+        for k, (ts, _i) in sorted(_ITEMS.items(), key=lambda kv: kv[1][0])[:len(_ITEMS) - _ITEMS_MAX]:
+            _ITEMS.pop(k, None)
+
+
+def _recall_item(item_id: str):
+    import time as _t
+    hit = _ITEMS.get(item_id or "")
+    if hit is None or _t.time() - hit[0] > _ITEMS_TTL:
+        return None
+    return hit[1]
+
+
+class UnknownItem(ValueError):
+    """An item_reference this router has no record of."""
+
+
+def _output_parts(out) -> list:
+    """A function_call_output given as an array (input_text / input_image / input_file) ->
+    chat content parts, so an image reaches the model as an image and not as base64 text."""
+    parts = []
+    for p in out:
+        if not isinstance(p, dict):
+            continue
+        if p.get("type") in ("input_text", "output_text", "text"):
+            parts.append({"type": "text", "text": p.get("text") or ""})
+        elif p.get("type") == "input_image":
+            url = p.get("image_url")
+            url = url.get("url") if isinstance(url, dict) else url
+            if url:
+                parts.append({"type": "image_url", "image_url": {"url": url}})
+        elif p.get("type") == "input_file":
+            parts.append({"type": "file", "file": {k: p.get(k) for k in
+                                                   ("file_data", "filename", "file_id", "file_url")
+                                                   if p.get(k)}})
+    return parts
+
+
 def _responses_to_chat(body: dict) -> dict:
     """A Responses API request -> an OpenAI chat-completions body, so it rides
     the existing translation and dispatch. Input items: role messages
@@ -594,6 +717,11 @@ def _responses_to_chat(body: dict) -> dict:
     for it in items or []:
         if not isinstance(it, dict):
             continue
+        if it.get("type") == "item_reference":
+            ref = _recall_item(it.get("id") or "")
+            if ref is None:
+                raise UnknownItem(it.get("id") or "")
+            it = ref
         typ = it.get("type") or ("message" if it.get("role") else "")
         if typ == "function_call":
             pending_calls.append({"id": it.get("call_id") or it.get("id"), "type": "function",
@@ -603,6 +731,16 @@ def _responses_to_chat(body: dict) -> dict:
         flush_calls()
         if typ == "function_call_output":
             out = it.get("output")
+            if isinstance(out, list):
+                parts = _output_parts(out)
+                text = "\n".join(p["text"] for p in parts if p["type"] == "text")
+                msgs.append({"role": "tool", "tool_call_id": it.get("call_id"), "content": text})
+                media = [p for p in parts if p["type"] != "text"]
+                if media:
+                    # a tool message carries text only: its pictures/files follow as a user turn
+                    msgs.append({"role": "user", "content": [
+                        {"type": "text", "text": "(attached by the tool result above)"}, *media]})
+                continue
             if not isinstance(out, str):
                 out = json.dumps(out, ensure_ascii=False)
             msgs.append({"role": "tool", "tool_call_id": it.get("call_id"), "content": out})
@@ -620,6 +758,10 @@ def _responses_to_chat(body: dict) -> dict:
                         url = url.get("url") if isinstance(url, dict) else url
                         if url:
                             parts.append({"type": "image_url", "image_url": {"url": url}})
+                    elif p.get("type") == "input_file":
+                        # v0.181.278: kept as a chat file part (media attachments and the
+                        # text-file reader take it from there); it was dropped
+                        parts.extend(_output_parts([p]))
                 content = parts
             msgs.append({"role": it.get("role") or "user", "content": content or ""})
     flush_calls()
@@ -689,6 +831,8 @@ async def responses(request: Request):
     from .ollama_api import _chat_dispatch
     request_context.capture(request.headers)
     body = await request.json()
+    if isinstance(body, dict):
+        request_context.session_fallback(body.get("prompt_cache_key"))
     if body.get("previous_response_id"):
         return JSONResponse({"error": {
             "message": "previous_response_id is not supported: Foundry is stateless — send "
@@ -697,7 +841,26 @@ async def responses(request: Request):
             "param": "previous_response_id"}}, status_code=400)
     model_name = body.get("model") or ""
     stream = bool(body.get("stream", False))
-    resp = await _chat_dispatch(svc, _to_ollama_body(_responses_to_chat(body)))
+    try:
+        chat_body = _responses_to_chat(body)
+    except UnknownItem as e:
+        return JSONResponse({"error": {
+            "message": f"item_reference {e} is not known here (Foundry keeps the items it sent "
+                       f"for {int(_ITEMS_TTL // 3600)} h, and not across a restart): send the "
+                       f"full items, or set store to false.",
+            "type": "invalid_request_error", "code": "unknown_item_reference",
+            "param": "input"}}, status_code=400)
+    if not stream:
+        # v0.181.278: a slow buffered reply keeps the connection alive (facade/buffered.py)
+        from . import buffered
+        return await buffered.hold_open(
+            lambda: _responses_run(svc, chat_body, model_name, stream), buffered.seconds(svc))
+    return await _responses_run(svc, chat_body, model_name, stream)
+
+
+async def _responses_run(svc, chat_body: dict, model_name: str, stream: bool):
+    from .ollama_api import _chat_dispatch
+    resp = await _chat_dispatch(svc, _to_ollama_body(chat_body))
     rid = "resp_" + uuid.uuid4().hex
     created = _now()
     if not isinstance(resp, StreamingResponse):
@@ -753,6 +916,7 @@ async def responses(request: Request):
         status, inc = _status(final, bool(calls))
         out = _resp_object(rid, created, model_name, status, output, _resp_usage(final), inc)
         out["output_text"] = "".join(text)
+        _remember_items(output)
         return JSONResponse(out)
 
     async def gen():
@@ -861,6 +1025,7 @@ async def responses(request: Request):
                 yield ev("response.output_item.done", {"output_index": idx, "item": item})
                 output.append(item)
             status, inc = _status(obj, any(i["type"] == "function_call" for i in output))
+            _remember_items(output)
             name = "response.completed" if status == "completed" else "response.incomplete"
             yield ev(name, {"response": _resp_object(rid, created, model_name, status, output,
                                                      _resp_usage(obj), inc)})

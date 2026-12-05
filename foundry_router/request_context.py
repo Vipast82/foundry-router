@@ -17,7 +17,9 @@ from typing import Optional
 # Client headers worth forwarding to a session-aware backend, lower-case.
 SESSION_HEADERS = ("x-session-affinity", "x-opencode-session", "x-session-id",
                    "x-litellm-session-id", "x-opencode-agent-mode",
-                   "x-opencode-agent-name")
+                   "x-opencode-agent-name",
+                   # v0.181.278: OpenCode 2.x sends a sub-agent's parent session too
+                   "x-parent-session-id")
 
 _client_headers: contextvars.ContextVar[dict] = contextvars.ContextVar(
     "foundry_client_headers", default={})
@@ -66,6 +68,18 @@ def capture(headers) -> None:
     if origin:
         global _last_origin
         _last_origin = origin
+
+
+def session_fallback(value) -> None:
+    """A body-level session id (OpenAI's prompt_cache_key) as x-session-id when the client sent
+    no session header, so prompt caching and the conversation key see one session."""
+    if not value or not isinstance(value, str):
+        return
+    picked = dict(_client_headers.get() or {})
+    if not any(picked.get(k) for k in ("x-session-affinity", "x-opencode-session",
+                                       "x-session-id", "x-litellm-session-id")):
+        picked["x-session-id"] = value[:200]
+        _client_headers.set(picked)
 
 
 # The origin this request reached Foundry on (proxy-aware), for links the

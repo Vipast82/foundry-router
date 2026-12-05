@@ -73,6 +73,18 @@ Who decides / runs what:
    ```
    Keep any **local** MCP servers in the same file — they coexist. Then enable
    the tools you want in AnythingLLM's agent-skills UI, and use `@agent` in chat.
+   AnythingLLM (v1.20) gives each MCP tool call 60 s by default; a Foundry tool that waits
+   for a media job needs more. Raise that server's tool timeout in AnythingLLM (its
+   per-server `anythingllm` options in this file; check the key name in your version's
+   docs), or turn on the aggregator's progress heartbeat below.
+
+   **Authentication (v0.181.278):** the token is accepted in the header named in the
+   aggregator panel (default `X-API-KEY`) or as `Authorization: Bearer <token>`. Open
+   WebUI's MCP "Bearer" auth type, Cline and OpenCode can use the Bearer form; turn OAuth
+   off for this server in the client (a wrong token gets a 401 with
+   `WWW-Authenticate: Bearer`, not an OAuth challenge). Tool results keep their
+   `structuredContent` and `resource_link` blocks (MCP 2025-06-18 and later) beside the
+   text, so a client that reads them gets Media_Gen's job fields and file links as they are.
 
 ## Cline
 

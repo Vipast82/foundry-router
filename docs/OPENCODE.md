@@ -13,10 +13,20 @@ only Kilo runs exactly as it did before v0.181.247.
 OpenCode ships two lines, and they cannot be installed side by side because both are
 the `opencode` command.
 
-| Line | Version (2026-11-22) | npm package | Server API |
-|---|---|---|---|
-| 2.x, current | 2.3.2 | `@opencode/cli` | `/api/*`; translated by `adapters/oc2.py` |
-| 1.x | 1.19.6 | `opencode-ai` | The same API Kilo has (`adapters/oc1.py`, shared with Kilo) |
+| Line | Pilot ran (2026-11-22) | Latest (2026-12-04) | npm package | Server API |
+|---|---|---|---|---|
+| 2.x, current | 2.3.2 | 2.4.5 | `@opencode/cli` | `/api/*`; translated by `adapters/oc2.py` |
+| 1.x | 1.19.6 | 1.19.6 | `opencode-ai` | The same API Kilo has (`adapters/oc1.py`, shared with Kilo) |
+
+2.4.x is not yet checked against the coordinator: the provider block Foundry writes is the
+1.x shape (`provider.foundry.npm/options`) that 2.3.2 migrates; 2.x's own shape is
+`providers.<id>.package/settings`. Stay on 2.3.2 until a pilot run on 2.4.x passes.
+v0.181.278 for OpenCode 2.x clients: `x-parent-session-id` is read as a session header,
+`prompt_cache_key` stands in for a session header the client did not send, and freeform
+(`type: "custom"`) tools are dropped before the backend instead of failing the request.
+Its "OpenAI Responses" provider works too: earlier assistant turns sent as `item_reference`
+are filled in from the items Foundry sent (kept 6 h, not across a restart; an unknown one
+gets a 400 that asks for `store: false`).
 
 `client.api = "auto"` asks the server which line it is: 2.x answers `GET /api/info`.
 Never run `opencode upgrade --major` on the workstation, because it removes 1.x.

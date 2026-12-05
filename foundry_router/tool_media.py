@@ -87,7 +87,9 @@ GLB_MIME = "model/gltf-binary"
 _FORMAT_ORDER = ("png", "jpg", "jpeg", "webp", "gif", "mp4", "m4v", "mov", "webm",
                  "mp3", "m4a", "ogg", "oga", "opus", "wav", "flac", "glb")
 # a side file that is still shown: the picture a 3D model was built from ("picture_png:")
-_SHOWN_SIDE = re.compile(r"^picture_(png|jpe?g|webp)$")
+# v0.181.278: also the framed sheet views (generate_3d_model views_png) and a preview picture
+# (build_vehicle, rig_3d_model, image_to_svg preview_png)
+_SHOWN_SIDE = re.compile(r"^(picture|views|preview)_(png|jpe?g|webp)$")
 # a model file that is only ever a link (Media_Gen "glb_detail:", <name>_detail.glb)
 _DETAIL = re.compile(r"_detail$")
 # Media_Gen 5.20.1: files deleted from the library since the job ran
@@ -156,7 +158,8 @@ class FileLink:
 
 
 # files given to the user as download links (by extension, or by a structured mime)
-DOWNLOAD_EXT = {"lua", "luau", "json", "fbx", "obj", "usdz", "zip", "rbxm"}
+DOWNLOAD_EXT = {"lua", "luau", "json", "fbx", "obj", "usdz", "zip", "rbxm", "stl", "svg",
+                "txt", "md", "srt", "vtt", "ass", "html", "pdf"}
 
 
 @dataclass
@@ -454,9 +457,13 @@ def pick_urls(texts: list, hosts: set, mimes: Optional[dict] = None) -> list[str
                     or _is_detail(u, labels.get(u, "")):
                 continue
             lab = labels.get(u)
-            cands.append((u, ext, lab == ext or bool(_SHOWN_SIDE.match(lab or ""))))
+            cands.append((u, ext, lab == ext, bool(_SHOWN_SIDE.match(lab or ""))))
+    # a plain label ("glb:") makes the others side files; a shown side picture ("views_png:")
+    # stays beside it, but never makes the rest side files (rig_3d_model: rigged_glb, rigged_fbx,
+    # rig_json and preview_png have no plain label, so all of them count)
     if any(c[2] for c in cands):
-        cands = [c for c in cands if c[2]]
+        cands = [c for c in cands if c[2] or c[3]]
+    cands = [c[:3] for c in cands]
     best: dict[tuple, tuple[str, str, bool]] = {}
     rank = {e: i for i, e in enumerate(_FORMAT_ORDER)}
     for c in cands:
@@ -626,14 +633,27 @@ async def _collect(svc, server: str, tool: str, rich,
         links = [LinkOnly(u, f"{tool} {lab}") for u, lab in detail_links(texts, hosts)]
         # script, data and model files (build_vehicle's .lua and .json, an .fbx): a download
         # link under the reply to the server's own file, never fetched
+        shown = pick_urls(texts, hosts, mimes)[:_MAX_URLS]
+        detail = {u for u, _ in detail_links(texts, hosts)}
+        unshown: list = []                # media side files: named for the model, not shown
         for u in dict.fromkeys(x.rstrip(".,;:!?") for x in _URL_RE.findall(joined)):
-            if (urlsplit(u).hostname or "").lower() not in hosts:
+            if (urlsplit(u).hostname or "").lower() not in hosts or u in detail or u in shown:
                 continue
             name = urlsplit(u).path.rsplit("/", 1)[-1]
             ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
-            if ext in DOWNLOAD_EXT and not _shown_type(mimes.get(u)):
-                links.append(FileLink(u, f"{tool} {labels.get(u) or ext}"))
-        for u in pick_urls(texts, hosts, mimes)[:_MAX_URLS]:
+            m = mimes.get(u)
+            # a file type the chat does not show: by extension, or by a structured mime that is
+            # not a picture, sound, video or GLB (an .svg is an image type but never shown)
+            if (ext in DOWNLOAD_EXT and not _shown_type(m)) or (m and not _shown_type(m)) \
+                    or ext == "svg":
+                links.append(FileLink(u, f"{tool} {labels.get(u) or ext or 'file'}"))
+            elif _url_ext(u):
+                unshown.append(f"{labels.get(u) or ext}: {u}")
+        if unshown:
+            notes.append("[Foundry: these files of the result are NOT shown under your reply; give "
+                         "the user any of them they ask for as the link: " + "; ".join(unshown[:8])
+                         + (f" (and {len(unshown) - 8} more)" if len(unshown) > 8 else "") + "]")
+        for u in shown:
             raw, why = await _fetch(svc, u, cap)
             if raw is None and why == _NO_STORE:
                 notes.append(f"[Foundry: {u} is a private file ({server} marks it as not to be "
@@ -1173,6 +1193,9 @@ async def wait_for_queued(svc, mcp, server: str, tool: str, rich, sink: list,
         # the model's own check of a job: a final status ends that job's "still running" line
         if mg_jobs.first_status(rich) in _JOB_FINAL:
             job_ended(sink, mg_jobs.job_ids(rich))
+        # Media_Gen 5.29's STOP line names a UTC clock time; the model gets "in about N minutes"
+        if isinstance(getattr(rich, "text", None), str) and "STOP:" in rich.text:
+            rich.text = mg_jobs.relative_stop(rich.text)
     if not check or wait <= 0 or tool == check or getattr(rich, "is_error", False):
         return rich
     if not mg_jobs.job_ids(rich) or mg_jobs.first_status(rich) in _JOB_FINAL:
@@ -1193,6 +1216,20 @@ async def wait_for_queued(svc, mcp, server: str, tool: str, rich, sink: list,
 
     names = ", ".join(ids)
     takes = too_long_to_wait(mcfg, tool, text, wait)
+    # v0.181.278: a job queued behind others (a picture behind a 25-minute 3D model) is not
+    # waited for either: media.job_wait_max_queue is the deepest queue position still waited
+    # for (0 = the position is not looked at)
+    try:
+        qmax = int(getattr(mcfg, "job_wait_max_queue", 1) or 0)
+    except (TypeError, ValueError):
+        qmax = 0
+    jobs0 = mg_jobs.job_info(rich)
+    try:
+        qpos = int(jobs0[0].get("queue_position")) if jobs0 else None
+    except (TypeError, ValueError):
+        qpos = None
+    if not takes and qmax and qpos is not None and qpos > qmax:
+        takes = f"is number {qpos} in the media server's queue"
     if takes:
         # v0.181.249: a 3D model (10-25 min) or a finished video is never waited for:
         # the turn ends now and the user asks later

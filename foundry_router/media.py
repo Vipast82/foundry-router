@@ -757,9 +757,21 @@ class MediaService:
                              f"{server}/{tool} returned no job_id: {(sub.text or '')[:200]}")
         jid = ids[0]
         deadline = time.time() + max(10, int(cfg.fallback_timeout_seconds))
+        # Media_Gen 5.29: the check waits on the server (wait_seconds) instead of a fast poll
+        from . import tool_media
+        long_poll = tool_media._check_waits(self.svc, server, "media_check_job")
+        early = False
         while True:
-            await asyncio.sleep(max(0.1, float(cfg.fallback_poll_seconds)))
-            chk = await self.svc.mcp.call_tool_rich(server, "media_check_job", {"job_id": jid})
+            chk_args: dict = {"job_id": jid}
+            if long_poll:
+                chk_args["wait_seconds"] = max(1, int(min(15, deadline - time.time())))
+                if early:                    # the last long-poll came back at once
+                    await asyncio.sleep(max(0.1, float(cfg.fallback_poll_seconds)))
+            else:
+                await asyncio.sleep(max(0.1, float(cfg.fallback_poll_seconds)))
+            t_call = time.time()
+            chk = await self.svc.mcp.call_tool_rich(server, "media_check_job", chk_args)
+            early = long_poll and time.time() - t_call < chk_args.get("wait_seconds", 0) / 2
             text = mg_jobs.text_of(chk)
             st = mg_jobs.first_status(chk)
             if st == "done":

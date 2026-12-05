@@ -6463,7 +6463,9 @@ async function tabBackends() {
         <label title="Main-model personas: when the model asks several helpers in one turn, they run at the same time. Off = one after another.">ask helpers at the same time</label>
         <input type="checkbox" id="brain-hpar">
         <label title="Models (part of the model id, comma-separated) whose thinking is off on turns that offer tools. Qwen3.5 on llama.cpp can write its tool call inside the thinking block, where it never runs. Turns without tools keep thinking. A thinking change between turns makes llama.cpp read the prompt again, so list only models that need it.">no thinking with tools for</label>
-        <input id="brain-ntwt" size="24"></div>
+        <input id="brain-ntwt" size="24">
+        <label title="A request that asks for the whole reply at once (stream off: AnythingLLM's @agent mode, scripts) and is still working after this many seconds gets its status line and then a space every this many seconds until the reply is ready, so the client's or a proxy's timeout does not cut a long tool turn off. A reply ready sooner goes out as before. 0 = off.">keep buffered replies alive every (s)</label>
+        <input id="brain-bka" type="number" min="0" max="600" step="1" size="4"></div>
       <div class="row tight">
         <label title="Backend read timeout (seconds): the MAX gap Foundry waits for the next streamed token from a backend (Ollama/Claude) before failing with ReadTimeout. Too low + heavy prompt-eval or reasoning = dropped streams. Old installs default to 300; try 1800. Baked into the HTTP client at startup, so a change needs a Restart (button below the aggregator).">backend read timeout (s)</label>
         <input id="brain-rto" type="number" min="30" step="60" style="width:90px">
@@ -6592,6 +6594,7 @@ async function tabBackends() {
   $("#brain-sa").checked = cfg.agent_brain.stream_answers !== false;
   $("#brain-mps").value = cfg.agent_brain.main_progress_seconds ?? 3;
   $("#brain-ntwt").value = (cfg.agent_brain.no_think_with_tools || []).join(", ");
+  $("#brain-bka").value = cfg.agent_brain.buffered_keepalive_seconds ?? 20;
   $("#brain-hpar").checked = cfg.agent_brain.helpers_parallel !== false;
   { const cc = cfg.code_checks || {};
     $("#cc-on").checked = !!cc.enabled;
@@ -6852,6 +6855,7 @@ async function tabBackends() {
       main_progress_seconds: Math.max(0, +$("#brain-mps").value || 0),
       helpers_parallel: $("#brain-hpar").checked,
       no_think_with_tools: $("#brain-ntwt").value.split(",").map(s => s.trim()).filter(Boolean),
+      buffered_keepalive_seconds: Math.max(0, +$("#brain-bka").value || 0),
       reasoning_effort: $("#brain-re").value.trim() || null,
       sampling_defaults: JSON.parse($("#brain-samp").value || "{}")}}));
   $("#cc-save").onclick = async () => {
@@ -9788,6 +9792,7 @@ function mediaCard(md) {
       <label title="The tool that reads a queued job on a server that answers at once with a job id (Media_Gen: media_check_job). Foundry calls it while it waits, so the picture or video is in the same reply. Empty = never wait: the model reports the job id.">job check tool</label><input id="md-check" size="18" value="${esc(c.job_check_tool || "")}">
       <label title="How long a chat reply waits for a queued job before it says the job is still being made. 0 = never wait.">wait for a job (s)</label><input id="md-wait" type="number" min="0" max="1800" style="width:80px" value="${c.job_wait_seconds}">
       <label title="While a chat waits for a queued job, how often the job is checked. Media_Gen asks for at most every 10-15 s. A check tool with wait_seconds (Media_Gen 5.29) waits on the server instead, up to 15 s a call; this gap is then used only when a check comes back early.">check every (s)</label><input id="md-poll" type="number" min="2" max="60" style="width:60px" value="${c.job_check_every_seconds ?? 10}">
+      <label title="The deepest place in the media server's queue a chat still waits for. A job further back (a picture queued behind a 25-minute 3D model) is reported as queued at once, and the person asks later. 0 = always wait.">wait up to queue place</label><input id="md-qmax" type="number" min="0" max="100" style="width:60px" value="${c.job_wait_max_queue ?? 1}">
       <label title="A file larger than this is not copied; the chat gets the tool server's own link.">largest file (MB)</label><input id="md-maxmb" type="number" min="1" max="4096" style="width:80px" value="${c.tool_output_max_mb}"></div>
     <div class="row"><label title="The address the links start with: what the browser of the person chatting can reach, e.g. https://foundry.example.com. Empty = the address the chat program used to reach Foundry, which only works on the same network.">address in the links</label><input id="md-base" size="34" value="${esc(c.public_base_url || "")}" placeholder="the address the request came in on">
       <label title="How long a link keeps working.">links last (hours)</label><input id="md-ttl" type="number" min="1" max="8760" style="width:80px" value="${c.public_link_ttl_hours}">
@@ -9823,7 +9828,7 @@ function bindMediaCard() {
         attachments_fetch_hosts: $("#md-att-hosts").value,
         tool_outputs: $("#md-out").checked, job_check_tool: $("#md-check").value.trim(),
         job_wait_seconds: +$("#md-wait").value, tool_output_max_mb: +$("#md-maxmb").value,
-        job_check_every_seconds: +$("#md-poll").value,
+        job_check_every_seconds: +$("#md-poll").value, job_wait_max_queue: +$("#md-qmax").value,
         public_base_url: $("#md-base").value.trim(), public_link_ttl_hours: +$("#md-ttl").value,
         video_html: $("#md-vid").checked, audio_html: $("#md-aud").checked,
         tool_fetch_no_store: $("#md-nostore").checked,

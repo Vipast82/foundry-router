@@ -169,13 +169,26 @@ async def run_job(svc, server: str, args: dict, fmt: Optional[str], clock=None,
                            f"{(sub.text or '')[:200]}")
     jid = ids[0]
     deadline = clock() + max(5, int(cfg.job_timeout_seconds))
+    # Media_Gen 5.29: the check waits on the server (wait_seconds), so no 2 s poll that trips
+    # its STOP guard on every call
+    from .. import tool_media
+    long_poll = tool_media._check_waits(svc, server, cfg.job_check_tool)
+    early = False
     while True:
-        await sleep(max(0.2, float(cfg.job_poll_seconds)))
+        args = {"job_id": jid}
+        if long_poll:
+            args["wait_seconds"] = max(1, int(min(15, deadline - clock())))
+            if early:                        # the last long-poll came back at once: no tight loop
+                await sleep(max(0.2, float(cfg.job_poll_seconds)))
+        else:
+            await sleep(max(0.2, float(cfg.job_poll_seconds)))
+        t_call = clock()
         chk = await request_context.mcp_attributed(
-            svc.mcp.call_tool_rich(server, cfg.job_check_tool, {"job_id": jid}),
+            svc.mcp.call_tool_rich(server, cfg.job_check_tool, args),
             "audio-api", "/v1/audio/speech")
         text = mg_jobs.text_of(chk)
         st = mg_jobs.first_status(chk)
+        early = long_poll and clock() - t_call < args.get("wait_seconds", 0) / 2
         if st == "done":
             # structuredContent's files[] first (key = the format), else the text's lines
             files = {f["key"]: f["url"] for j in mg_jobs.structured_jobs(chk)

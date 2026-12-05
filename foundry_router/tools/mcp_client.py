@@ -353,17 +353,31 @@ class MCPManager:
         read_to = float(getattr(cfg, "timeout_seconds", 300) or 300)
         kwargs["sse_read_timeout"] = read_to
         kwargs["timeout"] = min(30.0, read_to)
-        async with transport_client(cfg.url, **kwargs) as streams:
-            # streamable-http yields (read, write, get_session_id); sse yields
-            # (read, write) — take the first two either way.
-            read, write = streams[0], streams[1]
-            async with ClientSession(read, write) as session:
-                init = await session.initialize()
-                try:
-                    self.instructions[name] = str(getattr(init, "instructions", "") or "")[:8000]
-                except Exception:                                 # noqa: BLE001
-                    pass
-                yield session
+        opened = False
+        try:
+            async with transport_client(cfg.url, **kwargs) as streams:
+                # streamable-http yields (read, write, get_session_id); sse yields
+                # (read, write) — take the first two either way.
+                read, write = streams[0], streams[1]
+                async with ClientSession(read, write) as session:
+                    init = await session.initialize()
+                    try:
+                        self.instructions[name] = str(getattr(init, "instructions", "") or "")[:8000]
+                    except Exception:                             # noqa: BLE001
+                        pass
+                    opened = True
+                    yield session
+        except Exception as e:
+            # Media_Gen 5.29 can turn its /sse endpoint off (SERVE_SSE=0): a server entry still on
+            # the old SSE transport then gets 404/405 with no hint of why
+            if not opened and cfg.transport == "sse":
+                text = describe_exception(e)
+                if "404" in text or "405" in text or "Not Found" in text:
+                    raise MCPUnavailable(
+                        f"MCP server {name!r} answered {cfg.url} with 'not found': its SSE "
+                        f"endpoint is gone (Media_Gen 5.29 with SERVE_SSE=0 has none). Switch "
+                        f"this server to the streamable-http transport at its /mcp URL.") from e
+            raise
 
     async def list_tools(self, name: str) -> list[dict]:
         """[{name, description, input_schema, read_only, destructive}] for one

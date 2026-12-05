@@ -600,6 +600,16 @@ def openai_model_entry(svc, persona: dict, created: int) -> dict:
     entry["capabilities"] = {"tools": "tools" in m["capabilities"],
                              "vision": "vision" in m["capabilities"],
                              "reasoning": "thinking" in m["capabilities"]}
+    # v0.181.278: a display name (Open WebUI reads id and name) and OpenRouter-style
+    # supported_parameters (OpenCode 2.x and others size their requests from it)
+    entry["name"] = persona.get("display_name") or persona["virtual_name"]
+    params = ["max_tokens", "max_completion_tokens", "temperature", "top_p", "stop", "seed",
+              "response_format", "structured_outputs"]
+    if "tools" in m["capabilities"]:
+        params += ["tools", "tool_choice", "parallel_tool_calls"]
+    if "thinking" in m["capabilities"]:
+        params += ["reasoning", "include_reasoning", "reasoning_effort"]
+    entry["supported_parameters"] = params
     entry["foundry"] = {k: v for k, v in (
         ("description", persona.get("description") or None),
         ("routing", "strict" if m["strict"] else "flexible"),
@@ -618,8 +628,22 @@ async def show(request: Request) -> JSONResponse:
         raw = await _raw_show(svc, name)
         return JSONResponse(raw) if raw is not None else _model_not_found(name)
     meta = persona_meta(svc, persona)
+    think = None
+    if "thinking" in (meta.get("capabilities") or []):
+        # the levels the served model takes; a flexible persona maps any level itself
+        from .. import thinking as _th
+        served = meta.get("served_model") or ""
+        levels = []
+        if served:
+            mm = svc.registry.get(served) or {}
+            btype = (svc.pool.backend_info(served) or {}).get("type", "")
+            levels = _th.supported_levels(served, mm.get("capabilities"), btype)
+        think = tr.thinking_block(levels or ["off", "low", "medium", "high"],
+                                  _th.normalize(persona.get("reasoning_effort"))
+                                  if persona.get("reasoning_effort") else None)
     return JSONResponse(tr.show_response(
-        persona, context_length=meta["context_length"], capabilities=meta["capabilities"]))
+        persona, context_length=meta["context_length"], capabilities=meta["capabilities"],
+        thinking=think))
 
 
 # --------------------------------------------------------------------------- #
@@ -631,7 +655,12 @@ async def chat(request: Request):
     svc = _svc(request)
     from .. import request_context
     request_context.capture(request.headers)
-    return await _chat_dispatch(svc, await request.json())
+    body = await request.json()
+    if isinstance(body, dict) and body.get("stream") is False:
+        # v0.181.278: a slow buffered reply keeps the connection alive (facade/buffered.py)
+        from . import buffered
+        return await buffered.hold_open(lambda: _chat_dispatch(svc, body), buffered.seconds(svc))
+    return await _chat_dispatch(svc, body)
 
 
 async def _chat_dispatch(svc, body: dict):

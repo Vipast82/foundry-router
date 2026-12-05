@@ -602,7 +602,7 @@ def models3d_brief(P, needs: list) -> str:
         "sprint, and check with ONE media_check_job per completed step (never a loop, never a "
         "sleep-and-poll); before calling it again, look in media_list_jobs.\n"
         "- When it is done: `curl -L -o assets/source/<category>/<ID>/gen/<ID>_ai.glb <glb "
-        "url>` (and the `picture_png` beside it when there is one). Do not download "
+        "url>` (and the `picture_png` or `views_png` beside it when there is one). Do not download "
         "`glb_detail` (hundreds of MB, untextured) unless the plan asks for it.\n"
         "- Beside the GLB write `<ID>_ai.glb.media_gen.json`: job_id, tool, the `tool:` line of "
         "the check (the models), library, the source URL, sha256, the arguments you passed, "

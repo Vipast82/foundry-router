@@ -172,3 +172,30 @@ def percent(job: Optional[dict], text: str = "") -> Optional[str]:
             v = float(src)
             return str(int(v * 100 if v <= 1 else v))
     return None
+
+
+_STOP_AT = re.compile(r"(check again )(?:after|at) (\d{1,2}):(\d{2})(?: ?UTC)?", re.I)
+
+
+def relative_stop(text: str, now=None) -> str:
+    """Media_Gen 5.29's STOP line names a clock time in the server's time zone (UTC):
+    "check again after 03:05". A chat user in another zone reads it wrong, so the time
+    becomes "in about N minutes" (the soonest moment at or after that UTC time)."""
+    import datetime as _dt
+    if not text or "STOP:" not in text:
+        return text
+    now = now or _dt.datetime.now(_dt.timezone.utc)
+
+    def fix(m: re.Match) -> str:
+        h, mi = int(m.group(2)), int(m.group(3))
+        if h > 23 or mi > 59:
+            return m.group(0)
+        at = now.replace(hour=h, minute=mi, second=0, microsecond=0)
+        if at < now - _dt.timedelta(minutes=5):        # a time just past is "now", not tomorrow
+            at += _dt.timedelta(days=1)
+        import math
+        mins = max(1, math.ceil((at - now).total_seconds() / 60))   # "after": never sooner
+        if mins > 12 * 60:                       # not a near time: leave it as it was
+            return m.group(0)
+        return f"{m.group(1)}in about {mins} minute{'s' if mins != 1 else ''}"
+    return _STOP_AT.sub(fix, text, count=1)
