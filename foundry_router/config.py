@@ -783,6 +783,17 @@ class DataRetentionConfig(BaseModel):
         "assist_turns": 90,
     })
     prune_interval_minutes: int = 60
+    # v0.181.282 disk space (storage.py, Logs -> Data -> Storage). Pruning frees pages
+    # inside each database; these give them back to the disk.
+    auto_shrink: bool = True               # after each prune, when enough is free
+    shrink_min_mb: int = Field(default=512, ge=0, le=1_000_000)
+    shrink_min_pct: int = Field(default=10, ge=0, le=100)
+    # the hour (router's clock; this one and the next) a database still in vacuum
+    # mode none may get its one-time full rewrite automatically; -1 = only on request
+    shrink_full_hour: int = Field(default=4, ge=-1, le=23)
+    shrink_full_main: bool = False         # include the router's own database (requests wait)
+    warn_free_gb: int = Field(default=20, ge=0, le=100_000)
+    warn_used_pct: int = Field(default=90, ge=0, le=100)
 
 
 class ClientConfig(BaseModel):

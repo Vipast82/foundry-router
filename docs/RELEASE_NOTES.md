@@ -1,3 +1,61 @@
+## v0.181.282 - pruned space goes back to the disk, and the Data page shows where it went
+
+Victor saw the router host running low on disk. The router itself reported no disk
+figures, and nothing it pruned ever made a file smaller.
+
+- **Cause.** Every clean-up deletes rows: log tables, control-center rows, captured calls
+  past their 30 days, and blobs no record uses (the last sweep removed 188,616). SQLite
+  keeps freed pages inside the file and reuses them, so each database stayed at the largest
+  size it ever reached. Only the capture card's manual Shrink ran VACUUM. The prepared
+  store and the router's own database never did.
+- **Also the cause.** The control center went by when a row last *arrived*. On 2026-12-04
+  the coordinator sent its history again: 933k `cc_parts` rows from as far back as
+  2026-10-18. An upsert refreshes `received_ts`, so every resend kept those rows another
+  14 days.
+
+What changed:
+
+- **Storage card** (Logs -> Data, `GET /admin/api/storage`). It shows:
+  - free space on the data folder;
+  - each database's size, WAL and the free space inside it, and whether it gives space back
+    in steps;
+  - folder sizes, measured in the background at most every ten minutes;
+  - the shrink running now, and the last ones.
+- **Giving space back** (`storage.py`, `POST /admin/api/storage/shrink`).
+  - **In steps:** a database in `auto_vacuum=INCREMENTAL` mode hands its free pages back
+    8 MB at a time. The lock is let go between steps, so this is safe at any time.
+  - **One rewrite:** VACUUM gives back everything and switches the file to incremental
+    mode. A database made before this release needs it once. It needs room for twice the
+    live data. For the router's database every request waits while it runs.
+  - **Automatically after each hourly prune**, when at least `shrink_min_mb` (512) and
+    `shrink_min_pct` (10%) of a file is free. Steps start any time. The one-time rewrite of
+    the capture and prepared stores runs at `shrink_full_hour` (04:00 on the router's
+    clock, or the hour after) when the disk has room. The router's own database is
+    rewritten only on request, or with `shrink_full_main`.
+  - The dataset preparation, the archive copy, the blob clean-up and the capture Shrink
+    wait while a training store is being shrunk (409 from their buttons). A shrink waits
+    for them too.
+- **New databases start in incremental mode:** the router's database, the capture store
+  and the training stores. The capture Shrink's VACUUM switches the capture store too.
+- **Low-disk warning:** a warning goes to Events (at most every 6 h) and a line appears on
+  the card when free space drops below `warn_free_gb` (20) or use reaches `warn_used_pct`
+  (90%).
+- **Settings** are in `data_retention`, with controls on the card. The POST allow-list for
+  `/admin/api/config/data_retention` includes them.
+- **Control center:**
+  - a coordinator event that arrives already past retention by its own time is not
+    stored and not alerted on again (once pruned, it would have counted as new);
+  - parts, Blender runs and coordinator events are pruned by their own time as well as by
+    when they arrived.
+
+Checked on a local router built from this branch:
+- a prepared store went from 82 MB to 8 MB with one rewrite;
+- the router database went from 84 MB plus an 85 MB WAL to 2 MB in steps.
+
+The live router's own numbers will show on the card after the deploy.
+
+12 tests.
+
 ## v0.181.281 - the capture store copy finishes while capture keeps writing
 
 On v0.181.280 the archive replaced the datasets on TrueNAS (2026-12-05 00:48), but the copy

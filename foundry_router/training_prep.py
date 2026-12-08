@@ -83,6 +83,9 @@ def due(svc, now: Optional[float] = None) -> bool:
     hours = int(getattr(_cfg(svc), "prep_hours", 24) or 0)
     if hours <= 0 or running():
         return False
+    from . import storage
+    if storage.touches_training():          # v0.181.282: a store is being shrunk
+        return False
     try:
         if not Path(svc.capture.store.path).exists():
             return False

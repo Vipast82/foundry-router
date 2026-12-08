@@ -245,6 +245,8 @@ class CaptureStore:
         self._writer: Optional[threading.Thread] = None
         self.conn = sqlite3.connect(str(self.path), check_same_thread=False, isolation_level=None)
         self.conn.row_factory = sqlite3.Row
+        # v0.181.282: a new store gives pruned pages back in steps (storage.py)
+        self.conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
         self.conn.execute("PRAGMA journal_mode=WAL")
         # the WAL is synced at checkpoints, not at every record: a record is megabytes
         # and a sync per record was part of a 2.2 s pause (a power cut can lose the last
@@ -636,6 +638,8 @@ class CaptureStore:
                 st["phase"] = "reclaiming disk space"
                 with self._lock:
                     self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                    # v0.181.282: and from now on give pruned pages back in steps
+                    self.conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
                     self.conn.execute("VACUUM")
                     self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             st["state"], st["phase"] = "done", ""

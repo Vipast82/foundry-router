@@ -8281,13 +8281,112 @@ const _tsText = v => v == null || v === "" ? "" : typeof v === "number"
   ? new Date(v * 1000).toISOString().slice(0, 16).replace("T", " ")
   : String(v).slice(0, 16).replace("T", " ");
 
+// Logs -> Data -> Storage (v0.181.282, storage.py): free disk on the data folder,
+// each database's size and the space pruning freed inside it, giving that space
+// back (in steps, or a one-time rewrite), folder sizes and the settings.
+const _sz = b => b == null ? "—" : b >= 1e9 ? (b / 1e9).toFixed(b >= 1e11 ? 0 : 1) + " GB"
+  : b >= 1e6 ? (b / 1e6).toFixed(0) + " MB" : b >= 1e3 ? (b / 1e3).toFixed(0) + " KB" : b + " B";
+
+function storageCard(s) {
+  if (!s || s.error) return `<div class="card"><h3 style="margin-top:0">Storage</h3><p class="hint">${esc((s && s.error) || "not available")}</p></div>`;
+  const dk = s.disk || {}, st = s.shrink || {}, cfg = s.settings || {};
+  const pct = dk.used_pct != null ? dk.used_pct : null;
+  const diskLine = dk.error ? `<span style="color:var(--bad)">${esc(dk.error)}</span>`
+    : `<b>${_sz(dk.free)}</b> free of ${_sz(dk.total)} on <span class="mono">${esc(dk.where || "")}</span>
+       <span class="pill ${s.low ? "bad" : pct >= 85 ? "warn" : "ok"}">${pct}% used</span>`;
+  const running = st.state === "running";
+  const shrinkLine = running
+    ? `<p><span class="pill warn">shrinking</span> ${esc(st.label || "")}: ${esc(st.phase || st.mode || "")}${st.pages_freed ? ` · ${_sz(st.pages_freed * (st.page_size || 4096))} back so far` : ""}
+         ${st.mode === "incremental" ? '<button class="act" id="st-stop">Stop</button>' : '<span class="hint">a rewrite runs to its end</span>'}</p>`
+    : st.state && st.state !== "idle"
+      ? `<p class="hint">Last shrink: ${esc(st.label || "")} ${esc(st.state)}${st.freed != null ? `, ${_sz(st.freed)} given back` : ""}${st.error ? ` · <span style="color:var(--bad)">${esc(st.error)}</span>` : ""}</p>` : "";
+  const mins = b => Math.max(1, Math.round((b || 0) / 150e6 / 60));
+  const rows = (s.databases || []).filter(x => x.exists).map(x => {
+    const can = x.kind !== "other" && !running;
+    const free = x.reclaimable || 0;
+    const step = can && x.auto_vacuum === "incremental" && free > 0
+      ? `<button class="act st-go" data-k="${esc(x.key)}">Give back ${_sz(free)}</button>` : "";
+    const full = can && x.auto_vacuum !== "incremental"
+      ? `<button class="act st-full" data-k="${esc(x.key)}" data-main="${x.kind === "main" ? 1 : 0}" data-min="${mins(x.live_bytes)}" data-need="${x.full_needs || 0}"
+           ${x.full_room ? "" : `disabled title="needs ${_sz(x.full_needs)} free"`}>Rewrite once</button>` : "";
+    return `<tr><td>${esc(x.label)}${x.error ? ` <span class="hint" style="color:var(--bad)">${esc(x.error)}</span>` : ""}</td>
+      <td class="nw">${_sz(x.bytes)}</td><td class="nw">${x.wal_bytes ? _sz(x.wal_bytes) : "—"}</td>
+      <td class="nw">${free ? `<b>${_sz(free)}</b> <span class="hint">${x.bytes ? Math.round(100 * free / x.bytes) : 0}%</span>` : "—"}</td>
+      <td class="nw">${x.auto_vacuum === "incremental" ? '<span class="pill ok">in steps</span>'
+        : x.kind === "other" ? '<span class="hint">—</span>'
+        : x.auto_vacuum ? '<span class="pill" title="Made before v0.181.282: one rewrite switches it to giving space back in steps">needs one rewrite</span>' : "—"}</td>
+      <td class="nw">${x.kind === "other" ? '<span class="hint">listed only</span>' : step + full}</td></tr>`;
+  }).join("");
+  const f = s.folders || {};
+  const top = Object.entries(f.top || {}).sort((a, b) => b[1] - a[1]).slice(0, 10);
+  const tr = Object.entries(f.training || {}).sort((a, b) => b[1] - a[1]).slice(0, 10);
+  const fl = list => list.map(([k, v]) => `<span class="pill">${esc(k)} ${_sz(v)}</span>`).join(" ");
+  const hist = (s.last || []).slice(0, 5).map(h => `<tr><td class="mono nw">${esc(_tsText(h.finished || h.started))}</td>
+    <td>${esc(h.label || h.key || "")}</td><td class="nw">${esc(h.mode || "")} · ${esc(h.why || "")}</td>
+    <td class="nw">${esc(h.state || "")}${h.error ? ` <span style="color:var(--bad)">${esc(h.error)}</span>` : ""}</td>
+    <td class="nw">${h.freed != null ? _sz(h.freed) : "—"}</td></tr>`).join("");
+  const hours = [-1, ...Array.from({length: 24}, (_, i) => i)].map(h =>
+    `<option value="${h}" ${+cfg.shrink_full_hour === h ? "selected" : ""}>${h < 0 ? "only on request" : String(h).padStart(2, "0") + ":00"}</option>`).join("");
+  return `<div class="card" id="st-card" data-live="${running || s.scanning || !(f.top || f.error) ? 1 : 0}">
+    <h3 style="margin-top:0">Storage</h3>
+    <p>${diskLine} <button class="act" id="st-refresh" title="Measure the databases and walk the folders again">Refresh</button></p>
+    ${s.low ? `<p style="color:var(--bad)">Low disk space: ${esc(s.low)}</p>` : ""}
+    <p class="hint">Pruning deletes old rows, but a database keeps the freed space inside its file for new rows. <b>Free inside</b> is space that can go back to the disk. A database made before v0.181.282 needs one rewrite (VACUUM) to switch to giving space back in steps. The rewrite needs room for about twice its live data, and for the router's database every request waits while it runs.</p>
+    ${shrinkLine}
+    ${s.blocked ? `<p class="hint">Training stores wait: ${esc(s.blocked)}.</p>` : ""}
+    <div class="tscroll"><table><tr><th>database</th><th>size</th><th>WAL</th><th>free inside</th><th>gives space back</th><th></th></tr>${rows || '<tr><td colspan="6" class="hint">no databases found</td></tr>'}</table></div>
+    <p class="hint" style="margin-bottom:4px">Data folder: ${top.length ? fl(top) : f.error ? esc(f.error) : "measuring…"}</p>
+    ${tr.length ? `<p class="hint" style="margin-top:0">training/: ${fl(tr)}</p>` : ""}
+    ${hist ? `<details><summary class="hint">Recent shrinks</summary><table><tr><th>when</th><th>database</th><th>how</th><th>result</th><th>given back</th></tr>${hist}</table></details>` : ""}
+    <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:8px">
+      <label title="After each prune, give free space back when at least this much is free"><input type="checkbox" id="st-auto" ${cfg.auto_shrink ? "checked" : ""}> Give space back automatically</label>
+      <label>when at least <input id="st-mb" type="number" min="0" value="${cfg.shrink_min_mb}" style="width:70px"> MB</label>
+      <label>and <input id="st-pct" type="number" min="0" max="100" value="${cfg.shrink_min_pct}" style="width:55px"> % of the file is free</label>
+      <label title="On the router's clock (now ${esc(s.clock || "")}); this hour and the next. The capture and prepared stores get their one-time rewrite then.">One-time rewrites at <select id="st-hour">${hours}</select></label>
+      <label title="Every request waits for the router's database while it is rewritten"><input type="checkbox" id="st-main" ${cfg.shrink_full_main ? "checked" : ""}> including the router's database</label>
+      <label>Warn below <input id="st-gb" type="number" min="0" value="${cfg.warn_free_gb}" style="width:65px"> GB free</label>
+      <label>or at <input id="st-wpct" type="number" min="0" max="100" value="${cfg.warn_used_pct}" style="width:55px"> % used</label>
+      <button class="act" id="st-save">Save storage settings</button>
+    </div>
+  </div>`;
+}
+
+function bindStorageCard() {
+  if (!$("#st-card")) return;
+  // while a shrink runs (or the folders are still being measured) the card refreshes itself
+  if ($("#st-card").dataset.live === "1") {
+    const h = location.hash;
+    setTimeout(() => { if (location.hash === h && $("#st-card")) render(); }, 4000);
+  }
+  const shrink = async body => {
+    try { const r = await api("storage/shrink", {method: "POST", body});
+          toast(body.stop ? "Stopping after this step" : "Started: " + (r.shrink.label || "")); render();
+    } catch (e) { toast(e.message, true); }
+  };
+  $("#st-refresh").onclick = async () => { await api("storage?refresh=1").catch(() => null); render(); };
+  if ($("#st-stop")) $("#st-stop").onclick = () => shrink({stop: true});
+  document.querySelectorAll(".st-go").forEach(b => b.onclick = () => shrink({key: b.dataset.k}));
+  document.querySelectorAll(".st-full").forEach(b => b.onclick = () => {
+    const main = b.dataset.main === "1";
+    if (!confirm(`Rewrite ${b.dataset.k} once (VACUUM)?\n\nIt gives back all the free space inside the file and switches it to giving space back in steps from then on. It takes about ${b.dataset.min} min and needs ${_sz(+b.dataset.need)} free while it runs.${main ? "\n\nThis is the router's own database: every request waits for it until the rewrite is done." : "\n\nCapture keeps working (records queue); the dataset preparation and the archive copy wait."}`)) return;
+    shrink({key: b.dataset.k, full: true});
+  });
+  $("#st-save").onclick = () => run(api("config/data_retention", {method: "POST", body: {
+    auto_shrink: $("#st-auto").checked, shrink_min_mb: +$("#st-mb").value || 0,
+    shrink_min_pct: +$("#st-pct").value || 0, shrink_full_hour: +$("#st-hour").value,
+    shrink_full_main: $("#st-main").checked, warn_free_gb: +$("#st-gb").value || 0,
+    warn_used_pct: +$("#st-wpct").value || 0}}));
+}
+
 async function tabData() {
-  const [d, cv, sn] = await Promise.all([api("data/tables"),
-    api("config/versions").catch(() => ({versions: []})), api("snapshots").catch(() => ({snapshots: []}))]);
+  const [d, cv, sn, sto] = await Promise.all([api("data/tables"),
+    api("config/versions").catch(() => ({versions: []})), api("snapshots").catch(() => ({snapshots: []})),
+    api("storage").catch(e => ({error: e.message}))]);
   const fmts = d.formats.map(f => `<option>${f}</option>`).join("");
   const days = d.retention.days || {};
   $("#main").innerHTML = `
     <h2 style="margin-top:0">Data</h2>
+    ${storageCard(sto)}
     <p class="hint">Everything Foundry records, per table. Retention prunes log tables older than N days (0 = keep forever) every ${d.retention.prune_interval_minutes} min. Exports are attachments; the "all" zip includes manifest.json (tables, columns, time column). The kv table (auth tokens) is never exported.</p>
     <div class="card" style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
       <label>Format <select id="dx-fmt">${fmts}</select></label>
@@ -8323,6 +8422,7 @@ async function tabData() {
       body: {days: nd, prune_interval_minutes: +$("#dx-int").value || 60}}));
   };
   bindOpsCards();
+  bindStorageCard();
   $("#dx-prune").onclick = async () => {
     try { const r = await api("data/prune", {method: "POST", body: {}});
           toast("Pruned: " + (Object.entries(r.pruned).map(([t, n]) => `${t} ${n}`).join(", ") || "nothing"));

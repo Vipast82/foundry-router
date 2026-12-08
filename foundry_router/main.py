@@ -596,10 +596,19 @@ class Services:
                 log.exception("media / ledger prune failed")
             try:
                 tc = self.config_store.config.training_capture
-                if tc.enabled and self.capture.store.sweep_due(int(tc.blob_sweep_days or 0)):
+                from . import storage
+                if tc.enabled and not storage.touches_training() and \
+                        self.capture.store.sweep_due(int(tc.blob_sweep_days or 0)):
                     self.capture.store.sweep_start()              # its own thread
             except Exception:
                 log.exception("capture blob clean-up check failed")
+            try:
+                # v0.181.282: give the pages the prunes freed back to the disk, and warn
+                # on a low disk (storage.py)
+                from . import storage
+                await asyncio.to_thread(storage.auto, self)
+            except Exception:
+                log.exception("storage check failed")
             try:
                 from . import training_prep
                 if training_prep.due(self):

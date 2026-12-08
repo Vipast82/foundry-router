@@ -441,6 +441,24 @@ def _f(v) -> Optional[float]:
         return None
 
 
+def _past_retention(st: dict, now: float, ts: Optional[float]) -> bool:
+    """A row whose own time is already older than retention_days (v0.181.282).
+
+    The coordinator re-sends its history when it reconnects: on 2026-12-04 parts from
+    2026-10-18 came in again, and since an upsert refreshes received_ts, which the
+    prune went by, they would have stayed another two weeks after every re-send. The
+    prune goes by the row's own time too, and a re-sent coordinator event this old is
+    not stored or alerted on (once pruned it would count as new). A row with no time of
+    its own is kept."""
+    if not ts or ts <= 0:
+        return False
+    try:
+        days = float(st.get("retention_days") or 0)
+    except (TypeError, ValueError):
+        return False
+    return days > 0 and ts < now - days * 86400
+
+
 def _hash(v) -> str:
     return hashlib.sha256(_j(v).encode()).hexdigest()[:24]
 
@@ -1383,6 +1401,10 @@ class ControlCenter:
         eid = _s(o.get("event_id"), 80)
         kind = _s(o.get("kind"), 40)
         detail = o.get("detail") if isinstance(o.get("detail"), dict) else {}
+        if _past_retention(st, now, _f(o.get("ts"))):
+            # v0.181.282: a re-sent event already past retention is neither stored nor
+            # alerted on (once pruned, INSERT OR IGNORE would have taken it as new)
+            return []
         fresh = True
         if eid and kind:
             cur = c.execute("INSERT OR IGNORE INTO cc_coord_events (event_id, project_id, task_id, "
@@ -4499,8 +4521,11 @@ class ControlCenter:
         cut = self.clock() - st["retention_days"] * 86400
         acut = self.clock() - st["action_retention_days"] * 86400
         n = 0
+        # v0.181.282: parts, Blender runs and coordinator events go by their own time
+        # too, not only when they last arrived (_past_retention: re-sent history)
+        own = "((ts > 0 AND ts < ?) OR received_ts < ?)"
         for table, where, arg, ordered in (
-                ("cc_parts", "received_ts < ?", cut, True),
+                ("cc_parts", own, (cut, cut), True),
                 ("cc_messages", "COALESCE(completed_ts, created_ts, 0) < ?", cut, False),
                 ("cc_sessions", "updated_ts < ?", cut, False),
                 ("cc_feed", "ts < ?", cut, True),
@@ -4515,10 +4540,11 @@ class ControlCenter:
                 ("cc_drafts", "updated_ts < ?", cut, False),
                 ("cc_lane_units", "received_ts < ?", cut, False),
                 ("cc_artifacts", "received_ts < ?", cut, False),
-                ("cc_build_runs", "received_ts < ?", cut, False),
+                ("cc_build_runs", own, (cut, cut), False),
                 ("cc_batches", "ts < ?", cut, False),
-                ("cc_coord_events", "received_ts < ?", cut, True)):
-            n += self.db.delete_in_steps(table, where, (arg,), ordered=ordered)
+                ("cc_coord_events", own, (cut, cut), True)):
+            n += self.db.delete_in_steps(table, where, arg if isinstance(arg, tuple) else (arg,),
+                                         ordered=ordered)
         return n + self._prune_snapshots(cut)
 
     def _prune_snapshots(self, cut: float) -> int:

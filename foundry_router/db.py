@@ -364,6 +364,9 @@ class Database:
         self._ro_lock = threading.Lock()
         self._conn = sqlite3.connect(self.path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        # v0.181.282: a new database gives pruned pages back in steps (storage.py); an
+        # existing one stays as it is until its one-time full shrink
+        self._conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._init_schema()

@@ -1341,7 +1341,20 @@ async def training_archive_run(request: Request):
         return await asyncio.to_thread(training_archive.test, svc)
     if training_archive.destination(svc) is None:
         return JSONResponse({"error": "set an archive destination first"}, status_code=400)
+    if (busy := _shrinking_training()) is not None:
+        return busy
     return {"ok": True, "run": await asyncio.to_thread(training_archive.start, svc)}
+
+
+def _shrinking_training():
+    """v0.181.282: a capture or prepared store is being shrunk (storage.py); the
+    training jobs that use those files wait for it."""
+    from .. import storage
+    if not storage.touches_training():
+        return None
+    s = storage._state
+    return JSONResponse({"error": f"{s.get('label')} is being shrunk (Logs -> Data -> Storage); "
+                                  f"try again when it has finished"}, status_code=409)
 
 
 @router.get("/admin/api/training/events/cursor")
@@ -1392,6 +1405,8 @@ async def training_prep_run(request: Request):
         body = {}
     if isinstance(body, dict) and body.get("stop"):
         return {"ok": True, "prep": await asyncio.to_thread(training_prep.stop, svc)}
+    if (busy := _shrinking_training()) is not None:
+        return busy
     return {"ok": True, "prep": await asyncio.to_thread(training_prep.start, svc)}
 
 
@@ -1416,6 +1431,8 @@ async def training_capture_sweep(request: Request):
     cap = getattr(_svc(request), "capture", None)
     if cap is None:
         return JSONResponse({"error": "training capture is not set up"}, status_code=400)
+    if (busy := _shrinking_training()) is not None:
+        return busy
     return {"ok": True, "sweep": await asyncio.to_thread(cap.store.sweep_start)}
 
 
@@ -1434,6 +1451,8 @@ async def training_capture_compact(request: Request):
         body = {}
     if isinstance(body, dict) and body.get("stop"):
         return {"ok": True, "compaction": cap.store.compact_stop()}
+    if (busy := _shrinking_training()) is not None:
+        return busy
     return {"ok": True, "compaction": await asyncio.to_thread(cap.store.compact_start)}
 
 
@@ -2299,11 +2318,46 @@ async def data_prune(request: Request):
     return {"ok": True, "pruned": datatools.prune(svc.db, svc.config_store.config.data_retention.days)}
 
 
+# ---- disk space (Logs -> Data -> Storage, v0.181.282) ------------------------------
+
+@router.get("/admin/api/storage")
+async def storage_report(request: Request, refresh: int = 0):
+    """Free disk on the data folder, each database's size and the space it could
+    give back, folder sizes, the shrink running now and the last ones."""
+    from .. import storage
+    return await asyncio.to_thread(storage.report, _svc(request), bool(refresh))
+
+
+@router.post("/admin/api/storage/shrink")
+async def storage_shrink(request: Request):
+    """{"key": "main" | "capture" | "prepared/<file>", "full": bool} or {"stop": true}.
+    full = rewrite the file (VACUUM; switches it to incremental mode); otherwise give
+    its free pages back in small steps."""
+    from .. import storage
+    try:
+        body = await request.json()
+    except Exception:                                             # noqa: BLE001
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    if body.get("stop"):
+        return {"ok": True, "shrink": storage.stop()}
+    st = await asyncio.to_thread(storage.start, _svc(request), str(body.get("key") or ""),
+                                 bool(body.get("full")), "on request")
+    if st.get("refused"):
+        return JSONResponse({"error": st["refused"], "shrink": st}, status_code=409)
+    return {"ok": True, "shrink": st}
+
+
 @router.post("/admin/api/config/data_retention")
 async def set_data_retention(request: Request):
     svc = _svc(request)
     body = await request.json()
-    updates = {k: v for k, v in body.items() if k in ("days", "prune_interval_minutes")}
+    updates = {k: v for k, v in body.items() if k in (
+        "days", "prune_interval_minutes",
+        # v0.181.282 storage settings (Logs -> Data -> Storage)
+        "auto_shrink", "shrink_min_mb", "shrink_min_pct", "shrink_full_hour",
+        "shrink_full_main", "warn_free_gb", "warn_used_pct")}
 
     def mutate(raw):
         raw.setdefault("data_retention", {}).update(updates)

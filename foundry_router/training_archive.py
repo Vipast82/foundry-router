@@ -275,6 +275,9 @@ def due(svc, now: Optional[float] = None) -> bool:
     hours = int(getattr(_cfg(svc), "archive_hours", 24) or 0)
     if destination(svc) is None or hours <= 0 or _state.get("state") == "running":
         return False
+    from . import storage
+    if storage.touches_training():          # v0.181.282: a store is being shrunk
+        return False
     return (now or time.time()) - float(last(svc).get("finished") or 0) >= hours * 3600
 
 
