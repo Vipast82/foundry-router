@@ -465,6 +465,7 @@ def build_card(svc, profile_id: int) -> dict:
         "stopped_note": (p["note"] or "") if p["status"] in ("interrupted", "stopped",
                                                              "failed") else "",
     }
+    card.update(completeness(svc, parts + unscored))
     card.update(composite(parts))
     card["needle"] = _needle_grid(svc, by_suite.get("needle") or [])
     try:
@@ -476,6 +477,39 @@ def build_card(svc, profile_id: int) -> dict:
         card["speed"], card["verdict"] = {}, {}
     card["note"] = "; ".join(_notes(card))
     return card
+
+
+def completeness(svc, parts: list) -> dict:
+    """Is this card the whole benchmark, at today's suites? (v0.181.286)
+
+    A profile runs the suites built when it starts. One built while it ran, or
+    rebuilt since, is not on it, or is on it as a different test - and two
+    cards compare like for like only when both have every suite at the same
+    version. not_run: built suites the card has no run of. old: suites whose
+    runs here were made on another version than the one built now (or before
+    versions were recorded). Each part gets `current`. A suite no longer built
+    is neither: there is nothing to run it on."""
+    from . import bench
+    try:
+        built = runnable_suites(svc)
+        now_of = {p["suite"]: bench.suite_hash(svc, p["suite"]) for p in parts}
+    except Exception:                                             # noqa: BLE001
+        # no suite folder to read: say nothing rather than call it incomplete
+        return {"not_run": [], "old": [], "complete": None, "to_complete": []}
+    have = {p["suite"] for p in parts}
+    old = []
+    for p in parts:
+        now = now_of[p["suite"]]
+        hs = {h for h in (p.get("suite_hash") or []) if h}
+        if not now or p["suite"] not in built:
+            p["current"] = None
+            continue
+        p["current"] = hs == {now}
+        if not p["current"]:
+            old.append(p["suite"])
+    not_run = [s for s in built if s not in have]
+    return {"not_run": not_run, "old": old, "complete": not not_run and not old,
+            "to_complete": not_run + [s for s in built if s in old]}
 
 
 def composite(parts: list) -> dict:
@@ -531,6 +565,15 @@ def _notes(card: dict) -> list:
     out = []
     if card.get("stopped_note"):
         out.append(card["stopped_note"])
+    if card.get("not_run") or card.get("old"):
+        bits = []
+        if card.get("not_run"):
+            bits.append("never ran " + ", ".join(card["not_run"]))
+        if card.get("old"):
+            bits.append("ran " + ", ".join(card["old"]) + " on an older version of the suite")
+        out.append("not the whole benchmark: " + "; ".join(bits) + ", so it does not "
+                   "compare like for like with a card that has every suite; "
+                   "Complete this card runs just those into it")
     # a card whose suites ran at different times says so (v0.181.222)
     redone = [p for p in (card.get("parts") or []) + (card.get("unscored") or [])
               if p.get("replaced")]
@@ -641,6 +684,17 @@ def compare(svc, profile_ids: list) -> dict:
         out["note"] = ("the composites cover different suites (" + ", ".join(missing)
                        + " not in every profile), so they are not comparable; "
                        "read the suites row by row")
+        return out
+    # the same suites, but one rebuilt between the cards: the composites
+    # average different tests, and are not ranked either (v0.181.286)
+    weighted = set().union(*sets)
+    changed = [r["suite"] for r in rows if r["changed"] and r["suite"] in weighted]
+    out["same_versions"] = not changed
+    if changed:
+        out["note"] = ("the composites include " + ", ".join(changed) + " at different "
+                       "versions of the suite, so they are not comparable; complete each "
+                       "card (it reruns those suites at the current version), or read the "
+                       "other suites row by row")
         return out
     if len([x for x in comps if x is not None]) > 1:
         a, b = comps[0], comps[1]

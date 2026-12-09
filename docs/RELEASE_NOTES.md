@@ -1,3 +1,32 @@
+## v0.181.286 - a report card says whether it is the whole benchmark
+
+qwen3.8-flash's profile 15 finished with 13 scored suites and the agent tasks, and its
+card looked complete. It was not. A profile runs the suites built when it starts, and
+tally and the seven usefulness suites (refusals, willingness, ifeval, mtbench, eqbench,
+writing, longctx) were built while it ran. Four of its suites (baseline, codereason,
+needle, grounded) were also rebuilt during the run, so its results for them are on an
+older test. Compared with a card that has every suite, it would not have been like for
+like, and nothing said so.
+
+- A card now works out whether it is complete (benchprofile.completeness). It lists the
+  built suites it has no run of (`not_run`) and the suites whose runs here are on a
+  version other than the one built now (`old`). Each tile gets `current`. A suite no
+  longer built is neither, since there is nothing to rerun it on.
+- An incomplete card shows a dashed amber banner above "Read this first", with a chip
+  per missing suite and per old one, and a **Complete this card (n)** button. The
+  button runs just those suites against the card's model into the card, the same as
+  "Rerun the ticked" (the runs they replace are kept). The note says the same in words.
+  A complete card says "complete: every suite, current versions" in its header.
+- Compare already refused to rank composites over different suite sets. It now also
+  refuses when the cards have the same suites but one of them ran a scored suite at
+  another version (`same_versions`), and says which suite, instead of calling one
+  composite higher.
+- Profile 15 was completed on the live router with these 12 suites, run into the card
+  through the existing rerun route.
+
+Tests: tests/test_bench_profile_complete_v286.py (7). Gate: tests/ without coordinator
+4422 passed, tests/coordinator 1227 + 1341 passed.
+
 ## v0.181.285 - the benchmark lab, readable
 
 The Benchmark tab was one long scroll: a report card, the Local ladder printed as a

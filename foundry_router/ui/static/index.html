@@ -44,6 +44,13 @@ table.pf-grid td.cell { color: #111; font-weight: 600; border-radius: 3px; }
 .rc-top { display: grid; grid-template-columns: 1fr auto; gap: 14px; align-items: start; }
 .rc-model { font: 600 20px/1.2 var(--num-font); word-break: break-all; }
 .rc-meta { color: var(--dim); font-size: 12px; margin-top: 4px; display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.rc-whole { color: var(--ok); font-weight: 600; }
+.rc-incomplete { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+  margin: 12px 0 0; padding: 10px 12px; border: 1px dashed var(--warn); border-radius: 8px;
+  background: var(--warn-bg); font-size: 13px; }
+.rc-gaps { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.rc-gap { font: 600 11px/1 var(--num-font); padding: 4px 7px; border-radius: 4px;
+  border: 1px solid var(--warn); color: var(--warn); }
 .rc-big { text-align: right; }
 .rc-big b { display: block; font: 700 56px/0.9 var(--num-font); letter-spacing: -1px; }
 .rc-big span { color: var(--dim); font-size: 12px; }
@@ -10399,11 +10406,13 @@ function pfCard(c, opts) {
           ${sp.backend ? `<span>on ${esc(sp.backend)}</span>` : ""}
           ${c.label ? `<span>trying: ${esc(c.label)}</span>` : ""}
           <span>${c.repeats || 1} pass${(c.repeats || 1) > 1 ? "es" : ""} per suite</span>
-          ${c.status && c.status !== "done" ? `<b>${esc(c.status)}</b>` : ""}</div></div>
+          ${c.status && c.status !== "done" ? `<b>${esc(c.status)}</b>` : ""}
+          ${c.complete ? `<span class="rc-whole" title="Every suite built here, each at the version built now: compares like for like with any other complete card.">&#10003; complete: every suite, current versions</span>` : ""}</div></div>
       <div class="rc-big" title="Weighted average of the scored suites: ${(c.weighted || []).map(x => `${x.suite} ×${x.weight}`).join(", ")}">
         <b style="color:${pfColor(c.composite)}">${pfN(c.composite)}</b>
         <span>${w} suite${w === 1 ? "" : "s"}, ${(c.weighted || []).every(x => x.weight === 1) ? "equal weight" : "your weights"}</span></div>
     </div>
+    ${pfWhole(c)}
     ${c.note ? `<p class="hint" style="margin:10px 0 0;max-width:110ch"><b>Read this first:</b> ${esc(c.note)}</p>` : ""}
     ${pfProof(c)}
     ${pfRead(c.verdict)}
@@ -10412,6 +10421,22 @@ function pfCard(c, opts) {
     ${o.grid !== false && c.needle && (c.needle.cells || []).length ? pfGrid(c.needle) : ""}
     ${o.redo ? pfRedo(c) : ""}
     <div class="mx" id="mx-${c.profile_id}" hidden></div>
+  </div>`;
+}
+
+// v0.181.286: a card that is not the whole benchmark says which suites it
+// lacks or ran on an older version, and runs just those into itself.
+function pfWhole(c) {
+  const todo = c.to_complete || [];
+  if (c.complete || !todo.length) return "";
+  const chip = (s, why) => `<span class="rc-gap" title="${esc(why)}">${esc(s)}</span>`;
+  return `<div class="rc-incomplete">
+    <div><b>Not the whole benchmark yet.</b> A card compares like for like only with every suite at its current version.
+      <div class="rc-gaps">${(c.not_run || []).map(s => chip(s, "never run on this card")).join("")}${
+        (c.old || []).map(s => chip(s + " · old", "run here on an older version of the suite")).join("")}</div></div>
+    <button class="act primary pf-complete" data-id="${c.profile_id}" data-model="${esc(c.model || "")}"
+      data-suites="${esc(todo.join(","))}" ${c.status === "running" ? "disabled" : ""}
+      title="Run these ${todo.length} suite(s) against ${esc(c.model || "")} into this card, one at a time. Runs they replace are kept, not deleted.">Complete this card (${todo.length})</button>
   </div>`;
 }
 
@@ -10548,6 +10573,17 @@ async function pfMisses(pid, suite) {
 function pfWireCards(root) {
   (root || document).querySelectorAll(".pf-miss").forEach(b =>
     b.onclick = () => pfMisses(b.dataset.pid, b.dataset.suite));
+  (root || document).querySelectorAll(".pf-complete").forEach(b => b.onclick = async () => {
+    const suites = b.dataset.suites.split(",").filter(Boolean);
+    b.disabled = true;
+    try {
+      await api("bench/profile/run", {method: "POST", body: {
+        into: +b.dataset.id, model: b.dataset.model, suites}});
+      toast(`completing profile #${b.dataset.id}: ${suites.join(", ")}`);
+      pfRender();
+      pfPoll();
+    } catch (e) { b.disabled = false; toast(e.message, true); }
+  });
 }
 
 // Side by side. The first profile is the baseline every other is read against.
