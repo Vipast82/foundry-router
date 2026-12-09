@@ -67,10 +67,62 @@ RESCORED_IN_V2 = ("toolflow",)
 
 _state: dict = {"state": "idle"}
 _lock = threading.Lock()
+# v0.181.287: one profile per backend slot (bench.slot_of); "" is the old
+# single slot and `_state` is its state, as before
+_slots: dict = {"": _state}
+_locks: dict = {"": _lock}
+_guard = threading.Lock()
+# "Update everything": cards waiting for their slot, in order
+_queue: list = []
 
 
-def state() -> dict:
+def _slot(key: str) -> dict:
+    # the default slot is whatever `_state` is now: a test (or a reload) may
+    # have put a new dict there
+    if not key:
+        _slots[""] = _state
+        return _state
+    with _guard:
+        return _slots.setdefault(key, {"state": "idle"})
+
+
+def _slot_lock(key: str) -> threading.Lock:
+    if not key:
+        _locks[""] = _lock
+        return _lock
+    with _guard:
+        return _locks.setdefault(key, threading.Lock())
+
+
+def slots() -> dict:
+    _slot("")
+    with _guard:
+        return {k: dict(v) for k, v in _slots.items()}
+
+
+def state(slot: Optional[str] = None) -> dict:
+    """One slot's profile; with none named, the default slot when it runs or
+    nothing else does, else the first running one (bench.state's rule)."""
+    if slot is not None:
+        return dict(_slot(slot))
+    if _state.get("state") == "running":
+        return dict(_state)
+    for k, st in slots().items():
+        if k and st.get("state") == "running":
+            return st
     return dict(_state)
+
+
+def states() -> list:
+    from .bench import slot_label
+    out = [{"slot": k, "slot_label": slot_label(k), **st} for k, st in slots().items()
+           if st.get("state") not in (None, "idle")]
+    return sorted(out, key=lambda x: (x.get("state") != "running", x["slot"]))
+
+
+def running_profile_ids() -> set:
+    return {int(st.get("profile_id") or 0) for st in slots().values()
+            if st.get("state") == "running" and st.get("profile_id")}
 
 
 # --------------------------------------------------------------------------- #
@@ -190,7 +242,7 @@ def _add_suites(db, profile_id: int, names) -> None:
 
 
 def start(svc, model: str, suites=(), label: str = "", repeats: int = 1,
-          limit: int = 0, into: int = 0) -> dict:
+          limit: int = 0, into: int = 0, reuse: bool = False) -> dict:
     """Run every named suite against one model, in sequence, as one profile.
 
     Sequential on purpose: these share one GPU, and two at once would measure
@@ -200,18 +252,27 @@ def start(svc, model: str, suites=(), label: str = "", repeats: int = 1,
     same model instead: each finished run replaces that suite's run on the card
     and the composite is worked out again, so a fixed suite costs its own run
     and not the whole profile's. A run that is stopped or fails replaces
-    nothing; it stays a run of its own and the card keeps what it had."""
+    nothing; it stays a run of its own and the card keeps what it had.
+
+    v0.181.287: one profile per backend slot, so models on different backends
+    run at once; a busy slot returns its state with `busy` and why. `reuse`
+    (with `into`) carries over the cases unchanged since this model answered
+    them - Complete this card and Update everything, never a rerun."""
     from . import bench
-    if _state.get("state") == "running" or bench.state().get("state") == "running":
-        return dict(_state)
     names = [s for s in (suites or ())] if into else \
         [s for s in (suites or runnable_suites(svc))]
     db = svc.db
     target = _into_profile(svc, into, model, names) if into else None
+    key = bench.slot_of(svc, (target or {}).get("model") or model)
+    st, lk = _slot(key), _slot_lock(key)
+    why = bench._busy(svc, key)
+    if why:
+        return {**dict(st), "busy": True, "slot": key, "error": why}
     if not names:
         return {"state": "failed", "error": "no suites are built yet"}
-    if not _lock.acquire(blocking=False):
-        return dict(_state)
+    if not lk.acquire(blocking=False):
+        return {**dict(st), "busy": True, "slot": key,
+                "error": f"{bench.slot_label(key)} is busy; one run per backend at a time"}
     if target:
         # the card's own passes, so a rerun is averaged like the run it replaces
         reps, model, pid = int(target["repeats"] or 1), target["model"], int(into)
@@ -220,45 +281,153 @@ def start(svc, model: str, suites=(), label: str = "", repeats: int = 1,
         _add_suites(db, pid, names)
     else:
         reps = max(1, min(10, int(repeats or 1)))
-        db.execute("INSERT INTO bench_profiles (ts, model, label, suites, repeats, "
-                   "status) VALUES (datetime('now'), ?, ?, ?, ?, 'running')",
-                   (model, label, json.dumps(names), reps))
-        pid = db.query_one("SELECT MAX(id) AS id FROM bench_profiles")["id"]
-    _state.clear()
-    _state.update({"state": "running", "profile_id": pid, "model": model,
-                   "suites": names, "repeats": reps, "done": 0,
-                   "total": len(names) * reps, "started": time.time(),
-                   "into": bool(target)})
+        pid = db.execute("INSERT INTO bench_profiles (ts, model, label, suites, repeats, "
+                         "status) VALUES (datetime('now'), ?, ?, ?, ?, 'running')",
+                         (model, label, json.dumps(names), reps))
+        if not isinstance(pid, int) or pid <= 0:
+            pid = db.query_one("SELECT MAX(id) AS id FROM bench_profiles")["id"]
+    st.clear()
+    st.update({"state": "running", "profile_id": pid, "model": model,
+               "suites": names, "repeats": reps, "done": 0,
+               "total": len(names) * reps, "started": time.time(),
+               "into": bool(target), "slot": key, "slot_label": bench.slot_label(key),
+               "reuse": bool(reuse and target)})
 
     def go():
         import asyncio
         try:
             from .loopclient import run_on_own_loop
             run_on_own_loop(svc, _run(svc, pid, model, names, label, reps, limit,
-                                      into=bool(target)))
+                                      into=bool(target), slot=key,
+                                      reuse=bool(reuse and target)))
         except Exception as e:                                    # noqa: BLE001
             from .errors import describe_exception
             msg = describe_exception(e)
-            _state.update({"state": "failed", "error": msg,
-                           "finished": time.time()})
+            st.update({"state": "failed", "error": msg,
+                       "finished": time.time()})
             if not target:
                 # a rerun that fails leaves the card it was going into as it was
                 db.execute("UPDATE bench_profiles SET status='failed', note=? "
                            "WHERE id=?", (msg[:300], pid))
         finally:
-            _lock.release()
+            lk.release()
+            _pump(svc)
 
-    threading.Thread(target=go, name="foundry-profile", daemon=True).start()
+    threading.Thread(target=go, name=f"foundry-profile-{key or 'main'}", daemon=True).start()
     time.sleep(0.05)
-    return dict(_state)
+    return dict(st)
 
 
-def stop() -> dict:
-    if _state.get("state") == "running":
-        _state["stop"] = True
+def stop(slot: Optional[str] = None) -> dict:
+    """Stop the profile and the run in one slot, or in every slot. Stopping a
+    slot also drops the cards queued for it: Update everything would otherwise
+    start the next one the moment this one stops."""
     from . import bench
-    bench.stop()
-    return dict(_state)
+    keys = list(slots()) if slot is None else [slot or ""]
+    for k in keys:
+        st = _slot(k)
+        if st.get("state") == "running":
+            st["stop"] = True
+    with _guard:
+        _queue[:] = [j for j in _queue if slot is not None and j["slot"] != (slot or "")]
+    bench.stop(slot)
+    return dict(_slot(slot or "")) if slot is not None else state()
+
+
+# --------------------------------------------------------------------------- #
+# Update everything (v0.181.287)                                              #
+# --------------------------------------------------------------------------- #
+
+def gaps(svc, pid: int) -> dict:
+    """completeness() for a profile without building its whole card: the
+    suites it lacks and the ones it ran on another version than today's."""
+    by: dict = {}
+    for r in svc.db.query("SELECT suite, suite_hash FROM bench_runs WHERE profile_id=? "
+                          "AND replaced_by IS NULL", (int(pid),)):
+        by.setdefault(r["suite"], set()).add(r["suite_hash"] or "")
+    return completeness(svc, [{"suite": k, "suite_hash": sorted(v)} for k, v in by.items()])
+
+
+def update_all(svc) -> dict:
+    """Queue every model's latest card that is not the whole benchmark at
+    today's suites, to run just what it lacks into it. One card per slot runs
+    at a time; cards on different backends run at once. With [bench]
+    reuse_unchanged_cases on (the default), the cases a rebuild did not
+    change are carried over instead of sent again."""
+    from . import bench
+    reuse = bool(getattr(bench._bench_cfg(svc), "reuse_unchanged_cases", True))
+    latest: dict = {}
+    for r in svc.db.query("SELECT id, model, status FROM bench_profiles ORDER BY id DESC"):
+        latest.setdefault(r["model"], dict(r))
+    with _guard:
+        waiting = {j["pid"] for j in _queue}
+    running = running_profile_ids()
+    queued, current, skipped = [], [], []
+    for model, r in latest.items():
+        pid = int(r["id"])
+        if pid in running or pid in waiting:
+            skipped.append({"profile_id": pid, "model": model,
+                            "why": "running" if pid in running else "already queued"})
+            continue
+        g = gaps(svc, pid)
+        if g.get("complete") is None:
+            skipped.append({"profile_id": pid, "model": model, "why": "no suites to read"})
+            continue
+        if not g["to_complete"]:
+            current.append({"profile_id": pid, "model": model})
+            continue
+        job = {"pid": pid, "model": model, "suites": list(g["to_complete"]),
+               "slot": bench.slot_of(svc, model), "reuse": reuse, "queued_at": time.time()}
+        with _guard:
+            _queue.append(job)
+        queued.append({"profile_id": pid, "model": model, "suites": job["suites"],
+                       "slot": bench.slot_label(job["slot"])})
+    _pump(svc)
+    return {"queued": queued, "up_to_date": current, "skipped": skipped,
+            "reuse": reuse, "queue": queue_state()}
+
+
+def _pump(svc) -> None:
+    """Start the first queued card of every slot that is free. Called when a
+    card is queued and whenever a run or a profile ends. Never raises."""
+    from . import bench
+    try:
+        with _guard:
+            jobs = list(_queue)
+        taken: set = set()
+        for j in jobs:
+            if j["slot"] in taken or bench._busy(svc, j["slot"]):
+                continue
+            with _guard:
+                if j not in _queue:
+                    continue
+                _queue.remove(j)
+            todo = gaps(svc, j["pid"]).get("to_complete") or []
+            if not todo:
+                continue                     # completed some other way meanwhile
+            out = start(svc, j["model"], todo, into=j["pid"], reuse=j["reuse"])
+            if out.get("busy"):
+                with _guard:
+                    _queue.insert(0, j)
+                continue
+            taken.add(j["slot"])
+    except Exception:                                             # noqa: BLE001
+        log.exception("could not start the next queued card")
+
+
+def queue_state() -> list:
+    from .bench import slot_label
+    with _guard:
+        return [{"profile_id": j["pid"], "model": j["model"], "suites": list(j["suites"]),
+                 "slot": j["slot"], "slot_label": slot_label(j["slot"]),
+                 "reuse": j["reuse"]} for j in _queue]
+
+
+def clear_queue() -> int:
+    with _guard:
+        n = len(_queue)
+        _queue.clear()
+    return n
 
 
 def missing(svc, pid: int) -> list:
@@ -294,8 +463,10 @@ def resume(svc, pid: int) -> dict:
         return {"state": "refused",
                 "error": f"profile {pid} is {p['status']}; only an interrupted or stopped "
                          "profile resumes"}
-    if _state.get("state") == "running" or bench.state().get("state") == "running":
-        return {"state": "refused", "error": "a benchmark is running; resume it after"}
+    key = bench.slot_of(svc, p["model"])
+    busy = bench._busy(svc, key)
+    if busy:
+        return {"state": "refused", "error": busy + "; resume it after"}
     built = {s["name"] for s in bench.suites(svc)}
     todo = missing(svc, pid)
     gone = sorted({s for s in todo if s not in built})
@@ -318,56 +489,66 @@ def resume(svc, pid: int) -> dict:
                          (s, p["model"], tag, p["ts"] or ""))
         if r and bench.resumable(svc, r["id"])[0] is not None:
             carry[s] = int(r["id"])
-    if not _lock.acquire(blocking=False):
+    st, lk = _slot(key), _slot_lock(key)
+    if not lk.acquire(blocking=False):
         return {"state": "refused", "error": "a benchmark is running; resume it after"}
     db.execute("UPDATE bench_profiles SET status='running' WHERE id=?", (int(pid),))
-    _state.clear()
-    _state.update({"state": "running", "profile_id": int(pid), "model": p["model"],
-                   "suites": todo, "repeats": 1, "done": 0, "total": len(todo),
-                   "started": time.time(), "into": False, "resumed": True,
-                   "carried_on": dict(carry)})
+    st.clear()
+    st.update({"state": "running", "profile_id": int(pid), "model": p["model"],
+               "suites": todo, "repeats": 1, "done": 0, "total": len(todo),
+               "started": time.time(), "into": False, "resumed": True,
+               "carried_on": dict(carry), "slot": key,
+               "slot_label": bench.slot_label(key)})
 
     def go():
         try:
             from .loopclient import run_on_own_loop
             run_on_own_loop(svc, _run(svc, int(pid), p["model"], todo, p["label"] or "",
-                                      1, 0, resume_runs=carry))
+                                      1, 0, resume_runs=carry, slot=key))
         except Exception as e:                                    # noqa: BLE001
             from .errors import describe_exception
             msg = describe_exception(e)
-            _state.update({"state": "failed", "error": msg, "finished": time.time()})
+            st.update({"state": "failed", "error": msg, "finished": time.time()})
             db.execute("UPDATE bench_profiles SET status='interrupted', note=? WHERE id=?",
                        (("resume failed: " + msg)[:300], int(pid)))
         finally:
-            _lock.release()
+            lk.release()
+            _pump(svc)
 
-    threading.Thread(target=go, name="foundry-profile", daemon=True).start()
+    threading.Thread(target=go, name=f"foundry-profile-{key or 'main'}", daemon=True).start()
     time.sleep(0.05)
-    return dict(_state)
+    return dict(st)
 
 
 async def _run(svc, pid: int, model: str, names: list, label: str,
                reps: int, limit: int, into: bool = False,
-               resume_runs: Optional[dict] = None) -> dict:
+               resume_runs: Optional[dict] = None, slot: str = "",
+               reuse: bool = False) -> dict:
     from . import bench
+    st = _slot(slot)
     db = svc.db
     done = 0
     halted = False
     carry = dict(resume_runs or {})
     for rep in range(1, reps + 1):
         for suite in names:
-            if _state.get("stop"):
+            if st.get("stop"):
                 break
-            _state.update({"suite": suite, "rep": rep})
+            st.update({"suite": suite, "rep": rep})
             # v0.181.250: the suite a restart cut off carries on at its case
             go_on = int(carry.pop(suite, 0) or 0)
-            out = await (bench._run(svc, suite, model, label or f"profile {pid}", limit,
-                                    resume=go_on) if go_on else
-                         bench._run(svc, suite, model, label or f"profile {pid}", limit))
+            # only what is not the default is passed, so a run without a
+            # slot or a carry-over is called exactly as before
+            kw: dict = {"slot": slot} if slot else {}
+            if go_on:
+                kw["resume"] = go_on
+            elif reuse and into and rep == 1:
+                kw["reuse"] = True
+            out = await bench._run(svc, suite, model, label or f"profile {pid}", limit, **kw)
             if into:
                 ran = db.query_one("SELECT status FROM bench_runs WHERE id=?",
                                    (out["run_id"],))
-                if _state.get("stop") or not ran or ran["status"] != "done":
+                if st.get("stop") or not ran or ran["status"] != "done":
                     # replaces nothing, and nothing after it runs: the card
                     # keeps the runs it had
                     halted = True
@@ -381,8 +562,8 @@ async def _run(svc, pid: int, model: str, names: list, label: str,
                 db.execute("UPDATE bench_runs SET profile_id=? WHERE id=?",
                            (pid, out["run_id"]))
             done += 1
-            _state["done"] = done
-        if _state.get("stop") or halted:
+            st["done"] = done
+        if st.get("stop") or halted:
             break
     card = build_card(svc, pid)
     if into:
@@ -391,15 +572,15 @@ async def _run(svc, pid: int, model: str, names: list, label: str,
         # (v0.181.250), when it is whole now and says so
         p = db.query_one("SELECT status FROM bench_profiles WHERE id=?", (pid,))
         if p and p["status"] in ("interrupted", "stopped") and not missing(svc, pid) \
-                and not (_state.get("stop") or halted):
+                and not (st.get("stop") or halted):
             db.execute("UPDATE bench_profiles SET status='done' WHERE id=?", (pid,))
         db.execute("UPDATE bench_profiles SET score=?, note=? WHERE id=?",
                    (card.get("composite"), (card.get("note") or "")[:600], pid))
     else:
         db.execute("UPDATE bench_profiles SET status=?, score=?, note=? WHERE id=?",
-                   ("stopped" if _state.get("stop") else "done",
+                   ("stopped" if st.get("stop") else "done",
                     card.get("composite"), (card.get("note") or "")[:600], pid))
-    _state.update({"state": "done", "finished": time.time(),
+    st.update({"state": "done", "finished": time.time(),
                    "composite": card.get("composite")})
     return card
 
@@ -726,14 +907,14 @@ def delete(svc, profile_ids: list) -> dict:
     from . import bench
     out = {"deleted": 0, "runs": 0, "cases": 0, "samples": 0,
            "refused": [], "missing": []}
-    live = _state.get("profile_id") if _state.get("state") == "running" else None
+    live_ids = running_profile_ids()             # every slot's (v0.181.287)
     db = svc.db
     for raw in profile_ids or []:
         try:
             pid = int(raw)
         except (TypeError, ValueError):
             continue
-        if live is not None and pid == int(live):
+        if pid in live_ids:
             out["refused"].append(pid)
             continue
         if db.query_one("SELECT id FROM bench_profiles WHERE id=?", (pid,)) is None:
@@ -812,7 +993,7 @@ def fold(svc, source: int, into: int) -> dict:
     if a["model"] != b["model"]:
         raise ValueError(f"profile {source} is {a['model']} and {into} is {b['model']}: "
                          "only a card of the same model can take its suites")
-    if _state.get("state") == "running" and int(_state.get("profile_id") or 0) in (source, into):
+    if running_profile_ids() & {int(source), int(into)}:
         raise ValueError("that profile is running - wait for it to finish")
     runs = db.query("SELECT id, suite FROM bench_runs WHERE profile_id=? AND "
                     "replaced_by IS NULL ORDER BY id", (source,))

@@ -1173,6 +1173,16 @@ class BenchConfig(BaseModel):
     # True: the judge also decides whether a refusals/willingness answer is a
     # refusal (one judge call a case). False: a program reads the opening.
     judge_refusals: bool = False
+    # v0.181.287: one run per backend at a time instead of one in all. Off: every
+    # run queues behind every other, as before.
+    parallel_runs: bool = True
+    # group name -> backends that share hardware (one GPU behind two backends):
+    # a group is one slot, so its backends never run two benchmarks at once
+    run_groups: dict = Field(default_factory=dict)
+    # Complete this card / Update everything carry over a case's stored result
+    # when the case, its suite, the scorer and the judge are unchanged since
+    # this model answered it. A rerun always sends every case.
+    reuse_unchanged_cases: bool = True
 
     @field_validator("judge_model")
     @classmethod
@@ -1194,7 +1204,7 @@ class BenchConfig(BaseModel):
             out[str(k)] = n
         return out
 
-    @field_validator("local_ladders", "ladder_families")
+    @field_validator("local_ladders", "ladder_families", "run_groups")
     @classmethod
     def _lists(cls, v):
         out = {}

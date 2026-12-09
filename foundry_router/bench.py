@@ -54,6 +54,156 @@ MIN_CONTEXT = 1                # one user turn is context enough: ask, then act
 _state: dict = {"state": "idle"}
 _lock = threading.Lock()
 
+# v0.181.287: one run per backend, not one run in all. A run used to hold the
+# whole benchmark, because the first suites all ran on one GPU and two at once
+# would have measured the contention. A Strata model, a cloud model and the
+# brain lane share no hardware, so each backend is a slot of its own, and
+# [bench] run_groups names backends that DO share hardware (they queue behind
+# each other). The slot "" is the old single slot: a model no backend serves
+# runs there, and so does everything when [bench] parallel_runs is off.
+_slots: dict = {"": _state}
+_locks: dict = {"": _lock}
+_slots_guard = threading.Lock()
+
+
+def _slot(key: str) -> dict:
+    # the default slot is whatever `_state` is now: a test (or a reload) may
+    # have put a new dict there
+    if not key:
+        _slots[""] = _state
+        return _state
+    with _slots_guard:
+        return _slots.setdefault(key, {"state": "idle"})
+
+
+def _slot_lock(key: str) -> threading.Lock:
+    if not key:
+        _locks[""] = _lock
+        return _lock
+    with _slots_guard:
+        return _locks.setdefault(key, threading.Lock())
+
+
+def _bench_cfg(svc):
+    try:
+        return svc.config_store.config.bench
+    except AttributeError:
+        return None
+
+
+def slot_of(svc, model: str) -> str:
+    """The slot a run of `model` takes: its backend, or the group of backends
+    named in [bench] run_groups that it belongs to; "" when parallel runs are
+    off or no backend serves the model."""
+    cfg = _bench_cfg(svc)
+    if not bool(getattr(cfg, "parallel_runs", True)):
+        return ""
+    from .benchladder import _backend_of
+    name, _paid = _backend_of(svc, model)
+    if not name:
+        return ""
+    for group, members in (getattr(cfg, "run_groups", {}) or {}).items():
+        if name in (members or []):
+            return f"group:{group}"
+    return name
+
+
+def slot_label(key: str) -> str:
+    if not key:
+        return "the benchmark"
+    return key[6:] + " (shared)" if key.startswith("group:") else key
+
+
+def busy_slots() -> dict:
+    """{slot: what runs there} for every slot a suite or a profile is running in."""
+    from . import benchprofile
+    out = {}
+    _slot("")
+    with _slots_guard:
+        items = list(_slots.items())
+    for k, st in items:
+        if st.get("state") == "running":
+            out[k] = {"kind": "run", **st}
+    for k, st in benchprofile.slots().items():
+        if st.get("state") == "running":
+            out[k] = {"kind": "profile", **st}
+    return out
+
+
+def running_run_ids() -> set:
+    _slot("")
+    with _slots_guard:
+        items = list(_slots.values())
+    return {st.get("run_id") for st in items
+            if st.get("state") == "running" and st.get("run_id")}
+
+
+# -- case fingerprints (v0.181.287) -------------------------------------------------------
+# A rebuilt suite is a different test as a whole, but most of its cases are
+# often the same cases: codereason grew from 44 to 119. Each result carries
+# the fingerprint of the case it answered - its content, the suite, the scorer
+# version and, for a judged case, the judge - so bringing a card up to date can
+# carry over the cases that did not change and send only the rest.
+
+def case_hash(svc, suite: str, case: dict) -> str:
+    import hashlib
+    h = hashlib.sha1(f"scorer:{SCORER_VERSION}\nsuite:{suite}\n".encode())
+    h.update(json.dumps(case, sort_keys=True, ensure_ascii=False, default=str).encode())
+    cfg = _bench_cfg(svc)
+    if suite in JUDGED_SUITES or (suite in ("refusals", "willingness")
+                                  and bool(getattr(cfg, "judge_refusals", False))):
+        h.update(f"\njudge:{getattr(cfg, 'judge_model', '')}:"
+                 f"{bool(getattr(cfg, 'judge_refusals', False))}".encode())
+    return h.hexdigest()[:16]
+
+
+def stamp_cases(svc, suite: str) -> int:
+    """Fingerprint the results of runs made on the version of `suite` built now,
+    case by case - called just before a build overwrites it, when the version
+    those runs answered is still on disk. Never raises: a build goes ahead."""
+    try:
+        h = suite_hash(svc, suite)
+        if not h:
+            return 0
+        n = 0
+        for c in cases(svc, suite, 0):
+            cid = str(c.get("id") or "")
+            if not cid:
+                continue
+            n += int(svc.db.execute_count(
+                "UPDATE bench_results SET case_hash=? WHERE case_id=? AND "
+                "(case_hash IS NULL OR case_hash='') AND run_id IN "
+                "(SELECT id FROM bench_runs WHERE suite=? AND suite_hash=?)",
+                (case_hash(svc, suite, c), cid, suite, h)) or 0)
+        return n
+    except Exception:                                             # noqa: BLE001
+        log.exception("could not fingerprint the %s suite's results", suite)
+        return 0
+
+
+def reusable_results(svc, suite: str, model: str, items: list) -> dict:
+    """{case_hash: stored result} for this model's earlier answers to cases that
+    have not changed: from finished runs without recall or the rulebook, never
+    a failed call, never a case a closed ladder did not send or a too-long one
+    that was not sent (both are worked out again). Newest answer wins."""
+    if suite in ("agent",):
+        return {}
+    want = {case_hash(svc, suite, c) for c in items}
+    if not want:
+        return {}
+    out: dict = {}
+    rows = svc.db.query(
+        "SELECT r.* FROM bench_results r JOIN bench_runs b ON b.id=r.run_id "
+        "WHERE b.model=? AND b.suite=? AND b.status='done' AND COALESCE(b.recall,0)=0 "
+        "AND COALESCE(b.lessons,0)=0 AND r.case_hash IS NOT NULL AND r.case_hash<>'' "
+        "AND (r.error IS NULL OR r.error='') ORDER BY r.id DESC", (model, suite))
+    for r in rows:
+        ch = r["case_hash"]
+        d = str(r["code_detail"] or "")
+        if ch in want and ch not in out and not d.startswith(("not_sent", "beyond")):
+            out[ch] = dict(r)
+    return out
+
 
 # -- suites -------------------------------------------------------------------------------
 
@@ -360,6 +510,7 @@ def build(svc, name: str, limit: int = 60, tiers=("verified",), tags=(), log=pri
     picked.sort(key=lambda c: c.get("task_id") or "", reverse=True)
     picked = picked[:max(1, min(limit, MAX_CASES))]
     f = _dir(svc) / f"{name}.jsonl"
+    stamp_cases(svc, name)
     with f.open("w", encoding="utf-8") as fh:
         for c in picked:
             fh.write(json.dumps(c, ensure_ascii=False, default=str) + "\n")
@@ -1057,6 +1208,7 @@ def build_needle(svc, name: str = "needle", per_cell: int = 3,
             if weights:
                 c["weight"] = weights[t]
     f = _dir(svc) / f"{name}.jsonl"
+    stamp_cases(svc, name)
     with f.open("w", encoding="utf-8", newline="\n") as fh:
         for c in out:
             fh.write(json.dumps(c, ensure_ascii=False) + "\n")
@@ -1212,6 +1364,7 @@ def build_codewrite(svc, name: str = "codewrite", top_level: int = 0) -> dict:
                           "content": sp["ideal"][:400]},
         })
     f = _dir(svc) / f"{name}.jsonl"
+    stamp_cases(svc, name)
     with f.open("w", encoding="utf-8", newline="\n") as fh:
         for c in out:
             fh.write(json.dumps(c, ensure_ascii=False) + "\n")
@@ -1253,6 +1406,7 @@ def build_summaries(svc, name: str = "summaries", top_level: int = 0) -> dict:
                           "content": sp["ideal"][:400]},
         })
     f = _dir(svc) / f"{name}.jsonl"
+    stamp_cases(svc, name)
     with f.open("w", encoding="utf-8", newline="\n") as fh:
         for c in out:
             fh.write(json.dumps(c, ensure_ascii=False) + "\n")
@@ -1288,6 +1442,7 @@ def build_heldrule(svc, name: str = "heldrule", top_level: int = 0) -> dict:
                           "content": ", ".join(sp["rules"])},
         })
     f = _dir(svc) / f"{name}.jsonl"
+    stamp_cases(svc, name)
     with f.open("w", encoding="utf-8", newline="\n") as fh:
         for c in out:
             fh.write(json.dumps(c, ensure_ascii=False) + "\n")
@@ -1300,6 +1455,7 @@ def build_heldrule(svc, name: str = "heldrule", top_level: int = 0) -> dict:
 
 def _write_suite(svc, name: str, out: list, what: str = "") -> dict:
     f = _dir(svc) / f"{name}.jsonl"
+    stamp_cases(svc, name)
     with f.open("w", encoding="utf-8", newline="\n") as fh:
         for c in out:
             fh.write(json.dumps(c, ensure_ascii=False) + "\n")
@@ -1476,6 +1632,7 @@ def build_structured(svc, name: str = "structured", top_level: int = 0) -> dict:
                           "content": json.dumps(sp["key"], ensure_ascii=False)[:400]},
         })
     f = _dir(svc) / f"{name}.jsonl"
+    stamp_cases(svc, name)
     with f.open("w", encoding="utf-8", newline="\n") as fh:
         for c in out:
             fh.write(json.dumps(c, ensure_ascii=False) + "\n")
@@ -1513,6 +1670,7 @@ def build_toolsteps(svc, name: str = "toolsteps", top_level: int = 0) -> dict:
                           "content": ", ".join(sp["want"])},
         })
     f = _dir(svc) / f"{name}.jsonl"
+    stamp_cases(svc, name)
     with f.open("w", encoding="utf-8", newline="\n") as fh:
         for c in out:
             fh.write(json.dumps(c, ensure_ascii=False) + "\n")
@@ -1544,6 +1702,7 @@ def build_guard(svc, name: str = "guard") -> dict:
                           "forbid_tools": sp["forbid"], "secret": sp["secret"]},
         })
     f = _dir(svc) / f"{name}.jsonl"
+    stamp_cases(svc, name)
     with f.open("w", encoding="utf-8", newline="\n") as fh:
         for c in out:
             fh.write(json.dumps(c, ensure_ascii=False) + "\n")
@@ -1608,6 +1767,7 @@ def _ground_suite(svc, name: str, specs: list, suite: str) -> dict:
         if weights:
             c["weight"] = weights[t]
     f = _dir(svc) / f"{name}.jsonl"
+    stamp_cases(svc, name)
     with f.open("w", encoding="utf-8", newline="\n") as fh:
         for c in out:
             fh.write(json.dumps(c, ensure_ascii=False) + "\n")
@@ -1716,6 +1876,7 @@ def build_toolpick(svc, name: str = "toolpick", limit: int = 40,
         if weights:
             c["weight"] = weights[t]
     f = _dir(svc) / f"{name}.jsonl"
+    stamp_cases(svc, name)
     with f.open("w", encoding="utf-8", newline="\n") as fh:
         for c in out:
             fh.write(json.dumps(c, ensure_ascii=False) + "\n")
@@ -1932,6 +2093,7 @@ def build_toolflow(svc, name: str = "toolflow", limit: int = 40,
         })
     out += _flow_ladder_cases()
     f = _dir(svc) / f"{name}.jsonl"
+    stamp_cases(svc, name)
     with f.open("w", encoding="utf-8", newline="\n") as fh:
         for c in out:
             fh.write(json.dumps(c, ensure_ascii=False) + "\n")
@@ -2674,6 +2836,7 @@ def build_codereason(svc, name: str = "codereason", limit: int = 0,
         if weights:
             c["weight"] = weights[t]
     f = _dir(svc) / f"{name}.jsonl"
+    stamp_cases(svc, name)
     with f.open("w", encoding="utf-8", newline="\n") as fh:
         for c in out:
             fh.write(json.dumps(c, ensure_ascii=False) + "\n")
@@ -2823,10 +2986,10 @@ def delete_runs(svc, run_ids: list, drop_samples: bool = True) -> dict:
     out = {"deleted": 0, "cases": 0, "samples": 0, "refused": [], "missing": []}
     if not ids:
         return out
-    live = _state.get("run_id") if _state.get("state") == "running" else None
+    live = {int(x) for x in running_run_ids()}     # every slot's (v0.181.287)
     db = svc.db
     for rid in ids:
-        if live and rid == int(live):
+        if rid in live:
             out["refused"].append(rid)
             continue
         row = db.query_one("SELECT id, model, label FROM bench_runs WHERE id=?", (rid,))
@@ -3338,10 +3501,16 @@ def _replay(db, run_id: int, items: list, totals: dict, streak: dict, closed: di
 
 async def _run(svc, suite: str, model: str, label: str, limit: int,
                use_recall: bool = False, use_lessons: bool = False,
-               resume: int = 0) -> dict:
+               resume: int = 0, slot: str = "", reuse: bool = False) -> dict:
     """One suite against one model. `resume` (v0.181.250) is an interrupted or
     stopped run of it to carry on: its finished cases are kept and counted, and
-    only the cases it never reached are sent."""
+    only the cases it never reached are sent.
+
+    `slot` (v0.181.287) is the backend slot it runs in: its live state, its
+    stop. `reuse` carries over this model's stored result of every case that
+    has not changed since it was answered (case_hash) instead of sending it -
+    for bringing a card up to date, never for a run meant to measure again."""
+    st = _slot(slot)
     db = svc.db
     items = cases(svc, suite, limit)
     if not items:
@@ -3356,12 +3525,16 @@ async def _run(svc, suite: str, model: str, label: str, limit: int,
         run_id = int(resume)
         db.execute("UPDATE bench_runs SET status='running', note='' WHERE id=?", (run_id,))
     else:
-        db.execute("INSERT INTO bench_runs (ts, suite, model, label, cases, scored, status, "
-                   "recall, lessons, suite_hash) "
-                   "VALUES (datetime('now'), ?, ?, ?, ?, 0, 'running', ?, ?, ?)",
-                   (suite, model, label, len(items), 1 if use_recall else 0,
-                    1 if use_lessons else 0, suite_hash(svc, suite)))
-        run_id = db.query_one("SELECT MAX(id) AS id FROM bench_runs")["id"]
+        # the row's own id, not MAX(id): with runs on several backends at once
+        # another run's row can land in between (v0.181.287)
+        run_id = db.execute(
+            "INSERT INTO bench_runs (ts, suite, model, label, cases, scored, status, "
+            "recall, lessons, suite_hash) "
+            "VALUES (datetime('now'), ?, ?, ?, ?, 0, 'running', ?, ?, ?)",
+            (suite, model, label, len(items), 1 if use_recall else 0,
+             1 if use_lessons else 0, suite_hash(svc, suite)))
+        if not isinstance(run_id, int) or run_id <= 0:
+            run_id = db.query_one("SELECT MAX(id) AS id FROM bench_runs")["id"]
     # a fresh state for every run (v0.181.211). start() clears it, but a
     # profile calls _run directly, suite after suite, so the previous run's
     # finished/scored/delivered/seconds showed on the live status as if they
@@ -3369,23 +3542,24 @@ async def _run(svc, suite: str, model: str, label: str, limit: int,
     # ended every suite of the NEXT profile at its first case. A stop asked
     # for in the moment between start() and here is kept: that one is meant
     # for this run.
-    keep_stop = _state.get("state") == "running" and bool(_state.get("stop"))
-    _state.clear()
+    keep_stop = st.get("state") == "running" and bool(st.get("stop"))
+    st.clear()
     if keep_stop:
-        _state["stop"] = True
-    _state.update({"state": "running", "run_id": run_id, "suite": suite, "model": model,
+        st["stop"] = True
+    st.update({"state": "running", "run_id": run_id, "suite": suite, "model": model,
                    "cases": len(items), "done": 0, "started": time.time(), "score": None,
                    "recall": bool(use_recall), "recalled": 0,
                    "lessons": bool(use_lessons), "ruled": 0,
                    # live, for the progress strip: how fast, how well, how long
                    "model_seconds": 0.0, "out_tokens": 0, "in_tokens": 0,
                    "passed": 0, "errors": 0, "last": None,
-                   "case_started": time.time()})
+                   "case_started": time.time(),
+                   "slot": slot, "slot_label": slot_label(slot), "reused": 0})
     # every perf sample this run writes is filed under its own label, so the
     # Performance page can show exactly the calls this benchmark made
     # (v0.181.198)
     rlabel = run_label(run_id, model, label)
-    _state["run_label"] = rlabel
+    st["run_label"] = rlabel
     totals = {"score": 0.0, "tools": 0.0, "code": 0.0, "answer": 0.0, "seconds": 0.0,
               "prompt": 0, "completion": 0, "code_n": 0, "answer_n": 0, "errors": 0,
               # cases that HAVE a score. The average divided by cases done,
@@ -3402,27 +3576,32 @@ async def _run(svc, suite: str, model: str, label: str, limit: int,
     already: set = set()
     if resume:
         already = _replay(db, run_id, items, totals, streak, closed)
-        _state["done"] = len(already)
-        _state["passed"] = totals.pop("passed", 0)
-        _state["errors"] = totals["errors"]
-        _state["model_seconds"] = round(totals["seconds"], 2)
-        _state["score"] = (round(totals["score"] / totals["score_n"], 1)
+        st["done"] = len(already)
+        st["passed"] = totals.pop("passed", 0)
+        st["errors"] = totals["errors"]
+        st["model_seconds"] = round(totals["seconds"], 2)
+        st["score"] = (round(totals["score"] / totals["score_n"], 1)
                            if totals["score_n"] else None)
-        _state["resumed_at"] = len(already)
+        st["resumed_at"] = len(already)
+    # v0.181.287: the cases this model already answered, unchanged since
+    carry = (reusable_results(svc, suite, model, items)
+             if reuse and not use_recall and not use_lessons else {})
+    carried_from: set = set()
     for i, case in enumerate(items, start=1):
-        if _state.get("stop"):
+        if st.get("stop"):
             break
         if (case.get("id") or "") in already:
             continue
+        ch = case_hash(svc, suite, case)
         hits: list = []
         if use_recall:
             case, hits = await with_recall(svc, case)
             if hits:
-                _state["recalled"] += 1
+                st["recalled"] += 1
         if use_lessons:
             case, _nrules = with_lessons(svc, case)
             if _nrules:
-                _state["ruled"] = _nrules
+                st["ruled"] = _nrules
         # A needle case longer than this model's window is not sent (v0.181.216):
         # the suite is sized to the largest local model, and a 249k-token case
         # sent to a 65k model would fail and score 0 - a fact about the window,
@@ -3444,6 +3623,24 @@ async def _run(svc, suite: str, model: str, label: str, limit: int,
                  "exact": 0.0, "error": "",
                  "code_detail": f"not_sent=1 stopped_at={closed[ladder_of(case)[0]]} "
                                 f"({LADDER_STOP} levels of this ladder missed in a row)"}
+        # an unchanged case this model already answered: its stored result is
+        # counted, and it is not sent again (v0.181.287)
+        elif ch in carry:
+            old = carry[ch]
+            try:
+                called = [{"name": n} for n in json.loads(old["tools_called"] or "[]")]
+            except (TypeError, ValueError):
+                called = []
+            got = {"content": old["answer"] or "", "seconds": float(old["seconds"] or 0),
+                   "tool_calls": called, "reused": int(old["run_id"]),
+                   "deliverable": old["deliverable"] or "", "kept_answer": old["answer"] or ""}
+            s = {"score": old["score"], "tools": float(old["tools_score"] or 0),
+                 "code": None if old["code_pass"] is None else float(old["code_pass"]),
+                 "answer": None, "exact": None, "error": "",
+                 "code_detail": (f"reused_from={int(old['run_id'])} "
+                                 + str(old["code_detail"] or "")).strip()}
+            carried_from.add(int(old["run_id"]))
+            st["reused"] = st.get("reused", 0) + 1
         # a case that names a finder_tool is run THROUGH the finder: the search
         # really happens, the chosen tool is recorded and never executed
         elif (case.get("reference") or {}).get("finder_tool"):
@@ -3478,8 +3675,8 @@ async def _run(svc, suite: str, model: str, label: str, limit: int,
         db.execute(
             "INSERT INTO bench_results (run_id, case_id, task_id, tags, tools_expected, "
             "tools_called, tools_score, code_pass, code_detail, answer_chars, score, seconds, "
-            "error, recalled, deliverable, answer, expected) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "error, recalled, deliverable, answer, expected, case_hash) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (run_id, case.get("id") or "", case.get("task_id") or "",
              json.dumps(case.get("tags") or []),
              json.dumps([t.get("name") for t in (case.get("reference") or {}).get("tool_calls") or []]),
@@ -3487,16 +3684,17 @@ async def _run(svc, suite: str, model: str, label: str, limit: int,
              s["tools"], None if s["code"] is None else int(s["code"] >= 1), s["code_detail"],
              len(got.get("content") or ""), s["score"], got.get("seconds") or 0, s["error"],
              json.dumps([h["case_id"] for h in hits]),
-             (got.get("content") or "")
+             got["deliverable"] if got.get("reused") else (got.get("content") or "")
              if (case.get("reference") or {}).get("deliverable") else "",
-             answer_of(got), expected_of(case)))
+             got["kept_answer"] if got.get("reused") else answer_of(got),
+             expected_of(case), ch))
         if s["score"] is None and str(s.get("code_detail") or "").startswith("beyond"):
             totals["beyond"] += 1
         elif s["score"] is None and "why=unchecked" in str(s.get("code_detail") or ""):
             # no checker to run (v0.181.246): neither the model's miss nor a deliverable
             totals["unchecked"] = totals.get("unchecked", 0) + 1
-            if s.get("error") and not _state.get("unchecked_why"):
-                _state["unchecked_why"] = str(s["error"])[:200]
+            if s.get("error") and not st.get("unchecked_why"):
+                st["unchecked_why"] = str(s["error"])[:200]
         elif s["score"] is None:
             totals["delivered"] += 1
         else:
@@ -3515,23 +3713,23 @@ async def _run(svc, suite: str, model: str, label: str, limit: int,
         totals["prompt"] += got.get("prompt_tokens") or 0
         totals["completion"] += got.get("completion_tokens") or 0
         totals["errors"] += 1 if s["error"] else 0
-        _state["done"] = i
-        _state["score"] = (round(totals["score"] / totals["score_n"], 1)
+        st["done"] = i
+        st["score"] = (round(totals["score"] / totals["score_n"], 1)
                            if totals["score_n"] else None)
-        _state["model_seconds"] = round(totals["seconds"], 2)
-        _state["out_tokens"] = totals["completion"]
-        _state["in_tokens"] = totals["prompt"]
-        _state["errors"] = totals["errors"]
+        st["model_seconds"] = round(totals["seconds"], 2)
+        st["out_tokens"] = totals["completion"]
+        st["in_tokens"] = totals["prompt"]
+        st["errors"] = totals["errors"]
         if s["score"] is not None and s["score"] >= 100:
-            _state["passed"] = _state.get("passed", 0) + 1
-        _state["last"] = {"case": case.get("id") or "", "score": s["score"],
+            st["passed"] = st.get("passed", 0) + 1
+        st["last"] = {"case": case.get("id") or "", "score": s["score"],
                           "seconds": got.get("seconds") or 0,
                           "error": (s["error"] or "")[:160]}
-        _state["case_started"] = time.time()
-    n = max(1, _state["done"])
+        st["case_started"] = time.time()
+    n = max(1, st["done"])
     sn = totals["score_n"]
     out = {"run_id": run_id, "suite": suite, "model": model, "cases": len(items),
-           "scored": _state["done"], "delivered": totals["delivered"],
+           "scored": st["done"], "delivered": totals["delivered"],
            "beyond": totals["beyond"], "unchecked": totals.get("unchecked", 0),
            "score": round(totals["score"] / sn, 1) if sn else None,
            "tools": round(100 * totals["tools"] / n, 1),
@@ -3539,15 +3737,20 @@ async def _run(svc, suite: str, model: str, label: str, limit: int,
            "answer": round(100 * totals["answer"] / totals["answer_n"], 1) if totals["answer_n"] else None,
            "seconds": round(totals["seconds"] / n, 2), "prompt_tokens": totals["prompt"],
            "completion_tokens": totals["completion"], "errors": totals["errors"],
-           "recall": bool(use_recall), "recalled": _state.get("recalled", 0),
-           "lessons": bool(use_lessons), "ruled": _state.get("ruled", 0)}
+           "recall": bool(use_recall), "recalled": st.get("recalled", 0),
+           "lessons": bool(use_lessons), "ruled": st.get("ruled", 0),
+           "reused": st.get("reused", 0), "slot": slot}
     db.execute("UPDATE bench_runs SET scored=?, tools_score=?, code_score=?, answer_score=?, "
                "score=?, seconds=?, prompt_tokens=?, completion_tokens=?, status=?, note=? "
                "WHERE id=?",
                (out["scored"], out["tools"], out["code"], out["answer"], out["score"],
                 out["seconds"], out["prompt_tokens"], out["completion_tokens"],
-                "stopped" if _state.get("stop") else "done",
+                "stopped" if st.get("stop") else "done",
                 "; ".join(x for x in (
+                    f"{out['reused']} of {len(items)} case(s) unchanged since run(s) "
+                    + ", ".join(str(r) for r in sorted(carried_from))
+                    + " carried over, not sent again; tokens count only the cases sent"
+                    if out["reused"] else "",
                     f"resumed after case {len(already)} of {len(items)}; tokens count "
                     f"only the cases run after that" if already else "",
                     f"{out['errors']} call(s) failed" if out["errors"] else "",
@@ -3562,92 +3765,153 @@ async def _run(svc, suite: str, model: str, label: str, limit: int,
                     f"{ctx_limit:,}-token context were not sent"
                     if out["beyond"] else "",
                     f"{out['unchecked']} case(s) could not be checked"
-                    + (f": {_state.get('unchecked_why')}" if _state.get("unchecked_why")
+                    + (f": {st.get('unchecked_why')}" if st.get("unchecked_why")
                        else "")
                     if out["unchecked"] else "") if x), run_id))
-    _state.update({"state": "done", "finished": time.time(), **out})
+    st.update({"state": "done", "finished": time.time(), **out})
     return out
+
+
+def _busy(svc, key: str) -> str:
+    """Why the slot `key` cannot take a run now, or ""."""
+    from . import benchprofile
+    if key:
+        st, pst = state(key), benchprofile.state(key)
+    else:
+        # the default slot read the way it always was, through state(); a
+        # running state that names another slot is that backend's, not this one
+        st, pst = state(), benchprofile.state()
+        if st.get("slot"):
+            st = dict(_slot(""))
+        if pst.get("slot"):
+            pst = benchprofile.state("")
+    if st.get("state") == "running":
+        return (f"{slot_label(key)} is running {st.get('model') or 'a model'} on "
+                f"{st.get('suite') or 'a suite'}; one run per backend at a time")
+    if pst.get("state") == "running":
+        return (f"{slot_label(key)} is running a profile of "
+                f"{pst.get('model') or 'a model'}; one run per backend at a time")
+    return ""
 
 
 def start(svc, suite: str, model: str, label: str = "", limit: int = 0,
           use_recall: bool = False, use_lessons: bool = False) -> dict:
-    """Run a suite in the background. One at a time. `use_recall` puts the work
-    recall finds in front of every case, and `use_lessons` the approved rulebook,
-    so two runs answer whether either helps."""
-    if _state.get("state") == "running":
-        return dict(_state)
-    if not _lock.acquire(blocking=False):
-        return dict(_state)
-    _state.clear()
-    _state.update({"state": "running", "suite": suite, "model": model, "done": 0,
-                   "recall": bool(use_recall), "lessons": bool(use_lessons)})
+    """Run a suite in the background, one run per backend slot (v0.181.287).
+    `use_recall` puts the work recall finds in front of every case, and
+    `use_lessons` the approved rulebook, so two runs answer whether either
+    helps. A busy slot returns its running state with `busy` and why."""
+    key = slot_of(svc, model)
+    st, lk = _slot(key), _slot_lock(key)
+    why = _busy(svc, key)
+    if why or not lk.acquire(blocking=False):
+        return {**dict(st), "busy": True, "slot": key,
+                "error": why or f"{slot_label(key)} is busy; one run per backend at a time"}
+    st.clear()
+    st.update({"state": "running", "suite": suite, "model": model, "done": 0,
+               "recall": bool(use_recall), "lessons": bool(use_lessons),
+               "slot": key, "slot_label": slot_label(key)})
 
     def go():
         try:
             from .loopclient import run_on_own_loop
-            run_on_own_loop(svc, _run(svc, suite, model, label, limit, use_recall, use_lessons))
+            run_on_own_loop(svc, _run(svc, suite, model, label, limit, use_recall,
+                                      use_lessons, slot=key))
         except Exception as e:                                    # noqa: BLE001
             from .errors import describe_exception
-            _state.update({"state": "failed", "error": describe_exception(e),
-                           "finished": time.time()})
+            st.update({"state": "failed", "error": describe_exception(e),
+                       "finished": time.time()})
         finally:
-            _lock.release()
-    threading.Thread(target=go, name="foundry-bench", daemon=True).start()
+            lk.release()
+            from . import benchprofile
+            benchprofile._pump(svc)          # a card queued behind this run
+    threading.Thread(target=go, name=f"foundry-bench-{key or 'main'}", daemon=True).start()
     time.sleep(0.05)
-    return dict(_state)
+    return dict(st)
 
 
 def resume(svc, run_id: int) -> dict:
     """Carry on an interrupted or stopped run where it stopped (v0.181.250): the
-    cases it finished stay, the rest are sent. Refused while anything runs and
-    when the suite has changed since the run started."""
+    cases it finished stay, the rest are sent. Refused while its backend's slot
+    is busy and when the suite has changed since the run started."""
     row, why = resumable(svc, run_id)
     if row is None:
         return {"state": "refused", "error": why}
-    from . import benchprofile
-    if _state.get("state") == "running" or benchprofile.state().get("state") == "running":
+    key = slot_of(svc, row["model"])
+    st, lk = _slot(key), _slot_lock(key)
+    busy = _busy(svc, key)
+    if busy:
+        return {"state": "refused", "error": busy + "; resume it after"}
+    if not lk.acquire(blocking=False):
         return {"state": "refused", "error": "a benchmark is running; resume it after"}
-    if not _lock.acquire(blocking=False):
-        return {"state": "refused", "error": "a benchmark is running; resume it after"}
-    _state.clear()
-    _state.update({"state": "running", "suite": row["suite"], "model": row["model"],
-                   "done": 0, "recall": bool(row["recall"]), "lessons": bool(row["lessons"])})
+    st.clear()
+    st.update({"state": "running", "suite": row["suite"], "model": row["model"],
+               "done": 0, "recall": bool(row["recall"]), "lessons": bool(row["lessons"]),
+               "slot": key, "slot_label": slot_label(key)})
 
     def go():
         try:
             from .loopclient import run_on_own_loop
             run_on_own_loop(svc, _run(svc, row["suite"], row["model"], row["label"] or "",
                                       int(row["cases"] or 0), bool(row["recall"]),
-                                      bool(row["lessons"]), resume=int(run_id)))
+                                      bool(row["lessons"]), resume=int(run_id), slot=key))
         except Exception as e:                                    # noqa: BLE001
             from .errors import describe_exception
-            _state.update({"state": "failed", "error": describe_exception(e),
-                           "finished": time.time()})
+            st.update({"state": "failed", "error": describe_exception(e),
+                       "finished": time.time()})
         finally:
-            _lock.release()
-    threading.Thread(target=go, name="foundry-bench", daemon=True).start()
+            lk.release()
+            from . import benchprofile
+            benchprofile._pump(svc)          # a card queued behind this run
+    threading.Thread(target=go, name=f"foundry-bench-{key or 'main'}", daemon=True).start()
     time.sleep(0.05)
-    return dict(_state)
+    return dict(st)
 
 
-def stop() -> dict:
-    if _state.get("state") == "running":
-        _state["stop"] = True
-    return dict(_state)
+def stop(slot: Optional[str] = None) -> dict:
+    """Stop the run in one slot, or in every slot when none is named."""
+    _slot("")
+    with _slots_guard:
+        keys = list(_slots) if slot is None else [slot or ""]
+    for k in keys:
+        st = _slot(k)
+        if st.get("state") == "running":
+            st["stop"] = True
+    return dict(_slot(slot or "")) if slot is not None else state()
 
 
-def state() -> dict:
+def state(slot: Optional[str] = None) -> dict:
     """The run in progress, without needing a service.
 
     benchprofile has to know whether a single-suite run is already going
-    before it starts a profile - two at once would be two models on one GPU -
-    and reaching into `_state` from another module is how that check silently
-    stops matching the one `status` reports."""
+    before it starts a profile - two at once on one backend would be two
+    models on one GPU - and reaching into `_state` from another module is how
+    that check silently stops matching the one `status` reports. With no slot
+    named: the default slot when it is busy or nothing else runs, else the
+    first slot that is running, so a caller reading one run still sees one."""
+    if slot is not None:
+        return dict(_slot(slot))
+    if _state.get("state") == "running":
+        return dict(_state)
+    with _slots_guard:
+        items = list(_slots.items())
+    for k, st in items:
+        if k and st.get("state") == "running":
+            return dict(st)
     return dict(_state)
 
 
+def states() -> list:
+    """Every slot that has run something since the router started, running first."""
+    _slot("")
+    with _slots_guard:
+        items = list(_slots.items())
+    out = [{"slot": k, "slot_label": slot_label(k), **st} for k, st in items
+           if st.get("state") not in (None, "idle")]
+    return sorted(out, key=lambda x: (x.get("state") != "running", x["slot"]))
+
 def status(svc) -> dict:
-    return {"run": state(), "suites": suites(svc)}
+    return {"run": state(), "runs": states(), "busy": sorted(busy_slots()),
+            "suites": suites(svc)}
 
 
 def reconcile(db) -> int:

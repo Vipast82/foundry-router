@@ -3208,7 +3208,8 @@ async def bench_run(request: Request):
     svc = _svc(request)
     body = await request.json()
     if body.get("stop"):
-        return {"ok": True, "run": bench.stop()}
+        # {stop, slot}: that backend's run; no slot stops every run
+        return {"ok": True, "run": bench.stop(body.get("slot"))}
     if body.get("resume"):
         # v0.181.250: an interrupted or stopped run carries on where it stopped
         out = await asyncio.to_thread(bench.resume, svc, int(body.get("resume") or 0))
@@ -3218,10 +3219,14 @@ async def bench_run(request: Request):
     suite, model = str(body.get("suite") or ""), str(body.get("model") or "")
     if not suite or not model:
         return JSONResponse({"error": "pick a suite and a model"}, status_code=400)
-    return {"ok": True, "run": await asyncio.to_thread(
+    out = await asyncio.to_thread(
         bench.start, svc, suite, model, str(body.get("label") or ""),
         int(body.get("limit") or 0), bool(body.get("recall")),
-        bool(body.get("lessons")))}
+        bool(body.get("lessons")))
+    if out.get("busy"):
+        # v0.181.287: that backend is running something; others may be free
+        return JSONResponse({"error": out.get("error"), "run": out}, status_code=409)
+    return {"ok": True, "run": out}
 
 
 @router.post("/admin/api/eval/pairwise")
@@ -3257,8 +3262,24 @@ async def bench_profiles(request: Request, limit: int = 40):
     """Every profile, newest first, plus what is running."""
     from .. import benchprofile
     svc = _svc(request)
+    from .. import bench
+    from ..benchladder import _backend_of
+    cfg = svc.config_store.config.bench
+    backends = []
+    for name, st in (getattr(getattr(svc, "pool", None), "backends", None) or {}).items():
+        models = list(getattr(st, "models", None) or []) or list(
+            getattr(getattr(st, "config", None), "models", None) or [])
+        paid = _backend_of(svc, models[0])[1] if models else False
+        backends.append({"name": name, "paid": bool(paid), "models": len(models)})
     return {"profiles": benchprofile.profiles(svc.db, limit),
             "run": benchprofile.state(),
+            # v0.181.287: every backend's run and profile, and the queue
+            "runs": benchprofile.states(), "bench_runs": bench.states(),
+            "queue": benchprofile.queue_state(),
+            "parallel_runs": bool(getattr(cfg, "parallel_runs", True)),
+            "run_groups": dict(getattr(cfg, "run_groups", {}) or {}),
+            "reuse_unchanged_cases": bool(getattr(cfg, "reuse_unchanged_cases", True)),
+            "backends": backends,
             "suites": benchprofile.runnable_suites(svc),
             "weights": dict(getattr(svc.config_store.config.bench,
                                     "suite_weights", {}) or {}),
@@ -3313,9 +3334,15 @@ async def bench_profile_run(request: Request):
         out = benchprofile.start(
             svc, str(b.get("model") or ""), list(b.get("suites") or ()),
             str(b.get("label") or ""), int(b.get("repeats") or 1),
-            int(b.get("limit") or 0), into=int(b.get("into") or 0))
+            int(b.get("limit") or 0), into=int(b.get("into") or 0),
+            # Complete this card carries over unchanged cases (v0.181.287);
+            # "Rerun the ticked" does not send it, and measures again
+            reuse=bool(b.get("reuse")) and bool(getattr(
+                svc.config_store.config.bench, "reuse_unchanged_cases", True)))
     except Exception as e:                                        # noqa: BLE001
         return JSONResponse({"error": describe_exception(e)}, status_code=400)
+    if out.get("busy"):
+        return JSONResponse({"error": out.get("error"), **out}, status_code=409)
     return {"ok": True, **out}
 
 
@@ -3368,9 +3395,30 @@ async def bench_profile_delete(request: Request):
 
 @router.post("/admin/api/bench/profile/stop")
 async def bench_profile_stop(request: Request):
+    """{slot?}: stop that backend's profile and drop the cards queued for it;
+    no slot stops everything and empties the queue."""
+    from .. import benchprofile
+    try:
+        b = await request.json()
+    except Exception:                                             # noqa: BLE001
+        b = {}
+    return {"ok": True, **benchprofile.stop((b or {}).get("slot"))}
+
+
+@router.post("/admin/api/bench/profile/update-all")
+async def bench_profile_update_all(request: Request):
+    """Bring every model's latest card up to date (v0.181.287): each one that
+    lacks a suite or ran one on an older version is queued to run just those,
+    one card per backend at a time, backends in parallel."""
+    from .. import benchprofile
+    return {"ok": True, **await asyncio.to_thread(benchprofile.update_all, _svc(request))}
+
+
+@router.post("/admin/api/bench/profile/queue/clear")
+async def bench_profile_queue_clear(request: Request):
     from .. import benchprofile
     del request
-    return {"ok": True, **benchprofile.stop()}
+    return {"ok": True, "cleared": benchprofile.clear_queue()}
 
 
 @router.get("/admin/api/bench/profile/compare")
@@ -3445,7 +3493,8 @@ async def set_bench(request: Request):
     svc = _svc(request)
     body = await request.json()
     allowed = {"suite_weights", "ladder_thresholds", "local_ladders", "ladder_families",
-               "judge_model", "judge_refusals"}
+               "judge_model", "judge_refusals", "parallel_runs", "run_groups",
+               "reuse_unchanged_cases"}
     updates = {k: v for k, v in body.items() if k in allowed}
     try:
         BenchConfig(**{**svc.config_store.config.bench.model_dump(), **updates})

@@ -707,6 +707,10 @@ class Database:
             # NULL = on the card. Kept, never deleted, so the card can say what
             # it replaced and deleting the profile still takes it along
             ("bench_runs", "replaced_by", "INTEGER"),
+            # v0.181.287: the fingerprint of the case a result answered (its
+            # content, suite, scorer version, judge), so bringing a card up to
+            # date can carry over the cases a rebuild did not change
+            ("bench_results", "case_hash", "TEXT DEFAULT ''"),
             # media hand-back: a long-running tool job's text result
             ("media_jobs", "result_text", "TEXT"),
         ]

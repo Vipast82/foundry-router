@@ -1031,11 +1031,26 @@ def live(svc, now: Optional[float] = None) -> dict:
     A suite still to come is estimated from this model's past runs of it, or
     failing that from other models' runs scaled by how this model's pace has
     compared with theirs on the suites already done - and the basis is said,
-    so an estimate is never read as a promise."""
+    so an estimate is never read as a promise.
+
+    v0.181.287: runs on different backends go at once; `lanes` has one of
+    these per busy backend, and the top level is the first of them (the old
+    shape, for a reader that knows one run)."""
     from . import bench, benchprofile
     now = now or time.time()
-    b = bench.state()
-    p = benchprofile.state()
+    lanes = []
+    for k in sorted(bench.busy_slots()):
+        one = _live_lane(svc, bench.state(k), benchprofile.state(k), now)
+        one.update({"slot": k, "slot_label": bench.slot_label(k)})
+        lanes.append(one)
+    out = dict(lanes[0]) if lanes else _live_lane(svc, bench.state(), benchprofile.state(), now)
+    out["lanes"] = lanes
+    out["queue"] = benchprofile.queue_state()
+    return out
+
+
+def _live_lane(svc, b: dict, p: dict, now: float) -> dict:
+    """One backend's run and profile: live()'s data for one lane."""
     out: dict = {"bench": b, "profile": p, "now": now}
     if b.get("state") != "running":
         return out

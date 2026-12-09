@@ -464,7 +464,8 @@ def test_the_route_builds_each_suite_and_the_page_has_its_controls(tmp_path):
     paths = {r.path for r in routes.router.routes}
     assert "/admin/api/bench/useful" in paths
     src = Path(routes.__file__).read_text(encoding="utf-8")
-    assert '"judge_model", "judge_refusals"}' in src, "the settings are on the allow-list"
+    # v0.181.287 added more keys after these two, so the set no longer closes here
+    assert '"judge_model", "judge_refusals"' in src, "the settings are on the allow-list"
     page = (ROOT / "ui" / "static" / "index.html").read_text(encoding="utf-8")
     for w in ('id="useful-judge"', 'id="useful-judge-refusals"', 'id="useful-will-weight"',
               'id="useful-save"', 'api("bench/useful"', "judge_model: $(\"#useful-judge\")",

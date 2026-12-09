@@ -1,3 +1,53 @@
+## v0.181.287 - benchmarks on different backends at once, carried-over cases, Update everything
+
+The benchmark ran one thing at a time for the whole router. That rule exists because the
+first suites all ran on Strata's one GPU, and two runs sharing a card measure the
+contention instead of the models. A Strata model, a cloud model and the brain lane share
+no hardware, so the rule was stricter than it had to be.
+
+- **One run per backend, not one in all.** Each backend is a slot, and a run or a
+  profile takes its model's slot (bench.slot_of). Models on different backends run at
+  once. A second run on a busy backend is refused with what runs there (HTTP 409, "strata
+  is running qwen3.8-flash on codereason; one run per backend at a time"). A model no
+  backend serves uses the old single slot. Benchmark -> Report cards -> Running:
+  - **run models on different backends at the same time** (`[bench] parallel_runs`, on).
+    Off puts every run back in one slot, as before.
+  - **Backends on the same hardware** (`[bench] run_groups`): give backends one group
+    name and they share a slot and take turns, for two backends in front of one GPU.
+  - The judge of mtbench, eqbench and writing is shared, so judged suites running at
+    once call it that much more often. The page says so.
+- **The live strip has a lane per busy backend**, each with its own Stop (stopping a
+  lane also drops the cards queued for it). The old Stop is now **Stop all**. Run every
+  suite and Run one are no longer greyed out while something else runs.
+  /admin/api/bench/live has `lanes` (the top level is still the first lane) and `queue`.
+  Run ids and profile ids come from their own insert, not MAX(id), since two rows can
+  now land at once.
+- **Carried-over cases.** Every result now stores its case's fingerprint (`case_hash`:
+  the case content, suite, scorer version, and the judge for a judged case). Complete
+  this card and Update everything carry over this model's stored result of each case
+  that has not changed, instead of sending it again. A run's note says how many and from
+  which run, the live strip shows "N carried over", and tokens count only the cases sent.
+  Never carried over: another model's answers, a failed call, a case a closed ladder or
+  the context window did not send, runs with recall or the rulebook, the agent tasks.
+  Run every suite, Run one, Rerun the ticked and repeats always send every case: they
+  exist to measure again. A build fingerprints the results of the version it is about to
+  replace (stamp_cases, before every suite write), so the next rebuild of any suite can
+  carry over what did not change. Results stored before this release have no
+  fingerprint, so the suites rebuilt on 12-09 cannot carry anything over this time.
+  `[bench] reuse_unchanged_cases` (on) turns it off.
+- **Update everything** (Report cards): every model's latest card that lacks a suite or
+  ran one on an older version is queued to run just those into itself. One card per
+  backend at a time, backends at once. Each card's suites are worked out again when it
+  starts, so a card completed meanwhile is skipped. The queue shows under the live
+  strip, with Clear the queue. POST /admin/api/bench/profile/update-all and
+  /admin/api/bench/profile/queue/clear. The queue is held in memory: a restart empties
+  it, and the cards still say what they lack.
+
+Tests: tests/test_bench_parallel_v287.py (17: slots, groups, busy refusals, two runs at
+once with their own rows, stop per backend, live lanes, carry-over and what is never
+carried over, the build stamp, the queue, the setting, the routes and page);
+tests/test_bench_useful_v283.py's allow-list check loosened for the new keys.
+
 ## v0.181.286 - a report card says whether it is the whole benchmark
 
 qwen3.8-flash's profile 15 finished with 13 scored suites and the agent tasks, and its
