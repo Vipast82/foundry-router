@@ -35,7 +35,9 @@ class _Store:
         self.raw = {"bench": dict(bench_cfg)}
         self.config = type("C", (), {"bench": BenchConfig(**bench_cfg)})()
 
-    def mutate(self, fn):
+    def save(self, fn):
+        # the name the real ConfigStore has (v0.181.283: this fake had
+        # `mutate`, which the route called and the real store never had)
         fn(self.raw)
         self.config.bench = BenchConfig(**self.raw["bench"])
 

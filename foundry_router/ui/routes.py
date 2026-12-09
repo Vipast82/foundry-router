@@ -3170,8 +3170,14 @@ async def bench_view(request: Request):
     """The benchmark: the suites that exist, the run in progress, and recent runs."""
     from .. import bench
     svc = _svc(request)
+    cfg = svc.config_store.config.bench
     return {**await asyncio.to_thread(bench.status, svc),
-            "runs": await asyncio.to_thread(bench.runs, svc.db, 30)}
+            "runs": await asyncio.to_thread(bench.runs, svc.db, 30),
+            # the judge of the suites with no answer key, and the composite
+            # weights the usefulness card sets (v0.181.283)
+            "judge": {"model": getattr(cfg, "judge_model", ""),
+                      "refusals": bool(getattr(cfg, "judge_refusals", False)),
+                      "weights": dict(getattr(cfg, "suite_weights", {}) or {})}}
 
 
 @router.post("/admin/api/bench/suite")
@@ -3255,7 +3261,34 @@ async def bench_profiles(request: Request, limit: int = 40):
             "run": benchprofile.state(),
             "suites": benchprofile.runnable_suites(svc),
             "weights": dict(getattr(svc.config_store.config.bench,
-                                    "suite_weights", {}) or {})}
+                                    "suite_weights", {}) or {}),
+            "judge_model": getattr(svc.config_store.config.bench, "judge_model", ""),
+            "judge_refusals": bool(getattr(svc.config_store.config.bench,
+                                           "judge_refusals", False))}
+
+
+@router.post("/admin/api/bench/useful")
+async def bench_useful(request: Request):
+    """Build one of the usefulness suites (v0.181.283): {suite, top_level?}.
+
+    refusals and willingness (XSTest, OR-Bench), ifeval (IFEval), mtbench
+    (MT-Bench), eqbench (EQ-Bench 3), writing (24 briefs of this router's own)
+    and longctx (RULER-style tasks; top_level = how many of the six lengths).
+    The judged ones need [bench] judge_model."""
+    from .. import bench
+    from ..errors import describe_exception
+    svc = _svc(request)
+    body = await request.json()
+    suite = str(body.get("suite") or "")
+    if suite not in bench.USEFUL_SUITES:
+        return JSONResponse({"error": f"not one of {', '.join(bench.USEFUL_SUITES)}"},
+                            status_code=400)
+    try:
+        out = await asyncio.to_thread(bench.build_useful, svc, suite,
+                                      int(body.get("top_level") or 0))
+    except Exception as e:                                        # noqa: BLE001
+        return JSONResponse({"error": describe_exception(e)}, status_code=400)
+    return {"ok": True, **out}
 
 
 @router.get("/admin/api/bench/profile")
@@ -3411,7 +3444,8 @@ async def set_bench(request: Request):
     from ..errors import describe_exception
     svc = _svc(request)
     body = await request.json()
-    allowed = {"suite_weights", "ladder_thresholds", "local_ladders", "ladder_families"}
+    allowed = {"suite_weights", "ladder_thresholds", "local_ladders", "ladder_families",
+               "judge_model", "judge_refusals"}
     updates = {k: v for k, v in body.items() if k in allowed}
     try:
         BenchConfig(**{**svc.config_store.config.bench.model_dump(), **updates})
@@ -3419,7 +3453,9 @@ async def set_bench(request: Request):
         def mutate(raw):
             raw.setdefault("bench", {}).update(updates)
 
-        svc.config_store.mutate(mutate)
+        # save, not mutate: ConfigStore never had a mutate, so this route
+        # answered 400 to every save until v0.181.283
+        svc.config_store.save(mutate)
     except Exception as e:                                        # noqa: BLE001
         return JSONResponse({"error": describe_exception(e)}, status_code=400)
     return {"ok": True, "bench": svc.config_store.config.bench.model_dump()}
@@ -4543,7 +4579,9 @@ async def set_evals(request: Request):
         def mutate(raw):
             raw.setdefault("evals", {}).update(updates)
 
-        svc.config_store.mutate(mutate)
+        # save, not mutate: ConfigStore never had a mutate, so this route
+        # answered 400 to every save until v0.181.283
+        svc.config_store.save(mutate)
     except Exception as e:
         return JSONResponse({"error": describe_exception(e)}, status_code=400)
     return {"ok": True, "evals": svc.config_store.config.evals.model_dump()}

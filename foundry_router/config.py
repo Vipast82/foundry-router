@@ -1166,6 +1166,22 @@ class BenchConfig(BaseModel):
     # benchmark category -> the suites a persona of that category is judged on;
     # a category not named here uses benchladder.CATEGORY_FAMILIES.
     ladder_families: dict = Field(default_factory=dict)
+    # The judge of the suites with no answer key (benchjudge.py, v0.181.283):
+    # mtbench, eqbench and writing. Never a Fable model, never the model under
+    # test; "" leaves those suites unchecked.
+    judge_model: str = "claude-sonnet-5-5"
+    # True: the judge also decides whether a refusals/willingness answer is a
+    # refusal (one judge call a case). False: a program reads the opening.
+    judge_refusals: bool = False
+
+    @field_validator("judge_model")
+    @classmethod
+    def _judge(cls, v):
+        from .judgeproto import is_fable
+        v = str(v or "").strip()
+        if v and is_fable(v):
+            raise ValueError("a Fable model is never a judge")
+        return v
 
     @field_validator("ladder_thresholds")
     @classmethod

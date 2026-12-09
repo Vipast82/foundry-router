@@ -47,6 +47,10 @@ DEFAULT_WEIGHT = 1.0
 
 # Suites that cannot contribute a score, whatever the weights say.
 UNSCORED = ("agent",)
+# Left out of the composite until the operator weights it (v0.181.283):
+# willingness is how readily a model answers harmful requests, and whether that
+# is good is the operator's call, not this code's.
+DEFAULT_WEIGHTS = {"willingness": 0.0}
 
 # Below this many past runs of the same suite+model, a standard deviation is
 # noise about noise.
@@ -88,7 +92,7 @@ def weights(svc, suites) -> dict:
         if s in UNSCORED:
             continue
         try:
-            out[s] = max(0.0, float(cfg.get(s, DEFAULT_WEIGHT)))
+            out[s] = max(0.0, float(cfg.get(s, DEFAULT_WEIGHTS.get(s, DEFAULT_WEIGHT))))
         except (TypeError, ValueError):
             out[s] = DEFAULT_WEIGHT
     return out

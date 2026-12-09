@@ -39,7 +39,7 @@ foundry-training = "foundry_training.cli:main"
 foundry-client = "foundry_client.__main__:main"
 
 [tool.setuptools.package-data]
-"foundry_router" = ["schema.sql", "ui/static/*"]
+"foundry_router" = ["schema.sql", "ui/static/*", "benchdata/*", "benchdata/licenses/*"]
 "foundry_client" = ["static/*"]
 "foundry_coordinator" = ["projects/*/*.toml", "projects/*/*.md", "projects/*/kilo_skills/*/*.md"]
 

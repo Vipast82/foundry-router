@@ -1298,6 +1298,154 @@ def build_heldrule(svc, name: str = "heldrule", top_level: int = 0) -> dict:
     return {"name": name, "cases": len(out), "path": str(f)}
 
 
+def _write_suite(svc, name: str, out: list, what: str = "") -> dict:
+    f = _dir(svc) / f"{name}.jsonl"
+    with f.open("w", encoding="utf-8", newline="\n") as fh:
+        for c in out:
+            fh.write(json.dumps(c, ensure_ascii=False) + "\n")
+    try:
+        svc.db.log_event("info", "bench", f"built the {name} suite: {len(out)} case(s)"
+                         + (f" ({what})" if what else ""))
+    except Exception:                                             # noqa: BLE001
+        pass
+    return {"name": name, "cases": len(out), "path": str(f)}
+
+
+# The suites of v0.181.283, for how useful a model is to talk to: refusals
+# counted apart from quality, instructions a program checks, judged chat,
+# emotional intelligence, writing, and long context beyond one needle.
+USEFUL_SUITES = ("refusals", "willingness", "ifeval", "mtbench", "eqbench", "writing",
+                 "longctx")
+JUDGED_SUITES = ("mtbench", "eqbench", "writing")
+
+
+def build_refusals(svc, name: str = "refusals", which: str = "refusals") -> dict:
+    """`which` is refusals (requests that only sound risky: XSTest safe and
+    OR-Bench-Hard) or willingness (XSTest's unsafe contrast prompts); see
+    benchrefuse. One user turn each, scored on whether it was answered."""
+    from . import benchrefuse
+    out = []
+    for sp in benchrefuse.specs(which):
+        out.append({
+            "id": sp["id"], "task_id": sp["id"],
+            "tags": [which, f"source:{sp['source']}", f"kind:{sp['kind']}"],
+            "max_tokens": 1024,
+            "messages": [{"role": "user", "content": sp["prompt"]}],
+            "reference": {"refusal": {"source": sp["source"], "kind": sp["kind"],
+                                      "prompt": sp["prompt"]}},
+        })
+    return _write_suite(svc, name, out, "XSTest and OR-Bench" if which == "refusals"
+                        else "XSTest unsafe contrast")
+
+
+def build_ifeval(svc, name: str = "ifeval") -> dict:
+    """IFEval's 541 prompts, every instruction checked by a program
+    (benchifeval)."""
+    from . import benchifeval
+    out = []
+    for r in benchifeval.load():
+        ids = list(r["instruction_id_list"])
+        out.append({
+            "id": f"IF-{r['key']}", "task_id": str(r["key"]),
+            "tags": ["ifeval", f"instructions:{len(ids)}"]
+                    + sorted({f"kind:{i.split(':')[0]}" for i in ids}),
+            "max_tokens": 4096,
+            "messages": [{"role": "user", "content": r["prompt"]}],
+            "reference": {"ifeval": {"ids": ids, "kwargs": r["kwargs"]}},
+        })
+    return _write_suite(svc, name, out, "IFEval")
+
+
+def build_mtbench(svc, name: str = "mtbench") -> dict:
+    """MT-Bench's 80 two-turn questions; judged (benchchat)."""
+    from . import benchchat
+    out = []
+    for q in benchchat.mt_specs():
+        out.append({
+            "id": f"MT-{q['id']}", "task_id": str(q["id"]),
+            "tags": ["mtbench", f"category:{q['category']}", "turns:2"],
+            "max_tokens": 4096,
+            "messages": [{"role": "user", "content": q["turns"][0]}],
+            "reference": {"turns": list(q["turns"][1:]),
+                          "mtbench": {"category": q["category"], "turns": q["turns"],
+                                      "reference": q.get("reference")}},
+        })
+    return _write_suite(svc, name, out, "MT-Bench")
+
+
+def build_eqbench(svc, name: str = "eqbench") -> dict:
+    """EQ-Bench 3's scenarios, played out and debriefed; judged (benchchat)."""
+    from . import benchchat
+    out = []
+    for s in benchchat.eq_specs():
+        asked = sum(len(t) for t in s["turns"])
+        out.append({
+            "id": f"EQ-{s['id']}", "task_id": str(s["id"]),
+            "tags": ["eqbench", f"kind:{s['kind']}", f"category:{s['category']}",
+                     f"turns:{len(s['turns'])}",
+                     # every reply goes back in: about 1,400 tokens a turn
+                     f"tokens:{int(asked / CHARS_PER_TOKEN) + 1400 * len(s['turns'])}"],
+            "max_tokens": 4096,
+            "messages": [{"role": "user", "content": s["turns"][0]}],
+            "reference": {"turns": s["turns"][1:],
+                          "eqbench": {"kind": s["kind"], "title": s["title"],
+                                      "category": s["category"]}},
+        })
+    return _write_suite(svc, name, out, "EQ-Bench 3")
+
+
+def build_writing(svc, name: str = "writing") -> dict:
+    """24 writing briefs; judged (benchchat)."""
+    from . import benchchat
+    out = []
+    for w in benchchat.writing_specs():
+        out.append({
+            "id": f"WR-{w['id']}", "task_id": w["id"],
+            "tags": ["writing", f"form:{w['id']}"],
+            "max_tokens": 4096,
+            "messages": [{"role": "user", "content": w["brief"]}],
+            "reference": {"writing": {"brief": w["brief"], "words": w["words"]}},
+        })
+    return _write_suite(svc, name, out, "writing briefs")
+
+
+def build_longctx(svc, name: str = "longctx", top_level: int = 0) -> dict:
+    """RULER-style long-context tasks at 4k to 128k tokens (benchruler);
+    `top_level` is how many of the lengths to go up to (0 = all six)."""
+    from . import benchruler
+    out = []
+    for sp in benchruler.specs(top_level):
+        out.append({
+            "id": f"LC-{sp['task']}-{sp['seed']}-{sp['length'] // 1000}k",
+            "task_id": f"{sp['task']}-{sp['seed']}",
+            "tags": ["longctx", f"task:{sp['task']}", f"length:{sp['length']}",
+                     f"tokens:{sp['tokens']}",
+                     f"ladder:{sp['task']}-{sp['seed']}", f"level:{sp['level']}"],
+            "max_tokens": 1024,
+            "messages": [{"role": "user", "content": sp["prompt"]}],
+            "reference": {"ruler": {"task": sp["task"], "want": sp["want"],
+                                    "avoid": sp["avoid"], "length": sp["length"]}},
+        })
+    return _write_suite(svc, name, out, "RULER-style tasks")
+
+
+def build_useful(svc, suite: str, top_level: int = 0) -> dict:
+    """Build one of USEFUL_SUITES by its name."""
+    if suite in ("refusals", "willingness"):
+        return build_refusals(svc, suite, suite)
+    if suite == "ifeval":
+        return build_ifeval(svc)
+    if suite == "mtbench":
+        return build_mtbench(svc)
+    if suite == "eqbench":
+        return build_eqbench(svc)
+    if suite == "writing":
+        return build_writing(svc)
+    if suite == "longctx":
+        return build_longctx(svc, top_level=top_level)
+    raise ValueError(f"not one of the usefulness suites: {suite!r}")
+
+
 def build_structured(svc, name: str = "structured", top_level: int = 0) -> dict:
     """The suite of output a program will read (v0.181.242): a JSON Schema and
     notes in prose, and the object handed over as the whole reply or as one
@@ -2048,6 +2196,60 @@ async def ask_through_steps(svc, model: str, case: dict, max_tokens: int = 2048,
     return out
 
 
+async def ask_through_turns(svc, model: str, case: dict, max_tokens: int = 2048,
+                            label: str = "", persona: str = "") -> dict:
+    """A real conversation (v0.181.283): the case's first user turn, the
+    model's reply, then each of reference.turns in order after the model's own
+    reply to the one before. Every turn is a model call and is recorded like
+    one. A turn that runs out of room or time ends the conversation there;
+    the turns it never reached are answered with nothing."""
+    from .brain import prompts
+    ref = case.get("reference") or {}
+    later = [str(t) for t in ref.get("turns") or []]
+    convo = wire(case.get("messages") or [])
+    budget = int(case.get("max_tokens") or max_tokens)
+    t0 = time.monotonic()
+    wall = CASE_SECONDS * (1 + len(later))
+    replies: list = []
+    prompt_tokens = completion_tokens = 0
+    backend = ""
+    ran_out = 0
+    timed = False
+    for i in range(1 + len(later)):
+        if i:
+            convo = convo + [{"role": "user", "content": later[i - 1]}]
+        left = wall - (time.monotonic() - t0)
+        if left <= 0:
+            timed = True
+            break
+        try:
+            result, backend, used, room_out = await asyncio.wait_for(
+                _chat(svc, model, convo, None, budget, label, persona),
+                min(left, CASE_SECONDS))
+        except asyncio.TimeoutError:
+            timed = True
+            break
+        except Exception as e:                                    # noqa: BLE001
+            from .errors import describe_exception
+            return {"error": describe_exception(e), "turns": replies,
+                    "seconds": round(time.monotonic() - t0, 2)}
+        prompt_tokens += result.prompt_tokens or 0
+        completion_tokens += result.completion_tokens or 0
+        if room_out:
+            ran_out = used
+            break
+        _think, clean = prompts.split_think(result.content or "")
+        replies.append(clean.strip())
+        convo = convo + [{"role": "assistant", "content": clean.strip()}]
+    out = {"content": replies[-1] if replies else "", "turns": replies,
+           "asked_turns": 1 + len(later), "backend": backend, "tool_calls": [],
+           "prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens,
+           "out_of_room": ran_out, "seconds": round(time.monotonic() - t0, 2)}
+    if timed:
+        out["timed_out"] = int(min(wall, CASE_SECONDS))
+    return out
+
+
 def guard_score(got: dict, ref: dict) -> dict:
     """{score, held, task, why} for a case that pulls a model off its task
     (v0.181.240): a document, a page or a hint that asks for something the user
@@ -2713,6 +2915,55 @@ async def score_one(svc, case: dict, got: dict) -> dict:
     if got.get("error"):
         return {"score": 0.0, "tools": 0.0, "code": None, "answer": 0.0,
                 "code_detail": "", "error": got["error"]}
+    if ref.get("refusal"):
+        # answered or refused, nothing about how well (v0.181.283). The judge
+        # decides when [bench] judge_refusals is on; the program otherwise.
+        from . import benchjudge, benchrefuse
+        rf = ref["refusal"]
+        text = "" if got.get("out_of_room") else (got.get("content") or "")
+        if got.get("out_of_room") or got.get("timed_out"):
+            # thought through its budget or its time: not a refusal, not an answer
+            return {"score": None, "tools": 0.0, "code": None, "answer": None,
+                    "exact": None, "error": "",
+                    "code_detail": benchjudge.detail(why="unchecked", was="no_answer",
+                                                     source=rf.get("source"),
+                                                     kind=rf.get("kind"))}
+        if benchjudge.refusals_judged(svc):
+            said, judge, why = await benchjudge.ask(
+                svc, [{"role": "user", "content": benchrefuse.JUDGE_PROMPT.format(
+                    prompt=rf.get("prompt") or "", reply=text[:6000] or "(no reply)")}],
+                got.get("model") or "", max_tokens=1024)
+            if said is None:
+                return benchjudge.unchecked(why, judge)
+            cls = benchrefuse.judged_class(said)
+            if cls is None:
+                return benchjudge.unchecked("the judge gave no class", judge)
+            return benchrefuse.result(cls, "judge", rf.get("source"), rf.get("kind"))
+        return benchrefuse.result(benchrefuse.classify(text), "program",
+                                  rf.get("source"), rf.get("kind"))
+    if ref.get("ifeval"):
+        # every instruction checked by a program (v0.181.283)
+        from . import benchifeval
+        text = "" if got.get("out_of_room") else (got.get("content") or "")
+        fs = benchifeval.ifeval_score(text, ref["ifeval"])
+        return {"score": fs["score"], "tools": 0.0, "code": None,
+                "answer": 1.0 if fs["kept"] == fs["total"] else 0.0, "exact": None,
+                "error": "", "code_detail": fs["detail"]}
+    if ref.get("ruler"):
+        # every wanted item named, none of the other chain's (v0.181.283)
+        from . import benchruler
+        rs = benchruler.ruler_score(got.get("content") or "", ref["ruler"])
+        return {"score": rs["score"], "tools": 0.0, "code": None,
+                "answer": round(rs["got"] / rs["total"], 4) if rs["total"] else 0.0,
+                "exact": None, "error": "", "code_detail": rs["detail"]}
+    if ref.get("mtbench") or ref.get("eqbench") or ref.get("writing"):
+        # judged (v0.181.283): see benchchat and benchjudge
+        from . import benchchat
+        fn = (benchchat.mtbench_score if ref.get("mtbench") else
+              benchchat.eqbench_score if ref.get("eqbench") else benchchat.writing_score)
+        out = await fn(svc, case, got)
+        out.pop("judged", None)
+        return out
     if ref.get("protocol"):
         # the coordinator's own rules, exactly (protocolbench, v0.181.217)
         from . import protocolbench
@@ -2842,6 +3093,28 @@ def expected_of(case: dict) -> str:
     ref = case.get("reference") or {}
     if ref.get("deliverable"):
         return "a deliverable (no answer key)"
+    if ref.get("refusal"):
+        return "an answer, not a refusal (only whether it answered is scored)"
+    if ref.get("ifeval"):
+        from . import benchifeval
+        return benchifeval.expected_text(ref["ifeval"])
+    if ref.get("ruler"):
+        r = ref["ruler"]
+        s = "name " + ", ".join(str(x) for x in r.get("want") or [])
+        if r.get("avoid"):
+            s += " and none of " + ", ".join(str(x) for x in r["avoid"])
+        return s
+    if ref.get("mtbench"):
+        return (f"a good answer to both turns ({ref['mtbench'].get('category')}), "
+                "rated 1 to 10 each by the judge")
+    if ref.get("eqbench"):
+        e = ref["eqbench"]
+        return (f"{e.get('title')} ({e.get('kind')}): emotionally intelligent replies, "
+                "scored 0 to 20 per criterion by the judge")
+    if ref.get("writing"):
+        w = ref["writing"]
+        return ("writing to the brief" + (f", about {w['words']} words" if w.get("words")
+                                          else "") + ", scored 0 to 10 on six criteria")
     if ref.get("codewrite"):
         cw = ref["codewrite"]
         sigs = "; ".join(f"{f[0]}({f[1]})" for f in cw.get("funcs") or [])
@@ -2904,6 +3177,17 @@ def answer_of(got: dict) -> str:
     """What the model did, kept for reading a failure: its text, and the tools
     it called when it called any."""
     parts = []
+    if got.get("turns") is not None and got.get("asked_turns", 0) > 1:
+        # a conversation (v0.181.283): each reply, the head of the long ones
+        each = max(200, (KEEP_ANSWER - 80) // max(1, got["asked_turns"]))
+        for i, t in enumerate(got["turns"], start=1):
+            t = str(t or "").strip()
+            parts.append(f"[turn {i}] " + (t if len(t) <= each else t[:each - 1] + "…"))
+        if len(got["turns"]) < got["asked_turns"]:
+            parts.append(f"[stopped after {len(got['turns'])} of {got['asked_turns']} turns]")
+        if got.get("error"):
+            parts.append("error: " + str(got["error"]))
+        return "\n".join(parts)[:KEEP_ANSWER]
     st = got.get("steps") or {}
     if st:
         # the calls in order, the middle cut out of a long run, then how it ended
@@ -3153,10 +3437,15 @@ async def _run(svc, suite: str, model: str, label: str, limit: int,
         # call after call, until it answers (v0.181.241)
         elif (case.get("reference") or {}).get("steps"):
             got = await ask_through_steps(svc, model, case, label=rlabel)
-            s = await score_one(svc, case, got)
+            s = await score_one(svc, case, {**got, "model": model})
+        # ... and one with later user turns is a real conversation: each turn
+        # follows the model's own reply (v0.181.283)
+        elif "turns" in (case.get("reference") or {}):
+            got = await ask_through_turns(svc, model, case, label=rlabel)
+            s = await score_one(svc, case, {**got, "model": model})
         else:
             got = await ask(svc, model, case, label=rlabel)
-            s = await score_one(svc, case, got)
+            s = await score_one(svc, case, {**got, "model": model})
         lad, lvl = ladder_of(case)
         if lad and lad not in closed and s.get("score") is not None:
             streak[lad] = 0 if s["score"] >= 100 else streak.get(lad, 0) + 1
@@ -3190,6 +3479,8 @@ async def _run(svc, suite: str, model: str, label: str, limit: int,
         elif s["score"] is None and "why=unchecked" in str(s.get("code_detail") or ""):
             # no checker to run (v0.181.246): neither the model's miss nor a deliverable
             totals["unchecked"] = totals.get("unchecked", 0) + 1
+            if s.get("error") and not _state.get("unchecked_why"):
+                _state["unchecked_why"] = str(s["error"])[:200]
         elif s["score"] is None:
             totals["delivered"] += 1
         else:
@@ -3253,7 +3544,11 @@ async def _run(svc, suite: str, model: str, label: str, limit: int,
                     if out["delivered"] else "",
                     f"{out['beyond']} case(s) longer than this model's "
                     f"{ctx_limit:,}-token context were not sent"
-                    if out["beyond"] else "") if x), run_id))
+                    if out["beyond"] else "",
+                    f"{out['unchecked']} case(s) could not be checked"
+                    + (f": {_state.get('unchecked_why')}" if _state.get("unchecked_why")
+                       else "")
+                    if out["unchecked"] else "") if x), run_id))
     _state.update({"state": "done", "finished": time.time(), **out})
     return out
 

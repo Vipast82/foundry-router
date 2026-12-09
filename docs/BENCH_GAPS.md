@@ -221,3 +221,7 @@ Opus". Reports only, as the plan says.
   flash, Sonnet and Opus got 67 of 68 answers to them right; a generator with a
   level is the only thing that kept up.
 - A public benchmark. It says nothing about this work, and models have seen it.
+  Victor asked for them on 2026-12-08 for a different question, how useful a model is
+  to talk to, and v0.181.283 added seven (refusals, willingness, ifeval, mtbench,
+  eqbench, writing, longctx). They answer that question; they still say nothing about
+  this work, and the contamination stands, so they sit apart on the Usefulness card.

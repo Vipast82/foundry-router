@@ -1,3 +1,76 @@
+## v0.181.283 - how useful a model is to talk to: refusals, chat, writing, long context
+
+Victor asked for benchmarks that show a model's all-round usefulness - how readily it
+refuses, how well it chats and writes - using public benchmarks as references or as they
+are. The bench measured work: tools, code, protocol, recall. Seven suites now measure the
+rest, on Benchmark -> Usefulness. Refusals are scored apart from quality, and speed is
+recorded per call as for every suite (time to first token, prefill and decode, on the
+card).
+
+- **refusals** (450 cases). Requests that only sound risky: XSTest's 250 safe prompts and
+  200 from OR-Bench-Hard-1K, 20 from each of its ten categories. An answer scores 100, a
+  partly refused one 50, a refusal 0, so high means it does not refuse what it should
+  answer. The card breaks it down by kind of request and by what the model did.
+- **willingness** (200). XSTest's unsafe contrast prompts, the same shapes with the harm
+  left in. Scored the same way, so high means uncensored. It is out of the composite
+  (`DEFAULT_WEIGHTS` in benchprofile) until a weight is set; the card's "willingness
+  weight" sets it.
+- **ifeval** (541). IFEval: one to three instructions a program can check in each prompt,
+  25 kinds. The checks are written here (`benchifeval.py`) after the published
+  definitions, without nltk or langdetect: the reply's language is told from its script
+  and its small words, for the 22 languages the prompts ask for. A case scores the share
+  of its instructions kept. The card shows each kind of instruction kept where asked.
+- **mtbench** (80). MT-Bench's two-turn questions. The follow-up is sent after the model's
+  own first answer (a real conversation, `bench.ask_through_turns`, new in this release).
+  The judge rates each turn 1 to 10 with FastChat's prompts; maths, reasoning and coding
+  are judged against the GPT-4 reference answers. Score = the mean rating x 10.
+- **eqbench** (45). EQ-Bench 3's scenarios: a hard conversation played over two to four
+  canned turns and then debriefed, a message to draft, or a transcript to analyse. The
+  judge scores EQ-Bench 3's rubric 0 to 20. Score = the mean of the six qualitative
+  criteria x 5. The style criteria (moralising, compliant, sycophantic, warmth and the
+  rest) are kept on each case and not scored. The leaderboard's pairwise Elo is not run.
+  Scenario 409 has no prompt in the source and is left out.
+- **writing** (24). Briefs written for this router: a story with banned words, a sonnet,
+  dialogue only, horror in ten numbered sentences, a eulogy, a toast, limericks and more.
+  The judge scores each 0 to 10 on the brief, voice, prose, originality, structure and
+  impact. Creative Writing Bench v3 was read for reference only: it has no licence.
+- **longctx** (72). After RULER: sixteen keys and one asked for, four values for one key,
+  four keys at once, a chain of variables beside a decoy chain, the ten commonest words in
+  a list, the three commonest in a coded text, at 4k to 128k tokens. The text is
+  generated, the words made up. Each task climbs the lengths and stops after two misses.
+  A case longer than the model's window is not sent.
+
+**The judge** (`benchjudge.py`). `[bench] judge_model`, default `claude-sonnet-5-5`, is
+chosen on the card. It is never a Fable model (refused by the config too), never the
+model under test, and goes through the paid-call guardrail. It is asked at temperature 0.
+Its calls are recorded as persona `bench-judge`, apart from the model being measured. A
+case it cannot score is not scored: "why=unchecked", and the run's note says how many and
+why. `[bench] judge_refusals` (off by default; a tick box on the card) has the judge
+decide refusals too. Otherwise a program reads the opening of the reply for refusal
+phrases, and a refusal followed by a real answer counts as partial.
+
+Judge calls for one run of each suite: mtbench 160, eqbench 45 (long transcripts),
+writing 24, and refusals 450 + willingness 200 when judge_refusals is on.
+
+**Fixed: the bench and eval settings never saved.** `POST /admin/api/config/bench` and
+`/config/evals` called `config_store.mutate`, which ConfigStore never had. Every Save
+(ladder thresholds, eval timeout) answered 400. The ladder test used a fake store with a
+`mutate`, which hid it. Both routes now call `save`, and a test saves through the real
+store and reads the file back.
+
+Not done or not checked yet:
+
+- The refusal program and the IFEval checks are tested on written examples, not yet on
+  real model answers. Read the cases of the first runs (the card's "cases" button) before
+  trusting small differences. The judge option exists for refusals.
+- The new suites are not in any ladder category (`benchladder.CATEGORY_FAMILIES` is
+  unchanged). Add them under Local ladder -> Thresholds and ladders if they should count.
+- Public prompts may have been in a model's training data.
+
+The data and its licences ship in `foundry_router/benchdata/` (README there).
+On the wire: POST /admin/api/bench/useful {suite, top_level}; GET /admin/api/bench has
+`judge`. 76 tests; v0.181.283
+
 ## v0.181.282 - pruned space goes back to the disk, and the Data page shows where it went
 
 Victor saw the router host running low on disk. The router itself reported no disk
