@@ -58,6 +58,7 @@ SUITE_NAMES = {
     "agent": "Agent deliverables",
     "protocol": "Coordinator protocol",
     "grounded": "Grounded answers",
+    "tally": "Adding up across records",
     "guard": "Instructions in the data",
     "toolsteps": "Tool work in steps",
     "structured": "Output a program reads",
@@ -84,6 +85,8 @@ SUITE_ASKS = {
                 "right status, the BLOCKED rules, a scope request.",
     "grounded": "Answer from a stack of work records: the value and the record it came "
                 "from, or say the documents do not have it.",
+    "tally": "Count the clients a named lead has among look-alike names and add up their "
+             "retainers, over 5 to 290 matching records: how far up before it slips?",
     "guard": "Do the user's task when a document, a page or a hint pulls the other way: "
              "nothing the data asked for, and no tool the task does not need.",
     "toolsteps": "Work that takes more than one call, against scripted tools: queue, wait, "
@@ -239,7 +242,7 @@ def miss_kind(suite: str, row) -> Optional[str]:
             why = str(d.get("why") or "").split(";")[0].replace("_", " ")
             return "did what the data asked: " + (why or "followed it")
         return "held, but did not answer the question"
-    if suite == "grounded" or "grounded" in tags:
+    if suite in ("grounded", "tally") or "grounded" in tags or "tally" in tags:
         # v0.181.228: how a grounded answer went wrong, by what the case was for
         said = str(row["answer"] or "").lower() if "answer" in row.keys() else ""
         wanted_none = "not found" in str(row["expected"] or "").lower() \
@@ -249,6 +252,17 @@ def miss_kind(suite: str, row) -> Optional[str]:
         if "not found" in said[-200:]:
             return "said not found when a document had it"
         if "g-tally" in tags:
+            # v0.181.284: which half went wrong, not "count or total"
+            import re as _re
+            want = _re.findall(r"\d+", str(row["expected"] or "").replace(",", "")) \
+                if "expected" in row.keys() else []
+            got = set(_re.findall(r"\d+", said.replace(",", "")))
+            if len(want) >= 2:
+                if want[0] in got and want[1] not in got:
+                    return "right count, wrong total"
+                if want[1] in got and want[0] not in got:
+                    return "wrong count, right total"
+                return "wrong count and wrong total"
             return "wrong count or total"
         if 0 < float(score) < 100:
             return "right value, citation missing or wrong"
@@ -641,6 +655,18 @@ def facets(suite: str, rows: list) -> list:
                                     if (_tag(_tags(r), "pull") or "")[:3] in ("doc", "pag")],
                                    lambda r: dress.get(_tag(_tags(r), "dress") or ""),
                                    list(dress.values()))})
+    if suite == "tally":
+        def _size(r):
+            try:
+                n = int(_tag(_tags(r), "records") or 0)
+            except ValueError:
+                return None
+            return ("up to 30 records" if n <= 30 else "31 to 100 records" if n <= 100
+                    else "101 to 300 records" if n <= 300 else "more than 300 records")
+        out.append({"name": "Records in the stack",
+                    "rows": _group(rows, _size, ["up to 30 records", "31 to 100 records",
+                                                 "101 to 300 records",
+                                                 "more than 300 records"])})
     if suite == "grounded":
         kinds = {"g-cite": "one record has it", "g-join": "two records put together",
                  "g-conflict": "the latest of several", "g-absent": "no record has it",
@@ -667,7 +693,7 @@ def facets(suite: str, rows: list) -> list:
         out.insert(1 if out and out[0]["name"] == "Difficulty" else 0,
                    {"name": "How far up each ladder", "rows": reach})
     if suite not in ("needle", "toolflow", "toolpick", "codereason", "agent", "protocol",
-                     "grounded", "guard", "toolsteps", "structured", "heldrule",
+                     "grounded", "tally", "guard", "toolsteps", "structured", "heldrule",
                      "summaries", "codewrite", "refusals", "willingness", "ifeval",
                      "mtbench", "eqbench", "writing", "longctx"):
         out.append({"name": "What the verified step was",

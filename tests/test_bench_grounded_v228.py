@@ -177,27 +177,42 @@ def test_no_id_can_be_mistaken_for_a_value_and_none_repeats():
 
 # -- in the suite, and scored ------------------------------------------------------------------
 
-def test_the_suite_has_every_tier_and_one_ladder(tmp_path):
+def test_grounded_is_the_look_ups_and_tally_is_the_ladder(tmp_path):
+    # v0.181.284: the tally ladder was every medium, hard and expert case of
+    # grounded, so with each tier weighted the same it was three quarters of
+    # the score; qwen4 answered 25 of 27 easy cases and scored 23.6
     svc = _svc(tmp_path)
-    out = bench.build_grounded(svc)
-    assert out["tiers"] == {"easy": 27, "medium": 4, "hard": 4, "expert": 4}
+    out = bench.build_grounded(svc, top_level=8)
+    assert out["tiers"] == {"easy": 24}, "top_level no longer adds anything to grounded"
     cases = bench.cases(svc, "grounded")
-    assert len(cases) == 39 and len({c["id"] for c in cases}) == 39
-    ladder = [c for c in cases if bench.ladder_of(c)[0]]
+    assert len(cases) == 24 and len({c["id"] for c in cases}) == 24
+    assert not any(bench.ladder_of(c)[0] for c in cases)
+    assert not any("g-tally" in c["tags"] for c in cases)
+    assert {benchcard._tag(c["tags"], "g") or next(t for t in c["tags"] if t.startswith("g-"))
+            for c in cases} == {f"g-{k}" for k in bh.GROUND_LOOKUPS}
+    for c in cases:
+        assert c["tags"][0] == "grounded" and "weight" not in c, "one tier: a plain mean"
+        assert c["max_tokens"] == bench.THINK_ROOM and c["reference"]["final"]
+        assert "ANSWER: NOT FOUND" in c["messages"][1]["content"]
+
+    out = bench.build_tally(svc)
+    assert out["name"] == "tally"
+    assert out["tiers"] == {"easy": 3, "medium": 4, "hard": 4, "expert": 4}
+    ladder = bench.cases(svc, "tally")
+    assert len(ladder) == 15 and len({c["id"] for c in ladder}) == 15
+    assert all(c["id"].startswith("TALLY-L") and c["tags"][0] == "tally" for c in ladder)
     assert {bench.ladder_of(c)[0] for c in ladder} == {"ground:tally"}
     levels = [bench.ladder_of(c)[1] for c in ladder]
     assert levels == sorted(levels), "lowest first, so a run can stop climbing"
     order = list(bench.TIERS)
     ranks = [order.index(benchcard._tag(c["tags"], "tier")) for c in ladder]
     assert ranks == sorted(ranks)
-    share: dict = {}
-    for c in cases:
-        t = benchcard._tag(c["tags"], "tier")
-        share[t] = share.get(t, 0) + c["weight"]
+    for c in ladder:
         assert c["max_tokens"] == bench.THINK_ROOM and c["reference"]["final"]
-        assert "ANSWER: NOT FOUND" in c["messages"][1]["content"]
-    assert max(share.values()) - min(share.values()) < 0.01
-    assert len(bench.cases(svc, bench.build_grounded(svc, top_level=8)["name"])) == 24 + 5
+    assert len(bench.cases(svc, bench.build_tally(svc, top_level=8)["name"])) == 5
+    # the two suites together are exactly what grounded was
+    assert [s["question"] for s in bh.ground_specs()] == \
+        [s["question"] for s in bh.lookup_specs() + bh.tally_specs()]
 
 
 def test_a_reply_is_scored_on_its_value_and_its_citation(tmp_path):
@@ -222,10 +237,12 @@ def test_a_reply_is_scored_on_its_value_and_its_citation(tmp_path):
     believed = c["reference"]["must_exclude"][0]
     assert score("GROUND-counter-L3-0", f"ANSWER: {value} [{rid}]") == 100.0
     assert score("GROUND-counter-L3-0", f"ANSWER: {believed}") == 0.0
-    c = by["GROUND-tally-L2-0"]
+    bench.build_tally(svc)
+    by.update({c["id"]: c for c in bench.cases(svc, "tally")})
+    c = by["TALLY-L2-0"]
     n, total = c["reference"]["must_include"]
-    assert score("GROUND-tally-L2-0", f"ANSWER: {n} clients, {int(total):,} USD") == 100.0
-    assert score("GROUND-tally-L2-0", f"ANSWER: {n} clients, {int(total) + 50:,} USD") == 50.0
+    assert score("TALLY-L2-0", f"ANSWER: {n} clients, {int(total):,} USD") == 100.0
+    assert score("TALLY-L2-0", f"ANSWER: {n} clients, {int(total) + 50:,} USD") == 50.0
 
 
 def test_the_card_says_how_a_grounded_answer_went_wrong():
@@ -244,8 +261,19 @@ def test_the_card_says_how_a_grounded_answer_went_wrong():
         "answered from what it believes, not the document"
     assert kind("g-scope", 0.0, "4,750 and KB-ABCD", "ANSWER: 6,100 [KB-WXYZ]") == \
         "used a document outside the tier it was told to use"
-    assert kind("g-tally", 50.0, "26 and 154800", "ANSWER: 26, 150000") == "wrong count or total"
+    # v0.181.284: which half of a tally went wrong (run 159 got 26 right, the total not)
+    tally = lambda *a: benchcard.miss_kind("tally", row(*a))           # noqa: E731
+    assert tally("g-tally", 50.0, "26 and 154800", "ANSWER: 26 clients; total 148,400 USD")         == "right count, wrong total"
+    assert tally("g-tally", 50.0, "12 and 74950", "ANSWER: 11 clients, 74,950 USD")         == "wrong count, right total"
+    assert tally("g-tally", 0.0, "12 and 74950", "ANSWER: 11 clients, 68,500 USD")         == "wrong count and wrong total"
+    assert kind("g-tally", 0.0, "x", "ANSWER: none") == "wrong count or total"
     assert benchcard.SUITE_NAMES["grounded"] == "Grounded answers"
+    assert benchcard.SUITE_NAMES["tally"] == "Adding up across records"
+    assert "tally" in benchcard.SUITE_ASKS
+    trows = [dict(row("g-tally", 100.0, "x", "x"), tags='["tally","g-tally","records:24"]'),
+             dict(row("g-tally", 0.0, "x", "x"), tags='["tally","g-tally","records:259"]')]
+    f = {x["name"]: x["rows"] for x in benchcard.facets("tally", trows)}
+    assert [r["label"] for r in f["Records in the stack"]] ==         ["up to 30 records", "101 to 300 records"]
     rows = [row("g-cite", 100.0, "x", "x"), row("g-tally", 0.0, "x", "x")]
     f = {x["name"]: x["rows"] for x in benchcard.facets("grounded", rows)}
     assert [r["label"] for r in f["Kind of question"]] == \
@@ -263,11 +291,16 @@ def test_the_route_builds_it_and_the_page_has_its_plate(tmp_path):
     import unittest.mock as um
     with um.patch.object(routes, "_svc", lambda request: svc):
         out = asyncio.run(routes.bench_grounded(Req()))
-    assert out["ok"] and out["cases"] == 27 and out["tiers"] == {"easy": 27}
-    assert "/admin/api/bench/grounded" in {r.path for r in routes.router.routes}
+        assert out["ok"] and out["cases"] == 24 and out["tiers"] == {"easy": 24}
+        out = asyncio.run(routes.bench_tally(Req()))
+        assert out["ok"] and out["name"] == "tally" and out["cases"] == 3
+    paths = {r.path for r in routes.router.routes}
+    assert {"/admin/api/bench/grounded", "/admin/api/bench/tally"} <= paths
     page = (Path(foundry_router.__file__).parent / "ui" / "static" / "index.html"
             ).read_text(encoding="utf-8")
-    for want in ('id="bench-grounded"', 'id="bench-grounded-top"', 'api("bench/grounded"',
-                 'top_level: +($("#bench-grounded-top")', 'suiteNote("grounded")'):
+    for want in ('id="bench-grounded"', 'api("bench/grounded"', 'suiteNote("grounded")',
+                 'id="bench-tally"', 'id="bench-tally-top"', 'api("bench/tally"',
+                 'top_level: +($("#bench-tally-top")', 'suiteNote("tally")'):
         assert want in page, want
+    assert 'id="bench-grounded-top"' not in page
     assert "exec(" not in inspect.getsource(bh)

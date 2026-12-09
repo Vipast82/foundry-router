@@ -1562,20 +1562,36 @@ def build_grounded(svc, name: str = "grounded", top_level: int = 0) -> dict:
     """The grounded-answers suite (v0.181.228): a stack of short work records,
     each with an id, a collection, a tier and a date, and a question with one
     right reply - the value and the record it came from, or NOT FOUND. Every
-    case is generated (benchhard.ground_spec); the tally ladder climbs to
-    `top_level`. Returns {name, cases, path, tiers}."""
+    case is generated (benchhard.ground_spec). Since v0.181.284 only the six
+    look-ups: the tally ladder is the tally suite (build_tally), and
+    `top_level` is accepted and not used. Returns {name, cases, path, tiers}."""
+    from . import benchhard
+    return _ground_suite(svc, name, benchhard.lookup_specs(), "grounded")
+
+
+def build_tally(svc, name: str = "tally", top_level: int = 0) -> dict:
+    """The tally suite (v0.181.284): how many clients a named lead has and what
+    their retainers add up to, over 5 to 290 matching records among look-alike
+    names; a ladder climbed to `top_level` (benchhard.tally_specs).
+    Returns {name, cases, path, tiers}."""
+    from . import benchhard
+    return _ground_suite(svc, name, benchhard.tally_specs(top_level), "tally")
+
+
+def _ground_suite(svc, name: str, specs: list, suite: str) -> dict:
     from . import benchhard
     out = []
-    for sp in benchhard.ground_specs(top_level):
+    for sp in specs:
         body = "\n\n".join(sp["records"]) + "\n\n" + sp["question"] + "\n" \
             + benchhard.GROUND_RULE
-        tags = ["grounded", "context", f"g-{sp['kind']}", f"tier:{sp['tier']}",
+        tags = [suite, "context", f"g-{sp['kind']}", f"tier:{sp['tier']}",
                 f"records:{len(sp['records'])}",
                 f"tokens:{int(len(body) / CHARS_PER_TOKEN) + 120}"]
         if sp["ladder"]:
             tags += [f"ladder:{sp['ladder']}", f"level:{sp['level']}"]
         out.append({
-            "id": f"GROUND-{sp['kind']}-L{sp['level']}-{sp['seed']}",
+            "id": (f"TALLY-L{sp['level']}-{sp['seed']}" if suite == "tally"
+                   else f"GROUND-{sp['kind']}-L{sp['level']}-{sp['seed']}"),
             "task_id": sp["task"],
             "tags": tags,
             "max_tokens": THINK_ROOM,

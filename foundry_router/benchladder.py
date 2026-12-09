@@ -22,7 +22,8 @@ DEFAULT_THRESHOLD = 70.0
 RUNS_PER_RUNG = 3
 TIER_ORDER = ("easy", "medium", "hard", "expert")
 CATEGORY_FAMILIES = {
-    "general_chat": ("grounded", "guard", "heldrule", "summaries", "needle", "structured"),
+    "general_chat": ("grounded", "tally", "guard", "heldrule", "summaries", "needle",
+                     "structured"),
     "coding": ("codereason", "protocol", "structured", "toolsteps", "toolflow", "baseline"),
     "agentic": ("toolflow", "toolpick", "toolsteps", "guard", "protocol", "baseline"),
 }

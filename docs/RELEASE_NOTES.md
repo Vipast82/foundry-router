@@ -1,3 +1,33 @@
+## v0.181.284 - the tally ladder is its own suite
+
+Grounded answers made every model look bad at answering from documents. qwen4-35b
+scored 23.6, qwen3.8-flash 33.4, Haiku 5.5 24.4 and Sonnet 5.5 37.5, while qwen4 had
+answered 25 of the 27 look-ups right. Every case of the suite's medium, hard and expert
+tiers was one task, the tally ladder (count the clients a named lead has and add up their
+retainers, 5 to 290 records), and each tier weighs the same, so adding up was three
+quarters of the score. A run stops a ladder after two misses in a row, and the cases it
+never sends score 0, so two missed tallies put three tiers at 0. No other suite has a tier
+made of one task (checked on profiles 13 and 14).
+
+- **grounded** is now the 24 look-ups: one record has it, two put together, the latest of
+  several, none has it, the record against what the model believes, only some tiers
+  allowed, to 160 records. One tier, a plain mean. Every model measured passes nearly all
+  of it, so a miss here is a real fault, not a hard case.
+- **tally** (Benchmark -> Adding up across records) is the 15-case ladder on its own,
+  with the top level control that grounded had. Each case counts the same; the card has
+  the level reached, the records in the stack (up to 30, 31-100, 101-300, more), and a
+  miss says which half went wrong: right count and wrong total, wrong count and right
+  total, or both. Run 159 (qwen4) reads "wrong count and wrong total" at 59 records and
+  "right count, wrong total" at 185.
+- The Local ladder's general chat work now includes tally, so a chat persona says "not
+  every kind of work is measured" until tally has been run on its models.
+- Grounded results already run keep their cases and their score. Rebuild grounded (its
+  suite changed, so it shows as stale) and build tally, then run both.
+
+Tests: tests/test_bench_grounded_v228.py and tests/test_bench_ui_v227.py updated for the
+split. Gate: tests/ without coordinator 4402 passed (the one failure was the page test
+counting 14 plates, now 15, rerun and passed), tests/coordinator 1227 + 1341 passed.
+
 ## v0.181.283 - how useful a model is to talk to: refusals, chat, writing, long context
 
 Victor asked for benchmarks that show a model's all-round usefulness - how readily it

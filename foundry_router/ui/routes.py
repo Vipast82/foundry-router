@@ -3697,6 +3697,26 @@ async def bench_grounded(request: Request):
     return {"ok": True, **out}
 
 
+@router.post("/admin/api/bench/tally")
+async def bench_tally(request: Request):
+    """Build the tally suite (v0.181.284): {name?, top_level?}.
+
+    Count the clients a named lead has and add up their retainers, a ladder
+    from 5 to 290 matching records. It was grounded's medium, hard and expert
+    tiers until v0.181.284. Generated; nothing is read from the corpus."""
+    from .. import bench
+    from ..errors import describe_exception
+    svc = _svc(request)
+    body = await request.json()
+    try:
+        out = await asyncio.to_thread(
+            bench.build_tally, svc, str(body.get("name") or "tally"),
+            int(body.get("top_level") or 0))
+    except Exception as e:                                        # noqa: BLE001
+        return JSONResponse({"error": describe_exception(e)}, status_code=400)
+    return {"ok": True, **out}
+
+
 @router.post("/admin/api/bench/codereason")
 async def bench_codereason(request: Request):
     """Build the code-reasoning suite: {name?, limit?, top_level?}.

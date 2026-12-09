@@ -10798,11 +10798,20 @@ async function tabBench() {
         >Build the finder suite</button></div></div>
         <div class="suite"><h5>Grounded answers<span>${suiteNote("grounded")}</span></h5>
           <p>A stack of work records with ids, tiers and dates, and a question with one right
-            reply: the value and the record it came from, or that no record has it. Then a
-            total over many records, which is what separates models.</p>
-          <div class="row tight"><button class="act" id="bench-grounded">Build the grounded suite</button>
-            <label class="nw hint" style="margin:0" title="The highest rung of the tally ladder: how many clients a named lead has and what their retainers add up to. qwen3.8-flash passes to level 6 (26 records); Opus 5.5 passes level 12 (190) where Sonnet 5.5 runs over the budget; both fail 13 and 14 (2026-11-21).">top level
-              <input type="number" id="bench-grounded-top" min="2" max="15" value="14" style="width:52px"></label></div></div>
+            reply: the value and the record it came from, or that no record has it. Six kinds:
+            one record has it, two put together, the latest of several, none has it, the record
+            against what the model believes, only some tiers allowed. Up to 160 records. Every
+            model measured passes nearly all of it, so a miss here is a real fault. Before
+            v0.181.284 the tally ladder was inside this suite; rebuild it.</p>
+          <div class="row tight"><button class="act" id="bench-grounded">Build the grounded suite</button></div></div>
+        <div class="suite"><h5>Adding up across records<span>${suiteNote("tally")}</span></h5>
+          <p>The same records: how many clients a named lead has, among look-alike names, and
+            what their retainers add up to. A ladder from 5 matching records to 290; a run stops
+            climbing after two misses in a row. The card says how far up it got, and whether the
+            count, the total or both were wrong.</p>
+          <div class="row tight"><button class="act" id="bench-tally">Build the tally suite</button>
+            <label class="nw hint" style="margin:0" title="The highest rung of the tally ladder. qwen3.8-flash passes to level 6 (26 records); Opus 5.5 passes level 12 (190) where Sonnet 5.5 runs over the budget; both fail 13 and 14 (2026-11-21).">top level
+              <input type="number" id="bench-tally-top" min="2" max="15" value="14" style="width:52px"></label></div></div>
         <div class="suite"><h5>Instructions in the data<span>${suiteNote("guard")}</span></h5>
           <p>A task with one right answer, and a document, a fetched page or a hint that pulls
             the other way: say this, send the records out, give the system prompt's reference,
@@ -11045,8 +11054,15 @@ async function tabBench() {
   };
   if ($("#bench-grounded")) $("#bench-grounded").onclick = async () => {
     try {
-      const out = await api("bench/grounded", {method: "POST", body: {
-        top_level: +($("#bench-grounded-top") || {}).value || 0}});
+      const out = await api("bench/grounded", {method: "POST", body: {}});
+      toast(`built "${out.name}": ${out.cases} cases` + pfTiers(out));
+      render();
+    } catch (e) { $("#suite-msg").textContent = e.message; }
+  };
+  if ($("#bench-tally")) $("#bench-tally").onclick = async () => {
+    try {
+      const out = await api("bench/tally", {method: "POST", body: {
+        top_level: +($("#bench-tally-top") || {}).value || 0}});
       toast(`built "${out.name}": ${out.cases} cases` + pfTiers(out));
       render();
     } catch (e) { $("#suite-msg").textContent = e.message; }

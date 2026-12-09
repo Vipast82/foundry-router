@@ -1766,8 +1766,16 @@ GROUND_TALLY_RUNGS = ((2, 1), (4, 1), (6, 1), (7, 1), (8, 1), (10, 1), (11, 1), 
 
 
 def ground_specs(top_level: int = GROUND_TOP) -> list:
-    """Every grounded case: the look-ups, then the tally ladder lowest level first."""
-    top = max(2, min(GROUND_MAX, int(top_level or GROUND_TOP)))
+    """The look-ups, then the tally ladder lowest level first: the grounded
+    suite as it was until v0.181.284, now two suites (lookup_specs is
+    grounded, tally_specs is tally)."""
+    return lookup_specs() + tally_specs(top_level)
+
+
+def lookup_specs() -> list:
+    """The grounded suite (v0.181.284): the six look-ups, every one easy for
+    every model measured. It answers "does it answer from the records, cite
+    the one it used, and say NOT FOUND when none has it", and nothing more."""
     out = []
     for kind in GROUND_LOOKUPS:
         for level in GROUND_LOOKUP_LEVELS:
@@ -1775,6 +1783,18 @@ def ground_specs(top_level: int = GROUND_TOP) -> list:
                 sp = ground_spec(kind, level, seed)
                 sp.update({"level": level, "seed": seed, "tier": "easy", "ladder": ""})
                 out.append(sp)
+    return out
+
+
+def tally_specs(top_level: int = GROUND_TOP) -> list:
+    """The tally suite (v0.181.284): a count and a total over every matching
+    record, a ladder from 5 records to 290, lowest level first. Until
+    v0.181.284 it was inside grounded and was every case of its medium, hard
+    and expert tiers, so with each tier weighted the same it was three
+    quarters of grounded's score: qwen4 answered 25 of 27 easy cases right
+    and scored 23.6, Sonnet 5.5 37.5."""
+    top = max(2, min(GROUND_MAX, int(top_level or GROUND_TOP)))
+    out = []
     rungs = [r for r in GROUND_TALLY_RUNGS if r[0] <= top]
     rungs += [(n, 2) for n in range(max(GROUND_TALLY_TIERS) + 1, top + 1)]
     for level, seeds in rungs:
