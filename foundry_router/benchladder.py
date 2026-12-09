@@ -339,6 +339,125 @@ def persona(svc, p: dict, fams: dict) -> Optional[dict]:
             "verdict": verdict}
 
 
+# v0.181.285: the standings. The ladder answers "is a local model good enough
+# for this persona"; the operator also asks "which model is best, overall and
+# at each kind of work". The same evidence answers both: the mean of a model's
+# latest runs on the current version of each suite.
+TALKING = ("refusals", "willingness", "ifeval", "mtbench", "eqbench", "writing", "longctx")
+CATEGORY_LABELS = {"overall": "Overall", "general_chat": "Chat work", "coding": "Coding",
+                   "agentic": "Agentic", "talking": "Talking"}
+# A model is ranked overall only when it was measured on at least this share of
+# the scored suites that are built: a model run on three easy suites must not
+# top one run on all of them.
+OVERALL_COVERAGE = 0.8
+
+
+def _wmean(pairs: list) -> Optional[float]:
+    """Weighted mean of (score, weight) pairs with weight > 0; None if none."""
+    pairs = [(s, w) for s, w in pairs if w > 0]
+    total = sum(w for _, w in pairs)
+    return round(sum(s * w for s, w in pairs) / total, 1) if total else None
+
+
+def standings(svc, fams: dict) -> dict:
+    """{models, categories, best}: every model measured, ranked.
+
+    models: one row a model - its rung on each suite (score, passes, through,
+    runs, low, high, seconds), the suites it ran only on an older version
+    (stale), an overall score (the suites weighted as a report card weights
+    them, willingness 0 unless set) with how many of the scored suites it
+    covers, and a score per category over that category's suites.
+    best: per category the top model among those measured on all of the
+    category's suites (overall: on OVERALL_COVERAGE of them), the top local
+    one, and whether the runner-up is within one run's noise of it."""
+    from . import bench, benchprofile
+    built = [s["name"] for s in bench.suites(svc)]
+    names = sorted(set(built) | set(fams))
+    w = benchprofile.weights(svc, names)
+    scored = [s for s in names if s in w and w[s] > 0 and s in built]
+    cats = {c: [s for s in families_for(svc, c) if s in scored] for c in CATEGORY_FAMILIES}
+    cats["talking"] = [s for s in TALKING if s in scored]
+    models: dict = {}
+    for s, rungs in fams.items():
+        for m, r in rungs.items():
+            row = models.setdefault(m, {"model": m, "suites": {}, "stale": []})
+            if r is None:
+                row["stale"].append(s)
+                continue
+            row["suites"][s] = {k: r[k] for k in ("score", "passes", "through", "tiers_from",
+                                                  "runs", "low", "high", "seconds")}
+            row["local"], row["backend"] = r["local"], r["backend"]
+    rows = []
+    for m, row in models.items():
+        if "local" not in row:
+            backend, paid = _backend_of(svc, m)
+            row["local"], row["backend"] = not paid, backend
+        got = row["suites"]
+        row["stale"] = sorted(s for s in row["stale"] if s not in got)
+        have = [s for s in scored if s in got]
+        row["measured"], row["total"] = len(have), len(scored)
+        row["overall"] = _wmean([(got[s]["score"], w[s]) for s in have])
+        row["categories"] = {}
+        for c, suites in cats.items():
+            mine = [s for s in suites if s in got]
+            row["categories"][c] = {
+                "score": _wmean([(got[s]["score"], w[s]) for s in mine]),
+                "measured": len(mine), "total": len(suites),
+                "complete": bool(suites) and len(mine) == len(suites)}
+        row["passes"] = sum(1 for s in have if got[s]["passes"])
+        rows.append(row)
+    rows.sort(key=lambda r: (-(r["measured"] >= OVERALL_COVERAGE * max(1, r["total"])),
+                             -(r["overall"] if r["overall"] is not None else -1), r["model"]))
+    best: dict = {}
+    for c in ["overall"] + list(cats):
+        if c == "overall":
+            pool = [(r["overall"], r) for r in rows if r["overall"] is not None
+                    and r["measured"] >= OVERALL_COVERAGE * max(1, r["total"])]
+            need = f"measured on at least {int(OVERALL_COVERAGE * 100)}% of the scored suites"
+        else:
+            pool = [(r["categories"][c]["score"], r) for r in rows
+                    if r["categories"][c]["complete"] and r["categories"][c]["score"] is not None]
+            need = "measured on every suite of this kind of work"
+        pool.sort(key=lambda x: -x[0])
+        local = [x for x in pool if x[1]["local"]]
+
+        def pick(xs):
+            if not xs:
+                return None
+            top = {"model": xs[0][1]["model"], "score": xs[0][0], "local": xs[0][1]["local"]}
+            if len(xs) > 1:
+                top["runner_up"] = xs[1][1]["model"]
+                top["runner_up_score"] = xs[1][0]
+                top["within_noise"] = xs[0][0] - xs[1][0] <= NOISE
+            return top
+        # nobody covers it yet: the leader so far, said to be provisional, beats
+        # an empty tile - but it never counts as the best
+        provisional = not pool
+        if provisional:
+            if c == "overall":
+                pool = [(r["overall"], r) for r in rows if r["overall"] is not None]
+            else:
+                pool = [(r["categories"][c]["score"], r) for r in rows
+                        if r["categories"][c]["score"] is not None]
+            pool.sort(key=lambda x: -x[0])
+            local = [x for x in pool if x[1]["local"]]
+        top = pick(pool)
+        if top and provisional:
+            r = next(x[1] for x in pool if x[1]["model"] == top["model"])
+            if c == "overall":
+                top["measured"], top["total"] = r["measured"], r["total"]
+            else:
+                top["measured"] = r["categories"][c]["measured"]
+                top["total"] = r["categories"][c]["total"]
+        best[c] = {"label": CATEGORY_LABELS.get(c, c), "suites": cats.get(c, scored),
+                   "top": top, "top_local": pick(local), "needs": need,
+                   "provisional": provisional, "candidates": 0 if provisional else len(pool)}
+    return {"models": rows, "categories": {c: {"label": CATEGORY_LABELS.get(c, c), "suites": v}
+                                           for c, v in cats.items()},
+            "scored": scored, "weights": {s: w[s] for s in names if s in w}, "best": best,
+            "coverage": OVERALL_COVERAGE, "noise": NOISE}
+
+
 def report(svc) -> dict:
     """Every kind of work measured, and every enabled persona with a chain."""
     from .benchcard import SUITE_NAMES
@@ -346,6 +465,11 @@ def report(svc) -> dict:
     order = [s for s in SUITE_NAMES if s in fams] + sorted(s for s in fams
                                                            if s not in SUITE_NAMES)
     families = [family(svc, s, fams[s]) for s in order]
+    try:
+        board = standings(svc, fams)
+    except Exception as e:                                        # noqa: BLE001
+        board = {"models": [], "categories": {}, "scored": [], "weights": {}, "best": {},
+                 "coverage": OVERALL_COVERAGE, "noise": NOISE, "error": str(e)}
     people = []
     try:
         for p in svc.db.query("SELECT * FROM personas WHERE enabled=1 ORDER BY virtual_name"):
@@ -355,7 +479,8 @@ def report(svc) -> dict:
     except Exception:                                             # noqa: BLE001
         people = []
     return {"default_threshold": DEFAULT_THRESHOLD, "runs_per_rung": RUNS_PER_RUNG,
-            "families": families, "personas": people,
+            "families": families, "personas": people, "standings": board,
+            "titles": dict(SUITE_NAMES),
             "thresholds": {s: threshold(svc, s) for s in SUITE_NAMES},
             "category_families": {c: families_for(svc, c) for c in CATEGORY_FAMILIES},
             "note": "" if families else

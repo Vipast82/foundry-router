@@ -1,3 +1,51 @@
+## v0.181.285 - the benchmark lab, readable
+
+The Benchmark tab was one long scroll: a report card, the Local ladder printed as a
+sentence per kind of work for each of 27 personas, 22 suite plates, the run form and the
+run table. Nothing said which model is best, and the ladder was a wall of text. The tab
+is now five views in a strip at the top, and it remembers the last one opened.
+
+- **Standings** (new): every model measured, ranked. Best-pick tiles for Overall, Chat
+  work, Coding, Agentic and Talking give the top model in big numerals, the best local
+  model under it, and "a tie with X" when the runner-up is within one run's noise (5
+  points). Below them is a table with rank, model (quant as a tag, LOCAL or CLOUD),
+  overall score with a coverage bar ("19 of 20 suites"), one column per category, and a
+  heat strip with a cell per suite grouped as Tools & real work, Code, Documents &
+  memory, Holding the line and Talking. A cell is coloured by score (red under 60, amber
+  to 90, green above), outlined when it is under its threshold, "old" when the model
+  ran only an older version of that suite, and a dot when it was never run. Every
+  column sorts, All / Local / Cloud filters the rows, and clicking a model opens its
+  latest report card.
+- Ranking rules (benchladder.standings, in /admin/api/bench/ladder as `standings`): a
+  score is the mean of the model's latest runs on the current suite, as the ladder
+  reads it. Overall is the weighted mean over the scored suites the model ran, with the
+  report card's weights (willingness 0 unless set; the agent tasks never). A model is
+  ranked overall only when it ran at least 80% of the scored suites, so one 99 on one
+  suite never tops a model that ran all of them. A category's best needs every suite of
+  that category. When no model qualifies yet, the tile shows the leader so far with
+  dashed edges and "so far - 4/20 suites", and never calls it the best.
+- **Personas** (the Local ladder): personas that get the same answer share one card
+  (27 personas, 20 cards live today). Each card has a status colour (local covers it
+  all, cloud still needed, not measured enough), the chain as pills (local models
+  steel blue, cloud orange, a cloud rung that could go struck through), and a row per
+  kind of work: a glyph, the rung that covers it, a meter with the threshold tick, and
+  the score. The verdict sentence stays, in small text. The three status counts at the
+  top and the category chips filter the cards. Thresholds and ladders keep their form
+  under "Thresholds and ladders". A dot plot under the cards shows where every model
+  lands on each kind of work against its threshold.
+- **Report cards**: the profile runner and the cards, unchanged.
+- **Suites**: chips filter the plates by group, long descriptions fold to three lines
+  (click to read the rest), plates not built are dimmed, and "Build the ones not built"
+  builds each of them in turn with the settings on its plate (the real-work replay is
+  left to its own form).
+- **Runs**: Run one and the run table, with a filter by model, suite or label.
+
+No setting, route or scoring change. Every control the tab had keeps its id.
+
+Tests: tests/test_bench_lab_v285.py (12: ranking, ties, coverage, provisional leaders,
+categories, weight 0, stale runs, the report, the page's views, groups and plates). Gate:
+tests/ without coordinator 4415 passed, tests/coordinator 1227 + 1341 passed.
+
 ## v0.181.284 - the tally ladder is its own suite
 
 Grounded answers made every model look bad at answering from documents. qwen4-35b

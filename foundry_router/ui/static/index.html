@@ -232,6 +232,176 @@ table.cmp td .pf-bar { margin: 3px 0; }
   .rc-ctx { grid-template-columns: 90px 1fr 44px 56px 56px; }
 }
 
+/* --- the benchmark lab, v0.181.285 ---------------------------------------
+   One page had grown into one long scroll: a report card, a ladder printed as
+   sentences, 22 suite plates, a run form and a run table. Now five views in a
+   strip. The standings board is the one bold thing: who is best, at what, in
+   big stamped numerals; everything else stays quiet. Local models are steel
+   blue, cloud models molten orange, scores keep the report cards' green /
+   amber / red so a colour means the same thing on every view. */
+:root { --on-heat: #14110d; --local: var(--info); --cloud: var(--accent); }
+:root[data-theme="light"] { --on-heat: #ffffff; }
+.bx-nav { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; gap: 2px;
+          margin: 4px 0 14px; padding: 4px; border: 1px solid var(--line); border-radius: 10px;
+          background: color-mix(in srgb, var(--panel) 92%, transparent); backdrop-filter: blur(6px); }
+.bx-nav button { flex: 1 1 auto; display: flex; align-items: baseline; justify-content: center; gap: 8px;
+                 border: 0; border-radius: 7px; padding: 8px 14px; background: none; color: var(--dim);
+                 font: 600 14px var(--num-font); letter-spacing: .02em; cursor: pointer; }
+.bx-nav button:hover { color: var(--fg); background: var(--panel-2); }
+.bx-nav button[aria-selected="true"] { color: var(--on-accent); background: var(--accent); }
+.bx-nav button small { font: 400 12px var(--num-font); opacity: .75; }
+.bx-nav button:focus-visible, .sb-chip:focus-visible, .sb-th button:focus-visible,
+.sb-model:focus-visible, .ld-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.bx-lead { color: var(--dim); max-width: 92ch; margin: 0 0 12px; }
+
+/* best picks */
+.sb-best { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+           gap: 10px; margin-bottom: 16px; }
+.sb-pick { position: relative; border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px 10px;
+           background: var(--panel); display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.sb-pick.lead { border-color: var(--accent);
+                background: linear-gradient(160deg, color-mix(in srgb, var(--accent) 14%, var(--panel)), var(--panel) 60%); }
+.sb-pick .k { font: 600 12px var(--num-font); letter-spacing: .04em; color: var(--dim); }
+.sb-pick .n { font: 700 44px/0.95 var(--num-font); letter-spacing: -1px; margin-top: 4px; }
+.sb-pick .m { font: 600 14px/1.25 var(--num-font); overflow-wrap: anywhere; }
+.sb-pick .sub { font-size: 12px; color: var(--dim); line-height: 1.35; }
+.sb-pick .sub b { color: var(--fg); font-family: var(--num-font); }
+.sb-pick .tie { font-size: 11px; color: var(--warn); }
+.sb-pick.empty .n { color: var(--line); }
+.sb-pick.prov { border-style: dashed; }
+.sb-pick.prov .n { opacity: .7; }
+.prov-tag { font: 400 11px var(--num-font); color: var(--warn); letter-spacing: 0; margin-left: 4px; }
+.tag { display: inline-block; font: 600 10px/1 var(--num-font); letter-spacing: .06em; padding: 3px 6px;
+       border-radius: 4px; vertical-align: 2px; }
+.tag.local { color: var(--local); background: color-mix(in srgb, var(--local) 16%, transparent); }
+.tag.cloud { color: var(--cloud); background: color-mix(in srgb, var(--cloud) 16%, transparent); }
+.tag.quant { color: var(--dim); background: var(--panel-2); font-weight: 400; }
+
+/* filter chips, shared */
+.sb-bar { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; margin: 0 0 10px; }
+.sb-seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.sb-chip { border: 0; background: none; color: var(--dim); padding: 5px 11px; font: 600 12px var(--num-font);
+           cursor: pointer; border-right: 1px solid var(--line); }
+.sb-chip:last-child { border-right: 0; }
+.sb-chip[aria-pressed="true"] { background: var(--panel-2); color: var(--fg); box-shadow: inset 0 -2px 0 var(--accent); }
+.sb-bar .lbl { color: var(--dim); font-size: 12px; margin-right: 6px; }
+
+/* the standings table */
+.sb-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+table.sb { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; }
+table.sb th, table.sb td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: left;
+                           white-space: nowrap; vertical-align: middle; }
+table.sb tr:last-child td { border-bottom: 0; }
+table.sb tbody tr:hover td { background: color-mix(in srgb, var(--accent) 5%, transparent); }
+table.sb thead th { position: sticky; top: 0; background: var(--panel); z-index: 1; vertical-align: bottom;
+                    color: var(--dim); font: 600 11px var(--num-font); letter-spacing: .03em; }
+.sb-th button { all: unset; cursor: pointer; display: inline-flex; gap: 3px; align-items: baseline; }
+.sb-th button:hover { color: var(--fg); }
+.sb-th button[data-dir]::after { content: attr(data-dir); color: var(--accent); }
+.sb-rank { font: 700 15px var(--num-font); color: var(--dim); width: 28px; text-align: right !important; }
+tr.top .sb-rank { color: var(--accent); }
+.sb-model { all: unset; cursor: pointer; font: 600 14px var(--num-font); }
+.sb-model:hover { color: var(--accent); }
+.sb-name small { display: block; font: 400 11px var(--ui-font); color: var(--dim); }
+.sb-over { min-width: 112px; }
+.sb-over b { font: 700 24px/1 var(--num-font); }
+.sb-cov { display: block; height: 3px; border-radius: 2px; margin-top: 4px; background: var(--panel-2); width: 84px; }
+.sb-cov i { display: block; height: 100%; border-radius: 2px; background: var(--dim); }
+.sb-cov.full i { background: var(--info); }
+.sb-cat { font: 700 16px var(--num-font); }
+.sb-cat small { display: block; font: 400 10px var(--ui-font); color: var(--dim); }
+.sb-cat.part { color: var(--dim); font-weight: 400; }
+tr.few td { opacity: .62; }
+tr.few td:first-child, tr.few td:nth-child(2) { opacity: 1; }
+th.sb-gh { text-align: center !important; border-left: 1px solid var(--line); color: var(--fg) !important; }
+th.sb-vh { padding: 6px 1px !important; width: 30px; }
+th.sb-vh button { writing-mode: vertical-rl; transform: rotate(180deg); font: 400 11px var(--num-font);
+                  max-height: 92px; overflow: hidden; text-overflow: ellipsis; }
+td.sb-h { padding: 3px 1px !important; }
+td.sb-h.g0 { padding-left: 8px !important; border-left: 1px solid var(--line); }
+.heat { display: block; width: 28px; height: 24px; border-radius: 4px; text-align: center;
+        font: 600 11px/24px var(--num-font); color: var(--on-heat); background: var(--hc); }
+.heat.miss { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--bad) 70%, transparent); }
+.heat.none { background: none; border: 1px dashed var(--line); color: transparent; line-height: 22px; }
+.heat.stale { background: repeating-linear-gradient(135deg, var(--panel-2) 0 4px, transparent 4px 8px);
+              border: 1px solid var(--line); color: var(--dim); line-height: 22px; }
+.sb-key { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; color: var(--dim);
+          font-size: 12px; margin: 10px 2px 0; }
+.sb-key .heat { display: inline-block; vertical-align: middle; margin-right: 4px; width: 22px; height: 16px;
+                line-height: 16px; font-size: 10px; }
+.sb-empty { padding: 28px 20px; text-align: center; color: var(--dim); }
+.sb-empty b { display: block; color: var(--fg); font: 600 16px var(--num-font); margin-bottom: 4px; }
+
+/* where models land on each kind of work */
+.dp { display: grid; grid-template-columns: minmax(150px, 220px) 1fr 54px; gap: 4px 14px; align-items: center; }
+.dp .t { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dp .t small { color: var(--dim); }
+.dp .v { font: 600 12px var(--num-font); color: var(--dim); text-align: right; }
+.dp-track { position: relative; height: 22px; border-radius: 4px;
+            background: linear-gradient(to right, color-mix(in srgb, var(--bad) 10%, transparent),
+                        color-mix(in srgb, var(--warn) 10%, transparent) 60%, color-mix(in srgb, var(--ok) 12%, transparent)); }
+.dp-bar { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--fg); opacity: .5; }
+.dp-dot { position: absolute; top: 50%; width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%;
+          border: 2px solid var(--panel); background: var(--local); cursor: default; }
+.dp-dot.cloud { background: var(--panel); border-color: var(--cloud); }
+.dp-dot:hover { transform: scale(1.4); z-index: 2; }
+.dp-head { display: contents; color: var(--dim); font-size: 11px; }
+.dp-scale { display: flex; justify-content: space-between; color: var(--dim); font: 400 10px var(--num-font); }
+
+/* persona cards */
+.ld-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(420px, 100%), 1fr)); gap: 12px; }
+.ld-card { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); padding: 12px 14px;
+           display: flex; flex-direction: column; gap: 10px; border-top: 3px solid var(--st, var(--line)); }
+.ld-card.ok { --st: var(--ok); } .ld-card.need { --st: var(--accent); } .ld-card.unk { --st: var(--line); }
+.ld-names { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: baseline; }
+.ld-names b { font: 600 15px var(--num-font); }
+.ld-names .more { font-size: 12px; color: var(--dim); cursor: help; }
+.ld-state { font: 600 12px var(--num-font); color: var(--st); margin-left: auto; white-space: nowrap; }
+.ld-card.unk .ld-state { color: var(--dim); }
+.ld-rail { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.ld-rung { font: 600 12px var(--num-font); padding: 4px 8px; border-radius: 6px; border: 1px solid; }
+.ld-rung.local { color: var(--local); border-color: color-mix(in srgb, var(--local) 50%, transparent);
+                 background: color-mix(in srgb, var(--local) 10%, transparent); }
+.ld-rung.cloud { color: var(--cloud); border-color: color-mix(in srgb, var(--cloud) 50%, transparent); }
+.ld-rung.go { opacity: .5; text-decoration: line-through; }
+.ld-rung small { font-weight: 400; opacity: .8; }
+.ld-arrow { color: var(--dim); font-size: 12px; }
+.ld-rows { display: grid; grid-template-columns: 16px minmax(120px, 1.3fr) minmax(80px, 1fr) 40px;
+           gap: 5px 10px; align-items: center; font-size: 12px; }
+.ld-rows .g { font: 700 13px var(--num-font); text-align: center; }
+.ld-rows .g.ok { color: var(--ok); } .ld-rows .g.cloud { color: var(--cloud); }
+.ld-rows .g.no { color: var(--bad); } .ld-rows .g.unk { color: var(--dim); }
+.ld-rows .w { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ld-rows .w small { color: var(--dim); }
+.ld-meter { position: relative; height: 8px; border-radius: 4px; background: var(--panel-2); }
+.ld-meter i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 4px; background: var(--c); }
+.ld-meter u { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--fg); opacity: .55; }
+.ld-rows .s { font: 600 12px var(--num-font); text-align: right; color: var(--dim); }
+.ld-verdict { font-size: 12px; color: var(--dim); line-height: 1.45; border-top: 1px dashed var(--line); padding-top: 8px; }
+.ld-sum { display: flex; flex-wrap: wrap; gap: 10px; margin: 0 0 12px; }
+.ld-tile { border: 1px solid var(--line); border-radius: 10px; padding: 8px 14px; background: var(--panel);
+           cursor: pointer; text-align: left; color: var(--fg); min-width: 150px; }
+.ld-tile b { display: block; font: 700 28px/1 var(--num-font); }
+.ld-tile span { font-size: 12px; color: var(--dim); }
+.ld-tile[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.ld-tile.ok b { color: var(--ok); } .ld-tile.need b { color: var(--accent); } .ld-tile.unk b { color: var(--dim); }
+.ld-form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 6px 14px; }
+.ld-form-grid label { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; }
+
+/* suite plates: grouped, quieter */
+.suite.unbuilt { border-style: dashed; }
+.suite.unbuilt h5 span { color: var(--warn); }
+.suite p.clamp { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+                 cursor: pointer; }
+.suite p.clamp:hover { color: var(--fg); }
+.suite .grp { font: 600 10px var(--num-font); letter-spacing: .06em; color: var(--dim); }
+@media (max-width: 640px) {
+  .bx-nav button { padding: 7px 8px; font-size: 13px; }
+  .dp { grid-template-columns: 110px 1fr 40px; }
+  .ld-rows { grid-template-columns: 16px 1fr 70px 34px; }
+}
+@media (prefers-reduced-motion: reduce) { .dp-dot:hover { transform: none; } }
+
   /* Foundry palette, shared with the control center (/ui/control): "cast iron"
      dark, a cool "mill scale" light (not cream), molten orange from the logo as
      the accent and steel blue for information. Dark is the default; the header
@@ -10506,6 +10676,7 @@ async function pfRender() {
   const r = d.run || {};
   window._pfProfiles = d.profiles || [];
   window._pfSuites = d.suites || window._pfSuites || [];
+  if ($("#bx-n-cards")) $("#bx-n-cards").textContent = (d.profiles || []).length || "";
   const rows = (d.profiles || []).map(p => `<tr>
     <td><input type="checkbox" class="pf-pick" value="${p.id}" aria-label="pick profile ${p.id}"></td>
     <td class="mono nw">#${p.id}</td>
@@ -10573,34 +10744,377 @@ function pfTiers(out) {
   return t ? ` (${t})` : "";
 }
 
+// ---- the benchmark lab: standings, personas, suite groups (v0.181.285) -----
+// The suites grouped by what they test, for the heat strip and the suite view.
+const BX_GROUPS = [
+  ["work", "Tools & real work", ["baseline", "toolpick", "toolflow", "toolsteps", "protocol"]],
+  ["code", "Code", ["codereason", "codewrite"]],
+  ["docs", "Documents & memory", ["grounded", "tally", "needle", "summaries", "structured"]],
+  ["hold", "Holding the line", ["guard", "heldrule"]],
+  ["talk", "Talking", ["refusals", "willingness", "ifeval", "mtbench", "eqbench", "writing", "longctx"]],
+];
+const BX_SHORT = {baseline: "replay", toolpick: "pick tool", toolflow: "finder", toolsteps: "steps",
+  protocol: "protocol", codereason: "reason", codewrite: "compiles", grounded: "grounded",
+  tally: "tally", needle: "recall", summaries: "summary", structured: "schema", guard: "guard",
+  heldrule: "held rule", refusals: "refusals", willingness: "willing", ifeval: "ifeval",
+  mtbench: "mt-bench", eqbench: "eq-bench", writing: "writing", longctx: "long ctx", agent: "agent"};
+const bxGroupOf = s => (BX_GROUPS.find(g => g[2].includes(s)) || ["other"])[0];
+// "qwen3.8-flash-next-unsloth-ud-iq3_xxs" -> {name: "qwen3.8-flash-next", quant: "IQ3_XXS"}
+function bxModel(id) {
+  const m = String(id || "").match(/^(.*?)[-_.](?:unsloth[-_.])?(?:ud[-_.])?((?:i?q\d|bf16|fp16|f16|fp8|int[48]|awq|gptq)[\w.]*)$/i);
+  return m ? {name: m[1].replace(/[-_.]unsloth$/i, ""), quant: m[2].toUpperCase()} : {name: String(id || ""), quant: ""};
+}
+// a score as heat: red below 60, amber to 90, green above - the report cards' bands, blended
+function bxHeat(v) {
+  if (v == null) return "transparent";
+  if (v >= 90) return "var(--ok)";
+  if (v >= 60) return `color-mix(in oklab, var(--ok) ${Math.round((v - 60) / 30 * 100)}%, var(--warn))`;
+  return `color-mix(in oklab, var(--warn) ${Math.round(Math.max(0, v - 20) / 40 * 100)}%, var(--bad))`;
+}
+const bxTag = local => `<span class="tag ${local ? "local" : "cloud"}">${local ? "LOCAL" : "CLOUD"}</span>`;
+const bxModelHtml = (id, local) => {
+  const m = bxModel(id);
+  return `<span title="${esc(id)}">${esc(m.name)}</span> ${m.quant ? `<span class="tag quant">${esc(m.quant)}</span> ` : ""}${local == null ? "" : bxTag(local)}`;
+};
+
+// The views: one strip of buttons, one view shown, the choice remembered.
+function bxShow(view) {
+  const views = [...document.querySelectorAll(".bx-view")];
+  if (!views.some(v => v.dataset.view === view)) view = "standings";
+  views.forEach(v => { v.hidden = v.dataset.view !== view; });
+  document.querySelectorAll(".bx-nav button").forEach(b =>
+    b.setAttribute("aria-selected", String(b.dataset.view === view)));
+  try { localStorage.setItem("bx-view", view); } catch (e) { /* private mode */ }
+}
+
+// Standings: the best picks, then every model ranked with its heat strip.
+window._sbState = window._sbState || {show: "all", sort: "overall", dir: -1};
+function sbRender(d) {
+  const box = $("#sb-out");
+  if (!box) return;
+  const sb = d.standings || {};
+  const titles = d.titles || {};
+  const all = sb.models || [];
+  if (!all.length) {
+    box.innerHTML = `<div class="sb-empty"><b>Nothing measured yet</b>Build the suites and run a model
+      on them under Report cards; every model run shows up here, ranked.</div>`;
+    return;
+  }
+  const st = window._sbState;
+  const best = sb.best || {};
+  const pickTile = (key, lead) => {
+    const b = best[key];
+    if (!b) return "";
+    const t = b.top, tl = b.top_local;
+    if (!t) return `<div class="sb-pick empty"><span class="k">${esc(b.label)}</span><span class="n">—</span>
+      <span class="sub">No model ${esc(b.needs)} yet.</span></div>`;
+    const localLine = tl && tl.model !== t.model
+      ? `<span class="sub">best local: <b>${esc(bxModel(tl.model).name)}</b> ${pfN(tl.score)}</span>`
+      : t.local ? `<span class="sub">a local model leads</span>` : `<span class="sub">no local model ${b.provisional ? "measured" : esc(b.needs)}</span>`;
+    const why = b.provisional
+      ? `Leading so far, not ranked: no model is ${b.needs} yet; this one ran ${t.measured} of ${t.total}.`
+      : `The top model ${b.needs} (${b.candidates} qualify).`;
+    return `<div class="sb-pick${lead && !b.provisional ? " lead" : ""}${b.provisional ? " prov" : ""}" title="${esc(b.label)}: ${esc(why)} ${(b.suites || []).map(s => titles[s] || s).join(", ")}">
+      <span class="k">${esc(b.label)}${b.provisional ? ` <span class="prov-tag">so far · ${t.measured}/${t.total} suites</span>` : ""}</span>
+      <span class="n" style="color:${pfColor(t.score)}">${pfN(t.score)}</span>
+      <span class="m">${bxModelHtml(t.model, t.local)}</span>
+      ${localLine}
+      ${t.within_noise ? `<span class="tie" title="One run moves about ${sb.noise} points">≈ a tie with ${esc(bxModel(t.runner_up).name)} (${pfN(t.runner_up_score)})</span>` : ""}
+    </div>`;
+  };
+  const cats = Object.keys(sb.categories || {});
+  const rows = all.filter(r => st.show === "all" || (st.show === "local") === !!r.local);
+  const key = r => {
+    if (st.sort === "model") return r.model.toLowerCase();
+    if (st.sort === "overall") return r.overall ?? -1;
+    if (st.sort.startsWith("cat:")) return (r.categories[st.sort.slice(4)] || {}).score ?? -1;
+    if (st.sort.startsWith("s:")) return ((r.suites || {})[st.sort.slice(2)] || {}).score ?? -1;
+    return 0;
+  };
+  // ranked models first: a model measured on few suites does not top one run on all of them
+  const ranked = r => r.measured >= (sb.coverage || 0.8) * Math.max(1, r.total);
+  rows.sort((a, b) => {
+    if (st.sort === "overall" && ranked(a) !== ranked(b)) return ranked(a) ? -1 : 1;
+    const x = key(a), y = key(b);
+    return (x < y ? -1 : x > y ? 1 : 0) * st.dir;
+  });
+  const scored = new Set(sb.scored || []);
+  const present = new Set([...scored, ...all.flatMap(r => Object.keys(r.suites || {}))]);
+  const groups = BX_GROUPS.map(g => [g[0], g[1], g[2].filter(s => present.has(s))])
+    .concat([["other", "Other", [...present].filter(s => bxGroupOf(s) === "other").sort()]])
+    .filter(g => g[2].length);
+  const arrow = k => st.sort === k ? (st.dir < 0 ? " ↓" : " ↑") : "";
+  const th = (k, label, tip, cls) => `<th class="sb-th ${cls || ""}" title="${esc(tip || "")}"><button data-sort="${esc(k)}"${
+    st.sort === k ? ` data-dir="${st.dir < 0 ? "↓" : "↑"}"` : ""}>${label}</button></th>`;
+  const cell = (r, s, gi) => {
+    const x = (r.suites || {})[s];
+    const w = (sb.weights || {})[s];
+    const name = titles[s] || s;
+    if (!x) {
+      const stale = (r.stale || []).includes(s);
+      return `<td class="sb-h${gi ? "" : " g0"}"><span class="heat ${stale ? "stale" : "none"}" title="${esc(name)}: ${
+        stale ? "run only on an older version of this suite; rerun it" : "not run"}">${stale ? "old" : "·"}</span></td>`;
+    }
+    const tip = `${name}: ${pfN(x.score)}${x.runs > 1 ? ` (${x.runs} runs, ${pfN(x.low)}–${pfN(x.high)})` : ""}` +
+      `${x.passes ? ", passes" : ", under"} the threshold${x.through && x.tiers_from === "cases" ? `, through ${x.through}` : ""}` +
+      `${x.seconds != null ? `, ${pfDur(x.seconds)} a case` : ""}${w === 0 ? ". Weighted 0: not in the overall score" : ""}`;
+    return `<td class="sb-h${gi ? "" : " g0"}"><span class="heat${x.passes ? "" : " miss"}" style="--hc:${bxHeat(x.score)}"
+      title="${esc(tip)}">${Math.round(x.score)}</span></td>`;
+  };
+  const body = rows.map((r, i) => {
+    const full = r.measured >= r.total;
+    return `<tr class="${i === 0 && st.sort === "overall" && st.dir < 0 && ranked(r) ? "top" : ""}${ranked(r) ? "" : " few"}">
+      <td class="sb-rank">${ranked(r) ? i + 1 : "–"}</td>
+      <td class="sb-name"><button class="sb-model" data-model="${esc(r.model)}" title="Open ${esc(r.model)}'s latest report card">${bxModelHtml(r.model, null)}</button>
+        ${bxTag(r.local)}<small>${esc(r.backend || "")}${r.passes != null ? ` · passes ${r.passes} of ${r.measured}` : ""}</small></td>
+      <td class="sb-over" title="${ranked(r) ? "" : "Measured on too few suites to be ranked overall. "}Weighted mean over the ${r.measured} scored suites it was run on, of ${r.total}.">
+        <b style="color:${ranked(r) ? pfColor(r.overall) : "var(--dim)"}">${pfN(r.overall)}</b>
+        <span class="sb-cov${full ? " full" : ""}"><i style="width:${Math.round(100 * r.measured / Math.max(1, r.total))}%"></i></span>
+        <small class="pf-dim">${r.measured} of ${r.total} suites</small></td>
+      ${cats.map(c => {
+        const x = r.categories[c] || {};
+        return `<td class="sb-cat${x.complete ? "" : " part"}" title="${esc((sb.categories[c] || {}).label || c)}: ${x.measured} of ${x.total} suites run${x.complete ? "" : ", so not ranked for it"}">${
+          x.score == null ? "—" : pfN(x.score)}<small>${x.complete ? "all suites" : `${x.measured}/${x.total}`}</small></td>`;
+      }).join("")}
+      ${groups.map(g => g[2].map((s, j) => cell(r, s, j)).join("")).join("")}
+    </tr>`;
+  }).join("");
+  box.innerHTML = `
+    <div class="sb-best">${["overall", ...cats].map((k, i) => pickTile(k, i === 0)).join("")}</div>
+    <div class="sb-bar">
+      <span><span class="lbl">show</span><span class="sb-seg" role="group" aria-label="which models">${
+        [["all", "Every model"], ["local", "Local"], ["cloud", "Cloud"]].map(([k, l]) =>
+          `<button class="sb-chip" data-show="${k}" aria-pressed="${st.show === k}">${l}</button>`).join("")}</span></span>
+      <span class="hint" style="margin:0">Click a column to sort; click a model to open its report card.</span>
+    </div>
+    <div class="sb-wrap"><table class="sb">
+      <thead>
+        <tr><th rowspan="2"></th>${th("model", "MODEL", "", "")}${th("overall", "OVERALL", "Weighted mean over the scored suites a model ran; ranked only when it ran most of them")}
+          ${cats.map(c => th("cat:" + c, esc(((sb.categories[c] || {}).label || c).toUpperCase()),
+            ((sb.categories[c] || {}).suites || []).map(s => titles[s] || s).join(", "))).join("")}
+          ${groups.map(g => `<th class="sb-gh" colspan="${g[2].length}">${esc(g[1])}</th>`).join("")}</tr>
+        <tr><th></th><th></th>${cats.map(() => "<th></th>").join("")}${groups.map(g => g[2].map(s =>
+          th("s:" + s, esc(BX_SHORT[s] || s), titles[s] || s, "sb-vh")).join("")).join("")}</tr>
+      </thead>
+      <tbody>${body}</tbody></table></div>
+    <div class="sb-key">
+      <span><span class="heat" style="--hc:var(--ok)">95</span>passes the suite's threshold</span>
+      <span><span class="heat miss" style="--hc:${bxHeat(55)}">55</span>under it</span>
+      <span><span class="heat none">·</span>not run</span>
+      <span><span class="heat stale">old</span>only on an older version: rerun</span>
+      <span>A score is the mean of a model's latest ${d.runs_per_rung || 3} runs on the current suite.
+        One run moves about ${sb.noise || 5} points.</span>
+    </div>`;
+  box.querySelectorAll("[data-show]").forEach(b => b.onclick = () => { st.show = b.dataset.show; sbRender(d); });
+  box.querySelectorAll("[data-sort]").forEach(b => b.onclick = () => {
+    const k = b.dataset.sort;
+    st.dir = st.sort === k ? -st.dir : (k === "model" ? 1 : -1);
+    st.sort = k;
+    sbRender(d);
+  });
+  box.querySelectorAll(".sb-model").forEach(b => b.onclick = () => bxOpenCard(b.dataset.model));
+}
+
+// From the standings to a model's latest report card.
+async function bxOpenCard(model) {
+  const p = (window._pfProfiles || []).filter(x => x.model === model)
+    .sort((a, b) => (b.status === "done") - (a.status === "done") || b.id - a.id)[0];
+  bxShow("cards");
+  if (!p) {
+    $("#pf-out").innerHTML = `<p class="hint">${esc(model)} has no report card yet: its scores come from single runs.
+      Pick it above and run every suite to get one.</p>`;
+    if ($("#pf-model")) $("#pf-model").value = model;
+    return;
+  }
+  $("#pf-out").innerHTML = '<p class="hint">reading the card…</p>';
+  const c = await api(`bench/profile?id=${p.id}`);
+  $("#pf-out").innerHTML = pfCard(c, {redo: true});
+  pfWireCards($("#pf-out"));
+  pfWireRedo(c);
+  $("#pf-out").scrollIntoView({behavior: "smooth", block: "start"});
+}
+
+// Where every model lands on each kind of work, against its threshold.
+function dpRender(d) {
+  const fams = (d.families || []).filter(f => (f.rungs || []).length || (f.stale || []).length);
+  if (!fams.length) return "";
+  return `<div class="card"><div class="card-h">Where every model lands, suite by suite</div>
+    <p class="hint" style="margin-top:0">Each line is a kind of work from 0 to 100, the bar its threshold.
+      <span style="color:var(--local)">●</span> a local model, <span style="color:var(--cloud)">○</span> a cloud one; point at a dot for the model.</p>
+    <div class="dp">
+      <span></span><span class="dp-scale"><span>0</span><span>50</span><span>100</span></span><span class="v">best local</span>
+      ${fams.map(f => {
+        const loc = (f.rungs || []).filter(r => r.local);
+        const top = loc.length ? Math.max(...loc.map(r => r.score)) : null;
+        return `<span class="t" title="${esc(f.sentence)}">${esc(f.title)} <small>${f.stale.length ? "· some runs old" : ""}</small></span>
+          <span class="dp-track"><span class="dp-bar" style="left:${f.threshold}%" title="threshold ${f.threshold}"></span>${
+            (f.rungs || []).map(r => `<span class="dp-dot${r.local ? "" : " cloud"}" style="left:${Math.max(1, Math.min(99, r.score))}%"
+              title="${esc(r.model)}: ${pfN(r.score)}${r.passes ? ", passes" : ", under the threshold"}"></span>`).join("")}</span>
+          <span class="v" style="color:${top == null ? "var(--dim)" : top >= f.threshold ? "var(--ok)" : "var(--bad)"}">${top == null ? "—" : pfN(top)}</span>`;
+      }).join("")}
+    </div></div>`;
+}
+
+// Personas: one card per distinct answer. 27 personas share a handful of chains
+// and categories, so identical ones are one card with every name on it.
+window._ldState = window._ldState || {status: "", cat: ""};
+function ldStatus(p) {
+  if ((p.unmeasured || []).length) return "unk";
+  if (Object.keys(p.needed || {}).length || !(p.could_go || []).length && (p.cloud || []).length) return "need";
+  return "ok";
+}
+function ldRender(d) {
+  const out = $("#ld-out");
+  if (!out) return;
+  if (d.note) { out.innerHTML = `<p class="hint">${esc(d.note)}</p>`; return; }
+  const ppl = d.personas || [];
+  const groups = [];
+  for (const p of ppl) {
+    const sig = JSON.stringify([p.category, p.ladder, p.cloud, p.verdict, p.families.map(f => f.sentence)]);
+    const g = groups.find(x => x.sig === sig);
+    if (g) g.names.push(p.persona); else groups.push({sig, p, names: [p.persona]});
+  }
+  const st = window._ldState;
+  const label = {ok: "Local covers it all", need: "Cloud still needed", unk: "Not measured enough"};
+  const count = k => groups.filter(g => ldStatus(g.p) === k).reduce((a, g) => a + g.names.length, 0);
+  const catsSeen = [...new Set(ppl.map(p => p.category || "none"))];
+  const shown = groups.filter(g => (!st.status || ldStatus(g.p) === st.status)
+    && (!st.cat || (g.p.category || "none") === st.cat));
+  const rung = (m, kind, p) => {
+    const go = kind === "cloud" && (p.could_go || []).includes(m);
+    const need = (p.needed || {})[m];
+    const tip = kind === "local" ? "a local rung"
+      : go ? "could go: a local rung does as well on every kind of work"
+      : need ? `still needed for: ${need.map(s => (d.titles || {})[s] || s).join(", ")}`
+      : (p.not_run || {})[m] ? `not run on: ${(p.not_run[m]).map(s => (d.titles || {})[s] || s).join(", ")}` : "";
+    return `<span class="ld-rung ${kind}${go ? " go" : ""}" title="${esc(m)}${tip ? " - " + esc(tip) : ""}">${esc(bxModel(m).name)}${
+      bxModel(m).quant ? ` <small>${esc(bxModel(m).quant)}</small>` : ""}</span>`;
+  };
+  const row = f => {
+    let g = "·", cls = "unk", who = "not measured";
+    if (f.score != null || f.rung) {
+      if (f.rung && !f.cloud) { g = "✓"; cls = "ok"; who = bxModel(f.rung).name; }
+      else if (f.cloud) { g = "☁"; cls = "cloud"; who = (f.rung ? bxModel(f.rung).name + " → " : "") + bxModel(f.cloud).name; }
+      else { g = "✕"; cls = "no"; who = "nothing in the chain passes"; }
+    }
+    return `<span class="g ${cls}">${g}</span>
+      <span class="w" title="${esc(f.sentence)}">${esc(f.title)} <small>${esc(who)}</small></span>
+      <span class="ld-meter" title="${f.score == null ? "not measured" : `best local ${pfN(f.score)}, threshold ${f.threshold}`}">${
+        f.score == null ? "" : `<i style="width:${Math.max(2, Math.min(100, f.score))}%;--c:${bxHeat(f.score)}"></i>`}<u style="left:${f.threshold}%"></u></span>
+      <span class="s">${f.score == null ? "—" : pfN(f.score)}</span>`;
+  };
+  out.innerHTML = `
+    <div class="ld-sum">${["ok", "need", "unk"].map(k => `<button class="ld-tile ${k}" data-ld-status="${k}"
+        aria-pressed="${st.status === k}"><b>${count(k)}</b><span>${label[k]}</span></button>`).join("")}
+      <span style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span class="lbl hint" style="margin:0">category</span>
+        <span class="sb-seg">${[["", "all"], ...catsSeen.map(c => [c, c.replace("_", " ")])].map(([k, l]) =>
+          `<button class="sb-chip ld-chip" data-ld-cat="${esc(k)}" aria-pressed="${st.cat === k}">${esc(l)}</button>`).join("")}</span></span>
+    </div>
+    ${shown.length ? `<div class="ld-grid">${shown.map(({p, names}) => {
+      const k = ldStatus(p);
+      return `<div class="ld-card ${k}">
+        <div class="ld-names"><b>${esc(names[0])}</b>${names.length > 1
+          ? `<span class="more" title="${esc(names.slice(1).join("\n"))}">+ ${names.length - 1} more with the same answer</span>` : ""}
+          <span class="tag quant">${esc((p.category || "no category").replace("_", " "))}</span>
+          <span class="ld-state">${label[k]}</span></div>
+        <div class="ld-rail">${p.ladder.map(m => rung(m, "local", p)).join('<span class="ld-arrow">›</span>') || '<span class="hint" style="margin:0">no local rung</span>'}${
+          (p.cloud || []).length ? `<span class="ld-arrow">then</span>${p.cloud.map(m => rung(m, "cloud", p)).join('<span class="ld-arrow">›</span>')}` : ""}</div>
+        <div class="ld-rows">${(p.families || []).map(row).join("")}</div>
+        <div class="ld-verdict">${esc(p.verdict)}</div>
+      </div>`;
+    }).join("")}</div>` : '<p class="hint">No persona matches these filters.</p>'}
+    <p class="hint" style="margin-top:10px">✓ a local rung passes · ☁ a cloud rung does better · ✕ nothing in the chain passes · · not measured.
+      Struck-through cloud rungs could go. A report only: nothing here changes a route.</p>`;
+  out.querySelectorAll("[data-ld-status]").forEach(b => b.onclick = () => {
+    st.status = st.status === b.dataset.ldStatus ? "" : b.dataset.ldStatus; ldRender(d); });
+  out.querySelectorAll("[data-ld-cat]").forEach(b => b.onclick = () => { st.cat = b.dataset.ldCat; ldRender(d); });
+}
+
+// The plate behind each suite: its build button, by id.
+const BX_PLATE = {"bs-build": "baseline", "bench-codereason": "codereason", "bench-needle": "needle",
+  "bench-toolpick": "toolpick", "bench-toolflow": "toolflow", "bench-grounded": "grounded",
+  "bench-tally": "tally", "bench-guard": "guard", "bench-steps": "toolsteps",
+  "bench-structured": "structured", "bench-heldrule": "heldrule", "bench-summaries": "summaries",
+  "bench-codewrite": "codewrite", "bench-protocol": "protocol", "bench-agent": "agent"};
+
+function bxWire() {
+  document.querySelectorAll(".bx-nav button").forEach(b => b.onclick = () => bxShow(b.dataset.view));
+  let view = "standings";
+  try { view = localStorage.getItem("bx-view") || view; } catch (e) { /* private mode */ }
+  bxShow(view);
+  // each plate knows its suite and its group; descriptions fold to three lines
+  const built = new Set([...document.querySelectorAll(".suite h5 span")]
+    .filter(s => s.textContent.trim() !== "not built").map(s => s.closest(".suite")));
+  document.querySelectorAll(".suites .suite").forEach(pl => {
+    const btn = pl.querySelector("button.act[id]");
+    const suite = btn ? (BX_PLATE[btn.id] || btn.dataset.suite || "") : "";
+    pl.dataset.suite = suite;
+    pl.dataset.group = suite === "agent" ? "work" : bxGroupOf(suite);
+    if (!built.has(pl)) pl.classList.add("unbuilt");
+    pl.querySelectorAll("p").forEach(p => {
+      if (p.textContent.length < 220) return;
+      p.classList.add("clamp");
+      p.title = "Click to read all of it";
+      p.onclick = () => p.classList.toggle("clamp");
+    });
+  });
+  document.querySelectorAll("[data-sgroup]").forEach(b => b.onclick = () => {
+    const g = b.dataset.sgroup;
+    document.querySelectorAll("[data-sgroup]").forEach(x => x.setAttribute("aria-pressed", String(x === b)));
+    document.querySelectorAll(".suites .suite").forEach(pl => {
+      pl.hidden = !!g && pl.dataset.group !== g; });
+    const talk = document.querySelector('[data-view="suites"] .card[data-group="talk"]');
+    if (talk) talk.hidden = !!g && g !== "talk";
+    const rest = [...document.querySelectorAll('[data-view="suites"] .card')].find(c => !c.dataset.group);
+    if (rest) rest.hidden = g === "talk";
+  });
+  if ($("#bx-build-missing")) $("#bx-build-missing").onclick = async () => {
+    const todo = [...document.querySelectorAll(".suites .suite.unbuilt")]
+      .map(pl => [pl.dataset.suite, pl.querySelector("button.act[id]")])
+      .filter(([s, b]) => s && s !== "baseline" && b && b.onclick);
+    const msg = () => $("#bx-build-msg") || {};
+    if (!todo.length) { msg().textContent = "every suite is built"; return; }
+    for (const [i, [s, b]] of todo.entries()) {
+      msg().textContent = `building ${s} (${i + 1} of ${todo.length})…`;
+      try { await b.onclick(); } catch (e) { /* the plate's own handler says why */ }
+    }
+    const left = todo.length;
+    setTimeout(() => { if ($("#bx-build-msg")) $("#bx-build-msg").textContent = `built ${left} suite(s)`; }, 300);
+  };
+  if ($("#bx-run-filter")) $("#bx-run-filter").oninput = e => {
+    const q = e.target.value.trim().toLowerCase();
+    document.querySelectorAll("#bx-runs tr").forEach((tr, i) => {
+      if (i) tr.hidden = !!q && !tr.textContent.toLowerCase().includes(q); });
+  };
+}
+
 async function loadLadder() {
   const out = $("#ld-out"), form = $("#ld-form");
   if (!out) return;
   let d;
   try { d = await api("bench/ladder"); } catch (e) { out.textContent = e.message; return; }
-  const fam = (d.families || []).map(f => `<li>${esc(f.sentence)}${f.stale.length
-      ? ` <span class="hint">(${esc(f.stale.join(", "))}: runs on an older version only)</span>` : ""}</li>`).join("");
-  const ppl = (d.personas || []).map(p => `<details><summary><b>${esc(p.persona)}</b>
-      <span class="hint">${esc(p.category || "no category")}; ladder ${esc(p.ladder.join(" > ") || "none")}${p.ladder_set ? " (set here)" : ""}</span>:
-      ${esc(p.verdict)}</summary><ul>${p.families.map(f => `<li>${esc(f.sentence)}</li>`).join("")}</ul></details>`).join("");
-  out.innerHTML = d.note ? `<p>${esc(d.note)}</p>`
-    : `<h5 style="margin:6px 0">By kind of work</h5><ul>${fam}</ul>
-       <h5 style="margin:6px 0">By persona</h5>${ppl || "<p>No enabled persona has a model chain.</p>"}`;
-  const th = Object.entries(d.thresholds || {}).map(([s, v]) => `<label class="nw">${esc(s)}
-      <input type="number" min="0" max="100" step="1" data-ld-th="${esc(s)}" value="${v}" style="width:60px"></label>`).join(" ");
+  window._ldData = d;
+  sbRender(d);
+  ldRender(d);
+  if ($("#dp-out")) $("#dp-out").innerHTML = dpRender(d);
+  const nav = n => document.querySelector(`.bx-nav [data-view="${n}"] small`);
+  if (nav("standings")) nav("standings").textContent = ((d.standings || {}).models || []).length || "";
+  if (nav("personas")) nav("personas").textContent = (d.personas || []).length || "";
+  const th = Object.entries(d.thresholds || {}).map(([s, v]) => `<label>${esc((d.titles || {})[s] || s)}
+      <input type="number" min="0" max="100" step="1" data-ld-th="${esc(s)}" value="${v}" style="width:60px"></label>`).join("");
   const cats = Object.entries(d.category_families || {}).map(([c, v]) => `<div class="row tight">
-      <label style="min-width:110px">${esc(c)}</label><input size="70" data-ld-cat="${esc(c)}" value="${esc(v.join(", "))}"></div>`).join("");
+      <label style="min-width:110px">${esc(c)}</label><input size="70" data-ld-cat-f="${esc(c)}" value="${esc(v.join(", "))}"></div>`).join("");
   const lads = (d.personas || []).map(p => `<div class="row tight">
       <label style="min-width:200px">${esc(p.persona)}</label><input size="70" data-ld-p="${esc(p.persona)}"
       value="${p.ladder_set ? esc(p.ladder.join(", ")) : ""}" placeholder="${esc(p.ladder.join(", ") || "its chain's local models")}"></div>`).join("");
-  form.innerHTML = `<p class="hint">Threshold per suite (default ${d.default_threshold}):</p><div class="row">${th}</div>
+  form.innerHTML = `<p class="hint">Threshold per suite (default ${d.default_threshold}):</p><div class="ld-form-grid">${th}</div>
     <p class="hint">Suites each benchmark category is judged on, separated by commas:</p>${cats}
     <p class="hint">A persona's local rungs in order, separated by commas. Empty = the local models of its own chain:</p>${lads}`;
   $("#ld-save").onclick = async () => {
     const body = {ladder_thresholds: {}, ladder_families: {}, local_ladders: {}};
     document.querySelectorAll("[data-ld-th]").forEach(i => {
       if (+i.value !== d.default_threshold) body.ladder_thresholds[i.dataset.ldTh] = +i.value; });
-    document.querySelectorAll("[data-ld-cat]").forEach(i => { body.ladder_families[i.dataset.ldCat] = i.value; });
+    document.querySelectorAll("[data-ld-cat-f]").forEach(i => { body.ladder_families[i.dataset.ldCatF] = i.value; });
     document.querySelectorAll("[data-ld-p]").forEach(i => { if (i.value.trim()) body.local_ladders[i.dataset.ldP] = i.value; });
     try { await api("config/bench", {method: "POST", body}); $("#ld-msg").textContent = "saved"; loadLadder(); }
     catch (e) { $("#ld-msg").textContent = e.message; }
@@ -10655,6 +11169,36 @@ async function tabBench() {
   $("#main").innerHTML = `
     <h2>Benchmark — does a model do <i>your</i> work?</h2>
     <div id="pf-live" class="bl" hidden aria-live="polite"></div>
+    <div class="bx-nav" role="tablist" aria-label="Benchmark views">
+      <button role="tab" data-view="standings" aria-selected="true">Standings <small></small></button>
+      <button role="tab" data-view="personas" aria-selected="false">Personas <small></small></button>
+      <button role="tab" data-view="cards" aria-selected="false">Report cards <small id="bx-n-cards"></small></button>
+      <button role="tab" data-view="suites" aria-selected="false">Suites <small>${suites.length}</small></button>
+      <button role="tab" data-view="runs" aria-selected="false">Runs <small>${runs.length || ""}</small></button>
+    </div>
+    <section class="bx-view" data-view="standings">
+      <p class="bx-lead">Every model measured here, ranked: the best at each kind of work on top, then
+        every model with a cell per suite. A score is the mean of the model's latest runs on the
+        current version of the suite, so a rebuilt suite starts its column again.</p>
+      <div id="sb-out" class="hint">reading the runs...</div>
+    </section>
+    <section class="bx-view" data-view="personas" hidden>
+    <div class="card">
+      <div class="card-h">Local ladder: which local model is good enough, for what</div>
+      <p class="hint" style="max-width:96ch">Each suite is a kind of work with a threshold. A model
+        passes it when the mean of its latest runs on the current version of the suite reaches the
+        threshold, and passes "through" a tier when every tier up to it does. For each persona the
+        ladder is the local models of its own chain, judged on the kinds of work of its category.
+        A report only: nothing here changes a route.</p>
+      <div id="ld-out" class="hint">reading the runs...</div>
+      <details style="margin-top:12px"><summary>Thresholds and ladders</summary>
+        <div id="ld-form"></div>
+        <div class="row tight"><button class="act" id="ld-save">Save</button>
+          <span class="hint" id="ld-msg"></span></div></details>
+    </div>
+    <div id="dp-out"></div>
+    </section>
+    <section class="bx-view" data-view="cards" hidden>
     <p class="hint" style="max-width:96ch">Every suite against one model gives a report card: where it
       stops, how it fails and how fast it is. Tiers are measured against the models run here, so
       "hard" means a frontier model misses some of it. Public benchmarks say nothing about your
@@ -10681,20 +11225,16 @@ async function tabBench() {
       <div id="pf-list"></div>
       <div id="pf-out" style="margin-top:10px"></div>
     </div>
-    <div class="card">
-      <div class="card-h">Local ladder: which local model is good enough, for what</div>
-      <p class="hint" style="max-width:96ch">Each suite is a kind of work with a threshold. A model
-        passes it when the mean of its latest runs on the current version of the suite reaches the
-        threshold, and passes "through" a tier when every tier up to it does. For each persona the
-        ladder is the local models of its own chain, judged on the kinds of work of its category.
-        A report only: nothing here changes a route.</p>
-      <div id="ld-out" class="hint">reading the runs...</div>
-      <details style="margin-top:8px"><summary>Thresholds and ladders</summary>
-        <div id="ld-form"></div>
-        <div class="row tight"><button class="act" id="ld-save">Save</button>
-          <span class="hint" id="ld-msg"></span></div></details>
+    </section>
+    <section class="bx-view" data-view="suites" hidden>
+    <div class="sb-bar">
+      <span><span class="lbl">show</span><span class="sb-seg" role="group" aria-label="which suites">${
+        [["", "Every suite"], ...BX_GROUPS.map(g => [g[0], g[1]])].map(([k, l]) =>
+          `<button class="sb-chip" data-sgroup="${k}" aria-pressed="${k === ""}">${esc(l)}</button>`).join("")}</span></span>
+      <button class="act" id="bx-build-missing" title="Build every suite that is not built yet, one after another, with the settings on its plate. The real-work replay is left to its own form.">Build the ones not built</button>
+      <span class="hint" id="bx-build-msg" style="margin:0"></span>
     </div>
-    <div class="card">
+    <div class="card" data-group="talk">
       <div class="card-h">Usefulness: refusals, chat, writing, long context <span class="hint" id="useful-msg" style="margin-left:8px"></span></div>
       <p class="hint" style="max-width:96ch">Public benchmarks, rebuilt to run here, for how useful a
         model is to talk to. Refusals are scored apart from quality: a model that answers
@@ -10880,6 +11420,8 @@ async function tabBench() {
         >Build the agent tasks</button></div></div>
       </div>
     </div>
+    </section>
+    <section class="bx-view" data-view="runs" hidden>
     <div class="card">
       <div class="card-h">Run one${running ? ` <span class="pill warn">running: ${r.done || 0} of ${r.cases || 0}${r.score != null ? `, ${n(r.score)} so far` : ""}</span>` : ""}</div>
       <div class="row tight">
@@ -10893,14 +11435,18 @@ async function tabBench() {
         <span class="hint" id="br-msg">${r.state === "failed" ? esc(r.error || "failed") : ""}</span></div>
     </div>
     <h2>Runs</h2>
-    ${runs.length ? `<table><tr><th>when</th><th>model</th><th>suite</th><th>trying</th><th>score</th>
+    ${runs.length ? `<div class="row tight" style="margin:0 0 8px"><label for="bx-run-filter">filter</label>
+      <input id="bx-run-filter" size="30" placeholder="a model, a suite or what it was trying"></div>` : ""}
+    ${runs.length ? `<table id="bx-runs"><tr><th>when</th><th>model</th><th>suite</th><th>trying</th><th>score</th>
       <th title="Did it reach for the same tools?">tools</th><th title="Code that passed this router's checks">code</th>
       <th>per case</th><th>state</th><th></th></tr>${runRows}</table>
       <div class="row tight" style="margin-top:8px"><button class="act" id="bench-compare">Compare the two ticked</button>
         <button class="act bad" id="bench-delete">Delete the ticked runs</button>
         <span class="hint" id="bench-cmp-msg"></span></div>`
       : '<p class="hint">No runs yet.</p>'}
-    <div id="bench-detail"></div>`;
+    <div id="bench-detail"></div>
+    </section>`;
+  bxWire();
   // What the corpus actually has — fetched when the box is first used, NOT on
   // render: it is the same full walk building a suite does and took over two
   // minutes on the live corpus, so firing it per glance at the tab hung the
