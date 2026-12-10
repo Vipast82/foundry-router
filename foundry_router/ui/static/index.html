@@ -48,6 +48,7 @@ table.pf-grid td.cell { color: #111; font-weight: 600; border-radius: 3px; }
 .or-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
 .or-table .pill { font-size: 11px; }
 .or-gone { opacity: .55; }
+.pf-waiting { margin: 8px 0 0; padding: 6px 10px; border-left: 3px solid var(--warn); }
 .bl-lane + .bl-lane { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
 .bl-lane-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
 .bl-queue { margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--line); font-size: 13px;
@@ -10860,6 +10861,10 @@ function pfLane(d, multi) {
           + (pe.partial_s ? ` (at least ${pfDur(pe.partial_s)})` : "")) : ""}.</div>
     ${b.last && b.last.case ? `<div class="hint" style="margin:6px 0 0">Last case: ${esc(b.last.case)}, score ${pfN(b.last.score)}, ${pfDur(b.last.seconds)}${
       b.last.error ? ` <span class="pill bad">${esc(b.last.error)}</span>` : ""}</div>` : ""}
+    ${b.waiting ? `<div class="pf-waiting" role="status"><span class="pill warn">waiting</span>
+      ${b.waiting.judge ? "The judge" : esc(b.model || "The model")} cannot be reached, so case ${esc(b.waiting.case || "")} is held, not scored.
+      Next try about ${pfClock(b.waiting.next_try)}; waited ${pfDur(b.waiting.waited_s)} of up to ${pfDur(b.waiting.limit_s)}.
+      <div class="hint" style="margin:2px 0 0">${esc(b.waiting.why || "")}</div></div>` : ""}
   </div>`;
 }
 
@@ -10917,6 +10922,10 @@ function pfRunSettings(d) {
     <p class="hint" style="margin:4px 0 8px">A case whose content, suite, scorer and judge are the same as when this model answered it
       keeps that answer and score instead of being sent again. Only results stored from v0.181.287 on carry a case's fingerprint.
       "Rerun the ticked", Run every suite and repeats always send every case.</p>
+    <label class="nw">wait for a model that cannot be reached for up to
+      <input type="number" id="rs-wait" min="0" max="168" step="0.5" style="width:5em" value="${d.wait_for_model_hours != null ? d.wait_for_model_hours : 6}"> hours</label>
+    <p class="hint" style="margin:4px 0 8px">When a model or the judge runs out of usage, hits a rate limit or its backend is down, the run holds that case and tries it again as the limit resets, instead of scoring the rest 0.
+      Past this long the run stops as interrupted, and so does its profile; Resume carries on. 0 stops at once.</p>
     <p class="hint" style="margin:0 0 4px">Backends on the same hardware: give them the same group name and they take turns.</p>
     <div class="ld-form-grid">${(d.backends || []).map(b => `<label>${esc(b.name)} <small class="pf-dim">${b.paid ? "cloud" : "local"}</small>
       <input data-rs-group="${esc(b.name)}" value="${esc(groupOf(b.name))}" placeholder="own slot" size="10"></label>`).join("")
@@ -10930,7 +10939,8 @@ function pfRunSettings(d) {
     });
     try {
       await api("config/bench", {method: "POST", body: {parallel_runs: $("#rs-parallel").checked,
-        reuse_unchanged_cases: $("#rs-reuse").checked, run_groups}});
+        reuse_unchanged_cases: $("#rs-reuse").checked, run_groups,
+        wait_for_model_hours: Math.max(0, +$("#rs-wait").value || 0)}});
       $("#rs-msg").textContent = "saved";
     } catch (e) { $("#rs-msg").textContent = e.message; }
   };
@@ -10964,7 +10974,8 @@ async function pfRender() {
     <td class="nw">${p.repeats || 1}×</td>
     <td class="nw"><b class="pf-num" style="color:${pfColor(p.score)};font-size:15px">${p.score == null ? "—" : (+p.score).toFixed(1)}</b></td>
     <td class="nw">${esc(p.status || "")}${p.status === "interrupted" || p.status === "stopped"
-      ? ` <button class="act pf-resume" data-id="${p.id}" title="Run what this profile did not finish: the suites it finished stay on the card, the suite it was in carries on at the case it stopped, and the suites it never reached run.">Resume</button>` : ""}</td>
+      ? ` <button class="act pf-resume" data-id="${p.id}" title="Run what this profile did not finish: the suites it finished stay on the card, the suite it was in carries on at the case it stopped, and the suites it never reached run.">Resume</button>` : ""}${p.failed_calls && p.status !== "running"
+      ? ` <button class="act pf-retry" data-id="${p.id}" title="Send again only the ${p.failed_calls} case(s) whose call failed or whose judge could not be reached (a model out of usage, a rate limit, a backend down). The cases it answered stay on the card.">Retry failed calls (${p.failed_calls})</button>` : ""}</td>
     <td><button class="act pf-open" data-id="${p.id}">Open the card</button></td></tr>`).join("");
   $("#pf-list").innerHTML = rows
     ? `<table><tr><th></th><th>#</th><th>when (UTC)</th><th>model</th><th>trying</th>
@@ -10980,6 +10991,15 @@ async function pfRender() {
       const out = await api("bench/profile/resume", {method: "POST", body: {id: +b.dataset.id}});
       toast(out.state === "done" ? `profile #${b.dataset.id} had nothing left to run: marked done`
         : `resuming profile #${b.dataset.id}: ${(out.suites || []).join(", ")}`);
+      pfRender();
+      pfPoll();
+    } catch (e) { toast(e.message, true); }
+  });
+  document.querySelectorAll(".pf-retry").forEach(b => b.onclick = async () => {
+    try {
+      const out = await api("bench/profile/retry", {method: "POST", body: {id: +b.dataset.id}});
+      toast(`retrying ${out.retried} failed call(s) of profile #${b.dataset.id}: ${(out.retried_suites || []).join(", ")}`
+        + ((out.skipped || []).length ? `; not now: ${out.skipped.map(x => x.suite + " (" + x.why + ")").join(", ")}` : ""));
       pfRender();
       pfPoll();
     } catch (e) { toast(e.message, true); }
@@ -11419,7 +11439,8 @@ async function tabBench() {
     <td class="nw">${x.code_score == null ? "—" : n(x.code_score)}</td>
     <td class="nw">${x.seconds == null ? "—" : (+x.seconds).toFixed(1) + " s"}</td>
     <td><span class="pill ${x.status === "done" ? "ok" : x.status === "failed" ? "bad" : "warn"}">${esc(x.status)}</span>${x.note ? ` <span class="hint">${esc(x.note)}</span>` : ""}${(x.status === "interrupted" || x.status === "stopped") && !x.profile_id
-      ? ` <button class="act bench-resume" data-id="${x.id}" title="Carry on at the case this run stopped: the cases it finished stay and only the rest are sent.">Resume</button>` : ""}</td>
+      ? ` <button class="act bench-resume" data-id="${x.id}" title="Carry on at the case this run stopped: the cases it finished stay and only the rest are sent.">Resume</button>` : ""}${x.failed_calls && !x.profile_id && x.status !== "running"
+      ? ` <button class="act bench-retry" data-id="${x.id}" title="Send again only the ${x.failed_calls} case(s) whose call failed or whose judge could not be reached. The cases it answered stay.">Retry failed calls (${x.failed_calls})</button>` : ""}</td>
     <td class="nw"><button class="act" onclick="showBenchResults(${x.id})">cases</button>
       <label class="hint"><input type="checkbox" class="bench-cmp" value="${x.id}"> compare</label>
       <label class="hint" title="Tick to delete this run. Its cases go with it, and the
@@ -11934,6 +11955,13 @@ async function tabBench() {
     try {
       await api("bench/run", {method: "POST", body: {resume: +btn.dataset.id}});
       toast(`resuming run #${btn.dataset.id} at the case it stopped`);
+      render();
+    } catch (e) { toast(e.message, true); }
+  });
+  document.querySelectorAll(".bench-retry").forEach(btn => btn.onclick = async () => {
+    try {
+      const out = await api("bench/run", {method: "POST", body: {retry_failed: +btn.dataset.id}});
+      toast(`run #${btn.dataset.id}: sending ${(out.run || {}).retried || "its"} failed call(s) again`);
       render();
     } catch (e) { toast(e.message, true); }
   });

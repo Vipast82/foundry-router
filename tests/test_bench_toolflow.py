@@ -251,7 +251,10 @@ def test_the_suite_grows_with_the_tool_list(tmp_path):
 @pytest.mark.asyncio
 async def test_the_run_loop_sends_finder_cases_down_the_finder_path():
     import inspect
-    src = inspect.getsource(bench._run)
+    # v0.181.290: the dispatch moved into _ask_any, which _run reaches through _send
+    assert "_send(svc, model, case" in inspect.getsource(bench._run)
+    assert "_ask_any(svc, model, case" in inspect.getsource(bench._send)
+    src = inspect.getsource(bench._ask_any)
     assert "ask_through_finder" in src
     assert '"finder_tool"' in src
 

@@ -3444,6 +3444,190 @@ def ladder_of(case: dict) -> tuple:
     return lad, lvl
 
 
+# v0.181.290: a model that ran out of usage is not a model that answered wrong.
+# GPT Terra's subscription ran out in the middle of a profile; its backend went
+# into cooldown, every case after that failed at once with "no backend serves
+# model", and eighteen suites were scored 0 in three seconds. An error that says
+# the model (or the judge) cannot be reached for now holds the run on that case
+# and tries it again, instead of scoring it.
+_UNAVAILABLE = ("no backend serves model", "allbackendsfailed", "all backends failed",
+                "budget rule", "stopped by a guardrail", "rate limit", "rate_limit",
+                "ratelimit", "too many requests", "usage limit", "usage_limit",
+                "quota", "resets in", "try again later", "overloaded",
+                "service unavailable", "is paused", "exhaust")
+_UNAVAILABLE_CODE = re.compile(r"\b(429|503|529)\b")
+_WAIT_PART = re.compile(r"(\d+)\s*([dhms])\b")
+WAIT_DEFAULT_S = 300           # no reset time in the error: look again in five minutes
+WAIT_MAX_NAP_S = 1800          # and never sleep longer than half an hour between looks
+
+
+def unavailable(error: str) -> Optional[float]:
+    """Seconds to wait before trying again when `error` says the model or the
+    judge cannot be reached for now (usage ran out, rate limit, the backend in
+    cooldown, a paused budget), or None for an error that is the case's own."""
+    low = str(error or "").lower()
+    if not low or not (any(k in low for k in _UNAVAILABLE) or _UNAVAILABLE_CODE.search(low)):
+        return None
+    m = re.search(r"(?:resets|reset|next slot|retry|try again) in\s+((?:\d+\s*[dhms]\b\s*)+)", low)
+    if m:
+        unit = {"d": 86400, "h": 3600, "m": 60, "s": 1}
+        secs = sum(int(n) * unit[u] for n, u in _WAIT_PART.findall(m.group(1)))
+        return float(min(WAIT_MAX_NAP_S, max(30, secs + 30)))
+    return float(WAIT_DEFAULT_S)
+
+
+def wait_limit_s(svc) -> float:
+    """How long a run holds on a model that cannot be reached: [bench]
+    wait_for_model_hours. 0 ends the run at once, as interrupted."""
+    try:
+        h = float(getattr(svc.config_store.config.bench, "wait_for_model_hours", 6.0))
+    except (AttributeError, TypeError, ValueError):
+        h = 6.0
+    return max(0.0, h) * 3600
+
+
+async def _nap(seconds: float, st: dict) -> float:
+    """Sleep up to `seconds`, waking at once for a stop. Returns the time slept."""
+    t0 = time.monotonic()
+    while not st.get("stop"):
+        left = seconds - (time.monotonic() - t0)
+        if left <= 0:
+            break
+        await asyncio.sleep(min(2.0, left))
+    return time.monotonic() - t0
+
+
+async def _ask_any(svc, model: str, case: dict, rlabel: str) -> tuple:
+    """Send one case the way it is meant to be run; (what came back, what to score)."""
+    ref = case.get("reference") or {}
+    # a case that names a finder_tool is run THROUGH the finder: the search
+    # really happens, the chosen tool is recorded and never executed
+    if ref.get("finder_tool"):
+        got = await ask_through_finder(svc, model, case, label=rlabel)
+        return got, got
+    # ... and one that brings a scripted environment is run against it,
+    # call after call, until it answers (v0.181.241)
+    if ref.get("steps"):
+        got = await ask_through_steps(svc, model, case, label=rlabel)
+    # ... and one with later user turns is a real conversation: each turn
+    # follows the model's own reply (v0.181.283)
+    elif "turns" in ref:
+        got = await ask_through_turns(svc, model, case, label=rlabel)
+    else:
+        got = await ask(svc, model, case, label=rlabel)
+    return got, {**got, "model": model}
+
+
+def _why_unavailable(got: dict, s: dict) -> tuple:
+    """(the error, whether only the judge failed) when this answer cannot count
+    because the model or the judge could not be reached; ("", False) otherwise."""
+    err = str(got.get("error") or "")
+    if err and unavailable(err) is not None:
+        return err, False
+    if not err and s.get("score") is None and "why=unchecked" in str(s.get("code_detail") or ""):
+        judge = str(s.get("error") or "")
+        if judge and unavailable(judge) is not None:
+            return judge, True
+    return "", False
+
+
+async def _send(svc, model: str, case: dict, rlabel: str, st: dict, held: dict) -> tuple:
+    """One case, held while the model or the judge cannot be reached
+    (v0.181.290): (got, score), or (None, why) when the wait has lasted
+    [bench] wait_for_model_hours or the run was stopped. `held` is the
+    current wait, carried from case to case until a case gets through."""
+    limit = wait_limit_s(svc)
+    got, sgot = await _ask_any(svc, model, case, rlabel)
+    s = await score_one(svc, case, sgot)
+    while True:
+        why, judge_only = _why_unavailable(got, s)
+        if not why:
+            st.pop("waiting", None)
+            return got, s
+        if st.get("stop") or held.get("s", 0.0) >= limit:
+            st.pop("waiting", None)
+            return None, why
+        nap = min(unavailable(why) or WAIT_DEFAULT_S, max(1.0, limit - held.get("s", 0.0)))
+        st["waiting"] = {"why": why[:300], "judge": judge_only, "case": case.get("id") or "",
+                         "since": held.setdefault("since", time.time()),
+                         "next_try": time.time() + nap,
+                         "waited_s": round(held.get("s", 0.0)), "limit_s": round(limit)}
+        held["s"] = held.get("s", 0.0) + await _nap(nap, st)
+        if st.get("stop"):
+            st.pop("waiting", None)
+            return None, why
+        if judge_only:
+            # the model answered; only its check waits for the judge
+            s = await score_one(svc, case, sgot)
+        else:
+            got, sgot = await _ask_any(svc, model, case, rlabel)
+            s = await score_one(svc, case, sgot)
+
+
+def failed_rows(db, run_ids: list) -> dict:
+    """run id -> ids of its result rows that are not answers: the call failed,
+    or the judge could not be reached. Sending those cases again is a retry,
+    not a second measurement (v0.181.290)."""
+    out: dict = {}
+    ids = [int(r) for r in run_ids if r]
+    if not ids:
+        return out
+    for row in db.query(
+            f"SELECT id, run_id, error, code_detail FROM bench_results WHERE run_id IN "
+            f"({','.join('?' * len(ids))}) AND error IS NOT NULL AND error != ''", tuple(ids)):
+        detail = str(row["code_detail"] or "")
+        if "why=unchecked" in detail and unavailable(row["error"]) is None:
+            continue                       # nothing to check it with: not a failed call
+        out.setdefault(int(row["run_id"]), []).append(int(row["id"]))
+    return out
+
+
+def clear_failed(svc, run_id: int, rows: list, note: str) -> None:
+    """Take a run's failed cases out and mark it interrupted, so Resume sends
+    exactly those cases again."""
+    db = svc.db
+    for i in range(0, len(rows), 500):
+        part = rows[i:i + 500]
+        db.execute(f"DELETE FROM bench_results WHERE id IN ({','.join('?' * len(part))})",
+                   tuple(part))
+    db.execute("UPDATE bench_runs SET status='interrupted', note=? WHERE id=?",
+               (note[:300], int(run_id)))
+
+
+def retry_check(svc, r: dict) -> str:
+    """Why run row `r` cannot have its failed calls sent again, or ""."""
+    if r["status"] == "running":
+        return f"run {r['id']} is still running"
+    if not any(s["name"] == r["suite"] for s in suites(svc)):
+        return f"the suite {r['suite']!r} is no longer built"
+    if (r["suite_hash"] or "") != suite_hash(svc, r["suite"]):
+        return (f"the {r['suite']} suite has changed since run {r['id']}: the cases it "
+                "answered belong to a different test, so run the suite again instead")
+    return ""
+
+
+def retry_failed(svc, run_id: int) -> dict:
+    """Send again only the cases of a run whose call failed or whose judge could
+    not be reached (v0.181.290); the cases it answered stay. A run on a
+    profile's card is retried from the profile, so the card follows."""
+    r = svc.db.query_one("SELECT * FROM bench_runs WHERE id=?", (int(run_id),))
+    if r is None:
+        return {"state": "refused", "error": f"there is no run {run_id}"}
+    if r["profile_id"]:
+        return {"state": "refused",
+                "error": f"run {run_id} is on profile {r['profile_id']}'s card: use Retry "
+                         "failed calls on that profile"}
+    rows = failed_rows(svc.db, [run_id]).get(int(run_id), [])
+    if not rows:
+        return {"state": "refused", "error": f"run {run_id} has no failed calls"}
+    why = retry_check(svc, r) or _busy(svc, slot_of(svc, r["model"]))
+    if why:
+        return {"state": "refused", "error": why}
+    clear_failed(svc, int(run_id), rows,
+                 f"retrying {len(rows)} failed call(s); the cases it answered stay")
+    return {**resume(svc, int(run_id)), "retried": len(rows)}
+
+
 def resumable(svc, run_id: int) -> tuple:
     """(the run row, "") when an interrupted or stopped run can be picked up
     where it stopped (v0.181.250), or (None, why not)."""
@@ -3587,6 +3771,8 @@ async def _run(svc, suite: str, model: str, label: str, limit: int,
     carry = (reusable_results(svc, suite, model, items)
              if reuse and not use_recall and not use_lessons else {})
     carried_from: set = set()
+    held: dict = {}                # the current wait for a model that cannot be reached
+    gave_up: dict = {}
     for i, case in enumerate(items, start=1):
         if st.get("stop"):
             break
@@ -3641,24 +3827,17 @@ async def _run(svc, suite: str, model: str, label: str, limit: int,
                                  + str(old["code_detail"] or "")).strip()}
             carried_from.add(int(old["run_id"]))
             st["reused"] = st.get("reused", 0) + 1
-        # a case that names a finder_tool is run THROUGH the finder: the search
-        # really happens, the chosen tool is recorded and never executed
-        elif (case.get("reference") or {}).get("finder_tool"):
-            got = await ask_through_finder(svc, model, case, label=rlabel)
-            s = await score_one(svc, case, got)
-        # ... and one that brings a scripted environment is run against it,
-        # call after call, until it answers (v0.181.241)
-        elif (case.get("reference") or {}).get("steps"):
-            got = await ask_through_steps(svc, model, case, label=rlabel)
-            s = await score_one(svc, case, {**got, "model": model})
-        # ... and one with later user turns is a real conversation: each turn
-        # follows the model's own reply (v0.181.283)
-        elif "turns" in (case.get("reference") or {}):
-            got = await ask_through_turns(svc, model, case, label=rlabel)
-            s = await score_one(svc, case, {**got, "model": model})
         else:
-            got = await ask(svc, model, case, label=rlabel)
-            s = await score_one(svc, case, {**got, "model": model})
+            # held while the model or its judge cannot be reached (v0.181.290);
+            # the case is not recorded when the wait ends the run, so Resume
+            # sends it again
+            got, s = await _send(svc, model, case, rlabel, st, held)
+            if got is None:
+                if not st.get("stop"):
+                    gave_up = {"why": str(s or ""), "at": i - 1,
+                               "hours": round(held.get("s", 0.0) / 3600, 1)}
+                break
+            held.clear()
         lad, lvl = ladder_of(case)
         if lad and lad not in closed and s.get("score") is not None:
             streak[lad] = 0 if s["score"] >= 100 else streak.get(lad, 0) + 1
@@ -3745,8 +3924,15 @@ async def _run(svc, suite: str, model: str, label: str, limit: int,
                "WHERE id=?",
                (out["scored"], out["tools"], out["code"], out["answer"], out["score"],
                 out["seconds"], out["prompt_tokens"], out["completion_tokens"],
-                "stopped" if st.get("stop") else "done",
+                "stopped" if st.get("stop") else "interrupted" if gave_up else "done",
                 "; ".join(x for x in (
+                    (f"{model} could not be reached"
+                     + (f" for {gave_up['hours']} h" if gave_up["hours"] else "")
+                     + f" ({gave_up['why'][:200]}): the run stopped waiting after case "
+                     f"{gave_up['at']} of {len(items)}; Resume carries on there"
+                     + (" - or raise Benchmark settings -> wait for a model"
+                        if not gave_up["hours"] else ""))
+                    if gave_up else "",
                     f"{out['reused']} of {len(items)} case(s) unchanged since run(s) "
                     + ", ".join(str(r) for r in sorted(carried_from))
                     + " carried over, not sent again; tokens count only the cases sent"
@@ -3768,6 +3954,9 @@ async def _run(svc, suite: str, model: str, label: str, limit: int,
                     + (f": {st.get('unchecked_why')}" if st.get("unchecked_why")
                        else "")
                     if out["unchecked"] else "") if x), run_id))
+    out["status"] = "stopped" if st.get("stop") else "interrupted" if gave_up else "done"
+    if gave_up:
+        out["gave_up"] = gave_up
     st.update({"state": "done", "finished": time.time(), **out})
     return out
 
@@ -3929,7 +4118,15 @@ def reconcile(db) -> int:
 
 
 def runs(db, limit: int = 30) -> list:
-    return db.query("SELECT * FROM bench_runs ORDER BY id DESC LIMIT ?", (max(1, min(200, limit)),))
+    rows = db.query("SELECT * FROM bench_runs ORDER BY id DESC LIMIT ?", (max(1, min(200, limit)),))
+    try:
+        # v0.181.290: the cases that are failed calls, for Retry failed calls
+        failed = failed_rows(db, [r["id"] for r in rows if r.get("status") != "running"])
+        for r in rows:
+            r["failed_calls"] = len(failed.get(int(r["id"]), []))
+    except Exception:                                             # noqa: BLE001
+        log.exception("could not count the runs' failed calls")
+    return rows
 
 
 def results(db, run_id: int, limit: int = 500) -> list:

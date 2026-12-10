@@ -1,3 +1,30 @@
+## v0.181.290 - a model out of usage is held, not scored 0
+
+GPT Terra's subscription ran out in the middle of its profile. Its backend went into
+cooldown, every case after that failed at once with "no backend serves model", and
+eighteen suites were marked done with a score of 0 in three seconds. The only way back
+was rerunning every suite.
+
+- A run now holds the case when the model or the judge cannot be reached: usage ran out,
+  a rate limit (429), a budget rule, a usage guardrail, or the backend down or in
+  cooldown. It tries the same case again when the error says the limit resets, or
+  every five minutes (never more than half an hour between tries). The live strip says
+  what it is waiting for and when it tries next. When only the judge is out, the
+  model's answer is kept and only the check waits.
+- Benchmark settings -> "wait for a model that cannot be reached for up to N hours"
+  ([bench] wait_for_model_hours, default 6, 0 = stop at once). Past it, the run stops
+  as interrupted, the case it was on is not recorded, and Resume carries on there. A
+  profile stops with it instead of running its other suites into the same wall, and
+  its Resume carries on from that suite.
+- Retry failed calls (N): on a profile in the profile list, and on a run that is not
+  on a card in the runs list. It sends again only the cases whose call failed or whose
+  judge could not be reached; the cases it answered stay, and the card is whole again
+  when it finishes. Refused for a suite rebuilt since the run (its answered cases
+  belong to a different test). For the GPT Terra card already damaged, this button
+  sends the failed calls again.
+
+Tests: tests/test_bench_wait_v290.py (14).
+
 ## v0.181.289 - the OpenRouter list fills on the first start
 
 After the v0.181.288 deploy, Backends -> OpenRouter was empty. The list is filled by the

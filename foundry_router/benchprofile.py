@@ -449,7 +449,75 @@ def missing(svc, pid: int) -> list:
     return out
 
 
-def resume(svc, pid: int) -> dict:
+def retry_failed(svc, pid: int) -> dict:
+    """Send again only the cases of this profile's runs whose call failed or
+    whose judge could not be reached (v0.181.290): a model that ran out of
+    usage halfway through a profile left suites scored 0 for calls it never
+    answered. The cases each run answered stay; the runs carry on through
+    Resume, so the card is whole again when they finish."""
+    from . import bench
+    db = svc.db
+    p = db.query_one("SELECT * FROM bench_profiles WHERE id=?", (int(pid),))
+    if p is None:
+        return {"state": "refused", "error": f"there is no profile {pid}"}
+    if p["status"] == "running":
+        return {"state": "refused", "error": f"profile {pid} is running"}
+    runs = db.query("SELECT * FROM bench_runs WHERE profile_id=? AND replaced_by IS NULL "
+                    "ORDER BY id", (int(pid),))
+    rows = bench.failed_rows(db, [r["id"] for r in runs])
+    if not rows:
+        return {"state": "refused", "error": f"profile {pid} has no failed calls"}
+    busy = bench._busy(svc, bench.slot_of(svc, p["model"]))
+    if busy:
+        return {"state": "refused", "error": busy + "; retry it after"}
+    todo: dict = {}
+    skipped: list = []
+    for r in runs:
+        if int(r["id"]) not in rows:
+            continue
+        why = bench.retry_check(svc, r)
+        if not why and r["suite"] in todo:
+            why = (f"another pass of {r['suite']} is retried first; retry again after it")
+        if why:
+            skipped.append({"run_id": int(r["id"]), "suite": r["suite"], "why": why})
+        else:
+            todo[r["suite"]] = r
+    if not todo:
+        return {"state": "refused", "skipped": skipped,
+                "error": "; ".join(x["why"] for x in skipped)}
+    n = 0
+    for suite, r in todo.items():
+        mine = rows[int(r["id"])]
+        n += len(mine)
+        bench.clear_failed(svc, int(r["id"]), mine,
+                           f"retrying {len(mine)} failed call(s); the cases it answered stay")
+        # off the card while it runs, as any cut-off run is; it goes back on
+        # when it finishes
+        db.execute("UPDATE bench_runs SET profile_id=NULL WHERE id=?", (int(r["id"]),))
+    db.execute("UPDATE bench_profiles SET status='interrupted', note=? WHERE id=?",
+               (f"retrying {n} failed call(s) in {', '.join(todo)}", int(pid)))
+    out = resume(svc, int(pid), prefer={s: int(r["id"]) for s, r in todo.items()})
+    return {**out, "retried": n, "retried_suites": list(todo), "skipped": skipped}
+
+
+def failed_calls(db, profile_ids: list) -> dict:
+    """profile id -> how many of its cards' cases are failed calls (v0.181.290)."""
+    from . import bench
+    ids = [int(i) for i in profile_ids if i]
+    if not ids:
+        return {}
+    runs = db.query(f"SELECT id, profile_id FROM bench_runs WHERE replaced_by IS NULL AND "
+                    f"profile_id IN ({','.join('?' * len(ids))})", tuple(ids))
+    failed = bench.failed_rows(db, [r["id"] for r in runs])
+    out: dict = {}
+    for r in runs:
+        k = len(failed.get(int(r["id"]), []))
+        if k:
+            out[int(r["profile_id"])] = out.get(int(r["profile_id"]), 0) + k
+    return out
+
+
+def resume(svc, pid: int, prefer: Optional[dict] = None) -> dict:
     """Carry on a profile a restart or a stop cut off (v0.181.250): the suites
     it finished stay on the card, the suite it was in carries on at the case it
     stopped (when that suite has not changed since), and the suites it never
@@ -489,6 +557,10 @@ def resume(svc, pid: int) -> dict:
                          (s, p["model"], tag, p["ts"] or ""))
         if r and bench.resumable(svc, r["id"])[0] is not None:
             carry[s] = int(r["id"])
+    # the runs Retry failed calls took the failed cases out of (v0.181.290)
+    for s, rid in (prefer or {}).items():
+        if s in todo and bench.resumable(svc, rid)[0] is not None:
+            carry[s] = int(rid)
     st, lk = _slot(key), _slot_lock(key)
     if not lk.acquire(blocking=False):
         return {"state": "refused", "error": "a benchmark is running; resume it after"}
@@ -529,6 +601,7 @@ async def _run(svc, pid: int, model: str, names: list, label: str,
     db = svc.db
     done = 0
     halted = False
+    cut: dict = {}
     carry = dict(resume_runs or {})
     for rep in range(1, reps + 1):
         for suite in names:
@@ -559,6 +632,14 @@ async def _run(svc, pid: int, model: str, names: list, label: str,
                     # what was there before; a later pass sits beside this one
                     replace_runs(db, pid, suite, out["run_id"], before=out["run_id"])
             else:
+                if out.get("gave_up"):
+                    # v0.181.290: the model could not be reached for longer than
+                    # the run waits. Nothing after it runs - every suite would
+                    # fail the same way - and the cut run stays off the card
+                    # until Resume carries it on
+                    halted = True
+                    cut = out
+                    break
                 db.execute("UPDATE bench_runs SET profile_id=? WHERE id=?",
                            (pid, out["run_id"]))
             done += 1
@@ -577,9 +658,14 @@ async def _run(svc, pid: int, model: str, names: list, label: str,
         db.execute("UPDATE bench_profiles SET score=?, note=? WHERE id=?",
                    (card.get("composite"), (card.get("note") or "")[:600], pid))
     else:
+        why = ""
+        if cut:
+            r = db.query_one("SELECT note FROM bench_runs WHERE id=?", (cut["run_id"],))
+            why = f"{cut['suite']}: " + str((r or {}).get("note") or "").split("; ")[0]
         db.execute("UPDATE bench_profiles SET status=?, score=?, note=? WHERE id=?",
-                   ("stopped" if st.get("stop") else "done",
-                    card.get("composite"), (card.get("note") or "")[:600], pid))
+                   ("stopped" if st.get("stop") else "interrupted" if cut else "done",
+                    card.get("composite"),
+                    (why or card.get("note") or "")[:600], pid))
     st.update({"state": "done", "finished": time.time(),
                    "composite": card.get("composite")})
     return card
@@ -1021,5 +1107,12 @@ def fold(svc, source: int, into: int) -> dict:
 
 
 def profiles(db, limit: int = 40) -> list:
-    return db.query("SELECT * FROM bench_profiles ORDER BY id DESC LIMIT ?",
+    rows = db.query("SELECT * FROM bench_profiles ORDER BY id DESC LIMIT ?",
                     (int(limit),))
+    try:
+        failed = failed_calls(db, [r["id"] for r in rows])
+        for r in rows:
+            r["failed_calls"] = failed.get(int(r["id"]), 0)
+    except Exception:                                             # noqa: BLE001
+        log.exception("could not count the profiles' failed calls")
+    return rows

@@ -3210,6 +3210,13 @@ async def bench_run(request: Request):
     if body.get("stop"):
         # {stop, slot}: that backend's run; no slot stops every run
         return {"ok": True, "run": bench.stop(body.get("slot"))}
+    if body.get("retry_failed"):
+        # v0.181.290: send again only the cases whose call failed
+        out = await asyncio.to_thread(bench.retry_failed, svc,
+                                      int(body.get("retry_failed") or 0))
+        if out.get("state") == "refused":
+            return JSONResponse({"error": out.get("error")}, status_code=409)
+        return {"ok": True, "run": out}
     if body.get("resume"):
         # v0.181.250: an interrupted or stopped run carries on where it stopped
         out = await asyncio.to_thread(bench.resume, svc, int(body.get("resume") or 0))
@@ -3279,6 +3286,7 @@ async def bench_profiles(request: Request, limit: int = 40):
             "parallel_runs": bool(getattr(cfg, "parallel_runs", True)),
             "run_groups": dict(getattr(cfg, "run_groups", {}) or {}),
             "reuse_unchanged_cases": bool(getattr(cfg, "reuse_unchanged_cases", True)),
+            "wait_for_model_hours": float(getattr(cfg, "wait_for_model_hours", 6.0)),
             "backends": backends,
             "suites": benchprofile.runnable_suites(svc),
             "weights": dict(getattr(svc.config_store.config.bench,
@@ -3354,6 +3362,19 @@ async def bench_profile_resume(request: Request):
     svc = _svc(request)
     b = await request.json()
     out = await asyncio.to_thread(benchprofile.resume, svc, int(b.get("id") or 0))
+    if out.get("state") == "refused":
+        return JSONResponse({"error": out.get("error")}, status_code=409)
+    return {"ok": True, **out}
+
+
+@router.post("/admin/api/bench/profile/retry")
+async def bench_profile_retry(request: Request):
+    """Send again only the cases of a profile whose call failed or whose judge
+    could not be reached: {id} (v0.181.290). The answered cases stay."""
+    from .. import benchprofile
+    svc = _svc(request)
+    b = await request.json()
+    out = await asyncio.to_thread(benchprofile.retry_failed, svc, int(b.get("id") or 0))
     if out.get("state") == "refused":
         return JSONResponse({"error": out.get("error")}, status_code=409)
     return {"ok": True, **out}
@@ -3494,7 +3515,7 @@ async def set_bench(request: Request):
     body = await request.json()
     allowed = {"suite_weights", "ladder_thresholds", "local_ladders", "ladder_families",
                "judge_model", "judge_refusals", "parallel_runs", "run_groups",
-               "reuse_unchanged_cases"}
+               "reuse_unchanged_cases", "wait_for_model_hours"}
     updates = {k: v for k, v in body.items() if k in allowed}
     try:
         BenchConfig(**{**svc.config_store.config.bench.model_dump(), **updates})

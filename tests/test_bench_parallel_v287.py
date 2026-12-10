@@ -337,7 +337,7 @@ def test_the_routes_and_the_page():
     assert {"/admin/api/bench/profile/update-all",
             "/admin/api/bench/profile/queue/clear"} <= paths
     src = Path(routes.__file__).read_text(encoding="utf-8")
-    assert '"parallel_runs", "run_groups",\n               "reuse_unchanged_cases"}' in src
+    assert '"parallel_runs", "run_groups",\n               "reuse_unchanged_cases"' in src
     assert 'if out.get("busy"):' in src and "status_code=409" in src
     page = (Path(foundry_router.__file__).parent / "ui" / "static" / "index.html"
             ).read_text(encoding="utf-8")
@@ -345,7 +345,7 @@ def test_the_routes_and_the_page():
     assert "d.lanes" in live and ".bl-stop" in live and "slot: x.dataset.slot" in live
     assert 'api("bench/profile/queue/clear"' in live
     rs = page[page.index("function pfRunSettings("):page.index("async function pfRender(")]
-    for k in ("parallel_runs:", "reuse_unchanged_cases:", "run_groups}", 'api("bench/profile/update-all"'):
+    for k in ("parallel_runs:", "reuse_unchanged_cases:", "run_groups,", 'api("bench/profile/update-all"'):
         assert k in rs, k
     wire = page[page.index("function pfWireCards("):page.index("function pfCompare(")]
     assert "suites, reuse: true}" in wire

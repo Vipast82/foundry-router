@@ -1188,6 +1188,12 @@ class BenchConfig(BaseModel):
     # when the case, its suite, the scorer and the judge are unchanged since
     # this model answered it. A rerun always sends every case.
     reuse_unchanged_cases: bool = True
+    # v0.181.290: a model (or the judge) that cannot be reached - its usage ran
+    # out, a rate limit, its backend in cooldown - holds the run on that case
+    # for up to this many hours, trying again as the limit resets, instead of
+    # scoring every case after it 0. Past it the run stops as interrupted and
+    # Resume carries on. 0: stop at once.
+    wait_for_model_hours: float = Field(default=6.0, ge=0, le=168)
 
     @field_validator("judge_model")
     @classmethod
