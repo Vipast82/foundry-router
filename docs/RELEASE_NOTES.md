@@ -1,3 +1,54 @@
+## v0.181.288 - OpenRouter as a backend, and its whole model list with prices
+
+OpenRouter could already be added as "any OpenAI-compatible server", and then every one of
+its ~475 models would have landed in every model picker. Its prices reached Foundry only
+through the daily poll that fills the registry, with no way to browse them.
+
+- **OpenRouter backend.** A new kind in Backends -> Pool and in the setup wizard:
+  "OpenRouter (one key, hundreds of models)", flavor `openrouter`, address
+  https://openrouter.ai/api/v1, key `${OPENROUTER_API_KEY}` from provider keys. It serves
+  only the models picked for it (its `models` list) that OpenRouter still lists, in the
+  order picked. With nothing picked it serves nothing. An OpenAI-compatible backend at
+  openrouter.ai with no flavor named is treated the same way. Its models are paid models
+  like any API key's: spend is priced from the registry rates the daily poll keeps
+  current, and it counts toward the daily and weekly caps. Free models cost 0. The
+  backend's Test button checks the key (OpenRouter lists its models to anyone, so a
+  listing proves nothing).
+- **Backends -> OpenRouter**, a new page:
+  - OpenRouter's whole list, kept in the router's database (`openrouter_models`) by the
+    same daily poll, or by **Update the list now**.
+  - Tabs: Free, Paid, All, Picked, and New or repriced since the last update.
+  - Filters: search, tools, pictures, reasoning, open weights, minimum context, and a
+    maximum output price.
+  - Sort: cheapest (a 3-to-1 blend of in and out), smartest, best at code (the
+    Artificial Analysis indexes OpenRouter publishes), newest, longest context.
+  - Each row shows the input, output and cached-input price per million tokens, the
+    long-prompt price where there is one, context, maximum output, what the model can do,
+    and the date it was added. Badges: new, cheaper or dearer than before (the old price
+    on hover), leaving on a date, gone.
+  - A tick serves a model through the backend; unticking stops it.
+  - The Free tab shows OpenRouter's limits on the `:free` variants: 20 requests a minute,
+    and 50 a day, or 1000 a day once the account has bought 10 credits.
+  - Only chat-usable models are listed. The 92 `:batch` variants take only OpenRouter's
+    batch API, and the audio and image generators answer in other media; picked ones
+    still show under Picked.
+  - With no OpenRouter backend yet, the page takes the key (password field; stored as a
+    provider key, never shown again) and adds the backend with **Add OpenRouter**.
+  - With a backend, an account strip shows what OpenRouter reports for the key: spent
+    today, this week, this month, the key's limit left, and free requests left today.
+    The key and its label are never sent to the page.
+  - Routes: GET /admin/api/openrouter/catalog, POST .../refresh, GET .../account,
+    POST .../pick {backend, add, remove}, POST .../backend {name}.
+
+Live check of OpenRouter's list on 2026-12-09: 475 models, 383 usable for chat, 15 of them
+free and 359 paid.
+
+Tests: tests/test_openrouter_v288.py (10: recognising the backend, serving only the picks
+through the pool's own discovery, the facts per model, batch-only models, new / repriced /
+gone with the partial-list guard, adding the backend and picking through the real config
+store with the key kept as a reference, the account strip without the key or label, the
+daily poll filling the catalog, the routes and the page).
+
 ## v0.181.287 - benchmarks on different backends at once, carried-over cases, Update everything
 
 The benchmark ran one thing at a time for the whole router. That rule exists because the

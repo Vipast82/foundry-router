@@ -63,6 +63,11 @@ async def poll_openrouter(db: Database, registry: ModelRegistry,
                      str(e))
         return 0
 
+    try:
+        from ..openrouter import store
+        store(db, items)
+    except Exception:
+        log.exception("OpenRouter catalog store failed")
     count = 0
     for m in items:
         try:

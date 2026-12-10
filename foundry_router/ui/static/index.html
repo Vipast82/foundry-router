@@ -45,6 +45,9 @@ table.pf-grid td.cell { color: #111; font-weight: 600; border-radius: 3px; }
 .rc-model { font: 600 20px/1.2 var(--num-font); word-break: break-all; }
 .rc-meta { color: var(--dim); font-size: 12px; margin-top: 4px; display: flex; flex-wrap: wrap; gap: 4px 14px; }
 .rc-whole { color: var(--ok); font-weight: 600; }
+.or-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.or-table .pill { font-size: 11px; }
+.or-gone { opacity: .55; }
 .bl-lane + .bl-lane { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
 .bl-lane-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
 .bl-queue { margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--line); font-size: 13px;
@@ -1743,6 +1746,8 @@ const BE_KINDS = [
    note: "A vLLM server. The address usually ends in /v1."},
   {id: "unsloth", label: "Unsloth", type: "openai-compatible", flavor: "unsloth", url: "http://server:8000/v1",
    note: "An Unsloth server."},
+  {id: "openrouter", label: "OpenRouter (one key, hundreds of models)", type: "openai-compatible", flavor: "openrouter", url: "https://openrouter.ai/api/v1",
+   note: "OpenRouter with an API key (OPENROUTER_API_KEY). It serves only the models you pick on Backends -> OpenRouter, where every model's price is listed."},
   {id: "openai", label: "OpenAI-compatible API (any other server)", type: "openai-compatible", flavor: "openai", url: "https://api.example.com/v1",
    note: "Any other server or service that speaks the OpenAI API."},
   {id: "cliproxyapi", label: "CLIProxyAPI (ChatGPT, Claude Code or Gemini sign-in)", type: "openai-compatible", flavor: "cliproxyapi", url: "http://server:8317/v1",
@@ -2343,6 +2348,7 @@ const TABS = {
   "Pool":           tabBackends,
   "Model Registry": tabModels,
   "Host Admin":     tabHostAdmin,
+  "OpenRouter":     tabOpenRouter,
   "Personas":       tabPersonas,
   "Guardrails":     tabGuardrails,
   "Routes":         tabRoutes,
@@ -2372,7 +2378,7 @@ const TABS = {
 const GROUPS = [
   ["Overview",    ["Overview"]],
   ["Monitor",     ["Live", "Active Use", "Performance", "Cost", "Scoreboard", "Compare", "Work", "Alerts & digest"]],
-  ["Backends",    ["Pool", "Model Registry", "Host Admin"]],
+  ["Backends",    ["Pool", "OpenRouter", "Model Registry", "Host Admin"]],
   ["Routing",     ["Personas", "Guardrails", "Routes"]],
   // its own page (operator sign-in, drafts, deploy): the group button opens it
   ["Automation",  []],
@@ -7427,7 +7433,7 @@ window.showKiloConfig = async () => {
 window.validatePersona = async name => {
   const p = (window._personas || {})[name] || {};
   const b = (window._backends || []).find(x => x.name === p.backend);
-  const paid = p.kind === "media" || (b && (b.subscription || b.flavor === "openai"));
+  const paid = p.kind === "media" || (b && (b.subscription || b.flavor === "openai" || b.flavor === "openrouter"));
   if (paid && !confirm(`Validate ${name}? This sends about 5 real requests${p.kind === "media" ? " (one image job)" : ""} to ${p.backend || "its backend"}, which uses subscription quota.`)) return;
   const out = $("#pv-result");
   out.innerHTML = `<div class="card"><b>Validating ${esc(name)}…</b> <span class="hint">real requests through Foundry's own route; frontier models can take a minute</span></div>`;
@@ -9127,7 +9133,165 @@ async function tabMCP() {
 // flavors (llama.cpp / Unsloth / vLLM / OpenAI) get read-only diagnostics.
 const _FLAVOR_LABEL = {ollama: "Ollama", llamacpp: "llama.cpp", meridian: "Meridian",
                        unsloth: "Unsloth", vllm: "vLLM", openai: "OpenAI",
-                       cliproxyapi: "CLIProxyAPI"};
+                       cliproxyapi: "CLIProxyAPI", openrouter: "OpenRouter"};
+/* ---------------------------------------------------------- openrouter -- */
+// v0.181.288: OpenRouter's whole list, free and paid, with prices per million
+// tokens, filtered and sorted here, and the models its backend serves picked
+// from it. The list is OpenRouter's public catalog, refreshed with the daily
+// price poll or with Update the list now.
+const OR = {view: "free", q: "", tools: false, vision: false, reasoning: false, open: false,
+            ctx: 0, maxOut: "", sort: "cheap", data: null, account: null};
+const orMoney = v => v == null ? "varies" : v === 0 ? "free" : v < 0.1 ? "$" + (+v).toFixed(3) : v < 10 ? "$" + (+v).toFixed(2) : "$" + (+v).toFixed(1);
+const orBlend = r => r.in == null || r.out == null ? null : (3 * r.in + r.out) / 4;
+const orCtx = n => !n ? "—" : n >= 1e6 ? (n / 1e6).toFixed(n % 1e6 ? 1 : 0) + "M" : Math.round(n / 1024) + "k";
+const orDate = t => t ? new Date(t * 1000).toISOString().slice(0, 10) : "";
+
+function orRows() {
+  const d = OR.data || {}, be = (d.backends || [])[0], picked = new Set(be ? be.picked : []);
+  const q = OR.q.trim().toLowerCase();
+  let rows = (d.models || []).filter(r => !r.gone_at || picked.has(r.id));
+  rows = rows.filter(r => OR.view === "free" ? r.free : OR.view === "paid" ? !r.free && r.in != null
+    : OR.view === "picked" ? picked.has(r.id) : OR.view === "new" ? r.new || r.price_changed_at : true);
+  if (OR.view !== "picked") rows = rows.filter(r => r.chat);
+  if (q) rows = rows.filter(r => (r.id + " " + r.name + " " + r.description).toLowerCase().includes(q));
+  if (OR.tools) rows = rows.filter(r => r.tools);
+  if (OR.vision) rows = rows.filter(r => r.vision);
+  if (OR.reasoning) rows = rows.filter(r => r.reasoning);
+  if (OR.open) rows = rows.filter(r => r.open_weight);
+  if (OR.ctx) rows = rows.filter(r => (r.context || 0) >= OR.ctx);
+  if (OR.maxOut !== "") rows = rows.filter(r => r.out != null && r.out <= +OR.maxOut);
+  const by = {cheap: r => orBlend(r) ?? 1e9, newest: r => -(r.created || 0),
+              smart: r => -(r.intelligence ?? -1), coding: r => -(r.coding ?? -1),
+              context: r => -(r.context || 0), name: r => 0}[OR.sort];
+  rows.sort((x, y) => (by(x) - by(y)) || x.name.localeCompare(y.name));
+  return {rows, picked, be};
+}
+
+function orTable() {
+  const {rows, picked, be} = orRows();
+  const chip = (on, t, tip) => on ? `<span class="pill" title="${tip}">${t}</span>` : "";
+  const idx = v => v == null ? '<span class="pf-dim">—</span>' : `<b>${v}</b>`;
+  const body = rows.slice(0, 600).map(r => {
+    const was = r.price_changed_at && r.prev_out != null
+      ? ` <span class="pill ${r.out < r.prev_out ? "ok" : "warn"}" title="was ${orMoney(r.prev_in)} in / ${orMoney(r.prev_out)} out, changed ${esc((r.price_changed_at || "").slice(0, 10))}">${r.out < r.prev_out ? "cheaper" : "dearer"}</span>` : "";
+    return `<tr class="${r.gone_at ? "or-gone" : ""}">
+      <td>${be ? `<input type="checkbox" class="or-pick" value="${esc(r.id)}" ${picked.has(r.id) ? "checked" : ""} aria-label="serve ${esc(r.id)} through ${esc(be.name)}">` : ""}</td>
+      <td><b>${esc(r.name)}</b>${r.free ? ' <span class="pill ok">free</span>' : ""}${r.new ? ' <span class="pill info">new</span>' : ""}${was}${
+        r.gone_at ? ' <span class="pill bad" title="OpenRouter no longer lists it">gone</span>' : ""}${
+        r.expires ? ` <span class="pill warn" title="OpenRouter retires it on this date">leaves ${esc(String(r.expires).slice(0, 10))}</span>` : ""}
+        <div class="mono hint" style="margin:0">${esc(r.id)}${r.alias_of ? ` → ${esc(r.alias_of)}` : ""}</div></td>
+      <td class="nw num">${orMoney(r.in)}</td><td class="nw num">${orMoney(r.out)}${r.long ? `<div class="hint" style="margin:0" title="Prompts above ${r.long.above.toLocaleString()} tokens">${orMoney(r.long.in)} / ${orMoney(r.long.out)} past ${orCtx(r.long.above)}</div>` : ""}</td>
+      <td class="nw num">${r.cache_read == null ? '<span class="pf-dim">—</span>' : orMoney(r.cache_read)}</td>
+      <td class="nw num">${orCtx(r.context)}</td><td class="nw num">${orCtx(r.max_out)}</td>
+      <td>${chip(r.tools, "tools", "Takes tool definitions: can call Foundry's tools")}${chip(r.vision, "vision", "Takes pictures")}${
+        chip(r.reasoning, "reasoning", "Thinks before answering; reasoning tokens bill as output")}${chip(r.structured, "json", "Structured output")}${
+        chip(r.open_weight, "open", "Open weights: could also run on your own hardware")}</td>
+      <td class="nw num" title="Artificial Analysis indexes, as OpenRouter publishes them">${idx(r.intelligence)} · ${idx(r.coding)} · ${idx(r.agentic)}</td>
+      <td class="nw hint">${orDate(r.created)}</td></tr>`;
+  }).join("");
+  return `<p class="hint" style="margin:6px 0">${rows.length} model(s)${rows.length > 600 ? ", the first 600 shown" : ""}.
+      Prices are US dollars per million tokens, in and out; ≈ is a 3-to-1 blend of the two, what a typical chat costs.</p>
+    <div style="overflow-x:auto"><table class="or-table"><tr><th>${be ? "use" : ""}</th><th>model</th><th>in</th><th>out</th>
+      <th title="Price of prompt tokens read back from OpenRouter's cache">cached in</th><th>context</th><th>max out</th><th>can</th>
+      <th title="Artificial Analysis: intelligence · coding · agentic">smart · code · agent</th><th>added</th></tr>${body}</table></div>`;
+}
+
+function orAccount() {
+  const a = OR.account;
+  if (!a) return '<span class="hint">reading the account...</span>';
+  if (!a.ok) return `<span class="pill ${/no OpenRouter backend/.test(a.error) ? "" : "bad"}">${esc(a.error)}</span>`;
+  const f = a.free_model_daily_requests || {};
+  const st = (k, v, tip) => `<div title="${esc(tip || "")}"><div class="k">${k}</div><div class="v">${v}</div></div>`;
+  const usd = v => v == null ? "—" : "$" + (+v).toFixed(2);
+  return `<div class="bl-stats" style="margin:0">
+    ${st("Spent today", usd(a.usage_daily), "OpenRouter's own count, in credits (dollars)")}
+    ${st("This week", usd(a.usage_weekly), "Since Monday, UTC")}
+    ${st("This month", usd(a.usage_monthly))}
+    ${st("Key limit left", a.limit == null ? "no limit" : usd(a.limit_remaining), "The spend limit set on this key at OpenRouter")}
+    ${f.limit != null ? st("Free requests left today", `${f.remaining ?? "—"} of ${f.limit}`, "Requests to :free variants") : ""}
+    ${a.is_free_tier ? st("Account", "free tier", "No credits bought yet: 50 free requests a day") : ""}</div>`;
+}
+
+async function tabOpenRouter() {
+  const el = $("#main");
+  if (!OR.data) el.innerHTML = '<div class="card"><p class="hint">Reading OpenRouter\'s list...</p></div>';
+  OR.data = await api("openrouter/catalog");
+  const d = OR.data, be = (d.backends || [])[0], c = d.counts || {}, lu = d.last_update || {};
+  const views = [["free", `Free (${c.free || 0})`], ["paid", `Paid (${c.paid || 0})`], ["all", "All"],
+                 ["picked", `Picked (${be ? be.picked.length : 0})`], ["new", "New or repriced"]];
+  el.innerHTML = `
+    <h2>OpenRouter</h2>
+    <div class="card">
+      ${be ?`<p class="hint" style="margin:0 0 8px">Backend <b>${esc(be.name)}</b>${be.enabled === false ? ' <span class="pill">parked</span>' : ""}:
+          serving ${be.serving.length} of ${be.picked.length} picked model(s)${be.picked.length ? "" : ". Tick models below to serve them"}.
+          They show in every model picker like any other backend's, and their spend counts toward the daily and weekly caps.</p>
+        <div id="or-account">${orAccount()}</div>`
+      : `<p>No OpenRouter backend yet. Paste your OpenRouter API key (it is kept with the other provider keys as
+          <code>${esc(d.key_name)}</code> and never shown again) and add it. Nothing is served until you pick models below.</p>
+        <div class="row tight"><input type="password" id="or-key" autocomplete="off" style="width:340px" placeholder="sk-or-... (leave empty if already set)">
+          <button class="act primary" id="or-add">Add OpenRouter</button><span class="hint" id="or-add-msg" style="margin:0"></span></div>`}
+      <div class="row tight" style="margin-top:10px"><button class="act" id="or-refresh">Update the list now</button>
+        <span class="hint" style="margin:0">${d.updated_at ? `updated ${esc(String(d.updated_at).slice(0, 16).replace("T", " "))} UTC, ${c.total} models` : "never fetched yet"}${
+          lu.at ? `; last update: ${lu.new || 0} new, ${lu.repriced || 0} repriced, ${lu.gone || 0} gone` : ""}.
+          It also updates by itself once a day.</span></div></div>
+    <div class="card">
+      <div class="row tight" role="tablist" style="gap:6px">${views.map(([k, t]) =>
+        `<button class="act ${OR.view === k ? "primary" : ""} or-view" data-v="${k}" role="tab" aria-selected="${OR.view === k}">${t}</button>`).join("")}</div>
+      ${OR.view === "free" ? `<p class="hint" style="margin:6px 0 0">${esc(d.free_limits)}</p>` : ""}
+      <div class="row tight" style="margin-top:8px;gap:10px;flex-wrap:wrap">
+        <input id="or-q" placeholder="search name, maker or description" value="${esc(OR.q)}" style="width:240px">
+        ${[["tools", "tools"], ["vision", "pictures"], ["reasoning", "reasoning"], ["open", "open weights"]].map(([k, t]) =>
+          `<label class="nw"><input type="checkbox" class="or-f" data-k="${k}" ${OR[k] ? "checked" : ""}> ${t}</label>`).join("")}
+        <label class="nw">context at least <select id="or-ctx">${[[0, "any"], [32768, "32k"], [131072, "128k"], [262144, "256k"], [1000000, "1M"]]
+          .map(([v, t]) => `<option value="${v}" ${OR.ctx == v ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+        <label class="nw">out at most <select id="or-max">${[["", "any"], ["0.5", "$0.50"], ["2", "$2"], ["5", "$5"], ["15", "$15"]]
+          .map(([v, t]) => `<option value="${v}" ${OR.maxOut === v ? "selected" : ""}>${t}</option>`).join("")}</select> /1M</label>
+        <label class="nw">sort <select id="or-sort">${[["cheap", "cheapest"], ["smart", "smartest"], ["coding", "best at code"], ["newest", "newest"],
+          ["context", "longest context"], ["name", "name"]].map(([v, t]) => `<option value="${v}" ${OR.sort === v ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+      </div>
+      <div id="or-list">${orTable()}</div></div>`;
+  const redraw = () => { $("#or-list").innerHTML = orTable(); orWirePicks(); };
+  document.querySelectorAll(".or-view").forEach(b => b.onclick = () => { OR.view = b.dataset.v; tabOpenRouter(); });
+  $("#or-q").oninput = e => { OR.q = e.target.value; redraw(); };
+  document.querySelectorAll(".or-f").forEach(x => x.onchange = () => { OR[x.dataset.k] = x.checked; redraw(); });
+  $("#or-ctx").onchange = e => { OR.ctx = +e.target.value; redraw(); };
+  $("#or-max").onchange = e => { OR.maxOut = e.target.value; redraw(); };
+  $("#or-sort").onchange = e => { OR.sort = e.target.value; redraw(); };
+  $("#or-refresh").onclick = async e => {
+    e.target.disabled = true;
+    try {
+      const out = await api("openrouter/refresh", {method: "POST", body: {}});
+      toast(out.ok ? `${out.models} models: ${out.new.length} new, ${out.repriced.length} repriced, ${out.gone.length} gone` : out.error, !out.ok);
+      tabOpenRouter();
+    } catch (x) { toast(x.message, true); e.target.disabled = false; }
+  };
+  if ($("#or-add")) $("#or-add").onclick = async () => {
+    try {
+      const key = $("#or-key").value.trim();
+      if (key) await api(`provider-keys/${d.key_name}`, {method: "PUT", body: {value: key}});
+      $("#or-key").value = "";
+      await api("openrouter/backend", {method: "POST", body: {}});
+      toast("OpenRouter added: tick the models it should serve");
+      OR.account = null; tabOpenRouter();
+    } catch (x) { $("#or-add-msg").textContent = x.message; }
+  };
+  orWirePicks();
+  if (be) api("openrouter/account").then(a => { OR.account = a; if ($("#or-account")) $("#or-account").innerHTML = orAccount(); })
+    .catch(x => { OR.account = {ok: false, error: x.message}; });
+}
+
+function orWirePicks() {
+  const be = ((OR.data || {}).backends || [])[0];
+  document.querySelectorAll(".or-pick").forEach(x => x.onchange = async () => {
+    try {
+      const out = await api("openrouter/pick", {method: "POST", body: {backend: be.name,
+        add: x.checked ? [x.value] : [], remove: x.checked ? [] : [x.value]}});
+      be.picked = out.picked;
+      toast(`${x.checked ? "serving" : "no longer serving"} ${x.value}`);
+    } catch (e) { toast(e.message, true); x.checked = !x.checked; }
+  });
+}
+
 async function tabHostAdmin() {
   clearInterval(window._ollamaPoll);
   const d = await api("host/backends");

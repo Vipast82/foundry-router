@@ -21,6 +21,7 @@ import httpx
 from ..config import BackendConfig, BackendPoolConfig
 from ..db import Database
 from ..errors import describe_exception
+from ..openrouter import is_openrouter, visible as openrouter_visible
 from .base import AllBackendsFailed, BackendPool
 from .protocols import BaseProtocol, ChatResult, ProtocolError, make_protocol
 
@@ -299,7 +300,10 @@ class InternalPool(BackendPool):
                 s.models = list(s.config.models)
             return changed
 
-        if not models and s.config.models:
+        if is_openrouter(s.config):
+            # OpenRouter lists every model it sells: serve the picked ones it still lists
+            models = openrouter_visible(s.config, models)
+        elif not models and s.config.models:
             models = list(s.config.models)
         s.listing_ok = True
         if s.failing_live:

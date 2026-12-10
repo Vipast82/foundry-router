@@ -4162,6 +4162,19 @@ async def test_backend(request: Request):
     if state is None:
         return JSONResponse({"error": f"no backend named {name!r}"}, status_code=404)
     t0 = time.monotonic()
+    from .. import openrouter
+    if openrouter.is_openrouter(getattr(state, "config", None)):
+        # OpenRouter lists its models to anyone: the key is what needs testing
+        acct = await openrouter.account(svc, name)
+        try:
+            listed = await asyncio.wait_for(state.protocol.list_models(), timeout=15)
+        except Exception:                                          # noqa: BLE001
+            listed = []
+        models = openrouter.visible(getattr(state, "config", None), listed)
+        return {"ok": bool(acct.get("ok")), "models": len(models), "sample": models[:8],
+                "latency_ms": int((time.monotonic() - t0) * 1000),
+                "error": "" if acct.get("ok") else acct.get("error", ""),
+                "note": "" if models else "no models picked yet: Backends -> OpenRouter"}
     try:
         models = await asyncio.wait_for(state.protocol.list_models(), timeout=15)
         return {"ok": True, "models": len(models), "sample": models[:8],
@@ -4816,3 +4829,50 @@ async def host_diag(request: Request, backend: str):
         return {"ok": True, "report": await svc.openai_admin.diagnostics(backend)}
     except Exception as e:
         return {"ok": False, "error": describe_exception(e)}
+
+
+# --------------------------------------------------------------------------- #
+# OpenRouter (v0.181.288): its catalog, the account, the models its backend   #
+# serves.                                                                     #
+# --------------------------------------------------------------------------- #
+
+@router.get("/admin/api/openrouter/catalog")
+async def openrouter_catalog(request: Request):
+    from .. import openrouter
+    return openrouter.catalog(_svc(request))
+
+
+@router.post("/admin/api/openrouter/refresh")
+async def openrouter_refresh(request: Request):
+    from .. import openrouter
+    return await openrouter.refresh(_svc(request))
+
+
+@router.get("/admin/api/openrouter/account")
+async def openrouter_account(request: Request, backend: str = ""):
+    from .. import openrouter
+    return await openrouter.account(_svc(request), backend)
+
+
+@router.post("/admin/api/openrouter/pick")
+async def openrouter_pick(request: Request):
+    """{backend, add: [model ids], remove: [model ids]}"""
+    from .. import openrouter
+    b = await request.json()
+    try:
+        return await openrouter.pick(_svc(request), str(b.get("backend") or ""),
+                                     list(b.get("add") or []), list(b.get("remove") or []))
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+
+
+@router.post("/admin/api/openrouter/backend")
+async def openrouter_add_backend(request: Request):
+    """Add the OpenRouter backend ({name}, default "openrouter"), key from
+    provider keys as ${OPENROUTER_API_KEY}, nothing picked."""
+    from .. import openrouter
+    b = await request.json()
+    try:
+        return await openrouter.add_backend(_svc(request), str(b.get("name") or "openrouter"))
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)

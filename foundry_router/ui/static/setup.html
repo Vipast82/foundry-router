@@ -325,6 +325,9 @@ const TEMPLATES = {
   llamacpp: {label: "llama.cpp server (local model)", name: "llamacpp-1", type: "openai-compatible", port: 8080, path: "",
              extra: {flavor: "llamacpp"}, help: "llama-server (or llama-swap in front of it)."},
   ollama: {label: "Ollama", name: "ollama-1", type: "ollama", port: 11434, path: "", help: "An Ollama server."},
+  openrouter: {label: "OpenRouter (one key, hundreds of models)", name: "openrouter", type: "openai-compatible",
+                url: "https://openrouter.ai/api/v1", key: "OPENROUTER_API_KEY", extra: {flavor: "openrouter", models: []},
+                help: "OpenRouter with your API key. It serves only the models you pick later on Backends -> OpenRouter, where every free and paid model is listed with its price."},
   openai: {label: "Other OpenAI-compatible server", name: "openai-1", type: "openai-compatible", port: 8000, path: "/v1",
            key: "", help: "vLLM, OpenRouter, any /v1/chat/completions server. Give its key a name, e.g. OPENROUTER_API_KEY."},
 };

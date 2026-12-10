@@ -270,8 +270,10 @@ class BackendConfig(BaseModel):
     # delete/create); the openai-dialect servers expose only READ-ONLY
     # diagnostics (list models / props / health / slots). None = infer from
     # `type` (ollama -> "ollama", else -> "openai").
+    # "openrouter" (v0.181.288): serves only the models picked for it (`models`), out
+    # of the ~475 OpenRouter lists; a backend at openrouter.ai with no flavor is one too.
     flavor: Optional[Literal["ollama", "llamacpp", "unsloth",
-                             "vllm", "openai", "cliproxyapi"]] = None
+                             "vllm", "openai", "cliproxyapi", "openrouter"]] = None
     # Per-backend concurrency: at most this many calls run on the backend at
     # once (e.g. llama.cpp's -np slots); more wait in a queue that takes turns
     # between clients, so one client's burst can't starve another. None = no
@@ -356,6 +358,9 @@ class BackendConfig(BaseModel):
         """The admin flavor to drive the Host Admin panel: the explicit `flavor`
         if set, else inferred from the wire `type` (ollama -> ollama, anything
         else -> a generic openai diagnostics surface)."""
+        from .openrouter import is_openrouter
+        if is_openrouter(self):
+            return "openrouter"
         if self.flavor:
             return self.flavor
         if self.type == "anthropic-compatible":
