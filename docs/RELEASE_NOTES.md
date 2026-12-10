@@ -1,3 +1,12 @@
+## v0.181.289 - the OpenRouter list fills on the first start
+
+After the v0.181.288 deploy, Backends -> OpenRouter was empty. The list is filled by the
+OpenRouter price poll, which skips when it ran within the day, and it had. The poll now
+fills an empty list at once (it runs at startup and then hourly), whatever the time since
+the last poll; once the list has models, the daily rhythm applies again.
+
+Tests: tests/test_openrouter_v288.py (+1).
+
 ## v0.181.288 - OpenRouter as a backend, and its whole model list with prices
 
 OpenRouter could already be added as "any OpenAI-compatible server", and then every one of

@@ -246,3 +246,25 @@ def test_the_routes_and_the_page():
     assert '{id: "openrouter", label: "OpenRouter' in page
     setup = (static / "setup.html").read_text(encoding="utf-8")
     assert 'openrouter: {label: "OpenRouter' in setup and 'flavor: "openrouter"' in setup
+
+
+def test_an_empty_catalog_is_filled_without_waiting_out_the_day(tmp_path):
+    """v0.181.289: after the .288 deploy the price poll had run within the day, so
+    it skipped and the new catalog stayed empty until the next day."""
+    from foundry_router.registry.openrouter_ingest import KV_LAST_POLL, poll_openrouter
+    from foundry_router.registry.models_db import ModelRegistry
+    from foundry_router.db import utcnow
+    db = Database(tmp_path / "d.sqlite")
+    db.kv_set(KV_LAST_POLL, utcnow())          # polled minutes ago
+    calls = []
+
+    class Client:
+        async def get(self, url, timeout=None):
+            calls.append(url)
+            r = _Resp(200, {"data": LIST})
+            r.raise_for_status = lambda: None
+            return r
+    assert asyncio.run(poll_openrouter(db, ModelRegistry(db), Client())) == 5
+    # filled now, so the day's wait applies again
+    assert asyncio.run(poll_openrouter(db, ModelRegistry(db), Client())) == 0
+    assert len(calls) == 1
