@@ -1,3 +1,19 @@
+## v0.181.291 - a refused request does not take a backend out
+
+On 2026-12-11 Meridian was marked down after six failures in a row. Every one was Opus
+5.5's safeguards flagging a message, which Meridian returns as an HTTP 500. Meridian was
+up and answering; the refusals took it, and every Claude model with it, out of the pool.
+
+A call the backend answered by refusing this request no longer counts toward taking the
+backend out, on both the plain and the streaming path: a safety filter or content policy
+(Anthropic's safeguards and usage policy, OpenAI's content_filter, Azure's
+ResponsibleAIPolicyViolation), a prompt longer than the model's context, and HTTP 400,
+413 and 422. Such a call still moves on to the next backend that serves the model, and
+the Events log says it was refused and not counted. Outages (5xx without a refusal,
+timeouts, connection errors) and 401, 403, 404 and 429 count as before.
+
+Tests: tests/test_pool_refusal_v291.py (5).
+
 ## v0.181.290 - a model out of usage is held, not scored 0
 
 GPT Terra's subscription ran out in the middle of its profile. Its backend went into

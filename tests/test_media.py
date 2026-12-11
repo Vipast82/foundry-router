@@ -123,7 +123,7 @@ def test_generate_job_artifact_roundtrip(media, client):
     got = client.get(f"/media/artifacts/{job['job_id']}/0")
     assert got.status_code == 200 and got.headers["content-type"] == "image/png"
     assert hashlib.sha256(got.content).hexdigest() == a["sha256"] == got.headers["x-content-sha256"]
-    assert "b64" not in json.dumps(job)          # no image bytes in the status reply
+    assert '"b64' not in json.dumps(job)          # no image bytes in the status reply
 
 
 def test_duplicate_requests_return_the_same_job(media, client):

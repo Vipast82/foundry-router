@@ -27,6 +27,32 @@ from .protocols import BaseProtocol, ChatResult, ProtocolError, make_protocol
 
 log = logging.getLogger(__name__)
 
+# v0.181.291: the backend answered and refused THIS request - a safety filter, a
+# content policy, a malformed or oversized request. Meridian wraps Opus 5.5's
+# "safeguards flagged this message" in an HTTP 500; six of those in a row took
+# Meridian, and every Claude model with it, out of the pool, though Meridian was
+# up and answering everything else. Such a call still moves on to the next
+# backend, but it is not evidence that this backend is down.
+_REFUSAL_MARKERS = ("safeguards flagged", "/legal/aup", "acceptable use policy",
+                    "usage policy", "content policy", "content_policy", "content_filter",
+                    "content management policy", "responsibleaipolicyviolation",
+                    "flagged as potentially violating", "prompt was blocked",
+                    "prompt is too long", "context length exceeded",
+                    "maximum context length", "context_length_exceeded")
+# answered, but the request itself was wrong: bad payload, too large, unprocessable
+_REQUEST_STATUSES = {400, 413, 422}
+
+
+def refused_request(detail: str) -> bool:
+    """True when a failed call's error is the backend refusing this request,
+    not the backend failing; such calls do not count toward taking it out."""
+    import re
+    low = str(detail or "").lower()
+    if any(k in low for k in _REFUSAL_MARKERS):
+        return True
+    m = re.search(r"\bhttp (\d{3})\b", low)
+    return bool(m) and int(m.group(1)) in _REQUEST_STATUSES
+
 # how often a queued streaming call reports its place in the queue
 QUEUE_REPORT_SECONDS = 5.0
 
@@ -663,6 +689,13 @@ class InternalPool(BackendPool):
                         cap.finish_call(ctok, model=model, backend=s.config.name,
                                         messages=messages, tools=tools, settings=csettings,
                                         error=detail, status="error")
+                    if refused_request(detail):
+                        # it answered: refused this request, not down (v0.181.291)
+                        self.db.log_event("info", "backend_pool",
+                                          f"{s.config.name} refused a call for {model} "
+                                          "(not counted as a backend failure), trying next",
+                                          detail)
+                        continue
                     if self._record_failure(s, detail, live=True):
                         self._notify()
                     self.db.log_event("warning", "backend_pool",
@@ -926,7 +959,8 @@ class InternalPool(BackendPool):
             detail = describe_exception(e)
             usage.update(detail=detail, status="released" if isinstance(
                 e, (httpx.ConnectError, httpx.ConnectTimeout)) else "error")
-            if self._record_failure(s, detail, live=True):
+            # a refusal of this request is not the backend failing (v0.181.291)
+            if not refused_request(detail) and self._record_failure(s, detail, live=True):
                 self._notify()
             raise AllBackendsFailed(f"stream from {s.config.name} failed: {detail}") from e
         finally:
