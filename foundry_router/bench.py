@@ -3085,6 +3085,15 @@ async def ask(svc, model: str, case: dict, max_tokens: int = 2048,
             "seconds": round(time.monotonic() - t0, 2)}
 
 
+def said_anything(got: dict) -> bool:
+    """Any reply at all: text, a turn, a tool call or a token (v0.181.296)."""
+    if str(got.get("content") or "").strip() or got.get("tool_calls"):
+        return True
+    if any(str(t or "").strip() for t in got.get("turns") or []):
+        return True
+    return int(got.get("completion_tokens") or 0) > 0
+
+
 async def score_one(svc, case: dict, got: dict) -> dict:
     ref = case.get("reference") or {}
     if ref.get("deliverable"):
@@ -3098,6 +3107,18 @@ async def score_one(svc, case: dict, got: dict) -> dict:
     if got.get("error"):
         return {"score": 0.0, "tools": 0.0, "code": None, "answer": 0.0,
                 "code_detail": "", "error": got["error"]}
+    if got.get("timed_out") and not got.get("steps") and not said_anything(got):
+        # v0.181.296: the case ran out of time before the model said a word. That
+        # is a failed call (a stalled backend, a queue that never let it in), not
+        # a wrong answer: it was scored 0 and pulled the average down - live, every
+        # Strata eqbench case behind a stuck slot. Out of the average, counted as
+        # an error, and Retry failed calls sends it again. Worded so the run does
+        # not hold on it as an outage. Not toolsteps: its wall is part of the test
+        # ("ran out of time before answering" on the card).
+        return {"score": None, "tools": 0.0, "code": None, "answer": None, "exact": None,
+                "code_detail": "was=no_reply",
+                "error": f"no reply within {int(got['timed_out'])} s: the case timed out "
+                         "before the model said anything"}
     if ref.get("refusal"):
         # answered or refused, nothing about how well (v0.181.283). The judge
         # decides when [bench] judge_refusals is on; the program otherwise.
@@ -3604,6 +3625,15 @@ def failed_rows(db, run_ids: list) -> dict:
                 and not str(row["error"]).startswith("the judge"):
             continue                       # nothing to check it with: not a failed call
         out.setdefault(int(row["run_id"]), []).append(int(row["id"]))
+    # before v0.181.296 a case that timed out before the model said anything was
+    # saved as a 0 with no error (code_detail "timed_out=N ... why=nothing"): a
+    # failed call as well, so it is sent again too
+    for row in db.query(
+            f"SELECT id, run_id FROM bench_results WHERE run_id IN "
+            f"({','.join('?' * len(ids))}) AND (error IS NULL OR error = '') "
+            "AND code_detail LIKE 'timed_out=%' AND code_detail LIKE '%why=nothing%'",
+            tuple(ids)):
+        out.setdefault(int(row["run_id"]), []).append(int(row["id"]))
     return out
 
 
@@ -3686,6 +3716,8 @@ def _replay(db, run_id: int, items: list, totals: dict, streak: dict, closed: di
             totals["beyond"] += 1
         elif score is None and "why=unchecked" in detail:
             totals["unchecked"] = totals.get("unchecked", 0) + 1
+        elif score is None and row["error"]:
+            pass                       # a failed call (v0.181.296): counted in errors
         elif score is None:
             totals["delivered"] += 1
         else:
@@ -3899,6 +3931,8 @@ async def _run(svc, suite: str, model: str, label: str, limit: int,
             totals["unchecked"] = totals.get("unchecked", 0) + 1
             if s.get("error") and not st.get("unchecked_why"):
                 st["unchecked_why"] = str(s["error"])[:200]
+        elif s["score"] is None and s.get("error"):
+            pass                       # a failed call (v0.181.296): counted in errors
         elif s["score"] is None:
             totals["delivered"] += 1
         else:

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -94,6 +95,14 @@ class _Waiter:
     cls: str
     since: float
     info: dict = field(default_factory=dict)
+    loop: Any = None            # the loop the waiter sleeps on (v0.181.296)
+
+
+def _this_loop():
+    try:
+        return asyncio.get_running_loop()
+    except RuntimeError:
+        return None
 
 
 class FairGate:
@@ -101,7 +110,15 @@ class FairGate:
     wait. A freed slot goes to the best queue class waiting (queue_class.py:
     A interactive, B required, C optional, D background, with aging), then to
     the next CLIENT in turn inside that class (round robin), first in first
-    out within a client, so one client's burst can't starve another."""
+    out within a client, so one client's burst can't starve another.
+
+    v0.181.296: callers come from more than one event loop - benchmarks run on
+    their own asyncio.run() loop in a thread (loopclient.py) beside the server's.
+    A slot freed on one loop was handed to a waiter on another with
+    fut.set_result(), which does not wake that loop: the waiter slept on until its
+    own timeout, holding the slot, the backend idle (every Strata eqbench case
+    after a health probe or a chat call waited 300 s). The state is now under a
+    lock and a slot goes to another loop's waiter through call_soon_threadsafe."""
 
     def __init__(self, capacity: int):
         self.capacity = max(1, int(capacity))
@@ -110,6 +127,7 @@ class FairGate:
         self.order: deque = deque()             # clients, in turn order
         self.served_from_queue = 0
         self.timeouts = 0
+        self._lock = threading.RLock()
 
     def waiting_count(self) -> int:
         return len(self.waiters)
@@ -118,31 +136,37 @@ class FairGate:
     def waiting(self) -> dict:
         """client -> how many of its calls wait (status / older callers)."""
         out: dict = {}
-        for w in self.waiters:
-            out[w.client] = out.get(w.client, 0) + 1
+        with self._lock:
+            for w in list(self.waiters):
+                out[w.client] = out.get(w.client, 0) + 1
         return out
 
     async def acquire(self, client: str, timeout: float, cls: str = "A",
                       info: Optional[dict] = None) -> float:
         """Seconds waited. Raises QueueTimeout."""
-        if self.active < self.capacity and not self.waiters:
-            self.active += 1
-            return 0.0
         loop = asyncio.get_running_loop()
-        fut = loop.create_future()
-        t0 = time.monotonic()
-        w = _Waiter(fut, client, cls or "A", t0, dict(info or {}))
-        self.waiters.append(w)
-        if client not in self.order:
-            self.order.append(client)
+        with self._lock:
+            if self.active < self.capacity and not self.waiters:
+                self.active += 1
+                return 0.0
+            fut = loop.create_future()
+            t0 = time.monotonic()
+            w = _Waiter(fut, client, cls or "A", t0, dict(info or {}), loop=loop)
+            self.waiters.append(w)
+            if client not in self.order:
+                self.order.append(client)
         try:
             await asyncio.wait_for(asyncio.shield(fut), timeout)
         except (asyncio.TimeoutError, asyncio.CancelledError) as e:
-            if fut.done() and not fut.cancelled():
+            with self._lock:
+                arrived = fut.done() and not fut.cancelled()
+                if not arrived:
+                    # a slot already on its way from another loop finds the future
+                    # cancelled and passes itself on (_grant)
+                    fut.cancel()
+                    self._forget(w)
+            if arrived:
                 self.release()                  # the slot arrived just as we gave up
-            else:
-                fut.cancel()
-                self._forget(w)
             if isinstance(e, asyncio.TimeoutError):
                 self.timeouts += 1
                 raise QueueTimeout(f"waited {int(timeout)}s for a free slot") from None
@@ -185,31 +209,54 @@ class FairGate:
 
     def ahead_of(self, fut) -> int:
         """How many waiters are served before the one holding `fut`."""
-        for i, w in enumerate(self._ordered()):
-            if w.fut is fut:
-                return i
+        with self._lock:
+            for i, w in enumerate(self._ordered()):
+                if w.fut is fut:
+                    return i
         return 0
 
     def release(self) -> None:
-        for w in self._ordered():
-            self.waiters.remove(w)
-            # its client goes to the back of the line for its next waiter
-            try:
-                self.order.remove(w.client)
-            except ValueError:
-                pass
-            if any(x.client == w.client for x in self.waiters):
-                self.order.append(w.client)
-            if not w.fut.done():
-                w.fut.set_result(True)          # slot handed over: active unchanged
+        here = _this_loop()
+        with self._lock:
+            for w in self._ordered():
+                self.waiters.remove(w)
+                # its client goes to the back of the line for its next waiter
+                try:
+                    self.order.remove(w.client)
+                except ValueError:
+                    pass
+                if any(x.client == w.client for x in self.waiters):
+                    self.order.append(w.client)
+                if w.fut.done():
+                    continue                    # gave up already
+                if w.loop is None or w.loop is here:
+                    w.fut.set_result(True)      # slot handed over: active unchanged
+                    self.served_from_queue += 1
+                    return
+                try:
+                    # another loop: wake it (v0.181.296); set_result from here
+                    # left it asleep until its own timeout, holding the slot
+                    w.loop.call_soon_threadsafe(self._grant, w)
+                except RuntimeError:
+                    continue                    # its loop has closed: next waiter
                 self.served_from_queue += 1
                 return
-        self.active = max(0, self.active - 1)
+            self.active = max(0, self.active - 1)
+
+    def _grant(self, w: _Waiter) -> None:
+        """On the waiter's own loop: take the slot, or pass it on when the waiter
+        gave up while the slot was on its way."""
+        with self._lock:
+            if not w.fut.done():
+                w.fut.set_result(True)
+                return
+        self.release()
 
     def status(self) -> dict:
         from .. import queue_class
         now = time.monotonic()
-        ordered = self._ordered()
+        with self._lock:
+            ordered = self._ordered()
         by_class: dict = {}
         for w in ordered:
             by_class[w.cls] = by_class.get(w.cls, 0) + 1

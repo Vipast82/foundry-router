@@ -1,3 +1,26 @@
+## v0.181.296 - a benchmark call is not left asleep on a free backend slot
+
+**What happened (2026-12-12, live on 0.181.294).** The Strata eqbench run (run 251) went on, but every case after about 07:24 UTC ran its full 300 s and was saved as a 0 with no reply. Strata itself was idle: it had nothing running and nothing waiting, while the router showed its one Strata slot taken.
+
+**Why.** Benchmarks run on their own event loop, in a thread, and share each backend's slot queue with the server's own calls. When a call on the server's loop finished (the health check, a chat), it handed the slot to a waiting benchmark call with a wake-up that only works within one loop. The benchmark's loop slept on until its own 300 s timeout fired, holding the slot. Every case queued behind it did the same. The calls that went through were the ones that found the slot free or were handed it by another benchmark call on the same loop.
+
+**Fixed.**
+- The slot queue is now under a lock.
+- A slot freed on one loop reaches a waiter on another loop through a thread-safe wake-up.
+- A waiter that gave up while the slot was on its way passes it on to the next.
+- A waiter whose loop has closed is skipped.
+
+**A case that times out before the model says anything** is now a failed call, not a 0:
+- it is out of the average and counted as an error;
+- it is worded so the run does not hold on it as an outage;
+- **Retry failed calls** sends it again.
+
+A case that said something before the time ran out is scored as before. toolsteps keeps its wall as part of the test ("ran out of time before answering").
+
+**Retry failed calls** also sends the empty timeouts saved before this release (0 with "timed_out=... why=nothing"), so on run 251's card it sends those cases again.
+
+Tests: tests/test_gate_cross_loop_v296.py (11). The cross-loop test failed before the fix: the waiter timed out after 20 s with the slot freed.
+
 ## v0.181.295 - every setting in the GUI
 
 The first of the 1.0 releases. An inventory of every setting in config.yaml, the coordinator's
