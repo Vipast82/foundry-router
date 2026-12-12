@@ -188,8 +188,12 @@ def clear(db: Database, table: str, older_than_days: float = 0) -> int:
     return db.execute_count(f"DELETE FROM {table}")
 
 
-def prune(db: Database, days: dict) -> dict:
-    """Apply retention: {table: days}; 0 / missing = keep."""
+def prune(db: Database, days: dict, gate=None) -> dict:
+    """Apply retention: {table: days}; 0 / missing = keep.
+
+    v0.181.297: with a `gate` (training_vault.Gate, what the router's retention and
+    "Prune now" pass) a row goes only once its copy is verified on the training
+    archive; a direct call without one deletes as before."""
     done = {}
     known = set(tables(db))
     for t, d in (days or {}).items():
@@ -200,7 +204,14 @@ def prune(db: Database, days: dict) -> dict:
         if d <= 0 or t not in LOG_TABLES or t not in known:
             continue
         try:
-            n = clear(db, t, older_than_days=d)
+            ts = ts_column(db, t)
+            if gate is not None:
+                if not ts:
+                    continue                 # no time column: nothing is "older than N days"
+                n = gate.table(db, t, f"{_ts_sql(ts)} < datetime(?)", (_cutoff(d * 24),),
+                               ordered=True, kind=f"router-{t}")
+            else:
+                n = clear(db, t, older_than_days=d)
             if n:
                 done[t] = n
         except Exception:                                         # noqa: BLE001

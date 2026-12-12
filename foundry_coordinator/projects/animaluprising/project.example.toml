@@ -234,7 +234,7 @@ normalized_days = 180
 
 [training.export]
 targets = ["canonical", "chatml-tools"]
-allow_frontier_targets = false               # reviewer/frontier text is never a training target
+allow_frontier_targets = true                # owner's decision (2026-11-15): keep everything, frontier turns are targets too; provider terms apply (docs/TRAINING_DATA.md). Only read with [training] exclude = true
 include_reasoning = false
 
 [training.capture]

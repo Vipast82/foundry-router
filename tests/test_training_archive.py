@@ -38,6 +38,14 @@ def _fill(svc, tmp_path, n=5):
     media = tmp_path / "data" / "training" / "capture-media"
     media.mkdir(parents=True, exist_ok=True)
     (media / "abc.png").write_bytes(b"png")
+    _init(svc)
+
+
+def _init(svc):
+    """v0.181.297: copies go only to an initialised archive (.foundry-archive.json)."""
+    d = ta.destination(svc)
+    if d is not None and not d.check():
+        assert ta.init(svc)["ok"]
 
 
 def test_off_without_a_folder(tmp_path):
@@ -104,6 +112,10 @@ def test_a_missing_or_full_folder_is_reported_and_nothing_is_lost(tmp_path, monk
     arc = tmp_path / "share"
     arc.mkdir()
     cfg.archive_dir = str(arc)
+    out = ta.run(svc)                                                 # v0.181.297: not initialised
+    assert out["ok"] is False and "not initialised" in out["errors"][0]
+    assert list(arc.iterdir()) == []                                  # nothing was written there
+    _init(svc)
     assert ta.run(svc)["ok"]
     before = (arc / "capture" / "capture.sqlite").read_bytes()
     monkeypatch.setattr(ta.Folder, "free", lambda self: 10)           # the share is full
@@ -174,6 +186,13 @@ class FakeSmb:
                           "'STATUS_ACCESS_DENIED': '" + b + "'")
         _os.replace(self._local(a), self._local(b))
 
+    def rename(self, a, b):
+        """smbclient.rename: refuses an existing target."""
+        import os as _os
+        if self._local(b).exists():
+            raise FileExistsError("STATUS_OBJECT_NAME_COLLISION: '" + b + "'")
+        _os.rename(self._local(a), self._local(b))
+
     def remove(self, p):
         if getattr(self, "deny_remove", False):
             raise OSError("[NtStatus 0xc0000022] STATUS_ACCESS_DENIED: '" + p + "'")
@@ -208,7 +227,7 @@ def test_an_smb_share_gets_the_same_copy_with_nothing_mounted(tmp_path, monkeypa
     t = ta.test(svc)
     assert t["ok"] and t["free_bytes"] == 50 * 1024 ** 3 and fake.sessions[-1] == ("192.168.0.206", "foundry", "pw")
     base = tmp_path / "nas" / "finetuning" / "foundry" / "archive"
-    assert list(base.iterdir()) == []                                 # the test file was removed
+    assert [p.name for p in base.iterdir()] == [".foundry-archive.json"]   # the test file was removed
     out = ta.run(svc)
     assert out["ok"], out["errors"]
     assert out["datasets"]["files"] == 2 and out["capture"]["media_files"] == 1
@@ -289,7 +308,11 @@ def test_a_samba_share_that_refuses_replacing_a_file_still_gets_the_new_copy(tmp
     copy = sqlite3.connect(base / "capture" / "capture.sqlite")
     assert copy.execute("SELECT COUNT(*) FROM capture_records").fetchone()[0] == 6   # the new copy
     copy.close()
-    assert (base / "datasets" / "p" / "all-sessions" / "train.jsonl").read_text() == ds.read_text()
+    # v0.181.297: a dataset file is never overwritten; the changed one goes beside it
+    first = (base / "datasets" / "p" / "all-sessions" / "train.jsonl").read_text()
+    assert first != ds.read_text()
+    beside = sorted((base / "datasets" / "p" / "all-sessions").glob("train.*.jsonl"))
+    assert len(beside) == 1 and beside[0].read_text() == ds.read_text()
     fake.samba, fake.deny_remove = True, True             # a real denial is still reported
     ds.write_text("changed again\n")
     assert ta.run(svc)["ok"] is False

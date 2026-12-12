@@ -64,7 +64,15 @@ def profile(root: Path, pid: str, ws: str, extra: str = "", eval_fraction: float
             sources=("kilo", "foundry", "coordinator", "git"), enabled: bool = True,
             exclude: bool = True) -> str:
     """`exclude=True`: these tests are about the selection policy, which is opt-in
-    since v0.181.146 (`[training] exclude = true`)."""
+    since v0.181.146 (`[training] exclude = true`). Such a profile says
+    `allow_frontier_targets = false` unless `extra` sets it: since v0.181.297 an unset
+    key means true (the owner's keep-everything decision), and these tests are about
+    the strict policy."""
+    if exclude and "allow_frontier_targets" not in extra:
+        if "[training.export]" in extra:
+            extra = extra.replace("[training.export]", "[training.export]\nallow_frontier_targets = false", 1)
+        else:
+            extra = extra + "\n[training.export]\nallow_frontier_targets = false\n"
     d = root / "profiles" / pid
     d.mkdir(parents=True, exist_ok=True)
     p = d / "project.toml"

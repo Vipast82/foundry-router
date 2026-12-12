@@ -7,8 +7,15 @@ schedule, so the archive (training_archive.py) always has a current copy for a
 trainer to read:
 
     <data>/training/prepared/              the worker's own store (each message once)
-    <data>/training/datasets/router/all-sessions/
+    <data>/training/datasets/router/all-sessions/<yyyy-mm-dd>[.N]/   (v0.181.297)
         train.jsonl, validation.jsonl, *.text.jsonl, README.md, manifest.json
+    <data>/training/datasets/router/all-sessions/LATEST   the newest version's name
+
+Each build is a new dated version, written under a temporary name and renamed when
+complete, never rewritten (a build identical to the newest one is not kept). The
+archive copies new versions and never overwrites one; the router keeps the newest
+`prep_keep_versions` and removes an older one only once all of it is verified on the
+archive. The worker never runs while the archive copies (training_lock.py).
 
 The work is done by a separate low-priority process (training_prep_worker.py);
 this module starts it, reads its status file, stops it, and decides when it is
@@ -42,8 +49,38 @@ def _dirs(svc) -> dict:
             "incoming": root / "incoming"}
 
 
+LATEST = "LATEST"          # names the newest dated version inside the dataset folder
+
+
+def latest_dir(base: Path) -> Path:
+    """v0.181.297: the dataset is written as dated versions, base/<yyyy-mm-dd>[.N]/,
+    never rewritten; base/LATEST names the newest. A folder from before that (the
+    files directly in base) is what it returns when no version exists yet."""
+    try:
+        name = (base / LATEST).read_text(encoding="utf-8").strip()
+        if name and "/" not in name and "\\" not in name and (base / name).is_dir():
+            return base / name
+    except OSError:
+        pass
+    return base
+
+
+def versions(base: Path) -> list:
+    """The dated versions in base, oldest first."""
+    try:
+        return sorted((p for p in base.iterdir() if p.is_dir() and p.name[:1].isdigit()),
+                      key=lambda p: _version_key(p.name))
+    except OSError:
+        return []
+
+
+def _version_key(name: str) -> tuple:
+    day, _, n = name.partition(".")
+    return (day, int(n) if n.isdigit() else 1)
+
+
 def dataset_dir(svc) -> Path:
-    return _dirs(svc)["out"] / NAME
+    return latest_dir(_dirs(svc)["out"] / NAME)
 
 
 def running() -> bool:
@@ -64,10 +101,15 @@ def status(svc) -> dict:
         st["state"], st["error"] = "stopped", st.get("error") or "interrupted (it continues on the next run)"
     cfg = _cfg(svc)
     from . import training_mirror
+    from . import training_lock
     out = {"mirror": training_mirror.status(svc),
            "hours": int(getattr(cfg, "prep_hours", 24) or 0),
            "max_tokens": int(getattr(cfg, "prep_max_tokens", 32768) or 32768),
            "unbound_project": getattr(cfg, "prep_unbound_project", "chat") or "chat",
+           "keep_versions": int(getattr(cfg, "prep_keep_versions", 3) or 3),
+           "alert_spool_hours": int(getattr(cfg, "alert_spool_hours", 48) or 0),
+           "versions": [p.name for p in versions(_dirs(svc)["out"] / NAME)],
+           "lock": training_lock.status(),
            "run": st or {"state": "never"}, "where": str(dataset_dir(svc)), "files": []}
     try:
         for n in FILES:
@@ -83,8 +125,10 @@ def due(svc, now: Optional[float] = None) -> bool:
     hours = int(getattr(_cfg(svc), "prep_hours", 24) or 0)
     if hours <= 0 or running():
         return False
-    from . import storage
+    from . import storage, training_lock
     if storage.touches_training():          # v0.181.282: a store is being shrunk
+        return False
+    if training_lock.holder() == "archive":  # v0.181.297: the archive is copying the stores
         return False
     try:
         if not Path(svc.capture.store.path).exists():
@@ -103,6 +147,21 @@ def due(svc, now: Optional[float] = None) -> bool:
 def start(svc) -> dict:
     if running():
         return status(svc)
+    from . import training_lock
+    # v0.181.297: never beside the archive copy (training_lock.py); the hold lasts as long
+    # as the worker's process does
+    if not training_lock.acquire("prep", alive=lambda: True):
+        return {**status(svc), "refused": "the archive is copying the training stores; the "
+                                          "dataset is built when it has finished"}
+    try:
+        return _start(svc)
+    except BaseException:
+        training_lock.release("prep")
+        raise
+
+
+def _start(svc) -> dict:
+    from . import training_lock
     d = _dirs(svc)
     d["root"].mkdir(parents=True, exist_ok=True)
     try:
@@ -117,10 +176,12 @@ def start(svc) -> dict:
            "--incoming", str(d["incoming"]),
            "--unbound", str(getattr(cfg, "prep_unbound_project", "chat") or "chat"),
            "--name", NAME, "--max-tokens", str(int(getattr(cfg, "prep_max_tokens", 32768) or 32768))]
+    cmd += ["--nested", "json"]              # v0.181.297: tools / meta as JSON strings
     d["status"].write_text(json.dumps({"state": "running", "phase": "starting", "started": time.time(),
                                        "records": 0}), encoding="utf-8")
     _proc["p"] = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                   stderr=subprocess.DEVNULL, cwd=str(Path(__file__).resolve().parent.parent))
+    training_lock.set_alive("prep", running)
     return status(svc)
 
 

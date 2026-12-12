@@ -1640,7 +1640,10 @@ async def training_capture_set(request: Request):
         except (TypeError, ValueError):
             return JSONResponse({"error": "archive_hours must be a number"}, status_code=400)
     for k, lo, hi in (("prep_hours", 0, 8760), ("prep_max_tokens", 1024, 1_000_000),
-                      ("blob_sweep_days", 0, 365)):
+                      ("blob_sweep_days", 0, 365),
+                      # v0.181.297: dated dataset versions, prepared snapshots, spool alert
+                      ("prep_keep_versions", 1, 365), ("archive_prepared_days", 0, 365),
+                      ("alert_spool_hours", 0, 8760)):
         if k in body:
             try:
                 updates[k] = max(lo, min(hi, int(body[k])))
@@ -1649,8 +1652,9 @@ async def training_capture_set(request: Request):
     if "prep_unbound_project" in body:
         updates["prep_unbound_project"] = (str(body["prep_unbound_project"] or "").strip() or "chat")[:60]
     if "retention_days" in body:
+        # v0.181.297: 0 = keep forever (the page could not send it and this raised it to 1)
         try:
-            updates["retention_days"] = max(1, min(3650, int(body["retention_days"])))
+            updates["retention_days"] = max(0, min(3650, int(body["retention_days"])))
         except (TypeError, ValueError):
             return JSONResponse({"error": "retention_days must be a number"}, status_code=400)
     if "max_body_bytes" in body:
@@ -1678,6 +1682,22 @@ async def training_capture_set(request: Request):
             "capture": await asyncio.to_thread(svc.capture.status, False)}
 
 
+@router.post("/admin/api/training/archive/init")
+async def training_archive_init(request: Request):
+    """v0.181.297: mark the destination as the training archive (.foundry-archive.json).
+    Copies and the prune gates use only an initialised archive, so an unmounted mount
+    point (an empty local folder) never receives data that is then trusted."""
+    from .. import training_archive
+    svc = _svc(request)
+    if training_archive.destination(svc) is None:
+        return JSONResponse({"error": "set an archive destination first"}, status_code=400)
+    out = await asyncio.to_thread(training_archive.init, svc)
+    if not out.get("ok"):
+        return JSONResponse({"error": out.get("error") or "could not initialise", **out},
+                            status_code=400)
+    return out
+
+
 @router.post("/admin/api/training/archive")
 async def training_archive_run(request: Request):
     """Copy the fine-tuning data to the archive folder now (training_archive.py).
@@ -1697,6 +1717,11 @@ async def training_archive_run(request: Request):
         return JSONResponse({"error": "set an archive destination first"}, status_code=400)
     if (busy := _shrinking_training()) is not None:
         return busy
+    from .. import training_lock, training_prep
+    if training_prep.running() or training_lock.holder() == "prep":
+        # v0.181.297: never beside the dataset worker (training_lock.py)
+        return JSONResponse({"error": "the dataset is being built; the archive copies when it has "
+                                      "finished (Logs -> Training -> Dataset)"}, status_code=409)
     return {"ok": True, "run": await asyncio.to_thread(training_archive.start, svc)}
 
 
@@ -1761,7 +1786,10 @@ async def training_prep_run(request: Request):
         return {"ok": True, "prep": await asyncio.to_thread(training_prep.stop, svc)}
     if (busy := _shrinking_training()) is not None:
         return busy
-    return {"ok": True, "prep": await asyncio.to_thread(training_prep.start, svc)}
+    st = await asyncio.to_thread(training_prep.start, svc)
+    if st.get("refused"):                    # v0.181.297: the archive is copying (training_lock.py)
+        return JSONResponse({"error": st["refused"], "prep": st}, status_code=409)
+    return {"ok": True, "prep": st}
 
 
 @router.get("/admin/api/training/prep/file/{name}")
@@ -1780,14 +1808,25 @@ async def training_prep_file(request: Request, name: str):
 
 @router.post("/admin/api/training/capture/sweep")
 async def training_capture_sweep(request: Request):
-    """Remove the message text no kept record uses any more, now (capture.sweep_blobs)."""
+    """Remove the message text no kept record uses any more, now (capture.sweep_blobs).
+    v0.181.297: through the archive gate: only text whose copy is verified on the
+    training archive goes (unused text not archived yet is copied first)."""
     import asyncio
-    cap = getattr(_svc(request), "capture", None)
+
+    from .. import training_vault
+    svc = _svc(request)
+    cap = getattr(svc, "capture", None)
     if cap is None:
         return JSONResponse({"error": "training capture is not set up"}, status_code=400)
     if (busy := _shrinking_training()) is not None:
         return busy
-    return {"ok": True, "sweep": await asyncio.to_thread(cap.store.sweep_start)}
+    gate = await asyncio.to_thread(training_vault.gate, svc)
+    st = gate.sweep(cap.store)
+    await asyncio.to_thread(gate.finish)
+    if st.get("state") == "held":
+        return JSONResponse({"error": "nothing removed: " + st.get("error", ""), "sweep": st},
+                            status_code=409)
+    return {"ok": True, "sweep": st}
 
 
 @router.post("/admin/api/training/capture/compact")
@@ -2768,9 +2807,17 @@ async def data_clear(request: Request):
 
 @router.post("/admin/api/data/prune")
 async def data_prune(request: Request):
-    from .. import datatools
+    """Retention now. v0.181.297: through the archive gate (training_vault.py): a row
+    goes only once its copy is verified on the training archive."""
+    from .. import datatools, training_vault
     svc = _svc(request)
-    return {"ok": True, "pruned": datatools.prune(svc.db, svc.config_store.config.data_retention.days)}
+
+    def go():
+        gate = training_vault.gate(svc)
+        pruned = datatools.prune(svc.db, svc.config_store.config.data_retention.days, gate)
+        return pruned, gate.finish()
+    pruned, summary = await asyncio.to_thread(go)
+    return {"ok": True, "pruned": pruned, "archive": summary}
 
 
 # ---- disk space (Logs -> Data -> Storage, v0.181.282) ------------------------------
@@ -2812,7 +2859,14 @@ async def set_data_retention(request: Request):
         "days", "prune_interval_minutes",
         # v0.181.282 storage settings (Logs -> Data -> Storage)
         "auto_shrink", "shrink_min_mb", "shrink_min_pct", "shrink_full_hour",
-        "shrink_full_main", "warn_free_gb", "warn_used_pct")}
+        "shrink_full_main", "warn_free_gb", "warn_used_pct",
+        # v0.181.297: prune even with no verified archive copy (training_vault.py)
+        "prune_without_archive")}
+    if "prune_without_archive" in updates and not isinstance(updates["prune_without_archive"], bool):
+        return JSONResponse({"error": "prune_without_archive must be true or false"}, status_code=400)
+    if updates.get("prune_without_archive") is True:
+        svc.db.log_event("warning", "admin", "data retention set to prune WITHOUT an archive copy "
+                                             "(data_retention.prune_without_archive on)")
 
     def mutate(raw):
         raw.setdefault("data_retention", {}).update(updates)

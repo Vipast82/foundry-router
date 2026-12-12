@@ -51,7 +51,9 @@ def test_the_worker_builds_one_example_per_conversation(tmp_path):
     assert status["state"] == "done" and status["records"] == 5 and status["through"] == 5
     ds = status["dataset"]
     assert ds["conversations"] == 3 and sum(ds["examples"].values()) == 3     # s1 once (its longest call), s2, s3
-    out = tmp_path / "training" / "datasets" / "router" / "all-sessions"
+    # v0.181.297: a dated version, named by LATEST
+    out = training_prep.latest_dir(tmp_path / "training" / "datasets" / "router" / "all-sessions")
+    assert out.name == time.strftime("%Y-%m-%d", time.gmtime()) and ds["version"] == out.name
     assert {f.name for f in out.iterdir()} >= {"train.jsonl", "validation.jsonl", "manifest.json", "README.md"}
     lines = [json.loads(x) for n in ("train.jsonl", "validation.jsonl")
              for x in (out / n).read_text(encoding="utf-8").splitlines() if x.strip()]

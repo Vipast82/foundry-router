@@ -1907,8 +1907,9 @@ FIELDS: list[Field] = [
          {"min": 1}),
         ("export.targets", "list", ["canonical", "chatml-tools"], "Export formats: canonical, "
          "chatml-tools.", {"item_type": "str"}),
-        ("export.allow_frontier_targets", "bool", False, "Let frontier-model text be a training "
-         "target (check the provider's terms first).", {}),
+        ("export.allow_frontier_targets", "bool", True, "Let frontier-model text be a training "
+         "target (the owner's keep-everything decision; the provider's terms apply). Only "
+         "read when the selection policy is on (training.exclude).", {}),
         ("export.include_reasoning", "bool", False, "Keep each turn's reasoning "
          "(reasoning_content) in exports.", {}),
         ("export.calls_quality", "enum", "verified", "Call-level dataset: verified = a positive "

@@ -20,6 +20,19 @@ What goes there, each kind behind its own switch:
                              (`archive_datasets`): what a trainer reads
   ARCHIVE.json               when, how large, what failed
 
+v0.181.297 (training_vault.py has the append-only layout and the prune gates):
+
+  datasets/router/all-sessions/<yyyy-mm-dd>/   each dataset version, copied once, read
+                             back (sha256) and listed in MANIFEST.jsonl; a file already
+                             there is never overwritten
+  prepared/<yyyy-mm-dd>/     a dated snapshot of the prepared store every
+                             `archive_prepared_days`, all four files from one moment
+  raw/<kind>/...             what retention removes from the router, written before it goes
+  MANIFEST.jsonl             one line per verified object
+
+The run takes training_lock: the dataset worker never runs beside it. The capture
+snapshot (capture/capture.sqlite) is still a rolling copy of the store as it is now.
+
 Runs every `archive_hours` (24) from the maintenance loop and on demand
 (POST /admin/api/training/archive). The working database never lives on the
 share: SQLite on a network filesystem is prone to corruption, so the share holds
@@ -42,6 +55,7 @@ import shutil
 import sqlite3
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Optional
 
@@ -111,6 +125,59 @@ class Folder:
             (self.root / rel).unlink()
         except OSError:
             pass
+
+    # v0.181.297: what the append-only layout needs (training_vault.py)
+    def write_file(self, local: Path, rel: str) -> int:
+        """Copy `local` to exactly `rel` (a temporary name the caller chose)."""
+        t = self.root / rel
+        t.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(local, t)
+        return t.stat().st_size
+
+    def open_read(self, rel: str):
+        return open(self.root / rel, "rb")
+
+    def exists(self, rel: str) -> bool:
+        return (self.root / rel).exists()
+
+    def size(self, rel: str) -> Optional[int]:
+        try:
+            return (self.root / rel).stat().st_size
+        except OSError:
+            return None
+
+    def rename_new(self, src: str, dst: str) -> None:
+        """Rename, never over an existing file."""
+        s, t = self.root / src, self.root / dst
+        if t.exists():
+            raise FileExistsError(f"{dst} already exists on the archive")
+        t.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.link(s, t)                            # fails if t appeared meanwhile
+        except FileExistsError:
+            raise FileExistsError(f"{dst} already exists on the archive")
+        except (OSError, NotImplementedError, AttributeError):
+            # no hard links here (CIFS): a copy opened with O_EXCL, which also refuses an
+            # existing file, where os.rename would replace it on POSIX
+            with open(s, "rb") as src, open(t, "xb") as out:
+                shutil.copyfileobj(src, out, CHUNK)
+                out.flush()
+                try:
+                    os.fsync(out.fileno())
+                except OSError:
+                    pass
+        s.unlink()
+
+    def append_text(self, rel: str, text: str) -> None:
+        t = self.root / rel
+        t.parent.mkdir(parents=True, exist_ok=True)
+        with open(t, "a", encoding="utf-8", newline="") as f:
+            f.write(text)
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                pass
 
 
 def _denied(e: BaseException) -> bool:
@@ -218,6 +285,51 @@ class Smb:
         except Exception:                                         # noqa: BLE001
             pass
 
+    # v0.181.297: what the append-only layout needs (training_vault.py)
+    def write_file(self, local: Path, rel: str) -> int:
+        c = self._client()
+        target = self._p(rel)
+        c.makedirs(target.rsplit("\\", 1)[0], exist_ok=True)
+        n = 0
+        with open(local, "rb") as src, c.open_file(target, mode="wb") as dst:
+            while True:
+                b = src.read(CHUNK)
+                if not b:
+                    break
+                dst.write(b)
+                n += len(b)
+        return n
+
+    def open_read(self, rel: str):
+        return self._client().open_file(self._p(rel), mode="rb")
+
+    def exists(self, rel: str) -> bool:
+        return self.size(rel) is not None
+
+    def size(self, rel: str) -> Optional[int]:
+        try:
+            return int(self._client().stat(self._p(rel)).st_size)
+        except Exception:                                         # noqa: BLE001
+            return None
+
+    def rename_new(self, src: str, dst: str) -> None:
+        """Rename, never over an existing file (an SMB rename refuses an existing
+        target unless asked to replace it, which this never does)."""
+        if self.exists(dst):
+            raise FileExistsError(f"{dst} already exists on the archive")
+        c = self._client()
+        t = self._p(dst)
+        c.makedirs(t.rsplit("\\", 1)[0], exist_ok=True)
+        # smbclient.rename refuses an existing target (never replace here)
+        c.rename(self._p(src), t)
+
+    def append_text(self, rel: str, text: str) -> None:
+        c = self._client()
+        target = self._p(rel)
+        c.makedirs(target.rsplit("\\", 1)[0], exist_ok=True)
+        with c.open_file(target, mode="ab") as f:
+            f.write(text.encode("utf-8"))
+
 
 def destination(svc):
     """The configured destination, or None when the archive is off."""
@@ -263,20 +375,66 @@ def status(svc) -> dict:
            "datasets": bool(getattr(cfg, "archive_datasets", True)),
            "prepared": bool(getattr(cfg, "archive_prepared", True)),
            "hours": int(getattr(cfg, "archive_hours", 24) or 0),
+           "prepared_days": int(getattr(cfg, "archive_prepared_days", 7) or 0),
            "run": dict(_state), "last": last(svc)}
+    from . import training_vault
+    aid = training_vault.remembered_id(svc.db)
+    out["archive_id"] = aid
+    try:                                     # v0.181.297: what the append-only layout holds
+        rows = svc.db.query("SELECT kind, COUNT(*) AS n, SUM(bytes) AS b, MAX(verified_at) AS t "
+                            "FROM archive_segments WHERE archive_id=? GROUP BY kind", (aid,))
+        out["segments"] = {r["kind"]: {"objects": r["n"], "bytes": r["b"] or 0, "last": r["t"]}
+                           for r in rows}
+    except Exception:                                             # noqa: BLE001
+        out["segments"] = {}
     if isinstance(d, Folder):                # cheap, local: shown on every page load
         out["exists"] = d.root.is_dir()
         out["writable"] = bool(d.root.is_dir() and os.access(d.root, os.W_OK))
         out["free_bytes"] = d.free() if d.root.is_dir() else None
+        if out["exists"]:
+            here = training_vault.archive_id(d)
+            out["initialised"] = bool(here) or (d.root / training_vault.LEGACY).exists()
+            out["archive_id"] = here or aid
+    elif d is not None:
+        out["initialised"] = True if aid else None      # an SMB share is asked on Test / init
     return out
+
+
+def init(svc) -> dict:
+    """v0.181.297: mark the destination as this router's training archive (writes
+    .foundry-archive.json with a new id; an existing marker is kept). Only then do
+    copies written there count as kept for good."""
+    from . import training_vault
+    d = destination(svc)
+    if d is None:
+        return {"ok": False, "error": "no archive destination is set"}
+    err = d.check()
+    if err:
+        return {"ok": False, "error": err, "where": d.describe()}
+    try:
+        got = training_vault.init_archive(d, Path(getattr(svc.capture, "data_dir", ".")) /
+                                          "training" / "archive-tmp", note="initialised by the owner")
+    except Exception as e:                                        # noqa: BLE001
+        return {"ok": False, "error": f"{type(e).__name__}: {e}", "where": d.describe()}
+    training_vault._remember(svc.db, got["id"])
+    try:
+        svc.db.log_event("info", "training", f"training archive {d.describe()} "
+                                             f"{'initialised' if got['created'] else 'already initialised'}"
+                                             f" as {got['id']}")
+    except Exception:                                             # noqa: BLE001
+        pass
+    return {"ok": True, "where": d.describe(), **got}
 
 
 def due(svc, now: Optional[float] = None) -> bool:
     hours = int(getattr(_cfg(svc), "archive_hours", 24) or 0)
     if destination(svc) is None or hours <= 0 or _state.get("state") == "running":
         return False
-    from . import storage
+    from . import storage, training_lock, training_prep
     if storage.touches_training():          # v0.181.282: a store is being shrunk
+        return False
+    # v0.181.297: never beside the dataset worker (training_lock.py)
+    if training_prep.running() or training_lock.holder() == "prep":
         return False
     return (now or time.time()) - float(last(svc).get("finished") or 0) >= hours * 3600
 
@@ -397,64 +555,195 @@ def _archive_capture(svc, d, store, out: dict) -> None:
     out["capture"]["media_files"] = files
 
 
-def _archive_prepared(svc, d, out: dict) -> None:
+PREPARED_KV = "training_archive.prepared_last"
+PREPARED_FILES = ("normalized.sqlite", "blobs.sqlite", "raw/raw.sqlite", "curated.sqlite")
+
+
+def _archive_prepared(svc, d, out: dict, vault=None) -> None:
     """The prepared store (v0.181.162): what the router keeps for good, including
-    the records other machines sent. Each file is copied consistently, as the
-    capture store is."""
+    the records other machines sent.
+
+    v0.181.297: a dated snapshot, prepared/<yyyy-mm-dd>/, every `archive_prepared_days`
+    (0 = every run), never replacing an older one. The four files are copied while
+    the dataset worker cannot run (training_lock.py), so they are one consistent
+    moment: no raw row points at text the copied blobs file lacks. Each copy is
+    checked (PRAGMA quick_check) before upload and read back after."""
     from . import training_prep
+    from .training_vault import Vault
+    cfg = _cfg(svc)
+    days = int(getattr(cfg, "archive_prepared_days", 7) or 0)
+    try:
+        prev = float(svc.db.kv_get(PREPARED_KV) or 0)
+    except Exception:                                             # noqa: BLE001
+        prev = 0.0
+    if days > 0 and prev and time.time() - prev < days * 86400:
+        out["prepared"] = {"files": 0, "bytes": 0, "next": prev + days * 86400}
+        return
     root = training_prep._dirs(svc)["store"]
-    names = ["normalized.sqlite", "blobs.sqlite", "raw/raw.sqlite", "curated.sqlite"]
+    present = [rel for rel in PREPARED_FILES if (root / rel.replace("/", os.sep)).is_file()]
+    if not present:
+        return
+    tmp_dir = Path(svc.capture.data_dir) / "training" / "archive-tmp"
+    if vault is None:
+        from .training_vault import current_id
+        aid, why = current_id(d, svc.db, tmp_dir)
+        if not aid:
+            raise OSError(why)
+        vault = Vault(d, svc.db, tmp_dir, aid)
+    day = time.strftime("%Y-%m-%d", time.gmtime())
+    folder = f"prepared/{day}"
+    if any(d.exists(f"{folder}/{rel.replace('/', '_')}") for rel in present):
+        folder = f"prepared/{day}-{time.strftime('%H%M%S', time.gmtime())}"
     files, total = 0, 0
-    for rel in names:
+    for rel in present:
         src = root / rel.replace("/", os.sep)
-        if not src.is_file():
-            continue
 
         class _Store:                       # what _backup_to needs
             path = src
-        target = f"prepared/{rel.replace('/', '_')}"
-        direct = d.local_path(target)
-        if direct is not None:
-            part = direct.with_name(direct.name + ".part")
-            n = _backup_to(_Store, part, lambda a, b: None)
-            os.replace(part, direct)
-        else:
-            tmp = Path(svc.capture.data_dir) / "training" / "archive-tmp" / rel.replace("/", "_")
+        tmp = tmp_dir / rel.replace("/", "_")
+        try:
+            _backup_to(_Store, tmp, lambda a, b: None)
+            con = sqlite3.connect(tmp.resolve().as_uri() + "?mode=ro", uri=True)
             try:
-                _backup_to(_Store, tmp, lambda a, b: None)
-                n = d.put(tmp, target)
+                check = con.execute("PRAGMA quick_check").fetchone()[0]
             finally:
-                try:
-                    tmp.unlink()
-                except OSError:
-                    pass
+                con.close()
+            if check != "ok":
+                raise OSError(f"{rel}: the snapshot failed its check ({check})")
+            e = vault.put_object(tmp, f"{folder}/{rel.replace('/', '_')}", "prepared",
+                                 extra={"source": rel, "snapshot": folder})
+        finally:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
         files += 1
-        total += n
-    if files:
-        out["prepared"] = {"files": files, "bytes": total}
+        total += e["bytes"]
+    out["prepared"] = {"files": files, "bytes": total, "folder": folder}
+    try:
+        svc.db.kv_set(PREPARED_KV, str(time.time()))
+    except Exception:                                             # noqa: BLE001
+        pass
+
+
+def _ds_key(src_root: Path, p: Path) -> tuple:
+    """(archive path, the local file's identity) of a dataset file."""
+    s = p.stat()
+    rel = "datasets/" + p.relative_to(src_root).as_posix()
+    return rel, f"{rel}|{s.st_size}|{int(s.st_mtime)}"
+
+
+def _copy_datasets(svc, d, src: Path, vault) -> tuple:
+    """v0.181.297: dataset files, each verified (sha256 read back) and listed in
+    MANIFEST.jsonl; a file already on the archive is never overwritten: one that
+    differs is written beside it under a dated name. Temporary folders (a build in
+    progress) are skipped. (files copied, bytes)."""
+    from .training_vault import read_back, sha_file
+    n = b = 0
+    if not src.is_dir():
+        return 0, 0
+    for p in sorted(src.rglob("*")):
+        if not p.is_file():
+            continue
+        parts = p.relative_to(src).parts
+        if any(x.startswith(".") for x in parts) or p.name.endswith(".part") or p.name == "LATEST":
+            continue                       # a build in progress; LATEST only points at a version
+        rel, key = _ds_key(src, p)
+        if vault.covered_keys("dataset", [key]):
+            continue                                   # this very file is verified there
+        size = p.stat().st_size
+        target = rel
+        try:
+            if d.exists(target):
+                # copied before v0.181.297 (never checked), or changed since
+                if d.size(target) == size:
+                    lsha, ln = sha_file(p)
+                    rsha, rn, _ = read_back(d, target)
+                    if (lsha, ln) == (rsha, rn):
+                        now = time.time()
+                        vault.record({"path": target, "sha256": lsha, "bytes": ln, "kind": "dataset",
+                                      "created": now, "verified_at": now, "source": rel,
+                                      "router_version": vault.version,
+                                      "note": "already on the archive; read back and matched"},
+                                     keys=[key])
+                        continue
+                tag = time.strftime('%Y%m%d-%H%M%S', time.gmtime()) + "-" + uuid.uuid4().hex[:6]
+                stem, dot, ext = target.rpartition(".")
+                target = f"{stem}.{tag}.{ext}" if dot and "/" not in ext else f"{target}.{tag}"
+            vault.put_object(p, target, "dataset", extra={"source": rel}, keys=[key])
+        except Exception as e:                                    # noqa: BLE001
+            raise OSError(f"{p.name}: {type(e).__name__}: {e}") from e
+        n += 1
+        b += size
+    return n, b
+
+
+def _prune_versions(svc, vault, src_root: Path) -> list:
+    """Dated versions of the router's dataset beyond the newest `prep_keep_versions`
+    are removed from the router once every file of them is verified on the archive
+    (v0.181.297). The newest version is always kept."""
+    import shutil as _sh
+
+    from . import training_prep
+    keep = max(1, int(getattr(_cfg(svc), "prep_keep_versions", 3) or 3))
+    base = training_prep._dirs(svc)["out"] / training_prep.NAME
+    vs = training_prep.versions(base)
+    latest = training_prep.latest_dir(base)
+    removed = []
+    for v in vs[:-keep] if len(vs) > keep else []:
+        if v == latest:
+            continue
+        files = [p for p in v.rglob("*") if p.is_file()]
+        if files and all(vault.covered_keys("dataset", [_ds_key(src_root, p)[1]]) for p in files):
+            _sh.rmtree(v, ignore_errors=True)
+            removed.append(v.name)
+    return removed
 
 
 def run(svc) -> dict:
     """One archive pass. Never raises: what failed is in the result."""
     if not _lock.acquire(blocking=False):
         return dict(_state)
+    from . import training_lock
+    # v0.181.297: never beside the dataset worker; it gets its turn after this run
+    if not training_lock.acquire("archive"):
+        _lock.release()
+        return {"ok": False, "errors": [], "state": "waiting",
+                "skipped": "the dataset worker is running; the archive copies when it has finished"}
     out: dict = {"started": time.time(), "errors": []}
     try:
         _state.clear()
         _state.update({"state": "running", "phase": "checking", "started": out["started"]})
         d = destination(svc)
         err = "no archive destination is set" if d is None else d.check()
+        aid = ""
+        if not err:
+            # v0.181.297: only an initialised archive gets copies (an unmounted mount point
+            # is an empty local folder and must not receive what is then trusted)
+            from .training_vault import current_id
+            cap0 = getattr(svc, "capture", None)
+            aid, err = current_id(d, svc.db, Path(getattr(cap0, "data_dir", ".")) / "training" /
+                                  "archive-tmp")
         if err:
             out["errors"].append(err)
         else:
             out["where"] = d.describe()
+            out["archive_id"] = aid
             cfg = _cfg(svc)
             cap = getattr(svc, "capture", None)
+            vault = None
+            if cap is not None:
+                from .training_vault import Vault
+                vault = Vault(d, svc.db, Path(cap.data_dir) / "training" / "archive-tmp", aid)
             if getattr(cfg, "archive_datasets", True) and cap is not None:
                 _state["phase"] = "datasets"
+                src = Path(cap.data_dir) / "training" / "datasets"
                 try:
-                    n, b = _copy_tree(cap.data_dir / "training" / "datasets", d, "datasets")
+                    n, b = _copy_datasets(svc, d, src, vault)
                     out["datasets"] = {"files": n, "bytes": b}
+                    gone = _prune_versions(svc, vault, src)
+                    if gone:
+                        out["datasets"]["versions_removed_locally"] = gone
                 except OSError as e:
                     out["errors"].append(f"datasets: {e}")
             if getattr(cfg, "archive_capture", True) and cap is not None and (
@@ -464,10 +753,10 @@ def run(svc) -> dict:
                     _archive_capture(svc, d, cap.store, out)
                 except Exception as e:                            # noqa: BLE001
                     out["errors"].append(f"capture store: {type(e).__name__}: {str(e)[:200]}")
-            if getattr(cfg, "archive_prepared", True):
+            if getattr(cfg, "archive_prepared", True) and cap is not None:
                 _state["phase"] = "prepared store"
                 try:
-                    _archive_prepared(svc, d, out)
+                    _archive_prepared(svc, d, out, vault)
                 except Exception as e:                            # noqa: BLE001
                     out["errors"].append(f"prepared store: {type(e).__name__}: {str(e)[:200]}")
             out["free_bytes"] = d.free()
@@ -490,6 +779,7 @@ def run(svc) -> dict:
             pass
         _state.clear()
         _state.update({"state": "idle"})
+        training_lock.release("archive")
         _lock.release()
     return out
 

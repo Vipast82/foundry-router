@@ -147,12 +147,10 @@ def ingest(store, d: Path, log=lambda s: None, stop=lambda: False) -> dict:
 
 
 def _trim_bad(d: Path) -> None:
-    bad = sorted(Path(p) for p in glob.glob(str(d / "*.bad")))
-    for p in bad[:-KEEP_FAILED]:
-        try:
-            p.unlink()
-        except OSError:
-            pass
+    """v0.181.297: kept, all of them. Up to v0.181.296 every .bad file but the newest
+    KEEP_FAILED was deleted, and with it events the sender had already moved past.
+    They are training records; an alert (training_alerts.py) says they are there."""
+    return None
 
 
 def status(svc) -> dict:

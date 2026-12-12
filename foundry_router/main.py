@@ -545,7 +545,9 @@ class Services:
                 # hourly; the first one five minutes after a start (v0.181.131: at the
                 # start it read old rows off the disk while clients were reconnecting)
                 if n % 240 == FIRST_PRUNE_SECONDS // 15:
-                    await asyncio.to_thread(self.control.prune)
+                    # v0.181.297: through the training archive gate (training_vault.py)
+                    from . import training_vault
+                    await asyncio.to_thread(training_vault.prune_control, self)
             except Exception:
                 log.exception("control-center watchdog failed")
             n += 1
@@ -569,11 +571,16 @@ class Services:
     async def _retention_loop(self) -> None:
         """Keep log tables inside data_retention.days (Logs -> Data)."""
         from .datatools import prune
+        from . import training_vault
         await asyncio.sleep(FIRST_PRUNE_SECONDS)
         while True:
             cfg = self.config_store.config.data_retention
+            # v0.181.297: one gate per pass. A row that could be training material goes
+            # only once its copy is verified on the archive; with no archive reachable
+            # nothing goes (unless data_retention.prune_without_archive is on).
+            gate = await asyncio.to_thread(training_vault.gate, self)
             try:
-                await asyncio.to_thread(prune, self.db, cfg.days)
+                await asyncio.to_thread(prune, self.db, cfg.days, gate)
             except Exception:
                 log.exception("retention prune failed")
             try:
@@ -583,25 +590,42 @@ class Services:
                 await asyncio.to_thread(server_history.prune, self.db, days)
             except Exception:
                 log.exception("perf history prune failed")
+            # v0.181.297: each prune on its own, so one failing does not skip the others
             try:
-                await asyncio.to_thread(self.media.prune)
+                await asyncio.to_thread(self.media.prune, gate)
+            except Exception:
+                log.exception("media prune failed")
+            try:
                 await asyncio.to_thread(self.ledger.prune)
-                await asyncio.to_thread(
-                    self.capture.store.prune,
-                    self.config_store.config.training_capture.retention_days or 30) \
-                    if self.config_store.config.training_capture.enabled else None
+            except Exception:
+                log.exception("ledger prune failed")
+            try:
+                tc = self.config_store.config.training_capture
+                # retention_days 0 = keep forever (it meant 30 before v0.181.297)
+                if tc.enabled and int(tc.retention_days or 0) > 0:
+                    await asyncio.to_thread(gate.capture, self.capture.store,
+                                            int(tc.retention_days))
+            except Exception:
+                log.exception("capture prune failed")
+            try:
                 await asyncio.to_thread(self.work.prune,
                                         self.config_store.config.budgets.retention_days or 90)
             except Exception:
-                log.exception("media / ledger prune failed")
+                log.exception("work prune failed")
             try:
                 tc = self.config_store.config.training_capture
                 from . import storage
                 if tc.enabled and not storage.touches_training() and \
                         self.capture.store.sweep_due(int(tc.blob_sweep_days or 0)):
-                    self.capture.store.sweep_start()              # its own thread
+                    gate.sweep(self.capture.store)                # its own thread
             except Exception:
                 log.exception("capture blob clean-up check failed")
+            try:
+                await asyncio.to_thread(gate.finish)
+                from . import training_alerts
+                await asyncio.to_thread(training_alerts.check, self)
+            except Exception:
+                log.exception("training data checks failed")
             try:
                 # v0.181.282: give the pages the prunes freed back to the disk, and warn
                 # on a low disk (storage.py)

@@ -612,6 +612,11 @@ def test_nothing_is_excluded_by_default(tmp_path):
     cfg = load(prof)
     assert cfg.exclude is False and cfg.frontier_targets() is True
     strict = TrainingProject(id="x", workspace="", path="", exclude=True)
+    # v0.181.297: the owner's standing decision (2026-11-15) is to keep everything,
+    # frontier included, so an unset allow_frontier_targets means True; a profile
+    # turns it off by setting it to false
+    assert strict.frontier_targets() is True
+    strict.export = {"allow_frontier_targets": False}
     assert strict.frontier_targets() is False
     strict.export = {"allow_frontier_targets": True}
     assert strict.frontier_targets() is True

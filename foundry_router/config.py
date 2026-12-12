@@ -799,6 +799,11 @@ class DataRetentionConfig(BaseModel):
     shrink_full_main: bool = False         # include the router's own database (requests wait)
     warn_free_gb: int = Field(default=20, ge=0, le=100_000)
     warn_used_pct: int = Field(default=90, ge=0, le=100)
+    # v0.181.297 (training_vault.py): retention deletes a row (log tables, control-center
+    # transcripts, media jobs, capture records and their text) only once its copy is
+    # verified on the training archive. No archive set, or not reachable: nothing is
+    # deleted and an alert is raised. On = prune anyway without a copy (not recommended).
+    prune_without_archive: bool = False
 
 
 class ClientConfig(BaseModel):
@@ -1261,7 +1266,10 @@ class TrainingCaptureConfig(BaseModel):
     exclude_projects: list[str] = Field(default_factory=list)
     include_unbound: bool = False      # traffic no coordinator bound (plain Kilo/Cline use)
     clients: list[str] = Field(default_factory=list)        # empty = every client
-    retention_days: int = 30
+    # days a record stays in the capture store; 0 = keep forever (v0.181.297: 0 used to
+    # mean 30). A record older than this goes only once its copy is verified on the
+    # training archive (training_vault.py).
+    retention_days: int = Field(default=30, ge=0, le=3650)
     max_body_bytes: int = 4_000_000
     store_path: Optional[str] = None   # default <data>/training/capture.sqlite
     # v0.181.159: the router prepares the keep-everything dataset itself
@@ -1304,6 +1312,15 @@ class TrainingCaptureConfig(BaseModel):
     archive_prepared: bool = True      # the store the router keeps and builds datasets from       # a consistent copy of the capture store
     archive_datasets: bool = True      # the prepared datasets, as a trainer reads them
     archive_hours: int = Field(default=24, ge=0, le=8760)    # 0 = only on demand
+    # v0.181.297: days between dated snapshots of the prepared store on the archive
+    # (prepared/<yyyy-mm-dd>/, never replaced); 0 = one at every archive run
+    archive_prepared_days: int = Field(default=7, ge=0, le=365)
+    # dated dataset versions kept on the router (datasets/router/all-sessions/<date>/);
+    # an older one is removed only once every file of it is verified on the archive
+    prep_keep_versions: int = Field(default=3, ge=1, le=365)
+    # alert when a batch another machine sent waits longer than this to be folded into
+    # the prepared store (training_alerts.py); 0 = no alert
+    alert_spool_hours: int = Field(default=48, ge=0, le=8760)
 
 
 class PerfConfig(BaseModel):
@@ -1435,7 +1452,8 @@ class OperatorChatConfig(BaseModel):
 
 # the classes that may push an alert (alerts.py); everything else is digest-only
 ALERT_CLASSES = ("product_decision", "user_action", "image_ask", "stack_down",
-                 "self_repair_exhausted", "prep_failed", "pause_forgotten", "watch")
+                 "self_repair_exhausted", "prep_failed", "pause_forgotten", "watch",
+                 "training")
 
 
 class AlertsConfig(BaseModel):
@@ -1644,7 +1662,28 @@ def migrate_raw(raw: dict) -> tuple[dict, list[str]]:
             notes.append(f"config migrated to version {target}")
             ver = target
             raw["config_version"] = target
+    notes += _clamp_ranges(raw)
     return raw, notes
+
+
+def _clamp_ranges(raw: dict) -> list[str]:
+    """Values a newer bound would refuse at load, brought inside it (with a note)
+    instead of the router failing to start. v0.181.297: training_capture.retention_days
+    got le=3650; people set large numbers when 0 still meant 30 (now 0 = keep forever)."""
+    notes: list[str] = []
+    tc = raw.get("training_capture")
+    if isinstance(tc, dict) and "retention_days" in tc:
+        try:
+            v = int(tc["retention_days"])
+        except (TypeError, ValueError):
+            return notes
+        if v > 3650:
+            tc["retention_days"] = 3650
+            notes.append(f"training_capture.retention_days {v} is above the 3650-day limit; "
+                         "set to 3650 (0 keeps records forever)")
+            log.warning("config: training_capture.retention_days %s clamped to 3650 "
+                        "(0 = keep forever)", v)
+    return notes
 
 
 def config_path() -> Path:

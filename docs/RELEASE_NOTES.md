@@ -1,3 +1,58 @@
+## v0.181.297 - training data is kept: archive first, then prune
+
+An audit found that nothing kept an untouched copy of training data before the router
+deleted it: the hourly capture prune removed records older than 30 days whether or not any
+copy existed, and the TrueNAS copy was a rolling mirror that replaced itself each run, so
+pruned records were gone for good and nothing was verified. Now nothing training-related is
+deleted on the router unless a verified copy is on the archive.
+
+- Append-only archive: raw/<kind>/<yyyy>/<mm>/<segment>.jsonl.gz plus MANIFEST.jsonl (sha256,
+  bytes, rows) on the archive. Each segment is written under a temporary name, read back and
+  checked, then renamed to a name that must not exist; Foundry never overwrites or deletes
+  anything there. Secrets are masked with the capture redactor before a line is written.
+- The archive must be initialised: a marker file (.foundry-archive.json) written by the new
+  "Initialise this archive" button on the Archive card. An unmounted share (an empty local
+  folder) is "not initialised", so nothing counts as copied to it. An archive that already
+  holds ARCHIVE.json (every run since v0.181.147) is marked on first use. Coverage is tied
+  to the archive's id: after switching shares, nothing on the old one is trusted.
+- Prune gates: capture records (covered by record id and record_uid, so a replaced or
+  restored store is never taken as archived), unused message text, media jobs and files
+  (age and size cap), request_log, tool calls, interventions, evals and control-center
+  transcripts are deleted only when a verified segment covers them and the row still reads
+  as archived. No archive, or one that cannot be reached: nothing is deleted, Events says so
+  and a training alert is raised; it clears after a good pass. A new switch,
+  data_retention.prune_without_archive (Logs -> Data, off by default, asks to confirm),
+  prunes on time anyway. Metrics and caches (perf_samples, server_samples, semantic_cache,
+  claude_usage_log, event_log) prune as before. Reads run in adaptive slices with a pause
+  between them, like delete_in_steps, so pruning does not stall requests.
+- Training capture retention 0 now means keep forever (it silently meant 30). A value above
+  3650 is clamped at load with a log line instead of stopping the router.
+- Dataset versions: each nightly build goes to datasets/router/all-sessions/<date>/ (built in
+  a temporary folder, then renamed; LATEST names the newest; an identical build is dropped).
+  The archive copies each file once, verified; a changed file goes beside the old one.
+  Prepared-store snapshots (a SQLite backup, checked with quick_check) go to
+  prepared/<date>/ every archive_prepared_days. The router keeps prep_keep_versions versions
+  and removes an older one only when all its files are on the archive. The archive run and
+  the dataset worker never run at the same time.
+- Training alerts: archive copy failed, dataset build failed, capture write errors, records
+  from other machines waiting longer than alert_spool_hours, unreadable batches (.bad files
+  are no longer deleted), and the media size cap held while the archive is unavailable.
+- Workstation pipeline: git ingest skips commits it already ingested (the spool had been
+  stuck since 2026-10-28 because ingest never finished inside the watchdog limit).
+- Frontier work is a training target by default (allow_frontier_targets unset = true), per
+  the owner's keep-everything decision; a project that sets it false keeps false.
+- Unsloth export: tools and meta are JSON strings so every line has the same columns;
+  manifest.json lists a sha256 per file; token counts are labelled as estimates.
+- The manual Clear actions say plainly that nothing is copied to the archive first.
+
+New settings, each with a dashboard control and POST validation: training_capture.
+archive_prepared_days (7), prep_keep_versions (3), alert_spool_hours (48),
+data_retention.prune_without_archive (off); training_capture.retention_days now accepts 0.
+
+An independent review before the gate found that an unmounted share or a replaced capture
+store could pass for an archived copy; both are closed above. Gate: tests/ without
+coordinator 4744 passed, tests/coordinator 1228 + 1343 passed.
+
 ## v0.181.296 - a benchmark call is not left asleep on a free backend slot
 
 **What happened (2026-12-12, live on 0.181.294).** The Strata eqbench run (run 251) went on, but every case after about 07:24 UTC ran its full 300 s and was saved as a 0 with no reply. Strata itself was idle: it had nothing running and nothing waiting, while the router showed its one Strata slot taken.

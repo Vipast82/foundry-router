@@ -1087,7 +1087,8 @@ const run = (p, msg = "Saved") => p.then(d => { toast(msg); render(); return d; 
 
 // Clear a log table (usage/events) after confirmation, then re-render the tab.
 function clearLog(kind, label) {
-  if (!confirm(`Permanently delete all ${label}? This cannot be undone.`)) return;
+  // v0.181.297: a manual clear is not archived first; say so
+  if (!confirm(`Permanently delete all ${label}? This cannot be undone.\n\nNothing is copied to the training archive first: these rows are gone for good.`)) return;
   api(kind + "/clear", { method: "POST" })
     .then(r => { toast(`Cleared ${r.removed} row(s)`); render(); })
     .catch(e => toast(e.message, true));
@@ -2335,7 +2336,7 @@ async function openClearDialog(pre) {
       requests: $("#clr-req", body).checked};
     if (run !== "__all__") payload.run_label = run;
     if (!Object.keys(payload).some(k => payload[k] === true)) return toast("Nothing selected", true);
-    if (!confirm(`Permanently clear the selected data for ${model || "ALL models"}? This cannot be undone.`)) return;
+    if (!confirm(`Permanently clear the selected data for ${model || "ALL models"}? This cannot be undone.\n\nNothing is copied to the training archive first.`)) return;
     try {
       const r = await api("perf/clear", {method: "POST", body: payload});
       const bits = [];
@@ -3877,7 +3878,7 @@ async function tabMcpMetrics() {
   $("#mcpm-refresh").onclick = load;
   $("#mcpm-clear").onclick = async () => {
     const srv = $("#mcpm-srv").value;
-    if (!confirm(`Delete recorded MCP call metrics for ${srv || "ALL servers"}?`)) return;
+    if (!confirm(`Delete recorded MCP call metrics for ${srv || "ALL servers"}?\n\nNothing is copied to the training archive first.`)) return;
     try { const r = await api("mcp-metrics/clear", {method: "POST", body: {server: srv}}); toast(`Cleared ${r.removed} call(s)`); load(); }
     catch (e) { toast(e.message, true); }
   };
@@ -3980,7 +3981,7 @@ async function tabAgents() {
     session_continuity: $("#ag-sess").checked, enabled: $("#ag-enabled").checked,
     timeout_seconds: +$("#ag-timeout").value || 1800, tool_wait_seconds: +$("#ag-wait").value || 600}}));
   $("#ag-clear").onclick = async () => {
-    if (!confirm("Delete all recorded agent runs?")) return;
+    if (!confirm("Delete all recorded agent runs?\n\nNothing is copied to the training archive first: they are gone for good.")) return;
     try { const r = await api("agent-runs/clear", {method: "POST", body: {}}); toast(`Cleared ${r.deleted} run(s)`); render(); }
     catch (e) { toast(e.message, true); }
   };
@@ -4771,7 +4772,7 @@ async function tabTraining() {
         <label title="Master switch. Live: the next model call follows it, no restart."><input type="checkbox" id="cap-on" ${c.enabled ? "checked" : ""}> <b>Capture model calls</b></label>
         <label title="Also capture calls no coordinator project is bound to (plain Chat, Research, Cline), for every persona ticked below."><input type="checkbox" id="cap-unbound" ${c.include_unbound ? "checked" : ""}> calls outside a coordinator project</label>
         <label title="The Automation chat's own model calls. Off by default: it is the operator's console, not client traffic."><input type="checkbox" id="cap-opchat" ${c.operator_chat ? "checked" : ""}> operator chat</label>
-        <label>keep <input type="number" id="cap-ret" min="1" max="3650" style="width:70px" value="${c.retention_days}"> days</label>
+        <label title="Days a record stays in the capture store. 0 = keep forever. A record older than this is removed only once its copy is verified on the archive (no archive reachable: it stays).">keep <input type="number" id="cap-ret" min="0" max="3650" style="width:70px" value="${c.retention_days ?? 30}"> days <span class="hint">(0 = forever)</span></label>
         <label title="A call body larger than this keeps only its head (inline images are stored by reference and don't count).">body limit <input type="number" id="cap-max" min="0.1" max="256" step="0.1" style="width:70px" value="${((c.max_body_bytes || 4000000) / 1e6).toFixed(1)}"> MB</label>
         <button class="act primary" id="cap-save">Save</button></div>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:8px 24px;margin:8px 0">
@@ -4830,10 +4831,18 @@ async function tabTraining() {
           <label title="The prepared datasets, in the layout a trainer such as Unsloth Studio reads."><input type="checkbox" id="arc-ds" ${a.datasets !== false ? "checked" : ""}> datasets</label>
           <label title="The store the router keeps for good: every call it routed plus the records other machines sent. This is the copy that outlives the capture store's retention."><input type="checkbox" id="arc-prep" ${a.prepared !== false ? "checked" : ""}> prepared store</label>
           <label title="How often the copy is refreshed. 0 = only when you press Copy now.">every <input type="number" id="arc-hours" min="0" max="8760" style="width:70px" value="${a.hours ?? 24}"> hours</label>
+          <label title="Days between dated copies of the prepared store (prepared/yyyy-mm-dd/ on the archive, never replaced). 0 = one at every copy.">store snapshot every <input type="number" id="arc-pdays" min="0" max="365" style="width:60px" value="${a.prepared_days ?? 7}"> days</label>
           <button class="act" id="arc-save">Save</button>
           <button class="act" id="arc-test" ${a.on ? "" : "disabled"} title="Writes a small file to the destination, reads it back and removes it.">Test connection</button>
           <button class="act" id="arc-run" ${a.on && r.state !== "running" ? "" : "disabled"}>Copy now</button>
-          <span class="hint" id="arc-msg">${a.on ? esc(a.where || "") : ""}${a.free_bytes != null ? ` · free: ${gb(a.free_bytes)}` : ""}${l.finished ? ` · last copy ${when(l.finished)}${l.capture ? ", capture " + gb(l.capture.bytes) : ""}${l.datasets ? ", " + l.datasets.files + " dataset file(s)" : ""}` : ""}${(l.errors || []).length ? ` · <span style="color:var(--bad)">${esc(l.errors.join("; "))}</span>` : ""}</span></div>`;
+          <button class="act" id="arc-init" ${a.on ? "" : "disabled"} title="Marks this share or folder as the training archive (writes .foundry-archive.json with a new id). Copies, and the prunes that rely on them, use only an initialised archive, so an unmounted mount point (an empty local folder) never receives data that is then trusted.">${a.initialised === false ? "Initialise this archive" : "Initialise / check archive"}</button>
+          ${a.on && a.initialised === false ? '<span class="pill bad" title="Nothing is copied and retention keeps everything until this archive is initialised.">archive not initialised</span>' : ""}
+          <span class="hint" id="arc-msg">${a.on ? esc(a.where || "") : ""}${a.free_bytes != null ? ` · free: ${gb(a.free_bytes)}` : ""}${l.finished ? ` · last copy ${when(l.finished)}${l.capture ? ", capture " + gb(l.capture.bytes) : ""}${l.datasets ? ", " + l.datasets.files + " dataset file(s)" : ""}` : ""}${(l.errors || []).length ? ` · <span style="color:var(--bad)">${esc(l.errors.join("; "))}</span>` : ""}</span>
+          <span class="hint" style="flex-basis:100%" title="What retention removed from the router was written here first, read back and matched (raw/ on the archive, listed in MANIFEST.jsonl). Without a reachable archive nothing is removed.">${(() => {
+            const sg = a.segments || {}, ks = Object.keys(sg).sort();
+            if (!ks.length) return "kept for good on the archive: nothing yet";
+            return "kept for good on the archive: " + ks.map(k => `${esc(k)} ${(+sg[k].objects).toLocaleString()} (${gb(sg[k].bytes)})`).join(" · ");
+          })()}</span></div>`;
       })()}
       ${(() => {
         const p = d.prep || {}, r = p.run || {}, ds = r.dataset || {}, files = p.files || [];
@@ -4848,6 +4857,8 @@ async function tabTraining() {
           <label title="How often the dataset is rebuilt from the captured calls. Only new calls are read each time. 0 = only when you press Prepare now.">rebuild every <input type="number" id="prep-hours" min="0" max="8760" style="width:70px" value="${p.hours ?? 24}"> hours</label>
           <label title="An example longer than this many tokens is cut into pieces of this size.">longest example <input type="number" id="prep-max" min="1024" step="1024" style="width:90px" value="${p.max_tokens ?? 32768}"> tokens</label>
           <label title="Calls made outside a coordinator project (plain chats) are filed under this project name.">chats filed as <input type="text" id="prep-unbound" style="width:90px" value="${esc(p.unbound_project || "chat")}"></label>
+          <label title="Each build is a new dated version (never rewritten). The router keeps this many; an older one is removed from the router only once all of it is verified on the archive.">keep <input type="number" id="prep-keep" min="1" max="365" style="width:55px" value="${p.keep_versions ?? 3}"> versions</label>
+          <label title="Alert when a batch another machine sent waits longer than this to be folded into the store. 0 = no alert.">alert after <input type="number" id="prep-spool" min="0" max="8760" style="width:60px" value="${p.alert_spool_hours ?? 48}"> h waiting</label>
           <button class="act" id="prep-save">Save</button>
           <button class="act" id="prep-run" ${r.state === "running" ? "disabled" : ""}>Prepare now</button>
           ${r.state === "running" ? '<button class="act" id="prep-stop">Stop</button>' : ""}
@@ -4910,12 +4921,12 @@ async function tabTraining() {
       })()}
       ${(() => {
         const sw = c.sweep || {}, l = c.sweep_last || {};
-        return `<div class="row" style="flex-wrap:wrap;gap:6px 12px"><b title="Retention removes old records; the message text only they used is removed by this clean-up, so the store does not grow back.">Clean-up</b>
+        return `<div class="row" style="flex-wrap:wrap;gap:6px 12px"><b title="Retention removes old records; the message text only they used is removed by this clean-up, so the store does not grow back. Only text whose copy is verified on the archive is removed: unused text not archived yet is copied there first, and without a reachable archive nothing is removed.">Clean-up</b>
           ${sw.state === "running" ? `<span class="pill warn">working · ${(+sw.records || 0).toLocaleString()} records checked</span>` : sw.state === "error" ? `<span class="pill bad" title="${esc(sw.error || "")}">failed</span>` : ""}
           <label title="Days between clean-ups of message text no kept record uses any more. It runs only after retention removed records. 0 = never on its own.">every <input type="number" id="sweep-days" min="0" max="365" style="width:60px" value="${c.blob_sweep_days ?? 7}"> days</label>
           <button class="act" id="sweep-save">Save</button>
           <button class="act" id="sweep-run" ${sw.state === "running" ? "disabled" : ""}>Clean up now</button>
-          <span class="hint">${l.finished ? `last ${when(l.finished)}: ${(+l.removed || 0).toLocaleString()} unused pieces removed, ${(+l.kept || 0).toLocaleString()} kept` : "not run yet"}</span></div>`;
+          <span class="hint">${l.finished ? `last ${when(l.finished)}: ${(+l.removed || 0).toLocaleString()} unused pieces removed, ${(+l.kept || 0).toLocaleString()} kept${l.archived ? `, ${(+l.archived).toLocaleString()} copied to the archive first` : ""}${l.held ? `, ${(+l.held).toLocaleString()} kept for want of a verified copy` : ""}` : "not run yet"}</span></div>`;
       })()}
       <div class="row" style="flex-wrap:wrap;gap:6px 12px"><b>Download captured calls</b>
         <select id="cap-dl-q" title="ok = the router saw the call succeed with no thumbs-down and no failed gate/review; verified = ok plus a gate PASS, review APPROVED or vision approval from the coordinator"><option value="">all calls</option><option value="ok">router ok</option><option value="verified">verified by the coordinator</option></select>
@@ -4950,7 +4961,9 @@ async function tabTraining() {
     if (bk.length === 0 && total("backends")) { toast("Tick at least one backend (or untick the master switch)", true); return; }
     if (pe.length === 0 && total("personas")) { toast("Tick at least one persona (or untick the master switch)", true); return; }
     const body = {enabled: $("#cap-on").checked, include_unbound: $("#cap-unbound").checked,
-      operator_chat: $("#cap-opchat").checked, retention_days: +$("#cap-ret").value || 30,
+      // v0.181.297: 0 = keep forever (an empty box keeps the default 30)
+      operator_chat: $("#cap-opchat").checked,
+      retention_days: $("#cap-ret").value.trim() === "" ? 30 : Math.max(0, parseInt($("#cap-ret").value, 10) || 0),
       max_body_bytes: Math.round((+$("#cap-max").value || 4) * 1e6),
       projects: csv("#cap-proj"), exclude_projects: csv("#cap-xproj"), clients: csv("#cap-clients"),
       allowed_email_domains: csv("#cap-mail"),
@@ -4984,7 +4997,8 @@ async function tabTraining() {
         archive_smb_path: $("#arc-s-path").value.trim(), archive_smb_user: $("#arc-s-user").value.trim(),
         archive_capture: $("#arc-cap").checked, archive_datasets: $("#arc-ds").checked,
       archive_prepared: $("#arc-prep").checked,
-        archive_hours: parseInt($("#arc-hours").value, 10) || 0};
+        archive_hours: parseInt($("#arc-hours").value, 10) || 0,
+        archive_prepared_days: Math.max(0, parseInt($("#arc-pdays").value, 10) || 0)};
       if ($("#arc-s-pw").value) body.archive_smb_password = $("#arc-s-pw").value;
       await api("training/capture", {method: "POST", body});
       toast("Archive settings saved"); render();
@@ -5061,7 +5075,9 @@ async function tabTraining() {
   };
   if ($("#prep-save")) $("#prep-save").onclick = () => capSet({
     prep_hours: +$("#prep-hours").value || 0, prep_max_tokens: +$("#prep-max").value || 32768,
-    prep_unbound_project: $("#prep-unbound").value.trim()}, "Dataset settings saved");
+    prep_unbound_project: $("#prep-unbound").value.trim(),
+    prep_keep_versions: Math.max(1, parseInt($("#prep-keep").value, 10) || 3),
+    alert_spool_hours: Math.max(0, parseInt($("#prep-spool").value, 10) || 0)}, "Dataset settings saved");
   if ($("#prep-run")) $("#prep-run").onclick = async () => {
     try { await api("training/prep", {method: "POST", body: {}}); toast("Preparing the dataset"); render(); }
     catch (e) { toast(e.message, true); }
@@ -5078,6 +5094,14 @@ async function tabTraining() {
   if ($("#arc-run")) $("#arc-run").onclick = async () => {
     try { await api("training/archive", {method: "POST", body: {}}); toast("Copy started"); render(); }
     catch (e) { toast(e.message, true); }
+  };
+  // v0.181.297: the archive's identity marker; only an initialised archive gets copies
+  if ($("#arc-init")) $("#arc-init").onclick = async () => {
+    if (!confirm("Initialise this archive?\n\nOnly do this when the share or folder is really mounted and is where the training archive should live. Foundry writes .foundry-archive.json there; from then on copies go there and retention deletes from the router only what is verified there. An archive that is already initialised keeps its id.")) return;
+    try {
+      const r = await api("training/archive/init", {method: "POST", body: {}});
+      toast(r.created ? `Archive initialised (${r.id})` : `Archive already initialised (${r.id})`); render();
+    } catch (e) { toast(e.message, true); }
   };
   $("#cap-dl").onclick = () => _downloadAdmin(
     `training/capture/download?quality=${$("#cap-dl-q").value}&hours=${$("#cap-dl-h").value}`,
@@ -8734,12 +8758,13 @@ async function tabData() {
   $("#main").innerHTML = `
     <h2 style="margin-top:0">Data</h2>
     ${storageCard(sto)}
-    <p class="hint">Everything Foundry records, per table. Retention prunes log tables older than N days (0 = keep forever) every ${d.retention.prune_interval_minutes} min. Exports are attachments; the "all" zip includes manifest.json (tables, columns, time column). The kv table (auth tokens) is never exported.</p>
+    <p class="hint">Everything Foundry records, per table. Retention prunes log tables older than N days (0 = keep forever) every ${d.retention.prune_interval_minutes} min, each row only once its copy is verified on the training archive. Exports are attachments; the "all" zip includes manifest.json (tables, columns, time column). The kv table (auth tokens) is never exported.</p>
     <div class="card" style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
       <label>Format <select id="dx-fmt">${fmts}</select></label>
       <label title="Only rows newer than this (0 = all)">Last <input id="dx-hours" type="number" min="0" value="0" style="width:70px"> hours</label>
       <button class="act primary" id="dx-all">Export all (zip)</button>
       <label>Prune every <input id="dx-int" type="number" min="5" value="${d.retention.prune_interval_minutes}" style="width:60px"> min</label>
+      <label title="Off (default, recommended): a row is pruned only once its copy is written and verified on the training archive (Logs -> Training -> Archive); with no archive reachable nothing is pruned and an alert is raised. On: prune on time even with no copy, so old rows are gone for good."><input type="checkbox" id="dx-unsafe" ${d.retention.prune_without_archive ? "checked" : ""}> prune without an archive copy</label>
       <button class="act" id="dx-save">Save retention</button>
       <button class="act" id="dx-prune">Prune now</button>
     </div>
@@ -8755,7 +8780,8 @@ async function tabData() {
   document.querySelectorAll(".dx-exp").forEach(b => b.onclick = () => {
     location.href = `/admin/api/data/export?table=${encodeURIComponent(b.dataset.t)}&${q()}`; });
   document.querySelectorAll(".dx-clear").forEach(b => b.onclick = async () => {
-    const ans = prompt(`Clear ${b.dataset.t}: delete rows older than how many days? (0 = ALL rows)`, "30");
+    // v0.181.297: a manual clear deletes with no archive copy (retention archives first)
+    const ans = prompt(`Clear ${b.dataset.t}: delete rows older than how many days? (0 = ALL rows)\n\nNothing is copied to the training archive first: deleted rows are gone for good.`, "30");
     if (ans === null) return;
     // v0.181.294: a blank, mistyped or negative answer used to become 0 = every row
     if (!/^\s*\d+(\.\d+)?\s*$/.test(ans)) { toast(`"${ans}" is not a number of days — nothing was deleted`, true); return; }
@@ -8769,8 +8795,11 @@ async function tabData() {
   $("#dx-save").onclick = () => {
     const nd = {...days};
     document.querySelectorAll(".dx-days").forEach(i => { nd[i.dataset.t] = +i.value || 0; });
+    const unsafe = $("#dx-unsafe").checked;
+    if (unsafe && !d.retention.prune_without_archive && !confirm("Prune without an archive copy?\n\nOld rows (log tables, control-center transcripts, media jobs, captured calls) are then deleted on time even when no verified copy is on the training archive. They cannot be brought back.")) return;
     run(api("config/data_retention", {method: "POST",
-      body: {days: nd, prune_interval_minutes: +$("#dx-int").value || 60}}));
+      body: {days: nd, prune_interval_minutes: +$("#dx-int").value || 60,
+             prune_without_archive: unsafe}}));
   };
   bindOpsCards();
   bindStorageCard();

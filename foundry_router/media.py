@@ -262,37 +262,53 @@ class MediaService:
         if n:
             self.db.log_event("warning", "media", f"{n} image job(s) interrupted by a restart")
 
-    def prune(self) -> int:
+    def prune(self, gate=None) -> int:
+        """Retention. v0.181.297: `gate` (training_vault.Gate, what the router's hourly
+        retention passes) lets a job and its files go only once their copy is verified
+        on the training archive; without one (a direct call) they go as before."""
         days = self.cfg.retention_days or 0
         if days <= 0:
             # keep jobs forever, but the tool-output size cap still holds
             # (v0.181.294: it returned before the cap was enforced)
-            return self.prune_tool_outputs()
+            return self.prune_tool_outputs(gate)
         cutoff = time.time() - days * 86400
-        rows = self.db.query("SELECT id FROM media_jobs WHERE created_ts < ? AND status IN "
+        rows = self.db.query("SELECT * FROM media_jobs WHERE created_ts < ? AND status IN "
                              "('succeeded','failed','cancelled')", (cutoff,))
+        return self._drop(rows, gate) + self.prune_tool_outputs(gate)
+
+    def _drop(self, rows: list, gate=None) -> int:
+        if not rows:
+            return 0
+        ok = {r["id"] for r in rows} if gate is None else gate.media(self, rows)
+        n = 0
         for r in rows:
+            if r["id"] not in ok:
+                continue                     # no verified archive copy yet: kept
             shutil.rmtree(self.dir / r["id"], ignore_errors=True)
             self.db.execute("DELETE FROM media_jobs WHERE id=?", (r["id"],))
-        return len(rows) + self.prune_tool_outputs()
+            n += 1
+        return n
 
-    def prune_tool_outputs(self) -> int:
+    def prune_tool_outputs(self, gate=None) -> int:
         """Keep persona-tool files under media.tool_output_max_total_gb: the
         oldest finished tool rows go first. Image jobs are never touched."""
         cap = float(getattr(self.cfg, "tool_output_max_total_gb", 0) or 0) * 1024 ** 3
         if cap <= 0:
             return 0
-        rows = self.db.query("SELECT id, artifacts FROM media_jobs WHERE op IN ('tool','tool_job') "
+        rows = self.db.query("SELECT * FROM media_jobs WHERE op IN ('tool','tool_job') "
                              "AND status IN ('succeeded','failed','cancelled') "
                              "ORDER BY created_ts DESC")
-        total, dropped = 0, 0
+        total, over = 0, []
         for r in rows:
             total += sum(int(a.get("bytes") or 0) for a in _jl(r.get("artifacts"), []))
             if total > cap:
-                shutil.rmtree(self.dir / r["id"], ignore_errors=True)
-                self.db.execute("DELETE FROM media_jobs WHERE id=?", (r["id"],))
-                dropped += 1
-        return dropped
+                over.append(r)
+        n = self._drop(over, gate)
+        if gate is not None and n < len(over) and hasattr(gate, "note_media_cap"):
+            # v0.181.297: kept for want of an archive copy; the gate raises an alert
+            # that names the disk use
+            gate.note_media_cap(total, int(cap), len(over) - n)
+        return n
 
     def _semaphore(self) -> asyncio.Semaphore:
         n = max(1, int(self.cfg.max_concurrent or 1))

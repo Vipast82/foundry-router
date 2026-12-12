@@ -101,6 +101,48 @@ def outcome_rows(db_path: str, after_id: int):
         yield r
 
 
+def write_version(store, base: Path, name: str, max_tokens: int, nested: str = "json",
+                  today: str = "") -> dict:
+    """v0.181.297: the dataset as a dated version, base/<yyyy-mm-dd>[.N]/, written
+    under a temporary name and renamed when complete; an existing version is never
+    written into. A build whose data files are the same as the newest version's is
+    not kept (its temporary folder is removed) and the newest stays LATEST."""
+    import shutil
+
+    from foundry_router import training_prep
+    from foundry_training import sessions
+    base.mkdir(parents=True, exist_ok=True)
+    day = today or time.strftime("%Y-%m-%d", time.gmtime())
+    tmp = base / f".{day}.tmp-{os.getpid()}-{int(time.time())}"
+    if tmp.exists():
+        shutil.rmtree(tmp)
+    m = sessions.export(store, store.projects(), name=name, max_tokens=max_tokens,
+                        out_dir=str(tmp), nested=nested, log=lambda s: None)
+    prev = training_prep.versions(base)
+    if prev:
+        try:
+            old = json.loads((prev[-1] / "manifest.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            old = {}
+        same = ("sha256", "max_tokens", "nested_fields", "reasoning_included", "tools")
+        if old.get("sha256") and all(old.get(k) == m.get(k) for k in same):
+            shutil.rmtree(tmp, ignore_errors=True)     # our own temporary copy of the same data
+            return {**old, "path": str(prev[-1]), "version": prev[-1].name, "unchanged": True}
+    n, final = 1, base / day
+    while final.exists():
+        n += 1
+        final = base / f"{day}.{n}"
+    m["version"] = final.name
+    with open(tmp / "manifest.json", "w", encoding="utf-8") as f:
+        json.dump({k: v for k, v in m.items() if k != "path"}, f, indent=2)
+    os.rename(tmp, final)
+    latest_tmp = base / f".{training_prep.LATEST}.tmp"
+    latest_tmp.write_text(final.name, encoding="utf-8")
+    os.replace(latest_tmp, base / training_prep.LATEST)
+    m["path"] = str(final)
+    return m
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="foundry_router.training_prep_worker")
     ap.add_argument("--capture", required=True)
@@ -113,6 +155,8 @@ def main(argv=None) -> int:
     ap.add_argument("--name", default="all-sessions")
     ap.add_argument("--max-tokens", type=int, default=32768)
     ap.add_argument("--pause", type=float, default=0.02)
+    ap.add_argument("--nested", choices=("json", "object"), default="json",
+                    help="tools and meta as JSON strings (json, default) or as objects")
     a = ap.parse_args(argv)
     try:
         os.nice(10)
@@ -179,11 +223,11 @@ def main(argv=None) -> int:
             return 0
         st["phase"] = "writing the dataset"
         save(True)
-        m = sessions.export(store, store.projects(), name=a.name, max_tokens=a.max_tokens,
-                            out_root=a.out, log=lambda s: None)
+        m = write_version(store, Path(a.out) / a.name, a.name, a.max_tokens, a.nested)
         st.update(state="done", phase="", finished=time.time(),
                   dataset={k: m.get(k) for k in ("path", "sessions", "conversations", "examples",
-                                                 "tokens", "tiers", "skipped", "files")})
+                                                 "tokens", "tiers", "skipped", "files", "version",
+                                                 "unchanged")})
         save(True)
         return 0
     except BaseException as e:                                    # noqa: BLE001

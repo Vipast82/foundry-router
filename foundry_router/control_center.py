@@ -405,6 +405,14 @@ INFO_RECORD_KINDS = ("completion", "queue_exhausted")
 # aged out) the same key stays resolved instead of ringing again
 STICKY_RESOLVED_KINDS = ("queue_exhausted",)
 PERMISSION_REPLIES = ("once", "reject")       # "always" creates a persistent rule: not offered
+# v0.181.297: tables whose rows are training material (harness transcripts, the
+# coordinator's history, decisions and their outcomes). Retention removes a row of
+# these only after its copy is verified on the training archive (training_vault.py).
+# Not here: operator sessions (auth), drafts, and the snapshots (latest state only).
+ARCHIVED_TABLES = frozenset({
+    "cc_parts", "cc_messages", "cc_sessions", "cc_feed", "cc_pending", "cc_transitions",
+    "cc_alerts", "cc_alert_log", "cc_actions", "cc_action_log", "cc_lane_units",
+    "cc_artifacts", "cc_build_runs", "cc_batches", "cc_coord_events"})
 
 
 class _Dup(Exception):
@@ -4512,11 +4520,15 @@ class ControlCenter:
 
     # ------------------------------------------------------------------ retention
 
-    def prune(self) -> int:
+    def prune(self, gate=None) -> int:
         """Retention, a slice of each table at a time (Database.delete_in_steps): one
         DELETE over cc_parts read the whole table with the database lock held and froze
         the router for two minutes at startup and again every hour. True = the table
-        only grows at its new end, so the walk stops at the first slice with nothing old."""
+        only grows at its new end, so the walk stops at the first slice with nothing old.
+
+        v0.181.297: with a `gate` (training_vault.Gate; the router's hourly retention
+        passes one) the transcript and history tables in ARCHIVED_TABLES lose a row only
+        once its copy is verified on the training archive."""
         st = self.settings()
         cut = self.clock() - st["retention_days"] * 86400
         acut = self.clock() - st["action_retention_days"] * 86400
@@ -4543,8 +4555,18 @@ class ControlCenter:
                 ("cc_build_runs", own, (cut, cut), False),
                 ("cc_batches", "ts < ?", cut, False),
                 ("cc_coord_events", own, (cut, cut), True)):
-            n += self.db.delete_in_steps(table, where, arg if isinstance(arg, tuple) else (arg,),
-                                         ordered=ordered)
+            params = arg if isinstance(arg, tuple) else (arg,)
+            if gate is not None and table in ARCHIVED_TABLES:
+                n += gate.table(self.db, table, where, params, ordered=ordered,
+                                kind=f"router-{table}")
+            elif gate is not None:
+                # v0.181.297: one table's failure does not stop the others
+                try:
+                    n += self.db.delete_in_steps(table, where, params, ordered=ordered)
+                except Exception:                                 # noqa: BLE001
+                    log.exception("control-center retention failed for %s", table)
+            else:
+                n += self.db.delete_in_steps(table, where, params, ordered=ordered)
         return n + self._prune_snapshots(cut)
 
     def _prune_snapshots(self, cut: float) -> int:

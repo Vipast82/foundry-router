@@ -34,6 +34,9 @@ whole body of work needs:
            messages with tool calls (TRL, Unsloth, Axolotl)
     text   `{"text": "...", "meta": {...}}`  the conversation rendered in Qwen
            ChatML with `<tool_call>` blocks, for any trainer that takes plain text
+  With `nested="json"` (v0.181.297; the router's dataset and the CLI default)
+  `tools` and `meta` are JSON strings, so the HF datasets loader reads every line
+  with one schema; manifest.json lists each file's sha256.
 
 Output folder: `<store>/datasets/<name>/` with train.jsonl, validation.jsonl,
 train.text.jsonl, validation.text.jsonl, README.md and manifest.json.
@@ -264,6 +267,35 @@ def pieces(messages: list, tools: list, max_tokens: int, tok=None) -> list:
     return out
 
 
+def _file_sha(path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            b = f.read(4 * 1024 * 1024)
+            if not b:
+                break
+            h.update(b)
+    return h.hexdigest()
+
+
+def chat_line(chat: dict, meta: dict, nested: str = "object") -> dict:
+    """One chat-format line. nested="json": `tools` (always present, "[]" when the
+    example calls none) and `meta` are JSON strings, so every line has the same keys
+    with the same types (v0.181.297)."""
+    if nested != "json":
+        return {**chat, "meta": meta}
+    msgs = []
+    for m in chat["messages"]:
+        m = dict(m)
+        for k in ("content", "reasoning_content"):     # strings in every line, never a list here
+            if k in m and not isinstance(m[k], str):
+                m[k] = json.dumps(m[k], ensure_ascii=False) if m[k] is not None else ""
+        msgs.append(m)
+    return {"messages": msgs,
+            "tools": json.dumps(chat.get("tools") or [], ensure_ascii=False),
+            "meta": json.dumps(meta, ensure_ascii=False)}
+
+
 def _split(group: str, seed: str, fraction: float) -> str:
     h = int(_sha(f"{seed}:{group}")[:8], 16)
     return "validation" if (h / 0xFFFFFFFF) < fraction else "train"
@@ -273,15 +305,27 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
            validation_fraction: float = 0.05, seed: str = "sessions-v1",
            include_reasoning: bool = True, tools: str = "used", tags: Optional[list] = None,
            tiers: Optional[list] = None, tokenizer_path: Optional[str] = None,
-           known_secrets=(), out_root: Optional[str] = None, log=print) -> dict:
+           known_secrets=(), out_root: Optional[str] = None, log=print,
+           out_dir: Optional[str] = None, nested: str = "object") -> dict:
     """Write the keep-everything dataset for `projects`. `tags` / `tiers` narrow
-    it only when given (the default is everything)."""
+    it only when given (the default is everything).
+
+    `out_dir` writes into that folder instead of <out_root or store/datasets>/<name>.
+    `nested="json"` (v0.181.297; what the router's dataset uses) writes each chat
+    line's `tools` and `meta` as JSON strings, so every line has the same columns of
+    the same types: the Hugging Face datasets loader (what Unsloth Studio reads JSONL
+    with) infers one schema from the lines, and tool parameter schemas and the
+    per-model `meta.models` counts differ from line to line."""
+    from pathlib import Path as _P
+
     from .export import load_tokenizer
     from .redact import Redactor
+    if nested not in ("object", "json"):
+        raise ValueError("nested must be 'object' or 'json'")
     redactor = Redactor(known_secrets)
     tok = load_tokenizer(tokenizer_path)
     name = name or f"all-sessions-{time.strftime('%Y%m%d-%H%M%S')}"
-    out_dir = (store.root / "datasets" if not out_root else __import__("pathlib").Path(out_root)) / name
+    out_dir = _P(out_dir) if out_dir else (store.root / "datasets" if not out_root else _P(out_root)) / name
     out_dir.mkdir(parents=True, exist_ok=True)
     files = {(sp, kind): open(out_dir / f"{sp}{'.text' if kind == 'text' else ''}.jsonl", "w",
                               encoding="utf-8")
@@ -344,11 +388,13 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
                             continue
                         seen.add(key)
                         n = _tokens(text, tok)[0]
-                        m = {**meta, "piece": i + 1, "pieces": len(parts), "tokens": n}
-                        files[(sp, "chat")].write(json.dumps({**chat, "meta": m},
+                        m = {**meta, "piece": i + 1, "pieces": len(parts), "tokens": n,
+                             "tokens_estimated": tok is None}
+                        files[(sp, "chat")].write(json.dumps(chat_line(chat, m, nested),
                                                              ensure_ascii=False) + "\n")
-                        files[(sp, "text")].write(json.dumps({"text": text, "meta": m},
-                                                             ensure_ascii=False) + "\n")
+                        files[(sp, "text")].write(json.dumps(
+                            {"text": text, "meta": json.dumps(m, ensure_ascii=False)
+                             if nested == "json" else m}, ensure_ascii=False) + "\n")
                         stats["examples"][sp] += 1
                         stats["tokens"][sp] += n
                         stats["tiers"][meta["tier"]] += 1
@@ -361,10 +407,16 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
     finally:
         for f in files.values():
             f.close()
+    data_files = [f"{sp}{'.text' if kind == 'text' else ''}.jsonl"
+                  for sp in ("train", "validation") for kind in ("chat", "text")]
     manifest = {
         "dataset": name, "kind": "sessions", "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "projects": projects, "max_tokens": max_tokens,
         "token_count": "tokenizer" if tok is not None else "estimate (chars/3.2)",
+        "tokens_are_estimates": tok is None,
+        "nested_fields": ("json_strings" if nested == "json" else "objects"),
+        # v0.181.297: what a trainer (or the archive) checks the files against
+        "sha256": {f: _file_sha(out_dir / f) for f in data_files},
         "validation_fraction": validation_fraction, "seed": seed,
         "reasoning_included": include_reasoning, "filters": {"tags": tags or [], "tiers": tiers or []},
         "sessions": stats["sessions"], "conversations": stats["conversations"],
@@ -387,6 +439,16 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
     return manifest
 
 
+def _nested_note(m: dict) -> str:
+    if m.get("nested_fields") != "json_strings":
+        return ""
+    return ("\n`tools` and `meta` are JSON strings (`json.loads` them), so every line has the same "
+            "columns of the same types and `datasets.load_dataset(\"json\", ...)` reads the files "
+            "as they are. Train on the assistant turns only (Unsloth: `train_on_responses_only` "
+            "with the Qwen ChatML markers); the text files train on every token unless those "
+            "markers are set. `manifest.json` has each file's sha256.\n")
+
+
 def card(m: dict) -> str:
     def table(d):
         return "\n".join(f"| {k} | {v:,} |" for k, v in d.items()) or "| - | 0 |"
@@ -404,10 +466,10 @@ nothing filtered out. Built {m['created']} by `foundry_training.sessions`.
 
 In Unsloth Studio pick the chat files with format `chatml` (or `auto`). If the trainer
 does not apply tool calls from `messages`, use the text files and train on the `text` column.
-
+{_nested_note(m)}
 Examples: {m['examples'].get('train', 0):,} train, {m['examples'].get('validation', 0):,} validation,
 from {m['conversations']:,} conversations in {m['sessions']:,} sessions.
-Longest example: {m['max_tokens']:,} tokens ({m['token_count']}); a longer conversation was cut
+Longest example: {m['max_tokens']:,} tokens ({m['token_count']}{'; every token count here is an estimate from the character count, not a tokenizer' if m.get('tokens_are_estimates') else ''}); a longer conversation was cut
 between turns into several examples ({m['examples_from_long_conversations']:,} examples came from such cuts).
 Tool definitions per example: {'only the tools that example calls' if m.get('tools') != 'all' else 'all of them'}.
 {m.get('examples_with_a_shortened_turn', 0):,} examples hold a turn that was shortened in the middle to fit.
@@ -465,12 +527,16 @@ def main(argv=None) -> int:
                     help="tool definitions per example: the ones it calls (default), or all")
     ap.add_argument("--tokenizer")
     ap.add_argument("--out", help="write the dataset folder under this directory")
+    ap.add_argument("--nested", choices=("json", "object"), default="json",
+                    help="tools and meta as JSON strings (json, default: loads in HF datasets / "
+                         "Unsloth Studio with one schema) or as objects")
     a = ap.parse_args(argv)
     store = TrainingStore(a.store, allow_in_repo=True)
     projects = a.project or store.projects()
     m = export(store, projects, name=a.name, max_tokens=a.max_tokens,
                validation_fraction=a.validation, include_reasoning=not a.no_reasoning,
                tools=a.tools, tags=a.tag, tiers=a.tier, tokenizer_path=a.tokenizer, out_root=a.out,
+               nested=a.nested,
                log=lambda s: print(time.strftime("%H:%M:%S"), s, flush=True))
     print(json.dumps({k: m[k] for k in ("path", "sessions", "conversations", "examples", "tokens",
                                         "tiers", "tags", "skipped", "files")}, indent=1))

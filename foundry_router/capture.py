@@ -265,6 +265,11 @@ class CaptureStore:
         from foundry_training import blobs as _blobs
         self.conn.executescript(_blobs.SCHEMA)
         self.conn.execute("CREATE TABLE IF NOT EXISTS capture_meta (k TEXT PRIMARY KEY, v TEXT)")
+        # v0.181.297: message text whose copy is verified on the archive (in a capture
+        # segment, text put back, or a capture-blobs segment). The gated clean-up
+        # removes only these (training_vault.py).
+        self.conn.execute("CREATE TABLE IF NOT EXISTS archived_blobs (sha TEXT PRIMARY KEY) "
+                          "WITHOUT ROWID")
         self.blobs = _blobs.BlobStore(_BlobDB(self), cache_bytes=64 * 1024 * 1024)
         self.compaction: dict = {"state": "idle"}
         self.sweep: dict = {"state": "idle"}
@@ -310,19 +315,92 @@ class CaptureStore:
                     f"({', '.join('?' * len(cols))})", [row[c] for c in cols])
                 return cur.lastrowid
 
-    def sweep_blobs(self, pause: float = 0.05, page: int = 500, step: int = 400) -> dict:
-        """The blob clean-up, never beside the shrink (see _maint)."""
+    # -- v0.181.297: what the archive holds (training_vault.py) ---------------------------
+
+    def mark_archived_blobs(self, shas) -> int:
+        shas = [s for s in set(shas or ()) if isinstance(s, str) and s]
+        if not shas:
+            return 0
+        with self._lock:
+            self.conn.execute("BEGIN IMMEDIATE")
+            try:
+                n = 0
+                for s in shas:
+                    n += self.conn.execute("INSERT OR IGNORE INTO archived_blobs (sha) VALUES (?)",
+                                           (s,)).rowcount
+                self.conn.execute("COMMIT")
+            except BaseException:
+                self.conn.execute("ROLLBACK")
+                raise
+        return n
+
+    def blob_refs_deep(self, packed) -> set:
+        """Every blob a packed record uses: its references, its spans and the
+        references inside those spans (the same marking the clean-up does)."""
+        from foundry_training import blobs as _b
+        out = _b.refs(packed)
+        spans = [s for s in out if s]
+        for i in range(0, len(spans), 200):
+            chunk = spans[i:i + 200]
+            for r in self.ro_query(f"SELECT z FROM blobs WHERE sha IN ({','.join('?' * len(chunk))})",
+                                   tuple(chunk), flush=False):
+                try:
+                    inner = json.loads(__import__("zlib").decompress(r["z"]).decode("utf-8"))
+                except Exception:                                 # noqa: BLE001
+                    continue
+                if isinstance(inner, list):
+                    _b.refs(inner, out)
+        return out
+
+    def delete_records(self, ids, cut: float) -> int:
+        """Delete these records (only those still older than `cut`), a few hundred at a
+        time. Called by the gated prune with what a verified segment covers.
+
+        `ids` are record ids, or (id, record_uid) pairs: a pair deletes the record only
+        while that id still holds that uid (v0.181.297: a replaced or restored store
+        hands out ids an old segment lists, so an id alone is not proof of a copy)."""
+        items = list(ids)
+        n = 0
+        off_loop = threading.current_thread() is not threading.main_thread()
+        for i in range(0, len(items), 200):
+            chunk = items[i:i + 200]
+            with self._lock:
+                if chunk and isinstance(chunk[0], (tuple, list)):
+                    for rid, uid in chunk:
+                        n += self.conn.execute(
+                            "DELETE FROM capture_records WHERE id=? AND record_uid IS ? AND ts < ?",
+                            (rid, uid, cut)).rowcount
+                else:
+                    n += self.conn.execute(
+                        f"DELETE FROM capture_records WHERE id IN ({','.join('?' * len(chunk))}) "
+                        f"AND ts < ?", (*chunk, cut)).rowcount
+            if off_loop:
+                time.sleep(0.004)
+        self.pruned_since_sweep += n
+        return n
+
+    def sweep_blobs(self, pause: float = 0.05, page: int = 500, step: int = 400,
+                    only_archived: bool = False, archive_orphans=None) -> dict:
+        """The blob clean-up, never beside the shrink (see _maint).
+
+        v0.181.297: `only_archived` (what the router's retention uses, through the
+        prune gate) removes only text whose copy is verified on the archive; first,
+        `archive_orphans([(sha, text), ...]) -> bool` is offered the unused text not
+        archived yet. Called without them (by hand, or a store with no archive and
+        `prune_without_archive` on) it removes every unused piece, as before."""
         if not self._maint.acquire(blocking=False):
             self.sweep = {"state": "skipped", "started": time.time(), "finished": time.time(),
                           "records": 0, "blobs": 0, "kept": 0, "removed": 0,
                           "error": "the shrink is running"}
             return self.sweep
         try:
-            return self._sweep_blobs(pause=pause, page=page, step=step)
+            return self._sweep_blobs(pause=pause, page=page, step=step,
+                                     only_archived=only_archived, archive_orphans=archive_orphans)
         finally:
             self._maint.release()
 
-    def _sweep_blobs(self, pause: float = 0.05, page: int = 500, step: int = 400) -> dict:
+    def _sweep_blobs(self, pause: float = 0.05, page: int = 500, step: int = 400,
+                     only_archived: bool = False, archive_orphans=None) -> dict:
         """Remove the message text no record uses any more (v0.181.159).
 
         Retention deletes old records, but the text they pointed at stayed: over
@@ -404,8 +482,64 @@ class CaptureStore:
                 if pause and not limit:
                     time.sleep(pause)
 
+        def archived(shas: list) -> set:
+            out: set = set()
+            for i in range(0, len(shas), 400):
+                chunk = shas[i:i + 400]
+                out |= {r[0] for r in rd.execute(
+                    f"SELECT sha FROM archived_blobs WHERE sha IN ({','.join('?' * len(chunk))})",
+                    chunk)}
+            return out
+
+        def archive_unused() -> None:
+            """v0.181.297: unused text not archived yet goes to the archive first
+            (text pruned before this release, or pruned without a copy)."""
+            import zlib as _z
+            cur, batch, size = "", [], 0
+
+            def send() -> bool:
+                if not batch:
+                    return True
+                if not archive_orphans(list(batch)):
+                    st["error"] = "unused text kept: its archive copy failed"
+                    return False
+                self.mark_archived_blobs([s for s, _ in batch])
+                st["archived"] = st.get("archived", 0) + len(batch)
+                batch.clear()
+                return True
+            while True:
+                rows = rd.execute("SELECT sha, z FROM blobs WHERE sha > ? ORDER BY sha LIMIT ?",
+                                  (cur, step)).fetchall()
+                if not rows:
+                    break
+                cur = rows[-1][0]
+                shas = [r[0] for r in rows]
+                used = {r[0] for r in keep.execute(
+                    f"SELECT sha FROM keep WHERE sha IN ({','.join('?' * len(shas))})", shas)}
+                done = archived([s for s in shas if s not in used])
+                for sha, z in rows:
+                    if sha in used or sha in done:
+                        continue
+                    try:
+                        text = _z.decompress(z).decode("utf-8")
+                    except Exception:                             # noqa: BLE001
+                        continue                                  # unreadable: never archived, so kept
+                    batch.append((sha, text))
+                    size += len(text)
+                    if len(batch) >= 200 or size >= 64 * 1024 * 1024:
+                        size = 0
+                        if not send():
+                            return
+                if pause:
+                    time.sleep(pause)
+            send()
+
         try:
             last = mark_after(0)
+            if only_archived and archive_orphans is not None:
+                st["phase"] = "archiving unused text"
+                archive_unused()
+                st["phase"] = ""
             cursor = ""
             while True:
                 with self._pack_lock:                        # no record is being written now
@@ -421,6 +555,10 @@ class CaptureStore:
                     used = {r[0] for r in keep.execute(
                         f"SELECT sha FROM keep WHERE sha IN ({','.join('?' * len(shas))})", shas)}
                     gone = [s for s in shas if s not in used]
+                    if only_archived and gone:
+                        ok = archived(gone)
+                        st["held"] = st.get("held", 0) + len(gone) - len(ok)
+                        gone = [s for s in gone if s in ok]
                     st["kept"] += len(shas) - len(gone)
                     if gone:
                         with self._lock:
@@ -438,8 +576,11 @@ class CaptureStore:
             self.blobs._cache.clear()
             self.blobs._cache_n = 0
             st.update(state="done", finished=time.time())
-            self._meta("blob_sweep", json.dumps({k: st[k] for k in ("finished", "records", "blobs",
-                                                                    "kept", "removed")}))
+            self._meta("blob_sweep", json.dumps({**{k: st[k] for k in ("finished", "records", "blobs",
+                                                                       "kept", "removed")},
+                                                 "held": st.get("held", 0),
+                                                 "archived": st.get("archived", 0),
+                                                 "only_archived": bool(only_archived)}))
         except Exception as e:                                    # noqa: BLE001
             st.update(state="error", error=f"{type(e).__name__}: {e}"[:300], finished=time.time())
             log.exception("blob sweep failed")
@@ -464,12 +605,12 @@ class CaptureStore:
         fin = float(lastrun.get("finished") or 0)
         return self.pruned_since_sweep > 0 and (now or time.time()) - fin >= days * 86400
 
-    def sweep_start(self) -> dict:
+    def sweep_start(self, only_archived: bool = False, archive_orphans=None) -> dict:
         if getattr(self, "sweep", {}).get("state") == "running":
             return self.sweep
 
         def run():
-            self.sweep_blobs()
+            self.sweep_blobs(only_archived=only_archived, archive_orphans=archive_orphans)
             self.pruned_since_sweep = 0
         threading.Thread(target=run, name="foundry-capture-sweep", daemon=True).start()
         time.sleep(0.05)
@@ -707,7 +848,12 @@ class CaptureStore:
 
     def prune(self, days: int) -> int:
         """Old records go a few hundred at a time (they are large, and one DELETE held
-        the lock for as long as it took to free them all)."""
+        the lock for as long as it took to free them all).
+
+        v0.181.297: this deletes with no archive copy. The router's retention calls
+        training_vault.Gate.capture instead, which deletes only records a verified
+        archive segment holds; this one is what that gate uses when the owner switched
+        `data_retention.prune_without_archive` on."""
         if days <= 0:
             return 0
         cut, n = time.time() - days * 86400, 0
