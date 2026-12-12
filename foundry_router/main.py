@@ -848,12 +848,11 @@ def create_app(config_path: Optional[Path] = None,
     app = FastAPI(title="Foundry Router", version=__version__,
                   docs_url=None, redoc_url=None, lifespan=lifespan)
     app.state.services = services
-    origins = config_store.config.server.cors_origins
-    if origins:
-        from fastapi.middleware.cors import CORSMiddleware
-        app.add_middleware(
-            CORSMiddleware, allow_origins=origins, allow_credentials=False,
-            allow_methods=["*"], allow_headers=["*"])
+    # CORS for the inference API only: operator paths (/admin, /control, /hooks,
+    # /ui, /v1/foundry) never get it, and their cross-site writes are refused
+    # (admin_origin.py, v0.181.294).
+    from .admin_origin import ScopedCORS
+    app.add_middleware(ScopedCORS, origins=config_store.config.server.cors_origins)
     from . import request_context as _rc
     from .client_auth import ClientAuthMiddleware
     from .request_context import RequestIdMiddleware

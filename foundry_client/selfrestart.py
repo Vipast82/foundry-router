@@ -27,7 +27,9 @@ while time.time() < deadline:
     finally:
         s.close()
     time.sleep(0.5)
-flags = (0x00000008 | 0x00000200) if _plat.is_windows() else 0
+# This text runs as its own script (python -c): it cannot see this module's
+# imports, so it tests the platform itself (v0.181.263 put _plat here: NameError).
+flags = (0x00000008 | 0x00000200) if sys.platform == "win32" else 0
 subprocess.Popen([exe, "-m", "foundry_client", "run"], cwd=cwd, creationflags=flags,
                  close_fds=True)
 """

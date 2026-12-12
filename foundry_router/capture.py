@@ -273,6 +273,11 @@ class CaptureStore:
         self.pruned_since_sweep = 1
         self._compact_stop = False
         self._compactor: Optional[threading.Thread] = None
+        # v0.181.294: the shrink (compact) and the blob clean-up (sweep_blobs) never
+        # run at the same time, each held for its whole run. The shrink rewrites old
+        # records to point at blobs the sweep had not marked, so a sweep running
+        # beside it deleted text records still used.
+        self._maint = threading.Lock()
         if new:
             try:
                 os.chmod(self.path, 0o600)
@@ -306,6 +311,18 @@ class CaptureStore:
                 return cur.lastrowid
 
     def sweep_blobs(self, pause: float = 0.05, page: int = 500, step: int = 400) -> dict:
+        """The blob clean-up, never beside the shrink (see _maint)."""
+        if not self._maint.acquire(blocking=False):
+            self.sweep = {"state": "skipped", "started": time.time(), "finished": time.time(),
+                          "records": 0, "blobs": 0, "kept": 0, "removed": 0,
+                          "error": "the shrink is running"}
+            return self.sweep
+        try:
+            return self._sweep_blobs(pause=pause, page=page, step=step)
+        finally:
+            self._maint.release()
+
+    def _sweep_blobs(self, pause: float = 0.05, page: int = 500, step: int = 400) -> dict:
         """Remove the message text no record uses any more (v0.181.159).
 
         Retention deletes old records, but the text they pointed at stayed: over
@@ -546,6 +563,20 @@ class CaptureStore:
 
     def compact(self, batch: int = 8, pause: float = 0.05, verify_every: int = 100,
                 reclaim: bool = True, yield_factor: float = 3.0) -> dict:
+        """The shrink, never beside the blob clean-up (see _maint)."""
+        if not self._maint.acquire(blocking=False):
+            self.compaction = {**(self.compaction or {}), "state": "skipped",
+                               "error": "the blob clean-up is running; start the shrink "
+                                        "again when it has finished"}
+            return self.compaction
+        try:
+            return self._compact(batch=batch, pause=pause, verify_every=verify_every,
+                                 reclaim=reclaim, yield_factor=yield_factor)
+        finally:
+            self._maint.release()
+
+    def _compact(self, batch: int = 8, pause: float = 0.05, verify_every: int = 100,
+                 reclaim: bool = True, yield_factor: float = 3.0) -> dict:
         """Pack every record written before packing existed, a few at a time, then
         give the freed space back to the disk (VACUUM). Runs on its own thread
         (`compact_start`); captured calls keep being written meanwhile (they wait
@@ -662,6 +693,11 @@ class CaptureStore:
 
     def compact_start(self) -> dict:
         if self._compactor is not None and self._compactor.is_alive():
+            return self.compaction
+        if (getattr(self, "sweep", {}) or {}).get("state") == "running":
+            self.compaction = {**(self.compaction or {}), "state": "skipped",
+                               "error": "the blob clean-up is running; start the shrink "
+                                        "again when it has finished"}
             return self.compaction
         self._compactor = threading.Thread(target=self.compact, name="foundry-capture-compact",
                                            daemon=True)

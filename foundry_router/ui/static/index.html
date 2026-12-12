@@ -1007,7 +1007,7 @@ td.sb-h.g0 { padding-left: 8px !important; border-left: 1px solid var(--line); }
 </header>
 <nav id="nav"></nav>
 <main id="main"></main>
-<div id="toast"></div>
+<div id="toast" role="status" aria-live="polite"></div>
 <div id="pal-back"><div class="pal" role="dialog" aria-label="Quick search">
   <input id="pal-q" placeholder="Go to a page, persona or backend…" autocomplete="off" spellcheck="false">
   <ul id="pal-list"></ul>
@@ -1017,7 +1017,11 @@ td.sb-h.g0 { padding-left: 8px !important; border-left: 1px solid var(--line); }
 <script>
 "use strict";
 const $ = (s, el=document) => el.querySelector(s);
-const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+// A JS value for an inline handler inside a single-quoted attribute: JSON.stringify
+// alone leaves a ' that closes the attribute (stored XSS through a request id or a
+// backend's model name, v0.181.294); the HTML escape is undone before the JS runs.
+const jsq = v => esc(JSON.stringify(v));
 
 // Each tab render gets a sequence number. A data request (GET) started for one
 // render that finishes after the user moved to another tab is dropped, so a
@@ -1061,14 +1065,24 @@ async function api(path, opts={}) {
   return data;
 }
 function toast(msg, isErr=false) {
+  // errors are announced at once (role=alert) and stay 8 s, long enough to read
   const t = $("#toast");
-  t.textContent = msg; t.style.borderColor = isErr ? "var(--bad)" : "var(--accent)";
+  t.setAttribute("role", isErr ? "alert" : "status");
+  t.setAttribute("aria-live", isErr ? "assertive" : "polite");
+  t.textContent = (isErr ? "⚠ " : "") + msg; t.style.borderColor = isErr ? "var(--bad)" : "var(--accent)";
   t.style.display = "block";
-  clearTimeout(t._h); t._h = setTimeout(() => t.style.display = "none", 3500);
+  clearTimeout(t._h); t._h = setTimeout(() => t.style.display = "none", isErr ? 8000 : 3500);
 }
+// A failed request nobody caught still says so (v0.181.294: several buttons failed
+// silently, some leaving "reading…" on screen).
+window.addEventListener("unhandledrejection", e => {
+  const r = e.reason;
+  if (r && r.stale) return;
+  toast((r && r.message) || String(r || "Request failed"), true);
+});
 const formatCtx = n => n >= 1000 ? Math.round(n / 1000) + 'K' : String(n);
 function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
-const run = p => p.then(d => { toast("Saved"); render(); return d; })
+const run = (p, msg = "Saved") => p.then(d => { toast(msg); render(); return d; })
                   .catch(e => toast(e.message, true));
 
 // Clear a log table (usage/events) after confirmation, then re-render the tab.
@@ -2765,9 +2779,17 @@ function groupControls(root) {
   for (const row of root.querySelectorAll(".row")) {
     const kids = [...row.children];
     kids.forEach((lab, i) => {
-      if (i === 0 || !isBareLabel(lab) || lab.parentNode !== row) return;
+      if (!isBareLabel(lab) || lab.parentNode !== row) return;
       const nxt = lab.nextElementSibling;
       if (!isCtl(nxt)) return;
+      // v0.181.294: tie the label to its field (screen readers, click-to-focus)
+      const field = nxt.matches("select, textarea, input") ? nxt
+        : nxt.querySelector("input:not([type=hidden]), select, textarea");
+      if (field && !lab.htmlFor) {
+        if (!field.id) field.id = "ctl-" + (++_ctlSeq);
+        lab.htmlFor = field.id;
+      }
+      if (i === 0) return;                // the row's lead label stays where it is
       const f = document.createElement("span");
       f.className = "fld";
       row.insertBefore(f, lab);
@@ -3886,9 +3908,9 @@ async function tabAgents() {
       <td>${(a.personas || []).map(p => `<span class="pill">${esc(p)}</span>`).join(" ") || '<span class="hint">no persona</span>'}</td>
       <td class="hint" title="${esc(skills.join(", "))}">${skills.length ? skills.length + " skills" : ""}${toolsets.length ? " · " + toolsets.length + " toolsets" : ""}</td>
       <td class="nw">${a.caller_token ? '<span class="pill ok" title="Loop protection armed">caller token</span>' : '<span class="pill warn" title="No caller token: if this agent uses Foundry as its model provider, set one so its requests are never routed back into an agent">no caller token</span>'}</td>
-      <td class="nw"><button class="act" onclick='probeAgent(${JSON.stringify(a.name)})'>test</button>
-        <button class="act" onclick='editAgent(${JSON.stringify(a.name)})'>edit</button>
-        <button class="act" onclick='if(confirm("Remove agent ${esc(a.name)}?"))run(api("agents/delete",{method:"POST",body:{name:${JSON.stringify(a.name)}}}))'>remove</button></td></tr>`;
+      <td class="nw"><button class="act" onclick='probeAgent(${jsq(a.name)})'>test</button>
+        <button class="act" onclick='editAgent(${jsq(a.name)})'>edit</button>
+        <button class="act" onclick='if(confirm("Remove agent ${esc(a.name)}?"))run(api("agents/delete",{method:"POST",body:{name:${jsq(a.name)}}}))'>remove</button></td></tr>`;
   }).join("");
   const g = runs.groups || [];
   const active = runs.active || d.active || [];
@@ -4720,7 +4742,7 @@ async function tabTraining() {
   (d.episodes || []).forEach(e => projects.add(e.project_id));
   const eps = (d.episodes || []).map(e => {
     const out = e.outcome || {};
-    return `<tr class="click" onclick='showTrainingEpisode(${JSON.stringify(e.episode_id)})'><td class="nw"><code>${esc(String(e.episode_id).slice(0, 16))}</code></td>
+    return `<tr class="click" onclick='showTrainingEpisode(${jsq(e.episode_id)})'><td class="nw"><code>${esc(String(e.episode_id).slice(0, 16))}</code></td>
       <td class="nw">${esc(e.project_id)} / ${esc(e.task_id || "—")}</td><td class="nw">${esc(e.kind)}</td><td class="nw">${pill(e.status)}</td><td class="nw">${esc(e.split || "")}</td>
       <td class="nw">${esc(out.verification || "UNKNOWN")} · ${esc(out.review || "no review")}${out.approval ? " · approved" : ""}</td>
       <td class="nw">${(e.turns || []).length}</td><td class="hint bw-mid" style="white-space:normal">${esc((e.reasons || []).join(", "))}</td></tr>`;
@@ -4901,7 +4923,7 @@ async function tabTraining() {
       <p class="hint">Uploaded automatically after each sprint by <code>foundry_training auto</code> (validated; secrets re-checked on arrival). If an upload fails, the dataset stays in the workstation library (<code>~/.foundry-training/library/INDEX.json</code>) and is retried after the next sprint.</p>
       ${(up.datasets || []).length ? `<div class="tscroll"><table><tr><th>dataset</th><th>project</th><th>kind</th><th>format</th><th>examples</th><th>episodes</th><th>validation</th><th>uploaded</th><th>download</th></tr>${up.datasets.map(x => `<tr><td class="nw"><code>${esc(x.dataset_id)}</code></td><td class="nw">${esc(x.project_id)}</td><td class="nw">${esc(x.kind)}</td><td class="nw">${esc(x.target)}</td>
         <td class="nw">${x.examples}</td><td class="nw">${x.episodes}</td><td class="nw">${pill(x.validation_ok ? "valid" : "invalid", x.validation_ok ? "ok" : "bad")}</td><td class="nw hint">${when(x.uploaded_ts)}</td>
-        <td class="nw"><button onclick='downloadTrainingFile(${JSON.stringify(x.dataset_id)}, "data.jsonl")'>data.jsonl</button> <button onclick='downloadTrainingFile(${JSON.stringify(x.dataset_id)}, "manifest.json")'>manifest</button></td></tr>`).join("")}</table></div>` : '<p class="hint">No datasets uploaded yet.</p>'}</div>
+        <td class="nw"><button onclick='downloadTrainingFile(${jsq(x.dataset_id)}, "data.jsonl")'>data.jsonl</button> <button onclick='downloadTrainingFile(${jsq(x.dataset_id)}, "manifest.json")'>manifest</button></td></tr>`).join("")}</table></div>` : '<p class="hint">No datasets uploaded yet.</p>'}</div>
     ${pipes || '<div class="card"><p class="hint">No training pipeline has reported. Run <code>python -m foundry_training push --foundry-url …</code> after ingesting.</p></div>'}
     <div class="card"><h3>Episodes</h3>
       <div class="row"><label>project</label><select id="tr-proj"><option value="">all</option>${[...projects].filter(Boolean).sort().map(p => `<option ${p === o.project ? "selected" : ""}>${esc(p)}</option>`).join("")}</select>
@@ -6343,7 +6365,7 @@ window.showRouteEdge = async (kind, src, dst) => {
     <td class="nw">${q.duration_ms != null ? fmtDur(q.duration_ms) : ""}</td>
     <td class="nw">${q.input_tokens != null ? `${q.input_tokens.toLocaleString()} / ${(q.output_tokens || 0).toLocaleString()}` : ""}</td>
     <td class="bw-wide" style="white-space:normal">${esc(q.error || q.summary || "")}</td>
-    <td>${q.request_id && kind !== "image" ? `<button class="act" onclick='showTrace(${JSON.stringify(q.request_id)})'>trace</button>` : ""}</td></tr>`).join("");
+    <td>${q.request_id && kind !== "image" ? `<button class="act" onclick='showTrace(${jsq(q.request_id)})'>trace</button>` : ""}</td></tr>`).join("");
   box.innerHTML = `<div class="card"><h2 style="margin-top:0">${esc(kind)}: ${esc(src)} → ${esc(dst)}</h2>
     ${rows ? `<table><tr><th>time (UTC)</th><th>client · session/task</th><th>persona</th><th>model</th><th>backend</th><th>outcome</th><th>time</th><th>tokens in/out</th><th>detail</th><th></th></tr>${rows}</table>` : '<p class="hint">No requests on this edge in the window.</p>'}</div>`;
   box.scrollIntoView({behavior: "smooth", block: "start"});
@@ -6404,7 +6426,7 @@ helpers_allowed not set">${n} · no limit</span>`
   };
   const breaker = x => !x ? "" : x.state === "closed"
     ? `<span class="hint" style="margin:0">closed</span>`
-    : `<span class="pill ${x.state === "open" ? "bad" : "warn"}" title="${esc((x.generations_failing ? "Taken out of rotation: " + x.failed_generations + " generations failed in a row. It still answers its model list, which no longer puts it back; a generation that succeeds does, or reset. " : "") + (x.last_error || ""))}">${x.state}${x.generations_failing ? ", generations failing" : ""}${x.retry_in_s ? " · " + x.retry_in_s + "s" : ""}</span> <button class="act" title="Close the breaker now (after fixing the backend)" onclick='resetBreaker(${JSON.stringify(x.backend)})'>reset</button>`;
+    : `<span class="pill ${x.state === "open" ? "bad" : "warn"}" title="${esc((x.generations_failing ? "Taken out of rotation: " + x.failed_generations + " generations failed in a row. It still answers its model list, which no longer puts it back; a generation that succeeds does, or reset. " : "") + (x.last_error || ""))}">${x.state}${x.generations_failing ? ", generations failing" : ""}${x.retry_in_s ? " · " + x.retry_in_s + "s" : ""}</span> <button class="act" title="Close the breaker now (after fixing the backend)" onclick='resetBreaker(${jsq(x.backend)})'>reset</button>`;
   const rows = fh.backends.map(b => {
     const [cls, label] = pill[b.status] || ["", b.status];
     const ok = b.last_ok ? `${esc(age(b.last_ok.age_s))} · <span class="mono">${esc(b.last_ok.model || "")}</span> <span class="hint" style="margin:0">(${esc(b.last_ok.source)})</span>` : '<span class="hint">none in 24 h</span>';
@@ -6415,7 +6437,7 @@ helpers_allowed not set">${n} · no limit</span>`
       <td class="bw-mid">${ok}</td><td class="bw-wide">${err}</td>
       <td class="nw">${b.calls_1h}${b.errors_1h ? ` <span class="hint" style="margin:0">(${b.errors_1h} failed)</span>` : ""}</td>
       <td class="nw">${load(queues[b.backend])}</td><td class="nw">${streams(b.streams)}</td><td class="nw">${breaker(breakers[b.backend])}</td>
-      <td class="nw">${b.status === "disabled" ? "" : `<button class="act" title="One tiny real generation (reply OK, 16 tokens) on exactly this backend${b.paid ? " — spends a little subscription quota" : ""}" onclick='probeBackend(${JSON.stringify(b.backend)}, ${b.paid})'>probe</button>`}${b.auto_probe ? ' <span class="hint" style="margin:0" title="probed automatically when idle with no recent success">auto</span>' : ""}</td></tr>`;
+      <td class="nw">${b.status === "disabled" ? "" : `<button class="act" title="One tiny real generation (reply OK, 16 tokens) on exactly this backend${b.paid ? " — spends a little subscription quota" : ""}" onclick='probeBackend(${jsq(b.backend)}, ${b.paid})'>probe</button>`}${b.auto_probe ? ' <span class="hint" style="margin:0" title="probed automatically when idle with no recent success">auto</span>' : ""}</td></tr>`;
   }).join("");
   const br = fh.brain || {};
   return `<div class="card">
@@ -6467,9 +6489,9 @@ async function tabBackends() {
         : `<span class="pill ${b.healthy ? "ok" : "bad"}">${b.healthy ? "healthy" : "down"}</span>`}</td>
       <td class="mono">${(b.models || []).slice(0, 8).map(esc).join(", ")}${(b.models||[]).length > 8 ? "…" : ""}</td>
       <td class="mono">${esc(b.last_error || "")}</td>
-      <td class="nw">${b.enabled === false ? "" : `<button class="act" onclick='testBackend(${JSON.stringify(b.name)})'>test</button>`}
+      <td class="nw">${b.enabled === false ? "" : `<button class="act" onclick='testBackend(${jsq(b.name)})'>test</button>`}
         <button class="act" title="${b.enabled === false ? "Start probing and routing to this backend again" : "Park it: stop probing, routing and alerts (settings are kept)"}"
-          onclick='toggleBackend(${JSON.stringify(b.name)}, ${b.enabled === false})'>${b.enabled === false ? "enable" : "disable"}</button>
+          onclick='toggleBackend(${jsq(b.name)}, ${b.enabled === false})'>${b.enabled === false ? "enable" : "disable"}</button>
         <span class="bk-status" data-bk="${esc(b.name)}"></span></td></tr>`).join("");
   window.toggleBackend = async (name, enabled) => {
     try {
@@ -7116,7 +7138,7 @@ async function tabModels() {
     "long-context", "embedding"].concat((d.models || []).flatMap(m => parseTags(m.tags))))].sort();
   const isEnabled = m => m.enabled === null || m.enabled === undefined || !!m.enabled;
   const rBtn = m => d.research_ready
-    ? `<button class="act" onclick='doResearch(${JSON.stringify(m.id)})'>research</button>`
+    ? `<button class="act" onclick='doResearch(${jsq(m.id)})'>research</button>`
     : `<button class="act" disabled title="${esc(d.research_reason)}">research</button>`;
   const perfCell = m => {
     const dt = m.eval_tps_avg ? Math.round(m.eval_tps_avg) : 0;
@@ -7145,9 +7167,9 @@ async function tabModels() {
     <td class="nw">${m.research_status
       ? `<span class="pill ${RESEARCH_PILL[m.research_status] || "warn"}" title="${esc(m.research_note || "")}">${esc(m.research_status)}</span>` : ""}</td>
     <td class="mono nw">${esc(m.source ?? "")}</td>
-    <td class="nw"><button class="act" onclick='toggleModel(${JSON.stringify(m.id)}, ${isEnabled(m) ? "false" : "true"})'>
+    <td class="nw"><button class="act" onclick='toggleModel(${jsq(m.id)}, ${isEnabled(m) ? "false" : "true"})'>
         ${isEnabled(m) ? "disable" : "enable"}</button>
-        <button class="act" onclick='editModel(${JSON.stringify(m.id)})'>edit</button>
+        <button class="act" onclick='editModel(${jsq(m.id)})'>edit</button>
         ${rBtn(m)}</td>
     </tr>`;
   const header = "<tr><th>model</th><th>tier</th><th title=\"decode / prefill tokens per second — rolling average measured from real calls, backend-agnostic (Ollama eval timing OR llama.cpp timings)\">tok/s (dec/pre)</th><th>tags</th><th>good for</th><th>research</th><th>source</th><th></th></tr>";
@@ -7309,6 +7331,7 @@ window.editModel = id => {
     $("#me-named").querySelectorAll("a[data-nb]").forEach(a => {
       a.onclick = async ev => {
         ev.preventDefault();
+        if (!confirm(`Remove the ${a.dataset.nb} score?`)) return;
         try {
           const r = await api("models/named_benchmark/delete",
                               {method: "POST", body: {model_id: id, benchmark_name: a.dataset.nb}});
@@ -7390,7 +7413,7 @@ function profileCard(pr) {
   return `<div class="card">
     <h2 style="margin-top:0">Default personas: ${esc(pr.title)} <span class="pill">v${pr.version}</span></h2>
     <p class="hint">${esc(pr.description)} Updates never overwrite a persona you've edited, a persona with the same name that the profile didn't create, or the enabled switch.</p>
-    <div class="row"><button class="act primary" onclick='applyProfile(${JSON.stringify(pr.id)})' ${pending ? "" : "disabled"}>${pr.installed ? "Update" : "Install"} (${pending} change${pending === 1 ? "" : "s"})</button>
+    <div class="row"><button class="act primary" onclick='applyProfile(${jsq(pr.id)})' ${pending ? "" : "disabled"}>${pr.installed ? "Update" : "Install"} (${pending} change${pending === 1 ? "" : "s"})</button>
       <select id="agent-config-format" title="Which agent CLI the provider block is for">
         <option value="kilo">Kilo (kilo.jsonc)</option>
         <option value="opencode">OpenCode 2.x (opencode.jsonc)</option>
@@ -7634,10 +7657,10 @@ async function tabPersonas() {
     <td>${mcpGrantCell(p)}</td>
     <td>${compatCell(p)}</td>
     <td class="pdesc">${esc(p.description || "")}</td>
-    <td class="nw"><button class="act" onclick='editPersona(${JSON.stringify(p.virtual_name)})'>edit</button>
-        <button class="act" title="Real round trips through Foundry's own route: text, streaming, a tool call with a boolean argument, image input, length cut-off (one image job for image personas). Works on disabled personas." onclick='validatePersona(${JSON.stringify(p.virtual_name)})'>validate</button>
-        <button class="act" onclick='clonePersona(${JSON.stringify(p.virtual_name)})'>clone</button>
-        <button class="act" onclick='run(api("personas/delete",{method:"POST",body:{virtual_name:${JSON.stringify(p.virtual_name)}}}))'>delete</button></td>
+    <td class="nw"><button class="act" onclick='editPersona(${jsq(p.virtual_name)})'>edit</button>
+        <button class="act" title="Real round trips through Foundry's own route: text, streaming, a tool call with a boolean argument, image input, length cut-off (one image job for image personas). Works on disabled personas." onclick='validatePersona(${jsq(p.virtual_name)})'>validate</button>
+        <button class="act" onclick='clonePersona(${jsq(p.virtual_name)})'>clone</button>
+        <button class="act danger" onclick='if(confirm("Delete persona " + ${jsq(p.virtual_name)} + "? Clients that ask for it get an error. This cannot be undone."))run(api("personas/delete",{method:"POST",body:{virtual_name:${jsq(p.virtual_name)}}}), "Persona deleted")'>delete</button></td>
     </tr>`).join("");
   setTimeout(personaSetupCard, 0);
   $("#main").innerHTML = `
@@ -8270,7 +8293,7 @@ async function tabTools() {
     <td class="mono">${esc(t.name)}</td><td class="nw">${esc(t.kind)}</td>
     <td class="mono">${esc(t.model_id || (t.server ? t.server + "/" + t.mcp_tool : ""))}</td>
     <td>${t.disabled ? '<span class="pill bad">disabled</span>' : '<span class="pill ok">enabled</span>'}</td>
-    <td><button class="act" onclick='run(api("tools/toggle",{method:"POST",body:{name:${JSON.stringify(t.name)},disabled:${!t.disabled}}}))'>
+    <td><button class="act" onclick='run(api("tools/toggle",{method:"POST",body:{name:${jsq(t.name)},disabled:${!t.disabled}}}))'>
       ${t.disabled ? "enable" : "disable"}</button></td>
     <td><details><summary>desc</summary>${esc(t.description)}</details></td></tr>`).join("");
   $("#main").innerHTML = `
@@ -8598,8 +8621,12 @@ async function tabData() {
   document.querySelectorAll(".dx-clear").forEach(b => b.onclick = async () => {
     const ans = prompt(`Clear ${b.dataset.t}: delete rows older than how many days? (0 = ALL rows)`, "30");
     if (ans === null) return;
+    // v0.181.294: a blank, mistyped or negative answer used to become 0 = every row
+    if (!/^\s*\d+(\.\d+)?\s*$/.test(ans)) { toast(`"${ans}" is not a number of days — nothing was deleted`, true); return; }
+    const days = +ans;
+    if (days === 0 && !confirm(`Delete ALL rows of ${b.dataset.t}? This cannot be undone.`)) return;
     try {
-      const r = await api("data/clear", {method: "POST", body: {table: b.dataset.t, older_than_days: +ans || 0}});
+      const r = await api("data/clear", {method: "POST", body: {table: b.dataset.t, older_than_days: days}});
       toast(`Deleted ${r.deleted} row(s)`); render();
     } catch (e) { toast(e.message, true); }
   });
@@ -8746,7 +8773,7 @@ function gatewaySection(gw) {
       <td class="mono nw">${esc(g.name)}</td>
       <td class="mono">${(g.tools || []).map(esc).join(", ")}</td>
       <td class="nw">${g.removable
-        ? `<button class="act" onclick='gwRemove(${JSON.stringify(g.name)}, ${JSON.stringify(a.gateway)})'>Remove</button>`
+        ? `<button class="act" onclick='gwRemove(${jsq(g.name)}, ${jsq(a.gateway)})'>Remove</button>`
         : '<span class="hint">base / ungrouped</span>'}</td></tr>`).join("");
     return `<div style="margin-bottom:10px">
       <b class="mono">${esc(a.gateway)}</b> — <b>${a.tool_count}</b> attached tool(s)
@@ -8754,7 +8781,7 @@ function gatewaySection(gw) {
         ${groups || '<tr><td colspan="3" class="hint">no downstream tools attached</td></tr>'}</table>
       <div class="row"><label>remove by ref</label>
         <input class="gw-ref" data-gw="${esc(a.gateway)}" size="24" placeholder="exact server ref">
-        <button class="act" onclick='gwRemoveByRef(${JSON.stringify(a.gateway)})'>Remove server</button></div>
+        <button class="act" onclick='gwRemoveByRef(${jsq(a.gateway)})'>Remove server</button></div>
     </div>`;
   }).join("");
   return `<div class="card">
@@ -8831,7 +8858,7 @@ function wireGateway(gw) {
         <td class="mono nw">${esc(s.name)}${s.ref !== s.name ? `<br><span class="hint">${esc(s.ref)}</span>` : ""}</td>
         <td class="nw">${esc(s.publisher || "—")}</td>
         <td>${esc(s.description || "")}
-          ${inspectOn ? `<button class="act gw-insp-btn" data-ref="${esc(s.ref)}" style="padding:1px 6px;font-size:11px" onclick='gwInspect(${JSON.stringify(s.ref)})'>inspect ▾</button>` : ""}
+          ${inspectOn ? `<button class="act gw-insp-btn" data-ref="${esc(s.ref)}" style="padding:1px 6px;font-size:11px" onclick='gwInspect(${jsq(s.ref)})'>inspect ▾</button>` : ""}
           <details><summary style="cursor:pointer;font-size:11px;color:var(--dim)">raw find</summary><pre class="mono" style="white-space:pre-wrap;max-width:560px">${esc(JSON.stringify(s.raw, null, 2))}</pre></details>
           <div class="gw-insp" data-ref="${esc(s.ref)}" style="max-width:640px;display:none"></div>
           ${(s.config_required === true && (s.config_schema || []).length) ? `
@@ -8841,7 +8868,7 @@ function wireGateway(gw) {
                 <div class="row"><label title="${esc((b.description || "") + " · type " + ((sch && sch.type) || "string"))}">${esc(prop)}</label>
                   <input class="gw-cfg-in" data-cfg-ref="${esc(s.ref)}" data-cfg-prop="${esc(prop)}" size="26"
                     type="${(sch && (sch.type === "number" || sch.type === "integer")) ? "number" : (sch && sch.type === "boolean") ? "checkbox" : "text"}"></div>`)).join("")}
-              <button class="act" onclick='gwConfigSet(${JSON.stringify(s.ref)}, ${JSON.stringify(primary)})'>Save config</button>
+              <button class="act" onclick='gwConfigSet(${jsq(s.ref)}, ${jsq(primary)})'>Save config</button>
               <span class="gw-cfg-status hint" data-ref="${esc(s.ref)}"></span>
             </div></details>` : ""}</td>
         <td class="nw">${s.tools == null ? '<span class="hint" title="mcp-find did not report a tool count — Inspect (if configured) or expand raw">?</span>' : s.tools}</td>
@@ -8849,7 +8876,7 @@ function wireGateway(gw) {
         <td class="nw">${s.requires_secrets ? '<span class="pill bad">requires secrets</span>' : '<span class="pill ok">none</span>'}</td>
         <td class="nw">${s.requires_secrets
           ? '<button class="act" disabled title="This server needs secrets. Adding it requires a companion service on the gateway host to write secrets.env — not available yet. Attach it manually via SSH for now.">Add</button>'
-          : `<button class="act primary" onclick='gwAdd(${JSON.stringify(s.ref)}, ${JSON.stringify(primary)})'>Add</button>`}</td>
+          : `<button class="act primary" onclick='gwAdd(${jsq(s.ref)}, ${jsq(primary)})'>Add</button>`}</td>
       </tr>`).join("")}</table>
       <details style="margin-top:6px"><summary class="hint" style="cursor:pointer">show raw mcp-find response (the untouched payload — use this to confirm which fields exist before we tune the parser)</summary>
         <pre class="mono" style="white-space:pre-wrap;max-height:320px;overflow:auto">${esc(r.raw || "")}</pre></details>`;
@@ -8970,10 +8997,10 @@ async function tabMCP() {
             ? '<span class="pill ok">' + s.tool_count + ' tools</span>'
             : '<span class="hint">no tools synced</span>')}</span></td>
     <td>${mcpActivityCell(s.usage)}</td>
-    <td class="nw"><button class="act${on ? "" : " primary"}" title="${on ? "Disable this server — drop all its tools everywhere, keep the connection" : "Enable this server — rediscover and expose its tools"}" onclick='run(api("mcp_servers/toggle",{method:"POST",body:{name:${JSON.stringify(s.name)},enabled:${!on}}}))'>${on ? "disable" : "enable"}</button>
-      <button class="act" onclick='testMcp(${JSON.stringify(s.name)})'>test</button>
-      <button class="act" onclick='editMcp(${JSON.stringify(s.name)})'>edit</button>
-      <button class="act" onclick='run(api("mcp_servers/delete",{method:"POST",body:{name:${JSON.stringify(s.name)}}}))'>remove</button></td>
+    <td class="nw"><button class="act${on ? "" : " primary"}" title="${on ? "Disable this server — drop all its tools everywhere, keep the connection" : "Enable this server — rediscover and expose its tools"}" onclick='run(api("mcp_servers/toggle",{method:"POST",body:{name:${jsq(s.name)},enabled:${!on}}}))'>${on ? "disable" : "enable"}</button>
+      <button class="act" onclick='testMcp(${jsq(s.name)})'>test</button>
+      <button class="act" onclick='editMcp(${jsq(s.name)})'>edit</button>
+      <button class="act danger" onclick='if(confirm("Remove MCP server " + ${jsq(s.name)} + " and its stored token? Its tools disappear everywhere."))run(api("mcp_servers/delete",{method:"POST",body:{name:${jsq(s.name)}}}), "MCP server removed")'>remove</button></td>
     </tr>`;
   }).join("");
   window._mcpServers = Object.fromEntries(d.servers.map(s => [s.name, s]));
@@ -9017,7 +9044,7 @@ async function tabMCP() {
       <input id="mcp-token" type="password" size="38" placeholder="secret — saved to DB, leave blank to keep">
       <label title="Header the token is sent in. 'Authorization' (default) sends 'Bearer <token>'; any other name (e.g. x-api-key) sends the raw token.">header</label>
       <input id="mcp-hdr" size="16" value="Authorization"></div>
-      <div class="row" style="border-top:1px solid var(--border, #333);padding-top:8px">
+      <div class="row" style="border-top:1px solid var(--line);padding-top:8px">
         <label title="Mark this server as one that EXECUTES CODE (e.g. a code sandbox). Enables the full-code audit trail, the per-persona ⚠ badge, and the sandbox controls below. Nothing is special-cased by name — this is the only switch.">⚠ executes code</label>
         <input type="checkbox" id="mcp-exec">
         <span class="hint">enables sandbox controls + full-code audit trail</span></div>
@@ -9029,6 +9056,10 @@ async function tabMCP() {
         <label title="A server can send the model notes on how to use its tools (MCP 'instructions'; Media_Gen: queue, report the job id, check once, never loop). On: they are added to the system prompt of every chat whose tools include this server's. Off: the model sees only the tool descriptions.">📝 give the model its instructions</label>
         <input type="checkbox" id="mcp-instr">
         <span class="hint">the server's own usage notes go into the system prompt</span></div>
+      <div class="row">
+        <label for="mcp-persist" title="On (default): one connection to this server is kept open and shared by every call. Off: each call opens its own connection; use it for a server that drops long-lived connections.">🔌 keep one connection open</label>
+        <input type="checkbox" id="mcp-persist" checked>
+        <span class="hint">off: a new connection per call (servers that drop idle sessions)</span></div>
       <div id="mcp-sandbox" class="row" style="display:none">
         <label title="CPU cores passed to the sandbox as a call default (config wins over the model). Real enforcement is the sandbox container's cgroup limit — set it there too; a container restart may be needed.">CPU cores</label>
         <input id="mcp-cpus" type="number" step="0.5" min="0" size="5" value="1">
@@ -9070,6 +9101,7 @@ async function tabMCP() {
     $("#mcp-exec").checked = !!s.executes_code;
     $("#mcp-long").checked = !!s.long_running;
     $("#mcp-instr").checked = !!s.pass_instructions;
+    $("#mcp-persist").checked = s.persistent_session !== false;
     const cd = {...(s.call_defaults || {})};
     $("#mcp-cpus").value = cd.cpus ?? 1;
     $("#mcp-mem").value = cd.memory_mb ?? 512;
@@ -9086,6 +9118,7 @@ async function tabMCP() {
     $("#mcp-retries").value = 3; $("#mcp-backoff").value = 30;
     $("#mcp-tr").value = "streamable-http";
     $("#mcp-exec").checked = false; $("#mcp-long").checked = false; $("#mcp-instr").checked = false;
+    $("#mcp-persist").checked = true;
     $("#mcp-cpus").value = 1; $("#mcp-mem").value = 512;
     $("#mcp-net").checked = false; $("#mcp-defaults").value = "{}"; syncSandboxVis();
   };
@@ -9112,6 +9145,7 @@ async function tabMCP() {
         executes_code: $("#mcp-exec").checked,
         long_running: $("#mcp-long").checked,
         pass_instructions: $("#mcp-instr").checked,
+        persistent_session: $("#mcp-persist").checked,
         call_defaults: callDefaults}});
       const tok = $("#mcp-token").value.trim();
       if (tok) await api("mcp_servers/token", {method: "POST", body: {
@@ -9762,11 +9796,11 @@ async function hostRenderOllama(be, d, selector) {
       <td class="nw">${esc(det.parameter_size || "")}</td>
       <td class="nw">${esc(det.quantization_level || "")}</td>
       <td class="nw">
-        <button class="act" onclick='ollShow(${JSON.stringify(nm)})'>show</button>
-        <button class="act" onclick='ollCopy(${JSON.stringify(nm)})'>copy</button>
-        <button class="act" onclick='ollRename(${JSON.stringify(nm)})'>rename</button>
-        <button class="act" onclick='ollPush(${JSON.stringify(nm)})'>push</button>
-        <button class="act" onclick='ollDelete(${JSON.stringify(nm)})'>delete</button>
+        <button class="act" onclick='ollShow(${jsq(nm)})'>show</button>
+        <button class="act" onclick='ollCopy(${jsq(nm)})'>copy</button>
+        <button class="act" onclick='ollRename(${jsq(nm)})'>rename</button>
+        <button class="act" onclick='ollPush(${jsq(nm)})'>push</button>
+        <button class="act" onclick='ollDelete(${jsq(nm)})'>delete</button>
       </td></tr>`;
   }).join("");
 
@@ -9779,7 +9813,7 @@ async function hostRenderOllama(be, d, selector) {
         const gpu = m.size > 0 ? Math.min(100, 100 * m.size_vram / m.size) : 0, exp = m.expires_at ? new Date(m.expires_at) : null;
         const far = exp && exp.getFullYear() > new Date().getFullYear() + 5;
         return `<div class="mon-bar"><div class="mon-bar-h"><span><span class="mono">${esc(m.name)}</span> <span class="hint">${esc([m.parameter_size, m.quantization_level, m.context_length ? formatCtx(m.context_length) + " context" : ""].filter(Boolean).join(" · "))}</span></span>
-          <b><button class="act" style="padding:0 8px;font-size:11.5px;margin-right:8px" onclick='ollUnload(${JSON.stringify(m.name)})' title="Removes it from memory now. The next request for it loads it again.">unload</button>${(m.size / 1073741824).toFixed(2)} GB · ${m.size_vram > 0 ? gpu.toFixed(0) + "% on the GPU" : "runs on the CPU"}${exp && !isNaN(exp) ? far ? " · kept loaded" : " · unloads " + esc(exp.toLocaleTimeString()) : ""}</b></div>
+          <b><button class="act" style="padding:0 8px;font-size:11.5px;margin-right:8px" onclick='ollUnload(${jsq(m.name)})' title="Removes it from memory now. The next request for it loads it again.">unload</button>${(m.size / 1073741824).toFixed(2)} GB · ${m.size_vram > 0 ? gpu.toFixed(0) + "% on the GPU" : "runs on the CPU"}${exp && !isNaN(exp) ? far ? " · kept loaded" : " · unloads " + esc(exp.toLocaleTimeString()) : ""}</b></div>
           <span class="meter${gpu > 0 && gpu < 99.5 ? " warn" : ""}" title="share of this model's memory that is on the GPU; the rest runs on the CPU, slower"><span style="width:${gpu.toFixed(1)}%"></span></span></div>`;
       }).join("") : '<p class="hint" style="margin:0">Nothing is loaded; the next request for a model loads it.</p>'}</div>
     <div id="host-traffic"></div>
@@ -9950,7 +9984,7 @@ async function tabResearch() {
         <span class="hint">deeper fetch = raise corpus_chars + max_pages together</span></div>
       <div class="row" style="align-items:flex-start">
         <label title="Extra search queries appended to the 7 built-ins. One per line. Use {name} for the model. More/targeted queries surface more candidate pages before ranking spends the fetch budget.">extra queries</label>
-        <textarea id="re-xq" rows="3" style="min-width:340px;font-family:var(--mono)" placeholder="{name} specs hardware requirements&#10;{name} LiveCodeBench AIME GPQA results&#10;{name} site:huggingface.co">${esc((r.extra_queries || []).join("\n"))}</textarea>
+        <textarea id="re-xq" rows="3" style="min-width:340px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace" placeholder="{name} specs hardware requirements&#10;{name} LiveCodeBench AIME GPQA results&#10;{name} site:huggingface.co">${esc((r.extra_queries || []).join("\n"))}</textarea>
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
           <button type="button" class="act" style="padding:1px 7px;font-size:11px" title="Append a solid general set: named benchmarks (LiveCodeBench, SWE-bench, BFCL, MMLU-Pro, GPQA, AIME, Arena), specs, and site:-targeted HF/GitHub queries." onclick="fillQueries('general')">⊕ General</button>
           <button type="button" class="act" style="padding:1px 7px;font-size:11px" title="Append a freshness set for brand-new model drops: release announcement, technical report, official card, comparisons, fast aggregators, LocalLLaMA." onclick="fillQueries('newdrop')">⊕ New drop</button>
@@ -10103,10 +10137,18 @@ function bindSubUsageCard() {
   const save = $("#su-save");
   if (!save) return;
   save.onclick = async () => {
-    await api("config/subscription_usage", {method: "POST", body: {limit_pct: +$("#su-limit").value}});
-    render();
+    // v0.181.294: an empty field was sent as 0, saved as 1 %, and every
+    // subscription model stopped being used
+    const v = $("#su-limit").value.trim();
+    if (!/^\d+(\.\d+)?$/.test(v) || +v < 1 || +v > 100) { toast("stop using at: a percentage from 1 to 100", true); return; }
+    try {
+      await api("config/subscription_usage", {method: "POST", body: {limit_pct: +v}});
+      toast("Saved"); render();
+    } catch (e) { toast(e.message, true); }
   };
-  $("#su-refresh").onclick = async () => { await api("subscription-usage?refresh=1"); render(); };
+  $("#su-refresh").onclick = async () => {
+    try { await api("subscription-usage?refresh=1"); render(); } catch (e) { toast(e.message, true); }
+  };
 }
 
 // Budget ledger monitor (budget.py): what every client used, where each
@@ -10119,7 +10161,7 @@ function budgetCard(b) {
   const paused = new Set((b.pauses || []).map(p => p.scope + "|" + p.value));
   const pauseBtn = (scope, value) => {
     const on = paused.has(scope + "|" + value);
-    return `<button class="act" title="${on ? "Resume" : "Pause"} every model call for this ${scope}. Paused calls are refused (never sent elsewhere)." onclick='budgetPause(${JSON.stringify(scope)}, ${JSON.stringify(value)}, ${!on})'>${on ? "resume" : "pause"}</button>${on ? ' <span class="pill bad">paused</span>' : ""}`;
+    return `<button class="act" title="${on ? "Resume" : "Pause"} every model call for this ${scope}. Paused calls are refused (never sent elsewhere)." onclick='budgetPause(${jsq(scope)}, ${jsq(value)}, ${!on})'>${on ? "resume" : "pause"}</button>${on ? ' <span class="pill bad">paused</span>' : ""}`;
   };
   const left = s => s == null ? "" : s >= 86400 ? `${Math.floor(s / 86400)}d ${Math.floor(s % 86400 / 3600)}h` : s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m` : `${Math.max(0, Math.floor(s / 60))}m`;
   const win = w => {
@@ -10180,7 +10222,7 @@ function budgetCard(b) {
     </details>
     <h3>By client (24 h)</h3>${breakdown(b.by_client || [], "client")}
     <h3>By persona (24 h)</h3>${breakdown(b.by_persona || [], "persona")}
-    ${otherPauses.length ? `<h3>Paused</h3>${otherPauses.map(p => `<div class="row"><span class="pill bad">${esc(p.scope)} ${esc(p.value)}</span> <span class="hint">since ${esc((p.paused_at || "").slice(0, 16))}</span> <button class="act" onclick='budgetPause(${JSON.stringify(p.scope)}, ${JSON.stringify(p.value)}, false)'>resume</button></div>`).join("")}` : ""}
+    ${otherPauses.length ? `<h3>Paused</h3>${otherPauses.map(p => `<div class="row"><span class="pill bad">${esc(p.scope)} ${esc(p.value)}</span> <span class="hint">since ${esc((p.paused_at || "").slice(0, 16))}</span> <button class="act" onclick='budgetPause(${jsq(p.scope)}, ${jsq(p.value)}, false)'>resume</button></div>`).join("")}` : ""}
     <h3>Denials (24 h)</h3>
     ${denials ? `<table><tr><th>time (UTC)</th><th>rule</th><th>who</th><th>detail</th></tr>${denials}</table>` : '<p class="hint">None.</p>'}
   </div>`;
@@ -12143,7 +12185,7 @@ async function tabEvals() {
     <td>${esc(p.prompt)}</td>
     <td class="mono">${esc(p.checks || "[]")}</td>
     <td class="nw"><button class="act" onclick="editEvalPrompt(${p.id})">edit</button>
-      <button class="act" onclick='run(api("eval/prompts/delete",{method:"POST",body:{id:${p.id}}}))'>delete</button></td>
+      <button class="act danger" onclick='if(confirm("Delete this eval prompt? This cannot be undone."))run(api("eval/prompts/delete",{method:"POST",body:{id:${p.id}}}), "Prompt deleted")'>delete</button></td>
     </tr>`).join("");
   // ---- the scoreboard: every persona on one board, ranked into tiers ----------
   const TIER_HUE = {S: "var(--ok)", A: "var(--ok)", B: "var(--warn)",
@@ -12881,6 +12923,7 @@ async function tabDevLog() {
   $("#dev-level").onchange = () => poll(true).catch(e => toast(e.message, true));
   $("#dev-q").oninput = debounce(() => poll(true).catch(() => {}), 300);
   $("#dev-clear").onclick = async () => {
+    if (!confirm("Clear the dev log? This cannot be undone.")) return;
     try { await api("devlog/clear", {method: "POST"}); poll(true); } catch (e) { toast(e.message, true); }
   };
   $("#dev-live").onchange = () => {

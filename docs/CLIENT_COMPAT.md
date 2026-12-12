@@ -49,7 +49,8 @@ path and, with *active only*, what is running right now.
 ## 4. Long research turns
 
 In direct mode Foundry runs the persona's own MCP tools (web search, crawl…)
-for at most `agent_brain.worker_tool_max_steps` rounds (default 6). At the
+for at most `agent_brain.worker_tool_max_steps` rounds (default 25; config migration v5
+raised the old shipped 6). At the
 limit the model is asked for its final answer from what it gathered (v0.139.2),
 so a client always gets an answer. Raise the limit for research-heavy use
 (operator chat: "raise the tool round limit to 12").

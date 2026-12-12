@@ -370,7 +370,7 @@ def test_settings_route_and_page():
     from foundry_router import client_auth
     from foundry_router.ui import routes
     src = inspect.getsource(routes)
-    assert '@router.post("/admin/api/a2a")' in src and 'a["token"] = stored.get(a["name"].lower(), "")' in src
+    assert '@router.post("/admin/api/a2a")' in src and 'a["token"] = stored.get(a["name"].lower()) or ""' in src
     assert 'a["token"] = _mask(a["token"])' in src and '"helpers_parallel",' in src   # the agent brain allow-list goes on (v0.181.277: no_think_with_tools)
     assert "from .a2a_routes import router as a2a_router" in (Path(routes.__file__).parent.parent / "main.py").read_text(encoding="utf-8")
     assert "/v1/a2a".startswith("/v1/") and 'path.startswith("/api/") or path.startswith("/v1/")' in inspect.getsource(client_auth)

@@ -33,6 +33,15 @@ log = logging.getLogger(__name__)
 _POLL_WINDOW = 120.0   # seconds: identical calls within this window count toward the poll guard
 
 
+
+def _is_control_tool(td) -> bool:
+    """A Docker-gateway management/admin tool, by its downstream name too (a
+    second gateway's `mcp-add` is registered as `<server>_mcp-add`)."""
+    from ..tools.sync import is_gateway_admin_tool
+    names = {td.name or "", td.mcp_tool or ""}
+    return any(is_gateway_management_tool(n) or is_gateway_admin_tool(n) for n in names if n)
+
+
 class MCPAggregator:
     """Builds and mounts the Streamable-HTTP MCP endpoints. Created once per
     Services; `start()` is called from the app lifespan with an AsyncExitStack
@@ -65,7 +74,7 @@ class MCPAggregator:
         for td in self.svc.tool_registry.enabled():
             if td.kind != "mcp" or td.disabled:
                 continue
-            if is_gateway_management_tool(td.name):   # Foundry's control surface, not for clients
+            if _is_control_tool(td):   # Foundry's control surface, not for clients
                 continue
             if server_filter is not None and td.server not in server_filter:
                 continue
@@ -91,6 +100,10 @@ class MCPAggregator:
         can't be used to reach a server it doesn't expose."""
         td = self.svc.tool_registry.get(name)
         if td is None or td.kind != "mcp":
+            raise ValueError(f"unknown MCP tool {name!r}")
+        if _is_control_tool(td):
+            # hidden from tools/list, and never callable by name either (v0.181.294:
+            # /mcp and profile endpoints ran mcp-add / mcp-exec when asked)
             raise ValueError(f"unknown MCP tool {name!r}")
         if server_filter is not None and td.server not in server_filter:
             raise ValueError(f"tool {name!r} is not exposed on this profile")
@@ -288,8 +301,8 @@ class MCPAggregator:
                     request_context.agent_caller_from(req.headers) or "")
                 # correlate mcp_call_log rows with the client's request id
                 try:
-                    request_context._request_id.set(
-                        (req.headers.get("x-request-id") or "")[:100])
+                    request_context._request_id.set(request_context.clean_request_id(
+                        req.headers.get("x-request-id") or ""))
                 except Exception:
                     pass
             if not persona_mode:

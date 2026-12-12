@@ -218,6 +218,20 @@ def test_total_cap_prunes_oldest_tool_files(svc, client):
     assert svc.media.get(a.job_id) is None and svc.media.get(b.job_id) is not None
 
 
+def test_keeping_jobs_forever_still_holds_the_tool_file_cap(svc, client):
+    """v0.181.294: retention_days 0 returned before the size cap was enforced."""
+    a = _store(client, svc, ToolResult([{"type": "audio", "data": b64(wav(3002))}])).items[0]
+    b = _store(client, svc, ToolResult([{"type": "audio", "data": b64(wav(3003))}])).items[0]
+    svc.db.execute("UPDATE media_jobs SET created_ts=created_ts-100 WHERE id=?", (a.job_id,))
+    m = svc.config_store.config.media
+    days, m.retention_days, m.tool_output_max_total_gb = m.retention_days, 0, 7000 / 1024 ** 3
+    try:
+        assert svc.media.prune() == 1
+    finally:
+        m.retention_days, m.tool_output_max_total_gb = days, 5.0
+    assert svc.media.get(a.job_id) is None and svc.media.get(b.job_id) is not None
+
+
 def test_render_markdown_shapes(svc, client):
     img = _store(client, svc, ToolResult([{"type": "image", "data": b64(png())}]), tool="draw")
     aud = _store(client, svc, ToolResult([{"type": "audio", "data": b64(wav())}]))

@@ -3190,35 +3190,6 @@ def _accept_label(line: str) -> str:
     return "h" + hashlib.sha1(re.sub(r"\s+", " ", line.strip().lower()).encode()).hexdigest()[:10]
 
 
-def _strip_jsonc(text: str) -> str:
-    out, i, n, in_str = [], 0, len(text), False
-    while i < n:
-        c = text[i]
-        if in_str:
-            out.append(c)
-            if c == "\\" and i + 1 < n:
-                out.append(text[i + 1])
-                i += 2
-                continue
-            if c == '"':
-                in_str = False
-            i += 1
-        elif c == '"':
-            in_str = True
-            out.append(c)
-            i += 1
-        elif text.startswith("//", i):
-            j = text.find("\n", i)
-            i = n if j < 0 else j
-        elif text.startswith("/*", i):
-            j = text.find("*/", i + 2)
-            i = n if j < 0 else j + 2
-        else:
-            out.append(c)
-            i += 1
-    return re.sub(r",(\s*[}\]])", r"\1", "".join(out))
-
-
 def _kilo_mcp_studio(path: str) -> tuple:
     """(ok, detail): kilo.jsonc lists an enabled Roblox Studio MCP server."""
     try:
@@ -3227,8 +3198,11 @@ def _kilo_mcp_studio(path: str) -> tuple:
     except OSError:
         return False, "kilo.jsonc missing"
     try:
-        cfg = json.loads(_strip_jsonc(raw))
-    except ValueError as e:
+        # v0.181.294: the shared parser every other kilo.jsonc reader uses (the
+        # private stripper refused a BOM and rewrote ",}" inside strings)
+        from foundry_automation import jsonc
+        cfg = jsonc.parse(raw)
+    except ValueError as e:                    # jsonc.JsoncError is a ValueError
         return False, f"kilo.jsonc does not parse: {e}"
     mcp = cfg.get("mcp") if isinstance(cfg, dict) else None
     if not isinstance(mcp, dict) or not mcp:

@@ -237,11 +237,22 @@ class MCPManager:
     IDLE_CLOSE = 600.0     # seconds before an unused pooled session is closed
 
     def set_servers(self, servers: list[MCPServerConfig]) -> None:
+        old = getattr(self, "servers", {}) or {}
         self.servers = {s.name: s for s in servers}
-        # Connection details may have changed — drop pooled sessions so the next
-        # call reconnects with the new URL / headers / auth.
-        holders, self._holders = self._holders, {}
-        for h in holders.values():
+        # Connection details may have changed: drop the pooled sessions of the
+        # servers whose settings changed (or that are gone), so their next call
+        # reconnects with the new URL / headers / auth. v0.181.294: only those; a
+        # save of one server used to reset every server's session and cut off the
+        # calls running on them.
+        def same(name) -> bool:
+            a, b = old.get(name), self.servers.get(name)
+            try:
+                return a is not None and b is not None and a.model_dump() == b.model_dump()
+            except Exception:                                     # noqa: BLE001
+                return False
+        drop = [k for k in list(self._holders) if not same(k[0] if isinstance(k, tuple) else k)]
+        for k in drop:
+            h = self._holders.pop(k)
             try:
                 asyncio.get_event_loop().create_task(h.reset())
             except RuntimeError:
@@ -500,6 +511,12 @@ class MCPManager:
                 except ToolCallError:
                     raise
                 except Exception as e:                            # noqa: BLE001
+                    if _is_error_reply(e):
+                        # v0.181.294: a JSON-RPC error REPLY (bad arguments, unknown
+                        # tool) came back over a live connection. Resetting the shared
+                        # session cut off every other call on it, and each was then
+                        # run again from the start (a long job ran twice).
+                        raise
                     # Only a REUSED session may have gone stale (server
                     # restarted, idle stream closed) — retry that once on a
                     # fresh connection. A just-opened session failing is a
@@ -706,6 +723,15 @@ class MCPManager:
 PING_IDLE_SECONDS = 20.0      # a pooled session idle this long is pinged before reuse
 PING_TIMEOUT_SECONDS = 4.0    # no answer to the ping in this time = the connection is dead
 
+
+
+def _is_error_reply(e: BaseException) -> bool:
+    """An MCP error reply over a live connection (McpError with a JSON-RPC code),
+    as opposed to the connection closing (CONNECTION_CLOSED) or a read timeout."""
+    if type(e).__name__ != "McpError":
+        return False
+    code = getattr(getattr(e, "error", None), "code", None)
+    return isinstance(code, int) and code not in (-32000, 408)
 
 class _SessionHolder:
     """Keeps one MCP ClientSession open in a background task (anyio cancel

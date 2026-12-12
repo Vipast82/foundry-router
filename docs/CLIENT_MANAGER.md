@@ -143,6 +143,22 @@ log. A failed automatic update is not tried again for that release; **Update now
 API: `GET /api/update`, `POST /api/update/apply {tag?}`, `POST /api/update/cancel` (only while
 checking or waiting for the gap).
 
+**Rolling back an update.** The update job only moves forward: **Update now** with an older
+tag answers "not newer". To go back by hand:
+
+1. Pause the projects (control center) and wait until no session is working.
+2. Stop the coordinator through the client (`POST /api/components/coordinator/stop` on the
+   client API, or its settings page). Never run
+   `git checkout` in the deploy checkout while it runs.
+3. In the deploy checkout: `git checkout --detach refs/foundry/pre-update/<id>` (the job id is
+   in `<state_dir>/client-update.json`) or `git checkout --detach v<previous>`.
+4. Only if the newer build migrated the database: copy
+   `<state_dir>/update_backups/<id>/coordinator.sqlite` back over the live one.
+5. Restart the client (it adopts what still runs and starts the coordinator on the old code),
+   then resume the projects.
+
+Upgrade order: the router first, then the workstation (INSTALL_ROUTER.md, section 5).
+
 **Linux.** `foundry-client install-service` writes `~/.config/systemd/user/foundry-client.service`
 (`run --headless`) and enables it; run `loginctl enable-linger $USER` once to start it at boot.
 Inside an AppImage, start-at-logon uses the AppImage file (`$APPIMAGE`), not the temporary

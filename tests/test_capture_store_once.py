@@ -192,7 +192,7 @@ def test_the_shrink_reads_on_its_own_connection(tmp_path):
     reader()
     assert waited[0] < 2
     import inspect
-    src = inspect.getsource(CaptureStore.compact)
+    src = inspect.getsource(CaptureStore._compact)   # the body (compact() takes the store lock, v0.181.294)
     assert 'rd = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro"' in src
     assert "self.ro_query(\"SELECT id, body" not in src
 

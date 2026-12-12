@@ -493,6 +493,7 @@ class Coordinator:
                                            next_action=f"error: {type(e).__name__}: {e}"[:500])
                     self.store.event(pid, t["task_id"], "error", detail={"error": str(e)[:500]})
                     self.log(f"{pid}/{t['task_id']}: {type(e).__name__}: {e}")
+                    self._repeated_adapter_error(P, t, e)
                 after = self.store.task(pid, t["task_id"])
                 # 2026-11-02 22:12: AS-V12 completed; MAP-1 (next in the queue) only went
                 # QUEUED -> READY in its step, and S53 (two places later, already READY) took the
@@ -8254,10 +8255,17 @@ class Coordinator:
             # assets-2 track; the main checkout sat idle and its Claude/ChatGPT sprints could
             # not start behind it. The main track is the bottleneck: it gets the GPU first.
             waiting = self.store.q(
-                "SELECT task_id FROM tasks WHERE project_id=? AND next_action LIKE "
+                "SELECT task_id, state FROM tasks WHERE project_id=? AND next_action LIKE "
                 "'waiting for gpu%' AND task_id != ?", (pid, tid))
+            # v0.181.294: a stopped main sprint does not count. The note survives
+            # cancel/pause/block, and a cancelled main sprint's note held every
+            # gpu track sprint back for good (as _gpu_first_in_line skips them).
             main_wait = [r["task_id"] for r in waiting
-                         if not self.store.task_track(pid, r["task_id"])]
+                         if r["state"] not in (S.CANCELLED, S.COMPLETE, S.FAILED, S.PAUSED,
+                                               S.BLOCKED, S.AWAITING_HUMAN)
+                         and not self.store.task_track(pid, r["task_id"])
+                         and not any(str(h).split("#", 1)[0] == "gpu"
+                                     for h in self.store.holds(pid, r["task_id"]))]
             if main_wait:
                 self._note(P, t, f"waiting for gpu (main sprint {main_wait[0]} goes first)")
                 return {"resource": "gpu", "project_id": pid, "task_id": main_wait[0]}
@@ -8434,6 +8442,38 @@ class Coordinator:
         self.store.release(pid, tid, res)
         self._journal_locks(P, t, [r for r in res if r in held and not r.startswith("writer:")],
                             "release")
+
+    # v0.181.294: READY blocks on an AdapterError (a plan renamed or deleted), but in
+    # these states the error escaped to the tick and was only written to next_action,
+    # every tick, while the task kept its checkout and writer locks (selfheal skips
+    # these states, and nothing reads "error:"). The same error this many ticks in a
+    # row now blocks the task, so the Lead or autoheal takes the case.
+    ADAPTER_ERROR_TICKS = 3
+    ADAPTER_ERROR_STATES = (S.VERIFYING, S.CLOSING, S.AWAITING_HUMAN)
+
+    def _repeated_adapter_error(self, P: Project, t: dict, e: Exception) -> None:
+        seen = self.__dict__.setdefault("_adapter_errors", {})
+        cur = self.store.task(P.id, t["task_id"]) or t
+        key = (P.id, t["task_id"])
+        if not isinstance(e, AdapterError) or cur.get("state") not in self.ADAPTER_ERROR_STATES:
+            seen.pop(key, None)
+            return
+        sig = (cur["state"], str(e)[:300])
+        n = seen[key][1] + 1 if key in seen and seen[key][0] == sig else 1
+        seen[key] = (sig, n)
+        if n < self.ADAPTER_ERROR_TICKS:
+            return
+        seen.pop(key, None)
+        why = (f"task description unavailable in {cur['state']} ({n} ticks in a row): {e}")
+        if cur["state"] == S.VERIFYING:
+            # VERIFYING -> BLOCKED needs a verification id; none ran
+            self.store.release(P.id, t["task_id"])
+            self._stop(P, cur, S.BLOCKED, {"blocker": why,
+                                           "verification_id": cur.get("verification_id")
+                                           or "none: the plan could not be read"},
+                       blocker=why[:1000])
+        else:
+            self._block(P, cur, why)
 
     def _block(self, P: Project, t: dict, why: str) -> None:
         self.store.release(P.id, t["task_id"])

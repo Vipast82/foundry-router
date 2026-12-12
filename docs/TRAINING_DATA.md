@@ -347,7 +347,8 @@ Foundry: <data>/training/capture.sqlite   (0700 dir, 0600 file)
      retention_days: 30
    ```
 2. **Profile** (`project.toml`). Add a `[training]` section. AnimalUprising's
-   is in `foundry_coordinator/projects/animaluprising/project.toml`. The
+   example is `foundry_coordinator/projects/animaluprising/project.example.toml` (the live
+   `project.toml` sits beside it on the workstation and is not in the repository). The
    fixture-game example (`contrib/coordinator-pilot/fixture-game/project.toml.template`)
    is a second project with a different policy:
    ```toml

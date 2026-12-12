@@ -1740,14 +1740,17 @@ class ConfigStore:
         round trip instead of being replaced by their expanded secrets.
         """
         before = copy.deepcopy(self.raw)
-        mutate(self.raw)
-        self._refresh_file_env()
         try:
+            # v0.181.294: a mutate that raises part-way, or a write that fails, puts
+            # the document back too. Only a validation failure used to, so a rejected
+            # edit stayed in memory and the next unrelated save wrote it to disk.
+            mutate(self.raw)
+            self._refresh_file_env()
             config = AppConfig.model_validate(_expand_env(copy.deepcopy(self.raw)))
-        except Exception:
-            self.raw = before            # never persist a document that doesn't load
+            self._write_raw()
+        except BaseException:
+            self.raw = before            # never keep a document that wasn't saved
             raise
-        self._write_raw()
         self.config = config
         for cb in list(getattr(self, "on_saved", [])):
             try:

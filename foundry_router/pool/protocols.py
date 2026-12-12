@@ -625,6 +625,11 @@ class OllamaProtocol(BaseProtocol):
                     data = json.loads(line)
                 except json.JSONDecodeError:
                     continue
+                if isinstance(data, dict) and data.get("error"):
+                    # Ollama's mid-stream failure line (after the 200): a failed
+                    # generation, not progress (v0.181.294; the plain path raises too)
+                    raise ProtocolError(f"ollama {self.url} stream error: "
+                                        f"{str(data.get('error'))[:300]}")
                 msg = data.get("message") or {}
                 tool_calls = [
                     {"id": tc.get("id") or _new_id(), "name": tc["function"]["name"],
@@ -1256,6 +1261,10 @@ class OpenAIProtocol(BaseProtocol):
                 tm = _llamacpp_timings(None)
                 async for line in r.aiter_lines():
                     line = line.strip()
+                    if line.startswith("error:"):
+                        # llama.cpp's SSE error line after the 200 (v0.181.294)
+                        raise ProtocolError(f"openai-compat {self.url} stream error: "
+                                            f"{line[6:].strip()[:300]}")
                     if not line or not line.startswith("data:"):
                         continue
                     body = line[5:].strip()
@@ -1265,6 +1274,16 @@ class OpenAIProtocol(BaseProtocol):
                         obj = json.loads(body)
                     except json.JSONDecodeError:
                         continue
+                    if not isinstance(obj, dict):
+                        continue
+                    if obj.get("error"):
+                        # an error frame mid-stream (OpenRouter, vLLM, LiteLLM): the
+                        # generation failed; it used to end as an empty "done" reply
+                        # that also reset the backend's failure count (v0.181.294)
+                        err = obj.get("error")
+                        msg = err.get("message") if isinstance(err, dict) else err
+                        raise ProtocolError(f"openai-compat {self.url} stream error: "
+                                            f"{str(msg)[:300]}")
                     # llama.cpp attaches its `timings` to the stream tail — keep
                     # the last one seen so decode/prefill tok/s work streaming too.
                     if obj.get("timings"):
@@ -1300,6 +1319,9 @@ class OpenAIProtocol(BaseProtocol):
                         continue
                     if choices[0].get("finish_reason"):
                         finish = choices[0]["finish_reason"]
+                        if finish == "error":
+                            raise ProtocolError(f"openai-compat {self.url} stream ended "
+                                                "with finish_reason error")
                     delta = choices[0].get("delta") or {}
                     for tc in (delta.get("tool_calls") or []):
                         idx = tc.get("index", 0)

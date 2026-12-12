@@ -1139,7 +1139,12 @@ def test_preflight_gives_up_after_the_cap(env, monkeypatch):
 
 
 def test_preflight_is_never_asked_while_the_switch_is_off(env, monkeypatch):
+    # v0.181.294: the probe used to raise AssertionError, but _preflight catches every
+    # exception as "unknown" (= start the gate), so the test could never fail. Record
+    # the calls instead.
     e = env([{"result": "PASS"}])
+    asked = []
     monkeypatch.setattr(SC._sg(), "studio_preflight",
-                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("asked while off")))
+                        lambda *a, **k: asked.append(a) or ("ok", ""))
     drive(e, lambda t: bool(sc(e).get("run")))
+    assert asked == []

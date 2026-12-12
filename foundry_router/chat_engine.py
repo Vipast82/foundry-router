@@ -1187,6 +1187,14 @@ class ChatEngine:
         if decision not in ("confirm", "decline"):
             raise ChatError("decision must be confirm or decline")
         async with self._lock(c["thread_id"]):
+            # v0.181.294: look again inside the lock. Two clicks (or two tabs) both
+            # passed the "pending" check above, queued on the lock, and each ran
+            # the card's calls - a sprint started or a merge decided twice.
+            cur = self.db.query_one("SELECT status FROM chat_confirms WHERE confirm_id=?",
+                                    (confirm_id,))
+            if not cur or cur["status"] != "pending":
+                raise ChatError(f"this card was already {(cur or {}).get('status', 'removed')}",
+                                "stale", 409)
             calls = _uj(c["calls"], []) or []
             now = self.clock()
             if decision == "decline" or not picked:

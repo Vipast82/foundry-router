@@ -165,6 +165,22 @@ def union_text(text: str) -> str:
                   lambda m: m.group(1).rstrip("\r\n") + nl + nl + m.group(2), text, flags=re.S)
 
 
+def _unmerged(wt: str) -> list:
+    """Files git reports as conflicted (U) in the worktree."""
+    return [l.strip() for l in _git(wt, "diff", "--name-only", "--diff-filter=U",
+                                    check=False).stdout.splitlines() if l.strip()]
+
+
+def _integrated(wt: str, ref: str) -> bool:
+    """True when `ref` is in HEAD and no rebase or merge is still in progress."""
+    for name in ("rebase-merge", "rebase-apply", "MERGE_HEAD"):
+        p = _git(wt, "rev-parse", "--git-path", name, check=False).stdout.strip()
+        if p and os.path.exists(p if os.path.isabs(p) else os.path.join(wt, p)):
+            return False
+    return _git(wt, "merge-base", "--is-ancestor", ref, "HEAD",
+                check=False).returncode == 0
+
+
 def _resolve_memory_conflicts(wt: str, how: str, limit: int = 50, pins=None) -> bool:
     """Resolve rebase/merge conflicts that touch ONLY docs/memory/** by keeping both sides,
     continuing a rebase step by step. False (nothing changed beyond the attempt) when any
@@ -415,7 +431,14 @@ class MergeManager:
         if how != "none":
             cmd = ["rebase", ref] if how == "rebase" else ["merge", "--no-edit", ref]
             r = _git(wt, *cmd, check=False)
-            if r.returncode != 0 and _resolve_memory_conflicts(wt, how, pins=plist):
+            # v0.181.294: only a real conflict is resolved here, and "resolved" must
+            # mean master is in the track with nothing left in progress. A rebase that
+            # failed for any other reason (a dirty track worktree, a rebase already in
+            # progress, an empty pick) used to count as resolved, the ff then failed,
+            # and the track rebased -> ff -> wait on every tick with nobody asked.
+            if (r.returncode != 0 and _unmerged(wt)
+                    and _resolve_memory_conflicts(wt, how, pins=plist)
+                    and _integrated(wt, ref)):
                 r = _git(wt, "rev-parse", "HEAD", check=False)       # resolved: carry on
             if r.returncode != 0:
                 conflicts = [l.strip() for l in _git(wt, "diff", "--name-only",

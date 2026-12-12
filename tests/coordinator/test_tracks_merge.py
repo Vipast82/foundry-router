@@ -16,7 +16,8 @@ from foundry_coordinator import states as S
 from foundry_coordinator.bookkeeping import KEY as COORD_COMMITS
 from foundry_coordinator.tracks.manager import TrackError
 from foundry_coordinator.tracks.merge import DECISION_DEFAULT
-from tests.coordinator.helpers import (by_task, coordinator, git, make_repo, run_until,
+from tests.coordinator.helpers import (GIT_ENV, by_task, coordinator, git, make_repo,
+                                       run_until,
                                        write_ok, write_profile)
 
 TASKS = [
@@ -486,3 +487,56 @@ def test_state_table_conflicts_merge_rows_without_duplicates(tmp_path):
     assert text.count("| X |") == 1 and "| X | track view |" in text
     assert g("status", "--porcelain").stdout.strip() == ""
     assert union_safe("docs\progress\STATE.md") and not union_safe("docs/design/ASSET_LEDGER.md")
+
+
+def test_a_rebase_that_fails_without_a_conflict_opens_the_decision_not_a_loop(tmp_path):
+    """v0.181.294: `git rebase master` failing for a reason other than a conflict
+    (here an untracked file in the track worktree that master now tracks) counted as
+    "memory conflicts resolved"; the ff then failed and the track went rebase -> ff ->
+    wait on every tick. It must reach the conflict decision with git's message."""
+    c, P, clock, root = env(tmp_path)
+    c.tracks.create(P, "blender", ["B1"])
+    c.tracks.start(P, "blender", "victor")
+    with open(os.path.join(root, "tasks.json"), "a") as f:     # hold the merge back
+        f.write(" ")
+    assert run_until(c, lambda: c.store.task("game", "B1")["state"] == S.COMPLETE, limit=80)
+    for _ in range(2):
+        c.tick()
+    wt = c.store.track("game", "blender")["worktree"]
+    # master moves: an operator commits newfile.txt on main
+    with open(os.path.join(root, "newfile.txt"), "w") as f:
+        f.write("on master\n")
+    git(root, "add", "--", "newfile.txt")
+    git(root, "commit", "-m", "operator: new file", "--", "newfile.txt")
+    # the track worktree holds an untracked file at that path
+    with open(os.path.join(wt, "newfile.txt"), "w") as f:
+        f.write("untracked in the track\n")
+    git(root, "checkout", "--", "tasks.json")
+    assert run_until(c, lambda: (c.store.track("game", "blender")["data"].get("decision")
+                                 or {}).get("status") == "open", limit=6)
+    assert events(c, "track_ff_retry") == []
+    assert not os.path.isdir(os.path.join(wt, ".git", "rebase-merge"))
+
+
+def test_integrated_is_false_while_a_rebase_is_in_progress(tmp_path):
+    from foundry_coordinator.tracks.merge import _integrated, _unmerged
+    root, _ = make_repo(tmp_path, "g", TASKS)
+    base = git(root, "rev-parse", "HEAD")
+    git(root, "checkout", "-b", "side")
+    with open(os.path.join(root, "f.txt"), "w") as f:
+        f.write("side\n")
+    git(root, "add", "f.txt")
+    git(root, "commit", "-m", "side")
+    git(root, "checkout", "main")
+    with open(os.path.join(root, "f.txt"), "w") as f:
+        f.write("main\n")
+    git(root, "add", "f.txt")
+    git(root, "commit", "-m", "main")
+    git(root, "checkout", "side")
+    import subprocess
+    subprocess.run(["git", "-C", str(root), "rebase", "main"], capture_output=True, env=GIT_ENV)
+    assert _unmerged(str(root)) == ["f.txt"]
+    assert _integrated(str(root), "refs/heads/main") is False      # stopped mid-rebase
+    subprocess.run(["git", "-C", str(root), "rebase", "--abort"], capture_output=True, env=GIT_ENV)
+    assert _integrated(str(root), "refs/heads/main") is False      # main not in side
+    assert _integrated(str(root), base) is True

@@ -23,8 +23,14 @@ sections it changed.
 `config.yaml` carries `config_version`. When Foundry adds a migration (a
 renamed or reshaped setting), start-up upgrades the file, keeps the old one as
 `config.yaml.v<N>.bak`, and notes the migration in the history. A file from a
-newer Foundry is left untouched. The current format is v2 (the version stamp
-itself).
+newer Foundry is left untouched. The current format is `CONFIG_VERSION` in
+`foundry_router/config.py` (5 as of v0.181.294). Migrations can change values, not only names:
+
+- v2: the version stamp itself.
+- v3: helper limits per account.
+- v4: helper settings moved onto the backends.
+- v5: raised `agent_brain.worker_tool_max_steps` 6 -> 25 and `max_steps_per_request` 12 -> 30
+  where they were still the shipped values.
 
 ## Snapshots
 

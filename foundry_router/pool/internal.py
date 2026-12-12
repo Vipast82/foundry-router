@@ -661,7 +661,18 @@ class InternalPool(BackendPool):
                 except BaseException:
                     self._settle(eid, "released", detail="cancelled while queued")
                     raise
-                await self._recheck_optional(s, eid)
+                from ..budget import BudgetDenied
+                try:
+                    await self._recheck_optional(s, eid)
+                except BudgetDenied:
+                    raise                   # _recheck_optional gave the slot back itself
+                except BaseException:
+                    # v0.181.294: cancelled (or failed) between admission and the
+                    # call: give the slot and the reservation back, as chat_stream
+                    # does; the slot used to stay taken until a restart
+                    self._release(s)
+                    self._settle(eid, "released", detail="cancelled while queued")
+                    raise
                 s.busy += 1
                 settled = False
                 cap = getattr(self, "capture", None)

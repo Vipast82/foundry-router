@@ -106,7 +106,37 @@ A restore keeps the files it replaced in `data/restore/previous/`, until the nex
     bash /opt/foundry-router/app/install/router.sh --upgrade
 
 It fetches the newest release (or `--version X.Y.Z`), rebuilds and restarts; config and data are
-kept. Make a backup first.
+kept. Make a backup first (Logs -> Data -> Backup).
+
+After every upgrade:
+
+1. Check that `/health` reports the new version.
+2. **Unlock the secret store** (Access -> Secrets). Every restart locks it, and until it is
+   unlocked secret pulls answer 503: a workstation repair, a new slot enrolment or a repo-key
+   fetch fails with "store locked".
+
+**Which to upgrade first.** The router first, then the workstation (Foundry Client -> Update
+now). A release often ships coordinator code that uses router changes from the same release,
+so keep the workstation at or below the router's version. The client's automatic update
+follows GitHub releases and does not compare with the router: with `client.auto_update` on,
+upgrade the router as soon as a release is out, or leave auto update off.
+
+### Rolling back
+
+    bash /opt/foundry-router/app/install/router.sh --upgrade --version <previous X.Y.Z>
+
+`--version` takes any release tag, older ones included. Things to know before going back:
+
+- **config.yaml** stays as the newer router left it. A migration may have changed values and
+  stamped a newer `config_version` (see OPERATIONS.md, "Config migrations"); an older router
+  leaves a newer file untouched and reads the keys it knows. The pre-migration file is kept as
+  `config.yaml.v<N>.bak` next to config.yaml if you need it.
+- **The database** keeps the newer router's added tables and columns; older code ignores them.
+- **Backups:** restore the `.fbak` made *before* the upgrade if the newer release changed data
+  you need back. A backup made after the upgrade is refused by the older router as "newer than
+  this router".
+- Then unlock the secret store again, and roll the workstation back too if it was upgraded
+  (CLIENT_MANAGER.md, "Rolling back an update").
 
 ## Troubleshooting
 

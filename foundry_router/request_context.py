@@ -48,6 +48,18 @@ def slot_wait_ms() -> float:
     return box[0] if box else 0.0
 
 
+_RID_OK = re.compile(r"[A-Za-z0-9._:\-]{1,100}")
+
+
+def clean_request_id(rid) -> str:
+    """A client's X-Request-Id, kept only when it is a plain token (letters, digits,
+    . _ : -, at most 100). Anything else is dropped and a new id made: the id is
+    stored and shown in the admin UI, so a quote or tag in it was stored XSS
+    (v0.181.294)."""
+    rid = str(rid or "").strip()
+    return rid if _RID_OK.fullmatch(rid) else ""
+
+
 def capture(headers) -> None:
     """Record the forwardable client headers + a request id for this request."""
     import uuid
@@ -57,11 +69,11 @@ def capture(headers) -> None:
             v = headers.get(k)
             if v:
                 picked[k] = str(v)[:200]
-        rid = headers.get("x-request-id") or ""
+        rid = clean_request_id(headers.get("x-request-id") or "")
     except Exception:
         rid = ""
     _client_headers.set(picked)
-    _request_id.set(str(rid)[:100] or uuid.uuid4().hex)
+    _request_id.set(rid or uuid.uuid4().hex)
     _agent_caller.set(agent_caller_from(headers) or "")
     origin = _origin_from(headers)
     _origin.set(origin)
@@ -261,9 +273,11 @@ class RequestIdMiddleware:
         import uuid
         headers = list(scope.get("headers") or [])
         rid = next((v.decode("latin-1") for k, v in headers if k == b"x-request-id"), "")
-        rid = rid.strip()[:100]
+        rid = clean_request_id(rid)
         if not rid:
+            # none, or one we will not keep (it is shown in the admin UI): make one up
             rid = uuid.uuid4().hex
+            headers = [(k, v) for k, v in headers if k != b"x-request-id"]
             headers.append((b"x-request-id", rid.encode("latin-1")))
             scope = dict(scope, headers=headers)
         rid_b = rid.encode("latin-1", "replace")

@@ -69,6 +69,20 @@ WRITE_DENY = [
     (re.compile(r"^/admin/api/config/cutoffs"), "use set_cutoffs"),
     (re.compile(r"^/admin/api/eval/run"), "use run_persona_evals"),
     (re.compile(r"^/admin/api/models/research$"), "use research_models"),
+    # v0.181.294 (security review S3): the chat runs admin calls with the admin
+    # scope, so an operator-only session could widen its own key's scopes, run a
+    # command, or read secrets through these. They stay in the dashboard.
+    (re.compile(r"^/admin/api/setup/(clients|client_auth|rejected|wizard)"),
+     "client keys, their scopes and client auth are set in Access -> Clients & Keys"),
+    (re.compile(r"^/admin/api/code-checks"), "a code check runs a command on the router host; "
+     "set it up in the dashboard"),
+    (re.compile(r"^/admin/api/secrets"), "secrets are handled in Access -> Secrets"),
+    (re.compile(r"^/admin/api/backup"), "a backup holds every secret; make or restore it in "
+     "Logs -> Data -> Backup"),
+    (re.compile(r"^/admin/api/mcp_servers/?$"), "an MCP server's URL and headers can carry "
+     "credentials; edit it in MCP Servers"),
+    (re.compile(r"^/admin/api/gateway/(add|config_set)"), "adding gateway servers or writing "
+     "their config is done in MCP Servers"),
 ]
 # can't be undone: always a card (even with the class on auto), drawn in red
 IRREVERSIBLE = re.compile(

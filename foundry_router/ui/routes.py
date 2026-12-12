@@ -125,7 +125,26 @@ async def get_config(request: Request):
         for k in ("key", "key_hash"):
             if c.get(k):
                 c[k] = _mask(c[k])
+    # v0.181.294: these went out in clear (values are ${VAR}-expanded)
+    for a in cfg.get("agents") or []:
+        for k in ("api_key", "caller_token"):
+            if a.get(k):
+                a[k] = _mask(a[k])
+    if (cfg.get("alerts") or {}).get("webhook_token"):
+        cfg["alerts"]["webhook_token"] = _mask(cfg["alerts"]["webhook_token"])
+    if (cfg.get("semantic_cache") or {}).get("embed_api_key"):
+        cfg["semantic_cache"]["embed_api_key"] = _mask(cfg["semantic_cache"]["embed_api_key"])
+    for m in cfg.get("mcp_servers") or []:
+        m["headers"] = _mask_headers(m.get("headers"))
     return cfg
+
+
+def _mask_headers(headers):
+    """MCP server headers carry credentials (Authorization, X-Api-Key): names
+    shown, values masked."""
+    if not isinstance(headers, dict):
+        return headers
+    return {k: _mask(v) for k, v in headers.items()}
 
 
 @router.post("/admin/api/config/backends")
@@ -973,9 +992,13 @@ async def set_subscription_usage(request: Request):
     updates = {}
     if "limit_pct" in body:
         try:
-            updates["limit_pct"] = max(1.0, min(100.0, float(body["limit_pct"])))
+            pct = float(body["limit_pct"])
         except (TypeError, ValueError):
             return JSONResponse({"error": "limit_pct must be a number"}, status_code=400)
+        if not 1.0 <= pct <= 100.0:
+            # an empty field arrived as 0 and was saved as 1 % (v0.181.294)
+            return JSONResponse({"error": "limit_pct must be from 1 to 100"}, status_code=400)
+        updates["limit_pct"] = pct
     if "poll_seconds" in body:
         try:
             updates["poll_seconds"] = max(0, int(body["poll_seconds"]))
@@ -2304,8 +2327,15 @@ async def data_clear(request: Request):
     from .. import datatools
     body = await request.json()
     try:
-        n = datatools.clear(_svc(request).db, body.get("table") or "",
-                            float(body.get("older_than_days") or 0))
+        days = float(body.get("older_than_days") or 0)
+    except (TypeError, ValueError):
+        return JSONResponse({"error": "older_than_days must be a number"}, status_code=400)
+    if days < 0:
+        # a negative cutoff lies in the future and matched every row (v0.181.294)
+        return JSONResponse({"error": "older_than_days must be 0 (all rows) or more"},
+                            status_code=400)
+    try:
+        n = datatools.clear(_svc(request).db, body.get("table") or "", days)
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=400)
     return {"ok": True, "deleted": n}
@@ -2704,7 +2734,8 @@ async def list_mcp(request: Request):
         if t.get("kind") == "mcp" and t.get("server"):
             counts[t["server"]] = counts.get(t["server"], 0) + 1
     usage = svc.mcp.usage()
-    return {"servers": [{**s.model_dump(), **svc.mcp.secret_meta(s.name),
+    return {"servers": [{**s.model_dump(), "headers": _mask_headers(s.headers),
+                         **svc.mcp.secret_meta(s.name),
                          "tool_count": counts.get(s.name, 0),
                          "usage": usage.get(s.name)}
                         for s in cfg.mcp_servers]}
@@ -2801,12 +2832,20 @@ async def upsert_mcp(request: Request):
              "pass_instructions": bool(body["pass_instructions"])
                                   if "pass_instructions" in body
                                   else bool(getattr(existing, "pass_instructions", False))}
-    if body.get("headers"):
+    if "persistent_session" in body:
+        entry["persistent_session"] = bool(body["persistent_session"])
+    if isinstance(body.get("headers"), dict):
         entry["headers"] = body["headers"]
 
     def mutate(raw):
         servers = raw.setdefault("mcp_servers", []) or []
-        servers[:] = [s for s in servers if s.get("name") != entry["name"]] + [entry]
+        # v0.181.294: start from the stored entry, so keys the form does not send
+        # (config.yaml `headers`, persistent_session, anything newer) survive an
+        # edit; they used to be dropped and the server answered 401 after a save.
+        old = next((s for s in servers if isinstance(s, dict)
+                    and s.get("name") == entry["name"]), None) or {}
+        merged = {**old, **entry}
+        servers[:] = [s for s in servers if s.get("name") != entry["name"]] + [merged]
         raw["mcp_servers"] = servers
     cfg = svc.config_store.save(mutate)
     svc.mcp.set_servers(cfg.mcp_servers)
@@ -2887,12 +2926,17 @@ async def upsert_agent(request: Request):
         return JSONResponse({"error": "name required (letters, digits, - _ .)"},
                             status_code=400)
     existing = next((a for a in svc.config_store.config.agents if a.name == name), None)
+    # v0.181.294: a blank field keeps the RAW stored value, so a ${VAR} reference
+    # survives; the parsed config holds the expanded secret, which used to be
+    # written into config.yaml in its place.
+    raw_existing = next((a for a in (svc.config_store.raw.get("agents") or [])
+                         if isinstance(a, dict) and a.get("name") == name), {})
 
     def secret(key):
         v = (b.get(key) or "").strip()
         if v == "-":
             return None
-        return v or (getattr(existing, key) if existing else None)
+        return v or raw_existing.get(key) or None
     entry = {"name": name, "kind": "hermes",
              "url": (b.get("url") or "http://localhost:8642").strip(),
              "api_key": secret("api_key"), "caller_token": secret("caller_token"),
@@ -4081,6 +4125,9 @@ async def set_semantic_cache(request: Request):
                "min_similarity", "default_ttl_seconds", "category_ttls",
                "max_entries"}
     updates = {k: v for k, v in body.items() if k in allowed}
+    key = updates.get("embed_api_key")
+    if isinstance(key, str) and (not key or key.endswith("***")):
+        updates.pop("embed_api_key")         # blank or the masked echo keeps the stored key
 
     def mutate(raw):
         raw.setdefault("semantic_cache", {}).update(updates)
@@ -4090,7 +4137,10 @@ async def set_semantic_cache(request: Request):
         from ..errors import describe_exception
         return JSONResponse({"error": describe_exception(e)}, status_code=400)
     svc.semcache.cfg = cfg.semantic_cache
-    return {"ok": True, "semantic_cache": cfg.semantic_cache.model_dump()}
+    out = cfg.semantic_cache.model_dump()
+    if out.get("embed_api_key"):
+        out["embed_api_key"] = _mask(out["embed_api_key"])
+    return {"ok": True, "semantic_cache": out}
 
 
 @router.post("/admin/api/semcache/test")
@@ -4784,7 +4834,10 @@ async def a2a_set(request: Request):
         return {"ok": True, "name": card.get("name") or "", "description": card.get("description") or "",
                 "version": card.get("version") or "", "endpoint": url, "protocol": ver,
                 "skills": [s.get("name") or s.get("id") for s in card.get("skills") or [] if isinstance(s, dict)]}
-    stored = {a.name.lower(): a.token for a in cur.agents}
+    # the RAW tokens (a ${VAR} reference stays a reference), v0.181.294
+    stored = {str(a.get("name") or "").lower(): a.get("token")
+              for a in ((svc.config_store.raw.get("a2a") or {}).get("agents") or [])
+              if isinstance(a, dict)}
     new = {"serve": bool(body.get("serve")),
            "default_persona": str(body.get("default_persona") or "").strip() or cur.default_persona,
            "personas": [str(x).strip() for x in body.get("personas") or [] if str(x).strip()][:50],
@@ -4803,7 +4856,7 @@ async def a2a_set(request: Request):
                                 status_code=400)
         tok = a.get("token")
         if tok is None or _is_masked(tok):
-            a["token"] = stored.get(a["name"].lower(), "")
+            a["token"] = stored.get(a["name"].lower()) or ""
         new["agents"].append(a)
     try:
         A2AConfig(**new)

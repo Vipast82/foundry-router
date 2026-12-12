@@ -513,3 +513,31 @@ def test_install_help_tools_read_the_guide_and_the_install_state(chat, client, m
     assert d["release"]["assets"][0]["url"] == "https://github.com/dl/win"
     assert d["clients"][0]["source_id"] == "client:ws"
     assert d["clients"][0]["version"] == "0.134.0" and d["clients"][0]["match"] == "older"
+
+
+def test_two_confirms_of_one_card_at_once_run_it_once(chat, app):
+    """v0.181.294: both clicks passed the "pending" check before the thread lock,
+    queued on it, and each ran the card's calls."""
+    import asyncio
+    app.state.services.automation.draft("proj")
+    t = chat("deploy", reply("", [call("deploy_settings", project="proj")]), reply("ok"))
+    card = t["confirm"]
+    eng = chat.eng
+    row = eng.db.query_one("SELECT actor FROM chat_confirms WHERE confirm_id=?",
+                           (card["confirm_id"],))
+    ran = []
+    real = eng._execute
+
+    async def slow_execute(clean, ctx):
+        ran.append(clean["tool"])
+        await asyncio.sleep(0.05)
+        return await real(clean, ctx)
+    eng._execute = slow_execute
+
+    async def both():
+        return await asyncio.gather(*(eng.decide(card["confirm_id"], row["actor"], ["proj"],
+                                                 ["c1"], "confirm") for _ in range(2)),
+                                    return_exceptions=True)
+    out = asyncio.run(both())
+    assert ran == ["deploy_settings"]
+    assert sum(isinstance(o, CE.ChatError) and o.code == "stale" for o in out) == 1

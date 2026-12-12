@@ -265,7 +265,9 @@ class MediaService:
     def prune(self) -> int:
         days = self.cfg.retention_days or 0
         if days <= 0:
-            return 0
+            # keep jobs forever, but the tool-output size cap still holds
+            # (v0.181.294: it returned before the cap was enforced)
+            return self.prune_tool_outputs()
         cutoff = time.time() - days * 86400
         rows = self.db.query("SELECT id FROM media_jobs WHERE created_ts < ? AND status IN "
                              "('succeeded','failed','cancelled')", (cutoff,))

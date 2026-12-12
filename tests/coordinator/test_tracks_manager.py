@@ -329,6 +329,21 @@ def test_a_main_sprint_waiting_for_the_gpu_goes_first(tmp_path):
     assert c._acquire(TP, b1, ["gpu"]) is None and "gpu" in c.store.holds("game", "B1")
 
 
+def test_a_cancelled_main_sprints_gpu_note_holds_nobody_back(tmp_path):
+    """v0.181.294: the note survives cancel; a cancelled main sprint still waiting
+    "for gpu" held every gpu track sprint back with no end."""
+    c, P, _ = env(tmp_path, extra="\n[automation]\nmax_agents = 3\n")
+    c.tracks.create(P, "blender", ["B1"], actor="victor")
+    c.tracks.start(P, "blender", "victor")
+    c.approve("game", "T1", [], "victor")
+    b1 = c.store.task("game", "B1")
+    TP = c.tracks.project_for(P, b1)
+    c.store.update_task("game", "T1", next_action="waiting for gpu (held by game/B1)")
+    c.cancel("game", "T1", "not now")
+    assert c.store.task("game", "T1")["next_action"].startswith("waiting for gpu")
+    assert c._acquire(TP, b1, ["gpu"]) is None and "gpu" in c.store.holds("game", "B1")
+
+
 def test_the_merge_gate_owns_studio_check_items_and_capture_obligations():
     """2026-10-29 MV2-5 / S52: a missing `gate:MV2-5` evidence item (no path) and a capture
     obligation (capture:<png> + the png path) were demanded of track sprints."""

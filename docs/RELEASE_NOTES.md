@@ -1,3 +1,82 @@
+## v0.181.294 - production review: fixes from a full-code review
+
+A review of the router, the coordinator, the client, the admin UI and the docs (nine
+reviewers, each finding checked by hand before a fix). The full report is
+docs/review/SUMMARY.md. No setting, persona, route, cutoff or judge changed.
+
+Security
+- **Cross-site writes to the admin API are refused.** CORS now covers only the inference
+  paths (/v1, /api, ...). /admin, /control, /hooks, /ui and /v1/foundry get no CORS headers,
+  and a write there whose Origin is another site (or Sec-Fetch-Site cross-site) gets 403
+  `cross_site`. Any web page a LAN browser opened could POST to the admin API before.
+  Scripts and the dashboard itself (same origin) are unchanged.
+- **A client's X-Request-ID can no longer run script in the dashboard.** An id outside
+  letters, digits and `._:-` (100 at most) is replaced by a generated one. The dashboard's
+  esc() escapes `'`, and the 42 inline handlers that put JSON in an attribute use a quoted
+  helper, so a quote in a model, server or request name breaks nothing.
+- **The operator chat cannot reach privilege paths.** It runs admin calls with the admin
+  scope, so client keys and their scopes, client auth, code checks (which run a command),
+  secrets, backups, MCP server definitions and gateway add/config are dashboard-only now.
+  Whether router tools should also need an admin-scope session is left to the operator.
+- **Secrets are masked in GET /admin/api/config and /admin/api/mcp_servers**: agents' API keys
+  and caller tokens, the alert webhook token, the semantic-cache embed key, MCP headers.
+- **A masked or blank secret saved back keeps the stored ${VAR}** (agents, A2A tokens, the
+  semantic-cache key), instead of writing the expanded secret into config.yaml.
+- **The MCP aggregator (/mcp) never runs the Docker gateway's management tools by name**
+  (mcp-add, mcp-exec, code-mode ...); tools/list already hid them.
+
+Router
+- **An error frame in a stream is an error.** An OpenAI-compatible `error` object, a
+  llama.cpp `error:` line, `finish_reason: "error"` and an Ollama `error` line now raise
+  instead of ending as an empty answer, so the cascade and the breaker see them.
+- **A config save that fails changes nothing.** A mutate that raised or a write that failed
+  left the in-memory document half-changed for the next save.
+- **Editing an MCP server keeps what the form does not show** (headers, settings set
+  elsewhere), and the form has "keep one connection open" (persistent_session).
+- **An MCP error reply keeps the shared session.** A JSON-RPC error (bad arguments) reset the
+  pooled connection, cutting off and re-running every other call on it; saving one MCP
+  server reset every server's session.
+- **A call cancelled between the queue and the backend gives its slot back** (the non-stream
+  path leaked it until a restart).
+- **Operator chat: one card, one run.** Two clicks of Confirm both ran the card's calls.
+- **The capture shrink and the blob clean-up never run together**: a clean-up during a
+  shrink could delete text that shrunk records point to.
+- **Keeping media jobs forever (retention_days 0) still holds the tool-file size cap.**
+
+Coordinator and client
+- **Restart client now works on Windows.** The restart helper ran as its own script and
+  used a name from the module it could not see (NameError since v0.181.263).
+- **A track rebase that fails without a conflict opens the merge decision** instead of
+  retrying the fast-forward every tick (an untracked file in the way, for example).
+- **The same adapter error three ticks in a row blocks the task** in VERIFYING, CLOSING or
+  AWAITING_HUMAN (a renamed plan), so autoheal or the Lead takes it; it held its locks
+  forever before.
+- **A stopped main sprint's "waiting for gpu" note holds no track sprint back.**
+- **The AU Studio-MCP preflight reads kilo.jsonc with the shared parser** (a BOM from
+  PowerShell 5.1 failed it).
+
+Admin UI
+- Clearing a data table: a blank, mistyped or negative number of days no longer means
+  "every row"; 0 asks a second time; the server refuses a negative cutoff.
+- Deleting a persona, an MCP server, an eval prompt, a named benchmark score, or clearing the
+  dev log asks first. The toast says what happened ("Persona deleted").
+- "Stop using at" (subscription usage) accepts 1-100 only; an empty field was saved as 1 %
+  and stopped every subscription model. Its buttons report failures.
+- Failures nobody caught show a toast. Toasts are announced to screen readers (errors at
+  once, kept 8 s), and labels in setting rows are tied to their fields.
+
+Docs
+- INSTALL_ROUTER: unlock the secret store after every upgrade, which to upgrade first, and
+  how to roll back. CLIENT_MANAGER: rolling back a workstation update by hand.
+- OPERATIONS: the current config format and what each migration changed. CLIENT_COMPAT:
+  worker_tool_max_steps defaults to 25. TRAINING_DATA: the AU profile path.
+
+Tests: tests/test_prod_review_v294.py (32), tests/client/test_selfrestart_helper_v294.py (3),
+and new cases in test_tracks_merge (2), test_chat_engine, test_tracks_manager,
+test_tool_media; test_studio_calls' preflight-off test can fail now. Gate: tests/ without
+coordinator 4516 passed (test_a2a's source check updated and rerun), tests/coordinator
+1228 + 1343 passed.
+
 ## v0.181.293 - two benchmark judges: a regular one and a permissive one
 
 With Opus 5.5 as the only judge, its safeguards refused to read eqbench's first cases and
