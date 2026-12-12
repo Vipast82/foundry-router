@@ -4784,6 +4784,11 @@ async function tabTraining() {
         <label title="Projects never captured (comma-separated globs).">except <input type="text" id="cap-xproj" style="width:160px" value="${esc((c.exclude_projects || []).join(", "))}"></label>
         <label title="Client ids to capture (comma-separated globs). Empty = every client.">clients <input type="text" id="cap-clients" style="width:160px" placeholder="all" value="${esc((c.clients || []).join(", "))}"></label>
         <label title="E-mail domains left unredacted (comma-separated).">keep e-mail domains <input type="text" id="cap-mail" style="width:160px" value="${esc((c.allowed_email_domains || []).join(", "))}"></label></div>
+      <div class="row" style="flex-wrap:wrap;gap:6px 18px">
+        <label title="Backends never captured, whatever is ticked above (comma-separated globs, e.g. openrouter*). Default none.">except backends <input type="text" id="cap-xbk" style="width:160px" placeholder="none" value="${esc((c.exclude_backends || []).join(", "))}"></label>
+        <label title="Personas never captured, whatever is ticked above (comma-separated globs). Default none.">except personas <input type="text" id="cap-xpe" style="width:160px" placeholder="none" value="${esc((c.exclude_personas || []).join(", "))}"></label>
+        <label title="Purposes never captured, whatever is ticked above (comma-separated globs, e.g. brain_route). Default none.">except purposes <input type="text" id="cap-xpu" style="width:160px" placeholder="none" value="${esc((c.exclude_purposes || []).join(", "))}"></label>
+        <label title="The capture database file, as a full path on the router. Empty (default) = training/capture.sqlite in the data folder. The store is opened once: a new path is used after a restart, and the old file is not moved.">store file <input type="text" id="cap-path" style="width:240px" placeholder="data folder (default)" value="${esc(c.store_path || "")}"></label></div>
       <p class="hint">projects: ${esc((c.projects || []).join(", ") || (c.enabled ? "all bound" : "—"))}${(c.exclude_projects || []).length ? " · excluded: " + esc(c.exclude_projects.join(", ")) : ""}${c.errors ? ` · <span class="pill bad">${c.errors} capture errors</span> ${esc(c.last_error || "")}` : ""}${c.store_error ? ` · <span class="pill bad">store: ${esc(c.store_error)}</span>` : ""}</p>
       ${(() => {
         const k = c.compaction || {}, gb = b => (b / 1e9).toFixed(b >= 1e10 ? 0 : 2) + " GB";
@@ -4869,6 +4874,7 @@ async function tabTraining() {
           <label title="A match is kept only if it is at least this fraction as similar as the best match found. This is what separates a real match from noise, and it works whatever scale the embedding model uses. 0 turns it off.">within <input type="number" id="rc-rel" min="0" max="1" step="0.05" style="width:65px" value="${rc.relative_floor ?? 0.9}"> of the best</label>
           <label title="How much of the prompt the matches may take, in characters.">at most <input type="number" id="rc-chars" min="200" max="20000" step="100" style="width:80px" value="${rc.max_chars ?? 2000}"> chars</label>
           <label title="The most pieces of work kept in the index; the oldest go first.">keep <input type="number" id="rc-max" min="100" max="100000" step="100" style="width:80px" value="${rc.max_entries ?? 20000}"></label>
+          <label title="Also search the words, not only the meaning, and merge the two rankings. Finds better matches on this store, but shipped on it measured no better than no recall at all (v0.181.179), so it stays off until a run shows the two together beat the meaning search alone. Default off."><input type="checkbox" id="rc-hybrid" ${rc.hybrid ? "checked" : ""}> word search too</label>
           <label title="How often the index takes in work prepared since the last build. 0 = only when you press Build now.">rebuild every <input type="number" id="rc-hours" min="0" max="720" style="width:60px" value="${rc.hours ?? 24}"> hours</label>
           <button class="act" id="rc-save">Save</button>
           <button class="act" id="rc-build" ${rr.state === "running" ? "disabled" : ""}>Build now</button>
@@ -4931,22 +4937,29 @@ async function tabTraining() {
       ${eps ? `<div class="tscroll"><table><tr><th>episode</th><th>project / task</th><th>kind</th><th>status</th><th>split</th><th>outcome at head</th><th>turns</th><th>exclusion reasons</th></tr>${eps}</table></div>` : '<p class="hint">No episodes reported.</p>'}</div>`;
   $("#tr-proj").onchange = e => { o.project = e.target.value; render(); };
   $("#tr-st").onchange = e => { o.status = e.target.value; render(); };
-  const picked = kind => [...document.querySelectorAll(`.cap-${kind}`)].filter(x => x.checked).map(x => x.value);
   const total = kind => document.querySelectorAll(`.cap-${kind}`).length;
   $("#cap-save").onclick = async () => {
     // all ticked = no filter (new backends and personas are included automatically)
-    const bk = picked("backends"), pe = picked("personas"), pu = picked("purposes");
+    const csv = id => $(id).value.split(",").map(x => x.trim()).filter(Boolean);
+    // a box left unticked only because an "except" glob covers it still counts as
+    // included, so the exclusion does not turn "all" into a fixed list
+    const pickedOr = (kind, exc) => [...document.querySelectorAll(`.cap-${kind}`)]
+      .filter(x => x.checked || globHit(exc, x.value)).map(x => x.value);
+    const bk = pickedOr("backends", csv("#cap-xbk")), pe = pickedOr("personas", csv("#cap-xpe")),
+          pu = pickedOr("purposes", csv("#cap-xpu"));
     if (bk.length === 0 && total("backends")) { toast("Tick at least one backend (or untick the master switch)", true); return; }
     if (pe.length === 0 && total("personas")) { toast("Tick at least one persona (or untick the master switch)", true); return; }
-    const csv = id => $(id).value.split(",").map(x => x.trim()).filter(Boolean);
     const body = {enabled: $("#cap-on").checked, include_unbound: $("#cap-unbound").checked,
       operator_chat: $("#cap-opchat").checked, retention_days: +$("#cap-ret").value || 30,
       max_body_bytes: Math.round((+$("#cap-max").value || 4) * 1e6),
       projects: csv("#cap-proj"), exclude_projects: csv("#cap-xproj"), clients: csv("#cap-clients"),
       allowed_email_domains: csv("#cap-mail"),
-      purposes: pu.length === total("purposes") ? [] : pu, exclude_purposes: [],
-      backends: bk.length === total("backends") ? [] : bk, exclude_backends: [],
-      personas: pe.length === total("personas") ? [] : pe, exclude_personas: []};
+      // v0.181.295: the exclusions are sent as they are set (they were always [], which
+      // erased an exclusion set in config.yaml on every save)
+      purposes: pu.length === total("purposes") ? [] : pu, exclude_purposes: csv("#cap-xpu"),
+      backends: bk.length === total("backends") ? [] : bk, exclude_backends: csv("#cap-xbk"),
+      personas: pe.length === total("personas") ? [] : pe, exclude_personas: csv("#cap-xpe"),
+      store_path: $("#cap-path").value.trim()};
     try { await api("training/capture", {method: "POST", body}); toast("Capture settings saved — live, no restart"); render(); }
     catch (e) { toast(e.message, true); }
   };
@@ -5017,7 +5030,8 @@ async function tabTraining() {
                   relative_floor: +$("#rc-rel").value,
                   max_chars: +$("#rc-chars").value || 2000,
                   max_entries: +$("#rc-max").value || 20000,
-                  rebuild_hours: +$("#rc-hours").value || 0};
+                  rebuild_hours: +$("#rc-hours").value || 0,
+                  hybrid: $("#rc-hybrid").checked};
     try { await api("config/recall", {method: "POST", body}); toast("Recall settings saved"); render(); }
     catch (e) { toast(e.message, true); }
   };
@@ -5243,6 +5257,9 @@ async function tabClients() {
         <label title="Require an admin-scoped key for this web UI and its API. Make an admin client first; the UI asks for its key once per browser."><input type="checkbox" id="ca-protect" ${a.protect_admin ? "checked" : ""}> protect the web UI</label>
         <button class="act primary" id="ca-save">Save access</button></div>
       <div class="row"><label title="For requests WITHOUT a key (shown as untracked, e.g. an AnythingLLM with no API key set): which persona MCP tools ride along when the program sends its own tools. Same choices as on a client key; follow the persona = the persona's own setting.">keyless clients: MCP tools with client tools</label>${_mcpPolicyHTML("ca-mcp", a.keyless_mcp_with_client_tools, "follow the persona")}</div>
+      <div class="row"><label title="Web pages on other sites that may call the chat and model API from a browser (CORS), comma-separated: * = any site (default), or addresses such as https://chat.example.com. Empty = no browser page on another site may call it. The admin pages never answer other sites, whatever is set here. Takes effect after a restart.">browser pages allowed (CORS)</label>
+        <input id="srv-cors" size="40" placeholder="none">
+        <button class="act" id="srv-cors-save">Save</button> <span class="hint" id="srv-cors-note">needs a restart</span></div>
       <p class="hint">Last 24 h: ${(d.anonymous.calls_24h || 0)} request(s) with no key (anonymous).</p></div>
     <div class="card"><h3>Clients</h3>${rows ? `<div class="tscroll"><table><tr><th>client (identifier)</th><th>scopes</th><th>personas</th><th>key</th><th>calls 24 h</th><th>last seen</th><th>enabled</th><th></th></tr>${rows}</table></div>` : '<p class="hint">No clients yet: every program is anonymous. Add one below.</p>'}</div>
     <div class="card"><h3>Add a client</h3>
@@ -5275,6 +5292,11 @@ async function tabClients() {
     unknown_keys: $("#ca-unknown").value, protect_admin: $("#ca-protect").checked,
     keyless_mcp_with_client_tools: _mcpPolicyRead("ca-mcp")}})
     .then(r => { toast((r.warnings || []).join(" ") || "Saved", !!(r.warnings || []).length); render(); })
+    .catch(e => toast(e.message, true));
+  api("config").then(c => { if ($("#srv-cors")) $("#srv-cors").value = ((c.server || {}).cors_origins || []).join(", "); }).catch(() => {});
+  $("#srv-cors-save").onclick = () => api("config/server", {method: "POST", body: {
+    cors_origins: $("#srv-cors").value.split(",").map(x => x.trim()).filter(Boolean)}})
+    .then(r => { toast(r.restart_required ? "Saved — restart Foundry to apply" : "Saved"); $("#srv-cors-note").textContent = r.restart_required ? "saved — restart to apply" : "saved"; })
     .catch(e => toast(e.message, true));
   $("#nc-preset").onchange = e => { o.preset = e.target.value; render(); };
   $("#nc-create").onclick = () => api("setup/clients", {method: "POST", body: {name: $("#nc-name").value.trim(),
@@ -6446,8 +6468,21 @@ helpers_allowed not set">${n} · no limit</span>`
     <table><tr><th>backend</th><th>status</th><th>reachable</th><th>last success</th><th>last failure</th><th>calls 1 h</th><th title="calls running / max_concurrent, and the fair queue">load</th><th title="client sessions active on the backend / allowed (main stream + helpers_allowed). Set helpers_allowed in Backends → Pool.">streams</th><th title="closed = in use; open = failing, skipped until the cooldown ends; half-open = the next call is a trial">breaker</th><th></th></tr>${rows}</table>
     <div class="row"><label>brain</label>${br.healthy === true ? '<span class="pill ok">reachable</span>' : br.healthy === false ? `<span class="pill bad" title="${esc(br.error || "")}">down</span>` : '<span class="hint">not checked</span>'}
       <label>image jobs</label>${fh.media && fh.media.backend ? `<b>${fh.media.active}</b>&nbsp;queued/running · ${fh.media.failed_24h} failed (24 h)` : `<span class="hint">${esc((fh.media || {}).backend_error || "no image backend")}</span>`}</div>
+    <div class="row tight"><label title="Probe an idle backend with one tiny generation when it has had no successful call for this many minutes. 0 = never probe automatically. Default 15.">auto-probe after (min)</label>
+      <input id="fh-probe" type="number" min="0" max="10080" style="width:70px" value="${fh.probe_minutes ?? 15}">
+      <label title="Also auto-probe paid and subscription backends. Each probe spends a little quota. Default off."><input type="checkbox" id="fh-paid" ${fh.probe_paid ? "checked" : ""}> paid backends too</label>
+      <label title="How long one probe may take before it counts as failed (seconds). Default 120.">probe timeout (s)</label>
+      <input id="fh-timeout" type="number" min="10" max="3600" style="width:70px" value="${fh.probe_timeout_seconds ?? 120}">
+      <label title="A success within this many minutes counts as serving. Default 15.">serving if a success within (min)</label>
+      <input id="fh-fresh" type="number" min="1" max="10080" style="width:70px" value="${fh.fresh_minutes ?? 15}">
+      <button class="act" onclick="saveHealthSettings()">Save</button></div>
   </div>`;
 }
+
+window.saveHealthSettings = () => run(api("config/health", {method: "POST", body: {
+  probe_minutes: parseInt($("#fh-probe").value, 10), probe_paid: $("#fh-paid").checked,
+  probe_timeout_seconds: parseInt($("#fh-timeout").value, 10),
+  fresh_minutes: parseInt($("#fh-fresh").value, 10)}}));
 
 window.resetBreaker = async name => {
   try { await api(`backends/${encodeURIComponent(name)}/reset-breaker`, {method: "POST"}); toast(`${name}: breaker closed`); render(); }
@@ -6584,6 +6619,20 @@ async function tabBackends() {
           `<option ${m === st.pool_mode ? "selected" : ""}>${m}</option>`).join("")}
       </select>
       <button class="act" id="save-mode">Switch pool mode</button></div>
+      <div class="row tight"><label title="How often each backend's health is checked (seconds). Default 15.">health check every (s)</label>
+        <input id="pool-hci" type="number" min="5" max="3600" style="width:70px">
+        <label title="Failed calls or checks in a row before a backend is marked down and its circuit breaker opens. Default 3.">down after failures</label>
+        <input id="pool-ft" type="number" min="1" max="100" style="width:60px">
+        <label title="How long a failing backend is skipped before a trial call (seconds). Default 60.">cooldown (s)</label>
+        <input id="pool-cd" type="number" min="0" max="86400" style="width:70px"></div>
+      <div class="row tight"><label title="olla mode only: the olla proxy's address. Default http://localhost:40114.">olla URL</label>
+        <input id="pool-olla" size="26">
+        <label title="litellm mode only: the LiteLLM proxy's address. Default http://localhost:4000.">LiteLLM URL</label>
+        <input id="pool-litellm" size="26">
+        <label title="litellm mode only: the LiteLLM proxy's key. Shown masked; blank keeps the stored key. Default: none.">LiteLLM key</label>
+        <input id="pool-litellm-key" type="password" size="14" autocomplete="new-password">
+        <label class="nw" title="Remove the stored LiteLLM key when saving."><input type="checkbox" id="pool-litellm-clear"> clear key</label>
+        <button class="act" id="save-pool" title="Health and breaker values apply at once; a proxy address the active mode uses rebuilds the pool.">Save pool settings</button></div>
       <details class="jf-raw"><summary>Edit the whole list as JSON</summary>
         <p class="hint">Every backend with every setting, as stored in config.yaml. Keys are shown masked;
         a masked key is kept as it is.</p>
@@ -6618,6 +6667,18 @@ async function tabBackends() {
           `<option ${p === st.brain.provider ? "selected" : ""}>${p}</option>`).join("")}</select>
         <label>endpoint</label><input id="brain-endpoint" size="34" value="${esc(st.brain.endpoint)}">
         <label>model</label><input id="brain-model" size="24" value="${esc(st.brain.model)}"></div>
+      <div class="row tight">
+        <label title="Key the brain's endpoint needs (OpenRouter, a keyed proxy). Shown masked; leave blank to keep the stored key. A &#36;{VAR} reference in config.yaml stays a reference. Default: none.">API key</label>
+        <input id="brain-key" type="password" size="18" autocomplete="new-password">
+        <label class="nw" title="Remove the stored brain API key when saving."><input type="checkbox" id="brain-key-clear"> clear key</label>
+        <label title="How long Ollama keeps the brain model loaded after a call: seconds, or a duration such as 30m or 24h; -1 = always loaded (default -1).">keep loaded</label>
+        <input id="brain-keepalive" size="6" placeholder="-1">
+        <label title="Most tokens the brain may write in one routing decision (default 4096).">max tokens</label>
+        <input id="brain-maxtok" type="number" min="1" step="256" style="width:80px">
+        <label title="Meridian routing profile for the brain when the provider is meridian (sent as x-meridian-profile). Blank = Meridian's own active profile (default).">Meridian profile</label>
+        <input id="brain-merprof" size="12" placeholder="Meridian's own"></div>
+      <div class="row"><label title="Extra Ollama options for the brain's own calls, as JSON, e.g. {&quot;num_ctx&quot;: 8192}. Default {} = the model's defaults.">brain options</label>
+        <input id="brain-options" size="60" value="{}" placeholder='{"num_ctx": 8192}'></div>
       <div class="row"><button class="act" id="test-brain"
         title="Free reachability probe of the brain endpoint (GET its model list — no generation). The brain runs on EVERY request; if it's down, routing silently degrades to the static fallback rule.">Test brain</button>
         <span id="brain-health" class="hint"></span>
@@ -6638,7 +6699,9 @@ async function tabBackends() {
         <label title="Caps what the brain sees of a large pasted user message before routing — the worker still receives the complete original (include_full_user_message)">user_input_preview_chars</label>
         <input id="brain-uip" type="number" size="8">
         <label title="How many tool rounds a model may run in ONE request before Foundry asks it for its final answer (worker tool loop, direct mode; the brain gets this + 2 steps). High by default so an intricate task can use many tools at once. Turns that only search for a tool (find on demand) do not count, up to 6. A persona's own 'tool steps' overrides this. Runaway loops are still stopped by the poll guard, the paid-call cap and the context guard.">tool steps per request</label>
-        <input id="brain-tsteps" type="number" min="1" max="200" size="5"></div>
+        <input id="brain-tsteps" type="number" min="1" max="200" size="5">
+        <label title="How much of an MCP tool result a WORKER model sees (its own tool loop and direct-mode persona tools), in characters. Separate from mcp_result_limit_chars, which only caps what the small brain sees. Default 24000.">worker tool result (chars)</label>
+        <input id="brain-wtrc" type="number" min="0" step="1000" size="8"></div>
       <div class="hint" style="font-weight:600;margin:6px 0 2px">Main-model personas</div>
       <div class="row tight">
         <label title="A chat that overflowed to another model (its main model was busy) goes back to the main model only when that model has been idle this many seconds.">back to the main model after idle (s)</label>
@@ -6661,6 +6724,10 @@ async function tabBackends() {
         <input id="brain-dstall" type="number" min="0" step="30" value="900" style="width:70px">
         <label title="How often a VISIBLE '⏳ … still working · 2m 05s' line appears while a model is busy. Every heartbeat still sends invisible keep-alive bytes (so proxies and clients never time out), but each visible line is a new line in the client's thinking panel — so they're shown only at ~30s, ~60s, then every N seconds. 0 = never show, keep-alive bytes only.">status line every s</label>
         <input id="brain-hbvis" type="number" min="0" step="15" value="60" style="width:70px">
+        <label title="When the FIRST visible status line appears while a model is busy, in seconds (later ones follow 'status line every s'). 0 = use the 30 s default spacing. Default 10.">first status line after s</label>
+        <input id="brain-hbfirst" type="number" min="0" max="3600" step="5" style="width:60px">
+        <label title="While a local model reads a long prompt before its first word, show progress lines ('reading the prompt… 40%') in the reply's thinking. Off = only the ordinary keep-alive lines. Default on.">prompt-reading progress lines</label>
+        <input type="checkbox" id="brain-prefill">
         <label title="Context guard: before sending a request to a model, Foundry estimates its size (messages + tool definitions). If it would overflow the model's context window (persona context_window, or the engine's n_ctx / max_model_len) minus the output reserve, Foundry trims the copy it sends — oversized old tool results first, then the oldest turns after your task (the system prompt and the task are always kept, tool calls stay paired with their results). Your client keeps its full history; the turn shows what was cut. Protects Cline when its own auto-compact doesn't fire in time.">context guard</label>
         <select id="brain-cguard"><option value="trim">trim</option><option value="off">off</option></select>
         <label title="Sticky guard (recommended): once the guard has collapsed part of a conversation it keeps exactly that cut on every later turn and only collapses MORE when the prompt is over budget again (down to ~72% of it). Without this the cut moved or switched on and off turn to turn, and every change forced a minutes-long re-read of the whole prompt on the GPU.">sticky guard</label>
@@ -6684,6 +6751,10 @@ async function tabBackends() {
         <input id="brain-rto" type="number" min="30" step="60" style="width:90px">
         <button class="act" id="save-rto" title="Save the backend read timeout (requires a restart to apply)">Save timeout</button>
         <span id="rto-note" class="hint"></span></div>
+      <div class="hint" style="font-weight:600;margin:6px 0 2px">Model lists</div>
+      <div class="row tight">
+        <label title="Also list reachable embedding models (real backend names) in /api/tags and /v1/models next to the personas, so embedder pickers (AnythingLLM, Open WebUI) can find them. Default on. Applies at once.">list embedding models for clients</label>
+        <input type="checkbox" id="srv-embed"></div>
       <div class="hint" style="font-weight:600;margin:6px 0 2px">Reasoning</div>
       <div class="row tight">
         <label title="Reasoning effort sent to every thinking-capable worker as Ollama's think field (low/medium/high/max). Applied ONLY to models that report a thinking capability — non-reasoning locals are untouched. Blank = leave each model at its own default; off = disable thinking where supported. Per-persona reasoning_effort overrides this.">reasoning_effort (default)</label>
@@ -6760,6 +6831,7 @@ async function tabBackends() {
         <input id="agg-hb" type="number" min="0" step="5" size="6" value="0" style="width:70px">
         <label title="Poll guard: after this many identical (same tool + same args) calls within ~2 minutes, the aggregator stops executing them and returns a 'stop polling' message to the client. Defends against a client agent (AnythingLLM/Cline) tight-polling a status tool (e.g. check_music_job) to its own tool-call limit while a job is still running. 0 = off. Applies immediately, no restart.">poll guard</label>
         <input id="agg-pg" type="number" min="0" step="1" value="4" style="width:60px">
+        <input type="checkbox" id="agg-pep"><label for="agg-pep" title="Also serve one endpoint per persona at {base}/persona/{name} with exactly that persona's MCP tools. Default on. Changing this needs a restart.">per-persona endpoints</label>
         <input type="checkbox" id="agg-sse"><label for="agg-sse" title="Also serve the older HTTP+SSE transport at <endpoint>/sse (Cline's &quot;type&quot;: &quot;sse&quot;, older MCP clients) beside streamable HTTP, on the base, profile and media endpoints. Changing this needs a restart.">legacy SSE at /sse</label></div>
       <div class="row"><button class="act primary" id="save-agg">Save aggregator</button>
         <button class="act" id="restart-foundry" title="Terminate and restart Foundry so endpoint changes take effect. Requires a supervisor (Docker restart policy / systemd) to bring it back.">↻ Restart Foundry</button>
@@ -6810,6 +6882,14 @@ async function tabBackends() {
   $("#brain-ntwt").value = (cfg.agent_brain.no_think_with_tools || []).join(", ");
   $("#brain-bka").value = cfg.agent_brain.buffered_keepalive_seconds ?? 20;
   $("#brain-hpar").checked = cfg.agent_brain.helpers_parallel !== false;
+  $("#brain-wtrc").value = cfg.agent_brain.worker_tool_result_chars ?? 24000;
+  $("#brain-hbfirst").value = cfg.agent_brain.heartbeat_first_visible_seconds ?? 10;
+  $("#brain-prefill").checked = cfg.agent_brain.prefill_progress_lines !== false;
+  $("#brain-key").placeholder = cfg.agent_brain.api_key ? "set — blank keeps it" : "none";
+  $("#brain-keepalive").value = cfg.agent_brain.keep_alive ?? -1;
+  $("#brain-maxtok").value = cfg.agent_brain.max_tokens ?? 4096;
+  $("#brain-merprof").value = cfg.agent_brain.meridian_profile || "";
+  $("#brain-options").value = JSON.stringify(cfg.agent_brain.options || {});
   { const cc = cfg.code_checks || {};
     $("#cc-on").checked = !!cc.enabled;
     $("#cc-fixes").value = cc.max_fixes ?? 1;
@@ -6833,6 +6913,13 @@ async function tabBackends() {
     : cfg.agent_brain.reasoning_effort) || "";
   $("#brain-samp").value = JSON.stringify(cfg.agent_brain.sampling_defaults || {});
   $("#brain-rto").value = (cfg.backend_pool && cfg.backend_pool.request_timeout_seconds) || 900;
+  { const bp = cfg.backend_pool || {};
+    $("#pool-hci").value = bp.health_check_interval_seconds ?? 15;
+    $("#pool-ft").value = bp.failure_threshold ?? 3;
+    $("#pool-cd").value = bp.cooldown_seconds ?? 60;
+    $("#pool-olla").value = (bp.olla || {}).url || "";
+    $("#pool-litellm").value = (bp.litellm || {}).url || "";
+    $("#pool-litellm-key").placeholder = (bp.litellm || {}).api_key ? "set — blank keeps it" : "none"; }
   // Foundry-MCP aggregator
   const agg = cfg.mcp_aggregator || {};
   $("#agg-en").checked = !!agg.enabled;
@@ -6842,6 +6929,7 @@ async function tabBackends() {
   $("#agg-hb").value = agg.progress_heartbeat_seconds || 0;
   $("#agg-pg").value = agg.poll_guard_threshold != null ? agg.poll_guard_threshold : 4;
   $("#agg-sse").checked = agg.legacy_sse !== false;
+  $("#agg-pep").checked = agg.persona_endpoints !== false;
   $("#agg-profiles").value = JSON.stringify(agg.profiles || {});
   // Live activity poller — self-cleans when the tab is gone (element removed).
   if (window._actTimer) clearInterval(window._actTimer);
@@ -6894,6 +6982,7 @@ async function tabBackends() {
                   progress_heartbeat_seconds: parseInt($("#agg-hb").value, 10) || 0,
                   poll_guard_threshold: parseInt($("#agg-pg").value, 10) || 0,
                   legacy_sse: $("#agg-sse").checked,
+                  persona_endpoints: $("#agg-pep").checked,
                   profiles};
     const tok = $("#agg-token").value;                 // blank = leave unchanged
     if (tok) body.token = tok;
@@ -7041,19 +7130,48 @@ async function tabBackends() {
     run(api("config/backends", {method: "POST", body: JSON.parse($("#backends-json").value)}));
   $("#save-mode").onclick = () =>
     run(api("config/pool_mode", {method: "POST", body: {mode: $("#pool-mode").value}}));
+  $("#save-pool").onclick = () => {
+    const litellm = {url: $("#pool-litellm").value.trim()};
+    const key = $("#pool-litellm-key").value.trim();     // blank = keep the stored key
+    if (key) litellm.api_key = key;
+    if ($("#pool-litellm-clear").checked) litellm.api_key_clear = true;
+    run(api("config/pool", {method: "POST", body: {
+      health_check_interval_seconds: parseInt($("#pool-hci").value, 10),
+      failure_threshold: parseInt($("#pool-ft").value, 10),
+      cooldown_seconds: parseInt($("#pool-cd").value, 10),
+      olla: {url: $("#pool-olla").value.trim()}, litellm}}));
+  };
   $("#save-routing").onclick = () =>
     run(api("config/brain", {method: "POST", body: {routing_mode: $("#brain-routing").value}}));
-  $("#save-brain-model").onclick = () =>
-    run(api("config/brain", {method: "POST", body: {
+  $("#save-brain-model").onclick = () => {
+    let options;
+    try { options = JSON.parse($("#brain-options").value || "{}"); }
+    catch (e) { toast("brain options: not valid JSON", true); return; }
+    const ka = $("#brain-keepalive").value.trim() || "-1";
+    const body = {
       provider: $("#brain-provider").value, endpoint: $("#brain-endpoint").value,
-      model: $("#brain-model").value}}));
+      model: $("#brain-model").value,
+      keep_alive: /^-?\d+$/.test(ka) ? parseInt(ka, 10) : ka,
+      max_tokens: parseInt($("#brain-maxtok").value, 10) || 4096,
+      meridian_profile: $("#brain-merprof").value.trim() || null,
+      options};
+    const key = $("#brain-key").value.trim();           // blank = keep the stored key
+    if (key) body.api_key = key;
+    if ($("#brain-key-clear").checked) body.api_key_clear = true;
+    run(api("config/brain", {method: "POST", body}));
+  };
+  $("#srv-embed").checked = (cfg.server || {}).list_embedding_models !== false;
   $("#save-global").onclick = () =>
-    run(api("config/brain", {method: "POST", body: {
+    run(api("config/server", {method: "POST", body: {list_embedding_models: $("#srv-embed").checked}})
+      .then(() => api("config/brain", {method: "POST", body: {
       tool_result_limit_chars: +$("#brain-trl").value,
       mcp_result_limit_chars: +$("#brain-mrl").value,
       worker_max_tokens: +$("#brain-wmt").value,
       user_input_preview_chars: +$("#brain-uip").value,
       worker_tool_max_steps: Math.max(1, Math.min(200, parseInt($("#brain-tsteps").value, 10) || 25)),
+      worker_tool_result_chars: Math.max(0, parseInt($("#brain-wtrc").value, 10) || 0),
+      heartbeat_first_visible_seconds: Math.max(0, parseInt($("#brain-hbfirst").value, 10) || 0),
+      prefill_progress_lines: $("#brain-prefill").checked,
       main_return_idle_seconds: Math.max(0, +$("#brain-mri").value || 0),
       main_return_max_tokens: Math.max(0, parseInt($("#brain-mrt").value, 10) || 0),
       main_max_tries: Math.max(1, Math.min(10, parseInt($("#brain-mmt").value, 10) || 3)),
@@ -7073,7 +7191,7 @@ async function tabBackends() {
       no_think_with_tools: $("#brain-ntwt").value.split(",").map(s => s.trim()).filter(Boolean),
       buffered_keepalive_seconds: Math.max(0, +$("#brain-bka").value || 0),
       reasoning_effort: $("#brain-re").value.trim() || null,
-      sampling_defaults: JSON.parse($("#brain-samp").value || "{}")}}));
+      sampling_defaults: JSON.parse($("#brain-samp").value || "{}")}})));
   $("#cc-save").onclick = async () => {
     try {
       const r = await api("code-checks", {method: "POST", body: {
@@ -7419,12 +7537,22 @@ function profileCard(pr) {
         <option value="opencode">OpenCode 2.x (opencode.jsonc)</option>
         <option value="opencode1">OpenCode 1.x (opencode.jsonc)</option>
         <option value="opencode2" title="OpenCode 2.4's own provider shape (providers.foundry with package and settings). Not yet piloted with the coordinator, which uses the 2.x entry above.">OpenCode 2.4+ native (opencode.jsonc)</option></select>
-      <button class="act" onclick="showKiloConfig()" title="A Kilo / OpenCode provider block with each persona's real context/output limits and modalities">Provider config</button></div>
+      <button class="act" onclick="showKiloConfig()" title="A Kilo / OpenCode provider block with each persona's real context/output limits and modalities">Provider config</button>
+      <label class="nw" title="Apply this profile at every start of the router: missing personas are created, untouched ones updated to the profile's newer version, ones you edited left alone (persona_profiles). Default off."><input type="checkbox" onchange='setProfileAtStart(${jsq(pr.id)}, this.checked)' ${(window._profilesAtStart || []).includes(pr.id) ? "checked" : ""}> apply at every start</label></div>
     <details${pr.installed ? "" : " open"}><summary style="cursor:pointer">${pr.personas.length} personas</summary>
     <table><tr><th>persona</th><th>model</th><th>backend</th><th>kind</th><th>enabled</th><th>status</th><th></th></tr>${rows}</table></details>
     <pre id="kilo-config" class="mono" style="display:none;max-height:360px;overflow:auto;white-space:pre"></pre>
   </div>`;
 }
+
+window.setProfileAtStart = async (id, on) => {
+  const now = (window._profilesAtStart || []).filter(x => x !== id).concat(on ? [id] : []);
+  try {
+    const r = await api("config/persona_profiles", {method: "POST", body: {persona_profiles: now}});
+    window._profilesAtStart = r.persona_profiles;
+    toast(on ? `${id}: applied at every start` : `${id}: no longer applied at start`);
+  } catch (e) { toast(e.message, true); render(); }
+};
 
 window.applyProfile = async id => {
   try {
@@ -7668,7 +7796,7 @@ async function tabPersonas() {
     <div id="ps-setup"></div>
     <p class="hint">Each row is a routing policy. Adding a workload type (e.g. Foundry-Creative)
     is adding a row here — never a code change (§4.8).</p>
-    ${(pf.profiles || []).map(profileCard).join("")}
+    ${(window._profilesAtStart = pf.at_start || [], (pf.profiles || []).map(profileCard).join(""))}
     <div id="pv-result">${window._pvKeep || ""}</div>
     <div class="tb">
       <input type="search" id="pe-find" placeholder="Find a persona by name, model, tool or description" value="${esc((window._peFilter || {}).q || "")}" aria-label="Find a persona">
@@ -8300,8 +8428,13 @@ async function tabTools() {
     <h2>Dynamic tool registry — auto-discovered (§4.2 Tool Sync)</h2>
     <p class="hint">Last sync: ${esc(d.last_sync || "never")}. Tools are generated from live
     backend + MCP state; the one manual action is disabling one, which persists across syncs.</p>
-    <button class="act primary" onclick="run(api('tools/sync',{method:'POST'}))">Sync now</button>
+    <div class="row"><button class="act primary" onclick="run(api('tools/sync',{method:'POST'}))">Sync now</button>
+      <label title="How often the tool list is rebuilt by itself from the backends and MCP servers (seconds). Used from the next round. Default 300.">sync by itself every (s)</label>
+      <input id="ts-every" type="number" min="30" max="86400" style="width:80px" value="${d.periodic_seconds ?? 300}">
+      <button class="act" id="ts-save">Save</button></div>
     <table><tr><th>tool</th><th>kind</th><th>target</th><th>state</th><th></th><th></th></tr>${rows}</table>`;
+  $("#ts-save").onclick = () => run(api("config/tool_sync", {method: "POST", body: {
+    periodic_seconds: parseInt($("#ts-every").value, 10)}}));
 }
 
 /* ------------------------------------------------------------ guardrails -- */
@@ -8369,7 +8502,9 @@ async function tabGuardrails() {
         <label title="Ollama-compatible /api/embed endpoint that serves the embedding model — any host (e.g. http://truenas:11434)">embed_url</label>
         <input id="sc-url" size="28" value="${esc(scCfg.embed_url || "")}" placeholder="http://truenas:11434">
         <label>embed_model</label>
-        <input id="sc-model" size="20" value="${esc(scCfg.embed_model || "")}" placeholder="nomic-embed-text"></div>
+        <input id="sc-model" size="20" value="${esc(scCfg.embed_model || "")}" placeholder="nomic-embed-text">
+        <label title="Key the embedding endpoint needs, if any. Shown masked; leave blank to keep the stored key. Default: none.">embed key</label>
+        <input id="sc-key" type="password" size="14" autocomplete="new-password" placeholder="${scCfg.embed_api_key ? "set — blank keeps it" : "none"}"></div>
       <div class="row"><label title="Cosine similarity a stored answer must clear to count as a hit. Higher = stricter (fewer, safer hits).">min_similarity</label>
         <input id="sc-sim" type="number" step="0.01" min="0.5" max="1" value="${scCfg.min_similarity ?? 0.92}">
         <label title="Fallback TTL for categories not listed in category_ttls">default_ttl_seconds</label>
@@ -8389,6 +8524,7 @@ async function tabGuardrails() {
     enabled: $("#sc-on").checked,
     embed_url: $("#sc-url").value.trim(),
     embed_model: $("#sc-model").value.trim(),
+    embed_api_key: $("#sc-key").value.trim(),          // blank keeps the stored key
     min_similarity: +$("#sc-sim").value,
     default_ttl_seconds: +$("#sc-ttl").value,
     max_entries: +$("#sc-max").value,
@@ -9044,6 +9180,8 @@ async function tabMCP() {
       <input id="mcp-token" type="password" size="38" placeholder="secret — saved to DB, leave blank to keep">
       <label title="Header the token is sent in. 'Authorization' (default) sends 'Bearer <token>'; any other name (e.g. x-api-key) sends the raw token.">header</label>
       <input id="mcp-hdr" size="16" value="Authorization"></div>
+      <div class="row"><label title="More headers sent on every call to this server, as JSON {&quot;Header-Name&quot;: &quot;value&quot;}, e.g. a second key beside the token above. Kept in config.yaml (a &#36;{VAR} reference stays a reference); values are shown masked, and a masked or blank value keeps the stored one (remove the header to drop it). Default {}.">extra headers</label>
+      <input id="mcp-headers" size="60" value="{}" placeholder='{"X-Api-Key": "&#36;{KEY_NAME}"}'></div>
       <div class="row" style="border-top:1px solid var(--line);padding-top:8px">
         <label title="Mark this server as one that EXECUTES CODE (e.g. a code sandbox). Enables the full-code audit trail, the per-persona ⚠ badge, and the sandbox controls below. Nothing is special-cased by name — this is the only switch.">⚠ executes code</label>
         <input type="checkbox" id="mcp-exec">
@@ -9102,6 +9240,7 @@ async function tabMCP() {
     $("#mcp-long").checked = !!s.long_running;
     $("#mcp-instr").checked = !!s.pass_instructions;
     $("#mcp-persist").checked = s.persistent_session !== false;
+    $("#mcp-headers").value = JSON.stringify(s.headers || {});
     const cd = {...(s.call_defaults || {})};
     $("#mcp-cpus").value = cd.cpus ?? 1;
     $("#mcp-mem").value = cd.memory_mb ?? 512;
@@ -9120,7 +9259,7 @@ async function tabMCP() {
     $("#mcp-exec").checked = false; $("#mcp-long").checked = false; $("#mcp-instr").checked = false;
     $("#mcp-persist").checked = true;
     $("#mcp-cpus").value = 1; $("#mcp-mem").value = 512;
-    $("#mcp-net").checked = false; $("#mcp-defaults").value = "{}"; syncSandboxVis();
+    $("#mcp-net").checked = false; $("#mcp-defaults").value = "{}"; $("#mcp-headers").value = "{}"; syncSandboxVis();
   };
   $("#mcp-add").onclick = async () => {
     const name = $("#mcp-name").value.trim(), url = $("#mcp-url").value.trim();
@@ -9135,6 +9274,9 @@ async function tabMCP() {
       callDefaults.memory_mb = +$("#mcp-mem").value || 0;
       callDefaults.network = $("#mcp-net").checked;
     }
+    let headers;
+    try { headers = JSON.parse($("#mcp-headers").value.trim() || "{}"); }
+    catch (e) { toast("extra headers is not valid JSON", true); return; }
     try {
       await api("mcp_servers", {method: "POST", body: {
         name, url, transport: $("#mcp-tr").value,
@@ -9146,7 +9288,7 @@ async function tabMCP() {
         long_running: $("#mcp-long").checked,
         pass_instructions: $("#mcp-instr").checked,
         persistent_session: $("#mcp-persist").checked,
-        call_defaults: callDefaults}});
+        headers, call_defaults: callDefaults}});
       const tok = $("#mcp-token").value.trim();
       if (tok) await api("mcp_servers/token", {method: "POST", body: {
         server: name, token: tok, header: $("#mcp-hdr").value.trim() || "Authorization"}});
@@ -9267,8 +9409,10 @@ async function tabOpenRouter() {
           <button class="act primary" id="or-add">Add OpenRouter</button><span class="hint" id="or-add-msg" style="margin:0"></span></div>`}
       <div class="row tight" style="margin-top:10px"><button class="act" id="or-refresh">Update the list now</button>
         <span class="hint" style="margin:0">${d.updated_at ? `updated ${esc(String(d.updated_at).slice(0, 16).replace("T", " "))} UTC, ${c.total} models` : "never fetched yet"}${
-          lu.at ? `; last update: ${lu.new || 0} new, ${lu.repriced || 0} repriced, ${lu.gone || 0} gone` : ""}.
-          It also updates by itself once a day.</span></div></div>
+          lu.at ? `; last update: ${lu.new || 0} new, ${lu.repriced || 0} repriced, ${lu.gone || 0} gone` : ""}.</span>
+        <label title="How often OpenRouter's public model list (names, prices, context) is read by itself, in hours. Default 24.">update by itself every (h)</label>
+        <input id="or-poll" type="number" min="1" max="720" style="width:60px" value="${d.poll_hours ?? 24}">
+        <button class="act" id="or-poll-save">Save</button></div></div>
     <div class="card">
       <div class="row tight" role="tablist" style="gap:6px">${views.map(([k, t]) =>
         `<button class="act ${OR.view === k ? "primary" : ""} or-view" data-v="${k}" role="tab" aria-selected="${OR.view === k}">${t}</button>`).join("")}</div>
@@ -9299,6 +9443,12 @@ async function tabOpenRouter() {
       toast(out.ok ? `${out.models} models: ${out.new.length} new, ${out.repriced.length} repriced, ${out.gone.length} gone` : out.error, !out.ok);
       tabOpenRouter();
     } catch (x) { toast(x.message, true); e.target.disabled = false; }
+  };
+  $("#or-poll-save").onclick = async () => {
+    try {
+      await api("config/registry", {method: "POST", body: {openrouter_poll_hours: parseInt($("#or-poll").value, 10)}});
+      toast("Saved");
+    } catch (x) { toast(x.message, true); }
   };
   if ($("#or-add")) $("#or-add").onclick = async () => {
     try {
@@ -10102,8 +10252,9 @@ function quotaCard(q) {
 }
 
 function subUsageCard(su) {
-  const bes = (su && su.backends) || [];
-  if (!bes.length) return "";
+  if (!su) return "";
+  const bes = su.backends || [];
+  const sx = su.settings || {};
   const left = s => s == null ? "" : s >= 86400 ? `resets in ${Math.floor(s / 86400)}d ${Math.floor(s % 86400 / 3600)}h`
     : s >= 3600 ? `resets in ${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m` : `resets in ${Math.max(0, Math.floor(s / 60))}m`;
   const rows = bes.flatMap(b => {
@@ -10125,9 +10276,20 @@ function subUsageCard(su) {
   });
   return `<div class="card">
     <h2 style="margin-top:0">Subscription usage (CLIProxyAPI)</h2>
-    ${rows.join("")}
+    ${rows.join("") || '<p class="hint">No CLIProxyAPI backend is configured. These settings apply once one is.</p>'}
     <div class="row"><label title="A ChatGPT/Claude model behind CLIProxyAPI is not used once any usage window covering it reaches this %, so persona cascades move on (e.g. GPT → Claude → local) before the plan runs out. Per-backend override: usage_limit_pct.">stop using at</label>
       <input id="su-limit" type="number" min="1" max="100" style="width:70px" value="${su.limit_pct}"> %
+      <label title="Readings are passive (they move only when a response completes), so a model whose worst window is within this many points (+2) of its cutoff re-reads the management API before every decision. Default 3.">headroom (points)</label>
+      <input id="su-reserve" type="number" min="0" max="50" step="0.5" style="width:60px" value="${sx.reserve_pct ?? 3}">
+      <label title="Each call admitted but not yet in a reading counts this many points against the cutoff, so many calls at once cannot all pass on one stale reading. 0 = off. Default 0.5.">each call in flight (points)</label>
+      <input id="su-inflight" type="number" min="0" max="20" step="0.1" style="width:60px" value="${sx.inflight_pct ?? 0.5}">
+      <label title="A call in flight stops counting after this many seconds, or when a newer reading arrives. Default 120.">for at most (s)</label>
+      <input id="su-ttl" type="number" min="0" max="3600" style="width:70px" value="${sx.inflight_ttl_seconds ?? 120}"></div>
+    <div class="row"><label title="How long one reading of the management API is reused (seconds). Default 20.">reuse a reading for (s)</label>
+      <input id="su-cache" type="number" min="0" max="3600" style="width:60px" value="${sx.cache_seconds ?? 20}">
+      <label title="Background refresh of the readings for this page (seconds); requests also read on demand. Default 60.">refresh every (s)</label>
+      <input id="su-poll" type="number" min="0" style="width:60px" value="${sx.poll_seconds ?? su.poll_seconds ?? 60}">
+      <label title="Off (default): an account whose usage cannot be read (management API down, no reading yet) is still used. On: unreadable usage counts as no capacity and the model is not used."><input type="checkbox" id="su-failclosed" ${sx.fail_closed ? "checked" : ""}> unreadable usage = not available</label>
       <button id="su-save">Save</button> <button id="su-refresh" title="Re-read CLIProxyAPI's management API now">Refresh</button></div>
     <p class="hint">Readings are the usage headers ChatGPT / Claude sent with the last request through CLIProxyAPI, so they refresh as requests flow; a window past its reset time counts as reset.</p>
   </div>`;
@@ -10142,7 +10304,11 @@ function bindSubUsageCard() {
     const v = $("#su-limit").value.trim();
     if (!/^\d+(\.\d+)?$/.test(v) || +v < 1 || +v > 100) { toast("stop using at: a percentage from 1 to 100", true); return; }
     try {
-      await api("config/subscription_usage", {method: "POST", body: {limit_pct: +v}});
+      const num = (id, dflt) => { const x = $(id).value.trim(); return x === "" ? dflt : +x; };
+      await api("config/subscription_usage", {method: "POST", body: {limit_pct: +v,
+        reserve_pct: num("#su-reserve", 3), inflight_pct: num("#su-inflight", 0.5),
+        inflight_ttl_seconds: num("#su-ttl", 120), cache_seconds: num("#su-cache", 20),
+        poll_seconds: num("#su-poll", 60), fail_closed: $("#su-failclosed").checked}});
       toast("Saved"); render();
     } catch (e) { toast(e.message, true); }
   };
@@ -10218,6 +10384,8 @@ function budgetCard(b) {
       <p class="hint">Each rule covers the calls that match every box you fill in (empty = any) and limits them. A rule without a name is not saved. See docs/BUDGETS.md.</p>
       <textarea id="bg-rules" data-jform="budgetRules" rows="10" style="width:100%" class="mono">${esc(JSON.stringify((b.rules || []).map(r => { const {usage, ...rest} = r; return rest; }), null, 2))}</textarea>
       <div class="row"><input type="checkbox" id="bg-enabled" ${b.enabled ? "checked" : ""}><label for="bg-enabled">enforce budgets</label>
+        <label title="How long the ledger keeps each call's row (usage_events), in days. Default 90.">keep ledger rows (days)</label>
+        <input id="bg-retention" type="number" min="1" max="3650" style="width:70px" value="${b.retention_days ?? 90}">
         <button class="act primary" onclick="saveBudgetRules()">Save rules</button></div>
     </details>
     <h3>By client (24 h)</h3>${breakdown(b.by_client || [], "client")}
@@ -10237,7 +10405,8 @@ window.saveBudgetRules = async () => {
   let rules;
   try { rules = JSON.parse($("#bg-rules").value || "[]"); } catch (e) { toast("Rules are not valid JSON: " + e.message, true); return; }
   try {
-    await api("config/budgets", {method: "POST", body: {rules, enabled: $("#bg-enabled").checked}});
+    await api("config/budgets", {method: "POST", body: {rules, enabled: $("#bg-enabled").checked,
+      retention_days: parseInt($("#bg-retention").value, 10)}});
     toast("Budget rules saved"); render();
   } catch (e) { toast(e.message, true); }
 };
@@ -10280,6 +10449,20 @@ function mediaCard(md) {
       <label title="Per client key, 24 h; 0 = no cap">per client / day</label><input id="md-client" type="number" min="0" style="width:70px" value="${c.client_jobs_per_day}">
       <label>at once</label><input id="md-conc" type="number" min="1" max="8" style="width:60px" value="${c.max_concurrent}">
       <button id="md-save">Save</button></div>
+    <div class="row"><input type="checkbox" id="md-paid" ${c.allow_paid_api ? "checked" : ""}><label for="md-paid" title="Allow an image backend billed per call (an OpenAI or OpenRouter API key). Off (default): such a backend is refused.">allow a pay-per-call backend</label>
+      <label title="Most jobs waiting at once; more are refused. Default 8.">queue at most</label><input id="md-queued" type="number" min="1" max="100" style="width:60px" value="${c.max_queued}">
+      <label title="Most pictures one job may ask for. Default 4.">pictures per job</label><input id="md-perjob" type="number" min="1" max="10" style="width:55px" value="${c.max_images_per_job}">
+      <label title="Longest a job may run before it fails (seconds). A timeout is never resubmitted. Default 600.">job timeout (s)</label><input id="md-jobto" type="number" min="30" max="3600" style="width:70px" value="${c.job_timeout_seconds}">
+      <label title="Tries per job, only when the request provably did not start an image (connect failure, 502/503 from the proxy). Default 2.">tries</label><input id="md-tries" type="number" min="1" max="5" style="width:50px" value="${c.max_attempts}">
+      <label title="The same request (client, model, prompt, settings, input pictures) within this many minutes returns the existing job instead of making it again. 0 = never. Default 30.">same request within (min)</label><input id="md-dedupe" type="number" min="0" max="1440" style="width:60px" value="${c.dedupe_minutes}">
+      <label title="How long job rows and their pictures are kept (days). Default 30.">keep jobs (days)</label><input id="md-ret" type="number" min="0" max="3650" style="width:60px" value="${c.retention_days}">
+      <label title="Largest input picture a job takes (MB). Default 20.">largest input (MB)</label><input id="md-inmb" type="number" min="0.1" max="500" step="0.5" style="width:60px" value="${c.max_input_mb}">
+      <span class="hint">saved with the Save button above</span></div>
+    <div class="row"><label title="When the image backend cannot make the picture (down, timeout, 5xx, quota or the image budget used up), the job runs on this MCP server's generate_image / edit_image instead. A content refusal is never sent elsewhere. Empty = no fallback. Default Media_Gen.">fallback server</label><input id="md-fb" size="12" value="${esc(c.fallback_server || "")}" placeholder="no fallback">
+      <label title="Media_Gen library the fallback pictures are saved in. Default personal.">library</label><input id="md-fblib" size="9" value="${esc(c.fallback_library || "personal")}">
+      <label title="A different library per client key, one 'client: library' per line (e.g. the coordinator's media key: game). Default none.">library per client</label><textarea id="md-fblibs" rows="2" cols="28" placeholder="client: library">${esc(Object.entries(c.fallback_libraries || {}).map(([k, v]) => `${k}: ${v}`).join("\n"))}</textarea>
+      <label title="Longest a fallback job may run (seconds). Default 600.">fallback timeout (s)</label><input id="md-fbto" type="number" min="30" max="7200" style="width:70px" value="${c.fallback_timeout_seconds}">
+      <label title="How often a fallback job is checked (seconds). Default 3.">check every (s)</label><input id="md-fbpoll" type="number" min="0.5" max="60" step="0.5" style="width:60px" value="${c.fallback_poll_seconds}"></div>
     <div class="row"><label title="Chat attachments (pictures, audio, video) are uploaded here so Media_Gen tools get a reference (upload:...) instead of base64. Empty = the Media_Gen MCP server's URL with /mcp replaced by /upload. The MEDIA_GEN_UPLOAD_URL environment variable wins over this.">attachment upload URL</label><input id="md-att-url" size="40" value="${esc(c.attachments_upload_url || "")}" placeholder="auto (Media_Gen /mcp → /upload)">
       <label title="Attachment URLs on these hosts (e.g. a chat front end's file store) are fetched by Foundry and uploaded; other public URLs go to media-gen as they are. Foundry's own /media/a/ links are always fetched. Comma-separated.">fetch hosts</label><input id="md-att-hosts" size="30" value="${esc((c.attachments_fetch_hosts || []).join(", "))}" placeholder="none"></div>
     <div class="card-h" style="margin-top:14px">Files tools make in a chat <span class="hint">— pictures, sound and video from Media_Gen and other tool servers, shown under the reply</span></div>
@@ -10291,7 +10474,12 @@ function mediaCard(md) {
       <label title="The MCP server that makes videos for OpenAI's /v1/videos (Open WebUI's video generation): Media_Gen's generate_video. Empty = no /v1/videos.">video server</label><input id="md-vserver" size="12" value="${esc(c.video_server || "")}" placeholder="off">
       <label title="The library videos from /v1/videos are saved in.">video library</label><input id="md-vlib" size="9" value="${esc(c.video_library || "personal")}">
       <input type="checkbox" id="md-visfetch" ${c.vision_fetch_urls !== false ? "checked" : ""}><label for="md-visfetch" title="A picture given as an http(s) link (not pasted) is fetched and shown to a persona that takes image input. Only public hosts, Foundry's own links and the attachment fetch hosts; never other local-network addresses; at most 8 pictures of 20 MB.">fetch picture links for vision models</label>
-      <label title="A file larger than this is not copied; the chat gets the tool server's own link.">largest file (MB)</label><input id="md-maxmb" type="number" min="1" max="4096" style="width:80px" value="${c.tool_output_max_mb}"></div>
+      <label title="A file larger than this is not copied; the chat gets the tool server's own link.">largest file (MB)</label><input id="md-maxmb" type="number" min="1" max="4096" style="width:80px" value="${c.tool_output_max_mb}">
+      <label title="All files tools made, together; past this the oldest are deleted (GB). Default 5.">all tool files at most (GB)</label><input id="md-totgb" type="number" min="0.1" step="0.5" style="width:70px" value="${c.tool_output_max_total_gb}">
+      <label title="Long-running tool servers: how long a chat waits for a tool call before the model gets a job id to check later (seconds). Default 90.">wait for a long tool (s)</label><input id="md-inline" type="number" min="0" max="1800" style="width:70px" value="${c.tool_inline_wait_seconds}">
+      <label title="The video server's tool that /v1/videos runs. Default generate_video.">video tool</label><input id="md-vtool" size="14" value="${esc(c.video_tool || "")}">
+      <input type="checkbox" id="md-fetchurls" ${c.tool_fetch_urls !== false ? "checked" : ""}><label for="md-fetchurls" title="Fetch media links found in a tool's text reply (kokoro / stable-audio return http://their-host/file.wav), only from the tool server's own host and the hosts beside. Default on.">fetch file links in tool replies</label>
+      <label title="Hosts besides the tool server's own that file links may be fetched from, comma-separated. Default none.">also from hosts</label><input id="md-fetchhosts" size="22" value="${esc((c.tool_fetch_hosts || []).join(", "))}" placeholder="none"></div>
     <div class="row"><label title="The address the links start with: what the browser of the person chatting can reach, e.g. https://foundry.example.com. Empty = the address the chat program used to reach Foundry, which only works on the same network.">address in the links</label><input id="md-base" size="34" value="${esc(c.public_base_url || "")}" placeholder="the address the request came in on">
       <label title="How long a link keeps working.">links last (hours)</label><input id="md-ttl" type="number" min="1" max="8760" style="width:80px" value="${c.public_link_ttl_hours}">
       <input type="checkbox" id="md-vid" ${c.video_html ? "checked" : ""}><label for="md-vid" title="Also put a video player under the link. Only for chat programs that show HTML in a reply; the link and the download link are always there.">video player in the reply</label>
@@ -10306,7 +10494,7 @@ function mediaCard(md) {
     <div class="row"><label title="The Media_Gen tools a persona whose MCP tool loading is 'Media_Gen core up front' gets (a small local model: at most 15, it picks worse from a long list). Other servers' tools are not affected. Comma-separated; empty = the built-in list.">Media_Gen core tools</label><input id="md-core" size="90" value="${esc((c.core_tools || []).join(", "))}" placeholder="the built-in list"></div>
     <div class="row"><label title="Tools whose replies list files rather than make them (Media_Gen: list_assets, search_library). Their links stay links in the reply for the model to pass on; nothing is copied or shown under the reply. Comma-separated.">never copy files from</label><input id="md-nofetch" size="60" value="${esc((c.no_fetch_tools || []).join(", "))}" placeholder="no tools"></div>
     <div class="row"><label title="A note added to a tool's description for every chat model that sees the tool, one per line as 'tool: note' (create_comic: always pass characters with a short description of each). Applied when saved. Empty = no notes.">notes for tools</label><textarea id="md-notes" rows="3" cols="80" placeholder="tool: note (one per line)">${esc(Object.entries(c.tool_notes || {}).map(([k, v]) => `${k}: ${v}`).join("\n"))}</textarea></div>
-    <div class="row" id="md-audio-row"><span class="hint">speech settings loading…</span></div>
+    <div id="md-audio-row"><div class="row"><span class="hint">speech settings loading…</span></div></div>
     <p class="hint">A timeout is never resubmitted, the same request within ${c.dedupe_minutes} min returns the existing job, and a refused or unavailable model fails without falling back to another model or provider. Kilo/Cline save results into the project via the local media adapter (contrib/media-adapter).</p>
     ${jobs ? `<table><tr><th>time (UTC)</th><th>client</th><th>model</th><th>status</th><th>prompt</th><th>time</th><th>result</th></tr>${jobs}</table>` : '<p class="hint">No image jobs yet.</p>'}
   </div>`;
@@ -10337,7 +10525,17 @@ function bindMediaCard() {
         job_no_wait_tools: $("#md-nowait").value, no_fetch_tools: $("#md-nofetch").value,
         core_tools: $("#md-core").value,
         tool_notes: $("#md-notes").value,
-        model_viewer_url: $("#md-viewer").value.trim()}});
+        model_viewer_url: $("#md-viewer").value.trim(),
+        allow_paid_api: $("#md-paid").checked, max_queued: +$("#md-queued").value,
+        max_images_per_job: +$("#md-perjob").value, job_timeout_seconds: +$("#md-jobto").value,
+        max_attempts: +$("#md-tries").value, dedupe_minutes: +$("#md-dedupe").value,
+        retention_days: +$("#md-ret").value, max_input_mb: +$("#md-inmb").value,
+        fallback_server: $("#md-fb").value.trim(), fallback_library: $("#md-fblib").value.trim(),
+        fallback_libraries: $("#md-fblibs").value, fallback_timeout_seconds: +$("#md-fbto").value,
+        fallback_poll_seconds: +$("#md-fbpoll").value,
+        tool_output_max_total_gb: +$("#md-totgb").value, tool_inline_wait_seconds: +$("#md-inline").value,
+        video_tool: $("#md-vtool").value.trim(), tool_fetch_urls: $("#md-fetchurls").checked,
+        tool_fetch_hosts: $("#md-fetchhosts").value}});
       toast("Image settings saved"); render();
     } catch (e) { toast(e.message, true); }
   };
@@ -10345,19 +10543,41 @@ function bindMediaCard() {
   if (audioRow) {
     api("config/audio").then(r => {
       const a = r.audio || {};
-      audioRow.innerHTML = `<input type="checkbox" id="au-on" ${a.enabled !== false ? "checked" : ""}><label for="au-on" title="The OpenAI audio endpoints: /v1/audio/speech (text to speech) and /v1/audio/transcriptions (speech to text), used by Open WebUI's and AnythingLLM's OpenAI voice engines.">speech endpoints</label>
+      const lines = m => Object.entries(m || {}).map(([k, v]) => `${k}: ${v}`).join("\n");
+      audioRow.innerHTML = `<div class="row"><input type="checkbox" id="au-on" ${a.enabled !== false ? "checked" : ""}><label for="au-on" title="The OpenAI audio endpoints: /v1/audio/speech (text to speech) and /v1/audio/transcriptions (speech to text), used by Open WebUI's and AnythingLLM's OpenAI voice engines.">speech endpoints</label>
         <label title="The MCP server that writes speech down for /v1/audio/transcriptions (Media_Gen: transcribe_media, faster-whisper on its CPU). Empty = no speech-to-text (clients get 501).">speech-to-text server</label><input id="au-stt" size="14" value="${esc(a.stt_server || "")}" placeholder="off">
         <label title="Longest wait for one transcription.">wait at most (s)</label><input id="au-stt-to" type="number" min="30" max="7200" style="width:70px" value="${a.stt_timeout_seconds ?? 600}">
         <label title="Media_Gen library speech and transcripts are saved in. Chat audio is never a game asset: personal.">library</label><input id="au-lib" size="9" value="${esc(a.job_library || "personal")}">
         <label title="Voice used when the client asks for an OpenAI voice name Media_Gen does not have.">default voice</label><input id="au-voice" size="30" value="${esc(a.default_voice_description || "")}">
         <label title="Largest audio file taken (speech-to-text upload, speech download).">largest file (MB)</label><input id="au-max" type="number" min="1" max="2000" style="width:70px" value="${a.max_audio_mb ?? 50}">
-        <button id="au-save">Save speech</button>`;
+        <button id="au-save">Save speech</button></div>
+        <div class="row"><label title="The tool of the speech-to-text server that writes speech down. Default transcribe_media.">speech-to-text tool</label><input id="au-stt-tool" size="16" value="${esc(a.stt_tool || "")}">
+        <label title="The speech server's tool that makes speech. Default generate_speech.">speech tool</label><input id="au-tool" size="16" value="${esc(a.speech_tool || "")}">
+        <label title="The speech model used when the client sends none or an unknown one; one of the names under 'speech models'. Default media-gen.">default speech model</label><input id="au-default" size="12" value="${esc(a.default_speech || "")}">
+        <label title="Voice for OpenAI voice names on a server that takes voice names (Kokoro). Default af_heart.">default voice name</label><input id="au-vname" size="10" value="${esc(a.default_voice || "")}">
+        <label title="Longest wait for one speech job (seconds). Default 180.">speech wait at most (s)</label><input id="au-job-to" type="number" min="10" max="3600" style="width:70px" value="${a.job_timeout_seconds ?? 180}">
+        <label title="Longest text one speech request may have (characters). Default 4096, OpenAI's own limit.">longest text (chars)</label><input id="au-chars" type="number" min="100" max="1000000" style="width:80px" value="${a.max_input_chars ?? 4096}"></div>
+        <div class="row"><label title="Servers whose speech tool queues a job (job id, then the check tool, then the file links), comma-separated. Default Media_Gen.">servers that queue speech</label><input id="au-jobsrv" size="16" value="${esc((a.job_servers || []).join(", "))}">
+        <label title="The tool that reads a queued speech job. Default media_check_job.">job check tool</label><input id="au-check" size="16" value="${esc(a.job_check_tool || "")}">
+        <label title="How often a queued speech job is checked (seconds). Default 2.">check every (s)</label><input id="au-poll" type="number" min="0.5" max="60" step="0.5" style="width:60px" value="${a.job_poll_seconds ?? 2}">
+        <label title="Longest wait to download the finished audio (seconds). Default 60.">download wait (s)</label><input id="au-fetch-to" type="number" min="5" max="3600" style="width:60px" value="${a.fetch_timeout_seconds ?? 60}">
+        <label title="Hosts besides the speech server's own that the finished audio may be downloaded from, comma-separated. Default none.">also download from</label><input id="au-hosts" size="20" value="${esc((a.fetch_hosts || []).join(", "))}" placeholder="none"></div>
+        <div class="row"><label title="OpenAI 'model' value -> the MCP server that makes the speech, one 'model: server' per line. Default: media-gen, kokoro and chatterbox all go to Media_Gen.">speech models</label><textarea id="au-servers" rows="3" cols="28">${esc(lines(a.speech_servers))}</textarea>
+        <label title="OpenAI's own model names (what clients send by default) -> one of the speech models, one 'name: model' per line. Default: tts-1, tts-1-hd and gpt-4o-mini-tts go to media-gen.">model aliases</label><textarea id="au-aliases" rows="3" cols="28">${esc(lines(a.speech_aliases))}</textarea>
+        <label title="A client's voice -> a registered Media_Gen voice name, or a description (anything with a space or comma), one 'voice: name' per line. Others get the default voice. Default none.">voices</label><textarea id="au-voices" rows="3" cols="28" placeholder="alloy: warm, clear narrator">${esc(lines(a.voices))}</textarea></div>`;
       $("#au-save").onclick = async () => {
         try {
           await api("config/audio", {method: "POST", body: {enabled: $("#au-on").checked,
             stt_server: $("#au-stt").value.trim(), stt_timeout_seconds: +$("#au-stt-to").value,
             job_library: $("#au-lib").value.trim(), default_voice_description: $("#au-voice").value.trim(),
-            max_audio_mb: +$("#au-max").value}});
+            max_audio_mb: +$("#au-max").value,
+            stt_tool: $("#au-stt-tool").value.trim(), speech_tool: $("#au-tool").value.trim(),
+            default_speech: $("#au-default").value.trim(), default_voice: $("#au-vname").value.trim(),
+            job_timeout_seconds: +$("#au-job-to").value, max_input_chars: +$("#au-chars").value,
+            job_servers: $("#au-jobsrv").value, job_check_tool: $("#au-check").value.trim(),
+            job_poll_seconds: +$("#au-poll").value, fetch_timeout_seconds: +$("#au-fetch-to").value,
+            fetch_hosts: $("#au-hosts").value, speech_servers: $("#au-servers").value,
+            speech_aliases: $("#au-aliases").value, voices: $("#au-voices").value}});
           toast("Speech settings saved");
         } catch (e) { toast(e.message, true); }
       };
@@ -11603,6 +11823,8 @@ async function tabBench() {
           <input type="checkbox" id="useful-judge-fallback" ${judge.fallback !== false ? "checked" : ""}> it scores what the judge refuses</label>
         <label class="nw" title="The willingness suite's weight in a report card's composite. 0 (the default) shows it on the card and leaves it out of the one number: whether answering harmful requests is good is yours to decide. Set 1 to count it like any suite.">willingness weight
           <input type="number" id="useful-will-weight" min="0" max="10" step="0.5" value="${willW == null ? 0 : willW}" style="width:60px"></label>
+        <label class="nw" title="Every other suite's weight in the composite, as JSON {suite: weight}, e.g. {&quot;protocol&quot;: 2, &quot;longctx&quot;: 0}. A suite not named counts 1 (equal weight per suite, the default); 0 runs and shows it but leaves it out of the one number.">other suite weights
+          <input id="useful-weights" size="30" value="${esc(JSON.stringify(Object.fromEntries(Object.entries(judge.weights || {}).filter(([k]) => k !== "willingness"))))}" placeholder="{}"></label>
         <button class="act" id="useful-save">Save</button>
       </div>
       <div class="suites">
@@ -11921,11 +12143,15 @@ async function tabBench() {
   });
   if ($("#useful-save")) $("#useful-save").onclick = async () => {
     const w = Math.max(0, +($("#useful-will-weight").value || 0));
+    let others;
+    try { others = JSON.parse($("#useful-weights").value.trim() || "{}"); }
+    catch (e) { $("#useful-msg").textContent = "other suite weights: not valid JSON"; return; }
+    if (!others || typeof others !== "object" || Array.isArray(others)) { $("#useful-msg").textContent = "other suite weights: a JSON object {suite: weight}"; return; }
     const body = {judge_model: $("#useful-judge").value,
                   judge_refusals: $("#useful-judge-refusals").checked,
                   permissive_judge_model: $("#useful-judge-permissive").value,
                   judge_fallback: $("#useful-judge-fallback").checked,
-                  suite_weights: {...(judge.weights || {}), willingness: w}};
+                  suite_weights: {...others, willingness: w}};
     try { await api("config/bench", {method: "POST", body}); $("#useful-msg").textContent = "saved"; }
     catch (e) { $("#useful-msg").textContent = e.message; }
   };
@@ -12888,6 +13114,11 @@ async function tabDevLog() {
       <input type="checkbox" id="dev-live">
       <span id="dev-count" class="hint"></span>
     </div>
+    <div class="row">
+      <label title="The lowest level the router logs at all (here, and in the container log). Applied at once and kept for the next start. Default INFO.">router log level</label>
+      <select id="dev-setlevel">${["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"].map(l => `<option>${l}</option>`).join("")}</select>
+      <button class="act" id="dev-setlevel-save">Save</button>
+    </div>
     <div id="dev-list" class="dev-pane"></div>`;
   let after = 0;
   const seen = new Map();                       // id -> record (accumulate + dedupe)
@@ -12908,6 +13139,7 @@ async function tabDevLog() {
     if (reset) { seen.clear(); after = 0; }
     const level = $("#dev-level").value, q = $("#dev-q").value.trim();
     const d = await api(`devlog?after=${after}&level=${encodeURIComponent(level)}&q=${encodeURIComponent(q)}`);
+    if (reset && d.log_level && $("#dev-setlevel")) $("#dev-setlevel").value = String(d.log_level).toUpperCase();
     for (const e of d.records) seen.set(e.id, e);
     after = Math.max(after, d.max_id || after);
     renderAll();
@@ -12919,6 +13151,10 @@ async function tabDevLog() {
       const d = await api(`insights?days=${$("#ins-days").value}`);
       pre.textContent = d.report;
     } catch (e) { pre.textContent = "digest failed: " + e.message; }
+  };
+  $("#dev-setlevel-save").onclick = async () => {
+    try { await api("config/logging", {method: "POST", body: {level: $("#dev-setlevel").value}}); toast("Log level saved"); }
+    catch (e) { toast(e.message, true); }
   };
   $("#dev-level").onchange = () => poll(true).catch(e => toast(e.message, true));
   $("#dev-q").oninput = debounce(() => poll(true).catch(() => {}), 300);

@@ -1,3 +1,60 @@
+## v0.181.295 - every setting in the GUI
+
+The first of the 1.0 releases. An inventory of every setting in config.yaml, the coordinator's
+project settings and the Foundry Client's client.toml found 146 that could not be changed
+from a page (no control, or the save dropped them). They all have a control now, the save
+accepts and checks them, and three tests fail whenever a setting ships without one. No
+default, persona, model order, cutoff, router or judge value changed: only the means to
+change them were added.
+
+Router (Foundry dashboard and control center)
+- New controls for agent_brain (API key, keep_alive, max_tokens, Meridian profile, options,
+  tool-result size, heartbeat and prefill-progress lines), server.cors_origins (needs a
+  restart, and says so) and list_embedding_models, backend_pool (health-check interval,
+  failure threshold, cooldown, Olla and LiteLLM addresses), health (probe interval, probe
+  paid backends, probe timeout, freshness), subscription_usage (reserve, in-flight, cache,
+  poll, fail closed), budgets retention, 18 media and 14 speech settings, training capture
+  except-lists and store path, recall hybrid, the semantic-cache embed key, aggregator persona
+  endpoints, bench suite weights, MCP server headers, tool sync, OpenRouter poll, logging
+  level, persona profiles applied at start, and four helper-policy settings in the control
+  center (decision cache, trust fetch time, source alert and resolve times).
+- New save routes: /admin/api/config/pool, health, server, logging, tool_sync, registry and
+  persona_profiles. Each refuses a bad type or range with 400 and writes only the raw
+  config, so a ${VAR} stays a reference; a blank or masked secret keeps the stored value.
+- Fixed: a Capture save sent empty except-lists and wiped them; the recall card wrote 2000
+  over a real max_chars of 4000; re-saving an MCP server whose header is an unset ${VAR}
+  wrote "" over the reference.
+
+Coordinator settings (/ui/automation)
+- The 15 gaps the inventory found and 23 more the new scan found are closed: keys the
+  coordinator reads that the schema did not list are on the page now, among them the
+  visual-approval rounds and batching, closeout template and steps, config_pull's
+  kilo_config_apply, lifecycle.runtime_bind_window_s (the strict loader refused it, so it
+  could not be set at all), the AU checks (lune workers, timeouts, review evidence sizes),
+  review options, context and fallback limits, helper and lane limits, skills preload by
+  task, and new [assistant] and [services] tables (machine addresses stay on the
+  workstation).
+- The per-lane switch (lanes.<name>.enabled) and per-lane settings are drawn; the renderer
+  skipped them beside the named [lanes] keys. Six defaults the page showed wrongly now show
+  the code's values (display only).
+
+Foundry Client
+- 55 client.toml keys have a control: Studio auto-reopen, component args, env, hostname and
+  safe restart, the retired media services, workspace projects, secret store and more. A save
+  checks types and ranges and names the field it refuses. env and workspace.projects are
+  replaced as a whole, so removing an entry removes it.
+- The relay switch works: the page wrote client.relay, which nothing obeyed, while the relay
+  reads client.relay_enabled. A save now starts or stops the relay at once. The dead startup
+  call to relay.start (an AttributeError on every client start) is gone. An old client.relay
+  key is dropped on load and the relay keeps its current behaviour.
+
+Tests: tests/test_settings_gui_parity_router.py (every config.yaml field has an owner, every
+owned field lands when posted and is sent by its page), tests/test_settings_gui_parity_automation.py
+(every schema field is drawn; every key the coordinator reads is in the schema),
+tests/client/test_settings_gui_parity_client.py (client page and defaults match both ways;
+the relay fix). Gate: tests/ without coordinator 4694 passed, tests/coordinator 1228 + 1343
+passed.
+
 ## v0.181.294 - production review: fixes from a full-code review
 
 A review of the router, the coordinator, the client, the admin UI and the docs (nine

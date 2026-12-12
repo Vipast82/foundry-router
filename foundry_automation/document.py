@@ -118,6 +118,14 @@ def import_profile(raw: dict, project: str = "") -> tuple[dict, list[str], list[
     for p in local_paths(settings):
         if _pop_path(settings, p):
             dropped.append(p)
+            # a named table left empty by it (services.router after its url) goes too;
+            # a top-level table is handled below
+            segs = p.split(".")
+            for n in range(len(segs) - 1, 1, -1):
+                parent = ".".join(segs[:n])
+                if _get_path(settings, parent) != {}:
+                    break
+                _pop_path(settings, parent)
     # tables left empty by dropping local keys (e.g. [foundry] url+key_env) stay
     # as {} only when the table had project keys; drop fully-local tables
     for t in list(settings):

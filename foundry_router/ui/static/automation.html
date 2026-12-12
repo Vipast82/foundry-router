@@ -1133,6 +1133,7 @@ $("#main").addEventListener("change", e => {
   else if (a === "dr-whatif") { $("#dr-whatif-box").hidden = !t.checked; }
   else if (a === "set") setField(t);
   else if (a === "slot-set") slotSet(t);
+  else if (a === "byname-set") bynameSet(t);
   else if (a === "q-project") { S.project = t.value; S.queue = null; renderQueue(); }
   else if (a === "q-view") { S.qView = t.value === "table" ? "table" : "board"; store("fr.auto.qview", S.qView); renderQueue(); }
 });
@@ -1295,21 +1296,86 @@ function schemaFields() {
     if (!f.key.includes("*")) { out.push({...f, label: f.label || f.key.split(".").pop().replace(/_/g, " ")}); continue; }
     // "helpers.personas.*" -> one name -> value map at "helpers.personas"
     const prefix = f.key.slice(0, f.key.indexOf(".*"));
-    if (!prefix || seen.has(prefix) || [...explicit].some(k => k.startsWith(prefix + "."))) continue;
+    if (!prefix) continue;
+    // the table also has named keys ([lanes]: lanes.enabled, lanes.skill_dirs ... beside
+    // lanes.*.enabled and lanes.*): each wildcard field gets its own by-name editor that
+    // leaves the named keys alone (a whole-table map would overwrite them)
+    if (prefix !== "slots" && [...explicit].some(k => k.startsWith(prefix + "."))) {
+      if (seen.has(f.key)) continue;
+      seen.add(f.key);
+      const leaf = f.key.slice(prefix.length + 3);          // "enabled" of lanes.*.enabled, "" of lanes.*
+      const skip = [...explicit].filter(k => k.startsWith(prefix + ".")).map(k => k.slice(prefix.length + 1)).filter(k => !k.includes("."));
+      const by = prefix === "lanes" ? "lane" : "name";
+      out.push({...f, type: leaf ? "byname" : "submap", item_type: f.type, prefix, leaf, skip, enum: leaf ? f.enum : null,
+                default: leaf ? f.default : {}, table: prefix.split(".")[0],
+                label: leaf ? `${leaf.replace(/_/g, " ")} (by ${by})` : `Per-${by} settings`});
+      continue;
+    }
+    if (seen.has(prefix)) continue;
     seen.add(prefix);
     if (prefix === "slots") {         // Studio slots: one form per named slot (slotsHtml)
       out.push({...f, key: "slots", type: "slots", default: {}, table: "slots", label: "Studio slots",
                 description: "One container per slot. Add a slot, fill in its container (and host for another machine), deploy."});
       continue;
     }
-    out.push({...f, key: prefix, type: "map", item_type: f.type, default: {}, table: prefix.split(".")[0],
+    // one JSON object for the whole name map (never a select: clients.*.kind's choices are per entry)
+    out.push({...f, key: prefix, type: "map", item_type: f.type, enum: null, default: {}, table: prefix.split(".")[0],
               label: prefix.split(".").pop().replace(/_/g, " ") + " (by name)"});
   }
   S._fields = out;
   S._fieldIndex = Object.fromEntries(out.map(f => [f.key, f]));
   return out;
 }
-function settingVal(f, d = doc()) { const v = getPath(d.settings || {}, f.key); return v === undefined ? f.default : v; }
+function settingVal(f, d = doc()) {
+  if (f.type === "submap") return submapVal(f, d);
+  const v = getPath(d.settings || {}, f.key); return v === undefined ? f.default : v;
+}
+/* by-name editors of a table that also has named keys (schemaFields: byname, submap).
+   The names: the table's entries that are tables themselves, plus the known lanes for
+   [lanes]; never one of the table's named keys (f.skip). */
+const isObj = v => !!v && typeof v === "object" && !Array.isArray(v);
+function wildNames(f, d = doc()) {
+  const cur = getPath(d.settings || {}, f.prefix);
+  const have = isObj(cur) ? Object.keys(cur).filter(k => !f.skip.includes(k) && isObj(cur[k])) : [];
+  const known = f.prefix === "lanes" ? ((S.schema && S.schema.lanes) || []) : [];
+  return [...new Set([...known, ...have])];
+}
+function submapVal(f, d = doc()) {
+  const cur = getPath(d.settings || {}, f.prefix), out = {};
+  if (isObj(cur)) for (const [k, v] of Object.entries(cur)) if (!f.skip.includes(k) && isObj(v)) out[k] = v;
+  return out;
+}
+function bynameVal(f, name, d = doc()) { const v = getPath(d.settings || {}, `${f.prefix}.${name}.${f.leaf}`); return v === undefined ? f.default : v; }
+function bynameHtml(f) {
+  const names = wildNames(f), id = "sf-" + f.key.replace(/[^a-zA-Z0-9_-]/g, "-");
+  const mod = names.some(n => JSON.stringify(bynameVal(f, n)) !== JSON.stringify(bynameVal(f, n, S.deployed)));
+  const isDef = names.every(n => getPath(doc().settings || {}, `${f.prefix}.${n}.${f.leaf}`) === undefined);
+  const ctl = names.map(n => {
+    const v = bynameVal(f, n), nid = `${id}-${n}`.replace(/[^a-zA-Z0-9_-]/g, "-");
+    const common = `id="${esc(nid)}" data-act="byname-set" data-key="${esc(f.key)}" data-name="${esc(n)}" aria-describedby="${esc(id)}-d"`;
+    if (f.item_type === "bool") return `<label class="sw"><input type="checkbox" ${common} ${v ? "checked" : ""}>${esc(n.replace(/_/g, " "))}</label>`;
+    return `<label class="fld" for="${esc(nid)}">${esc(n)} <input type="text" ${common} value="${esc(v ?? "")}"></label>`;
+  }).join(" ") || `<span class="hint">None yet.</span>`;
+  const dflt = String(f.default === "" ? "(none)" : f.default);
+  return `<div class="sf${mod ? " mod" : ""}" data-sf="${esc(f.key)}">
+    <label class="k">${esc(f.label)} <code class="hint" style="margin:0;font-weight:400">${esc(f.key)}</code>${mod ? ` <span class="pill info">changed</span>` : ""}</label>
+    <div class="ctl" role="group" aria-label="${esc(f.label)}">${ctl}${isDef ? "" : `<button class="ic" type="button" data-act="set-reset" data-key="${esc(f.key)}" title="Back to the default (${esc(dflt)}) for every ${f.prefix === "lanes" ? "lane" : "name"}" aria-label="Reset ${esc(f.label)} to default">↺</button>`}</div>
+    <div class="d" id="${esc(id)}-d">${esc(f.description || "")} <span class="hint">Default: ${esc(dflt)}.</span></div>
+    <div class="err" role="alert" hidden></div></div>`;
+}
+function bynameSet(t) {
+  const f = (S._fieldIndex || {})[t.dataset.key]; if (!f) return;
+  let v = t.value;
+  if (f.item_type === "bool") v = t.checked;
+  else if (f.item_type === "int" || f.item_type === "float") { v = Number(t.value); if (!Number.isFinite(v)) return toast("Number", true); }
+  edit(dd => { dd.settings = dd.settings || {}; setPath(dd.settings, `${f.prefix}.${t.dataset.name}.${f.leaf}`, v); }, false);
+  const box = t.closest(".sf"), tmp = document.createElement("div"); tmp.innerHTML = bynameHtml(f);
+  const nb = tmp.firstElementChild;
+  box.className = nb.className;
+  $("label.k", box).innerHTML = $("label.k", nb).innerHTML;
+  const oldR = $("[data-act=set-reset]", box), newR = $("[data-act=set-reset]", nb);
+  if (oldR && !newR) oldR.remove(); else if (!oldR && newR) $(".ctl", box).appendChild(newR);
+}
 // Studio slots (schema slots.*.<key>): a small form per slot, edited in the draft
 function slotFields() { return ((S.schema && S.schema.fields) || []).filter(f => f.key.startsWith("slots.*.")); }
 function slotsHtml(f) {
@@ -1353,6 +1419,7 @@ function slotSet(t) {
 }
 function fieldHtml(f) {
   if (f.type === "slots") return slotsHtml(f);
+  if (f.type === "byname") return bynameHtml(f);
   const v = settingVal(f), id = "sf-" + f.key.replace(/[^a-zA-Z0-9_-]/g, "-");
   const mod = JSON.stringify(v) !== JSON.stringify(settingVal(f, S.deployed));
   const isDef = JSON.stringify(v) === JSON.stringify(f.default);
@@ -1403,6 +1470,12 @@ function parseField(t, f) {
   const asList = Array.isArray(f.default);
   try {
     const o = JSON.parse(t.value || (asList ? "[]" : "{}"));
+    if (f.type === "submap") {        // {name: {...}} beside the table's named keys
+      if (!isObj(o) || Object.values(o).some(x => !isObj(x))) return {err: "A JSON object of tables, e.g. {\"visual\": {\"max_per_task\": 4}}."};
+      const bad = Object.keys(o).filter(k => f.skip.includes(k));
+      if (bad.length) return {err: `${bad.join(", ")}: a [${f.prefix}] setting of its own, not a name here.`};
+      return {v: o};
+    }
     if (asList) {
       if (!Array.isArray(o) || o.some(x => !x || typeof x !== "object" || Array.isArray(x)))
         return {err: "A JSON list of objects, e.g. [{\"name\": \"value\"}]."};
@@ -1424,7 +1497,14 @@ function validateField(t) {
 function setField(t) {
   const r = validateField(t); if (!r || r.err) return;
   const f = S._fieldIndex[t.dataset.key];
-  edit(dd => { dd.settings = dd.settings || {}; setPath(dd.settings, f.key, r.v); }, false);
+  if (f.type === "submap") edit(dd => {
+    dd.settings = dd.settings || {};
+    let cur = getPath(dd.settings, f.prefix);
+    if (!isObj(cur)) { cur = {}; setPath(dd.settings, f.prefix, cur); }
+    for (const k of Object.keys(submapVal(f, dd))) if (!(k in r.v)) delete cur[k];
+    Object.assign(cur, r.v);
+  }, false);
+  else edit(dd => { dd.settings = dd.settings || {}; setPath(dd.settings, f.key, r.v); }, false);
   // update the row around the input in place, so Tab moves on normally
   const box = t.closest(".sf");
   const tmp = document.createElement("div"); tmp.innerHTML = fieldHtml(f);
@@ -1436,7 +1516,10 @@ function setField(t) {
   if (f.type === "bool") t.parentElement.lastChild.textContent = r.v ? "On" : "Off";
 }
 function resetField(key) {
-  edit(dd => { delPath(dd.settings || {}, key); });
+  const f = (S._fieldIndex || {})[key];
+  if (f && f.type === "byname") edit(dd => { for (const n of wildNames(f, dd)) delPath(dd.settings || {}, `${f.prefix}.${n}.${f.leaf}`); });
+  else if (f && f.type === "submap") edit(dd => { const cur = getPath(dd.settings || {}, f.prefix); for (const k of Object.keys(submapVal(f, dd))) delete cur[k]; });
+  else edit(dd => { delPath(dd.settings || {}, key); });
   announce(`${key} back to its default`);
 }
 async function ensureSchema() {

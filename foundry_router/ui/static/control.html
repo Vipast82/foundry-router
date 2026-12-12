@@ -3880,6 +3880,10 @@ async function loadHelperSettings() {
       + row("refresh_probe", "Refresh a stale reading with a probe", `<input type="checkbox" id="hp-refresh_probe" ${p.refresh_probe ? "checked" : ""}>`, "When a helper is wanted and the backend's status is unknown (no successful call or probe within the Can-it-serve window, and its usage reading went stale while idle), send one tiny probe to refresh the reading, then decide. Never when over the cutoff or busy.")
       + row("refresh_probe_min_interval_seconds", "Minimum seconds between refresh probes", `<input type="number" id="hp-refresh_probe_min_interval_seconds" min="60" max="86400" value="${p.refresh_probe_min_interval_seconds ?? 600}">`, "Per backend.")
       + row("required_helper_sessions_per_run", "Required helper sessions per run", `<input type="number" id="hp-required_helper_sessions_per_run" min="0" max="20" value="${p.required_helper_sessions_per_run}">`, "More planning/diagnosis helpers than this in one run count as optional.")
+      + row("decision_cache_seconds", "Reuse a decision for (s)", `<input type="number" id="hp-decision_cache_seconds" min="0" max="3600" step="0.5" value="${p.decision_cache_seconds ?? 15}">`, "How long one admit/defer decision per account is reused. Default 15.")
+      + row("trust_fetch_time_for", "Trust fetch time for", `<input type="text" id="hp-trust_fetch_time_for" value="${esc((p.trust_fetch_time_for || []).join(", "))}">`, "Comma-separated backends whose quota reading (which carries no observation time) counts as observed when fetched. Default: none.")
+      + row("source_alert_after_seconds", "Alert after a usage source fails for (s)", `<input type="number" id="hp-source_alert_after_seconds" min="0" max="86400" value="${p.source_alert_after_seconds ?? 600}">`, "A source that fails only now and then raises no alert until it has failed this long without a break. Default 600.")
+      + row("source_resolve_after_seconds", "Resolve after readings are good for (s)", `<input type="number" id="hp-source_resolve_after_seconds" min="0" max="86400" value="${p.source_resolve_after_seconds ?? 300}">`, "Default 300.")
       + `<div class="sub dim">Per-backend ceilings</div><table class="t"><tr><th>backend</th><th>helpers beyond main</th><th>total calls</th></tr>${(h.capacity || []).filter(c => c.enabled).map(c => `<tr><td>${esc(c.backend)}</td>
           <td><input type="number" min="0" max="32" data-cap="${esc(c.backend)}|helpers_allowed" value="${c.helpers_allowed ?? ""}" style="width:70px"></td>
           <td><input type="number" min="0" max="32" data-cap="${esc(c.backend)}|max_concurrent" value="${c.max_concurrent ?? ""}" style="width:70px"></td></tr>`).join("")}</table>
@@ -3893,7 +3897,10 @@ async function loadHelperSettings() {
         backend_preference: list("backend_preference"), selective_backends: list("selective_backends"),
         required_helper_sessions_per_run: num("required_helper_sessions_per_run"),
         refresh_probe: $("#hp-refresh_probe").checked,
-        refresh_probe_min_interval_seconds: num("refresh_probe_min_interval_seconds")};
+        refresh_probe_min_interval_seconds: num("refresh_probe_min_interval_seconds"),
+        decision_cache_seconds: num("decision_cache_seconds"), trust_fetch_time_for: list("trust_fetch_time_for"),
+        source_alert_after_seconds: num("source_alert_after_seconds"),
+        source_resolve_after_seconds: num("source_resolve_after_seconds")};
       const backends = {};
       box.querySelectorAll("[data-cap]").forEach(i => { const [b, k] = i.dataset.cap.split("|"); (backends[b] = backends[b] || {})[k] = i.value === "" ? null : +i.value; });
       try { S.helperStatus = await api("helpers/policy", {method: "PUT", body: {policy, backends}}); S.helperStatusAt = nowS(); toast("Helper policy saved"); scheduleInspector(); }

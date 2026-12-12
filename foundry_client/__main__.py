@@ -61,23 +61,6 @@ def _running(cfg) -> bool:
         return False
 
 
-def _start_relay(mgr, cfg) -> None:
-    """The router claim loop lives in relay.py (added separately); it is optional here.
-    Contract: relay.start(mgr, cfg) starts its own daemon thread and returns at once; it
-    reads mgr.observation() for what to report and calls mgr.restart / mgr.apply_kilo_config
-    for what it is asked."""
-    if not cfg["client"].get("relay", True):
-        return
-    try:
-        from . import relay
-    except ImportError:
-        return
-    try:
-        relay.start(mgr, cfg)
-    except Exception as e:                                       # noqa: BLE001
-        mgr._event("client", f"router relay did not start: {type(e).__name__}: {e}")
-
-
 def cmd_run(cfg, headless: bool, no_start: bool) -> int:
     from . import api, config
     from .manager import Manager
@@ -101,7 +84,6 @@ def cmd_run(cfg, headless: bool, no_start: bool) -> int:
     if not no_start:
         mgr.start_all()
     mgr.start_thread()
-    _start_relay(mgr, cfg)
     lane, lane_token = _lane_host(cfg)
     bind = ((cfg.get("lane") or {}).get("listen") or "127.0.0.1") if lane is not None else "127.0.0.1"
     # bound to more than loopback (a slot's container), only the lane routes answer others
@@ -112,8 +94,12 @@ def cmd_run(cfg, headless: bool, no_start: bool) -> int:
         threading.Timer(1.5, lambda: webbrowser.open(url)).start()
     stop = threading.Event()
     # router relay (client.relay_enabled, default true when a router key is set):
-    # the router sees the stack and the operator chat can restart its parts
+    # the router sees the stack and the operator chat can restart its parts. The only
+    # relay start (v0.181.295 removed a second one that called a missing relay.start and
+    # logged an AttributeError at every start); a settings save switches it on or off
+    # through relay.follow_setting, which starts one only with mgr.relay_stop set here
     from . import relay as _relay
+    mgr.relay_stop = stop
     mgr.relay = _relay.start_if_enabled(mgr, cfg, stop)
     try:
         if headless or not run_tray(mgr, url, stop):

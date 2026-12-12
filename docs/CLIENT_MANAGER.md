@@ -44,8 +44,9 @@ bundled.
 stays unhealthy this long is restarted (at a safe point for Kilo and the coordinator).
 `client.safe_restart_max_wait_minutes` (default 60): a safe-point restart that has waited this
 long raises a warning on the status page; it is never forced. `client.update_check`,
-`client.update_repo` (default `Vipast82/foundry-router`), `client.relay` (take stack requests
-from the router, `relay.py`), `workspace.kilo_config` and `workspace.project` for the role-rules
+`client.update_repo` (default `Vipast82/foundry-router`), `client.relay_enabled` (take stack
+requests from the router, `relay.py`; a save starts or stops the relay at once; the old
+`client.relay` key never controlled it and is dropped on load), `workspace.kilo_config` and `workspace.project` for the role-rules
 button. `PUT /api/settings` merges onto the current settings, so a partial document changes only
 what it names.
 

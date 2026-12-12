@@ -64,6 +64,7 @@ class Relay:
         self.compat: dict = {}
         self.handled: list[dict] = []
         self.thread: Optional[threading.Thread] = None
+        self.halted = False               # stop(): client.relay_enabled switched off
 
     # ---------------------------------------------------------------- transport
 
@@ -236,6 +237,8 @@ class Relay:
 
     def run_forever(self, stop: threading.Event) -> None:
         while not stop.is_set():
+            if self.halted:               # switched off: no further heartbeat or claim
+                break
             try:
                 self.tick()
                 wait = CLAIM_S
@@ -258,10 +261,15 @@ class Relay:
                                            name="foundry-client-relay", daemon=True)
             self.thread.start()
 
+    def stop(self) -> None:
+        """Stop after the current wait (at most one claim interval or back-off): the loop
+        makes no further heartbeat or claim, so no stack action is taken after this."""
+        self.halted = True
+
     def status(self) -> dict:
         return {"source_id": self.source_id, "router": self.url, "last_beat": self.last_beat,
                 "last_ok": self.last_ok, "last_error": self.last_error, "compat": self.compat,
-                "handled": self.handled[-10:]}
+                "handled": self.handled[-10:], "halted": self.halted}
 
 
 def router_key(cfg: dict) -> str:
@@ -286,3 +294,36 @@ def start_if_enabled(mgr, cfg: dict, stop: threading.Event, log: Callable[[str],
     relay = Relay(mgr, cfg, key, log=log)
     relay.start_thread(stop)
     return relay
+
+
+def follow_setting(mgr, cfg: dict, was_on: bool = True,
+                   log: Optional[Callable[[str], None]] = None) -> str:
+    """After a settings save: the running relay follows client.relay_enabled at once.
+    Off stops it (mgr.relay = None). On after off starts one, but only inside the client's
+    run loop (`foundry-client run` sets mgr.relay_stop, the event that ends the client), so
+    a manager without one (a test, a tool) never starts a relay of its own. Returns what
+    happened: stopped / started / no key / unchanged."""
+    on = (cfg.get("client") or {}).get("relay_enabled", True) is not False
+    cur = getattr(mgr, "relay", None)
+    if not on:
+        if cur is None:
+            return "unchanged"
+        cur.stop()
+        mgr.relay = None
+        _note(mgr, log, "router relay stopped (client.relay_enabled is off)")
+        return "stopped"
+    stop = getattr(mgr, "relay_stop", None)
+    if was_on or cur is not None or stop is None:
+        return "unchanged"
+    mgr.relay = start_if_enabled(mgr, cfg, stop, log=lambda s: _note(mgr, log, s))
+    if mgr.relay is None:
+        return "no key"
+    _note(mgr, log, "router relay started (client.relay_enabled is on)")
+    return "started"
+
+
+def _note(mgr, log, text: str) -> None:
+    if log is not None:
+        log(text)
+    elif hasattr(mgr, "_event"):
+        mgr._event("client", text)

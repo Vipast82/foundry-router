@@ -64,7 +64,25 @@ class SettingsError(ValueError):
 LIFECYCLE_DEFAULTS = {"enabled": False, "evidence": True, "obligations": True, "recovery": True,
                       "readiness": True, "readiness_retry_seconds": 120,
                       "recover_max_parts": 400, "recover_max_seconds": 20,
-                      "prompt_cap": 6000}
+                      "prompt_cap": 6000,
+                      # v0.181.295: read by evidence.py since 0.147.0 but refused by this
+                      # strict table, so it could never be set
+                      "runtime_bind_window_s": 1800}
+_LC_DESC = {
+    "enabled": "The sprint lifecycle: evidence ledger, obligations, decisions, recovery and "
+               "readiness checks. Off = none of the parts below run.",
+    "evidence": "Keep the evidence ledger (each check's result bound to the revision it ran on).",
+    "obligations": "Track what a sprint still owes (checks, reviews, approvals) before it may close.",
+    "recovery": "Recover evidence from earlier sessions and build repair assignments from it.",
+    "readiness": "Check that the environment and tools are ready before a session starts.",
+    "readiness_retry_seconds": "Seconds before a sprint blocked on readiness is checked again.",
+    "recover_max_parts": "Most transcript parts one recovery scan reads.",
+    "recover_max_seconds": "Most seconds one recovery scan may take.",
+    "prompt_cap": "Most characters of lifecycle text (assignment, evidence) one prompt carries.",
+    "runtime_bind_window_s": "Seconds within which a Studio check with no runtime fingerprint "
+                             "may borrow the fingerprint of the same session's verifyLive pass "
+                             "(same dependencies, no failed verifyLive between). 0 = off.",
+}
 
 # [lead_manager] (v0.123): the last automated recovery tier (lead.py). Off by
 # default; disabled means the engine behaves exactly as without it.
@@ -910,6 +928,10 @@ TABLES = [
     Table("auto_queue_followups", "Auto-queued follow-ups", "limits"),
     Table("tasks", "Task source", "identity"),
     Table("config_pull", "Config pull", "identity", scope="local"),
+    Table("assistant", "Operator assistant", "decisions"),
+    Table("services", "Service checks", "workspace",
+          "Per service-catalog entry: turn a check off, or (in project.toml, per machine) "
+          "point it at another URL, host or port."),
     Table("backends", "Backend cutoffs", "router", scope="router"),
 ]
 TABLES_BY_NAME = {t.table: t for t in TABLES}
@@ -1329,6 +1351,28 @@ FIELDS: list[Field] = [
     F("animaluprising.infra_checks", "list", ["rojo"], "Live checks before a session: rojo "
       "(Rojo's HTTP API), studio (the live Studio probe when configured).", "identity",
       "coordinator.au_adapter", item_type="str"),
+    # v0.181.295: read by the AU adapter but missing here (TOML only)
+    F("animaluprising.intermediate_outputs", "list", [], "Extra gate output files a sprint "
+      "rewrites on every gate run (exact paths with {task}, no globs), beside the built-in "
+      "ones; never a hygiene failure.", "identity", "coordinator.au_adapter", item_type="str"),
+    F("animaluprising.live_test_sources", "list",
+      ["tmp/guard/cmd/*.log", "tmp/guard/lune/*.log", "docs/progress/{task}_studio_lines.txt"],
+      "Where the coordinator reads a sprint's live test output ({task} = sprint id).",
+      "identity", "coordinator.au_adapter", item_type="str"),
+    F("animaluprising.lune_reuse", "bool", True, "Carry a Lune pass over to a later revision "
+      "whose Lune inputs are byte-identical (no re-run).", "identity",
+      "coordinator.au_adapter"),
+    F("animaluprising.lune_timeout_s", "int", 1800, "Seconds a Lune run may take (at least "
+      "60).", "identity", "coordinator.au_adapter", min=60),
+    F("animaluprising.lune_workers", "int", 0, "Parallel Lune workers (AU_LUNE_WORKERS for "
+      "run.luau). 0 = leave the environment alone.", "identity", "coordinator.au_adapter",
+      min=0),
+    F("animaluprising.review_evidence_item_chars", "int", 12000, "Most characters of one "
+      "evidence item in a review packet.", "identity", "coordinator.au_adapter", min=1),
+    F("animaluprising.review_suite_lines", "int", 400, "Most suite verdict lines quoted in a "
+      "review packet (the newest are kept).", "identity", "coordinator.au_adapter", min=1),
+    F("animaluprising.stylua", "str", "", "stylua.exe path when not on PATH.", "identity",
+      "coordinator.au_adapter", "restart", "local"),
     F("foundry.url", "str", "", "Foundry router URL.", "identity", "coordinator.foundry",
       "restart", "local"),
     F("foundry.key_env", "str", "", "Env var holding the orchestration key.", "identity",
@@ -1339,6 +1383,13 @@ FIELDS: list[Field] = [
       "coordinator.config_pull", "restart", "local"),
     F("config_pull.interval_seconds", "int", 60, "Seconds between pulls.", "identity",
       "coordinator.config_pull", "restart", "local", min=10),
+    # v0.181.295: behaviour, so a project setting in a local-only table
+    F("config_pull.kilo_config_apply", "bool", True, "When deployed role rules change, the "
+      "coordinator rewrites the agent blocks of kilo.jsonc / opencode.jsonc to match. Off = "
+      "the file is left as it is.", "identity", "coordinator.config_pull"),
+    F("config_pull.kilo_config", "str", "", "The agent config file the coordinator edits "
+      "(empty = kilo.jsonc, or opencode.jsonc for an OpenCode project, in the game checkout).",
+      "identity", "coordinator.config_pull", "restart", "local"),
     # workspace ------------------------------------------------------------------
     F("workspace.path", "str", "", "Game repository checkout.", "workspace",
       "coordinator.profile", "restart", "local"),
@@ -1427,6 +1478,10 @@ FIELDS: list[Field] = [
       "compaction.", "client", "coordinator.engine", min=0),
     F("client.max_compaction_nudges", "int", 2, "Continue prompts after compaction.",
       "client", "coordinator.engine", min=0),
+    F("client.prompt_admission_timeout_seconds", "int", 180, "A session the agent server "
+      "reports idle with no answer to its prompt this many seconds after it was sent is "
+      "treated as never started (instead of waiting for the session timeout).", "client",
+      "coordinator.engine", min=1),
     F("client.permissions", "table", {}, "Legacy per-session Kilo permission rules "
       "(perm -> action or {pattern: action}). Prefer role_rules; kept for compatibility.",
       "client", "coordinator.adapters", "next_session"),
@@ -1450,6 +1505,17 @@ FIELDS: list[Field] = [
       "coordinator.review", min=256),
     F("review.max_packet_chars", "int", 200000, "Review packet budget fallback.", "review",
       "coordinator.review", min=1000),
+    F("review.incremental", "bool", True, "A re-review after changes-required looks at what "
+      "changed since the reviewed commit, with the earlier findings; off = every review sees "
+      "the whole sprint again.", "review", "coordinator.engine"),
+    F("review.split_when_too_big", "bool", True, "A sprint whose source and test diff does not "
+      "fit one review packet is reviewed in parts by file, approved only when every part is; "
+      "off = the sprint is blocked as too big to review.", "review", "coordinator.engine"),
+    F("review.max_evidence_items", "int", 24, "Most evidence items one review packet carries "
+      "(the essential ones are always kept, then by priority).", "review",
+      "coordinator.engine", min=1),
+    F("review.question", "str", "", "An extra question every review is asked to answer "
+      "(empty = none).", "review", "coordinator.engine"),
     F("approval.deps_accept_pending", "list", [], "Pending approval kinds a dependency may "
       "still have.", "review", "coordinator.engine", item_type="str"),
     F("approval.visual_model", "bool", False, "Model-judged visual approval (vision persona).",
@@ -1459,6 +1525,28 @@ FIELDS: list[Field] = [
       "complete list of findings, and the fix session is told to re-capture and check every "
       "frame on it before it ends. 0 = from the first review on.", "review",
       "coordinator.visual_approval", min=0),
+    # v0.181.295: read from the profile since 2026-11-04 but missing here (TOML only)
+    F("approval.visual_rounds_max", "int", 0, "Review until clean: visual fix rounds a sprint "
+      "may take before the rest of the findings are accepted with notes for the operator. "
+      "Not set = off: the older one-round rule ([fast_lane] max_vision_rounds) holds. To turn "
+      "it off again, use the reset button (a stored value is always at least 1).", "review",
+      "coordinator.visual_approval", min=1),
+    F("approval.visual_rounds_before_judge", "int", 2, "Review until clean: from this visual "
+      "round on, a second vision model (roles.visual_judge) rules on each finding before it "
+      "goes back to the sprint. Only with visual_rounds_max set; never above it.", "review",
+      "coordinator.visual_approval", min=1),
+    F("approval.visual_inconclusive_retries", "int", 6, "Review until clean: times an "
+      "inconclusive visual review is tried again later before the sprint is accepted with "
+      "notes. 0 = accept with notes after the one structured retry. Only with "
+      "visual_rounds_max set.", "review", "coordinator.visual_approval", min=0),
+    F("approval.visual_inconclusive_wait_s", "int", 1800, "Review until clean: seconds between "
+      "those retries (at least 60). Only with visual_rounds_max set.", "review",
+      "coordinator.visual_approval", min=60),
+    F("approval.visual_batch_frames", "int", 10, "Most frames one visual review call looks at; "
+      "more frames are sent in further calls.", "review", "coordinator.visual_approval",
+      min=1),
+    F("approval.visual_batch_mb", "float", 18.0, "Most image megabytes one visual review call "
+      "sends (always at least one frame).", "review", "coordinator.visual_approval", min=0.1),
     F("approval.asset_judge", "bool", False, "Asset judge for 3D model sprints: a fresh "
       "vision session writes its own checklist from the reference images, then scores the "
       "model's renders shown under shuffled letters. Uses the approval rules with rubric "
@@ -1601,6 +1689,10 @@ FIELDS: list[Field] = [
     F("skills.preload_max_kb", "int", 24, "Most skill-page text one prompt carries; a skill "
       "past it is named for the session to load with the skill tool. 0 = name them all.",
       "fast_lane", "coordinator.skills_preload", "next_session", min=0, max=128),
+    F("skills.preload_by_task", "map", {}, "Skills put into the prompts of matching sprints: "
+      "sprint id glob -> list of skills, e.g. {\"AS-*\": [\"au-blender-asset\"]}. Every "
+      "matching pattern adds its skills, after skills.preload_always.", "fast_lane",
+      "coordinator.skills_preload", "next_session", item_type="list"),
     # the main checkout's Studio on a slot (docs/plans/LINUX_WORKSTATION_PLAN.md W2) ---------
     F("studio.main_slot", "str", "", "The MAIN sprints' Studio: empty = this PC's Studio (today); "
       "a slot id = that Studio slot, like a slot-bound track: the scripted gate runs there (its "
@@ -1622,13 +1714,13 @@ FIELDS: list[Field] = [
       "coordinator.helpers", item_type="str"),
     F("helpers.agent", "str", "au-helper", "Kilo agent of helper sessions.", "helpers",
       "coordinator.helpers", "next_session"),
-    F("helpers.worker_client", "str", "kilo", "Foundry client that runs helper sessions.",
+    F("helpers.worker_client", "str", "", "Foundry client that runs helper sessions.",
       "helpers", "coordinator.helpers"),
-    F("helpers.max_running", "int", 6, "Helpers running at once.", "helpers",
+    F("helpers.max_running", "int", 3, "Helpers running at once.", "helpers",
       "coordinator.helpers", min=0),
     F("helpers.backend_max_running", "map", {}, "Per-backend running cap.", "helpers",
       "coordinator.helpers", item_type="int"),
-    F("helpers.max_units_per_task", "int", 24, "Helper units per task.", "helpers",
+    F("helpers.max_units_per_task", "int", 8, "Helper units per task.", "helpers",
       "coordinator.helpers", min=0),
     F("helpers.poll_seconds", "int", 60, "Helper poll interval.", "helpers",
       "coordinator.helpers", min=1),
@@ -1646,12 +1738,20 @@ FIELDS: list[Field] = [
       "coordinator.helpers", "next_session", item_type="str"),
     F("helpers.personas.*", "str", "", "Helper persona per backend.", "helpers",
       "coordinator.helpers", "next_session", role_binding="helper"),
+    F("helpers.max_result_chars", "int", 20000, "Most characters of a helper's result kept "
+      "and passed on.", "helpers", "coordinator.helpers", min=1),
+    F("helpers.child_purposes", "map", {"au-planner": "planning", "au-review": "review",
+                                        "au-deep-review": "review",
+                                        "au-visual-review": "review"},
+      "Subagent (Kilo task tool) name -> what its session counts as (planning, review, ...). "
+      "An agent not listed counts as optional exploration. Setting it replaces the whole map.",
+      "helpers", "coordinator.helpers", item_type="str"),
     F("lanes.enabled", "bool", False, "Proactive helper lanes.", "helpers", "coordinator.lanes"),
     F("lanes.transcript_poll_seconds", "int", 20, "Transcript poll interval.", "helpers",
       "coordinator.lanes", min=1),
-    F("lanes.max_lane_units_per_task", "int", 48, "Lane units per task.", "helpers",
+    F("lanes.max_lane_units_per_task", "int", 24, "Lane units per task.", "helpers",
       "coordinator.lanes", min=0),
-    F("lanes.max_dispatches_per_task", "int", 32, "Lane dispatches per task.", "helpers",
+    F("lanes.max_dispatches_per_task", "int", 16, "Lane dispatches per task.", "helpers",
       "coordinator.lanes", min=0),
     F("lanes.high_value_lanes", "list", [], "Lanes allowed on selective backends.", "helpers",
       "coordinator.lanes", item_type="str"),
@@ -1661,18 +1761,34 @@ FIELDS: list[Field] = [
       "coordinator.lanes", min=0),
     F("lanes.min_delivery_severity", "enum", "medium", "Lowest severity delivered.",
       "helpers", "coordinator.lanes", enum=["low", "medium", "high"]),
-    F("lanes.skill_dirs", "list", [], "Skill folders lanes may read.", "helpers",
+    F("lanes.skill_dirs", "list", [".kilo/skills"], "Skill folders lanes may read.", "helpers",
       "coordinator.lanes", item_type="str"),
     F("lanes.snapshot_max_bytes", "int", 400000, "Snapshot size cap.", "helpers",
       "coordinator.lanes", min=0),
-    F("lanes.*.enabled", "bool", True, "Lane switch.", "helpers", "coordinator.lanes"),
+    # v0.181.295: read by lanes.py / proactive.py but matched only by the lanes.* wildcard
+    F("lanes.max_lane_units_lifetime", "int", 96, "Lane units per task over all its runs "
+      "(runaway guard; when not set, 4 x max_lane_units_per_task).", "helpers",
+      "coordinator.lanes", min=0),
+    F("lanes.aging_seconds", "float", 900, "Queue aging: a waiting lane unit moves up one "
+      "priority step for each this many seconds it has waited.", "helpers",
+      "coordinator.lanes", min=1),
+    F("lanes.max_retries", "int", 1, "Times a failed lane unit is retried.", "helpers",
+      "coordinator.lanes", min=0),
+    F("lanes.failure_commands", "list", ["lune", "gate.ps1", "done_check", "pytest",
+                                         "rojo build", "selene", "luau-analyze", "stylua",
+                                         "run_regression", "GateRunner"],
+      "Command words whose failing output starts the failure-triage lane.", "helpers",
+      "coordinator.lanes", item_type="str"),
+    F("lanes.*.enabled", "bool", False, "Turns one lane on (with lanes.enabled on). A lane "
+      "not switched on here does not run.", "helpers", "coordinator.lanes"),
     F("lanes.visual.persona", "str", "", "Visual lane persona.", "helpers", "coordinator.lanes",
       "next_session", role_binding="visual_reviewer"),
     F("lanes.*", "table", {}, "Other per-lane settings (kept verbatim).", "helpers",
       "coordinator.lanes"),
     # recovery -------------------------------------------------------------------
-    *[F(f"lifecycle.{k}", "bool" if isinstance(v, bool) else "int", v, "", "recovery",
-        "coordinator.engine", min=None if isinstance(v, bool) else 0)
+    *[F(f"lifecycle.{k}", "bool" if isinstance(v, bool) else "int", v, _LC_DESC.get(k, ""),
+        "recovery", "coordinator.evidence" if k == "runtime_bind_window_s"
+        else "coordinator.engine", min=None if isinstance(v, bool) else 0)
       for k, v in LIFECYCLE_DEFAULTS.items()],
     F("frontier_primary.enabled", "bool", False, "Frontier primary handoff.", "recovery",
       "coordinator.frontier"),
@@ -1715,6 +1831,15 @@ FIELDS: list[Field] = [
       "limits", C, min=0),
     F("limits.question_withdrawn_grace_seconds", "int", 60, "Resume after a withdrawn "
       "question (0 = never).", "limits", C, min=0),
+    F("limits.context_guard_seconds", "int", 30, "How often a running session's context use "
+      "is measured, so it commits and hands off before the model's window overflows "
+      "(0 = never measured).", "limits", C, min=0),
+    F("limits.context_wrapup_margin_tokens", "int", 24000, "Tokens kept free below the model's "
+      "usable window when a session is told to wrap up (room for one large tool result).",
+      "limits", C, min=0),
+    F("limits.local_fallback_probe_seconds", "int", 600, "How often a sprint that fell back to "
+      "the local model checks whether its paid route answers again (0 = never).", "limits",
+      C, min=0),
     F("auto_queue_followups.*", "list", [], "Task -> follow-up tasks queued when it is "
       "approved.", "limits", C, item_type="str"),
     # [automation] (revamp B5-B13) ----------------------------------------------
@@ -1739,6 +1864,13 @@ FIELDS: list[Field] = [
     F("closeout.mode", "str", "session", "Closeout mode.", "git", "coordinator.engine"),
     F("closeout.exempt_paths", "list", [], "Files a CLOSE session writes; changing them after "
       "review doesn't void it.", "git", "coordinator.engine", item_type="str"),
+    F("closeout.template", "bool", True, "The coordinator writes and commits the closeout "
+      "documents itself from the project's template (when the adapter has one); a CLOSE "
+      "session runs only when that fails. Off = always a CLOSE session.", "git",
+      "coordinator.engine"),
+    F("closeout.steps_text", "str", "", "The closeout steps a CLOSE session is given (and a "
+      "build review must not ask for). Empty = \"Run the closeout steps.\"", "git",
+      "coordinator.adapters", "next_session"),
     # telemetry / training -------------------------------------------------------
     F("telemetry.context_checkpoints", "list", [], "Context checkpoint markers.", "telemetry",
       "coordinator.telemetry", "restart", item_type="int"),
@@ -1801,8 +1933,26 @@ FIELDS: list[Field] = [
       )],
     F("training.auto.key_env", "str", "", "Env var with the upload key.", "telemetry",
       "training.pipeline", "live", "local"),
+    F("training.spool", "str", "", "Folder for training manifests and the automatic run's log "
+      "(empty = training-spool in the coordinator state folder).", "telemetry",
+      "coordinator.training_hook", "live", "local"),
+    F("training.auto.store", "str", "", "The automatic run's store folder (empty = the "
+      "pipeline's default).", "telemetry", "coordinator.training_hook", "live", "local"),
     F("training.policy", "table", {}, "Per-dataset curation rules ({sft: {require: [...], "
       "max_tokens}, correction: {...}, ...}).", "telemetry", "training.pipeline"),
+    # operator assistant / service checks (v0.181.295: read, but missing here) ----------
+    F("assistant.persona", "str", "", "Persona the coordinator's assistant plans with (the "
+      "Ask view: what you want done -> queued work). Empty = roles.planner, else the reviewer "
+      "persona.", "decisions", "coordinator.assistant", role_binding="planner"),
+    F("services.*.enabled", "bool", True, "Per service-catalog entry (by name, e.g. router, "
+      "local-model): false = its check is skipped and it counts as unknown, never as down.",
+      "workspace", "coordinator.services"),
+    F("services.*.url", "str", "", "Where this machine reaches the service's health URL "
+      "(empty = the catalog's).", "workspace", "coordinator.services", "live", "local"),
+    F("services.*.host", "str", "", "Host of the service's port check (empty = 127.0.0.1).",
+      "workspace", "coordinator.services", "live", "local"),
+    F("services.*.port", "int", 0, "Port of the service's port check (0 = the catalog's).",
+      "workspace", "coordinator.services", "live", "local", min=0),
     # router-wide ----------------------------------------------------------------
     F("backends.*.cutoff_pct", "float", 95.0, "Stop using this backend's subscription at this "
       "usage % (writes the backend's usage_limit_pct).", "router", "router.quota_gate",

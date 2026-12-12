@@ -525,7 +525,8 @@ HELPER_POLICY_FIELDS = ("optional_enabled", "cutoff_pct", "hysteresis_pct", "coo
                         "max_observation_age_seconds", "backend_preference",
                         "selective_backends", "required_helper_sessions_per_run",
                         "trust_fetch_time_for", "refresh_probe",
-                        "refresh_probe_min_interval_seconds")
+                        "refresh_probe_min_interval_seconds", "decision_cache_seconds",
+                        "source_alert_after_seconds", "source_resolve_after_seconds")
 
 
 def _helper_status(svc) -> dict:
@@ -587,6 +588,20 @@ async def helpers_policy(request: Request):
     caps = b.get("backends") or {}
     if "cutoff_pct" in pol and not 1 <= float(pol["cutoff_pct"]) <= 99:
         raise ControlError("cutoff_pct must be between 1 and 99")
+    for k, lo, hi in (("decision_cache_seconds", 0, 3600), ("source_alert_after_seconds", 0, 86400),
+                      ("source_resolve_after_seconds", 0, 86400)):
+        if k in pol:
+            try:
+                v = float(pol[k])
+            except (TypeError, ValueError):
+                raise ControlError(f"{k} must be a number") from None
+            if not lo <= v <= hi:
+                raise ControlError(f"{k} must be between {lo} and {hi}")
+            pol[k] = v if k == "decision_cache_seconds" else int(v)
+    if "trust_fetch_time_for" in pol:
+        t = pol["trust_fetch_time_for"]
+        if not isinstance(t, list) or not all(isinstance(x, str) for x in t):
+            raise ControlError("trust_fetch_time_for must be a list of backend names")
     for name, v in caps.items():
         for k in ("helpers_allowed", "max_concurrent"):
             if k in v and v[k] is not None and (int(v[k]) < 0 or int(v[k]) > 32):

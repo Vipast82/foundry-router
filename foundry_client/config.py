@@ -47,7 +47,9 @@ DEFAULTS: dict[str, Any] = {
         "auto_update": False,
         "update_gap_max_minutes": 60,
         # router relay (relay.py): heartbeat + stack actions for the operator chat.
-        # router_key names the keyring entry holding the router key (operator scope)
+        # router_key names the keyring entry holding the router key (operator scope).
+        # The one switch the relay obeys (v0.181.295: the settings page wrote a dead
+        # `client.relay`; migrate() takes an old file's copy away)
         "relay_enabled": True,
         "router_key": "FOUNDRY_CLIENT_KEY",
         # where secrets live (secrets.py): auto = the OS keyring when one works, else a
@@ -85,13 +87,16 @@ DEFAULTS: dict[str, Any] = {
                "never_place_ids": [], "idle_minutes": 2, "max_wait_minutes": 10,
                "max_per_hour": 2, "rojo_auto_sync": True},
     "components": {
-        "kilo": {"enabled": True, "path": "", "port": 4096, "args": [],
+        # hostname: the address `kilo serve` / `opencode serve` binds (one of LANE_LISTEN);
+        # components.py used 127.0.0.1 when unset, so the default is that same address
+        "kilo": {"enabled": True, "path": "", "port": 4096, "hostname": "127.0.0.1", "args": [],
                  "env": {"KILO_DISABLE_EXTERNAL_SKILLS": "true"},
                  "secrets": ["KILO_SERVER_PASSWORD"], "safe_restart": True},
         # OpenCode (`opencode serve`, 2.x or 1.x): off by default. cwd = the project folder it
         # serves by default (empty = workspace.game); every request names its folder anyway.
         # env keeps Claude Code files, outside skills and auto-update out (agent_backends).
-        "opencode": {"enabled": False, "path": "", "port": 4097, "cwd": "", "args": [],
+        "opencode": {"enabled": False, "path": "", "port": 4097, "hostname": "127.0.0.1",
+                     "cwd": "", "args": [],
                      "env": {"OPENCODE_DISABLE_EXTERNAL_SKILLS": "true",
                              "OPENCODE_DISABLE_CLAUDE_CODE_SKILLS": "true",
                              "OPENCODE_DISABLE_CLAUDE_CODE": "true",
@@ -271,7 +276,99 @@ def migrate(raw: dict) -> bool:
     if isinstance(comps, dict):
         for name in RETIRED_COMPONENTS:
             changed = comps.pop(name, None) is not None or changed
+    cl = raw.get("client")
+    if isinstance(cl, dict) and "relay" in cl:
+        changed = _migrate_relay(cl) or changed
     return changed
+
+
+def _migrate_relay(cl: dict) -> bool:
+    """v0.181.295: the old settings page wrote `client.relay`, a key the relay never read;
+    the switch the relay obeys is `client.relay_enabled` (relay.start_if_enabled). The old
+    key is read this once and taken away, so a file keeps the meaning it had: what the
+    relay did with it. That was nothing. The relay ran unless relay_enabled = false, and
+    from v0.134.0 the page drew the box from the missing `relay` default, so every save
+    wrote relay = false whatever was meant; turning that into relay_enabled = false would
+    switch the relay off on every machine whose settings were ever saved. relay_enabled,
+    when the file has it, stays as it is; without it the default (on) applies, as before."""
+    cl.pop("relay")
+    return True
+
+
+# settings whose value is a table the user keys (env names, project ids): a save that names
+# one replaces it whole, so a name taken out on the page is really gone (a plain merge
+# would keep every old name)
+_REPLACED_TABLES = ("workspace.projects", "components.*.env")
+
+
+def merge_settings(cur: dict, incoming: dict) -> dict:
+    """PUT /api/settings: `incoming` merged onto the current settings (_merge), except the
+    user-keyed tables in _REPLACED_TABLES, which the incoming copy replaces."""
+    out = _merge(cur, incoming)
+    ws = incoming.get("workspace") if isinstance(incoming.get("workspace"), dict) else {}
+    if "projects" in ws:
+        out["workspace"]["projects"] = copy.deepcopy(ws["projects"])
+    comps = incoming.get("components") if isinstance(incoming.get("components"), dict) else {}
+    for name, comp in comps.items():
+        if isinstance(comp, dict) and "env" in comp and isinstance(out["components"].get(name), dict):
+            out["components"][name]["env"] = copy.deepcopy(comp["env"])
+    return out
+
+
+_ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_KIND = {bool: "true or false", int: "a whole number", float: "a number", str: "text",
+         list: "a list", dict: "a table (a JSON object)"}
+
+
+def _flat(d: dict, prefix: str = "") -> dict[str, Any]:
+    """Dotted leaves of a settings table; a dict whose default is a user-keyed table
+    (env, projects, an empty {}) is one leaf."""
+    out: dict[str, Any] = {}
+    for k, v in d.items():
+        p = f"{prefix}{k}"
+        if isinstance(v, dict) and v and p not in ("workspace.projects",) and not p.endswith(".env"):
+            out.update(_flat(v, p + "."))
+        else:
+            out[p] = v
+    return out
+
+
+DEFAULT_LEAVES: dict[str, Any] = _flat(DEFAULTS)
+
+
+def check_input(incoming: dict) -> list[str]:
+    """Types and ranges of what a save sends (PUT /api/settings), one message per bad value,
+    checked against DEFAULTS. validate() then checks the merged result. Kept apart from
+    validate() so a file that loads today still loads: only a new value is held to this."""
+    errs: list[str] = []
+    for path, v in _flat(incoming).items():
+        if path not in DEFAULT_LEAVES:
+            continue                                  # unknown keys: validate() decides
+        d = DEFAULT_LEAVES[path]
+        want = type(d)
+        numeric = path.startswith("resources.") and want is int
+        if want is bool:
+            ok = isinstance(v, bool)
+        elif numeric:
+            ok = isinstance(v, (int, float)) and not isinstance(v, bool)
+        elif want is int:
+            ok = isinstance(v, int) and not isinstance(v, bool)
+        else:
+            ok = isinstance(v, want)
+        if not ok:
+            errs.append(f"{path} must be {_KIND[float if numeric else want]}"
+                        + (f" (got {v!r})" if not isinstance(v, (dict, list)) else ""))
+            continue
+        if path.endswith(".port") and path.split(".")[1] in ("kilo", "rojo") and not 1 <= v <= 65535:
+            errs.append(f"{path} must be a port number (1-65535)")
+        elif path == "components.coordinator.poll_seconds" and v < 1:
+            errs.append(f"{path} must be a whole number, 1 or more")
+        elif path == "client.router_key" and not _ENV_NAME.match(v):
+            errs.append(f"{path} must be a keyring entry name (letters, digits and _, "
+                        f"e.g. FOUNDRY_CLIENT_KEY)")
+        elif path == "client.state_dir" and not v.strip():
+            errs.append(f"{path} must not be empty")
+    return errs
 
 
 def load(path: Path | None = None) -> dict:

@@ -52,6 +52,114 @@ def _is_masked(value) -> bool:
     return isinstance(value, str) and value.endswith("***") and len(value) <= 5
 
 
+class _Bad(ValueError):
+    """A setting value a handler refuses (answered 400 with this message)."""
+
+
+def _num(body: dict, key: str, lo, hi, kind=int):
+    """body[key] as an int/float within lo..hi, or _Bad naming the setting.
+    A bool is not a number here (True would pass as 1)."""
+    v = body[key]
+    if isinstance(v, bool):
+        raise _Bad(f"{key} must be a number")
+    try:
+        n = kind(v) if kind is float else int(str(v).strip()) if isinstance(v, str) else int(v)
+        if kind is int and isinstance(v, float) and v != int(v):
+            raise ValueError
+    except (TypeError, ValueError):
+        raise _Bad(f"{key} must be {'a whole number' if kind is int else 'a number'}") from None
+    if (lo is not None and n < lo) or (hi is not None and n > hi):
+        raise _Bad(f"{key} must be from {lo} to {hi}")
+    return n
+
+
+def _flag(body: dict, key: str) -> bool:
+    v = body[key]
+    if not isinstance(v, bool):
+        raise _Bad(f"{key} must be true or false")
+    return v
+
+
+def _str_list(v, key: str, lower: bool = False) -> list:
+    """A list of strings, or text with one per line / comma-separated."""
+    if isinstance(v, str):
+        v = v.replace("\n", ",").split(",")
+    if not isinstance(v, list) or not all(isinstance(x, (str, int, float)) for x in v):
+        raise _Bad(f"{key} must be a list of names")
+    out = [str(x).strip() for x in v if str(x).strip()]
+    return [x.lower() for x in out] if lower else out
+
+
+def _str_map(v, key: str) -> dict:
+    """{name: value} strings, or text with one "name: value" per line."""
+    if isinstance(v, str):
+        parsed = {}
+        for line in v.splitlines():
+            if not line.strip():
+                continue
+            k, sep, val = line.partition(":")
+            if not sep or not k.strip() or not val.strip():
+                raise _Bad(f"{key}: {line.strip()!r} is not 'name: value'")
+            parsed[k.strip()] = val.strip()
+        v = parsed
+    if not isinstance(v, dict):
+        raise _Bad(f"{key} must be {{name: value}}")
+    return {str(k).strip(): str(x).strip() for k, x in v.items()
+            if str(k).strip() and str(x).strip()}
+
+
+def _save_or_400(svc, mutate):
+    """config_store.save(mutate); a document the config model refuses is
+    answered 400 with the reason (the store has already put the old one back)."""
+    try:
+        svc.config_store.save(mutate)
+    except Exception as e:                                        # noqa: BLE001
+        from ..errors import describe_exception
+        return JSONResponse({"error": describe_exception(e)}, status_code=400)
+    return None
+
+
+# only the settings whose control is new in v0.181.295; the older ones keep what they took
+_BRAIN_INTS = {"worker_tool_result_chars": (0, 10_000_000), "max_tokens": (1, 10_000_000),
+               "heartbeat_first_visible_seconds": (0, 3600)}
+
+
+def _brain_checks(updates: dict):
+    """v0.181.295: type and range checks for the brain settings a control was
+    added for. Returns the error text, or None; normalises in place."""
+    try:
+        for k, (lo, hi) in _BRAIN_INTS.items():
+            if k in updates:
+                updates[k] = _num(updates, k, lo, hi)
+        if "prefill_progress_lines" in updates:
+            updates["prefill_progress_lines"] = _flag(updates, "prefill_progress_lines")
+        if "keep_alive" in updates:
+            ka = updates["keep_alive"]
+            if isinstance(ka, bool) or not isinstance(ka, (int, str)):
+                raise _Bad("keep_alive must be a number of seconds (-1 = always) or a "
+                           "duration such as 30m")
+            if isinstance(ka, str):
+                ka = ka.strip()
+                if not ka:
+                    raise _Bad("keep_alive must not be empty (-1 keeps the model loaded)")
+                if ka.lstrip("-").isdigit():
+                    ka = int(ka)
+            updates["keep_alive"] = ka
+        if "meridian_profile" in updates:
+            mp = updates["meridian_profile"]
+            if mp is not None and not isinstance(mp, str):
+                raise _Bad("meridian_profile must be a profile name")
+            updates["meridian_profile"] = (mp or "").strip() or None
+        if "options" in updates and not isinstance(updates["options"], dict):
+            raise _Bad("options must be a JSON object, e.g. {\"num_ctx\": 8192}")
+        if "api_key" in updates and updates["api_key"] is not None \
+                and not isinstance(updates["api_key"], str):
+            raise _Bad("api_key must be text")
+    except _Bad as e:
+        return str(e)
+    return None
+
+
 # --------------------------------------------------------------------------- #
 # Page                                                                        #
 # --------------------------------------------------------------------------- #
@@ -211,6 +319,199 @@ async def set_pool_mode(request: Request):
     return {"ok": True, "mode": mode}
 
 
+_POOL_INTS = {"health_check_interval_seconds": (5, 3600), "failure_threshold": (1, 100),
+              "cooldown_seconds": (0, 86400)}
+
+
+@router.post("/admin/api/config/pool")
+async def set_pool_settings(request: Request):
+    """v0.181.295: the pool's health check and circuit breaker, and the olla /
+    litellm proxy addresses: {health_check_interval_seconds, failure_threshold,
+    cooldown_seconds, olla: {url}, litellm: {url, api_key}}. The health and
+    breaker values apply live; a proxy address the active mode uses rebuilds
+    the pool. A blank or masked litellm api_key keeps the stored one."""
+    svc = _svc(request)
+    body = await request.json()
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "expected a JSON object"}, status_code=400)
+    top: dict = {}
+    proxies: dict = {}
+    try:
+        for k, (lo, hi) in _POOL_INTS.items():
+            if k in body:
+                top[k] = _num(body, k, lo, hi)
+        for proxy, keys in (("olla", ("url",)), ("litellm", ("url", "api_key"))):
+            sub = body.get(proxy)
+            if sub is None:
+                continue
+            if not isinstance(sub, dict):
+                raise _Bad(f"{proxy} must be an object")
+            for k in keys:
+                if k not in sub:
+                    continue
+                v = sub[k]
+                if v is not None and not isinstance(v, str):
+                    raise _Bad(f"{proxy}.{k} must be text")
+                v = (v or "").strip()
+                if k == "url":
+                    if not v.startswith(("http://", "https://")):
+                        raise _Bad(f"{proxy}.url must start with http:// or https://")
+                elif not v or _is_masked(v):
+                    continue                      # blank or the masked echo keeps the key
+                proxies.setdefault(proxy, {})[k] = v
+            if (body.get(proxy) or {}).get("api_key_clear"):
+                proxies.setdefault(proxy, {})["api_key"] = None
+    except _Bad as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+
+    def mutate(raw):
+        bp = raw.setdefault("backend_pool", {})
+        bp.update(top)
+        for proxy, vals in proxies.items():
+            sub = bp.get(proxy)
+            if not isinstance(sub, dict):
+                sub = bp[proxy] = {}
+            sub.update(vals)
+    bad = _save_or_400(svc, mutate)
+    if bad is not None:
+        return bad
+    cfg = svc.config_store.config
+    if cfg.backend_pool.mode in proxies:
+        await svc.rebuild_pool()                  # the active proxy's address or key changed
+    elif hasattr(svc.pool, "cfg"):
+        svc.pool.cfg = cfg.backend_pool           # health and breaker values, live
+    out = cfg.backend_pool.model_dump(exclude={"internal"})
+    if out.get("litellm", {}).get("api_key"):
+        out["litellm"]["api_key"] = _mask(out["litellm"]["api_key"])
+    return {"ok": True, "backend_pool": out}
+
+
+@router.post("/admin/api/config/server")
+async def set_server_settings(request: Request):
+    """v0.181.295: {cors_origins: ["*" | "http(s)://host[:port]", ...],
+    list_embedding_models: bool}. The embedding-model listing is live; CORS is
+    set up when the router starts, so a change to it needs a restart.
+    server.host / server.port are the container's bind address and stay in
+    config.yaml / compose."""
+    svc = _svc(request)
+    body = await request.json()
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "expected a JSON object"}, status_code=400)
+    updates: dict = {}
+    try:
+        if "cors_origins" in body:
+            origins = _str_list(body["cors_origins"], "cors_origins")
+            for o in origins:
+                if o != "*" and not o.startswith(("http://", "https://")):
+                    raise _Bad(f"cors_origins: {o!r} must be * or start with http:// or https://")
+            updates["cors_origins"] = [o.rstrip("/") for o in origins]
+        if "list_embedding_models" in body:
+            updates["list_embedding_models"] = _flag(body, "list_embedding_models")
+    except _Bad as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+    before = list(svc.config_store.config.server.cors_origins)
+
+    def mutate(raw):
+        raw.setdefault("server", {}).update(updates)
+    bad = _save_or_400(svc, mutate)
+    if bad is not None:
+        return bad
+    cfg = svc.config_store.config.server
+    return {"ok": True, "server": {"cors_origins": cfg.cors_origins,
+                                   "list_embedding_models": cfg.list_embedding_models},
+            "restart_required": "cors_origins" in updates and cfg.cors_origins != before}
+
+
+_LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+
+
+@router.post("/admin/api/config/logging")
+async def set_logging(request: Request):
+    """v0.181.295: {level}: the lowest level the app logs (Dev log, container
+    log). Applied at once and kept for the next start."""
+    svc = _svc(request)
+    body = await request.json()
+    level = str((body or {}).get("level") or "").strip().upper()
+    if level not in _LOG_LEVELS:
+        return JSONResponse({"error": "level must be one of " + ", ".join(_LOG_LEVELS)},
+                            status_code=400)
+
+    def mutate(raw):
+        raw.setdefault("logging", {})["level"] = level
+    bad = _save_or_400(svc, mutate)
+    if bad is not None:
+        return bad
+    logging.getLogger().setLevel(getattr(logging, level))
+    return {"ok": True, "level": level}
+
+
+@router.post("/admin/api/config/tool_sync")
+async def set_tool_sync(request: Request):
+    """v0.181.295: {periodic_seconds}: how often the tool registry is rebuilt
+    from the backends and MCP servers. Used from the next round of the loop."""
+    svc = _svc(request)
+    body = await request.json()
+    try:
+        secs = _num(body or {}, "periodic_seconds", 30, 86400)
+    except (_Bad, KeyError) as e:
+        msg = str(e) if isinstance(e, _Bad) else "periodic_seconds is required"
+        return JSONResponse({"error": msg}, status_code=400)
+
+    def mutate(raw):
+        raw.setdefault("tool_sync", {})["periodic_seconds"] = secs
+    bad = _save_or_400(svc, mutate)
+    if bad is not None:
+        return bad
+    return {"ok": True, "periodic_seconds": secs}
+
+
+@router.post("/admin/api/config/registry")
+async def set_registry(request: Request):
+    """v0.181.295: {openrouter_poll_hours}: how often OpenRouter's public model
+    list (names, prices, context) is read into the model registry. The research
+    settings have their own route (config/research)."""
+    svc = _svc(request)
+    body = await request.json()
+    try:
+        hours = _num(body or {}, "openrouter_poll_hours", 1, 720)
+    except (_Bad, KeyError) as e:
+        msg = str(e) if isinstance(e, _Bad) else "openrouter_poll_hours is required"
+        return JSONResponse({"error": msg}, status_code=400)
+
+    def mutate(raw):
+        raw.setdefault("registry", {})["openrouter_poll_hours"] = hours
+    bad = _save_or_400(svc, mutate)
+    if bad is not None:
+        return bad
+    return {"ok": True, "openrouter_poll_hours": hours}
+
+
+@router.post("/admin/api/config/persona_profiles")
+async def set_persona_profiles(request: Request):
+    """v0.181.295: {persona_profiles: [profile id, ...]}: the default persona
+    sets applied at every start (missing personas created, untouched ones
+    updated, edited ones left alone)."""
+    from .. import profiles
+    svc = _svc(request)
+    body = await request.json()
+    try:
+        ids = _str_list((body or {}).get("persona_profiles", []), "persona_profiles")
+    except _Bad as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+    unknown = [i for i in ids if i not in profiles.PROFILES]
+    if unknown:
+        return JSONResponse({"error": "unknown profile(s): " + ", ".join(unknown)},
+                            status_code=400)
+    ids = list(dict.fromkeys(ids))
+
+    def mutate(raw):
+        raw["persona_profiles"] = ids
+    bad = _save_or_400(svc, mutate)
+    if bad is not None:
+        return bad
+    return {"ok": True, "persona_profiles": ids}
+
+
 @router.post("/admin/api/config/brain")
 async def set_brain(request: Request):
     svc = _svc(request)
@@ -225,17 +526,27 @@ async def set_brain(request: Request):
                "routing_mode", "worker_tool_result_chars", "worker_tool_max_steps",
                "main_return_idle_seconds", "main_return_max_tokens", "main_max_tries",
                "stream_answers", "main_progress_seconds", "helpers_parallel",
-               "no_think_with_tools", "buffered_keepalive_seconds"}
+               "no_think_with_tools", "buffered_keepalive_seconds",
+               # v0.181.295: every brain setting has a control
+               "heartbeat_first_visible_seconds", "prefill_progress_lines",
+               "meridian_profile", "options"}
     updates = {k: v for k, v in body.items() if k in allowed}
-    if _is_masked(updates.get("api_key")):
-        updates.pop("api_key")                       # masked echo: keep the stored key
+    if "api_key" in updates and (_is_masked(updates["api_key"]) or updates["api_key"] in ("", None)):
+        updates.pop("api_key")                       # masked echo or blank: keep the stored key
+    if body.get("api_key_clear"):
+        updates["api_key"] = None
     if updates.get("routing_mode") not in (None, "auto", "brain", "passthrough"):
         return JSONResponse({"error": "routing_mode must be auto, brain or passthrough"},
                             status_code=400)
+    err = _brain_checks(updates)
+    if err:
+        return JSONResponse({"error": err}, status_code=400)
 
     def mutate(raw):
         raw.setdefault("agent_brain", {}).update(updates)
-    svc.config_store.save(mutate)
+    bad = _save_or_400(svc, mutate)
+    if bad is not None:
+        return bad
     svc.rebuild_brain()
     if "routing_mode" in updates:
         svc.db.log_event("info", "admin", f"routing mode set to {updates['routing_mode']}")
@@ -982,7 +1293,9 @@ async def subscription_usage(request: Request):
         snap = await svc.cliproxy_usage.snapshot(info, force=refresh)
         out.append({**snap, "configured": True})
     return {"backends": out, "limit_pct": svc.config_store.config.subscription_usage.limit_pct,
-            "poll_seconds": svc.config_store.config.subscription_usage.poll_seconds}
+            "poll_seconds": svc.config_store.config.subscription_usage.poll_seconds,
+            # v0.181.295: every subscription_usage setting, for the card's controls
+            "settings": svc.config_store.config.subscription_usage.model_dump()}
 
 
 @router.post("/admin/api/config/subscription_usage")
@@ -1012,7 +1325,9 @@ async def set_subscription_usage(request: Request):
             except (TypeError, ValueError):
                 return JSONResponse({"error": f"{k} must be a number"}, status_code=400)
     if "fail_closed" in body:
-        updates["fail_closed"] = bool(body["fail_closed"])
+        if not isinstance(body["fail_closed"], bool):
+            return JSONResponse({"error": "fail_closed must be true or false"}, status_code=400)
+        updates["fail_closed"] = body["fail_closed"]
 
     def mutate(raw):
         raw.setdefault("subscription_usage", {}).update(updates)
@@ -1259,10 +1574,15 @@ async def training_view(request: Request, project: str = "", status: str = ""):
         cap["blob_sweep_days"] = svc.config_store.config.training_capture.blob_sweep_days
     except Exception:                                             # noqa: BLE001
         pass
+    cap["store_path"] = svc.config_store.config.training_capture.store_path or ""
     return {"capture": cap, "pipelines": pipes,
             "prep": await asyncio.to_thread(training_prep.status, svc),
             "archive": await asyncio.to_thread(training_archive.status, svc),
-            "recall": await asyncio.to_thread(recall.status, svc),
+            # v0.181.295: hybrid and max_chars too, which recall.status leaves out (the
+            # page showed 2000 for max_chars and a save wrote it back over the real 4000)
+            "recall": {**(await asyncio.to_thread(recall.status, svc)),
+                       "hybrid": bool(svc.config_store.config.recall.hybrid),
+                       "max_chars": svc.config_store.config.recall.max_chars},
             "lessons": await asyncio.to_thread(lessons_mod.status, svc),
             "episodes": eps,
             "options": {"backends": _configured_backends(svc), "personas": personas}}
@@ -1291,6 +1611,17 @@ async def training_capture_set(request: Request):
             return JSONResponse({"error": "the archive folder must be a full path, e.g. "
                                           "/mnt/finetuning"}, status_code=400)
         updates["archive_dir"] = d
+    if "store_path" in body:
+        # v0.181.295: the capture database file; blank = <data>/training/capture.sqlite.
+        # The store is opened once, so a new path is used after a restart.
+        sp = body["store_path"]
+        if sp is not None and not isinstance(sp, str):
+            return JSONResponse({"error": "store_path must be a file path"}, status_code=400)
+        sp = (sp or "").strip()
+        if sp and not os.path.isabs(sp):
+            return JSONResponse({"error": "the capture store must be a full path, e.g. "
+                                          "/data/training/capture.sqlite"}, status_code=400)
+        updates["store_path"] = sp or None
     if "archive_type" in body:
         if body["archive_type"] not in ("folder", "smb"):
             return JSONResponse({"error": "archive_type must be folder or smb"}, status_code=400)
@@ -1683,7 +2014,38 @@ async def functional_health(request: Request):
             "breakers": getattr(svc.pool, "breaker_status", lambda: [])(),
             "media": media, "fresh_minutes": svc.config_store.config.health.fresh_minutes,
             "probe_minutes": svc.config_store.config.health.probe_minutes,
-            "probe_paid": svc.config_store.config.health.probe_paid}
+            "probe_paid": svc.config_store.config.health.probe_paid,
+            "probe_timeout_seconds": svc.config_store.config.health.probe_timeout_seconds}
+
+
+_HEALTH_INTS = {"probe_minutes": (0, 10080), "probe_timeout_seconds": (10, 3600),
+                "fresh_minutes": (1, 10080)}
+
+
+@router.post("/admin/api/config/health")
+async def set_health(request: Request):
+    """v0.181.295: functional health settings {probe_minutes, probe_paid,
+    probe_timeout_seconds, fresh_minutes}. Live: health.py reads them per call."""
+    svc = _svc(request)
+    body = await request.json()
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "expected a JSON object"}, status_code=400)
+    updates: dict = {}
+    try:
+        for k, (lo, hi) in _HEALTH_INTS.items():
+            if k in body:
+                updates[k] = _num(body, k, lo, hi)
+        if "probe_paid" in body:
+            updates["probe_paid"] = _flag(body, "probe_paid")
+    except _Bad as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+
+    def mutate(raw):
+        raw.setdefault("health", {}).update(updates)
+    bad = _save_or_400(svc, mutate)
+    if bad is not None:
+        return bad
+    return {"ok": True, "health": svc.config_store.config.health.model_dump()}
 
 
 @router.post("/admin/api/health/probe")
@@ -1713,7 +2075,10 @@ async def budgets_monitor(request: Request):
     calls in flight, client/persona breakdowns, rules and their use, denials,
     pause switches."""
     from .. import budget
-    return await budget.monitor(_svc(request))
+    svc = _svc(request)
+    out = await budget.monitor(svc)
+    out["retention_days"] = svc.config_store.config.budgets.retention_days   # v0.181.295
+    return out
 
 
 @router.post("/admin/api/budgets/pause")
@@ -1742,6 +2107,11 @@ async def set_budgets(request: Request):
     for k in ("enabled", "retention_days", "rules"):
         if k in body:
             cur[k] = body[k]
+    if "retention_days" in body:
+        try:
+            cur["retention_days"] = _num(body, "retention_days", 1, 3650)
+        except _Bad as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
     try:
         validated = BudgetsConfig.model_validate(cur)
     except Exception as e:                                        # noqa: BLE001
@@ -1791,9 +2161,12 @@ async def media_cancel_admin(request: Request, job_id: str):
     return svc.media.view(row)
 
 
-_AUDIO_STR = ("default_speech", "job_library", "default_voice_description", "stt_server", "stt_tool")
+_AUDIO_STR = ("default_speech", "job_library", "default_voice_description", "stt_server", "stt_tool",
+              "default_voice", "speech_tool", "job_check_tool")
 _AUDIO_NUM = {"job_timeout_seconds": (10, 3600), "stt_timeout_seconds": (30, 7200),
-              "max_audio_mb": (1, 2000)}
+              "max_audio_mb": (1, 2000), "job_poll_seconds": (0.5, 60),
+              "max_input_chars": (100, 1_000_000), "fetch_timeout_seconds": (5, 3600)}
+_AUDIO_FLOAT = ("max_audio_mb", "job_poll_seconds")
 
 
 @router.get("/admin/api/config/audio")
@@ -1815,14 +2188,38 @@ async def set_audio(request: Request):
             updates[k] = str(body[k] or "").strip()
     for k, (lo, hi) in _AUDIO_NUM.items():
         if k in body:
+            if isinstance(body[k], bool):
+                return JSONResponse({"error": f"{k} must be a number"}, status_code=400)
             try:
                 updates[k] = max(lo, min(hi, float(body[k])))
             except (TypeError, ValueError):
                 return JSONResponse({"error": f"{k} must be a number"}, status_code=400)
-            if k != "max_audio_mb":
+            if k not in _AUDIO_FLOAT:
                 updates[k] = int(updates[k])
     if "job_library" in updates and not updates["job_library"]:
         updates.pop("job_library")                # empty keeps the library it has
+    try:
+        # v0.181.295: speech routing ({model: server}, {alias: model}, {voice: name})
+        for k in ("speech_servers", "speech_aliases", "voices"):
+            if k in body:
+                updates[k] = _str_map(body[k], k)
+        if "job_servers" in body:
+            updates["job_servers"] = _str_list(body["job_servers"], "job_servers")
+        if "fetch_hosts" in body:
+            updates["fetch_hosts"] = _str_list(body["fetch_hosts"], "fetch_hosts", lower=True)
+    except _Bad as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+    cur = svc.config_store.config.audio
+    servers = updates.get("speech_servers", cur.speech_servers)
+    default = updates.get("default_speech", cur.default_speech)
+    if ("speech_servers" in updates or "default_speech" in updates) and servers \
+            and default and default not in servers:
+        return JSONResponse({"error": f"default_speech {default!r} is not one of the speech "
+                                      f"models: {', '.join(servers)}"}, status_code=400)
+    for alias, target in updates.get("speech_aliases", {}).items():
+        if servers and target not in servers:
+            return JSONResponse({"error": f"speech alias {alias!r} points at {target!r}, which "
+                                          "is not one of the speech models"}, status_code=400)
 
     def mutate(raw):
         raw.setdefault("audio", {}).update(updates)
@@ -1862,7 +2259,12 @@ _MEDIA_INTS = {"max_concurrent": (1, 8), "max_queued": (1, 100), "jobs_per_5h": 
                # v0.181.136: files tools make in a chat
                "job_wait_seconds": (0, 1800), "tool_inline_wait_seconds": (0, 1800),
                "job_check_every_seconds": (2, 60), "job_wait_max_queue": (0, 100),
-               "public_link_ttl_hours": (1, 8760)}
+               "public_link_ttl_hours": (1, 8760),
+               # v0.181.295: the Media_Gen fallback for image jobs
+               "fallback_timeout_seconds": (30, 7200)}
+# v0.181.295: decimal settings, clamped like the whole numbers above
+_MEDIA_FLOATS = {"max_input_mb": (0.1, 500.0), "tool_output_max_total_gb": (0.1, 100000.0),
+                 "fallback_poll_seconds": (0.5, 60.0)}
 
 
 @router.post("/admin/api/config/media")
@@ -1872,19 +2274,42 @@ async def set_media(request: Request):
     updates: dict = {}
     for k, (lo, hi) in _MEDIA_INTS.items():
         if k in body:
+            if isinstance(body[k], bool):
+                return JSONResponse({"error": f"{k} must be an integer"}, status_code=400)
             try:
                 updates[k] = max(lo, min(hi, int(body[k])))
             except (TypeError, ValueError):
                 return JSONResponse({"error": f"{k} must be an integer"}, status_code=400)
+    for k, (lo, hi) in _MEDIA_FLOATS.items():
+        if k in body:
+            if isinstance(body[k], bool):
+                return JSONResponse({"error": f"{k} must be a number"}, status_code=400)
+            try:
+                updates[k] = max(lo, min(hi, float(body[k])))
+            except (TypeError, ValueError):
+                return JSONResponse({"error": f"{k} must be a number"}, status_code=400)
     for k in ("enabled", "allow_paid_api", "mcp_tools", "tool_outputs", "audio_html",
               "video_html", "tool_fetch_no_store", "job_webhook", "job_webhook_accept_v1",
-              "vision_fetch_urls"):
+              "vision_fetch_urls", "tool_fetch_urls"):
         if k in body:
             updates[k] = bool(body[k])
     for k in ("backend", "default_model", "draft_model", "attachments_upload_url",
-              "job_check_tool", "video_server", "video_tool", "video_library"):
+              "job_check_tool", "video_server", "video_tool", "video_library",
+              "fallback_server", "fallback_library"):
         if k in body:
             updates[k] = str(body[k] or "").strip()
+    if "fallback_library" in updates and not updates["fallback_library"]:
+        updates.pop("fallback_library")           # empty keeps the library it has
+    try:
+        if "tool_fetch_hosts" in body:
+            updates["tool_fetch_hosts"] = _str_list(body["tool_fetch_hosts"], "tool_fetch_hosts",
+                                                    lower=True)
+        if "fallback_libraries" in body:
+            # {client id: Media_Gen library}, or text with one "client: library" per line
+            updates["fallback_libraries"] = _str_map(body["fallback_libraries"],
+                                                     "fallback_libraries")
+    except _Bad as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
     if "public_base_url" in body:
         base = str(body["public_base_url"] or "").strip().rstrip("/")
         if base and not base.startswith(("http://", "https://")):
@@ -2622,7 +3047,10 @@ def kilo_block(svc, base: str, prefix: str = "Foundry-Kilo") -> tuple[dict, dict
 async def list_persona_profiles(request: Request):
     """Default persona sets and what applying each would do right now."""
     from .. import profiles
-    return {"profiles": profiles.list_profiles(_svc(request))}
+    svc = _svc(request)
+    return {"profiles": profiles.list_profiles(svc),
+            # v0.181.295: the profiles applied at every start (persona_profiles)
+            "at_start": list(svc.config_store.config.persona_profiles or [])}
 
 
 @router.post("/admin/api/profiles/{profile_id}/apply")
@@ -2698,7 +3126,8 @@ async def persona_setup_apply(request: Request):
 async def list_tools(request: Request):
     svc = _svc(request)
     return {"tools": svc.tool_registry.status(),
-            "last_sync": svc.tool_registry.last_sync}
+            "last_sync": svc.tool_registry.last_sync,
+            "periodic_seconds": svc.config_store.config.tool_sync.periodic_seconds}
 
 
 @router.post("/admin/api/tools/toggle")
@@ -2834,8 +3263,13 @@ async def upsert_mcp(request: Request):
                                   else bool(getattr(existing, "pass_instructions", False))}
     if "persistent_session" in body:
         entry["persistent_session"] = bool(body["persistent_session"])
-    if isinstance(body.get("headers"), dict):
-        entry["headers"] = body["headers"]
+    if "headers" in body and body["headers"] is not None:
+        hdrs = body["headers"]
+        if not isinstance(hdrs, dict) or not all(
+                isinstance(k, str) and k.strip() and isinstance(v, str) for k, v in hdrs.items()):
+            return JSONResponse({"error": "headers must be {\"Header-Name\": \"value\"} "
+                                          "with text values"}, status_code=400)
+        entry["headers"] = {k.strip(): v for k, v in hdrs.items()}
 
     def mutate(raw):
         servers = raw.setdefault("mcp_servers", []) or []
@@ -2844,6 +3278,16 @@ async def upsert_mcp(request: Request):
         # edit; they used to be dropped and the server answered 401 after a save.
         old = next((s for s in servers if isinstance(s, dict)
                     and s.get("name") == entry["name"]), None) or {}
+        if "headers" in entry:
+            # v0.181.295: the form shows header values masked; a masked value keeps
+            # the stored one as written in config.yaml (a ${VAR} stays a reference).
+            # A blank value keeps it too: a ${VAR} whose variable is unset shows as
+            # "" and must not be saved back as "". Remove the header to drop it.
+            stored = old.get("headers") if isinstance(old.get("headers"), dict) else {}
+            keep = lambda v: _is_masked(v) or not v.strip()   # noqa: E731
+            entry["headers"] = {k: (stored[k] if keep(v) else v)
+                                for k, v in entry["headers"].items()
+                                if not keep(v) or k in stored}
         merged = {**old, **entry}
         servers[:] = [s for s in servers if s.get("name") != entry["name"]] + [merged]
         raw["mcp_servers"] = servers
@@ -3568,6 +4012,14 @@ async def set_bench(request: Request):
                "reuse_unchanged_cases", "wait_for_model_hours",
                "permissive_judge_model", "judge_fallback"}
     updates = {k: v for k, v in body.items() if k in allowed}
+    if "suite_weights" in updates:
+        # v0.181.295: every suite's weight has a control now; a weight is a number >= 0
+        sw = updates["suite_weights"]
+        if not isinstance(sw, dict) or any(
+                isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0
+                for v in sw.values()):
+            return JSONResponse({"error": "suite_weights must be {suite: weight} with weights "
+                                          "of 0 or more"}, status_code=400)
     try:
         BenchConfig(**{**svc.config_store.config.bench.model_dump(), **updates})
 
@@ -4207,12 +4659,14 @@ async def devlog(request: Request, after: int = 0, level: str = "",
     """App logs from the in-memory ring buffer (Dev-Log view). `after` enables
     incremental live-tail; `level` is a minimum severity; `q` is free text.
     `max_id` is the buffer's current head so a filtered poll still advances."""
-    buf = getattr(_svc(request), "logbuffer", None)
+    svc = _svc(request)
+    saved = svc.config_store.config.logging.level      # v0.181.295: the setting itself
+    buf = getattr(svc, "logbuffer", None)
     if buf is None:
-        return {"records": [], "max_id": 0}
+        return {"records": [], "max_id": 0, "log_level": saved}
     recs = buf.snapshot(after=after, level=level or None, q=q or None,
                         limit=min(limit, 1000))
-    return {"records": recs, "max_id": buf.max_id()}
+    return {"records": recs, "max_id": buf.max_id(), "log_level": saved}
 
 
 @router.post("/admin/api/devlog/clear")
@@ -4652,7 +5106,7 @@ async def set_recall(request: Request):
     svc = _svc(request)
     body = await request.json()
     allowed = {"enabled", "tiers", "top_k", "min_similarity", "relative_floor",
-               "max_chars", "max_entries", "rebuild_hours"}
+               "max_chars", "max_entries", "rebuild_hours", "hybrid"}
     updates = {k: v for k, v in body.items() if k in allowed}
     try:
         RecallConfig(**{**svc.config_store.config.recall.model_dump(), **updates})
@@ -4920,7 +5374,10 @@ async def host_diag(request: Request, backend: str):
 @router.get("/admin/api/openrouter/catalog")
 async def openrouter_catalog(request: Request):
     from .. import openrouter
-    return openrouter.catalog(_svc(request))
+    svc = _svc(request)
+    out = openrouter.catalog(svc)
+    out["poll_hours"] = svc.config_store.config.registry.openrouter_poll_hours   # v0.181.295
+    return out
 
 
 @router.post("/admin/api/openrouter/refresh")

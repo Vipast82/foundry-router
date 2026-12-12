@@ -221,8 +221,10 @@ def create_app(mgr: Manager, token: str, cfg_path: Optional[Path] = None,
 
     @app.get("/api/settings")
     def get_settings():
+        # defaults: the page shows each control's default beside it (v0.181.295)
         return {"settings": mgr.cfg, "path": str(cfg_path or config.config_path()),
-                "problems": config.validate(mgr.cfg), "rev": _rev()}
+                "problems": config.validate(mgr.cfg), "rev": _rev(),
+                "defaults": config.DEFAULTS}
 
     @app.put("/api/settings")
     async def put_settings(request: Request):
@@ -236,18 +238,30 @@ def create_app(mgr: Manager, token: str, cfg_path: Optional[Path] = None,
             return JSONResponse({"error": "the settings changed since this page was opened; "
                                           "reload the page and save again",
                                  "stale": True}, status_code=409)
-        config.migrate(incoming)                   # an old page may still send a retired table
+        if isinstance(incoming, dict):
+            config.migrate(incoming)               # an old page may still send a retired table
         return await run_in_threadpool(_save_settings, incoming)
 
     def _save_settings(incoming: dict):
-        new = config._merge(mgr.cfg, incoming)
-        problems = config.validate(new)
+        if not isinstance(incoming, dict):
+            return JSONResponse({"error": "settings must be a table (a JSON object)"},
+                                status_code=400)
+        # types and ranges of what was sent first (a bad value is named, nothing is saved),
+        # then the merged result as a whole
+        problems = config.check_input(incoming)
+        new = config.merge_settings(mgr.cfg, incoming) if not problems else None
+        problems = problems or config.validate(new)
         if problems:
             return JSONResponse({"error": "; ".join(problems), "problems": problems},
                                 status_code=400)
+        relay_was = (mgr.cfg.get("client") or {}).get("relay_enabled", True) is not False
         with lock:
             config.save(new, cfg_path)
             mgr.reload(new)
+            # the router relay follows client.relay_enabled at once: off stops it, on (after
+            # off) starts it when the client's run loop is there to own it
+            from . import relay as _relay
+            _relay.follow_setting(mgr, new, was_on=relay_was)
             for n in COMPONENTS:                      # newly enabled components start
                 if new["components"][n]["enabled"] and not mgr.procs[n].want:
                     mgr.procs[n].want = True
