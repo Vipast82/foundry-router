@@ -5690,7 +5690,7 @@ function installHtml(r, os) {
 }
 function showInstallCode(title, r, os) { bindCopy(openModal(title, installHtml(r, os))); }
 
-function fleetRow(r) {
+function fleetRow(r, imageNeed) {
   const ws = r.kind === "workstation";
   const role = ws ? (r.active_for.length ? `<span class="pill ok" title="Runs these projects' sprints: the coordinator, the main checkout, and the only machine that publishes">junction</span>`
                                          : r.standby_for.length ? `<span class="pill warn" title="Waits on standby: another workstation runs the sprints">standby</span>` : `<span class="pill">workstation</span>`)
@@ -5700,18 +5700,44 @@ function fleetRow(r) {
                    : r.projects.map(esc).join(", ");
   const sys = [r.os ? (r.os === "windows" ? "Windows" : r.os === "linux" ? "Linux" : esc(r.os)) : '<span class="hint">system not reported</span>',
                r.studio ? `<div class="hint">Studio: ${esc(r.studio === "container" ? "in the slot container" : r.studio === "native" ? "Roblox's own" : r.studio)}</div>` : ""].join("");
-  const ver = r.version ? `<span class="pill ${r.version_ok === false ? "warn" : "ok"}" title="${esc(r.version_from)}">v${esc(r.version)}</span>` : '<span class="hint">not reported</span>';
+  // a workstation shows its Foundry Client and its coordinator apart (B6); a slot its Foundry and
+  // the image its container runs (B4, the org.foundry.release label)
+  const vpill = (v, ok, title, label) => `<span class="pill ${ok === false ? "warn" : "ok"}" title="${esc(title)}">${esc(label)}v${esc(v)}</span>`;
+  let ver;
+  if (ws && r.client_version && r.coordinator_version) {
+    const differ = r.client_version !== r.coordinator_version;
+    ver = vpill(r.client_version, r.version_ok, "Foundry Client heartbeat", "client ")
+      + `<div>${vpill(r.coordinator_version, r.coordinator_version_ok, "coordinator heartbeat", "coordinator ")}</div>`
+      + (differ ? `<div><span class="pill bad" title="The Foundry Client and its coordinator should run the same release">not the same release</span></div>` : "");
+  } else {
+    ver = r.version ? vpill(r.version, r.version_ok, r.version_from, ws ? "" : "Foundry ") : '<span class="hint">not reported</span>';
+  }
+  // the installed Foundry Client app itself (heartbeat manager_version): it can be older than
+  // the release it runs (Update now moves the release, not the app)
+  if (ws && r.client_app_version) {
+    ver += `<div>${vpill(r.client_app_version, r.client_app_ok, r.client_app_ok === false ? "the installed Foundry Client app is older than this router: install the new package" : "the installed Foundry Client app", "app ")}</div>`;
+  }
+  if (!ws && r.image != null) {
+    const it = r.image ? `image v${r.image}` : "image: no release label";
+    ver += `<div><span class="pill ${r.image_ok === false ? "warn" : "ok"}" title="${esc((r.image_created ? "built " + r.image_created.slice(0, 10) + " · " : "") + (imageNeed ? "the slot image needs v" + imageNeed + " or newer (the last release that changed it)" : ""))}">${esc(it)}</span></div>`
+      + (r.image_pending ? `<div class="hint">${esc(r.image_pending)} built, switches at the next idle</div>` : "");
+  }
   const ln = r.lanes;
   const lanes = ln ? [fleetTick(ln.keys, "lane keys", "Step 1: the slot's own model keys for its Kilo and OpenCode (Lanes button)"),
                       fleetTick(ln.setting, "lanes setting", `Step 2: slots.${r.slot}.lanes on in the project's automation settings`),
                       fleetTick(ln.agent, "agent answers", "Step 3: the coordinator's tunnel to the slot's lane agent is up (? = no coordinator reported a tunnel)")].join(" ")
                    + `<div class="hint">remote lanes ${ln.remote_lanes ? "on" : "off"} for ${esc(r.projects[0] || "its project")}</div>`
                  : '<span class="hint">—</span>';
-  const run = (r.running || []).map(x => `<div><span class="mono">${esc(x.track === "main" ? "main checkout" : x.track)}</span>${x.sprint ? ` · <span class="mono">${esc(x.sprint)}</span>` : ""} <span class="hint">${esc(x.project)}${x.studio_only ? ", Studio only" : x.lane ? ", lane" : ""}</span></div>`).join("") || '<span class="hint">nothing</span>';
+  // B5: each track's state; failed tracks are not "running": they go on a red "needs attention" line
+  const runLine = x => `<div><span class="mono">${esc(x.track === "main" ? "main checkout" : x.track)}</span>${x.sprint ? ` · <span class="mono">${esc(x.sprint)}</span>` : ""} <span class="hint">${esc(x.project)}${x.studio_only ? ", Studio only" : x.lane ? ", lane" : ""}</span>${x.state && x.state !== "running" ? ` <span class="pill ${x.state === "failed" ? "bad" : ""}">${esc(x.state)}</span>` : ""}</div>`;
+  const live = (r.running || []).filter(x => x.state !== "failed"), failed = (r.running || []).filter(x => x.state === "failed");
+  const run = (live.map(runLine).join("") || (failed.length ? "" : '<span class="hint">nothing</span>'))
+    + (failed.length ? `<details class="fl-attn"><summary><span class="pill bad">needs attention: ${failed.length} failed</span></summary>${failed.map(runLine).join("")}<div class="hint">Automation → Tracks: retry, bring home or close each.</div></details>` : "");
+  const pull = r.secrets_pull && r.secrets_pull.outcome === "locked" ? ` <span class="pill bad" title="The last secrets pull was refused: the router's secret store was locked (Access → Secrets)">secrets locked</span>` : "";
   return `<tr><td class="nw"><b>${esc(r.name)}</b> ${role}<div class="hint">${esc(r.host || r.enrolled_hostname || "")}${r.note ? " · " + esc(r.note) : ""}</div></td>
     <td>${projs || '<span class="hint">none</span>'}</td>
     <td class="nw">${sys}</td>
-    <td class="nw">${r.state ? `<span class="pill ${/connected|reporting|checked in/.test(r.state) ? "ok" : /revoked|not reporting/.test(r.state) ? "bad" : "warn"}">${esc(r.state)}</span>` : ""}
+    <td class="nw">${r.state ? `<span class="pill ${/connected|reporting|checked in/.test(r.state) ? "ok" : /revoked|not reporting/.test(r.state) ? "bad" : "warn"}">${esc(r.state)}</span>` : ""}${pull}
       <div class="hint">${r.enrolled_ts ? "enrolled " + esc(_tsText(r.enrolled_ts)) + "<br>" : ""}last heard ${esc(fleetAgo(r.last_seen))}</div></td>
     <td class="nw">${ver}</td>
     <td class="nw">${r.disk_pct != null ? `<span class="pill ${r.disk_pct >= 90 ? "bad" : r.disk_pct >= 85 ? "warn" : ""}">${esc(r.disk_pct)}%</span>` : '<span class="hint">—</span>'}</td>
@@ -5733,7 +5759,7 @@ async function tabFleet() {
     ${warns.length ? `<div class="card"><h3>Things that do not fit together (${warns.length})</h3><ul style="margin:4px 0 0;padding-left:18px">${warns.map(w => `<li>${esc(w.text)}${w.machine && rows.some(r => r.name === w.machine && r.kind === "slot" && r.source === "machines") && /lane/.test(w.kind) ? ` <button class="act" data-fl-lanes="${esc(w.machine)}">Lanes…</button>` : ""}</li>`).join("")}</ul></div>`
                    : `<div class="card"><span class="pill ok">all consistent</span> <span class="hint">No setting contradicts another one.</span></div>`}
     <div class="card"><h3>Machines (${rows.length})</h3>
-      ${rows.length ? `<div class="tscroll"><table><tr><th>machine</th><th>projects</th><th>system</th><th>enrolled · last heard</th><th>Foundry</th><th>disk</th><th title="A slot holds lanes when all three are ✓ and the project's remote_lanes is on">lanes</th><th>tunnel</th><th>running there</th><th></th></tr>${rows.map(fleetRow).join("")}</table></div>`
+      ${rows.length ? `<div class="tscroll"><table><tr><th>machine</th><th>projects</th><th>system</th><th>enrolled · last heard</th><th>Foundry</th><th>disk</th><th title="A slot holds lanes when all three are ✓ and the project's remote_lanes is on">lanes</th><th>tunnel</th><th>running there</th><th></th></tr>${rows.map(r => fleetRow(r, d.slot_image_release || "")).join("")}</table></div>`
                     : `<p class="hint">No machine yet. Access → Machines adds slots and workstations; a workstation also shows up here when its coordinator checks in.</p>`}</div>
     <div class="card"><h3>Projects</h3>
       ${(d.projects || []).length ? `<div class="tscroll"><table><tr><th>project</th><th>coding client</th><th>junction</th><th>remote lanes</th><th>slots</th><th>coordinator report</th></tr>${d.projects.map(p => `<tr>

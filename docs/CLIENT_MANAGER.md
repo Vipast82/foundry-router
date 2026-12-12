@@ -24,6 +24,8 @@ They become one cross-platform app that anyone can install. Victor chose (2026-1
 | `static/client.html` | The settings and status page: one card per component (state, uptime, port, last error, controls), settings forms, a log viewer, and links to the Foundry control center and Automation page. |
 | `tray.py` | A tray icon (pystray) coloured green, amber or red for the stack's health. The menu opens settings, shows each component's state, restarts the Kilo server at a safe point, restarts everything, opens the control center and logs, and quits. On Linux it uses AppIndicator, and falls back to headless when no tray is available. |
 | `autostart.py` | Start at logon. Windows uses a Startup-folder shortcut; Linux uses an XDG autostart `.desktop` file. A `systemd --user` unit covers headless use. |
+| `setup_api.py` | The Setup wizard and Components tab behind the page (v0.181.300): enrolment with a one-time code, the component list, install / repair / remove jobs with JSON progress events, the setup job (release clone, venv, game, profile, stack start) and the doctor. |
+| `provision/` | `foundry-client provision`: detect / plan / install / verify / uninstall of the workstation's tools from `install/components.toml` (the standard library and `foundry_platform` only), the elevated helper for machine-wide steps (Windows UAC once; Linux pkexec or the exact sudo line). |
 | `__main__.py` | Entry point `foundry-client`: `run` (manager, API and tray), `run --headless`, `status`, `restart <component>`, `install-autostart` / `remove-autostart`. The same executable also runs `coordinator ...` and `supervisor ...`, so the bundle needs no separate Python. |
 
 ## Components
@@ -127,7 +129,9 @@ holds. One update:
    `client.update_gap_max_minutes` (default 60) caps the wait. After that the pauses are
    released and the update fails; an automatic one tries again at the next check.
 3. **Installs:** an online backup of `coordinator.sqlite`, then
-   `git checkout --detach <tag>`.
+   `git checkout --detach <tag>`. When the release changed `pyproject.toml` or
+   `requirements.txt`, it also runs `pip install -e <checkout>[client]` in the venv. A rollback
+   installs the old release's requirements again.
 4. **Restarts the coordinator** and waits for a heartbeat from the new process naming the
    new release.
 5. **Resumes** its own pauses (a pause someone else set is never cleared), and restarts the
@@ -168,12 +172,32 @@ mount path.
 ## Packaging (phase 2)
 
 - **Windows:** PyInstaller one-dir build, then an Inno Setup installer `FoundryClientSetup-<ver>.exe`.
-  It adds a Start menu entry, an optional start-at-logon, and an uninstaller. On first run the
-  wizard opens the settings page.
-- **Linux:** PyInstaller one-dir build, then `appimagetool` to build `FoundryClient-<ver>-x86_64.AppImage`.
-  It ships a `.desktop` file and an icon.
-- **CI:** a GitHub Actions workflow builds both on a `v*` tag (windows-latest and ubuntu-22.04)
-  and attaches them to the release.
+  It adds a Start menu entry, an optional start-at-logon, and an uninstaller. Its last page
+  starts the client with the **Setup wizard** (`FoundryClient run --setup`).
+- **Linux:** PyInstaller one-dir build, then `appimagetool` (release 1.9.1, checked against its
+  published SHA-256) to build `FoundryClient-<ver>-x86_64.AppImage`. It ships a `.desktop` file
+  and an icon; its first run opens the Setup wizard.
+- The bundle carries `install/components.toml` and `install/pins.env` (the provisioner's list).
+- **CI:** a GitHub Actions workflow builds both on a `v*` tag (windows-latest and ubuntu-22.04),
+  smoke-runs `foundry-client provision --check-pins` and `provision --plan --dry-run` on each
+  bundle, and attaches them to the release with `SHA256SUMS` (the self-replacing installers'
+  checksums: `install/workstation.sh`, `install/workstation.ps1`, `install/pins.env`,
+  `install/components.toml`, `contrib/studio-slot/proxmox/setup-host.sh`).
+
+### An installed client is a manager (B1, v0.181.300)
+
+A PyInstaller build cannot run a newer release's code from its own bundle. So whenever the
+release checkout (`workspace.deploy`) has a Python environment, the coordinator, the upgrade
+supervisor and the kilo.jsonc generator run **that checkout's** code from it
+(`<venv>/python -m foundry_client ...`, working folder = the checkout), and **Update now** moves
+them. The venv is `workspace.venv` (Settings → Workspace), else `<root>/venv` beside the checkout
+(the workstation layout), else the checkout's own `.venv` / `venv`. Without one, Update now
+refuses and says to run Setup (or the workstation installer) once. Heartbeats report the
+checkout's version (`client_version`, what Fleet compares) and the tray app's own as
+`manager_version`; the router keeps both. A source install (`pip install -e`) runs its own
+Python as before. On Linux, PyInstaller's `LD_LIBRARY_PATH` (the bundle's libraries) is not
+passed on: the venv's Python, Kilo, OpenCode, git and npm get the original back
+(`LD_LIBRARY_PATH_ORIG`).
 
 ## Using it
 
@@ -187,7 +211,16 @@ mount path.
 
 ### First run
 
-The first run starts nothing and opens the settings page.
+The first run starts nothing and opens the **Setup** tab: the workstation's GUI installer
+(router + one-time code, components, live progress, doctor; docs/INSTALL_WORKSTATION.md). The
+**Components** tab installs, repairs or removes one tool at a time later. Setup's routes are
+`/api/setup*` and `/api/provision/*` (`foundry_client/setup_api.py`, the client token like every
+`/api` route); the tools come from `foundry_client/provision/` (`foundry-client provision`).
+Remove takes away only what Foundry installed (its install record), and **Remove anyway** is
+there for a tool that was on the PC before. `setup/enrolment.json` keeps no key, no deploy key and
+no Studio slot code: only the slot's name.
+
+By hand instead of Setup:
 
 1. Set the Foundry router URL, the game folder, the coordinator profiles folder and, optionally,
    the release checkout for the upgrade supervisor.

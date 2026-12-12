@@ -61,7 +61,7 @@ It asks the following; Enter accepts the default shown:
 | gateway | read from the host |
 | bridge | `vmbr0` |
 | storage | the first one that holds containers |
-| disk | 80 GB |
+| disk | 160 GB (80 GB until v0.181.300: those slots filled to 90%+ within a month) |
 | memory | 16 GB |
 | cores | 6 |
 | Intel iGPU passthrough | no |
@@ -87,10 +87,33 @@ It asks for the code (and the router address, without `--router`).
 2. Trades the code for this slot's key (saved to `/srv/studio-slot/slot-key/slot-key.txt`, mode
    600, never shown) and its settings.
 3. Authorizes your workstation's ssh key.
-4. Downloads Foundry at the router's version and makes the mirrors Foundry pushes to.
-5. Writes `/srv/studio-slot/slot.env` (place, router, CPUs, memory), then builds and starts the
-   container. This takes **20-40 min the first time**: `tail -f /srv/studio-slot/build.log`.
+4. Downloads Foundry at the router's version and makes the mirrors Foundry pushes to. It also
+   makes the image's own checkout of that release, `/srv/studio-slot/image-src` (since
+   v0.181.300; the coordinator never moves it).
+5. Checks the disk (a new slot needs 40 GB free, a repair 5 GB; `--min-free-gb <n>` changes it, 0
+   skips it), writes `/srv/studio-slot/slot.env` (place, router, CPUs, memory, the image tag),
+   installs `foundry-slot` and its switch timer, then builds `foundry/studio-slot:v<release>` and
+   starts the container. This takes **20-40 min the first time**:
+   `tail -f /srv/studio-slot/build.log`.
 6. Waits until the container has pulled its secrets, then switches the slot on in the router.
+
+Before it asks for the code, the installer fetches the router's own copy of itself and runs that
+one, checked first against the release's `SHA256SUMS` (a mismatch stops it before anything
+changes; `FOUNDRY_SETUP_SHA256=<hex>` pins a hash by hand). Every release from v0.181.300 on
+publishes `SHA256SUMS`, so for those a sum that cannot be read (network, rate limit, the few
+minutes after a tag before the release files are up) **stops** the installer too;
+`FOUNDRY_ALLOW_UNVERIFIED=1` runs it anyway with a loud warning. A router on an older release has
+no `SHA256SUMS`: the installer says so and runs on GitHub's TLS alone, as before. The slot installer
+reads no other downloaded file (the image's tool versions come from the release's git checkout).
+`FOUNDRY_REPO=<git url>` takes Foundry and the image from a fork or a local mirror, and then the
+installer runs as it is, without fetching itself. It is kept in `slot.env`, so later repairs,
+`foundry-slot update` and the switch timer use the same fork or mirror.
+
+A repair installs only packages that are **missing** (`apt-get install --no-upgrade`): it never
+upgrades Docker, whose restart would restart every container on the host and kill a gate.
+`setup-host.sh --upgrade-docker` upgrades Docker on its own, only when every slot on the host is
+idle (`foundry-slot idle`), holding each slot's lock until Docker answers again; otherwise it
+stops and changes nothing.
 
 **3. Sign Studio in once.** Open the slot's desktop from any PC on your LAN:
 
@@ -139,11 +162,89 @@ The slot is ready. On the first gate, Foundry:
 | let Studio draw on the host's GPU | Proxmox → the LXC → Resources → Add → **Device Passthrough** `/dev/dri/renderD128`, mode `0666`, then restart the LXC and reinstall (New code). Machines shows "GPU in use". slot-1 on an Intel UHD 630: ~145% CPU instead of ~1300%. **Settings → Use the GPU** off = software drawing |
 | limit its CPU | Access → Machines → **Settings** → CPU limit. With no GPU, Studio redraws in software on every core it gets, even when idle. The default (0) is automatic: **all cores but 2** while the GPU draws Studio (Studio needs ~1.5 cores then, and Blender on the slot gets the rest), otherwise a third of the host's cores; at least 4. It applies within 5 minutes; the renderer's threads follow at the next container start |
 | a smaller desktop (less drawing) | Access → Machines → **Settings** → desktop size, e.g. `1920x1080`, then reinstall. Gate screenshots get that size |
-| repair, upgrade or apply changed settings | run `setup-host.sh` again in the slot and press Enter at the code question (or `--repair`): **no code needed**. It reads the slot's settings again with its own key (`GET /v1/foundry/secrets/enrollment`), keeps the key, and leaves the Foundry checkout alone while the slot runs (the coordinator moves it before each gate) |
+| repair, upgrade or apply changed settings | run `setup-host.sh` again in the slot and press Enter at the code question (or `--repair`): **no code needed**. It reads the slot's settings again with its own key (`GET /v1/foundry/secrets/enrollment`), keeps the key, and leaves the Foundry checkout alone while the slot runs (the coordinator moves it before each gate). Since v0.181.300 it builds the image from `image-src` at the router's release and recreates the container **only while the slot is idle**; a busy slot keeps running and switches at its next idle |
+| see which image a slot runs | Fleet: "image v<release>" next to "Foundry v<release>" on the slot's row (a warning when it is older than the last release that changed the image, or has no release label). On the slot: `foundry-slot status` |
+| update the image only | on the slot, `foundry-slot update` (as `studio` or root: no code, no apt), or `setup-host.sh --update`; from the workstation `python -m foundry_coordinator slot-keep <project> image --yes [--slot <id>]`. See **Updating a slot** below |
+| uninstall a slot from its host | `setup-host.sh --uninstall` with both choices, see **Uninstalling a slot** below |
 | reinstall with a fresh key | **New code**, then run `setup-host.sh` again with it (`--reenrol` asks for one on an enrolled slot); a running slot container is restarted with the new key |
 | revoke a slot (stolen, retired) | **Revoke**: its key stops working now, and the slot deletes its secret files at its next pull |
 | remove a slot | **Delete**: removes its key and its settings; the LXC itself is untouched (`pct destroy <id>` on Proxmox) |
 | check from the slot | `docker exec studio-slot slot-secrets --status`, `docker logs studio-slot` |
+
+## Updating a slot (v0.181.300)
+
+A slot has two things that need to follow a release:
+
+- **Its Foundry code** (`/srv/studio-slot/foundry`, mounted read-only in the container). The
+  coordinator sends the workstation's deployed Foundry before every gate. Since v0.181.300 its slot
+  upkeep also sends it to an **idle** slot whose Foundry is older than the coordinator's, at most
+  once an hour (events `slot_foundry_updated` / `slot_foundry_update_failed`). Never while a track
+  or a lock holds the slot; the slot host also checks that no gate, Blender job or Studio MCP runs
+  before its checkout moves. Nothing to do by hand. `slot-keep <project> foundry` sends it now.
+- **Its image** (Studio, Wine, Vinegar, Rojo, the Studio MCP, Blender, Kilo, OpenCode, the slot
+  scripts). It changes only when a release changes `contrib/studio-slot/`. Fleet warns when a slot's
+  image is older than the last such release, or has no release label (every image built before
+  v0.181.300). To update it:
+
+      foundry-slot update                 # on the slot, as studio or root
+      setup-host.sh --repair              # once, on a slot installed before v0.181.300 (it installs foundry-slot)
+
+  `foundry-slot update` fetches the router's release into `/srv/studio-slot/image-src`, builds
+  `foundry/studio-slot:v<release>` (only the changed layers: minutes; 20-40 min when nothing is
+  cached) and labels it `org.foundry.release=<release>`. Then:
+  - **idle slot**: the container is recreated on the new image (Studio restarts and stays signed
+    in);
+  - **busy slot**: "will switch at the next idle". `foundry-slot-switch.timer` checks every 10
+    minutes and switches as soon as it is idle. `foundry-slot status` shows what waits.
+
+  Options: `--version X.Y.Z` (default: the router's), `--no-switch`, `--switch-now` (restarts
+  Studio even while busy: a gate in progress fails), `--rebuild`, `--min-free-gb <n>` (default 5),
+  `--slot <id>` on a host with several slots. Exit code 3 = built, waiting for the next idle.
+  The old image is kept until the new one runs; after the switch, images older than the previous
+  release are removed.
+
+**Busy** means any of:
+
+- a live gate marker, one per gate run (`slot-busy.gate.<task>-<pid>-<n>`): the coordinator writes
+  it on the slot host from before the AU push to the end of the gate, renews it every 15 minutes,
+  and removes only its own when the gate ends (lanes can run several gates on one slot). One left
+  by a killed coordinator runs out an hour after its last renewal;
+- a live coordinator lease (`slot-busy.lease.<machine>-<project>`), renewed every 10 minutes while
+  a track or a lock holds the slot. Each coordinator removes only its own lease: a second project
+  on the slot, or a standby junction's coordinator, that sees the slot free never removes
+  another's;
+- a gate, `slot-checkout`, Blender or Studio MCP process in the container. A Kilo server whose
+  Studio MCP points at the slot keeps it busy for as long as that MCP runs;
+- a docker that cannot say: an error from `docker inspect` or `docker exec` counts as busy, never
+  idle.
+
+Markers and leases are cleared only by age (10 minutes after they ran out), by `foundry-slot`.
+The last busy check and `docker compose up` run under the slot lock (`$ROOT/.slot.lock`, flock);
+a gate writes its marker, and the idle Foundry push checks and moves the checkout, under the same
+lock, so no gate can start between the check and the switch (a gate that arrives during a switch
+waits for it, up to 5 minutes). One `foundry-slot update` or switch runs at a time per slot
+(`$ROOT/.update.lock`): the timer waits for the next round, a second manual update is refused.
+
+**The order for a new release:** the router first, then the workstation (deploy, then restart the
+Foundry Client: Update now does both; Fleet shows the same release for its client and its
+coordinator), then the slots (Foundry follows by itself; the image only when Fleet warns).
+
+## Uninstalling a slot
+
+    setup-host.sh --uninstall --keep-state|--delete-state --keep-game|--delete-game [--slot <id>] [--yes]
+
+Both choices are required; it never runs without them, and it asks you to type the slot id unless
+`--yes`.
+
+| | keep | delete |
+|---|---|---|
+| state: `slot.env`, the slot key, the Foundry checkouts (`foundry`, `foundry.git`, `image-src`), the Studio sign-in volume (`proxmox_studio-home`, or `studio-<slot>_studio-home` for a further slot on the host), the lane store, the images | kept: `setup-host.sh --repair` reinstalls with the same key | removed |
+| game: the bare game mirror `<game>.git` (the biggest part, ~36 GB) | kept | removed |
+
+Always: the container stops and is removed, and the slot's key and switch timers go. With no other
+slot left on the host, the workstations' keys block in `/home/studio/.ssh/authorized_keys` (keys you
+added by hand stay), `foundry-slot-keys` and `foundry-slot` go too. Docker, git and the `studio` user
+stay. **The router is not told**: Revoke or Delete the slot on Access → Machines.
 
 ## Lanes on a slot (Distributed Foundry, being built: phase b)
 
@@ -197,7 +298,9 @@ Settings → Studio slots.
 ## Another game on a slot
 
 A slot of a project other than AnimalUprising keeps that game's mirror as
-`/srv/studio-slot/<project>.git` (the container's checkout: `~/work/<project>`). AnimalUprising
+`/srv/studio-slot/<project>.git` (the container's checkout: `~/work/<project>`). Since v0.181.300
+the installer takes the mirror's name from the slot's own settings on the router (`au_push_url`,
+written when the slot is added), and the project rule only for settings older than that. AnimalUprising
 keeps `AnimalUprising.git`, so the current slots change nothing. The AU LIVE place stays on Rojo's
 never-sync list by default (the compose file's `ROJO_NEVER_PLACE_IDS` default); another game sets
 its own never-sync places on Access → Machines.
@@ -250,7 +353,12 @@ Linux lane pilot has passed; it has not run on a real slot yet).
 | "the router refused the code: …expired / already used" | Access → Machines → **New code** |
 | "cannot reach the router" | from the slot, try `curl http://<router>:11435/health`; check the IP, gateway and DNS |
 | "Docker does not start" | the LXC needs `features: nesting=1,keyctl=1` (create-slot-lxc.sh sets it) |
-| build fails | `/srv/studio-slot/build.log`; re-run the installer after fixing (no code needed: press Enter) |
+| build fails | `/srv/studio-slot/build.log`; re-run the installer after fixing (no code needed: press Enter), or `foundry-slot update` |
+| "only N GB free on ...'s disk" | free space (`slot-keep <project> save-dirty`, then `sparse --yes` and `repack --yes` from the workstation), give the LXC a bigger disk (Proxmox → the LXC → Resources → Root Disk → Resize), or `--min-free-gb <n>` |
+| "will switch at the next idle" never happens | `foundry-slot status` says what keeps it busy; a Kilo server with its Studio MCP on the slot holds it: stop that session, or `foundry-slot update --switch-now` when no gate runs |
+| "publishes no SHA-256" warning | the router's release is older than v0.181.300 and has no `SHA256SUMS`: nothing to fix (the copy came over GitHub's TLS); pin one with `FOUNDRY_SETUP_SHA256=<hex>` if you have it |
+| "cannot read v... SHA256SUMS" (stopped) | a release from v0.181.300 on whose `SHA256SUMS` could not be read: try again in a few minutes (the release files appear a few minutes after the tag), pin the hash with `FOUNDRY_SETUP_SHA256=<hex>`, or run unverified with `FOUNDRY_ALLOW_UNVERIFIED=1` |
+| a newer Docker is wanted | `setup-host.sh --upgrade-docker`: only when every slot on the host is idle (a repair never upgrades Docker) |
 | "the router refused this slot's key" on a repair | the slot was revoked or deleted: **New code**, then run the installer with it |
 | "no workstation ssh key" / "Permission denied (publickey)" | start the coordinator on your main PC (it registers its key), then wait up to 5 minutes or run `foundry-slot-keys` on the slot host |
 | "Host key verification failed" | the slot's host key changed without it reporting the new one: run `foundry-slot-keys` on the slot host (or reinstall with a new code) |

@@ -13,7 +13,22 @@ What a watch session did by hand around the Studio slots, done by the coordinato
                          names the slot, the percent and what is free.
   version                Each slot's Foundry version and commit are read with the disk;
       (item 19)          the status board shows them, and says when a slot runs another
-                         version than this coordinator.
+                         version than this coordinator. v0.181.300 (B3): an IDLE slot whose
+                         Foundry is older than this coordinator's gets the deployed Foundry
+                         (slots.push_foundry, the gate's own push), at most once an hour; the
+                         slot host checks again that nothing runs there before its checkout
+                         moves. Never while a track or a lock holds the slot.
+  image                  v0.181.300 (B4): the running container's image release (its
+                         org.foundry.release label), when it was built, and a built image
+                         waiting for the next idle; the heartbeat carries them to Fleet.
+  lease                  v0.181.300: while a track or a lock holds a remote slot, the host
+                         gets $ROOT/slot-busy.lease.<this coordinator and project> (renewed
+                         each round, removed when idle), so the host's own image switch
+                         (foundry-slot) never restarts Studio under the coordinator. Each
+                         coordinator removes only its own lease (a standby junction or a
+                         second project that sees the slot free never touches another's);
+                         each gate run marks the host itself (slots.GateMark), and stale
+                         markers only run out by age.
 
 None of it runs on the tick thread: a slot behind ssh can take 15 s to refuse and a push an
 hour. `tick` starts one worker thread per slot at a time, which only runs commands and keeps
@@ -47,6 +62,7 @@ CHECK_EVERY_S = 600.0
 ALERT_AGAIN_S = 24 * 3600.0
 KEEP_REF = "refs/heads/slot/_keep"
 CMD_TIMEOUT_S = 60.0
+FOUNDRY_RETRY_S = 3600.0    # an idle Foundry push that failed is tried again after an hour
 _NO_WINDOW = _plat.NO_WINDOW
 
 
@@ -113,16 +129,108 @@ def read_foundry(slot: dict) -> dict:
                   f"sed -n 's/^__version__ *= *//p' {d}/foundry_coordinator/__init__.py")
         rc, out = _run(SL.exec_argv(slot, ["sh", "-c", script]))
     if rc != 0:
-        return {"error": (out or "no output").strip()[-200:]}
-    version = head = ""
-    for line in out.splitlines():
-        line = line.strip().strip("\"'")
-        if re.fullmatch(r"\d+\.\d+\.\d+", line):
-            version = line
-        elif re.fullmatch(r"[0-9a-f]{7,40}", line):
-            head = line
-    return {"version": version, "head": head} if version or head else {
-        "error": "no version found: " + out.strip()[-120:]}
+        got: dict = {"error": (out or "no output").strip()[-200:]}
+    else:
+        version = head = ""
+        for line in out.splitlines():
+            line = line.strip().strip("\"'")
+            if re.fullmatch(r"\d+\.\d+\.\d+", line):
+                version = line
+            elif re.fullmatch(r"[0-9a-f]{7,40}", line):
+                head = line
+        got = {"version": version, "head": head} if version or head else {
+            "error": "no version found: " + out.strip()[-120:]}
+    got.update(read_image(slot))
+    return got
+
+
+IMAGE = "foundry/studio-slot"
+LABEL = "org.foundry.release"
+
+
+def parse_image(text: str) -> dict:
+    """foundry-slot's KEY=value lines -> {"image", "image_created", "image_pending"}; {} when no
+    image was read. "image" is the release label ('' = an image without one: built before
+    v0.181.300); "image_pending" the tag of a built image the container does not run yet."""
+    vals: dict = {}
+    for line in (text or "").splitlines():
+        k, sep, v = line.strip().partition("=")
+        if sep and k in ("IMAGE_ID", "IMAGE_RELEASE", "IMAGE_CREATED", "IMAGE_PENDING"):
+            vals[k] = v.strip()
+    if not vals.get("IMAGE_ID"):
+        return {}
+    rel = vals.get("IMAGE_RELEASE", "")
+    rel = rel.lstrip("vV") if re.fullmatch(r"[vV]?\d+\.\d+\.\d+", rel) else ""
+    out = {"image": rel, "image_created": vals.get("IMAGE_CREATED", "")[:19]}
+    if vals.get("IMAGE_PENDING"):
+        out["image_pending"] = vals["IMAGE_PENDING"][:40]
+    return out
+
+
+def image_script(slot: dict) -> str:
+    """The host shell text that prints the running image's id, release label and build time, and
+    a built image waiting for the next idle (SLOT_IMAGE_TAG in slot.env vs the running one)."""
+    c = shlex.quote(str(slot.get("container") or ""))
+    env = shlex.quote(SL.host_root(slot) + "/slot.env") if SL.host_root(slot) else "/dev/null"
+    return (f"i=$(docker inspect -f '{{{{.Image}}}}' {c} 2>/dev/null) || exit 0; echo IMAGE_ID=$i; "
+            f"echo IMAGE_RELEASE=$(docker image inspect -f '{{{{index .Config.Labels \"{LABEL}\"}}}}' $i 2>/dev/null); "
+            f"echo IMAGE_CREATED=$(docker image inspect -f '{{{{.Created}}}}' $i 2>/dev/null); "
+            f"t=$(sed -n 's/^SLOT_IMAGE_TAG=//p' {env} 2>/dev/null | tail -1); "
+            f"if [ -n \"$t\" ]; then w=$(docker image inspect -f '{{{{.Id}}}}' {IMAGE}:$t 2>/dev/null); "
+            f"if [ -n \"$w\" ] && [ \"$w\" != \"$i\" ]; then echo IMAGE_PENDING=$t; fi; fi")
+
+
+def read_image(slot: dict) -> dict:
+    """The image a slot's container runs (B4, v0.181.300), from its host: {"image",
+    "image_created", "image_pending"?}, {} when it cannot be read (a Windows slot has none)."""
+    if slot.get("os") == "windows" or not slot.get("container"):
+        return {}
+    if _remote(slot):
+        rc, out = _run(SL.host_argv(slot, ["sh", "-c", image_script(slot)]))
+    else:                       # a container on this PC: docker here, no shell needed
+        rc, out = _run(["docker", "inspect", "-f",
+                        "IMAGE_ID={{.Image}}\nIMAGE_RELEASE={{index .Config.Labels \"" + LABEL
+                        + "\"}}\nIMAGE_CREATED={{.Created}}", str(slot["container"])])
+    return parse_image(out) if rc == 0 else {}
+
+
+LEASE_S = 1500              # the lease outlives two upkeep rounds (every 10 minutes)
+
+
+def owner_id(project: str) -> str:
+    """Who writes a lease: this machine and the project ("ws-pc-game"), file-name safe."""
+    import socket
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", f"{socket.gethostname()}-{project}")[:80] or "coordinator"
+
+
+def lease(slot: dict, busy: bool, why: str = "", owner: str = "") -> bool:
+    """Tell the slot host whether this coordinator uses the slot
+    ($ROOT/slot-busy.lease.<owner>): renewed every round while a track or a lock holds it, so the
+    host's own image switch (foundry-slot) waits for it, and removed when it is idle. Only this
+    owner's file is ever removed: another coordinator's lease and every gate marker are left
+    alone (a gate removes its own; foundry-slot clears dead ones by age). True when written."""
+    root = SL.host_root(slot)
+    if not _remote(slot) or not root or slot.get("os") == "windows":
+        return False
+    owner = re.sub(r"[^A-Za-z0-9_.-]", "_", owner or "coordinator")[:80]
+    f = shlex.quote(f"{root}/slot-busy.lease.{owner}")
+    tmp = shlex.quote(f"{root}/.slot-busy.lease.{owner}.tmp")
+    if busy:
+        script = (f"printf 'until=%s\\nby=%s\\nowner=%s\\n' $(( $(date +%s) + {LEASE_S} )) "
+                  f"{shlex.quote(('coordinator: ' + why)[:120])} {shlex.quote(owner)} > {tmp} "
+                  f"&& mv -f {tmp} {f}")
+    else:
+        script = f"rm -f {f}"
+    rc, _ = _run(SL.host_argv(slot, ["sh", "-c", script]), timeout=30)
+    return rc == 0
+
+
+def _older(a: str, b: str) -> bool:
+    """Release a is older than release b (both X.Y.Z; anything else is not older)."""
+    try:
+        return tuple(int(x) for x in a.split(".")) < tuple(int(x) for x in b.split("."))
+    except (ValueError, AttributeError):
+        return False
 
 
 def keep_fresh(slot: dict, workspace: str, branch: str) -> dict:
@@ -177,8 +285,22 @@ def idle(c, P, sid: str) -> bool:
 def _work(slot: dict, jobs: dict, box: dict) -> None:
     """The worker thread: commands only, results into `box`."""
     try:
+        if "busy" in jobs:
+            box["lease"] = lease(slot, bool(jobs["busy"]), str(jobs.get("why") or ""),
+                                 str(jobs.get("owner") or ""))
         box["disk"] = read_disk(slot)
-        box["foundry"] = read_foundry(slot)
+        box["foundry"] = fnd = read_foundry(slot)
+        # B3 (v0.181.300): an idle slot whose Foundry is older than this coordinator's gets the
+        # deployed Foundry now, the way a gate would send it (slots.push_foundry); the host
+        # checks again that nothing runs there before it moves the checkout
+        mine = str(jobs.get("foundry_to") or "")
+        if mine and _older(str(fnd.get("version") or ""), mine):
+            ok, detail = SL.push_foundry(slot, guard=True)
+            box["foundry_push"] = {"ok": ok, "detail": detail, "from": fnd.get("version"),
+                                   "busy": detail.startswith("busy:")}
+            if ok:
+                box["foundry"] = {**fnd, **{k: v for k, v in read_foundry(slot).items()
+                                            if k in ("version", "head")}}
         if jobs.get("push"):
             box["push"] = keep_fresh(slot, jobs["workspace"], jobs["branch"])
     except Exception as e:                                       # noqa: BLE001
@@ -213,11 +335,21 @@ def tick(c, P, start=None) -> list:
             st["at"] = now
             jobs: dict = {}
             hours = _hours(P)
-            if hours > 0 and _remote(slot) and slot.get("au_push_url") and idle(c, P, sid):
+            free = idle(c, P, sid) if _remote(slot) else False
+            if hours > 0 and _remote(slot) and slot.get("au_push_url") and free:
                 last = float(c.store.meta(f"slot_fresh:{P.id}:{sid}") or 0)
                 if now - last >= hours * 3600:
                     jobs = {"push": True, "workspace": P.profile.workspace,
                             "branch": P.profile.branch}
+            if _remote(slot) and slot.get("os") != "windows":
+                # the host's lease: its image switch waits while the coordinator uses the slot
+                jobs["busy"] = not free
+                jobs["why"] = "" if free else f"{P.id} holds {sid} (a track or its lock)"
+                jobs["owner"] = owner_id(P.id)
+            if (free and slot.get("foundry_push_url") and slot.get("foundry_host_dir")
+                    and now - float(st.get("foundry_tried") or -1e18) >= FOUNDRY_RETRY_S):
+                from . import __version__ as mine
+                jobs["foundry_to"] = mine
             st["box"] = box = {}
             if start is not None:
                 start(_work, (slot, jobs, box))
@@ -237,6 +369,21 @@ def _collect(c, P, sid: str, st: dict, box: dict, now: float) -> list:
     pid = P.id
     disk, fnd, push = box.get("disk") or {}, box.get("foundry") or {}, box.get("push")
     st["disk"], st["foundry"], st["read_ts"] = disk, fnd, now
+    fp = box.get("foundry_push")
+    if fp is not None and not fp.get("busy"):
+        st["foundry_tried"] = now                 # at most one try an hour (FOUNDRY_RETRY_S)
+        if fp.get("ok"):
+            d = {"slot": sid, "from": fp.get("from") or "", "to": fnd.get("version") or "",
+                 "digest": True,
+                 "text": f"{sid}: its Foundry moved from v{fp.get('from')} to the deployed one "
+                         f"({fp.get('detail')}) while it was idle"}
+            c.store.event(pid, "", "slot_foundry_updated", detail=d)
+        else:
+            d = {"slot": sid, "error": str(fp.get("detail") or "")[:300], "digest": True,
+                 "text": f"{sid}: its Foundry (v{fp.get('from')}) could not be updated while "
+                         f"idle: {str(fp.get('detail') or '')[:200]}; the next gate sends it"}
+            c.store.event(pid, "", "slot_foundry_update_failed", detail=d)
+        out.append(d)
     if push is not None:
         if push.get("ok"):
             c.store.set_meta(f"slot_fresh:{pid}:{sid}", str(now))
@@ -285,6 +432,11 @@ def view(c, P) -> dict:
             row["foundry"] = fnd.get("version") or fnd.get("head")
             if fnd.get("version") and fnd["version"] != mine:
                 row["behind"] = f"runs v{fnd['version']}, this coordinator v{mine}"
+        if "image" in fnd:                    # read ('' = an image without a release label)
+            row["image"] = fnd["image"]
+            for k in ("image_created", "image_pending"):
+                if fnd.get(k):
+                    row[k] = fnd[k]
         try:
             last = float(c.store.meta(f"slot_fresh:{P.id}:{sid}") or 0)
         except Exception:                                        # noqa: BLE001
@@ -304,6 +456,10 @@ def words(row: dict) -> str:
         bits.append("Foundry " + (f"v{row['foundry']}" if "." in str(row["foundry"])
                                   else str(row["foundry"]))
                     + (" (differs: " + row["behind"] + ")" if row.get("behind") else ""))
+    if "image" in row:
+        bits.append((f"image v{row['image']}" if row["image"] else "image without a release label")
+                    + (f" ({row['image_pending']} built, switches at the next idle)"
+                       if row.get("image_pending") else ""))
     if row.get("fresh_hours") is not None:
         bits.append(f"copy refreshed {row['fresh_hours']} h ago")
     return ", ".join(bits)

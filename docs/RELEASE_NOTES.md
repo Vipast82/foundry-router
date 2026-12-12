@@ -1,3 +1,160 @@
+## v0.181.300 - installers with a GUI, slots that update safely
+
+A workstation now installs from a GUI on Windows and on a Linux desktop, and a Studio slot can
+be updated without killing a gate. Fleet shows what every machine really runs.
+
+Workstation installer
+- The Foundry Client package (FoundryClientSetup-<ver>.exe on Windows, the AppImage on Linux)
+  ends in a Setup wizard in the client page:
+  1. the router address and the one-time code from Access -> Machines -> Add a workstation (the
+     keys go straight into the client's secret store; an https router first shows its
+     certificate fingerprint to confirm);
+  2. every tool with what is installed and at which version, ticked as the project needs it
+     (Kilo or OpenCode from the project's coding client, both when the router does not say;
+     Rojo ticked but optional);
+  3. live progress per step;
+  4. a check of the PC.
+  A Components tab installs, repairs or removes one tool at a time later. The terminal
+  installers (install/workstation.ps1, install/workstation.sh) do the same steps from the same
+  list.
+- One list of tools, install/components.toml, per system: Git, Python 3.12, Node 22,
+  PowerShell 7, Kilo CLI, OpenCode CLI, the Studio MCP server (@chrrxs/robloxstudio-mcp 3.4.2)
+  and its Studio plugin, luau-lsp, Roblox Studio (detected and linked only, never installed),
+  rokit, Rojo / selene / StyLua (from the game's rokit.toml), the Rojo Studio plugin, Blender
+  4.5 LTS. Every download is checked against a pinned SHA-256 and every npm package against the
+  registry's integrity, all taken from official sources (nodejs.org SHASUMS256, Blender's
+  .sha256 file, GitHub's release digests, the npm registry). install/pins.env holds them and is
+  checked against the manifest (`foundry-client provision --check-pins`, tests). New pins:
+  NODE_SHA256, NODE_WINDOWS_SHA256, ROKIT_WINDOWS_SHA256 (was empty), BLENDER_WINDOWS_SHA256,
+  GIT_WINDOWS_VERSION, MCP_VERSION, MCP_INTEGRITY, ROJO_VERSION, ROJO_PLUGIN_SHA256,
+  LUAU_LSP_VERSION and its two SHA-256s, VINEGAR_VERSION, VINEGAR_SHA256. Nothing is unpinned.
+- `foundry-client provision` does the work (detect, plan, install, verify, remove; --dry-run;
+  JSON progress). Machine-wide steps need administrator rights: Windows asks once for a short
+  elevated helper that does only those (Node, PowerShell, Git, Python); a Linux desktop asks
+  through pkexec; a Linux machine without a desktop prints the exact sudo line, or the installer
+  runs them as root. Per-user tools (Kilo, OpenCode, the MCP server, rokit and the game's tools,
+  Blender on Windows) never run elevated, so they and the keys land in the person's own profile.
+- Remove only touches what Foundry installed: every install is recorded with the version that
+  was there before (installed.json under %ProgramData% / %LOCALAPPDATA%\Foundry\provision, or
+  /var/lib/foundry/provision / ~/.local/state/foundry/provision). Anything not recorded stays
+  unless forced per tool (Remove anyway, `--force-remove ID`). Never removed, forced or not: Git
+  and Python on Windows, system packages, any path a dpkg/rpm package owns (a repair never
+  empties one either), Roblox Studio, the game's tools. An uninstall runs the per-user steps
+  before the elevated step removes Node.
+- Fixed on the way: winget no longer offers Node 22.21.0 as OpenJS.NodeJS.LTS (that id is 26.x)
+  and wants PowerShell as 7.6.9.0, so the Windows installer could not install the pinned
+  versions; the manifest uses OpenJS.NodeJS.22 and Microsoft.PowerShell 7.6.9.0. Blender 4.5.12
+  is not in winget, so Windows takes download.blender.org's zip. rokit is installed on Windows
+  now. A Node newer than the pin (Node 24) gets "uninstall the newer Node first" instead of a
+  refused downgrade.
+- B1: an installed (frozen) client is a manager. When the release checkout has a Python
+  environment (<root>/venv, or workspace.venv in Settings -> Workspace), the coordinator, the
+  upgrade supervisor and the kilo.jsonc generator run that checkout's code from it, so Update now
+  really moves them; without one, Update now says so instead of timing out. Update now runs pip
+  install in the venv when a release changes its requirements, and rolls that back with it.
+  Heartbeats report the checkout's version and the app's own as manager_version, which the
+  router now stores. A frozen Linux client passes the original LD_LIBRARY_PATH on.
+- The terminal installers: workstation.ps1 runs as the person (no "Run as administrator") and
+  keeps only Git and Python itself; workstation.sh keeps only apt, Python and git and runs the
+  provisioner for the rest. Both take --components / -Components and --uninstall / -Uninstall,
+  which needs an explicit keep or delete for the state and for the game, a typed confirmation,
+  and refuses an empty root, a drive or filesystem root, a system or home folder.
+- B11: each release now publishes SHA256SUMS (`<sha256>  <repo path>` for workstation.sh,
+  workstation.ps1, setup-host.sh, pins.env, components.toml). The router's copy of an installer
+  is checked against it before it runs: a mismatch stops. From v0.181.300 an unreadable
+  SHA256SUMS stops too (FOUNDRY_SETUP_SHA256 pins a script by hand; FOUNDRY_ALLOW_UNVERIFIED=1
+  runs unchecked with a loud warning); an older release warns and runs. pins.env is checked
+  before an installer reads it.
+- The Linux elevated helper unpacks the AppImage into a fresh mktemp folder of root's (the
+  AppImage runtime's own extract-and-run reuses a predictable /tmp folder without an owner
+  check). Its events file is the person's, 0600, opened without following links. Progress
+  reading handles CRLF and half-written lines. setup/enrolment.json keeps no slot code or deploy
+  key.
+- Packaging: the Windows installer's last page starts Setup; the AppImage's first run opens it;
+  CI smoke-runs `provision --check-pins` and `provision --plan --dry-run` on both bundles.
+  appimagetool is pinned to 1.9.1 and its SHA-256 (B16).
+
+Slots
+- The slot image is built from its own checkout of the release (/srv/studio-slot/image-src, which
+  the coordinator never moves), tagged foundry/studio-slot:v<release> and labelled
+  org.foundry.release. Before, `setup-host.sh --repair` built from whatever the last gate left
+  and recreated the container under a running gate (B2).
+- New `foundry-slot` command on the slot (update, switch-if-idle, status, idle), run as studio,
+  so the coordinator can run it over ssh. It switches the container only while the slot is idle;
+  on a busy slot it says "will switch at the next idle" and a timer (every 10 minutes) does it.
+- Busy means a live gate marker (one per gate run, renewed every 15 minutes, removed only by its
+  own gate, gone an hour after its last renewal), a live coordinator lease (each coordinator
+  removes only its own), a gate, Blender or Studio MCP process in the container, or a docker that
+  cannot answer (counted as busy, never idle). A flock on the slot holds the last busy check and
+  the switch together, and gates write their marker under it.
+- A repair installs only missing packages and never upgrades Docker (that restarts every
+  container). `setup-host.sh --upgrade-docker` upgrades it only when every slot on the host is
+  idle.
+- Idle slots get the new Foundry: slot upkeep pushes the deployed Foundry to an idle slot whose
+  version is older, at most once an hour, with the gate's own push code (B3).
+- Disk: create-slot-lxc.sh defaults to 160 GB (was 80); setup-host.sh refuses to build with under
+  40 GB free on a new slot, 5 GB on a repair (--min-free-gb overrides).
+- `setup-host.sh --uninstall` needs explicit keep/delete choices for state and the game mirror and
+  the typed slot id; every deleted path goes through a guard. FOUNDRY_REPO takes Foundry from a
+  fork or mirror and is kept in slot.env for later updates. The game mirror's name comes from the
+  router's au_push_url. The old PC compose file is marked dev-only.
+- `slot-keep <project> foundry` sends the deployed Foundry now; `slot-keep <project> image --yes`
+  runs foundry-slot update on an idle slot.
+- install/slot.ps1 (still DRAFT): Node 22 now comes from nodejs.org, checked against
+  NODE_WINDOWS_SHA256, because winget no longer resolves it.
+
+Fleet
+- A slot row shows "image vX" next to "Foundry vY" (and an image waiting for the next idle), with
+  a warning when the image is older than fleet.SLOT_IMAGE_RELEASE (the last release that changed
+  the image; a test keeps the image files' hash so it cannot be forgotten) or has no label (B4).
+- The workstation row shows client, coordinator and app versions, with warnings when they differ
+  or the app is older than the router (B6).
+- Failed tracks keep their state and sit on a red "needs attention" line (B5). A slot disk at 85%
+  or more warns. "Secret store locked" names the machines whose secrets pull was refused (B10).
+
+What changes for you
+- Nothing until you set up a new workstation or update a slot. For a workstation: install the
+  Foundry Client package and follow Setup, or keep using the scripts.
+- After this deploy, Fleet shows "no release label" on all three slots until each is rebuilt
+  once.
+- Updating the three live slots, in order:
+  1. Router to v0.181.300, then the workstation (deploy checkout + Foundry Client restart, after
+     the Lead check and never together with it). Fleet: client and coordinator v0.181.300.
+  2. Free disk on the slots (90-92% full): from the workstation `slot-keep <project>
+     save-dirty`, then `sparse --yes`, then `repack --yes`, or resize the LXC disk in Proxmox.
+  3. On each slot, one at a time, as root in its LXC:
+     `bash /srv/studio-slot/foundry/contrib/studio-slot/proxmox/setup-host.sh --repair`
+     (Enter at the code question). It installs foundry-slot and its timer, builds the labelled
+     image and switches only when the slot is idle. If it refuses for disk, add
+     `--min-free-gb 3`. If SHA256SUMS is not readable yet (minutes after the tag), it stops and
+     changes nothing: run it again later.
+  4. Fleet should show "image v0.181.300" with no warning; the Foundry version follows within an
+     hour of the slot being idle.
+  5. Later releases: only when Fleet warns about an image, `foundry-slot update` on the slot or
+     `slot-keep <project> image --yes --slot <id>`.
+- Docs: docs/INSTALL_WORKSTATION.md (now Windows and Linux), docs/CLIENT_MANAGER.md,
+  docs/INSTALL_SLOTS.md, docs/DISTRIBUTED_FOUNDRY.md.
+
+Not done / needs you
+- No real install was run: the installers, the provisioner and foundry-slot are tested against
+  fake machines only. A first run on a clean Windows VM, a clean Linux desktop VM and a headless
+  LXC is needed, above all the Windows elevated helper (a standard user whose administrator is
+  another account may not have winget there), pkexec on a Linux desktop, and the install record.
+- The packages are not code-signed, so Windows SmartScreen warns on FoundryClientSetup.exe.
+- Roblox Studio and its sign-in stay manual. On Linux the Studio plugins copy once Studio has run
+  once through Vinegar (then Components -> Install).
+- Uninstall leaves the keys in Windows Credential Manager and the foundry user on Linux, and does
+  not tell the router: revoke the machine on Access -> Machines.
+- The coordinator never starts a slot image update by itself; Fleet warns and you start it.
+- The Windows slot installer stays DRAFT (no image, uninstall or switch timer; its self-replace
+  still fetches pins.env without a SHA256SUMS check). B19 (a non-admin slot user) is not done.
+- The live slots, router and workstation were not touched.
+- Independent review: 2 medium-high and 6 medium findings (uninstall removing software Foundry
+  never installed, uninstall order, slot idle races, Docker upgrade on repair, the hash check
+  failing open, the AppImage helper's /tmp) and the lower ones were fixed before the gate.
+
+Gate: tests/ without coordinator 4887 passed, 1 skipped; tests/coordinator 1228 + 1390 passed.
+
 ## v0.181.299 - Rojo optional
 
 AnimalUprising can now run without Rojo. A new project setting, [animaluprising] studio_sync

@@ -1,4 +1,7 @@
-# Proof-of-concept Studio slot on this PC (Docker Desktop / WSL2).
+# DEV ONLY - not an installer and not used by any live slot. The 2026-10-30 proof-of-concept Studio
+# slot on the owner's PC (Docker Desktop / WSL2): its paths are that PC's (C:/Roblox/..., C:/Users/...)
+# and its place is slot-1's. Real slots: proxmox/docker-compose.yml through setup-host.sh
+# (docs/INSTALL_SLOTS.md). Change the paths below before using this anywhere else.
 # Desktop in a browser: http://localhost:6080/vnc.html  (bound to this PC only)
 services:
   studio-slot:

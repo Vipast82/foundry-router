@@ -1,8 +1,11 @@
 # Studio slot: Roblox Studio (through Vinegar + Wine) on a headless Linux desktop you
 # reach in a browser (noVNC). Proof of concept for Proxmox LXC slots on the mini PCs.
 #
-# Build:  docker build -t foundry/studio-slot:poc contrib/studio-slot
-# Run:    see README.md (docker compose up -d in this folder)
+# Build:  on a slot host, `foundry-slot update` (proxmox/foundry-slot.sh) builds
+#         foundry/studio-slot:v<release> from a checkout of that release, with
+#         --build-arg FOUNDRY_RELEASE=<release>. By hand:
+#         docker build -t foundry/studio-slot:v<release> --build-arg FOUNDRY_RELEASE=<release> contrib/studio-slot
+# Run:    proxmox/docker-compose.yml (setup-host.sh); README.md for the local proof of concept
 
 # ---- build Vinegar v1.9.4 from its release tarball (checksum verified) -------------
 FROM golang:1.26-trixie AS vinegar
@@ -147,4 +150,10 @@ WORKDIR /home/studio
 # noVNC (browser desktop). Publish it on localhost, or on the LAN with a VNC password
 # (proxmox/docker-compose.yml, SLOT_NOVNC_BIND).
 EXPOSE 6080
+# The Foundry release this image was built from (v0.181.300). The coordinator's slot upkeep reads
+# it from the running container (foundry_coordinator/slotkeep.py) and the router's Fleet tab shows
+# it as "image v<release>". Declared last, so a new release whose image files did not change
+# rebuilds only this layer.
+ARG FOUNDRY_RELEASE=dev
+LABEL org.foundry.release="${FOUNDRY_RELEASE}"
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

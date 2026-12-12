@@ -314,36 +314,178 @@ def push_sources(slot: dict, worktree: str, task: str, head: str) -> tuple:
         if r.returncode != 0:
             return False, "AU push: " + (r.stdout or b"").decode("utf-8", "replace")[-300:]
         done.append(f"AU {head[:12]} -> slot/{task}")
-    furl, fdir = slot.get("foundry_push_url") or "", slot.get("foundry_host_dir") or ""
-    if furl and fdir:
-        try:
-            # the files that are running, not only the last commit (foundry_snapshot)
-            snap, snap_note = foundry_snapshot(FOUNDRY_ROOT)
-            r = _git(FOUNDRY_ROOT, "push", "-q", "--force", furl, f"{snap}:refs/heads/deploy",
-                     env=git_ssh_env(slot))
-        except subprocess.TimeoutExpired:
-            return False, "Foundry push: timed out after 300 s"
-        except OSError as e:
-            return False, f"Foundry push: {type(e).__name__}: {e}"[:300]
-        if r.returncode != 0:
-            return False, "Foundry push: " + (r.stdout or b"").decode("utf-8", "replace")[-300:]
-        q = shlex.quote(fdir)
-        try:
-            r = subprocess.run(host_argv(slot, ["sh", "-c",
-                               f"git -C {q} fetch -q origin deploy && "
-                               f"git -C {q} -c advice.detachedHead=false checkout -q --force --detach FETCH_HEAD && "
-                               f"git -C {q} rev-parse --short=12 HEAD"]),
-                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                               timeout=300, creationflags=_NO_WINDOW)
-        except subprocess.TimeoutExpired:
-            return False, "Foundry checkout on the host: timed out after 300 s"
-        except OSError as e:
-            return False, f"Foundry checkout on the host: {type(e).__name__}: {e}"[:300]
-        if r.returncode != 0:
-            return False, "Foundry checkout on the host: " + (r.stdout or b"").decode("utf-8", "replace")[-300:]
-        done.append("Foundry " + (r.stdout or b"").decode("utf-8", "replace").strip()[-12:]
-                    + (f" (snapshot: {snap_note})" if snap_note else ""))
+    if slot.get("foundry_push_url") and slot.get("foundry_host_dir"):
+        ok, detail = push_foundry(slot)
+        if not ok:
+            return False, detail
+        done.append(detail)
     return True, "; ".join(done) or "nothing to push"
+
+
+# Exit code of the host command when push_foundry(guard=True) finds the slot busy.
+BUSY_RC = 75
+# What runs in a slot container while it is in use (setup-host's foundry-slot uses the same list):
+# a gate, slot-checkout, a Blender job, a Studio MCP bridge of a Kilo session.
+BUSY_PATTERN = ("foundry_coordinator[.]|slot-checkout|/blender/blender|robloxstudio-mcp|"
+                "studio-mcp-official")
+
+
+def host_root(slot: dict) -> str:
+    """The slot's folder on its host (setup-host.sh's $ROOT: slot.env, the markers), from
+    foundry_host_dir ('' when the slot has none)."""
+    fdir = str(slot.get("foundry_host_dir") or "").rstrip("/")
+    return fdir.rsplit("/", 1)[0] if "/" in fdir else ""
+
+
+# The slot host's lock ($ROOT/.slot.lock, flock): foundry-slot holds it across its last busy check
+# and `docker compose up`; a gate takes it to write its marker and the idle Foundry push to check
+# and move the checkout, so neither can start between foundry-slot's check and its switch.
+LOCK_FILE = ".slot.lock"
+LOCK_WAIT_S = 300           # a switch (compose up) takes about a minute; a stuck one gives way
+
+
+def host_lock(slot: dict, wait: int = LOCK_WAIT_S, on_timeout: str = "") -> str:
+    """Shell text that takes the slot host's lock on fd 9 for the rest of the `sh -c` (released
+    when it exits). A host without flock (not a slot host made by setup-host.sh) runs unlocked.
+    `on_timeout` runs when the lock is not had within `wait` seconds (default: carry on)."""
+    root = host_root(slot)
+    if not root:
+        return ""
+    lock = shlex.quote(root + "/" + LOCK_FILE)
+    return (f"if command -v flock >/dev/null 2>&1 && exec 9>>{lock}; then "
+            f"flock -w {int(wait)} 9 || {{ {on_timeout or 'true'}; }}; fi; ")
+
+
+def busy_guard(slot: dict) -> str:
+    """Shell text that exits BUSY_RC (printing BUSY: why) when the slot host shows the slot in
+    use: a live gate marker or lease (any slot-busy.* whose until= is ahead; foundry-slot reads the
+    same files) or a busy process in the container. Fail safe: a docker that does not answer, or
+    a process check that errors, counts as busy, never idle."""
+    root = host_root(slot)
+    out = ""
+    if root:
+        q = shlex.quote(root)
+        out += (f"now=$(date +%s); for f in {q}/slot-busy.*; do "
+                f"[ -f \"$f\" ] || continue; u=$(sed -n 's/^until=//p' \"$f\" | tail -1); "
+                f"case \"$u\" in ''|*[!0-9]*) u=0 ;; esac; "
+                f"if [ \"$u\" -gt \"$now\" ]; then echo \"BUSY: $(basename \"$f\")\"; exit {BUSY_RC}; fi; done; ")
+    c = str(slot.get("container") or "")
+    if c and slot.get("os") != "windows":
+        qc = shlex.quote(c)
+        out += (f"st=$(docker inspect -f '{{{{.State.Running}}}}' {qc} 2>&1); "
+                f"case \"$st\" in false) ;; *'No such'*) ;; "
+                f"true) err=$(docker exec {qc} pgrep -f {shlex.quote(BUSY_PATTERN)} 2>&1 >/dev/null); rc=$?; "
+                f"if [ \"$rc\" = 0 ]; then echo 'BUSY: a gate, Blender job or Studio MCP runs in {c}'; exit {BUSY_RC}; fi; "
+                f"if [ \"$rc\" != 1 ] || [ -n \"$err\" ]; then echo \"BUSY: cannot check the processes in {c} (docker exec rc $rc)\"; exit {BUSY_RC}; fi ;; "
+                f"*) echo 'BUSY: docker does not answer about {c}'; exit {BUSY_RC} ;; esac; ")
+    return out
+
+
+def push_foundry(slot: dict, guard: bool = False) -> tuple:
+    """The deployed Foundry (the files that are running, foundry_snapshot) -> the slot host's
+    Foundry mirror, then `foundry_host_dir` (mounted at `foundry` in the slot) checks it out. The
+    gate path (push_sources) and the idle upkeep (slotkeep, B3) share it. guard=True first checks
+    on the host that the slot is not in use (busy_guard) and leaves the checkout alone if it is:
+    (False, "busy: ..."). Returns (ok, detail)."""
+    furl, fdir = slot.get("foundry_push_url") or "", slot.get("foundry_host_dir") or ""
+    if not (furl and fdir):
+        return True, "no Foundry mirror"
+    try:
+        # the files that are running, not only the last commit (foundry_snapshot)
+        snap, snap_note = foundry_snapshot(FOUNDRY_ROOT)
+        r = _git(FOUNDRY_ROOT, "push", "-q", "--force", furl, f"{snap}:refs/heads/deploy",
+                 env=git_ssh_env(slot))
+    except subprocess.TimeoutExpired:
+        return False, "Foundry push: timed out after 300 s"
+    except OSError as e:
+        return False, f"Foundry push: {type(e).__name__}: {e}"[:300]
+    if r.returncode != 0:
+        return False, "Foundry push: " + (r.stdout or b"").decode("utf-8", "replace")[-300:]
+    q = shlex.quote(fdir)
+    try:
+        r = subprocess.run(host_argv(slot, ["sh", "-c",
+                           ((host_lock(slot, 60, f"echo 'BUSY: the slot lock is held'; exit {BUSY_RC}")
+                             + busy_guard(slot)) if guard else "") +
+                           f"git -C {q} fetch -q origin deploy && "
+                           f"git -C {q} -c advice.detachedHead=false checkout -q --force --detach FETCH_HEAD && "
+                           f"git -C {q} rev-parse --short=12 HEAD"]),
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           timeout=300, creationflags=_NO_WINDOW)
+    except subprocess.TimeoutExpired:
+        return False, "Foundry checkout on the host: timed out after 300 s"
+    except OSError as e:
+        return False, f"Foundry checkout on the host: {type(e).__name__}: {e}"[:300]
+    text = (r.stdout or b"").decode("utf-8", "replace")
+    if guard and r.returncode == BUSY_RC:
+        return False, "busy: " + (text.strip().splitlines() or ["in use"])[-1].replace("BUSY: ", "")
+    if r.returncode != 0:
+        return False, "Foundry checkout on the host: " + text[-300:]
+    return True, ("Foundry " + text.strip()[-12:]
+                  + (f" (snapshot: {snap_note})" if snap_note else ""))
+
+
+GATE_MARK_S = 3600          # a marker nobody renewed for an hour is dead (a killed gate)
+GATE_REFRESH_S = 900        # the gate renews its marker every 15 minutes while it runs
+
+
+class GateMark:
+    """The gate's own marker on a remote slot's host, $ROOT/slot-busy.gate.<task>-<pid>-<n>, so the
+    host's image switch (foundry-slot, foundry-slot-switch.timer) never recreates the container
+    under a gate, the long AU push before it included. One file per gate run (lanes can run
+    several gates on one slot): a gate removes only its own. Written under the host's lock (so it
+    never lands between foundry-slot's last check and its switch), renewed every GATE_REFRESH_S
+    while the gate runs; one left by a killed coordinator runs out after GATE_MARK_S and
+    foundry-slot clears it later. Best effort: a failed write never stops the gate."""
+
+    _n = 0
+
+    def __init__(self, slot: dict, task: str):
+        import threading
+        self.slot, self.root = slot, host_root(slot)
+        GateMark._n += 1
+        safe = re.sub(r"[^A-Za-z0-9_.-]", "_", str(task or "gate"))[:48] or "gate"
+        self.name = f"slot-busy.gate.{safe}-{os.getpid()}-{GateMark._n}"
+        self.by = "gate " + str(task or "")[:64]
+        self.on = bool(str(slot.get("host") or "").strip() and self.root)
+        self._stop = threading.Event()
+        self._thread = None
+
+    def _write_script(self) -> str:
+        f = shlex.quote(self.root + "/" + self.name)
+        tmp = shlex.quote(self.root + "/." + self.name + ".tmp")
+        return (f"printf 'until=%s\\nby=%s\\nowner=%s\\n' $(( $(date +%s) + {GATE_MARK_S} )) "
+                f"{shlex.quote(self.by)} {shlex.quote(self.name)} > {tmp} && mv -f {tmp} {f}")
+
+    def _sh(self, script: str, timeout: float) -> int:
+        try:
+            r = subprocess.run(host_argv(self.slot, ["sh", "-c", script]), stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout,
+                               creationflags=_NO_WINDOW)
+            return r.returncode
+        except (subprocess.SubprocessError, OSError):
+            return -1
+
+    def start(self) -> "GateMark":
+        if not self.on:
+            return self
+        import threading
+        # under the lock: a switch in progress finishes first, none starts after this
+        self._sh(host_lock(self.slot) + self._write_script(), LOCK_WAIT_S + 30)
+        self._thread = threading.Thread(target=self._renew, daemon=True, name="gate-mark")
+        self._thread.start()
+        return self
+
+    def _renew(self) -> None:
+        while not self._stop.wait(GATE_REFRESH_S):
+            self._sh(self._write_script(), 30)
+
+    def stop(self) -> None:
+        if not self.on:
+            return
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=35)
+        self._sh(f"rm -f {shlex.quote(self.root + '/' + self.name)}", 20)
 
 
 def foundry_snapshot(root: str) -> tuple:
@@ -580,6 +722,15 @@ def run(a) -> int:
     slot = {"container": a.container, "host": a.host or "", "ssh": shlex.split(a.ssh) if a.ssh else None,
             "au_push_url": a.au_push_url or "", "foundry_push_url": a.foundry_push_url or "",
             "foundry_host_dir": a.foundry_host_dir or ""}
+    # v0.181.300: the slot host sees the gate (its image switch waits for it to end)
+    mark = GateMark(slot, a.task).start()
+    try:
+        return _run_gate(a, slot)
+    finally:
+        mark.stop()
+
+
+def _run_gate(a, slot: dict) -> int:
     c, repo = slot, a.slot_repo
     if slot["host"]:
         ok, detail = push_sources(slot, a.worktree, a.task, a.head)

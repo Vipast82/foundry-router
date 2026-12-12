@@ -780,8 +780,8 @@ class ControlCenter:
             "kilo", "coordinator_owner", "projects", "sessions_tracked", "tick", "uptime_s",
             "backoff_s", "errors", "capture_boundary", "event_stream", "monotonic_s",
             "contract", "coordinator_version", "foundry_version", "boot_id", "store_schema",
-            "features", "overall", "client_version", "tracks", "prep_queue", "orders",
-            "watch_log", "board")
+            "features", "overall", "client_version", "manager_version", "tracks", "prep_queue",
+            "orders", "watch_log", "board")
             if payload.get(k) is not None})
         if isinstance(payload.get("checks"), list):
             # the coordinator's background project checks (verify / closeout), bounded

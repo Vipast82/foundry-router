@@ -127,3 +127,107 @@ def test_fleet_is_empty_but_answers_with_nothing_set_up(client):
     assert r.status_code == 200, r.text
     d = r.json()
     assert d["machines"] == [] and d["warnings"] == [] and d["router_version"] == __version__
+
+
+# ------------------------------------------------------------------ v0.181.300
+# B4 the slot image, B5 failed tracks, B6 both workstation versions, B9 disk, B10 secrets locked
+
+def _fleet_env_300(app, client):
+    import copy
+    from foundry_router import fleet
+    svc = app.state.services
+    _deploy(app, "proj", slots={"slot-2": {"container": "studio-slot-2"},
+                                "slot-3": {"container": "studio-slot-3"},
+                                "slot-4": {"container": "studio-slot-4"}})
+    for slot, ip in (("slot-2", "10.0.0.2"), ("slot-3", "10.0.0.3"), ("slot-4", "10.0.0.4")):
+        r = client.post("/admin/api/machines", json={"kind": "slot", "project": "proj",
+                                                     "slot": slot, "ip": ip})
+        assert r.status_code == 200, r.text
+    tracks = copy.deepcopy(TRACKS)
+    tracks["proj"]["tracks"] += [
+        {"name": "broke-1", "state": "failed", "host": "", "current_sprint": "S-9", "sprints": [],
+         "needs": [], "merge": {}},
+        {"name": "broke-2", "state": "failed", "host": "", "current_sprint": "", "sprints": [],
+         "needs": [], "merge": {}}]
+    tracks["proj"]["slots"] = {
+        "slot-2": {"disk_pct": 42, "foundry": __version__, "image": fleet.SLOT_IMAGE_RELEASE,
+                   "image_created": "2026-12-12T03:04:05"},
+        "slot-3": {"disk_pct": 92, "foundry": __version__, "image": "",
+                   "image_created": "2026-11-20T10:00:00"},
+        "slot-4": {"disk_pct": 50, "foundry": __version__, "image": "0.181.200",
+                   "image_pending": "v0.181.300"}}
+    svc.machines.claim("proj", "coordinator", "ws-pc", "10.0.0.9")
+    _beat(client, "coordinator", "ws-pc", "0.181.279", features=["tracks", "track_lanes"],
+          tracks=tracks)
+    _beat(client, "client", "ws-pc", "0.181.275", client_version="0.181.275",
+          manager_version="0.181.270", features=["stack_control"], components=[])
+    # slot-2 and slot-3's last secrets pull was refused: the store was locked
+    for name in ("slot-2", "slot-3"):
+        svc.secret_store.record_pull(name, "10.0.0.2", "slot-secrets/1", "http", "proj",
+                                     name, [], "locked", "secret_store_locked")
+
+
+def test_fleet_rows_show_images_failed_tracks_and_both_workstation_versions(app, client, cc):  # noqa: F811
+    from foundry_router import fleet
+    _fleet_env_300(app, client)
+    d = client.get("/admin/api/fleet").json()
+    assert d["slot_image_release"] == fleet.SLOT_IMAGE_RELEASE
+    rows = {m["name"]: m for m in d["machines"]}
+    ws = rows["ws-pc"]
+    # B6: the client's and the coordinator's own versions, each checked against the router
+    assert ws["client_version"] == "0.181.275" and ws["coordinator_version"] == "0.181.279"
+    assert ws["version"] == "0.181.275" and ws["version_ok"] is False
+    assert ws["coordinator_version_ok"] is False
+    # the installed Foundry Client app itself (heartbeat manager_version), older than the router
+    assert ws["client_app_version"] == "0.181.270" and ws["client_app_ok"] is False
+    # B5: each track keeps its state; the failed ones are counted
+    states = {x["track"]: x["state"] for x in ws["running"]}
+    assert states["broke-1"] == "failed" and states["here-b"] == "running"
+    assert ws["failed_tracks"] == 2
+    # B4: the image a slot runs, checked against the last release that changed the image
+    s2, s3, s4 = rows["slot-2"], rows["slot-3"], rows["slot-4"]
+    assert s2["image"] == fleet.SLOT_IMAGE_RELEASE and s2["image_ok"] is True
+    assert s3["image"] == "" and s3["image_ok"] is False and s3["image_created"].startswith("2026-11-20")
+    assert s4["image"] == "0.181.200" and s4["image_ok"] is False and s4["image_pending"] == "v0.181.300"
+    # B10: the last pull, display only
+    assert s2["secrets_pull"]["outcome"] == "locked" and s4["secrets_pull"] is None
+
+
+def test_fleet_warns_about_old_images_full_disks_locked_secrets_and_split_versions(app, client, cc):  # noqa: F811
+    _fleet_env_300(app, client)
+    w = client.get("/admin/api/fleet").json()["warnings"]
+    kinds = {(x["kind"], x.get("machine")) for x in w}
+    assert ("client_coordinator_mismatch", "ws-pc") in kinds
+    assert ("client_app_old", "ws-pc") in kinds
+    assert ("slot_image_unknown", "slot-3") in kinds and ("slot_image_old", "slot-4") in kinds
+    assert not any(m == "slot-2" and k.startswith("slot_image") for k, m in kinds)
+    assert ("disk_full", "slot-3") in kinds and not any(k == "disk_full" and m == "slot-2" for k, m in kinds)
+    [lk] = [x for x in w if x["kind"] == "secret_store_locked"]
+    assert lk["machines"] == ["slot-2", "slot-3"] and "Unlock it on Access → Secrets" in lk["text"]
+    by = {(x["kind"], x.get("machine")): x["text"] for x in w}
+    assert "Client runs v0.181.275 and its coordinator v0.181.279" in by[("client_coordinator_mismatch", "ws-pc")]
+    assert "no release label" in by[("slot_image_unknown", "slot-3")]
+    assert "v0.181.300 is built and switches at the slot's next idle" in by[("slot_image_old", "slot-4")]
+    assert "92% full" in by[("disk_full", "slot-3")] and "slot-keep" in by[("disk_full", "slot-3")]
+    # a slot whose upkeep never read an image (an older coordinator) gets no image warning
+    assert not any(k.startswith("slot_image") for k, m in
+                   {(x["kind"], x.get("machine")) for x in
+                    client.get("/admin/api/fleet").json()["warnings"]} if m == "slot-2")
+
+
+
+def test_the_client_app_version_is_checked_against_the_router_and_escaped(app, client, cc):  # noqa: F811
+    """Review 5: an app as new as the router, or newer, is not flagged."""
+    svc = app.state.services
+    _deploy(app, "proj")
+    svc.machines.claim("proj", "coordinator", "ws-a", "10.0.0.9")
+    _beat(client, "coordinator", "ws-a", __version__, features=["tracks"], tracks=TRACKS)
+    _beat(client, "client", "ws-a", __version__, client_version=__version__, manager_version=__version__,
+          components=[])
+    rows = {m["name"]: m for m in client.get("/admin/api/fleet").json()["machines"]}
+    assert rows["ws-a"]["client_app_version"] == __version__ and rows["ws-a"]["client_app_ok"] is True
+    _beat(client, "client", "ws-a", __version__, client_version=__version__, manager_version="99.0.0",
+          components=[])
+    d = client.get("/admin/api/fleet").json()
+    assert {m["name"]: m for m in d["machines"]}["ws-a"]["client_app_ok"] is True
+    assert not any(w["kind"] == "client_app_old" for w in d["warnings"])

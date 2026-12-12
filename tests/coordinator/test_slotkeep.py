@@ -273,3 +273,183 @@ def test_the_settings_are_in_the_schema():
     for k, d in (("slot_keep_fresh_hours", 4), ("slot_disk_alert_pct", 80)):
         assert schema.AUTOMATION_DEFAULTS[k] == d and schema._AUTO_DESC[k]
         assert schema.find_field(f"automation.{k}") is not None
+
+
+# ------------------------------------------------------------------ v0.181.300
+# B4 the image a slot runs, B3 an idle slot gets the deployed Foundry, the host's lease.
+
+IMAGE_OUT = ("IMAGE_ID=sha256:abc\nIMAGE_RELEASE=0.181.300\nIMAGE_CREATED=2026-12-12T03:04:05.1Z\n"
+             "IMAGE_PENDING=v0.181.301\n")
+
+
+def world2(tmp_path, monkeypatch, version=__version__, image=IMAGE_OUT, checkout_rc=0,
+           checkout_out="0123456789ab\n"):
+    """world() plus the image reading and the Foundry checkout on the host."""
+    c, P, clk, ran = world(tmp_path, monkeypatch, pct=40, version=version)
+    inner = slotkeep._run
+
+    def run(argv, timeout=60.0, stdout=None):
+        line = " ".join(str(a) for a in argv)
+        if "org.foundry.release" in line:
+            ran["cmd"].append(line)
+            return 0, image
+        if "checkout -q --force --detach FETCH_HEAD" in line:
+            ran["cmd"].append(line)
+            return checkout_rc, checkout_out
+        return inner(argv, timeout, stdout)
+    monkeypatch.setattr(slotkeep, "_run", run)
+
+    def sp_run(argv, **kw):                         # slots.push_foundry's host checkout
+        rc, out = run(argv)
+        return subprocess.CompletedProcess(argv, rc, stdout=out.encode(), stderr=b"")
+    import types
+    fake = types.ModuleType("subprocess")             # slots.py's own, not every module's
+    fake.__dict__.update(subprocess.__dict__)
+    fake.run = sp_run
+    monkeypatch.setattr(SL, "subprocess", fake)
+    monkeypatch.setattr(SL, "foundry_snapshot", lambda root: ("cafe" * 10, ""))
+    return c, P, clk, ran
+
+
+def test_the_image_a_slot_runs_is_read_and_reaches_the_board_and_the_heartbeat(tmp_path, monkeypatch):
+    assert slotkeep.parse_image(IMAGE_OUT) == {"image": "0.181.300",
+                                               "image_created": "2026-12-12T03:04:05",
+                                               "image_pending": "v0.181.301"}
+    # an image built before the label: read, but no release
+    assert slotkeep.parse_image("IMAGE_ID=sha256:x\nIMAGE_RELEASE=<no value>\n")["image"] == ""
+    assert slotkeep.parse_image("Error: No such object: studio-slot") == {}
+    s = SL.configured(type("P", (), {"raw": {"slots": {"slot-3": {
+        "container": "au-slot-3", "host": "studio@192.168.0.117"}}}})())["slot-3"]
+    script = slotkeep.image_script(s)
+    assert "docker inspect -f '{{.Image}}' au-slot-3" in script
+    assert '{{index .Config.Labels "org.foundry.release"}}' in script
+    assert "/srv/studio-slot/slot.env" in script and "foundry/studio-slot:$t" in script
+    c, P, clk, ran = world2(tmp_path, monkeypatch)
+    rounds(c, P, clk)
+    v = slotkeep.view(c, P)
+    assert v["slot-3"]["image"] == "0.181.300" and v["slot-3"]["image_pending"] == "v0.181.301"
+    assert v["slot-3"]["image_created"] == "2026-12-12T03:04:05"
+    assert "image v0.181.300 (v0.181.301 built, switches at the next idle)" in slotkeep.words(v["slot-3"])
+    # the remote slot's image is read over its ssh, the local one with docker here
+    assert any(l.startswith("ssh") and "org.foundry.release" in l for l in ran["cmd"])
+    assert any(l.startswith("docker inspect") and "au-slot-1" in l for l in ran["cmd"])
+    # the coordinator heartbeat's slots block carries them to the router's Fleet
+    from foundry_coordinator.control import ControlChannel
+    st = ControlChannel._track_status_of(type("X", (), {"c": c, "store": c.store, "clock": c.clock})(),
+                                  type("TM", (), {"status": lambda self, P: {"tracks": []},
+                                                  "main_of": lambda self, P: P})(), P)
+    assert st["slots"]["slot-3"]["image"] == "0.181.300"
+    assert st["slots"]["slot-3"]["image_pending"] == "v0.181.301"
+    # a Windows slot has no image to read
+    assert slotkeep.read_image({"os": "windows", "host": "me@h"}) == {}
+
+
+def test_an_idle_slot_with_an_older_foundry_gets_the_deployed_one(tmp_path, monkeypatch):
+    """B3: slot-1 stayed on v0.181.276 for a week: only a gate moved a slot's Foundry."""
+    c, P, clk, ran = world2(tmp_path, monkeypatch, version="0.181.276")
+    rounds(c, P, clk)
+    deploy = [a for a in ran["push"] if a[-1].endswith(":refs/heads/deploy")]
+    assert deploy and deploy[0][3] == "ssh://studio@192.168.0.117/srv/studio-slot/foundry.git"
+    co = [l for l in ran["cmd"] if "checkout -q --force --detach FETCH_HEAD" in l]
+    # the host checks again that nothing runs there before the checkout moves
+    assert co and "slot-busy.*" in co[0] and "pgrep -f" in co[0] and "exit 75" in co[0]
+    assert "flock -w 60 9" in co[0]
+    [e] = events(c, "slot_foundry_updated")
+    assert e["slot"] == "slot-3" and e["from"] == "0.181.276" and "while it was idle" in e["text"]
+    # at most once an hour
+    for _ in range(4):
+        clk.advance(601)
+        rounds(c, P, clk)
+    assert len([a for a in ran["push"] if a[-1].endswith(":refs/heads/deploy")]) == 1
+    clk.advance(3600)
+    rounds(c, P, clk)
+    assert len([a for a in ran["push"] if a[-1].endswith(":refs/heads/deploy")]) == 2
+    # the same version as this coordinator: nothing sent
+    c2, P2, clk2, ran2 = world2(tmp_path / "b", monkeypatch)
+    rounds(c2, P2, clk2)
+    assert not any(a[-1].endswith(":refs/heads/deploy") for a in ran2["push"])
+
+
+def test_never_while_a_track_or_a_lock_holds_the_slot_and_the_host_gets_a_lease(tmp_path, monkeypatch):
+    c, P, clk, ran = world2(tmp_path, monkeypatch, version="0.181.276")
+    c.store.acquire([SL.LOCK_PREFIX + "slot-3"], "game", "AS-J05")
+    rounds(c, P, clk)
+    assert not any(a[-1].endswith(":refs/heads/deploy") for a in ran["push"])
+    assert events(c, "slot_foundry_updated") == []
+    me = slotkeep.owner_id("game")
+    lease = [l for l in ran["cmd"] if "slot-busy.lease" in l]
+    assert lease and "until=" in lease[-1] and "+ 1500" in lease[-1] and "holds slot-3" in lease[-1]
+    assert f"/srv/studio-slot/slot-busy.lease.{me}" in lease[-1] and f"owner=" in lease[-1]
+    # free again: only this coordinator's own lease goes; gate markers are never touched here
+    c.store.release("game", "AS-J05")
+    clk.advance(601)
+    rounds(c, P, clk)
+    gone = [l for l in ran["cmd"] if "slot-busy.lease" in l and "FETCH_HEAD" not in l][-1]
+    assert f"rm -f /srv/studio-slot/slot-busy.lease.{me}" in gone
+    assert "slot-busy.gate" not in gone and "mmin" not in gone and "*" not in gone
+    assert len(events(c, "slot_foundry_updated")) == 1
+    # a local slot gets no lease (no host)
+    assert not any("slot-busy" in l and "au-slot-1" in l for l in ran["cmd"])
+
+
+def test_a_busy_host_or_a_failed_push_is_retried_and_only_a_failure_is_an_event(tmp_path, monkeypatch):
+    c, P, clk, ran = world2(tmp_path, monkeypatch, version="0.181.276", checkout_rc=75,
+                            checkout_out="BUSY: slot-busy.gate\n")
+    rounds(c, P, clk)
+    assert events(c, "slot_foundry_updated") == [] and events(c, "slot_foundry_update_failed") == []
+    clk.advance(601)
+    rounds(c, P, clk)                                  # busy is not a try: asked again next round
+    assert len([l for l in ran["cmd"] if "FETCH_HEAD" in l]) == 2
+    c2, P2, clk2, ran2 = world2(tmp_path / "b", monkeypatch, version="0.181.276", checkout_rc=1,
+                                checkout_out="fatal: not a git repository")
+    rounds(c2, P2, clk2)
+    [e] = events(c2, "slot_foundry_update_failed")
+    assert "not a git repository" in e["error"] and "the next gate sends it" in e["text"]
+
+
+def test_cli_image_and_foundry_run_only_on_an_idle_remote_slot(tmp_path, monkeypatch, capsys):
+    from foundry_coordinator import cli
+    c, P, clk, ran = world2(tmp_path, monkeypatch, version="0.181.276")
+    calls = []
+
+    def sp_run(argv, **kw):
+        calls.append(" ".join(argv))
+        return subprocess.CompletedProcess(argv, 3, stdout=b"slot-3 is busy (gate X): will switch at the next idle", stderr=b"")
+    args = type("A", (), {"project": "game", "kcmd": "image", "slot": "slot-3", "yes": False,
+                          "version": ""})()
+    assert cli._slot_keep_cmd(c, args) == 2 and "--yes" in capsys.readouterr().out
+    args.yes = True
+    c.store.acquire([SL.LOCK_PREFIX + "slot-3"], "game", "AS-J05")
+    import subprocess as real_sp
+    monkeypatch.setattr(real_sp, "run", sp_run)
+    assert cli._slot_keep_cmd(c, args) == 1 and calls == []
+    assert "busy" in capsys.readouterr().out
+    c.store.release("game", "AS-J05")
+    assert cli._slot_keep_cmd(c, args) == 0              # 3 = built, switches at the next idle
+    assert calls and calls[-1].startswith("ssh") and "foundry-slot update --version " + __version__ in calls[-1]
+    assert "--root /srv/studio-slot" in calls[-1]
+    assert "will switch at the next idle" in capsys.readouterr().out
+    args.slot = "slot-1"                                   # a local slot has none
+    assert cli._slot_keep_cmd(c, args) == 2
+
+
+
+def test_a_coordinator_removes_only_its_own_lease(tmp_path, monkeypatch):
+    """Review 2: a second project on the slot, or a standby junction's coordinator, saw the slot
+    free and removed the active coordinator's lease (and a live gate marker older than 15 min)."""
+    import socket
+    monkeypatch.setattr(socket, "gethostname", lambda: "ws pc/1")
+    a, b = slotkeep.owner_id("game"), slotkeep.owner_id("other")
+    assert a != b and a == "ws_pc_1-game" and "/" not in a
+    monkeypatch.setattr(socket, "gethostname", lambda: "junction-2")
+    assert slotkeep.owner_id("game") != a                   # the standby junction: another owner
+    seen = []
+    monkeypatch.setattr(slotkeep, "_run", lambda argv, timeout=60.0, stdout=None: (seen.append(" ".join(argv)), (0, ""))[1])
+    slot = {"id": "slot-3", "host": "studio@192.168.0.117", "container": "studio-slot",
+            "foundry_host_dir": "/srv/studio-slot/foundry"}
+    assert slotkeep.lease(slot, True, "game holds slot-3", a)
+    assert slotkeep.lease(slot, False, "", b)
+    assert f"slot-busy.lease.{a}" in seen[0] and f"slot-busy.lease.{b}" in seen[1]
+    assert f"slot-busy.lease.{a}" not in seen[1] and "slot-busy.gate" not in seen[1]
+    # written whole (temp file, then rename): a reader never sees half a lease
+    assert "mv -f" in seen[0]

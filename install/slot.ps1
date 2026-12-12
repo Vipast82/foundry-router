@@ -8,8 +8,8 @@
   The Windows twin of contrib/studio-slot/proxmox/setup-host.sh. One run, as an administrator,
   on a Windows 11 VM or PC that is ONLY a slot (its own Roblox account session and place):
 
-    1. tools: Git, Node 22, Python 3.12 (winget, at install\pins.env's versions where winget
-       takes one); Kilo and OpenCode at the pins, checked against the npm registry's integrity
+    1. tools: Git and Python 3.12 (winget, at install\pins.env's versions where winget takes
+       one), Node 22 from nodejs.org at NODE_VERSION (SHA-256 checked); Kilo and OpenCode at the pins, checked against the npm registry's integrity
     2. enrollment: trades the one-time code from Access -> Machines -> Add a Studio slot
        (OS: Windows) for this slot's key (a file only this user and SYSTEM can read; never
        printed). Run again WITHOUT a code it repairs / upgrades with the key it has.
@@ -91,6 +91,53 @@ function Get-ExactTag([string]$Dir) {
     try { $t = & git -C $Dir describe --tags --exact-match 2>$null } finally { $ErrorActionPreference = $old }
     $global:LASTEXITCODE = 0
     return [string]$t
+}
+function Get-NodeZipSha256([string]$Version, [string]$Zip) {
+    # the zip's SHA-256: NODE_WINDOWS_SHA256 when install\pins.env has it, else the line for the
+    # zip in nodejs.org's SHASUMS256.txt of that release (NODE_SHA256 is the Linux tarball's)
+    if ($Pins.NODE_WINDOWS_SHA256) { return ([string]$Pins.NODE_WINDOWS_SHA256).ToLower() }
+    try {
+        $sums = (Invoke-WebRequest -UseBasicParsing "https://nodejs.org/dist/v$Version/SHASUMS256.txt").Content
+    } catch { return "" }
+    foreach ($ln in ($sums -split "`n")) {
+        if ($ln -match "^([0-9a-fA-F]{64})\s+\*?$([regex]::Escape($Zip))\s*$") { return $Matches[1].ToLower() }
+    }
+    return ""
+}
+function Install-Node([string]$Version) {
+    # Node $Version from nodejs.org (the win-x64 zip into Program Files\nodejs, on the machine
+    # PATH). A Node 22 already there is kept; another major version stops here (overwriting an
+    # installed Node 24 or 26 would break it): uninstall it first.
+    $have = ""
+    if (Get-Command node -ErrorAction SilentlyContinue) { $have = ([string](& node --version)).Trim().TrimStart("v") }
+    if ($have -eq $Version) { return }
+    $major = $Version.Split(".")[0]
+    if ($have) {
+        if ($have.Split(".")[0] -eq $major) { Warn "Node $have is installed, not ${Version}: keeping it (Node $major)"; return }
+        Die "Node $have is installed; this slot needs Node $Version (Node $major). Uninstall Node $have first (Settings, Apps), then run this again"
+    }
+    $zip = "node-v$Version-win-x64.zip"
+    $want = Get-NodeZipSha256 $Version $zip
+    if ($want -notmatch "^[0-9a-f]{64}$") { Die "no SHA-256 for $zip (nodejs.org's SHASUMS256.txt could not be read): nothing installed" }
+    $tmp = Join-Path $env:TEMP ("foundry-node-" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Force $tmp | Out-Null
+    try {
+        $file = Join-Path $tmp $zip
+        Invoke-WebRequest -UseBasicParsing -OutFile $file "https://nodejs.org/dist/v$Version/$zip"
+        $got = (Get-FileHash -Algorithm SHA256 $file).Hash.ToLower()
+        if ($got -ne $want) { Die "$zip has SHA-256 $got, not ${want}: nothing installed" }
+        Expand-Archive -Path $file -DestinationPath $tmp -Force
+        $dest = Join-Path $env:ProgramFiles "nodejs"
+        New-Item -ItemType Directory -Force $dest | Out-Null
+        Copy-Item -Path (Join-Path $tmp "node-v$Version-win-x64\*") -Destination $dest -Recurse -Force
+        $mp = [Environment]::GetEnvironmentVariable("Path", "Machine")
+        if (($mp -split ";") -notcontains $dest) {
+            [Environment]::SetEnvironmentVariable("Path", ($mp.TrimEnd(";") + ";" + $dest), "Machine")
+        }
+        $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" +
+                    [Environment]::GetEnvironmentVariable("Path", "User")
+        Ok "Node $Version from nodejs.org (SHA-256 checked) in $dest"
+    } finally { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue }
 }
 function Get-GameName([string]$Project) {
     # the game mirror's name (foundry_coordinator/slots.py game_repo_name)
@@ -224,8 +271,10 @@ if ($Repair -and -not (Test-Path $keyFile)) { Die "-Repair: this machine has no 
 # ---------------------------------------------------------------------------------- 1. tools
 Say "1/8 tools"
 if (-not $SkipTools) {
-    # winget pins a version where the package takes one (Git for Windows: its current release)
-    foreach ($w in @(@("Git.Git", ""), @("OpenJS.NodeJS.LTS", $Pins.NODE_VERSION),
+    # winget pins a version where the package takes one (Git for Windows: its current release).
+    # Node is not winget's: its Node LTS package moved past 22.x and no longer resolves 22.21.0
+    # (v0.181.300); it comes from nodejs.org below, at NODE_VERSION, checked by SHA-256.
+    foreach ($w in @(@("Git.Git", ""),
                      @("Python.Python.3.12", $Pins.PYTHON_WINDOWS_VERSION))) {
         $wargs = @("install", "--id", $w[0], "-e", "--silent", "--accept-package-agreements",
                    "--accept-source-agreements", "--scope", "machine")
@@ -236,6 +285,7 @@ if (-not $SkipTools) {
     }
     $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" +
                 [Environment]::GetEnvironmentVariable("Path", "User")
+    Install-Node $Pins.NODE_VERSION
 }
 foreach ($t in @("git", "node", "npm", "py")) {
     if (-not (Get-Command $t -ErrorAction SilentlyContinue)) { Die "$t was not found after the install" }

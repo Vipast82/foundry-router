@@ -92,15 +92,25 @@ class Relay:
 
     def beat_payload(self) -> dict:
         st = self.mgr.status()
+        # B1 (v0.181.300): a frozen manager runs the coordinator from the deploy checkout, so
+        # the version this machine runs (what Fleet compares with the router) is that
+        # checkout's; manager_version is the installed client (tray app) itself
+        from .components import reported_version
+        try:
+            ver = reported_version(self.mgr.cfg, __version__)
+        except Exception:                                        # noqa: BLE001
+            ver = __version__
         try:
             sv = self.mgr.mcp_status()
         except Exception:                                        # noqa: BLE001
             sv = {}
         return {"mcp": [{k: r.get(k) for k in ("name", "type", "enabled", "available", "detail",
                                                 "target")} for r in sv.get("mcp") or []],
-                "services": sv.get("services") or [],"source": {"id": self.source_id, "kind": "client", "host": socket.gethostname(),
-                           "version": __version__, "capabilities": {"actions": list(KINDS)}},
-                "contract": CONTRACT, "features": list(FEATURES), "client_version": __version__,
+                "services": sv.get("services") or [],
+                "source": {"id": self.source_id, "kind": "client", "host": socket.gethostname(),
+                           "version": ver, "capabilities": {"actions": list(KINDS)}},
+                "contract": CONTRACT, "features": list(FEATURES), "client_version": ver,
+                "manager_version": __version__,
                 "overall": st.get("overall"),
                 "components": [{k: c.get(k) for k in ("name", "label", "state", "detail", "enabled",
                                                       "want", "pid", "uptime_s", "restarts",

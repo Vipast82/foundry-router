@@ -1,6 +1,8 @@
 """foundry-client: run the workstation stack with a tray icon and settings page.
 
-  foundry-client run [--headless] [--no-start]   manager + local API + tray
+  foundry-client run [--headless] [--no-start] [--setup]
+                                                   manager + local API + tray (--setup: open
+                                                   the Setup wizard; the installers use it)
   foundry-client status                            component states (from the running client)
   foundry-client restart <component> [--force] [--wait]
   foundry-client install-autostart [--at-logon | --at-boot [--user DOMAIN\\name]]
@@ -10,6 +12,8 @@
   foundry-client doctor --platform [--json]        this machine's OS and tools (no client needed)
   foundry-client apply-kilo-config [--dry-run]     role rules -> kilo.jsonc, then reload Kilo
   foundry-client import-legacy-secrets             one-time: old PowerShell credential files
+  foundry-client provision [--plan|--apply|--uninstall] [--components ...]
+                                                   the workstation's tools (install/components.toml)
   foundry-client coordinator <args...>             the bundled coordinator CLI
   foundry-client supervisor <args...>              the bundled upgrade supervisor
 """
@@ -61,7 +65,7 @@ def _running(cfg) -> bool:
         return False
 
 
-def cmd_run(cfg, headless: bool, no_start: bool) -> int:
+def cmd_run(cfg, headless: bool, no_start: bool, setup: bool = False) -> int:
     from . import api, config
     from .manager import Manager
     from .tray import run_tray
@@ -69,10 +73,12 @@ def cmd_run(cfg, headless: bool, no_start: bool) -> int:
 
     port = cfg["client"]["api_port"]
     url = f"http://127.0.0.1:{port}/#t={api.load_token()}"
+    first_run = not config.config_path().is_file()
+    if setup or first_run:                  # v0.181.300: the Setup wizard (the GUI installer)
+        url += "&v=setup"
     if _running(cfg):                       # single instance: show the running one
         webbrowser.open(url)
         return 0
-    first_run = not config.config_path().is_file()
     if first_run:
         cfg["components"]["kilo"]["enabled"] = False      # nothing starts before setup
         cfg["components"]["coordinator"]["enabled"] = False
@@ -90,7 +96,7 @@ def cmd_run(cfg, headless: bool, no_start: bool) -> int:
     app = api.create_app(mgr, api.load_token(), lane=lane, lane_token=lane_token, bind=bind)
     server = uvicorn.Server(uvicorn.Config(app, host=bind, port=port, log_level="warning"))
     threading.Thread(target=server.run, daemon=True).start()
-    if first_run or cfg["client"].get("open_settings_on_start"):
+    if first_run or setup or cfg["client"].get("open_settings_on_start"):
         threading.Timer(1.5, lambda: webbrowser.open(url)).start()
     stop = threading.Event()
     # router relay (client.relay_enabled, default true when a router key is set):
@@ -163,7 +169,18 @@ def _doctor_platform(as_json: bool) -> int:
 
 def main(argv=None) -> int:
     _windowless_streams()
+    if getattr(sys, "frozen", False) and not __import__("foundry_platform").is_windows():
+        # PyInstaller's LD_LIBRARY_PATH is for this bundle only: every program it starts gets
+        # the original (components.restore_library_path)
+        orig = os.environ.get("LD_LIBRARY_PATH_ORIG")
+        if orig:
+            os.environ["LD_LIBRARY_PATH"] = orig
+        else:
+            os.environ.pop("LD_LIBRARY_PATH", None)
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "provision":                   # v0.181.300: standard library only
+        from .provision.cli import main as prov_main      # (workstation.sh runs it pre-venv)
+        return prov_main(argv[1:])
     if argv and argv[0] == "coordinator":
         from foundry_coordinator.cli import main as coord_main
         return coord_main(argv[1:])
@@ -179,6 +196,7 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest="cmd")
     r = sub.add_parser("run")
     r.add_argument("--headless", action="store_true")
+    r.add_argument("--setup", action="store_true", help="open the Setup wizard")
     r.add_argument("--no-start", action="store_true", help="start the manager with nothing running")
     sub.add_parser("status")
     x = sub.add_parser("restart")
@@ -214,7 +232,8 @@ def main(argv=None) -> int:
     cfg = config.load()
     secrets.configure(cfg)
     if a.cmd in (None, "run"):
-        return cmd_run(cfg, getattr(a, "headless", False), getattr(a, "no_start", False))
+        return cmd_run(cfg, getattr(a, "headless", False), getattr(a, "no_start", False),
+                       getattr(a, "setup", False))
     if a.cmd == "status":
         am = autostart.mode()
         print(f"{'Autostart':<20} {am:<10} {autostart.MODE_TEXT.get(am, '')}")

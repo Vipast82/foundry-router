@@ -25,11 +25,15 @@ def arg(df: str, name: str) -> str:
 
 
 def test_every_machine_pins_the_same_coding_clients():
-    """Kilo, OpenCode and PowerShell at one version on slots and junctions (drift guard)."""
+    """Kilo, OpenCode and PowerShell at one version on slots and junctions (drift guard).
+    v0.181.300: workstations install them from install/components.toml (the provisioner), whose
+    pins tests/test_components_manifest.py holds equal to install/pins.env."""
+    from foundry_client.provision.manifest import load_manifest
     df = text(ROOT / "contrib" / "studio-slot" / "Dockerfile")
-    ws = text(ROOT / "install" / "workstation.sh")
+    used = {k for k, _, _ in load_manifest(ROOT / "install" / "components.toml").pin_values()}
     for name in ("KILO_VERSION", "OPENCODE_VERSION", "PWSH_VERSION", "PWSH_SHA256"):
-        assert re.search(rf"^{name}={re.escape(arg(df, name))}\b", ws, re.M), name
+        assert pins()[name] == arg(df, name), name
+        assert name in used, name                    # the manifest takes it from pins.env
 
 
 def pins() -> dict:
@@ -55,12 +59,13 @@ def test_one_pins_file_and_every_copy_agrees():
                  "OPENCODE_INTEGRITY", "PWSH_VERSION", "PWSH_SHA256", "ROKIT_VERSION",
                  "ROKIT_SHA256", "BLENDER_VERSION", "BLENDER_SHA256"):
         assert arg(df, name) == p[name], f"Dockerfile ARG {name}"
+    # v0.181.300: workstation.sh installs only git and Python itself; every tool comes from
+    # install/components.toml through `foundry-client provision`, so it keeps no copies
     ws = text(ROOT / "install" / "workstation.sh")
     for name in ("NODE_VERSION", "KILO_VERSION", "KILO_INTEGRITY", "OPENCODE_VERSION",
-                 "OPENCODE_INTEGRITY", "PWSH_VERSION", "PWSH_SHA256", "ROKIT_VERSION",
-                 "ROKIT_SHA256", "BLENDER_VERSION", "BLENDER_SHA256"):
-        assert re.search(rf"^{name}={re.escape(p[name])}(\s|$)", ws, re.M), f"workstation.sh {name}"
-    assert '. "$PINS"' in ws                                  # and it reads the file beside it
+                 "PWSH_SHA256", "ROKIT_SHA256", "BLENDER_SHA256"):
+        assert not re.search(rf"^{name}=", ws, re.M), f"workstation.sh still copies {name}"
+    assert "-m foundry_client provision --apply" in ws
     for ps in ("workstation.ps1", "slot.ps1"):
         t = text(ROOT / "install" / ps)
         table = re.findall(r'^\s+([A-Z0-9_]+) = "([^"]*)"$', t, re.M)
@@ -79,24 +84,42 @@ def test_one_pins_file_and_every_copy_agrees():
 def test_npm_installs_check_the_registry_integrity_everywhere():
     df = text(ROOT / "contrib" / "studio-slot" / "Dockerfile")
     assert 'dist.integrity)" = "${KILO_INTEGRITY}"' in df
-    ws = text(ROOT / "install" / "workstation.sh")
-    assert 'npm view "$1@$2" dist.integrity' in ws
-    assert 'npm_pinned "@kilocode/cli" "$KILO_VERSION" "$KILO_INTEGRITY"' in ws
-    assert 'npm_pinned "@opencode/cli" "$OPENCODE_VERSION" "$OPENCODE_INTEGRITY"' in ws
-    assert 'npm install -g --silent "@kilocode' not in ws
-    for ps in ("workstation.ps1", "slot.ps1"):
-        t = text(ROOT / "install" / ps)
-        assert '& npm view "$($p[0])@$($p[1])" dist.integrity' in t, ps
-        assert "does not have the pinned integrity" in t, ps
+    # v0.181.300: the workstation installers (both OSes) and the Setup wizard install Kilo,
+    # OpenCode and the Studio MCP server through the provisioner, which checks the integrity
+    # pinned in install/components.toml before `npm install -g` (tests/test_provision.py runs it)
+    eng = text(ROOT / "foundry_client" / "provision" / "engine.py")
+    assert '[npm, "view", spec, "dist.integrity"]' in eng
+    assert "does not have the pinned integrity" in eng
+    assert eng.index('"dist.integrity"') < eng.index('[npm, "install", "-g"')
+    for ws in ("workstation.sh", "workstation.ps1"):
+        t = text(ROOT / "install" / ws)
+        assert "npm install" not in t, ws
+        assert "-m foundry_client provision --apply" in t, ws
+    t = text(ROOT / "install" / "slot.ps1")
+    assert '& npm view "$($p[0])@$($p[1])" dist.integrity' in t
+    assert "does not have the pinned integrity" in t
 
 
 def test_winget_pins_a_version_where_it_takes_one():
-    for ps in ("workstation.ps1", "slot.ps1"):
-        t = text(ROOT / "install" / ps)
-        assert 'if ($w[1]) { $wargs += @("--version", $w[1]) }' in t
-        assert '@("OpenJS.NodeJS.LTS", $Pins.NODE_VERSION)' in t
-        assert '@("Python.Python.3.12", $Pins.PYTHON_WINDOWS_VERSION)' in t
-    assert '@("Microsoft.PowerShell", $Pins.PWSH_VERSION)' in text(ROOT / "install" / "workstation.ps1")
+    t = text(ROOT / "install" / "slot.ps1")
+    assert 'if ($w[1]) { $wargs += @("--version", $w[1]) }' in t
+    assert '@("Python.Python.3.12", $Pins.PYTHON_WINDOWS_VERSION)' in t
+    # v0.181.300: winget no longer resolves OpenJS.NodeJS.LTS 22.21.0; slot.ps1 takes Node from
+    # nodejs.org at NODE_VERSION and checks the zip's SHA-256 before it extracts anything
+    assert "OpenJS.NodeJS" not in t
+    assert "Install-Node $Pins.NODE_VERSION" in t
+    assert '"https://nodejs.org/dist/v$Version/$zip"' in t
+    assert t.index("(Get-FileHash -Algorithm SHA256 $file)") < t.index("Expand-Archive -Path $file")
+    # v0.181.300: workstation.ps1 bootstraps only Git and Python; Node and PowerShell come from
+    # install/components.toml (winget OpenJS.NodeJS.22: OpenJS.NodeJS.LTS no longer offers 22.x;
+    # Microsoft.PowerShell takes 7.6.9.0, not 7.6.9)
+    t = text(ROOT / "install" / "workstation.ps1")
+    assert 'if ($w[1]) { $wargs += @("--version", $w[1]) }' in t
+    assert '@("Python.Python.3.12", $Pins.PYTHON_WINDOWS_VERSION)' in t
+    assert '@("Git.Git", $Pins.GIT_WINDOWS_VERSION)' in t
+    assert "OpenJS.NodeJS" not in t and "Microsoft.PowerShell" not in t
+    m = text(ROOT / "install" / "components.toml")
+    assert 'id = "OpenJS.NodeJS.22"' in m and 'id = "Microsoft.PowerShell"' in m
 
 
 def test_workstation_sh_repairs_without_a_code_and_restarts_after_new_keys():
@@ -122,11 +145,17 @@ def test_workstation_ps1_matches_the_router_and_checks_what_it_runs():
     assert "(Get-FileHash $new).Hash -ne (Get-FileHash $PSCommandPath).Hash" in t
     assert "apply-kilo-config --no-reload" in t and "install-autostart --at-boot" in t
     assert "workstation import $Import --root $Root --passphrase-stdin" in t
-    assert "rokit install --no-trust-check" in t
     assert "workstation restart" in t and "workstation update --tag" in t
-    # the docstring no longer claims a rokit download
+    # v0.181.300: the tools (rokit and the game's rokit.toml tools included) come from the
+    # provisioner; rokit's Windows zip is pinned now, so the docstring says it is downloaded
+    assert "provision --apply --components $Components --enrollment $enrollFile --game $game" in t
     head = t[:t.index("[CmdletBinding()]")]
-    assert "rokit is NOT downloaded here" in head
+    assert "rokit is downloaded at its pinned SHA-256" in head
+    assert '"rokit", "install", "--no-trust-check"' in text(ROOT / "foundry_client" / "provision" / "engine.py") \
+        or '[rokit, "install", "--no-trust-check"]' in text(ROOT / "foundry_client" / "provision" / "engine.py")
+    # B11: the self-replaced copy is checked against the release's SHA256SUMS
+    assert "Test-PublishedHash $new $rv" in t
+    assert t.index("Test-PublishedHash $new $rv") < t.index("& $new @params")
 
 
 def test_the_image_installs_the_tools_without_a_router():

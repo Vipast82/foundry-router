@@ -51,7 +51,8 @@ def is_loopback(addr: str) -> bool:
 
 
 def create_app(mgr: Manager, token: str, cfg_path: Optional[Path] = None,
-               lane=None, lane_token: str = "", bind: str = "127.0.0.1") -> FastAPI:
+               lane=None, lane_token: str = "", bind: str = "127.0.0.1",
+               setup=None) -> FastAPI:
     """`lane` (a lane.LaneHost) + `lane_token`: this machine holds lanes for a coordinator
     elsewhere (Distributed Foundry phase b). The /api/lane routes then answer, to the LANE
     token only; the client token never opens them and the lane token opens nothing else.
@@ -310,6 +311,12 @@ def create_app(mgr: Manager, token: str, cfg_path: Optional[Path] = None,
         body = await request.json()
         (autostart.enable if body.get("enabled") else autostart.disable)()
         return {"enabled": autostart.is_enabled()}
+
+    # v0.181.300: the Setup wizard and the Components tab (the workstation's GUI installer).
+    # `setup`: a setup_api.SetupService (tests pass one with a fake runner)
+    from . import setup_api
+    app.state.setup = setup or setup_api.SetupService(mgr, cfg_path)
+    setup_api.register(app, app.state.setup)
 
     return app
 

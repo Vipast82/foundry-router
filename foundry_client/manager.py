@@ -15,7 +15,7 @@ from typing import Callable, Optional
 
 from . import __version__, secrets
 from . import components as _components
-from .components import (Spec, build, kilo_config_path, project_ids, safe_point, self_argv)
+from .components import (Spec, build, kilo_config_path, project_ids, safe_point, stack_argv)
 from .config import COMPONENTS, expand, validate
 from .link import RouterLink
 from .probe import pid_alive
@@ -626,7 +626,7 @@ class Manager:
                 "set workspace.project (found: " + ", ".join(ids) + ")" if ids else
                 "no project.toml under the profiles folder")}
         state = expand(cfg["client"]["state_dir"])
-        argv = [*self_argv(), "coordinator", "--state", state, "--profiles",
+        argv = [*stack_argv(cfg), "coordinator", "--state", state, "--profiles",
                 expand(cfg["workspace"]["profiles"]), "kilo-config", project, "--path", path]
         if not dry_run:
             argv.append("--apply")

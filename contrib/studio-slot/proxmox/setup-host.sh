@@ -15,15 +15,36 @@
 #   2. trades the code for this slot's key and settings (a code works once);
 #   3. lets the workstation in over ssh (its public key comes from the router);
 #   4. fetches Foundry at the router's version and makes the mirrors Foundry pushes to;
-#   5. writes the slot's .env, builds the image and starts the container (20-40 min the first time);
+#   5. writes the slot's .env, builds the image of the router's release and starts the container
+#      (20-40 min the first time);
 #   6. waits until the container has pulled its secrets, then tells the router the slot is ready.
 # Left for you: signing Studio in once (it prints how).
 #
 # Non-interactive: setup-host.sh --router <url> --code-stdin < file-with-the-code
-# Also: --no-build (stop after step 4, for testing), --fingerprint <sha256> (https router).
+# Also: --no-build (stop after step 4, for testing), --fingerprint <sha256> (https router),
+# --min-free-gb <n> (refuse under n GB free: default 40 for a new slot, 5 for a repair; 0 = no check).
 # Re-running is safe and needs NO code on an enrolled slot: it repairs / upgrades with the key it
 # has (press Enter at the code question, or --repair; the settings are read again from the
 # router). A code re-enrolls (a fresh key): --reenrol asks for one even on an enrolled slot.
+# The image is built from its own checkout of the release ($ROOT/image-src), tagged
+# foundry/studio-slot:v<release>; the container switches to it only while the slot is idle (no
+# gate, Studio MCP or Blender job), else at the next idle (foundry-slot-switch.timer).
+#   --update          image only, no apt and no router key: `foundry-slot update` (also as studio)
+#   --switch-if-idle  switch to a built image now if the slot is idle: `foundry-slot switch-if-idle`
+#   --uninstall       remove this slot from the host. Needs both choices, nothing is assumed:
+#                     --keep-state | --delete-state (slot.env, its key, the Foundry checkouts, the
+#                     Studio sign-in volume, the images) and --keep-game | --delete-game (the game
+#                     mirror); --yes skips typing the slot id. The router is not told: Revoke or
+#                     Delete the slot on Access → Machines.
+#   --upgrade-docker  upgrade Docker from apt (it restarts every container on the host): only when
+#                     every slot on the host is idle, holding their slot locks; a repair never
+#                     upgrades Docker or anything else (it installs only what is missing)
+# FOUNDRY_REPO=<git url> takes Foundry (and the image) from a fork or a local mirror; this script
+# then runs as it is, without fetching the router's copy of itself. It is kept in slot.env, so a
+# later repair, foundry-slot update and the switch timer use the same one.
+# Before the code is asked for, this script runs the router's own copy of itself, checked against
+# the release's SHA256SUMS (from v0.181.300 on, no SHA256SUMS = stop; FOUNDRY_ALLOW_UNVERIFIED=1
+# runs it anyway, FOUNDRY_SETUP_SHA256=<hex> pins the hash by hand).
 # Several slots on one host: the router gives the second slot on a host its own folder
 # (/srv/studio-slot/<slot>), container and ports; --slot <id> picks the slot to repair. A host
 # with one slot keeps /srv/studio-slot as before.
@@ -32,8 +53,10 @@ set -euo pipefail
 BASE=/srv/studio-slot
 USER_NAME=studio
 SLOT_UID=1000
-REPO=https://github.com/Vipast82/foundry-router.git
+DEFAULT_REPO=https://github.com/Vipast82/foundry-router.git
+REPO="${FOUNDRY_REPO:-$DEFAULT_REPO}"   # a fork or a local mirror
 ROUTER="" ; CODE="" ; FINGERPRINT="" ; BUILD=1 ; CODE_STDIN=0 ; MODE=auto ; SLOT_ARG=""
+MIN_FREE="" ; UN_STATE="" ; UN_GAME="" ; YES=0 ; PASS=()
 ORIG_ARGS=("$@")
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -43,16 +66,48 @@ while [ $# -gt 0 ]; do
         --no-build) BUILD=0; shift ;;
         --repair) MODE=repair; shift ;;
         --reenrol|--reenroll) MODE=enrol; shift ;;
-        --slot) SLOT_ARG="$2"; shift 2 ;;
-        -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
+        --slot) SLOT_ARG="$2"; PASS+=(--slot "$2"); shift 2 ;;
+        --min-free-gb) MIN_FREE="$2"; PASS+=(--min-free-gb "$2"); shift 2 ;;
+        --update) MODE=update; shift ;;
+        --switch-if-idle) MODE=switch; shift ;;
+        --uninstall) MODE=uninstall; shift ;;
+        --upgrade-docker) MODE=upgrade-docker; shift ;;
+        --keep-state|--delete-state) UN_STATE="${1#--}"; shift ;;
+        --keep-game|--delete-game) UN_GAME="${1#--}"; shift ;;
+        --yes) YES=1; shift ;;
+        -h|--help) sed -n '2,50p' "$0"; exit 0 ;;
         *) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
     esac
 done
+case "$MIN_FREE" in ''|[0-9]|[0-9][0-9]|[0-9][0-9][0-9]|[0-9][0-9][0-9][0-9]) ;;
+    *) echo "--min-free-gb takes a number of GB (see --help)" >&2; exit 2 ;; esac
+if [ "$MODE" = uninstall ] && { [ -z "$UN_STATE" ] || [ -z "$UN_GAME" ]; }; then
+    echo "--uninstall needs both choices, nothing is assumed: --keep-state or --delete-state," >&2
+    echo "and --keep-game or --delete-game (see --help)" >&2
+    exit 2
+fi
+if [ "$MODE" != uninstall ] && [ -n "$UN_STATE$UN_GAME" ]; then
+    echo "--keep-/--delete-state and -game go with --uninstall only" >&2; exit 2
+fi
+# image-only work needs no root, no apt and no router key: foundry-slot (as root it runs as studio)
+if [ "$MODE" = update ] || [ "$MODE" = switch ]; then
+    command -v foundry-slot >/dev/null 2>&1 || {
+        echo "this slot has no foundry-slot yet (setup-host.sh v0.181.300 or later installs it):" >&2
+        echo "run setup-host.sh --repair once" >&2; exit 1; }
+    if [ "$MODE" = update ]; then exec foundry-slot update "${PASS[@]}"; fi
+    exec foundry-slot switch-if-idle "${PASS[@]}"
+fi
 
 bold() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 ok()   { printf '   \033[32m✓\033[0m %s\n' "$*"; }
 warn() { printf '   \033[33m!\033[0m %s\n' "$*"; }
 die()  { printf '\n\033[31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
+# the studio user with its own HOME (git reads ~/.gitconfig, docker build ~/.docker), not root's
+as_studio() {
+    local h
+    h="$(getent passwd "$USER_NAME" | cut -d: -f6)"
+    runuser -u "$USER_NAME" -- env HOME="${h:-/home/$USER_NAME}" USER="$USER_NAME" LOGNAME="$USER_NAME" "$@"
+}
 [ "$(id -u)" = 0 ] || die "run this as root (the Proxmox console of the LXC)"
 
 # the game mirror's name: AnimalUprising for that project (every slot so far), else the
@@ -74,10 +129,116 @@ if [ -n "$SLOT_ARG" ]; then
     [ -n "$ENR_ROOT" ] || [ "$MODE" = enrol ] || [ "$MODE" = auto ] || die "no enrolled slot $SLOT_ARG on this host"
 elif [ "${#ENROLLED[@]}" = 1 ]; then
     ENR_ROOT="${ENROLLED[0]}"
-elif [ "${#ENROLLED[@]}" -gt 1 ] && [ "$MODE" = repair ]; then
+elif [ "${#ENROLLED[@]}" -gt 1 ] && { [ "$MODE" = repair ] || [ "$MODE" = uninstall ]; }; then
     die "several slots on this host ($(for d in "${ENROLLED[@]}"; do printf '%s ' "$(envget "$d" FOUNDRY_SLOT)"; done)): say which with --slot <id>"
 fi
 [ "$MODE" != repair ] || [ -n "$ENR_ROOT" ] || die "--repair: this host has no enrolled slot (run it with a code)"
+# a fork or a mirror this slot was installed from (slot.env FOUNDRY_REPO) stays its source
+if [ -z "${FOUNDRY_REPO:-}" ] && [ -n "$ENR_ROOT" ]; then
+    KEPT_REPO="$(envget "$ENR_ROOT" FOUNDRY_REPO)"
+    if [ -n "$KEPT_REPO" ] && [ "$KEPT_REPO" != "$DEFAULT_REPO" ]; then
+        export FOUNDRY_REPO="$KEPT_REPO"; REPO="$KEPT_REPO"
+        echo "   Foundry comes from $REPO (kept in slot.env)"
+    fi
+fi
+
+# ---- --upgrade-docker: apt upgrades Docker, whose restart restarts every container on the host.
+# Only when every slot here is idle, holding each slot's lock (no gate marker can be written and
+# no switch can start meanwhile) until Docker answers again.
+if [ "$MODE" = upgrade-docker ]; then
+    command -v foundry-slot >/dev/null 2>&1 || die "--upgrade-docker needs foundry-slot: run setup-host.sh --repair first"
+    command -v flock >/dev/null 2>&1 || die "--upgrade-docker needs flock (util-linux)"
+    [ "${#ENROLLED[@]}" -gt 0 ] || die "--upgrade-docker: no enrolled slot on this host"
+    for d in "${ENROLLED[@]}"; do
+        exec {LFD}>>"$d/.slot.lock"
+        flock -w 300 "$LFD" || die "slot $(envget "$d" FOUNDRY_SLOT) is switching its image: try again later (nothing upgraded)"
+        if ! why=$(foundry-slot idle --root "$d" 2>&1); then
+            die "slot $(envget "$d" FOUNDRY_SLOT) is in use ($why): Docker's restart would stop it. Nothing upgraded; try again when it is idle"
+        fi
+    done
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq
+    apt-get install -y -qq --only-upgrade docker.io docker-compose docker-compose-v2 >/dev/null 2>&1 \
+        || die "apt could not upgrade Docker (apt-get install --only-upgrade docker.io)"
+    for _ in $(seq 1 30); do docker info >/dev/null 2>&1 && break; sleep 2; done
+    docker info >/dev/null 2>&1 || die "Docker does not answer after the upgrade: systemctl status docker"
+    ok "Docker $(docker version --format '{{.Server.Version}}' 2>/dev/null); the slots' containers start again by themselves (restart: unless-stopped)"
+    exit 0
+fi
+
+# ---- --uninstall (B13): only with both explicit choices (checked above); never asks the router
+# every folder an uninstall deletes: absolute, not / or a system folder, no .. (a slot.env
+# edited by hand, an empty value)
+safe_dir() {
+    local p="${1%/}" s
+    case "$p" in
+        ''|*/..|*/../*|*/.|*//*) die "refusing to delete '$1' (not a clean absolute path): nothing more removed" ;;
+        /*) ;;
+        *) die "refusing to delete '$1' (not an absolute path): nothing more removed" ;;
+    esac
+    for s in / /srv /home /root /usr /usr/local /etc /var /opt /bin /sbin /lib /lib64 /boot /tmp /proc /sys /dev /run /mnt /media "/home/$USER_NAME"; do
+        [ "$p" = "$s" ] && die "refusing to delete '$1': nothing more removed"
+    done
+    return 0
+}
+safe_name() { case "$1" in ''|.|..|*/*|*[!A-Za-z0-9_.-]*) die "refusing to delete a folder named '$1': nothing more removed" ;; esac; }
+if [ "$MODE" = uninstall ]; then
+    [ -n "$ENR_ROOT" ] || die "--uninstall: no enrolled slot on this host${SLOT_ARG:+ named $SLOT_ARG}"
+    R="$ENR_ROOT"; S="$(envget "$R" FOUNDRY_SLOT)"; C="$(envget "$R" SLOT_CONTAINER)"; C="${C:-studio-slot}"
+    G="$(envget "$R" SLOT_GAME)"; G="${G:-$(game_name "$(envget "$R" FOUNDRY_PROJECT)")}"
+    P="$(envget "$R" COMPOSE_PROJECT_NAME)"; P="${P:-proxmox}"
+    safe_dir "$R"; safe_name "$G"
+    case "$R" in "$BASE"|"$BASE"/*) ;; *) die "refusing to uninstall from $R: not under $BASE" ;; esac
+    OTHERS=0; for d in "${ENROLLED[@]}"; do [ "$d" = "$R" ] || OTHERS=$((OTHERS + 1)); done
+    echo
+    echo "Uninstalling Studio slot $S from this host ($R):"
+    echo "   container $C: stopped and removed"
+    echo "   state (slot.env, key, Foundry checkouts, Studio sign-in volume ${P}_studio-home, images): ${UN_STATE%-state}"
+    echo "   game mirror $R/$G.git: ${UN_GAME%-game}"
+    if [ "$YES" != 1 ]; then
+        read -r -p "Type the slot id ($S) to go ahead: " ANS
+        [ "$ANS" = "$S" ] || die "not confirmed: nothing changed"
+    fi
+    if [ "$R" = "$BASE" ]; then U=""; else U="-$S"; fi
+    for unit in "foundry-slot-keys$U" "foundry-slot-switch$U"; do
+        systemctl disable --now "$unit.timer" >/dev/null 2>&1 || true
+        rm -f "/etc/systemd/system/$unit.timer" "/etc/systemd/system/$unit.service"
+    done
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    ok "timers removed"
+    docker rm -f "$C" >/dev/null 2>&1 && ok "container $C removed" || warn "no container $C"
+    if [ "$UN_STATE" = delete-state ]; then
+        docker volume rm "${P}_studio-home" >/dev/null 2>&1 && ok "volume ${P}_studio-home removed" || true
+        LR="$(envget "$R" SLOT_LANES_ROOT)"; PJ="$(envget "$R" FOUNDRY_PROJECT)"
+        if [ -n "$LR" ] && [ -n "$PJ" ]; then safe_dir "$LR"; safe_name "$PJ"; rm -rf "${LR:?}/${PJ:?}.git"; fi
+        rm -rf "${R:?}/foundry" "$R/foundry.git" "$R/image-src" "$R/slot-key" "$R/slot.env" \
+               "$R/build.log" "$R/compose-dir" "$R/switch-pending" "$R"/slot-busy.* "$R/slot-switching" \
+               "$R/.slot.lock" "$R/.update.lock" "$R/.busy.out"
+        if [ "$OTHERS" = 0 ]; then
+            for t in $(docker image ls --format '{{.Tag}}' foundry/studio-slot 2>/dev/null || true); do
+                docker image rm "foundry/studio-slot:$t" >/dev/null 2>&1 || true
+            done
+        fi
+        ok "state removed (the slot's key file is gone: Revoke it on Access → Machines too)"
+    else
+        ok "state kept: setup-host.sh --repair reinstalls it with the same key"
+    fi
+    if [ "$UN_GAME" = delete-game ]; then rm -rf "${R:?}/${G:?}.git"; ok "game mirror removed"
+    else ok "game mirror kept ($R/$G.git)"; fi
+    if [ "$OTHERS" = 0 ]; then
+        AK="/home/$USER_NAME/.ssh/authorized_keys"
+        if [ -f "$AK" ]; then
+            sed -i '/^# >>> foundry-managed keys/,/^# <<< foundry-managed keys/d' "$AK"
+            ok "the workstations' ssh keys removed from $AK (keys you added by hand stay)"
+        fi
+        rm -f /usr/local/sbin/foundry-slot-keys /usr/local/bin/foundry-slot
+    fi
+    [ "$R" = "$BASE" ] || rmdir "$R" 2>/dev/null || true
+    echo
+    echo "Done. Left on this host: Docker, git, the $USER_NAME user$([ "$OTHERS" = 0 ] || echo ", the other slot(s)")."
+    echo "The router was not told: Access → Machines → Revoke (or Delete) $S."
+    exit 0
+fi
 
 echo
 echo "Foundry Studio slot installer"
@@ -93,17 +254,60 @@ case "$ROUTER" in http://*|https://*) ;; *) ROUTER="http://$ROUTER" ;; esac
 # This installer must match the router's release: an older copy left from an earlier install
 # writes an old slot.env (2026-11-01: slot-1's VNC stayed on localhost). Before the code is
 # asked for (a code works once), fetch the router's own installer and run that one instead.
-if [ -z "${FOUNDRY_SETUP_MATCHED:-}" ] && command -v curl >/dev/null 2>&1; then
+# Not with FOUNDRY_REPO set (a fork or a local mirror: this copy is the one meant).
+# B11 (v0.181.300): the copy is checked against the release's published SHA256SUMS (a mismatch
+# stops before anything changes); FOUNDRY_SETUP_SHA256=<hex> pins it by hand. From v0.181.300 on
+# every release publishes SHA256SUMS, so none read (network, rate limit, a release still being
+# built) stops too, unless FOUNDRY_ALLOW_UNVERIFIED=1; an older release has none: warn and run.
+# This script reads no other downloaded file (no pins.env: the image's versions come from the
+# release's own git checkout).
+SUMS_FROM=0.181.300
+rel_ge() {                      # rel_ge A B: release A >= B (X.Y.Z)
+    local a b i
+    IFS=. read -r -a a <<< "$1"; IFS=. read -r -a b <<< "$2"
+    for i in 0 1 2; do
+        case "${a[$i]:-}" in ''|*[!0-9]*) return 1 ;; esac
+        [ "${a[$i]}" -gt "${b[$i]}" ] && return 0
+        [ "${a[$i]}" -lt "${b[$i]}" ] && return 1
+    done
+    return 0
+}
+verify_copy() {                 # verify_copy <file> <release>
+    local want="${FOUNDRY_SETUP_SHA256:-}" got
+    if [ -z "$want" ]; then
+        want=$(curl -fsSL -m 20 "https://github.com/Vipast82/foundry-router/releases/download/v$2/SHA256SUMS" 2>/dev/null \
+               | awk '$2 ~ /(^|[*\/])setup-host\.sh$/ {print $1; exit}' || true)
+    fi
+    if [ -z "$want" ]; then
+        if rel_ge "$2" "$SUMS_FROM"; then
+            if [ "${FOUNDRY_ALLOW_UNVERIFIED:-}" = 1 ]; then
+                warn "!!! v$2's setup-host.sh is NOT VERIFIED: its SHA256SUMS could not be read, and"
+                warn "!!! FOUNDRY_ALLOW_UNVERIFIED=1 runs it anyway on GitHub's TLS alone"
+                return 0
+            fi
+            die "cannot read v$2's SHA256SUMS to check its setup-host.sh: stopped, nothing changed. Try again in a few minutes (a release's files appear a few minutes after its tag), pin the hash with FOUNDRY_SETUP_SHA256=<hex>, or run unverified with FOUNDRY_ALLOW_UNVERIFIED=1"
+        fi
+        warn "v$2 publishes no SHA-256 for setup-host.sh (releases before v$SUMS_FROM): running it on GitHub's TLS alone"
+        return 0
+    fi
+    command -v sha256sum >/dev/null 2>&1 || die "cannot check v$2's installer against its SHA-256 (no sha256sum)"
+    got=$(sha256sum "$1" | cut -d' ' -f1)
+    [ "${got,,}" = "${want,,}" ] \
+        || die "v$2's setup-host.sh has SHA-256 $got, not the published $want: stopped, nothing changed"
+    ok "v$2's setup-host.sh matches its published SHA-256"
+}
+if [ -z "${FOUNDRY_SETUP_MATCHED:-}" ] && [ -z "${FOUNDRY_REPO:-}" ] && command -v curl >/dev/null 2>&1; then
     RV=$(curl -fsS -m 10 -k "$ROUTER/health" 2>/dev/null | sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' || true)
-    NEW=$(mktemp /tmp/setup-host.XXXXXX.sh)
+    NEWDIR=$(mktemp -d /tmp/setup-host.XXXXXX); NEW="$NEWDIR/setup-host.sh"   # private (mode 700)
     if [ -n "$RV" ] && curl -fsSLo "$NEW" \
             "https://raw.githubusercontent.com/Vipast82/foundry-router/v$RV/contrib/studio-slot/proxmox/setup-host.sh" \
             && ! cmp -s "$NEW" "$0"; then
         echo "   this installer is older or newer than the router (v$RV): running v$RV's installer"
+        verify_copy "$NEW" "$RV"
         cp "$NEW" "$0" 2>/dev/null || true
         FOUNDRY_SETUP_MATCHED=1 exec bash "$NEW" "${ORIG_ARGS[@]}" --router "$ROUTER"
     fi
-    rm -f "$NEW"
+    rm -rf "$NEWDIR"
 fi
 REPAIR=0
 if [ "$MODE" = repair ]; then
@@ -123,10 +327,23 @@ fi
 
 bold "1/6 packages"
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq
-apt-get install -y -qq ca-certificates curl git openssh-server python3 docker.io >/dev/null
+# only what is missing, never an upgrade: a newer docker.io restarts the daemon and with it every
+# container (a gate in progress dies). Docker is upgraded only by --upgrade-docker, when idle.
+NEED=()
+for pkg in ca-certificates curl git openssh-server python3 docker.io util-linux; do
+    dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q 'install ok installed' || NEED+=("$pkg")
+done
+if [ "${#NEED[@]}" -gt 0 ]; then
+    apt-get update -qq
+    apt-get install -y -qq --no-upgrade "${NEED[@]}" >/dev/null
+    ok "installed ${NEED[*]}"
+else
+    ok "packages already installed (nothing upgraded; Docker upgrades: --upgrade-docker)"
+fi
 if ! docker compose version >/dev/null 2>&1; then
-    apt-get install -y -qq docker-compose >/dev/null 2>&1 || apt-get install -y -qq docker-compose-v2 >/dev/null
+    [ "${#NEED[@]}" -gt 0 ] || apt-get update -qq
+    apt-get install -y -qq --no-upgrade docker-compose >/dev/null 2>&1 \
+        || apt-get install -y -qq --no-upgrade docker-compose-v2 >/dev/null
 fi
 systemctl enable --now docker ssh >/dev/null 2>&1 || true
 if docker info >/dev/null 2>&1; then
@@ -264,6 +481,12 @@ CODE=""
 SLOT="$(py get slot)"; PROJECT="$(py get project)"; VERSION="$(py get router_version)"
 case "$SLOT" in ''|*[!A-Za-z0-9_-]*) die "the router's slot id is not usable: '$SLOT'" ;; esac
 GAME="$(game_name "$PROJECT")"
+# B18: the router names the game mirror in the slot's settings (au_push_url, written when the slot
+# was added on Access → Machines, foundry_router/machines.py derived_slot); the project rule above
+# is for settings made before that
+PUSH_NAME="$(py get settings.au_push_url)"; PUSH_NAME="${PUSH_NAME##*/}"
+case "$PUSH_NAME" in *.git) PUSH_NAME="${PUSH_NAME%.git}"
+    case "$PUSH_NAME" in ''|*[!A-Za-z0-9_.-]*) ;; *) GAME="$PUSH_NAME" ;; esac ;; esac
 # this slot's folder: /srv/studio-slot, or /srv/studio-slot/<slot> when the router gave it its
 # own (several slots on one host: foundry_host_dir = /srv/studio-slot/<slot>/foundry)
 HOST_DIR="$(py get settings.foundry_host_dir)"
@@ -299,32 +522,49 @@ else
 fi
 WAS_RUNNING=0
 if [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null || true)" = true ]; then WAS_RUNNING=1; fi
+# B9: room for the build. A new slot needs ~40 GB (image ~6, build cache ~3, the game copy, Studio's
+# checkout and the Blender checkouts grow to 30+); a repair rebuilds mostly from the build cache
+if [ -z "$MIN_FREE" ]; then if [ -n "$ENR_ROOT" ]; then MIN_FREE=5; else MIN_FREE=40; fi; fi
+FREE_GB=$(df -Pk "$ROOT" 2>/dev/null | awk 'NR==2 {print int($4 / 1048576)}')
+if [ "$BUILD" = 1 ] && [ "$MIN_FREE" -gt 0 ] && [ "${FREE_GB:-0}" -lt "$MIN_FREE" ]; then
+    die "only ${FREE_GB:-0} GB free on $ROOT's disk, under $MIN_FREE GB: give the LXC a bigger disk (Proxmox → the LXC → Resources → Root Disk → Resize), free space, or --min-free-gb <n>"
+fi
+ok "${FREE_GB:-?} GB free on $ROOT's disk"
 
 bold "3/6 Foundry v$VERSION and the mirrors"
 cd "$ROOT"
-[ -d "$GAME.git" ] || runuser -u "$USER_NAME" -- git init -q --bare -b master "$GAME.git"
-[ -d foundry.git ] || runuser -u "$USER_NAME" -- git init -q --bare -b deploy foundry.git
+[ -d "$GAME.git" ] || as_studio git init -q --bare -b master "$GAME.git"
+[ -d foundry.git ] || as_studio git init -q --bare -b deploy foundry.git
 if [ ! -d foundry/.git ]; then
     rm -rf foundry
     # a full clone (~7 MB): a shallow one cannot be pushed to the foundry.git mirror
-    runuser -u "$USER_NAME" -- git -c advice.detachedHead=false clone -q --branch "v$VERSION" "$REPO" foundry \
+    as_studio git -c advice.detachedHead=false clone -q --branch "v$VERSION" "$REPO" foundry \
         || die "cannot download Foundry v$VERSION from GitHub"
     # from now on the workstation pushes its deployed Foundry to foundry.git and this checkout follows
-    runuser -u "$USER_NAME" -- git -C foundry push -q --force "$ROOT/foundry.git" HEAD:refs/heads/deploy
-    runuser -u "$USER_NAME" -- git -C foundry remote set-url origin "$ROOT/foundry.git"
+    as_studio git -C foundry push -q --force "$ROOT/foundry.git" HEAD:refs/heads/deploy
+    as_studio git -C foundry remote set-url origin "$ROOT/foundry.git"
 elif [ "$WAS_RUNNING" = 1 ]; then
     # the coordinator moves this checkout to its deployed Foundry before every gate: moving it
     # here under a running slot could change the files of a gate in progress
-    ok "Foundry checkout kept at $(runuser -u "$USER_NAME" -- git -C foundry describe --tags --always) (the slot is running; the coordinator moves it to its deployed release before each gate)"
+    ok "Foundry checkout kept at $(as_studio git -C foundry describe --tags --always) (the slot is running; the coordinator moves it to its deployed release before each gate)"
 else
-    runuser -u "$USER_NAME" -- git -C foundry fetch -q "$REPO" "+refs/tags/v$VERSION:refs/tags/v$VERSION" \
+    as_studio git -C foundry fetch -q "$REPO" "+refs/tags/v$VERSION:refs/tags/v$VERSION" \
         || die "cannot download Foundry v$VERSION from GitHub"
-    runuser -u "$USER_NAME" -- git -C foundry -c advice.detachedHead=false checkout -q --force "v$VERSION"
-    runuser -u "$USER_NAME" -- git -C foundry push -q --force "$ROOT/foundry.git" HEAD:refs/heads/deploy
-    runuser -u "$USER_NAME" -- git -C foundry remote set-url origin "$ROOT/foundry.git"
+    as_studio git -C foundry -c advice.detachedHead=false checkout -q --force "v$VERSION"
+    as_studio git -C foundry push -q --force "$ROOT/foundry.git" HEAD:refs/heads/deploy
+    as_studio git -C foundry remote set-url origin "$ROOT/foundry.git"
 fi
 chmod -R a+rX "$GAME.git" foundry.git foundry
-ok "Foundry $(runuser -u "$USER_NAME" -- git -C foundry describe --tags --always) in $ROOT/foundry; game mirror $ROOT/$GAME.git"
+ok "Foundry $(as_studio git -C foundry describe --tags --always) in $ROOT/foundry; game mirror $ROOT/$GAME.git"
+# B2 (v0.181.300): the image's own checkout, always at the router's release and never moved by the
+# coordinator. The image used to be built from the checkout above, which is whatever the
+# coordinator pushed last, and a repair under a running slot rebuilt it from that.
+IMG_SRC="$ROOT/image-src"
+[ -d "$IMG_SRC/.git" ] || as_studio git init -q "$IMG_SRC"
+as_studio git -C "$IMG_SRC" fetch -q --depth 1 "$REPO" "+refs/tags/v$VERSION:refs/tags/v$VERSION" \
+    || die "cannot download Foundry v$VERSION from $REPO (the image's checkout)"
+as_studio git -C "$IMG_SRC" -c advice.detachedHead=false checkout -q --force "v$VERSION"
+ok "the image's checkout: v$VERSION in $IMG_SRC"
 
 bold "4/6 ssh access for Foundry"
 # The main PC's coordinator registers its own ssh key with the router (v0.162.0), and this host
@@ -333,7 +573,8 @@ bold "4/6 ssh access for Foundry"
 install -d -m 700 -o "$USER_NAME" -g "$USER_NAME" "/home/$USER_NAME/.ssh"
 AK="/home/$USER_NAME/.ssh/authorized_keys"
 touch "$AK"; chown "$USER_NAME:$USER_NAME" "$AK"; chmod 600 "$AK"
-install -m 755 "$ROOT/foundry/contrib/studio-slot/proxmox/slot-keys.py" /usr/local/sbin/foundry-slot-keys
+# from the image's checkout (this release), not the Foundry checkout a running slot keeps
+install -m 755 "$IMG_SRC/contrib/studio-slot/proxmox/slot-keys.py" /usr/local/sbin/foundry-slot-keys
 if ! /usr/local/sbin/foundry-slot-keys --root "$ROOT" --router "$(py get router)" --fingerprint "$(py get tls_pinned)"; then
     warn "could not sync the ssh keys with the router now; the timer retries every 5 minutes"
 fi
@@ -375,7 +616,13 @@ else
 fi
 
 bold "5/6 the slot container ($CONTAINER)"
-COMPOSE_DIR="$ROOT/foundry/contrib/studio-slot/proxmox"
+# compose runs from the image's checkout (B2): its compose files match the image it builds. The
+# directory is still called proxmox, so compose's project name (and the studio-home volume of the
+# host's first slot) stays the same
+COMPOSE_DIR="$IMG_SRC/contrib/studio-slot/proxmox"
+OLD_DIR="$ROOT/foundry/contrib/studio-slot/proxmox"
+# the old place's .env link: compose there would build from the checkout the coordinator moves
+[ -L "$OLD_DIR/.env" ] && rm -f "$OLD_DIR/.env"
 STUDIO_OPEN=""
 if [ -n "$PLACE" ] && [ "$PLACE" != 0 ]; then
     STUDIO_OPEN="roblox-studio:1+launchmode:edit+task:EditPlace+placeId:$PLACE"
@@ -421,7 +668,7 @@ if [ "$(py get settings.lanes)" = True ]; then
     install -d -m 755 -o "$USER_NAME" -g "$USER_NAME" "$LANES_ROOT"
     LSTORE="$LANES_ROOT/$PROJECT.git"
     if [ ! -d "$LSTORE" ]; then
-        if runuser -u "$USER_NAME" -- git clone -q --bare --shared "$ROOT/$GAME.git" "$LSTORE"; then
+        if as_studio git clone -q --bare --shared "$ROOT/$GAME.git" "$LSTORE"; then
             ok "lane store $LSTORE (shares $ROOT/$GAME.git's objects)"
         else
             warn "could not make the lane store $LSTORE; lanes stay off until this runs again"
@@ -432,10 +679,12 @@ if [ "$(py get settings.lanes)" = True ]; then
     fi
 fi
 # a trial override from 2026-11-01 (it also added /dev/dri) would add the device twice
-OVR="$COMPOSE_DIR/docker-compose.override.yml"
-[ -f "$OVR" ] && head -1 "$OVR" | grep -q '^# TRIAL' && rm -f "$OVR"
-# the AU LIVE place stays on Rojo's never-list when the router names none (as the compose
-# default always did); another project names its own on Access → Machines
+for OVR in "$COMPOSE_DIR/docker-compose.override.yml" "$OLD_DIR/docker-compose.override.yml"; do
+    if [ -f "$OVR" ] && head -1 "$OVR" | grep -q '^# TRIAL'; then rm -f "$OVR"; fi
+done
+# B18: the never-sync places come from the slot's settings on the router (rojo_never_place_ids,
+# Access → Machines). Only an AnimalUprising slot whose settings name none keeps AU's LIVE place
+# there, the compose file's default since the first slot, so the live slots change nothing
 if [ -z "$NEVER" ] && [ "$GAME" = AnimalUprising ]; then NEVER=138024886323256; fi
 umask 077
 {
@@ -462,6 +711,11 @@ umask 077
     echo "SLOT_KILO_PORT=$KILO_PORT"
     echo "SLOT_OPENCODE_PORT=$OPENCODE_PORT"
     echo "SLOT_LANES_ROOT=$LANES_ROOT"
+    # the image the container runs: foundry/studio-slot:v<release>, built by foundry-slot update
+    echo "SLOT_IMAGE_TAG=v$VERSION"
+    echo "SLOT_IMAGE_RELEASE=$VERSION"
+    # where Foundry and the image come from (a fork or a mirror stays one for later updates)
+    echo "FOUNDRY_REPO=$REPO"
     # a slot in its own folder is its own compose project (its own studio-home volume); the
     # host's first slot keeps compose's default name, so its volume stays the same
     if [ "$SHARED" = 1 ]; then echo "COMPOSE_PROJECT_NAME=studio-$(echo "$SLOT" | tr '[:upper:]' '[:lower:]')"; fi
@@ -472,16 +726,54 @@ ln -sf "$ROOT/slot.env" "$COMPOSE_DIR/.env"
 ok "$ROOT/slot.env: $CPUS of $NPROC CPUs, ${MEM_G} GB, desktop $SIZE, place ${PLACE:-none}"
 ok "Studio draws with $GPU_TXT"
 ok "lanes: $LANES_TXT"
+# foundry-slot (image builds and idle-safe switches, also as studio and over ssh) and its timer,
+# which switches the container to a built image at the slot's next idle
+install -m 755 "$IMG_SRC/contrib/studio-slot/proxmox/foundry-slot.sh" /usr/local/bin/foundry-slot
+SUNIT=foundry-slot-switch; [ "$SHARED" = 0 ] || SUNIT="foundry-slot-switch-$SLOT"
+cat > "/etc/systemd/system/$SUNIT.service" <<EOU
+[Unit]
+Description=Foundry: switch Studio slot $SLOT to its built image when it is idle
+After=docker.service
+
+[Service]
+Type=oneshot
+User=$USER_NAME
+# 3 = built, waiting: the slot is busy
+SuccessExitStatus=3
+ExecStart=/usr/local/bin/foundry-slot switch-if-idle --root $ROOT --quiet
+EOU
+cat > "/etc/systemd/system/$SUNIT.timer" <<EOU
+[Unit]
+Description=Foundry: switch Studio slot $SLOT to its built image at the next idle (every 10 minutes)
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=10min
+
+[Install]
+WantedBy=timers.target
+EOU
+if systemctl daemon-reload >/dev/null 2>&1 && systemctl enable --now "$SUNIT.timer" >/dev/null 2>&1; then
+    ok "foundry-slot installed; $SUNIT.timer switches to a built image at the next idle"
+else
+    warn "could not start $SUNIT.timer: run 'foundry-slot switch-if-idle --root $ROOT' when the slot is idle"
+fi
 if [ "$BUILD" = 0 ]; then
     echo; echo "--no-build: stopped before the build. Build and start later with:"
-    echo "   runuser -l $USER_NAME -c 'cd $COMPOSE_DIR && docker compose up -d --build'"
+    echo "   foundry-slot update --root $ROOT --version $VERSION"
     exit 0
 fi
-echo "   building the image: 20-40 minutes the first time (progress: tail -f $ROOT/build.log)"
-if ! runuser -l "$USER_NAME" -c "cd '$COMPOSE_DIR' && docker compose up -d --build" >"$ROOT/build.log" 2>&1; then
-    tail -20 "$ROOT/build.log" >&2
-    die "the build failed (full log: $ROOT/build.log)"
-fi
+# the image of this release, from its own checkout; the container switches to it only while the
+# slot is idle (no gate, Studio MCP or Blender job: foundry-slot idle), else at the next idle
+SW=0
+as_studio /usr/local/bin/foundry-slot update --root "$ROOT" --version "$VERSION" \
+    --source "$IMG_SRC" --min-free-gb 0 || SW=$?
+case "$SW" in
+    0) ;;
+    3) warn "the slot is busy: it keeps running its current image and switches to v$VERSION's at its next idle"
+       warn "(foundry-slot status shows it; foundry-slot update --switch-now switches now and restarts Studio)" ;;
+    *) die "the image was not built or not started (log: $ROOT/build.log)" ;;
+esac
 if [ "$KEYS_CHANGED" = 1 ] && [ "$WAS_RUNNING" = 1 ]; then
     # re-enrolled: the old key is revoked; the running slot starts again with the new one
     docker restart "$CONTAINER" >/dev/null && ok "container $CONTAINER restarted with the new key" \
@@ -526,6 +818,9 @@ One step left, once: sign Studio in (a repaired slot stays signed in).
 Useful later:
   status      docker exec $CONTAINER slot-secrets --status
   logs        docker logs $CONTAINER
+  image       foundry-slot status  (the image's release, a built one waiting, busy or idle)
+  update      foundry-slot update  (the image of the router's release; switches when idle)
   repair      run this installer again and press Enter at the code (no code needed)
   reinstall   run it with a new code (Access → Machines → New code): a fresh key
+  uninstall   setup-host.sh --uninstall --keep-state|--delete-state --keep-game|--delete-game
 EOF

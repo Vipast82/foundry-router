@@ -257,6 +257,40 @@ async function api(path, opts = {{}}) {{
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="node is not installed")
+def test_fleet_tab_renders_images_failed_tracks_and_both_versions(app, client, cc, tmp_path):  # noqa: F811
+    """v0.181.300 (B4, B5, B6, B10): the Fleet tab, run in node on what GET /admin/api/fleet
+    returns for slots with old / unlabelled images, a workstation with failed tracks whose
+    client and coordinator differ, and slots whose last secrets pull was refused."""
+    from tests.test_fleet import _fleet_env_300
+    _fleet_env_300(app, client)
+    fleet = client.get("/admin/api/fleet").json()
+    s = _read(STATIC / "index.html")
+    block = _between(s, "/* ------------------------------------------------------------ fleet -- */",
+                     "// Access → Secrets (secret_store.py")
+    js = NODE_STUBS + f"""
+const DATA = {{fleet: {json.dumps(fleet)}}};
+async function api(path) {{ if (path === "fleet") return DATA.fleet; throw new Error("unexpected " + path); }}
+{block}
+(async () => {{ await tabFleet(); console.log(JSON.stringify({{fleet: MAIN.innerHTML}})); }})()
+  .catch(e => {{ console.error(e.stack || e); process.exit(1); }});
+"""
+    f = _node(tmp_path, js)["fleet"]
+    # B6: both versions of the workstation, and that they differ
+    assert "client v0.181.275" in f and "coordinator v0.181.279" in f and "not the same release" in f
+    # the installed app itself, flagged older than the router (review 5)
+    assert '<span class="pill warn" title="the installed Foundry Client app is older than this router: install the new package">app v0.181.270</span>' in f
+    # B5: failed tracks on a red "needs attention" line, each with its state
+    assert '<span class="pill bad">needs attention: 2 failed</span>' in f
+    assert "broke-1" in f and '<span class="pill bad">failed</span>' in f
+    # B4: the image next to the Foundry version; old and unlabelled ones flagged
+    assert "image v0.181.300" in f and "image v0.181.200" in f and "image: no release label" in f
+    assert "v0.181.300 built, switches at the next idle" in f
+    assert f"Foundry v{fleet['router_version']}" in f
+    # B10 and B9 in the warnings card
+    assert "secrets locked" in f and "Secret store locked" in f and "92% full" in f
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node is not installed")
 def test_tracks_and_status_cards_render_lane_fields(tmp_path):
     from tests.test_fleet import TRACKS
     s = _read(STATIC / "automation.html")

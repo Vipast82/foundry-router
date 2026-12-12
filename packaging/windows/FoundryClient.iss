@@ -34,7 +34,9 @@ Name: "{group}\Uninstall Foundry Client"; Filename: "{uninstallexe}"
 Name: "{userstartup}\Foundry Client"; Filename: "{app}\FoundryClient.exe"; Parameters: "run"; Tasks: autostart
 
 [Run]
-Filename: "{app}\FoundryClient.exe"; Parameters: "run"; Description: "Start Foundry Client now"; Flags: nowait postinstall skipifsilent
+; v0.181.300: the last page starts the client with the Setup wizard (router + one-time code,
+; components, progress, doctor): the workstation's GUI installer. Ticked by default.
+Filename: "{app}\FoundryClient.exe"; Parameters: "run --setup"; Description: "Start Foundry Client and open Setup"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/IM FoundryClient.exe /T /F"; Flags: runhidden; RunOnceId: "StopClient"

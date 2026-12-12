@@ -1,12 +1,20 @@
 # A Studio slot on a Proxmox mini PC (an LXC running Docker; setup-host.sh prepares it).
 # Nothing from the workstation is mounted: Foundry pushes each track commit to the bare AU mirror
 # and the deployed Foundry to the Foundry mirror (foundry_coordinator/slots.py, `host` slots).
-#   cd /srv/studio-slot/foundry/contrib/studio-slot/proxmox && docker compose up -d --build
+# Since v0.181.300 compose runs from the image's own checkout of the release,
+# /srv/studio-slot/image-src/contrib/studio-slot/proxmox, never from the Foundry checkout the
+# coordinator moves; `foundry-slot update` builds foundry/studio-slot:v<release> and switches the
+# container to it when the slot is idle (foundry-slot status says which image runs).
 # Settings come from .env next to this file: setup-host.sh writes it (a link to /srv/studio-slot/slot.env).
 services:
   studio-slot:
+    # SLOT_IMAGE_TAG=v<release> in slot.env; `latest` only for a slot.env from before v0.181.300
     image: foundry/studio-slot:${SLOT_IMAGE_TAG:-latest}
-    build: ..
+    build:
+      context: ..
+      args:
+        # the image's org.foundry.release label (Fleet: "image v<release>")
+        FOUNDRY_RELEASE: "${SLOT_IMAGE_RELEASE:-dev}"
     container_name: ${SLOT_CONTAINER:-studio-slot}
     ports:
       # noVNC: SLOT_NOVNC_BIND=0.0.0.0 (setup-host.sh, from the slot's "VNC on the LAN" setting

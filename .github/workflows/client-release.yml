@@ -9,6 +9,28 @@ permissions:
   contents: write
 
 jobs:
+  # B11 (v0.181.300): SHA256SUMS of the installers that replace themselves with the router's
+  # release copy (install/workstation.sh, install/workstation.ps1,
+  # contrib/studio-slot/proxmox/setup-host.sh) and the files they take with them, one line each:
+  # "<sha256>  <repo path>" over the committed bytes (what raw.githubusercontent.com serves).
+  # The installers fail closed on a mismatch and warn when a release has no SHA256SUMS.
+  sums:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: SHA256SUMS
+        run: |
+          mkdir -p dist
+          for f in install/workstation.sh install/workstation.ps1 install/pins.env \
+                   install/components.toml contrib/studio-slot/proxmox/setup-host.sh; do
+            git cat-file blob "HEAD:$f" | sha256sum | awk -v f="$f" '{print $1 "  " f}'
+          done > dist/SHA256SUMS
+          cat dist/SHA256SUMS
+      - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          files: dist/SHA256SUMS
+
   windows:
     runs-on: windows-latest
     steps:
@@ -25,7 +47,14 @@ jobs:
       - name: Bundle
         run: pyinstaller packaging/foundry-client.spec --noconfirm
       - name: Smoke
-        run: dist/FoundryClient/foundry-client.exe --help
+        run: |
+          dist/FoundryClient/foundry-client.exe --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # the bundle carries the component manifest and the provisioner runs from it
+          dist/FoundryClient/foundry-client.exe provision --check-pins
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dist/FoundryClient/foundry-client.exe provision --plan --dry-run --components all
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Installer
         run: |
           choco install innosetup -y --no-progress
@@ -52,7 +81,10 @@ jobs:
       - name: Bundle
         run: pyinstaller packaging/foundry-client.spec --noconfirm
       - name: Smoke
-        run: dist/FoundryClient/foundry-client --help
+        run: |
+          dist/FoundryClient/foundry-client --help
+          dist/FoundryClient/foundry-client provision --check-pins
+          dist/FoundryClient/foundry-client provision --plan --dry-run --components all
       - name: AppImage
         run: bash packaging/linux/build_appimage.sh "${GITHUB_REF_NAME#v}"
       - uses: softprops/action-gh-release@v2

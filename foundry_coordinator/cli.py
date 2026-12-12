@@ -378,9 +378,12 @@ _WRITING = {("unblock", None), ("extend-time", None), ("approve", None), ("rejec
 
 
 def _slot_keep_cmd(c, a) -> int:
-    """slot-keep PROJECT status | push | save-dirty | sparse | repack [--slot ID] [--yes]:
-    the slot upkeep of slotkeep.py by hand. `sparse` and `repack` change files on the slot
-    and need --yes; `sparse` saves each checkout's dirty files to the workstation first."""
+    """slot-keep PROJECT status | push | save-dirty | sparse | repack | foundry | image
+    [--slot ID] [--yes] [--version X.Y.Z]: the slot upkeep of slotkeep.py by hand. `sparse`,
+    `repack` and `image` change files on the slot and need --yes; `sparse` saves each
+    checkout's dirty files to the workstation first. `foundry` and `image` (v0.181.300) run only
+    on an idle slot: the deployed Foundry now, or the slot image of a release
+    (`ssh <slot> foundry-slot update`, which switches the container only while idle)."""
     from . import slotkeep as K
     from . import slots as SL
     P = c.projects.get(a.project)
@@ -393,8 +396,10 @@ def _slot_keep_cmd(c, a) -> int:
     if missing or not ids:
         print(f"no enabled slot {', '.join(missing) or '(none configured)'}")
         return 2
-    if a.kcmd in ("sparse", "repack") and not getattr(a, "yes", False):
-        print(f"{a.kcmd} changes files on {', '.join(ids)}; add --yes to run it")
+    if a.kcmd in ("sparse", "repack", "image") and not getattr(a, "yes", False):
+        print(f"{a.kcmd} changes files on {', '.join(ids)}; add --yes to run it"
+              + (" (it builds the slot image and switches the container when the slot is idle: "
+                 "Studio restarts)" if a.kcmd == "image" else ""))
         return 2
     rc = 0
     stamp = time.strftime("%Y%m%d-%H%M%S")
@@ -408,6 +413,9 @@ def _slot_keep_cmd(c, a) -> int:
                     row.update(disk_pct=d["pct"], free_gb=d.get("free_gb"))
                 if f.get("version") or f.get("head"):
                     row["foundry"] = f.get("version") or f.get("head")
+                for k in ("image", "image_pending"):
+                    if k in f:
+                        row[k] = f[k]
                 print(f"{sid}: {K.words(row) or 'no reading'}"
                       + (f" ({d.get('free_gb')} GB free)" if d.get("pct") is not None else "")
                       + "".join(f"; {k} not read: {v['error']}" for k, v in
@@ -434,6 +442,38 @@ def _slot_keep_cmd(c, a) -> int:
                         print(f"{sid}: {co}: sparse without docs/evidence, now {K.sparse(slot, co)}")
             elif a.kcmd == "repack":
                 print(f"{sid}: bare copy repacked, now {K.repack(slot)}")
+            elif a.kcmd in ("image", "foundry"):
+                # v0.181.300: only while the coordinator itself holds nothing on the slot; the
+                # slot host checks again (gate marker, lease, processes) before it changes a thing
+                if not K._remote(slot) or slot.get("os") == "windows":
+                    print(f"{sid}: {a.kcmd}: only a remote Linux slot (setup-host.sh) has one")
+                    rc = rc or 2
+                    continue
+                if not K.idle(c, P, sid):
+                    print(f"{sid}: busy (a track or a lock holds it): {a.kcmd} not run; "
+                          "try again when it is idle")
+                    rc = rc or 1
+                    continue
+                if a.kcmd == "foundry":
+                    ok, detail = SL.push_foundry(slot, guard=True)
+                    print(f"{sid}: " + (detail if ok else f"not updated: {detail}"))
+                    rc = rc or (0 if ok else 1)
+                else:
+                    import subprocess
+                    from . import __version__ as mine
+                    ver = (getattr(a, "version", "") or mine).lstrip("vV")
+                    r = subprocess.run(SL.host_argv(slot, ["foundry-slot", "update", "--version", ver]
+                                                    + (["--root", SL.host_root(slot)]
+                                                       if SL.host_root(slot) else [])),
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                       stderr=subprocess.STDOUT, timeout=4 * 3600,
+                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                    out = (r.stdout or b"").decode("utf-8", "replace").strip()
+                    print(f"{sid}: " + (out[-1500:] or f"foundry-slot rc={r.returncode}"))
+                    if r.returncode == 127 or "not found" in out[-300:]:
+                        print(f"{sid}: this slot has no foundry-slot yet: run setup-host.sh "
+                              "--repair once on it (as root)")
+                    rc = rc or (0 if r.returncode in (0, 3) else 1)
         except Exception as e:                                    # noqa: BLE001
             print(f"{sid}: {a.kcmd} failed: {type(e).__name__}: {e}")
             rc = 1
@@ -1051,9 +1091,16 @@ def main(argv=None, clients=None, foundry=None) -> int:
                                          "branch, save a slot's dirty files, sparse Blender "
                                          "checkouts, repack the bare copy")
     x.add_argument("project")
-    x.add_argument("kcmd", choices=["status", "push", "save-dirty", "sparse", "repack"])
+    x.add_argument("kcmd", choices=["status", "push", "save-dirty", "sparse", "repack", "foundry",
+                                    "image"],
+                   help="foundry: send the deployed Foundry to an idle slot now; image: build the "
+                        "slot image of this release on the slot (foundry-slot update) and switch "
+                        "to it when the slot is idle")
     x.add_argument("--slot", default="", help="one slot (default: every enabled slot)")
-    x.add_argument("--yes", action="store_true", help="sparse / repack: really change the slot")
+    x.add_argument("--yes", action="store_true",
+                   help="sparse / repack / image: really change the slot")
+    x.add_argument("--version", default="",
+                   help="image: the release to build (default: this coordinator's)")
     pqp = sub.add_parser("prep", help="pending repo changes (self-driving part 3): patches, "
                                       "branches and scripts that land on the main checkout at a "
                                       "safe point, all or nothing")

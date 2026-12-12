@@ -486,7 +486,9 @@ class ControlChannel:
         st["slots"] = {
             sid: {"lanes": s.get("lanes") is True, "os": str(s.get("os") or "linux"),
                   "studio": str(s.get("studio") or "container"),
-                  **{k: (kept.get(sid) or {})[k] for k in ("disk_pct", "foundry", "behind")
+                  **{k: (kept.get(sid) or {})[k] for k in ("disk_pct", "foundry", "behind",
+                                                           "image", "image_created",
+                                                           "image_pending")
                      if (kept.get(sid) or {}).get(k) is not None}}
             for sid, s in sorted(conf.items())}
         try:

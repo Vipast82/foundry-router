@@ -25,7 +25,9 @@ own restart (and a crash) and carries on from the phase it reached:
                           the supervisor holds no upgrade lock. client.update_gap_max_minutes
                           caps the wait; then the pauses are released and the job fails.
   installing              an online backup of coordinator.sqlite, then
-                          `git checkout --detach <tag>` in the deploy checkout
+                          `git checkout --detach <tag>` in the deploy checkout; when the
+                          release changed pyproject.toml / requirements.txt, `pip install -e
+                          <deploy>[client]` in its venv (v0.181.300)
   restarting_coordinator  the client restarts the coordinator and waits for a heartbeat from
                           the new process naming the new release
   resuming                the job's own pauses are cleared (an operator's are never touched)
@@ -35,7 +37,7 @@ own restart (and a crash) and carries on from the phase it reached:
                           job when it runs the new release
 
 A failure in installing or restarting_coordinator rolls back: the checkout returns to the old
-HEAD, the database is restored only when the new build migrated it, the coordinator restarts
+HEAD (and the old release's requirements are installed again when the new ones were), the database is restored only when the new build migrated it, the coordinator restarts
 on the old code and the pauses are released. Kilo, OpenCode, Rojo and Blender are never
 restarted. The router runs on another machine and is not updated here.
 
@@ -60,7 +62,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from . import __version__, selfrestart
-from .components import console_python, safe_point
+from .components import console_python, manager_python, safe_point
 from .config import expand
 
 STATE_FILE = "client-update.json"
@@ -217,6 +219,28 @@ class Ops:
                            stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
         return "" if r.returncode == 0 else (r.stderr or r.stdout).strip()[-600:]
 
+    def venv_python(self) -> str:
+        """The venv the release checkout's code runs in: a frozen manager's (B1), or this
+        client's own when it runs from a venv; '' when there is none."""
+        from .components import manager_python
+        py = manager_python(self.mgr.cfg)
+        if py:
+            return py
+        if not self.frozen() and sys.prefix != getattr(sys, "base_prefix", sys.prefix):
+            return console_python(sys.executable)
+        return ""
+
+    def pip_install(self, py: str, deploy: str) -> str:
+        """pip install -e <deploy>[client] in that venv: '' when it worked, else the error."""
+        try:
+            r = subprocess.run([py, "-m", "pip", "install", "--quiet",
+                                "--disable-pip-version-check", "-e", deploy + "[client]"],
+                               cwd=deploy, capture_output=True, text=True, timeout=1800,
+                               stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+        except (OSError, subprocess.SubprocessError) as e:
+            return str(e)
+        return "" if r.returncode == 0 else (r.stderr or r.stdout).strip()[-600:]
+
     def restart_client(self, deploy: str) -> None:
         # selfrestart and components are imported with this module: once the checkout has
         # moved, a lazy import here would load the NEW code into this old client
@@ -330,6 +354,17 @@ class Updater:
             if not dep or not os.path.isdir(os.path.join(dep, ".git")):
                 return {"error": "set the coordinator release checkout (workspace.deploy) in "
                                  "Settings: the update moves that checkout to the new release"}
+            if self.ops.frozen() and not manager_python(self.cfg):
+                # B1 (v0.181.300): an installed client without the deploy venv runs the
+                # coordinator from its own bundle, so moving the checkout would change nothing
+                # and the job would time out waiting for the new release, then roll back
+                return {"error": "this Foundry Client is an installed build and runs the "
+                                 "coordinator from its own bundle: there is no Python "
+                                 f"environment (venv) for the release checkout {dep} (looked for "
+                                 "<root>/venv beside it, or set workspace.venv in Settings). "
+                                 "Run Setup (Components: Foundry release) or the workstation "
+                                 "installer once to create it; then Update now can move the "
+                                 "coordinator to a new release"}
             if not tag:
                 u = self.mgr.update.snapshot()
                 tag = u.get("latest") or ""
@@ -595,6 +630,34 @@ class Updater:
         if git(dep, "rev-parse", "HEAD").stdout.strip() != job["sha"]:
             raise UpdateFailed("the checkout did not land on the release")
         self._note(d, f"deploy checkout moved to {job['tag']}")
+        self._requirements(d)
+
+    DEPENDENCY_FILES = ("pyproject.toml", "requirements.txt")
+
+    def _requirements(self, d: dict) -> None:
+        """A release whose pyproject.toml / requirements.txt changed gets them installed into
+        the venv (pip install -e <deploy>[client]) before anything restarts on it; a failure
+        rolls back, and the rollback installs the old release's again."""
+        job, dep = d["job"], self.deploy()
+        if job.get("deps") == "installed":
+            return
+        diff = git(dep, "diff", "--name-only", job["prior_sha"], job["sha"], "--",
+                   *self.DEPENDENCY_FILES, check=False)
+        if diff.returncode != 0 or not diff.stdout.strip():
+            return
+        venv = getattr(self.ops, "venv_python", None)
+        py = venv() if venv else ""
+        if not py:
+            self._note(d, "the release changes its requirements, but no venv was found to "
+                          "install them into")
+            return
+        job["deps"] = "installing"
+        self.save(d)
+        err = self.ops.pip_install(py, dep)
+        if err:
+            raise UpdateFailed(f"pip install of the release's requirements failed: {err}")
+        job["deps"] = "installed"
+        self._note(d, "the release's requirements installed in the venv")
 
     # restarting_coordinator ------------------------------------------------------
     def _wait_coordinator(self, release: str, since: float, old_pid: int) -> str:
@@ -655,9 +718,11 @@ class Updater:
     def _restarting_client(self, d: dict) -> Optional[dict]:
         job, dep = d["job"], self.deploy()
         if self.ops.frozen():
-            return self._finish(d, "done", f"updated to {job['tag']}; this client is an "
-                                           "installed build: install the new release to update "
-                                           "the client itself")
+            return self._finish(d, "done", f"updated to {job['tag']}: the coordinator and the "
+                                           "upgrade supervisor run it from the release "
+                                           "checkout's venv; this installed client (the tray "
+                                           "app) keeps its own version until you install the "
+                                           "new Foundry Client package")
         try:
             same = os.path.samefile(self.ops.client_runs_from(), dep)
         except OSError:
@@ -697,6 +762,13 @@ class Updater:
                 git(dep, "-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach",
                     job["prior_sha"])
                 steps.append(f"checkout back on {job.get('prior_release') or job['prior_sha'][:9]}")
+            if job.get("deps") in ("installing", "installed"):
+                venv = getattr(self.ops, "venv_python", None)
+                py = venv() if venv else ""
+                err = self.ops.pip_install(py, dep) if py else "no venv"
+                steps.append("the old release's requirements installed again" if not err else
+                             f"the old release's requirements could not be installed again "
+                             f"({err[-200:]}): run pip install -e <release>[client] in the venv")
             state = expand(self.cfg["client"]["state_dir"])
             db = os.path.join(state, "coordinator.sqlite")
             before = job.get("schema_before")

@@ -1,28 +1,37 @@
 <#
 .SYNOPSIS
-  Foundry: turn a Windows PC into a Foundry junction (the main workstation's role), the Windows
-  twin of install/workstation.sh (Distributed Foundry phase e, docs/DISTRIBUTED_FOUNDRY.md §9).
+  Foundry: turn a Windows PC into a Foundry workstation (a junction: the main workstation's
+  role), the Windows twin of install/workstation.sh (docs/INSTALL_WORKSTATION.md).
 
 .DESCRIPTION
-  One run, as an administrator. Today's workstation already is a junction; this is for a fresh
-  Windows PC or VM, or to bring an existing one up to the same layout:
+  The GUI way is the Foundry Client installer (FoundryClientSetup.exe): it ends in the Setup
+  wizard, which does all of this with checkboxes. This script is the same for a terminal.
 
-    1. tools: Git, Node 22, Python 3.12, PowerShell 7 (winget, at install\pins.env's versions
-       where winget takes one); Kilo and OpenCode at the pins, checked against the npm
-       registry's integrity. rokit is NOT downloaded here (no Windows build is pinned): a rokit
-       already on PATH installs the game's tools (lune, selene, stylua, wally); without one the
-       installer says how to add it
+  Run it as yourself (NOT "Run as administrator"): the machine-wide steps ask Windows for
+  administrator rights once (winget, the elevated provisioner helper); everything per-user
+  (Kilo, OpenCode, the secret store, start at sign-in) stays with your account.
+
+    1. bootstrap: Git and Python 3.12 (winget, at install\pins.env's versions) when missing
     2. enrollment: the one-time code from Access -> Machines -> Add a workstation (OS: Windows),
        traded for this junction's keys (into the client's secret store, Windows Credential
        Manager; never printed) and the game's clone settings. Run again WITHOUT a code it
        repairs / upgrades with the enrolment it has; a code for another project ADDS that project
     3. Foundry at the router's version in <Root>\app, a venv in <Root>\venv, the game in
        <Root>\game\<project>, client.toml, project.toml and kilo.jsonc (opencode.jsonc for an
-       OpenCode project): the same Python steps as workstation.sh (`foundry-client workstation
-       apply` / `profile`); -Import brings over an export from the old workstation
-    4. the Foundry Client at sign-in (-AtBoot: at startup, whether or not anyone is signed in;
+       OpenCode project); -Import brings over an export from the old workstation
+    4. the tools: `foundry-client provision` from the release's install\components.toml
+       (Node 22, PowerShell 7, Kilo and / or OpenCode as the project uses them, the Studio MCP
+       server and plugin, luau-lsp, rokit and the game's rokit.toml tools, the Rojo plugin,
+       Blender 4.5 LTS); every download checked against its pinned SHA-256 / npm integrity.
+       rokit is downloaded at its pinned SHA-256 (no rokit on PATH is needed any more).
+       Roblox Studio is only checked: install it yourself from https://create.roblox.com/
+    5. the Foundry Client at sign-in (-AtBoot: at startup, whether or not anyone is signed in;
        Windows asks for the account's password itself), the Kilo role rules
        (`apply-kilo-config`), then `doctor`
+
+  -Components picks the tools: default | all | a,b,c | default,-blender,+rojo
+  (`foundry-client provision --plan` lists them). -Uninstall removes Foundry from this PC; it
+  needs -State keep|delete AND -Game keep|delete (nothing is assumed).
 
   A new junction starts on STANDBY when another one already runs the project: it starts no sprint
   until you press Make active on Access -> Machines. Re-running is safe: what exists is kept
@@ -33,6 +42,10 @@
   powershell -ExecutionPolicy Bypass -File workstation.ps1 -Router http://192.168.0.10:11435
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File workstation.ps1 -Router https://192.168.0.10:11436 -Fingerprint AB:CD:... -AtBoot
+.EXAMPLE
+  powershell -ExecutionPolicy Bypass -File workstation.ps1 -Components "default,-blender"
+.EXAMPLE
+  powershell -ExecutionPolicy Bypass -File workstation.ps1 -Uninstall -State keep -Game keep
 #>
 [CmdletBinding()]
 param(
@@ -44,11 +57,16 @@ param(
     [ValidateSet("auto", "keyring", "file")][string]$SecretStore = "keyring",
     [string]$Import = "",              # an export from the old workstation (workstation export)
     [string]$Project = "",             # with -Repair: which of this machine's projects
+    [string]$Components = "default",   # the tools (install\components.toml)
     [switch]$Repair,                   # no code: repair / upgrade with this machine's enrolment
     [switch]$Reenrol,                  # ask for a code even on an enrolled machine
     [switch]$AtBoot,                   # start the client at boot (Task Scheduler), not at sign-in
     [switch]$SkipTools,
     [switch]$NoStart,
+    [switch]$Uninstall,                # remove Foundry from this PC (needs -State and -Game)
+    [ValidateSet("", "keep", "delete")][string]$State = "",
+    [ValidateSet("", "keep", "delete")][string]$Game = "",
+    [switch]$Yes,                      # -Uninstall without the typed confirmation
     [switch]$Matched                   # set when the router's own copy of this script runs
 )
 $ErrorActionPreference = "Stop"
@@ -80,18 +98,102 @@ function Test-Client {
     try { $null = Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 "http://127.0.0.1:47811/api/status" -ErrorAction Stop; return $true }
     catch { return [bool]$_.Exception.Response }
 }
+function Update-SessionPath {
+    $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" +
+                [Environment]::GetEnvironmentVariable("Path", "User")
+}
+# B11 (v0.181.300; the same rule as setup-host.sh and workstation.sh): the router's copy of
+# this script, and the pins.env that comes with it, are checked against the release's published
+# SHA256SUMS ("<sha256>  <repo path>") before anything runs or reads them: a mismatch stops,
+# nothing changed. FOUNDRY_SETUP_SHA256=<hex> pins the script by hand. From v0.181.300 on every
+# release publishes SHA256SUMS, so none read (network, rate limit, a release still being built)
+# stops too, unless FOUNDRY_ALLOW_UNVERIFIED=1; an older release has none: warn and run.
+$SumsFrom = [version]"0.181.300"
+$script:SumsText = $null
+function Get-ReleaseSums([string]$Release) {
+    if ($null -eq $script:SumsText) {
+        try {
+            $s = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 `
+                "https://github.com/Vipast82/foundry-router/releases/download/v$Release/SHA256SUMS").Content
+            if ($s -is [byte[]]) { $s = [Text.Encoding]::ASCII.GetString($s) }
+            $script:SumsText = [string]$s
+        } catch { $script:SumsText = "" }
+    }
+    return $script:SumsText
+}
+function Test-ReleaseAtLeast([string]$Release, [version]$Min) {
+    try { return ([version]$Release) -ge $Min } catch { return $false }
+}
+function Test-PublishedHash([string]$File, [string]$Release, [string]$Path = "install/workstation.ps1",
+                            [string]$Pinned = "") {
+    $want = $Pinned
+    $name = [regex]::Escape(($Path -split "/")[-1])
+    if (-not $want) {
+        foreach ($ln in ((Get-ReleaseSums $Release) -split "`n")) {
+            if ($ln -match "^([0-9a-fA-F]{64})\s+\*?(\S*/)?$name\s*$") { $want = $Matches[1]; break }
+        }
+    }
+    if (-not $want) {
+        if (Test-ReleaseAtLeast $Release $SumsFrom) {
+            if ($env:FOUNDRY_ALLOW_UNVERIFIED -eq "1") {
+                Warn "!!! v$Release's $Path is NOT VERIFIED: its SHA256SUMS could not be read, and"
+                Warn "!!! FOUNDRY_ALLOW_UNVERIFIED=1 uses it anyway on GitHub's TLS alone"
+                return
+            }
+            Die ("cannot read v$Release's SHA256SUMS to check its ${Path}: stopped, nothing changed. " +
+                 "Try again in a few minutes (a release's files appear a few minutes after its tag), " +
+                 "pin the installer's hash with FOUNDRY_SETUP_SHA256=<hex>, or run unverified with " +
+                 "FOUNDRY_ALLOW_UNVERIFIED=1")
+        }
+        Warn "v$Release publishes no SHA-256 for $Path (releases before v$SumsFrom): using it on GitHub's TLS alone"
+        return
+    }
+    $got = (Get-FileHash -Algorithm SHA256 $File).Hash
+    if ($got.ToLower() -ne $want.ToLower()) {
+        Remove-Item -Force $File -ErrorAction SilentlyContinue
+        Die "v$Release's $Path has SHA-256 $got, not the published ${want}: stopped, nothing changed"
+    }
+    Ok "v$Release's $Path matches its published SHA-256"
+}
+function Test-PublishedPins([string]$File, [string]$Release) {
+    # an older installer reads pins.env, and its values become winget arguments: checked first
+    if (-not (Test-Path $File)) { return }
+    if (-not (Get-ReleaseSums $Release) -and (Test-ReleaseAtLeast $Release $SumsFrom)) {
+        # no SHA256SUMS and the installer let through by hand (FOUNDRY_SETUP_SHA256 or
+        # FOUNDRY_ALLOW_UNVERIFIED): this release reads its pins from its own checkout
+        Remove-Item -Force $File
+        Warn "v$Release's pins.env could not be checked: left out"
+        return
+    }
+    Test-PublishedHash $File $Release "install/pins.env"
+}
 
-# The pins: install\pins.env is the one list (tests/test_junction_install.py keeps these equal
-# to it); a pins.env beside this script, then the release's own, is read over them.
+# -Uninstall deletes under -Root: never a drive root, a system or a home folder, and only a
+# folder that holds Foundry (config\ or app\.git)
+function Test-SafeRoot([string]$R) {
+    if (-not $R -or -not $R.Trim()) { Die "-Root is empty: refusing to uninstall (nothing removed)" }
+    $full = [IO.Path]::GetFullPath($R).TrimEnd('\', '/')
+    $top = [IO.Path]::GetPathRoot($full).TrimEnd('\', '/')
+    if ($full -eq $top -or $full.Length -le 3) { Die "refusing to uninstall from $full (a drive root): nothing removed" }
+    $homes = if ($env:USERPROFILE) { Split-Path $env:USERPROFILE } else { "" }
+    foreach ($bad in @($env:USERPROFILE, $homes, $env:SystemRoot, $env:ProgramFiles, ${env:ProgramFiles(x86)},
+                       $env:ProgramData, $env:APPDATA, $env:LOCALAPPDATA, $env:PUBLIC)) {
+        if ($bad -and $full -ieq ([IO.Path]::GetFullPath($bad).TrimEnd('\', '/'))) {
+            Die "refusing to uninstall from $full (a system or home folder): nothing removed"
+        }
+    }
+    if (-not (Test-Path (Join-Path $full "config")) -and -not (Test-Path (Join-Path $full "app\.git"))) {
+        Die "$full does not look like a Foundry root (no config\ or app\.git in it): nothing removed"
+    }
+    return $full
+}
+
+# The pins this script itself uses (the bootstrap): install\pins.env is the one list
+# (tests/test_junction_install.py keeps these equal to it); a pins.env beside this script, then
+# the release's own, is read over them. Every other tool's pin is in install\components.toml.
 $Pins = @{
-    NODE_VERSION = "22.21.0"
-    KILO_VERSION = "7.8.32"
-    KILO_INTEGRITY = "sha512-lbW+z4wMioOFejeJy0eSEdaYj9BdOt/QUbQMVLFmuaqJSluBSxlmJPSEaHCKrwU/7NVEH1wnA/K1o1Ol9nWz2A=="
-    OPENCODE_VERSION = "2.3.2"
-    OPENCODE_INTEGRITY = "sha512-U/DD6X8kgnEFM3VYT7+QN/UJotW++qOxTJtPEUiNzKwu9tNHtAC1jOtup1gpk773j0AFNmMBbLNou4YkdvlRKA=="
-    PWSH_VERSION = "7.6.9"
+    GIT_WINDOWS_VERSION = "2.56.1.2"
     PYTHON_WINDOWS_VERSION = "3.12.10"
-    ROKIT_VERSION = "1.2.0"
 }
 Read-Pins (Join-Path $PSScriptRoot "pins.env") $Pins
 
@@ -160,13 +262,70 @@ elif cmd == "get":
 
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
          ).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-if (-not $admin) { Die "run this as an administrator (winget installs for the machine)" }
-
-Write-Host "`nFoundry junction installer (Windows)" -ForegroundColor White
-if ($Import -and -not (Test-Path $Import)) { Die "-Import: no file $Import" }
 $app = Join-Path $Root "app"
 $venv = Join-Path $Root "venv"
 $py = Join-Path $venv "Scripts\python.exe"
+
+# ------------------------------------------------------------------------------- -Uninstall
+if (-not $Uninstall -and ($State -or $Game)) { Die "-State and -Game go with -Uninstall only" }
+if ($Uninstall) {
+    if (-not $State -or -not $Game) {
+        Die "-Uninstall needs -State keep|delete AND -Game keep|delete: nothing is assumed"
+    }
+    $Root = Test-SafeRoot $Root
+    $app = Join-Path $Root "app"
+    $venv = Join-Path $Root "venv"
+    $py = Join-Path $venv "Scripts\python.exe"
+    $gone = @($app, $venv)
+    if ($State -eq "delete") {
+        $gone += @((Join-Path $Root "state"), (Join-Path $Root "config"), (Join-Path $Root "profiles"),
+                   (Join-Path $env:APPDATA "FoundryClient"))
+    }
+    if ($Game -eq "delete") { $gone += (Join-Path $Root "game") }
+    Write-Host "`nUninstalling Foundry from this PC ($Root)" -ForegroundColor White
+    Write-Host "   state and settings: $State; the game checkout(s): $Game"
+    Write-Host "   these folders are deleted:"
+    foreach ($d in $gone) { Write-Host "     $d" }
+    Write-Host "   the tools: only what Foundry installed (provision --uninstall); Git, Python and"
+    Write-Host "   anything that was on this PC before stay"
+    if (-not $Yes) {
+        $ans = Read-Host "Type UNINSTALL to go ahead"
+        if ($ans -ne "UNINSTALL") { Die "stopped, nothing changed" }
+    }
+    if (Test-Client) { Die "quit the Foundry Client first (tray icon -> Quit), then run this again" }
+    if (Test-Path $py) {
+        Push-Location $app
+        & $py -m foundry_client remove-autostart | Out-Null
+        Test-Exit "remove-autostart" -Soft
+        if (-not $SkipTools) {
+            & $py -m foundry_client provision --uninstall --components $Components
+            Test-Exit "removing the tools" -Soft
+        }
+        Pop-Location
+    } else { Warn "no ${py}: the tools stay (Components -> Remove in the Foundry Client, or uninstall them yourself)" }
+    foreach ($d in @($app, $venv)) { if (Test-Path $d) { Remove-Item -Recurse -Force $d; Ok "removed $d" } }
+    if ($State -eq "delete") {
+        foreach ($d in @((Join-Path $Root "state"), (Join-Path $Root "config"), (Join-Path $Root "profiles"),
+                         (Join-Path $env:APPDATA "FoundryClient"))) {
+            if (Test-Path $d) { Remove-Item -Recurse -Force $d; Ok "removed $d" }
+        }
+        Warn "the keys in Windows Credential Manager (entries starting with foundry) stay: remove them there if you want"
+    } else { Ok "kept the state and settings ($Root\state, $Root\config, $env:APPDATA\FoundryClient)" }
+    $games = Join-Path $Root "game"
+    if ($Game -eq "delete") { if (Test-Path $games) { Remove-Item -Recurse -Force $games; Ok "removed $games" } }
+    else { Ok "kept the game checkout(s) in $games" }
+    Write-Host "`nDone. The router was not told: Access -> Machines -> Revoke (or Delete) this workstation." -ForegroundColor White
+    Write-Host "The Foundry Client app itself: Settings -> Apps -> Foundry Client -> Uninstall (when you installed it with FoundryClientSetup.exe)."
+    exit 0
+}
+
+Write-Host "`nFoundry workstation installer (Windows)" -ForegroundColor White
+if ($admin) {
+    # B12: per-user things (npm's global folder, the secret store, start at sign-in) would land
+    # in the administrator's profile, not yours
+    Warn "this runs elevated: Kilo, OpenCode, the keys and start at sign-in go to THIS account ($env:USERNAME). Run it from a normal PowerShell to install them for yourself."
+}
+if ($Import -and -not (Test-Path $Import)) { Die "-Import: no file $Import" }
 # an enrolment already here (client.toml and its coordinator key): repair / upgrade needs no code
 $enrolled = $null
 if ((Test-Path $py) -and -not $Reenrol) {
@@ -181,27 +340,33 @@ if (-not $Router) { Die "no router address (-Router http://<router>:11435)" }
 $Router = $Router.TrimEnd("/")
 if ($Router -notmatch "^https?://") { $Router = "http://$Router" }
 
-# ---------------------------------------------------------------------------------- 1. tools
-Say "1/4 tools"
-if (-not $SkipTools) {
-    # winget pins a version where the package takes one (Git for Windows: its current release)
-    foreach ($w in @(@("Git.Git", ""), @("OpenJS.NodeJS.LTS", $Pins.NODE_VERSION),
-                     @("Python.Python.3.12", $Pins.PYTHON_WINDOWS_VERSION),
-                     @("Microsoft.PowerShell", $Pins.PWSH_VERSION))) {
-        $wargs = @("install", "--id", $w[0], "-e", "--silent", "--accept-package-agreements",
-                   "--accept-source-agreements", "--scope", "machine")
-        if ($w[1]) { $wargs += @("--version", $w[1]) }
-        & winget @wargs | Out-Null
-        # winget answers non-zero when the package is already there: the checks below decide
-        Test-Exit "winget install $($w[0])" -Soft
-    }
-    $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" +
-                [Environment]::GetEnvironmentVariable("Path", "User")
+# ------------------------------------------------------------------------------ 1. bootstrap
+Say "1/5 Git and Python"
+Update-SessionPath
+$needPy = $true
+if (Get-Command py -ErrorAction SilentlyContinue) {
+    $old = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+    $null = & py -3.12 --version 2>$null
+    $needPy = ($LASTEXITCODE -ne 0)
+    $ErrorActionPreference = $old; $global:LASTEXITCODE = 0
 }
-foreach ($t in @("git", "node", "npm", "py")) {
-    if (-not (Get-Command $t -ErrorAction SilentlyContinue)) { Die "$t was not found after the install" }
+$boot = @()
+if (-not (Get-Command git -ErrorAction SilentlyContinue)) { $boot += ,@("Git.Git", $Pins.GIT_WINDOWS_VERSION) }
+if ($needPy) { $boot += ,@("Python.Python.3.12", $Pins.PYTHON_WINDOWS_VERSION) }
+foreach ($w in $boot) {
+    # machine-wide: Windows asks for administrator rights for this package
+    $wargs = @("install", "--id", $w[0], "-e", "--silent", "--accept-package-agreements",
+               "--accept-source-agreements", "--disable-interactivity", "--scope", "machine")
+    if ($w[1]) { $wargs += @("--version", $w[1]) }
+    & winget @wargs | Out-Null
+    # winget answers non-zero when the package is already there: the checks below decide
+    Test-Exit "winget install $($w[0])" -Soft
 }
-Ok "git, node $(& node --version), python"
+Update-SessionPath
+foreach ($t in @("git", "py")) {
+    if (-not (Get-Command $t -ErrorAction SilentlyContinue)) { Die "$t was not found after the install (open a new PowerShell and run this again)" }
+}
+Ok "git, python 3.12"
 
 $work = Join-Path $env:TEMP ("foundry-ws-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force -Path $work | Out-Null
@@ -223,24 +388,29 @@ function Invoke-Helper([string[]]$HelperArgs) {
 try {
     # this installer must match the router's release (as workstation.sh): the router's own copy
     # runs instead, before a code is asked for (a code works once)
-    if (-not $Matched) {
+    if (-not $Matched -and -not $env:FOUNDRY_REPO) {
         $rv = [string](Invoke-Helper @("health"))
         if ($rv) {
             $new = Join-Path $work "workstation.ps1"
+            $fetched = $false
             try {
                 Invoke-WebRequest -UseBasicParsing -OutFile $new `
                     "https://raw.githubusercontent.com/Vipast82/foundry-router/v$rv/install/workstation.ps1"
                 try { Invoke-WebRequest -UseBasicParsing -OutFile (Join-Path $work "pins.env") `
-                    "https://raw.githubusercontent.com/Vipast82/foundry-router/v$rv/install/pins.env" } catch { }
-                if ((Get-FileHash $new).Hash -ne (Get-FileHash $PSCommandPath).Hash) {
-                    Write-Host "   this installer is not the router's (v$rv): running v$rv's installer"
-                    $params = @{} + $PSBoundParameters
-                    $params["Router"] = $Router
-                    $params["Matched"] = $true
-                    & $new @params
-                    exit $LASTEXITCODE
-                }
+                    "https://raw.githubusercontent.com/Vipast82/foundry-router/v$rv/install/pins.env" } catch {
+                    Remove-Item -Force (Join-Path $work "pins.env") -ErrorAction SilentlyContinue }
+                $fetched = $true
             } catch { Warn "could not fetch the router's installer v$rv ($($_.Exception.Message)): carrying on with this one" }
+            if ($fetched -and (Get-FileHash $new).Hash -ne (Get-FileHash $PSCommandPath).Hash) {
+                Test-PublishedHash $new $rv "install/workstation.ps1" ([string]$env:FOUNDRY_SETUP_SHA256)
+                Test-PublishedPins (Join-Path $work "pins.env") $rv
+                Write-Host "   this installer is not the router's (v$rv): running v$rv's installer"
+                $params = @{} + $PSBoundParameters
+                $params["Router"] = $Router
+                $params["Matched"] = $true
+                & $new @params
+                exit $LASTEXITCODE
+            }
         }
     }
 
@@ -256,7 +426,7 @@ try {
             [Runtime.InteropServices.Marshal]::SecureStringToBSTR($s))
     }
     if ($code) {
-        Say "2/4 enrollment"
+        Say "2/5 enrollment"
         $env:CODE = $code
         Invoke-Helper @("enroll")
         $rc = $LASTEXITCODE
@@ -264,7 +434,7 @@ try {
         $code = $null
         if ($rc -ne 0) { Die "enrollment refused (a code works once; make a New code)" }
     } elseif ($enrolled) {
-        Say "2/4 repairing / upgrading with this machine's enrolment (no code)"
+        Say "2/5 repairing / upgrading with this machine's enrolment (no code)"
         $fargs = @("-m", "foundry_client", "workstation", "fetch", "--out", $enrollFile, "--router", $Router)
         if ($Fingerprint) { $fargs += @("--fingerprint", $Fingerprint) }
         if ($Project) { $fargs += @("--project", $Project) }
@@ -278,12 +448,12 @@ try {
     $version = [string]$en.router_version
 
     # ------------------------------------------------------------------------------ 3. Foundry
-    Say "3/4 Foundry v$version, the game, the settings"
+    Say "3/5 Foundry v$version, the game, the settings"
     New-Item -ItemType Directory -Force -Path $Root | Out-Null
     $running = Test-Client
     $updating = $false
     if (-not (Test-Path (Join-Path $app ".git"))) {
-        & git -c advice.detachedHead=false clone -q --branch "v$version" $Repo $app
+        & git -c advice.detachedHead=false clone -q --branch "v$version" -- $Repo $app
         Test-Exit "git clone $Repo (v$version)"
     } elseif ((Get-ExactTag $app) -eq "v$version") {
         Ok "Foundry is at v$version already"
@@ -307,17 +477,7 @@ try {
         & $py -m pip install -q -e "$app[client]"
         Test-Exit "pip install Foundry"
     }
-    if (-not $SkipTools) {
-        foreach ($p in @(@("@kilocode/cli", $Pins.KILO_VERSION, $Pins.KILO_INTEGRITY),
-                         @("@opencode/cli", $Pins.OPENCODE_VERSION, $Pins.OPENCODE_INTEGRITY))) {
-            $got = (& npm view "$($p[0])@$($p[1])" dist.integrity) | Select-Object -First 1
-            Test-Exit "npm view $($p[0])@$($p[1])"
-            if ([string]$got -ne $p[2]) { Die "npm's $($p[0])@$($p[1]) does not have the pinned integrity (install\pins.env)" }
-            & npm install -g "$($p[0])@$($p[1])" | Out-Null
-            Test-Exit "npm install $($p[0])@$($p[1])"
-        }
-    }
-    Ok "Foundry in $app; Kilo $($Pins.KILO_VERSION), OpenCode $($Pins.OPENCODE_VERSION)"
+    Ok "Foundry in $app (Python in $venv)"
     Push-Location $app
     $raw = & $py -m foundry_client workstation apply --enrollment $enrollFile --root $Root --secret-store $SecretStore
     Test-Exit "storing the keys and settings"
@@ -345,7 +505,7 @@ try {
         }
         $branch = if ($en.game.branch) { $en.game.branch } else { "main" }
         $gitc = @(); if ($summary.repo.kind -eq "https") { $gitc = @("-c", "credential.helper=store") }
-        & git @gitc clone -q --branch $branch $clone $game
+        & git @gitc clone -q --branch $branch -- $clone $game
         Test-Exit "cloning $clone (a private repo needs workspace.repo_key_secret on the router)"
         Remove-Item Env:GIT_SSH_COMMAND -ErrorAction SilentlyContinue
         if ($summary.repo.kind -eq "ssh") {
@@ -359,17 +519,18 @@ try {
     Ok "game in $game; written: $(if (@($prof.written).Count) { @($prof.written) -join ', ' } else { 'nothing (kept as they were)' })"
     foreach ($pr in @($prof.problems)) { if ($pr) { Warn $pr } }
     if (@($summary.coding_clients) -contains "opencode") { Ok "coding client: OpenCode (components.opencode on; opencode.jsonc)" }
-    # the game's tools (lune, selene, stylua, wally) with a rokit on PATH; none is downloaded
-    # here, as no Windows build of rokit is pinned (install\pins.env ROKIT_WINDOWS_SHA256)
-    if (Test-Path (Join-Path $game "rokit.toml")) {
-        if (Get-Command rokit -ErrorAction SilentlyContinue) {
-            Push-Location $game
-            & rokit install --no-trust-check | Out-Null
-            Test-Exit "rokit install in $game" -Soft
-            Pop-Location
-        } else {
-            Warn "rokit is not installed: get rokit $($Pins.ROKIT_VERSION) from https://github.com/rojo-rbx/rokit/releases, then run 'rokit install' in $game"
-        }
+
+    # ------------------------------------------------------------------------------- 4. tools
+    Say "4/5 the tools (install\components.toml)"
+    if (-not $SkipTools) {
+        # machine-wide steps (Node, PowerShell) through one short elevated helper: Windows asks
+        # once; the per-user ones (Kilo, OpenCode, the Studio MCP server, rokit and the game's
+        # tools, the Studio plugins, Blender in your tools folder) run as you
+        & $py -m foundry_client provision --apply --components $Components --enrollment $enrollFile --game $game
+        Test-Exit "the tools (run 'foundry-client provision --apply' again, or Components in the Foundry Client)" -Soft
+        Update-SessionPath
+    } else {
+        Warn "-SkipTools: no tools installed or checked"
     }
     if ($Import) {
         # the work from the old workstation (workstation.sh --import); nothing runs yet here
@@ -388,8 +549,8 @@ try {
     Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 }
 
-# ---------------------------------------------------------------------------------- 4. client
-Say "4/4 the Foundry Client"
+# ---------------------------------------------------------------------------------- 5. client
+Say "5/5 the Foundry Client"
 Push-Location $app
 if ($AtBoot) {
     & $py -m foundry_client install-autostart --at-boot

@@ -41,6 +41,15 @@
   .check b { min-width:210px; } .check .d { color:var(--dim); word-break:break-word; } .ok { color:var(--ok); } .bad { color:var(--bad); }
   pre.log { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:10px; max-height:60vh; overflow:auto; font-size:12px; white-space:pre-wrap; }
   .toast { position:fixed; bottom:16px; right:16px; background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:8px 12px; max-width:420px; }
+  /* v0.181.300: Setup wizard + Components */
+  .steps { display:flex; gap:6px; margin:0 0 12px; flex-wrap:wrap; } .steps span { border:1px solid var(--line); border-radius:12px; padding:2px 10px; font-size:12px; color:var(--dim); background:var(--panel); }
+  .steps span.on { border-color:var(--accent); color:var(--accent); font-weight:600; } .steps span.done { color:var(--ok); }
+  table.comp { width:100%; border-collapse:collapse; background:var(--panel); border:1px solid var(--line); border-radius:8px; }
+  table.comp th, table.comp td { text-align:left; padding:6px 10px; border-top:1px solid var(--line); vertical-align:top; } table.comp th { font-size:12px; color:var(--dim); border-top:0; }
+  table.comp tr.grp td { background:var(--bg); font-weight:600; font-size:12px; color:var(--dim); }
+  table.comp label.ck { display:flex; gap:8px; align-items:baseline; margin:0; font-size:14px; color:var(--text); }
+  .st-ok { color:var(--ok); } .st-failed, .st-missing { color:var(--bad); } .st-wrong_version, .st-waiting, .st-warning, .st-manual, .st-needs_game { color:var(--busy); } .st-running { color:var(--accent); }
+  .prog { display:grid; gap:4px; } .prog .check b { min-width:180px; }
   @media (max-width:600px) { header { flex-wrap:wrap; } main { padding:12px; } }
 </style>
 </head>
@@ -51,12 +60,16 @@
   <div id="problems"></div>
   <nav role="tablist">
     <button role="tab" data-v="status" aria-selected="true">Status</button>
+    <button role="tab" data-v="setup">Setup</button>
+    <button role="tab" data-v="components">Components</button>
     <button role="tab" data-v="settings">Settings</button>
     <button role="tab" data-v="secrets">Secrets</button>
     <button role="tab" data-v="doctor">Doctor</button>
     <button role="tab" data-v="logs">Logs</button>
   </nav>
   <section id="v-status"></section>
+  <section id="v-setup" hidden></section>
+  <section id="v-components" hidden></section>
   <section id="v-settings" hidden></section>
   <section id="v-secrets" hidden></section>
   <section id="v-doctor" hidden></section>
@@ -69,20 +82,22 @@ const RETIRED_MEDIA = ["acestep-music", "stable-audio", "kokoro-tts", "chatterbo
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 let TOKEN = "";
+const WANT_VIEW = (location.hash.match(/[#&]v=(\w+)/) || [])[1] || "";
 try { const m = location.hash.match(/t=([\w-]+)/); if (m) { sessionStorage.setItem("fc-token", m[1]); history.replaceState(null, "", "/"); } TOKEN = sessionStorage.getItem("fc-token") || ""; } catch (e) {}
 const S = {view: "status", status: null, settings: null};
+const VIEWS = ["status", "setup", "components", "settings", "secrets", "doctor", "logs"];
 async function api(path, method = "GET", body) {
   const r = await fetch("/api/" + path, {method, headers: {"X-Client-Token": TOKEN, "Content-Type": "application/json"},
     body: body === undefined ? undefined : JSON.stringify(body)});
   let d = {}; try { d = await r.json(); } catch (e) {}
-  if (!r.ok) throw new Error(d.error || d.detail || ("HTTP " + r.status));
+  if (!r.ok) { const err = new Error(d.error || d.detail || ("HTTP " + r.status)); err.data = d; throw err; }
   return d;
 }
 function toast(t, bad) { const el = document.createElement("div"); el.className = "toast" + (bad ? " bad" : ""); el.textContent = t; document.body.append(el); setTimeout(() => el.remove(), 5000); }
 function setView(v) {
   S.view = v;
   for (const b of document.querySelectorAll("nav button")) b.setAttribute("aria-selected", b.dataset.v === v ? "true" : "false");
-  for (const x of ["status", "settings", "secrets", "doctor", "logs"]) $("#v-" + x).hidden = x !== v;
+  for (const x of VIEWS) $("#v-" + x).hidden = x !== v;
   render();
 }
 document.querySelector("nav").onclick = e => { const b = e.target.closest("button[data-v]"); if (b) setView(b.dataset.v); };
@@ -184,7 +199,7 @@ $("#v-status").onclick = async e => {
 /* ------------------------------------------------------------------ settings */
 const FIELDS = [
   ["Foundry", [["client.backend_url", "Foundry router URL", "text"], ["client.state_dir", "Coordinator state folder", "text"], ["client.api_port", "Local settings port", "number"], ["client.open_settings_on_start", "Open this settings page each time the client starts", "bool"]]],
-  ["Workspace", [["workspace.game", "Game project folder (Kilo works here)", "text"], ["workspace.profiles", "Coordinator profiles folder (…/foundry_coordinator/projects)", "text"], ["workspace.deploy", "Coordinator release checkout (for the upgrade supervisor; optional)", "text"], ["workspace.kilo_config", "kilo.jsonc (empty = game folder / kilo.jsonc)", "text"], ["workspace.project", "Coordinator project for role rules (empty = the only one)", "text"], ["workspace.projects", "Other projects on this install, as JSON: {\"project-id\": {\"game\": \"folder\", \"kilo_config\": \"file\"}}. The fields above stay the default project; {} = only that one", "json"]]],
+  ["Workspace", [["workspace.game", "Game project folder (Kilo works here)", "text"], ["workspace.profiles", "Coordinator profiles folder (…/foundry_coordinator/projects)", "text"], ["workspace.deploy", "Coordinator release checkout (for the upgrade supervisor; optional)", "text"], ["workspace.venv", "Python environment (venv) of the release checkout: an installed client runs the coordinator and the upgrade supervisor from it, so Update now moves them (empty = the venv folder beside the release checkout)", "text"], ["workspace.kilo_config", "kilo.jsonc (empty = game folder / kilo.jsonc)", "text"], ["workspace.project", "Coordinator project for role rules (empty = the only one)", "text"], ["workspace.projects", "Other projects on this install, as JSON: {\"project-id\": {\"game\": \"folder\", \"kilo_config\": \"file\"}}. The fields above stay the default project; {} = only that one", "json"]]],
   ["Watchdog", [["client.unhealthy_restart_seconds", "Restart a component that stays unhealthy this many seconds (0 = never)", "number"], ["client.safe_restart_max_wait_minutes", "Warn when a safe-point restart has waited this many minutes (0 = never)", "number"], ["client.relay_enabled", "Take stack requests from the Foundry router (the router relay: the router sees this stack and the operator chat can restart its parts). Unticking stops the relay when you save", "bool"], ["client.router_key", "Name of the keyring entry that holds the relay's router key (operator scope; the key itself is set as a secret, never here)", "text"], ["client.secret_store", "Where secrets are kept: auto (the system keyring, else a private file), keyring, or file (a mode-600 file; for a Linux machine without a desktop)", "select", ["auto", "keyring", "file"]], ["client.secrets_file", "Secrets file, when secrets are kept in a file (empty = secrets.json in the client's settings folder; read when the client starts)", "text"]]],
   ["Updates", [["client.update_check", "Look for a newer release on GitHub", "bool"], ["client.update_check_minutes", "Check every (minutes, 5 or more)", "number"], ["client.auto_update", "Update automatically when a newer release is out: new sprint sessions wait while the running ones finish, then the deploy checkout moves to the release and the coordinator and this client restart", "bool"], ["client.update_gap_max_minutes", "Give up on an update when no gap comes within (minutes; the projects carry on)", "number"]]],
   ["Kilo server", [["components.kilo.enabled", "Run the Kilo server", "bool"], ["components.kilo.path", "kilo executable (empty = find it)", "text"], ["components.kilo.port", "Port", "number"], ["components.kilo.hostname", "Address it listens on: 127.0.0.1 on a machine, 0.0.0.0 only inside a container whose port is published on the host's 127.0.0.1", "select", ["127.0.0.1", "0.0.0.0", "::1", "::"]], ["components.kilo.safe_restart", "Restart it only at a safe point (no session working); off = restart at once", "bool"], ["components.kilo.args", "Advanced: extra command-line arguments, one per line", "list"], ["components.kilo.env", "Advanced: extra environment variables, as JSON {\"NAME\": \"value\"} (no secrets here; they go in Secrets)", "json"]]],
@@ -301,6 +316,181 @@ async function renderLogs() {
   const pre = $("#v-logs pre"); pre.scrollTop = pre.scrollHeight;
 }
 
+/* ------------------------------------------------------------------ setup (v0.181.300) */
+// The workstation's GUI installer. 1: router address + one-time code (enrolment; the keys go
+// straight into the secret store). 2: components, with what is installed here (Kilo / OpenCode
+// ticked from the project's coding client). 3: live progress (the provisioner's JSON events).
+// 4: the doctor. The Components tab installs, repairs or removes one component any time.
+const W = {step: 0, comps: null, fp: "", fpRouter: "", offset: 0, events: [], job: null, timer: null, doctor: null};
+const STATE_TEXT = {ok: "installed", missing: "not installed", wrong_version: "different version", manual: "install it yourself",
+  needs_game: "comes with the game", unsupported: "not on this system", unknown: "could not check"};
+function stateCell(c) {
+  const want = c.want ? (c.match === "minimum" ? c.want + " or newer" : c.match === "any" ? "" : c.want) : "";
+  return `<span class="st-${esc(c.state)}">${esc(STATE_TEXT[c.state] || c.state)}</span>${c.version ? " " + esc(c.version) : ""}`
+    + (want && c.state !== "ok" ? `<div class="dim">needs ${esc(want)}</div>` : "");
+}
+function noteCell(c) {
+  const chips = [];
+  if (c.admin) chips.push('<span class="chip" title="Installed for every user of this PC: Windows asks once for administrator rights (Linux: your password)">administrator</span>');
+  if (c.optional) chips.push('<span class="chip">optional</span>');
+  if (c.unpinned && c.unpinned.length) chips.push(`<span class="chip" title="${esc("Not pinned in install/components.toml: " + c.unpinned.join(", "))}">unpinned</span>`);
+  if (c.installed_by_foundry) chips.push('<span class="chip" title="Foundry installed this: Remove takes it away again">by Foundry</span>');
+  return chips.join(" ") + (c.blocked ? `<div class="bad">${esc(c.blocked)}</div>` : c.state !== "ok" && c.detail ? `<div class="dim">${esc(c.detail)}</div>` : "")
+    + (c.link && c.state !== "ok" ? `<div><a href="${esc(c.link)}" target="_blank" rel="noopener">${esc(c.link)}</a></div>` : "");
+}
+function compRows(comps, cell) {
+  let out = "", grp = "";
+  for (const c of comps) {
+    if (c.group !== grp) { grp = c.group; out += `<tr class="grp"><td colspan="3">${esc(c.group_label || grp)}</td></tr>`; }
+    out += `<tr><td>${cell(c)}</td><td>${stateCell(c)}</td><td>${noteCell(c)}</td></tr>`;
+  }
+  return out;
+}
+function progressHtml(events) {
+  const rows = new Map(), notes = [];
+  for (const ev of events) {
+    if (ev.type === "note") { notes.push(ev); continue; }
+    if (ev.type !== "step" || !ev.component) continue;
+    const r = rows.get(ev.component) || {label: ev.label || ev.component, state: "", detail: "", warn: [], link: ""};
+    if (ev.state === "warning") r.warn.push(ev.detail);
+    else { r.state = ev.state; r.detail = ev.detail; }
+    if (ev.link) r.link = ev.link;
+    if (ev.elevated) r.elevated = true;
+    rows.set(ev.component, r);
+  }
+  const cls = s => s === "ok" ? "c-ok" : s === "failed" ? "c-fail" : s === "skipped" ? "c-info" : "c-warn";
+  return `<div class="prog">${[...rows.values()].map(r => `<div class="check ${cls(r.state)}"><span class="dot"></span><b>${esc(r.label)}</b>
+      <span class="d"><span class="st-${esc(r.state)}">${esc(r.state || "queued")}</span> ${esc(r.detail)}${r.elevated ? ' <span class="chip">administrator</span>' : ""}
+      ${r.warn.map(w => `<div class="dim">${esc(w)}</div>`).join("")}${r.link ? `<div><a href="${esc(r.link)}" target="_blank" rel="noopener">${esc(r.link)}</a></div>` : ""}</span></div>`).join("")}
+    ${notes.map(n => `<div class="banner ${n.state === "failed" ? "bad" : "warn"}" style="white-space:pre-wrap">${esc(n.detail)}</div>`).join("")}</div>`;
+}
+async function pollJob(paint) {
+  clearTimeout(W.timer);
+  let d; try { d = await api("provision/job?offset=" + W.offset); } catch (e) { toast(e.message, true); return; }
+  if (!d.job) { W.job = null; paint(); return; }
+  if (!W.job || W.job.id !== d.job.id) { W.events = []; if (W.offset) { W.offset = 0; return pollJob(paint); } }
+  W.events.push(...(d.events || [])); if (W.events.length > 3000) W.events = W.events.slice(-3000); W.offset = d.next; W.job = d.job; if (d.doctor) W.doctor = d.doctor;
+  paint();
+  if (d.job.state === "running" && (S.view === "setup" || S.view === "components")) W.timer = setTimeout(() => pollJob(paint), 1500);
+}
+async function renderSetup() {
+  const el = $("#v-setup");
+  let st; try { st = await api("setup"); } catch (e) { el.innerHTML = `<div class="banner bad">${esc(e.message)}</div>`; return; }
+  W.st = st;
+  if (!W.step) W.step = st.running && st.job && st.job.kind === "setup" ? 3 : !st.enrolled ? 1 : st.job && st.job.kind === "setup" && st.job.state === "done" ? 4 : 2;
+  const names = ["Router", "Components", "Install", "Check"];
+  const head = `<div class="steps">${names.map((n, i) => `<span class="${i + 1 === W.step ? "on" : i + 1 < W.step ? "done" : ""}">${i + 1} ${n}</span>`).join("")}</div>`;
+  if (W.step === 1) return setupStep1(el, head, st);
+  if (W.step === 2) return setupStep2(el, head, st);
+  if (W.step === 3) return setupStep3(el, head);
+  return setupStep4(el, head);
+}
+function setupStep1(el, head, st) {
+  const e = st.enrolment || {};
+  el.innerHTML = head + (st.enrolled ? `<div class="banner">This PC is enrolled${e.project ? ` for <b>${esc(e.project)}</b>` : ""}${st.router ? ` with the router at ${esc(st.router)}` : ""}. Enrol again only with a new code (Access → Machines on the router).</div>` : `<div class="banner">Set up this PC as a Foundry workstation. On the router open <b>Access → Machines → Add a workstation</b>, choose the project, and copy the one-time code it shows.</div>`)
+    + `<fieldset><legend>Router</legend>
+      <label for="su-router">Router address</label><input type="text" id="su-router" placeholder="http://192.168.0.10:11435" value="${esc(st.router || "")}">
+      <label for="su-code">One-time code</label><input type="text" id="su-code" autocomplete="off" spellcheck="false">
+      <label for="su-root">Folder for Foundry's files (the release, its Python environment and the game)</label><input type="text" id="su-root" value="${esc(st.root || "")}">
+      <div id="su-fp"></div>
+      <div class="row"><button class="act primary" id="su-enrol">Enrol this PC</button>${st.enrolled ? '<button class="act" id="su-skip">Keep the enrolment, next</button>' : ""}</div></fieldset>`;
+  const showFp = () => { $("#su-fp").innerHTML = W.fp ? `<div class="banner warn">The router's certificate fingerprint is<br><code>${esc(W.fp)}</code><br>Check it matches <b>Access → Secrets → Transport</b> on the router, then press Enrol again.</div>` : ""; };
+  showFp();
+  $("#su-enrol").onclick = async () => {
+    const router = $("#su-router").value.trim(), code = $("#su-code").value.trim(), root = $("#su-root").value.trim();
+    const btn = $("#su-enrol"); btn.disabled = true; btn.textContent = "Enrolling…";
+    try {
+      const r = await api("setup/enrol", "POST", {router, code, root, fingerprint: W.fpRouter === router ? W.fp : ""});
+      $("#su-code").value = ""; W.fp = ""; W.enrol = r; W.comps = null; W.step = 2;
+      toast(`Enrolled as ${r.machine || "this PC"} for ${r.project}`); renderSetup();
+    } catch (err) {
+      if (err.data && err.data.fingerprint_needed) { W.fp = err.data.fingerprint_needed; W.fpRouter = router; showFp(); }
+      else toast(err.message, true);
+      btn.disabled = false; btn.textContent = "Enrol this PC";
+    }
+  };
+  if ($("#su-skip")) $("#su-skip").onclick = () => { W.step = 2; renderSetup(); };
+}
+async function setupStep2(el, head, st) {
+  el.innerHTML = head + '<div class="dim">checking what is installed on this PC…</div>';
+  let d; try { d = await api("provision/components" + (W.comps ? "" : "?fresh=1")); } catch (e) { el.innerHTML = head + `<div class="banner bad">${esc(e.message)}</div>`; return; }
+  W.comps = d;
+  const e = st.enrolment || {};
+  el.innerHTML = head + `<div class="banner">Tick what this PC needs. <b>${esc((d.coding_clients || []).join(" and ") || "Kilo")}</b> ${(d.coding_clients || []).length > 1 ? "are" : "is"} ticked because the project${e.project ? " " + esc(e.project) : ""} uses ${(d.coding_clients || []).length > 1 ? "them" : "it"}. Items already installed at the right version are left as they are. Rojo, selene and StyLua come from the game's rokit.toml once the game is cloned.</div>
+    <table class="comp"><tr><th>Component</th><th>On this PC</th><th>Notes</th></tr>
+    ${compRows(d.components, c => `<label class="ck"><input type="checkbox" data-pick="${esc(c.id)}" ${c.selected ? "checked" : ""} ${c.state === "unsupported" ? "disabled" : ""}><span><b>${esc(c.label)}</b><div class="dim">${esc(c.about)}</div></span></label>`)}</table>
+    <label class="ck" style="margin-top:12px;font-size:14px;color:var(--text);display:flex;gap:8px"><input type="checkbox" id="su-auto" checked> Start the Foundry Client when I sign in</label>
+    <div class="row"><button class="act" id="su-back">Back</button><span style="flex:1"></span><button class="act" id="su-recheck">Check again</button><button class="act primary" id="su-go">Install and set up</button></div>
+    <div class="dim" style="margin-top:6px">Then: the Foundry release at the router's version and its Python environment in ${esc(st.root)}, the game checkout, the project's settings, and the stack starts.</div>`;
+  $("#su-back").onclick = () => { W.step = 1; renderSetup(); };
+  $("#su-recheck").onclick = () => { W.comps = null; setupStep2(el, head, st); };
+  $("#su-go").onclick = async () => {
+    const ids = [...el.querySelectorAll("[data-pick]:checked")].map(x => x.dataset.pick);
+    try { await api("setup/apply", "POST", {components: ids, autostart: $("#su-auto").checked}); W.offset = 0; W.events = []; W.job = null; W.doctor = null; W.step = 3; renderSetup(); }
+    catch (err) { toast(err.message, true); }
+  };
+}
+function setupStep3(el, head) {
+  const paint = () => {
+    if (S.view !== "setup" || W.step !== 3) return;
+    const j = W.job, running = j && j.state === "running";
+    el.innerHTML = head + `<div class="row"><b class="${!j ? "dim" : running ? "" : j.state === "done" ? "ok" : "bad"}">${!j ? "starting…" : running ? "Installing… (you can leave this page open; Windows may ask for administrator rights once)" : esc(j.summary || j.state)}</b><span style="flex:1"></span>
+      ${running ? '<button class="act" id="su-cancel">Stop after this step</button>' : '<button class="act" id="su-again">Back to components</button><button class="act primary" id="su-next">Next: check this PC</button>'}</div>
+      ${progressHtml(W.events)}`;
+    if ($("#su-cancel")) $("#su-cancel").onclick = async () => { try { await api("provision/job/cancel", "POST", {}); toast("Stops after the step in progress"); } catch (e) { toast(e.message, true); } };
+    if ($("#su-again")) $("#su-again").onclick = () => { W.comps = null; W.step = 2; renderSetup(); };
+    if ($("#su-next")) $("#su-next").onclick = () => { W.step = 4; renderSetup(); };
+  };
+  paint(); pollJob(paint);
+}
+async function setupStep4(el, head) {
+  el.innerHTML = head + '<div class="dim">checking this PC…</div>';
+  let d = W.doctor; if (!d) { try { d = await api("setup/doctor"); } catch (e) { el.innerHTML = head + `<div class="banner bad">${esc(e.message)}</div>`; return; } }
+  W.doctor = null;
+  const p = d.platform || {};
+  el.innerHTML = head + `<div class="row"><b class="${d.ok ? "ok" : "bad"}">${d.ok ? "This PC is ready" : "Something still needs attention"}</b><span style="flex:1"></span><button class="act" id="su-redo">Check again</button><button class="act" id="su-comp">Components</button><button class="act primary" id="su-status">Open Status</button></div>
+    ${(d.attention || []).length ? `<h3>Components</h3><div class="checks">${d.attention.map(a => `<div class="check c-warn"><span class="dot"></span><b>${esc(a.label)}</b><span class="d">${esc(STATE_TEXT[a.state] || a.state)}: ${esc(a.detail)}${a.link ? ` <a href="${esc(a.link)}" target="_blank" rel="noopener">${esc(a.link)}</a>` : ""}</span></div>`).join("")}</div>` : ""}
+    <h3>This machine</h3><div class="checks">${(p.checks || []).map(c => `<div class="check c-${esc(c.status)}"><span class="dot"></span><b>${esc(c.label)}</b><span class="d">${esc(c.detail)}</span></div>`).join("")}</div>`;
+  $("#su-redo").onclick = () => setupStep4(el, head);
+  $("#su-comp").onclick = () => setView("components");
+  $("#su-status").onclick = () => { W.step = 0; setView("status"); refresh(); };
+}
+
+/* ------------------------------------------------------------------ components (v0.181.300) */
+async function renderComponents(fresh) {
+  const el = $("#v-components");
+  if (!el.innerHTML) el.innerHTML = '<div class="dim">checking what is installed on this PC…</div>';
+  let d; try { d = await api("provision/components" + (fresh ? "?fresh=1" : "")); } catch (e) { el.innerHTML = `<div class="banner bad">${esc(e.message)}</div>`; return; }
+  const btns = c => c.state === "unsupported" ? "" : c.kind === "detect_only" ? (c.link ? `<a href="${esc(c.link)}" target="_blank" rel="noopener">get it</a>` : "")
+    : `${c.state !== "ok" ? `<button class="act primary" data-cv="install" data-cid="${esc(c.id)}">Install</button>` : ""}
+       <button class="act" data-cv="repair" data-cid="${esc(c.id)}" title="Install it again, even when it looks fine">Repair</button>
+       ${c.removable && c.state === "ok" ? `<button class="act" data-cv="uninstall" data-cid="${esc(c.id)}">Remove</button>`
+         : c.remove_forceable && c.state === "ok" ? `<button class="act" data-cv="uninstall" data-force="1" data-cid="${esc(c.id)}" title="${esc(c.remove_note || "")}">Remove anyway</button>` : ""}`;
+  const paint = () => {
+    if (S.view !== "components") return;
+    const j = W.job, running = j && j.state === "running";
+    $("#cv-prog").innerHTML = !j ? "" : `<h3>${esc(j.kind === "setup" ? "Setup" : (j.action || "") + ": " + (j.components || []).join(", "))} <span class="${running ? "" : j.state === "done" ? "ok" : "bad"}">${esc(running ? "running…" : j.summary || j.state)}</span></h3>${progressHtml(W.events)}`;
+    for (const b of el.querySelectorAll("[data-cv]")) b.disabled = !!running;
+    if (!running && W.wasRunning) { W.wasRunning = false; renderComponents(true); }
+    if (running) W.wasRunning = true;
+  };
+  el.innerHTML = `<div class="banner">The tools this workstation uses, from install/components.toml. <b>administrator</b> items are installed for every user of this PC: Windows asks once for administrator rights (Linux: your password). Remove only takes away what Foundry installed (<b>by Foundry</b>); anything that was here before stays unless you press <b>Remove anyway</b>. Git and Python on Windows, system packages, Roblox Studio and the game's own tools are never removed.</div>
+    <div class="row" style="margin-bottom:8px"><span style="flex:1"></span><button class="act" id="cv-fresh">Check again</button><button class="act" id="cv-setup">Open Setup</button></div>
+    <table class="comp"><tr><th>Component</th><th>On this PC</th><th>Notes</th></tr>
+    ${compRows(d.components, c => `<b>${esc(c.label)}</b><div class="dim">${esc(c.about)}</div><div class="row">${btns(c)}</div>`)}</table>
+    <div id="cv-prog" style="margin-top:12px"></div>`;
+  $("#cv-fresh").onclick = () => renderComponents(true);
+  $("#cv-setup").onclick = () => { W.step = 0; setView("setup"); };
+  el.onclick = async e => {
+    const b = e.target.closest("[data-cv]"); if (!b) return;
+    const verb = b.dataset.cv, cid = b.dataset.cid, force = b.dataset.force === "1";
+    if (verb === "uninstall" && !confirm(force ? `Foundry did not install ${cid}: it was on this PC before (other programs may use it). Remove it anyway?` : `Remove ${cid} from this PC?`)) return;
+    try { await api("provision/apply", "POST", {components: [cid], action: verb, force: force ? [cid] : []}); W.offset = 0; W.events = []; W.job = null; pollJob(paint); }
+    catch (err) { toast(err.message, true); }
+  };
+  paint(); pollJob(paint);
+}
+
 async function refresh() {
   try { S.status = await api("status"); } catch (e) { $("#problems").innerHTML = `<div class="banner bad">${esc(e.message)}${TOKEN ? "" : " — open this page from the tray menu (Open settings)."}</div>`; return; }
   if (!S.settings) { try { S.settings = await api("settings"); } catch (e) {} }
@@ -312,8 +502,17 @@ function render() {
   else if (S.view === "secrets") renderSecrets();
   else if (S.view === "doctor") renderDoctor();
   else if (S.view === "logs") renderLogs();
+  else if (S.view === "setup") renderSetup();
+  else if (S.view === "components") renderComponents();
 }
-refresh(); setInterval(() => { if (S.view === "status") refresh(); }, 4000);
+async function start() {
+  // the Setup wizard opens by itself on a machine not enrolled yet (or when asked: run --setup)
+  let v = WANT_VIEW;
+  if (!v) { try { const st = await api("setup"); if (st.show_wizard) v = "setup"; } catch (e) {} }
+  await refresh();
+  if (VIEWS.includes(v) && v !== "status") setView(v);
+}
+start(); setInterval(() => { if (S.view === "status") refresh(); }, 4000);
 </script>
 </body>
 </html>

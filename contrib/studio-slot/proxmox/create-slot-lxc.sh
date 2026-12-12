@@ -37,7 +37,11 @@ GW=$(ask "Gateway" "${GW_DEF:-192.168.0.1}")
 BR=$(ask "Network bridge" "vmbr0")
 ST_DEF=$(pvesm status -content rootdir 2>/dev/null | awk 'NR>1 && $3=="active"{print $1; exit}')
 STORAGE=$(ask "Storage for the disk" "${ST_DEF:-local-lvm}")
-DISK=$(ask "Disk size, GB (image ~6 GB, build cache ~3 GB, Studio + game ~10 GB)" "80")
+# 160 GB (v0.181.300): the slots made with 80 stood at 90-92% within a month (the game copy ~36 GB,
+# Blender checkouts 11-17 GB each, two images while one switches); setup-host.sh wants 40 GB free
+DISK=$(ask "Disk size, GB (image ~6 GB, build cache ~3 GB, game copy ~36 GB, Blender checkouts 11-17 GB each)" "160")
+case "$DISK" in ''|*[!0-9]*) die "disk size: a number of GB" ;; esac
+[ "$DISK" -ge 60 ] || echo "   ! ${DISK} GB is small: setup-host.sh refuses to build with under 40 GB free"
 MEM=$(ask "Memory, MB (16 GB fits Studio + a solo playtest)" "16384")
 CORES=$(ask "CPU cores" "6")
 IGPU=n

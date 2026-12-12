@@ -1,0 +1,515 @@
+# The workstation's components: what the Setup wizard (Foundry Client, client.html -> Setup /
+# Components), `foundry-client provision` and the CLI installers (install/workstation.ps1,
+# install/workstation.sh) install, check, repair and remove. One list, so the GUI and the CLI
+# cannot drift (foundry_client/provision/, docs/INSTALL_WORKSTATION.md).
+#
+# Per component:
+#   label, about        what the page shows (plain words)
+#   group               basics | coding | roblox | assets
+#   default             ticked unless the person unticks it (kilo / opencode: the project's
+#                       coding client from the enrolment answer decides, `client`)
+#   needs               components that must be installed first
+#   version             the version Foundry wants ("" = any); pins names the install/pins.env
+#                       key it must equal (tests/test_components_manifest.py checks every one)
+#   match               exact | minimum | any: how a found version is judged
+#   detect              the command whose output carries the version (version_regex, group 1)
+#   needs_game          runs in the game checkout (the game's rokit.toml), after it is cloned
+#   [components.<id>.windows] / [components.<id>.linux]: the recipe on that system
+#     kind      winget | apt | download | npm | rokit | plugin | detect_only
+#     scope     machine (needs administrator / root: Windows asks once, Linux pkexec or sudo)
+#               | user (runs as you, never elevated)
+#     download: url, sha256, archive (zip | tar.gz | tar.xz | file), dest, strip, members,
+#               bins (where the program lands), links, post (commands after unpacking),
+#               path_add (folders added to your PATH, Windows), clean (dest is the
+#               component's own folder: emptied before unpacking, removed on uninstall)
+#     npm:      package, integrity (checked against the registry before installing)
+#     winget:   id, version (winget checks the installer's own hash)
+#     uninstall = "keep" leaves it installed and says why (uninstall_note), even when forced
+#
+# Remove (Components tab, provision --uninstall) only touches what Foundry itself installed: the
+# provisioner records each install it made (with the version found before it, if any) in
+# installed.json (Windows %ProgramData%\Foundry\provision for machine steps and
+# %LOCALAPPDATA%\Foundry\provision for per-user ones; Linux /var/lib/foundry/provision and
+# ~/.local/state/foundry/provision). Anything else stays unless forced per component
+# (--force-remove ID); a path a dpkg/rpm package owns is never emptied or removed.
+#
+# A value that could not be checked against an official source is the word "unpinned": the
+# provisioner installs it with a warning instead of a check. Never invent a hash.
+#
+# Placeholders: {version} the component's version, {version_mm} its major.minor, {tools}
+# (Windows %LOCALAPPDATA%\Foundry\tools), {home}, {localappdata}, {appdata}, {plugins} (Roblox
+# Studio's Plugins folder: %LOCALAPPDATA%\Roblox\Plugins, or the Vinegar prefix's on Linux),
+# {npm_root} (npm root -g), {game} (the game checkout), {tmp} (this run's scratch folder),
+# {dest} (the recipe's own dest).
+
+schema = 1
+
+# ---------------------------------------------------------------------------------- basics
+
+[components.git]
+label = "Git"
+about = "Version control. Foundry and the game are git checkouts."
+group = "basics"
+default = true
+match = "any"
+detect = ["git", "--version"]
+version_regex = '(\d+\.\d+\.\d+)'
+
+[components.git.windows]
+kind = "winget"
+id = "Git.Git"
+version = "2.56.1.2"
+scope = "machine"
+pins = { version = "GIT_WINDOWS_VERSION" }
+uninstall = "keep"
+uninstall_note = "Git stays installed: other programs use it (Windows Settings, Apps removes it)"
+
+[components.git.linux]
+kind = "apt"
+packages = ["git", "openssh-client"]
+scope = "machine"
+uninstall = "keep"
+uninstall_note = "git stays installed: the system and other programs use it (apt-get remove git to take it away)"
+
+[components.python]
+label = "Python 3.12"
+about = "Runs Foundry's coordinator and this client's tools (a venv beside the release)."
+group = "basics"
+default = true
+version = "3.12.10"
+match = "minimum"
+detect = ["py", "-3.12", "--version"]
+version_regex = 'Python (\d+\.\d+\.\d+)'
+
+[components.python.windows]
+kind = "winget"
+id = "Python.Python.3.12"
+version = "3.12.10"
+scope = "machine"
+pins = { version = "PYTHON_WINDOWS_VERSION" }
+uninstall = "keep"
+uninstall_note = "Python stays installed: other programs use it (Windows Settings, Apps removes it)"
+
+[components.python.linux]
+kind = "apt"
+packages = ["python3", "python3-venv", "python3-pip"]
+scope = "machine"
+want = "3.11"
+detect = ["python3", "--version"]
+uninstall = "keep"
+uninstall_note = "the system's Python stays installed: the system itself needs it"
+
+[components.node]
+label = "Node.js 22"
+about = "Runs Kilo, OpenCode and the Studio MCP server. Foundry needs exactly this version."
+group = "basics"
+default = true
+version = "22.21.0"
+pins = { version = "NODE_VERSION" }
+match = "exact"
+detect = ["node", "--version"]
+version_regex = 'v?(\d+\.\d+\.\d+)'
+
+[components.node.windows]
+kind = "winget"
+# OpenJS.NodeJS.LTS moved on to Node 26 and has no 22.x any more: the Node 22 line is its own
+# winget package
+id = "OpenJS.NodeJS.22"
+version = "22.21.0"
+scope = "machine"
+# the official zip of the same release (nodejs.org/dist/v22.21.0/SHASUMS256.txt,
+# node-v22.21.0-win-x64.zip): install/slot.ps1 unpacks it; winget checks the MSI it installs
+# itself, so this recipe carries the pin for the parity check only
+zip_url = "https://nodejs.org/dist/v{version}/node-v{version}-win-x64.zip"
+zip_sha256 = "84d31df6571c3c7156707265bf51e2a021656fa1584bf6f4486b792dcde54d7d"
+pins = { zip_sha256 = "NODE_WINDOWS_SHA256" }
+
+[components.node.linux]
+kind = "download"
+url = "https://nodejs.org/dist/v{version}/node-v{version}-linux-x64.tar.xz"
+# nodejs.org/dist/v22.21.0/SHASUMS256.txt
+sha256 = "71a04f4b9144870c9407b8019fe912514229e50246bc706862eded3ac8e9025d"
+archive = "tar.xz"
+dest = "/usr/local"
+strip = 1
+members = ["bin", "include", "lib", "share"]
+scope = "machine"
+pins = { sha256 = "NODE_SHA256" }
+uninstall_paths = ["/usr/local/bin/node", "/usr/local/bin/npm", "/usr/local/bin/npx",
+                   "/usr/local/bin/corepack", "/usr/local/include/node",
+                   "/usr/local/lib/node_modules/npm", "/usr/local/lib/node_modules/corepack",
+                   "/usr/local/share/doc/node"]
+
+[components.pwsh]
+label = "PowerShell 7"
+about = "The game's gate script (tools/gate.ps1) runs in it."
+group = "basics"
+default = true
+version = "7.6.9"
+pins = { version = "PWSH_VERSION" }
+match = "minimum"
+detect = ["pwsh", "-NoLogo", "-NoProfile", "-Command", "$PSVersionTable.PSVersion.ToString()"]
+version_regex = '(\d+\.\d+\.\d+)'
+
+[components.pwsh.windows]
+kind = "winget"
+id = "Microsoft.PowerShell"
+version = "7.6.9.0"
+scope = "machine"
+
+[components.pwsh.linux]
+kind = "download"
+url = "https://github.com/PowerShell/PowerShell/releases/download/v{version}/powershell-{version}-linux-x64.tar.gz"
+sha256 = "1da6d6d6035d651f20e70ddee7c4c15ac6ab8b9fb40ee92240d91263f28a884b"
+archive = "tar.gz"
+dest = "/opt/microsoft/powershell/7"
+clean = true
+bins = ["/opt/microsoft/powershell/7/pwsh"]
+links = { "/usr/local/bin/pwsh" = "/opt/microsoft/powershell/7/pwsh" }
+scope = "machine"
+pins = { sha256 = "PWSH_SHA256" }
+
+# ---------------------------------------------------------------------------------- coding
+
+[components.kilo]
+label = "Kilo CLI"
+about = "Coding client: runs the sprint sessions for projects that use Kilo."
+group = "coding"
+client = "kilo"
+needs = ["node"]
+version = "7.8.32"
+pins = { version = "KILO_VERSION" }
+match = "exact"
+detect = ["kilo", "--version"]
+version_regex = '(\d+\.\d+\.\d+)'
+
+[components.kilo.windows]
+kind = "npm"
+package = "@kilocode/cli"
+integrity = "sha512-lbW+z4wMioOFejeJy0eSEdaYj9BdOt/QUbQMVLFmuaqJSluBSxlmJPSEaHCKrwU/7NVEH1wnA/K1o1Ol9nWz2A=="
+bins = ["{appdata}/npm/kilo.cmd"]
+scope = "user"
+pins = { integrity = "KILO_INTEGRITY" }
+
+[components.kilo.linux]
+kind = "npm"
+package = "@kilocode/cli"
+integrity = "sha512-lbW+z4wMioOFejeJy0eSEdaYj9BdOt/QUbQMVLFmuaqJSluBSxlmJPSEaHCKrwU/7NVEH1wnA/K1o1Ol9nWz2A=="
+scope = "machine"
+pins = { integrity = "KILO_INTEGRITY" }
+
+[components.opencode]
+label = "OpenCode CLI"
+about = "Coding client: runs the sprint sessions for projects that use OpenCode."
+group = "coding"
+client = "opencode"
+needs = ["node"]
+version = "2.3.2"
+pins = { version = "OPENCODE_VERSION" }
+match = "exact"
+detect = ["opencode", "--version"]
+version_regex = '(\d+\.\d+\.\d+)'
+
+[components.opencode.windows]
+kind = "npm"
+package = "@opencode/cli"
+integrity = "sha512-U/DD6X8kgnEFM3VYT7+QN/UJotW++qOxTJtPEUiNzKwu9tNHtAC1jOtup1gpk773j0AFNmMBbLNou4YkdvlRKA=="
+bins = ["{appdata}/npm/opencode.cmd"]
+scope = "user"
+pins = { integrity = "OPENCODE_INTEGRITY" }
+
+[components.opencode.linux]
+kind = "npm"
+package = "@opencode/cli"
+integrity = "sha512-U/DD6X8kgnEFM3VYT7+QN/UJotW++qOxTJtPEUiNzKwu9tNHtAC1jOtup1gpk773j0AFNmMBbLNou4YkdvlRKA=="
+scope = "machine"
+pins = { integrity = "OPENCODE_INTEGRITY" }
+
+[components.studio-mcp]
+label = "Studio MCP server"
+about = "Lets the coding clients and the Studio gate drive Roblox Studio (the community robloxstudio-mcp)."
+group = "coding"
+default = true
+needs = ["node"]
+version = "3.4.2"
+pins = { version = "MCP_VERSION" }
+match = "exact"
+detect = ["npm", "ls", "-g", "@chrrxs/robloxstudio-mcp", "--depth=0"]
+version_regex = '@chrrxs/robloxstudio-mcp@(\d+\.\d+\.\d+)'
+
+[components.studio-mcp.windows]
+kind = "npm"
+package = "@chrrxs/robloxstudio-mcp"
+integrity = "sha512-3DvySV8SrHnUkNYxtV4bVzmM6vSjifptgS3FdaNA2AXXyWwL68RDUSJV4yjCBn7TeK8oIjRoBW1P3gJ+GjVjQw=="
+scope = "user"
+pins = { integrity = "MCP_INTEGRITY" }
+
+[components.studio-mcp.linux]
+kind = "npm"
+package = "@chrrxs/robloxstudio-mcp"
+integrity = "sha512-3DvySV8SrHnUkNYxtV4bVzmM6vSjifptgS3FdaNA2AXXyWwL68RDUSJV4yjCBn7TeK8oIjRoBW1P3gJ+GjVjQw=="
+scope = "machine"
+pins = { integrity = "MCP_INTEGRITY" }
+
+[components.luau-lsp]
+label = "luau-lsp"
+about = "The Luau language server: type checks and code navigation for the game's scripts."
+group = "coding"
+default = true
+version = "1.70.1"
+pins = { version = "LUAU_LSP_VERSION" }
+match = "exact"
+detect = ["luau-lsp", "--version"]
+version_regex = '(\d+\.\d+\.\d+)'
+
+[components.luau-lsp.windows]
+kind = "download"
+url = "https://github.com/JohnnyMorganz/luau-lsp/releases/download/{version}/luau-lsp-win64.zip"
+sha256 = "64225b9738102a30de6ee09fb28e5a3827edc402ecf2a6364af570312468159f"
+archive = "zip"
+dest = "{tools}/luau-lsp"
+clean = true
+bins = ["{tools}/luau-lsp/luau-lsp.exe"]
+path_add = ["{tools}/luau-lsp"]
+scope = "user"
+pins = { sha256 = "LUAU_LSP_WINDOWS_SHA256" }
+
+[components.luau-lsp.linux]
+kind = "download"
+url = "https://github.com/JohnnyMorganz/luau-lsp/releases/download/{version}/luau-lsp-linux-x86_64.zip"
+sha256 = "1a2ea1ae4f98f8946cefd970a4b54853e11ab4775e6932faa7f60cf920346567"
+archive = "zip"
+dest = "/usr/local/bin"
+bins = ["/usr/local/bin/luau-lsp"]
+uninstall_paths = ["/usr/local/bin/luau-lsp"]
+scope = "machine"
+pins = { sha256 = "LUAU_LSP_SHA256" }
+
+# ---------------------------------------------------------------------------------- roblox
+
+[components.roblox-studio]
+label = "Roblox Studio"
+about = "Main sprints play-test in it. Installed and signed in by you, with Roblox's own installer (Foundry never runs it)."
+group = "roblox"
+default = true
+match = "any"
+
+[components.roblox-studio.windows]
+kind = "detect_only"
+paths = ["{localappdata}/Roblox/Versions/*/RobloxStudioBeta.exe",
+         "{programfiles_x86}/Roblox/Versions/*/RobloxStudioBeta.exe"]
+link = "https://create.roblox.com/"
+manual = "Download Roblox Studio from Roblox (create.roblox.com, Start Creating), install it, open it once and sign in. Then press Check again."
+uninstall = "keep"
+uninstall_note = "Roblox Studio is Roblox's program: remove it from Windows Settings, Apps"
+
+[components.roblox-studio.linux]
+kind = "detect_only"
+paths = ["{home}/.local/share/vinegar/prefixes/studio",
+         "{home}/.var/app/org.vinegarhq.Vinegar/data/vinegar/prefixes/studio"]
+link = "https://vinegarhq.org/"
+manual = "On Linux, Roblox Studio runs through Vinegar (Flatpak org.vinegarhq.Vinegar). Install Vinegar, open Studio once through it and sign in. Then press Check again. A headless Linux workstation uses a Studio slot instead."
+version = "v1.9.4"
+pins = { version = "VINEGAR_VERSION" }
+uninstall = "keep"
+uninstall_note = "Vinegar and Roblox Studio are yours to remove (flatpak uninstall org.vinegarhq.Vinegar)"
+
+[components.rokit]
+label = "rokit"
+about = "Installs the game's own tool versions (rokit.toml: Rojo, selene, StyLua, Lune, Wally)."
+group = "roblox"
+default = true
+version = "1.2.0"
+pins = { version = "ROKIT_VERSION" }
+match = "minimum"
+detect = ["rokit", "--version"]
+version_regex = '(\d+\.\d+\.\d+)'
+
+[components.rokit.windows]
+kind = "download"
+url = "https://github.com/rojo-rbx/rokit/releases/download/v{version}/rokit-{version}-windows-x86_64.zip"
+sha256 = "f9ba1704014ff67d51e8005f605955c7c26d2429a5312a9419dc477fc310e96d"
+archive = "zip"
+dest = "{tmp}/rokit"
+# rokit's own installer step: copies itself to %USERPROFILE%\.rokit\bin and puts that on PATH
+post = [["{dest}/rokit.exe", "self-install"]]
+bins = ["{home}/.rokit/bin/rokit.exe"]
+uninstall_paths = ["{home}/.rokit"]
+path_remove = ["{home}/.rokit/bin"]
+uninstall_note = "removes %USERPROFILE%\\.rokit and every tool rokit installed there"
+scope = "user"
+pins = { sha256 = "ROKIT_WINDOWS_SHA256" }
+
+[components.rokit.linux]
+kind = "download"
+url = "https://github.com/rojo-rbx/rokit/releases/download/v{version}/rokit-{version}-linux-x86_64.zip"
+sha256 = "951a7f3ec3d2a5e021fd1867d32f69f010ee4c2927f644b759578afc59c65fc0"
+archive = "zip"
+dest = "/usr/local/bin"
+bins = ["/usr/local/bin/rokit"]
+uninstall_paths = ["/usr/local/bin/rokit"]
+scope = "machine"
+pins = { sha256 = "ROKIT_SHA256" }
+
+[components.rojo]
+label = "Rojo"
+about = "Syncs the game's files into Studio (optional: only for projects whose Studio sync is Rojo). The version comes from the game's rokit.toml."
+group = "roblox"
+default = true
+optional = true
+needs = ["rokit"]
+needs_game = true
+version = "7.7.1"
+pins = { version = "ROJO_VERSION" }
+match = "minimum"
+detect = ["rojo", "--version"]
+version_regex = '(\d+\.\d+\.\d+)'
+client_component = "rojo"
+
+[components.rojo.windows]
+kind = "rokit"
+tool = "rojo"
+bins = ["{home}/.rokit/bin/rojo.exe"]
+scope = "user"
+
+[components.rojo.linux]
+kind = "rokit"
+tool = "rojo"
+bins = ["{home}/.rokit/bin/rojo"]
+scope = "user"
+
+[components.selene]
+label = "selene"
+about = "The game's Luau linter (version from the game's rokit.toml)."
+group = "roblox"
+default = true
+needs = ["rokit"]
+needs_game = true
+match = "any"
+detect = ["selene", "--version"]
+version_regex = '(\d+\.\d+\.\d+)'
+
+[components.selene.windows]
+kind = "rokit"
+tool = "selene"
+bins = ["{home}/.rokit/bin/selene.exe"]
+scope = "user"
+
+[components.selene.linux]
+kind = "rokit"
+tool = "selene"
+bins = ["{home}/.rokit/bin/selene"]
+scope = "user"
+
+[components.stylua]
+label = "StyLua"
+about = "The game's Luau formatter (version from the game's rokit.toml)."
+group = "roblox"
+default = true
+needs = ["rokit"]
+needs_game = true
+match = "any"
+detect = ["stylua", "--version"]
+version_regex = '(\d+\.\d+\.\d+)'
+
+[components.stylua.windows]
+kind = "rokit"
+tool = "stylua"
+bins = ["{home}/.rokit/bin/stylua.exe"]
+scope = "user"
+
+[components.stylua.linux]
+kind = "rokit"
+tool = "stylua"
+bins = ["{home}/.rokit/bin/stylua"]
+scope = "user"
+
+[components.studio-mcp-plugin]
+label = "Studio MCP plugin"
+about = "The Studio side of the Studio MCP server, copied into Studio's Plugins folder."
+group = "roblox"
+default = true
+needs = ["studio-mcp"]
+version = "3.4.2"
+pins = { version = "MCP_VERSION" }
+match = "exact"
+
+[components.studio-mcp-plugin.windows]
+kind = "plugin"
+source = "{npm_root}/@chrrxs/robloxstudio-mcp/studio-plugin/MCPPlugin.rbxmx"
+dest = "{plugins}/MCPPlugin.rbxmx"
+scope = "user"
+
+[components.studio-mcp-plugin.linux]
+kind = "plugin"
+source = "{npm_root}/@chrrxs/robloxstudio-mcp/studio-plugin/MCPPlugin.rbxmx"
+dest = "{plugins}/MCPPlugin.rbxmx"
+scope = "user"
+
+[components.rojo-plugin]
+label = "Rojo Studio plugin"
+about = "The Studio side of Rojo, at the same version as the Rojo the slots run (optional, with Rojo)."
+group = "roblox"
+default = true
+optional = true
+version = "7.7.1"
+pins = { version = "ROJO_VERSION" }
+match = "exact"
+
+[components.rojo-plugin.windows]
+kind = "plugin"
+url = "https://github.com/rojo-rbx/rojo/releases/download/v{version}/Rojo.rbxm"
+sha256 = "50a8d83db87deab4d65fd6100eb74396de232355b1ae89c641035d02c49db6f4"
+dest = "{plugins}/Rojo.rbxm"
+scope = "user"
+pins = { sha256 = "ROJO_PLUGIN_SHA256" }
+
+[components.rojo-plugin.linux]
+kind = "plugin"
+url = "https://github.com/rojo-rbx/rojo/releases/download/v{version}/Rojo.rbxm"
+sha256 = "50a8d83db87deab4d65fd6100eb74396de232355b1ae89c641035d02c49db6f4"
+dest = "{plugins}/Rojo.rbxm"
+scope = "user"
+pins = { sha256 = "ROJO_PLUGIN_SHA256" }
+
+# ---------------------------------------------------------------------------------- assets
+
+[components.blender]
+label = "Blender 4.5 LTS"
+about = "Asset sprints build models in it (with the blender-mcp add-on). About 400 MB."
+group = "assets"
+default = true
+version = "4.5.12"
+pins = { version = "BLENDER_VERSION" }
+match = "exact"
+detect = ["blender", "-b", "--version"]
+version_regex = 'Blender (\d+\.\d+\.\d+)'
+client_component = "blender"
+
+[components.blender.windows]
+kind = "download"
+# download.blender.org/release/Blender4.5/blender-4.5.12.sha256
+url = "https://download.blender.org/release/Blender{version_mm}/blender-{version}-windows-x64.zip"
+sha256 = "317ef64e7a2c3cc79ec810c766ae9828aff865bea78039dc695b3f1118c34b4f"
+archive = "zip"
+dest = "{tools}/blender"
+clean = true
+strip = 1
+bins = ["{tools}/blender/blender.exe"]
+scope = "user"
+pins = { sha256 = "BLENDER_WINDOWS_SHA256" }
+
+[components.blender.linux]
+kind = "download"
+url = "https://download.blender.org/release/Blender{version_mm}/blender-{version}-linux-x64.tar.xz"
+sha256 = "95e3a2dfedba3bd32ca54fc355eac6b15a11986954ccb02815a07535d0120a25"
+archive = "tar.xz"
+dest = "/opt/blender"
+clean = true
+strip = 1
+bins = ["/opt/blender/blender"]
+links = { "/usr/local/bin/blender" = "/opt/blender/blender" }
+apt_deps = ["libxi6", "libxxf86vm1", "libxfixes3", "libxrender1", "libgl1", "libxkbcommon0",
+            "libsm6", "libice6", "libegl1"]
+scope = "machine"
+pins = { sha256 = "BLENDER_SHA256" }

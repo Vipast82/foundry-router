@@ -9,8 +9,10 @@ Read-only. It joins what the router already holds; nothing here talks to a machi
   * the "which workstation runs each game" claims (one active workstation per project);
   * the heartbeats of Foundry Clients (source kind `client`: version, components) and of
     coordinators (source kind `coordinator`: version, and the `tracks` block per project with
-    its tracks, `lane_tunnels`, `slots` (lanes, os, studio, disk %, the slot's Foundry version)
-    and `junction` (this workstation's disk));
+    its tracks, `lane_tunnels`, `slots` (lanes, os, studio, disk %, the slot's Foundry version,
+    and since v0.181.300 its image: release label, build time, a built image waiting) and
+    `junction` (this workstation's disk));
+  * each machine's last secrets pull (Access → Secrets' pull log: "locked" = the store was);
   * each project's deployed automation settings (slots.<id>.lanes, [automation] remote_lanes,
     [client] kind).
 
@@ -38,10 +40,26 @@ MACHINES_LINK = "/ui#Machines"
 TRACKS_LINK = "/ui/automation#tracks"
 SETTINGS_LINK = "/ui/automation#settings"
 LIVE_TRACK_STATES = ("planned", "running", "merging", "failed")
+# The release that last changed what goes into the Studio slot image: contrib/studio-slot/
+# Dockerfile and the files it COPYs (the tool pins are its ARG lines). A slot whose image label
+# (org.foundry.release, v0.181.300+) is older, or has no label, gets a Fleet warning: its image
+# lacks that change. tests/test_slot_installers.py (test_the_slot_image_release_moves_when_the_
+# image_changes) fails when those files change and this is not moved to the release that
+# changes them (it keeps their hash).
+SLOT_IMAGE_RELEASE = "0.181.300"
+DISK_WARN_PCT = 85
 
 
 def _v(s) -> str:
     return str(s or "").strip().lstrip("vV")
+
+
+def _rel(s) -> Optional[tuple]:
+    try:
+        t = tuple(int(x) for x in _v(s).split("."))
+    except ValueError:
+        return None
+    return t if len(t) == 3 else None
 
 
 def _project_settings(svc, project: str) -> dict:
@@ -103,7 +121,15 @@ def _new_row(name: str, kind: str) -> _Row:
                 enrolled_ts=None, enrolled_hostname="", state="", last_seen=None,
                 version="", version_from="", version_ok=None, disk_pct=None, lanes=None,
                 tunnel=None, running=[], components={}, active_for=[], standby_for=[],
-                note="", links={"machines": MACHINES_LINK, "tracks": TRACKS_LINK})
+                note="", links={"machines": MACHINES_LINK, "tracks": TRACKS_LINK},
+                # v0.181.300: a workstation's two versions (B6), a slot's image (B4), the
+                # failed tracks among `running` (B5), the last secrets pull (B10)
+                client_version="", coordinator_version="", coordinator_version_ok=None,
+                # the installed Foundry Client app's own version (heartbeat manager_version):
+                # the tray app / package, which can be older than the release it runs
+                client_app_version="", client_app_ok=None,
+                image=None, image_created="", image_pending="", image_ok=None,
+                failed_tracks=0, secrets_pull=None)
 
 
 def _state(view: dict) -> str:
@@ -153,6 +179,9 @@ def build(svc, now: Optional[float] = None) -> dict:
                  source="machines", enrolled_ts=m.get("enrolled_ts"),
                  enrolled_hostname=m.get("enrolled_hostname") or "", state=_state(view),
                  last_seen=view.get("last_seen"), note=m.get("note") or "")
+        lp0 = view.get("last_pull") or {}
+        if lp0.get("outcome"):
+            r["secrets_pull"] = {"outcome": str(lp0["outcome"]), "ts": lp0.get("ts")}
         settings = view.get("settings") or {}
         if r["kind"] == "slot":
             sid = m.get("slot") or m["name"]
@@ -221,7 +250,10 @@ def build(svc, now: Optional[float] = None) -> dict:
         if s["kind"] == "client":
             ver = _v(d.get("client_version") or s.get("version"))
             if ver:
-                r.update(version=ver, version_from="Foundry Client heartbeat")
+                r.update(version=ver, version_from="Foundry Client heartbeat", client_version=ver)
+            app = _v(d.get("manager_version"))
+            if app:
+                r["client_app_version"] = app
             r["components"] = {c.get("name"): {"enabled": c.get("enabled"), "state": c.get("state")}
                                for c in d.get("components") or [] if isinstance(c, dict)}
             if r["kind"] == "workstation" and r["state"] in ("", "reporting"):
@@ -229,6 +261,8 @@ def build(svc, now: Optional[float] = None) -> dict:
         else:
             r["coordinator"] = s.get("source_id")
             ver = _v(s.get("version") or d.get("foundry_version") or d.get("coordinator_version"))
+            if ver:
+                r["coordinator_version"] = ver
             if ver and not r["version"]:
                 r.update(version=ver, version_from="coordinator heartbeat")
             for pid in d.get("projects") or []:
@@ -270,6 +304,9 @@ def build(svc, now: Optional[float] = None) -> dict:
                 r["disk_pct"] = info["disk_pct"]
             if info.get("foundry") and "." in str(info["foundry"]):
                 r.update(version=_v(info["foundry"]), version_from="slot upkeep")
+            if "image" in info:                  # read by the slot upkeep ('' = no label)
+                r.update(image=_v(info["image"]), image_created=str(info.get("image_created") or ""),
+                         image_pending=str(info.get("image_pending") or ""))
         for sid, tv in tun.items():
             r = slots_by_id.get((pid, sid))
             if r is None or not isinstance(tv, dict):
@@ -279,9 +316,20 @@ def build(svc, now: Optional[float] = None) -> dict:
             if r["lanes"] is not None:
                 r["lanes"]["agent"] = tv.get("state") == "up"
     rv = _v(router_version)
+    need = _rel(SLOT_IMAGE_RELEASE)
     for r in rows:
         if r["version"]:
             r["version_ok"] = r["version"] == rv
+        if r["coordinator_version"]:
+            r["coordinator_version_ok"] = r["coordinator_version"] == rv
+        if r["client_app_version"]:
+            got, want = _rel(r["client_app_version"]), _rel(rv)
+            # older than this router's release; a newer app (or one not X.Y.Z) is not flagged
+            r["client_app_ok"] = not (got and want and got < want)
+        if r["image"] is not None:
+            got = _rel(r["image"])
+            r["image_ok"] = bool(got and need and got >= need)
+        r["failed_tracks"] = sum(1 for x in r["running"] if x.get("state") == "failed")
     proj = []
     for p in projects:
         s = psets.get(p) or {}
@@ -301,16 +349,29 @@ def build(svc, now: Optional[float] = None) -> dict:
     out_rows = [dict(r) for r in sorted(rows, key=lambda x: (x["kind"] != "workstation",
                                                             x["name"]))]
     return {"router_version": rv, "now": now, "projects": proj, "machines": out_rows,
-            "warnings": _warnings(rows, proj, rv),
+            "slot_image_release": SLOT_IMAGE_RELEASE,
+            "warnings": _warnings(rows, proj, rv, now),
             "links": {"machines": MACHINES_LINK, "tracks": TRACKS_LINK,
                       "settings": SETTINGS_LINK}}
 
 
-def _warnings(rows: list, projects: list, rv: str) -> list[dict]:
+def _ago(ts, now: float) -> str:
+    try:
+        d = max(0.0, now - float(ts))
+    except (TypeError, ValueError):
+        return ""
+    return f"{round(d / 60)} min ago" if d < 5400 else f"{d / 3600:.1f} h ago"
+
+
+def _warnings(rows: list, projects: list, rv: str, now: Optional[float] = None) -> list[dict]:
     """What does not fit together, in plain words, each with the machine / project it is about:
     a project on OpenCode whose workstation runs no OpenCode server; remote lanes on with no
     slot that has lanes on; a slot with lane keys but its `lanes` setting off, or the reverse;
-    a machine on another Foundry version than this router."""
+    a machine on another Foundry version than this router. v0.181.300: a workstation whose
+    Foundry Client and coordinator run different releases; a slot image older than the last
+    image change (SLOT_IMAGE_RELEASE) or without a release label; a disk at DISK_WARN_PCT or
+    more; machines whose last secrets pull was refused because the secret store was locked."""
+    now = now or time.time()
     out = []
     by_name = {r["name"]: r for r in rows}
     for p in projects:
@@ -351,6 +412,58 @@ def _warnings(rows: list, projects: list, rv: str) -> list[dict]:
             out.append({"kind": "version_mismatch", "machine": r["name"],
                         "text": f"{r['name']} runs Foundry v{r['version']} ({r['version_from']}), "
                                 f"this router v{rv}."})
+        cv, kv = r.get("client_version"), r.get("coordinator_version")
+        if r["kind"] == "workstation" and cv and kv and cv != kv:
+            out.append({"kind": "client_coordinator_mismatch", "machine": r["name"],
+                        "text": f"{r['name']}: its Foundry Client runs v{cv} and its coordinator "
+                                f"v{kv} (this router v{rv}). Both should run the same release: "
+                                f"deploy it and press Restart client (Foundry Client → Update now "
+                                f"does both)."})
+        if r.get("client_app_ok") is False:
+            out.append({"kind": "client_app_old", "machine": r["name"],
+                        "text": f"{r['name']}: the installed Foundry Client app is "
+                                f"v{r['client_app_version']}, older than this router (v{rv}). "
+                                f"Install the new Foundry Client package on that machine (Update "
+                                f"now moves the release it runs, not the app itself)."})
+        if r["kind"] == "slot" and r.get("image_ok") is False:
+            img = r.get("image") or ""
+            fix = (f"Update it when the slot is idle: on the slot, `foundry-slot update` (as "
+                   f"studio or root), or `setup-host.sh --repair` once on a slot installed "
+                   f"before v0.181.300 (it switches only while the slot is idle).")
+            if r.get("image_pending"):
+                fix = (f"{r['image_pending']} is built and switches at the slot's next idle "
+                       f"(`foundry-slot status` on the slot).")
+            out.append({"kind": "slot_image_old" if img else "slot_image_unknown",
+                        "machine": r["name"],
+                        "text": (f"{r['name']}'s slot image is v{img}, older than "
+                                 f"v{SLOT_IMAGE_RELEASE}, the last release that changed the image. "
+                                 if img else
+                                 f"{r['name']}'s slot image has no release label (built before "
+                                 f"v{SLOT_IMAGE_RELEASE}"
+                                 + (f", on {r['image_created'][:10]}" if r.get("image_created")
+                                    else "") + "), so its tool versions cannot be checked. ")
+                                + fix})
+        pct = r.get("disk_pct")
+        if pct is not None and pct >= DISK_WARN_PCT:
+            out.append({"kind": "disk_full", "machine": r["name"], "pct": pct,
+                        "text": f"{r['name']}'s disk is {pct}% full. "
+                                + ("Free space on the slot (on the workstation: `python -m "
+                                   "foundry_coordinator slot-keep <project> save-dirty`, then "
+                                   "`sparse --yes` and `repack --yes`) or give its LXC a bigger "
+                                   "disk; an image update needs about 5 GB free."
+                                   if r["kind"] == "slot" else
+                                   "Free space on it: builds, worktrees and evidence fill it.")})
+    locked = [r for r in rows if (r.get("secrets_pull") or {}).get("outcome") == "locked"]
+    if locked:
+        names = ", ".join(f"{r['name']} ({_ago(r['secrets_pull'].get('ts'), now)})".replace(" ()", "")
+                          for r in locked)
+        out.append({"kind": "secret_store_locked", "machines": [r["name"] for r in locked],
+                    "machine": locked[0]["name"],
+                    "text": f"Secret store locked: the last secrets pull of {names} was refused "
+                            f"because the router's secret store was locked. A slot container "
+                            f"that starts now gets no secrets. Unlock it on Access → Secrets; "
+                            f"a slot pulls again at its next gate or container start. (Shown "
+                            f"from each machine's last pull: it clears at the next good one.)"})
     return out
 
 

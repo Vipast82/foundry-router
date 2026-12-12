@@ -61,6 +61,10 @@ DEFAULTS: dict[str, Any] = {
         "game": "",                                     # e.g. C:/Roblox/AnimalUprising
         "profiles": "",                                 # coordinator profiles dir (projects/)
         "deploy": "",                                   # coordinator release checkout, if any
+        # B1 (v0.181.300): the Python environment holding the deploy checkout, which an
+        # installed (frozen) client runs the coordinator and supervisor from; empty = the
+        # workstation layout's <root>/venv beside workspace.deploy (or its .venv / venv)
+        "venv": "",
         "kilo_config": "",                              # kilo.jsonc (empty = <game>/kilo.jsonc)
         "project": "",                                  # coordinator project id (empty = the only one)
         # several projects on one install (foundry_client/workstation.py): {id = {game,

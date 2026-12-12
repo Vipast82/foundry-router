@@ -54,6 +54,105 @@ def self_argv() -> list:
     return [console_python(sys.executable), "-m", "foundry_client"]
 
 
+def frozen() -> bool:
+    return bool(getattr(sys, "frozen", False))
+
+
+def restore_library_path(environ=None, is_frozen=None, os_name: str = "") -> bool:
+    """A frozen Linux client: PyInstaller's bootloader puts the bundle's folder first on
+    LD_LIBRARY_PATH and keeps the original in LD_LIBRARY_PATH_ORIG. The programs this client
+    starts (the venv's python for the coordinator and the supervisor, git, kilo, npm) must not
+    load the bundle's libssl / libcrypto / libsqlite3: they get the original back, or none.
+    The client itself is unaffected (the loader read the variable when it started)."""
+    env = os.environ if environ is None else environ
+    if not (frozen() if is_frozen is None else is_frozen):
+        return False
+    if (os_name or ("windows" if _plat.is_windows() else "linux")) == "windows":
+        return False
+    orig = env.get("LD_LIBRARY_PATH_ORIG")
+    if orig:
+        env["LD_LIBRARY_PATH"] = orig
+    else:
+        env.pop("LD_LIBRARY_PATH", None)
+    return True
+
+
+def library_env(environ=None, is_frozen=None, os_name: str = "") -> dict:
+    """The LD_LIBRARY_PATH a child of a frozen Linux client gets ({} elsewhere, or when the
+    original was empty: restore_library_path then removed it from this process's own)."""
+    env = dict(os.environ if environ is None else environ)
+    if not restore_library_path(env, is_frozen, os_name):
+        return {}
+    return {"LD_LIBRARY_PATH": env["LD_LIBRARY_PATH"]} if env.get("LD_LIBRARY_PATH") else {}
+
+
+def venv_python(cfg: dict) -> str:
+    """The Python of the Foundry venv beside the deploy checkout, or ''. The workstation layout
+    (foundry_client/workstation.py) is <root>/app (workspace.deploy) + <root>/venv; a developer
+    checkout may hold its own .venv or venv. workspace.venv names it outright."""
+    ws = cfg.get("workspace") or {}
+    deploy = expand(ws.get("deploy") or "")
+    cands = []
+    if ws.get("venv"):
+        cands.append(expand(ws["venv"]))
+    if deploy:
+        d = os.path.normpath(deploy)
+        cands += [os.path.join(os.path.dirname(d), "venv"), os.path.join(d, ".venv"),
+                  os.path.join(d, "venv")]
+    rel = ("Scripts", "python.exe") if _plat.is_windows() else ("bin", "python")
+    for v in cands:
+        p = os.path.join(v, *rel)
+        if os.path.isfile(p):
+            return p
+    return ""
+
+
+def manager_python(cfg: dict) -> str:
+    """B1 (v0.181.300): an installed (frozen) Foundry Client is a manager only. The coordinator,
+    the upgrade supervisor and the kilo.jsonc generator run the deploy checkout's code from its
+    venv, so Update now (which moves that checkout) really moves them. '' when this client is
+    not frozen (a source install runs its own Python, which is the venv) or no venv holding the
+    deploy checkout is there."""
+    if not frozen():
+        return ""
+    deploy = expand((cfg.get("workspace") or {}).get("deploy") or "")
+    if not deploy or not os.path.isdir(os.path.join(deploy, "foundry_client")):
+        return ""
+    return venv_python(cfg)
+
+
+def stack_argv(cfg: dict) -> list:
+    """How to run the coordinator / supervisor CLIs: the deploy checkout's venv when this is a
+    frozen manager with one (manager_python), else this client itself (self_argv)."""
+    py = manager_python(cfg)
+    return [console_python(py), "-m", "foundry_client"] if py else self_argv()
+
+
+def deploy_version(cfg: dict) -> str:
+    """__version__ in the deploy checkout's working tree ('' when there is none)."""
+    deploy = expand((cfg.get("workspace") or {}).get("deploy") or "")
+    if not deploy:
+        return ""
+    try:
+        with open(os.path.join(deploy, "foundry_router", "__init__.py"), encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("__version__"):
+                    return line.split("=", 1)[1].strip().strip("\"'")
+    except OSError:
+        pass
+    return ""
+
+
+def reported_version(cfg: dict, own: str = "") -> str:
+    """The Foundry version this stack runs, for heartbeats and Fleet: the deploy checkout's
+    when a frozen manager runs the coordinator from it (B1), else this client's own."""
+    if own == "":
+        from . import __version__ as own
+    if manager_python(cfg):
+        return deploy_version(cfg) or own
+    return own
+
+
 def console_python(exe: str) -> str:
     """python.exe beside a pythonw.exe (Windows source install). A windowless parent
     gives every console child it starts (each `git` of the coordinator's tick) a new,
@@ -258,9 +357,12 @@ def build(cfg: dict) -> dict[str, Spec]:
 
     c = comps["coordinator"]
     me = self_argv()
+    # B1: a frozen manager runs the coordinator and the supervisor from the deploy venv
+    stack = stack_argv(cfg)
+    mpy = manager_python(cfg)
     out["coordinator"] = Spec(
         "coordinator", "Coordinator",
-        [*me, "coordinator", "--state", state, "--profiles", profiles, "run", "--poll",
+        [*stack, "coordinator", "--state", state, "--profiles", profiles, "run", "--poll",
          str(c.get("poll_seconds") or 3), "--control", "--telemetry", *c["args"]],
         cwd=deploy or profiles, env=c.get("env") or {}, secrets=c.get("secrets") or [],
         health=lambda: _hb_health(state), safe_restart=bool(c.get("safe_restart", True)),
@@ -273,9 +375,9 @@ def build(cfg: dict) -> dict[str, Spec]:
     restart_coord = " ".join(_q(x) for x in [*me, "restart", "coordinator", "--wait"])
     out["supervisor"] = Spec(
         "supervisor", "Upgrade supervisor",
-        [*me, "supervisor", "--state", state, "--repo", deploy, "--profiles", profiles,
+        [*stack, "supervisor", "--state", state, "--repo", deploy, "--profiles", profiles,
          "--coordinator-cmd", restart_coord,
-         *([] if getattr(sys, "frozen", False) else ["--python", sys.executable]),
+         *(["--python", mpy] if mpy else [] if frozen() else ["--python", sys.executable]),
          "--loop", *s["args"]],
         cwd=deploy, env=s.get("env") or {}, secrets=s.get("secrets") or [],
         after=s.get("after") or [],
@@ -284,6 +386,12 @@ def build(cfg: dict) -> dict[str, Spec]:
         health=lambda: supervisor_health(state), owner_pid=lambda: supervisor_loop_pid(state),
         problem="" if deploy and os.path.isdir(os.path.join(deploy, ".git")) else
         "the upgrade supervisor needs a git release checkout (workspace.deploy)")
+    lib = library_env()
+    if lib:
+        # the venv's python (B1) must not load the bundle's libraries: the original path
+        for n in ("coordinator", "supervisor", "kilo", "opencode"):
+            if n in out:
+                out[n].env = {**lib, **(out[n].env or {})}
 
     r = comps["rojo"]
     rojo = find_binary(r.get("path", ""), ["rojo"], ["~/.rokit/bin/rojo.exe", "~/.rokit/bin/rojo",

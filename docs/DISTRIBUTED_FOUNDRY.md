@@ -98,7 +98,7 @@ checkout is older (v0.181.253), so some line numbers differ there. Counts ("160 
 
 | Claim | Where |
 |---|---|
-| The slot image: Debian 13, Vinegar 1.9.4 + Wine, Rojo 7.7.1, Node 22.21, robloxstudio-mcp 3.4.2, PowerShell 7.6.9, rokit, Blender 4.5.12, Python 3, and both coding clients (Kilo 7.8.32, OpenCode 2.3.2, checked against the npm registry's integrity; phase a). Every version is in `install/pins.env`, the one pins file the installers, the image's ARG defaults and CI agree with (a test) | `contrib/studio-slot/Dockerfile`; `install/pins.env`; `tests/test_junction_install.py` |
+| The slot image: Debian 13, Vinegar 1.9.4 + Wine, Rojo 7.7.1, Node 22.21, robloxstudio-mcp 3.4.2, PowerShell 7.6.9, rokit, Blender 4.5.12, Python 3, and both coding clients (Kilo 7.8.32, OpenCode 2.3.2, checked against the npm registry's integrity; phase a). Every version is in `install/pins.env`, the one pins file the installers, the image's ARG defaults and CI agree with (a test); Rojo, robloxstudio-mcp and Vinegar only since v0.181.300 (before, only the Dockerfile's ARG lines held them). Since v0.181.300 each image carries the release it was built from (`LABEL org.foundry.release`, tag `foundry/studio-slot:v<release>`) and Fleet shows it | `contrib/studio-slot/Dockerfile`; `install/pins.env`; `tests/test_junction_install.py`; `tests/test_slot_installers.py` |
 | The slot installer targets a Proxmox **LXC** (`create-slot-lxc.sh` runs `setup-host.sh` inside it) and works on any Debian 13 machine. The brief calls the slots VMs; the design works for either | `contrib/studio-slot/proxmox/setup-host.sh:1-24` |
 | The slot's own key has the `secrets` scope only (no inference) | `foundry_router/ui/setup_routes.py:51`; `contrib/studio-slot/slot-secrets.py:13`, `:24` |
 | A Linux workstation installer exists (`install/workstation.sh`, `create-workstation-lxc.sh`), with headless client, systemd unit and enrollment | `install/workstation.sh:1-42`; `foundry_client/__main__.py:3-8`; `foundry_client/autostart.py:103-128` |
@@ -427,15 +427,32 @@ One command per piece, each idempotent, each ending with the same health check
 
 | Piece | Linux | Windows |
 |---|---|---|
-| New slot | `bash setup-host.sh --router <url>` (the lane agent, Kilo and OpenCode are in the image) | `install\slot.ps1 -Router <url>` (DRAFT until the Linux pilot, Db5): Git, Node 22, Python 3.12 (winget at the pins), Kilo and OpenCode (npm, integrity checked); the OpenSSH server with Git for Windows' bash as its shell; the scheduled task "Foundry slot keys" (every 5 minutes, `install\slot-keys-win.py`); the game copy and the lane store; the client with `[lane]` on at sign-in; `doctor --platform`. Roblox Studio is installed and signed in by hand |
+| New slot | `bash setup-host.sh --router <url>` (the lane agent, Kilo and OpenCode are in the image) | `install\slot.ps1 -Router <url>` (DRAFT until the Linux pilot, Db5): Git and Python 3.12 (winget at the pins), Node 22 from nodejs.org at NODE_VERSION (the zip checked against its SHA-256; v0.181.300: winget no longer resolves Node 22.21.0), Kilo and OpenCode (npm, integrity checked); the OpenSSH server with Git for Windows' bash as its shell; the scheduled task "Foundry slot keys" (every 5 minutes, `install\slot-keys-win.py`); the game copy and the lane store; the client with `[lane]` on at sign-in; `doctor --platform`. Roblox Studio is installed and signed in by hand |
 | Junction | `install/junction`: `docker compose run --rm junction install`, then `up -d`; or `install/workstation.sh` on a Linux PC / LXC | `install\workstation.ps1 -Router <url>` |
-| Repair / upgrade | every installer run again **without a code** (Enter at the code question, or `--repair` / `-Repair`): it reads its settings again with the machine's own key | same |
+| Repair / upgrade | every installer run again **without a code** (Enter at the code question, or `--repair` / `-Repair`): it reads its settings again with the machine's own key. A Linux slot builds its image from its own checkout of the release and switches only while idle (v0.181.300) | same |
+| Slot image only | `foundry-slot update` on the slot (as `studio` or root; no code, no apt), or from the workstation `python -m foundry_coordinator slot-keep <project> image --yes` (only while the coordinator holds nothing on the slot) | not built yet (no image on a Windows slot) |
+| Remove a slot from its host | `setup-host.sh --uninstall --keep-state\|--delete-state --keep-game\|--delete-game`, then Revoke or Delete it on Access → Machines | not built yet |
 | Add a slot to the coordinator | router → Access → Machines → Add a Studio slot (OS: Linux or Windows; the router shows the command for that OS), then **Lanes: on** | same |
 | Several projects on one workstation | Add a workstation with the enrolled workstation's name and the other project: its code adds the project (keys kept) | same |
 | Switch a project's client | Automation → Settings → Client (`[client] kind`), Reload | same |
 | Check everything | `foundry-client doctor` (a running client) and `foundry-client doctor --platform` (this machine's OS and tools, no client needed); there is no `doctor --lane` | same |
 
-Tool versions for every row: `install/pins.env`.
+Tool versions for every row: `install/pins.env` (and, for the slot image, the Dockerfile's ARG lines it is tested against).
+
+**Bringing the fleet to a new release (v0.181.300), in this order:**
+
+1. **Router** first (it hands out the release every installer and `foundry-slot update` follow).
+2. **Workstation**: move its deploy checkout to the release and restart the Foundry Client (Update now does
+   both). Fleet then shows the same release for "client" and "coordinator" on its row.
+3. **Slots**: their Foundry code follows by itself: at the next gate, or within an hour while the slot is
+   idle (the coordinator's slot upkeep sends the deployed Foundry to an idle slot whose Foundry is older).
+   Their **image** changes only when the release changed the image (Fleet warns "slot image ... older
+   than v<release>" or "no release label"): run `foundry-slot update` on each slot, or `setup-host.sh
+   --repair` once on a slot installed before v0.181.300 (it installs `foundry-slot`). Either builds
+   `foundry/studio-slot:v<release>` from a checkout of that release and switches the container only while
+   the slot is idle; a busy slot switches at its next idle (`foundry-slot-switch.timer`). Studio stays signed in.
+
+A slot never runs a newer Foundry than the workstation's deploy checkout: the workstation is what sends it.
 
 ## 10. Security and secrets
 

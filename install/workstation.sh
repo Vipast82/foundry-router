@@ -13,14 +13,22 @@
 #   curl -fsSLO https://raw.githubusercontent.com/Vipast82/foundry-router/<release>/install/workstation.sh
 #   bash workstation.sh --router http://<router>:11435
 #
+# The GUI way on a Linux desktop is the Foundry Client AppImage: its first run opens the Setup
+# wizard, which does the same with checkboxes. This script is the way for a server, an LXC or a
+# headless machine (docs/INSTALL_WORKSTATION.md).
+#
 # It asks for the router address (unless --router) and the code, then:
-#   1. installs the packages (git, Python, Node 22, Kilo, OpenCode, rokit, Blender 4.5 LTS;
-#      Docker for a Studio here) and creates the `foundry` user;
+#   1. installs git and Python (apt) and creates the `foundry` user;
 #   2. trades the code for this workstation's keys, stored in the client's secret store
 #      (never shown), and the game's clone settings;
 #   3. fetches Foundry at the router's version into <root>/app, clones the game into
-#      <root>/game/<id>, and writes client.toml, project.toml and kilo.jsonc (opencode.jsonc
-#      too when the project's coding client is OpenCode);
+#      <root>/game/<id>, writes client.toml, project.toml and kilo.jsonc (opencode.jsonc
+#      too when the project's coding client is OpenCode), then installs the tools with
+#      `foundry-client provision` from the release's install/components.toml: Node 22,
+#      PowerShell 7, Kilo and / or OpenCode (as the project uses them), the Studio MCP server,
+#      luau-lsp, rokit and the game's rokit.toml tools, Blender 4.5 LTS; every download is
+#      checked against its pinned SHA-256 / npm integrity (machine-wide steps as root, the
+#      game's tools as the `foundry` user);
 #   4. with --import FILE, brings over the work exported from the old workstation (W4);
 #   5. with a Studio here, runs the Studio slot installer for it (20-40 min the first time);
 #   6. installs the Foundry Client as a systemd service (starts at boot, no sign-in needed),
@@ -37,13 +45,21 @@
 #   --repair              no code: repair / upgrade with this machine's enrolment
 #   --reenrol             ask for a code even on an enrolled machine (fresh keys)
 #   --project ID          with --repair: which of this machine's projects (default: its first)
+#   --components LIST     the tools: default | all | a,b,c | default,-blender,+rojo
+#                         (foundry-client provision --plan lists them)
 #   --import FILE         an export from the old workstation (foundry-client workstation export)
 #   --import-only FILE    on an installed workstation: stop the client, import, start it again
 #                         (no enrollment code needed)
 #   --secret-store MODE   file (default: a mode-600 file, D-L5) | auto | keyring
 #   --no-studio           skip the Studio here even if the router added one
-#   --skip-tools          skip Node/Kilo/rokit/Blender (testing)
+#   --skip-tools          skip the tools (testing)
+#   --tools-only          git, Python and the tools, then stop (image builds; no router); the
+#                         provisioner comes from --source DIR, the checkout this script is in,
+#                         or /opt/foundry-install/src
 #   --no-start            stop before starting the service (testing)
+#   --uninstall           remove Foundry from this machine; needs --keep-state|--delete-state
+#                         AND --keep-game|--delete-game (nothing is assumed); --yes skips the
+#                         typed confirmation
 # Re-running is safe: what exists is kept (client.toml edits, the Kilo / OpenCode passwords,
 # project.toml, kilo.jsonc). An enrolled machine needs NO code: press Enter at the code
 # question to repair / upgrade with its keys. A code from "Add a workstation" with another
@@ -55,32 +71,16 @@ REPO="${FOUNDRY_REPO:-https://github.com/Vipast82/foundry-router.git}"   # a for
 ROOT=/srv/foundry ; ROUTER="" ; CODE="" ; FINGERPRINT="" ; CODE_STDIN=0 ; IMPORT=""
 STORE=file ; STUDIO=1 ; TOOLS=1 ; START=1 ; IMPORT_ONLY=0 ; MODE=auto ; WANT_PROJECT=""
 USER_NAME=foundry
-# The pins: install/pins.env is the one list (tests/test_junction_install.py keeps these
-# copies equal to it); a pins.env next to this script is read over them.
-NODE_VERSION=22.21.0
-# the coding clients at the slot image's pins (contrib/studio-slot/Dockerfile): both in every
-# Foundry machine, the project picks one ([client] kind; Distributed Foundry phase e)
-KILO_VERSION=7.8.32
-KILO_INTEGRITY=sha512-lbW+z4wMioOFejeJy0eSEdaYj9BdOt/QUbQMVLFmuaqJSluBSxlmJPSEaHCKrwU/7NVEH1wnA/K1o1Ol9nWz2A==
-OPENCODE_VERSION=2.3.2
-OPENCODE_INTEGRITY=sha512-U/DD6X8kgnEFM3VYT7+QN/UJotW++qOxTJtPEUiNzKwu9tNHtAC1jOtup1gpk773j0AFNmMBbLNou4YkdvlRKA==
-PWSH_VERSION=7.6.9                     # the game's gate host half (tools/gate.ps1), as in the slot image
-PWSH_SHA256=1da6d6d6035d651f20e70ddee7c4c15ac6ab8b9fb40ee92240d91263f28a884b
-TOOLS_ONLY=0
-ROKIT_VERSION=1.2.0
-ROKIT_SHA256=951a7f3ec3d2a5e021fd1867d32f69f010ee4c2927f644b759578afc59c65fc0
-BLENDER_VERSION=4.5.12                 # the same build as the slots (contrib/studio-slot/Dockerfile)
-BLENDER_SHA256=95e3a2dfedba3bd32ca54fc355eac6b15a11986954ccb02815a07535d0120a25
-PINS="$(dirname "$0")/pins.env"
-# shellcheck source=pins.env
-if [ -f "$PINS" ]; then . "$PINS"; fi
+TOOLS_ONLY=0 ; COMPONENTS=default ; SOURCE="" ; UN_STATE="" ; UN_GAME="" ; YES=0
+# Every tool's pin is in install/components.toml (checked against install/pins.env by
+# tests/test_components_manifest.py); this script installs only git and Python itself.
 ORIG_ARGS=("$@")
 while [ $# -gt 0 ]; do
     case "$1" in
         --router) ROUTER="$2"; shift 2 ;;
         --code-stdin) CODE_STDIN=1; shift ;;
         --fingerprint) FINGERPRINT="$2"; shift 2 ;;
-        --root) ROOT="${2%/}"; shift 2 ;;
+        --root) ROOT="$2"; [ "$ROOT" = / ] || ROOT="${ROOT%/}"; shift 2 ;;
         --repair) MODE=repair; shift ;;
         --reenrol|--reenroll) MODE=enrol; shift ;;
         --project) WANT_PROJECT="$2"; shift 2 ;;
@@ -90,12 +90,26 @@ while [ $# -gt 0 ]; do
         --no-studio) STUDIO=0; shift ;;
         --skip-tools) TOOLS=0; shift ;;
         --tools-only) TOOLS_ONLY=1; shift ;;   # install the packages and tools, then stop (image builds)
+        --components) COMPONENTS="$2"; shift 2 ;;
+        --source) SOURCE="${2%/}"; shift 2 ;;
         --no-start) START=0; shift ;;
-        -h|--help) sed -n '2,52p' "$0"; exit 0 ;;
+        --uninstall) MODE=uninstall; shift ;;
+        --keep-state|--delete-state) UN_STATE="${1#--}"; shift ;;
+        --keep-game|--delete-game) UN_GAME="${1#--}"; shift ;;
+        --yes) YES=1; shift ;;
+        -h|--help) sed -n '2,65p' "$0"; exit 0 ;;
         *) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
     esac
 done
 case "$STORE" in file|auto|keyring) ;; *) echo "--secret-store: file, auto or keyring" >&2; exit 2 ;; esac
+if [ "$MODE" = uninstall ]; then
+    if [ -z "$UN_STATE" ] || [ -z "$UN_GAME" ]; then
+        echo "--uninstall needs --keep-state or --delete-state AND --keep-game or --delete-game: nothing is assumed" >&2
+        exit 2
+    fi
+elif [ -n "$UN_STATE$UN_GAME" ]; then
+    echo "--keep-/--delete-state and --keep-/--delete-game go with --uninstall only" >&2; exit 2
+fi
 
 bold() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 ok()   { printf '   \033[32m✓\033[0m %s\n' "$*"; }
@@ -117,12 +131,92 @@ as_user() { runuser -u "$USER_NAME" -- env HOME="$HOME_DIR" "$@"; }
 uctl() { runuser -u "$USER_NAME" -- env HOME="$HOME_DIR" XDG_RUNTIME_DIR="/run/user/$UID_N" \
          DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$UID_N/bus" "$@"; }
 client_active() { uctl systemctl --user is-active --quiet foundry-client.service 2>/dev/null; }
-npm_pinned() {   # npm_pinned <package> <version> <integrity>: the registry's integrity first
-    local got
-    got=$(npm view "$1@$2" dist.integrity 2>/dev/null || true)
-    [ "$got" = "$3" ] || die "npm's $1@$2 does not have the pinned integrity (install/pins.env)"
-    npm install -g --silent "$1@$2" >/dev/null 2>&1 || die "npm could not install $1@$2"
+provision_src() {   # where `foundry-client provision` comes from before the release is cloned
+    local d
+    for d in "$SOURCE" "$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)" /opt/foundry-install/src; do
+        if [ -n "$d" ] && [ -f "$d/foundry_client/provision/cli.py" ] && [ -f "$d/install/components.toml" ] \
+                && [ -f "$d/foundry_platform/__init__.py" ]; then
+            echo "$d"; return 0
+        fi
+    done
+    return 1
 }
+
+safe_root() {   # the folder an uninstall deletes from: never /, a system folder or a home
+    local r="$1" real h
+    [ -n "$r" ] || die "--root is empty: refusing to uninstall (nothing removed)"
+    real=$(realpath -m -- "$r" 2>/dev/null || echo "$r")
+    case "$real" in
+        /|/root|/home|/srv|/opt|/usr|/usr/*|/etc|/etc/*|/var|/var/lib|/bin|/sbin|/lib|/lib64|/boot|/dev|/dev/*|/proc|/proc/*|/sys|/sys/*|/tmp|/mnt|/media)
+            die "refusing to uninstall from $real (a system folder): nothing removed" ;;
+    esac
+    while IFS= read -r h; do
+        if [ -n "$h" ] && [ "$real" = "$(realpath -m -- "$h" 2>/dev/null || echo "$h")" ]; then
+            die "refusing to uninstall from $real (a home folder): nothing removed"
+        fi
+    done < <(getent passwd | cut -d: -f6)
+    [ -d "$real/config" ] || [ -d "$real/app/.git" ] \
+        || die "$real does not look like a Foundry root (no config/ or app/.git in it): nothing removed"
+}
+
+if [ "$MODE" = uninstall ]; then
+    safe_root "$ROOT"
+    ROOT=$(realpath -m -- "$ROOT")
+    HOME_DIR=""
+    if id "$USER_NAME" >/dev/null 2>&1; then HOME_DIR=$(getent passwd "$USER_NAME" | cut -d: -f6); fi
+    GONE=("$ROOT/app" "$ROOT/venv")
+    if [ "$UN_STATE" = delete-state ]; then
+        GONE+=("$ROOT/state" "$ROOT/config" "$ROOT/profiles")
+        if [ -n "$HOME_DIR" ]; then GONE+=("$HOME_DIR/.config/foundry-client"); fi
+    fi
+    if [ "$UN_GAME" = delete-game ]; then GONE+=("$ROOT/game"); fi
+    echo
+    echo "Uninstalling Foundry from this machine ($ROOT)"
+    echo "   state and settings: ${UN_STATE%-state}; the game checkout(s): ${UN_GAME%-game}"
+    echo "   these folders are deleted:"
+    for g in "${GONE[@]}"; do echo "     $g"; done
+    echo "   the tools: only what Foundry installed (provision --uninstall); git, Python and"
+    echo "   anything a system package owns stay"
+    if [ "$YES" = 0 ]; then
+        ANS=""
+        [ "$HAVE_TTY" = 1 ] && read -r -p "Type UNINSTALL to go ahead: " ANS < "$TTY"
+        [ "$ANS" = UNINSTALL ] || die "stopped, nothing changed (--yes skips this question)"
+    fi
+    if id "$USER_NAME" >/dev/null 2>&1; then
+        UID_N=$(id -u "$USER_NAME")
+        uctl systemctl --user stop foundry-client.service 2>/dev/null || true
+        if [ -x "$FPY" ]; then
+            uctl "$FPY" -m foundry_client remove-service >/dev/null 2>&1 || true
+            if [ "$TOOLS" = 1 ]; then
+                (cd "$ROOT" && as_user "$FPY" -m foundry_client provision --uninstall --user-only --no-elevate \
+                    --components "$COMPONENTS") || warn "removing the per-user tools did not finish"
+                (cd "$ROOT" && "$FPY" -m foundry_client provision --uninstall --machine-only \
+                    --components "$COMPONENTS") || warn "removing the tools did not finish"
+            fi
+        else
+            warn "no $FPY: the tools stay (remove them yourself)"
+        fi
+        loginctl disable-linger "$USER_NAME" 2>/dev/null || true
+        ok "the Foundry Client service is stopped and removed"
+    fi
+    rm -rf -- "$ROOT/app" "$ROOT/venv" && ok "removed $ROOT/app and $ROOT/venv"
+    if [ "$UN_STATE" = delete-state ]; then
+        rm -rf -- "$ROOT/state" "$ROOT/config" "$ROOT/profiles"
+        [ -n "${HOME_DIR:-}" ] && rm -rf -- "$HOME_DIR/.config/foundry-client"
+        ok "removed the state, the settings and the secrets file"
+    else
+        ok "kept the state and settings ($ROOT/state, $ROOT/config, ~$USER_NAME/.config/foundry-client)"
+    fi
+    if [ "$UN_GAME" = delete-game ]; then
+        rm -rf -- "$ROOT/game" && ok "removed $ROOT/game"
+    else
+        ok "kept the game checkout(s) in $ROOT/game"
+    fi
+    echo
+    echo "Done. The $USER_NAME user stays (userdel -r $USER_NAME removes it)."
+    echo "The router was not told: Access → Machines → Revoke (or Delete) this workstation."
+    exit 0
+fi
 
 if [ "$IMPORT_ONLY" = 1 ]; then
     id "$USER_NAME" >/dev/null 2>&1 && [ -x "$ROOT/venv/bin/python" ] \
@@ -168,17 +262,85 @@ ROUTER="${ROUTER%/}"
 case "$ROUTER" in http://*|https://*) ;; *) ROUTER="http://$ROUTER" ;; esac
 # this installer must match the router's release (as setup-host.sh): fetch the router's own copy
 # and run that one, before the code is asked for (a code works once)
+# ---- SHA256SUMS (B11, v0.181.300; the same rule as setup-host.sh)
+# The copy, and the pins.env that comes with it, are checked against the release's published
+# SHA256SUMS ("<sha256>  <repo path>") before anything runs or reads them; a mismatch stops
+# before anything changes. FOUNDRY_SETUP_SHA256=<hex> pins the copy by hand. From v0.181.300 on
+# every release publishes SHA256SUMS, so none read (network, rate limit, a release still being
+# built) stops too, unless FOUNDRY_ALLOW_UNVERIFIED=1; an older release has none: warn and run.
+SUMS_FROM=0.181.300
+SUMS_TEXT="" ; SUMS_READ=""
+rel_ge() {                      # rel_ge A B: release A >= B (X.Y.Z)
+    local a b i
+    IFS=. read -r -a a <<< "$1"; IFS=. read -r -a b <<< "$2"
+    for i in 0 1 2; do
+        case "${a[$i]:-}" in ''|*[!0-9]*) return 1 ;; esac
+        [ "${a[$i]}" -gt "${b[$i]}" ] && return 0
+        [ "${a[$i]}" -lt "${b[$i]}" ] && return 1
+    done
+    return 0
+}
+sums_load() {                   # sums_load <release>: SUMS_TEXT, read once
+    [ "$SUMS_READ" = "$1" ] && return 0
+    SUMS_TEXT=$(curl -fsSL -m 20 "https://github.com/Vipast82/foundry-router/releases/download/v$1/SHA256SUMS" 2>/dev/null || true)
+    SUMS_READ="$1"
+}
+verify_file() {                 # verify_file <file> <release> <repo path> [<hex> pinned by hand]
+    local file="$1" rv="$2" path="$3" want="${4:-}" got
+    if [ -z "$want" ]; then
+        sums_load "$rv"
+        want=$(printf '%s\n' "$SUMS_TEXT" | awk -v p="$path" -v b="${path##*/}" \
+               '{f=$2; sub(/^\*/, "", f)} f == p || f == b {print $1; exit}' || true)
+    fi
+    if [ -z "$want" ]; then
+        if rel_ge "$rv" "$SUMS_FROM"; then
+            if [ "${FOUNDRY_ALLOW_UNVERIFIED:-}" = 1 ]; then
+                warn "!!! v$rv's $path is NOT VERIFIED: its SHA256SUMS could not be read, and"
+                warn "!!! FOUNDRY_ALLOW_UNVERIFIED=1 uses it anyway on GitHub's TLS alone"
+                return 0
+            fi
+            die "cannot read v$rv's SHA256SUMS to check its $path: stopped, nothing changed. Try again in a few minutes (a release's files appear a few minutes after its tag), pin the installer's hash with FOUNDRY_SETUP_SHA256=<hex>, or run unverified with FOUNDRY_ALLOW_UNVERIFIED=1"
+        fi
+        warn "v$rv publishes no SHA-256 for $path (releases before v$SUMS_FROM): using it on GitHub's TLS alone"
+        return 0
+    fi
+    command -v sha256sum >/dev/null 2>&1 || die "cannot check v$rv's $path against its SHA-256 (no sha256sum)"
+    got=$(sha256sum "$file" | cut -d' ' -f1)
+    [ "${got,,}" = "${want,,}" ] \
+        || die "v$rv's $path has SHA-256 $got, not the published $want: stopped, nothing changed"
+    ok "v$rv's $path matches its published SHA-256"
+}
+verify_copy() {                 # verify_copy <file> <release>: the installer itself
+    verify_file "$1" "$2" install/workstation.sh "${FOUNDRY_SETUP_SHA256:-}"
+}
+verify_pins() {                 # verify_pins <file> <release>: before anything reads it
+    sums_load "$2"
+    if [ -z "$SUMS_TEXT" ] && rel_ge "$2" "$SUMS_FROM"; then
+        # no SHA256SUMS, and the installer ran by hand (FOUNDRY_SETUP_SHA256 or
+        # FOUNDRY_ALLOW_UNVERIFIED): this release's installer reads its pins from its own
+        # checkout, so an unchecked pins.env is simply left out
+        rm -f "$1"; warn "v$2's pins.env could not be checked: left out"
+        return 0
+    fi
+    verify_file "$1" "$2" install/pins.env || { rm -f "$1"; return 1; }
+}
+# ---- end SHA256SUMS
 if [ -z "${FOUNDRY_SETUP_MATCHED:-}" ] && [ -z "${FOUNDRY_REPO:-}" ] && command -v curl >/dev/null 2>&1; then
     RV=$(curl -fsS -m 10 -k "$ROUTER/health" 2>/dev/null | sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' || true)
     NEWDIR=$(mktemp -d /tmp/workstation.XXXXXX); NEW="$NEWDIR/workstation.sh"   # private (mode 700)
     if [ -n "$RV" ] && curl -fsSLo "$NEW" \
             "https://raw.githubusercontent.com/Vipast82/foundry-router/v$RV/install/workstation.sh" \
             && ! cmp -s "$NEW" "$0"; then
+        verify_copy "$NEW" "$RV"
         echo "   this installer is not the router's (v$RV): running v$RV's installer"
-        # its pins come with it (an older release has none: its own lines hold them)
-        curl -fsSLo "$NEWDIR/pins.env" \
-            "https://raw.githubusercontent.com/Vipast82/foundry-router/v$RV/install/pins.env" 2>/dev/null \
-            || rm -f "$NEWDIR/pins.env"
+        # its pins come with it (an older release has none: its own lines hold them), checked
+        # against the same SHA256SUMS before that installer reads them (as root)
+        if curl -fsSLo "$NEWDIR/pins.env" \
+                "https://raw.githubusercontent.com/Vipast82/foundry-router/v$RV/install/pins.env" 2>/dev/null; then
+            verify_pins "$NEWDIR/pins.env" "$RV"
+        else
+            rm -f "$NEWDIR/pins.env"
+        fi
         FOUNDRY_SETUP_MATCHED=1 exec bash "$NEW" "${ORIG_ARGS[@]}" --router "$ROUTER"
     fi
     rm -rf "$NEWDIR"
@@ -214,55 +376,13 @@ HOME_DIR=$(getent passwd "$USER_NAME" | cut -d: -f6)
 UID_N=$(id -u "$USER_NAME")
 install -d -m 755 -o "$USER_NAME" -g "$USER_NAME" "$ROOT" "$ROOT/game" "$ROOT/state" "$ROOT/config"
 ok "user $USER_NAME (uid $UID_N); everything under $ROOT"
-if [ "$TOOLS" = 1 ]; then
-    if ! node --version 2>/dev/null | grep -q "^v$NODE_VERSION\$"; then
-        cd /tmp
-        curl -fsSLO "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-x64.tar.xz"
-        curl -fsSLo node.sums "https://nodejs.org/dist/v$NODE_VERSION/SHASUMS256.txt"
-        grep " node-v$NODE_VERSION-linux-x64.tar.xz\$" node.sums | sha256sum -c - >/dev/null \
-            || die "the Node download does not match nodejs.org's checksum"
-        tar -xJf "node-v$NODE_VERSION-linux-x64.tar.xz" -C /usr/local --strip-components=1
-        rm -f "node-v$NODE_VERSION-linux-x64.tar.xz" node.sums
-    fi
-    ok "Node $(node --version)"
-    if ! kilo --version 2>/dev/null | grep -q "$KILO_VERSION"; then
-        npm_pinned "@kilocode/cli" "$KILO_VERSION" "$KILO_INTEGRITY"
-    fi
-    ok "Kilo $(kilo --version 2>/dev/null | head -1)"
-    if ! opencode --version 2>/dev/null | grep -q "$OPENCODE_VERSION"; then
-        npm_pinned "@opencode/cli" "$OPENCODE_VERSION" "$OPENCODE_INTEGRITY"
-    fi
-    ok "OpenCode $(opencode --version 2>/dev/null | head -1)"
-    if ! pwsh -NoLogo -NoProfile -Command '$PSVersionTable.PSVersion.ToString()' 2>/dev/null | grep -q "$PWSH_VERSION"; then
-        cd /tmp
-        curl -fsSLo pwsh.tgz "https://github.com/PowerShell/PowerShell/releases/download/v$PWSH_VERSION/powershell-$PWSH_VERSION-linux-x64.tar.gz"
-        echo "$PWSH_SHA256  pwsh.tgz" | sha256sum -c - >/dev/null || die "PowerShell's checksum does not match"
-        mkdir -p /opt/microsoft/powershell/7 && tar -xzf pwsh.tgz -C /opt/microsoft/powershell/7
-        chmod 755 /opt/microsoft/powershell/7/pwsh && ln -sf /opt/microsoft/powershell/7/pwsh /usr/local/bin/pwsh
-        rm -f pwsh.tgz
-    fi
-    ok "PowerShell $(pwsh -NoLogo -NoProfile -Command '$PSVersionTable.PSVersion.ToString()' 2>/dev/null)"
-    if ! rokit --version 2>/dev/null | grep -q "$ROKIT_VERSION"; then
-        cd /tmp
-        curl -fsSLo rokit.zip "https://github.com/rojo-rbx/rokit/releases/download/v$ROKIT_VERSION/rokit-$ROKIT_VERSION-linux-x86_64.zip"
-        echo "$ROKIT_SHA256  rokit.zip" | sha256sum -c - >/dev/null || die "rokit's checksum does not match"
-        unzip -o -q rokit.zip -d /usr/local/bin && chmod 755 /usr/local/bin/rokit && rm -f rokit.zip
-    fi
-    ok "rokit $(rokit --version 2>/dev/null | awk '{print $NF}')"
-    if [ ! -x /opt/blender/blender ] || ! /opt/blender/blender -b --version 2>/dev/null | grep -q "Blender $BLENDER_VERSION"; then
-        apt-get install -y -qq libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libxkbcommon0 \
-            libsm6 libice6 libegl1 >/dev/null
-        cd /tmp
-        curl -fsSLo blender.tar.xz "https://download.blender.org/release/Blender${BLENDER_VERSION%.*}/blender-$BLENDER_VERSION-linux-x64.tar.xz"
-        echo "$BLENDER_SHA256  blender.tar.xz" | sha256sum -c - >/dev/null || die "Blender's checksum does not match"
-        rm -rf /opt/blender && mkdir -p /opt/blender && tar -xJf blender.tar.xz -C /opt/blender --strip-components=1
-        ln -sf /opt/blender/blender /usr/local/bin/blender && rm -f blender.tar.xz
-    fi
-    ok "$(blender -b --version 2>/dev/null | head -1 || echo 'Blender: not runnable here')"
-else
-    warn "--skip-tools: Node, Kilo, OpenCode, PowerShell, rokit and Blender not installed"
-fi
 if [ "$TOOLS_ONLY" = 1 ]; then
+    if [ "$TOOLS" = 1 ]; then
+        SRC=$(provision_src) || die "--tools-only needs the provisioner: --source <a Foundry checkout>, or run the script from one"
+        bold "the tools (install/components.toml, from $SRC)"
+        (cd "$SRC" && PYTHONPATH="$SRC" python3 -m foundry_client provision --apply --components "$COMPONENTS") \
+            || die "the tools did not all install (see the FAIL lines above)"
+    fi
     ok "--tools-only: packages and tools are in; enrol later by running this again without it"
     exit 0
 fi
@@ -347,7 +467,7 @@ GAME="$ROOT/game/$PROJECT"
 bold "3/6 Foundry v$VERSION, the game, the settings"
 UPDATING=""
 if [ ! -d "$ROOT/app/.git" ]; then
-    as_user git -c advice.detachedHead=false clone -q --branch "v$VERSION" "$REPO" "$ROOT/app" \
+    as_user git -c advice.detachedHead=false clone -q --branch "v$VERSION" -- "$REPO" "$ROOT/app" \
         || die "cannot download Foundry v$VERSION"
 elif [ "$(as_user git -C "$ROOT/app" describe --tags --exact-match 2>/dev/null || true)" = "v$VERSION" ]; then
     ok "Foundry is at v$VERSION already"
@@ -401,7 +521,7 @@ if [ ! -d "$GAME/.git" ]; then
         GITENV=(GIT_SSH_COMMAND="ssh -i $REPO_PATH -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new")
     fi
     GITC=(); [ "$REPO_KIND" = https ] && GITC=(-c credential.helper=store)
-    as_user env "${GITENV[@]}" git "${GITC[@]}" clone -q --branch "${BRANCH:-main}" "$CLONE" "$GAME" \
+    as_user env "${GITENV[@]}" git "${GITC[@]}" clone -q --branch "${BRANCH:-main}" -- "$CLONE" "$GAME" \
         || die "cannot clone $CLONE (a private repo needs workspace.repo_key_secret on the router)"
     if [ "$REPO_KIND" = ssh ]; then as_user git -C "$GAME" config core.sshCommand "ssh -i $REPO_PATH -o IdentitiesOnly=yes"; fi
     if [ "$REPO_KIND" = https ]; then as_user git -C "$GAME" config credential.helper store; fi
@@ -412,9 +532,18 @@ PROFILE=$(cd "$ROOT" && as_user "$FPY" -m foundry_client workstation profile --e
 ok "project.toml and kilo.jsonc ($(echo "$PROFILE" | "$FPY" -c 'import json,sys; w=json.load(sys.stdin)["written"]; print("written: " + ", ".join(w) if w else "kept as they were")'))"
 echo "$PROFILE" | "$FPY" -c 'import json,sys; [print("   ! " + p) for p in json.load(sys.stdin).get("problems") or []]'
 case " $CLIENTS " in *" opencode "*) ok "coding client: OpenCode (components.opencode on; opencode.jsonc)" ;; esac
-if [ "$TOOLS" = 1 ] && [ -f "$GAME/rokit.toml" ]; then
-    (cd "$GAME" && as_user rokit install --no-trust-check >/dev/null 2>&1) && ok "the game's tools (rokit)" \
-        || warn "rokit install failed in $GAME: run it there as $USER_NAME"
+if [ "$TOOLS" = 1 ]; then
+    # the release's install/components.toml: machine-wide steps as root (apt, /usr/local,
+    # /opt), then the per-user ones (the game's rokit.toml tools, Studio plugins) as $USER_NAME
+    bold "the tools (install/components.toml)"
+    (cd "$ROOT" && "$FPY" -m foundry_client provision --apply --machine-only --components "$COMPONENTS" \
+        --enrollment "$ENROLL" --game "$GAME") \
+        || warn "some tools did not install (see the FAIL lines above): run this again, or foundry-client provision --apply"
+    (cd "$ROOT" && as_user "$FPY" -m foundry_client provision --apply --user-only --no-elevate \
+        --components "$COMPONENTS" --enrollment "$ENROLL" --game "$GAME") \
+        || warn "some of the game's tools did not install: run 'foundry-client provision --apply' as $USER_NAME"
+else
+    warn "--skip-tools: no tools installed or checked"
 fi
 
 bold "4/6 the work from the old workstation"
