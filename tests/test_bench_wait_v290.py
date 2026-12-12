@@ -333,7 +333,7 @@ def test_the_wait_is_a_setting_with_a_control_and_on_the_allow_list(tmp_path):
     with pytest.raises(ValueError):
         BenchConfig(wait_for_model_hours=-1)
     src = (Path(bench.__file__).parent / "ui" / "routes.py").read_text(encoding="utf-8")
-    assert '"reuse_unchanged_cases", "wait_for_model_hours"}' in src
+    assert '"reuse_unchanged_cases", "wait_for_model_hours",' in src
     assert '"wait_for_model_hours": float(getattr(cfg, "wait_for_model_hours", 6.0))' in src
     page = (Path(bench.__file__).parent / "ui" / "static" / "index.html").read_text(
         encoding="utf-8")

@@ -481,7 +481,8 @@ def test_the_bench_view_shows_the_judge(tmp_path):
     svc = _svc(tmp_path)
     with um.patch.object(routes, "_svc", lambda request: svc):
         out = asyncio.run(routes.bench_view(None))
-    assert out["judge"] == {"model": "judge-model", "refusals": False, "weights": {}}
+    assert out["judge"] == {"model": "judge-model", "refusals": False, "weights": {},
+                            "permissive": "", "fallback": True}
 
 
 @pytest.mark.parametrize("route,section,body,check", [

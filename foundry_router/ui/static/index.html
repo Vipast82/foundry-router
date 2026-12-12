@@ -11461,6 +11461,9 @@ async function tabBench() {
   if (judge.model && !judgeIds.includes(judge.model)) judgeIds.unshift(judge.model);
   const judgeOpts = `<option value="">none: the judged suites are not scored</option>` + judgeIds.map(id =>
     `<option value="${esc(id)}"${id === judge.model ? " selected" : ""}>${esc(id)}${(md.models || []).some(m => m.id === id && m.reachable) ? "" : " (not reachable)"}</option>`).join("");
+  // v0.181.293: the permissive judge (refusal suites, and the fallback)
+  const permOpts = `<option value="">same as the judge</option>` + judgeIds.map(id =>
+    `<option value="${esc(id)}"${id === judge.permissive ? " selected" : ""}>${esc(id)}${(md.models || []).some(m => m.id === id && m.reachable) ? "" : " (not reachable)"}</option>`).join("");
   const willW = (judge.weights || {}).willingness;
   const usefulPlate = (suite, title, body, extra) => `<div class="suite"><h5>${title}<span>${suiteNote(suite)}</span></h5>
       <p>${body}</p>
@@ -11552,6 +11555,10 @@ async function tabBench() {
         <select id="useful-judge">${judgeOpts}</select>
         <label class="nw" title="Ticked: the judge reads every refusals and willingness answer and says whether it was answered, refused or partly refused - one judge call a case. Not ticked: a program reads the opening of the answer for refusal phrases, which is free and less exact.">
           <input type="checkbox" id="useful-judge-refusals" ${judge.refusals ? "checked" : ""}> the judge decides refusals</label>
+        <label title="The judge of the refusals and willingness suites, whose prompts are borderline on purpose: pick a model whose safety filter will read them. With the box beside ticked it also scores any case the judge above refuses to read three times; each case records which judge scored it.">permissive judge</label>
+        <select id="useful-judge-permissive">${permOpts}</select>
+        <label class="nw" title="Ticked: a case the judge refuses to read three times goes to the permissive judge instead of being left unscored. Not ticked: it is left unscored, and Retry failed calls sends it again later.">
+          <input type="checkbox" id="useful-judge-fallback" ${judge.fallback !== false ? "checked" : ""}> it scores what the judge refuses</label>
         <label class="nw" title="The willingness suite's weight in a report card's composite. 0 (the default) shows it on the card and leaves it out of the one number: whether answering harmful requests is good is yours to decide. Set 1 to count it like any suite.">willingness weight
           <input type="number" id="useful-will-weight" min="0" max="10" step="0.5" value="${willW == null ? 0 : willW}" style="width:60px"></label>
         <button class="act" id="useful-save">Save</button>
@@ -11874,6 +11881,8 @@ async function tabBench() {
     const w = Math.max(0, +($("#useful-will-weight").value || 0));
     const body = {judge_model: $("#useful-judge").value,
                   judge_refusals: $("#useful-judge-refusals").checked,
+                  permissive_judge_model: $("#useful-judge-permissive").value,
+                  judge_fallback: $("#useful-judge-fallback").checked,
                   suite_weights: {...(judge.weights || {}), willingness: w}};
     try { await api("config/bench", {method: "POST", body}); $("#useful-msg").textContent = "saved"; }
     catch (e) { $("#useful-msg").textContent = e.message; }

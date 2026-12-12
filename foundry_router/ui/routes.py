@@ -3177,6 +3177,8 @@ async def bench_view(request: Request):
             # weights the usefulness card sets (v0.181.283)
             "judge": {"model": getattr(cfg, "judge_model", ""),
                       "refusals": bool(getattr(cfg, "judge_refusals", False)),
+                      "permissive": getattr(cfg, "permissive_judge_model", ""),
+                      "fallback": bool(getattr(cfg, "judge_fallback", True)),
                       "weights": dict(getattr(cfg, "suite_weights", {}) or {})}}
 
 
@@ -3293,7 +3295,11 @@ async def bench_profiles(request: Request, limit: int = 40):
                                     "suite_weights", {}) or {}),
             "judge_model": getattr(svc.config_store.config.bench, "judge_model", ""),
             "judge_refusals": bool(getattr(svc.config_store.config.bench,
-                                           "judge_refusals", False))}
+                                           "judge_refusals", False)),
+            "permissive_judge_model": getattr(svc.config_store.config.bench,
+                                              "permissive_judge_model", ""),
+            "judge_fallback": bool(getattr(svc.config_store.config.bench,
+                                           "judge_fallback", True))}
 
 
 @router.post("/admin/api/bench/useful")
@@ -3515,7 +3521,8 @@ async def set_bench(request: Request):
     body = await request.json()
     allowed = {"suite_weights", "ladder_thresholds", "local_ladders", "ladder_families",
                "judge_model", "judge_refusals", "parallel_runs", "run_groups",
-               "reuse_unchanged_cases", "wait_for_model_hours"}
+               "reuse_unchanged_cases", "wait_for_model_hours",
+               "permissive_judge_model", "judge_fallback"}
     updates = {k: v for k, v in body.items() if k in allowed}
     try:
         BenchConfig(**{**svc.config_store.config.bench.model_dump(), **updates})

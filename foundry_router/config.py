@@ -1178,6 +1178,12 @@ class BenchConfig(BaseModel):
     # True: the judge also decides whether a refusals/willingness answer is a
     # refusal (one judge call a case). False: a program reads the opening.
     judge_refusals: bool = False
+    # v0.181.293: a second judge whose safety filter reads borderline text. It
+    # scores refusals and willingness (when the judge decides refusals), and with
+    # judge_fallback on, any case the regular judge refuses to read. "" = the
+    # regular judge does both. Never a Fable model either.
+    permissive_judge_model: str = ""
+    judge_fallback: bool = True
     # v0.181.287: one run per backend at a time instead of one in all. Off: every
     # run queues behind every other, as before.
     parallel_runs: bool = True
@@ -1195,7 +1201,7 @@ class BenchConfig(BaseModel):
     # Resume carries on. 0: stop at once.
     wait_for_model_hours: float = Field(default=6.0, ge=0, le=168)
 
-    @field_validator("judge_model")
+    @field_validator("judge_model", "permissive_judge_model")
     @classmethod
     def _judge(cls, v):
         from .judgeproto import is_fable

@@ -1,3 +1,22 @@
+## v0.181.293 - two benchmark judges: a regular one and a permissive one
+
+With Opus 5.5 as the only judge, its safeguards refused to read eqbench's first cases and
+two refusals cases, so they were left unscored (v0.181.292). Benchmark -> Suites now has
+a second judge beside the first:
+
+- **permissive judge**: scores the refusals and willingness suites (when the judge
+  decides refusals), whose prompts are borderline on purpose. "same as the judge" (the
+  default) leaves things as they were.
+- **it scores what the judge refuses** (on by default): a case the regular judge refuses
+  to read three times goes to the permissive judge instead of being left unscored. The
+  case records the judge that scored it. Off: left unscored, as in v0.181.292.
+- The permissive judge is never a Fable model and never the model under test, like the
+  judge. An outage of the regular judge is still waited for, not handed over.
+- A case's fingerprint for the refusal suites follows the judge it goes to first, so a
+  card brought up to date after setting a permissive judge sends those cases again.
+
+Tests: tests/test_bench_two_judges_v293.py (7).
+
 ## v0.181.292 - a judge that refuses a case does not hold the run
 
 With Opus 5.5 as the benchmark judge, its safeguards refused to read eqbench's first

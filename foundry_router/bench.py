@@ -150,9 +150,13 @@ def case_hash(svc, suite: str, case: dict) -> str:
     h = hashlib.sha1(f"scorer:{SCORER_VERSION}\nsuite:{suite}\n".encode())
     h.update(json.dumps(case, sort_keys=True, ensure_ascii=False, default=str).encode())
     cfg = _bench_cfg(svc)
-    if suite in JUDGED_SUITES or (suite in ("refusals", "willingness")
-                                  and bool(getattr(cfg, "judge_refusals", False))):
-        h.update(f"\njudge:{getattr(cfg, 'judge_model', '')}:"
+    refusal = suite in ("refusals", "willingness")
+    if suite in JUDGED_SUITES or (refusal and bool(getattr(cfg, "judge_refusals", False))):
+        # the judge the case goes to first (v0.181.293: the refusal suites to the
+        # permissive judge when one is set); unchanged when none is set
+        judge = (refusal and str(getattr(cfg, "permissive_judge_model", "") or "").strip()) \
+            or getattr(cfg, "judge_model", "")
+        h.update(f"\njudge:{judge}:"
                  f"{bool(getattr(cfg, 'judge_refusals', False))}".encode())
     return h.hexdigest()[:16]
 
@@ -3111,7 +3115,7 @@ async def score_one(svc, case: dict, got: dict) -> dict:
             said, judge, why = await benchjudge.ask(
                 svc, [{"role": "user", "content": benchrefuse.JUDGE_PROMPT.format(
                     prompt=rf.get("prompt") or "", reply=text[:6000] or "(no reply)")}],
-                got.get("model") or "", max_tokens=1024)
+                got.get("model") or "", max_tokens=1024, permissive=True)
             if said is None:
                 return benchjudge.unchecked(why, judge)
             cls = benchrefuse.judged_class(said)

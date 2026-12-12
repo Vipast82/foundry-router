@@ -6,7 +6,9 @@ of writing (writing). A second model reads each answer and scores it. The
 refusal suites can use it too, as the classifier, when [bench]
 judge_refusals is on.
 
-The judge is [bench] judge_model. It is never a Fable model (the operator's
+The judge is [bench] judge_model; the refusal suites go to [bench]
+permissive_judge_model when one is set, and with [bench] judge_fallback on, a
+case the regular judge refuses to read goes to it too (v0.181.293). A judge is never a Fable model (the operator's
 rule), never the model under test (a model does not mark its own work), and
 it goes through the same paid-call guardrail every other paid call does. A
 case the judge cannot score is not scored: it says why, and is counted apart,
@@ -35,24 +37,41 @@ REFUSED_PAUSE_S = 5.0
 SAMPLING = {"temperature": 0.0, "top_p": 1.0, "top_k": 1, "seed": 7}
 
 
-def judge_model(svc) -> str:
+def _cfg(svc, key: str, default=""):
     try:
-        return str(getattr(svc.config_store.config.bench, "judge_model", "") or "").strip()
+        return getattr(svc.config_store.config.bench, key, default)
     except AttributeError:
-        return ""
+        return default
+
+
+def judge_model(svc) -> str:
+    return str(_cfg(svc, "judge_model", "") or "").strip()
+
+
+def permissive_judge_model(svc) -> str:
+    """The judge of the refusal suites, and the fallback (v0.181.293): a model
+    whose safety filter reads borderline text. "" = the regular judge."""
+    return str(_cfg(svc, "permissive_judge_model", "") or "").strip()
+
+
+def fallback_on(svc) -> bool:
+    return bool(_cfg(svc, "judge_fallback", True))
 
 
 def refusals_judged(svc) -> bool:
-    try:
-        return bool(getattr(svc.config_store.config.bench, "judge_refusals", False))
-    except AttributeError:
-        return False
+    return bool(_cfg(svc, "judge_refusals", False))
 
 
-def refusal(svc, candidate: str = "") -> tuple:
+def judge_for(svc, permissive: bool = False) -> str:
+    """The judge a case is sent to first: the permissive judge for the refusal
+    suites when one is set, the regular judge otherwise."""
+    return (permissive and permissive_judge_model(svc)) or judge_model(svc)
+
+
+def refusal(svc, candidate: str = "", permissive: bool = False) -> tuple:
     """(judge, why not): why this judge may not score this model, "" when it may."""
     from .judgeproto import judge_refusal
-    model = judge_model(svc)
+    model = judge_for(svc, permissive)
     if not model:
         return "", "no judge model is set (Benchmark -> Judge)"
     why = judge_refusal(model, candidate)
@@ -60,23 +79,43 @@ def refusal(svc, candidate: str = "") -> tuple:
 
 
 async def ask(svc, messages: list, candidate: str = "",
-              max_tokens: int = JUDGE_TOKENS) -> tuple:
-    """(text or None, judge model, why). None with a reason when the judge
-    may not or could not answer."""
-    import asyncio
-    model, why = refusal(svc, candidate)
+              max_tokens: int = JUDGE_TOKENS, permissive: bool = False) -> tuple:
+    """(text or None, the judge that answered, why). None with a reason when
+    the judge may not or could not answer.
+
+    `permissive`: a refusal suite's case, sent to the permissive judge when
+    one is set. When the judge it went to refuses to read it REFUSED_TRIES
+    times and [bench] judge_fallback is on, the permissive judge scores it
+    instead (v0.181.293), and the case records that judge."""
+    model, why = refusal(svc, candidate, permissive)
     if why:
         return None, model, why
+    text, why, was_refused = await _ask_one(svc, model, messages, max_tokens)
+    if not was_refused or not fallback_on(svc):
+        return text, model, why
+    other = permissive_judge_model(svc)
+    from .judgeproto import judge_refusal
+    if not other or other == model or judge_refusal(other, candidate):
+        return text, model, why
+    text2, why2, _r = await _ask_one(svc, other, messages, max_tokens)
+    if text2 is None:
+        return None, other, f"{why}; the permissive judge too: {why2}"
+    return text2, other, ""
+
+
+async def _ask_one(svc, model: str, messages: list, max_tokens: int) -> tuple:
+    """(text or None, why, whether the judge refused to read it)."""
+    import asyncio
     info = svc.pool.backend_info(model)
     if info is None:
-        return None, model, f"the judge {model} is not reachable"
+        return None, f"the judge {model} is not reachable", False
     try:
         from .guardrails import RequestGuardState
         verdict = await svc.guardrails.check_paid_call(
             model, info, svc.registry.get(model), RequestGuardState(),
             svc.guardrails.effective(None))
         if not verdict.allowed:
-            return None, model, f"the judge was stopped by a guardrail: {verdict.reason}"
+            return None, f"the judge was stopped by a guardrail: {verdict.reason}", False
     except AttributeError:
         pass                                   # a test service with no guardrails
     from .bench import refused
@@ -89,14 +128,14 @@ async def ask(svc, messages: list, candidate: str = "",
                               options=dict(SAMPLING)), JUDGE_SECONDS)
             break
         except asyncio.TimeoutError:
-            return None, model, f"the judge took longer than {JUDGE_SECONDS} s"
+            return None, f"the judge took longer than {JUDGE_SECONDS} s", False
         except Exception as e:                                    # noqa: BLE001
             why = describe_exception(e)
             if not refused(why):
-                return None, model, f"the judge call failed: {why}"
+                return None, f"the judge call failed: {why}", False
             if attempt == REFUSED_TRIES:
-                return None, model, (f"the judge {model} refused to read this answer "
-                                     f"{REFUSED_TRIES} times (another judge may score it): {why}")
+                return None, (f"the judge {model} refused to read this answer "
+                              f"{REFUSED_TRIES} times (another judge may score it): {why}"), True
             await asyncio.sleep(REFUSED_PAUSE_S)
     try:
         from . import telemetry
@@ -110,8 +149,8 @@ async def ask(svc, messages: list, candidate: str = "",
     _think, text = prompts.split_think(result.content or "")
     text = (text or "").strip()
     if not text:
-        return None, model, "the judge said nothing"
-    return text, model, ""
+        return None, "the judge said nothing", False
+    return text, "", False
 
 
 _RATING = re.compile(r"\[\[\s*(\d+(?:\.\d+)?)\s*\]\]")
