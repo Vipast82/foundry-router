@@ -22,6 +22,13 @@ Usage (any cwd; --repo is the AU checkout):
              reports to docs/progress/PT_REPORTS/, one line per run in
              docs/progress/<ID>_bot_matches.txt (docs/STUDIO_GATE.md "Bot matches")
     status   --sprint ID [--wait MINUTES]    read status.json / latest.json (--wait blocks <= 9 min)
+    push     [--dry-run] [--adopt-clean]     studio_sync = mcp_push by hand: push the scripts
+                                             committed at HEAD into Studio (only what differs);
+                                             --adopt-clean (once, after leaving Rojo) also
+                                             deletes untagged scripts HEAD no longer maps
+  --sync rojo|mcp_push|manual (before the command; default rojo, never from the environment):
+    how Studio gets HEAD. mcp_push pushes before every Studio step and its pre-play verify;
+    manual and mcp_push never wait for or point at Rojo (docs/STUDIO_GATE.md "Studio sync modes")
 Exit codes: 0 PASS, 1 FAIL, 2 not ready / tooling error / still running. The last
 printed line is `GATE <ID> PASS|FAIL` (status while running: `GATE <ID> RUNNING ...`).
 
@@ -73,6 +80,7 @@ import sys
 import threading
 import time
 import unicodedata
+import urllib.parse
 import urllib.request
 from typing import Callable, Optional
 
@@ -869,9 +877,33 @@ def entry_waits(entry: dict) -> dict:
 
 
 # ---- Rojo mounts (default.project.json) -> datamodel paths -------------------------
+# v0.181.299 (audit L3): Rojo names an instance after the file without its type suffix for
+# every type it syncs (.lua/.luau with .server/.client, .model.json, .json, .txt, .csv,
+# .toml, .rbxm, .rbxmx), and every init script form makes the folder itself the script
+_ROJO_SUFFIX_RE = re.compile(r"(?:\.(?:server|client))?\.luau?$|\.model\.json$|"
+                             r"\.(?:json|txt|csv|toml|rbxmx?)$")
+ROJO_INIT_NAMES = ("init.lua", "init.luau", "init.server.lua", "init.server.luau",
+                   "init.client.lua", "init.client.luau")
+
+
 def _rojo_base(name: str) -> str:
-    n = re.sub(r"\.luau?$", "", name)
-    return re.sub(r"\.(server|client)$", "", n)
+    return _ROJO_SUFFIX_RE.sub("", name)
+
+
+def rojo_class(repo_path: str) -> Optional[str]:
+    """The instance class Rojo makes from a file, for the types mcp_push writes: Script
+    (*.server.lua/.luau), LocalScript (*.client.lua/.luau), ModuleScript (other .lua/.luau),
+    StringValue (.txt). None for every other type (not pushed)."""
+    name = repo_path.replace("\\", "/").rsplit("/", 1)[-1]
+    if name.endswith((".server.lua", ".server.luau")):
+        return "Script"
+    if name.endswith((".client.lua", ".client.luau")):
+        return "LocalScript"
+    if name.endswith((".lua", ".luau")):
+        return "ModuleScript"
+    if name.endswith(".txt"):
+        return "StringValue"
+    return None
 
 
 def rojo_mounts(project: dict) -> list:
@@ -917,24 +949,32 @@ def rojo_synced(repo_path: str) -> bool:
     return f.endswith(ROJO_SYNCED) and not f.endswith(".meta.json")
 
 
-def rojo_resolve(mounts: list, repo_path: str) -> list:
-    """Datamodel paths ("Service.A.B") a repo file is mounted at (all of them); none for a
-    file type Rojo does not sync."""
+def rojo_targets(mounts: list, repo_path: str) -> list:
+    """[(datamodel name list, class or None)] for every place a repo file is mounted; [] for
+    a file type Rojo does not sync. The name list keeps names that hold dots (a wally
+    folder "roblox_react@17.3.13") whole."""
     f = repo_path.replace("\\", "/")
     out = []
     if not rojo_synced(f):
         return out
+    cls = rojo_class(f)
     for src, dm in mounts:
         if f == src:
-            out.append(".".join(dm))
+            out.append((list(dm), cls))
         elif f.startswith(src + "/"):
             parts = f[len(src) + 1:].split("/")
-            if parts[-1] in ("init.lua", "init.luau", "init.server.lua", "init.client.lua"):
+            if parts[-1] in ROJO_INIT_NAMES:
                 parts = parts[:-1]
             else:
                 parts[-1] = _rojo_base(parts[-1])
-            out.append(".".join(dm + parts))
+            out.append((list(dm) + parts, cls))
     return out
+
+
+def rojo_resolve(mounts: list, repo_path: str) -> list:
+    """Datamodel paths ("Service.A.B") a repo file is mounted at (all of them); none for a
+    file type Rojo does not sync."""
+    return [".".join(names) for names, _ in rojo_targets(mounts, repo_path)]
 
 
 # ---- Luau snippets ---------------------------------------------------------------
@@ -1255,15 +1295,51 @@ BRIDGE_FILE_RE = re.compile(r"[A-Za-z0-9_\-]+(?:/[A-Za-z0-9_\-]+)*\.luau?")
 
 class RepoBridge:
     """Serves ONLY GET /tests/<file>.lua(u), with the content committed at `rev`
-    (git show), never the working tree and never anything else in the repo (M8)."""
+    (git show), never the working tree and never anything else in the repo (M8).
+    v0.181.299 (studio_sync = mcp_push): also GET /f/<repo path> for exactly the files
+    sync_head handed it with serve(): every mounted file's content committed at HEAD
+    (git cat-file, read once), plus the wally-installed Packages/ServerPackages files,
+    which are not committed and come from the working tree (read-only). Any other path
+    is a 404. GET /b/<id> answers one push chunk at once: a JSON map {path: source} of
+    paths registered with bundle(), all of them from that same handed file map."""
 
     def __init__(self, root: str, rev: Optional[Callable] = None):
         self.root = root
         self.rev = rev or (lambda: "HEAD")
         self.httpd = None
+        self.files: dict = {}
+        self.bundles: dict = {}
+
+    def serve(self, files: dict) -> None:
+        """{repo path: bytes} the /f/ and /b/ routes answer from (replaces the earlier set
+        and every bundle)."""
+        self.files = dict(files or {})
+        self.bundles = {}
+
+    def bundle(self, paths: list) -> str:
+        """Register a bundle of handed files; returns its id ('' when a path was not
+        handed: nothing outside the file map is ever served)."""
+        paths = list(paths)
+        if not paths or any(p not in self.files for p in paths):
+            return ""
+        bid = f"{len(self.bundles) + 1}-{os.urandom(4).hex()}"
+        self.bundles[bid] = paths
+        return bid
 
     def content(self, path: str) -> Optional[bytes]:
-        m = re.fullmatch(r"/tests/(.+)", path.split("?", 1)[0])
+        p = path.split("?", 1)[0]
+        if p.startswith("/f/"):
+            return self.files.get(urllib.parse.unquote(p[3:]))
+        if p.startswith("/b/"):
+            paths = self.bundles.get(p[3:])
+            if paths is None:
+                return None
+            try:
+                body = {q: self.files[q].decode("utf-8") for q in paths}
+            except (KeyError, UnicodeDecodeError):
+                return None
+            return json.dumps(body, ensure_ascii=False).encode("utf-8")
+        m = re.fullmatch(r"/tests/(.+)", p)
         if not m or not BRIDGE_FILE_RE.fullmatch(m.group(1)):
             return None
         try:
@@ -1311,6 +1387,751 @@ class RepoBridge:
             self.httpd.shutdown()
             self.httpd.server_close()
             self.httpd = None
+
+
+# ---- studio_sync = "mcp_push" (v0.181.299, "Rojo optional") -----------------------
+# Without Rojo the runner itself puts HEAD into Studio before a Studio step: the files
+# default.project.json mounts are listed at HEAD (git ls-tree; wally's Packages folders,
+# which are never committed, from the working tree), ONE fnv1a32 hash scan of Studio
+# (chunked) finds what is missing or different, only those are written (Edit DM,
+# execute_luau, chunks of SYNC_PUSH_CHUNK with task.wait()), every written instance is
+# tagged FoundrySync=<head12>, and tagged instances whose file is gone at HEAD are removed.
+# An untagged instance is never deleted or replaced. The existing pre-play verify then
+# proves the result; a push failure is a tooling stop, never a pass. save_place is never
+# called: a Studio restart reverts to the saved place and the next push is a hash diff.
+SYNC_MODES = ("rojo", "mcp_push", "manual")
+SYNC_TAG = "FoundrySync"
+SYNC_SCAN_CHUNK = 250
+SYNC_PUSH_CHUNK = 50
+# one bridge GET per push chunk (a JSON bundle of its files), at most this many bytes of
+# source in one bundle: a first push of ~1700 files is ~40 HttpService requests, far under
+# Studio's ~500 a minute (a file over the cap is fetched alone, as are non-UTF-8 files)
+SYNC_BUNDLE_BYTES = 512 * 1024
+# wally-installed folders: not committed, served from the working tree (read-only)
+WALLY_DIRS = ("Packages", "ServerPackages", "DevPackages")
+SYNC_NOT_PUSHED_MODEL = ("model file (.rbxm/.rbxmx): mcp_push does not write models; import "
+                         "it in Studio by hand, or use studio_sync = rojo for this sprint")
+SYNC_NOT_PUSHED_TYPE = ("Rojo makes a non-script instance of this file type (.json, .csv, "
+                        ".toml, .model.json); mcp_push does not write it")
+
+
+def sync_mode(a=None) -> str:
+    """The run's studio_sync: --sync, else rojo. Never read from the environment: an
+    inherited variable must not switch a rojo project (the coordinator passes --sync only
+    outside rojo mode)."""
+    v = str(getattr(a, "sync", None) or "rojo").strip().lower()
+    return v if v in SYNC_MODES else "rojo"
+
+
+def fnv1a32_hex(data: bytes) -> str:
+    """LIVE_HASH's / GateRunner's fnv1a32 of a file's bytes, as Studio reports it."""
+    h = 2166136261
+    for b in data:
+        h = ((h ^ b) * 16777619) & 0xFFFFFFFF
+    return "%08x" % h
+
+
+_SYNC_FNV = r'''
+local function fnv1a32(s)
+    local h = 2166136261
+    for i = 1, #s do
+        h = bit32.bxor(h, s:byte(i))
+        local lo = h % 65536
+        local hi = (h - lo) / 65536
+        h = (((hi * 16777619) % 65536) * 65536 + (lo * 16777619) % 4294967296) % 4294967296
+    end
+    return h
+end
+local function find(names)
+    local ok, inst = pcall(function() return game:GetService(names[1]) end)
+    if not ok then return nil end
+    for i = 2, #names do
+        if inst == nil then return nil end
+        inst = inst:FindFirstChild(names[i])
+    end
+    return inst
+end
+'''
+
+# what Studio holds at each target: {r = [{c = ClassName | "", h = fnv | "missing" | ""}]}
+SYNC_SCAN = r'''-- foundry-sync:scan
+local HS = game:GetService("HttpService")
+''' + _SYNC_FNV + r'''
+local items = HS:JSONDecode(__ITEMS__)
+local out = {}
+for i, names in ipairs(items) do
+    local inst = find(names)
+    if inst == nil then
+        out[i] = {c = "", h = "missing"}
+    elseif inst:IsA("LuaSourceContainer") then
+        out[i] = {c = inst.ClassName, h = string.format("%08x", fnv1a32(inst.Source))}
+    elseif inst:IsA("StringValue") then
+        out[i] = {c = inst.ClassName, h = string.format("%08x", fnv1a32(inst.Value))}
+    else
+        out[i] = {c = inst.ClassName, h = ""}
+    end
+    if inst ~= nil then out[i].t = inst:GetAttribute("__TAG__") ~= nil end
+    if i % 50 == 0 then task.wait() end
+end
+return HS:JSONEncode({r = out})
+'''
+
+# every instance carrying the FoundrySync attribute under the mounted services
+SYNC_TAGGED = r'''-- foundry-sync:tagged
+local HS = game:GetService("HttpService")
+local roots = HS:JSONDecode(__ITEMS__)
+local out = {}
+local n = 0
+for _, r in ipairs(roots) do
+    local ok, svc = pcall(function() return game:GetService(r) end)
+    if ok and svc ~= nil then
+        for _, d in ipairs(svc:GetDescendants()) do
+            n = n + 1
+            if n % 2000 == 0 then task.wait() end
+            if d:GetAttribute("__TAG__") ~= nil then
+                local names = {}
+                local x = d
+                while x ~= nil and x ~= game do
+                    table.insert(names, 1, x.Name)
+                    x = x.Parent
+                end
+                table.insert(out, {n = names, c = d.ClassName})
+            end
+        end
+    end
+end
+return HS:JSONEncode({tagged = out})
+'''
+
+# untagged scripts at or under the directory mounts (Rojo-made, hand-made): {u = [{n, c, k}]}
+SYNC_UNTRACKED = r'''-- foundry-sync:untracked
+local HS = game:GetService("HttpService")
+''' + _SYNC_FNV + r'''
+local roots = HS:JSONDecode(__ITEMS__)
+local out = {}
+local n = 0
+local function path(x)
+    local names = {}
+    while x ~= nil and x ~= game do
+        table.insert(names, 1, x.Name)
+        x = x.Parent
+    end
+    return names
+end
+local function look(d)
+    if d:IsA("LuaSourceContainer") and d:GetAttribute("__TAG__") == nil then
+        table.insert(out, {n = path(d), c = d.ClassName, k = #d:GetChildren()})
+    end
+end
+for _, names in ipairs(roots) do
+    local root = find(names)
+    if root ~= nil then
+        look(root)
+        for _, d in ipairs(root:GetDescendants()) do
+            n = n + 1
+            if n % 2000 == 0 then task.wait() end
+            look(d)
+        end
+    end
+end
+return HS:JSONEncode({u = out})
+'''
+
+# tag untagged instances that already equal HEAD (same class, same hash): {adopted = {i...}}
+SYNC_ADOPT = r'''-- foundry-sync:adopt
+local HS = game:GetService("HttpService")
+''' + _SYNC_FNV + r'''
+local TAG = __HEAD__
+local items = HS:JSONDecode(__ITEMS__)
+local res = {adopted = {}}
+for i, names in ipairs(items) do
+    local inst = find(names)
+    if inst ~= nil and inst:GetAttribute("__TAG__") == nil then
+        inst:SetAttribute("__TAG__", TAG)
+        table.insert(res.adopted, i)
+    end
+    if i % 50 == 0 then task.wait() end
+end
+return HS:JSONEncode(res)
+'''
+
+# --adopt-clean only: delete UNTAGGED scripts with no children: {deleted = {i}, kept = {i}}
+SYNC_CLEAN = r'''-- foundry-sync:clean
+local HS = game:GetService("HttpService")
+''' + _SYNC_FNV + r'''
+local items = HS:JSONDecode(__ITEMS__)
+local res = {deleted = {}, kept = {}}
+for i, names in ipairs(items) do
+    local inst = find(names)
+    if inst ~= nil and inst:GetAttribute("__TAG__") == nil and inst:IsA("LuaSourceContainer")
+            and #inst:GetChildren() == 0 then
+        inst:Destroy()
+        table.insert(res.deleted, i)
+    elseif inst ~= nil then
+        table.insert(res.kept, i)
+    end
+    if i % 25 == 0 then task.wait() end
+end
+return HS:JSONEncode(res)
+'''
+
+# write a chunk: {ok = {i...}, fail = {{i, e}...}}. Folders it creates are tagged too; an
+# instance of the wrong class is replaced only when Foundry made it (tagged)
+SYNC_PUSH = r'''-- foundry-sync:push
+local HS = game:GetService("HttpService")
+local okSES, SES = pcall(function() return game:GetService("ScriptEditorService") end)
+local TAG = __HEAD__
+local BUNDLE = __BUNDLE__
+local items = HS:JSONDecode(__ITEMS__)
+local res = {ok = {}, fail = {}}
+-- one GET for the whole chunk (a JSON map path -> committed source); a failed fetch fails
+-- the call, which the runner reports as a tooling stop
+local bundle = {}
+if BUNDLE ~= "" then bundle = HS:JSONDecode(HS:GetAsync(BUNDLE, true)) end
+local function parentOf(names)
+    local okS, inst = pcall(function() return game:GetService(names[1]) end)
+    if not okS or inst == nil then error("no service " .. tostring(names[1])) end
+    for i = 2, #names - 1 do
+        local nxt = inst:FindFirstChild(names[i])
+        if nxt == nil then
+            nxt = Instance.new("Folder")
+            nxt.Name = names[i]
+            nxt:SetAttribute("__TAG__", TAG)
+            nxt.Parent = inst
+        end
+        inst = nxt
+    end
+    return inst
+end
+for i, it in ipairs(items) do
+    local ok, err = pcall(function()
+        local names = it.n
+        if #names < 2 then error("a whole service cannot be a script") end
+        local parent = parentOf(names)
+        local src
+        if it.k ~= nil then
+            src = bundle[it.k]
+            if type(src) ~= "string" then error("not in the bundle: " .. tostring(it.k)) end
+        else
+            src = HS:GetAsync(it.u, true)
+        end
+        local inst = parent:FindFirstChild(names[#names])
+        if inst ~= nil and inst.ClassName ~= it.c then
+            if inst:GetAttribute("__TAG__") == nil then
+                error("class conflict: " .. inst:GetFullName() .. " is a " .. inst.ClassName
+                    .. " Foundry did not make (left alone); HEAD needs a " .. it.c)
+            end
+            local new = Instance.new(it.c)
+            new.Name = inst.Name
+            for _, ch in ipairs(inst:GetChildren()) do ch.Parent = new end
+            new.Parent = parent
+            inst:Destroy()
+            inst = new
+        elseif inst == nil then
+            inst = Instance.new(it.c)
+            inst.Name = names[#names]
+            inst.Parent = parent
+        end
+        if it.c == "StringValue" then
+            inst.Value = src
+        else
+            local done = false
+            if okSES and SES ~= nil then
+                done = pcall(function() SES:UpdateSourceAsync(inst, function() return src end) end)
+            end
+            if not done then inst.Source = src end
+        end
+        inst:SetAttribute("__TAG__", TAG)
+    end)
+    if ok then table.insert(res.ok, i) else table.insert(res.fail, {i = i, e = tostring(err)}) end
+    if i % 10 == 0 then task.wait() end
+end
+return HS:JSONEncode(res)
+'''
+
+# remove tagged instances whose file is gone at HEAD (deepest first); one that still has
+# children afterwards (something Foundry did not make, or a file still at HEAD) is kept
+SYNC_DELETE = r'''-- foundry-sync:delete
+local HS = game:GetService("HttpService")
+''' + _SYNC_FNV + r'''
+local items = HS:JSONDecode(__ITEMS__)
+local res = {deleted = {}, kept = {}}
+for i, names in ipairs(items) do
+    local inst = find(names)
+    if inst ~= nil and inst:GetAttribute("__TAG__") ~= nil then
+        if #inst:GetChildren() == 0 then
+            inst:Destroy()
+            table.insert(res.deleted, i)
+        else
+            table.insert(res.kept, i)
+        end
+    end
+    if i % 25 == 0 then task.wait() end
+end
+return HS:JSONEncode(res)
+'''
+
+
+def _sync_luau(tpl: str, items, head: str = "", bundle: str = "") -> str:
+    # the data last, so a path can never be read as a placeholder
+    code = fill(tpl, tag=SYNC_TAG, head=luau_long(head[:12]), bundle=luau_long(bundle))
+    return fill(code, items=luau_long(json.dumps(items, ensure_ascii=False)))
+
+
+def _ls_tree(repo: str, rev: str, paths: list) -> list:
+    if not paths:
+        return []
+    try:
+        r = subprocess.run(["git", "-C", repo, "ls-tree", "-r", "-z", "--name-only", rev, "--",
+                            *paths], capture_output=True, timeout=120, **_NO_WINDOW)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise GateTooling(f"Studio push: git ls-tree failed: {e}") from None
+    if r.returncode != 0:
+        raise GateTooling("Studio push: git ls-tree failed: "
+                          + r.stderr.decode("utf-8", "replace")[:300])
+    return [p for p in r.stdout.decode("utf-8", "replace").split("\0") if p]
+
+
+def _blobs(repo: str, rev: str, paths: list) -> dict:
+    """{path: committed bytes at rev} in one `git cat-file --batch` (git show for many)."""
+    if not paths:
+        return {}
+    inp = "".join(f"{rev}:{p}\n" for p in paths).encode("utf-8")
+    try:
+        r = subprocess.run(["git", "-C", repo, "cat-file", "--batch"], input=inp,
+                           capture_output=True, timeout=300, **_NO_WINDOW)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise GateTooling(f"Studio push: git cat-file failed: {e}") from None
+    if r.returncode != 0:
+        raise GateTooling("Studio push: git cat-file failed: "
+                          + r.stderr.decode("utf-8", "replace")[:300])
+    out, buf, i = {}, r.stdout, 0
+    for p in paths:
+        nl = buf.find(b"\n", i)
+        if nl < 0:
+            break
+        head = buf[i:nl].decode("utf-8", "replace").split()
+        i = nl + 1
+        if len(head) == 3 and head[2].isdigit():
+            n = int(head[2])
+            if head[1] == "blob":
+                out[p] = buf[i:i + n]
+            i += n + 1
+    return out
+
+
+def _tree_mounts(tree: dict) -> list:
+    """rojo_mounts for a nested project (wally's package layout): the root's own $path
+    counts (dm [])."""
+    out = []
+
+    def walk(node, dm):
+        if not isinstance(node, dict):
+            return
+        p = node.get("$path")
+        if isinstance(p, str):
+            out.append((p.replace("\\", "/").rstrip("/"), list(dm)))
+        for k, v in node.items():
+            if not k.startswith("$"):
+                walk(v, dm + [k])
+    walk(tree or {}, [])
+    return out
+
+
+def _wally_entries(repo: str, src: str, dm: list) -> list:
+    """[(repo path, names, class)] of a wally-installed folder, read from the working tree.
+    A folder holding default.project.json is a nested Rojo project (every wally package
+    is one): its tree decides what is synced, as Rojo does. Links are not followed."""
+    base = os.path.realpath(repo)
+    out: list = []
+
+    def full(rel):
+        return os.path.join(repo, *rel.split("/"))
+
+    def inside(rel):
+        rp = os.path.realpath(full(rel))
+        return rp == base or rp.startswith(base + os.sep)
+
+    def linked(f):
+        # a symlink, or a Windows junction (islink is False for those on Python 3.12)
+        return os.path.islink(f) or bool(getattr(os.path, "isjunction", lambda _: False)(f))
+
+    def walk_path(rel, names, depth):
+        f = full(rel)
+        if depth > 40 or linked(f) or not inside(rel):
+            return
+        if os.path.isdir(f):
+            walk_dir(rel, names, depth)
+        elif os.path.isfile(f) and rojo_synced(rel):
+            out.append((rel, list(names), rojo_class(rel)))
+
+    def walk_dir(rel, names, depth):
+        try:
+            entries = sorted(os.listdir(full(rel)))
+        except OSError:
+            return
+        if "default.project.json" in entries:
+            try:
+                with open(os.path.join(full(rel), "default.project.json"), encoding="utf-8-sig") as fh:
+                    proj = json.load(fh)
+            except (OSError, ValueError):
+                proj = None
+            if isinstance(proj, dict):
+                for sub, sdm in _tree_mounts(proj.get("tree") or {}):
+                    j = posix_join(rel, sub)
+                    if j == rel or j.startswith(rel + "/"):     # never outside the package
+                        walk_path(j, names + sdm, depth + 1)
+                return
+        for e in entries:
+            if e in ROJO_INIT_NAMES and not linked(full(f"{rel}/{e}")) \
+                    and inside(f"{rel}/{e}"):
+                out.append((f"{rel}/{e}", list(names), rojo_class(e)))
+        for e in entries:
+            if e in ROJO_INIT_NAMES:
+                continue
+            child = f"{rel}/{e}"
+            fc = full(child)
+            # every child resolved: nothing outside the repo root is read (links, junctions)
+            if linked(fc) or not inside(child):
+                continue
+            if os.path.isdir(fc):
+                walk_dir(child, names + [e], depth + 1)
+            elif rojo_synced(child):
+                out.append((child, names + [_rojo_base(e)], rojo_class(e)))
+    walk_path(src, list(dm), 0)
+    return out
+
+
+def posix_join(a: str, b: str) -> str:
+    parts: list = []
+    for seg in (a.rstrip("/") + "/" + b).split("/"):
+        if seg in ("", "."):
+            continue
+        if seg == "..":
+            if parts:
+                parts.pop()
+            continue
+        parts.append(seg)
+    return "/".join(parts)
+
+
+def sync_plan(repo: str, rev: str = "HEAD") -> dict:
+    """What mcp_push writes for `rev`: {targets: [{path, names, cls, src}], files: {path:
+    bytes}, not_pushed: [{path, why}], roots: [service], keep: {names tuple}, wally: n}.
+    Raises GateTooling when the project file or git cannot say (never guesses)."""
+    project = project_at(repo, rev)
+    if not isinstance(project, dict):
+        raise GateTooling(f"Studio push: default.project.json is not readable at {rev[:12]}")
+    mounts = rojo_mounts(project)
+    if not mounts:
+        raise GateTooling("Studio push: default.project.json mounts nothing")
+    committed = _ls_tree(repo, rev, sorted({src for src, _ in mounts}))
+    has = set(committed)
+    wally = [(src, dm) for src, dm in mounts if src.split("/", 1)[0] in WALLY_DIRS
+             and not any(f == src or f.startswith(src + "/") for f in has)]
+    git_mounts = [m for m in mounts if m not in wally]
+    entries: list = []
+    for f in committed:
+        for names, cls in rojo_targets(git_mounts, f):
+            entries.append((f, names, cls, "head"))
+    for src, dm in wally:
+        if not os.path.isdir(os.path.join(repo, *src.split("/"))):
+            raise GateTooling(f"Studio push: {src}/ is mounted but not installed (run `wally "
+                              f"install` in the game checkout); nothing was pushed or deleted")
+        for f, names, cls in _wally_entries(repo, src, dm):
+            entries.append((f, names, cls, "worktree"))
+    targets, not_pushed, seen = [], [], set()
+    keep: set = set()
+    for _, dm in mounts:
+        for k in range(1, len(dm) + 1):
+            keep.add(tuple(dm[:k]))
+    for f, names, cls, src in entries:
+        for k in range(1, len(names) + 1):
+            keep.add(tuple(names[:k]))
+        if cls is None:
+            if f not in seen:
+                seen.add(f)
+                not_pushed.append({"path": f, "why": SYNC_NOT_PUSHED_MODEL
+                                   if f.lower().endswith((".rbxm", ".rbxmx"))
+                                   else SYNC_NOT_PUSHED_TYPE, "names": list(names)})
+            continue
+        targets.append({"path": f, "names": list(names), "cls": cls, "src": src})
+    files = _blobs(repo, rev, sorted({t["path"] for t in targets if t["src"] == "head"}))
+    for t in targets:
+        if t["src"] == "worktree" and t["path"] not in files:
+            try:
+                with open(os.path.join(repo, *t["path"].split("/")), "rb") as fh:
+                    files[t["path"]] = fh.read()
+            except OSError as e:
+                raise GateTooling(f"Studio push: cannot read {t['path']}: {e}") from None
+    lost = [t["path"] for t in targets if t["path"] not in files]
+    if lost:
+        raise GateTooling(f"Studio push: {len(lost)} mapped file(s) not readable at "
+                          f"{rev[:12]}: " + ", ".join(lost[:5]))
+    if not targets:
+        raise GateTooling("Studio push: no script is mapped by default.project.json at "
+                          f"{rev[:12]}; nothing was pushed or deleted")
+    # parents before children (an init script is its folder: it must exist first)
+    targets.sort(key=lambda t: (len(t["names"]), t["names"]))
+    # the folder mounts (a mount whose $path is a file is one target, not a folder): where
+    # an untagged script HEAD does not map can hide (the adopt step looks there)
+    leaf = {f for f, _, _, _ in entries}
+    dir_roots = sorted({tuple(dm) for src, dm in mounts if dm and src not in leaf})
+    return {"targets": targets, "files": files, "not_pushed": not_pushed,
+            "roots": sorted({dm[0] for _, dm in mounts if dm}), "keep": keep,
+            "dir_roots": [list(r) for r in dir_roots],
+            "wally": sum(1 for t in targets if t["src"] == "worktree")}
+
+
+def _sync_call(g, tpl: str, items, label: str, head: str = "", bundle: str = "") -> dict:
+    text, err = g.edit(_sync_luau(tpl, items, head, bundle), label,
+                       max(float(getattr(g, "call_timeout", 120) or 120), 120.0))
+    got = None if err else extract_json(text)
+    if not isinstance(got, dict):
+        raise GateTooling(f"Studio push: {label} failed: {one_line(text, 300)}")
+    return got
+
+
+def _sync_scan(g, targets: list) -> list:
+    out: list = []
+    for i in range(0, len(targets), SYNC_SCAN_CHUNK):
+        chunk = targets[i:i + SYNC_SCAN_CHUNK]
+        got = _sync_call(g, SYNC_SCAN, [t["names"] for t in chunk],
+                         f"sync scan {i + 1}-{i + len(chunk)} of {len(targets)}")
+        r = got.get("r")
+        if not isinstance(r, list) or len(r) != len(chunk):
+            raise GateTooling(f"Studio push: the hash scan returned {len(r or [])} result(s) "
+                              f"for {len(chunk)} path(s)")
+        out += [x if isinstance(x, dict) else {} for x in r]
+        if hasattr(g, "beat"):
+            g.beat(f"push scan {i + len(chunk)}/{len(targets)}")
+    return out
+
+
+def _push_chunks(ks: list, targets: list, files: dict) -> list:
+    """Push chunks: at most SYNC_PUSH_CHUNK files and SYNC_BUNDLE_BYTES of source each (a
+    larger file goes alone)."""
+    out, cur, size = [], [], 0
+    for k in ks:
+        n = len(files[targets[k]["path"]])
+        if cur and (len(cur) >= SYNC_PUSH_CHUNK or size + n > SYNC_BUNDLE_BYTES):
+            out.append(cur)
+            cur, size = [], 0
+        cur.append(k)
+        size += n
+    if cur:
+        out.append(cur)
+    return out
+
+
+def _names(x) -> str:
+    return ".".join(str(n) for n in x)
+
+
+def sync_head(g, *, dry_run: bool = False, under_test=(), emit=None,
+              adopt_clean: bool = False) -> dict:
+    """studio_sync = mcp_push: put the scripts committed at HEAD into Studio (only what
+    differs) and remove tagged instances whose file is gone. Returns the summary; raises
+    GateTooling (a tooling stop with the reason) on anything it could not do, including a
+    model file under test it cannot write. dry_run: scan only, nothing written.
+
+    Adopt (after leaving Rojo, whose instances carry no tag): an untagged instance at a
+    mapped path that already equals HEAD (same class, same hash) gets the tag, so a later
+    deletion at HEAD removes it. Untagged scripts HEAD no longer maps ("untracked") and
+    untagged instances of the wrong class ("conflicts") are never touched silently: they are
+    listed by name; a conflict stops the push. adopt_clean (push --adopt-clean, asked for by
+    the operator) deletes both kinds when they are scripts with no children."""
+    say = emit or (lambda s: None)
+    head = g.head
+    if not head:
+        rc, out = g.run_cmd(["git", "rev-parse", "HEAD"], g.repo, 30)
+        head = (out or "").strip()
+        if rc != 0 or not re.fullmatch(r"[0-9a-f]{40}", head):
+            raise GateTooling("Studio push: git rev-parse HEAD failed: " + head[:200])
+    plan = sync_plan(g.repo, head)
+    targets, files = plan["targets"], plan["files"]
+    want = [fnv1a32_hex(files[t["path"]]) for t in targets]
+    live = _sync_scan(g, targets)
+    todo = [k for k, (t, x) in enumerate(zip(targets, live))
+            if x.get("h") != want[k] or x.get("c") != t["cls"]]
+    missing = sum(1 for k in todo if live[k].get("h") == "missing")
+    todo_set = set(todo)
+    adopt = [k for k, x in enumerate(live) if k not in todo_set and x.get("t") is False]
+    conflicts = [k for k in todo if live[k].get("h") != "missing" and live[k].get("c")
+                 and live[k].get("c") != targets[k]["cls"] and live[k].get("t") is False]
+    got = _sync_call(g, SYNC_TAGGED, plan["roots"], "sync tagged scan")
+    tagged = [x for x in got.get("tagged") or [] if isinstance(x, dict)
+              and isinstance(x.get("n"), list)]
+    gone = sorted({tuple(x["n"]) for x in tagged} - plan["keep"], key=lambda n: (-len(n), n))
+    # untagged scripts under the folder mounts that HEAD does not map (models' insides and
+    # other non-pushed files are Rojo's/the owner's, never counted)
+    mapped = {tuple(t["names"]) for t in targets}
+    foreign = [tuple(x["names"]) for x in plan["not_pushed"] if x.get("names")]
+    untracked: list = []
+    if plan.get("dir_roots"):
+        got = _sync_call(g, SYNC_UNTRACKED, plan["dir_roots"], "sync untracked scan")
+        seen: set = set()
+        for x in got.get("u") or []:
+            if not isinstance(x, dict) or not isinstance(x.get("n"), list):
+                continue
+            n = tuple(x["n"])
+            if n in seen or n in mapped or any(n[:len(f)] == f for f in foreign):
+                continue
+            seen.add(n)
+            untracked.append({"names": list(n), "cls": str(x.get("c") or ""),
+                              "children": int(x.get("k") or 0)})
+    untracked.sort(key=lambda u: (-len(u["names"]), u["names"]))
+    under = set(under_test or ())
+    models = [x["path"] for x in plan["not_pushed"] if x["path"] in under]
+    res = {"head": head, "targets": len(targets), "differ": len(todo), "missing": missing,
+           "changed": len(todo) - missing, "unchanged": len(targets) - len(todo),
+           "gone": len(gone), "pushed": 0, "deleted": 0, "kept": [], "failed": [],
+           "not_pushed": plan["not_pushed"], "wally": plan["wally"], "dry_run": dry_run,
+           "models_under_test": models, "adopted": 0, "to_adopt": len(adopt),
+           "untracked": [_names(u["names"]) for u in untracked],
+           "conflicts": [f"{_names(targets[k]['names'])} ({live[k].get('c')}, HEAD needs a "
+                         f"{targets[k]['cls']})" for k in conflicts],
+           "cleaned": [], "clean_kept": [], "requests": 0}
+    if dry_run:
+        return res
+    if models:
+        raise GateTooling("Studio push (mcp_push) cannot write model files, and these are "
+                          "under test: " + ", ".join(models[:6]) + ". Import them in Studio by "
+                          "hand, or set [animaluprising] studio_sync = rojo for this sprint")
+    if conflicts and not adopt_clean:
+        raise GateTooling(f"Studio push: {len(conflicts)} instance(s) Foundry did not make have "
+                          "the wrong class for HEAD (left alone): " + "; ".join(res["conflicts"][:6])
+                          + ". Run `studio_gate --sync mcp_push push --adopt-clean` once (it "
+                          "deletes untagged scripts HEAD no longer maps, scripts with no children "
+                          "only), or fix them in Studio by hand")
+    if adopt_clean:
+        clean = [list(targets[k]["names"]) for k in conflicts] + \
+                [u["names"] for u in untracked if u["children"] == 0]
+        if clean:
+            r = _sync_call(g, SYNC_CLEAN, clean, "sync adopt-clean")
+            res["cleaned"] = [_names(clean[int(n) - 1]) for n in r.get("deleted") or []
+                              if isinstance(n, (int, float)) and 1 <= int(n) <= len(clean)]
+            res["clean_kept"] = [_names(clean[int(n) - 1]) for n in r.get("kept") or []
+                                 if isinstance(n, (int, float)) and 1 <= int(n) <= len(clean)]
+            res["untracked"] = [x for x in res["untracked"] if x not in set(res["cleaned"])]
+    if adopt:
+        r = _sync_call(g, SYNC_ADOPT, [targets[k]["names"] for k in adopt], "sync adopt", head)
+        res["adopted"] = len(r.get("adopted") or [])
+    if todo:
+        port = g.bridge.start()
+        g.bridge.serve({targets[k]["path"]: files[targets[k]["path"]] for k in todo})
+        failed = []
+        done = 0
+        for ks in _push_chunks(todo, targets, files):
+            bundled = [k for k in ks if _utf8(files[targets[k]["path"]])]
+            bid = g.bridge.bundle([targets[k]["path"] for k in bundled]) if bundled else ""
+            url = f"http://127.0.0.1:{port}/b/{bid}" if bid else ""
+            items = []
+            for k in ks:
+                it = {"n": targets[k]["names"], "c": targets[k]["cls"]}
+                if k in bundled:
+                    it["k"] = targets[k]["path"]
+                else:
+                    it["u"] = (f"http://127.0.0.1:{port}/f/"
+                               + urllib.parse.quote(targets[k]["path"], safe="/"))
+                items.append(it)
+            res["requests"] += (1 if bid else 0) + len(ks) - len(bundled)
+            r = _sync_call(g, SYNC_PUSH, items,
+                           f"sync push {done + 1}-{done + len(ks)} of {len(todo)}", head,
+                           bundle=url)
+            done += len(ks)
+            okn = {int(n) for n in r.get("ok") or [] if isinstance(n, (int, float))}
+            for f in r.get("fail") or []:
+                if isinstance(f, dict) and isinstance(f.get("i"), (int, float)) \
+                        and 1 <= int(f["i"]) <= len(ks):
+                    failed.append(f"{targets[ks[int(f['i']) - 1]]['path']}: "
+                                  f"{one_line(f.get('e'), 200)}")
+            lost = [targets[ks[n - 1]]["path"] for n in range(1, len(ks) + 1)
+                    if n not in okn and not any(x.startswith(targets[ks[n - 1]]["path"] + ":")
+                                                for x in failed)]
+            failed += [f"{p}: no answer for it" for p in lost]
+            res["pushed"] += len(okn)
+            if hasattr(g, "beat"):
+                g.beat(f"push {done}/{len(todo)}")
+        res["failed"] = failed
+        if failed:
+            raise GateTooling(f"Studio push failed for {len(failed)} of {len(todo)} file(s) "
+                              f"at HEAD {head[:12]}: " + "; ".join(failed[:4]))
+        # the push itself is checked: what was written must now hash as HEAD
+        again = _sync_scan(g, [targets[k] for k in todo])
+        bad = [targets[k]["path"] for k, x in zip(todo, again)
+               if x.get("h") != want[k] or x.get("c") != targets[k]["cls"]]
+        if bad:
+            raise GateTooling(f"Studio push: {len(bad)} file(s) still differ from HEAD "
+                              f"{head[:12]} after the push: " + ", ".join(bad[:6]))
+    if gone:
+        r = _sync_call(g, SYNC_DELETE, [list(n) for n in gone], "sync delete tagged")
+        res["deleted"] = len(r.get("deleted") or [])
+        res["kept"] = [".".join(gone[int(n) - 1]) for n in r.get("kept") or []
+                       if isinstance(n, (int, float)) and 1 <= int(n) <= len(gone)]
+    say(sync_summary(res))
+    return res
+
+
+def _utf8(b: bytes) -> bool:
+    try:
+        b.decode("utf-8")
+        return True
+    except UnicodeDecodeError:
+        return False
+
+
+def sync_summary(res: dict) -> str:
+    np = res.get("not_pushed") or []
+    dry = res.get("dry_run")
+    out = (f"STUDIO PUSH (studio_sync = mcp_push) at HEAD {str(res.get('head'))[:12]}: "
+           f"{res.get('targets')} mapped file(s), {res.get('differ')} differed "
+           f"({res.get('missing')} missing, {res.get('changed')} changed)"
+           + ("" if dry else f", pushed {res.get('pushed')}")
+           + (f" in {res.get('requests')} bridge request(s)" if res.get("requests") else "")
+           + f"; {res.get('gone')} Foundry-made instance(s) gone at HEAD"
+           + ("" if dry else f", deleted {res.get('deleted')}")
+           + (f", kept {len(res['kept'])} that still hold children" if res.get("kept") else "")
+           + (f"; {res.get('to_adopt')} untagged instance(s) already HEAD"
+              + (" (would be adopted)" if dry else f", adopted {res.get('adopted')}")
+              if res.get("to_adopt") else "")
+           + (f"; {res.get('wally')} wally package file(s) from the working tree"
+              if res.get("wally") else ""))
+    if res.get("cleaned"):
+        out += f"; ADOPT-CLEAN deleted {len(res['cleaned'])}: " + ", ".join(res["cleaned"][:6])
+    if res.get("conflicts"):
+        out += (f"; WRONG CLASS (untagged) {len(res['conflicts'])}: "
+                + ", ".join(res["conflicts"][:6]))
+    if res.get("untracked"):
+        out += (f"; UNTRACKED {len(res['untracked'])} untagged script(s) HEAD does not map "
+                "(still in Studio; `push --adopt-clean` deletes them): "
+                + ", ".join(res["untracked"][:6]) + (" ..." if len(res["untracked"]) > 6 else ""))
+    if np:
+        out += (f"; NOT PUSHED {len(np)}: " + ", ".join(x["path"] for x in np[:6])
+                + (" ..." if len(np) > 6 else "") + " (models and non-script files)")
+    return out
+
+
+def push_studio(g, mode: str, under_test=(), emit=None):
+    """The push step before a Studio step's verify: sync_head in mcp_push mode (a check row
+    and a raw-log line), nothing in rojo or manual mode. Raises GateTooling on failure."""
+    if mode != "mcp_push":
+        return None
+    if hasattr(g, "status"):
+        g.status("push", "studio_sync = mcp_push")
+    res = sync_head(g, under_test=under_test, emit=emit)
+    line = sync_summary(res)
+    g.raw("studio push", "", line)
+    g.add(check("host.studio_push", "PASS", line))
+    if res.get("untracked"):
+        # advisory: a script HEAD deleted may still run in Studio (made before the switch
+        # from Rojo); never deleted without the operator's push --adopt-clean
+        g.add(check("host.studio_untracked", "FAIL",
+                    f"{len(res['untracked'])} untagged script(s) in Studio that HEAD does not "
+                    "map (they still run): " + ", ".join(res["untracked"][:10])
+                    + ". Run `studio_gate --sync mcp_push push --adopt-clean` once to delete "
+                    "them (scripts with no children only)", required=False))
+    return res
 
 
 # ---- the runner ------------------------------------------------------------------
@@ -1405,9 +2226,11 @@ class Gate:
     def __init__(self, repo: str, sprint: str, mode: str, *, place: Optional[str] = None,
                  official=None, community=None, run_cmd: Callable = default_run_cmd,
                  call_timeout: float = 120.0, out=print, run_id: str = "",
-                 create_dir: bool = True):
+                 create_dir: bool = True, sync: str = "rojo"):
         self.repo = os.path.abspath(repo)
         self.sprint, self.mode = sprint, mode
+        # v0.181.299: how Studio gets HEAD (rojo | mcp_push | manual; sync_mode())
+        self.sync = sync if sync in SYNC_MODES else "rojo"
         self.run_id = run_id or ""
         # No --place: the single open Studio is used (the workstation's place file is
         # named after a restore, e.g. place_master_restore3.rbxl, not the project);
@@ -3291,9 +4114,9 @@ def studio_mode(text: str) -> str:
 
 # ---- modes -----------------------------------------------------------------------
 def run_doctor(repo: str, place: Optional[str], out=print, official=None, community=None,
-               timeout: float = 60.0) -> int:
+               timeout: float = 60.0, sync: str = "rojo") -> int:
     g = Gate(repo, "doctor", "doctor", place=place, official=official, community=community,
-             call_timeout=timeout, out=out)
+             call_timeout=timeout, out=out, sync=sync)
     fixes = []
 
     def need(cid, ok, detail, fix):
@@ -3349,24 +4172,55 @@ def run_doctor(repo: str, place: Optional[str], out=print, official=None, commun
                      "set StarterGui.ShowDevelopmentGui = true")
                 need("doctor.http_enabled", d.get("http") is True, str(d.get("http")),
                      "Game Settings > Security > Allow HTTP Requests = on (HttpService.HttpEnabled)")
+                how = {"rojo": "let Rojo sync", "mcp_push": "run `studio_gate --sync mcp_push "
+                       "push` (or any gate run)", "manual": "copy it into Studio"}[g.sync]
                 need("doctor.story_harness", d.get("harness") is True, str(d.get("harness")),
-                     "commit tests/lib/StoryHarness.lua and let Rojo sync (ReplicatedStorage.TestLib)")
+                     f"commit tests/lib/StoryHarness.lua and {how} (ReplicatedStorage.TestLib)")
                 need("doctor.gate_runner", d.get("gateRunner") is True and d.get("regressionIndex") is True,
                      f"GateRunner={d.get('gateRunner')} RegressionIndex={d.get('regressionIndex')}",
-                     "Rojo sync ServerScriptService.GateRunner / RegressionIndex")
+                     f"{how}: ServerScriptService.GateRunner / RegressionIndex")
                 devs = d.get("devices") or {}
                 missing = [n for n, _, _ in DEVICES if devs.get(n) is not True]
                 need("doctor.devices", not missing,
                      ("created " + ",".join(d.get("created") or []) if d.get("created") else "all present")
                      if not missing else "missing " + ",".join(missing) + " " + str(d.get("deviceError") or ""),
                      "create the AU_* devices in the Device Emulator (Name, Width, Height, PixelDensity 96)")
-        port = rojo_port(repo)
-        try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/rojo", timeout=3) as r:
-                need("doctor.rojo", r.status == 200, f"rojo serve on {port}", "")
-        except OSError as e:
-            need("doctor.rojo", False, f"port {port}: {e}",
-                 f"start the one rojo serve on port {port} (docs/ENVIRONMENT.md) and connect the plugin")
+        # v0.181.299 (Rojo optional): Rojo is required only when it syncs Studio
+        if g.sync == "rojo":
+            port = rojo_port(repo)
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/rojo", timeout=3) as r:
+                    need("doctor.rojo", r.status == 200, f"rojo serve on {port}", "")
+            except OSError as e:
+                need("doctor.rojo", False, f"port {port}: {e}",
+                     f"start the one rojo serve on port {port} (docs/ENVIRONMENT.md) and connect the plugin")
+        elif g.sync == "mcp_push":
+            # a dry run: how much the next push would write (read-only, nothing written)
+            if not studio_ok:
+                need("doctor.push", None, "no Studio to compare with", "open the TEST place")
+            else:
+                try:
+                    res = sync_head(g, dry_run=True)
+                    # an untagged instance of the wrong class stops every push until fixed
+                    need("doctor.push", not res["conflicts"], sync_summary(res),
+                         "run `studio_gate --sync mcp_push push --adopt-clean` once (deletes "
+                         "the untagged wrong-class and unmapped scripts, no children only), or "
+                         "fix them in Studio by hand: " + "; ".join(res["conflicts"][:6]))
+                    if res["untracked"]:
+                        g.add(check("doctor.push_untracked", "FAIL",
+                                    f"{len(res['untracked'])} untagged script(s) HEAD does not "
+                                    "map still run in Studio: "
+                                    + ", ".join(res["untracked"][:20])
+                                    + " (`push --adopt-clean` deletes them once)",
+                                    required=False))
+                except GateTooling as e:
+                    need("doctor.push", False, str(e),
+                         "fix the project file / checkout named above; the push needs it")
+        else:
+            g.add(check("doctor.sync", "PASS", "studio_sync = manual: no Rojo and no push; the "
+                        "implementer copies HEAD into Studio and every gate's pre-play check "
+                        "proves the copy (a stale copy stops the gate as tooling)",
+                        required=False))
         lune = shutil.which("lune")
         need("doctor.lune", bool(lune), lune or "not on PATH", "run rokit install in the AU repo")
     finally:
@@ -3404,7 +4258,8 @@ class _MockDone(Exception):
 
 def _run_gate(a, mode, sprint, run_id, out, official, community, run_cmd) -> int:
     g = Gate(a.repo, sprint, mode, place=a.place, official=official, community=community,
-             run_cmd=run_cmd, call_timeout=a.timeout, out=out, run_id=run_id)
+             run_cmd=run_cmd, call_timeout=a.timeout, out=out, run_id=run_id,
+             sync=sync_mode(a))
     g.status("starting", "")
     error = None
     meta = ""
@@ -3435,6 +4290,7 @@ def _run_gate(a, mode, sprint, run_id, out, official, community, run_cmd) -> int
                 g.add(check("regression.selection", "SKIP", "mock lane: no Studio suites", required=False))
                 raise _MockDone()
             g.preflight()
+            push_studio(g, g.sync, under_test=list(expect or {}))     # v0.181.299
             g.console_base = g.console_lines()
             g.live_verify(expect)
             stories = plan.get("stories") or []
@@ -3511,6 +4367,7 @@ def _run_gate(a, mode, sprint, run_id, out, official, community, run_cmd) -> int
                 g.run_mock(plan.get("stories") or [], a.story)
             else:
                 g.preflight()
+                push_studio(g, g.sync)
                 g.console_base = g.console_lines()
                 g.run_stories(plan.get("stories") or [], a.story)
                 g.run_focus(plan.get("focus"), plan.get("stories") or [], in_play=False)
@@ -3535,6 +4392,7 @@ def _run_gate(a, mode, sprint, run_id, out, official, community, run_cmd) -> int
             meta = f"baseline selection={selection or 'none'}"
             if selection:
                 g.preflight()
+                push_studio(g, g.sync)
                 g.console_base = g.console_lines()
                 g.regression_lane(selection)
             else:
@@ -3545,6 +4403,7 @@ def _run_gate(a, mode, sprint, run_id, out, official, community, run_cmd) -> int
             g.head = head.strip() if rc == 0 and re.fullmatch(r"[0-9a-f]{40}", head.strip()) else None
             g.index = load_index(g.repo, g.head or "HEAD")
             g.preflight()
+            push_studio(g, g.sync)
             g.console_base = g.console_lines()
             g.regression_lane(a.selection)
             g.console_check()
@@ -3685,6 +4544,14 @@ def unmapped_unresolved(verify_text: str, repo: str, rev: str) -> list:
     mounts = rojo_mounts(project_at(repo, rev) or {})
     out = [p for p in dict.fromkeys(paths) if not rojo_resolve(mounts, p)]
     return out if len(out) == len(dict.fromkeys(paths)) else []
+
+
+# why Studio is not HEAD, per studio_sync (the words auto-heal's signatures read)
+STALE_WHY = {"rojo": "Rojo / plugin sync is stale",
+             "mcp_push": "the Studio push is stale: studio_sync = mcp_push pushed, yet Studio "
+                         "is not HEAD",
+             "manual": "the manual Studio copy is stale: studio_sync = manual, the implementer "
+                       "must copy HEAD into Studio again"}
 
 
 class GateTooling(Exception):
@@ -4255,7 +5122,8 @@ def _own_suite_carry(g: "Gate", a, sprint: str, head: str, rows: list, sel: dict
 
 def _run_calls(a, sprint, run_id, out, official, community, run_cmd) -> int:
     g = Gate(a.repo, sprint, "calls", place=a.place, official=official, community=community,
-             run_cmd=run_cmd, call_timeout=a.timeout, out=out, run_id=run_id)
+             run_cmd=run_cmd, call_timeout=a.timeout, out=out, run_id=run_id,
+             sync=sync_mode(a))
     g.status("starting", "")
     rc, head = run_cmd(["git", "rev-parse", "HEAD"], g.repo, 30)
     head = (head or "").strip()
@@ -4323,6 +5191,14 @@ def _run_calls(a, sprint, run_id, out, official, community, run_cmd) -> int:
             g.emit("NOTE Studio was in a playtest at the start: stopped it first")
             g._playing = True
             g.stop_playtest()
+        if g.sync == "mcp_push":
+            # v0.181.299 (Rojo optional): HEAD goes into Studio here, before PRE-PLAY verify;
+            # a failure is a tooling stop (GateTooling), never a pass
+            push_studio(g, g.sync, under_test=list(expect or {}),
+                        emit=lambda s: g.emit("NOTE " + s))
+        elif g.sync == "manual":
+            g.emit("NOTE studio_sync = manual: Studio holds what the implementer copied; "
+                   "PRE-PLAY verify below proves it equals HEAD")
         g.status("verify", "pre-play")
         running = {str(e.get("file") or "") for e in exec_rows} - {""}
         g.live_verify(expect, cid="calls.verify_pre", running=running)
@@ -4344,7 +5220,9 @@ def _run_calls(a, sprint, run_id, out, official, community, run_cmd) -> int:
         # later, while Rojo's first sync of the big place was still running: "stale sync",
         # so the next auto-heal restarted Rojo (dropping that sync) and the reopen rate limit
         # left Studio unsynced. A failed verify is re-run until it passes or the wait is spent.
-        waited, wait_s = 0.0, float(getattr(a, "sync_wait_s", 0) or 0)
+        # only Rojo syncs on its own after a reopen; a push or a hand copy is done already
+        waited, wait_s = 0.0, (float(getattr(a, "sync_wait_s", 0) or 0)
+                               if g.sync == "rojo" else 0.0)
         while pre["result"] not in ("PASS", "SKIP") and waited < wait_s:
             step = min(SYNC_POLL_S, wait_s - waited)
             time.sleep(step)
@@ -4371,8 +5249,8 @@ def _run_calls(a, sprint, run_id, out, official, community, run_cmd) -> int:
                 raise GateTooling(PROJECT_UNSERVABLE + ", ".join(unservable[:6]) + more
                                   + UNSERVABLE_FIX)
             raise GateTooling("PRE-PLAY verify: Studio's loaded sources are not HEAD's ("
-                              + one_line(pre["detail"], 300) + "); no CALL ran (Rojo / plugin "
-                              "sync is stale)")
+                              + one_line(pre["detail"], 300) + "); no CALL ran ("
+                              + STALE_WHY.get(g.sync, STALE_WHY["rojo"]) + ")")
         if exec_rows:
             ctx.update(_calls_lane(g, exec_rows, disp, total, rows, carry,
                                    start + budget * 60, budget))
@@ -4908,7 +5786,8 @@ def run_bots(a, out=print, official=None, community=None, run_cmd=default_run_cm
 
 def _run_bots(a, sprint, run_id, runs, out, official, community, run_cmd) -> int:
     g = Gate(a.repo, sprint, "bots", place=a.place, official=official, community=community,
-             run_cmd=run_cmd, call_timeout=a.timeout, out=out, run_id=run_id)
+             run_cmd=run_cmd, call_timeout=a.timeout, out=out, run_id=run_id,
+             sync=sync_mode(a))
     g.status("starting", "")
     g.mcp_fail_limit = 2
     run_s = max(0.001, float(a.run_min or BOT_RUN_MIN)) * 60
@@ -4936,7 +5815,9 @@ def _run_bots(a, sprint, run_id, runs, out, official, community, run_cmd) -> int
             # coordinator knows of, but it may be the operator's
             raise GateTooling("Studio is in Play (a match in flight or a play session left "
                               "running): the block did not start and nothing was stopped")
-        # recipe step 1: the live sources are HEAD's (a stale Rojo sync plays old code)
+        # recipe step 1: the live sources are HEAD's (a stale Rojo sync plays old code);
+        # v0.181.299: in mcp_push mode they are pushed first
+        push_studio(g, g.sync)
         g.status("verify", "pre-play")
         g.live_verify(g._hash_maps(list(dict.fromkeys([BOT_HARNESS] + split_ids(a.files)))),
                       cid="bots.verify_pre")
@@ -5144,6 +6025,58 @@ def run_status(repo: str, sprint: str, wait: Optional[float], out=print, poll: O
         time.sleep(min(poll, max(0.05, end - time.monotonic())))
 
 
+def run_push(a, out=print, official=None, community=None, run_cmd=default_run_cmd) -> int:
+    """`push` (v0.181.299): sync_head by hand, under the runner lock and studio.lock (never
+    beside a gate). Exit 0 pushed (or nothing to push), 2 not done (the reason printed)."""
+    busy = acquire_lock(a.repo, "push", "push")
+    if busy:
+        out(f"PUSH BUSY: another studio_gate runner is driving Studio ({busy})")
+        return 2
+    try:
+        clean = bool(getattr(a, "adopt_clean", False))
+        if clean and a.dry_run:
+            out("PUSH NOT DONE: --adopt-clean deletes; it cannot be a dry run")
+            return 2
+        held = None if a.dry_run else studio_lock_acquire("push", "studio_gate push")
+        if held:
+            out(f"PUSH BUSY: studio.lock is held: {held}")
+            return 2
+        g = None
+        try:
+            # built inside the try: whatever fails, studio.lock is released below
+            g = Gate(a.repo, "push", "push", place=a.place, official=official,
+                     community=community, run_cmd=run_cmd, call_timeout=a.timeout, out=out,
+                     sync="mcp_push", create_dir=False)
+            g.official.resolve()
+            res = sync_head(g, dry_run=a.dry_run, adopt_clean=clean)
+        except (GateTooling, M.McpError) as e:
+            out(f"PUSH NOT DONE: {e}")
+            return 2
+        finally:
+            if g is not None:
+                g.close()
+            if not a.dry_run:
+                studio_lock_release("push")
+        out(sync_summary(res))
+        for x in res["not_pushed"][:40]:
+            out(f"NOT PUSHED {x['path']}: {x['why']}")
+        for k in res["kept"][:40]:
+            out(f"KEPT {k}: Foundry made it, its file is gone at HEAD, but it still holds children")
+        for k in res["cleaned"][:200]:
+            out(f"CLEANED {k}: an untagged script HEAD does not map (deleted by --adopt-clean)")
+        for k in res["clean_kept"][:200]:
+            out(f"NOT CLEANED {k}: it holds children or is not a script; remove it by hand")
+        for k in res["untracked"][:200]:
+            out(f"UNTRACKED {k}: an untagged script HEAD does not map; it still runs in Studio "
+                "(push --adopt-clean deletes it)")
+        for k in res["conflicts"][:200]:
+            out(f"WRONG CLASS {k}")
+        out("PUSH " + ("DRY RUN" if a.dry_run else "DONE"))
+        return 0
+    finally:
+        release_lock(a.repo)
+
+
 def stop_playtest_cmd(repo: str, place: Optional[str], out=print, community=None) -> int:
     """Best-effort cleanup after a runner was killed mid-playtest (fast_lane._kill)."""
     busy = acquire_lock(repo, "stop-playtest", "stop-playtest")
@@ -5176,8 +6109,20 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--timeout", type=float, default=120.0, help="seconds per MCP tool call")
     ap.add_argument("--run-id", dest="run_id", default=None,
                     help="caller's run nonce, written into the verdict (default env FOUNDRY_GATE_RUN_ID)")
+    ap.add_argument("--sync", choices=list(SYNC_MODES), default=None,
+                    help="how Studio gets HEAD ([animaluprising] studio_sync): rojo (default), "
+                         "mcp_push (this runner pushes HEAD before each Studio step), manual "
+                         "(the implementer copies it); default rojo (never read from the environment)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("doctor")
+    s = sub.add_parser("push", help="studio_sync = mcp_push by hand: push the scripts committed "
+                                    "at HEAD into Studio (only what differs)")
+    s.add_argument("--dry-run", dest="dry_run", action="store_true",
+                   help="compare only: how many mapped files differ; nothing is written")
+    s.add_argument("--adopt-clean", dest="adopt_clean", action="store_true",
+                   help="once, after leaving Rojo: also DELETE untagged scripts (no children) "
+                        "under the mounted folders that HEAD no longer maps, or that have the "
+                        "wrong class for HEAD; listed one per line")
     sub.add_parser("stop-playtest", help="stop a solo playtest a killed runner left running")
     s = sub.add_parser("stories")
     s.add_argument("--sprint", required=True)
@@ -5265,9 +6210,14 @@ def main(argv=None, out=print, **inject) -> int:
             return 2
         try:
             return run_doctor(a.repo, a.place, out=out, timeout=min(a.timeout, 60.0),
-                              official=inject.get("official"), community=inject.get("community"))
+                              official=inject.get("official"), community=inject.get("community"),
+                              sync=sync_mode(a))
         finally:
             release_lock(a.repo)
+    if a.cmd == "push":
+        return run_push(a, out=out, official=inject.get("official"),
+                        community=inject.get("community"),
+                        run_cmd=inject.get("run_cmd") or default_run_cmd)
     if a.cmd == "status":
         return run_status(a.repo, a.sprint, a.wait, out=out, poll=inject.get("poll"))
     if a.cmd == "stop-playtest":

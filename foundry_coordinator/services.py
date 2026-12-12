@@ -170,7 +170,8 @@ def ready(needs, db=None, now: Optional[float] = None, probe: Optional[Probe] = 
     any-of group is listed as 'a/b' when all of it is down). Unknown never counts as missing.
     With a `db` the stored probes are used while younger than `ttl`; without one every
     service is probed now."""
-    wanted = services_for(needs)
+    # v0.181.299: the project's studio_sync decides whether `studio` needs Rojo
+    wanted = services_for(needs, profile)
     if not wanted:
         return True, []
     now = time.time() if now is None else now
@@ -193,7 +194,7 @@ def ready(needs, db=None, now: Optional[float] = None, probe: Optional[Probe] = 
                 results[n] = probe(n)[0]
             except Exception:                                    # noqa: BLE001
                 results[n] = None
-    return SM.evaluate(needs, results)
+    return SM.evaluate(needs, results, profile)
 
 
 # --------------------------------------------------------------------------- needs of a task

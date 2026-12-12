@@ -705,6 +705,18 @@ class AnimalUprisingAdapter(GenericAdapter):
         P = SimpleNamespace(profile=self.p)
         gm = settings(P).get("gate_module") or "foundry_coordinator.projects.animaluprising.studio_gate"
         runner = f"py -m {gm} --repo {self.p.workspace}"
+        sync_note = ""
+        if self.studio_sync != "rojo":
+            # v0.181.299: the runner pushes HEAD itself (mcp_push) or checks the copy (manual)
+            runner += f" --sync {self.studio_sync}"
+            sync_note = ("\nStudio holds COMMITTED code only here (studio_sync = "
+                         f"{self.studio_sync}, no Rojo): "
+                         + ("the runner pushes HEAD into Studio before stories, so commit "
+                            "before each stories run."
+                            if self.studio_sync == "mcp_push" else
+                            "copy the committed file content at HEAD into the mapped DataModel "
+                            "path from default.project.json before each stories run; never edit "
+                            "in Studio first."))
         local = is_local_primary(P, t)
         prework = self._prework_on(t)
         authorship = (
@@ -731,7 +743,7 @@ Runner (flags fixed by UI-T0; run `--help` once if one is rejected):
   {runner} doctor
   {runner} stories --sprint {t} [--story NAME ...]      # Edit-mode stories, the fast inner loop
 Inner loop: write code -> stories -> fix -> repeat; Lune specs for the models you touched. Run stories and Lune only: never run `sprint` (or `regression`) yourself, not even after a fix. The coordinator runs the one full gate when you report DONE, re-runs only checks whose inputs changed, reads the verdict JSON under .plan/tmp/gate/{t}/ and sends any red check or vision finding back into THIS session. Commit by explicit path from the plan's file list, message starting "{t}: " (no --no-verify, force, rebase, amend or tag). The runner writes captures under docs/evidence/UI-v3/{t}/ and its evidence log; the coordinator commits those itself, so leave them uncommitted.
-While a gate holds Studio, do not call Studio tools yourself. Put scratch files under `.plan/tmp/` (git-ignored; you may write there).
+While a gate holds Studio, do not call Studio tools yourself. Put scratch files under `.plan/tmp/` (git-ignored; you may write there).{sync_note}
 Do NOT write {t}_SUMMARY.md, the STATE.md row or the MASTER_ORDER status, and never push: a short CLOSE session writes those after a green gate, the vision approval and the review, and the coordinator pushes master after the CLOSE checks.
 The coordinator refreshes `{self.LIVE_CHECKPOINT}` (read-only) while you work; never call the Kilo server or port 4096 yourself.
 Stop BLOCKED only for a contract the plan doesn't settle or a product decision (`product`, with 2-4 options and the one you recommend), a doctor failure you can't fix (`tooling`, no options), or something only the owner can physically do (`user_action`). A needed file outside the file list is a SCOPE_REQUEST block, not a stop. A routine red check is not a stop. Vision CHANGES come back into this session once; after that the coordinator accepts with notes.
@@ -768,6 +780,32 @@ pointer hit testing, dragging, or actual mouse/touch/controller input.
 The approved plan and its checklist are this attempt's plan: do not spawn planner or vision subagents (only the read-only `explore` subagent is available; the coordinator plans, and its own vision reviewer checks every committed capture). Integrate any advice into the approved BUILD work in this Code session; advice is never acceptance evidence or permission to widen scope. The primary alone writes and controls Studio. Record measured validity lines for each capture and recapture invalid, stale, occluded or wrong-subject frames; an inability of this primary model to see images is not a human blocker. Use Studio MCP to attempt physical input tests only when this sprint's current plan requires them. {sign_off}Never waive a failed/unknown gate or weaken a test to avoid a stop.
 """
 
+    def _studio_sync_notice(self) -> str:
+        """v0.181.299 (Rojo optional): how this checkout's code reaches the workstation's
+        Studio when it is not Rojo ('' in rojo mode: the prompts are as before)."""
+        mode = self.studio_sync
+        if mode == "mcp_push":
+            return ("\nSTUDIO GETS COMMITTED CODE ONLY (studio_sync = mcp_push, no Rojo): before "
+                    "every scripted gate the coordinator pushes the scripts committed at HEAD "
+                    "into Studio (default.project.json decides where each file goes) and the "
+                    "pre-play check proves Studio holds HEAD. Commit before asking for "
+                    "STUDIO_GATE; uncommitted edits never reach Studio. Never edit scripts in "
+                    "Studio and never set Source through execute_luau: the push overwrites it "
+                    "and the gate's check fails on anything that is not HEAD.\n")
+        if mode == "manual":
+            return ("\nSTUDIO SYNC IS MANUAL (studio_sync = manual, no Rojo, no push): copy the "
+                    "committed file content at HEAD into the mapped DataModel path from "
+                    "default.project.json; never edit in Studio first; then ask for STUDIO_GATE; "
+                    "the pre-play check proves the copy. Use the community robloxstudio-mcp "
+                    "edit_script_lines with expected_revision and an operation_id for small "
+                    "changes and set_script_source for whole files (read the revision with "
+                    "get_script_source first); create a missing script with the right class "
+                    "(*.server.lua(u) = Script, *.client.lua(u) = LocalScript, other .lua(u) = "
+                    "ModuleScript; init.* is the folder itself). Copy every committed file the "
+                    "gate checks, not only the ones you changed, if Studio was reopened (it "
+                    "reverts to the saved place). Never set Source through execute_luau.\n")
+        return ""
+
     def _session_prompt(self, spec: TaskSpec, ctx: dict, findings=None) -> str:
         """The BUILD prompt (findings None) or the repair prompt (findings given) of a
         non-fast-lane sprint. 2026-10-27 rules streamline: track-aware (a track never
@@ -802,9 +840,12 @@ The approved plan and its checklist are this attempt's plan: do not spawn planne
                        "your Studio MCP tools on the slot, logged as `PASS:` lines in the "
                        "evidence log. The scripted gate runs only the test suites; nothing else "
                        "runs that check for you, so never leave it owed to the coordinator.\n")
+        if not track and not slot:
+            notice += self._studio_sync_notice()
         if track and not slot:
+            from foundry_automation.studio_sync import owner_words
             notice = (f"\nTRACK SPRINT (track `{track}`, worktree `{self.p.workspace}`): no Studio "
-                      "here. The main sprint owns Studio and Rojo. Never run tools/gate.ps1, a "
+                      f"here. The main sprint owns {owner_words(self.cfg)}. Never run tools/gate.ps1, a "
                       "playtest or a boot check, never take or wait for studio.lock, never touch "
                       "the main checkout. The coordinator runs the Studio gate on the merge "
                       "result when this track merges.\n")
@@ -2642,6 +2683,26 @@ Change no code or test file in this session; if one needs changing, stop and rep
 
     INFRA_CHECKS_DEFAULT = ("rojo",)
 
+    @property
+    def studio_sync(self) -> str:
+        """[animaluprising] studio_sync: rojo (default) | mcp_push | manual (v0.181.299).
+        Read from the LIVE profile (a deploy updates it in place; self.cfg is a copy taken
+        at start), as every other reader of the key does."""
+        from foundry_automation.studio_sync import mode_of
+        return mode_of(self.p)
+
+    def studio_sync_for(self, spec: TaskSpec, phase: str) -> str:
+        """Permissions: the manual lift only for the main checkout's implementer on this
+        PC's Studio. A track (its profile copies the main table) and a slot (its own Rojo
+        syncs it) get "rojo", like closeout and every non-implement phase."""
+        if self._track() or self._slot():
+            return "rojo"
+        return super().studio_sync_for(spec, phase)
+
+    def infra_checks_default(self) -> list:
+        """v0.181.299: the default follows studio_sync; Rojo is checked only when it is used."""
+        return list(self.INFRA_CHECKS_DEFAULT) if self.studio_sync == "rojo" else []
+
     def infra_checks(self) -> list[dict]:
         """[{name, ok, detail}] live checks infra.preflight runs before an
         implementer session (a failure starts nothing and costs nothing; the task
@@ -2649,10 +2710,11 @@ Change no code or test file in this session; if one needs changing, stop and rep
           rojo    Rojo's HTTP API on the project's servePort (default.project.json,
                   34872 by default): down = a Studio sync outage, not the code
           studio  the live Studio probe when one is configured (studio_probe); not
-                  checkable offline, so ok=None (ignored) without one"""
+                  checkable offline, so ok=None (ignored) without one
+        Unset: ["rojo"] when studio_sync is rojo, [] otherwise (an explicit list wins)."""
         names = self.cfg.get("infra_checks")
         if names is None:
-            names = list(self.INFRA_CHECKS_DEFAULT)
+            names = self.infra_checks_default()
         out = []
         for name in names:
             name = str(name).strip().lower()
@@ -2821,7 +2883,12 @@ Change no code or test file in this session; if one needs changing, stop and rep
                 res("au.studio.live_sync", "runtime_sync",
                     None if live.get("connected") is None else False,
                     live.get("error") or "Studio/Rojo not connected",
-                    remedy="open the AU place in Studio and start `rojo serve`")
+                    remedy="open the AU place in Studio and start `rojo serve`"
+                    if self.studio_sync == "rojo" else
+                    "open the AU place in Studio (studio_sync = " + self.studio_sync
+                    + ": no Rojo; " + ("the gate pushes HEAD before each run)"
+                                       if self.studio_sync == "mcp_push" else
+                                       "the implementer copies HEAD into Studio)"))
             else:
                 try:
                     head = ws.head() if hasattr(ws, "head") else "HEAD"
@@ -2829,8 +2896,10 @@ Change no code or test file in this session; if one needs changing, stop and rep
                                                   head, ws)
                 except GitError as e:                     # a probe, but no repository here
                     m, why = None, f"HEAD not readable: {e}"
+                # v0.181.299: without Rojo, Studio becomes HEAD only after the session (the
+                # gate's push, or the implementer's copy), so a mismatch cannot block a start
                 res("au.studio.live_sync", "runtime_sync", m, why,
-                    blocking=m is False)
+                    blocking=m is False and self.studio_sync == "rojo")
         return out
 
 

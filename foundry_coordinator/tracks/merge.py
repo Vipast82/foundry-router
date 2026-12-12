@@ -1287,19 +1287,31 @@ class MergeManager:
             return
         cleared = self._clear_runner_lock(P, run)
         delay = GATE_RETRY_BACKOFF_S * (2 ** n)
-        reloaded = ""
+        reloaded = sync_note = ""
         if "live=missing" in why and "UNRESOLVED" in why:
-            # 2026-10-30 track pt: the merge added PT_1_check.lua and its mount; the running
-            # Rojo never re-reads its project file, so Studio lacked it and both retries
-            # failed the same way. Restart Rojo, reopen the place, then retry.
-            reloaded = self._reload_studio(P, row)
-            delay = max(delay, ROJO_RELOAD_WAIT_S)
+            from foundry_automation.studio_sync import mode_of
+            sync = mode_of(P.profile)
+            if sync == "rojo":
+                # 2026-10-30 track pt: the merge added PT_1_check.lua and its mount; the
+                # running Rojo never re-reads its project file, so Studio lacked it and both
+                # retries failed the same way. Restart Rojo, reopen the place, then retry.
+                reloaded = self._reload_studio(P, row)
+                delay = max(delay, ROJO_RELOAD_WAIT_S)
+            elif sync == "mcp_push":
+                # v0.181.299: no Rojo to restart. The retried gate pushes HEAD again, reading
+                # the merged default.project.json (new mounts included); no reopen needed
+                sync_note = ("repush: studio_sync = mcp_push, the retried gate pushes HEAD "
+                             "(with the merged project file's new mounts) before its verify")
+            else:
+                sync_note = ("not reloaded: studio_sync = manual, Studio holds only what an "
+                             "implementer copied; the new files must be copied into Studio "
+                             "before the retry can pass")
         self._set(P, row, merge_stage=stage, merge_bg=None, gate_retries=n + 1,
                   gate_retry_at=self.clock() + delay, gate_last_fault=why[:400])
         self.store.event(P.id, "", "track_gate_retry", detail={
             "track": row["name"], "retry": n + 1, "of": GATE_TOOLING_RETRIES,
             "in_s": delay, "why": why[:400], "runner_lock_cleared": cleared,
-            "studio_reload": reloaded})
+            "studio_reload": reloaded, **({"studio_sync": sync_note} if sync_note else {})})
 
     def _reload_studio(self, P, row: dict) -> str:
         """Restart Rojo and ask the client to reopen the TEST place ('' on success, else

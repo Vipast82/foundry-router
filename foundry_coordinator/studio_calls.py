@@ -455,7 +455,12 @@ def run_pipeline(a, run: Callable = run_step, log: Callable = print) -> dict:
                                           "--regression", a.regression or "none", "--rerun",
                                           a.rerun, "--tier", a.tier, "--budget-min",
                                           str(a.budget_min), "--group-min", str(a.group_min)])
-    if float(getattr(a, "sync_wait_s", 0) or 0) > 0:
+    sync = str(getattr(a, "sync", "") or "rojo")
+    if sync != "rojo":
+        # v0.181.299 (Rojo optional): the runner pushes HEAD (mcp_push) before PRE-PLAY verify,
+        # or checks the implementer's copy (manual); no Rojo wait either way
+        calls_cmd[calls_cmd.index("calls"):calls_cmd.index("calls")] = ["--sync", sync]
+    elif float(getattr(a, "sync_wait_s", 0) or 0) > 0:
         calls_cmd += ["--sync-wait-s", str(a.sync_wait_s)]
     if split_ids(a.suites):
         calls_cmd += ["--suites", ",".join(split_ids(a.suites))]
@@ -530,6 +535,8 @@ def run_bot_block(a, run: Callable = run_step, log: Callable = print) -> dict:
     place = gate_place()
     if place:
         cmd += ["--place", place]                 # the TEST Studio by name, as the gate does
+    if str(getattr(a, "sync", "") or "rojo") != "rojo":
+        cmd += ["--sync", a.sync]                 # v0.181.299: mcp_push pushes before the block
     cmd += ["bots", "--sprint", sprint, "--runs", a.runs, "--files", a.files or "",
             "--run-min", str(a.run_min), "--block-min", str(a.block_min)]
     env = dict(os.environ)
@@ -568,6 +575,8 @@ def _pipeline_parser() -> argparse.ArgumentParser:
     p.add_argument("--host-timeout-min", dest="host_timeout_min", type=float, default=30.0)
     # 2026-11-04 POL-3: a just-reopened place needs time for Rojo's first sync
     p.add_argument("--sync-wait-s", dest="sync_wait_s", type=float, default=90.0)
+    # v0.181.299: [animaluprising] studio_sync (rojo | mcp_push | manual)
+    p.add_argument("--sync", default="rojo", choices=["rojo", "mcp_push", "manual"])
     p = sub.add_parser("bots", help="a block of bot matches (the coordinator runs it)")
     p.add_argument("--repo", required=True)
     p.add_argument("--sprint", required=True)
@@ -578,6 +587,7 @@ def _pipeline_parser() -> argparse.ArgumentParser:
     p.add_argument("--call-timeout", dest="call_timeout", type=float, default=120.0)
     p.add_argument("--run-min", dest="run_min", type=float, default=75.0)
     p.add_argument("--block-min", dest="block_min", type=float, default=600.0)
+    p.add_argument("--sync", default="rojo", choices=["rojo", "mcp_push", "manual"])
     return ap
 
 
@@ -845,6 +855,12 @@ class StudioCalls:
                 kw["lane_worktree"] = lane_wt
             return slots.wrap_pipeline(slot, args, P.profile.workspace, tid, head or P.ws.head(),
                                        **kw)
+        # v0.181.299: the workstation's Studio follows [animaluprising] studio_sync (a slot
+        # above always keeps its own Rojo); rojo adds nothing, so the command is unchanged
+        from foundry_automation.studio_sync import mode_of
+        sync = mode_of(P.profile)
+        if sync != "rojo":
+            args = args + ["--sync", sync]
         return _module_cmd(settings(P)["pipeline_module"]) + args
 
     def _pipeline_args(self, P, tid: str, req: dict, files: list, run_id: str, tier: str) -> list:

@@ -1359,8 +1359,19 @@ FIELDS: list[Field] = [
     F("animaluprising.runtime_fingerprint", "str", "", "Runtime-vs-revision fingerprint "
       "mode (e.g. fnv1a32-blob); empty = off.", "identity", "coordinator.au_adapter"),
     F("animaluprising.infra_checks", "list", ["rojo"], "Live checks before a session: rojo "
-      "(Rojo's HTTP API), studio (the live Studio probe when configured).", "identity",
+      "(Rojo's HTTP API), studio (the live Studio probe when configured). Left unset, it "
+      "follows studio_sync: [rojo] with Rojo, nothing otherwise.", "identity",
       "coordinator.au_adapter", item_type="str"),
+    # v0.181.299 (Rojo optional): one switch every part of Foundry reads
+    # (foundry_automation/studio_sync.py)
+    F("animaluprising.studio_sync", "enum", "rojo", "How committed code gets into Studio: "
+      "rojo (rojo serve + the Studio plugin sync the checkout), mcp_push (no Rojo: the gate "
+      "pushes the scripts committed at HEAD through the Studio MCP before each run, only "
+      "changed files), manual (no Rojo: the implementer copies the committed scripts into "
+      "Studio by hand; the Studio script tools are allowed for the implementer only). In "
+      "every mode the gate's pre-play check proves Studio holds HEAD. Studio slots keep "
+      "their own Rojo.", "identity", "coordinator.au_adapter",
+      enum=["rojo", "mcp_push", "manual"], since="0.181.299"),
     # v0.181.295: read by the AU adapter but missing here (TOML only)
     F("animaluprising.intermediate_outputs", "list", [], "Extra gate output files a sprint "
       "rewrites on every gate run (exact paths with {task}, no globs), beside the built-in "

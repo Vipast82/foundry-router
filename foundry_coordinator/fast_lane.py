@@ -288,7 +288,15 @@ class FastLane:
             cmd = [sys.executable, path]
         else:
             cmd = [sys.executable, "-m", gm]
-        return cmd + ["--repo", P.profile.workspace, "--run-id", run_id]
+        cmd = cmd + ["--repo", P.profile.workspace, "--run-id", run_id]
+        # v0.181.299 (Rojo optional): without Rojo the runner pushes HEAD into Studio itself
+        # before its verify (mcp_push) or checks the implementer's copy (manual); rojo mode
+        # adds nothing, so the command is unchanged
+        from foundry_automation.studio_sync import mode_of
+        sync = mode_of(P.profile)
+        if sync != "rojo":
+            cmd += ["--sync", sync]
+        return cmd
 
     def _command(self, P, tid: str, files: list[str], run_id: str) -> list[str]:
         return self._runner(P, run_id) + ["sprint", "--sprint", tid, "--files", ",".join(files)]
@@ -783,15 +791,26 @@ class FastLane:
                                      if str(c.get("result") or "").upper() not in ("PASS", "SKIP"))})
         rows = self._gate_rows(P, tid, run, v, head)
         if res == "ERROR":
+            # v0.181.299: the runner's own error goes along (a failed Studio push says why)
+            err = str(v.get("error") or "").strip()
             return self._error(P, t, head, generic + rows,
                                "the studio gate reported ERROR (tooling / not ready): "
-                               + "; ".join(failed_check_lines(v)[:4]))
+                               + "; ".join(failed_check_lines(v)[:4] + ([err[:400]] if err
+                                                                        else [])))
         if res != PASS and rojo_stale_only(v):
             # W1.8: Studio's loaded sources differ from HEAD while nothing else failed:
             # Rojo / the plugin is stale, not the code. Tooling: auto-heal restarts Rojo
-            # through the client and re-runs the gate; no red gate, no session prompt
+            # through the client and re-runs the gate; no red gate, no session prompt.
+            # v0.181.299: without Rojo the words name the push (auto-heal's repush: the
+            # re-run gate pushes again) or the implementer's copy (auto-heal restarts the
+            # session, which copies HEAD again), never a Rojo restart
+            from foundry_automation.studio_sync import mode_of
+            what = {"rojo": "Rojo stale",
+                    "mcp_push": "Studio push stale (studio_sync = mcp_push)",
+                    "manual": "Studio copy stale (studio_sync = manual: the implementer copies "
+                              "HEAD into Studio again)"}[mode_of(P.profile)]
             return self._error(P, t, head, generic + rows,
-                               "Rojo stale: Studio's loaded sources differ from HEAD "
+                               f"{what}: Studio's loaded sources differ from HEAD "
                                "(host.live_hash) while every other check passed: "
                                + "; ".join(failed_check_lines(v)[:3]))
         if res != PASS:

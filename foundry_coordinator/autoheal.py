@@ -72,6 +72,11 @@ INFRA_SIGNATURES = (
     ("rojo_connect", re.compile(r"Rojo\s*(?:→|->|>|-)\s*Connect|rojo[^.\n]{0,40}plugin[^.\n]{0,40}"
                                 r"(?:not connected|disconnected|reconnect)|owner click|"
                                 r"click[^.\n]{0,30}\bConnect\b", re.I)),
+    # v0.181.299 (Rojo optional): Studio is not HEAD in a project without Rojo (the push
+    # or the implementer's hand copy is behind); before rojo_stale, whose host.live_hash
+    # the same reports carry
+    ("sync_stale", re.compile(r"studio (?:push|copy) (?:is )?stale|studio_sync = "
+                              r"(?:mcp_push|manual)[^\n]{0,80}not HEAD", re.I)),
     ("rojo_stale", re.compile(r"host\.live_hash|rojo[^.\n]{0,40}stale|loaded source[^.\n]{0,40}"
                               r"differ|studio[^.\n]{0,40}(?:out of date|behind HEAD)", re.I)),
     ("rojo", re.compile(r"\brojo\b[^.\n]{0,80}(?:exited|down|not running|not syncing|"
@@ -281,6 +286,13 @@ def try_heal(c, P, t: dict, to: str, evidence: dict, cls: str, fields: dict) -> 
     if got is None:
         return None
     sig, action = got
+    # v0.181.299: with studio_sync = manual only the implementer puts code into Studio:
+    # re-running the gate would find the same stale copy, so the session restarts and copies
+    # HEAD again; never a Lead case or the owner. A stale copy is the session's omission,
+    # not infrastructure: the restart is bounded like any auto-heal and the session counts
+    recopy = sig in STALE_SIGS and _studio_sync(c, P) == "manual"
+    if recopy:
+        action = "restart"
     retries = int(auto_get(P, "auto_heal_retries") or 0)
     if retries <= 0:
         return None
@@ -325,6 +337,8 @@ def try_heal(c, P, t: dict, to: str, evidence: dict, cls: str, fields: dict) -> 
         counts[key] = n + 1
         blocker = (f"auto-heal {n + 1}/{retries} ({sig}): "
                    + ("re-running the gate/checks" if action == "verify"
+                      else "restarting the session to copy HEAD into Studio again "
+                           "(studio_sync = manual)" if recopy
                       else "restarting the session (no attempt charged)")
                    + f" in {delay} s; was: {reason}")[:1000]
     data.update(auto_heal_counts=counts, auto_heal={
@@ -341,7 +355,7 @@ def try_heal(c, P, t: dict, to: str, evidence: dict, cls: str, fields: dict) -> 
     c.store.release(pid, tid)
     out = c.store.transition(pid, tid, S.BLOCKED, ev, blocker=blocker, data=data,
                              next_action=blocker[:500], **extra)
-    if action == "restart":
+    if action == "restart" and not recopy:
         _mark_infra_session(c, P, cur, sig, key)
     # the stopped task (its blocker names what Studio is missing), not the pre-stop copy
     repairs = repair(c, P, c.store.task(pid, tid) or t, sig, action)  # W1.8
@@ -464,7 +478,22 @@ def stop_playtest(P, log: str = "") -> str:
 
 
 # stops a Studio reopen can fix (the plugin lost Rojo, Studio not connected)
-STUDIO_SYNC_SIGS = ("rojo_connect", "rojo", "rojo_stale", "studio", "studio_reload")
+STUDIO_SYNC_SIGS = ("rojo_connect", "rojo", "rojo_stale", "studio", "studio_reload",
+                    "sync_stale")
+# v0.181.299: Studio's code is not HEAD (a sync, not Studio itself, is behind)
+STALE_SIGS = ("rojo_connect", "rojo", "rojo_stale", "sync_stale")
+
+
+def _studio_sync(c, P) -> str:
+    """The project's [animaluprising] studio_sync; a slot-bound track keeps Rojo."""
+    from foundry_automation.studio_sync import mode_of
+    try:
+        from . import slots
+        if slots.slot_for(c, P) is not None:
+            return "rojo"
+    except Exception:                                            # noqa: BLE001
+        pass
+    return mode_of(getattr(P, "profile", None))
 REOPEN_JOB_MAX_S = 1500          # a client job older than this counts as failed
 
 
@@ -552,6 +581,35 @@ def repair(c, P, t: dict, sig: str, action: str) -> list[dict]:
                 if lock["playing"]:
                     why = stop_playtest(P)
                     add("stop_playtest", not why, why or "started")
+        sync = _studio_sync(c, P)
+        if sync != "rojo" and sig in STALE_SIGS:
+            # v0.181.299 (Rojo optional): nothing to restart. mcp_push: the retried gate pushes
+            # HEAD again (a hash diff: only what differs); manual: the restarted implementer
+            # session copies HEAD into Studio again. No Rojo restart, no reopen
+            if sync == "mcp_push":
+                add("repush", True, "studio_sync = mcp_push: the retried gate pushes the "
+                                    "scripts committed at HEAD into Studio before its verify "
+                                    "(no Rojo restart, no reopen)")
+            else:
+                add("recopy", True, "studio_sync = manual: the implementer session restarts "
+                                    "and copies HEAD into Studio again (no Rojo restart, no "
+                                    "reopen)")
+            c.store.event(P.id, t["task_id"], "auto_heal_repair", detail={
+                "signature": sig, "action": action, "repairs": out, "studio_sync": sync})
+            return out
+        if sync != "rojo" and sig == "studio":
+            # Studio itself is not connected: a reopen, never a Rojo restart; the gate's push
+            # (mcp_push) restores the code after the reopen reverts to the saved place
+            job, rwhy = request_studio_reopen(c, P, t)
+            if job:
+                out.append({"repair": "reopen_studio", "ok": True, "job": job,
+                            "detail": f"client job {job}: reopening the TEST place "
+                                      f"(studio_sync = {sync}, no Rojo)"})
+            else:
+                add("reopen_studio", False, f"not reopened: {rwhy}")
+            c.store.event(P.id, t["task_id"], "auto_heal_repair", detail={
+                "signature": sig, "action": action, "repairs": out, "studio_sync": sync})
+            return out
         if sig == "studio_reload":
             job, rwhy = request_studio_reopen(c, P, t)
             if job:

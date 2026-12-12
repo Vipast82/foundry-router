@@ -43,10 +43,22 @@ def checks(P) -> list[tuple[str, str, str]]:
     has_rojo = any("rojo" in n or "34872" in e for n, e in zip(names, eps))
     has_local = any(any(k in n for k in ("local", "model", "llama", "strata", "vllm"))
                     for n in names)
-    out.append((PASS if has_rojo else WARN, "drift: preflight rojo",
-                "Rojo is probed before a session" if has_rojo else
-                "[automation] preflight_endpoints has no Rojo entry (e.g. "
-                "\"rojo=http://127.0.0.1:34872/api/rojo\"): a Rojo outage costs a session"))
+    # v0.181.299: only a project that syncs Studio with Rojo needs the probe; one that does
+    # not (studio_sync mcp_push / manual) should not hold sessions on a Rojo it never runs
+    from foundry_automation.studio_sync import mode_of
+    sync = mode_of(raw)
+    if sync == "rojo":
+        out.append((PASS if has_rojo else WARN, "drift: preflight rojo",
+                    "Rojo is probed before a session" if has_rojo else
+                    "[automation] preflight_endpoints has no Rojo entry (e.g. "
+                    "\"rojo=http://127.0.0.1:34872/api/rojo\"): a Rojo outage costs a session"))
+    else:
+        out.append((WARN if has_rojo else PASS, "drift: preflight rojo",
+                    f"[animaluprising] studio_sync = {sync}: Rojo is not used, but "
+                    "[automation] preflight_endpoints still probes it, so a stopped Rojo "
+                    "holds every session; remove that entry" if has_rojo else
+                    f"[animaluprising] studio_sync = {sync}: Rojo is not used, no Rojo "
+                    "probe needed"))
     out.append((PASS if has_local else WARN, "drift: preflight local model",
                 "the local model server is probed before a session" if has_local else
                 "[automation] preflight_endpoints has no local-model entry (e.g. "

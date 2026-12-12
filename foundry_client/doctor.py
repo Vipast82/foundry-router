@@ -23,6 +23,78 @@ def _c(id_: str, label: str, status: str, detail: str) -> dict:
     return {"id": id_, "label": label, "status": status, "detail": detail}
 
 
+def _project_sync_modes(cfg: dict) -> dict:
+    """{project id: studio_sync} for every AnimalUprising-adapter project under
+    workspace.profiles: project.toml, with the coordinator's cached deployed revision
+    (<state_dir>/config/<id>.json, what the router's settings page saved) winning. Only
+    files on this PC are read; an unreadable file is skipped."""
+    import json
+    import tomllib
+    from pathlib import Path
+    from foundry_automation.studio_sync import mode_of
+    out: dict = {}
+    raw = str((cfg.get("workspace") or {}).get("profiles") or "").strip()
+    if not raw:                         # never the client's own working folder (Path(""))
+        return out
+    root = Path(expand(raw))
+    if not root.is_dir():
+        return out
+    state = Path(expand((cfg.get("client") or {}).get("state_dir") or ""))
+    for d in sorted(root.iterdir()):
+        f = d / "project.toml"
+        if not f.is_file():
+            continue
+        try:
+            raw = tomllib.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if "animaluprising" not in str((raw.get("adapter") or {}).get("module") or ""):
+            continue
+        pid = str(raw.get("id") or d.name)
+        table = dict(raw.get("animaluprising") or {})
+        try:
+            body = json.loads((state / "config" / f"{pid}.json").read_text(encoding="utf-8"))
+            doc = (body.get("doc") or {}) if isinstance(body, dict) else {}
+            dep = (doc.get("settings") or {}).get("animaluprising") or {}
+            if isinstance(dep, dict) and "studio_sync" in dep:
+                table["studio_sync"] = dep["studio_sync"]
+        except (OSError, ValueError, AttributeError):
+            pass
+        out[pid] = mode_of(table)
+    return out
+
+
+def _studio_sync_checks(cfg: dict, comps: dict) -> list:
+    """Warn (never fail) when the Rojo component disagrees with a project's studio_sync:
+    on for a project that does not use Rojo (a process nobody needs), or off for one that
+    does (every Studio gate stops as a stale sync)."""
+    try:
+        modes = _project_sync_modes(cfg)
+    except Exception as e:                                        # noqa: BLE001
+        return [_c("studio_sync", "Studio sync vs Rojo", "info",
+                   f"could not read the projects' studio_sync: {type(e).__name__}: {e}"[:300])]
+    if not modes:
+        return []
+    on = bool((comps.get("rojo") or {}).get("enabled"))
+    out = []
+    for pid, mode in sorted(modes.items()):
+        if mode == "rojo" and not on:
+            out.append(_c(f"studio_sync_{pid}", f"Studio sync ({pid})", "warn",
+                          f"{pid} syncs Studio with Rojo (studio_sync = rojo) but the Rojo "
+                          "component is off here: turn Rojo on, or set the project's "
+                          "studio_sync to mcp_push or manual on its settings page"))
+        elif mode != "rojo" and on:
+            out.append(_c(f"studio_sync_{pid}", f"Studio sync ({pid})", "warn",
+                          f"{pid} does not use Rojo (studio_sync = {mode}) but the Rojo "
+                          "component is on: harmless, but a Rojo plugin left connected in "
+                          "Studio would overwrite pushed code; turn Rojo off"))
+        else:
+            out.append(_c(f"studio_sync_{pid}", f"Studio sync ({pid})", "ok",
+                          f"studio_sync = {mode}; Rojo component "
+                          f"{'on' if on else 'off'} (agrees)"))
+    return out
+
+
 def run(mgr) -> dict:
     cfg, checks = mgr.cfg, []
     comps = cfg["components"]
@@ -97,6 +169,9 @@ def run(mgr) -> dict:
             checks.append(_c("rojo_plugin", "Rojo plugin session", "ok",
                              f"session {str(sid)[:8]}; the client cannot see whether Studio is "
                              f"connected (click Connect in the plugin after any Rojo restart)"))
+
+    # v0.181.299 (Rojo optional): the Rojo component against each game project's studio_sync
+    checks += _studio_sync_checks(cfg, comps)
 
     # Studio auto-reopen (studio.py)
     studio = getattr(mgr, "studio", None)

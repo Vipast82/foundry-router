@@ -445,11 +445,23 @@ class GenericAdapter(ReviewContractDefaults):
         from foundry_automation.role_rules import floor_rules, session_rules
         scope = self.edit_scope(spec, phase)
         role_rules = (getattr(self.p, "raw", None) or {}).get("role_rules")
+        # v0.181.299: [animaluprising] studio_sync = "manual" lets the implementer (only)
+        # copy committed code into Studio with the script tools; rojo (default) is unchanged
+        sync = self.studio_sync_for(spec, phase)
         if isinstance(role_rules, dict):
-            rules += session_rules(role, role_rules.get(role), self.p.workspace, scope=scope)
+            rules += session_rules(role, role_rules.get(role), self.p.workspace, scope=scope,
+                                   studio_sync=sync)
         else:
-            rules += floor_rules(role, self.p.workspace, scope)
+            rules += floor_rules(role, self.p.workspace, scope, studio_sync=sync)
         return rules
+
+    def studio_sync_for(self, spec: TaskSpec, phase: str) -> str:
+        """The studio_sync the permission rules of this session use (v0.181.299): the
+        project's mode only for the main implementer session (phase "implement"); every
+        other phase (closeout, repair, helper, lead, review) gets "rojo", the mode that
+        lifts nothing. Adapters with Studio slots or tracks narrow it further."""
+        from foundry_automation.studio_sync import mode_of
+        return mode_of(self.p) if phase == "implement" else "rojo"
 
     def grant_scope(self, spec: TaskSpec, path: str, reason: str) -> str:
         """revamp B10: add `path` to this task's scope in the task source (a JSON

@@ -51,7 +51,7 @@ INVALID_REVIEWS_BEFORE_BLOCK = 2
 TRACK_BRIEF = """
 ## Track sprint: no Studio here
 This sprint runs on the parallel track `{track}` (git worktree `{workspace}`), beside the
-main sprint, which owns Studio and Rojo. Do not run the Studio gate, a playtest or a boot
+main sprint, which owns {studio}. Do not run the Studio gate, a playtest or a boot
 check, and do not take or wait for studio.lock: the coordinator runs the Studio gate on the
 merge result in the main checkout when this track merges. Finish the code, the
 Studio-free checks (Lune, the sprint's unit checks, and done_check with
@@ -1045,8 +1045,10 @@ class Coordinator:
         prompt += lc_extra
         if self.tracks.is_track(P) and not getattr(P.adapter, "TRACK_AWARE", False):
             # an adapter whose prompts are track-aware (AU) states this itself, at the top
+            from foundry_automation.studio_sync import owner_words
             prompt += TRACK_BRIEF.format(track=self.tracks.track_name(P),
-                                         workspace=P.profile.workspace)
+                                         workspace=P.profile.workspace,
+                                         studio=owner_words(P.profile))
         prompt += self._images_brief(P, spec)
         prompt += self._models3d_brief(P, spec)
         if inter:

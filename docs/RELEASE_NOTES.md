@@ -1,3 +1,92 @@
+## v0.181.299 - Rojo optional
+
+AnimalUprising can now run without Rojo. A new project setting, [animaluprising] studio_sync
+(project settings page, Identity group), says how the code committed at HEAD gets into the
+workstation's Studio:
+
+- rojo (default): rojo serve and the Studio plugin, as before. Two changes reach rojo mode
+  too: the pre-play verify now resolves init.server.luau / init.client.luau scripts to their
+  folder and file names without their .txt/.json/.rbxm suffix, as Rojo names them, which
+  fixes false "missing" mismatches; and the explanation text of the six Studio script tools'
+  hard deny changed (the permissions are the same).
+- mcp_push: no Rojo. The gate runner pushes the scripts committed at HEAD into Studio itself
+  through the official Studio MCP before each Studio step: the mounts come from
+  default.project.json at HEAD, one hash scan of Studio finds what is missing or different,
+  only those files are written (Edit DM execute_luau in chunks of at most 50 files, each chunk
+  fetched with one request from the runner's local repo bridge, a JSON bundle built only from
+  those committed files: a first push of the AU place is about 40 HttpService requests), and
+  everything it writes is tagged FoundrySync=<head12>. Untagged instances that already equal
+  HEAD (what Rojo left) are adopted: tagged, so a later deletion at HEAD removes them. Tagged
+  instances whose file is gone at HEAD are removed; an untagged instance is never deleted or
+  replaced by a push. Untagged scripts HEAD no longer maps are listed by name (push result,
+  an advisory gate check, doctor), and an untagged instance of the wrong class stops the push
+  with its name; `push --adopt-clean`, run once by hand, deletes both kinds (scripts with no
+  children only). Packages/ServerPackages (wally,
+  never committed) come from the working tree, read-only, each package's own project file
+  deciding what is synced; a link or junction out of the checkout is never followed. Classes follow Rojo (.server = Script, .client = LocalScript, other
+  Lua = ModuleScript, init.* = the folder, .txt = StringValue). Models (.rbxm/.rbxmx) and
+  .json/.csv/.toml files are not pushed and are listed; a model file under test stops the
+  gate. The existing pre-play verify is the proof; a push failure is a tooling stop, never a
+  pass. save_place is never called. By hand: `studio_gate --repo <AU> push [--dry-run]
+  [--adopt-clean]`. The runner takes the mode only from --sync (no environment fallback), so a
+  rojo project never pushes.
+- manual: no Rojo, no push. The implementer copies the committed file content into the
+  mapped DataModel paths with the community script tools, and the pre-play verify proves the
+  copy. Only in this mode, and only for the implementer, the Studio script-write tools
+  (multi_edit, set_script_source, edit/insert/delete_script_lines,
+  find_and_replace_in_scripts) are no longer a hard deny; they get the implementer's Studio
+  write rule, and only in the main checkout's implement sessions on this PC's Studio: closeout,
+  track and slot sessions, reviewers and the lead keep the deny. An explicit deny of one of
+  these tools in the implementer's role rules (deny_tools or an extra rule) still wins. The
+  rest of the never-list (uploads, imports, publishing, Open Cloud, monetization) stays denied
+  in every mode.
+
+Studio slots keep their own Rojo whatever the setting says.
+
+What follows the mode
+- Readiness: Studio work needs the rojo service, the AU adapter's default infra check is
+  rojo, and studio_gate doctor shows doctor.rojo only in rojo mode (an explicit infra_checks
+  list still wins). doctor shows doctor.push (a read-only dry run) in mcp_push and the mode
+  in manual. Coordinator doctor warns when preflight_endpoints still probes Rojo in a project
+  that does not use it. The Foundry Client doctor warns (never fails) when its Rojo component
+  disagrees with a project's studio_sync. The Studio live-sync readiness check never blocks a
+  session start outside rojo mode (Studio becomes HEAD only after the session there).
+- Where the push runs: the scripted gate pipeline (before PRE-PLAY verify; no Rojo sync
+  wait), the fast lane runner and baseline, the bots block, and the sprint, stories,
+  baseline and regression modes.
+- Repairs: a merge whose new files are missing in Studio retries without a Rojo restart or
+  reopen (mcp_push pushes the new mounts on the retry). Auto-heal answers a stale Studio with
+  repush in mcp_push, and in manual mode restarts the implementer session to copy HEAD again
+  instead of re-running the gate or opening a Lead case (that session counts; the restarts are
+  bounded by the auto-heal retries). A Studio that is gone is still
+  reopened, never a Rojo restart. Stale-Studio messages name the push or the copy instead of
+  Rojo, with their own auto-heal signature (sync_stale).
+- The mode is read from the live profile everywhere, the AU adapter included, so a deploy
+  from the settings page takes effect without a coordinator restart.
+- Prompts: mcp_push and manual sessions get a short rule (commit first; or copy HEAD into the
+  mapped path, never edit in Studio first, then ask for STUDIO_GATE). Track and fast-lane text
+  says the main sprint owns "Studio" instead of "Studio and Rojo" outside rojo mode.
+- docs/STUDIO_GATE.md has a "Studio sync modes" section, including the execute_luau note: the
+  script-tool deny keeps sessions on the git path but execute_luau can still set Source; the
+  gate's verify is the proof in every mode.
+
+What changes for the owner
+- Nothing unless you change studio_sync. To leave Rojo: set mcp_push (or manual), deploy,
+  remove rojo=... from [automation] preflight_endpoints, turn the Rojo component off in the
+  Foundry Client and disconnect the Rojo plugin in Studio (a connected plugin would write the
+  checkout over pushed code). HTTP Requests must stay allowed in the TEST place.
+
+Not done
+- mcp_push does not write models or non-script files; manual mode does not copy anything
+  itself. In manual mode a track merge that brings new script files fails its Studio batch as
+  tooling until they are copied; mcp_push is the mode for tracks.
+- Not tried against a live Studio: the push was tested with a fake Studio and the real git and
+  bridge code only. A first mcp_push run should start with `push --dry-run` and doctor.
+- No owner-facing toggle in the Foundry Client; the Rojo component stays a client setting.
+
+Tests: tests/coordinator/test_studio_sync_v299.py (36), plus the targeted existing files.
+Gate: tests/ without coordinator 4786 passed, tests/coordinator 1228 + 1379 passed.
+
 ## v0.181.298 - agent servers and Studio MCP safety
 
 OpenCode and Kilo

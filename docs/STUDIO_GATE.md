@@ -19,7 +19,8 @@ coordinator runs it as the verify step of a fast-lane task
    Lune specs and the Lune negative control. Tier `C` also requires no
    `src/`/`tests/` change since the previous commit.
 2. **Live hash check:** `GateRunner.verifyLive` in Edit mode confirms Studio
-   runs the committed files (Rojo synced).
+   runs the committed files (synced by Rojo, pushed by the runner, or copied by
+   hand: see "Studio sync modes" below).
 3. **Stories in Edit mode:** for each story in the sprint's gate file and each
    of the five sizes, switch the device simulator to the `AU_*` device, mount
    the story with `StoryHarness`, run `UiLayoutCheck` on the mounted tree,
@@ -122,14 +123,116 @@ JSON argv list (tests, unusual installs).
 - `tests/lib/StoryHarness.lua`, `tests/lib/FocusWalk.lua` and the existing
   `tests/lib/UiLayoutCheck.lua` at `ReplicatedStorage.TestLib`;
 - `GateRunner` and `RegressionIndex` in `ServerScriptService`;
-- one `rojo serve` on the `servePort` in `default.project.json` (default
-  34872), with the Studio plugin connected;
+- with `studio_sync = "rojo"` (the default): one `rojo serve` on the
+  `servePort` in `default.project.json` (default 34872), with the Studio plugin
+  connected. Without Rojo see "Studio sync modes" below;
 - Lune on PATH (`rokit install` in the AU repo).
 
 **Captures and display scaling.** The community capture returns the PNG at
 exactly the simulated device size, also at 125 % Windows scaling (measured
 2026-10-20), so no scaling change is needed. The verdict records the real
 capture size and fails a mismatch.
+
+## Studio sync modes
+
+`[animaluprising] studio_sync` (project settings page, Identity group; default
+`rojo`) says how the code committed at HEAD gets into the workstation's Studio.
+Studio slots (containerised Studio) always keep their own Rojo, whatever it says.
+
+| Mode | How HEAD gets into Studio | What proves it |
+|---|---|---|
+| `rojo` (default) | `rojo serve` + the Studio plugin sync the checkout, as before. | The pre-play verify (`GateRunner.verifyLive` + the Rojo-mount hash read). |
+| `mcp_push` | The runner pushes it before every Studio step (below). No Rojo. | The same pre-play verify, unchanged. A push failure stops the gate as tooling. |
+| `manual` | The implementer copies the committed file content into the mapped DataModel paths with the community script tools (`set_script_source`, `edit_script_lines` with `expected_revision` + `operation_id`). No Rojo, no push. | The same pre-play verify: a wrong or missing copy is a tooling stop ("Studio copy is stale"), never a pass. |
+
+**`mcp_push`, step by step** (`studio_gate.sync_head`; also by hand:
+`py -m foundry_coordinator.projects.animaluprising.studio_gate --repo <AU> push
+[--dry-run] [--adopt-clean]`). The runner's mode comes only from `--sync` (the
+coordinator passes it outside rojo mode); without it the runner is in rojo mode,
+whatever the environment says. `push` itself always pushes:
+
+1. The mounts come from `default.project.json` at HEAD, the files from
+   `git ls-tree -r HEAD` under the mounted paths. `Packages/` and
+   `ServerPackages/` (wally-installed, never committed) are read from the
+   working tree, read-only; each wally package folder is a nested Rojo project
+   and its own `default.project.json` decides what is synced, as in Rojo. A
+   mounted wally folder that is not installed stops the push (nothing deleted).
+2. Classes as Rojo makes them: `*.server.lua(u)` Script, `*.client.lua(u)`
+   LocalScript, other `.lua(u)` ModuleScript, `init.*` makes the folder itself
+   the script, `.txt` a StringValue. `.json`, `.csv`, `.toml`, `.model.json` and
+   models (`.rbxm`/`.rbxmx`) are **not pushed**; the result lists them. A model
+   file that is under test stops the gate (import it by hand or use `rojo` for
+   that sprint).
+3. One fnv1a32 hash scan of Studio (the gate's `LIVE_HASH` hash, in chunks of
+   250 paths) finds what is missing or different; only those are written.
+4. **Adopt.** An untagged instance at a mapped path that already equals HEAD
+   (same class, same hash; what Rojo left behind) gets the `FoundrySync` tag, so
+   a later deletion at HEAD removes it like anything the push wrote.
+5. The runner's repo bridge (127.0.0.1:34873, the port Studio's Assistant HTTP
+   allow list already permits) serves exactly those files' committed bytes.
+   Each Edit-DM `execute_luau` chunk (at most 50 files and 512 KB of source)
+   fetches its files with **one** `HttpService:GetAsync` (`/b/<id>`, a JSON map
+   of path to source, built only from the handed files; a non-UTF-8 file is
+   fetched alone from `/f/`), so a first push of the whole AU place (~1700
+   files) is about 40 requests, far under HttpService's ~500 a minute. The
+   chunk creates missing Folders, writes with
+   `ScriptEditorService:UpdateSourceAsync` (`.Source` as a fallback) and tags
+   every written instance `FoundrySync=<head12>`. The written files are hashed
+   again; any still different is a tooling stop.
+6. Tagged instances whose file is gone at HEAD are deleted (deepest first; one
+   that still holds children is kept and listed). **An untagged instance is
+   never deleted or replaced** by a normal push:
+   - an untagged script under a mounted folder that HEAD does not map (a file
+     deleted after leaving Rojo, never adopted) is listed by name as
+     UNTRACKED: in the push result, as the advisory check
+     `host.studio_untracked`, and in `doctor` (`doctor.push_untracked`). It still
+     runs in Studio until removed;
+   - an untagged instance of the wrong class for HEAD (a `Foo.server.lua`
+     renamed to `Foo.lua`) stops the push with its name (WRONG CLASS), and
+     `doctor.push` fails.
+7. The existing pre-play verify runs unchanged and is the proof.
+
+**One-time cleanup after leaving Rojo: `push --adopt-clean`.** Run it by hand
+once (not a dry run): besides the normal push it deletes the untagged scripts
+under the mounted folders that HEAD no longer maps and the untagged scripts of
+the wrong class, **only scripts with no children**, and prints each one
+(`CLEANED ...`; one it would not touch is `NOT CLEANED ...`). Nothing a model
+file or other non-pushed file made is ever counted. The gate never runs it.
+
+`save_place` is never called. A Studio restart reverts to the saved place; the
+next push is a hash diff, so it writes only what the saved place lacks. HTTP
+Requests must be allowed in the TEST place (`doctor.http_enabled`).
+
+**Where the push runs:** the scripted gate's pipeline (`studio_calls`, before
+PRE-PLAY verify; the Rojo sync wait is skipped), the fast lane's runner and
+baseline (`--sync` on the runner), the bots block, and the merge gate. Auto-heal
+answers a stale Studio with `repush` (the retried gate pushes again) instead of
+a Rojo restart and reopen; a merge that adds mounts retries without a Rojo
+restart. In `manual` mode a stale copy restarts the implementer session (free)
+to copy HEAD again; it never goes to the owner.
+
+**Readiness per mode:** `rojo` is a needed service for Studio work, an infra
+check before sessions and a `doctor.rojo` row only in `rojo` mode (an explicit
+`infra_checks` list still wins). `doctor` shows `doctor.push` (a read-only dry
+run: how many mapped files differ) in `mcp_push` mode and the mode itself in
+`manual` mode. `foundry-coordinator doctor` warns when `preflight_endpoints`
+still probes Rojo in a project that does not use it. The Foundry Client doctor
+warns when its Rojo component disagrees with a project's `studio_sync`.
+
+**Switching:** change `studio_sync` on the project settings page and deploy.
+To leave Rojo: set `mcp_push` (or `manual`), remove `rojo=...` from
+`[automation] preflight_endpoints`, turn the Rojo component off in the Foundry
+Client and disconnect the Rojo plugin in Studio (a connected plugin would write
+the checkout over pushed code). To go back: set `rojo`, start Rojo, connect the
+plugin; Rojo takes the mounted folders over as usual (instances the push made
+carry a `FoundrySync` attribute, which nothing in rojo mode reads).
+
+**The `execute_luau` loophole.** Sessions are told never to set `Source` through
+`execute_luau`, but the tool can: the gate itself writes Source that way (its
+bridge suites, and the `mcp_push` push). The hard deny on the script tools
+(lifted only for the implementer in `manual` mode) therefore keeps honest
+sessions on the git path; it is not a technical barrier. The proof that Studio
+holds HEAD is the gate's pre-play verify, in every mode.
 
 ## Commands
 
@@ -520,10 +623,12 @@ READY`, or a `GATE <ID> STARTED|RUNNING|NONE|ERROR|BUSY ...` line.
 | `doctor.datamodel` | `execute_luau (Edit) failed` | Check the Studio output window; usually a plugin or permission dialog. `doctor` writes no raw log. |
 | `doctor.show_dev_gui` | `False` | Set `StarterGui.ShowDevelopmentGui = true`. |
 | `doctor.http_enabled` | `False` | Game Settings → Security → Allow HTTP Requests. |
-| `doctor.story_harness` | `False` | Commit `tests/lib/StoryHarness.lua` and let Rojo sync it to `ReplicatedStorage.TestLib`. |
-| `doctor.gate_runner` | `GateRunner=False` or `RegressionIndex=False` | Rojo sync `ServerScriptService.GateRunner` / `RegressionIndex`. |
+| `doctor.story_harness` | `False` | Commit `tests/lib/StoryHarness.lua` and let Rojo sync it (or push / copy it: Studio sync modes) to `ReplicatedStorage.TestLib`. |
+| `doctor.gate_runner` | `GateRunner=False` or `RegressionIndex=False` | Rojo sync (or push / copy) `ServerScriptService.GateRunner` / `RegressionIndex`. |
 | `doctor.devices` | `missing AU_...` | Create the device in the Device Emulator (Name, Width, Height, PixelDensity 96). Normally `doctor` creates it. |
-| `doctor.rojo` | `port 34872: ...` | Start the one `rojo serve` on that port (AU `docs/ENVIRONMENT.md`) and connect the plugin. |
+| `doctor.rojo` | `port 34872: ...` | Start the one `rojo serve` on that port (AU `docs/ENVIRONMENT.md`) and connect the plugin. Only in `rojo` mode. |
+| `doctor.push` | `N mapped file(s), M differed ...` | `mcp_push` mode only, read-only. Differences are normal: the next gate (or `push`) writes them. FAIL names what the push cannot read (project file, an uninstalled `Packages/`). |
+| `doctor.sync` | `studio_sync = manual ...` | `manual` mode only: informational. |
 | `doctor.lune` | `not on PATH` | `rokit install` in the AU repo. |
 
 During a run:

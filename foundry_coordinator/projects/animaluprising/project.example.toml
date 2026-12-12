@@ -40,8 +40,15 @@ require_rule_amendment = true
 #   cache in <state_dir>/cache/lune/. false = always run.
 # lune_workers = 6                           # OPTIONAL: AU_LUNE_WORKERS for run.luau's
 #   parallel mode (suite gets n-1, negative control 1 when both run); unset = runner default
+# How committed code gets into Studio (v0.181.299, docs/STUDIO_GATE.md "Studio sync
+# modes"): "rojo" = rojo serve + the Studio plugin (default); "mcp_push" = no Rojo, the gate
+# pushes the scripts committed at HEAD through the Studio MCP before each run; "manual" =
+# no Rojo, the implementer copies committed scripts into Studio by hand. Studio slots keep
+# their own Rojo. Outside rojo mode also drop "rojo" from preflight_endpoints below.
+studio_sync = "rojo"
 # Live checks before a session (W1.8, infra.preflight): "rojo" = Rojo's HTTP API on the
-# project's servePort; "studio" = the live Studio probe when one is configured.
+# project's servePort; "studio" = the live Studio probe when one is configured. Unset =
+# follows studio_sync (["rojo"] with Rojo, [] otherwise).
 infra_checks = ["rojo"]
 # runtime_fingerprint = "fnv1a32-blob"       # OPTIONAL (v0.122): runtime-vs-revision
 #   checks; enable only after confirming GateRunner's per-file hashes equal the
