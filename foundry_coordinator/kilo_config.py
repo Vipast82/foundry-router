@@ -379,8 +379,9 @@ def track_rules(role_rules: Optional[dict], needs: list,
     return out
 
 
-# 2026-11-07 token savings: the official Studio MCP server's 36 tool definitions are
-# about 20.8k tokens resent on every turn, and VR asset sessions called it once in 90
+# 2026-11-07 token savings: the official Studio MCP server's tool definitions (36 tools,
+# about 20.8k tokens then; 41 tools on Studio build version-7f4fdf0456f844a4, 2026-12-12, not
+# re-measured) are resent on every turn, and VR asset sessions called it once in 90
 # minutes. With [automation] studio_official_mcp_on_demand a track gets it only when
 # one of its sprint plans names the server or one of its own tools.
 # The two Studio servers do different jobs (Victor 2026-11-07): the official one generates
@@ -390,15 +391,24 @@ def track_rules(role_rules: Optional[dict], needs: list,
 # logs, screenshots, the device simulator, profilers and rbxm import/export. Every tool only
 # the official server has counts (its tools/list minus the community one's), except words a
 # plan uses for other things (skill, subagent, multi_edit is also a Kilo tool).
+# v0.181.298: refreshed from the local build's 41 tools (list_skills is gone; list_roblox_skills,
+# get_roblox_skill, list_plugin_actions, open_plugin, save_place, submit_feedback and
+# video_capture are new) plus open_place / list_place / close_place, which the current docs
+# (create.roblox.com/docs/studio/mcp) list for other builds. execute_luau and insert_asset are
+# on both servers, so they do not count.
 OFFICIAL_STUDIO_MCP = "Roblox_Studio"
 OFFICIAL_ONLY_TOOLS = (
     "auto_setup_avatar", "character_navigation", "create_skill", "edit_skill",
     "generate_animation", "generate_avatar", "generate_material", "generate_mesh",
     "generate_procedural_model", "generate_scene", "generate_texture", "get_console_output",
-    "get_studio_state", "http_get", "inspect_instance", "list_roblox_studios", "list_skills",
-    "open_cloud_invoke", "screen_capture", "script_grep", "script_read", "script_search",
-    "search_asset", "search_game_tree", "segment_mesh", "start_stop_play", "store_image",
-    "upload_image", "user_keyboard_input", "user_mouse_input", "wait_job_finished")
+    "get_roblox_skill", "get_studio_state", "http_get", "inspect_instance",
+    "list_plugin_actions", "list_roblox_skills", "list_roblox_studios", "open_cloud_invoke",
+    "open_plugin", "save_place", "screen_capture", "script_grep", "script_read",
+    "script_search", "search_asset", "search_game_tree", "segment_mesh", "start_stop_play",
+    "store_image", "submit_feedback", "upload_image", "user_keyboard_input", "user_mouse_input",
+    "video_capture", "wait_job_finished",
+    # listed by the current docs page, not in the 2026-12-12 local build
+    "open_place", "list_place", "close_place")
 OFFICIAL_STUDIO_RE = re.compile(
     r"\bRoblox_Studio\b|\bofficial (?:Roblox )?(?:Studio )?MCP\b|\b(?:"
     + "|".join(OFFICIAL_ONLY_TOOLS) + r")\b", re.I)

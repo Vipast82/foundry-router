@@ -12,7 +12,7 @@ reason.
 | Open WebUI | 0.13.5 | Ollama connection or OpenAI connection (incl. `responses`); native MCP (streamable HTTP) |
 | AnythingLLM | 1.20.0 | Ollama provider or Generic OpenAI; @agent mode (buffered); MCP client |
 | OpenCode | 2.4.5 and 1.19.6 | OpenAI-compatible `/v1` (chat completions or Responses); MCP |
-| Kilo | CLI 7.8.40 (7.8.27 installed) | OpenAI-compatible `/v1` through kilo.jsonc; MCP |
+| Kilo | CLI 7.8.40 (7.8.32 installed and pinned) | OpenAI-compatible `/v1` through kilo.jsonc; MCP |
 | Cline | 4.1.28 | Ollama `/api/chat` or OpenAI-compatible; MCP (streamable HTTP) |
 | Ollama API | 0.40.x | the shape Foundry imitates |
 | MCP | 2025-11-25 (SDK 1.30) | client side to Media_Gen and others; server side for Foundry-MCP |

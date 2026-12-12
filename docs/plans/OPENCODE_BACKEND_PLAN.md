@@ -21,7 +21,7 @@ command, and `opencode upgrade --major` removes V1.
 | Auth | Basic, `OPENCODE_SERVER_PASSWORD`, user `opencode` | always on, `OPENCODE_PASSWORD` (or the old name), user `opencode` |
 | Docs | removed from opencode.ai; the reference is the OpenAPI at tag v1.19.6 | opencode.ai/docs |
 
-Kilo is an opencode fork that is still on the V1 API (Kilo 7.8.27 is installed here). If Kilo
+Kilo is an opencode fork that is still on the V1 API (Kilo 7.8.32 is installed and pinned here; it was 7.8.27 when this plan was written). If Kilo
 later rebases onto V2, the same V2 code will serve it. That is the main reason to build the
 interface around **API dialects** and not around product names.
 

@@ -39,6 +39,11 @@ def run(mgr) -> dict:
         else:
             checks.append(_c(f"{name}_bin", f"{label} program", "fail" if want else "info",
                              spec.problem or f"{name} was not found"))
+        if name == "kilo" and exe:
+            checks.append(_tested_check("kilo", ver))
+
+    # v0.181.298: the OpenCode server program and its version against the tested one
+    checks += _opencode_checks(mgr, comps)
 
     # ports
     ports = [("api", "Settings page port", cfg["client"]["api_port"], None)]
@@ -122,6 +127,44 @@ def run(mgr) -> dict:
         checks.append(_c("router", "Foundry router", "fail", f"{link['url']}: {link['error']}"))
 
     return {"checks": checks, "ok": not any(c["status"] == "fail" for c in checks)}
+
+
+def _tested_check(product: str, version: str) -> dict:
+    """A doctor row for TESTED_VERSIONS (warn when older / newer / unknown, never fail)."""
+    from foundry_automation.agent_backends import tested_version_check
+    st, name, detail = tested_version_check(product, version)
+    return _c(name.replace(" ", "_").replace("-", "_"), f"{name} (tested)",
+              "ok" if st == "PASS" else "warn", detail)
+
+
+def _opencode_checks(mgr, comps: dict) -> list:
+    """OpenCode, when its component is on: program, tested version, and the port clash with
+    a Kilo daemon / console (--port 0 scans 4097-4116)."""
+    from foundry_automation.agent_backends import KILO_DAEMON_SCAN
+    o = comps.get("opencode") or {}
+    if not o.get("enabled"):
+        return []
+    out = []
+    proc = (getattr(mgr, "procs", None) or {}).get("opencode")
+    spec = getattr(proc, "spec", None)
+    exe = spec.argv[0] if spec is not None and spec.argv and spec.argv[0] else ""
+    if exe:
+        ver = _version(exe)
+        out.append(_c("opencode_bin", "OpenCode program", "ok",
+                      f"{exe}" + (f" ({ver})" if ver else "")))
+        out.append(_tested_check("opencode", ver))
+    else:
+        out.append(_c("opencode_bin", "OpenCode program", "fail",
+                      (getattr(spec, "problem", "") or "opencode was not found")))
+    port = o.get("port") or 4097
+    if isinstance(port, int) and port in KILO_DAEMON_SCAN:
+        out.append(_c("opencode_port_range", "OpenCode port and Kilo daemons", "info",
+                      f"{port} is inside 4097-4116, the ports a Kilo daemon / Kilo console "
+                      f"started with --port 0 scans: one started before the OpenCode server "
+                      f"takes the port (the health check then names the Kilo server). A port "
+                      f"outside that range avoids it (and the project's [automation] "
+                      f"opencode_port must match)"))
+    return out
 
 
 def autostart_check() -> dict:

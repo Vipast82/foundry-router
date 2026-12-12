@@ -199,6 +199,27 @@ def _lock_busy(game_dir: str) -> str:
     return ""
 
 
+def kilo_port(comps: dict) -> int:
+    """v0.181.298: the Kilo server's port, never the OpenCode server's while that one is on
+    (config validation refuses the same port; this keeps a start from taking it anyway:
+    0 / unset is 4096, and a clash moves Kilo to 4096, or 4095 when OpenCode has 4096)."""
+    from foundry_automation.agent_backends import KILO, OPENCODE
+    k = comps.get("kilo") or {}
+    o = comps.get("opencode") or {}
+    try:
+        port = int(k.get("port") or KILO.default_port)
+    except (TypeError, ValueError):
+        port = KILO.default_port
+    if o.get("enabled"):
+        try:
+            oport = int(o.get("port") or OPENCODE.default_port)
+        except (TypeError, ValueError):
+            oport = OPENCODE.default_port
+        if port == oport:
+            port = KILO.default_port if KILO.default_port != oport else KILO.default_port - 1
+    return port
+
+
 def build(cfg: dict) -> dict[str, Spec]:
     cl, ws, comps = cfg["client"], cfg["workspace"], cfg["components"]
     state = expand(cl["state_dir"])
@@ -208,7 +229,7 @@ def build(cfg: dict) -> dict[str, Spec]:
     k = comps["kilo"]
     kilo = find_binary(k.get("path", ""), ["kilo", "kilo.cmd"],
                        ["~/AppData/Roaming/npm/kilo.cmd", "~/.npm-global/bin/kilo"])
-    port = int(k.get("port") or 4096)
+    port = kilo_port(comps)
     out["kilo"] = Spec("kilo", "Kilo server",
                        [kilo, "serve", "--hostname", str(k.get("hostname") or "127.0.0.1"), "--port", str(port),
                         *k["args"]],
@@ -434,15 +455,38 @@ def opencode_health(port: int) -> tuple:
     if code == 200:
         return True, f"port {port}, OpenCode {(body or {}).get('version') or '2.x'}"
     if code in (401, 403):
+        kilo = _kilo_on_port(port)
+        if kilo:
+            return False, kilo
         return False, f"port {port} is open but rejects the OpenCode server password (HTTP {code})"
     code1, body1, err1 = get_json(f"http://127.0.0.1:{port}/global/health", auth, 3)
     if code1 == 200:
         return True, f"port {port}, OpenCode {(body1 or {}).get('version') or '1.x'}"
     if code1 in (401, 403):
+        kilo = _kilo_on_port(port)
+        if kilo:
+            return False, kilo
         return False, f"port {port} is open but rejects the OpenCode server password (HTTP {code1})"
     if code == 0 and code1 == 0:
         return False, f"port {port} is open but OpenCode does not answer ({err or err1})"
     return False, f"port {port} is open but /api/info returned HTTP {code} and /global/health "                   f"HTTP {code1}"
+
+
+def _kilo_on_port(port: int) -> str:
+    """v0.181.298: '' unless a Kilo server answers on `port` (with Kilo's password, user
+    kilo); then why the OpenCode server cannot have it. `kilo daemon` / `kilo console` with
+    --port 0 take the first free port of 4097-4116, and 4097 is OpenCode's default."""
+    try:
+        auth = basic_auth(kilo_password(), username="kilo")
+    except Exception:                                            # noqa: BLE001
+        return ""
+    code, body, _ = get_json(f"http://127.0.0.1:{port}/global/health", auth, 3)
+    if code != 200:
+        return ""
+    ver = (body or {}).get("version") if isinstance(body, dict) else ""
+    return (f"port {port} is taken by a Kilo server{f' {ver}' if ver else ''}, not OpenCode "
+            f"(a Kilo daemon, Kilo console or the VS Code extension started with --port 0 scans "
+            f"4097-4116): stop it, or give the OpenCode server another port in Settings")
 
 
 def kilo_health(port: int) -> tuple:

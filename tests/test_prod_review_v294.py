@@ -483,7 +483,8 @@ def test_cr4_repeated_adapter_error_blocks_and_releases():
 def test_td1_kilo_mcp_studio_reads_a_bom_and_keeps_strings(tmp_path):
     from foundry_coordinator.projects.animaluprising.adapter import _kilo_mcp_studio
     p = tmp_path / "kilo.jsonc"
+    # v0.181.298: both Studio servers are required (official + robloxstudio-mcp)
     p.write_text('\ufeff{ // PowerShell 5.1 writes a BOM\n "mcp": {"roblox-studio": '
-                 '{"command": ["x,}"], },},}', encoding="utf-8")
+                 '{"command": ["x,}"], }, "robloxstudio-mcp": {},},}', encoding="utf-8")
     ok, detail = _kilo_mcp_studio(str(p))
-    assert ok and detail == "configured: roblox-studio"
+    assert ok and detail == "configured: roblox-studio, robloxstudio-mcp"

@@ -37,6 +37,21 @@ def load_adapter(profile, state_dir: str) -> GenericAdapter:
     return klass(profile, state_dir)
 
 
+def opencode_url(profile) -> str:
+    """v0.181.298: the OpenCode server URL when a client table names none: 127.0.0.1 and
+    [automation] opencode_port (0 or out of range = OpenCode's default 4097)."""
+    from foundry_automation.agent_backends import OPENCODE
+    port = OPENCODE.default_port
+    try:
+        from ..automation import get as auto_get
+        v = int(auto_get(profile, "opencode_port") or 0)
+        if 1 <= v <= 65535:
+            port = v
+    except Exception:                                            # noqa: BLE001
+        pass
+    return f"http://127.0.0.1:{port}"
+
+
 def build_one(profile, c: dict):
     """One client from a [client] or [clients.<name>] table."""
     kind = c.get("kind", "kilo")
@@ -46,7 +61,7 @@ def build_one(profile, c: dict):
                           provider=c.get("provider") or "foundry")
     if kind == "opencode":
         from .opencode import OpenCodeClient
-        return OpenCodeClient(c.get("url") or "http://127.0.0.1:4097",
+        return OpenCodeClient(c.get("url") or opencode_url(profile),
                               password=profile.secret(c, "password"),
                               provider=c.get("provider") or "foundry",
                               api=c.get("api") or "auto")

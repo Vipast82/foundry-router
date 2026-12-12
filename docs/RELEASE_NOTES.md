@@ -1,3 +1,54 @@
+## v0.181.298 - agent servers and Studio MCP safety
+
+OpenCode and Kilo
+- The workspace folder goes to OpenCode both as the x-opencode-directory header and as the
+  location[directory] query parameter, which is what OpenCode 2.5's API documents
+  (POST /api/location/reload keeps the header only: it takes no parameters).
+- Generated opencode.jsonc turns OpenCode's automations off ("automations": false), written
+  only for OpenCode 2.4.0 or later (or an unknown version), since older versions refuse the
+  key. Preflight warns on 2.4+ without it. An existing opencode.jsonc is never overwritten:
+  add the key by hand after moving to 2.4+.
+- OpenCode 2.x built-in tools no coordinator session should use are denied first in every
+  2.x session: generate_image, generate_video, artifact_publish, automation*, browser. A role
+  that needs one can allow it with an extra rule (the last matching rule wins).
+- Tested versions: Kilo 7.8.32, OpenCode 2.3.2 and robloxstudio-mcp 3.4.2 are the versions
+  Foundry is tested with; preflight, coordinator doctor and the Foundry Client doctor show a
+  warning (never a failure) when the installed one differs.
+- OpenCode questions read the field label from title or label (2.5 renamed it).
+- [automation] opencode_port (default 4097, unchanged) is a setting on the project settings
+  page; Kilo never starts on the OpenCode port when OpenCode is on, and the OpenCode health
+  check says when a Kilo server holds that port instead of reporting a wrong password.
+- Docs now say Kilo 7.8.32 installed.
+
+Roblox Studio MCP
+- The official server's open_cloud_invoke (Open Cloud calls as the creator: place versions,
+  developer products, settings, uploads) and its subagent (Roblox's own agent, with its own
+  edit and playtest tools) are hard denies for every session; open_cloud_invoke also counts
+  as a write tool.
+- The Studio write-tool patterns now cover runtime eval, playtests, manage_*, simulated
+  input, generation and avatar tools, uploads, line edits, find and replace, imports and
+  exports, plugin and place open/close, breakpoints, resets, video capture and feedback.
+  Default roles are unchanged (implementer and lead write; reviewers have no Studio access);
+  a role you set to Studio read: allow, write: deny no longer gets playtests or runtime eval.
+  The gate drives Studio through its own MCP clients and is not limited by session rules.
+- The official-only tool list matches the current 41-tool server (list_skills gone;
+  save_place, video_capture, open_plugin, list_plugin_actions, skill tools and the place
+  tools added).
+- AU preflight: au.mcp.roblox_studio_configured needs both Studio servers and names the one
+  missing, and reads opencode.jsonc for OpenCode projects; a new non-blocking check,
+  au.mcp.studio_community_version, compares the community server version in kilo.jsonc,
+  opencode.jsonc and the gate's pin (Studio answers HTTP 426 when versions sharing one
+  connection differ).
+- The gate handles robloxstudio-mcp 3.6.0's "pending" reply to long playtest calls (it waits
+  on get_request_status within the same timeout; failed or still pending is an error, never
+  done). The pin stays 3.4.2 until a live pilot.
+
+Not done, needs the owner: robloxstudio-mcp 3.6.0 and OpenCode 2.5.1 / Kilo 7.8.40 pin bumps
+after a live pilot; moving OpenCode's default port out of 4097-4116; protocol "legacy" for
+Foundry's own MCP servers (needs the mcp.servers config form).
+
+Gate: tests/ without coordinator 4786 passed, tests/coordinator 1228 + 1343 passed.
+
 ## v0.181.297 - training data is kept: archive first, then prune
 
 An audit found that nothing kept an untouched copy of training data before the router

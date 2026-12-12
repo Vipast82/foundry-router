@@ -140,8 +140,12 @@ def test_2x_session_create_sends_location_model_and_2x_permissions(oc2):
     assert s["location"] == {"directory": "C:/work/pilot"}
     assert s["model"] == {"providerID": "foundry", "id": "Foundry-Kilo-Local"}
     assert s["metadata"] == {"coordinator": {"project": "pilot", "role": "implementer"}}
-    # the coordinator's rules first, then OpenCode's own guard (its config, its password)
-    assert s["permissions"][0] == {"action": "shell", "resource": "git push*", "effect": "deny"}
+    # v0.181.298: OpenCode 2.4+ built-ins denied first, then the coordinator's rules, then
+    # OpenCode's own guard (its config, its password)
+    from foundry_automation.agent_backends import OPENCODE_BUILTIN_DENY
+    n = len(OPENCODE_BUILTIN_DENY)
+    assert s["permissions"][0] == {"action": "generate_image", "resource": "*", "effect": "deny"}
+    assert s["permissions"][n] == {"action": "shell", "resource": "git push*", "effect": "deny"}
     assert {"action": "edit", "resource": "opencode.jsonc", "effect": "deny"} in s["permissions"]
     assert {"action": "shell", "resource": "*OPENCODE_SERVER_PASSWORD*",
             "effect": "deny"} in s["permissions"]
@@ -234,8 +238,10 @@ def test_2x_config_view_and_preflight(oc2):
     assert c.model_config_problem("/w", "Foundry-Kilo-Local") == ""
     assert "no model" in c.model_config_problem("/w", "Foundry-Kilo-Other")
     pf = {n: lvl for lvl, n, d in c.preflight("/w")}
+    # v0.181.298: + the tested-version row and the automations row
     assert pf == {"opencode serve": "PASS", "provider": "PASS", "enabled_providers": "PASS",
-                  "share": "PASS", "subagent_depth": "PASS"}
+                  "share": "PASS", "subagent_depth": "PASS", "opencode version": "PASS",
+                  "automations": "PASS"}
     fake.config_docs[0]["info"]["share"] = "manual"
     assert {n: lvl for lvl, n, d in c.preflight("/w")}["share"] == "FAIL"
     c.reload("/w")

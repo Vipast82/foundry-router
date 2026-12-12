@@ -311,6 +311,77 @@ def parse_tool_result(res) -> dict:
             "raw": res}
 
 
+# ---- robloxstudio-mcp 3.6.0 pending replies ---------------------------------------
+PENDING_STEP_MS = 20000         # one get_request_status wait (the server caps wait_ms at 300 s)
+PENDING_MIN_S = 30.0            # a pending reply is waited for at least this long
+_SETTLED_FAIL = ("failed", "error", "tool_failed", "cancelled", "canceled", "rejected",
+                 "timed_out", "timeout")
+
+
+def _reply_json(r: dict):
+    raw = (r or {}).get("raw") or {}
+    sc = raw.get("structuredContent") if isinstance(raw, dict) else None
+    if isinstance(sc, dict):
+        return sc
+    try:
+        data = json.loads((r or {}).get("text") or "")
+    except (TypeError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def pending_request_id(r: dict) -> str:
+    """The requestId of a 3.6.0 `state: "pending"` reply ('' for any other reply)."""
+    if not r or r.get("is_error"):
+        return ""
+    data = _reply_json(r)
+    if not isinstance(data, dict) or str(data.get("state") or "").lower() != "pending":
+        return ""
+    return str(data.get("requestId") or data.get("request_id") or "")
+
+
+def settle_pending(client, r: dict, timeout: float) -> dict:
+    """`r` itself unless it is a pending reply; then the settled outcome from
+    get_request_status {request_id, wait_ms}, polled until it is no longer pending or
+    `timeout` (at least PENDING_MIN_S) runs out. A failed outcome comes back as is_error; a
+    reply still pending at the end is is_error too (never reported as done)."""
+    rid = pending_request_id(r)
+    if not rid:
+        return r
+    deadline = time.monotonic() + max(float(timeout or 0), PENDING_MIN_S)
+    last = r
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            break
+        wait_ms = int(max(0.0, min(left - 2.0, PENDING_STEP_MS / 1000.0)) * 1000)
+        try:
+            st = client.call_tool("get_request_status", {"request_id": rid, "wait_ms": wait_ms},
+                                  timeout=wait_ms / 1000.0 + 15.0)
+        except McpError as e:
+            return {"text": f"get_request_status {rid}: {e}", "images": [], "is_error": True,
+                    "raw": {}, "request_id": rid}
+        last = st
+        if st.get("is_error"):
+            return {**st, "request_id": rid}
+        data = _reply_json(st) or {}
+        state = str(data.get("state") or data.get("status") or "").lower()
+        stage = str(data.get("stage") or "").lower()
+        if state in ("pending", "queued", "dispatched", "executing", "running") or (
+                not state and stage in ("queued", "dispatched", "executing")):
+            if wait_ms < 1000:
+                time.sleep(1.0)
+            continue
+        failed = state in _SETTLED_FAIL or any(
+            str(data.get(k) or "").lower() in _SETTLED_FAIL
+            for k in ("executionOutcome", "outcome", "result_state")) \
+            or "tool_failed" in (st.get("text") or "")
+        return {**st, "is_error": bool(failed), "request_id": rid}
+    return {"text": f"still pending after {max(float(timeout or 0), PENDING_MIN_S):.0f}s "
+                    f"(requestId {rid}): " + str((last or {}).get("text") or "")[:300],
+            "images": [], "is_error": True, "raw": {}, "request_id": rid}
+
+
 # ---- the two known servers -------------------------------------------------------
 def _override(var: str) -> Optional[list]:
     v = os.environ.get(var)
@@ -484,7 +555,12 @@ class CommunityStudio:
             if not self._takes_instance(name):
                 raise McpError(f"community tool {name} cannot be bound to instance {self.instance_id}")
             a.setdefault("instance_id", self.instance_id)
-        return self.client.call_tool(name, a, timeout=timeout)
+        start = time.monotonic()
+        r = self.client.call_tool(name, a, timeout=timeout)
+        # v0.181.298: robloxstudio-mcp 3.6.0 answers a playtest start/stop (and wait_until)
+        # still running after its response budget (25 s) with state "pending" + requestId:
+        # collect the outcome with get_request_status within the same timeout
+        return settle_pending(self.client, r, timeout - (time.monotonic() - start))
 
     def tool_names(self) -> list:
         return self.client.tool_names()

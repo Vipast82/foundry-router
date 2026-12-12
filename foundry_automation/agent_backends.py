@@ -185,6 +185,79 @@ OPENCODE_GUARD = (
        for p in ("*OPENCODE_SERVER_PASSWORD*", "*OPENCODE_PASSWORD*", "*FOUNDRY_KEY_OPENCODE*")])
 
 
+# v0.181.298: OpenCode 2.4+/2.5 built-in tools that its base policy allows ("*" allow is the
+# first rule of every agent: opencode.ai/v2/docs/permissions) and no coordinator session may
+# use. Names from the 2.4.0 / 2.5.0 release notes and the v2 tools / permissions docs
+# (checked 2026-12-12):
+#   generate_image    2.4.0 rename of experimental_image_generate; active while a provider
+#                     offers an image model (permission action generate_image)
+#   generate_video    2.4.0; active while a provider offers a video model
+#   artifact_publish  2.4.x/2.5.0; publishes to Vercel / Cloudflare when configured
+#   automation*       2.4.0 "the automation tools" (exact ids not documented: a glob)
+#   browser           the desktop app's attached browser ("a browser deny with * removes
+#                     the catalog")
+# Sent FIRST in every OpenCode 2.x session's rules, so a role that needs one allows it with an
+# `extra` rule in its role rules (last match wins). OpenCode 1.x and Kilo have none of these.
+# Not denied: Code Mode `execute` (denying it removes Code Mode) and its agent()/llm()/
+# classify (behind flags / decision models).
+OPENCODE_BUILTIN_DENY = tuple(
+    {"permission": p, "pattern": "*", "action": "deny"}
+    for p in ("generate_image", "generate_video", "artifact_publish", "automation*", "browser"))
+
+# v0.181.298: the versions each agent server / Studio MCP was piloted with. Preflight and
+# doctor WARN (never fail) outside the range; move a range only after a live pilot.
+#   kilo              install/pins.env KILO_VERSION
+#   opencode          install/pins.env OPENCODE_VERSION (2.x line)
+#   robloxstudio-mcp  foundry_coordinator/mcp_stdio.COMMUNITY_PACKAGE (and AU's kilo.jsonc)
+TESTED_VERSIONS: dict = {
+    "kilo": ("7.8.32", "7.8.32"),
+    "opencode": ("2.3.2", "2.3.2"),
+    "robloxstudio-mcp": ("3.4.2", "3.4.2"),
+}
+TESTED_LABELS = {"kilo": "Kilo", "opencode": "OpenCode", "robloxstudio-mcp": "robloxstudio-mcp"}
+
+# `kilo daemon` / `kilo console` started with --port 0 scan these ports (kilo.ai docs,
+# cli-runtime); OpenCode's default 4097 is the first of them.
+KILO_DAEMON_SCAN = range(4097, 4117)
+
+
+def parse_version(v) -> tuple:
+    """(major, minor, patch) from '7.8.32', 'v2.3.2', 'opencode 2.5.1', '3.4.2-beta'; () when
+    there is no version in the text."""
+    import re
+    m = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", str(v or ""))
+    if not m:
+        return ()
+    return tuple(int(x or 0) for x in m.groups())
+
+
+def tested_version_check(product: str, version) -> tuple:
+    """(status, check, detail) for a product's installed version against TESTED_VERSIONS:
+    PASS inside the tested range, WARN older / newer / unknown (never FAIL)."""
+    lo, hi = TESTED_VERSIONS[product]
+    label = TESTED_LABELS.get(product, product)
+    name = f"{product} version"
+    got = parse_version(version)
+    tested = lo if lo == hi else f"{lo} .. {hi}"
+    if not got:
+        return ("WARN", name, f"{label} version unknown ({version!r}); tested with {tested}")
+    shown = ".".join(str(x) for x in got)
+    if got < parse_version(lo):
+        return ("WARN", name, f"{label} {shown} is older than the tested {tested}; "
+                              f"update it or expect differences")
+    if got > parse_version(hi):
+        return ("WARN", name, f"{label} {shown} is newer than the tested {tested}; it may "
+                              f"work, but nothing was piloted on it yet")
+    return ("PASS", name, f"{label} {shown} (tested)")
+
+
+def automations_default_on(version) -> bool:
+    """OpenCode 2.4.0 turned automations on by default (top-level "automations": false turns
+    them off); before that they were an opt-in experimental flag. Unknown version: True."""
+    got = parse_version(version)
+    return not got or got >= (2, 4, 0)
+
+
 def oc2_rules(rules) -> list[dict]:
     """1.x session rules -> 2.x rules, order kept (so the same rule still wins)."""
     out = []
@@ -211,7 +284,8 @@ def oc1_rules(rules) -> list[dict]:
     return out
 
 
-__all__ = ["OPENCODE_GUARD", "oc2_rules", "oc1_rules", "OC2_ACTION", "BackendSpec", "KILO", "OPENCODE", "SPECS", "DIALECTS", "KINDS", "spec",
+__all__ = ["OPENCODE_GUARD", "OPENCODE_BUILTIN_DENY", "TESTED_VERSIONS", "KILO_DAEMON_SCAN",
+           "parse_version", "tested_version_check", "automations_default_on", "oc2_rules", "oc1_rules", "OC2_ACTION", "BackendSpec", "KILO", "OPENCODE", "SPECS", "DIALECTS", "KINDS", "spec",
            "is_agent_kind", "serve_env_for", "all_protected", "all_config_names",
            "OPENCODE_LOCAL_MCP", "opencode_local_mcp_on", "is_opencode_config"]
 

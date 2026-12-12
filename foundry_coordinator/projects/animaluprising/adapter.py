@@ -2757,8 +2757,24 @@ Change no code or test file in this session; if one needs changing, stop and rep
         lune = self.cfg.get("lune") or shutil.which("lune")
         res("au.lune", "tooling", bool(lune), lune or "lune not on PATH",
             blocking=spec.data.get("tier") in ("A", "B"), remedy="" if lune else "rokit install")
-        ok, detail = _kilo_mcp_studio(os.path.join(self.p.workspace, "kilo.jsonc"))
-        if ctx.get("track") and not ok:
+        # v0.181.298: the agent backend's own config (an OpenCode project reads
+        # opencode.jsonc), both Studio servers, and one community version everywhere
+        oc = str((getattr(self.p, "client", None) or {}).get("kind") or "") == "opencode"
+        cfg_name = "opencode.jsonc" if oc else "kilo.jsonc"
+        ok, detail = _kilo_mcp_studio(os.path.join(self.p.workspace, cfg_name))
+        oc_studio_off = False
+        if oc and not ok:
+            try:
+                from ...agent_config import local_mcp_allowed
+                oc_studio_off = not local_mcp_allowed(self.p).get("Roblox_Studio", False)
+            except Exception:                                     # noqa: BLE001
+                oc_studio_off = False
+        if oc_studio_off:
+            res("au.mcp.roblox_studio_configured", "environment", None,
+                f"OpenCode sessions have the Studio servers off ([automation] "
+                f"opencode_mcp_studio; the gate starts its own clients): {detail}",
+                blocking=False)
+        elif ctx.get("track") and not ok:
             # 2026-10-28 AS-D13: a track worktree's kilo.jsonc turns Studio off by design
             # (Studio belongs to the main checkout; a track's gate gets a Studio lease at
             # merge), so a track session is never blocked on it
@@ -2767,7 +2783,30 @@ Change no code or test file in this session; if one needs changing, stop and rep
                 blocking=False)
         else:
             res("au.mcp.roblox_studio_configured", "environment", ok, detail,
-                remedy="" if ok else "add the Roblox Studio MCP server to kilo.jsonc")
+                remedy="" if ok else f"add (and enable) both Roblox Studio MCP servers, "
+                                     f"Roblox_Studio and robloxstudio-mcp, in {cfg_name}")
+        # Studio answers HTTP 426 plugin_version_mismatch when robloxstudio-mcp servers of
+        # different versions share its port (3.4.4+): every config and the gate's own client
+        # must name the same version (never blocking: the gate itself pins its own)
+        try:
+            from ...mcp_stdio import COMMUNITY_PACKAGE
+        except Exception:                                         # noqa: BLE001
+            COMMUNITY_PACKAGE = ""
+        vers = _community_versions([os.path.join(self.p.workspace, n)
+                                    for n in ("kilo.jsonc", "opencode.jsonc")])
+        gate_ver = COMMUNITY_PACKAGE.rsplit("@", 1)[-1] if "@" in COMMUNITY_PACKAGE[1:] else ""
+        if gate_ver:
+            vers["studio gate"] = gate_ver
+        if len(vers) > 1:
+            same = len(set(vers.values())) == 1 and "unpinned" not in vers.values()
+            shown = ", ".join(f"{k} {v}" for k, v in sorted(vers.items()))
+            res("au.mcp.studio_community_version", "environment", True if same else False,
+                ("one version: " if same else "versions differ (Studio refuses mixed "
+                 "versions with HTTP 426 plugin_version_mismatch): ") + shown,
+                blocking=False,
+                remedy="" if same else f"pin every robloxstudio-mcp command to "
+                                       f"{gate_ver or 'one version'}, close every MCP client "
+                                       f"and restart Studio")
         probe = ctx.get("studio_probe") or self.studio_probe
         if probe is None:
             res("au.studio.live_sync", "runtime_sync", None,
@@ -3190,30 +3229,101 @@ def _accept_label(line: str) -> str:
     return "h" + hashlib.sha1(re.sub(r"\s+", " ", line.strip().lower()).encode()).hexdigest()[:10]
 
 
-def _kilo_mcp_studio(path: str) -> tuple:
-    """(ok, detail): kilo.jsonc lists an enabled Roblox Studio MCP server."""
+_COMMUNITY_MCP_RE = re.compile(r"(?i)robloxstudio[\s_-]*mcp")
+_OFFICIAL_MCP_RE = re.compile(r"(?i)roblox[\s_-]*studio")
+_COMMUNITY_VER_RE = re.compile(r"(?i)robloxstudio-mcp(?:@([^\s\"']+))?")
+
+
+def _read_mcp(path: str) -> tuple:
+    """(mcp dict or None, error text) of a kilo.jsonc / opencode.jsonc."""
+    name = os.path.basename(path)
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
             raw = f.read()
     except OSError:
-        return False, "kilo.jsonc missing"
+        return None, f"{name} missing"
     try:
         # v0.181.294: the shared parser every other kilo.jsonc reader uses (the
         # private stripper refused a BOM and rewrote ",}" inside strings)
         from foundry_automation import jsonc
         cfg = jsonc.parse(raw)
     except ValueError as e:                    # jsonc.JsoncError is a ValueError
-        return False, f"kilo.jsonc does not parse: {e}"
+        return None, f"{name} does not parse: {e}"
     mcp = cfg.get("mcp") if isinstance(cfg, dict) else None
+    if isinstance(mcp, dict) and isinstance(mcp.get("servers"), dict):   # OpenCode 2.x form
+        mcp = {**{k: v for k, v in mcp.items() if k != "servers"}, **mcp["servers"]}
     if not isinstance(mcp, dict) or not mcp:
-        return False, "kilo.jsonc has no 'mcp' servers"
-    names = [k for k in mcp if re.search(r"(?i)roblox[\s_-]*studio", k)]
-    if not names:
-        return False, "no Roblox Studio server in kilo.jsonc mcp: " + ", ".join(sorted(mcp))[:300]
-    on = [k for k in names if not (isinstance(mcp[k], dict) and mcp[k].get("enabled") is False)]
-    if not on:
-        return False, "Roblox Studio MCP configured but disabled: " + ", ".join(names)
+        return None, f"{name} has no 'mcp' servers"
+    return mcp, ""
+
+
+def _studio_kind(name: str, srv) -> str:
+    """'community' (robloxstudio-mcp), 'official' (Roblox_Studio / mcp.bat / StudioMCP) or ''."""
+    cmd = " ".join(str(x) for x in (srv.get("command") or [])) if isinstance(srv, dict) and \
+        isinstance(srv.get("command"), list) else ""
+    if _COMMUNITY_MCP_RE.search(name) or _COMMUNITY_MCP_RE.search(cmd):
+        return "community"
+    if _OFFICIAL_MCP_RE.search(name) or re.search(r"(?i)mcp\.bat|StudioMCP", cmd):
+        return "official"
+    return ""
+
+
+def _srv_on(srv) -> bool:
+    return not (isinstance(srv, dict) and (srv.get("enabled") is False
+                                           or srv.get("disabled") is True))
+
+
+def _kilo_mcp_studio(path: str, need: tuple = ("official", "community")) -> tuple:
+    """(ok, detail): the config file lists every Roblox Studio MCP server in `need`, enabled.
+    v0.181.298: both by default, the official Roblox_Studio server and the community
+    robloxstudio-mcp (the gate's preflight resolves both; one alone passed before)."""
+    name = os.path.basename(path) or "kilo.jsonc"
+    mcp, err = _read_mcp(path)
+    if mcp is None:
+        return False, err
+    kinds: dict = {"official": [], "community": []}
+    for k, v in mcp.items():
+        kind = _studio_kind(k, v)
+        if kind:
+            kinds[kind].append(k)
+    if not kinds["official"] and not kinds["community"]:
+        return False, f"no Roblox Studio server in {name} mcp: " + ", ".join(sorted(mcp))[:300]
+    label = {"official": "the official Roblox_Studio server",
+             "community": "the community robloxstudio-mcp server"}
+    missing, off, on = [], [], []
+    for kind in need:
+        names = kinds[kind]
+        enabled = [k for k in names if _srv_on(mcp[k])]
+        if not names:
+            missing.append(label[kind])
+        elif not enabled:
+            off.append(", ".join(names))
+        else:
+            on += enabled
+    if missing or off:
+        parts = []
+        if missing:
+            parts.append(f"{name} lacks " + " and ".join(missing))
+        if off:
+            parts.append("Roblox Studio MCP configured but disabled: " + "; ".join(off))
+        return False, "; ".join(parts)
     return True, "configured: " + ", ".join(on)
+
+
+def _community_versions(paths) -> dict:
+    """{label: version} of the community robloxstudio-mcp command in each config file that
+    lists one ('unpinned' when the command names no @version)."""
+    out: dict = {}
+    for path in paths:
+        mcp, _ = _read_mcp(path)
+        for k, v in (mcp or {}).items():
+            if _studio_kind(k, v) != "community" or not isinstance(v, dict):
+                continue
+            cmd = " ".join(str(x) for x in (v.get("command") or []))
+            m = _COMMUNITY_VER_RE.search(cmd)
+            if m:
+                out[f"{os.path.basename(path)} {k}"] = m.group(1) or "unpinned"
+    return out
 
 
 _SPRINT_ID = re.compile(r"^[A-Z][A-Za-z0-9.-]{1,30}$")

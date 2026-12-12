@@ -374,6 +374,10 @@ AUTOMATION_DEFAULTS: dict = {
     "opencode_mcp_blender": False,
     "opencode_mcp_studio": False,
     "opencode_mcp_foundry_media": False,
+    # v0.181.298: the OpenCode server port the coordinator connects to when the project's
+    # [client] / [clients.*] url is empty (Kilo uses 4096). 4097 is kept as the default; note
+    # `kilo daemon` / `kilo console` with --port 0 scan 4097..4116
+    "opencode_port": 4097,
     # TURNAROUND_RECIPE_PLAN (D3): reference views drawn from an approved 3D sheet skip the
     # 2D decision only when the plan declares `ref_views` and this is "allow"
     "ref_views_images": "ask",
@@ -1217,6 +1221,12 @@ _AUTO_DESC = {
                            "servers (Roblox_Studio, robloxstudio-mcp). Off (default): listed "
                            "switched off, so Kilo keeps the only Studio client. Kilo projects "
                            "are not affected.",
+    "opencode_port": "OpenCode projects: the OpenCode server port the coordinator connects "
+                     "to (http://127.0.0.1:<port>) when the project's client url is empty "
+                     "(0 = 4097, the default). Read when the coordinator starts. Match it to "
+                     "the Foundry Client's OpenCode server port. A Kilo daemon or Kilo console "
+                     "started with --port 0 takes the first free port of 4097-4116, so a port "
+                     "outside that range avoids the clash.",
     "opencode_mcp_foundry_media": "OpenCode projects: let OpenCode sessions start the "
                                   "foundry-media MCP server (ChatGPT images through the "
                                   "router). Off (default): listed switched off. Kilo projects "
@@ -1847,7 +1857,8 @@ FIELDS: list[Field] = [
         "enum" if k in _AUTO_ENUMS else
         {bool: "bool", int: "int", str: "str", list: "list"}[type(v)],
         v, _AUTO_DESC.get(k, ""), "decisions", "coordinator.automation",
-        "next_session" if k in ("subagents_allowed", "memory_delta") else "live",
+        "next_session" if k in ("subagents_allowed", "memory_delta") else
+        "restart" if k in ("opencode_port",) else "live",
         enum=list(_AUTO_ENUMS[k]) if k in _AUTO_ENUMS else None,
         item_type=("table" if k == "scope_auto_approve" else "str")
         if isinstance(v, list) else None,

@@ -23,7 +23,8 @@ coordinator) and finally HARD_DENIES, which no setting removes: secrets and
 credential files (tools and shell), every git push (the coordinator publishes),
 ref deletion, history rewrites, hook bypasses, and the Studio tools no role may
 ever call (monetization, uploads, publishing, experience settings, imports,
-asset insertion, live script mutation).
+asset insertion, live script mutation, the official server's Open Cloud calls
+and its own Assistant agent).
 
 Edit scope (W2.2): an EMPTY `edit_paths.allow` means "the sprint's files
 only". The coordinator passes the sprint's scope (`scope=`) and it becomes the
@@ -62,7 +63,27 @@ STUDIO_TOOLS = ("Roblox_Studio_*", "robloxstudio-mcp_*", "robloxstudio_mcp_*")
 STUDIO_WRITE_TOOLS = ("set_*", "create_*", "delete_*", "insert_*", "mass_*", "*duplicate*",
                       "rename_*", "move_*", "run_code*", "run_*", "execute_*", "start_*",
                       "stop_*", "save_*", "publish_*", "clear_*", "undo*", "redo*",
-                      "select*", "play*")
+                      "select*", "play*",
+                      # v0.181.298 (Studio MCP audit M3): tools that change Studio, the
+                      # place, the creator's account or host files and matched none of the
+                      # globs above, so a read-only Studio role still got them. Official
+                      # server (41 tools, build version-7f4fdf0456f844a4) and community
+                      # robloxstudio-mcp 3.4.2-3.6.0. The gate drives Studio through its own
+                      # MCP clients, never through session rules, so nothing here limits it.
+                      "eval_*",              # community runtime eval (server / client VM)
+                      "*playtest*",          # solo_playtest, multiplayer_playtest
+                      "manage_*",            # manage_instance / _experience / _monetization
+                      "simulate_*",          # simulated keyboard / mouse input
+                      "user_*_input",        # official user_keyboard_input / user_mouse_input
+                      "character_navigation",
+                      "generate_*",          # official generate_* and community generate_model
+                      "auto_setup_avatar", "segment_mesh", "store_image", "upload_*",
+                      "edit_*",              # edit_skill, edit_script_lines
+                      "multi_edit", "find_and_replace*", "import_*", "export_*",
+                      "open_plugin", "open_place", "close_place", "breakpoints", "reset_*",
+                      "capture_video", "video_capture", "submit_feedback",
+                      "open_cloud_invoke",   # Open Cloud writes (also a hard deny below)
+                      "subagent")            # Roblox's own agent (also a hard deny below)
 # Studio tools NO role may call (account / Robux effects, live script mutation
 # outside git): the live kilo.jsonc global denies, now a hard deny
 STUDIO_NEVER = ("*manage_monetization", "*upload_image", "*insert_asset", "*multi_edit",
@@ -72,7 +93,14 @@ STUDIO_NEVER = ("*manage_monetization", "*upload_image", "*insert_asset", "*mult
                 # model imports and publishing are the owner's / the coordinator's, never a
                 # session's (Studio auto-reopen is the TEST place only)
                 "*upload_asset", "*manage_experience", "*import_rbxm", "Roblox_Studio_publish*",
-                "robloxstudio-mcp_publish*", "robloxstudio_mcp_publish*")
+                "robloxstudio-mcp_publish*", "robloxstudio_mcp_publish*",
+                # v0.181.298 (Studio MCP audit M1): the official server's open_cloud_invoke
+                # makes Open Cloud calls as the creator (place versions, developer products,
+                # universe settings, asset uploads) and `subagent` runs Roblox's own Assistant
+                # agent with its own edit and playtest tools outside these rules. Named in
+                # full: a bare "*subagent" would also deny OpenCode 2.x's own `subagent`
+                # permission (Kilo's `task`)
+                "*open_cloud_invoke", "Roblox_Studio_subagent")
 WEB_PERMS = ("webfetch", "websearch")
 # Roles a coordinator runs unattended: "ask" waits for the operator.
 UNATTENDED = ("implementer", "reviewer", "deep_reviewer", "visual_reviewer", "planner",
@@ -135,8 +163,9 @@ def _hard() -> list[dict]:
     for pat in STUDIO_NEVER:
         out.append({"permission": pat, "pattern": "*", "action": "deny",
                     "why": "Studio monetization, uploads, publishing, experience settings, "
-                           "imports, asset insertion and live script mutation are never "
-                           "allowed (scripts change through git)"})
+                           "Open Cloud calls, Roblox's own agent, imports, asset insertion "
+                           "and live script mutation are never allowed (scripts change "
+                           "through git)"})
     return out
 
 
