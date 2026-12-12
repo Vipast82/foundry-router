@@ -1,3 +1,25 @@
+## v0.181.292 - a judge that refuses a case does not hold the run
+
+With Opus 5.5 as the benchmark judge, its safeguards refused to read eqbench's first
+case. The pool words a refusal "all backends failed", as it does an outage, so since
+v0.181.290 the run waited for the judge to come back: 0 of 45 cases after 43 minutes,
+the same text sent every five minutes, with six hours of that allowed.
+
+- A refused check is asked again twice, five seconds apart (two refused cases went
+  through on their third try that day). After that the case is recorded as not scored,
+  stays out of the average, and the run goes on. The run's note says how many and why.
+- Retry failed calls now also sends the cases the judge refused, timed out on or gave
+  no score for, so they can be scored after choosing another judge.
+- A refusal of the model under test is the case's own failure too, not a wait. If one
+  backend refused and another was out of usage or down, the run still waits.
+- A judge whose backend is out ("the judge X is not reachable") is now waited for; it
+  was recorded as not scored at once. So is an account out of credit (Anthropic's
+  HTTP 400 "credit balance is too low"), which also counts against its backend again.
+- The health view no longer shows a backend as failing, or counts an error, for a call
+  it refused. Meridian flipped between serving and failing all afternoon on refusals.
+
+Tests: tests/test_bench_refused_v292.py (6).
+
 ## v0.181.291 - a refused request does not take a backend out
 
 On 2026-12-11 Meridian was marked down after six failures in a row. Every one was Opus

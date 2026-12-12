@@ -27,6 +27,11 @@ log = logging.getLogger("foundry.benchjudge")
 
 JUDGE_TOKENS = 4096
 JUDGE_SECONDS = 240
+# v0.181.292: a safety filter that refuses to read an answer often lets the same
+# text through a moment later (two refusal cases on 2026-12-11 passed on their
+# third try), so a refused check is asked again this many times in all
+REFUSED_TRIES = 3
+REFUSED_PAUSE_S = 5.0
 SAMPLING = {"temperature": 0.0, "top_p": 1.0, "top_k": 1, "seed": 7}
 
 
@@ -74,16 +79,25 @@ async def ask(svc, messages: list, candidate: str = "",
             return None, model, f"the judge was stopped by a guardrail: {verdict.reason}"
     except AttributeError:
         pass                                   # a test service with no guardrails
-    t0 = time.monotonic()
-    try:
-        result, backend = await asyncio.wait_for(
-            svc.pool.chat(model, messages, tools=None, max_tokens=max_tokens,
-                          options=dict(SAMPLING)), JUDGE_SECONDS)
-    except asyncio.TimeoutError:
-        return None, model, f"the judge took longer than {JUDGE_SECONDS} s"
-    except Exception as e:                                        # noqa: BLE001
-        from .errors import describe_exception
-        return None, model, f"the judge call failed: {describe_exception(e)}"
+    from .bench import refused
+    from .errors import describe_exception
+    for attempt in range(1, REFUSED_TRIES + 1):
+        t0 = time.monotonic()
+        try:
+            result, backend = await asyncio.wait_for(
+                svc.pool.chat(model, messages, tools=None, max_tokens=max_tokens,
+                              options=dict(SAMPLING)), JUDGE_SECONDS)
+            break
+        except asyncio.TimeoutError:
+            return None, model, f"the judge took longer than {JUDGE_SECONDS} s"
+        except Exception as e:                                    # noqa: BLE001
+            why = describe_exception(e)
+            if not refused(why):
+                return None, model, f"the judge call failed: {why}"
+            if attempt == REFUSED_TRIES:
+                return None, model, (f"the judge {model} refused to read this answer "
+                                     f"{REFUSED_TRIES} times (another judge may score it): {why}")
+            await asyncio.sleep(REFUSED_PAUSE_S)
     try:
         from . import telemetry
         telemetry.record_call(svc.db, svc.registry, model=model, backend=backend,

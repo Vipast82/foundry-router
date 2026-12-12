@@ -45,15 +45,20 @@ class HealthMonitor:
         """Per backend: the last success, the last failure and the last hour's counts.
         v0.181.126: the database sums the day (it was every row of the day fetched and
         walked in Python on the event loop: 1.5 s each time, and this runs for every
-        health view and gate)."""
+        health view and gate).
+        A call the backend refused (a safety filter, a prompt too long) is neither a
+        success nor a failure of the backend (v0.181.292): until then each refusal
+        turned Meridian "failing" for a minute while it answered everything else."""
         out: dict = {}
+        from .pool.internal import REFUSED
+        bad = f"status != 'settled' AND COALESCE(detail,'') NOT LIKE '{REFUSED}%'"
         hour = time.time() - 3600
         try:
             groups = self.svc.db.query(
                 "SELECT backend, SUM(CASE WHEN ts >= ? THEN 1 ELSE 0 END) AS calls_1h, "
-                "SUM(CASE WHEN ts >= ? AND status != 'settled' THEN 1 ELSE 0 END) AS errors_1h, "
+                f"SUM(CASE WHEN ts >= ? AND {bad} THEN 1 ELSE 0 END) AS errors_1h, "
                 "MAX(CASE WHEN status = 'settled' THEN id END) AS ok_id, "
-                "MAX(CASE WHEN status != 'settled' THEN id END) AS err_id "
+                f"MAX(CASE WHEN {bad} THEN id END) AS err_id "
                 "FROM usage_events WHERE ts >= ? AND status IN ('settled','error','released') "
                 "GROUP BY backend", (hour, hour, since))
             ids = [i for g in groups for i in (g["ok_id"], g["err_id"]) if i is not None]

@@ -41,6 +41,9 @@ _REFUSAL_MARKERS = ("safeguards flagged", "/legal/aup", "acceptable use policy",
                     "maximum context length", "context_length_exceeded")
 # answered, but the request itself was wrong: bad payload, too large, unprocessable
 _REQUEST_STATUSES = {400, 413, 422}
+# how such a call starts its detail in the usage ledger, so the health view can
+# tell it from a backend failing (v0.181.292)
+REFUSED = "refused: "
 
 
 def refused_request(detail: str) -> bool:
@@ -48,6 +51,8 @@ def refused_request(detail: str) -> bool:
     not the backend failing; such calls do not count toward taking it out."""
     import re
     low = str(detail or "").lower()
+    if "credit balance" in low:        # Anthropic's HTTP 400 for an account out of credit
+        return False
     if any(k in low for k in _REFUSAL_MARKERS):
         return True
     m = re.search(r"\bhttp (\d{3})\b", low)
@@ -682,7 +687,8 @@ class InternalPool(BackendPool):
                 except (httpx.HTTPError, ProtocolError, OSError, ExceptionGroup) as e:
                     detail = describe_exception(e)
                     self._settle(eid, "released" if isinstance(
-                        e, (httpx.ConnectError, httpx.ConnectTimeout)) else "error", detail=detail)
+                        e, (httpx.ConnectError, httpx.ConnectTimeout)) else "error",
+                        detail=(REFUSED if refused_request(detail) else "") + detail)
                     settled = True
                     errors.append(f"{s.config.name}: {detail}")
                     if ctok is not None:
@@ -957,7 +963,8 @@ class InternalPool(BackendPool):
             usage.update(status="settled", detail="")
         except (httpx.HTTPError, ProtocolError, OSError, ExceptionGroup) as e:
             detail = describe_exception(e)
-            usage.update(detail=detail, status="released" if isinstance(
+            usage.update(detail=(REFUSED if refused_request(detail) else "") + detail,
+                         status="released" if isinstance(
                 e, (httpx.ConnectError, httpx.ConnectTimeout)) else "error")
             # a refusal of this request is not the backend failing (v0.181.291)
             if not refused_request(detail) and self._record_failure(s, detail, live=True):

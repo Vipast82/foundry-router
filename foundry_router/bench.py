@@ -3454,11 +3454,29 @@ _UNAVAILABLE = ("no backend serves model", "allbackendsfailed", "all backends fa
                 "budget rule", "stopped by a guardrail", "rate limit", "rate_limit",
                 "ratelimit", "too many requests", "usage limit", "usage_limit",
                 "quota", "resets in", "try again later", "overloaded",
-                "service unavailable", "is paused", "exhaust")
+                "service unavailable", "is paused", "exhaust", "credit balance",
+                "is not reachable")
 _UNAVAILABLE_CODE = re.compile(r"\b(429|503|529)\b")
 _WAIT_PART = re.compile(r"(\d+)\s*([dhms])\b")
 WAIT_DEFAULT_S = 300           # no reset time in the error: look again in five minutes
 WAIT_MAX_NAP_S = 1800          # and never sleep longer than half an hour between looks
+
+
+def refused(error: str) -> bool:
+    """True when every backend that was tried answered and refused this request
+    (v0.181.292). The pool words that "all backends failed" too, and a run held
+    eqbench's first case for 40 minutes, sending the same text to a judge whose
+    safety filter refused it every five minutes. Waiting cannot help there. If
+    one of the backends was only out of usage or down, it is not a refusal."""
+    from .pool.internal import _REFUSAL_MARKERS, refused_request
+    low = re.sub(r"all ?backends ?failed( for '[^']*')?:?", "", str(error or "").lower())
+    parts = [p for p in low.split(" | ") if p.strip()]
+
+    def own(p: str) -> bool:
+        if any(k in p for k in _REFUSAL_MARKERS):
+            return refused_request(p)
+        return refused_request(p) and not any(k in p for k in _UNAVAILABLE)
+    return bool(parts) and all(own(p) for p in parts)
 
 
 def unavailable(error: str) -> Optional[float]:
@@ -3466,6 +3484,8 @@ def unavailable(error: str) -> Optional[float]:
     judge cannot be reached for now (usage ran out, rate limit, the backend in
     cooldown, a paused budget), or None for an error that is the case's own."""
     low = str(error or "").lower()
+    if refused(low):
+        return None
     if not low or not (any(k in low for k in _UNAVAILABLE) or _UNAVAILABLE_CODE.search(low)):
         return None
     m = re.search(r"(?:resets|reset|next slot|retry|try again) in\s+((?:\d+\s*[dhms]\b\s*)+)", low)
@@ -3566,7 +3586,7 @@ async def _send(svc, model: str, case: dict, rlabel: str, st: dict, held: dict) 
 
 def failed_rows(db, run_ids: list) -> dict:
     """run id -> ids of its result rows that are not answers: the call failed,
-    or the judge could not be reached. Sending those cases again is a retry,
+    or the judge could not be reached, refused, or gave no score. Sending those cases again is a retry,
     not a second measurement (v0.181.290)."""
     out: dict = {}
     ids = [int(r) for r in run_ids if r]
@@ -3576,7 +3596,8 @@ def failed_rows(db, run_ids: list) -> dict:
             f"SELECT id, run_id, error, code_detail FROM bench_results WHERE run_id IN "
             f"({','.join('?' * len(ids))}) AND error IS NOT NULL AND error != ''", tuple(ids)):
         detail = str(row["code_detail"] or "")
-        if "why=unchecked" in detail and unavailable(row["error"]) is None:
+        if "why=unchecked" in detail and unavailable(row["error"]) is None \
+                and not str(row["error"]).startswith("the judge"):
             continue                       # nothing to check it with: not a failed call
         out.setdefault(int(row["run_id"]), []).append(int(row["id"]))
     return out
