@@ -149,10 +149,10 @@ function Get-GameName([string]$Project) {
 # to it); a pins.env beside this script, then the release's own, is read over them.
 $Pins = @{
     NODE_VERSION = "22.21.0"
-    KILO_VERSION = "7.8.32"
-    KILO_INTEGRITY = "sha512-lbW+z4wMioOFejeJy0eSEdaYj9BdOt/QUbQMVLFmuaqJSluBSxlmJPSEaHCKrwU/7NVEH1wnA/K1o1Ol9nWz2A=="
-    OPENCODE_VERSION = "2.3.2"
-    OPENCODE_INTEGRITY = "sha512-U/DD6X8kgnEFM3VYT7+QN/UJotW++qOxTJtPEUiNzKwu9tNHtAC1jOtup1gpk773j0AFNmMBbLNou4YkdvlRKA=="
+    KILO_VERSION = "7.8.40"
+    KILO_INTEGRITY = "sha512-7Q2tfZfJoqrW2VcN7SdRTEO76z/n1qJYEtJKP5s4jH66YX5/ovp5e2v72JTgPBk0Hk0hyAVI8PAWrV+gMfgOVQ=="
+    OPENCODE_VERSION = "2.5.1"
+    OPENCODE_INTEGRITY = "sha512-vUWsKoDm+5NhctiJazpIweiMuGL0qRq/i5L7Q+/JZfYK0GOv1TFG63FlkSfbd2/gnM8F9CennMkUQ/aDo8XaMw=="
     PYTHON_WINDOWS_VERSION = "3.12.10"
 }
 Read-Pins (Join-Path $PSScriptRoot "pins.env") $Pins

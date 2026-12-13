@@ -14,6 +14,8 @@ from typing import Any
 
 import tomli_w
 
+from foundry_automation.agent_backends import OPENCODE, OPENCODE_LEGACY_PORT
+
 from . import APP_ID
 
 # "opencode" (v0.181.247): an OpenCode server beside Kilo, off by default (agent_backends.py)
@@ -99,7 +101,10 @@ DEFAULTS: dict[str, Any] = {
         # OpenCode (`opencode serve`, 2.x or 1.x): off by default. cwd = the project folder it
         # serves by default (empty = workspace.game); every request names its folder anyway.
         # env keeps Claude Code files, outside skills and auto-update out (agent_backends).
-        "opencode": {"enabled": False, "path": "", "port": 4097, "hostname": "127.0.0.1",
+        # port: 4120 since v0.181.303 (outside the 4097-4116 a Kilo daemon / console scans);
+        # a settings file made before keeps 4097 (load, _keep_legacy_opencode_port)
+        "opencode": {"enabled": False, "path": "", "port": OPENCODE.default_port,
+                     "hostname": "127.0.0.1",
                      "cwd": "", "args": [],
                      "env": {"OPENCODE_DISABLE_EXTERNAL_SKILLS": "true",
                              "OPENCODE_DISABLE_CLAUDE_CODE_SKILLS": "true",
@@ -214,7 +219,7 @@ def validate(cfg: dict) -> list[str]:
         if isinstance(port, bool) or not isinstance(port, int) or not 0 <= port <= 65535:
             errs.append(f"components.{name}.port must be 0 or a port number")
     oc = comps.get("opencode") or {}
-    oport = oc.get("port", 4097)
+    oport = oc.get("port", OPENCODE.default_port)
     if isinstance(oport, bool) or not isinstance(oport, int) or not 1 <= oport <= 65535:
         errs.append("components.opencode.port must be a port number")
     elif comps["kilo"]["enabled"] and oc.get("enabled") and oport == comps["kilo"].get("port"):
@@ -390,7 +395,39 @@ def load(path: Path | None = None) -> dict:
                 os.replace(tmp, p)
             except OSError:
                 pass                           # read-only file: the in-memory copy is clean anyway
-    return _merge(DEFAULTS, raw)
+    cfg = _merge(DEFAULTS, raw)
+    _keep_legacy_opencode_port(raw, cfg)
+    return cfg
+
+
+def peek(path: Path | None = None) -> dict:
+    """The settings as load() returns them, without ever writing the file (a migration is
+    applied to the copy in memory only). For readers that are not the client itself, e.g.
+    the workstation installer asking for this machine's OpenCode port."""
+    p = Path(path or config_path())
+    raw: dict = {}
+    if p.is_file():
+        with open(p, "rb") as f:
+            raw = tomllib.load(f)
+        migrate(raw)
+    cfg = _merge(DEFAULTS, raw)
+    _keep_legacy_opencode_port(raw, cfg)
+    return cfg
+
+
+def _keep_legacy_opencode_port(raw: dict, cfg: dict) -> bool:
+    """v0.181.303: OpenCode's default port moved from 4097 to 4120. A settings file whose
+    [components.opencode] table exists but names no port was made for the old default, so
+    it keeps 4097 (OPENCODE_LEGACY_PORT): its OpenCode server, and the projects that connect
+    to it, stay where they were. Only the loaded copy changes (the next save writes the port
+    out); an explicit port is never touched, and a file with no OpenCode table (or no file:
+    a new install) takes the new default. True when the legacy port was applied."""
+    comps = raw.get("components") if isinstance(raw.get("components"), dict) else {}
+    oc = comps.get("opencode")
+    if isinstance(oc, dict) and "port" not in oc:
+        cfg["components"]["opencode"]["port"] = OPENCODE_LEGACY_PORT
+        return True
+    return False
 
 
 def save(cfg: dict, path: Path | None = None) -> Path:

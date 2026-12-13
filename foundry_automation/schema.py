@@ -375,9 +375,12 @@ AUTOMATION_DEFAULTS: dict = {
     "opencode_mcp_studio": False,
     "opencode_mcp_foundry_media": False,
     # v0.181.298: the OpenCode server port the coordinator connects to when the project's
-    # [client] / [clients.*] url is empty (Kilo uses 4096). 4097 is kept as the default; note
-    # `kilo daemon` / `kilo console` with --port 0 scan 4097..4116
-    "opencode_port": 4097,
+    # [client] / [clients.*] url is empty (Kilo uses 4096). v0.181.303: 0 (the default) = the
+    # Foundry Client's OpenCode server port, which the client passes to the coordinator it
+    # starts (4120 on a new install, outside the 4097..4116 a `kilo daemon` / `kilo console`
+    # with --port 0 scans; 4097 on a setup made before), else this machine's client.toml,
+    # else 4097 (agent_backends.opencode_fallback_port). A project that set a port keeps it.
+    "opencode_port": 0,
     # TURNAROUND_RECIPE_PLAN (D3): reference views drawn from an approved 3D sheet skip the
     # 2D decision only when the plan declares `ref_views` and this is "allow"
     "ref_views_images": "ask",
@@ -502,6 +505,9 @@ def automation_table(path: str, raw) -> dict:
                              any(not isinstance(x, str) or not x.strip() for x in v)):
             raise SettingsError(f"{path}: {where} must be a list of non-empty strings", where)
         out[k] = list(v) if isinstance(v, list) else v
+    if out["opencode_port"] > 65535:                    # v0.181.303: a port, 0 = not set
+        raise SettingsError(f"{path}: automation.opencode_port must be 0 or a port number "
+                            f"(1-65535)", "automation.opencode_port")
     if out["helpers"] not in HELPER_MODES:
         raise SettingsError(f"{path}: automation.helpers must be one of {HELPER_MODES}",
                             "automation.helpers")
@@ -1222,11 +1228,17 @@ _AUTO_DESC = {
                            "switched off, so Kilo keeps the only Studio client. Kilo projects "
                            "are not affected.",
     "opencode_port": "OpenCode projects: the OpenCode server port the coordinator connects "
-                     "to (http://127.0.0.1:<port>) when the project's client url is empty "
-                     "(0 = 4097, the default). Read when the coordinator starts. Match it to "
-                     "the Foundry Client's OpenCode server port. A Kilo daemon or Kilo console "
-                     "started with --port 0 takes the first free port of 4097-4116, so a port "
-                     "outside that range avoids the clash.",
+                     "to (http://127.0.0.1:<port>) when the project's client url is empty. "
+                     "0 (default) = the Foundry Client's OpenCode server port, which the "
+                     "client hands to the coordinator it starts: 4120 on a new install, 4097 "
+                     "on one set up before v0.181.303 (a coordinator not started by the "
+                     "Foundry Client reads this machine's client settings file, and uses 4097 "
+                     "only without one). Set a port only when the OpenCode server is not the "
+                     "Foundry Client's. Read when the coordinator starts: a change here, or to "
+                     "the client's OpenCode port, takes effect after the coordinator restarts. "
+                     "A Kilo "
+                     "daemon or Kilo console started with --port 0 takes the first free port "
+                     "of 4097-4116, so a port outside that range avoids the clash.",
     "opencode_mcp_foundry_media": "OpenCode projects: let OpenCode sessions start the "
                                   "foundry-media MCP server (ChatGPT images through the "
                                   "router). Off (default): listed switched off. Kilo projects "
@@ -1463,8 +1475,10 @@ FIELDS: list[Field] = [
     F("client.api", "enum", "auto", "OpenCode only: its server API line. auto = ask the server "
       "(2.x answers /api/info); oc2 = OpenCode 2.x; oc1 = OpenCode 1.x (Kilo's API).", "client",
       "coordinator.adapters", "restart", enum=["auto", "oc1", "oc2"]),
-    F("client.url", "str", "", "Agent server URL (Kilo default http://127.0.0.1:4096, OpenCode "
-      "http://127.0.0.1:4097).", "client", "coordinator.kilo", "restart", "local"),
+    F("client.url", "str", "", "Agent server URL (Kilo default http://127.0.0.1:4096; OpenCode "
+      "default: [automation] opencode_port, else the Foundry Client's OpenCode server port, "
+      "4120 on a new install and 4097 on one set up before v0.181.303).", "client",
+      "coordinator.kilo", "restart", "local"),
     F("client.password_env", "str", "", "Env var holding the agent server password "
       "(KILO_SERVER_PASSWORD / OPENCODE_SERVER_PASSWORD).", "client",
       "coordinator.kilo", "restart", "local"),
@@ -1873,7 +1887,8 @@ FIELDS: list[Field] = [
         enum=list(_AUTO_ENUMS[k]) if k in _AUTO_ENUMS else None,
         item_type=("table" if k == "scope_auto_approve" else "str")
         if isinstance(v, list) else None,
-        min=0 if isinstance(v, int) and not isinstance(v, bool) else None, since="revamp")
+        min=0 if isinstance(v, int) and not isinstance(v, bool) else None,
+        max=65535 if k == "opencode_port" else None, since="revamp")
       for k, v in AUTOMATION_DEFAULTS.items()],
     # git ------------------------------------------------------------------------
     F("commit.prefix", "str", "{task}:", "Commit message prefix.", "git", "coordinator.git"),

@@ -231,14 +231,16 @@ def _opencode_checks(mgr, comps: dict) -> list:
     else:
         out.append(_c("opencode_bin", "OpenCode program", "fail",
                       (getattr(spec, "problem", "") or "opencode was not found")))
-    port = o.get("port") or 4097
+    from .components import opencode_port
+    port = opencode_port(comps)
     if isinstance(port, int) and port in KILO_DAEMON_SCAN:
         out.append(_c("opencode_port_range", "OpenCode port and Kilo daemons", "info",
                       f"{port} is inside 4097-4116, the ports a Kilo daemon / Kilo console "
                       f"started with --port 0 scans: one started before the OpenCode server "
                       f"takes the port (the health check then names the Kilo server). A port "
-                      f"outside that range avoids it (and the project's [automation] "
-                      f"opencode_port must match)"))
+                      f"outside that range avoids it, e.g. 4120, the default since "
+                      f"v0.181.303 (a project with its own [automation] opencode_port or "
+                      f"client url must match; one without follows this client)"))
     return out
 
 

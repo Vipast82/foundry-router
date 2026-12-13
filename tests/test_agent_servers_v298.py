@@ -171,10 +171,13 @@ def test_a3_opencode_1x_and_kilo_sessions_unchanged():
 # ============================================================================ A4 versions
 
 @pytest.mark.parametrize("product,ver,status,word", [
-    ("kilo", "7.8.32", "PASS", "tested"), ("kilo", "7.8.40", "WARN", "newer"),
-    ("kilo", "7.8.27", "WARN", "older"), ("opencode", "v2.3.2", "PASS", "tested"),
-    ("opencode", "opencode 2.5.1", "WARN", "newer"), ("opencode", None, "WARN", "unknown"),
-    ("robloxstudio-mcp", "3.6.0", "WARN", "newer"), ("robloxstudio-mcp", "3.4.2", "PASS", "")])
+    # v0.181.303: the ranges moved to the new pins (Kilo 7.8.40, OpenCode 2.5.1, 3.6.0)
+    ("kilo", "7.8.40", "PASS", "tested"), ("kilo", "7.8.44", "WARN", "newer"),
+    ("kilo", "7.8.32", "WARN", "older"), ("opencode", "v2.5.1", "PASS", "tested"),
+    ("opencode", "opencode 2.6.0", "WARN", "newer"), ("opencode", "2.3.2", "WARN", "older"),
+    ("opencode", None, "WARN", "unknown"),
+    ("robloxstudio-mcp", "3.6.2", "WARN", "newer"), ("robloxstudio-mcp", "3.6.0", "PASS", ""),
+    ("robloxstudio-mcp", "3.4.2", "WARN", "older")])
 def test_a4_tested_version_check(product, ver, status, word):
     st, name, detail = AB.tested_version_check(product, ver)
     assert st == status and name == f"{product} version" and word in detail
@@ -191,11 +194,18 @@ def test_a4_tested_versions_match_the_pins():
 def test_a4_preflight_rows_for_both_servers(oc2):
     _, c = oc2
     rows = {r[1]: r for r in c.preflight("/w")}
-    assert rows["opencode version"][0] == "PASS"          # fake-2.3.2
+    # fake-2.3.2 is older than the pinned 2.5.1 (v0.181.303)
+    assert rows["opencode version"][0] == "WARN" and "older" in rows["opencode version"][2]
+    c.health = lambda: {"healthy": True, "version": "2.5.1"}
+    assert {r[1]: r for r in c.preflight("/w")}["opencode version"][0] == "PASS"
     from foundry_coordinator.adapters.oc1 import Oc1Client
     k = Oc1Client.__new__(Oc1Client)
     k.provider = "foundry"
     k.health = lambda: {"version": "7.8.40"}
+    k.effective_config = lambda d: {"provider": {"foundry": {}},
+                                    "enabled_providers": ["foundry"], "subagent_depth": 1}
+    assert {r[1]: r for r in k.preflight("/w")}["kilo version"][0] == "PASS"
+    k.health = lambda: {"version": "7.8.44"}
     k.effective_config = lambda d: {"provider": {"foundry": {}},
                                     "enabled_providers": ["foundry"], "subagent_depth": 1}
     rows = {r[1]: r for r in k.preflight("/w")}
@@ -204,7 +214,7 @@ def test_a4_preflight_rows_for_both_servers(oc2):
 
 def test_a4_client_doctor_shows_versions(monkeypatch):
     from foundry_client import doctor
-    monkeypatch.setattr(doctor, "_version", lambda exe: "2.5.1")
+    monkeypatch.setattr(doctor, "_version", lambda exe: "2.6.0")
     mgr = SimpleNamespace(procs={"opencode": SimpleNamespace(spec=SimpleNamespace(
         argv=["C:/npm/opencode.cmd", "serve"], problem=""))})
     rows = doctor._opencode_checks(mgr, {"opencode": {"enabled": True, "port": 4097}})
@@ -215,7 +225,15 @@ def test_a4_client_doctor_shows_versions(monkeypatch):
     assert doctor._opencode_checks(mgr, {"opencode": {"enabled": False}}) == []
     rows = doctor._opencode_checks(mgr, {"opencode": {"enabled": True, "port": 4200}})
     assert "opencode_port_range" not in {r["id"] for r in rows}
-    assert doctor._tested_check("kilo", "7.8.32")["status"] == "ok"
+    # v0.181.303: the default port (4120) is outside the Kilo daemon range: no note
+    for oc in ({"enabled": True}, {"enabled": True, "port": 4120}):
+        assert "opencode_port_range" not in {r["id"] for r in doctor._opencode_checks(
+            mgr, {"opencode": oc})}
+    note = {r["id"]: r for r in doctor._opencode_checks(
+        mgr, {"opencode": {"enabled": True, "port": 4097}})}["opencode_port_range"]
+    assert "4097-4116" in note["detail"] and "4120" in note["detail"]
+    assert doctor._tested_check("kilo", "7.8.40")["status"] == "ok"
+    assert doctor._tested_check("kilo", "7.8.32")["status"] == "warn"
 
 
 # ============================================================================ A5 forms
@@ -236,16 +254,19 @@ def test_a5_form_field_title_or_label():
 
 def test_a6_opencode_port_setting_is_in_the_schema_and_drawn():
     from foundry_automation import schema as S
-    assert S.AUTOMATION_DEFAULTS["opencode_port"] == 4097      # live default unchanged
+    # v0.181.303: 0 = the Foundry Client's OpenCode port (4120 new, 4097 before), else 4097
+    assert S.AUTOMATION_DEFAULTS["opencode_port"] == 0
     f = next(x for x in S.FIELDS if x.key == "automation.opencode_port")
-    assert f.type == "int" and f.default == 4097 and f.apply == "restart"
+    assert f.type == "int" and f.default == 0 and f.apply == "restart"
     assert f.scope not in ("local", "router")                  # automation.html draws it
-    assert "4097-4116" in S._AUTO_DESC["opencode_port"]
+    desc = S._AUTO_DESC["opencode_port"]
+    assert "4097-4116" in desc and "4120" in desc and "0 (default)" in desc
 
 
 def test_a6_the_coordinator_uses_the_port_when_no_url_is_set(monkeypatch):
     from foundry_coordinator import adapters as A
     from foundry_coordinator import automation as AU
+    monkeypatch.delenv(AB.OPENCODE_PORT_ENV, raising=False)
     monkeypatch.setattr(AU, "get", lambda P, k: 4300 if k == "opencode_port" else None)
     assert A.opencode_url(object()) == "http://127.0.0.1:4300"
     c = A.build_one(SimpleNamespace(secret=lambda t, k: ""), {"kind": "opencode"})
@@ -264,6 +285,8 @@ def test_a6_kilo_never_starts_on_the_opencode_port():
     assert kilo_port({"kilo": {"port": 4096}, "opencode": {"enabled": True, "port": 4096}}) == 4095
     assert kilo_port({"kilo": {"port": 0}, "opencode": {"enabled": False}}) == 4096
     assert kilo_port({"kilo": {"port": 4097}, "opencode": {"enabled": False}}) == 4097
+    # v0.181.303: an OpenCode table with no port is on the new default 4120
+    assert kilo_port({"kilo": {"port": 4120}, "opencode": {"enabled": True}}) == 4096
 
 
 def test_a6_a_kilo_server_on_the_opencode_port_is_named(monkeypatch):
@@ -291,7 +314,7 @@ def test_a7_docs_no_longer_say_7_8_27_installed():
     for rel in ("docs/CLIENT_COMPAT_2026-12.md", "docs/plans/OPENCODE_BACKEND_PLAN.md"):
         text = _read(rel)
         assert "7.8.27 installed" not in text and "Kilo 7.8.27 is installed" not in text
-        assert "7.8.32" in text
+        assert "7.8.40" in text
 
 
 # ============================================================================ B8 / B9 Studio rules
@@ -398,7 +421,7 @@ def test_b10_official_only_tools_from_the_41_tool_build():
 OFFICIAL = {"type": "local", "command": ["cmd.exe", "/d", "/c", "C:/U/AppData/Local/Roblox/mcp.bat"]}
 
 
-def _community(ver="3.4.2"):
+def _community(ver="3.6.0"):
     return {"type": "local", "command": ["cmd.exe", "/d", "/c", "npx.cmd", "-y",
                                          f"@chrrxs/robloxstudio-mcp@{ver}"]}
 
@@ -433,7 +456,8 @@ def test_b11_both_servers_are_required(tmp_path):
 
 def test_b11_community_versions_per_file(tmp_path):
     from foundry_coordinator.projects.animaluprising.adapter import _community_versions
-    k = _cfg(tmp_path / "kilo.jsonc", {"Roblox_Studio": OFFICIAL, "robloxstudio-mcp": _community()})
+    k = _cfg(tmp_path / "kilo.jsonc", {"Roblox_Studio": OFFICIAL,
+                                       "robloxstudio-mcp": _community("3.4.2")})
     o = _cfg(tmp_path / "opencode.jsonc", {"robloxstudio-mcp": _community("3.6.0")})
     u = {"type": "local", "command": ["npx", "-y", "@chrrxs/robloxstudio-mcp"]}
     n = _cfg(tmp_path / "other.jsonc", {"robloxstudio-mcp": u})
@@ -456,11 +480,15 @@ def test_b11_readiness_reads_the_backend_file_and_warns_on_versions(repo):  # no
     r = a.readiness(spec)
     assert _res(r, "au.mcp.roblox_studio_configured")["ok"] is True
     v = _res(r, "au.mcp.studio_community_version")
-    assert v["ok"] is True and not v["blocking"] and "studio gate 3.4.2" in v["detail"]
-    _cfg(ws / "kilo.jsonc", {"Roblox_Studio": OFFICIAL, "robloxstudio-mcp": _community("3.6.0")})
+    assert v["ok"] is True and not v["blocking"] and "studio gate 3.6.0" in v["detail"]
+    # v0.181.303: a game kilo.jsonc still on 3.4.2 warns, naming both versions and the rule
+    _cfg(ws / "kilo.jsonc", {"Roblox_Studio": OFFICIAL, "robloxstudio-mcp": _community("3.4.2")})
     v = _res(a.readiness(spec), "au.mcp.studio_community_version")
     assert v["ok"] is False and not v["blocking"] and "426" in v["detail"]
-    assert "3.4.2" in v["remedy"]
+    assert "kilo.jsonc robloxstudio-mcp 3.4.2" in v["detail"]
+    assert "studio gate 3.6.0" in v["detail"]
+    assert "Every Studio MCP client" in v["detail"] and "same version" in v["detail"]
+    assert "3.6.0" in v["remedy"] and "MCP_VERSION" in v["remedy"]
     _cfg(ws / "kilo.jsonc", {"Roblox_Studio": OFFICIAL})
     m = _res(a.readiness(spec), "au.mcp.roblox_studio_configured")
     assert m["ok"] is False and m["blocking"] and "robloxstudio-mcp" in m["remedy"]
@@ -541,6 +569,7 @@ def test_b12_other_replies_pass_through_untouched():
     assert M.pending_request_id(sc) == "r9"
 
 
-def test_b12_pin_stays_3_4_2():
+def test_b12_pin_is_3_6_0():
+    # v0.181.303 (Victor): raised with no separate pilot, every copy in one change
     from foundry_coordinator.mcp_stdio import COMMUNITY_PACKAGE
-    assert COMMUNITY_PACKAGE == "@chrrxs/robloxstudio-mcp@3.4.2"
+    assert COMMUNITY_PACKAGE == "@chrrxs/robloxstudio-mcp@3.6.0"

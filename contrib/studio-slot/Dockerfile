@@ -85,7 +85,7 @@ RUN cd /tmp && curl -fsSLO "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NOD
     && tar -xJf "node-v${NODE_VERSION}-linux-x64.tar.xz" -C /usr/local --strip-components=1 \
     && rm -f /tmp/node-* /tmp/SHASUMS256.txt && node -v
 # the Studio MCP server (same one the Foundry gate uses) and its own Studio plugin
-ARG MCP_VERSION=3.4.2
+ARG MCP_VERSION=3.6.0
 RUN npm install -g "@chrrxs/robloxstudio-mcp@${MCP_VERSION}" \
     && mkdir -p /opt/studio-slot/plugins \
     && cp "$(npm root -g)/@chrrxs/robloxstudio-mcp/studio-plugin/MCPPlugin.rbxmx" /opt/studio-slot/plugins/
@@ -94,10 +94,10 @@ RUN npm install -g "@chrrxs/robloxstudio-mcp@${MCP_VERSION}" \
 # Nothing starts them yet. Pinned to the workstation's versions; the registry's integrity must
 # match the pinned value (npm then checks each tarball, the platform package included, against it).
 # Bump both lines together with the workstation's install.
-ARG KILO_VERSION=7.8.32
-ARG KILO_INTEGRITY=sha512-lbW+z4wMioOFejeJy0eSEdaYj9BdOt/QUbQMVLFmuaqJSluBSxlmJPSEaHCKrwU/7NVEH1wnA/K1o1Ol9nWz2A==
-ARG OPENCODE_VERSION=2.3.2
-ARG OPENCODE_INTEGRITY=sha512-U/DD6X8kgnEFM3VYT7+QN/UJotW++qOxTJtPEUiNzKwu9tNHtAC1jOtup1gpk773j0AFNmMBbLNou4YkdvlRKA==
+ARG KILO_VERSION=7.8.40
+ARG KILO_INTEGRITY=sha512-7Q2tfZfJoqrW2VcN7SdRTEO76z/n1qJYEtJKP5s4jH66YX5/ovp5e2v72JTgPBk0Hk0hyAVI8PAWrV+gMfgOVQ==
+ARG OPENCODE_VERSION=2.5.1
+ARG OPENCODE_INTEGRITY=sha512-vUWsKoDm+5NhctiJazpIweiMuGL0qRq/i5L7Q+/JZfYK0GOv1TFG63FlkSfbd2/gnM8F9CennMkUQ/aDo8XaMw==
 RUN test "$(npm view "@kilocode/cli@${KILO_VERSION}" dist.integrity)" = "${KILO_INTEGRITY}" \
     && test "$(npm view "@opencode/cli@${OPENCODE_VERSION}" dist.integrity)" = "${OPENCODE_INTEGRITY}" \
     && npm install -g "@kilocode/cli@${KILO_VERSION}" "@opencode/cli@${OPENCODE_VERSION}" \

@@ -251,12 +251,12 @@ def test_game_tools_wait_for_the_game_and_plugins_for_a_plugins_folder():
 def test_apply_runs_machine_steps_through_one_elevated_helper_then_user_steps():
     r = windows_machine()
     winget_installs(r, "OpenJS.NodeJS.22", "node", "v22.21.0")
-    r.npm_integrity["@kilocode/cli@7.8.32"] = M.get("kilo").recipe("windows")["integrity"]
+    r.npm_integrity["@kilocode/cli@7.8.40"] = M.get("kilo").recipe("windows")["integrity"]
 
     def npm_install(argv):
-        if "install" in argv and "@kilocode/cli@7.8.32" in argv:
-            r.program("kilo", "7.8.32", "C:/Users/u/AppData/Roaming/npm/kilo.cmd")
-    r.on_run.append(("@kilocode/cli@7.8.32", npm_install))
+        if "install" in argv and "@kilocode/cli@7.8.40" in argv:
+            r.program("kilo", "7.8.40", "C:/Users/u/AppData/Roaming/npm/kilo.cmd")
+    r.on_run.append(("@kilocode/cli@7.8.40", npm_install))
     events, lifted = [], []
 
     def elevate(ids, action):
@@ -281,7 +281,7 @@ def test_apply_runs_machine_steps_through_one_elevated_helper_then_user_steps():
     assert "--scope" in winget and winget[winget.index("--scope") + 1] == "machine"
     # the integrity check ran before the install, as the user
     npm_calls = [c for c in r.calls if "npm.cmd" in c[0]]
-    assert npm_calls[0][1:3] == ["view", "@kilocode/cli@7.8.32"]
+    assert npm_calls[0][1:3] == ["view", "@kilocode/cli@7.8.40"]
     assert any(c[1] == "install" for c in npm_calls)
     states = [(e["component"], e["state"]) for e in events if e["type"] == "step"]
     assert ("node", "waiting") in states and ("kilo", "ok") in states
@@ -389,7 +389,7 @@ def test_the_studio_mcp_plugin_is_copied_into_studios_plugins_folder():
     r = windows_machine()
     r.program("node", "v22.21.0")
     r.program("npm", "", "C:/Program Files/nodejs/npm.cmd")
-    r.versions["C:/Program Files/nodejs/npm.cmd"] = "@chrrxs/robloxstudio-mcp@3.4.2"
+    r.versions["C:/Program Files/nodejs/npm.cmd"] = "@chrrxs/robloxstudio-mcp@3.6.0"
     r.on_run.append(("root -g", lambda argv: Result(0, "C:/Users/u/AppData/Roaming/npm/node_modules")))
     src = "C:/Users/u/AppData/Roaming/npm/node_modules/@chrrxs/robloxstudio-mcp/studio-plugin/MCPPlugin.rbxmx"
     r.files[src] = b"<roblox/>"
@@ -422,7 +422,7 @@ def test_uninstall_on_windows_uses_winget_and_npm():
     r = windows_machine(admin=True)
     r.program("node", "v22.21.0")
     r.program("npm", "", "C:/Program Files/nodejs/npm.cmd")
-    r.program("kilo", "7.8.32", "C:/Users/u/AppData/Roaming/npm/kilo.cmd")
+    r.program("kilo", "7.8.40", "C:/Users/u/AppData/Roaming/npm/kilo.cmd")
     recorded(r, "kilo", "node")
     ctx = Context(M, r)
     plan = ctx.plan(["kilo", "node"], "uninstall")
@@ -532,7 +532,7 @@ def test_remove_touches_only_what_foundry_installed():
     r = windows_machine(admin=True)
     r.program("node", "v22.21.0")
     r.program("npm", "", "C:/Program Files/nodejs/npm.cmd")
-    r.program("kilo", "7.8.32", "C:/Users/u/AppData/Roaming/npm/kilo.cmd")
+    r.program("kilo", "7.8.40", "C:/Users/u/AppData/Roaming/npm/kilo.cmd")
     recorded(r, "kilo")
     ctx = Context(M, r)
     plan = ctx.plan(["git", "python", "pwsh", "node", "kilo"], "uninstall", force=["git", "python"])
@@ -599,7 +599,7 @@ def test_uninstall_removes_the_per_user_tools_before_the_elevated_step_removes_n
     r = windows_machine(admin=False)
     r.program("node", "v22.21.0")
     r.program("npm", "", "C:/Program Files/nodejs/npm.cmd")
-    r.program("kilo", "7.8.32", "C:/Users/u/AppData/Roaming/npm/kilo.cmd")
+    r.program("kilo", "7.8.40", "C:/Users/u/AppData/Roaming/npm/kilo.cmd")
     recorded(r, "kilo", "node")
     order = []
     r.on_run.append(("@kilocode/cli", lambda argv: order.append("npm uninstall kilo")))

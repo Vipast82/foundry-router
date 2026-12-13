@@ -178,9 +178,9 @@ def test_components_install_runs_a_job_with_progress_events(env):
     m.program("npm", "", "C:/Program Files/nodejs/npm.cmd")
     from foundry_client.provision.manifest import load_manifest
     integ = load_manifest().get("kilo").recipe("windows")["integrity"]
-    m.npm_integrity["@kilocode/cli@7.8.32"] = integ
-    m.on_run.append(("@kilocode/cli@7.8.32", lambda argv: m.program(
-        "kilo", "7.8.32", "C:/Users/u/AppData/Roaming/npm/kilo.cmd") if "install" in argv else None))
+    m.npm_integrity["@kilocode/cli@7.8.40"] = integ
+    m.on_run.append(("@kilocode/cli@7.8.40", lambda argv: m.program(
+        "kilo", "7.8.40", "C:/Users/u/AppData/Roaming/npm/kilo.cmd") if "install" in argv else None))
     r = env["c"].post("/api/provision/apply", json={"components": ["kilo"], "action": "install"})
     assert r.status_code == 200, r.text
     j = env["c"].get("/api/provision/job").json()
@@ -206,9 +206,9 @@ def test_the_whole_setup_enrol_apply_doctor(env):
         return lift(ids, action, emit)
     env["svc"].elevate = elevate
     from foundry_client.provision.manifest import load_manifest
-    m.npm_integrity["@opencode/cli@2.3.2"] = load_manifest().get("opencode").recipe("windows")["integrity"]
-    m.on_run.append(("@opencode/cli@2.3.2", lambda argv: m.program(
-        "opencode", "2.3.2", "C:/Users/u/AppData/Roaming/npm/opencode.cmd") if "install" in argv else None))
+    m.npm_integrity["@opencode/cli@2.5.1"] = load_manifest().get("opencode").recipe("windows")["integrity"]
+    m.on_run.append(("@opencode/cli@2.5.1", lambda argv: m.program(
+        "opencode", "2.5.1", "C:/Users/u/AppData/Roaming/npm/opencode.cmd") if "install" in argv else None))
 
     def clone(argv):
         dest = argv[-1]
@@ -312,7 +312,7 @@ def test_remove_is_offered_only_for_what_foundry_installed(env):
     m = env["machine"]
     m.program("node", "v22.21.0")
     m.program("npm", "", "C:/Program Files/nodejs/npm.cmd")
-    m.program("kilo", "7.8.32", "C:/Users/u/AppData/Roaming/npm/kilo.cmd")
+    m.program("kilo", "7.8.40", "C:/Users/u/AppData/Roaming/npm/kilo.cmd")
     recorded(m, "kilo")
     rows = {r["id"]: r for r in env["c"].get("/api/provision/components?fresh=true").json()["components"]}
     assert rows["kilo"]["removable"] and rows["kilo"]["installed_by_foundry"]

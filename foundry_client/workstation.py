@@ -150,10 +150,11 @@ def merged_settings(cfg: dict, want: dict, fresh: bool) -> dict:
     return out
 
 
-def project_toml(example_text: str, enr: dict, L: dict) -> str:
+def project_toml(example_text: str, enr: dict, L: dict, opencode_port: int = 0) -> str:
     """The coordinator's local project.toml from the release's project.example.toml (or the
     generic template's) with this workstation's paths and addresses (comments are not kept;
-    every value is)."""
+    every value is). An OpenCode project's url names `opencode_port`, this workstation's
+    OpenCode server port (0 = OpenCode's default, 4120 since v0.181.303)."""
     raw = tomllib.loads(example_text)
     project = enr["project"]
     if raw.get("id") != project:           # the generic template: this project's own id
@@ -170,7 +171,8 @@ def project_toml(example_text: str, enr: dict, L: dict) -> str:
         else cl.get("kind", "kilo")
     cl["kind"] = kind
     if kind == "opencode":
-        cl["url"] = "http://127.0.0.1:4097"
+        from foundry_automation.agent_backends import OPENCODE
+        cl["url"] = f"http://127.0.0.1:{int(opencode_port or 0) or OPENCODE.default_port}"
         cl["password_env"] = "OPENCODE_SERVER_PASSWORD"
     else:
         cl["url"] = "http://127.0.0.1:4096"
@@ -321,18 +323,28 @@ def example_for(profiles: str, project: str) -> str:
     return own if os.path.isfile(own) else os.path.join(profiles, TEMPLATE, "project.example.toml")
 
 
-def write_profile(enr: dict, root: str = DEFAULT_ROOT) -> dict:
+def write_profile(enr: dict, root: str = DEFAULT_ROOT, cfg_path: str | None = None) -> dict:
     """project.toml, kilo.jsonc and (an OpenCode project) opencode.jsonc, once the release and
     the game are cloned. An existing file is kept: a re-run never overwrites your edits. A
-    project without its own profile folder starts from projects/_template."""
+    project without its own profile folder starts from projects/_template. A new OpenCode
+    project's url names the OpenCode port of this machine's client.toml (`cfg_path`, default
+    the client's own): 4120 on a new install, 4097 on one set up before v0.181.303."""
     L = layout(root, enr["project"])
     pdir = os.path.join(L["profiles"], enr["project"])
     out = {"project_toml": os.path.join(pdir, "project.toml"),
            "kilo_jsonc": L["game"] + "/kilo.jsonc", "written": [], "problems": []}
     if not os.path.isfile(out["project_toml"]):
         src = example_for(L["profiles"], enr["project"])
+        oport = 0
+        if uses_opencode(enr):
+            from . import config
+            from .components import opencode_port
+            try:
+                oport = opencode_port(config.peek(cfg_path)["components"])
+            except (OSError, ValueError):
+                oport = 0
         with open(src, encoding="utf-8") as f:
-            text = project_toml(f.read(), enr, L)
+            text = project_toml(f.read(), enr, L, oport)
         os.makedirs(pdir, exist_ok=True)
         with open(out["project_toml"], "w", encoding="utf-8") as f:
             f.write(text)

@@ -4,7 +4,7 @@ Starts an MCP server command, speaks newline-delimited JSON-RPC 2.0 over its
 stdin/stdout, and calls tools. Verified shapes (2026-10-19/20, this PC):
   official Studio MCP  cmd.exe /d /c %LOCALAPPDATA%\\Roblox\\mcp.bat
                        every tool takes studio_id (from list_roblox_studios)
-  community MCP        cmd.exe /d /c "C:\\Program Files\\nodejs\\npx.cmd" -y @chrrxs/robloxstudio-mcp@3.4.2
+  community MCP        cmd.exe /d /c "C:\\Program Files\\nodejs\\npx.cmd" -y @chrrxs/robloxstudio-mcp@3.6.0
                        one Studio -> no studio_id
 
     with McpClient(argv, name="official") as c:     # start + initialize
@@ -35,7 +35,9 @@ PROTOCOL_VERSION = "2025-06-18"
 CLIENT_INFO = {"name": "foundry-studio-gate", "version": "1"}
 CREATE_NO_WINDOW = _plat.CREATE_NO_WINDOW
 _NO_WINDOW = _plat.no_window_kw()
-COMMUNITY_PACKAGE = "@chrrxs/robloxstudio-mcp@3.4.2"
+# v0.181.303: = install/pins.env MCP_VERSION (tests/test_pins_agree_v303.py). Every
+# robloxstudio-mcp on one Studio port must be this version (HTTP 426 otherwise)
+COMMUNITY_PACKAGE = "@chrrxs/robloxstudio-mcp@3.6.0"
 CONNECT_WAIT_S = 30.0          # how long a fresh community server waits for the Studio plugin
 NPX = r"C:\Program Files\nodejs\npx.cmd"     # Windows default when npx.cmd is not on PATH
 

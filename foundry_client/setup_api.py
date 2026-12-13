@@ -615,7 +615,8 @@ class SetupService:
         from . import workstation
         label = "Project settings"
         try:
-            out = workstation.write_profile(enr, enr.get("root") or L["root"])
+            out = workstation.write_profile(enr, enr.get("root") or L["root"],
+                                            str(self.cfg_path) if self.cfg_path else None)
         except (OSError, ValueError) as e:
             job.step("foundry:profile", label, "failed", f"project.toml / kilo.jsonc: {e}")
             return False

@@ -8,7 +8,7 @@ to a Linux machine or a Proxmox VM when you choose. Design: `docs/DISTRIBUTED_FO
 
 | Piece | What it is |
 |---|---|
-| `Dockerfile` | Debian 13 with `install/workstation.sh --tools-only`: git, Python, Node 22, Kilo 7.8.32, OpenCode 2.3.2, PowerShell 7.6.9, rokit, Blender 4.5.12, the docker CLI (for `studio-main`) |
+| `Dockerfile` | Debian 13 with `install/workstation.sh --tools-only`: git, Python, Node 22, Kilo 7.8.40, OpenCode 2.5.1, PowerShell 7.6.9, rokit, Blender 4.5.12, the docker CLI (for `studio-main`) |
 | `junction-entrypoint.sh` | `install` (once), `run` (default: the Foundry Client headless), `doctor`, `shell` |
 | `docker-compose.yml` | `junction`, plus `studio-main` (the slot image for main sprints, profile `studio`) |
 

@@ -88,6 +88,8 @@ def auto_settings(cfg) -> dict:
     oc = client if kind == "opencode" else next(
         (t for t in (raw.get("clients") or {}).values()
          if isinstance(t, dict) and t.get("kind") == "opencode"), None)
+    from foundry_automation.agent_backends import opencode_fallback_port
+    auto_tbl = raw.get("automation") if isinstance(raw.get("automation"), dict) else {}
     return {"enabled": bool(t.get("enabled")) and bool(a.get("enabled", True)),
             "upload": bool(a.get("upload", True)),
             "foundry_url": str(a.get("foundry_url") or foundry.get("url") or ""),
@@ -99,7 +101,11 @@ def auto_settings(cfg) -> dict:
                                      or "KILO_SERVER_PASSWORD"),
             # v0.181.247: the project's OpenCode server ([client] kind = "opencode", or the
             # first [clients.<name>] OpenCode table): its sessions are captured the same way
-            "opencode_url": str((oc or {}).get("url") or ("http://127.0.0.1:4097" if oc else "")),
+            # v0.181.303: no url of its own = the port the coordinator connects to
+            # ([automation] opencode_port, else the Foundry Client's, else 4097)
+            "opencode_url": str((oc or {}).get("url") or (
+                f"http://127.0.0.1:{opencode_fallback_port(auto_tbl.get('opencode_port'))}"
+                if oc else "")),
             "opencode_password_env": str((oc or {}).get("password_env")
                                          or "OPENCODE_SERVER_PASSWORD"),
             "opencode_api_line": str((oc or {}).get("api") or "auto"),

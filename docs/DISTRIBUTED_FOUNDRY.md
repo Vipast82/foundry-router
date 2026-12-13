@@ -98,7 +98,7 @@ checkout is older (v0.181.253), so some line numbers differ there. Counts ("160 
 
 | Claim | Where |
 |---|---|
-| The slot image: Debian 13, Vinegar 1.9.4 + Wine, Rojo 7.7.1, Node 22.21, robloxstudio-mcp 3.4.2, PowerShell 7.6.9, rokit, Blender 4.5.12, Python 3, and both coding clients (Kilo 7.8.32, OpenCode 2.3.2, checked against the npm registry's integrity; phase a). Every version is in `install/pins.env`, the one pins file the installers, the image's ARG defaults and CI agree with (a test); Rojo, robloxstudio-mcp and Vinegar only since v0.181.300 (before, only the Dockerfile's ARG lines held them). Since v0.181.300 each image carries the release it was built from (`LABEL org.foundry.release`, tag `foundry/studio-slot:v<release>`) and Fleet shows it | `contrib/studio-slot/Dockerfile`; `install/pins.env`; `tests/test_junction_install.py`; `tests/test_slot_installers.py` |
+| The slot image: Debian 13, Vinegar 1.9.4 + Wine, Rojo 7.7.1, Node 22.21, robloxstudio-mcp 3.6.0, PowerShell 7.6.9, rokit, Blender 4.5.12, Python 3, and both coding clients (Kilo 7.8.40, OpenCode 2.5.1, checked against the npm registry's integrity; phase a). Every version is in `install/pins.env`, the one pins file the installers, the image's ARG defaults and CI agree with (a test); Rojo, robloxstudio-mcp and Vinegar only since v0.181.300 (before, only the Dockerfile's ARG lines held them). Since v0.181.300 each image carries the release it was built from (`LABEL org.foundry.release`, tag `foundry/studio-slot:v<release>`) and Fleet shows it | `contrib/studio-slot/Dockerfile`; `install/pins.env`; `tests/test_junction_install.py`; `tests/test_slot_installers.py` |
 | The slot installer targets a Proxmox **LXC** (`create-slot-lxc.sh` runs `setup-host.sh` inside it) and works on any Debian 13 machine. The brief calls the slots VMs; the design works for either | `contrib/studio-slot/proxmox/setup-host.sh:1-24` |
 | The slot's own key has the `secrets` scope only (no inference) | `foundry_router/ui/setup_routes.py:51`; `contrib/studio-slot/slot-secrets.py:13`, `:24` |
 | A Linux workstation installer exists (`install/workstation.sh`, `create-workstation-lxc.sh`), with headless client, systemd unit and enrollment | `install/workstation.sh:1-42`; `foundry_client/__main__.py:3-8`; `foundry_client/autostart.py:103-128` |
@@ -303,7 +303,7 @@ checkout, once phase (d) has run a few weeks.
 ## 6. Choosing Kilo or OpenCode
 
 Both are installed in every container image (slot, junction) and on Windows slots, pinned like
-everything else. Today's Kilo is 7.8.x from npm; OpenCode is 2.3.2 (`@opencode/cli`).
+everything else. Today's Kilo is 7.8.40 from npm; OpenCode is 2.5.1 (`@opencode/cli`).
 
 **Config** (the existing tables, `adapters/clientset.py:1-22`, plus two optional overrides):
 

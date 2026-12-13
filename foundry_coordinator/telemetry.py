@@ -369,14 +369,19 @@ class MultiObserver:
         return self.parts[0].events(d, stop)
 
 
-def observer_for(table: dict, secret) -> object:
+def observer_for(table: dict, secret, opencode_default: str = "") -> object:
     """The observer of one client table ([client] or [clients.<name>]). `secret(table)` is
-    its password (Profile.secret(table, "password"))."""
+    its password (Profile.secret(table, "password")). `opencode_default`: the URL an OpenCode
+    table with no url of its own uses (adapters.opencode_url, the one the client object
+    connects to); empty = agent_backends.opencode_fallback_port()."""
     table = table or {}
     kind = str(table.get("kind") or "kilo").lower()
     pw = secret(table)
     if kind == "opencode":
-        url = table.get("url") or "http://127.0.0.1:4097"
+        if not opencode_default:
+            from foundry_automation.agent_backends import opencode_fallback_port
+            opencode_default = f"http://127.0.0.1:{opencode_fallback_port()}"
+        url = table.get("url") or opencode_default
         api = str(table.get("api") or "auto").lower()
         if api == "oc1":
             return OpenCodeV1Observer(url, password=pw)
@@ -397,11 +402,13 @@ def project_observer(P) -> object:
     OpenCode project; a MultiObserver when the profile adds [clients.<name>] servers."""
     prof = P.profile
     sec = lambda t: prof.secret(t, "password")                   # noqa: E731
-    base = observer_for(prof.client, sec)
+    from .adapters import opencode_url
+    oc_default = opencode_url(prof)
+    base = observer_for(prof.client, sec, oc_default)
     extra = (getattr(prof, "raw", None) or {}).get("clients") or {}
     if not isinstance(extra, dict) or not extra:
         return base
-    return MultiObserver([base] + [observer_for(t, sec) for t in extra.values()
+    return MultiObserver([base] + [observer_for(t, sec, oc_default) for t in extra.values()
                                    if isinstance(t, dict)])
 
 

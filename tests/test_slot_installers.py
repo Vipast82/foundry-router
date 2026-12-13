@@ -716,14 +716,14 @@ def test_the_dockerfile_labels_the_release_and_keeps_the_pinned_args():
     assert "ARG FOUNDRY_RELEASE=dev" in df and 'LABEL org.foundry.release="${FOUNDRY_RELEASE}"' in df
     # declared last: a release with no image change rebuilds only the label
     assert df.index("ARG FOUNDRY_RELEASE") > df.index("COPY novnc-index.html")
-    for arg in ("ARG MCP_VERSION=3.4.2", "ARG ROJO_VERSION=7.7.1", "ARG VINEGAR_VERSION=v1.9.4"):
+    for arg in ("ARG MCP_VERSION=3.6.0", "ARG ROJO_VERSION=7.7.1", "ARG VINEGAR_VERSION=v1.9.4"):
         assert arg in df, arg
 
 
 # the files that go into the slot image, hashed; when they change, fleet.SLOT_IMAGE_RELEASE moves
 # to the release that changes them (Fleet then warns about every slot whose image is older)
-SLOT_IMAGE_INPUTS_SHA256 = "8370b5fc91c1ee5dedf1581aecf77073aacbea3a4e48aa609e644be1758332fb"
-SLOT_IMAGE_INPUTS_RELEASE = "0.181.300"
+SLOT_IMAGE_INPUTS_SHA256 = "7d336830d5b1bb09acf4b2d9db851fc2e9b09dbb778228960d2c25c945331bdd"
+SLOT_IMAGE_INPUTS_RELEASE = "0.181.303"
 
 
 def slot_image_inputs_sha256() -> str:

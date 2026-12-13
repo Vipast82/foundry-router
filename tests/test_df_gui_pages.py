@@ -283,7 +283,10 @@ async function api(path) {{ if (path === "fleet") return DATA.fleet; throw new E
     assert '<span class="pill bad">needs attention: 2 failed</span>' in f
     assert "broke-1" in f and '<span class="pill bad">failed</span>' in f
     # B4: the image next to the Foundry version; old and unlabelled ones flagged
-    assert "image v0.181.300" in f and "image v0.181.200" in f and "image: no release label" in f
+    # slot-2 runs fleet.SLOT_IMAGE_RELEASE (v0.181.303 moved it: the slot image's pins changed)
+    from foundry_router.fleet import SLOT_IMAGE_RELEASE
+    assert f"image v{SLOT_IMAGE_RELEASE}" in f and "image v0.181.200" in f
+    assert "image: no release label" in f
     assert "v0.181.300 built, switches at the next idle" in f
     assert f"Foundry v{fleet['router_version']}" in f
     # B10 and B9 in the warnings card

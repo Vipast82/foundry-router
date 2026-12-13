@@ -114,7 +114,7 @@ def test_registry_commands_and_override(monkeypatch):
     if os.name == "nt":
         assert M.official_command()[:3] == ["cmd.exe", "/d", "/c"]
         assert M.official_command()[3].endswith(os.path.join("Roblox", "mcp.bat"))
-    assert M.community_command()[-2:] == ["-y", "@chrrxs/robloxstudio-mcp@3.4.2"]
+    assert M.community_command()[-2:] == ["-y", "@chrrxs/robloxstudio-mcp@3.6.0"]
     monkeypatch.setenv("FOUNDRY_MCP_COMMUNITY", json.dumps(argv("community")))
     with M.connect("community") as c:
         assert "capture_screenshot" in c.tool_names()
@@ -275,7 +275,7 @@ def test_linux_commands_have_no_windows_shell(monkeypatch):
     monkeypatch.delenv("FOUNDRY_MCP_COMMUNITY", raising=False)
     monkeypatch.setattr(sys, "platform", "linux")   # read through foundry_platform (v0.181.263)
     monkeypatch.setattr(shutil, "which", lambda n: "/usr/bin/npx" if n == "npx" else None)
-    assert M.community_command() == ["/usr/bin/npx", "-y", "@chrrxs/robloxstudio-mcp@3.4.2"]
+    assert M.community_command() == ["/usr/bin/npx", "-y", "@chrrxs/robloxstudio-mcp@3.6.0"]
     with pytest.raises(M.McpError, match="no Roblox Studio on this machine"):
         M.official_command()
     monkeypatch.setenv("FOUNDRY_MCP_OFFICIAL", json.dumps(["docker", "exec", "-i", "studio-main", "x"]))

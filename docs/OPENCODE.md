@@ -18,9 +18,12 @@ the `opencode` command.
 | 2.x, current | 2.3.2 | 2.4.5 | `@opencode/cli` | `/api/*`; translated by `adapters/oc2.py` |
 | 1.x | 1.19.6 | 1.19.6 | `opencode-ai` | The same API Kilo has (`adapters/oc1.py`, shared with Kilo) |
 
-2.4.x is not yet checked against the coordinator: the provider block Foundry writes is the
-1.x shape (`provider.foundry.npm/options`) that 2.3.2 migrates; 2.x's own shape is
-`providers.<id>.package/settings`. Stay on 2.3.2 until a pilot run on 2.4.x passes.
+Pinned since v0.181.303: **2.5.1** (`install/pins.env`), raised from 2.3.2 with no separate
+pilot (Victor: problems show up in normal sprints). The live pilot ran on 2.3.2;
+`adapters/oc2.py` was checked live on 2.3.2 and against the 2.5.1 OpenAPI document, not in a
+live 2.5.1 run. The provider block Foundry writes is still the 1.x shape
+(`provider.foundry.npm/options`) that 2.x migrates; 2.x's own shape is
+`providers.<id>.package/settings`.
 v0.181.278 for OpenCode 2.x clients: `x-parent-session-id` is read as a session header,
 `prompt_cache_key` stands in for a session header the client did not send, and freeform
 (`type: "custom"`) tools are dropped before the backend instead of failing the request.
@@ -34,7 +37,7 @@ Never run `opencode upgrade --major` on the workstation, because it removes 1.x.
 ## Install (Victor)
 
 ```powershell
-npm i -g @opencode/cli@2.3.2
+npm i -g @opencode/cli@2.5.1
 ```
 
 Then:
@@ -44,8 +47,18 @@ Then:
    `Foundry-Kilo-Implementer`.
 2. **Foundry Client → Secrets:** save that key as `FOUNDRY_KEY_OPENCODE`, and save a new
    password as `OPENCODE_SERVER_PASSWORD`.
-3. **Foundry Client → Settings → OpenCode server:** turn it on. The default port is 4097,
-   because Kilo uses 4096. The server runs with:
+3. **Foundry Client → Settings → OpenCode server:** turn it on. The default port is 4120:
+   Kilo uses 4096, and a Kilo daemon or Kilo console started with `--port 0` takes the
+   first free port of 4097-4116. Until v0.181.303 the default was 4097; a client settings
+   file made before that keeps 4097 until you change it, and an explicit port is never
+   rewritten. The client hands its OpenCode port to the coordinator it starts
+   (`FOUNDRY_OPENCODE_PORT`), so a project with no `url` and no `[automation] opencode_port`
+   connects to it. A coordinator started some other way (the shell, a pilot) reads this
+   machine's client settings file for the port, and uses 4097 only without one. A port
+   change reaches the coordinator after it restarts. Moving a workstation (`foundry-client
+   workstation import`) sets this machine's OpenCode port, while it is still the default, to
+   the port the imported project's url names, so a project moved from before v0.181.303
+   stays on 4097. The server runs with:
    - `OPENCODE_DISABLE_CLAUDE_CODE`, `_CLAUDE_CODE_SKILLS` and `_EXTERNAL_SKILLS`, so it
      never reads `.claude/skills`, `.agents/skills` or `CLAUDE.md`;
    - `OPENCODE_DISABLE_AUTOUPDATE`;
@@ -58,7 +71,7 @@ Set this in the project profile, or under Automation → Coding client:
 ```toml
 [client]
 kind = "opencode"
-url = "http://127.0.0.1:4097"
+url = "http://127.0.0.1:4120"   # your OpenCode server port; empty = the Foundry Client's
 password_env = "OPENCODE_SERVER_PASSWORD"
 agent = "build"            # OpenCode's primary agent (Kilo's is "code")
 api = "auto"               # auto | oc1 | oc2
@@ -100,7 +113,7 @@ unchanged.
 ```toml
 [clients.opencode]
 kind = "opencode"
-url = "http://127.0.0.1:4097"
+url = "http://127.0.0.1:4120"
 password_env = "OPENCODE_SERVER_PASSWORD"
 agent = "build"
 worker_client = "opencode"

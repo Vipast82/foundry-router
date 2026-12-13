@@ -81,7 +81,8 @@ STUDIO_WRITE_TOOLS = ("set_*", "create_*", "delete_*", "insert_*", "mass_*", "*d
                       "edit_*",              # edit_skill, edit_script_lines
                       "multi_edit", "find_and_replace*", "import_*", "export_*",
                       "open_plugin", "open_place", "close_place", "breakpoints", "reset_*",
-                      "capture_video", "video_capture", "submit_feedback",
+                      "capture_video", "video_capture",
+                      "submit_feedback",     # sends feedback to Roblox (also a hard deny below)
                       "open_cloud_invoke",   # Open Cloud writes (also a hard deny below)
                       "subagent")            # Roblox's own agent (also a hard deny below)
 # Studio tools NO role may call (account / Robux effects, live script mutation
@@ -110,7 +111,10 @@ STUDIO_NEVER_ALWAYS = ("*manage_monetization", "*upload_image", "*insert_asset",
                        # outside these rules. Named in
                        # full: a bare "*subagent" would also deny OpenCode 2.x's own `subagent`
                        # permission (Kilo's `task`)
-                       "*open_cloud_invoke", "Roblox_Studio_subagent")
+                       "*open_cloud_invoke", "Roblox_Studio_subagent",
+                       # v0.181.303 (Victor): the official server's submit_feedback sends
+                       # text to Roblox from the creator's account; no session sends it
+                       "*submit_feedback")
 STUDIO_NEVER = STUDIO_NEVER_ALWAYS[:3] + STUDIO_SCRIPT_WRITE + STUDIO_NEVER_ALWAYS[3:]
 # the only role the manual mode lifts STUDIO_SCRIPT_WRITE for
 MANUAL_SYNC_ROLES = ("implementer",)
@@ -176,7 +180,8 @@ def _hard() -> list[dict]:
     for pat in STUDIO_NEVER:
         out.append({"permission": pat, "pattern": "*", "action": "deny",
                     "why": "Studio monetization, uploads, publishing, experience settings, "
-                           "Open Cloud calls, Roblox's own agent, imports, asset insertion "
+                           "Open Cloud calls, Roblox's own agent, feedback to Roblox, "
+                           "imports, asset insertion "
                            "and live script mutation are never allowed (scripts change "
                            "through git)" if pat not in STUDIO_SCRIPT_WRITE else
                            "Studio script edits are never allowed: scripts change through "

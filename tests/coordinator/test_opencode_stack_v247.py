@@ -124,7 +124,7 @@ def test_router_session_header_prefers_opencodes_own_id():
 def test_client_opencode_component_is_off_by_default_and_on_the_page():
     from foundry_client import config
     d = config.DEFAULTS["components"]["opencode"]
-    assert d["enabled"] is False and d["port"] == 4097
+    assert d["enabled"] is False and d["port"] == 4120          # v0.181.303 (was 4097)
     assert d["env"]["OPENCODE_DISABLE_CLAUDE_CODE"] == "true"
     assert "OPENCODE_SERVER_PASSWORD" in d["secrets"]
     assert "opencode" in config.COMPONENTS
@@ -149,7 +149,7 @@ def test_client_builds_the_opencode_spec_only_when_enabled(tmp_path, monkeypatch
     monkeypatch.setattr(C, "find_binary", lambda path, names, extra:
                         "opencode.cmd" if "opencode" in names else real(path, names, extra))
     spec = C.build(cfg)["opencode"]
-    assert spec.argv[:2] == ["opencode.cmd", "serve"] and "4097" in spec.argv
+    assert spec.argv[:2] == ["opencode.cmd", "serve"] and "4120" in spec.argv
     cfg["components"]["opencode"]["port"] = 4096
     assert any("differ" in e for e in config.validate(cfg))
 

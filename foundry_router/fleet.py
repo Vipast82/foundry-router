@@ -46,7 +46,8 @@ LIVE_TRACK_STATES = ("planned", "running", "merging", "failed")
 # lacks that change. tests/test_slot_installers.py (test_the_slot_image_release_moves_when_the_
 # image_changes) fails when those files change and this is not moved to the release that
 # changes them (it keeps their hash).
-SLOT_IMAGE_RELEASE = "0.181.300"
+# v0.181.303: Kilo 7.8.40, OpenCode 2.5.1, robloxstudio-mcp 3.6.0 (ARG pins, mcp-smoke.js)
+SLOT_IMAGE_RELEASE = "0.181.303"
 DISK_WARN_PCT = 85
 
 

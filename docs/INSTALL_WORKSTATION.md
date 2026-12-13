@@ -86,7 +86,7 @@ and the Studio MCP server wait for it. Linux puts Node 22 in /usr/local beside a
 | Node.js 22 | winget `OpenJS.NodeJS.22` 22.21.0 (admin) | nodejs.org tarball, SHA-256 (root) | `NODE_VERSION`, `NODE_SHA256` |
 | PowerShell 7 | winget `Microsoft.PowerShell` 7.6.9.0 (admin) | GitHub tarball, SHA-256 (root) | `PWSH_VERSION`, `PWSH_SHA256` |
 | Kilo CLI / OpenCode CLI | npm, registry integrity checked (per user) | npm (root) | `KILO_*`, `OPENCODE_*` |
-| Studio MCP server | npm `@chrrxs/robloxstudio-mcp` 3.4.2, integrity | same | `MCP_VERSION`, `MCP_INTEGRITY` |
+| Studio MCP server | npm `@chrrxs/robloxstudio-mcp` 3.6.0, integrity (every robloxstudio-mcp on one Studio must be this version: HTTP 426 otherwise) | same | `MCP_VERSION`, `MCP_INTEGRITY` |
 | Studio MCP plugin | copied from the server package into `%LOCALAPPDATA%\Roblox\Plugins` | into Vinegar's Studio prefix (after Studio ran once) | with the server |
 | luau-lsp | GitHub zip, SHA-256, `%LOCALAPPDATA%\Foundry\tools` | `/usr/local/bin` | `LUAU_LSP_*` |
 | Roblox Studio | detected only: install it from create.roblox.com | detected in Vinegar's prefix: vinegarhq.org | - |

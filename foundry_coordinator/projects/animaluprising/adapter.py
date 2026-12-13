@@ -2862,13 +2862,20 @@ Change no code or test file in this session; if one needs changing, stop and rep
         if len(vers) > 1:
             same = len(set(vers.values())) == 1 and "unpinned" not in vers.values()
             shown = ", ".join(f"{k} {v}" for k, v in sorted(vers.items()))
+            # v0.181.303: the detail names every version and the rule (the pin moved to
+            # 3.6.0; the game's own kilo.jsonc warns here until it moves too)
             res("au.mcp.studio_community_version", "environment", True if same else False,
-                ("one version: " if same else "versions differ (Studio refuses mixed "
-                 "versions with HTTP 426 plugin_version_mismatch): ") + shown,
+                ("one version: " + shown) if same else
+                ("versions differ: " + shown + ". Every Studio MCP client (each "
+                 "robloxstudio-mcp on this Studio: the gate's, kilo.jsonc, opencode.jsonc, "
+                 "Claude Code's) must use the same version: Studio refuses mixed versions "
+                 "with HTTP 426 plugin_version_mismatch"),
                 blocking=False,
                 remedy="" if same else f"pin every robloxstudio-mcp command to "
-                                       f"{gate_ver or 'one version'}, close every MCP client "
-                                       f"and restart Studio")
+                                       f"{gate_ver or 'one version'}"
+                                       + (" (the studio gate's, install/pins.env MCP_VERSION)"
+                                          if gate_ver else "")
+                                       + ", close every MCP client and restart Studio")
         probe = ctx.get("studio_probe") or self.studio_probe
         if probe is None:
             res("au.studio.live_sync", "runtime_sync", None,

@@ -5,7 +5,7 @@ const { spawn } = require("child_process");
 // robloxstudio-mcp is installed in the image; npx falls back to the registry elsewhere
 
 // MCP_CMD='["wine", ".../StudioMCP.exe"]': test another MCP server (Roblox's official one)
-const cmd = process.env.MCP_CMD ? JSON.parse(process.env.MCP_CMD) : ["npx", "-y", "@chrrxs/robloxstudio-mcp@3.4.2"];
+const cmd = process.env.MCP_CMD ? JSON.parse(process.env.MCP_CMD) : ["npx", "-y", "@chrrxs/robloxstudio-mcp@3.6.0"];
 const srv = spawn(cmd[0], cmd.slice(1), {
   stdio: ["pipe", "pipe", "inherit"],
 });

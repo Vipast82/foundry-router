@@ -143,6 +143,15 @@ def _no_live_foundry_client(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_live_client_toml(monkeypatch):
+    """v0.181.303: a coordinator with no FOUNDRY_OPENCODE_PORT reads this machine's
+    client.toml for the OpenCode port (agent_backends.client_opencode_port). No test may
+    depend on the real one: here there is none (0), unless a test patches it back."""
+    from foundry_automation import agent_backends as AB
+    monkeypatch.setattr(AB, "client_opencode_port", lambda path=None: 0)
+
+
+@pytest.fixture(autouse=True)
 def _no_live_services(monkeypatch):
     """No test may depend on which services happen to run on this machine. The
     coordinator's service probe (a sprint's `needs`) read the real global Kilo

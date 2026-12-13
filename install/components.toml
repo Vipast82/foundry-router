@@ -177,7 +177,7 @@ about = "Coding client: runs the sprint sessions for projects that use Kilo."
 group = "coding"
 client = "kilo"
 needs = ["node"]
-version = "7.8.32"
+version = "7.8.40"
 pins = { version = "KILO_VERSION" }
 match = "exact"
 detect = ["kilo", "--version"]
@@ -186,7 +186,7 @@ version_regex = '(\d+\.\d+\.\d+)'
 [components.kilo.windows]
 kind = "npm"
 package = "@kilocode/cli"
-integrity = "sha512-lbW+z4wMioOFejeJy0eSEdaYj9BdOt/QUbQMVLFmuaqJSluBSxlmJPSEaHCKrwU/7NVEH1wnA/K1o1Ol9nWz2A=="
+integrity = "sha512-7Q2tfZfJoqrW2VcN7SdRTEO76z/n1qJYEtJKP5s4jH66YX5/ovp5e2v72JTgPBk0Hk0hyAVI8PAWrV+gMfgOVQ=="
 bins = ["{appdata}/npm/kilo.cmd"]
 scope = "user"
 pins = { integrity = "KILO_INTEGRITY" }
@@ -194,7 +194,7 @@ pins = { integrity = "KILO_INTEGRITY" }
 [components.kilo.linux]
 kind = "npm"
 package = "@kilocode/cli"
-integrity = "sha512-lbW+z4wMioOFejeJy0eSEdaYj9BdOt/QUbQMVLFmuaqJSluBSxlmJPSEaHCKrwU/7NVEH1wnA/K1o1Ol9nWz2A=="
+integrity = "sha512-7Q2tfZfJoqrW2VcN7SdRTEO76z/n1qJYEtJKP5s4jH66YX5/ovp5e2v72JTgPBk0Hk0hyAVI8PAWrV+gMfgOVQ=="
 scope = "machine"
 pins = { integrity = "KILO_INTEGRITY" }
 
@@ -204,7 +204,7 @@ about = "Coding client: runs the sprint sessions for projects that use OpenCode.
 group = "coding"
 client = "opencode"
 needs = ["node"]
-version = "2.3.2"
+version = "2.5.1"
 pins = { version = "OPENCODE_VERSION" }
 match = "exact"
 detect = ["opencode", "--version"]
@@ -213,7 +213,7 @@ version_regex = '(\d+\.\d+\.\d+)'
 [components.opencode.windows]
 kind = "npm"
 package = "@opencode/cli"
-integrity = "sha512-U/DD6X8kgnEFM3VYT7+QN/UJotW++qOxTJtPEUiNzKwu9tNHtAC1jOtup1gpk773j0AFNmMBbLNou4YkdvlRKA=="
+integrity = "sha512-vUWsKoDm+5NhctiJazpIweiMuGL0qRq/i5L7Q+/JZfYK0GOv1TFG63FlkSfbd2/gnM8F9CennMkUQ/aDo8XaMw=="
 bins = ["{appdata}/npm/opencode.cmd"]
 scope = "user"
 pins = { integrity = "OPENCODE_INTEGRITY" }
@@ -221,7 +221,7 @@ pins = { integrity = "OPENCODE_INTEGRITY" }
 [components.opencode.linux]
 kind = "npm"
 package = "@opencode/cli"
-integrity = "sha512-U/DD6X8kgnEFM3VYT7+QN/UJotW++qOxTJtPEUiNzKwu9tNHtAC1jOtup1gpk773j0AFNmMBbLNou4YkdvlRKA=="
+integrity = "sha512-vUWsKoDm+5NhctiJazpIweiMuGL0qRq/i5L7Q+/JZfYK0GOv1TFG63FlkSfbd2/gnM8F9CennMkUQ/aDo8XaMw=="
 scope = "machine"
 pins = { integrity = "OPENCODE_INTEGRITY" }
 
@@ -231,7 +231,7 @@ about = "Lets the coding clients and the Studio gate drive Roblox Studio (the co
 group = "coding"
 default = true
 needs = ["node"]
-version = "3.4.2"
+version = "3.6.0"
 pins = { version = "MCP_VERSION" }
 match = "exact"
 detect = ["npm", "ls", "-g", "@chrrxs/robloxstudio-mcp", "--depth=0"]
@@ -240,14 +240,14 @@ version_regex = '@chrrxs/robloxstudio-mcp@(\d+\.\d+\.\d+)'
 [components.studio-mcp.windows]
 kind = "npm"
 package = "@chrrxs/robloxstudio-mcp"
-integrity = "sha512-3DvySV8SrHnUkNYxtV4bVzmM6vSjifptgS3FdaNA2AXXyWwL68RDUSJV4yjCBn7TeK8oIjRoBW1P3gJ+GjVjQw=="
+integrity = "sha512-Fm3nrjh/7/nMLxTVzN1XtsYycI00sYub773P+i0wnNR1kgRkvwtUf81wH/ZYt9mEKUh3DXWT1Sb5mWND5zNwdQ=="
 scope = "user"
 pins = { integrity = "MCP_INTEGRITY" }
 
 [components.studio-mcp.linux]
 kind = "npm"
 package = "@chrrxs/robloxstudio-mcp"
-integrity = "sha512-3DvySV8SrHnUkNYxtV4bVzmM6vSjifptgS3FdaNA2AXXyWwL68RDUSJV4yjCBn7TeK8oIjRoBW1P3gJ+GjVjQw=="
+integrity = "sha512-Fm3nrjh/7/nMLxTVzN1XtsYycI00sYub773P+i0wnNR1kgRkvwtUf81wH/ZYt9mEKUh3DXWT1Sb5mWND5zNwdQ=="
 scope = "machine"
 pins = { integrity = "MCP_INTEGRITY" }
 
@@ -430,7 +430,7 @@ about = "The Studio side of the Studio MCP server, copied into Studio's Plugins 
 group = "roblox"
 default = true
 needs = ["studio-mcp"]
-version = "3.4.2"
+version = "3.6.0"
 pins = { version = "MCP_VERSION" }
 match = "exact"
 

@@ -1,3 +1,62 @@
+## v0.181.303 - Victor's decisions: submit_feedback blocked, OpenCode off Kilo's ports, newer Kilo, OpenCode and Studio MCP
+
+Three of the open questions from the 1.0 push, decided by Victor on 2026-12-13.
+
+Studio MCP: submit_feedback is a hard deny
+- The official Studio server's submit_feedback (it sends a report to Roblox under the owner's
+  Studio account) is denied for every session, the same way as open_cloud_invoke and subagent:
+  Kilo and OpenCode session and floor rules, the kilo.jsonc agent blocks and the Lead's write
+  mode. No setting lifts it. It was a write tool since v0.181.298, so the implementer and Lead
+  could still call it. docs/AUTOMATION_CONFIG.md now lists every hard deny.
+
+OpenCode's default port is 4120
+- `kilo daemon` and `kilo console` with --port 0 take the first free port of 4097-4116, which
+  included OpenCode's default 4097. New setups now get 4120.
+- Existing setups keep 4097 until you change it: a Foundry Client config that already has an
+  OpenCode section with no port keeps 4097 (the next save writes it out), an explicit port is
+  never changed. The coordinator's [automation] opencode_port now defaults to 0, meaning "the
+  Foundry Client's port" (0-65535): a project's own port first, then the port the client passes
+  to the coordinator it starts, then this machine's client.toml (read, never written), then 4097.
+  Telemetry and the training collector had their own 4097 and now follow the same rule. The
+  installer writes the client's port into new project files. A port change takes effect after
+  the coordinator restarts; both help texts say so.
+- Moving a workstation (export, then import on the new machine) keeps the project's OpenCode
+  port: when the imported project names one local OpenCode port and the new client is still on
+  the default, the client takes that port; a port set by hand is kept and the mismatch reported.
+- Slot lane ports (Kilo 4096 + 2n, OpenCode 4097 + 2n) are unchanged.
+
+Newer coding clients and Studio MCP, with no separate pilot
+- Kilo CLI 7.8.32 -> 7.8.40, OpenCode 2.3.2 -> 2.5.1, the community Studio MCP
+  @chrrxs/robloxstudio-mcp 3.4.2 -> 3.6.0, each with the npm registry's integrity, in the
+  installer manifest, pins.env, the Windows slot script, the slot image and the gate's MCP
+  client. Preflight's tested-version check passes the new versions and warns on others.
+- The gate's playtest start and stop (solo and multiplayer) already collect 3.6.0's "pending"
+  replies with get_request_status (v0.181.298); new tests drive the real gate through it.
+- OpenCode's adapter was checked live on 2.3.2 and against the 2.5.1 API document; it has not
+  run live on 2.5.1 yet. Problems will show in normal sprints.
+- A new test fails if any copy of the Kilo, OpenCode or Studio MCP version or integrity
+  disagrees with the others.
+- The slot image release moves to 0.181.303, so Fleet warns on slots still on the v0.181.300
+  image until you rebuild them.
+
+Before you deploy
+- Every Studio MCP client on one Studio must run the same robloxstudio-mcp version, or Studio
+  answers HTTP 426 plugin_version_mismatch. At the moment you deploy this release, also move
+  AnimalUprising's kilo.jsonc (`@chrrxs/robloxstudio-mcp@3.4.2`, line 5419) and your own
+  ~/.claude.json to 3.6.0, close every MCP client and restart Studio. Until the game's
+  kilo.jsonc moves, the preflight check au.mcp.studio_community_version warns and names both
+  versions.
+- Kilo 7.8.40 and OpenCode 2.5.1 are installed by Components -> Install (or the installers);
+  the coordinator does not upgrade them by itself.
+
+AnimalUprising (its own repository, local master, not pushed)
+- cae9f19df5 Lune 0.10.5 -> 0.11.2 (RUSTSEC-2026-0382): full Lune suite with nothing cached,
+  4339/4339 PASS; negative control 588/588.
+- 31c79c6214 selene 0.31.0 -> 0.33.0: src lint unchanged (0 errors, the same 45 warnings).
+- 5e57ad505a StyLua 2.5.2 -> 2.6.0: src and tests already formatted, no reformat.
+
+Gate: tests/ without coordinator 4960 passed, 1 skipped; tests/coordinator 1228 + 1390 passed.
+
 ## v0.181.302 - the control center, overhauled
 
 The control center opens on three views: Live, Queue and Inbox. What needs you is one list,

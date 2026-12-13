@@ -12,7 +12,7 @@ reason.
 | Open WebUI | 0.13.5 | Ollama connection or OpenAI connection (incl. `responses`); native MCP (streamable HTTP) |
 | AnythingLLM | 1.20.0 | Ollama provider or Generic OpenAI; @agent mode (buffered); MCP client |
 | OpenCode | 2.4.5 and 1.19.6 | OpenAI-compatible `/v1` (chat completions or Responses); MCP |
-| Kilo | CLI 7.8.40 (7.8.32 installed and pinned) | OpenAI-compatible `/v1` through kilo.jsonc; MCP |
+| Kilo | CLI 7.8.40 (pinned and installed since v0.181.303; 7.8.32 before) | OpenAI-compatible `/v1` through kilo.jsonc; MCP |
 | Cline | 4.1.28 | Ollama `/api/chat` or OpenAI-compatible; MCP (streamable HTTP) |
 | Ollama API | 0.40.x | the shape Foundry imitates |
 | MCP | 2025-11-25 (SDK 1.30) | client side to Media_Gen and others; server side for Foundry-MCP |
@@ -35,7 +35,7 @@ reason.
 | Foundry-MCP auth | fixed | `Authorization: Bearer <token>` accepted beside the configured header (constant-time); 401 with `WWW-Authenticate: Bearer` and a JSON hint |
 | Foundry-MCP results | fixed | `structuredContent` and `resource_link` blocks passed through beside the text |
 | AnythingLLM limits | documented | Generic OpenAI defaults 4096 / 1024 tokens cut answers; Ollama provider caps at 16384 unless `OLLAMA_MODEL_TOKEN_LIMIT`; MCP tool timeout 60 s |
-| OpenCode 2.4.x config block | fixed (opt-in) | format `opencode2` (Profiles -> Provider config: "OpenCode 2.4+ native") writes `providers.foundry` with package, settings and `reasoningField`; the coordinator keeps the 1.x shape its 2.3.2 pilot passed with until a 2.4.x pilot run |
+| OpenCode 2.4.x config block | fixed (opt-in) | format `opencode2` (Profiles -> Provider config: "OpenCode 2.4+ native") writes `providers.foundry` with package, settings and `reasoningField`; the coordinator keeps the 1.x shape its 2.3.2 pilot passed with (2.5.1 is pinned since v0.181.303 without a separate pilot) |
 | Anthropic `/v1/messages` | fixed | buffered and streamed (message_start ... message_stop), tools / tool_use / tool_result, images, documents, thinking, `count_tokens` (an estimate); key in `x-api-key` |
 | Legacy HTTP+SSE MCP transport (Cline `"type":"sse"`) | fixed | `{endpoint}/sse` on the base, profile and media endpoints (Foundry-MCP panel "legacy SSE at /sse", on); same token guard; checked with the SDK's own SSE client |
 | http(s) `image_url` for vision models | fixed | fetched for a persona that takes image input: public hosts (every resolved address public), Foundry's own links and attachment fetch hosts only, no redirects, 8 pictures of 20 MB, checked to be a picture (Media page switch) |

@@ -319,6 +319,27 @@ def kilo_port(comps: dict) -> int:
     return port
 
 
+def opencode_port(comps: dict) -> int:
+    """The port this client's OpenCode server uses (or would use): components.opencode.port,
+    0 / unset / not a number = OpenCode's default (4120 since v0.181.303; a settings file
+    made before keeps 4097 through config.load)."""
+    from foundry_automation.agent_backends import OPENCODE
+    try:
+        return int((comps.get("opencode") or {}).get("port") or OPENCODE.default_port)
+    except (TypeError, ValueError):
+        return OPENCODE.default_port
+
+
+def coordinator_env(cfg: dict) -> dict:
+    """The coordinator's environment: components.coordinator.env plus, v0.181.303, this
+    client's OpenCode server port (agent_backends.OPENCODE_PORT_ENV), which a project with no
+    client url and no [automation] opencode_port connects to. A value set in env wins."""
+    from foundry_automation.agent_backends import OPENCODE_PORT_ENV
+    c = (cfg.get("components") or {}).get("coordinator") or {}
+    return {OPENCODE_PORT_ENV: str(opencode_port(cfg.get("components") or {})),
+            **(c.get("env") or {})}
+
+
 def build(cfg: dict) -> dict[str, Spec]:
     cl, ws, comps = cfg["client"], cfg["workspace"], cfg["components"]
     state = expand(cl["state_dir"])
@@ -342,7 +363,7 @@ def build(cfg: dict) -> dict[str, Spec]:
     if o:                       # always built (the manager tracks every component); `enabled` runs it
         from foundry_automation.agent_backends import OPENCODE
         oc = find_binary(o.get("path", ""), list(OPENCODE.binaries), list(OPENCODE.npm_fallbacks))
-        oport = int(o.get("port") or OPENCODE.default_port)
+        oport = opencode_port(comps)
         ocwd = expand(o.get("cwd") or "") or game
         out["opencode"] = Spec(
             "opencode", "OpenCode server",
@@ -364,7 +385,7 @@ def build(cfg: dict) -> dict[str, Spec]:
         "coordinator", "Coordinator",
         [*stack, "coordinator", "--state", state, "--profiles", profiles, "run", "--poll",
          str(c.get("poll_seconds") or 3), "--control", "--telemetry", *c["args"]],
-        cwd=deploy or profiles, env=c.get("env") or {}, secrets=c.get("secrets") or [],
+        cwd=deploy or profiles, env=coordinator_env(cfg), secrets=c.get("secrets") or [],
         health=lambda: _hb_health(state), safe_restart=bool(c.get("safe_restart", True)),
         owner_pid=lambda: heartbeat_pid(state),
         after=c.get("after") or [],
@@ -583,7 +604,8 @@ def opencode_health(port: int) -> tuple:
 def _kilo_on_port(port: int) -> str:
     """v0.181.298: '' unless a Kilo server answers on `port` (with Kilo's password, user
     kilo); then why the OpenCode server cannot have it. `kilo daemon` / `kilo console` with
-    --port 0 take the first free port of 4097-4116, and 4097 is OpenCode's default."""
+    --port 0 take the first free port of 4097-4116; 4097 was OpenCode's default until
+    v0.181.303 (now 4120) and is still the port of setups made before."""
     try:
         auth = basic_auth(kilo_password(), username="kilo")
     except Exception:                                            # noqa: BLE001

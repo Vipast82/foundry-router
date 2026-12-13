@@ -7,7 +7,7 @@ A profile with only `[client]` gets that one client object, exactly as before
     kind = "kilo"
     [clients.opencode]       # more agent servers this project may use
     kind = "opencode"
-    url = "http://127.0.0.1:4097"
+    url = "http://127.0.0.1:4120"    # empty = adapters.opencode_url
     password_env = "OPENCODE_SERVER_PASSWORD"
     agent = "build"          # the agent sessions run as when the role asks for [client].agent
     worker_client = "opencode"   # the router client key its model calls arrive with

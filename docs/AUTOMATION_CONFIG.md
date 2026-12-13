@@ -87,7 +87,7 @@ From the deployed rules, the coordinator generates:
 - force pushes, `+ref` pushes, ref and tag deletion, `--mirror`, `--prune`
 - history rewrites: `reset --hard`, `rebase`, `commit --amend`, `update-ref`, `filter-branch`
 - hook bypasses: `--no-verify`, `commit -n`, `core.hooksPath`, `git -c`
-- the Studio tools no role may call: `manage_monetization`, `upload_image`, `insert_asset` and the live script mutators (`set_script_source`, `*_script_lines`, `multi_edit`, `find_and_replace_in_scripts`). Scripts change through git.
+- the Studio tools no role may call: `manage_monetization`, `upload_image`, `insert_asset`, `upload_asset`, `manage_experience`, `import_rbxm`, publishing, the official server's `open_cloud_invoke`, `subagent` and `submit_feedback`, and the live script mutators (`set_script_source`, `*_script_lines`, `multi_edit`, `find_and_replace_in_scripts`). Scripts change through git.
 
 ### The lead's write mode
 

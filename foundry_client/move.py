@@ -312,8 +312,86 @@ def _kilo_for_linux(text: str, rw: Rewriter, L: dict) -> tuple[str, list[str]]:
     return json.dumps(d, indent=2) + "\n", off
 
 
+_LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1", "[::1]")
+
+
+def moved_opencode_ports(project_toml_text: str) -> list:
+    """The local OpenCode ports an imported project.toml names: the url of its [client] and
+    [clients.<name>] tables of kind "opencode" on 127.0.0.1 / localhost / ::1, and its
+    [automation] opencode_port. In order, without repeats."""
+    import tomllib
+    from urllib.parse import urlsplit
+    try:
+        raw = tomllib.loads(project_toml_text)
+    except ValueError:
+        return []
+    tables = [raw.get("client")] + list((raw.get("clients") or {}).values()
+                                        if isinstance(raw.get("clients"), dict) else [])
+    out: list = []
+    for t in tables:
+        if not isinstance(t, dict) or t.get("kind") != "opencode" or not t.get("url"):
+            continue
+        try:
+            u = urlsplit(str(t["url"]))
+            port = u.port
+        except ValueError:
+            continue
+        if u.hostname in _LOCAL_HOSTS and port and port not in out:
+            out.append(port)
+    auto = raw.get("automation") if isinstance(raw.get("automation"), dict) else {}
+    p = auto.get("opencode_port")
+    if isinstance(p, int) and not isinstance(p, bool) and 1 <= p <= 65535 and p not in out:
+        out.append(p)
+    return out
+
+
+def keep_moved_opencode_port(project_toml_text: str, cfg: dict,
+                             cfg_path: Optional[Path] = None,
+                             log: Callable[[str], None] = print) -> dict:
+    """v0.181.303: the installers run apply first (a fresh client.toml: OpenCode on the new
+    default 4120), then import puts back the old machine's project.toml, whose OpenCode url
+    names the port it used (4097 before v0.181.303). When this machine's OpenCode port is
+    still the default, it is set to that port (saved when `cfg_path` is given), so the moved
+    project and its server stay on one port. A port someone set here is left alone and the
+    mismatch reported; several different local ports are reported, nothing changed."""
+    from foundry_automation.agent_backends import OPENCODE
+    want = moved_opencode_ports(project_toml_text)
+    oc = cfg.setdefault("components", {}).setdefault("opencode", {})
+    have = oc.get("port") or OPENCODE.default_port
+    if not want:
+        return {}
+    res = {"project": want, "client_before": have, "client_after": have, "changed": False}
+    if len(want) > 1:
+        res["note"] = (f"the imported project names several OpenCode ports {want}; this "
+                       f"machine's OpenCode server stays on {have}: set the one you use")
+    elif want[0] == have:
+        return res
+    elif have != OPENCODE.default_port:
+        res["note"] = (f"the imported project uses OpenCode port {want[0]}, but this machine's "
+                       f"OpenCode server is set to {have}: left as it is; change one of them")
+    else:
+        oc["port"] = want[0]
+        res.update(client_after=want[0], changed=True,
+                   note=f"this machine's OpenCode server port set to {want[0]}, the port the "
+                        f"imported project uses (was the default {have})")
+        if cfg_path is not None:
+            from . import config
+            try:
+                config.save(cfg, cfg_path)
+                res["saved"] = str(cfg_path)
+            except config.ConfigError as e:              # e.g. the Kilo server's port
+                oc["port"] = have
+                res.update(client_after=have, changed=False,
+                           note=f"the imported project uses OpenCode port {want[0]}, but this "
+                                f"machine's settings refuse it ({e}): left on {have}")
+    log("OpenCode port: " + res["note"])
+    return res
+
+
 def import_(path: str, passphrase: str, root: str, cfg: Optional[dict] = None,
-            log: Callable[[str], None] = print) -> dict:
+            log: Callable[[str], None] = print, cfg_path: Optional[Path] = None) -> dict:
+    """`cfg_path`: the client.toml an OpenCode port change is saved to (keep_moved_opencode_
+    port); None = changed in `cfg` only."""
     from . import config
     from .workstation import layout
     from foundry_router.backup import _DecryptingReader
@@ -418,6 +496,9 @@ def import_(path: str, passphrase: str, root: str, cfg: Optional[dict] = None,
             with open(dst, "w", encoding="utf-8") as f:
                 f.write(text)
             res["project_toml"] = dst
+            oc_port = keep_moved_opencode_port(text, cfg, cfg_path, log)
+            if oc_port:
+                res["opencode_port"] = oc_port
         off_all = {}
         for i, oldp in enumerate(man.get("kilo_jsonc") or []):
             src = os.path.join(tmp, "kilo", f"{i}.jsonc")
@@ -476,7 +557,8 @@ def main(a) -> int:
             res = export(a.out, _passphrase(a.passphrase_stdin, True),
                          keep_active=a.keep_active, release=_release_via_router(cfg))
         else:
-            res = import_(a.file, _passphrase(a.passphrase_stdin, False), a.root, cfg)
+            res = import_(a.file, _passphrase(a.passphrase_stdin, False), a.root, cfg,
+                          cfg_path=config.config_path())
     except MoveError as e:
         print(f"✗ {e}", file=sys.stderr)
         return 1

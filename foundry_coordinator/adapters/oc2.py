@@ -1,7 +1,10 @@
-"""OpenCode 2.x server API client (`opencode serve`, 2.3.x; the `/api/*` routes).
+"""OpenCode 2.x server API client (`opencode serve`, 2.x; the `/api/*` routes).
 
 Checked against the OpenAPI document of anomalyco/opencode tag v2.3.2
-(packages/protocol/openapi.json) and opencode.ai/docs (2026-11-22):
+(packages/protocol/openapi.json) and opencode.ai/docs (2026-11-22), and run live on 2.3.2.
+v0.181.303 pins 2.5.1 (install/pins.env) with no separate pilot: the 2.5.1 OpenAPI document
+was read for the differences noted below (location query, Form.StringField `title`); the
+adapter has not been run live on 2.5.1 yet.
 
   POST /api/session                      {title, agent, model{id,providerID}, location{directory},
                                           metadata, permissions[{action,resource,effect}]} -> {data}
