@@ -20,7 +20,7 @@ def test_the_kit_is_served_and_every_page_loads_it(client):
         # the kit must load before the page's own script uses it
         assert html.index("/ui/kit.js") < html.index("\n<script>\n"), page
     # rows on the automation page are in a deliberate order: resize only, no sorting
-    assert 'kit.js?v=125" data-no-sort="1" data-no-tools="1"' in (STATIC / "automation.html").read_text(encoding="utf-8")
+    assert 'kit.js?v=126" data-no-sort="1" data-no-tools="1"' in (STATIC / "automation.html").read_text(encoding="utf-8")
     assert "dataset.noSort" in js.text
 
 
@@ -134,7 +134,7 @@ def test_long_tables_get_a_find_box_and_paging():
     assert "tr.fk-hide { display: none; }" in css and ".fk-tools.in-box { position: sticky; left: 0; }" in css
     for page in ("index.html", "control.html"):
         html = (STATIC / page).read_text(encoding="utf-8")
-        assert "/ui/kit.js?v=125" in html and "/ui/kit.css?v=125" in html and "data-no-tools" not in html
+        assert "/ui/kit.js?v=126" in html and "/ui/kit.css?v=126" in html and "data-no-tools" not in html
 
 
 def test_long_tabs_have_sections_and_the_model_editor_is_a_side_panel():

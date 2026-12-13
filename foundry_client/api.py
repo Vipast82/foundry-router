@@ -96,6 +96,14 @@ def create_app(mgr: Manager, token: str, cfg_path: Optional[Path] = None,
     def page():
         return resources.files("foundry_client").joinpath("static/client.html").read_text("utf-8")
 
+    # v0.181.301: the shared Foundry look (a copy of the router's /ui/forge.css, kept
+    # identical by a test), served here so the page works with no router and no internet
+    @app.get("/forge.css")
+    def forge_css():
+        from fastapi.responses import Response
+        css = resources.files("foundry_client").joinpath("static/forge.css").read_text("utf-8")
+        return Response(css, media_type="text/css", headers={"cache-control": "no-cache"})
+
     @app.get("/api/status")
     def status():
         return {**mgr.status(), "version": __version__,

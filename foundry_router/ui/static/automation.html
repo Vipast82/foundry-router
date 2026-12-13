@@ -25,34 +25,12 @@
         integrity="sha384-HZZ/fukV+9G8gwTNjN7zQDG0Sp7MsZy5DDN6VfY3Be7V9dvQpEpR2jF2HlyFUUjU"
         crossorigin="anonymous" referrerpolicy="no-referrer" async
         onload="window.__sortableReady && window.__sortableReady()"></script>
+<link rel="stylesheet" href="/ui/forge.css?v=126">
 <style>
-  /* Foundry palette, shared with /ui and /ui/control: "cast iron" dark, cool
-     "mill scale" light, molten orange accent, steel blue for information. */
-  :root {
-    color-scheme: dark;
-    --bg:#14110e; --panel:#1c1814; --panel-2:#26201a; --line:#352c23; --line-2:#4a3e31; --fg:#ebe5db; --dim:#a39684;
-    --accent:#ff8a1e; --on-accent:#1a1206; --info:#7db4d8;
-    --ok:#6cc47c; --bad:#ef5d50; --warn:#e8aa3c;
-    --ok-bg:#183020; --bad-bg:#3c1a17; --warn-bg:#382c14; --info-bg:#172a37;
-    --claude:#e08a5b; --chatgpt:#5fb89a; --local:#8fa4d6; --other:#a39684;
-    --ui-font: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
-    --num-font: Bahnschrift, "DIN Alternate", "Barlow Semi Condensed", "Arial Narrow", var(--ui-font);
-    --code-font: "Cascadia Code", "Cascadia Mono", Consolas, monospace;
-    --shadow: 0 1px 0 rgba(0,0,0,.25);
-  }
-  :root[data-theme="light"] {
-    color-scheme: light;
-    --bg:#eef0ed; --panel:#ffffff; --panel-2:#e4e7e3; --line:#d3d7d1; --line-2:#b9bfb7; --fg:#1d211e; --dim:#5a625b;
-    --accent:#b8560a; --on-accent:#ffffff; --info:#2b6890;
-    --ok:#25803d; --bad:#bf3328; --warn:#946200;
-    --ok-bg:#e1f1e4; --bad-bg:#fbe3e0; --warn-bg:#f8edd2; --info-bg:#e1edf5;
-    --claude:#b4572a; --chatgpt:#1f7a5c; --local:#3d5a9e; --other:#5a625b;
-    --shadow: 0 1px 2px rgba(30,40,30,.08);
-  }
-  * { box-sizing:border-box; }
-  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.45 var(--ui-font); font-variant-numeric:tabular-nums; }
-  button, select, input, textarea { font:inherit; color:inherit; }
-  :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  /* v0.181.301: the shared palette (both themes), buttons, fields, pills and focus come
+     from /ui/forge.css. Only this page's own colours stay here. */
+  :root { --claude:#e08a5b; --chatgpt:#5fb89a; --local:#8fa4d6; --other:#a39684; }
+  :root[data-theme="light"] { --claude:#b4572a; --chatgpt:#1f7a5c; --local:#3d5a9e; --other:#5a625b; }
   a { color:var(--accent); }
   code, .mono { font-family:var(--code-font); font-size:12px; }
   .hint { color:var(--dim); font-size:12px; margin:4px 0 8px; }
@@ -72,20 +50,13 @@
   main { padding:14px clamp(12px, 1.8vw, 44px) 80px; width:100%; }
   h2 { font:600 17px/1.25 var(--num-font); margin:18px 0 4px; letter-spacing:.01em; }
   h3 { font:600 15px/1.25 var(--num-font); margin:0; letter-spacing:.01em; }
-  .card { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:12px 14px; margin:8px 0; box-shadow:var(--shadow); min-width:0; }
-  .act, .btn { background:var(--panel); color:var(--fg); border:1px solid var(--line); border-radius:5px; padding:5px 11px;
-               cursor:pointer; font-size:12.5px; white-space:nowrap; text-decoration:none; display:inline-flex; align-items:center; gap:5px; }
-  .act:hover, .btn:hover { border-color:var(--accent); }
-  .act:disabled, .btn:disabled { opacity:.4; cursor:not-allowed; }
-  .act.primary { border-color:var(--accent); background:var(--accent); color:var(--on-accent); font-weight:600; }
-  .act.danger:hover { border-color:var(--bad); color:var(--bad); }
+  .card { padding:14px 16px; margin:10px 0; min-width:0; }        /* the plate: forge.css */
+  .act, .btn { font-size:12.5px; min-height:28px; }               /* the button: forge.css */
   .ic { background:none; border:1px solid transparent; border-radius:4px; color:var(--dim); cursor:pointer; padding:2px 6px; font-size:12px; line-height:1.2; }
   .ic:hover:not(:disabled) { border-color:var(--line-2); color:var(--fg); }
   .ic:disabled { opacity:.25; cursor:default; }
   .ic.danger:hover:not(:disabled) { color:var(--bad); border-color:var(--bad); }
-  input, select, textarea { background:var(--bg); border:1px solid var(--line); border-radius:5px; padding:5px 8px; font-size:13px; max-width:100%; }
-  input[aria-invalid="true"], textarea[aria-invalid="true"] { border-color:var(--bad); }
-  textarea { width:100%; font-family:var(--code-font); font-size:12px; }
+  textarea { width:100%; }                                         /* fields: forge.css */
   .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:6px 0; }
   .fld { display:inline-flex; align-items:center; gap:6px; color:var(--dim); font-size:12.5px; }
   .grow { flex:1; }
@@ -376,7 +347,7 @@
     .sf { grid-template-columns:1fr; } .sf .ctl { grid-row:auto; }
   }
 </style>
-<link rel="stylesheet" href="/ui/kit.css?v=125">
+<link rel="stylesheet" href="/ui/kit.css?v=126">
 </head>
 <body>
 <header>
@@ -441,7 +412,7 @@
 <div id="sr" class="sr-only" aria-live="assertive"></div>
 
 <!-- data-no-sort: rows on this page are in a deliberate order (drag to reorder) -->
-<script src="/ui/kit.js?v=125" data-no-sort="1" data-no-tools="1"></script>
+<script src="/ui/kit.js?v=126" data-no-sort="1" data-no-tools="1"></script>
 <script>
 "use strict";
 /* ======================================================================== basics */
@@ -710,7 +681,9 @@ $("#logout-btn").onclick = async () => { try { await api("logout", {method: "POS
 function applyTheme(t) {
   document.documentElement.dataset.theme = t;
   store("fr-theme", t);
-  $("#theme-btn").textContent = t === "light" ? "☀ Light" : "🌙 Dark";
+  // v0.181.301 (UIUX-14): the button names the theme it switches to, as on /ui and /ui/setup
+  $("#theme-btn").textContent = t === "light" ? "🌙 Dark" : "☀ Light";
+  $("#theme-btn").title = t === "light" ? "Switch to the dark theme" : "Switch to the light theme";
 }
 $("#theme-btn").onclick = () => applyTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light");
 applyTheme(store("fr-theme") || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"));
@@ -825,7 +798,14 @@ function openModal(html) {
   const f = $("[autofocus], button.primary, button", $(".modal-box", m)); if (f) f.focus();
 }
 function closeModal() { $("#modal").hidden = true; if (_modalReturn && _modalReturn.focus) _modalReturn.focus(); }
-$("#modal").addEventListener("click", e => { if (e.target.id === "modal" || e.target.closest("[data-close]")) closeModal(); });
+// v0.181.301 (UIUX-07): the backdrop closes only when the press and the release both land
+// on it (a drag-select that ends outside the box keeps the dialog and what was typed)
+let _modalDown = null;
+$("#modal").addEventListener("mousedown", e => { _modalDown = e.target; });
+$("#modal").addEventListener("click", e => {
+  if ((e.target.id === "modal" && _modalDown && _modalDown.id === "modal") || e.target.closest("[data-close]")) closeModal();
+  _modalDown = null;
+});
 document.addEventListener("keydown", e => {
   if (e.key !== "Escape") return;
   if (!$("#modal").hidden) closeModal(); else if (!$("#drawer").hidden) closeDrawer();

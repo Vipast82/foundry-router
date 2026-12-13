@@ -176,6 +176,13 @@ async def ui_kit_css():
                         headers={"cache-control": "no-cache"})
 
 
+# v0.181.301 "Forge, refined": the shared palette, elevations and controls of every page.
+@router.get("/ui/forge.css")
+async def ui_forge_css():
+    return FileResponse(STATIC_DIR / "forge.css", media_type="text/css",
+                        headers={"cache-control": "no-cache"})
+
+
 @router.get("/ui/kit.js")
 async def ui_kit_js():
     return FileResponse(STATIC_DIR / "kit.js", media_type="text/javascript",
@@ -4536,23 +4543,32 @@ async def eval_run(request: Request):
     """Start a harness run for a persona. Default is fire-and-forget (the GUI
     polls the runs list); wait=true runs synchronously and returns the scored
     row — the shape scripts/the operator convention want."""
-    import asyncio
     svc = _svc(request)
     b = await request.json()
     persona = str(b.get("persona") or "")
-    if svc.personas.get(persona) is None:
+    p = svc.personas.get(persona)
+    if p is None:
         return JSONResponse({"error": f"no persona named {persona!r}"},
                             status_code=404)
+    persona = p["virtual_name"]          # the stored name: the lock and the run use it
     judge = str(b.get("judge_model") or "")
     categories = b.get("categories") or None
+    # v0.181.301 (UIUX-09): one run per persona at a time. A double click used to start
+    # two full harness runs (paid calls when the persona routes to a cloud model).
+    started = svc.evals.start(persona, judge, categories, wait=bool(b.get("wait")))
+    if started is None:
+        since = (getattr(svc.evals, "inflight", {}) or {}).get(persona) or ""
+        return JSONResponse({"error": f"an eval run for {persona} is already running"
+                                      f"{' (started ' + since[:19].replace('T', ' ') + ' UTC)' if since else ''}; "
+                                      "it shows in the runs list when it finishes",
+                             "running_since": since},
+                            status_code=409)
     if b.get("wait"):
-        run_id = await svc.evals.run(persona, judge, categories)
+        run_id = await started
         row = svc.db.query_one("SELECT * FROM eval_runs WHERE id=?", (run_id,))
         return {"ok": True, "run": row,
                 "results": svc.evals.results(run_id)}
-    task = asyncio.get_running_loop().create_task(
-        svc.evals.run(persona, judge, categories))
-    svc._eval_tasks = [t for t in svc._eval_tasks if not t.done()] + [task]
+    svc._eval_tasks = [t for t in svc._eval_tasks if not t.done()] + [started]
     return {"ok": True, "started": True}
 
 

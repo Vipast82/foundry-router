@@ -13,31 +13,20 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Control center · Foundry</title>
+<link rel="stylesheet" href="/ui/forge.css?v=126">
 <style>
 :root {
-  /* Foundry palette, shared with /ui: "cast iron" dark, cool "mill scale" light,
-     molten orange from the logo as the accent, steel blue for work in progress. */
-  color-scheme: dark;
-  --bg:#14110e; --panel:#1c1814; --panel-2:#26201a; --line:#352c23; --line-2:#4a3e31;
-  --fg:#ebe5db; --fg-2:#d9d1c4; --dim:#a39684; --accent:#ff8a1e; --on-accent:#1a1206; --focus:#ffb35c;
-  --ok:#6cc47c; --bad:#ef5d50; --warn:#e8aa3c; --think:#d9b77a; --info:#7db4d8;
-  --ok-bg:#183020; --bad-bg:#3c1a17; --warn-bg:#382c14; --think-bg:#2d2618; --info-bg:#172a37;
+  /* v0.181.301: the shared palette (cast iron dark, mill scale light), focus and the
+     fonts come from /ui/forge.css. This page adds its own tokens: thinking, selection,
+     code and syntax colours, and its density settings. */
+  --think:#d9b77a; --think-bg:#2d2618;
   --sel:#5a3a17; --code-bg:#100d0b;
   --syn-kw:#7db4d8; --syn-ctl:#d59ad8; --syn-str:#e6a67a; --syn-num:#b9d39a; --syn-com:#7f8f6a;
   --syn-fn:#e8d48f; --syn-type:#6fc9b5; --syn-var:#a8d4f0; --syn-punc:#ebe5db;
-  --ui-font: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
-  /* numbers, phase names and headings: Bahnschrift ships with Windows (DIN
-     lineage, reads like stamped plate); the fallbacks keep the same narrow feel */
-  --num-font: Bahnschrift, "DIN Alternate", "Barlow Semi Condensed", "Arial Narrow", var(--ui-font);
-  --code-font: "Cascadia Code", "Cascadia Mono", Consolas, "Courier New", monospace;
   --fs: 13px; --lh: 1.5; --pad: 8px;
 }
 :root[data-theme="light"] {
-  color-scheme: light;
-  --bg:#eef0ed; --panel:#ffffff; --panel-2:#e4e7e3; --line:#d3d7d1; --line-2:#b9bfb7;
-  --fg:#1d211e; --fg-2:#2c312d; --dim:#5a625b; --accent:#b8560a; --on-accent:#ffffff; --focus:#b8560a;
-  --ok:#25803d; --bad:#bf3328; --warn:#946200; --think:#7a5c22; --info:#2b6890;
-  --ok-bg:#e1f1e4; --bad-bg:#fbe3e0; --warn-bg:#f8edd2; --think-bg:#f5eedf; --info-bg:#e1edf5;
+  --think:#7a5c22; --think-bg:#f5eedf;
   --sel:#f6cf9f; --code-bg:#f6f7f5;
   --syn-kw:#1d5f8e; --syn-ctl:#8a2a9a; --syn-str:#9a3b12; --syn-num:#2f7a37; --syn-com:#5f7a4a;
   --syn-fn:#7a5c22; --syn-type:#1f7a70; --syn-var:#203f7a; --syn-punc:#1d211e;
@@ -49,6 +38,7 @@
   --ok:#7cfc00; --bad:#ff5f5f; --warn:#ffd700; --think:#ffd27f; --info:#7fd7ff;
   --ok-bg:#002200; --bad-bg:#330000; --warn-bg:#332b00; --think-bg:#2b2000; --info-bg:#001a33;
   --sel:#f38518; --code-bg:#000;
+  --raised:#0a0a0a; --field:#000; --field-line:#6fc3df; --hi:transparent; --glow-rgb:243, 133, 24;
 }
 * { box-sizing:border-box; }
 html, body { height:100%; }
@@ -67,7 +57,7 @@ button.ghost:hover { border-color:var(--line-2); }
 button:disabled { opacity:.5; cursor:not-allowed; }
 :focus-visible { outline:2px solid var(--focus); outline-offset:1px; }
 select, input[type=text], input[type=search], input[type=number], input[type=password], input[type=time], textarea {
-  background:var(--bg); border:1px solid var(--line-2); border-radius:3px; padding:3px 6px; }
+  background:var(--field); border:1px solid var(--field-line); border-radius:3px; padding:3px 6px; }
 textarea { resize:vertical; width:100%; font-family:var(--code-font); font-size:calc(var(--fs) - 0.5px); }
 code, pre, .mono { font-family:var(--code-font); font-size:calc(var(--fs) - 1px); }
 a { color:var(--accent); }
@@ -243,7 +233,7 @@ pre.code.clip { max-height:calc(var(--long-lines, 14) * 1.45em + 12px); overflow
 .syn-fn { color:var(--syn-fn); } .syn-type { color:var(--syn-type); } .syn-key { color:var(--syn-var); }
 
 .card { border:1px solid var(--line); border-left:3px solid var(--line-2); border-radius:4px; margin:5px 0;
-        background:var(--panel); min-width:0; }
+        background:var(--panel); min-width:0; box-shadow:none; }
 .card-head { display:flex; gap:6px; align-items:center; padding:3px 8px; cursor:pointer; flex-wrap:wrap;
              user-select:none; }
 .card-head .chev { width:12px; display:inline-block; transition:transform .1s; color:var(--dim); }
@@ -422,7 +412,7 @@ a.btnlink:hover { border-color:var(--accent); }
 @media (prefers-reduced-motion: reduce) { body.anim-auto .gedge.active { animation:none; } #bell.critical { animation:none; } }
 body.noanim * { animation:none !important; transition:none !important; }
 </style>
-<link rel="stylesheet" href="/ui/kit.css?v=125">
+<link rel="stylesheet" href="/ui/kit.css?v=126">
 </head>
 <body class="anim">
 <div id="login" role="dialog" aria-modal="true" aria-labelledby="login-h">
@@ -521,7 +511,7 @@ body.noanim * { animation:none !important; transition:none !important; }
   </form></dialog>
 <div id="toasts" aria-live="polite"></div>
 
-<script src="/ui/kit.js?v=125"></script>
+<script src="/ui/kit.js?v=126"></script>
 <script>
 "use strict";
 /* ======================================================================== basics */
@@ -3084,7 +3074,7 @@ function composerCommand(t, d) {
   const list = COMMANDS.filter(c => !q || c.label.toLowerCase().includes(q) || c.id.includes(q));
   const cur = COMMANDS.find(c => c.id === S.cmd) || null;
   return `<input type="search" id="cmd-q" placeholder="Type a command (pause, resume, unblock, cancel, status, approve)…" value="${esc(S.cmdQ || "")}" style="width:100%" aria-label="Command">
-    <ul class="palette list" role="listbox">${list.map(c => `<li role="option" tabindex="0" aria-selected="${cur && cur.id === c.id}" class="${cur && cur.id === c.id ? "sel" : ""}" data-cmd="${c.id}" style="${c.ok(t) ? "" : "opacity:.45"}">${esc(c.label)} ${c.ok(t) ? "" : `<span class="dim">(not available while ${esc(t.state)})</span>`}</li>`).join("")}</ul>
+    <ul class="palette list" role="listbox">${list.map(c => `<li role="option" tabindex="0" aria-selected="${cur && cur.id === c.id}"${c.ok(t) ? "" : ' aria-disabled="true"'} class="${cur && cur.id === c.id ? "sel" : ""}" data-cmd="${c.id}" style="${c.ok(t) ? "" : "opacity:.45"}">${esc(c.label)} ${c.ok(t) ? "" : `<span class="dim">(not available while ${esc(t.state)})</span>`}</li>`).join("")}</ul>
     ${cur ? `<div class="qcard"><b>${esc(cur.label)}</b> — ${esc(t.project_id)}/${esc(t.task_id)}<div>${esc(cur.effect(t))}</div>
       ${cur.need ? `<label class="dim" for="cmd-text">${cur.need === "reason" ? "Reason (recorded)" : "What was fixed (recorded)"}</label><textarea id="cmd-text" rows="3"></textarea>` : ""}
       ${cur.id === "unblock" ? `<label><input type="checkbox" id="cmd-reset"> Reset attempt and session counters</label>` : ""}
@@ -3132,8 +3122,12 @@ function wireComposer(c) {
   }
   const cq = $("#cmd-q"); if (cq) {
     cq.oninput = () => { S.cmdQ = cq.value; const pos = cq.selectionStart; renderComposer(true); const n = $("#cmd-q"); n.focus(); n.setSelectionRange(pos, pos); };
-    cq.onkeydown = e => { if (e.key === "Enter") { const first = c.querySelector("[data-cmd]"); if (first) { S.cmd = first.dataset.cmd; renderComposer(true); } } };
-    c.querySelectorAll("[data-cmd]").forEach(li => { const go = () => { S.cmd = li.dataset.cmd; if (S.cmd === "approve") { const t = curTask(); const ap = tdata(t).approval; S.decision = {project: t.project_id, task: t.task_id, kind: ap.kinds[0], mode: "approve", snapshot: JSON.parse(JSON.stringify(ap))}; setComposerMode("decision"); } else renderComposer(true); }; li.onclick = go; li.onkeydown = e => { if (e.key === "Enter") go(); }; });
+    // Enter takes the first command that applies; with none, the first match explains why
+    // through the same guard as a click (review L14)
+    cq.onkeydown = e => { if (e.key === "Enter") { const first = c.querySelector('[data-cmd]:not([aria-disabled="true"])') || c.querySelector("[data-cmd]"); if (first) first.click(); } };
+    // v0.181.301 (UIUX-13): a command that does not apply says why instead of running
+    // (approve with no checkpoint waiting used to throw and do nothing visible)
+    c.querySelectorAll("[data-cmd]").forEach(li => { const go = () => { if (li.getAttribute("aria-disabled") === "true") { const cmd = COMMANDS.find(x => x.id === li.dataset.cmd); const t0 = curTask(); toast(esc(cmd && cmd.id === "approve" ? "No human checkpoint is waiting on this task." : `${cmd ? cmd.label : "This command"} is not available while the task is ${t0 ? t0.state : "in this state"}.`), "warn"); return; } S.cmd = li.dataset.cmd; if (S.cmd === "approve") { const t = curTask(); const ap = tdata(t).approval; S.decision = {project: t.project_id, task: t.task_id, kind: ap.kinds[0], mode: "approve", snapshot: JSON.parse(JSON.stringify(ap))}; setComposerMode("decision"); } else renderComposer(true); }; li.onclick = go; li.onkeydown = e => { if (e.key === "Enter") go(); }; });
     const go = $("#cmd-go"); if (go) go.onclick = sendCommand;
   }
   const dg = $("#dec-go"); if (dg) dg.onclick = sendDecision;

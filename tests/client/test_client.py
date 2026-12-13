@@ -158,6 +158,9 @@ def test_api_needs_token_and_local_host_and_never_returns_secrets(cfg, monkeypat
     r = c.get("/api/secrets", headers=h).json()
     assert r["secrets"]["FOUNDRY_KEY"] is True and "s3cret" not in str(r)
     assert c.get("/", headers={}).status_code == 200            # the page itself is public
+    css = c.get("/forge.css", headers={})                       # its stylesheet too (v0.181.301)
+    assert css.status_code == 200 and css.headers["content-type"].startswith("text/css")
+    assert "--accent" in css.text
     bad = copy.deepcopy(cfg)
     bad["client"]["backend_url"] = "ftp://x"
     assert c.put("/api/settings", headers=h, json={"settings": bad}).status_code == 400

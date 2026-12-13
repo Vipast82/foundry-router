@@ -7,7 +7,8 @@
      <table data-fk-find="off"> keeps paging only (the page has its own search).
    - FK.onResize(fn): run fn after the window's WIDTH changes, so a page can redraw
      charts and maps at the new size.
-   - FK.flow(...): the flow map used for routes and activity. */
+   - FK.flow(...): the flow map used for routes and activity.
+   - FK.busyButton(btn, fn): a button that cannot start its job twice (v0.181.301). */
 (function () {
   "use strict";
   const FK = window.FK = window.FK || {};
@@ -15,6 +16,9 @@
   const NO_SORT = !!(document.currentScript && document.currentScript.dataset.noSort);
   // <script ... data-no-tools="1">: no find-and-paging bar on that page's long tables
   const NO_TOOLS = !!(document.currentScript && document.currentScript.dataset.noTools);
+  // <script ... data-no-tables="1">: leave that page's tables alone entirely (no scroll box,
+  // grips or saved widths); for a page that loads the kit for its helpers only and not kit.css
+  const NO_TABLES = !!(document.currentScript && document.currentScript.dataset.noTables);
   const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g,
     c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
   FK.esc = esc;
@@ -36,6 +40,27 @@
     const a = document.activeElement;
     if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a.type !== "checkbox") return true;
     return !!document.querySelector("dialog[open], .modal.open, #modal.open, .modal-back.show, .drawer.show");
+  };
+
+  // ---- busy buttons (v0.181.301, UIUX-09) ------------------------------------------------
+  // FK.busyButton(btn, fn, label): while fn() runs the button is disabled, says what it
+  // is doing ("Working…" unless given) and carries aria-busy, so a double click cannot
+  // start a long job twice. A click while it is busy does nothing. Errors are re-thrown
+  // for the caller to show; the button always comes back.
+  FK.busyButton = async function (btn, fn, label) {
+    if (!btn) return fn();
+    if (btn.dataset.fkBusy) return undefined;
+    const keep = btn.innerHTML, was = btn.disabled;
+    btn.dataset.fkBusy = "1";
+    btn.disabled = true;
+    btn.setAttribute("aria-busy", "true");
+    btn.textContent = label || "Working…";
+    try { return await fn(); }
+    finally {
+      delete btn.dataset.fkBusy;
+      btn.removeAttribute("aria-busy");
+      if (btn.isConnected) { btn.innerHTML = keep; btn.disabled = was; }
+    }
   };
 
   // ---- tables ---------------------------------------------------------------------------
@@ -118,11 +143,19 @@
       if (!NO_SORT && dataRows > 1 && label && !th.querySelector("input, button, select")) {
         th.classList.add("fk-sort");
         if (!th.title) th.title = "Sort by " + label;
-        th.addEventListener("click", e => {
-          if (e.target.closest(".fk-grip")) return;
+        // v0.181.301 (UIUX-11): sortable from the keyboard too (Tab to the header, Enter or Space)
+        th.tabIndex = 0;
+        const sortBy = () => {
           const cur = sortState[sig];
           const dir = cur && cur.col === col ? -cur.dir : 1;
           if (sortTable(table, head, col, dir)) { sortState[sig] = {col, dir}; tools(table, head); }
+        };
+        th.addEventListener("click", e => {
+          if (e.target.closest(".fk-grip")) return;
+          sortBy();
+        });
+        th.addEventListener("keydown", e => {
+          if (e.key === "Enter" || e.key === " ") { e.preventDefault(); sortBy(); }
         });
       }
       const grip = document.createElement("span");
@@ -268,7 +301,8 @@
     FK.tables(document);
     new MutationObserver(schedule).observe(document.body, {childList: true, subtree: true});
   }
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
+  if (NO_TABLES) { /* tables untouched on this page */ }
+  else if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
   else start();
 
   // ---- flow map ----------------------------------------------------------------------------
@@ -294,7 +328,8 @@
       const x1 = a.x + NW, y1 = a.y + NH / 2, x2 = b.x, y2 = b.y + NH / 2, mx = (x1 + x2) / 2;
       const d = `M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}`;
       const w = widthOf(e);
-      return `<g class="fk-edge${e.onclick ? " click" : ""}${k.live ? " live" : ""}${k.thin ? " thin" : ""}" data-a="${esc(e.from)}" data-b="${esc(e.to)}"${e.onclick ? ` onclick="${esc(e.onclick)}"` : ""}>
+      // a line that opens its requests is a button for the keyboard too (Enter or Space, UIUX-11)
+      return `<g class="fk-edge${e.onclick ? " click" : ""}${k.live ? " live" : ""}${k.thin ? " thin" : ""}" data-a="${esc(e.from)}" data-b="${esc(e.to)}"${e.onclick ? ` onclick="${esc(e.onclick)}" tabindex="0" role="button" aria-label="${esc(e.tip || "open")}"` : ""}>
         <title>${esc(e.tip || "")}</title>
         <path class="line" d="${d}" style="stroke:${k.color || "var(--dim)"};stroke-width:${w.toFixed(1)};opacity:${k.thin ? .4 : .8}${k.dash ? ";stroke-dasharray:" + k.dash : ""}"/>
         <path d="${d}" fill="none" stroke="transparent" stroke-width="${Math.max(14, w + 8)}"/>
@@ -340,8 +375,16 @@
       nd.addEventListener("mouseleave", clear);
     });
     edges.forEach(e => {
-      e.addEventListener("mouseenter", () => light({edges: new Set([e]), nodes: new Set([e.dataset.a, e.dataset.b])}));
+      const on = () => light({edges: new Set([e]), nodes: new Set([e.dataset.a, e.dataset.b])});
+      e.addEventListener("mouseenter", on);
       e.addEventListener("mouseleave", clear);
+      if (e.getAttribute("role") === "button") {
+        e.addEventListener("focus", on);
+        e.addEventListener("blur", clear);
+        e.addEventListener("keydown", ev => {
+          if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); e.dispatchEvent(new MouseEvent("click", {bubbles: true})); }
+        });
+      }
     });
   };
 })();

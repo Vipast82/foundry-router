@@ -24,7 +24,6 @@ Whole router  list_admin_endpoints, admin_get (any GET /admin/api/...),
 
 from __future__ import annotations
 
-import asyncio
 import copy
 import json
 import re
@@ -631,8 +630,12 @@ def register(eng) -> None:                    # noqa: C901 - the catalog in one 
         p = _persona(svc, a["name"])
         if getattr(svc, "evals", None) is None:
             raise ChatError("the eval harness is not running", "unavailable", 503)
-        task = asyncio.get_running_loop().create_task(
-            svc.evals.run(p["virtual_name"], "", a.get("categories") or None))
+        # one run per persona at a time, the same lock as the GUI and campaigns (v0.181.301)
+        task = svc.evals.start(p["virtual_name"], "", a.get("categories") or None)
+        if task is None:
+            raise ChatError(f"an eval run for {p['virtual_name']} is already running; its "
+                            "results land in Dashboard -> Evals when it finishes",
+                            "conflict", 409)
         svc._eval_tasks = [t for t in getattr(svc, "_eval_tasks", []) if not t.done()] + [task]
         return {"result": {"started": True, "persona": p["virtual_name"],
                            "where": "Dashboard -> Evals, or admin_get /admin/api/eval/runs "

@@ -4,33 +4,35 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Foundry Client</title>
+<!-- v0.181.301: the shared Foundry look (palette, plates, buttons, fields), served by this
+     app itself (/forge.css), so it works offline. The theme follows the system setting. -->
+<script>(function () { var m = window.matchMedia && matchMedia("(prefers-color-scheme: dark)");
+  function set() { document.documentElement.dataset.theme = m && m.matches ? "dark" : "light"; }
+  set(); if (m && m.addEventListener) m.addEventListener("change", set); })();</script>
+<link rel="stylesheet" href="/forge.css?v=126">
 <style>
-  :root { --bg:#f6f7f9; --panel:#fff; --line:#d8dce1; --text:#1c2128; --dim:#5d6672; --accent:#d9730d;
-          --ok:#1f883d; --busy:#9a6700; --bad:#cf222e; --code-font:ui-monospace, Consolas, monospace; }
-  @media (prefers-color-scheme: dark) { :root { --bg:#14161a; --panel:#1c1f24; --line:#30353c; --text:#e6e8eb;
-          --dim:#9aa3ad; --accent:#f08c2e; --ok:#3fb950; --busy:#d29922; --bad:#f85149; } }
-  * { box-sizing:border-box; }
-  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
-  header { display:flex; align-items:center; gap:12px; padding:12px 16px; border-bottom:1px solid var(--line); background:var(--panel); }
-  header h1 { font-size:16px; margin:0; } header .grow { flex:1; } .dim { color:var(--dim); }
+  /* this page's names for the shared tokens */
+  :root { --text:var(--fg); --busy:var(--warn); }
+  header { display:flex; align-items:center; gap:12px; padding:12px 18px; border-bottom:1px solid var(--line); background:var(--panel);
+           box-shadow:inset 0 1px 0 var(--hi); }
+  header h1 { font:600 20px/1.1 var(--num-font); margin:0; color:var(--accent); letter-spacing:.01em; } header .grow { flex:1; } .dim { color:var(--dim); }
   main { max-width:1100px; margin:0 auto; padding:16px; }
   nav { display:flex; gap:4px; margin-bottom:12px; flex-wrap:wrap; }
-  nav button { border:1px solid var(--line); background:var(--panel); color:var(--text); padding:6px 12px; border-radius:6px; cursor:pointer; }
-  nav button[aria-selected="true"] { border-color:var(--accent); color:var(--accent); font-weight:600; }
+  nav button { border:1px solid var(--line); background:var(--panel); color:var(--text); padding:6px 14px; border-radius:var(--r-chip); cursor:pointer;
+               font:500 var(--fs-14)/1.2 var(--num-font); letter-spacing:.02em; }
+  nav button:hover { border-color:color-mix(in srgb, var(--accent) 60%, var(--line)); }
+  nav button[aria-selected="true"] { border-color:var(--accent); color:var(--accent); font-weight:600;
+                                     background:color-mix(in srgb, var(--accent) 8%, var(--panel)); }
   .cards { display:grid; grid-template-columns:repeat(auto-fill, minmax(300px, 1fr)); gap:12px; }
-  .card { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px; }
-  .card h3 { margin:0 0 4px; font-size:15px; display:flex; align-items:center; gap:8px; }
+  .card { padding:14px; }                                            /* the plate: forge.css */
+  .card h3 { margin:0 0 4px; font:600 var(--fs-16)/1.25 var(--num-font); display:flex; align-items:center; gap:8px; }
   .dot { width:10px; height:10px; border-radius:50%; display:inline-block; background:var(--dim); }
   .s-running .dot { background:var(--ok); } .s-starting .dot, .s-waiting .dot { background:var(--busy); }
   .s-error .dot, .s-unhealthy .dot { background:var(--bad); }
   .row { display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin-top:8px; }
-  button.act { border:1px solid var(--line); background:var(--bg); color:var(--text); border-radius:5px; padding:4px 10px; cursor:pointer; font:inherit; font-size:13px; }
-  button.act.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
-  button.act:disabled { opacity:.5; cursor:default; }
+  /* buttons: forge.css */
   label { display:block; font-size:12px; color:var(--dim); margin-top:10px; }
-  input[type=text], input[type=number], input[type=password], textarea, select { width:100%; background:var(--bg); color:var(--text);
-         border:1px solid var(--line); border-radius:5px; padding:6px 8px; font:inherit; }
-  textarea { font-family:var(--code-font); font-size:12px; }
+  input[type=text], input[type=number], input[type=password], textarea, select { width:100%; padding:6px 9px; }  /* look: forge.css */
   fieldset { border:1px solid var(--line); border-radius:8px; padding:8px 12px 12px; margin:0 0 12px; background:var(--panel); }
   legend { font-weight:600; padding:0 4px; }
   .banner { border:1px solid var(--line); border-left:4px solid var(--accent); background:var(--panel); border-radius:6px; padding:8px 12px; margin:0 0 12px; }
@@ -40,7 +42,7 @@
   .checks { display:grid; gap:6px; } .check { display:flex; gap:8px; align-items:baseline; background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:8px 12px; }
   .check b { min-width:210px; } .check .d { color:var(--dim); word-break:break-word; } .ok { color:var(--ok); } .bad { color:var(--bad); }
   pre.log { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:10px; max-height:60vh; overflow:auto; font-size:12px; white-space:pre-wrap; }
-  .toast { position:fixed; bottom:16px; right:16px; background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:8px 12px; max-width:420px; }
+  .toast { position:fixed; bottom:16px; right:16px; padding:10px 14px; max-width:420px; }   /* the plate: forge.css */
   /* v0.181.300: Setup wizard + Components */
   .steps { display:flex; gap:6px; margin:0 0 12px; flex-wrap:wrap; } .steps span { border:1px solid var(--line); border-radius:12px; padding:2px 10px; font-size:12px; color:var(--dim); background:var(--panel); }
   .steps span.on { border-color:var(--accent); color:var(--accent); font-weight:600; } .steps span.done { color:var(--ok); }

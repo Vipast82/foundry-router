@@ -10,28 +10,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Foundry Router setup</title>
+<link rel="stylesheet" href="/ui/forge.css?v=126">
 <style>
-  :root {
-    color-scheme: dark;
-    --bg:#14110e; --panel:#1c1814; --panel-2:#26201a; --line:#352c23; --fg:#ebe5db; --dim:#a39684;
-    --accent:#ff8a1e; --on-accent:#1a1206; --info:#7db4d8;
-    --ok:#6cc47c; --bad:#ef5d50; --warn:#e8aa3c;
-    --ok-bg:#183020; --bad-bg:#3c1a17; --warn-bg:#382c14; --info-bg:#172a37;
-    --ui-font: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
-    --num-font: Bahnschrift, "DIN Alternate", "Barlow Semi Condensed", "Arial Narrow", var(--ui-font);
-  }
-  :root[data-theme="light"] {
-    color-scheme: light;
-    --bg:#eef0ed; --panel:#ffffff; --panel-2:#e4e7e3; --line:#d3d7d1; --fg:#1d211e; --dim:#5a625b;
-    --accent:#b8560a; --on-accent:#ffffff; --info:#2b6890;
-    --ok:#25803d; --bad:#bf3328; --warn:#946200;
-    --ok-bg:#e1f1e4; --bad-bg:#fbe3e0; --warn-bg:#f8edd2; --info-bg:#e1edf5;
-  }
-  * { box-sizing:border-box; }
-  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.5 var(--ui-font); }
-  header { display:flex; align-items:center; gap:14px; padding:10px clamp(12px,2vw,40px);
-           background:var(--panel); border-bottom:1px solid var(--line); }
-  header h1 { font:600 18px/1.1 var(--num-font); margin:0; color:var(--accent); }
+  /* v0.181.301: the shared palette (both themes), buttons, fields, pills, toast and focus
+     come from /ui/forge.css; this page keeps its own layout. */
+  header { display:flex; align-items:center; gap:14px; padding:12px clamp(12px,2vw,40px);
+           background:var(--panel); border-bottom:1px solid var(--line); box-shadow:inset 0 1px 0 var(--hi); }
+  header h1 { font:600 20px/1.1 var(--num-font); margin:0; color:var(--accent); }
   header .sub { color:var(--dim); font-size:12px; }
   header .tools { margin-left:auto; display:flex; gap:6px; }
   .wrap { display:grid; grid-template-columns:240px minmax(0,1fr); gap:18px;
@@ -41,7 +26,7 @@
                     background:none; border:1px solid transparent; border-radius:6px; color:var(--dim);
                     padding:8px 10px; cursor:pointer; font:500 14px/1.2 var(--num-font); }
   aside li button:hover { color:var(--fg); }
-  aside li button.cur { background:var(--panel); border-color:var(--line); color:var(--fg); }
+  aside li button.cur { background:var(--panel); border-color:var(--line); color:var(--fg); box-shadow:var(--elev-plate), inset 3px 0 0 var(--accent); }
   aside .dot { width:20px; height:20px; border-radius:50%; flex:none; display:grid; place-items:center;
                font-size:11px; border:1px solid var(--line); color:var(--dim); }
   aside .dot.done { background:var(--ok-bg); color:var(--ok); border-color:var(--ok); }
@@ -50,36 +35,23 @@
   h3 { font:600 15px/1.3 var(--num-font); margin:0 0 6px; }
   p { margin:6px 0; }
   .hint { color:var(--dim); font-size:12.5px; }
-  .card { background:var(--panel); border:1px solid var(--line); border-radius:7px; padding:14px 16px; margin:12px 0; }
+  .card { padding:16px 18px; margin:12px 0; }                     /* the plate: forge.css */
   .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:7px 0; }
   .row > label { color:var(--dim); font-size:12.5px; min-width:150px; }
-  input, select { background:var(--bg); color:var(--fg); border:1px solid var(--line); border-radius:5px;
-                  padding:6px 9px; font-size:13px; }
-  input[type=checkbox] { accent-color:var(--accent); }
-  button.act { background:var(--panel); color:var(--fg); border:1px solid var(--line); border-radius:5px;
-               padding:6px 12px; cursor:pointer; font-size:13px; white-space:nowrap; }
-  button.act:hover { border-color:var(--accent); }
-  button.act:disabled { opacity:.4; cursor:not-allowed; }
-  button.primary { background:var(--accent); border-color:var(--accent); color:var(--on-accent); font-weight:600; }
+  input, select { padding:6px 9px; }                               /* fields: forge.css */
   a { color:var(--info); }
-  a.act { display:inline-block; text-decoration:none; color:var(--fg); border:1px solid var(--line);
-          border-radius:5px; padding:6px 12px; font-size:13px; }
-  a.act:hover { border-color:var(--accent); }
-  .pill { display:inline-block; padding:1px 8px; border-radius:9px; font-size:11.5px; white-space:nowrap; }
   .ok { background:var(--ok-bg); color:var(--ok); } .bad { background:var(--bad-bg); color:var(--bad); }
   .warn { background:var(--warn-bg); color:var(--warn); } .info { background:var(--info-bg); color:var(--info); }
   table { border-collapse:collapse; width:100%; font-size:13px; }
   th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
   th { color:var(--dim); font-weight:500; }
-  code, .mono { font-family:ui-monospace, Consolas, monospace; font-size:12.5px; }
-  .keybox { font:600 16px/1.3 ui-monospace, Consolas, monospace; padding:10px 12px; border:1px dashed var(--accent);
+  code, .mono { font-size:12.5px; }
+  .keybox { font:600 16px/1.3 var(--code-font); padding:10px 12px; border:1px dashed var(--accent);
             border-radius:6px; overflow-wrap:anywhere; background:var(--bg); }
   .nav { display:flex; gap:8px; margin-top:18px; align-items:center; }
   .nav .sp { flex:1; }
   .choice { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
-  #toast { position:fixed; bottom:16px; right:16px; background:var(--panel); border:1px solid var(--accent);
-           padding:9px 14px; border-radius:6px; display:none; max-width:460px; z-index:20; }
-  #toast.err { border-color:var(--bad); }
+  #toast { display:none; }                                         /* look: forge.css */
   @media (max-width: 760px) {
     .wrap { grid-template-columns:1fr; padding:12px 16px; }
     aside ol { display:flex; overflow-x:auto; gap:4px; }
@@ -98,7 +70,9 @@
   </div>
 </header>
 <div class="wrap"><aside><ol id="steps"></ol></aside><main id="main"><p class="hint">Loading…</p></main></div>
-<div id="toast"></div>
+<div id="toast" role="status" aria-live="polite"></div>
+<!-- the kit for FK.busyButton only: setup does not load kit.css, so its tables stay as they are -->
+<script src="/ui/kit.js?v=126" data-no-sort="1" data-no-tools="1" data-no-tables="1"></script>
 <script>
 "use strict";
 const $ = (s, el = document) => el.querySelector(s);
@@ -106,6 +80,7 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "
 const adminKey = () => { try { return localStorage.getItem("foundryAdminKey") || ""; } catch (e) { return ""; } };
 function toast(msg, err = false) {
   const t = $("#toast"); t.textContent = msg; t.className = err ? "err" : ""; t.style.display = "block";
+  t.setAttribute("role", err ? "alert" : "status");
   clearTimeout(toast._t); toast._t = setTimeout(() => { t.style.display = "none"; }, err ? 7000 : 3500);
 }
 async function api(path, opts = {}) {
@@ -125,9 +100,9 @@ async function api(path, opts = {}) {
   }
   return data;
 }
+// v0.181.301: the busy button moved into the shared kit (FK.busyButton, UIUX-09)
 const busy = async (btn, fn) => {
-  const label = btn.textContent; btn.disabled = true; btn.textContent = "Working…";
-  try { return await fn(); } catch (e) { toast(e.message, true); } finally { btn.disabled = false; btn.textContent = label; }
+  try { return await FK.busyButton(btn, fn); } catch (e) { toast(e.message, true); }
 };
 
 // ---------------------------------------------------------------- theme

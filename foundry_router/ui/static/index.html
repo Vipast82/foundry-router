@@ -10,6 +10,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Foundry Router</title>
+<link rel="stylesheet" href="/ui/forge.css?v=126">
 <style>
 /* --- model profile ------------------------------------------------------- */
 /* v0.181.211: a report card rather than a list of numbers. One bold thing -
@@ -36,7 +37,11 @@
 .pf-lose { color: var(--bad, #e55); font-weight: 600; }
 table.pf-grid { width: auto; max-width: 560px; }
 table.pf-grid td, table.pf-grid th { text-align: center; padding: 4px 8px; font-size: 12px; }
-table.pf-grid td.cell { color: #111; font-weight: 600; border-radius: 3px; }
+table.pf-grid td.cell { color: var(--on-heat); font-weight: 600; border-radius: 3px; }   /* v0.181.301 (UIUX-10) */
+/* the cell colour runs red to green at one lightness: light enough for dark text on the dark
+   theme, dark enough for white text on the light one (worst hue 5.3:1 and 5.4:1) */
+table.pf-grid { --pf-cell-l: 62%; }
+:root[data-theme="light"] table.pf-grid { --pf-cell-l: 26%; }
 
 /* the report */
 .rc { border: 1px solid var(--line); border-radius: 10px; background: var(--panel);
@@ -97,7 +102,7 @@ table.pf-grid td.cell { color: #111; font-weight: 600; border-radius: 3px; }
                 background: var(--panel-2); color: var(--dim); }
 .ladder b { display: block; font: 700 15px/1.1 var(--num-font); }
 .ladder span { font-size: 10px; }
-.ladder .on { color: #111; }
+.ladder .on { color: var(--on-heat); }
 .fc { margin: 8px 0 2px; }
 .fc h5 { margin: 0 0 3px; font: 600 11px var(--ui-font); color: var(--dim); }
 .fc-row { display: grid; grid-template-columns: minmax(90px, 1.2fr) 2fr 64px; gap: 8px;
@@ -134,7 +139,7 @@ table.pf-grid td.cell { color: #111; font-weight: 600; border-radius: 3px; }
 .cellbar i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--c); }
 .cellbar b { position: relative; display: block; padding: 0 8px; font: 600 12px/26px var(--num-font);
              color: var(--fg); white-space: nowrap; }
-.cellbar.lit b { color: #14110d; }
+.cellbar.lit b { color: var(--on-heat); }
 .cellbar.none { background: none; border: 1px dashed var(--line); }
 .proof-key { color: var(--dim); font-size: 12px; margin: 8px 0 0; line-height: 1.5; max-width: 78ch; }
 .rc-ctxd { margin-top: 8px; }
@@ -162,7 +167,7 @@ table.pf-grid td.cell { color: #111; font-weight: 600; border-radius: 3px; }
 .pip { box-sizing: border-box; width: 20px; height: 20px; border-radius: 3px;
        border: 1px solid var(--line); font: 600 10px/18px var(--num-font); text-align: center;
        color: var(--dim); }
-.pip.pass { background: var(--ok); border-color: var(--ok); color: #14110d; }
+.pip.pass { background: var(--ok); border-color: var(--ok); color: var(--on-heat); }
 .pip.miss { border-color: var(--bad); color: transparent;
             background: linear-gradient(to top right, transparent 46%, var(--bad) 47%, var(--bad) 53%, transparent 54%); }
 .pip.skipped { border-style: dashed; opacity: .55; }
@@ -254,8 +259,7 @@ table.cmp td .pf-bar { margin: 3px 0; }
    big stamped numerals; everything else stays quiet. Local models are steel
    blue, cloud models molten orange, scores keep the report cards' green /
    amber / red so a colour means the same thing on every view. */
-:root { --on-heat: #14110d; --local: var(--info); --cloud: var(--accent); }
-:root[data-theme="light"] { --on-heat: #ffffff; }
+:root { --local: var(--info); --cloud: var(--accent); }   /* --on-heat: forge.css */
 .bx-nav { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; gap: 2px;
           margin: 4px 0 14px; padding: 4px; border: 1px solid var(--line); border-radius: 10px;
           background: color-mix(in srgb, var(--panel) 92%, transparent); backdrop-filter: blur(6px); }
@@ -417,91 +421,59 @@ td.sb-h.g0 { padding-left: 8px !important; border-left: 1px solid var(--line); }
 }
 @media (prefers-reduced-motion: reduce) { .dp-dot:hover { transform: none; } }
 
-  /* Foundry palette, shared with the control center (/ui/control): "cast iron"
-     dark, a cool "mill scale" light (not cream), molten orange from the logo as
-     the accent and steel blue for information. Dark is the default; the header
-     toggle (remembered in localStorage) or the OS preference picks light. Pill
-     backgrounds are variables too, so status chips read in both themes. */
-  :root {
-    color-scheme: dark;
-    --bg:#14110e; --panel:#1c1814; --panel-2:#26201a; --line:#352c23; --fg:#ebe5db; --dim:#a39684;
-    --accent:#ff8a1e; --accent-2:#ffb347; --on-accent:#1a1206; --info:#7db4d8;
-    --ok:#6cc47c; --bad:#ef5d50; --warn:#e8aa3c;
-    --ok-bg:#183020; --bad-bg:#3c1a17; --warn-bg:#382c14; --info-bg:#172a37;
-    --ui-font: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
-    /* numbers, headings and navigation: Bahnschrift ships with Windows (DIN
-       lineage, like stamped plate); the fallbacks keep the same narrow feel */
-    --num-font: Bahnschrift, "DIN Alternate", "Barlow Semi Condensed", "Arial Narrow", var(--ui-font);
-    --shadow: 0 1px 0 rgba(0,0,0,.25);
-  }
-  :root[data-theme="light"] {
-    color-scheme: light;
-    --bg:#eef0ed; --panel:#ffffff; --panel-2:#e4e7e3; --line:#d3d7d1; --fg:#1d211e; --dim:#5a625b;
-    --accent:#b8560a; --accent-2:#d4761f; --on-accent:#ffffff; --info:#2b6890;
-    --ok:#25803d; --bad:#bf3328; --warn:#946200;
-    --ok-bg:#e1f1e4; --bad-bg:#fbe3e0; --warn-bg:#f8edd2; --info-bg:#e1edf5;
-    --shadow: 0 1px 2px rgba(30,40,30,.08);
-  }
-  * { box-sizing:border-box; }
-  body { margin:0; background:var(--bg); color:var(--fg);
-         font:14px/1.45 var(--ui-font); font-variant-numeric:tabular-nums;
-         transition:background .15s ease, color .15s ease; }
+  /* v0.181.301: the palette (both themes), elevations, buttons, fields, pills, toast,
+     modal and focus rings live in /ui/forge.css, shared by every page (it ended four
+     drifting copies). What follows is this page's own layout. */
+  body { transition:background .15s ease, color .15s ease; }
   /* Header/nav/main share fluid side padding that grows with the viewport, so
      content fills an ultrawide screen instead of being capped at a fixed width. */
-  header { display:flex; align-items:center; gap:14px;
-           padding:9px clamp(12px, 1.8vw, 44px);
-           background:var(--panel); border-bottom:1px solid var(--line); }
+  header { display:flex; align-items:center; gap:14px; position:relative;
+           padding:10px clamp(12px, 1.8vw, 44px);
+           background:var(--panel); border-bottom:1px solid var(--line); box-shadow:inset 0 1px 0 var(--hi); }
+  /* the seam under the header carries a faint line of heat, brightest at the brand */
+  header::after { content:""; position:absolute; left:0; right:0; bottom:-1px; height:1px; pointer-events:none;
+                  background:linear-gradient(90deg, color-mix(in srgb, var(--accent) 70%, transparent), transparent 42%); }
   header .brand { display:flex; flex-direction:column; min-width:0; }
-  header h1 { font:600 18px/1.1 var(--num-font); margin:0; color:var(--accent); letter-spacing:.01em; }
-  header .sub { color:var(--dim); font-size:12px; }
-  #brand-logo { height:36px; width:auto; max-width:180px; border-radius:5px; }
+  header h1 { font:600 20px/1.1 var(--num-font); margin:0; color:var(--accent); letter-spacing:.01em; }
+  header .sub { color:var(--dim); font-size:var(--fs-12); }
+  #brand-logo { height:36px; width:auto; max-width:180px; border-radius:6px; }
   .hdr-tools { margin-left:auto; display:flex; gap:6px; align-items:center;
                flex-wrap:wrap; justify-content:flex-end; }
   nav { display:flex; flex-direction:column; padding:0 clamp(6px, 1.8vw, 40px);
         background:var(--panel); border-bottom:1px solid var(--line);
-        position:sticky; top:0; z-index:8; box-shadow:var(--shadow); }
+        position:sticky; top:0; z-index:8; box-shadow:0 8px 18px -14px rgba(var(--shade), .7); }
   nav .navgroups, nav .navsubs { display:flex; gap:2px; overflow-x:auto; scrollbar-width:thin; }
   nav .navsubs { padding:2px 0 0; border-top:1px solid var(--line); }
-  nav button { background:none; border:none; color:var(--dim); padding:9px 14px 8px;
-               cursor:pointer; font:500 14px/1.2 var(--num-font); letter-spacing:.02em;
+  nav button { background:none; border:none; color:var(--dim); padding:10px 14px 8px;
+               cursor:pointer; font:500 var(--fs-14)/1.2 var(--num-font); letter-spacing:.02em;
                border-bottom:3px solid transparent; white-space:nowrap; flex:none; }
   nav button:hover { color:var(--fg); }
-  nav button.active { color:var(--fg); border-bottom-color:var(--accent); }
-  nav .navsubs button { font:13px/1.2 var(--ui-font); padding:7px 12px 6px; border-bottom-width:2px; }
-  nav .navsubs button.active { color:var(--accent); border-bottom-color:var(--accent); font-weight:600; }
-  :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
-  main { padding:18px clamp(12px, 1.8vw, 44px); width:100%; }
-  h2 { font:600 17px/1.25 var(--num-font); margin:20px 0 8px; color:var(--fg); letter-spacing:.01em; }
-  .hint { color:var(--dim); font-size:12px; margin:4px 0 10px; }
-  table { border-collapse:collapse; width:100%; margin:6px 0 14px; font-size:13px; }
-  th,td { text-align:left; padding:6px 9px; border-bottom:1px solid var(--line);
+  nav button.active { color:var(--fg); border-bottom-color:var(--accent);
+                      box-shadow:0 10px 14px -12px rgba(var(--glow-rgb), .9); }
+  nav .navsubs button { font:var(--fs-13)/1.2 var(--ui-font); padding:7px 12px 6px; border-bottom-width:2px; }
+  nav .navsubs button.active { color:var(--accent); border-bottom-color:var(--accent); font-weight:600; box-shadow:none; }
+  main { padding:20px clamp(12px, 1.8vw, 44px); width:100%; }
+  h2 { font:600 var(--fs-20)/1.25 var(--num-font); margin:22px 0 8px; color:var(--fg); letter-spacing:.005em; }
+  .hint { color:var(--dim); font-size:var(--fs-12); margin:4px 0 10px; }
+  table { border-collapse:collapse; width:100%; margin:6px 0 14px; font-size:var(--fs-13); }
+  th,td { text-align:left; padding:7px 9px; border-bottom:1px solid var(--line);
           vertical-align:top; }
   /* Long model ids/URLs may break anywhere, but headers must never split
      mid-word ("person/a", "ste/ps") — headers stay on one line and the
      table scrolls horizontally inside <main> if it gets too wide. */
   td { word-break:break-word; }
-  th { color:var(--dim); font-weight:500; white-space:nowrap; }
+  th { color:var(--dim); font:500 var(--fs-12)/1.3 var(--num-font); letter-spacing:.02em; white-space:nowrap; }
   .nw { white-space:nowrap; word-break:normal; }
-  .pill { display:inline-block; padding:1px 8px; border-radius:9px; font-size:11px;
-          white-space:nowrap; }
+  /* pills: forge.css. A bare .ok/.bad/.warn still tints (older markup relies on it). */
   .ok  { background:var(--ok-bg); color:var(--ok); }
   .bad { background:var(--bad-bg); color:var(--bad); }
   .warn{ background:var(--warn-bg); color:var(--warn); }
-  button.act { background:var(--panel); color:var(--fg); border:1px solid var(--line);
-               border-radius:5px; padding:5px 11px; cursor:pointer; font-size:12px;
-               white-space:nowrap; }
-  button.act:hover { border-color:var(--accent); }
-  a.act { display:inline-block; text-decoration:none; color:var(--fg); background:var(--panel);
-          border:1px solid var(--accent); border-radius:5px; padding:5px 11px; font-size:12px; white-space:nowrap; }
-  a.act:hover { background:var(--accent); color:var(--on-accent); }
-  button.act:disabled { opacity:.35; cursor:not-allowed; }
-  button.act:disabled:hover { border-color:var(--line); }
-  button.primary { border-color:var(--accent); background:var(--accent); color:var(--on-accent); font-weight:600; }
-  button.primary:hover { filter:brightness(1.08); }
-  button.danger:hover { border-color:var(--bad); color:var(--bad); }
-  input, select, textarea { background:var(--bg); color:var(--fg);
-    border:1px solid var(--line); border-radius:5px; padding:5px 8px; font-size:13px; }
-  textarea { width:100%; font-family:ui-monospace, monospace; }
+  /* buttons and fields: forge.css. Only this page's sizes here. */
+  button.act, a.act { font-size:var(--fs-12); min-height:28px; padding:4px 11px; }
+  textarea { width:100%; }
+  /* a plain-language label keeps its config key underneath, small (UIUX-15) */
+  .cfg-key { display:block; font:400 11px/1.3 var(--num-font); color:var(--dim); letter-spacing:.01em;
+             margin-top:1px; overflow-wrap:anywhere; }
   .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:6px 0; }
   .row label { color:var(--dim); font-size:12px; min-width:170px; }
   /* Compact multi-field rows: label hugs its OWN input, groups are spaced apart.
@@ -532,6 +504,14 @@ td.sb-h.g0 { padding-left: 8px !important; border-left: 1px solid var(--line); }
   td.pname .pills .pill { margin: 0; }
   .stat { margin-left: 18px; color: var(--dim); white-space: nowrap; }
   .stat b { color: var(--fg); margin-left: 4px; }
+  .thumb-btn { all: unset; display: inline-block; cursor: zoom-in; border-radius: 4px; }
+  .thumb-btn:disabled { cursor: progress; }
+  .thumb-btn.failed { cursor: default; opacity: .55; }
+  .thumb-btn.failed .media-thumb { min-width: 48px; min-height: 48px; border: 1px dashed var(--line-2); }
+  .thumb-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .linkbtn { all: unset; cursor: pointer; color: var(--fg); border-radius: 3px; }
+  .linkbtn:hover { color: var(--accent); }
+  .linkbtn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
   .media-thumb { width: 48px; height: 48px; object-fit: contain; border: 1px solid var(--line); border-radius: 4px; margin-right: 4px; cursor: zoom-in; background: repeating-conic-gradient(#8883 0 25%, transparent 0 50%) 0 0 / 12px 12px; vertical-align: middle; }
 .ctl:hover { border-color:var(--accent); }
   /* Same enclosed look when the checkbox is written INSIDE its label. */
@@ -549,12 +529,9 @@ td.sb-h.g0 { padding-left: 8px !important; border-left: 1px solid var(--line); }
   .row .fld > label { min-width:0; margin-left:0; }
   .row.tight .fld { margin-left:12px; }   /* compact rows: label+field never split by a wrap */
   .row > .fld:first-child { margin-left:0; }
-  .card { background:var(--panel); border:1px solid var(--line); border-radius:6px;
-          padding:12px 14px; margin:10px 0; box-shadow:var(--shadow); }
-  code, .mono { font-family:ui-monospace, Consolas, monospace; font-size:12px; }
-  #toast { position:fixed; bottom:16px; right:16px; background:var(--panel);
-           border:1px solid var(--accent); padding:9px 14px; border-radius:6px;
-           display:none; z-index:9; }
+  .card { padding:14px 16px; margin:12px 0; }          /* the plate itself: forge.css */
+  code, .mono { font-size:12px; }
+  #toast { display:none; }                               /* look: forge.css */
   details summary { cursor:pointer; color:var(--dim); }
   /* Per-request MCP tool trail. The old rendering forced every call onto one
      nowrap line, so a long line (e.g. a 429 URL) was clipped no matter the
@@ -597,7 +574,7 @@ td.sb-h.g0 { padding-left: 8px !important; border-left: 1px solid var(--line); }
   .step-btn { border:0; background:var(--panel); color:var(--fg); cursor:pointer;
              padding:0 11px; font-size:16px; line-height:1; user-select:none;
              -webkit-user-select:none; touch-action:none; }
-  .step-btn:hover { background:var(--accent); color:#1a1206; }
+  .step-btn:hover { background:var(--accent); color:var(--on-accent); }
   .step-btn:active { filter:brightness(.9); }
   /* Dev-log rows: time / level / logger / message on one wrapping line, with an
      expandable traceback spanning the full width below. */
@@ -617,7 +594,7 @@ td.sb-h.g0 { padding-left: 8px !important; border-left: 1px solid var(--line); }
   #tip { position:fixed; z-index:30; max-width:min(380px, 92vw); display:none;
          background:var(--panel); color:var(--fg); border:1px solid var(--accent);
          border-radius:6px; padding:7px 10px; font-size:12px; line-height:1.45;
-         box-shadow:0 6px 22px rgba(0,0,0,.35); pointer-events:none;
+         box-shadow:var(--elev-raised); pointer-events:none;
          white-space:pre-line; }
   th[title], th[data-tip], .tile[title] .t-lbl, .tile[data-tip] .t-lbl, .has-tip {
          text-decoration:underline dotted var(--dim); text-underline-offset:3px;
@@ -639,7 +616,7 @@ td.sb-h.g0 { padding-left: 8px !important; border-left: 1px solid var(--line); }
   .mpick-n { color:var(--accent); font-size:10px; margin-right:2px; }
   input.mpick-type { border:0; background:none; flex:1; min-width:120px; padding:3px 2px; outline:none; }
   .mpick-menu { position:fixed; z-index:40; background:var(--panel); border:1px solid var(--line);
-    border-radius:6px; max-height:260px; overflow:auto; box-shadow:0 6px 20px rgba(0,0,0,.35);
+    border-radius:6px; max-height:260px; overflow:auto; box-shadow:var(--elev-raised);
     max-width:min(520px, calc(100vw - 16px)); font-size:13px; }
   .mpick-opt { padding:5px 10px; cursor:pointer; overflow-wrap:anywhere; }
   .mpick-opt:hover { background:var(--bg); color:var(--accent); }
@@ -679,14 +656,12 @@ td.sb-h.g0 { padding-left: 8px !important; border-left: 1px solid var(--line); }
   .be-form .be-main .jf-f { flex:1 1 240px; }
   .be-form .be-main .jf-f > input[type=text], .be-form .be-main .jf-f > select { width:100%; box-sizing:border-box; }
   .be-form .be-main .jf-f.jf-check { flex:0 0 auto; }
-  .modal { position:fixed; inset:0; z-index:25; background:rgba(0,0,0,.55);
+  .modal { position:fixed; inset:0; z-index:25;
          display:flex; align-items:flex-start; justify-content:center;
          padding:6vh 14px; overflow-y:auto; }
   .modal[hidden] { display:none; }
-  .modal-box { background:var(--panel); border:1px solid var(--line);
-         border-radius:9px; padding:16px 18px; width:min(640px, 100%);
-         position:relative; box-shadow:0 12px 40px rgba(0,0,0,.45); }
-  .modal-box h3 { margin:0 26px 10px 0; color:var(--accent); font-size:15px; }
+  .modal-box { padding:18px 20px; width:min(640px, 100%); position:relative; }   /* look: forge.css */
+  .modal-box h3 { margin:0 36px 12px 0; color:var(--fg); font:600 var(--fs-20)/1.25 var(--num-font); }
   .modal-box .modal-x { position:absolute; top:10px; right:10px; }
   .modal-body p { margin:6px 0; }
   .modal-body dt { font-weight:600; margin-top:8px; }
@@ -715,52 +690,111 @@ td.sb-h.g0 { padding-left: 8px !important; border-left: 1px solid var(--line); }
   .srv .v { font-weight:600; }
   .est { color:var(--warn); font-weight:700; margin-left:2px; }
   .est-v { color:var(--dim); font-style:italic; }
-  /* -- Overview (landing page) ---------------------------------------------------
-     One sentence says whether things are fine; the list under it says what
-     isn't; the tiles give the headline numbers with a 24-hour trend; the cards
-     below are summaries that link to the tab with the detail. */
-  .ov-hero { display:flex; align-items:flex-start; gap:12px 20px; flex-wrap:wrap; margin:4px 0 12px; }
-  .ov-verdict { flex:1 1 420px; display:flex; gap:12px; align-items:flex-start;
-                font:500 clamp(18px, 1.6vw, 24px)/1.3 var(--num-font); letter-spacing:.005em; max-width:62ch; }
+  /* -- Overview: the furnace --------------------------------------------------------
+     v0.181.301 "Forge, refined". The page opens on the state of the forge: one plain
+     sentence, then the live flow of the last 30 minutes (clients, personas, models,
+     backends). Sparks run along the lines only while there is traffic, faster and
+     hotter with load; the graph draws itself in once. Then what needs a look, then the
+     numbers with their 24-hour trend, then the summaries. Left-aligned throughout. */
+  .furnace { --heat:0; position:relative; isolation:isolate; overflow:hidden; margin:2px 0 16px;
+             padding:22px 24px 16px; border-radius:var(--r-hero); border:1px solid var(--line-2);
+             background:var(--raised); box-shadow:var(--elev-raised); }
+  /* the furnace mouth: a warm bloom from the lower left, as hot as the load */
+  .furnace::before { content:""; position:absolute; inset:0; z-index:-1; pointer-events:none;
+    background:radial-gradient(110% 120% at 0% 118%, rgba(var(--glow-rgb), calc(.04 + var(--heat) * .2)), transparent 62%),
+               radial-gradient(50% 60% at 100% -20%, rgba(var(--glow-rgb), calc(var(--heat) * .07)), transparent 70%); }
+  .furnace::after { content:""; position:absolute; left:24px; right:24px; top:0; height:1px; pointer-events:none;
+    background:linear-gradient(90deg, transparent, rgba(var(--glow-rgb), calc(.15 + var(--heat) * .6)), transparent); }
+  .fz-top { display:flex; flex-wrap:wrap; align-items:flex-start; gap:10px 24px; }
+  .ov-verdict { flex:1 1 440px; display:flex; gap:14px; align-items:flex-start; margin:0; max-width:44ch;
+                font:500 var(--fs-28)/1.22 var(--num-font); letter-spacing:-.003em; text-wrap:balance; }
   .ov-verdict b { font-weight:600; color:var(--warn); }
   .ov-verdict.is-bad b { color:var(--bad); }
-  .ov-dot { flex:none; width:14px; height:14px; margin-top:.3em; border-radius:50%; background:var(--dim); }
+  .ov-dot { flex:none; width:14px; height:14px; margin-top:.42em; border-radius:50%; background:var(--dim); }
   .ov-verdict.is-ok .ov-dot { background:var(--ok); box-shadow:0 0 0 4px var(--ok-bg); }
   .ov-verdict.is-warn .ov-dot { background:var(--warn); box-shadow:0 0 0 4px var(--warn-bg); }
   .ov-verdict.is-bad .ov-dot { background:var(--bad); box-shadow:0 0 0 4px var(--bad-bg); }
-  .ov-meta { display:flex; gap:10px; align-items:center; }
-  .ov-attn { list-style:none; margin:0 0 14px; padding:0; display:grid; gap:4px; max-width:980px; }
-  .ov-attn li a { display:flex; gap:4px 12px; flex-wrap:wrap; align-items:baseline; padding:7px 12px;
+  .ov-meta { display:flex; gap:10px; align-items:center; margin-left:auto; }
+  .ov-meta .hint { margin:0; }
+  .fz-flow-h { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 14px; margin:20px 0 2px; }
+  .fz-flow-h h2 { margin:0; font:600 var(--fs-16)/1.3 var(--num-font); }
+  .fz-flow-h .hint { margin:0; }
+  .fz-flow-h .grow { flex:1; }
+  .fz-flow { margin:0 -6px; }
+  .fz-flow .tscroll { margin:0; }
+  .fz-svg { display:block; width:100%; height:auto; overflow:visible; font-family:var(--ui-font); }
+  .fz-col { fill:var(--dim); font:500 12px var(--num-font); letter-spacing:.02em; }
+  .fz-node .box { fill:var(--panel); stroke:var(--line-2); }
+  .fz-node .hot { fill:none; stroke:var(--accent); }
+  .fz-node.live .hot { filter:drop-shadow(0 0 6px rgba(var(--glow-rgb), .8)); }
+  .fz-node .gauge { fill:var(--accent); }
+  .fz-node.cool .gauge { fill:var(--info); }
+  .fz-name { fill:var(--fg); font-size:13px; font-weight:600; }
+  .fz-sub { fill:var(--dim); font-size:11px; }
+  .fz-n { fill:var(--fg); font:600 14px var(--num-font); text-anchor:end; font-variant-numeric:tabular-nums; }
+  .fz-st { fill:var(--dim); } .fz-st.ok { fill:var(--ok); } .fz-st.bad { fill:var(--bad); } .fz-st.warn { fill:var(--warn); }
+  .fz-more { fill:var(--dim); font:500 12px var(--num-font); }
+  .fz-edge { fill:none; stroke-linecap:round; }
+  .fz-edge.traffic, .fz-edge.brain, .fz-edge.image { stroke:var(--accent-2); }
+  .fz-edge.live { stroke:var(--accent); }
+  .fz-edge.failed, .fz-edge.denied { stroke:var(--bad); stroke-dasharray:4 5; }
+  .fz-spark { fill:url(#fz-spark-g); }
+  .fz-streak { fill:var(--accent-2); }
+  /* draw-in, once per visit: lines pour from left to right, then the plates warm up */
+  .fz-svg.draw .fz-edge { stroke-dasharray:1 1; stroke-dashoffset:1; animation:fz-pour 1s cubic-bezier(.3,.7,.2,1) forwards;
+                          animation-delay:var(--d, 0s); }
+  .fz-svg.draw .fz-edge.failed, .fz-svg.draw .fz-edge.denied { stroke-dasharray:4 5; stroke-dashoffset:0; opacity:0;
+                                                              animation:fz-in .5s ease-out .9s forwards; }
+  .fz-svg.draw .fz-node { opacity:0; animation:fz-in .45s ease-out forwards; animation-delay:var(--d, 0s); }
+  .fz-svg.draw .fz-sparks { opacity:0; animation:fz-in .6s ease-out 1.1s forwards; }
+  @keyframes fz-pour { to { stroke-dashoffset:0; } }
+  @keyframes fz-in { to { opacity:1; } }
+  .fz-cold { display:flex; align-items:center; gap:12px; min-height:96px; padding:10px 6px; color:var(--dim); }
+  .fz-cold::before { content:""; flex:none; width:44px; height:10px; border-radius:5px;
+                     background:linear-gradient(90deg, var(--line-2), var(--panel-2)); }
+  .furnace .ov-queues { margin:10px 0 0; }
+  @media (prefers-reduced-motion: reduce) {
+    .fz-sparks { display:none; }
+    .fz-svg.draw .fz-edge, .fz-svg.draw .fz-node, .fz-svg.draw .fz-sparks { animation:none; opacity:1; stroke-dashoffset:0; }
+    .fz-svg.draw .fz-edge { stroke-dasharray:none; }
+    .fz-svg.draw .fz-edge.failed, .fz-svg.draw .fz-edge.denied { stroke-dasharray:4 5; }
+  }
+  /* needs a look */
+  .ov-attn-h { font:600 var(--fs-16)/1.3 var(--num-font); margin:0 0 8px; }
+  .ov-attn { list-style:none; margin:0 0 18px; padding:0; display:grid; gap:6px; max-width:980px; }
+  .ov-attn li a { display:flex; gap:4px 12px; flex-wrap:wrap; align-items:baseline; padding:9px 14px;
                   color:var(--fg); text-decoration:none; border:1px solid var(--line); border-left-width:4px;
-                  border-radius:5px; background:var(--panel); }
+                  border-radius:var(--r-plate); background:var(--panel); box-shadow:var(--elev-plate); }
   .ov-attn li.is-bad a { border-left-color:var(--bad); }
   .ov-attn li.is-warn a { border-left-color:var(--warn); }
   .ov-attn li a:hover { border-color:var(--accent); }
   .ov-attn .hint { margin:0; }
-  .ov-kpis { display:grid; grid-template-columns:repeat(auto-fit, minmax(175px, 1fr)); gap:10px; margin:0 0 6px; }
-  .kpi { display:flex; flex-direction:column; gap:1px; padding:10px 12px 8px; border:1px solid var(--line);
-         border-radius:6px; background:var(--panel); color:var(--fg); text-decoration:none; min-width:0;
-         box-shadow:var(--shadow); }
-  .kpi:hover { border-color:var(--accent); }
-  .kpi-l { color:var(--dim); font-size:12.5px; }
-  .kpi-v { font:600 30px/1.1 var(--num-font); letter-spacing:.005em; white-space:nowrap; }
-  .kpi-v small { font:500 13px var(--num-font); color:var(--dim); margin-left:5px; letter-spacing:.02em; }
-  .kpi-s { color:var(--dim); font-size:12px; min-height:1.4em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .spark { display:block; width:100%; height:30px; margin-top:4px; }
-  .spark-empty { height:30px; margin-top:4px; font-size:11px; color:var(--dim); display:flex; align-items:flex-end;
+  /* the numbers */
+  .ov-kpis { display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:12px; margin:0 0 6px; }
+  .kpi { display:flex; flex-direction:column; gap:2px; padding:12px 14px 10px; border:1px solid var(--line);
+         border-radius:var(--r-plate); background:var(--panel); color:var(--fg); text-decoration:none; min-width:0;
+         box-shadow:var(--elev-plate); transition:border-color .12s ease; }
+  .kpi:hover { border-color:color-mix(in srgb, var(--accent) 70%, var(--line)); }
+  .kpi-l { color:var(--dim); font-size:var(--fs-13); }
+  .kpi-v { font:600 var(--fs-28)/1.1 var(--num-font); letter-spacing:.005em; white-space:nowrap; }
+  .kpi-v small { font:500 var(--fs-13) var(--num-font); color:var(--dim); margin-left:5px; letter-spacing:.02em; }
+  .kpi-s { color:var(--dim); font-size:var(--fs-12); min-height:1.4em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .spark { display:block; width:100%; height:32px; margin-top:6px; overflow:visible; }
+  .spark circle { filter:drop-shadow(0 0 3px currentColor); }
+  .spark-empty { height:32px; margin-top:6px; font-size:var(--fs-12); color:var(--dim); display:flex; align-items:flex-end;
                  border-bottom:1px dashed var(--line); }
   .ov-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%, 380px), 1fr)); gap:0 12px; }
   .ov-grid .card-h .grow { flex:1; }
-  .ov-more { font:13px var(--ui-font); color:var(--accent); text-decoration:none; }
+  .ov-more { font:var(--fs-13) var(--ui-font); color:var(--accent); text-decoration:none; }
   .ov-more:hover { text-decoration:underline; }
   .ov-backs, .ov-list, .ov-bars { list-style:none; margin:0; padding:0; display:grid; gap:4px; }
-  .ov-backs li, .ov-list li { display:flex; align-items:center; gap:8px; min-width:0; padding:3px 0;
+  .ov-backs li, .ov-list li { display:flex; align-items:center; gap:8px; min-width:0; padding:4px 0;
                               border-bottom:1px solid var(--line); }
   .ov-backs li:last-child, .ov-list li:last-child { border-bottom:0; }
   .ov-backs li .hint, .ov-list li .hint { margin:0; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .ov-led { flex:none; width:9px; height:9px; border-radius:50%; background:var(--dim); }
   .ov-led.is-ok { background:var(--ok); } .ov-led.is-bad { background:var(--bad); } .ov-led.is-warn { background:var(--warn); }
-  .ov-led.live { animation:ovpulse 1.6s ease-in-out infinite; }
+  .ov-led.live { animation:ovpulse 1.6s ease-in-out infinite; box-shadow:0 0 6px rgba(var(--glow-rgb), .7); background:var(--accent); }
   @keyframes ovpulse { 50% { opacity:.35; } }
   @media (prefers-reduced-motion: reduce) { .ov-led.live { animation:none; } }
   .ov-acct { padding:4px 0 8px; border-bottom:1px solid var(--line); margin-bottom:6px; }
@@ -772,14 +806,19 @@ td.sb-h.g0 { padding-left: 8px !important; border-left: 1px solid var(--line); }
   .ov-bl { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .ov-bl .hint { margin:0; }
   .ov-bt { height:8px; border-radius:4px; background:var(--panel-2); overflow:hidden; }
-  .ov-bt i { display:block; height:100%; background:var(--accent); border-radius:4px; }
+  .ov-bt i { display:block; height:100%; border-radius:4px;
+             background:linear-gradient(90deg, color-mix(in srgb, var(--accent) 55%, var(--panel-2)), var(--accent)); }
   .ov-bars b { font-family:var(--num-font); text-align:right; }
+  @media (max-width: 640px) {
+    .furnace { padding:16px 14px 12px; border-radius:12px; }
+    .ov-verdict { font-size:var(--fs-20); flex-basis:100%; }
+    .ov-meta { margin-left:0; }
+  }
   @media (max-width: 560px) {
     .ov-kpis { grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px; }
-    .kpi { padding:8px 10px 6px; }
+    .kpi { padding:10px 11px 8px; }
     .kpi-v { font-size:24px; }
     .kpi-s { white-space:normal; font-size:11.5px; }
-    .ov-verdict { font-size:18px; }
   }
   /* -- Charts: hover a column for its values (styled tooltip) */
   .lc .hit { fill:transparent; }
@@ -846,11 +885,11 @@ td.sb-h.g0 { padding-left: 8px !important; border-left: 1px solid var(--line); }
   #side .sfoot { margin-top:auto; padding-top:12px; display:flex; flex-direction:column; gap:6px; }
   #side .sfoot .act { text-align:left; }
   /* -- quick search (Ctrl+K) ------------------------------------------------------------ */
-  #pal-back { position:fixed; inset:0; background:rgba(0,0,0,.5); z-index:60; display:none;
+  #pal-back { position:fixed; inset:0; background:rgba(var(--shade), .6); backdrop-filter:blur(3px); z-index:60; display:none;
               align-items:flex-start; justify-content:center; padding-top:12vh; }
   #pal-back.show { display:flex; }
   .pal { width:min(640px, 92vw); background:var(--panel); border:1px solid var(--line);
-         border-radius:8px; box-shadow:0 18px 50px rgba(0,0,0,.5); overflow:hidden; }
+         border-radius:12px; box-shadow:var(--elev-raised); overflow:hidden; }
   .pal input { width:100%; border:0; border-bottom:1px solid var(--line); border-radius:0;
                padding:13px 14px; font-size:15px; background:transparent; max-width:none; }
   .pal input:focus { box-shadow:none; }
@@ -964,10 +1003,10 @@ td.sb-h.g0 { padding-left: 8px !important; border-left: 1px solid var(--line); }
   .cbar b { font-family:var(--num-font); text-align:right; font-weight:600; }
   details.how { margin:0 0 12px; }
   details.how > p { margin:6px 0 0; max-width:1100px; }
-  .drawer-back { position:fixed; inset:0; background:rgba(0,0,0,.45); z-index:48; display:none; }
+  .drawer-back { position:fixed; inset:0; background:rgba(var(--shade), .5); z-index:48; display:none; }
   .drawer-back.show { display:block; }
   .drawer { position:fixed; top:0; right:0; bottom:0; width:min(880px, 100vw); z-index:49;
-               background:var(--panel); border-left:1px solid var(--line); box-shadow:-18px 0 50px rgba(0,0,0,.45);
+               background:var(--panel); border-left:1px solid var(--line); box-shadow:-22px 0 50px -20px rgba(var(--shade), .9), inset 1px 0 0 var(--hi);
                display:flex; flex-direction:column; transform:translateX(102%); visibility:hidden;
                transition:transform .18s ease, visibility 0s .18s; }
   .drawer.show { transform:none; visibility:visible; transition:transform .18s ease; }
@@ -984,7 +1023,7 @@ td.sb-h.g0 { padding-left: 8px !important; border-left: 1px solid var(--line); }
             min-width:200px; max-width:520px; }
   .tb .grow { flex:1; }
 </style>
-<link rel="stylesheet" href="/ui/kit.css?v=125">
+<link rel="stylesheet" href="/ui/kit.css?v=126">
 </head>
 <body>
 <aside id="side" aria-label="Sections"></aside>
@@ -1000,7 +1039,7 @@ td.sb-h.g0 { padding-left: 8px !important; border-left: 1px solid var(--line); }
     <button id="pal-btn" title="Jump to any page, persona or backend">Search <kbd>Ctrl K</kbd></button>
     <button class="act" id="nav-mode-btn" title="Show the sections as a menu down the left side">☰ Side menu</button>
     <button class="act" id="logo-btn" title="Upload or change the header logo (PNG/SVG, under 512 KB)">Logo…</button>
-    <button class="act" id="logo-clear" title="Remove the custom logo" hidden>✕</button>
+    <button class="act" id="logo-clear" title="Remove the custom logo" aria-label="Remove the custom logo" hidden>✕</button>
     <button class="act" id="theme-btn" title="Toggle light / dark theme">🌙 Dark</button>
   </div>
   <input type="file" id="logo-file" accept="image/*" hidden>
@@ -1013,7 +1052,7 @@ td.sb-h.g0 { padding-left: 8px !important; border-left: 1px solid var(--line); }
   <ul id="pal-list"></ul>
   <div class="pfoot">↑ ↓ to move · Enter to open · Esc to close</div></div></div>
 
-<script src="/ui/kit.js?v=125"></script>
+<script src="/ui/kit.js?v=126"></script>
 <script>
 "use strict";
 const $ = (s, el=document) => el.querySelector(s);
@@ -1069,7 +1108,7 @@ function toast(msg, isErr=false) {
   const t = $("#toast");
   t.setAttribute("role", isErr ? "alert" : "status");
   t.setAttribute("aria-live", isErr ? "assertive" : "polite");
-  t.textContent = (isErr ? "⚠ " : "") + msg; t.style.borderColor = isErr ? "var(--bad)" : "var(--accent)";
+  t.textContent = (isErr ? "⚠ " : "") + msg; t.classList.toggle("err", isErr);
   t.style.display = "block";
   clearTimeout(t._h); t._h = setTimeout(() => t.style.display = "none", isErr ? 8000 : 3500);
 }
@@ -1118,26 +1157,64 @@ function _placeTip(el) {
   if (y + th > window.innerHeight - 8) y = Math.max(8, r.top - th - 6);
   _tip.style.left = x + "px"; _tip.style.top = y + "px";
 }
-document.addEventListener("mouseover", e => {
-  const el = e.target.closest && e.target.closest("[title],[data-tip]");
-  if (!el || el === _tipEl) return;
-  if (el.hasAttribute("title")) {
-    const t = el.getAttribute("title");
-    el.removeAttribute("title");
-    if (t) el.setAttribute("data-tip", t);
+// v0.181.301 (UIUX-08): moving the title must not take the element's name or description
+// with it. An element with no words of its own (a ✕ or ? button) gets the tip as its
+// aria-label; any other keeps it as its description. The tip also shows on keyboard
+// focus and hides on focusout and Escape.
+const _hasWords = el => /[\p{L}\p{N}]/u.test((el.textContent || "").trim());
+function _adoptTitle(el) {
+  if (!el.hasAttribute("title")) return;
+  const t = el.getAttribute("title");
+  el.removeAttribute("title");
+  if (!t) return;
+  el.setAttribute("data-tip", t);
+  // a field's own <label> stays its name: textContent of an <input> is always empty, so
+  // "has no words" is not a reason to name a labelled field after its tip (review L5)
+  const field = /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName);
+  const labelled = el.hasAttribute("aria-label") || el.hasAttribute("aria-labelledby")
+    || (field && el.labels && el.labels.length > 0);
+  if (!labelled && (field || (!_hasWords(el) && /^(BUTTON|A)$/.test(el.tagName)))) {
+    el.setAttribute("aria-label", t); return;
   }
+  // the tip as a description, unless it only repeats the name (review L6: "Close, Close (Esc)")
+  const name = (el.getAttribute("aria-label") || "").trim().toLowerCase();
+  const tip = t.trim().toLowerCase();
+  if (el.dataset.namedFromTip === "1" || (name && (tip === name || tip.startsWith(name)))) return;
+  if (!el.hasAttribute("aria-description")) el.setAttribute("aria-description", t);
+}
+// icon-only buttons are named up front too, before anyone points at them
+function nameIconButtons(root) {
+  (root || document).querySelectorAll("button[title]:not([aria-label]), a[title]:not([aria-label])").forEach(b => {
+    if (!_hasWords(b)) { b.setAttribute("aria-label", b.getAttribute("title")); b.dataset.namedFromTip = "1"; }
+  });
+}
+function _showTip(el) {
+  _adoptTitle(el);
   const txt = el.getAttribute("data-tip");
   if (!txt) return;
   _tipEl = el;
   _tip.textContent = txt;
   _tip.style.display = "block";
   _placeTip(el);
+}
+function _hideTip() { _tip.style.display = "none"; _tipEl = null; }
+document.addEventListener("mouseover", e => {
+  const el = e.target.closest && e.target.closest("[title],[data-tip]");
+  if (!el || el === _tipEl) return;
+  _showTip(el);
 });
 document.addEventListener("mouseout", e => {
-  if (_tipEl && !_tipEl.contains(e.relatedTarget)) { _tip.style.display = "none"; _tipEl = null; }
+  if (_tipEl && !_tipEl.contains(e.relatedTarget)) _hideTip();
 });
-["scroll", "mousedown", "keydown"].forEach(ev => document.addEventListener(ev, () => {
-  _tip.style.display = "none"; _tipEl = null; }, true));
+document.addEventListener("focusin", e => {
+  const el = e.target;
+  if (!el || !el.matches || !el.matches("[title],[data-tip]")) return;
+  let kb = true; try { kb = el.matches(":focus-visible"); } catch (x) {}
+  if (kb) _showTip(el); else _adoptTitle(el);
+});
+document.addEventListener("focusout", e => { if (_tipEl && e.target === _tipEl) _hideTip(); });
+document.addEventListener("keydown", e => { if (e.key === "Escape" && _tipEl) _hideTip(); }, true);
+["scroll", "mousedown"].forEach(ev => document.addEventListener(ev, _hideTip, true));
 
 /* ------------------------------------------------------- multi-picker -- */
 // Any list field becomes chips + a search box with a dropdown that stays open,
@@ -1219,9 +1296,9 @@ function enhancePickers(root) {
         const chip = document.createElement("span");
         chip.className = "mpick-chip";
         chip.innerHTML = (ordered ? `<b class="mpick-n">${i + 1}</b>` : "") + `<span>${esc(v)}</span>` +
-          (ordered && i > 0 ? `<button type="button" title="Move earlier" data-up>‹</button>` : "") +
-          (ordered && i < cur.length - 1 ? `<button type="button" title="Move later" data-down>›</button>` : "") +
-          `<button type="button" title="Remove" data-rm>×</button>`;
+          (ordered && i > 0 ? `<button type="button" title="Move earlier" aria-label="Move ${esc(v)} earlier" data-up>‹</button>` : "") +
+          (ordered && i < cur.length - 1 ? `<button type="button" title="Move later" aria-label="Move ${esc(v)} later" data-down>›</button>` : "") +
+          `<button type="button" title="Remove" aria-label="Remove ${esc(v)}" data-rm>×</button>`;
         chip.querySelector("[data-rm]").onclick = () => set(cur.filter((_, j) => j !== i));
         const up = chip.querySelector("[data-up]"), down = chip.querySelector("[data-down]");
         if (up) up.onclick = () => { const a = cur.slice(); [a[i - 1], a[i]] = [a[i], a[i - 1]]; set(a); };
@@ -1596,7 +1673,7 @@ function _jfPairs(box, val, keep, sch, commit) {
         }
       }
       const rm = document.createElement("button");
-      rm.type = "button"; rm.className = "jf-rm"; rm.title = "Remove"; rm.textContent = "×";
+      rm.type = "button"; rm.className = "jf-rm"; rm.title = "Remove"; rm.setAttribute("aria-label", "Remove"); rm.textContent = "×";
       rm.onclick = () => { pairs.splice(i, 1); sync(); draw(); };
       row.append(k, v, rm);
       list.appendChild(row);
@@ -1641,7 +1718,7 @@ const _JF_RENDER = {
         if (it && typeof it === "object" && !Array.isArray(it)) _jfFields(body, it, sch.fields, sync);
         else body.textContent = JSON.stringify(it);
         const rm = document.createElement("button");
-        rm.type = "button"; rm.className = "jf-rm"; rm.title = "Remove"; rm.textContent = "×";
+        rm.type = "button"; rm.className = "jf-rm"; rm.title = "Remove"; rm.setAttribute("aria-label", "Remove"); rm.textContent = "×";
         rm.onclick = () => { items.splice(i, 1); sync(); draw(); };
         card.append(body, rm);
         list.appendChild(card);
@@ -1673,7 +1750,7 @@ const _JF_RENDER = {
         v.type = "text"; v.className = "jf-v"; v.value = x; v.placeholder = sch.placeholder || "";
         v.oninput = () => { items[i] = v.value; sync(); };
         const rm = document.createElement("button");
-        rm.type = "button"; rm.className = "jf-rm"; rm.title = "Remove"; rm.textContent = "×";
+        rm.type = "button"; rm.className = "jf-rm"; rm.title = "Remove"; rm.setAttribute("aria-label", "Remove"); rm.textContent = "×";
         rm.onclick = () => { items.splice(i, 1); sync(); draw(); };
         row.append(v, rm);
         list.appendChild(row);
@@ -1735,19 +1812,50 @@ function enhanceJForms(root) {
 /* --------------------------------------------------------------- modal -- */
 const _modal = document.createElement("div");
 _modal.className = "modal"; _modal.hidden = true;
-_modal.innerHTML = `<div class="modal-box" role="dialog" aria-modal="true">
-  <button class="act modal-x" title="Close (Esc)">✕</button><h3></h3><div class="modal-body"></div></div>`;
+_modal.innerHTML = `<div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+  <button class="act modal-x" title="Close (Esc)" aria-label="Close">✕</button><h3 id="modal-title"></h3><div class="modal-body"></div></div>`;
 document.body.appendChild(_modal);
-function closeModal() { _pickClose(); _modal.hidden = true; $(".modal-body", _modal).innerHTML = ""; }
+// v0.181.301 (UIUX-07): focus moves into the dialog and back to the button that opened it
+let _modalReturn = null;
+function closeModal() {
+  _pickClose(); _modal.hidden = true; $(".modal-body", _modal).innerHTML = "";
+  const r = _modalReturn; _modalReturn = null;
+  if (r && r.isConnected && r.focus) r.focus();
+}
 function openModal(title, html) {
+  if (_modal.hidden) _modalReturn = document.activeElement;
   $("h3", _modal).textContent = title;
   $(".modal-body", _modal).innerHTML = html;
   _modal.hidden = false;
   enhancePickers($(".modal-body", _modal));
+  nameIconButtons(_modal);
+  // first focus, in this order of preference (review L11): an [autofocus] element, the first
+  // field that can be seen (not inside a closed <details>), the primary button, any button
+  // that is not a danger one, then the close button. A destructive button is never first.
+  const body = $(".modal-body", _modal);
+  const seen = x => x && !x.disabled && x.offsetParent !== null && !x.closest("details:not([open])");
+  const f = ["[autofocus]",
+             "input:not([type=hidden]):not([disabled]), select:not([disabled]), textarea:not([disabled])",
+             "button.primary", "button:not(.danger)"]
+    .map(sel => [...body.querySelectorAll(sel)].find(seen)).find(Boolean) || $(".modal-x", _modal);
+  if (f) f.focus();
   return $(".modal-body", _modal);
 }
 $(".modal-x", _modal).onclick = closeModal;
-_modal.addEventListener("click", e => { if (e.target === _modal) closeModal(); });
+// the backdrop closes the dialog only when the press AND the release both land on it: a
+// text selection that starts in a field and ends outside the box no longer loses the form
+let _modalDown = null;
+_modal.addEventListener("mousedown", e => { _modalDown = e.target; });
+_modal.addEventListener("click", e => { if (e.target === _modal && _modalDown === _modal) closeModal(); _modalDown = null; });
+// Tab stays inside the open dialog
+_modal.addEventListener("keydown", e => {
+  if (e.key !== "Tab" || _modal.hidden) return;
+  const f = [...$(".modal-box", _modal).querySelectorAll("a[href], button:not([disabled]), input:not([type=hidden]):not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])")]
+    .filter(x => x.offsetParent !== null);
+  if (!f.length) return;
+  if (e.shiftKey && document.activeElement === f[0]) { e.preventDefault(); f[f.length - 1].focus(); }
+  else if (!e.shiftKey && document.activeElement === f[f.length - 1]) { e.preventDefault(); f[0].focus(); }
+});
 document.addEventListener("keydown", e => { if (e.key === "Escape" && !_modal.hidden) closeModal(); });
 
 /* ------------------------------------------------------------ backends -- */
@@ -1962,7 +2070,7 @@ async function personaSetupCard() {
   const off = d.retire.filter(r => r.exists && !r.enabled && r.retired);
   const route = r => r.length ? esc(r.join(" → ")) : '<span class="hint">ranked automatically</span>';
   const rows = d.retire.filter(r => r.exists).map(r => `<tr class="${r.enabled ? "" : "is-off"}">
-      <td>${r.enabled ? `<input type="checkbox" class="ps-ret" value="${esc(r.name)}" checked>` : ""}</td>
+      <td>${r.enabled ? `<input type="checkbox" class="ps-ret" value="${esc(r.name)}" aria-label="Retire ${esc(r.name)}" checked>` : ""}</td>
       <td class="nw"><b>${esc(r.name)}</b></td>
       <td>${r.enabled ? '<span class="pill ok">on</span>' : '<span class="pill">retired</span>'}</td>
       <td class="nw">${r.requests.toLocaleString()}</td><td class="nw">${day(r.last_used)}</td>
@@ -2475,6 +2583,7 @@ function renderSide(activeGroup) {
   for (const [gname, leaves] of GROUPS) {
     const open = gname === activeGroup, solo = leaves.length <= 1;
     const b = mk("button", "sg" + (open ? " active" : "") + (solo ? " solo" : ""), gname);
+    if (open && solo) b.setAttribute("aria-current", "page");
     if (GROUP_HELP[gname]) b.title = GROUP_HELP[gname];
     if (!solo) { const c = mk("span", "car", open ? "▾" : "▸"); c.setAttribute("aria-hidden", "true"); b.appendChild(c); }
     b.setAttribute("aria-expanded", open ? "true" : "false");
@@ -2495,7 +2604,12 @@ function renderSide(activeGroup) {
   foot.appendChild(top); side.appendChild(foot);
 }
 function render() {
-  const nav = $("#nav"); nav.innerHTML = "";
+  const nav = $("#nav");
+  // v0.181.301 (UIUX-12): the nav is rebuilt on every change; focus goes back to the
+  // button for the page now open instead of falling to the top of the document
+  const navFocus = document.activeElement && (nav.contains(document.activeElement) || $("#side").contains(document.activeElement))
+    ? (nav.contains(document.activeElement) ? "nav" : "side") : "";
+  nav.innerHTML = "";
   const activeGroup = _groupOf(current);
   _lastLeaf[activeGroup] = current;
   const sideMode = navMode() === "side";
@@ -2507,12 +2621,12 @@ function render() {
   // primary group row
   const groupRow = document.createElement("div");
   groupRow.className = "navgroups";
-  groupRow.setAttribute("role", "tablist");
+  groupRow.setAttribute("role", "group"); groupRow.setAttribute("aria-label", "Sections");
   for (const [gname, leaves] of GROUPS) {
     const b = document.createElement("button");
     b.textContent = gname;
     b.className = gname === activeGroup ? "active" : "";
-    b.setAttribute("aria-selected", gname === activeGroup ? "true" : "false");
+    if (gname === activeGroup) b.setAttribute("aria-current", leaves.length <= 1 ? "page" : "true");
     if (GROUP_HELP[gname]) b.title = GROUP_HELP[gname];
     b.onclick = leaves.length ? () => { current = _lastLeaf[gname] || leaves[0]; render(); }
                               : () => { location.href = "/ui/automation"; };
@@ -2524,15 +2638,24 @@ function render() {
   if (leaves.length > 1) {
     const subRow = document.createElement("div");
     subRow.className = "navsubs";
+    subRow.setAttribute("role", "group"); subRow.setAttribute("aria-label", "Pages in " + activeGroup);
     for (const leaf of leaves) {
       const b = document.createElement("button");
       b.textContent = tabLabel(leaf);
       b.className = leaf === current ? "active" : "";
+      if (leaf === current) b.setAttribute("aria-current", "page");
       if (TAB_HELP[leaf]) b.title = TAB_HELP[leaf];
       b.onclick = () => { current = leaf; render(); };
       subRow.appendChild(b);
     }
     nav.appendChild(subRow);
+  }
+  if (navFocus === "nav") {
+    const f = nav.querySelector(".navsubs [aria-current=page]") || nav.querySelector(".navgroups .active");
+    if (f) f.focus();
+  } else if (navFocus === "side") {
+    const f = $("#side").querySelector(".sl.active, .sg.active") || $("#side .find");
+    if (f) f.focus();
   }
   $("#main").innerHTML = "<p class='hint'>loading…</p>";
   const seq = ++_renderSeq;
@@ -2667,7 +2790,7 @@ function enhanceSteppers() {
   }
 }
 function postRender() {
-  wrapTables(); enhanceSteppers(); enhancePickers($("#main")); groupControls();
+  wrapTables(); enhanceSteppers(); enhancePickers($("#main")); groupControls(); nameIconButtons($("#main"));
   sectionTabs();
   // cards that a tab adds a moment later (an extra fetch) join their section too
   clearTimeout(window._sectT1); clearTimeout(window._sectT2);
@@ -3096,15 +3219,17 @@ function overviewModel(st, ph, bu, adv, act) {
 async function tabOverview() {
   const go = (tab, text) => `<a href="#${encodeURIComponent(tab)}" class="ov-more" title="${esc(TAB_HELP[tab] || "")}">${esc(text)}</a>`;
   $("#main").innerHTML = `
-    <section class="ov-hero" aria-live="polite">
-      <div id="ov-verdict" class="ov-verdict">Checking…</div>
-      <div class="ov-meta"><span id="ov-ts" class="hint"></span>
-        <button class="act" id="ov-refresh" title="Reload every number on this page">Refresh</button></div>
+    <section class="furnace cold" id="ov-furnace" aria-labelledby="ov-verdict">
+      <div class="fz-top">
+        <p id="ov-verdict" class="ov-verdict" aria-live="polite">Checking…</p>
+        <div class="ov-meta"><span id="ov-ts" class="hint"></span>
+          <button class="act" id="ov-refresh" title="Reload every number on this page">Refresh</button></div>
+      </div>
+      <div class="fz-flow-h"><h2>Traffic, last 30 minutes</h2><span id="ov-flow-stat" class="hint"></span><span class="grow"></span>${go("Routes", "Open the route map")}</div>
+      <div id="ov-flow" class="fz-flow"><span class="hint">…</span></div>
+      <div id="ov-queues" class="ov-queues"></div>
     </section>
     <div id="ov-attn"></div>
-    <div class="card"><div class="card-h">Traffic, last 30 minutes<span class="grow"></span><span id="ov-flow-stat" class="hint" style="margin:0 12px 0 0"></span>${go("Routes", "Route map")}</div>
-      <div id="ov-queues" class="ov-queues"></div>
-      <div id="ov-flow" class="tscroll"><span class="hint">…</span></div></div>
     <div class="ov-kpis" id="ov-kpis"></div>
     <div class="ov-grid">
       <div class="card"><div class="card-h">Backends<span class="grow"></span>${go("Pool", "Backend pool")}</div><div id="ov-backends" class="hint">…</div></div>
@@ -3122,8 +3247,8 @@ async function tabOverview() {
     $("#ov-verdict").className = "ov-verdict is-" + m.mood;
     $("#ov-verdict").innerHTML = `<span class="ov-dot" aria-hidden="true"></span><span>${esc(m.verdict)}${m.attn.length
       ? ` <b>${m.attn.length} thing${m.attn.length === 1 ? " needs" : "s need"} a look.</b>` : ""}</span>`;
-    $("#ov-ts").textContent = "Updated " + new Date().toLocaleTimeString() + " · refreshes every 30 s";
-    $("#ov-attn").innerHTML = m.attn.length ? `<ul class="ov-attn" aria-label="Needs attention">${m.attn.map(a =>
+    $("#ov-ts").textContent = "Updated " + new Date().toLocaleTimeString() + ". Refreshes every 30 s.";
+    $("#ov-attn").innerHTML = m.attn.length ? `<h2 class="ov-attn-h" id="ov-attn-h">Needs a look</h2><ul class="ov-attn" aria-labelledby="ov-attn-h">${m.attn.map(a =>
       `<li class="is-${a.sev}"><a href="#${encodeURIComponent(a.tab)}"><b>${esc(a.title)}</b>${a.detail ? `<span class="hint">${esc(a.detail)}</span>` : ""}</a></li>`).join("")}</ul>` : "";
     // headline numbers, each with a 24-hour trend (hourly buckets of the timed calls)
     const rows = m.rows, N = 24;
@@ -3207,6 +3332,7 @@ function queueChipsHtml(q) {
 }
 // v0.181.121: what is moving through the router right now. Each backend's slots and who
 // waits for them, then the route map of the last half hour (observed traffic only).
+// v0.181.301: drawn as the furnace (furnaceFlow) at the top of the Overview.
 async function ovTraffic() {
   if (!$("#ov-flow")) return;
   let g, q;
@@ -3214,12 +3340,98 @@ async function ovTraffic() {
   catch (e) { return; }
   const host = $("#ov-flow"); if (!host || current !== "Overview") return;
   $("#ov-queues").innerHTML = queueChipsHtml(q);
-  $("#ov-flow-stat").textContent = `${g.requests} requests · ${g.live || 0} running now`;
-  if (!g.nodes.length) { host.innerHTML = '<span class="hint">Nothing has moved through the router in the last 30 minutes.</span>'; return; }
-  const {nodes, KINDS, edges} = routeFlowParts(g);
-  host.innerHTML = FK.flow({label: "traffic in the last 30 minutes", width: ($("#main").clientWidth || 1200) - 34, kinds: KINDS, nodes, edges,
-    columns: [{key: "client", title: "clients"}, {key: "persona", title: "personas"}, {key: "model", title: "models"}, {key: "backend", title: "backends"}]});
-  FK.flowWire(host);
+  const live = g.live || 0;
+  $("#ov-flow-stat").textContent = `${_fmtK(g.requests || 0)} request${g.requests === 1 ? "" : "s"}, ${live} running now`;
+  // the furnace's heat follows the load: what runs now counts most, the half hour's volume a little
+  const heat = Math.min(1, live / 8 + Math.log10(1 + (g.requests || 0)) / 5);
+  const fz = $("#ov-furnace");
+  if (fz) { fz.style.setProperty("--heat", g.nodes.length ? heat.toFixed(2) : "0"); fz.classList.toggle("cold", !g.nodes.length); }
+  if (!g.nodes.length) {
+    host.innerHTML = '<div class="fz-cold">The forge is cold: nothing has moved through the router in the last 30 minutes.</div>';
+    return;
+  }
+  const parts = routeFlowParts(g);
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const draw = !window._fzDrawn && !reduce;
+  host.innerHTML = `<div class="tscroll">${furnaceFlow(g, parts, {width: host.clientWidth || ($("#main").clientWidth || 1200) - 60, heat, draw, sparks: !reduce})}</div>`;
+  window._fzDrawn = true;
+}
+// The furnace: clients -> personas -> models -> backends of the last half hour as plates
+// joined by lines, plain SVG. A plate warms with its share of the traffic (a molten edge
+// and a gauge along its foot); a line is as thick as the requests it carried. Sparks run
+// along the lines only while there is traffic (none when the half hour was quiet), faster
+// and denser with load; lines running now carry molten streaks. Up to 6 plates a column,
+// the rest counted; the Routes tab has the full map.
+function furnaceFlow(g, parts, o) {
+  const COLS = [["client", "Clients"], ["persona", "Personas"], ["model", "Models"], ["backend", "Backends"]];
+  const W = Math.max(600, Math.round(o.width || 1100)), MAXR = 6;
+  const NW = Math.round(Math.min(220, Math.max(124, W * 0.18))), NH = 44, VG = 12, TOP = 26;
+  const gap = (W - 8 - COLS.length * NW) / (COLS.length - 1);
+  const colX = i => 4 + i * (NW + gap);
+  const raw = Object.fromEntries(g.nodes.map(n => [n.id, n]));
+  const maxN = Math.max(1, ...g.nodes.map(n => +n.count || 0));
+  const pos = {}, more = {}, nodesSvg = [];
+  COLS.forEach(([key], ci) => {
+    const list = parts.nodes.filter(n => n.col === key);
+    list.slice(0, MAXR).forEach((n, j) => { pos[n.id] = {x: colX(ci), y: TOP + j * (NH + VG), ci}; });
+    if (list.length > MAXR) more[ci] = list.length - MAXR;
+  });
+  const rows = Math.max(1, ...COLS.map(([key], ci) => Math.min(MAXR, parts.nodes.filter(n => n.col === key).length) + (more[ci] ? 1 : 0)));
+  const H = TOP + rows * (NH + VG) - VG + 8;
+  const clip = (s, k) => { s = String(s || ""); return s.length > k ? s.slice(0, Math.max(1, k - 1)) + "…" : s; };
+  const chars = Math.floor((NW - 54) / 7);
+  for (const n of parts.nodes) {
+    const p = pos[n.id]; if (!p) continue;
+    const r = raw[n.id] || {}, c = +r.count || 0;
+    const h = r.live ? 1 : c ? Math.min(.85, .08 + .77 * c / maxN) : 0;
+    const d = o.draw ? `--d:${(.15 + p.ci * .22).toFixed(2)}s;` : "";
+    nodesSvg.push(`<g class="fz-node${n.col === "backend" ? " cool" : ""}${r.live ? " live" : ""}" style="${d}"><title>${esc(n.tip || n.label)}</title>
+      <rect class="box" x="${p.x}" y="${p.y}" width="${NW}" height="${NH}" rx="8"/>
+      ${h ? `<rect class="hot" x="${p.x}" y="${p.y}" width="${NW}" height="${NH}" rx="8" style="stroke-opacity:${(.12 + .88 * h).toFixed(2)}"/>` : ""}
+      ${n.status ? `<circle class="fz-st ${n.status}" cx="${p.x + 12}" cy="${p.y + 16}" r="3.5"/>` : ""}
+      <text class="fz-name" x="${p.x + (n.status ? 21 : 12)}" y="${p.y + 20}">${esc(clip(n.label, chars - (n.status ? 1 : 0)))}</text>
+      ${c ? `<text class="fz-n" x="${p.x + NW - 10}" y="${p.y + 20}">${esc(_fmtK(c))}</text>` : ""}
+      <text class="fz-sub" x="${p.x + 12}" y="${p.y + 35}">${esc(clip(n.sub, chars + 5))}</text>
+      ${h ? `<rect class="gauge" x="${p.x + 8}" y="${p.y + NH - 3}" width="${Math.max(6, (NW - 16) * h).toFixed(1)}" height="2" rx="1" opacity="${(.45 + .55 * h).toFixed(2)}"/>` : ""}</g>`);
+  }
+  Object.entries(more).forEach(([ci, k]) => {
+    const y = TOP + MAXR * (NH + VG) + 16;
+    nodesSvg.push(`<text class="fz-more" x="${colX(+ci) + 12}" y="${y}">and ${k} more</text>`);
+  });
+  const SHOWN = new Set(["live", "traffic", "brain", "image", "failed", "denied"]);
+  const es = parts.edges.filter(e => SHOWN.has(e.kind) && pos[e.from] && pos[e.to]);
+  const maxE = Math.max(1, ...es.map(e => e.count || 0));
+  const edgeSvg = [], sparks = [];
+  const busy = (g.requests || 0) > 0 || (g.live || 0) > 0;
+  es.forEach((e, i) => {
+    const a = pos[e.from], b = pos[e.to];
+    const x1 = a.x + NW, y1 = a.y + NH / 2, x2 = b.x, y2 = b.y + NH / 2, mx = (x1 + x2) / 2;
+    const dPath = `M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}`;
+    const share = (e.count || 0) / maxE;
+    const w = e.kind === "live" ? 2.6 + 2.4 * share : Math.min(12, 1.4 + Math.log2((e.count || 0) + 1) * 1.5);
+    const op = e.kind === "live" ? .95 : e.kind === "failed" || e.kind === "denied" ? .8 : .22 + .5 * share;
+    const dashed = e.kind === "failed" || e.kind === "denied";
+    const d = o.draw ? ` style="--d:${(a.ci * .22).toFixed(2)}s"` : "";
+    edgeSvg.push(`<path class="fz-edge ${e.kind}" d="${dPath}"${dashed ? "" : ' pathLength="1"'} stroke-width="${w.toFixed(1)}" stroke-opacity="${op.toFixed(2)}"${d}><title>${esc(e.tip)}</title></path>`);
+    if (!o.sparks || !busy || dashed || sparks.length > 56) return;
+    // live lines: molten streaks, quick; the half hour's lines: embers, slow and sparse
+    const isLive = e.kind === "live";
+    const k = isLive ? Math.min(4, 1 + Math.round(3 * share)) : (share > .45 ? 2 : 1);
+    const dur = isLive ? 2.4 - 1.0 * o.heat : 6.5 - 3.2 * o.heat;
+    for (let j = 0; j < k; j++) {
+      const off = -((dur / k) * j + (i * .37) % dur).toFixed(2);
+      sparks.push(isLive
+        ? `<ellipse class="fz-streak" rx="6" ry="1.6"><animateMotion dur="${dur.toFixed(2)}s" begin="${off}s" repeatCount="indefinite" rotate="auto" path="${dPath}"/></ellipse>`
+        : `<circle class="fz-spark" r="${(2.2 + 1.6 * share).toFixed(1)}"><animateMotion dur="${dur.toFixed(2)}s" begin="${off}s" repeatCount="indefinite" path="${dPath}"/></circle>`);
+    }
+  });
+  const cnt = key => parts.nodes.filter(n => n.col === key).length;
+  const label = `Traffic in the last 30 minutes: ${g.requests || 0} requests from ${cnt("client")} clients through ${cnt("persona")} personas, ${cnt("model")} models and ${cnt("backend")} backends; ${g.live || 0} running now.`;
+  const heads = COLS.map(([, t], i) => `<text class="fz-col" x="${colX(i) + 2}" y="14">${t}</text>`).join("");
+  return `<svg class="fz-svg${o.draw ? " draw" : ""}" viewBox="0 0 ${W} ${H}" style="min-width:600px" role="img" aria-label="${esc(label)}">
+    <defs><radialGradient id="fz-spark-g"><stop offset="0" stop-color="#fff4d6"/><stop offset=".35" style="stop-color:var(--accent-2)"/>
+      <stop offset="1" style="stop-color:var(--accent);stop-opacity:0"/></radialGradient></defs>
+    ${heads}<g>${edgeSvg.join("")}</g><g class="fz-sparks" aria-hidden="true">${sparks.join("")}</g>${nodesSvg.join("")}</svg>`;
 }
 
 // =========================================================================
@@ -3911,7 +4123,7 @@ async function tabAgents() {
       <td class="nw">${a.caller_token ? '<span class="pill ok" title="Loop protection armed">caller token</span>' : '<span class="pill warn" title="No caller token: if this agent uses Foundry as its model provider, set one so its requests are never routed back into an agent">no caller token</span>'}</td>
       <td class="nw"><button class="act" onclick='probeAgent(${jsq(a.name)})'>test</button>
         <button class="act" onclick='editAgent(${jsq(a.name)})'>edit</button>
-        <button class="act" onclick='if(confirm("Remove agent ${esc(a.name)}?"))run(api("agents/delete",{method:"POST",body:{name:${jsq(a.name)}}}))'>remove</button></td></tr>`;
+        <button class="act" onclick='if(confirm("Remove agent ${esc(a.name)}?"))run(api("agents/delete",{method:"POST",body:{name:${jsq(a.name)}}}), "Agent removed")'>remove</button></td></tr>`;
   }).join("");
   const g = runs.groups || [];
   const active = runs.active || d.active || [];
@@ -4102,7 +4314,7 @@ async function tabCost() {
           <td class="nw">${cell("cached_input_per_1m", s.cached_input_per_1m, "70px")}</td>
           <td>${cell("notes", s.notes || "", "160px")}</td>
           <td class="nw hint" title="${esc(s.source_id ? "matched OpenRouter model: " + s.source_id : "")}${s.last_checked ? "\nlast checked " + esc(s.last_checked) : ""}">${esc(s.source || "seed")}${s.source_id ? " · " + esc(s.source_id) : ""}<br>${esc((s.updated_at || "").slice(0, 10))}</td>
-          <td class="nw"><button class="act" data-act="save">Save</button> <button class="act" data-act="del" title="delete">✕</button></td>
+          <td class="nw"><button class="act" data-act="save">Save</button> <button class="act" data-act="del" title="Delete this price" aria-label="Delete the price for ${esc(s.name || "")}">✕</button></td>
         </tr>`).join("")
       + `<tr data-id="">
           <td class="nw"><input data-k="enabled" type="checkbox" checked></td>
@@ -4743,7 +4955,8 @@ async function tabTraining() {
   (d.episodes || []).forEach(e => projects.add(e.project_id));
   const eps = (d.episodes || []).map(e => {
     const out = e.outcome || {};
-    return `<tr class="click" onclick='showTrainingEpisode(${jsq(e.episode_id)})'><td class="nw"><code>${esc(String(e.episode_id).slice(0, 16))}</code></td>
+    // the first cell is a button, so an episode opens from the keyboard too (UIUX-11)
+    return `<tr class="click" onclick='showTrainingEpisode(${jsq(e.episode_id)})'><td class="nw"><button type="button" class="linkbtn" aria-label="Open episode ${esc(e.episode_id)}" onclick='event.stopPropagation(); showTrainingEpisode(${jsq(e.episode_id)})'><code>${esc(String(e.episode_id).slice(0, 16))}</code></button></td>
       <td class="nw">${esc(e.project_id)} / ${esc(e.task_id || "—")}</td><td class="nw">${esc(e.kind)}</td><td class="nw">${pill(e.status)}</td><td class="nw">${esc(e.split || "")}</td>
       <td class="nw">${esc(out.verification || "UNKNOWN")} · ${esc(out.review || "no review")}${out.approval ? " · approved" : ""}</td>
       <td class="nw">${(e.turns || []).length}</td><td class="hint bw-mid" style="white-space:normal">${esc((e.reasons || []).join(", "))}</td></tr>`;
@@ -5337,7 +5550,7 @@ async function tabClients() {
   document.querySelectorAll("[data-del]").forEach(b => b.onclick = () => {
     const n = b.dataset.del;
     if (!confirm(`Delete client ${n}? Its key stops working immediately.`)) return;
-    run(api(`setup/clients/${encodeURIComponent(n)}`, {method: "DELETE"}));
+    run(api(`setup/clients/${encodeURIComponent(n)}`, {method: "DELETE"}), "Client deleted");
   });
   document.querySelectorAll("[data-connect]").forEach(b => b.onclick = () =>
     openModal(`Connect ${b.dataset.connect}`, _connectHelp(b.dataset.preset, b.dataset.connect, "", d.endpoints) +
@@ -5369,7 +5582,7 @@ async function tabClients() {
       mcp_with_client_tools: _mcpPolicyRead("ed-mcp", body)}}).then(r => { closeModal(); toast((r.warnings || []).join(" ") || "Saved", !!(r.warnings || []).length); render(); }).catch(e => toast(e.message, true));
   });
   const rc = $("#rej-clear");
-  if (rc) rc.onclick = () => run(api("setup/rejected", {method: "DELETE"}));
+  if (rc) rc.onclick = () => run(api("setup/rejected", {method: "DELETE"}), "Cleared");
 }
 
 // Access → Machines (machines.py): add a Studio slot, get its one-time enrollment code and the
@@ -6743,10 +6956,10 @@ async function tabBackends() {
       user via use_last_result.)</p>
       <div class="hint" style="font-weight:600;margin:2px 0">Limits / budget</div>
       <div class="row tight">
-        <label>tool_result_limit_chars</label><input id="brain-trl" type="number" size="8">
-        <label>mcp_result_limit_chars</label><input id="brain-mrl" type="number" size="8">
-        <label title="Ollama output cap (num_predict) + Claude/OpenAI max_tokens — the ceiling on a worker's generated tokens. Prevents a runaway (esp. with heavy reasoning).">worker_max_tokens</label><input id="brain-wmt" type="number" size="8">
-        <label title="Caps what the brain sees of a large pasted user message before routing — the worker still receives the complete original (include_full_user_message)">user_input_preview_chars</label>
+        <label>Tool result limit (characters)<span class="cfg-key">tool_result_limit_chars</span></label><input id="brain-trl" type="number" size="8">
+        <label>MCP result limit (characters)<span class="cfg-key">mcp_result_limit_chars</span></label><input id="brain-mrl" type="number" size="8">
+        <label title="Ollama output cap (num_predict) + Claude/OpenAI max_tokens — the ceiling on a worker's generated tokens. Prevents a runaway (esp. with heavy reasoning).">Most tokens a worker writes<span class="cfg-key">worker_max_tokens</span></label><input id="brain-wmt" type="number" size="8">
+        <label title="Caps what the brain sees of a large pasted user message before routing — the worker still receives the complete original (include_full_user_message)">Message preview for the brain (characters)<span class="cfg-key">user_input_preview_chars</span></label>
         <input id="brain-uip" type="number" size="8">
         <label title="How many tool rounds a model may run in ONE request before Foundry asks it for its final answer (worker tool loop, direct mode; the brain gets this + 2 steps). High by default so an intricate task can use many tools at once. Turns that only search for a tool (find on demand) do not count, up to 6. A persona's own 'tool steps' overrides this. Runaway loops are still stopped by the poll guard, the paid-call cap and the context guard.">tool steps per request</label>
         <input id="brain-tsteps" type="number" min="1" max="200" size="5">
@@ -6762,11 +6975,11 @@ async function tabBackends() {
         <input id="brain-mmt" type="number" min="1" max="10" size="4"></div>
       <div class="hint" style="font-weight:600;margin:6px 0 2px">Keep-alive / streaming</div>
       <div class="row tight">
-        <label title="While a worker/brain/MCP call is in flight, emit a 'still working' narration line every N seconds so reverse proxies and clients never mistake a slow request (failover + cold model load) for a dead one. 0 disables. (AGENT-mode narration.)">heartbeat_seconds (agent)</label>
+        <label title="While a worker/brain/MCP call is in flight, emit a 'still working' narration line every N seconds so reverse proxies and clients never mistake a slow request (failover + cold model load) for a dead one. 0 disables. (AGENT-mode narration.)">Still-working note every (seconds, agent mode)<span class="cfg-key">heartbeat_seconds</span></label>
         <input id="brain-hb" type="number" size="6">
-        <label title="keep_alive sent to Ollama workers so a heavy model (e.g. a 27B at 131K ctx ≈ 22GB) stays RESIDENT between turns instead of cold-loading ~22GB every request — the main cause of multi-minute latency / proxy 504s for Cline. Blank = backend default (~5min). Try 30m, 24h, or -1 (never unload).">worker_keep_alive</label>
+        <label title="keep_alive sent to Ollama workers so a heavy model (e.g. a 27B at 131K ctx ≈ 22GB) stays RESIDENT between turns instead of cold-loading ~22GB every request — the main cause of multi-minute latency / proxy 504s for Cline. Blank = backend default (~5min). Try 30m, 24h, or -1 (never unload).">Keep worker models loaded for<span class="cfg-key">worker_keep_alive</span></label>
         <input id="brain-ka" size="7" placeholder="30m">
-        <label title="Stream direct-dispatch (Cline/coding clients) live: forward the worker's tokens as they generate — each chunk proves the backend is working, resets the read timeout (no total-time wall), and the client shows it typing in real time. Ollama backends only; Claude falls back to blocking. OFF = one blocking call, full answer at the end. (DIRECT/Cline path.)">direct_stream</label>
+        <label title="Stream direct-dispatch (Cline/coding clients) live: forward the worker's tokens as they generate — each chunk proves the backend is working, resets the read timeout (no total-time wall), and the client shows it typing in real time. Ollama backends only; Claude falls back to blocking. OFF = one blocking call, full answer at the end. (DIRECT/Cline path.)">Stream direct replies live<span class="cfg-key">direct_stream</span></label>
         <input type="checkbox" id="brain-ds">
         <label title="Direct-stream keep-alive (seconds). While streaming to Cline, if the backend sends no chunk for this long (silent prompt-eval, or a model buffering its reasoning), Foundry injects a small 'still working… Ns' thinking chunk — so the client shows live progress instead of a frozen 'Thinking…', and the bytes reset idle timers (client read timeout, proxy) so long generations aren't killed. 0 = off. Needs direct_stream on. (DIRECT/Cline path.)">ds heartbeat (s)</label>
         <input id="brain-dshb" type="number" min="0" step="5" value="0" style="width:70px">
@@ -6784,7 +6997,7 @@ async function tabBackends() {
         <input type="checkbox" id="brain-csticky" checked>
         <label title="Output tokens kept free for the answer when the context guard sizes a request. 0 = auto: the request's max tokens (client num_predict, else worker_max_tokens), capped at a quarter of the window.">answer reserve</label>
         <input id="brain-creserve" type="number" min="0" step="1024" value="0" style="width:80px">
-        <label title="AGENT mode (Foundry-Chat etc.): stream the worker's REASONING (its thinking tokens) live as narration while it generates, but BUFFER the answer so the brain still reviews it (refusal/permissive fallback, outcome-judge) before showing it. Watch the model reason in real time; the final answer stays gated. Ollama workers only. (AGENT path.)">stream_worker_reasoning</label>
+        <label title="AGENT mode (Foundry-Chat etc.): stream the worker's REASONING (its thinking tokens) live as narration while it generates, but BUFFER the answer so the brain still reviews it (refusal/permissive fallback, outcome-judge) before showing it. Watch the model reason in real time; the final answer stays gated. Ollama workers only. (AGENT path.)">Stream worker reasoning live<span class="cfg-key">stream_worker_reasoning</span></label>
         <input type="checkbox" id="brain-swr">
         <label title="Main-model personas: the answer goes to the chat word by word as the model writes it, with its reasoning, on every backend. Off = the whole answer at once when the model has finished. A persona with a review pass always gets the whole answer.">stream answers word by word</label>
         <input type="checkbox" id="brain-sa">
@@ -6807,7 +7020,7 @@ async function tabBackends() {
         <input type="checkbox" id="srv-embed"></div>
       <div class="hint" style="font-weight:600;margin:6px 0 2px">Reasoning</div>
       <div class="row tight">
-        <label title="Reasoning effort sent to every thinking-capable worker as Ollama's think field (low/medium/high/max). Applied ONLY to models that report a thinking capability — non-reasoning locals are untouched. Blank = leave each model at its own default; off = disable thinking where supported. Per-persona reasoning_effort overrides this.">reasoning_effort (default)</label>
+        <label title="Reasoning effort sent to every thinking-capable worker as Ollama's think field (low/medium/high/max). Applied ONLY to models that report a thinking capability — non-reasoning locals are untouched. Blank = leave each model at its own default; off = disable thinking where supported. Per-persona reasoning_effort overrides this.">Default reasoning effort<span class="cfg-key">reasoning_effort</span></label>
         <select id="brain-re">
           <option value="">(model default)</option>
           <option value="off">off</option>
@@ -6817,7 +7030,7 @@ async function tabBackends() {
           <option value="max">max</option>
         </select></div>
       <div class="hint" style="font-weight:600;margin:6px 0 2px">Sampling defaults (Ollama options)</div>
-      <div class="row"><label title="Global default generation options merged into every worker call, e.g. {&quot;temperature&quot;:0.7,&quot;top_p&quot;:0.9,&quot;top_k&quot;:40}. A persona's sampling_options override these; a client's explicit options override both. Empty {} = send nothing (each model's own defaults).">sampling_defaults</label>
+      <div class="row"><label title="Global default generation options merged into every worker call, e.g. {&quot;temperature&quot;:0.7,&quot;top_p&quot;:0.9,&quot;top_k&quot;:40}. A persona's sampling_options override these; a client's explicit options override both. Empty {} = send nothing (each model's own defaults).">Default sampling options<span class="cfg-key">sampling_defaults</span></label>
         <input id="brain-samp" data-jform="sampling" size="70" value="{}" placeholder='{"temperature": 0.7, "top_p": 0.9, "top_k": 40, "repeat_penalty": 1.1}'>
         <button class="act primary" id="save-global">Save global settings</button></div>
     </div>
@@ -6871,7 +7084,7 @@ async function tabBackends() {
         <input id="agg-token" size="20" placeholder="(unchanged)">
         <label title="Header the client sends the token in. AnythingLLM & Cline support custom headers.">header</label>
         <input id="agg-hdr" size="12" value="X-API-KEY"></div>
-      <div class="row"><label title="Base path of the all-tools endpoint on Foundry's server port. Profiles are served under {base}/p/{name}. Default /mcp.">base_path</label>
+      <div class="row"><label title="Base path of the all-tools endpoint on Foundry's server port. Profiles are served under {base}/p/{name}. Default /mcp.">Base path<span class="cfg-key">base_path</span></label>
         <input id="agg-base" size="12" value="/mcp">
         <label title="Externally reachable base URL of THIS Foundry, used to fill in the example client configs below (e.g. http://192.168.1.50:8080 or https://foundry.mydomain). Leave blank to use the configured server host:port.">public base URL</label>
         <input id="agg-url" size="34" placeholder="http://192.168.1.50:8080 (blank = server host:port)"></div>
@@ -7364,7 +7577,7 @@ async function tabModels() {
     <div class="tb">
       <input type="search" id="model-search" placeholder="Find a model by id, tag, tier or what it is good for" value="${esc(window._modelQ || "")}" aria-label="Find a model">
       <span class="grow"></span>
-      <button class="act primary" onclick="run(api('models/refresh',{method:'POST'}))">Poll OpenRouter now</button>
+      <button class="act primary" onclick="run(api('models/refresh',{method:'POST'}), 'Polled OpenRouter')">Poll OpenRouter now</button>
       <button class="act" title="Fill tags/good_for/estimated scores for known model families (never overwrites manual edits or real research)"
         onclick="api('models/seed',{method:'POST'}).then(r=>{toast('Reference seed applied to '+r.applied+' models');render()}).catch(e=>toast(e.message,true))">Apply reference seed</button>
     </div>
@@ -7373,8 +7586,8 @@ async function tabModels() {
     <h2>Known catalog (<span id="known-count"></span>) <span class="hint" style="font-weight:normal">— discovered but not reachable now; reference material</span></h2>
     <table id="known-table" data-fk-find="off"></table>
     <div id="me-back" class="drawer-back"></div>
-    <aside id="model-editor" class="drawer" aria-label="Model editor">
-      <div class="dr-head"><h2>Edit <span id="me-id" class="mono"></span></h2>
+    <aside id="model-editor" class="drawer" role="dialog" aria-modal="true" aria-labelledby="me-title">
+      <div class="dr-head"><h2 id="me-title">Edit <span id="me-id" class="mono"></span></h2>
         <button class="act" id="me-close" title="Close without saving (Esc)">Close</button></div>
       <div class="dr-body">
       <h3 class="pe-sec">Description</h3>
@@ -7382,17 +7595,17 @@ async function tabModels() {
         <input id="me-ctx" type="number" min="0" step="1024" style="width:110px" placeholder="detected">
         <label title="The router's own limit for main-model personas: a conversation longer than this is not given to this model (the next model on the route takes it), whatever the real window is. Use it to keep a small local model to short chats, where it is fast. Empty = up to its window.">largest conversation sent to it (tokens)</label>
         <input id="me-rmax" type="number" min="0" step="1024" style="width:110px" placeholder="its window"></div>
-      <div class="row"><label>relative_cost_tier</label>
+      <div class="row"><label>Cost tier<span class="cfg-key">relative_cost_tier</span></label>
         <select id="me-tier"><option value="">-</option><option>free</option>
         <option>low</option><option>medium</option><option>high</option><option>very_high</option></select>
-        <label>content_policy</label>
+        <label>Content policy<span class="cfg-key">content_policy</span></label>
         <select id="me-policy"><option value="">-</option>
         <option>standard</option><option>permissive</option></select></div>
       <div class="row"><label>tags</label><input id="me-tags" data-multi="csv" data-options="tags"
         placeholder="coding, vision, tool-calling…"></div>
-      <div class="row"><label>good_for</label><input id="me-good" size="60"></div>
-      <div class="row"><label>reasoning_style</label><input id="me-style" size="60"></div>
-      <div class="row"><label>benefits_from_explicit_prompting</label>
+      <div class="row"><label>Good for<span class="cfg-key">good_for</span></label><input id="me-good" size="60"></div>
+      <div class="row"><label>Reasoning style<span class="cfg-key">reasoning_style</span></label><input id="me-style" size="60"></div>
+      <div class="row"><label>Works better with explicit prompts<span class="cfg-key">benefits_from_explicit_prompting</span></label>
         <input type="checkbox" id="me-refine"></div>
       <h3 class="pe-sec">Scores and benchmarks</h3>
       <div class="row"><label>tool-calling reliability</label>
@@ -7444,6 +7657,7 @@ window.editModel = id => {
   const panel = $("#model-editor");
   panel.classList.add("show"); $("#me-back").classList.add("show");
   panel.querySelector(".dr-body").scrollTop = 0;
+  _drawerOpened(panel);
   $("#me-id").textContent = id;
   $("#me-tier").value = m.relative_cost_tier || "";
   $("#me-ctx").value = m.context_length || "";
@@ -7858,27 +8072,27 @@ async function tabPersonas() {
     </div>
     <table id="pe-list" class="no-tools"><tr><th>name</th><th>category</th><th>local bias</th><th>MCP tools</th><th title="Which clients this persona is tuned for — hover a badge for the note. Documentation metadata: one persona serves multiple clients; only fork a client-specific persona when an existing one genuinely doesn't serve that client well.">clients</th><th>description</th><th></th></tr>${rows}</table>
     <div id="pe-back" class="drawer-back"></div>
-    <aside id="pe-drawer" class="drawer" aria-label="Persona editor">
+    <aside id="pe-drawer" class="drawer" role="dialog" aria-modal="true" aria-labelledby="pe-title">
       <div class="dr-head"><h2 id="pe-title">New persona</h2>
         <button class="act" id="pe-close" title="Close without saving (Esc)">Close</button></div>
       <div class="dr-body">
       <h3 class="pe-sec">Basics</h3>
-      <div class="row"><label>virtual_name</label><input id="pe-name" size="28"></div>
+      <div class="row"><label>Name<span class="cfg-key">virtual_name</span></label><input id="pe-name" size="28"></div>
       <div class="row"><label>description</label><input id="pe-desc" size="70"></div>
       <div class="row">
-        <label title="THE source of truth for this persona's context. Two effects: (1) reported to clients (AnythingLLM, Open WebUI) via /api/show so they know how much they can send; (2) sent to an OLLAMA worker as num_ctx so the model is LOADED with this much context instead of the backend default — capped at the model's trained max, and a too-big request is rejected (rerouted) rather than silently truncated. llama.cpp/OpenAI set context at their own launch (-c); Claude is fixed. 0 = auto (advertise the max worker window; inject nothing → Ollama's own default).">context_window (tokens)</label>
+        <label title="THE source of truth for this persona's context. Two effects: (1) reported to clients (AnythingLLM, Open WebUI) via /api/show so they know how much they can send; (2) sent to an OLLAMA worker as num_ctx so the model is LOADED with this much context instead of the backend default — capped at the model's trained max, and a too-big request is rejected (rerouted) rather than silently truncated. llama.cpp/OpenAI set context at their own launch (-c); Claude is fixed. 0 = auto (advertise the max worker window; inject nothing → Ollama's own default).">Context window (tokens)<span class="cfg-key">context_window</span></label>
         <input id="pe-ctx" type="number" min="0" step="1024" size="14" value="0" placeholder="e.g. 131072">
         <span class="hint">(0 = auto-discover from backends)</span>
       </div>
       <h3 class="pe-sec">Routing</h3>
-      <div class="row"><label>benchmark_category</label>
+      <div class="row"><label>Benchmark category<span class="cfg-key">benchmark_category</span></label>
         <select id="pe-cat"><option>coding</option><option>reasoning</option>
         <option>general_chat</option><option>tool_calling</option><option>agentic</option></select>
-        <label>local_bias_strength</label>
+        <label>Local bias<span class="cfg-key">local_bias_strength</span></label>
         <select id="pe-bias" title="strong = stay local unless a trigger applies; cost_aware_default = weigh quality vs cost; moderate = between; prefer_paid = start in the PAID tier (for a Claude-first persona like Cline plan)"><option>strong</option><option>moderate</option>
         <option>cost_aware_default</option><option>prefer_paid</option></select>
         <label>enabled</label><input type="checkbox" id="pe-enabled" checked></div>
-      <div class="row"><label>escalation_triggers</label>
+      <div class="row"><label>Escalate to a stronger model when<span class="cfg-key">escalation_triggers</span></label>
         <input id="pe-trig" data-multi="json" value="[]" placeholder="type a trigger, Enter to add"></div>
       <h3 class="pe-sec">Tools</h3>
       <div class="row"><label title="MCP servers preferentially loaded for this persona's sessions (writes to preferred_mcp_tools). Checking a server prefers ALL of its tools. Populated live from the Tools tab's discovered set. Model (ask_*) tools are always available and not listed here. Not auto-attached — checking is a deliberate per-persona context-cost choice.">preferred MCP servers</label>
@@ -7891,34 +8105,34 @@ async function tabPersonas() {
         <label title="Tool rounds this persona may run in one request before it is asked for its final answer. Empty = the global 'tool steps per request' (Agent brain settings). Also sets this persona's brain step limit (+2).">tool steps</label>
         <input id="pe-tsteps" type="number" min="1" max="200" placeholder="(global)" style="width:80px"></div>
       <div class="row"><label title="Limits for this persona only. Empty = the global limit (Guardrails).">limits for this persona</label>
-        <input id="pe-guard" data-jform="guard" size="70" value="{}"></div>
+        <input id="pe-guard" data-jform="guard" size="70" value="{}" aria-label="Limits for this persona, as JSON"></div>
       <h3 class="pe-sec">Models</h3>
-      <div class="row"><label title="Ordered list of model ids tried in priority order. In brain (agent) mode: boosted to the top of candidates, guardrail/quota denial falls to the next pin, then the normal pool. In DIRECT mode (Cline) with local_bias_strength=prefer_paid: the paid pins are tried top-down as a cascade — each usage/cost-gated — before degrading to a local model on exhaustion (e.g. Opus 4.8 → Sonnet 5 → local). Local pins are honored as the local fallback, not the paid cascade.">pinned_models (priority order)</label>
+      <div class="row"><label title="Ordered list of model ids tried in priority order. In brain (agent) mode: boosted to the top of candidates, guardrail/quota denial falls to the next pin, then the normal pool. In DIRECT mode (Cline) with local_bias_strength=prefer_paid: the paid pins are tried top-down as a cascade — each usage/cost-gated — before degrading to a local model on exhaustion (e.g. Opus 4.8 → Sonnet 5 → local). Local pins are honored as the local fallback, not the paid cascade.">Pinned models, in order<span class="cfg-key">pinned_models</span></label>
         <input id="pe-pins" data-multi="json" data-options="models" data-ordered value="[]" placeholder="pick models in priority order"></div>
       <div class="row tight"><label title="Main-model personas: other models this persona's main model may ask for help. It gets one extra tool, ask_helper, and sees each helper by its role name and what it is for. A helper does not see the conversation, only the task it is given. Paid helpers pass the same usage guardrail as any paid call. A helper on the backend the main model is running on is skipped when that backend serves one request at a time.">helpers it may call</label>
-        <textarea id="pe-helpers" data-jform="helpers" rows="3" cols="70">[]</textarea></div>
-      <div class="row"><label title="HARD restriction on which models this persona may route to. Empty = no restriction (brain picks from all — the default). ONE id locks the persona to it. A FEW ids limit the brain's choice to just those. Safety valve: if none are reachable, the full pool is used (logged) rather than failing. Use this to force a Cline-plan persona onto your Claude models, or lock/limit Cline-act to specific local coders.">model_allowlist</label>
+        <textarea id="pe-helpers" data-jform="helpers" rows="3" cols="70" aria-label="Helper models, as JSON">[]</textarea></div>
+      <div class="row"><label title="HARD restriction on which models this persona may route to. Empty = no restriction (brain picks from all — the default). ONE id locks the persona to it. A FEW ids limit the brain's choice to just those. Safety valve: if none are reachable, the full pool is used (logged) rather than failing. Use this to force a Cline-plan persona onto your Claude models, or lock/limit Cline-act to specific local coders.">Only these models<span class="cfg-key">model_allowlist</span></label>
         <input id="pe-allow" data-multi="json" data-options="models" value="[]" placeholder="empty = any model; pick one or more">
         <select id="pe-allow-be" title="Backend whose models to offer" onchange="allowPickBackend()">${allowBackendOpts}</select>
         <select id="pe-allow-model" title="Model to add (or every model this backend serves)"><option value="">— model —</option></select>
         <button type="button" class="act" style="padding:1px 7px;font-size:11px" title="Add the chosen model (or all of the backend's models) to the allow-list" onclick="allowAdd()">+ Add</button>
-        <button type="button" class="act" style="padding:1px 7px;font-size:11px" title="Clear the restriction (brain picks from all)." onclick="allowClear()">✕</button>
+        <button type="button" class="act" style="padding:1px 7px;font-size:11px" title="Clear the restriction (brain picks from all)." aria-label="Clear the model restriction" onclick="allowClear()">✕</button>
         <span class="hint">empty = brain picks · 1 = locked · few = limited choice</span></div>
       <div class="row">
         <label title="Who runs the request. main model = no router model: the first model on the route that is free reads the request, runs the tools and answers; a busy local model is skipped at once and a failed model hands over to the next one (for chat personas). router model = the small router model picks the model first (the older way). pass-through = one model per policy, the client's request and tools forwarded as they are (Cline, Kilo). pipeline = Prepare (cheapest Claude) → Execute (local coder) → Check (paid review).">who runs the request</label>
         <select id="pe-mode"><option value="main">main model (no router)</option><option value="">router model picks</option><option value="direct">pass-through</option><option value="pipeline">pipeline</option></select>
-        <label title="pipeline mode only: paid review of the local output (one bounded retry)">pipeline_check</label>
+        <label title="pipeline mode only: paid review of the local output (one bounded retry)">Pipeline check<span class="cfg-key">pipeline_check</span></label>
         <input type="checkbox" id="pe-check" checked>
-        <label title="After a LOCAL answer, this judge decides adequate/escalate. paid = cheapest Claude; local_large = best other local model (free); brain = routing brain itself">outcome_judge</label>
+        <label title="After a LOCAL answer, this judge decides adequate/escalate. paid = cheapest Claude; local_large = best other local model (free); brain = routing brain itself">Outcome judge<span class="cfg-key">outcome_judge</span></label>
         <select id="pe-judge"><option value="">off</option><option>paid</option>
           <option>local_large</option><option>brain</option></select>
-        <label title="OFF (default) = the selected WORKER owns the MCP tool loop for this persona (search/crawl/etc. run on the bigger, longer-context worker; falls back to the brain on any tool failure). ON = the old behavior where the routing brain runs the tool loop itself.">brain_handles_tools</label>
+        <label title="OFF (default) = the selected WORKER owns the MCP tool loop for this persona (search/crawl/etc. run on the bigger, longer-context worker; falls back to the brain on any tool failure). ON = the old behavior where the routing brain runs the tool loop itself.">Routing brain runs the tools<span class="cfg-key">brain_handles_tools</span></label>
         <input type="checkbox" id="pe-braintools"></div>
-      <div class="row"><label title="When any candidate carries one of these tags, candidates are FILTERED to matches (e.g. vision)">required_tags</label>
+      <div class="row"><label title="When any candidate carries one of these tags, candidates are FILTERED to matches (e.g. vision)">Required tags<span class="cfg-key">required_tags</span></label>
         <input id="pe-reqtags" data-multi="json" data-options="tags" value="[]" placeholder="e.g. vision">
-        <label title="PREFER permissive/uncensored models (this persona is for content other models refuse). Off = the default AVOID: permissive models sink below standard ones for normal work.">prefer_permissive</label>
+        <label title="PREFER permissive/uncensored models (this persona is for content other models refuse). Off = the default AVOID: permissive models sink below standard ones for normal work.">Prefer permissive models<span class="cfg-key">prefer_permissive</span></label>
         <input type="checkbox" id="pe-perm">
-        <label title="Prefer a model already loaded in the backend's VRAM when it's an acceptable fit, over an equally-suitable one that would force a slow unload/reload. Keeps a large warm model in memory instead of thrashing.">prefer_loaded</label>
+        <label title="Prefer a model already loaded in the backend's VRAM when it's an acceptable fit, over an equally-suitable one that would force a slow unload/reload. Keeps a large warm model in memory instead of thrashing.">Prefer a model already loaded<span class="cfg-key">prefer_loaded</span></label>
         <input type="checkbox" id="pe-loaded"></div>
       <div class="row">
         <label title="Load-aware escalation (direct / Cline / AnythingLLM-agent path): when the local worker this persona would use is already busy (a call in flight), route to a PAID model instead — still gated by the usage/cost guardrail, so it only escalates while your quota/spend allows and otherwise queues on local. Great for keeping a busy local from bottlenecking while sparing Claude tokens when idle.">escalate when local busy</label>
@@ -7969,9 +8183,9 @@ async function tabPersonas() {
         <input id="pe-weights" data-jform="weights" size="50" value="{}" placeholder='{"latency": 0.4, "adequacy": 0.8}'></div>
       <div class="row"><label title="JSON object: client name → compatibility note (how that client experiences this persona). Documentation only — surfaced as badges in the list above. Don't fork a persona per client; note the differences here instead.">notes per chat program</label>
         <input id="pe-compat" data-jform="compat" size="90" value="{}" placeholder='{"openwebui": "HTML renders as Artifacts", "anythingllm": "code blocks only"}'>
-        <label title="plain_text: steer workers to clean plain text / simple markdown (no HTML/SVG) — for messaging-bridge clients (Hermes/OpenClaw) that can't render markup. Default: no steering.">output_style</label>
+        <label title="plain_text: steer workers to clean plain text / simple markdown (no HTML/SVG) — for messaging-bridge clients (Hermes/OpenClaw) that can't render markup. Default: no steering.">Output style<span class="cfg-key">output_style</span></label>
         <select id="pe-style"><option value="">default</option><option>plain_text</option></select>
-        <label title="Reasoning effort for THIS persona's worker, overriding the global agent_brain setting. Sent as Ollama's think level (low/medium/high/max) to thinking-capable locals, and as a Claude extended-thinking budget to Claude-via-Meridian. Applied only where the model supports it. Blank = use the global default. Great for a Cline-plan persona: set high/max so plan-mode gets deep Claude thinking, while Cline-act stays low/off on a fast local.">reasoning_effort</label>
+        <label title="Reasoning effort for THIS persona's worker, overriding the global agent_brain setting. Sent as Ollama's think level (low/medium/high/max) to thinking-capable locals, and as a Claude extended-thinking budget to Claude-via-Meridian. Applied only where the model supports it. Blank = use the global default. Great for a Cline-plan persona: set high/max so plan-mode gets deep Claude thinking, while Cline-act stays low/off on a fast local.">Reasoning effort<span class="cfg-key">reasoning_effort</span></label>
         <select id="pe-effort"><option value="">(global default)</option><option>off</option>
           <option>low</option><option>medium</option><option>high</option><option>max</option></select>
         <label title="Make THIS reasoning_effort win over a think value the client sends. Cline (and some clients) send their own think on/off — normally the client wins (passthrough). Turn this on so Foundry's persona setting controls thinking instead. e.g. force claude-cline-act to 'off' or 'low' regardless of what Cline sends, and claude-cline-plan to 'high'.">force (override client)</label>
@@ -7979,10 +8193,10 @@ async function tabPersonas() {
       <div class="row tight">
         <label title="Per-persona sampling options (Ollama), overriding the global sampling_defaults. JSON obj, e.g. a coding persona {&quot;temperature&quot;:0.2}. Client-sent options still win. Empty {} = inherit the global defaults.">sampling options</label>
         <input id="pe-samp" data-jform="sampling" size="46" value="{}" placeholder='{"temperature": 0.2, "top_p": 0.9}'>
-        <label title="Structured output for this persona: 'json' forces valid JSON (Ollama format=json / OpenAI json_object), or paste a JSON schema to constrain the shape. Improves data/extraction reliability. NOTE: skipped automatically on tool-calling turns (Cline / worker tool loops), since forcing JSON breaks tool_calls. Blank = free-form.">output_format</label>
+        <label title="Structured output for this persona: 'json' forces valid JSON (Ollama format=json / OpenAI json_object), or paste a JSON schema to constrain the shape. Improves data/extraction reliability. NOTE: skipped automatically on tool-calling turns (Cline / worker tool loops), since forcing JSON breaks tool_calls. Blank = free-form.">Output format<span class="cfg-key">output_format</span></label>
         <input id="pe-fmt" size="30" placeholder='json  (or a JSON schema)'></div>
       <div class="row">
-        <label title="Tiered review pass (default OFF): after an answer is produced, the selected review model checks it and may return a corrected version — always delivered with a visible 🔎 marker, never a silent change. Paid review models pass the same guardrail/conservation ladder as any dispatch.">review_enabled</label>
+        <label title="Tiered review pass (default OFF): after an answer is produced, the selected review model checks it and may return a corrected version — always delivered with a visible 🔎 marker, never a silent change. Paid review models pass the same guardrail/conservation ladder as any dispatch.">Review answers<span class="cfg-key">review_enabled</span></label>
         <input type="checkbox" id="pe-review">
         <label title="Code checks (Routing and brain -> Code checks) run on this persona's replies. Turn it off for a persona whose code another gate already checks, such as a coding persona whose sprint runs the project's own gate.">check the code it writes</label>
         <input type="checkbox" id="pe-codechecks" checked>
@@ -7990,9 +8204,9 @@ async function tabPersonas() {
         <input type="checkbox" id="pe-recall">
         <label title="Lessons (Logs -> Training -> Lessons): the rules you approved - mistakes that happened here more than once - go into this persona's prompt. A static block, no lookup and no cost. Off by default.">use the rulebook</label>
         <input type="checkbox" id="pe-lessons">
-        <label>review_model</label>
+        <label>Review model<span class="cfg-key">review_model</span></label>
         <select id="pe-review-model">${reviewOpts}</select>
-        <label title="Free pre-filter: the local routing brain screens whether the answer plausibly needs review before the (possibly paid) review model is invoked. Recommended ON — it saves review spend on obviously-fine answers.">review_prefilter</label>
+        <label title="Free pre-filter: the local routing brain screens whether the answer plausibly needs review before the (possibly paid) review model is invoked. Recommended ON — it saves review spend on obviously-fine answers.">Free pre-check before a review<span class="cfg-key">review_prefilter</span></label>
         <input type="checkbox" id="pe-prefilter" checked></div>
       </div>
       <div class="dr-foot"><button class="act primary" id="pe-save">Save persona</button>
@@ -8299,18 +8513,36 @@ window.fillQueries = kind => {
   for (const q of (window._queryPresets[kind] || [])) if (!seen.has(q)) { have.push(q); seen.add(q); }
   ta.value = have.join("\n");
 };
+// v0.181.301 (UIUX-07): a side panel takes focus when it opens (its first field) and
+// gives it back to the button that opened it when it closes.
+let _drawerReturn = null;
+function _drawerOpened(d, first) {
+  if (!document.querySelector(".drawer.show:not(#" + d.id + ")") && !d.contains(document.activeElement))
+    _drawerReturn = document.activeElement;
+  const f = (first && d.querySelector(first)) || d.querySelector(".dr-body input:not([type=hidden]), .dr-body select, .dr-body textarea");
+  if (f) setTimeout(() => f.focus({preventScroll: true}), 30);
+}
+function _drawerClosed() {
+  const r = _drawerReturn; _drawerReturn = null;
+  if (r && r.isConnected && r.focus) r.focus();
+}
 function openPersonaDrawer() {
   const d = $("#pe-drawer"); if (!d) return;
   d.classList.add("show"); $("#pe-back").classList.add("show");
   const b = d.querySelector(".dr-body"); if (b) b.scrollTop = 0;
+  _drawerOpened(d, "#pe-name");
 }
 function closePersonaDrawer() {
   const d = $("#pe-drawer"), k = $("#pe-back");
+  const was = d && d.classList.contains("show");
   if (d) d.classList.remove("show");
   if (k) k.classList.remove("show");
+  if (was) _drawerClosed();
 }
 function closeDrawers() {
+  const was = !!document.querySelector(".drawer.show");
   document.querySelectorAll(".drawer.show, .drawer-back.show").forEach(x => x.classList.remove("show"));
+  if (was) _drawerClosed();
 }
 document.addEventListener("keydown", e => {
   if (e.key === "Escape" && document.querySelector(".drawer.show") && !$("#pal-back").classList.contains("show") && _modal.hidden) closeDrawers();
@@ -8438,7 +8670,7 @@ function _mcpPolicyHTML(id, v, inheritLabel) {
   } else if (["off", "all", "dedupe"].includes(v)) mode = v;
   else if (list) mode = "off";
   const opt = (val, label) => `<option value="${val}" ${mode === val ? "selected" : ""}>${label}</option>`;
-  return `<select id="${id}" class="mcp-pol">${opt("", esc(inheritLabel))}${opt("off", "off")}${opt("all", "all")}` +
+  return `<select id="${id}" class="mcp-pol" aria-label="MCP tools alongside the client's own tools">${opt("", esc(inheritLabel))}${opt("off", "off")}${opt("all", "all")}` +
     `${opt("dedupe", "auto-dedupe")}${opt("list", "only these…")}</select>` +
     `<input id="${id}-list" value="${esc(names)}" placeholder="e.g. acestep-music, stable-audio, kokoro-tts, chatterbox-tts, searxng" ` +
     `style="width:260px;${mode === "list" ? "" : "display:none"}">`;
@@ -8471,14 +8703,14 @@ async function tabTools() {
     <td class="mono">${esc(t.name)}</td><td class="nw">${esc(t.kind)}</td>
     <td class="mono">${esc(t.model_id || (t.server ? t.server + "/" + t.mcp_tool : ""))}</td>
     <td>${t.disabled ? '<span class="pill bad">disabled</span>' : '<span class="pill ok">enabled</span>'}</td>
-    <td><button class="act" onclick='run(api("tools/toggle",{method:"POST",body:{name:${jsq(t.name)},disabled:${!t.disabled}}}))'>
+    <td><button class="act" onclick='run(api("tools/toggle",{method:"POST",body:{name:${jsq(t.name)},disabled:${!t.disabled}}}), ${jsq(t.disabled ? "Tool turned on" : "Tool turned off")})'>
       ${t.disabled ? "enable" : "disable"}</button></td>
     <td><details><summary>desc</summary>${esc(t.description)}</details></td></tr>`).join("");
   $("#main").innerHTML = `
     <h2>Dynamic tool registry — auto-discovered (§4.2 Tool Sync)</h2>
     <p class="hint">Last sync: ${esc(d.last_sync || "never")}. Tools are generated from live
     backend + MCP state; the one manual action is disabling one, which persists across syncs.</p>
-    <div class="row"><button class="act primary" onclick="run(api('tools/sync',{method:'POST'}))">Sync now</button>
+    <div class="row"><button class="act primary" onclick="run(api('tools/sync',{method:'POST'}), 'Synced')">Sync now</button>
       <label title="How often the tool list is rebuilt by itself from the backends and MCP servers (seconds). Used from the next round. Default 300.">sync by itself every (s)</label>
       <input id="ts-every" type="number" min="30" max="86400" style="width:80px" value="${d.periodic_seconds ?? 300}">
       <button class="act" id="ts-save">Save</button></div>
@@ -8499,13 +8731,13 @@ async function tabGuardrails() {
         <select id="g-auth"><option ${g.authority === "internal" ? "selected" : ""}>internal</option>
         <option ${g.authority === "defer_to_pool" ? "selected" : ""}>defer_to_pool</option></select>
         <span class="hint">defer_to_pool only matters with pool mode olla/litellm</span></div>
-      <div class="row"><label>max_steps_per_request</label>
+      <div class="row"><label>Most steps per request<span class="cfg-key">max_steps_per_request</span></label>
         <input id="g-steps" type="number" value="${g.max_steps_per_request}"></div>
-      <div class="row"><label>max_paid_calls_per_request</label>
+      <div class="row"><label>Most paid calls per request<span class="cfg-key">max_paid_calls_per_request</span></label>
         <input id="g-paid" type="number" value="${g.max_paid_calls_per_request}"></div>
-      <div class="row"><label>daily_spend_cap_usd</label>
+      <div class="row"><label>Daily spend cap (USD)<span class="cfg-key">daily_spend_cap_usd</span></label>
         <input id="g-daily" value="${g.daily_spend_cap_usd ?? ""}" placeholder="empty = no cap"></div>
-      <div class="row"><label>weekly_spend_cap_usd</label>
+      <div class="row"><label>Weekly spend cap (USD)<span class="cfg-key">weekly_spend_cap_usd</span></label>
         <input id="g-weekly" value="${g.weekly_spend_cap_usd ?? ""}" placeholder="empty = no cap"></div>
       <button class="act primary" id="g-save">Save guardrails</button>
       <p class="hint">Per-persona overrides live on each persona row (guardrail_overrides).</p>
@@ -8514,29 +8746,29 @@ async function tabGuardrails() {
       <h2 style="margin-top:0">Claude window conservation (usage-aware tier selection)</h2>
       <p class="hint">As the real 5-hour/weekly window fills, progressively deny more
       expensive Claude tiers so remaining budget goes to work that needs it.</p>
-      <div class="row"><label>conserve_premium_at (deny Opus/Fable)</label>
+      <div class="row"><label>Save premium models from (deny Opus and Fable)<span class="cfg-key">conserve_premium_at</span></label>
         <input id="m-prem" type="number" step="0.05" min="0" max="1"
           value="${cfg.meridian.conserve_premium_at}"></div>
-      <div class="row"><label>conserve_strong_at (Haiku/local only)</label>
+      <div class="row"><label>Save strong models from (Haiku and local only)<span class="cfg-key">conserve_strong_at</span></label>
         <input id="m-strong" type="number" step="0.05" min="0" max="1"
           value="${cfg.meridian.conserve_strong_at}"></div>
-      <div class="row"><label title="Applies to Fable's OWN weekly bucket, not the general window">conserve_fable_at (deny Fable, use Opus)</label>
+      <div class="row"><label title="Applies to Fable's OWN weekly bucket, not the general window">Save Fable from (use Opus instead)<span class="cfg-key">conserve_fable_at</span></label>
         <input id="m-fable" type="number" step="0.05" min="0" max="1"
           value="${cfg.meridian.conserve_fable_at}"></div>
-      <div class="row"><label title="When the user's own chat message explicitly requests a paid model ('use claude', 'route this to opus'), the request is honored — but at/above this window fraction the router first asks them in chat to confirm spending the usage. Their yes bypasses tier conservation for that request; dollar spend caps are never bypassed.">confirm_user_paid_at (user-requested paid)</label>
+      <div class="row"><label title="When the user's own chat message explicitly requests a paid model ('use claude', 'route this to opus'), the request is honored — but at/above this window fraction the router first asks them in chat to confirm spending the usage. Their yes bypasses tier conservation for that request; dollar spend caps are never bypassed.">Ask before a requested paid model from<span class="cfg-key">confirm_user_paid_at</span></label>
         <input id="m-confirm" type="number" step="0.05" min="0" max="1"
           value="${cfg.meridian.confirm_user_paid_at}"></div>
-      <div class="row"><label title="last_resort: first Claude attempt after exhaustion is denied with 'try local first'; an insistent retry is permitted and logged as spending purchased credits. never: hard stop.">usage_credits policy</label>
+      <div class="row"><label title="last_resort: first Claude attempt after exhaustion is denied with 'try local first'; an insistent retry is permitted and logged as spending purchased credits. never: hard stop.">When the window runs out<span class="cfg-key">usage_credits</span></label>
         <select id="m-credits">
           <option ${cfg.meridian.usage_credits === "last_resort" ? "selected" : ""}>last_resort</option>
           <option ${cfg.meridian.usage_credits === "never" ? "selected" : ""}>never</option>
         </select></div>
-      <div class="row"><label>min_window_fraction (hard stop below)</label>
+      <div class="row"><label>Hard stop below this window share<span class="cfg-key">min_window_fraction</span></label>
         <input id="m-min" type="number" step="0.01" min="0" max="1"
           value="${cfg.meridian.min_window_fraction}"></div>
-      <div class="row"><label>quota_path</label>
+      <div class="row"><label>Quota file<span class="cfg-key">quota_path</span></label>
         <input id="m-path" size="30" value="${esc(cfg.meridian.quota_path)}"></div>
-      <div class="row"><label title="Active oauth-staleness watch: poll the (free, read-only) quota endpoint this often so sources.oauth going null raises an Events alert + Usage Log banner within minutes. 0 disables.">quota_poll_seconds</label>
+      <div class="row"><label title="Active oauth-staleness watch: poll the (free, read-only) quota endpoint this often so sources.oauth going null raises an Events alert + Usage Log banner within minutes. 0 disables.">Check the quota every (seconds)<span class="cfg-key">quota_poll_seconds</span></label>
         <input id="m-poll" type="number" value="${cfg.meridian.quota_poll_seconds}"></div>
       <button class="act primary" id="m-save">Save window policy</button>
     </div>
@@ -8549,17 +8781,17 @@ async function tabGuardrails() {
         vector search: <b>${sc.sqlite_vec ? "sqlite-vec" : "python fallback"}</b>.</p>
       <div class="row"><label>enabled</label>
         <input type="checkbox" id="sc-on" ${scCfg.enabled ? "checked" : ""}>
-        <label title="Ollama-compatible /api/embed endpoint that serves the embedding model — any host (e.g. http://truenas:11434)">embed_url</label>
+        <label title="Ollama-compatible /api/embed endpoint that serves the embedding model — any host (e.g. http://truenas:11434)">Embedding server address<span class="cfg-key">embed_url</span></label>
         <input id="sc-url" size="28" value="${esc(scCfg.embed_url || "")}" placeholder="http://truenas:11434">
-        <label>embed_model</label>
+        <label>Embedding model<span class="cfg-key">embed_model</span></label>
         <input id="sc-model" size="20" value="${esc(scCfg.embed_model || "")}" placeholder="nomic-embed-text">
         <label title="Key the embedding endpoint needs, if any. Shown masked; leave blank to keep the stored key. Default: none.">embed key</label>
         <input id="sc-key" type="password" size="14" autocomplete="new-password" placeholder="${scCfg.embed_api_key ? "set — blank keeps it" : "none"}"></div>
-      <div class="row"><label title="Cosine similarity a stored answer must clear to count as a hit. Higher = stricter (fewer, safer hits).">min_similarity</label>
+      <div class="row"><label title="Cosine similarity a stored answer must clear to count as a hit. Higher = stricter (fewer, safer hits).">Lowest similarity for a hit<span class="cfg-key">min_similarity</span></label>
         <input id="sc-sim" type="number" step="0.01" min="0.5" max="1" value="${scCfg.min_similarity ?? 0.92}">
-        <label title="Fallback TTL for categories not listed in category_ttls">default_ttl_seconds</label>
+        <label title="Fallback TTL for categories not listed in category_ttls">Keep answers for (seconds, by default)<span class="cfg-key">default_ttl_seconds</span></label>
         <input id="sc-ttl" type="number" value="${scCfg.default_ttl_seconds ?? 604800}">
-        <label>max_entries</label>
+        <label>Most stored answers<span class="cfg-key">max_entries</span></label>
         <input id="sc-max" type="number" value="${scCfg.max_entries ?? 2000}"></div>
       <div class="row"><label title="JSON: persona benchmark_category → TTL seconds. 0 = bypass the cache for that category (agentic/tool_calling default to 0 — freshness and side effects beat latency there).">cache lifetime per category</label>
         <input id="sc-cats" data-jform="ttls" size="70" value='${esc(JSON.stringify(scCfg.category_ttls || {}))}'></div>
@@ -8666,7 +8898,7 @@ async function renderTurnAssistCard() {
     run(api("config/turn_assist", {method: "POST", body}));
   };
   $("#ta-reset").onclick = () => run(api("config/turn_assist", {method: "POST",
-    body: {block_rules: [], fix_rules: [], error_patterns: []}}));
+    body: {block_rules: [], fix_rules: [], error_patterns: []}}), "Reset to the defaults");
 }
 
 // Logs -> Data: every table's size and age, retention per log table, and
@@ -9188,7 +9420,7 @@ async function tabMCP() {
             ? '<span class="pill ok">' + s.tool_count + ' tools</span>'
             : '<span class="hint">no tools synced</span>')}</span></td>
     <td>${mcpActivityCell(s.usage)}</td>
-    <td class="nw"><button class="act${on ? "" : " primary"}" title="${on ? "Disable this server — drop all its tools everywhere, keep the connection" : "Enable this server — rediscover and expose its tools"}" onclick='run(api("mcp_servers/toggle",{method:"POST",body:{name:${jsq(s.name)},enabled:${!on}}}))'>${on ? "disable" : "enable"}</button>
+    <td class="nw"><button class="act${on ? "" : " primary"}" title="${on ? "Disable this server — drop all its tools everywhere, keep the connection" : "Enable this server — rediscover and expose its tools"}" onclick='run(api("mcp_servers/toggle",{method:"POST",body:{name:${jsq(s.name)},enabled:${!on}}}), ${jsq(on ? "Server turned off" : "Server turned on")})'>${on ? "disable" : "enable"}</button>
       <button class="act" onclick='testMcp(${jsq(s.name)})'>test</button>
       <button class="act" onclick='editMcp(${jsq(s.name)})'>edit</button>
       <button class="act danger" onclick='if(confirm("Remove MCP server " + ${jsq(s.name)} + " and its stored token? Its tools disappear everywhere."))run(api("mcp_servers/delete",{method:"POST",body:{name:${jsq(s.name)}}}), "MCP server removed")'>remove</button></td>
@@ -10173,19 +10405,19 @@ async function tabResearch() {
         <span class="hint">the extractor — bigger = better research; falls back to brain on failure</span></div>
       <div class="row"><label title="Prepended to every research search. Checking engines here restricts SearXNG to them via bang syntax and excludes the rest.">search engines</label>
         <div class="mcp-checklist" style="flex-direction:row;flex-wrap:wrap;max-height:none;min-width:0">${engineBoxes}</div></div>
-      <div class="row"><label title="What actually gets prepended. The checkboxes write this; you can also type your own bangs.">search_prefix (raw)</label>
+      <div class="row"><label title="What actually gets prepended. The checkboxes write this; you can also type your own bangs.">Search prefix, as typed<span class="cfg-key">search_prefix</span></label>
         <input id="re-prefix" size="46" value="${esc(r.search_prefix || "")}" placeholder="!google !bing !startpage">
         <span class="hint">checkboxes edit this — or type directly</span></div>
       <div class="row">
-        <label>sweep_hours</label>${numField("re-sweep", r.sweep_hours ?? 24, 1)}
-        <label>stale_days</label>${numField("re-stale", r.stale_days ?? 14, 1)}
-        <label title="Fetch attempts per model (ranked best-first)">max_pages</label>${numField("re-pages", r.max_pages_per_model ?? 8, 1)}
-        <label title="Chars of corpus fed to the extractor LLM">corpus_chars</label>${numField("re-corpus", r.corpus_char_limit ?? 24000, 1000, 1000)}
-        <label title="num_ctx the research model is LOADED with (Ollama). 0 = auto: just enough to fit corpus_chars + the reply. Set it to match a persona's context_window when this model is SHARED with a worker persona, so the sweep doesn't reload it smaller and thrash. Capped at the model's trained max.">context_window</label>${numField("re-ctx", r.context_window ?? 0, 0, 1024)}
+        <label>Sweep every (hours)<span class="cfg-key">sweep_hours</span></label>${numField("re-sweep", r.sweep_hours ?? 24, 1)}
+        <label>Stale after (days)<span class="cfg-key">stale_days</span></label>${numField("re-stale", r.stale_days ?? 14, 1)}
+        <label title="Fetch attempts per model (ranked best-first)">Pages fetched per model<span class="cfg-key">max_pages</span></label>${numField("re-pages", r.max_pages_per_model ?? 8, 1)}
+        <label title="Chars of corpus fed to the extractor LLM">Text given to the extractor (characters)<span class="cfg-key">corpus_chars</span></label>${numField("re-corpus", r.corpus_char_limit ?? 24000, 1000, 1000)}
+        <label title="num_ctx the research model is LOADED with (Ollama). 0 = auto: just enough to fit corpus_chars + the reply. Set it to match a persona's context_window when this model is SHARED with a worker persona, so the sweep doesn't reload it smaller and thrash. Capped at the model's trained max.">Context window for research (tokens)<span class="cfg-key">context_window</span></label>${numField("re-ctx", r.context_window ?? 0, 0, 1024)}
         <span class="hint">0 = auto (fit corpus)</span></div>
       <div class="row">
-        <label title="Chars kept from EACH fetched page. Long HuggingFace model cards carry benchmark tables past the default 8000 — raise this (with corpus_chars) when scores are visibly on a page but not extracted.">page_chars</label>${numField("re-pagecap", r.page_char_cap ?? 8000, 1000, 1000)}
-        <label title="Chars kept from EACH search-result blob. Pages carry the real tables, so keep this smaller than page_chars.">snippet_chars</label>${numField("re-snip", r.search_snippet_chars ?? 2500, 500, 500)}
+        <label title="Chars kept from EACH fetched page. Long HuggingFace model cards carry benchmark tables past the default 8000 — raise this (with corpus_chars) when scores are visibly on a page but not extracted.">Characters kept per page<span class="cfg-key">page_chars</span></label>${numField("re-pagecap", r.page_char_cap ?? 8000, 1000, 1000)}
+        <label title="Chars kept from EACH search-result blob. Pages carry the real tables, so keep this smaller than page_chars.">Characters kept per search result<span class="cfg-key">snippet_chars</span></label>${numField("re-snip", r.search_snippet_chars ?? 2500, 500, 500)}
         <span class="hint">deeper fetch = raise corpus_chars + max_pages together</span></div>
       <div class="row" style="align-items:flex-start">
         <label title="Extra search queries appended to the 7 built-ins. One per line. Use {name} for the model. More/targeted queries surface more candidate pages before ranking spends the fetch budget.">extra queries</label>
@@ -10193,7 +10425,7 @@ async function tabResearch() {
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
           <button type="button" class="act" style="padding:1px 7px;font-size:11px" title="Append a solid general set: named benchmarks (LiveCodeBench, SWE-bench, BFCL, MMLU-Pro, GPQA, AIME, Arena), specs, and site:-targeted HF/GitHub queries." onclick="fillQueries('general')">⊕ General</button>
           <button type="button" class="act" style="padding:1px 7px;font-size:11px" title="Append a freshness set for brand-new model drops: release announcement, technical report, official card, comparisons, fast aggregators, LocalLLaMA." onclick="fillQueries('newdrop')">⊕ New drop</button>
-          <button type="button" class="act" style="padding:1px 7px;font-size:11px" title="Clear the extra queries." onclick="fillQueries('clear')">✕</button>
+          <button type="button" class="act" style="padding:1px 7px;font-size:11px" title="Clear the extra queries." aria-label="Clear the extra queries" onclick="fillQueries('clear')">✕</button>
         </div>
         <span class="hint">one per line · {name} = model<br>presets append (deduped)</span></div>
       <details style="margin:2px 0 6px"><summary class="hint" style="cursor:pointer">tips for deeper research ▾</summary>
@@ -10477,7 +10709,7 @@ function mediaCard(md) {
     const cls = j.status === "succeeded" ? "ok" : j.status === "failed" ? "bad" : "warn";
     const err = j.error ? `<div class="hint" style="white-space:normal;color:var(--bad)">${esc(j.error.message || "")}</div>` : "";
     const thumbs = (j.artifacts || []).map(a =>
-      `<img class="media-thumb" data-src="media/artifacts/${esc(j.job_id)}/${a.index}" alt="" title="${a.width}×${a.height} · ${Math.round(a.bytes / 1024)} KB">`).join("");
+      `<button type="button" class="thumb-btn" aria-label="Open image ${a.index + 1} of job ${esc(j.job_id)} (${a.width} by ${a.height})" disabled><img class="media-thumb" data-src="media/artifacts/${esc(j.job_id)}/${a.index}" alt="Image ${a.index + 1} from ${esc(j.model || "the job")}" title="${a.width}×${a.height}, ${Math.round(a.bytes / 1024)} KB"></button>`).join("");
     return `<tr><td class="mono nw">${esc((j.created_at || "").slice(0, 19))}</td>
       <td class="nw">${esc(j.client_id || "")}</td><td class="mono nw">${esc(j.model)}</td>
       <td class="nw"><span class="pill ${cls}">${esc(j.status)}</span>${j.attempts > 1 ? ` <span class="hint">${j.attempts} tries</span>` : ""}${err}</td>
@@ -10655,15 +10887,30 @@ function bindMediaCard() {
     };
   }
   // Thumbnails go through fetch (it carries the admin key); <img src> can't.
+  // a thumbnail that cannot be fetched says so instead of looking like it is still loading
+  // (review L12): the button stays out of the tab order and reads "image unavailable"
+  const thumbFailed = (img, why) => {
+    img.removeAttribute("data-src");
+    img.alt = "Image unavailable" + (why ? ` (${why})` : "");
+    const b = img.closest(".thumb-btn");
+    if (b) {
+      b.disabled = false; b.classList.add("failed"); b.tabIndex = -1;
+      b.setAttribute("aria-disabled", "true");
+      b.setAttribute("aria-label", (b.getAttribute("aria-label") || "Image") + ": unavailable");
+      b.onclick = null;
+    }
+  };
   document.querySelectorAll("img.media-thumb[data-src]").forEach(async img => {
     try {
       const k = _adminKey();
       const r = await fetch("/admin/api/" + img.dataset.src, {headers: k ? {Authorization: "Bearer " + k} : {}});
-      if (!r.ok) return;
+      if (!r.ok) { thumbFailed(img, `HTTP ${r.status}`); return; }
       const url = URL.createObjectURL(await r.blob());
       img.src = url; img.removeAttribute("data-src");
-      img.onclick = () => window.open(url, "_blank");
-    } catch (e) {}
+      const b = img.closest(".thumb-btn");
+      if (b) { b.disabled = false; b.onclick = () => window.open(url, "_blank"); }
+      else img.onclick = () => window.open(url, "_blank");
+    } catch (e) { thumbFailed(img, ""); }
   });
 }
 
@@ -10951,8 +11198,8 @@ function pfWireRedo(c) {
     const picked = [...document.querySelectorAll(".pf-redo-s:checked")].map(x => x.value);
     if (!picked.length) { toast("tick the suites to rerun", true); return; }
     try {
-      await api("bench/profile/run", {method: "POST", body: {
-        into: +go.dataset.id, model: go.dataset.model, suites: picked}});
+      await FK.busyButton(go, () => api("bench/profile/run", {method: "POST", body: {
+        into: +go.dataset.id, model: go.dataset.model, suites: picked}}), "Starting…");
       toast(`rerunning ${picked.join(", ")} into profile #${go.dataset.id}`);
       pfRender();
       pfPoll();
@@ -10991,7 +11238,7 @@ function pfGrid(g) {
       if (c && c.beyond) return '<td class="pf-dim" title="Longer than this model&#39;s context window: not sent">beyond</td>';
       if (!c || c.score == null) return '<td class="pf-dim">—</td>';
       const hue = Math.round(1.2 * c.score);          // 0 red → 120 green
-      return `<td class="cell" style="background:hsl(${hue} 65% 62%)"
+      return `<td class="cell" style="background:hsl(${hue} 65% var(--pf-cell-l))"
         title="${c.cases} case(s) at ${d}% through ${ch} characters">${Math.round(c.score)}</td>`;
     }).join("")}</tr>`).join("");
   return `<p class="hint" style="margin:12px 0 2px">Long-context recall: depth through the
@@ -12117,11 +12364,12 @@ async function tabBench() {
   };
   pfRender();
   pfPoll();
-  $("#pf-go").onclick = async () => {
+  $("#pf-go").onclick = async e => {
     try {
-      await api("bench/profile/run", {method: "POST", body: {
+      // v0.181.301 (UIUX-09): one click, one run - the button is busy until the router answers
+      await FK.busyButton(e.currentTarget, () => api("bench/profile/run", {method: "POST", body: {
         model: $("#pf-model").value, label: $("#pf-label").value,
-        repeats: +$("#pf-reps").value || 1}});
+        repeats: +$("#pf-reps").value || 1}}), "Starting…");
       toast("running every suite — progress shows at the top of this page");
       pfRender();
       pfPoll();
@@ -12131,12 +12379,13 @@ async function tabBench() {
     await api("bench/profile/stop", {method: "POST", body: {}});
     pfRender();
   };
-  $("#br-go").onclick = async () => {
+  $("#br-go").onclick = async e => {
     try {
-      const out = await api("bench/run", {method: "POST", body: {
+      const out = await FK.busyButton(e.currentTarget, () => api("bench/run", {method: "POST", body: {
         suite: $("#br-suite").value, model: $("#br-model").value,
         label: $("#br-label").value.trim(),
-        recall: $("#br-recall") ? $("#br-recall").checked : false}});
+        recall: $("#br-recall") ? $("#br-recall").checked : false}}), "Starting…");
+      if (!out) return;                                   // a second click while the first ran
       if (out.error) { toast(out.error, true); return; }
       toast("Running"); render();
     } catch (e) { toast(e.message, true); }
@@ -12478,7 +12727,7 @@ async function tabEvals() {
     return `<tr>
       <td class="nw">${r.tier
         ? `<span class="pill" style="background:${TIER_HUE[r.tier] || "var(--line)"};
-             color:#000;font-weight:700">${r.tier}</span>`
+             color:var(--on-heat);font-weight:700">${r.tier}</span>`
         : '<span class="pill" title="not enough scored prompts to grade">—</span>'}</td>
       <td class="nw">${esc(r.persona)}</td>
       <td style="min-width:220px">
@@ -12570,7 +12819,8 @@ async function tabEvals() {
         <button class="act" id="ev-board-refresh">Refresh</button>
         <span class="hint">${bd.run && bd.run.state === "running"
           ? `running: ${esc(bd.run.persona || "")} ${bd.run.done}/${bd.run.total}`
-          : "idle"}</span>
+          : "idle"}${bd.run && (bd.run.skipped || []).length
+          ? ` Skipped, a run for it was already going: ${esc([...new Set(bd.run.skipped)].join(", "))}.` : ""}</span>
       </div>
     </div>
     <table><tr><th>tier</th><th>persona</th><th>pass rate</th><th></th><th>±pts</th>
@@ -12664,7 +12914,7 @@ async function tabEvals() {
     <div class="card">
       <div class="row">
         <label>persona</label><select id="ev-persona">${personaOpts}</select>
-        <label>judge_model</label><select id="ev-judge">${judgeOpts}</select>
+        <label>Judge model<span class="cfg-key">judge_model</span></label><select id="ev-judge">${judgeOpts}</select>
         <button class="act primary" id="ev-run">Run eval</button>
         <span class="hint">runs in the background — the table below updates as it finishes</span>
       </div>
@@ -12766,8 +13016,10 @@ async function tabEvals() {
       toast("campaign will stop after the run in flight"); }
     catch (e) { toast(e.message, true); }
   };
-  $("#ev-run").onclick = () => run(api("eval/run", {method: "POST", body: {
-    persona: $("#ev-persona").value, judge_model: $("#ev-judge").value}}));
+  // v0.181.301 (UIUX-09): busy while the router starts it; the router refuses a second
+  // run for a persona that already has one in flight
+  $("#ev-run").onclick = e => run(FK.busyButton(e.currentTarget, () => api("eval/run", {method: "POST", body: {
+    persona: $("#ev-persona").value, judge_model: $("#ev-judge").value}}), "Starting…"), "Run started");
   $("#ep-save").onclick = () => run(api("eval/prompts", {method: "POST", body: {
     id: $("#ep-id").value ? +$("#ep-id").value : null,
     category: $("#ep-cat").value,
@@ -13022,10 +13274,12 @@ async function backupCard() {
       <input type="password" id="bk-rpass" autocomplete="off" placeholder="its backup passphrase" style="min-width:200px">
       <button class="act danger" id="bk-restore">Restore this backup…</button></div>`;
   $("#main").appendChild(card);
-  $("#bk-make").onclick = async () => {
+  $("#bk-make").onclick = async e => {
     try {
-      const r = await api("backup", {method: "POST", body: {passphrase: $("#bk-pass").value,
-        include_files: $("#bk-files").checked, note: $("#bk-note").value}});
+      // a backup with files can take minutes: one click makes one archive (UIUX-09)
+      const r = await FK.busyButton(e.currentTarget, () => api("backup", {method: "POST", body: {passphrase: $("#bk-pass").value,
+        include_files: $("#bk-files").checked, note: $("#bk-note").value}}), "Making the backup…");
+      if (!r) return;
       $("#bk-pass").value = "";
       toast(`Backup ready: ${r.name} (${(r.bytes / 1048576).toFixed(1)} MB)`);
       location.href = r.download;

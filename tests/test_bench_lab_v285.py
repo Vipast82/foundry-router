@@ -174,4 +174,11 @@ def test_the_lab_styles_exist_for_both_themes():
     for sel in (".bx-nav", ".sb-best", ".sb-pick.prov", "table.sb", ".heat", ".dp-track",
                 ".ld-card", ".ld-rung", ".ld-meter", ".suite p.clamp"):
         assert sel in page, sel
-    assert ':root[data-theme="light"] { --on-heat:' in page
+    # v0.181.301: --on-heat moved with the rest of the palette into the shared forge.css,
+    # still set for both themes (dark text on the dark theme's status colours, white on light)
+    forge = (Path(__file__).resolve().parents[1] / "foundry_router" / "ui" / "static"
+             / "forge.css").read_text(encoding="utf-8")
+    light = forge[forge.index(':root[data-theme="light"] {'):]
+    assert re.search(r"--on-heat:\s*#", forge[:forge.index(':root[data-theme="light"] {')])
+    assert re.search(r"--on-heat:\s*#", light[:light.index("\n}")])
+    assert '<link rel="stylesheet" href="/ui/forge.css' in page

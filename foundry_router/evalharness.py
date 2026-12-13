@@ -705,6 +705,18 @@ RESPONSE TO SCORE:
 # Runner                                                                      #
 # --------------------------------------------------------------------------- #
 
+def _inflight_of(services) -> dict:
+    """The one in-flight table for a services object, made on first use."""
+    d = getattr(services, "_eval_inflight", None)
+    if not isinstance(d, dict):
+        d = {}
+        try:
+            setattr(services, "_eval_inflight", d)
+        except Exception:                                         # noqa: BLE001
+            pass
+    return d
+
+
 class EvalHarness:
     """Runs eval prompts through the persona's real routing path. `services`
     is the composition root (needs .db, .agent, .personas, .guardrails);
@@ -719,6 +731,47 @@ class EvalHarness:
         # awaits its prompts one at a time; it is read immediately after the
         # call that fills it and never outlives that.
         self._usage: dict = {"prompt": 0, "completion": 0}
+        # personas with a run going, by stored name -> when it started (UTC, ISO).
+        # Kept on the services object so every harness shares it: the GUI's and
+        # the chat tool's runs and the campaign runner's own harness (v0.181.301:
+        # a double click started two full runs).
+        self.inflight: dict = _inflight_of(services)
+
+    def _canonical(self, persona_name: str) -> str:
+        """The persona's stored name: get() forgives case and a ':latest' tag, so
+        'foundry-chat' and 'Foundry-Chat:latest' must lock the same run."""
+        try:
+            p = self.svc.personas.get(persona_name)
+        except Exception:                                         # noqa: BLE001
+            p = None
+        return (p or {}).get("virtual_name") or persona_name
+
+    def start(self, persona_name: str, judge_model: str = "",
+              categories: Optional[list] = None, *, wait: bool = False, **run_kw):
+        """Begin one run for a persona unless one is still going for it. Returns
+        None when one is (the caller says so), else the coroutine to await (wait=True)
+        or the running task. The persona is free again when its run ends, however it
+        ends: the task releases it from a done-callback, which also fires when the
+        task is cancelled before its first step."""
+        name = self._canonical(persona_name)
+        if name in self.inflight:
+            return None
+        self.inflight[name] = utcnow()
+        if wait:
+            async def _one():
+                try:
+                    return await self.run(name, judge_model, categories, **run_kw)
+                finally:
+                    self.inflight.pop(name, None)
+            return _one()
+        try:
+            task = asyncio.get_running_loop().create_task(
+                self.run(name, judge_model, categories, **run_kw))
+        except BaseException:
+            self.inflight.pop(name, None)
+            raise
+        task.add_done_callback(lambda _t: self.inflight.pop(name, None))
+        return task
 
     async def _answer_for(self, persona: dict, prompt: str) -> tuple:
         """(answer, why it is empty). An eval that fails has to say why: scoring a

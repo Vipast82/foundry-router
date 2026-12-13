@@ -313,6 +313,47 @@ def test_run_persona_evals_starts_a_run(chat, router, client, monkeypatch):
     assert started == ["Foundry-Chat"]
 
 
+def test_run_persona_evals_refuses_while_a_run_is_going(chat, router, client):
+    """v0.181.301 review L3: the chat tool takes the same one-run-per-persona lock as the
+    GUI, by behaviour: a second call while the first run is in flight is refused with
+    code "conflict" (ChatError status 409), and a GUI post for the same persona gets 409."""
+    import asyncio
+    import threading
+    import time
+    release = threading.Event()
+    started = []
+
+    async def slow_run(persona, judge="", categories=None, **kw):
+        started.append(persona)
+        while not release.is_set():
+            await asyncio.sleep(0.01)
+        return 0
+    router.evals.run = slow_run
+    try:
+        t = chat("run its evals", reply("", [call("run_persona_evals", name="Foundry-Chat")]),
+                 reply("card"))
+        assert _confirm(client, chat, t)["ok"]
+        for _ in range(100):
+            if started:
+                break
+            time.sleep(0.02)
+        assert started == ["Foundry-Chat"]
+        t2 = chat("again", reply("", [call("run_persona_evals", name="foundry-chat")]),
+                  reply("card"))
+        res = _confirm(client, chat, t2)
+        assert res["ok"] is False and res["code"] == "conflict"
+        assert "already running" in res["error"]
+        assert client.post("/admin/api/eval/run",
+                           json={"persona": "Foundry-Chat:latest"}).status_code == 409
+    finally:
+        release.set()
+    for _ in range(200):
+        if not router.evals.inflight:
+            break
+        time.sleep(0.01)
+    assert not router.evals.inflight and started == ["Foundry-Chat"]
+
+
 # ---------------------------------------------------------------------------- backends
 
 def test_backend_off_lists_orphaned_personas(chat, router, client):

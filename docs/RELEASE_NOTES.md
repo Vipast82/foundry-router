@@ -1,3 +1,62 @@
+## v0.181.301 - Forge, refined: the admin UI
+
+The router's pages share one look now: the warm amber Foundry identity, made calmer and deeper,
+with a glow only on what is working right now. The Overview opens on the state of the forge.
+No setting, persona, route or saved key changes meaning.
+
+One look on every page
+- A shared stylesheet, /ui/forge.css, holds both themes, three surface levels (the page, cards,
+  and what floats over them, with a warm edge and shadow instead of grey), the type scale
+  (Bahnschrift for headings and numbers, Segoe UI Variable for text), buttons, fields, pills,
+  the toast, dialogs and focus rings. The router's main page, automation, the control center,
+  setup and the Foundry Client page all use it (the client serves its own identical copy, so
+  it works without the router); the four copied palettes are gone.
+- Anything live carries a soft molten glow that grows with load; idle things are cold iron.
+  With "reduce motion" set in the system the glow is a still tint.
+- Light theme: the accent, green and amber are darker so text and controls reach 4.5:1
+  (accent #9c4805, ok #1e6c33, warn #8a5b00); field borders reach 3:1 in both themes. Status
+  coloured cells (benchmark grid, eval tier pills) use the theme's own text colour.
+
+Overview
+- On top, one plain sentence ("All 6 backends up. 3.0k requests in 24 h.") and a live map of
+  the last half hour: clients -> personas -> models -> backends, from the data the page already
+  loads. Sparks run along the lines only while there is traffic, faster with more; the map
+  draws itself in once. With no traffic it says the forge is cold. Then "Needs a look", then
+  the numbers with their trends.
+
+Easier to use
+- Dialogs and the persona and model drawers take the keyboard focus when they open and give it
+  back when they close; Tab stays inside; a text selection that ends outside the box no longer
+  closes it and loses what was typed (automation too).
+- Explanations show on keyboard focus too, hide on Escape, and buttons that are only an icon
+  keep a name for screen readers.
+- Long actions (eval Run, Make a backup, profile and bench runs, setup steps) show "Working…"
+  and ignore a second click. The router also refuses a second eval run for a persona while one
+  runs, however the name is spelled (case, a :latest suffix), also through the chat tool
+  run_persona_evals; the 409 says since when it runs. An eval campaign skips a persona that is
+  already being evaluated and the Evals board says so. The persona is free again when the run
+  ends, also when it fails or is cancelled. A run that hangs keeps its persona refused until
+  the router restarts (there is no stop button for a single run yet).
+- Table sorting, the route map's lines, media thumbnails and training episodes work from the
+  keyboard; the main navigation keeps the focus where you were.
+- Messages say what happened ("Agent removed", "Tool turned off", "Reset to the defaults")
+  instead of always "Saved".
+- 61 settings labelled with their config key have plain words now, the key underneath.
+- Control center: commands that do not apply to a task are marked and say why instead of
+  failing silently.
+
+Not done / needs you
+- The control center and automation pages were checked only up to their sign-in screens and
+  with their frames styled; look at the dense control center views, light theme especially.
+- The glow and sparks were seen with sample traffic in the browser, not real load.
+- On a phone the traffic map scrolls sideways rather than reflowing.
+- The darker, browner light-theme accent is what 4.5:1 needs; say if you want another shade.
+- The live router, workstation and slots were not touched.
+- Independent review: 1 medium (a differently spelled persona name got past the eval-run lock) and
+  14 low findings, all fixed before the gate.
+
+Gate: tests/ without coordinator 4913 passed, 1 skipped; tests/coordinator 1228 + 1390 passed.
+
 ## v0.181.300 - installers with a GUI, slots that update safely
 
 A workstation now installs from a GUI on Windows and on a Linux desktop, and a Studio slot can

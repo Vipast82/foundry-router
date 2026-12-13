@@ -1,0 +1,191 @@
+/* Forge, refined (v0.181.301): the shared look of every Foundry page.
+   One place for the palette (both themes), the three elevations, buttons, fields,
+   pills, toast, modal, focus rings and the heat glow. Pages keep only their own
+   layout CSS and link this file before their <style>, so a page rule still wins.
+   The router serves it at /ui/forge.css; the Foundry Client ships a copy
+   (foundry_client/static/forge.css, kept identical by a test) and serves it itself,
+   so it works with no internet.
+
+   The idea: a forge. Cold things are cast iron (dark) or mill scale (light); only
+   what is live carries heat. --heat (0..1, set from data) drives a soft molten glow
+   on anything working; idle things stay cold. Under prefers-reduced-motion the glow
+   is a still tint. */
+
+:root {
+  color-scheme: dark;
+  /* cast iron */
+  --bg: #14110e;            /* the bed */
+  --panel: #1c1814;         /* a plate */
+  --panel-2: #26201a;       /* a plate set into a plate */
+  --raised: #221c17;        /* popovers, the hero, dialogs */
+  --line: #352c23;          /* seams */
+  --line-2: #4a3e31;
+  --field: #14110e;
+  --field-line: #7a6a59;    /* 3.4:1 on a plate: an empty field is still visible */
+  --fg: #ebe5db;            /* ash */
+  --fg-2: #d9d1c4;
+  --dim: #a39684;           /* slag */
+  --muted: var(--dim);
+  --accent: #ff8a1e;        /* molten: live heat, focus, the one primary action */
+  --accent-2: #ffb347;      /* ember */
+  --on-accent: #1a1206;
+  --focus: #ffb35c;
+  --info: #7db4d8;          /* quench steel */
+  --ok: #6cc47c; --bad: #ef5d50; --warn: #e8aa3c;
+  --ok-bg: #183020; --bad-bg: #3c1a17; --warn-bg: #382c14; --info-bg: #172a37;
+  --on-heat: #14110d;       /* text on a status colour */
+  --hi: rgba(255, 220, 180, .045);              /* the warm top highlight */
+  --shade: 26, 12, 2;                           /* warm shadow, never grey */
+  --elev-bed: none;
+  --elev-plate: inset 0 1px 0 var(--hi), 0 1px 0 rgba(var(--shade), .5), 0 8px 18px -12px rgba(var(--shade), .8);
+  --elev-raised: inset 0 1px 0 rgba(255, 220, 180, .07), 0 2px 0 rgba(var(--shade), .45),
+                 0 22px 46px -20px rgba(var(--shade), .95);
+  --glow-rgb: 255, 138, 30;
+  /* type: Bahnschrift (stamped plate) for numbers, headings and navigation;
+     Segoe UI Variable for reading */
+  --ui-font: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --num-font: Bahnschrift, "DIN Alternate", "Barlow Semi Condensed", "Arial Narrow", var(--ui-font);
+  --code-font: "Cascadia Code", "Cascadia Mono", Consolas, "Courier New", monospace;
+  --fs-12: 12px; --fs-13: 13px; --fs-14: 14px; --fs-16: 16px; --fs-20: 20px; --fs-28: 28px; --fs-40: 40px;
+  /* radii by role */
+  --r-input: 6px; --r-plate: 10px; --r-hero: 14px; --r-chip: 999px;
+  --shadow: var(--elev-plate);
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  /* mill scale: cool grey-green, not cream */
+  --bg: #eef0ed;
+  --panel: #ffffff;
+  --panel-2: #e4e7e3;
+  --raised: #ffffff;
+  --line: #d3d7d1;
+  --line-2: #b9bfb7;
+  --field: #f8f9f7;
+  --field-line: #7f877f;    /* 3.7:1 on white */
+  --fg: #1d211e;
+  --fg-2: #2c312d;
+  --dim: #5a625b;
+  --accent: #9c4805;        /* 5.0:1 or better on every surface (was #b8560a, 3.9-4.2:1) */
+  --accent-2: #c0640f;
+  --on-accent: #ffffff;
+  --focus: #9c4805;
+  --info: #2b6890;
+  --ok: #1e6c33; --bad: #bf3328; --warn: #8a5b00;
+  --ok-bg: #e1f1e4; --bad-bg: #fbe3e0; --warn-bg: #f8edd2; --info-bg: #e1edf5;
+  --on-heat: #ffffff;
+  --hi: rgba(255, 255, 255, .9);
+  --shade: 70, 44, 14;
+  --elev-plate: inset 0 1px 0 var(--hi), 0 1px 0 rgba(var(--shade), .07), 0 8px 20px -14px rgba(var(--shade), .35);
+  --elev-raised: inset 0 1px 0 var(--hi), 0 1px 0 rgba(var(--shade), .08), 0 24px 48px -22px rgba(var(--shade), .42);
+  --glow-rgb: 214, 108, 14;
+}
+
+/* -- the bed ------------------------------------------------------------------------- */
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg);
+       font: var(--fs-14)/1.5 var(--ui-font); font-variant-numeric: tabular-nums;
+       -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
+button, select, input, textarea { font: inherit; color: inherit; }
+/* the ring follows the element's own corners (review L8: no border-radius here) */
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+::selection { background: color-mix(in srgb, var(--accent) 32%, transparent); }
+code, kbd, pre, .mono { font-family: var(--code-font); }
+.num { font-family: var(--num-font); font-variant-numeric: tabular-nums; letter-spacing: .01em; }
+.sr-only, .sr { position: absolute !important; width: 1px; height: 1px; overflow: hidden;
+                clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* -- elevations: bed / plate / raised ------------------------------------------------ */
+.plate, .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-plate);
+                box-shadow: var(--elev-plate); }
+.raised { background: var(--raised); border: 1px solid var(--line-2); border-radius: var(--r-plate);
+          box-shadow: var(--elev-raised); }
+
+/* -- buttons --------------------------------------------------------------------------- */
+.act, .btn, a.act, button.act {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  background: var(--panel); color: var(--fg); border: 1px solid var(--line-2);
+  border-radius: var(--r-input); padding: 5px 12px; min-height: 30px;
+  font: 500 var(--fs-13)/1.2 var(--ui-font); white-space: nowrap; text-decoration: none; cursor: pointer;
+  box-shadow: inset 0 1px 0 var(--hi);
+  transition: border-color .12s ease, background-color .12s ease, color .12s ease, box-shadow .12s ease; }
+.act:hover, .btn:hover, a.act:hover, button.act:hover {
+  border-color: var(--accent); color: var(--fg);
+  background: color-mix(in srgb, var(--accent) 7%, var(--panel)); }
+.act:active, .btn:active { transform: translateY(.5px); }
+.act:disabled, .btn:disabled, button.act:disabled, .act[aria-disabled="true"] {
+  opacity: .45; cursor: not-allowed; transform: none; }
+.act:disabled:hover, .btn:disabled:hover, button.act:disabled:hover {
+  border-color: var(--line-2); background: var(--panel); }
+.act.primary, .btn.primary, button.primary {
+  background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .22), 0 6px 16px -8px rgba(var(--glow-rgb), .65); }
+.act.primary:hover, .btn.primary:hover, button.primary:hover {
+  background: color-mix(in srgb, var(--accent) 88%, #fff); border-color: var(--accent); color: var(--on-accent); }
+/* danger reads as danger at rest, not only on hover */
+.act.danger, .btn.danger, button.act.danger { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 55%, var(--line-2)); }
+.act.danger:hover, .btn.danger:hover, button.act.danger:hover {
+  border-color: var(--bad); color: var(--bad); background: color-mix(in srgb, var(--bad) 9%, var(--panel)); }
+.act[aria-busy="true"], .btn[aria-busy="true"] { cursor: progress; }
+.act[aria-busy="true"]::before, .btn[aria-busy="true"]::before {
+  content: ""; width: 10px; height: 10px; border-radius: 50%; flex: none;
+  border: 2px solid currentColor; border-right-color: transparent; animation: forge-spin .8s linear infinite; }
+@keyframes forge-spin { to { transform: rotate(360deg); } }
+
+/* -- fields ------------------------------------------------------------------------------
+   Text-like fields only (review L7): checkboxes, radios, sliders, colour and file pickers keep
+   their native look. :where() keeps this at the specificity of a bare `input`, so any page
+   rule still wins. */
+input:where(:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color]):not([type=file]):not([type=image]):not([type=button]):not([type=submit]):not([type=reset])),
+select, textarea {
+  background: var(--field); color: var(--fg); border: 1px solid var(--field-line);
+  border-radius: var(--r-input); padding: 5px 9px; font-size: var(--fs-13); max-width: 100%; }
+input[type=checkbox], input[type=radio], input[type=range] { accent-color: var(--accent); }
+input::placeholder, textarea::placeholder { color: color-mix(in srgb, var(--dim) 80%, transparent); }
+input[aria-invalid="true"], textarea[aria-invalid="true"], select[aria-invalid="true"] { border-color: var(--bad); }
+textarea { font-family: var(--code-font); font-size: var(--fs-12); line-height: 1.5; }
+
+/* -- pills (chips) ------------------------------------------------------------------- */
+.pill { display: inline-flex; align-items: center; gap: 4px; padding: 1px 9px; border-radius: var(--r-chip);
+        font: 500 11.5px/18px var(--ui-font); white-space: nowrap; vertical-align: middle;
+        border: 1px solid var(--line-2); color: var(--dim); background: transparent; }
+.pill.ok { background: var(--ok-bg); color: var(--ok); border-color: color-mix(in srgb, var(--ok) 35%, transparent); }
+.pill.bad { background: var(--bad-bg); color: var(--bad); border-color: color-mix(in srgb, var(--bad) 35%, transparent); }
+.pill.warn { background: var(--warn-bg); color: var(--warn); border-color: color-mix(in srgb, var(--warn) 35%, transparent); }
+.pill.info { background: var(--info-bg); color: var(--info); border-color: color-mix(in srgb, var(--info) 35%, transparent); }
+
+/* -- toast ------------------------------------------------------------------------------- */
+#toast { position: fixed; right: 18px; bottom: 18px; z-index: 70; max-width: min(460px, calc(100vw - 36px));
+  background: var(--raised); color: var(--fg); border: 1px solid var(--line-2); border-left: 3px solid var(--accent);
+  border-radius: var(--r-plate); padding: 10px 14px; box-shadow: var(--elev-raised); font-size: var(--fs-13); }
+#toast.err, #toast[role="alert"] { border-left-color: var(--bad); }
+/* a stacked toast (control center, automation) takes the same plate */
+.toast { background: var(--raised); border: 1px solid var(--line-2); border-left: 3px solid var(--accent);
+         border-radius: var(--r-plate); box-shadow: var(--elev-raised); }
+
+/* -- modal ------------------------------------------------------------------------------ */
+.modal, .modal-back { background: rgba(var(--shade), .62); backdrop-filter: blur(3px); }
+.modal-box { background: var(--raised); border: 1px solid var(--line-2); border-radius: 12px;
+             box-shadow: var(--elev-raised); }
+
+/* -- the heat glow ------------------------------------------------------------------------
+   Anything live: class="heat-glow" style="--heat:.6" (0..1), plus .cold when idle. The glow
+   breathes slowly; idle things are cold. */
+.heat-glow { --heat: 0; position: relative;
+  box-shadow: var(--elev-plate),
+              0 0 0 1px rgba(var(--glow-rgb), calc(var(--heat) * .55)),
+              0 0 calc(6px + var(--heat) * 26px) calc(var(--heat) * 2px) rgba(var(--glow-rgb), calc(var(--heat) * .42)); }
+.heat-glow::after { content: ""; position: absolute; inset: -1px; border-radius: inherit; pointer-events: none;
+  box-shadow: 0 0 calc(10px + var(--heat) * 30px) rgba(var(--glow-rgb), calc(var(--heat) * .35));
+  opacity: 0; animation: forge-breathe 3.2s ease-in-out infinite; }
+@keyframes forge-breathe { 50% { opacity: 1; } }
+.heat-glow.cold::after { animation: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .heat-glow::after { animation: none; opacity: calc(var(--heat) * .6); }
+  .act, .btn { transition: none; }
+  .act[aria-busy="true"]::before, .btn[aria-busy="true"]::before { animation: none; border-right-color: currentColor; opacity: .6; }
+}
+@media (forced-colors: active) {
+  .heat-glow, .heat-glow::after { box-shadow: none; }
+  :focus-visible { outline-color: Highlight; }
+}

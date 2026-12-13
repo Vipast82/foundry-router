@@ -120,3 +120,9 @@ input, select, textarea { max-width: 100%; }
   .row > input:not([type=checkbox]):not([type=radio]):not([type=number]), .row > textarea {
     flex: 1 1 160px; min-width: 0; width: auto; }
 }
+
+/* -- keyboard (v0.181.301, UIUX-11): a focused sortable header or flow line shows it -------- */
+table.fk th.fk-sort:focus-visible { outline: 2px solid var(--focus, var(--accent, #f80)); outline-offset: -2px; }
+.fk-flow .fk-edge.click:focus { outline: none; }
+.fk-flow .fk-edge.click:focus-visible path.line { opacity: 1 !important;
+  filter: drop-shadow(0 0 3px var(--accent, #f80)) drop-shadow(0 0 1px var(--accent, #f80)); }
