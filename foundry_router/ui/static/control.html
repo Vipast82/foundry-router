@@ -11,7 +11,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Control center · Foundry</title>
 <link rel="stylesheet" href="/ui/forge.css?v=126">
 <style>
@@ -369,13 +369,7 @@ body.anim .gedge.active { animation:flow 0.9s linear infinite; }
 #graph svg.focus .gnode:not(.on) { opacity:.35; }
 @keyframes flow { to { stroke-dashoffset:-20; } }
 
-/* ---------------------------------------------------------------- drawers & dialogs */
-.drawer { position:fixed; top:0; right:0; bottom:0; width:min(560px, 100vw); background:var(--panel);
-          border-left:1px solid var(--line-2); z-index:40; display:none; flex-direction:column;
-          box-shadow:-4px 0 18px rgba(0,0,0,.45); }
-.drawer.open { display:flex; }
-.drawer .dhead { display:flex; gap:6px; align-items:center; padding:7px 10px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
-.drawer .dbody { flex:1; overflow:auto; padding:8px 10px; }
+/* ---------------------------------------------------------------- alerts & dialogs */
 .alert { border:1px solid var(--line-2); border-left:4px solid var(--line-2); border-radius:4px; padding:5px 8px; margin:6px 0; }
 .alert.sev-critical { border-left-color:var(--bad); } .alert.sev-high { border-left-color:var(--warn); }
 .alert.sev-info { border-left-color:var(--info); } .alert.sev-warning { border-left-color:var(--warn); }
@@ -411,6 +405,186 @@ a.btnlink:hover { border-color:var(--accent); }
 }
 @media (prefers-reduced-motion: reduce) { body.anim-auto .gedge.active { animation:none; } #bell.critical { animation:none; } }
 body.noanim * { animation:none !important; transition:none !important; }
+
+/* ================================================================ v0.181.302 overhaul
+   Three views (Live, Queue, Inbox) under one header; a bottom bar on a phone.
+   Heat (forge.css --heat 0..1) marks only what is working right now: a running
+   tool, streaming thinking, a busy session, a started sprint. Everything idle
+   stays cold iron. Positions in the queue are numbered because they are an
+   order: the order the coordinator starts sprints in. */
+button:not(.pill) { border-radius:var(--r-input); min-height:26px; }
+.views { display:flex; gap:2px; padding:2px; background:var(--bg); border:1px solid var(--line); border-radius:calc(var(--r-input) + 3px); }
+.views .vtab { position:relative; background:none; border:1px solid transparent; padding:3px 14px; min-height:28px;
+               font:600 13.5px/1.2 var(--num-font); letter-spacing:.02em; color:var(--dim); }
+.views .vtab:hover { color:var(--fg); border-color:var(--line-2); }
+.views .vtab[aria-current="page"] { background:var(--panel-2); color:var(--fg); border-color:var(--line-2);
+               box-shadow:inset 0 -2px 0 var(--accent), inset 0 1px 0 var(--hi); }
+.count { display:inline-block; min-width:18px; height:18px; border-radius:9px; padding:0 5px; margin-left:4px;
+         background:var(--bad); color:var(--on-heat); font:700 11px/18px var(--num-font); text-align:center; vertical-align:1px; }
+.count[hidden] { display:none; }
+#bell .count { position:static; }
+#bell.critical { animation:none; box-shadow:inset 0 0 0 1px var(--bad); }
+#conn-mini { display:none; }
+/* views: only the chosen one shows; the live view keeps its multi-pane workspace */
+.view { display:none; flex:1; min-height:0; overflow:auto; }
+body[data-view="queue"] #queueView, body[data-view="inbox"] #inbox { display:block; }
+body[data-view="queue"] #sprint, body[data-view="queue"] #workspace, body[data-view="queue"] #composer,
+body[data-view="queue"] #narrowTabs, body[data-view="queue"] #banner,
+body[data-view="inbox"] #sprint, body[data-view="inbox"] #workspace, body[data-view="inbox"] #composer,
+body[data-view="inbox"] #narrowTabs, body[data-view="inbox"] #banner { display:none !important; }
+.view-in { max-width:1500px; padding:16px clamp(12px, 2.4vw, 28px) 40px; }
+.view h1 { font:600 var(--fs-28)/1.15 var(--num-font); letter-spacing:.005em; margin:0; }
+.view h2 { font:600 var(--fs-16)/1.25 var(--num-font); letter-spacing:.01em; margin:0; }
+.view-head { display:flex; align-items:baseline; gap:10px 16px; flex-wrap:wrap; margin-bottom:6px; }
+.view-head .sub { color:var(--dim); }
+.view-lede { color:var(--dim); max-width:72ch; margin:2px 0 14px; }
+
+/* ---------------------------------------------------------------- live strip */
+.livebar { display:flex; align-items:center; gap:6px 18px; flex-wrap:wrap; padding:6px 10px; min-height:38px;
+           background:var(--raised); border-bottom:1px solid var(--line); font-size:12.5px; position:relative; }
+.livebar:empty { display:none; }
+.livebar.heat-glow { box-shadow:inset 0 -1px 0 rgba(var(--glow-rgb), calc(var(--heat) * .6)),
+                     inset 0 0 calc(10px + var(--heat) * 24px) rgba(var(--glow-rgb), calc(var(--heat) * .14)); }
+.livebar.heat-glow::after { border-radius:0; }
+.lb-now { display:flex; align-items:center; gap:8px; min-width:0; flex:1 1 280px; }
+.lb-dot { width:10px; height:10px; border-radius:50%; flex:none; background:var(--line-2); box-shadow:0 0 0 3px var(--panel-2); }
+.livebar.hot .lb-dot { background:var(--accent); box-shadow:0 0 0 3px rgba(var(--glow-rgb), .22), 0 0 12px rgba(var(--glow-rgb), calc(.35 + var(--heat) * .5)); }
+.lb-state { font:600 14px/1.2 var(--num-font); letter-spacing:.01em; white-space:nowrap; }
+.livebar.hot .lb-state { color:var(--accent); }
+.lb-doing { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--fg-2); }
+.lb-stats { display:flex; gap:4px 16px; flex-wrap:wrap; align-items:center; color:var(--dim); }
+.lb-stats b { font:600 14px/1 var(--num-font); color:var(--fg); font-variant-numeric:tabular-nums; }
+.lb-files summary { cursor:pointer; list-style:none; }
+.lb-files summary::-webkit-details-marker { display:none; }
+.lb-files summary::after { content:" \25BE"; }
+.lb-files[open] ul { position:absolute; z-index:6; right:10px; top:100%; margin:4px 0 0; padding:6px 10px; list-style:none;
+                     max-width:min(520px, 92vw); max-height:40vh; overflow:auto; background:var(--raised);
+                     border:1px solid var(--line-2); border-radius:var(--r-plate); box-shadow:var(--elev-raised); }
+.lb-files li { padding:2px 0; overflow-wrap:anywhere; }
+/* what is working right now inside the transcript */
+.card.heat-glow { box-shadow:0 0 0 1px rgba(var(--glow-rgb), calc(var(--heat) * .5)),
+                  0 0 calc(6px + var(--heat) * 20px) calc(var(--heat) * 1px) rgba(var(--glow-rgb), calc(var(--heat) * .32)); }
+.heat-glow::after { animation-delay:calc(var(--t0, 0) * -1s); }
+.resume-live { left:50%; right:auto; transform:translateX(-50%); border-radius:var(--r-chip); padding:6px 16px;
+               box-shadow:var(--elev-raised), 0 6px 18px -6px rgba(var(--glow-rgb), .55); font-weight:600; }
+
+/* ---------------------------------------------------------------- queue */
+.qb-tools { display:flex; gap:8px 12px; align-items:center; flex-wrap:wrap; margin:6px 0 14px; }
+.qb-board { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(280px, 360px); gap:16px; align-items:start;
+            overflow-x:auto; padding:2px 2px 12px; overscroll-behavior-x:contain; }
+.lane { background:var(--panel); border:1px solid var(--line); border-radius:var(--r-plate); box-shadow:var(--elev-plate);
+        min-width:0; display:flex; flex-direction:column; }
+.lane-head { display:flex; align-items:center; gap:6px 10px; flex-wrap:wrap; padding:10px 12px 9px;
+             border-bottom:1px solid var(--line); border-radius:var(--r-plate) var(--r-plate) 0 0; position:relative; }
+.lane-head h2 { flex:1 1 auto; min-width:0; overflow-wrap:anywhere; }
+.lane-meta { color:var(--dim); font-size:12px; }
+.lane-heat { position:absolute; left:12px; right:12px; bottom:-1px; height:2px; border-radius:2px; overflow:hidden; background:transparent; }
+.lane-heat i { display:block; height:100%; background:linear-gradient(90deg, var(--accent), var(--accent-2)); box-shadow:0 0 8px rgba(var(--glow-rgb), .7); }
+.lane-sub { margin:10px 12px 4px; color:var(--dim); font:500 12px/1.3 var(--ui-font); display:flex; gap:6px; align-items:baseline; }
+.lane-sub .num { color:var(--fg-2); }
+.lane-list { list-style:none; margin:0; padding:0 8px 6px; display:flex; flex-direction:column; gap:6px; min-height:8px; }
+.lane-empty { color:var(--dim); font-size:12.5px; padding:4px 12px 8px; margin:0; }
+.lane-foot { margin-top:auto; padding:6px 12px 9px; border-top:1px dashed var(--line); color:var(--dim); font-size:12px; }
+.lane-err { margin:8px 8px 0; }
+.qc { position:relative; display:grid; grid-template-columns:auto minmax(0, 1fr) auto; gap:4px 8px; align-items:start;
+      background:var(--panel-2); border:1px solid var(--line); border-radius:8px; padding:calc(var(--pad) - 1px) 8px; }
+.qc.now { grid-template-columns:minmax(0, 1fr); border-left:3px solid var(--line-2); background:var(--raised); }
+.qc.now.hot { border-left-color:var(--accent); }
+.qc.now.stuck { border-left-color:var(--bad); }
+.qc.now.waiting { border-left-color:var(--warn); }
+.qc-top { display:flex; align-items:center; gap:6px; flex-wrap:wrap; min-width:0; }
+.qc-id { font:600 14px/1.25 var(--num-font); letter-spacing:.01em; overflow-wrap:anywhere; }
+.qc-pos { font:600 12px/1 var(--num-font); color:var(--dim); font-variant-numeric:tabular-nums; }
+.qc-line { color:var(--dim); font-size:12px; overflow-wrap:anywhere; }
+.qc-line.doing { color:var(--fg-2); }
+.qc-acts { display:flex; gap:6px; flex-wrap:wrap; margin-top:4px; }
+.q-grip { cursor:grab; touch-action:none; padding:0; width:28px; min-height:40px; align-self:stretch; display:inline-flex;
+          align-items:center; justify-content:center; background:transparent; border:1px dashed var(--line-2); color:var(--dim);
+          font-size:15px; line-height:1; }
+.q-grip:hover, .q-grip:focus-visible { color:var(--accent); border-color:var(--accent); border-style:solid; }
+.q-grip:active { cursor:grabbing; }
+.qc-move { display:flex; flex-direction:column; gap:3px; }
+.qc-move button { padding:0 7px; min-height:24px; line-height:1; background:transparent; }
+.qc.pending { outline:1px dashed var(--accent); outline-offset:2px; }
+.qc.pending .qc-pend { display:block; }
+.lane-busy { margin-left:auto; color:var(--accent); font-size:11.5px; font-weight:400; }
+.qc-pend { display:none; color:var(--accent); font-size:12px; grid-column:2 / -1; }
+.qc.q-placeholder { opacity:.35; border-style:dashed; }
+.qc-ghost { position:fixed; z-index:90; pointer-events:none; margin:0; list-style:none;
+            box-shadow:var(--elev-raised), 0 0 0 1px var(--accent), 0 14px 30px -10px rgba(var(--glow-rgb), .55);
+            transform:rotate(-.6deg); background:var(--raised); }
+.qb-legend { color:var(--dim); font-size:12.5px; max-width:80ch; }
+
+/* ---------------------------------------------------------------- inbox */
+.ib-wrap { display:grid; grid-template-columns:minmax(0, 1fr) minmax(280px, 380px); gap:22px; align-items:start; }
+.ib-list { list-style:none; margin:12px 0 0; padding:0; display:flex; flex-direction:column; gap:10px; }
+.ib-item { display:grid; grid-template-columns:4px minmax(0, 1fr); gap:0 12px; background:var(--panel);
+           border:1px solid var(--line); border-radius:var(--r-plate); box-shadow:var(--elev-plate); padding:10px 14px 10px 0; overflow:hidden; }
+.ib-item::before { content:""; border-radius:0 3px 3px 0; background:var(--info); }
+.ib-item.u0::before { background:var(--bad); }
+.ib-item.u1::before { background:var(--accent); }
+.ib-item.u2::before { background:var(--warn); }
+.ib-item.quiet { box-shadow:none; background:transparent; }
+.ib-top { display:flex; align-items:baseline; gap:4px 10px; flex-wrap:wrap; }
+.ib-title { font:600 15px/1.3 var(--num-font); letter-spacing:.01em; overflow-wrap:anywhere; }
+.ib-where { color:var(--dim); font-size:12.5px; }
+.ib-age { margin-left:auto; color:var(--dim); font-size:12px; white-space:nowrap; }
+.ib-body { margin:4px 0 0; white-space:pre-wrap; overflow-wrap:anywhere; max-height:9.5em; overflow:auto; }
+.ib-note { color:var(--dim); font-size:12.5px; margin-top:4px; }
+.ib-acts { display:flex; flex-wrap:wrap; gap:6px 8px; margin-top:9px; }
+.ib-hint { display:inline-flex; align-items:center; gap:8px; color:var(--accent); font-size:12.5px; }
+.ib-hint[hidden] { display:none; }
+.ib-item:focus-visible, .ib-list:focus-visible { outline:2px solid var(--focus); outline-offset:2px; }
+.ib-fold { display:inline-flex; gap:4px; margin-left:6px; vertical-align:middle; }
+.ib-fold button { padding:1px 8px; }
+.ib-acts button, .ib-acts a.btnlink { min-height:32px; padding:4px 12px; }
+.ib-empty { margin-top:14px; padding:28px 22px; border:1px dashed var(--line-2); border-radius:var(--r-hero); max-width:640px; }
+.ib-empty h2 { font-size:var(--fs-20); margin-bottom:6px; }
+.ib-empty p { color:var(--dim); margin:0 0 12px; }
+.ib-side { background:var(--panel); border:1px solid var(--line); border-radius:var(--r-plate); padding:12px 14px; position:sticky; top:10px; }
+.ib-side .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:8px 0; }
+#inbox-hist { max-height:70vh; overflow:auto; }
+
+/* ---------------------------------------------------------------- phone */
+#bottomNav { display:none; }
+dialog.sheet { width:min(520px, 100vw); margin:auto auto 0; border-radius:var(--r-hero) var(--r-hero) 0 0; max-height:86vh; }
+.sheet-list { list-style:none; margin:0; padding:6px 0; }
+.sheet-list li > button, .sheet-list li > a { display:flex; align-items:center; gap:10px; width:100%; min-height:48px; padding:6px 16px;
+             background:none; border:0; border-bottom:1px solid var(--line); border-radius:0; text-align:left; color:var(--fg); text-decoration:none; }
+.sheet-list li > button:hover, .sheet-list li > a:hover { background:var(--panel-2); }
+.sheet-list .sheet-sub { margin-left:auto; color:var(--dim); font-size:12px; }
+@media (max-width: 760px) {
+  body { padding-bottom:calc(64px + env(safe-area-inset-bottom, 0px)); }
+  header { padding:6px 8px; gap:6px; }
+  header .views, header .grp-tools, #conn, header label[for="follow"], #follow-wrap { display:none !important; }
+  #conn-mini { display:inline-flex; }
+  #task-state { display:none; }                  /* the task list already names the state */
+  header .grp select { max-width:42vw; }
+  #bottomNav { display:grid; grid-template-columns:repeat(4, 1fr); position:fixed; z-index:45; left:0; right:0; bottom:0;
+               padding:4px 4px calc(4px + env(safe-area-inset-bottom, 0px)); background:var(--raised);
+               border-top:1px solid var(--line-2); box-shadow:0 -10px 24px -16px rgba(var(--shade), .9); }
+  #bottomNav button { position:relative; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px;
+               min-height:52px; background:none; border:0; border-radius:10px; color:var(--dim); font:600 12px/1.1 var(--num-font); letter-spacing:.02em; }
+  #bottomNav button svg { width:22px; height:22px; }
+  #bottomNav button[aria-current="page"] { color:var(--accent); background:var(--panel-2); }
+  #bottomNav .count { position:absolute; top:3px; left:calc(50% + 6px); margin:0; }
+  button:not(.pill), select, a.btnlink, .views .vtab { min-height:44px; }
+  input[type=text], input[type=search], input[type=number], input[type=time], input[type=password] { min-height:44px; }
+  .sec-head { min-height:44px; } .card-head { min-height:40px; }
+  .sec-head .tools button[data-float], .sec-head .tools button[data-pop] { display:none; }
+  #narrowTabs button { min-height:44px; }
+  #toasts { bottom:calc(72px + env(safe-area-inset-bottom, 0px)); }
+  .view-in { padding:12px 10px 24px; }
+  .view h1 { font-size:var(--fs-20); }
+  .qb-board { grid-auto-flow:row; grid-auto-columns:auto; grid-template-columns:minmax(0, 1fr); overflow-x:visible; }
+  .q-grip { width:44px; min-height:44px; }
+  .qc-move button { min-height:44px; min-width:44px; }
+  .ib-wrap { grid-template-columns:minmax(0, 1fr); }
+  .ib-side { position:static; }
+  .ib-acts button, .ib-acts a.btnlink { min-height:44px; flex:1 1 auto; }
+  .livebar { padding:6px 8px; }
+  .lb-files[open] ul { left:8px; right:8px; }
+}
 </style>
 <link rel="stylesheet" href="/ui/kit.css?v=126">
 </head>
@@ -432,6 +606,12 @@ body.noanim * { animation:none !important; transition:none !important; }
 
 <header>
   <a class="brand" href="/ui" title="Back to the Foundry dashboard (metrics, backends, routing)">Control center</a>
+  <nav class="views" id="views" aria-label="Views">
+    <button type="button" class="vtab" data-view="live" title="The running session, live: messages, tool calls, thinking, files and cost">Live</button>
+    <button type="button" class="vtab" data-view="queue" title="Each lane's sprints in the order the coordinator starts them; drag to reorder">Queue</button>
+    <button type="button" class="vtab" id="bell" data-view="inbox" title="Everything that needs you: questions, approvals, decisions, alerts">Inbox<span class="count" id="bell-count" hidden>0</span></button>
+  </nav>
+  <span id="conn-mini" aria-hidden="true"></span>
   <div class="grp">
     <label class="sr" for="sel-project">Project</label><select id="sel-project" title="Project"></select>
     <label class="sr" for="sel-task">Task</label><select id="sel-task" title="Task"></select>
@@ -448,13 +628,12 @@ body.noanim * { animation:none !important; transition:none !important; }
     </details>
     <span id="task-state"></span>
   </div>
-  <div class="grp">
+  <div class="grp" id="follow-wrap">
     <label title="Follow the coordinator: the main pane switches to the task's current implementation, repair or closeout session when it changes (unless you pinned a session)"><input type="checkbox" id="follow"> Follow coordinator</label>
   </div>
   <span class="spacer"></span>
   <div id="conn" aria-live="polite"></div>
-  <div class="grp">
-    <button id="bell" title="Action required (inbox)" aria-label="Action required inbox">🔔 <span class="count" id="bell-count" hidden>0</span></button>
+  <div class="grp grp-tools">
     <button id="sound-btn" title="Sound alerts"></button>
     <span id="pause-ctl" aria-live="polite"></span>
     <select id="layout-preset" title="Layout preset" class="hide-narrow">
@@ -473,19 +652,47 @@ body.noanim * { animation:none !important; transition:none !important; }
 </header>
 <div id="banner" role="status"></div>
 <section id="sprint" aria-label="Sprint progress"></section>
+<div id="narrowTabs" role="group" aria-label="Live view part"></div>
 <div id="workspace"></div>
-<div id="narrowTabs" role="tablist"></div>
 <section id="composer" aria-label="Composer"></section>
 
-<aside id="inbox" class="drawer" aria-label="Action required inbox">
-  <div class="dhead"><b>Action required</b>
-    <select id="inbox-filter"><option value="open">open</option><option value="new">new</option>
-      <option value="acknowledged">acknowledged</option><option value="answered">answered</option>
-      <option value="resolved">resolved</option><option value="dismissed">dismissed</option><option value="expired">expired</option><option value="">all</option></select>
-    <button id="inbox-dismiss-info" title="Dismiss every open info alert (completions, queue empty...). They stay stored under the dismissed filter.">Dismiss all info</button>
-    <span class="spacer"></span><button id="inbox-close" aria-label="Close inbox">✕</button></div>
-  <div class="dbody" id="inbox-body"></div>
-</aside>
+<section id="queueView" class="view" aria-labelledby="queue-h" tabindex="-1">
+  <div class="view-in">
+    <div class="view-head"><h1 id="queue-h">Queue</h1><span class="sub" id="qb-sum"></span></div>
+    <p class="view-lede">Each lane runs its sprints in this order. Drag a waiting sprint by its handle, or use its arrows, to change the order. Sprints that have started stay where they are.</p>
+    <div class="qb-tools" id="qb-tools"></div>
+    <div id="qb-body"></div>
+    <div class="sr" id="q-live" aria-live="polite"></div>
+  </div>
+</section>
+
+<section id="inbox" class="view" aria-labelledby="inbox-h" tabindex="-1">
+  <div class="view-in ib-wrap">
+    <section aria-labelledby="inbox-h">
+      <div class="view-head"><h1 id="inbox-h">Needs you</h1><span class="sub" id="ib-sum"></span>
+        <span class="ib-hint" id="ib-hint" role="status" hidden>Updated while you were in the list. <button type="button" id="ib-apply">Show the update</button></span></div>
+      <div id="inbox-body"></div>
+    </section>
+    <aside class="ib-side" aria-labelledby="ib-hist-h">
+      <h2 id="ib-hist-h">Alert history</h2>
+      <div class="row"><label for="inbox-filter">Show</label>
+        <select id="inbox-filter"><option value="open">open</option><option value="new">new</option>
+          <option value="acknowledged">acknowledged</option><option value="answered">answered</option>
+          <option value="resolved" selected>resolved</option><option value="dismissed">dismissed</option><option value="expired">expired</option><option value="">all</option></select>
+        <button id="inbox-dismiss-info" title="Dismiss every open info alert (completions, queue empty...). They stay stored under the dismissed filter.">Dismiss all info</button></div>
+      <div id="inbox-hist"></div>
+    </aside>
+  </div>
+</section>
+
+<nav id="bottomNav" aria-label="Views">
+  <button type="button" data-view="inbox"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 13l3-8h12l3 8v6H3z"/><path d="M3 13h5l1.5 2.5h5L16 13h5"/></svg>Inbox<span class="count" id="bn-count" hidden>0</span></button>
+  <button type="button" data-view="live"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 12h4l2.5-6 5 12 2.5-6h4"/></svg>Live</button>
+  <button type="button" data-view="queue"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 5v14M12 5v14M19 5v14"/><path d="M3.5 8h3M10.5 11h3M17.5 7h3"/></svg>Queue</button>
+  <button type="button" data-view="more" aria-haspopup="dialog"><svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>More</button>
+</nav>
+<dialog id="more-sheet" class="sheet" aria-labelledby="more-h"><div class="dlg-head"><b id="more-h">More</b><span class="spacer"></span>
+  <button type="button" id="more-close">Close</button></div><ul class="sheet-list" id="more-list"></ul></dialog>
 
 <dialog id="settings"><div class="dlg-head"><b>Settings</b><span class="spacer"></span>
   <button id="set-reset">Reset display defaults</button><button id="set-close">Close</button></div>
@@ -600,6 +807,9 @@ const DEFAULT_PREFS = {
                      overview: {inspectorW: 420, inspectorPos: "side", graphH: 300, helperW: 420, helpers: 1, graphPos: "bottom", graphW: 640, floats: {}}}},
   fontScale: {main: 1, helper: 1}, composerCollapsed: false,
   showSprint: true, sprintCompact: false,
+  // v0.181.302: the view the page opens on (live, queue or inbox)
+  view: "live",
+  ibHidden: [],           // v0.181.302: refused actions cleared with "Got it" ({id, ts}, kept 6 h)
 };
 function deepMerge(base, over) {
   if (Array.isArray(base)) return Array.isArray(over) ? over.slice() : base.slice();
@@ -803,6 +1013,10 @@ const S = {
   conn: {stream: "connecting", lastEvent: 0, attempt: 0}, unseen: 0, idem: {}, lastAction: null,
   composerMode: "instruction", selectedRequest: "", narrow: "transcript", graph: null,
   projectStatus: {},      // pid -> project pause status the coordinator reports
+  view: "live",           // v0.181.302: live | queue | inbox
+  qb: {project: "", rows: null, raw: null, tracks: null, loading: false, err: "", at: 0, pending: new Map(), laneErr: {}},
+  ibHidden: new Set(),    // failed actions the operator cleared from the inbox (from P.ibHidden at boot)
+  ibFetch: {lastTry: 0, fails: 0, loading: false},   // /inbox reads: last try and failures in a row (M1)
 };
 function taskKey(p, t) { return `${p}/${t}`; }
 function curTask() { return S.tasks.get(taskKey(S.project, S.task)); }
@@ -901,6 +1115,8 @@ function renderConn() {
   if (!coord.length) parts.push(`<span class="pill" title="No coordinator has heart-beated with --control: operator actions will wait as 'accepted' until one does">control: off</span>`);
   if (S.unseen) parts.push(`<button class="pill info" id="unseen" title="New activity you haven't looked at">${S.unseen} new</button>`);
   $("#conn").innerHTML = parts.join(" ");
+  // a phone shows only the stream state; the rest is one tap away under More
+  const mini = $("#conn-mini"); if (mini) mini.innerHTML = parts[0];
   renderPauseCtl();
   const u = $("#unseen"); if (u) u.onclick = () => { S.unseen = 0; goLive(paneById("main")); renderConn(); };
 }
@@ -961,11 +1177,14 @@ function onBatch(b) {
     }
   }
   if (pauseChanged || actionsChanged) renderPauseCtl();
-  if (pauseChanged && $("#inbox").classList.contains("open")) renderInbox();
   if (tasksChanged) { renderTaskSelect(); applyFollow(); }
   for (const sid of touched) if (!sid.startsWith("*")) for (const p of S.panes) if (p.sid === sid) renderPane(p, true);
   if (touched.has("*sessions")) for (const p of S.panes) renderPaneHead(p);
-  if (alertsChanged) { renderBell(); if ($("#inbox").classList.contains("open")) renderInbox(); }
+  // v0.181.302: the inbox badge also counts approvals, decisions and stopped sprints, so
+  // task and action changes redraw it too; the open view redraws from what is in memory
+  if (alertsChanged || tasksChanged || actionsChanged || pauseChanged) { renderBell(); ibRequest("list"); }
+  if (alertsChanged && S.view === "inbox") inboxHistorySoon();
+  if (S.view === "queue" && (tasksChanged || touched.has("*sessions"))) queueSoon();
   // the request being answered went away (answered, cancelled, replaced): redraw even mid-edit
   const gone = S.composerMode === "answer" && S.selectedRequest && !S.pending.has(S.selectedRequest);
   if (gone) { S.selectedRequest = ""; renderComposer(true); }
@@ -1012,7 +1231,7 @@ function newPane(id, kind) {
 async function openInPane(pane, sid, opts = {}) {
   pane.sid = sid;
   pane.pinned = !opts.follow && !!opts.pin;
-  pane.atBottom = !opts.part; pane.newCount = 0; pane.highlight = opts.part || "";
+  pane.atBottom = !opts.part; pane.newCount = 0; pane.highlight = opts.part || ""; pane.partCount = undefined;
   if (pane.el) pane.el.querySelector(".transcript").innerHTML = '<p class="dim">Loading…</p>';
   renderPaneHead(pane);
   await loadSession(sid, opts.part ? opts.partTs : 0);
@@ -1109,6 +1328,7 @@ function renderPaneHead(pane) {
     note.innerHTML = `Viewing a session that is not the task's current one (current: <code>${esc(short(tdata(t).session_id, 16))}</code>). Instructions and commands still target the task through the coordinator.`;
     note.classList.add("show");
   } else note.classList.remove("show");
+  renderLivebar(pane);                             // the elapsed time ticks with the 5 s redraw
 }
 function paneAction(pane, a) {
   if (a === "live") goLive(pane);
@@ -1237,10 +1457,14 @@ function renderPane(pane, incremental) {
   if (!pane.el || !pane.sid) return;
   const t = pane.el.querySelector(".transcript");
   const wasBottom = t.scrollHeight - t.scrollTop - t.clientHeight < 40;
+  const top0 = t.scrollTop;
+  // v0.181.302: count new parts, not batches; a streaming part that only grew is not "new"
+  const cnt = (S.parts.get(pane.sid) || new Map()).size;
   if (incremental && !wasBottom) {
-    pane.newCount += 1;
-    if (pane.id === "main") { S.unseen += 1; renderConn(); }
+    const fresh = Math.max(0, cnt - (pane.partCount ?? cnt));
+    if (fresh) { pane.newCount += fresh; if (pane.id === "main") { S.unseen += fresh; renderConn(); } }
   }
+  pane.partCount = cnt;
   const det = S.details.get(pane.sid) || {};
   if (det.missing && !(S.parts.get(pane.sid) || new Map()).size) {
     t.innerHTML = `<p class="dim">Foundry has no record of session <code>${esc(pane.sid)}</code>. It may predate capture or be outside the retention window.</p>`; return;
@@ -1262,9 +1486,11 @@ function renderPane(pane, incremental) {
     pane.highlight = ""; pane.atBottom = false;
   } else if ((wasBottom || pane.atBottom) && P.followScroll && !(incremental && !wasBottom)) {
     t.scrollTop = t.scrollHeight; pane.newCount = 0; pane.atBottom = true;
-  }
+  } else if (incremental) t.scrollTop = top0;        // a reader who scrolled up stays put
   btn.classList.toggle("show", pane.newCount > 0 || !pane.atBottom);
-  btn.innerHTML = pane.newCount ? `Resume live ↓ <b>${pane.newCount}</b> new` : "Jump to latest ↓";
+  btn.innerHTML = pane.newCount ? `<b>${pane.newCount}</b> new ↓` : "Jump to latest ↓";
+  btn.setAttribute("aria-label", pane.newCount ? `Jump to the latest activity: ${pane.newCount} new` : "Jump to the latest activity");
+  renderLivebar(pane);
 }
 function renderMessage(pane, g) {
   const m = g.m || {};
@@ -1312,7 +1538,7 @@ function renderPart(pane, p, msgData) {
       const open = cardOpen(pane, id, P.thinkingDefault === "expanded");
       const label = d.provider_label || msgData.model_id || "provider";
       const running = tm.start && !tm.end;
-      return `<div class="card think ${open ? "open" : ""}" data-part="${esc(id)}" data-card="${esc(id)}">
+      return `<div class="card think ${open ? "open" : ""}${running ? " heat-glow" : ""}" data-part="${esc(id)}" data-card="${esc(id)}"${running ? ` style="--heat:.5;--t0:${T0()}"` : ""}>
         <div class="card-head" role="button" tabindex="0" aria-expanded="${open}"><span class="chev">▸</span> Thinking <span class="dim">· ${esc(label)}</span>
           ${dur !== null ? `<span class="ts" title="Reported start/end of this reasoning part">${esc(fmtDur(dur))}</span>` : running ? `<span class="pill think">streaming</span>` : ""}
           ${!open && p.text ? `<span class="dim" style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis;flex:1;min-width:0">${esc(p.text.slice(0, 140))}</span>` : ""}${tsH}</div>
@@ -1334,7 +1560,9 @@ function renderPart(pane, p, msgData) {
       }
       if (t.error) out.push(`<div class="sub">Error</div><pre class="code" style="color:var(--bad)">${esc(t.error)}</pre>`);
       if (t.child_session) out.push(`<div><button data-open="${esc(t.child_session)}">Open helper session</button> <button data-pop="${esc(t.child_session)}">⧉</button></div>`);
-      return `<div class="card tool st-${esc(st)} ${open ? "open" : ""}" data-part="${esc(id)}" data-card="${esc(id)}">
+      // v0.181.302: the tool running right now carries the heat
+      const hot = st === "running" && !tm.end;
+      return `<div class="card tool st-${esc(st)} ${open ? "open" : ""}${hot ? " heat-glow" : ""}" data-part="${esc(id)}" data-card="${esc(id)}"${hot ? ` style="--heat:.8;--t0:${T0()}"` : ""}>
         <div class="card-head" role="button" tabindex="0" aria-expanded="${open}"><span class="chev">▸</span><span class="tool-name">${esc(t.name || "tool")}</span>
           <span class="tool-title">${esc(t.title || "")}</span><span class="pill ${pill}">${esc(st)}</span>
           ${dur !== null ? `<span class="ts" title="Tool start → end as Kilo reported it">${esc(fmtDur(dur))}</span>` : tm.start && !tm.end ? `<span class="ts">${esc(fmtDur(nowS() - tm.start))} so far</span>` : ""}
@@ -1551,20 +1779,6 @@ function decDeadline(d) {
 function decRecommended(d) {
   if (d.recommended === undefined || d.recommended === null || d.recommended === "") return "";
   try { const v = JSON.parse(d.recommended); return typeof v === "string" ? v : JSON.stringify(v); } catch (e) { return String(d.recommended); }
-}
-function decisionsInboxHtml(tasks) {
-  // "Your decisions" (A3): every open decision with its recommended default,
-  // the time until it applies, and — for Lead escalations — why it reached you
-  const list = openDecisions(tasks);
-  const inbox = S.inboxData || null;
-  const lead = inbox ? `<div class="dim" title="Decisions the Lead manager answered itself under its delegated authority, across projects">Resolved by the Lead this week: <b>${Number(inbox.resolved_by_lead_7d) || 0}</b></div>` : "";
-  if (!list.length) return lead;
-  return `<h4 style="margin:4px 0">Your decisions (${list.length})</h4>` + lead + list.map(({t, d}) => `<div class="alert sev-high"><div class="atitle">${esc(d.kind || "decision")} · ${esc(t.project_id)}/${esc(t.task_id)}${d.deadline_ts ? ` · <span class="dim">${esc(decDeadline(d))}</span>` : ""}</div>
-    <div style="white-space:pre-wrap">${esc(String(d.question || "").slice(0, 600))}</div>
-    ${d.escalation_reason ? `<div class="dim">why you: <b>${esc(d.escalation_reason)}</b> · the dossier is in the task's Lead recovery section</div>` : ""}
-    ${decRecommended(d) ? `<div class="dim">recommended default: <b>${esc(decRecommended(d))}</b></div>` : ""}
-    ${(d.blocks || []).length ? `<div class="dim">blocks ${esc(d.blocks.join(", "))}</div>` : ""}
-    <div class="row">${d.answer_action ? `<span class="dim">answer ${esc(d.answer_action.status)}</span>` : `<button class="primary" data-decide-task="${esc(t.project_id)}/${esc(t.task_id)}" data-decide-id="${esc(d.decision_id)}">Answer</button>`}<button data-task="${esc(t.project_id)}/${esc(t.task_id)}">Open task</button></div></div>`).join("");
 }
 function compatPill(src) {
   const c = ((src || {}).detail || {}).compat;
@@ -2904,67 +3118,1026 @@ $("#pause-form").addEventListener("submit", async ev => {
   const a = await submitAction(body, `${kind}:${pid}`);
   if (a) { d.close(); renderPauseCtl(); }
 });
-function renderBell() {
-  const {open, fresh, pend, badge} = bellCount([...S.alerts.values()], [...S.pending.values()]);
-  const c = $("#bell-count"); c.hidden = !badge; c.textContent = badge;
-  $("#bell").classList.toggle("critical", fresh.some(a => a.severity === "critical"));
-  $("#bell").title = `Action required: ${fresh.length} new, ${open.length - fresh.length} acknowledged, ${pend.length} pending request(s)`;
-  document.title = (fresh.length ? `(${fresh.length}) ` : "") + "Control center · Foundry";
+/*inbox-start*/
+/* ======================================================================== action inbox (v0.181.302) */
+// One list of everything that needs the owner: open questions and permission requests,
+// human checkpoints, open decisions, alerts, sprints stopped on a person, and the
+// operator's own actions that were refused or failed. Most urgent first, then newest.
+// An alert about a request, a checkpoint, a decision or a stopped sprint folds into that
+// row (its acknowledge and dismiss buttons kept), so nothing is listed twice. A paused
+// project is information, never counted. Pure: the page passes what it holds in memory.
+const IB_SEV = {critical: 0, high: 1, warning: 2, info: 3};
+const IB_FOLD = ["question", "permission", "approval", "lead_needs_victor", "decision", "blocker", "failure"];
+const IB_FAILED = ["rejected", "failed", "expired"];
+const IB_RECENT_S = 6 * 3600;
+function inboxItems(src) {
+  src = src || {};
+  const now = src.now || 0;
+  const items = [], byReq = new Map(), byTask = new Map();
+  const key = (p, t) => `${p || ""}/${t || ""}`;
+  const add = (it, foldable) => {
+    items.push(it);
+    if (it.request_id && !byReq.has(it.request_id)) byReq.set(it.request_id, it);
+    if (foldable && it.task_id) { const k = key(it.project_id, it.task_id); if (!byTask.has(k)) byTask.set(k, it); }
+    return it;
+  };
+  for (const p of src.pending || []) {
+    if (!p || (p.status && p.status !== "open")) continue;
+    const d = p.data || {};
+    const q = p.kind === "question" ? String(((d.questions || [])[0] || {}).question || "")
+      : `${d.permission || ""} ${(d.patterns || []).join(", ")}`.trim();
+    add({id: "req:" + p.request_id, kind: p.kind === "question" ? "question" : "permission", urgency: 0,
+         ts: p.created_ts || 0, title: p.kind === "question" ? "The coding session asks you" : "Permission request",
+         body: q, project_id: p.project_id, task_id: p.task_id, session_id: p.session_id,
+         request_id: p.request_id, needsYou: true}, true);
+  }
+  const tasks = [...(src.tasks || [])];
+  for (const t of tasks) {
+    const ap = (t.data || {}).approval;
+    if (!ap || !Array.isArray(ap.kinds) || !ap.kinds.length) continue;
+    add({id: "ap:" + key(t.project_id, t.task_id), kind: "approval", urgency: 1,
+         ts: ap.ts || ap.opened_ts || t.received_ts || 0, title: `Approve ${ap.kinds.join(", ")}`,
+         body: String((t.data || {}).approval_error || ""), approval: ap, project_id: t.project_id,
+         task_id: t.task_id, task_state: t.state, needsYou: true}, true);
+  }
+  for (const d of src.decisions || []) {
+    if (!d || !d.decision_id) continue;
+    const soon = d.deadline_ts && d.deadline_ts - now < 3600;
+    add({id: "dec:" + d.decision_id, kind: "decision", urgency: soon ? 0 : 1, ts: d.opened_ts || 0,
+         title: d.kind === "lead_escalation" ? "The Lead needs your decision" : `Decision: ${String(d.kind || "open question").replace(/_/g, " ")}`,
+         body: String(d.question || ""), decision: d, project_id: d.project_id, task_id: d.task_id,
+         task_state: d.task_state, needsYou: !d.answer_action}, true);
+  }
+  // a sprint stopped on a person and not already listed through a request, checkpoint or decision
+  for (const t of tasks) {
+    if (["COMPLETE", "CANCELLED", "PAUSED"].includes(t.state)) continue;
+    const sit = (t.data || {}).situation;
+    const human = sit && typeof sit === "object" && sit.label ? sit.who === "human" : ["BLOCKED", "FAILED"].includes(t.state);
+    if (!human || byTask.has(key(t.project_id, t.task_id))) continue;
+    add({id: "task:" + key(t.project_id, t.task_id), kind: "stopped", urgency: 1, ts: t.received_ts || 0,
+         title: sit && sit.label ? `${sit.label}` : `Stopped: ${t.state === "FAILED" ? "failed" : "blocked"}`,
+         body: String((t.data || {}).blocker || (sit && sit.detail) || ""), project_id: t.project_id,
+         task_id: t.task_id, task_state: t.state, needsYou: true}, true);
+  }
+  for (const a of src.alerts || []) {
+    if (!a || (a.status !== "new" && a.status !== "acknowledged")) continue;
+    const u = IB_SEV[a.severity] ?? 2;
+    const host = (a.request_id && byReq.get(a.request_id)) || (IB_FOLD.includes(a.kind) && a.task_id && byTask.get(key(a.project_id, a.task_id)));
+    if (host) { (host.alerts = host.alerts || []).push(a); host.urgency = Math.min(host.urgency, u); continue; }
+    add({id: "al:" + a.alert_id, kind: "alert", urgency: u, ts: a.updated_ts || a.created_ts || 0,
+         title: a.title || a.kind || "Alert", body: a.detail || "", alert: a, project_id: a.project_id,
+         task_id: a.task_id, session_id: a.session_id, request_id: a.request_id,
+         needsYou: a.status === "new" && u < 3});
+  }
+  // the operator's own refused or failed actions; a newer action of the same kind on the
+  // same task supersedes an older one (it was retried)
+  const seen = new Set();
+  const acts = [...(src.actions || [])].filter(Boolean)
+    .sort((x, y) => (y.updated_ts || y.created_ts || 0) - (x.updated_ts || x.created_ts || 0));
+  for (const a of acts) {
+    const k = `${a.kind}|${key(a.project_id, a.task_id)}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    if (!IB_FAILED.includes(a.status) || (src.me && a.actor !== src.me)) continue;
+    const ts = a.updated_ts || a.created_ts || 0;
+    if ((src.hidden && src.hidden.has(a.action_id)) || now - ts > IB_RECENT_S) continue;
+    add({id: "act:" + a.action_id, kind: "refused", urgency: 2, ts,
+         title: `${String(a.kind || "action").replace(/_/g, " ")}: ${a.status}`,
+         body: String(a.status_detail || a.summary || ""), action: a, project_id: a.project_id,
+         task_id: a.task_id, needsYou: true});
+  }
+  for (const [pid, st] of Object.entries(src.paused || {})) {
+    if (!st || !st.paused) continue;
+    add({id: "pause:" + pid, kind: "paused", urgency: 3, ts: st.since || 0, title: `Project ${pid} is paused`,
+         body: "", project_id: pid, paused: st, needsYou: false});
+  }
+  return items.sort((a, b) => a.urgency - b.urgency || (b.ts || 0) - (a.ts || 0) || (a.id < b.id ? -1 : 1));
 }
-function openInbox() { $("#inbox").classList.add("open"); renderInbox(); }
-$("#bell").onclick = openInbox;
-$("#inbox-close").onclick = () => $("#inbox").classList.remove("open");
-$("#inbox-filter").onchange = () => renderInbox();
+function inboxBadge(items) { return (items || []).filter(i => i.needsYou).length; }
+// M1: /inbox is read every 20 s while it is wanted; a failed read waits 10 s, then 20,
+// 40 ... up to 5 min before the next try (failed tries count too), and nothing is read
+// while the tab is hidden or a read is already out
+const IB_FETCH_EVERY_S = 20, IB_BACKOFF_CAP_S = 300;
+function inboxRetryAfter(fails) { return fails > 0 ? Math.min(IB_BACKOFF_CAP_S, 10 * 2 ** (fails - 1)) : IB_FETCH_EVERY_S; }
+function inboxFetchDue(st, now, hidden) {
+  st = st || {};
+  if (hidden || st.loading) return false;
+  return now - (st.lastTry || 0) >= inboxRetryAfter(st.fails || 0);
+}
+// M2: the button that had focus, as a key that survives a redraw: the item and the exact
+// action (approve which kind, which option, which alert). Only an exact match gets focus
+// back; otherwise focus goes to the row, never to some other button
+const IB_FOCUS_ATTRS = ["ib", "item", "kind", "opt", "ack", "dismiss"];
+function ibFocusKey(ds) { return ds && ds.ib ? IB_FOCUS_ATTRS.map(k => `${k}=${ds[k] || ""}`).join("|") : ""; }
+function ibPickFocus(datasets, key) { return key ? (datasets || []).findIndex(ds => ibFocusKey(ds) === key) : -1; }
+// L6: an option that is a template ({strategy: ...}) needs words; it is never one tap
+function ibOneTapOption(o) { return !!String(o || "").trim() && !/[{}]/.test(String(o)); }
+// L10: "Got it" on a refused action is kept in the display preferences for as long as
+// the inbox would list it (6 h), so a reload does not bring it back
+function ibHiddenKeep(list, now) { return (list || []).filter(x => x && x.id && now - (x.ts || 0) <= IB_RECENT_S); }
+/*inbox-end*/
+// what the page holds, for inboxItems: decisions come from /inbox (every project, with the
+// Lead's reason) merged with the task views the stream keeps current; one the task view
+// no longer lists as open is gone even before /inbox is read again
+function inboxSources() {
+  const live = new Map(openDecisions(S.tasks).map(({t, d}) => [d.decision_id,
+    {...d, project_id: t.project_id, task_id: t.task_id, task_state: t.state}]));
+  const reported = new Set([...S.tasks.values()].filter(t => ((t.task_view || {}).decisions || {}).open)
+    .map(t => taskKey(t.project_id, t.task_id)));
+  const out = new Map(live);
+  for (const d of (S.inboxData && S.inboxData.decisions) || []) {
+    if (reported.has(taskKey(d.project_id, d.task_id)) && !live.has(d.decision_id)) continue;
+    out.set(d.decision_id, {...(live.get(d.decision_id) || {}), ...d});
+  }
+  return {now: nowS(), pending: [...S.pending.values()], tasks: [...S.tasks.values()], decisions: [...out.values()],
+          alerts: [...S.alerts.values()], actions: [...S.actions.values()], me: (S.me || {}).actor || "",
+          hidden: S.ibHidden, paused: S.projectStatus};
+}
+async function loadInboxData(force) {
+  const st = S.ibFetch;
+  if (document.hidden || st.loading) return;
+  if (!force && !inboxFetchDue(st, nowS(), false)) return;
+  st.loading = true; st.lastTry = nowS();
+  try { S.inboxData = await api("inbox"); st.fails = 0; S.inboxAt = nowS(); }
+  catch (e) { st.fails = (st.fails || 0) + 1; }           // M1: the next try waits longer
+  st.loading = false;
+  renderBell(); ibRequest("list");
+}
+function renderBell() {
+  const {open, fresh, pend} = bellCount([...S.alerts.values()], [...S.pending.values()]);
+  const items = inboxItems(inboxSources());
+  S.ibItems = items;
+  const n = inboxBadge(items);
+  for (const id of ["#bell-count", "#bn-count"]) { const c = $(id); if (c) { c.hidden = !n; c.textContent = n; } }
+  const urgent = items.some(i => i.needsYou && i.urgency === 0);
+  $("#bell").classList.toggle("critical", urgent);
+  const label = n ? `Inbox: ${n} need${n === 1 ? "s" : ""} you` : "Inbox: nothing needs you";
+  $("#bell").setAttribute("aria-label", label);
+  const bn = $('#bottomNav [data-view="inbox"]'); if (bn) bn.setAttribute("aria-label", label);
+  $("#bell").title = `${label}. Alerts: ${fresh.length} new, ${open.length - fresh.length} acknowledged; ${pend.length} open request(s)`;
+  document.title = (n ? `(${n}) ` : "") + "Control center · Foundry";
+}
+function openInbox() { setView("inbox", {focus: true}); }
+// M2/L5: the list (and the alert history) is not redrawn under the operator. While focus
+// or the pointer is inside it, an update waits and a small hint says so; it is drawn when
+// focus and pointer leave, or from the hint's button. Nothing is drawn in a hidden tab.
+/*ibhold-start*/
+const IB_REGIONS = {list: {sel: "#inbox-body", dirty: false, pointer: false, draw: () => renderInbox()},
+                    hist: {sel: "#inbox-hist", dirty: false, pointer: false, draw: () => renderInboxHistory()}};
+function ibHeld(r) { const el = $(r.sel); return r.pointer || !!(el && el.contains(document.activeElement)); }
+function ibHint() { const h = $("#ib-hint"); if (h) h.hidden = !IB_REGIONS.list.dirty; }
+function ibRequest(name) {
+  const r = IB_REGIONS[name];
+  if (S.view !== "inbox") return;
+  if (document.hidden || ibHeld(r)) { r.dirty = true; ibRecheck(); return ibHint(); }
+  r.dirty = false; r.draw(); ibHint();
+}
+// focus and pointer events are the quick way out of a held list; a slow re-check covers a
+// window that lost focus (no focusout then). It stops when nothing waits or the tab hides.
+let ibRecheckT = null;
+function ibRecheck() {
+  clearTimeout(ibRecheckT);
+  ibRecheckT = setTimeout(() => {
+    if (document.hidden) return;                     // visibilitychange picks it up
+    ibFlush();
+    if (Object.values(IB_REGIONS).some(r => r.dirty)) ibRecheck();
+  }, 1500);
+}
+function ibFlush() {
+  if (document.hidden || S.view !== "inbox") return;
+  for (const r of Object.values(IB_REGIONS)) if (r.dirty && !ibHeld(r)) { r.dirty = false; r.draw(); }
+  ibHint();
+}
+/*ibhold-end*/
+for (const r of Object.values(IB_REGIONS)) {
+  const el = $(r.sel);
+  el.addEventListener("pointerenter", () => { r.pointer = true; });
+  el.addEventListener("pointerleave", () => { r.pointer = false; setTimeout(ibFlush, 0); });
+  el.addEventListener("focusout", () => setTimeout(ibFlush, 0));
+}
+$("#ib-apply").onclick = () => { renderInbox(); const f = $("#inbox-body .ib-list") || $("#inbox"); f.focus({preventScroll: true}); };
+let ibHistTimer = null;
+function inboxHistorySoon() { clearTimeout(ibHistTimer); ibHistTimer = setTimeout(() => ibRequest("hist"), 2500); }
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { ibFlush(); loadInboxData(); } });
+$("#inbox-filter").onchange = () => renderInboxHistory();
 $("#inbox-dismiss-info").onclick = async () => {
   try {
     const r = await api("alerts/dismiss-info", {method: "POST", body: {}});
     for (const id of r.alert_ids || []) { const a = S.alerts.get(id); if (a) S.alerts.set(id, {...a, status: "dismissed"}); stopRepeat(id); }
-    toast(`${r.dismissed || 0} info alert(s) dismissed`); renderBell(); renderInbox();
+    toast(`${r.dismissed || 0} info alert(s) dismissed`); renderBell(); renderInbox(); renderInboxHistory();
   } catch (e) { toast(esc(e.message), "bad"); }
 };
-async function renderInbox() {
-  const f = $("#inbox-filter").value;
-  try { S.inboxData = await api("inbox"); } catch (e) { S.inboxData = null; }
-  let list;
-  if (f === "open") list = [...S.alerts.values()].filter(a => a.status === "new" || a.status === "acknowledged");
-  else { try { list = (await api(`alerts?status=${f}&limit=150&log=1`)).alerts; for (const a of list) S.alerts.set(a.alert_id, {...S.alerts.get(a.alert_id), ...a}); } catch (e) { list = []; } }
-  list.sort((a, b) => ({critical: 0, high: 1, warning: 2, info: 3}[a.severity] - {critical: 0, high: 1, warning: 2, info: 3}[b.severity]) || b.updated_ts - a.updated_ts);
-  const pend = [...S.pending.values()].filter(p => p.status === "open");
-  const pHtml = pend.length ? `<h4 style="margin:4px 0">Pending requests (${pend.length})</h4>` + pend.map(p => `<div class="alert sev-critical"><div class="atitle">${p.kind === "question" ? "Question" : "Permission request"} · ${esc(p.task_id || "")}</div>
-      <div class="dim">session <code>${esc(short(p.session_id, 16))}</code> · request <code>${esc(p.request_id)}</code> · waiting ${esc(relAge(nowS() - (p.created_ts || nowS())))}</div>
-      <div style="white-space:pre-wrap">${esc(p.kind === "question" ? ((p.data.questions || [])[0] || {}).question || "" : `${p.data.permission || ""} ${(p.data.patterns || []).join(", ")}`)}</div>
-      <div class="row"><button class="primary" data-answer="${esc(p.request_id)}">${p.kind === "question" ? "Answer" : "Decide"}</button><button data-view="${esc(p.session_id)}">Open session</button></div></div>`).join("") : "";
-  $("#inbox-body").innerHTML = pauseInboxHtml(S.projectStatus) + decisionsInboxHtml(S.tasks) + pHtml + `<h4 style="margin:8px 0 4px">Alerts</h4>` + (list.map(a => `<div class="alert sev-${esc(a.severity)} st-${esc(a.status)}">
-      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><span class="pill ${a.severity === "critical" ? "bad" : a.severity === "high" ? "warn" : "info"}">${esc(a.severity)}</span><span class="atitle">${esc(a.title)}</span>
+/*ibrender-start*/
+const IB_KIND_TEXT = {question: "Question", permission: "Permission", approval: "Checkpoint", decision: "Decision",
+  stopped: "Stopped", alert: "Alert", refused: "Not done", paused: "Paused"};
+function ibWhere(it) {
+  if (!it.project_id) return "";
+  return `<span class="ib-where">${esc(it.project_id)}${it.task_id ? " / <b>" + esc(it.task_id) + "</b>" : ""}</span>`;
+}
+// each button names its item for a screen reader ("Open task" on six rows is not enough)
+function ibTitleId(it) { return "ibt-" + String(it.id || "").replace(/[^\w-]/g, "_"); }
+function ibBtn(it, act, label, cls = "", extra = "") {
+  return `<button type="button" class="${cls}" data-ib="${act}" data-item="${esc(it.id)}" aria-describedby="${ibTitleId(it)}"${extra}>${label}</button>`;
+}
+function ibActions(it) {
+  const b = [], open = it.task_id ? ibBtn(it, "task", "Open task") : "";
+  const sess = it.session_id ? ibBtn(it, "session", "Watch the session") : "";
+  if (it.kind === "question") b.push(ibBtn(it, "answer", "Answer", "primary"), sess);
+  else if (it.kind === "permission") b.push(ibBtn(it, "allow", "Allow once", "primary"), ibBtn(it, "deny", "Reject", "danger"), sess);
+  else if (it.kind === "approval") {
+    for (const k of it.approval.kinds) b.push(ibBtn(it, "approve", `Approve ${esc(k)}`, "primary", ` data-kind="${esc(k)}"`));
+    b.push(ibBtn(it, "changes", "Request changes…", "", ` data-kind="${esc(it.approval.kinds[0])}"`),
+           ibBtn(it, "reject", "Reject…", "danger", ` data-kind="${esc(it.approval.kinds[0])}"`), open);
+  } else if (it.kind === "decision") {
+    const d = it.decision, def = decRecommended(d) || d.recommendation || "";
+    if (!d.answer_action) {
+      // an option that is a template needs the operator's words: only "Other answer…" has it
+      const opts = ((d.options || []).length ? d.options.slice() : def ? [def] : []).filter(ibOneTapOption);
+      if (def && opts.includes(def)) { opts.splice(opts.indexOf(def), 1); opts.unshift(def); }
+      opts.slice(0, 5).forEach((o, i) => b.push(ibBtn(it, "decide", (o === def ? "Accept default: " : "") + esc(o), o === def || (!def && i === 0) ? "primary" : "", ` data-opt="${esc(o)}"`)));
+      b.push(ibBtn(it, "decide-other", "Other answer…"));
+    }
+    b.push(open);
+  } else if (it.kind === "stopped") {
+    b.push(ibBtn(it, "task", "Open task", "primary"));
+    if (["BLOCKED", "FAILED"].includes(it.task_state)) b.push(ibBtn(it, "unblock", "Unblock…"));
+  } else if (it.kind === "alert") {
+    const a = it.alert;
+    if (a.status === "new") b.push(ibBtn(it, "ack", "Acknowledge", "", ` data-ack="${esc(a.alert_id)}" title="Marks it seen. It does not answer, approve or resolve anything."`));
+    if (a.request_id && S.pending.has(a.request_id)) b.push(ibBtn(it, "answer", "Answer", "primary"));
+    b.push(sess, open, ibBtn(it, "dismiss", "Dismiss", "", ` data-dismiss="${esc(a.alert_id)}" title="Hides it from the inbox. It stays stored (history: dismissed); nothing is answered or resolved."`));
+  } else if (it.kind === "refused") b.push(open, ibBtn(it, "hide", "Got it"));
+  else if (it.kind === "paused") b.push(ibBtn(it, "resume", "Resume project…"));
+  return b.filter(Boolean).join("");
+}
+function ibItemHtml(it, now) {
+  const age = it.ts ? `<span class="ib-age" title="${esc(fullTs(it.ts))}">${esc(relAge(now - it.ts))} ago</span>` : "";
+  const notes = [];
+  if (it.kind === "decision") {
+    const d = it.decision, def = decRecommended(d) || d.recommendation || "";
+    if (d.escalation_reason) notes.push(`Why you: <b>${esc(d.escalation_reason)}</b>`);
+    if (def) notes.push(`Recommended: <b>${esc(def)}</b>`);
+    if (d.deadline_ts) notes.push(esc(decDeadline(d)));
+    if (d.answer_action) notes.push(`Answer ${esc(d.answer_action.status)} by ${esc(d.answer_action.by || "?")}: waiting for the coordinator.`);
+    else if ((d.options || []).some(o => !ibOneTapOption(o))) notes.push("An option that needs your own words is under Other answer.");
+  }
+  if (it.kind === "approval") notes.push(`Revision <code>${esc(short(it.approval.revision || "?", 12))}</code>; approving binds to it and to the file hashes.`);
+  if (it.kind === "question" || it.kind === "permission") notes.push(`Waiting ${esc(relAge(now - (it.ts || now)))}. The session is paused until you reply.`);
+  const folded = (it.alerts || []).map(a => `<div class="ib-note">Alert: ${esc(a.title || a.kind)}${a.status === "acknowledged" ? " (acknowledged)" : ""}
+      <span class="ib-fold">${a.status === "new" ? ibBtn(it, "ack", "Acknowledge", "ghost", ` data-ack="${esc(a.alert_id)}"`) : ""}${ibBtn(it, "dismiss", "Dismiss", "ghost", ` data-dismiss="${esc(a.alert_id)}"`)}</span></div>`).join("");
+  const body = it.kind === "paused" ? pauseInboxHtml({[it.project_id]: it.paused}) : it.body ? `<div class="ib-body">${esc(String(it.body).slice(0, 1200))}</div>` : "";
+  return `<li class="ib-item u${it.urgency}${it.needsYou ? "" : " quiet"}" data-ibid="${esc(it.id)}" tabindex="-1" aria-labelledby="${ibTitleId(it)}"><div>
+    <div class="ib-top"><span class="pill ${it.urgency === 0 ? "bad" : it.urgency === 1 ? "warn" : it.urgency === 2 ? "warn" : "info"}">${esc(IB_KIND_TEXT[it.kind] || it.kind)}</span>
+      <span class="ib-title" id="${ibTitleId(it)}">${esc(it.title)}${it.task_id ? `<span class="sr"> on ${esc(it.task_id)}</span>` : ""}</span>${ibWhere(it)}${age}</div>
+    ${body}${notes.length ? `<div class="ib-note">${notes.join(" ")}</div>` : ""}${folded}
+    <div class="ib-acts">${ibActions(it)}</div></div></li>`;
+}
+/*ibrender-end*/
+function renderInbox() {
+  IB_REGIONS.list.dirty = false; ibHint();
+  loadInboxData();                                   // only when due (M1)
+  const items = inboxItems(inboxSources());
+  S.ibItems = items;
+  const n = inboxBadge(items), now = nowS();
+  $("#ib-sum").textContent = n ? `${n} item${n === 1 ? "" : "s"} need${n === 1 ? "s" : ""} you` : "";
+  const running = [...S.tasks.values()].filter(t => ["IMPLEMENTING", "VERIFYING", "REVIEWING", "CLOSING", "CHANGES_REQUIRED", "APPROVED"].includes(t.state)).length;
+  const lead = S.inboxData ? Number(S.inboxData.resolved_by_lead_7d) || 0 : 0;
+  const leadLine = lead ? ` The Lead resolved ${lead} decision${lead === 1 ? "" : "s"} itself this week.` : "";
+  const empty = `<div class="ib-empty"><h2>Nothing needs you.</h2><p>Questions, approvals, decisions and alerts show up here the moment they appear.${running ? ` ${running} sprint${running === 1 ? " is" : "s are"} running on ${running === 1 ? "its" : "their"} own.` : ""}${leadLine}</p>
+    <button type="button" data-ib="goto-queue" data-item="">See the queue</button></div>`;
+  const body = $("#inbox-body"), ae = document.activeElement;
+  const had = body.contains(ae) ? {key: ibFocusKey(ae.dataset), row: (ae.closest("[data-ibid]") || {dataset: {}}).dataset.ibid} : null;
+  body.innerHTML = items.length ? `<ul class="ib-list" tabindex="-1" aria-label="Items, most urgent first">${items.map(it => ibItemHtml(it, now)).join("")}</ul>${!n ? empty : ""}${leadLine && n ? `<p class="ib-note">${esc(leadLine.trim())}</p>` : ""}` : empty;
+  if (had) {
+    // the same button of the same item, else its row, else the list: never another button
+    const btns = $$("button[data-ib]", body), i = ibPickFocus(btns.map(x => x.dataset), had.key);
+    const f = i >= 0 ? btns[i] : (had.row && body.querySelector(`[data-ibid="${CSS.escape(had.row)}"]`)) || body.querySelector(".ib-list") || $("#inbox");
+    f.focus({preventScroll: true});
+  }
+  if (!S.ibHistOnce) { S.ibHistOnce = true; renderInboxHistory(); }
+}
+function ibAlertRow(a) {
+  const hit = {id: "hist:" + a.alert_id, alert: a};
+  return `<div class="alert sev-${esc(a.severity)} st-${esc(a.status)}">
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><span class="pill ${a.severity === "critical" ? "bad" : a.severity === "high" ? "warn" : "info"}">${esc(a.severity)}</span><span class="atitle" id="${ibTitleId(hit)}">${esc(a.title)}</span>
       <span class="spacer"></span><span class="pill">${esc(a.status)}</span></div>
       <div>${esc(a.detail || "")}</div>
       <div class="dim">${esc(a.kind)} · ${esc(tsText(a.created_ts, "datetime"))}${a.ack_by ? ` · acknowledged by ${esc(a.ack_by)}` : ""}${a.resolution ? ` · ${esc(a.resolution)}` : ""}${a.project_id ? ` · ${esc(a.project_id)}/${esc(a.task_id)}` : ""}</div>
-      <div class="row">${a.status === "new" ? `<button data-ack="${esc(a.alert_id)}" title="Marks it seen. It does not answer, approve or resolve anything.">Acknowledge</button>` : ""}
-        ${a.request_id && S.pending.has(a.request_id) ? `<button class="primary" data-answer="${esc(a.request_id)}">Answer</button>` : ""}
-        ${a.session_id ? `<button data-view="${esc(a.session_id)}">Open session</button>` : ""}${a.task_id ? `<button data-task="${esc(a.project_id)}/${esc(a.task_id)}">Open task</button>` : ""}
-        ${a.status === "new" || a.status === "acknowledged" ? `<button data-dismiss="${esc(a.alert_id)}" title="Hides it from the bell and the open list. It stays stored (filter: dismissed); nothing is answered or resolved.">Dismiss</button>` : ""}</div>
+      <div class="row">${a.status === "new" ? ibBtn(hit, "ack", "Acknowledge", "", ` data-ack="${esc(a.alert_id)}"`) : ""}
+        ${a.request_id && S.pending.has(a.request_id) ? ibBtn(hit, "answer", "Answer", "primary") : ""}
+        ${a.session_id ? ibBtn(hit, "session", "Open session") : ""}${a.task_id ? ibBtn(hit, "task", "Open task") : ""}
+        ${a.status === "new" || a.status === "acknowledged" ? ibBtn(hit, "dismiss", "Dismiss", "", ` data-dismiss="${esc(a.alert_id)}"`) : ""}</div>
       ${(a.log || []).length ? `<details><summary class="dim">Delivery & acknowledgement history</summary><ul class="list">${a.log.map(l => `<li class="dim">${esc(tsText(l.ts, "datetime"))} ${esc(l.event)} ${esc(l.actor)} ${esc(l.detail || "")}</li>`).join("")}</ul></details>` : ""}
-    </div>`).join("") || '<p class="dim">Nothing here.</p>') +
-    `<p class="src">Alerts are stored in Foundry and stay here until dismissed or resolved; an alert whose condition is gone (task resumed or complete, old error, read info) resolves itself. Sound and notifications only reach an open page; nothing plays when every control-center tab is closed.</p>`;
-  const body = $("#inbox-body");
-  body.querySelectorAll("[data-ack]").forEach(b => b.onclick = async () => { try { const a = await api(`alerts/${b.dataset.ack}/ack`, {method: "POST", body: {}}); S.alerts.set(a.alert_id, a); stopRepeat(a.alert_id); if (BC) BC.postMessage({type: "ack", id: a.alert_id}); renderBell(); renderInbox(); } catch (e) { toast(esc(e.message), "bad"); } });
-  body.querySelectorAll("[data-dismiss]").forEach(b => b.onclick = async () => { try { const a = await api(`alerts/${b.dataset.dismiss}/dismiss`, {method: "POST", body: {}}); S.alerts.set(a.alert_id, a); stopRepeat(a.alert_id); if (BC) BC.postMessage({type: "ack", id: a.alert_id}); renderBell(); renderInbox(); } catch (e) { toast(esc(e.message), "bad"); } });
-  body.querySelectorAll("[data-answer]").forEach(b => b.onclick = () => { selectRequest(b.dataset.answer); $("#inbox").classList.remove("open"); });
-  body.querySelectorAll("[data-decide-task]").forEach(b => b.onclick = () => {
-    const [p, t] = b.dataset.decideTask.split("/"); selectTask(p, t);
-    P.sidebar.hidden = P.sidebar.hidden.filter(x => x !== "decisions"); P.sidebar.collapsed = P.sidebar.collapsed.filter(x => x !== "decisions"); savePrefs();
-    $("#inbox").classList.remove("open"); renderInspector();
-    const el = document.querySelector(`[data-dec="${CSS.escape(b.dataset.decideId)}"]`); if (el) el.scrollIntoView({block: "nearest"});
-  });
-  body.querySelectorAll("[data-view]").forEach(b => b.onclick = () => { openInPane(paneById("main"), b.dataset.view, {pin: b.dataset.view !== tdata(curTask()).session_id}); $("#inbox").classList.remove("open"); });
-  body.querySelectorAll("[data-task]").forEach(b => b.onclick = () => { const [p, t] = b.dataset.task.split("/"); selectTask(p, t); $("#inbox").classList.remove("open"); });
+    </div>`;
 }
+async function renderInboxHistory() {
+  const f = $("#inbox-filter").value;
+  let list;
+  if (f === "open") list = [...S.alerts.values()].filter(a => a.status === "new" || a.status === "acknowledged");
+  else { try { list = (await api(`alerts?status=${f}&limit=150&log=1`)).alerts; for (const a of list) S.alerts.set(a.alert_id, {...S.alerts.get(a.alert_id), ...a}); } catch (e) { list = []; } }
+  list.sort((a, b) => ((IB_SEV[a.severity] ?? 2) - (IB_SEV[b.severity] ?? 2)) || b.updated_ts - a.updated_ts);
+  S.ibHist = new Map(list.map(a => [a.alert_id, a]));
+  $("#inbox-hist").innerHTML = (list.map(ibAlertRow).join("") || '<p class="dim">Nothing here.</p>') +
+    `<p class="src">Alerts are stored in Foundry and stay until dismissed or resolved; an alert whose condition is gone (task resumed or complete, old error, read info) resolves itself. Sound and notifications only reach an open page.</p>`;
+}
+async function ibAlert(kind, id) {
+  try {
+    const a = kind === "ack" ? await api(`alerts/${encodeURIComponent(id)}/ack`, {method: "POST", body: {}})
+      : await api(`alerts/${encodeURIComponent(id)}/dismiss`, {method: "POST", body: {}});
+    S.alerts.set(a.alert_id, a); stopRepeat(a.alert_id); if (BC) BC.postMessage({type: "ack", id: a.alert_id});
+    renderBell(); renderInbox(); if (S.ibHist && S.ibHist.has(id)) ibRequest("hist");
+    toast(kind === "ack" ? "Acknowledged" : "Dismissed");
+  } catch (e) { toast(esc(e.message), "bad"); }
+}
+function taskStateOf(p, t) { return (S.tasks.get(taskKey(p, t)) || {}).state; }
+async function ibClick(ev) {
+  const b = ev.target.closest("button[data-ib]"); if (!b) return;
+  const act = b.dataset.ib;
+  let it = (S.ibItems || []).find(x => x.id === b.dataset.item) || null;
+  if (!it && String(b.dataset.item || "").startsWith("hist:")) {   // L8: a history row's own navigation
+    const a = (S.ibHist || new Map()).get(b.dataset.item.slice(5));
+    if (a) it = {id: b.dataset.item, kind: "alert", project_id: a.project_id, task_id: a.task_id, session_id: a.session_id, request_id: a.request_id};
+  }
+  if (act === "goto-queue") return setView("queue", {focus: true});
+  if (act === "ack" || act === "dismiss") return ibAlert(act, b.dataset.ack || b.dataset.dismiss);
+  if (!it) { toast("That item is gone; the inbox was redrawn.", "warn"); return renderInbox(); }
+  const p = it.project_id, t = it.task_id;
+  if (act === "task") { selectTask(p, t); return setView("live", {focus: true}); }
+  if (act === "session") { setView("live"); return openInPane(paneById("main"), it.session_id, {pin: it.session_id !== tdata(S.tasks.get(taskKey(p, t))).session_id}); }
+  if (act === "answer") { selectRequest(it.request_id); return setView("live"); }
+  if (act === "allow" || act === "deny") {
+    if (act === "deny" && !confirm(`Reject this permission request for ${t || "the session"}? The session is told no.`)) return;
+    b.disabled = true;
+    // a request without a task id goes to the selected task, as the composer's reply does (L10)
+    const pp = p || S.project, tt = t || S.task;
+    await submitAction({kind: "reply_permission", project_id: pp, task_id: tt, request_id: it.request_id, session_id: it.session_id,
+                        reply: act === "allow" ? "once" : "reject", message: "", expected: {task_state: taskStateOf(pp, tt)}}, `perm:${it.request_id}`);
+    b.disabled = false; return;
+  }
+  if (act === "approve") {
+    const ap = it.approval, k = b.dataset.kind;
+    if (!confirm(`Approve ${k} on ${t} at ${String(ap.revision || "?").slice(0, 12)}? It binds to that revision and these file hashes; if either changes first, the coordinator refuses it.`)) return;
+    b.disabled = true;
+    await submitAction({kind: "approve_review", project_id: p, task_id: t, approval_kind: k, revision: ap.revision,
+                        artifacts: (ap.artifacts || {})[k] || {}, note: "", expected: {task_state: "AWAITING_HUMAN"}}, `decision:${p}/${t}:approve:${k}`);
+    b.disabled = false; return;
+  }
+  if (act === "changes" || act === "reject") {
+    selectTask(p, t);
+    S.decision = {project: p, task: t, kind: b.dataset.kind, mode: act === "changes" ? "request_changes" : "reject", snapshot: JSON.parse(JSON.stringify(it.approval))};
+    setView("live"); setComposerMode("decision"); const ta = $("#dec-text"); if (ta) ta.focus(); return;
+  }
+  if (act === "decide") {
+    const d = it.decision, o = b.dataset.opt;
+    if (!d.question_hash) { toast("This decision has no question hash; open the task and answer it there.", "warn"); return; }
+    if (!confirm(`Answer ${t}'s decision with:\n${o}`)) return;
+    b.disabled = true;
+    const a = await submitAction({kind: "decision_answer", project_id: p, task_id: t, decision_id: d.decision_id,
+                                  option: (d.options || []).includes(o) ? o : "", answer: o, note: "",
+                                  question_hash: d.question_hash, expected: {}}, `decision:${p}/${t}:${d.decision_id}`);
+    b.disabled = false;
+    if (a) loadInboxData(true);
+    return;
+  }
+  if (act === "decide-other") {
+    selectTask(p, t); setView("live");
+    P.sidebar.hidden = P.sidebar.hidden.filter(x => x !== "decisions"); P.sidebar.collapsed = P.sidebar.collapsed.filter(x => x !== "decisions"); savePrefs();
+    S.inspectorHidden = false; if (isNarrow()) S.narrow = "inspector"; layout(); renderInspector();
+    const el = document.querySelector(`[data-dec="${CSS.escape(it.decision.decision_id)}"]`); if (el) { el.scrollIntoView({block: "nearest"}); const f = el.querySelector("textarea, input"); if (f) f.focus(); }
+    return;
+  }
+  if (act === "unblock") { selectTask(p, t); S.cmd = "unblock"; setView("live"); setComposerMode("command"); const ta = $("#cmd-text"); if (ta) ta.focus(); return; }
+  if (act === "hide") {
+    const id = it.action.action_id;
+    S.ibHidden.add(id);
+    P.ibHidden = [...ibHiddenKeep(P.ibHidden, nowS()).filter(x => x.id !== id), {id, ts: nowS()}]; savePrefs();
+    renderBell(); return renderInbox();
+  }
+  if (act === "resume") {
+    const v = projectPauseView(p, S.projectStatus, [...S.actions.values()], S.sources);
+    if (v.disabled) { toast(esc(v.title), "warn"); return; }
+    return openPauseDialog(v);
+  }
+}
+$("#inbox").addEventListener("click", ibClick);
 function selectRequest(rid) {
   const p = S.pending.get(rid); if (!p) return;
   if (p.project_id && (p.project_id !== S.project || (p.task_id && p.task_id !== S.task))) selectTask(p.project_id, p.task_id || S.task);
   S.selectedRequest = rid; setComposerMode("answer");
 }
 
+/* ======================================================================== views (v0.181.302) */
+// Live (the multi-pane session view), Queue (lanes) and Inbox share the header; a phone
+// gets a bottom bar with the same three and More. The choice is a display preference.
+const VIEWS = ["live", "queue", "inbox"];
+function setView(v, opts = {}) {
+  if (POPOUT) v = "live";
+  if (!VIEWS.includes(v)) v = "live";
+  const changed = S.view !== v || document.body.dataset.view !== v;
+  S.view = v;
+  if (P.view !== v) { P.view = v; savePrefs(); }
+  document.body.dataset.view = v;
+  for (const b of $$("#views [data-view], #bottomNav [data-view]")) {
+    if (b.dataset.view === v) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
+  }
+  if (v === "live") { if (changed && S.booted) layout(); }
+  else if (v === "queue") { renderQueueBoard(); if (S.qb.project !== S.project || nowS() - S.qb.at > 5) loadQueueBoard(true); }
+  else if (v === "inbox") renderInbox();
+  if (opts.focus) {
+    const target = v === "queue" ? $("#queueView") : v === "inbox" ? $("#inbox") : (paneById("main") || {}).el;
+    const f = v === "live" && target ? target.querySelector(".transcript") : target;
+    if (f) f.focus({preventScroll: true});
+  }
+  if (S.booted) {
+    const u = new URL(location.href);
+    if (v === "live") u.searchParams.delete("view"); else u.searchParams.set("view", v);
+    history.replaceState(null, "", u);
+  }
+}
+for (const b of $$("#views [data-view], #bottomNav [data-view]")) {
+  b.onclick = () => b.dataset.view === "more" ? openMore() : setView(b.dataset.view, {focus: true});
+}
+function openMore() {
+  const v = projectPauseView(S.project, S.projectStatus, [...S.actions.values()], S.sources);
+  const rows = [
+    ["inspector", "Inspector", "the selected task's sections"],
+    ["graph", "Route graph", ""],
+    ["follow", "Follow the coordinator", P.followCoordinator ? "on" : "off"],
+    ["sound", "Sound alerts", P.sound.enabled ? "on" : "off"],
+    ["pause", `${v.label} project`, v.pill ? v.pill.text : v.disabled ? v.title : "", v.disabled],
+    ["digest", "Daily digest", ""], ["settings", "Settings", ""],
+    ["automation", "Automation", "queue editor, routing, settings"], ["logout", "Sign out", ""]];
+  $("#more-list").innerHTML = rows.map(([k, label, sub, dis]) => k === "automation"
+    ? `<li><a href="/ui/automation#queue">${esc(label)}<span class="sheet-sub">${esc(sub)}</span></a></li>`
+    : `<li><button type="button" data-more="${k}"${dis ? " disabled" : ""}>${esc(label)}${sub ? `<span class="sheet-sub">${esc(sub)}</span>` : ""}</button></li>`).join("");
+  const d = $("#more-sheet");
+  if (!d.open) d.showModal();
+  const first = d.querySelector("[data-more]:not([disabled])"); if (first) first.focus();
+}
+$("#more-close").onclick = () => $("#more-sheet").close();
+$("#more-sheet").addEventListener("click", ev => {
+  const d = $("#more-sheet");
+  if (ev.target === d) { d.close(); return; }
+  const b = ev.target.closest("[data-more]"); if (!b) return;
+  const k = b.dataset.more;
+  if (k === "follow") { P.followCoordinator = !P.followCoordinator; savePrefs(); $("#follow").checked = P.followCoordinator; applyFollow(); return openMore(); }
+  if (k === "sound") { $("#sound-btn").click(); return setTimeout(openMore, 60); }
+  d.close();
+  if (k === "inspector" || k === "graph") {
+    S.narrow = k; if (k === "graph") S.graphHidden = false; else S.inspectorHidden = false;
+    setView("live"); layout();
+  } else if (k === "pause") { const v = projectPauseView(S.project, S.projectStatus, [...S.actions.values()], S.sources); if (!v.disabled) openPauseDialog(v); }
+  else if (k === "digest") $("#btn-digest").click();
+  else if (k === "settings") $("#btn-settings").click();
+  else if (k === "logout") $("#btn-logout").click();
+});
+
+/*qlanes-start*/
+/* ======================================================================== queue lanes (v0.181.302) */
+// The queue as lanes: the main checkout and each track, its sprints in queue order.
+// Position is the coordinator's 1-based order across the whole project (the order tick()
+// starts READY sprints in), so moving a card within its lane is one queue_reorder to the
+// position its new neighbours give. Only a sprint that has not started moves (QUEUED or
+// READY, and on the queue). A started sprint keeps its place: reordering is never done by
+// pausing or holding a started sprint (a paused main sprint keeps the checkout lock).
+const Q_MOVABLE = ["QUEUED", "READY"];
+const Q_DONE = ["COMPLETE", "CANCELLED"];
+const Q_HOT = ["IMPLEMENTING", "VERIFYING", "REVIEWING", "CLOSING", "CHANGES_REQUIRED", "APPROVED"];
+function qCanMove(x) { return !!x && Q_MOVABLE.includes(x.state); }
+function qDraggable(x) { return qCanMove(x) && typeof x.position === "number"; }
+function qOrdered(rows) {
+  return (rows || []).filter(x => x && typeof x.position === "number").slice()
+    .sort((a, b) => a.position - b.position || String(a.task_id).localeCompare(String(b.task_id)));
+}
+function qLanes(rows, tracks) {
+  tracks = (tracks || []).filter(t => t && t.name);
+  const trackOf = {};
+  for (const tr of tracks) for (const sp of tr.sprints || []) if (sp && sp.task_id) trackOf[sp.task_id] = tr.name;
+  const lane = (name, track) => ({name, label: name || "Main checkout", track: track || null, now: [], next: [], done: 0});
+  const lanes = new Map([["", lane("", null)]]);
+  for (const tr of tracks) if (!["merged", "stopped"].includes(tr.state)) lanes.set(tr.name, lane(tr.name, tr));
+  for (const x of rows || []) {
+    if (!x || !x.task_id) continue;
+    const n = x.track || trackOf[x.task_id] || "";
+    if (!lanes.has(n)) lanes.set(n, lane(n, tracks.find(t => t.name === n)));
+    const L = lanes.get(n);
+    if (Q_DONE.includes(x.state)) L.done += 1; else if (qCanMove(x)) L.next.push(x); else L.now.push(x);
+  }
+  const byPos = (a, b) => (a.position == null) - (b.position == null) || (a.position || 0) - (b.position || 0)
+    || String(a.task_id).localeCompare(String(b.task_id));
+  const out = [...lanes.values()];
+  for (const L of out) { L.now.sort(byPos); L.next.sort(byPos); }
+  // the main checkout first, then the tracks by name; a finished track with no work drops out
+  return out.filter(L => L.name === "" || L.now.length || L.next.length || (L.track && !["merged", "stopped"].includes(L.track.state)))
+    .sort((a, b) => (a.name !== "") - (b.name !== "") || a.name.localeCompare(b.name));
+}
+// the 1-based queue position for a card dropped between prevId and nextId (its new lane
+// neighbours). Moving up it goes just before the card it passed, moving down just after,
+// so cards of other lanes keep their places relative to it. The position comes from the
+// neighbour's own reported position with store.move's arithmetic (remove, then insert at
+// position - 1), so a queue row the router does not list cannot shift the result (L4).
+function qDropPosition(rows, tid, prevId, nextId, preferNext) {
+  const byId = new Map((rows || []).map(r => [r.task_id, r]));
+  const num = r => !!r && typeof r.position === "number";
+  const x = byId.get(tid), xp = num(x) ? x.position : Infinity;
+  const before = () => { const n = byId.get(nextId); return nextId && num(n) ? n.position - (xp < n.position ? 1 : 0) : null; };
+  const after = () => { const p = byId.get(prevId); return prevId && num(p) ? p.position + 1 - (xp < p.position ? 1 : 0) : null; };
+  let pos = null;
+  if (preferNext && nextId) pos = before();
+  if (pos === null && prevId) pos = after();
+  if (pos === null && nextId) pos = before();
+  if (pos === null) {                                   // no neighbour: the end of the queue
+    const others = qOrdered(rows).filter(r => r.task_id !== tid);
+    const last = others.length ? others[others.length - 1].position : 0;
+    pos = last + 1 - (xp < last ? 1 : 0);
+  }
+  return Math.max(1, pos);
+}
+// keyboard / arrow buttons: one step within the lane's waiting cards; null at either end
+function qKeyTarget(lane, tid, dir) {
+  const ids = ((lane || {}).next || []).map(x => x.task_id);
+  const i = ids.indexOf(tid), j = i + dir;
+  if (i < 0 || j < 0 || j >= ids.length) return null;
+  const rest = ids.filter(id => id !== tid);
+  return {prevId: rest[j - 1] || "", nextId: rest[j] || "", preferNext: dir < 0};
+}
+// the optimistic order after a move: the coordinator removes the row and inserts it at
+// position - 1, then renumbers 1..N (store.move); rows off the queue are untouched
+function qApplyMove(rows, tid, pos) {
+  const ids = qOrdered(rows).map(x => x.task_id);
+  const i = ids.indexOf(tid);
+  if (i < 0) return (rows || []).map(x => ({...x}));
+  ids.splice(i, 1);
+  ids.splice(Math.max(0, Math.min(ids.length, pos - 1)), 0, tid);
+  const at = new Map(ids.map((id, k) => [id, k + 1]));
+  return rows.map(x => at.has(x.task_id) ? {...x, position: at.get(x.task_id)} : {...x});
+}
+// M3: a move stays "waiting" until a fresh read of the queue shows the card where the
+// coordinator put it (the queue positions reach Foundry with the next task report, a
+// moment after the action says applied), or until a timeout, after which the page shows
+// the coordinator's order as read and says so
+const Q_SETTLE_S = 30, Q_SEND_TIMEOUT_S = 90;
+function qSettle(pending, rawRows, now) {
+  const at = new Map((rawRows || []).map(r => [r.task_id, r.position]));
+  const keep = [], done = [], timedOut = [];
+  for (const pd of pending || []) {
+    if (pd.state === "applied") {
+      if (at.get(pd.tid) === pd.target) done.push(pd);
+      else if (now - (pd.appliedAt || 0) > Q_SETTLE_S) timedOut.push(pd);
+      else keep.push(pd);
+    } else if (now - (pd.sentAt || 0) > Q_SEND_TIMEOUT_S) timedOut.push(pd);
+    else keep.push(pd);
+  }
+  return {keep, done, timedOut};
+}
+// one move at a time per lane: a second one would be computed from an order not yet real
+function qLaneBusy(pending, project, lane) { return (pending || []).some(pd => pd.project === project && pd.lane === lane); }
+// M4: the lane's waiting cards in order, to compare what the operator saw with a fresh
+// read (the order, not the numbers: another lane's move shifts positions harmlessly, and
+// the position sent is worked out from the fresh read anyway)
+function qLaneOrder(rows, tracks, lane) {
+  const L = qLanes(rows, tracks).find(l => l.name === lane);
+  return L ? L.next.map(x => x.task_id) : [];
+}
+function qLaneChanged(seenRows, freshRows, tracks, lane) {
+  return qLaneOrder(seenRows, tracks, lane).join("|") !== qLaneOrder(freshRows, tracks, lane).join("|");
+}
+// L2: the feed and the POST reply can arrive in either order; keep the furthest status
+const Q_ACTION_RANK = {accepted: 1, claimed: 2, queued: 3, delivered: 4, applied: 5, rejected: 5, failed: 5, expired: 5, cancelled: 5};
+function qNewerAction(a, b) {
+  if (!a) return b; if (!b) return a;
+  const ra = Q_ACTION_RANK[a.status] || 0, rb = Q_ACTION_RANK[b.status] || 0;
+  if (ra !== rb) return ra > rb ? a : b;
+  return (a.updated_ts || a.created_ts || 0) >= (b.updated_ts || b.created_ts || 0) ? a : b;
+}
+// L1: what a pointer event means for a drag in progress. Only a real pointerup with the
+// button released drops the card; a move with no button down means the up was lost
+// (window switch, system dialog) and the drag is cancelled, never committed later
+function qDragEventKind(d, e) {
+  if (!d || !e || e.pointerId !== d.id) return "ignore";
+  if (e.type === "pointercancel") return "cancel";
+  if (e.type === "pointermove") return (e.buttons || 0) === 0 ? "cancel" : "move";
+  if (e.type === "pointerup") return ((e.buttons || 0) & 1) === 0 ? "commit" : "ignore";
+  return "ignore";
+}
+/*qlanes-end*/
+let QD = null, queueTimer = null, qSettleTimer = null;
+function queueSoon() { clearTimeout(queueTimer); queueTimer = setTimeout(() => { if (S.view === "queue") loadQueueBoard(); }, 1500); }
+async function qFetch(proj) {
+  const [q, tr] = await Promise.all([api("queue?project=" + encodeURIComponent(proj)),
+                                     api("tracks?project=" + encodeURIComponent(proj)).catch(() => null)]);
+  const st = ((tr || {}).tracks || {})[proj] || null;
+  return {rows: q.tasks || [], tracks: st ? (st.tracks || []) : null};
+}
+function qMergeLive(rows, proj) {
+  return (rows || []).map(x => {
+    const t = S.tasks.get(taskKey(proj, x.task_id));
+    return t ? {...x, state: t.state || x.state, live: t} : x;
+  });
+}
+// the rows as read, with the moves still waiting placed where the operator put them
+function qWithPending(raw, proj, skipKey) {
+  let rows = raw || [];
+  for (const pd of S.qb.pending.values()) if (pd.project === proj && pd.key !== skipKey) rows = qApplyMove(rows, pd.tid, pd.pos);
+  return rows;
+}
+function qRebuild() { if (S.qb.raw) S.qb.rows = qWithPending(S.qb.raw, S.qb.project); }
+async function loadQueueBoard(force) {
+  const proj = S.project;
+  if (!proj) { S.qb.rows = []; S.qb.raw = []; S.qb.project = ""; renderQueueBoard(); return; }
+  if (S.qb.loading && !force) return;
+  S.qb.loading = true;
+  try {
+    const f = await qFetch(proj);
+    if (proj !== S.project) return;
+    Object.assign(S.qb, {raw: f.rows, project: proj, err: "", at: nowS()});
+    if (f.tracks) S.qb.tracks = f.tracks; else if (!S.qb.tracks) S.qb.tracks = [];
+    qSettleAll(f.rows);
+    qRebuild();
+  } catch (e) { S.qb.err = e.message; S.qb.at = nowS(); }
+  finally { S.qb.loading = false; }
+  if (S.view === "queue") renderQueueBoard();
+}
+function qSettleAll(raw) {
+  const mine = [...S.qb.pending.values()].filter(pd => pd.project === S.qb.project);
+  const {done, timedOut} = qSettle(mine, raw, nowS());
+  for (const pd of done) { S.qb.pending.delete(pd.key); qAnnounce(`${pd.tid} is at position ${pd.target}.`); }
+  for (const pd of timedOut) {
+    S.qb.pending.delete(pd.key);
+    S.qb.laneErr[pd.lane] = pd.state === "applied"
+      ? `${pd.tid}: the coordinator applied the move, but the queue did not show it within ${Q_SETTLE_S} s. This is the order as the coordinator reports it now.`
+      : `${pd.tid}: no answer from the coordinator within ${Q_SEND_TIMEOUT_S} s. This is the order as it reports it now.`;
+  }
+  clearTimeout(qSettleTimer);
+  if ([...S.qb.pending.values()].some(pd => pd.state === "applied" || pd.actionId))
+    qSettleTimer = setTimeout(() => { if (!document.hidden) loadQueueBoard(true); }, 2000);
+}
+function qRowsLive() { return qMergeLive(S.qb.rows || [], S.qb.project); }
+function qPendingFor(tid) { for (const p of S.qb.pending.values()) if (p.tid === tid && p.project === S.qb.project) return p; return null; }
+function qHeat(x) {
+  const s = S.sessions.get(tdata(x.live).session_id);
+  if (s && (s.status === "busy" || s.status === "retry")) {
+    const age = nowS() - (s.last_activity_ts || s.status_ts || nowS());
+    return clamp(0.4 + 0.6 * (1 - age / 180), 0.4, 1);
+  }
+  return Q_HOT.includes(x.state) ? 0.3 : 0;
+}
+const T0 = () => ((Date.now() / 1000) % 3.2).toFixed(2);
+function qStatePill(x) { return x.live ? taskStatePill(x.live) : `<span class="pill ${stateCls(x.state)}">${esc(x.state || "?")}</span>`; }
+function qNowCard(x) {
+  const d = tdata(x.live), heat = qHeat(x);
+  const stuck = ["BLOCKED", "FAILED"].includes(x.state), waiting = ["AWAITING_HUMAN", "PAUSED"].includes(x.state);
+  const eff = x.state === "PAUSED" ? (d.resume_state || "PAUSED") : x.state;
+  const doing = STATE_DOING[x.state] || STATE_DOING[eff] || x.state;
+  const block = stuck || waiting ? String(d.blocker || d.pause_reason || "").slice(0, 160) : "";
+  return `<li class="qc now${heat ? " hot heat-glow" : ""}${stuck ? " stuck" : ""}${waiting ? " waiting" : ""}" data-task="${esc(x.task_id)}"${heat ? ` style="--heat:${heat.toFixed(2)};--t0:${T0()}"` : ""}>
+    <div class="qc-top"><button type="button" class="ghost qc-id" data-qopen="${esc(x.task_id)}" title="Open ${esc(x.task_id)} in the live view">${esc(x.task_id)}</button>${qStatePill(x)}</div>
+    <div class="qc-line doing">${esc(doing)}${d.phase ? ` <span class="dim">(${esc(d.phase)}${d.attempt ? ", attempt " + esc(d.attempt) : ""})</span>` : ""}</div>
+    ${block ? `<div class="qc-line">${esc(block)}</div>` : ""}</li>`;
+}
+const Q_PEND_TEXT = {checking: "Checking the queue before sending…", sending: "Moving…",
+                     applied: "Applied. Waiting for the queue to show it here."};
+function qNextCard(x, k, L) {
+  const pend = qPendingFor(x.task_id), drag = qDraggable(x) && !pend && !L.busy;
+  const where = L.name ? `track ${L.name}` : "the main checkout";
+  const deps = (x.deps || []).length ? `waits for ${x.deps.join(", ")}` : "";
+  const note = String(x.note || "").slice(0, 140);
+  const why = !qDraggable(x) ? "Not on the coordinator's queue yet, so it has no position to move." : "";
+  return `<li class="qc next${pend ? " pending" : ""}" data-task="${esc(x.task_id)}">
+    ${drag ? `<button type="button" class="q-grip" data-qgrip="${esc(x.task_id)}" aria-label="Move ${esc(x.task_id)}: ${k + 1} of ${L.next.length} waiting in ${esc(where)}. Drag, or press the up or down arrow key." aria-describedby="q-help"><span aria-hidden="true">⠿</span></button>` : `<span class="q-grip" aria-hidden="true" style="visibility:hidden"></span>`}
+    <div class="qc-main"><div class="qc-top"><span class="qc-pos" title="Position in the project's queue (the order sprints start in)">#${x.position == null ? "?" : esc(x.position)}</span><button type="button" class="ghost qc-id" data-qopen="${esc(x.task_id)}" title="Open ${esc(x.task_id)} in the live view">${esc(x.task_id)}</button>${qStatePill(x)}</div>
+      ${deps ? `<div class="qc-line">${esc(deps)}</div>` : ""}${note ? `<div class="qc-line">${esc(note)}</div>` : ""}${why ? `<div class="qc-line">${esc(why)}</div>` : ""}</div>
+    <div class="qc-move">${drag ? `<button type="button" data-qmove="-1" data-task="${esc(x.task_id)}" aria-label="Move ${esc(x.task_id)} up" ${k === 0 ? "disabled" : ""}>↑</button><button type="button" data-qmove="1" data-task="${esc(x.task_id)}" aria-label="Move ${esc(x.task_id)} down" ${k === L.next.length - 1 ? "disabled" : ""}>↓</button>` : ""}</div>
+    <div class="qc-pend">${pend ? esc(Q_PEND_TEXT[pend.state] || "Moved here. Waiting for the coordinator to apply it.") : ""}</div></li>`;
+}
+function qLaneHtml(L, i) {
+  const hot = L.now.filter(x => qHeat(x) > 0).length;
+  const tr = L.track;
+  const where = tr ? [tr.host ? `<span class="pill info" title="This lane's worktree and sessions run on ${esc(tr.host)}">on ${esc(tr.host)}</span>` : "",
+    tr.slot && tr.slot !== tr.host ? `<span class="pill" title="Its Studio checks use this slot">Studio ${esc(tr.slot)}</span>` : "",
+    tr.state ? `<span class="pill">${esc(tr.state)}</span>` : ""].join("") : "";
+  const err = S.qb.laneErr[L.name];
+  L.busy = qLaneBusy([...S.qb.pending.values()], S.qb.project, L.name);
+  return `<section class="lane" data-lane="${esc(L.name)}" aria-labelledby="lane-h-${i}">
+    <div class="lane-head"><h2 id="lane-h-${i}">${L.name ? "Track " + esc(L.label) : "Main checkout"}</h2>${where}
+      <span class="lane-meta">${L.now.length} started, ${L.next.length} waiting</span>${hot ? `<span class="lane-heat" aria-hidden="true"><i style="width:${Math.round(100 * hot / Math.max(1, L.now.length))}%"></i></span>` : ""}</div>
+    ${err ? `<div class="errbox lane-err" role="alert">${esc(err)} <button type="button" class="ghost" data-qerr="${esc(L.name)}" aria-label="Dismiss this message">✕</button></div>` : ""}
+    <h3 class="lane-sub">Started <span class="num">${L.now.length}</span></h3>
+    ${L.now.length ? `<ol class="lane-list q-now">${L.now.map(qNowCard).join("")}</ol>` : `<p class="lane-empty">Nothing has started in this lane.</p>`}
+    <h3 class="lane-sub">Up next <span class="num">${L.next.length}</span>${L.busy ? `<span class="lane-busy">a move is waiting; this lane can be reordered again once it shows up</span>` : ""}</h3>
+    ${L.next.length ? `<ol class="lane-list q-next" data-lane="${esc(L.name)}">${L.next.map((x, k) => qNextCard(x, k, L)).join("")}</ol>` : `<p class="lane-empty">No sprint waiting.</p>`}
+    ${L.done ? `<div class="lane-foot">${L.done} finished or cancelled</div>` : ""}</section>`;
+}
+function renderQueueBoard() {
+  if (QD) return;                                     // never redraw under a drag
+  const projects = [...new Set([...[...S.tasks.values()].map(t => t.project_id), S.project].filter(Boolean))].sort();
+  const age = S.qb.at ? relAge(nowS() - S.qb.at) : "";
+  $("#qb-tools").innerHTML = `<label for="qb-project">Project</label>
+    <select id="qb-project">${projects.map(p => `<option ${p === S.project ? "selected" : ""}>${esc(p)}</option>`).join("") || "<option value=''>none reported</option>"}</select>
+    <button type="button" id="qb-refresh">Refresh</button><span class="dim" aria-live="off">${S.qb.loading ? "Loading…" : age ? `Read ${esc(age)} ago` : ""}</span>
+    <span class="qb-legend" id="q-help">Order changes go to the coordinator, which checks them and applies them on its next round.</span>`;
+  const body = $("#qb-body");
+  if (S.qb.rows === null || S.qb.project !== S.project) { body.innerHTML = `<p class="dim">${S.qb.err ? "" : "Loading the queue…"}</p>${S.qb.err ? `<div class="errbox" role="alert">${esc(S.qb.err)}</div>` : ""}`; $("#qb-sum").textContent = ""; return; }
+  const lanes = qLanes(qRowsLive(), S.qb.tracks);
+  const started = lanes.reduce((n, L) => n + L.now.length, 0), waiting = lanes.reduce((n, L) => n + L.next.length, 0);
+  $("#qb-sum").textContent = `${started} started, ${waiting} waiting, ${lanes.length} lane${lanes.length === 1 ? "" : "s"}`;
+  const focusTid = document.activeElement && document.activeElement.closest ? (document.activeElement.closest("[data-task]") || {}).dataset : null;
+  const focusSel = focusTid && focusTid.task ? (document.activeElement.dataset.qmove ? `[data-qmove="${document.activeElement.dataset.qmove}"]` : document.activeElement.dataset.qgrip ? "[data-qgrip]" : document.activeElement.dataset.qopen ? ".qc-id" : "") : "";
+  body.innerHTML = (S.qb.err ? `<div class="errbox" role="alert">${esc(S.qb.err)}</div>` : "")
+    + (!S.project ? `<div class="ib-empty"><h2>No project reported yet.</h2><p>The lanes show here once a coordinator reports a project to Foundry.</p></div>`
+      : started + waiting ? `<div class="qb-board">${lanes.map(qLaneHtml).join("")}</div>`
+      : `<div class="ib-empty"><h2>The queue is empty.</h2><p>Approve sprints onto the queue in Automation; they show here in the order they will start.</p><a class="btnlink" href="/ui/automation#queue">Open the queue editor</a></div>`);
+  if (focusSel) {
+    const li = body.querySelector(`li[data-task="${CSS.escape(focusTid.task)}"]`);
+    // a card waiting for the coordinator has no handle: focus stays on the card's name
+    const f = li && (li.querySelector(focusSel + ":not([disabled])") || li.querySelector("[data-qgrip]") || li.querySelector(".qc-id"));
+    if (f) f.focus();
+  }
+}
+function qAnnounce(text) { const r = $("#q-live"); if (r) { r.textContent = ""; setTimeout(() => { r.textContent = text; }, 30); } }
+function qLaneOfTask(tid, rows) { return qLanes(rows || qRowsLive(), S.qb.tracks).find(L => L.next.some(x => x.task_id === tid) || L.now.some(x => x.task_id === tid)) || null; }
+function qKeyMove(tid, dir) {
+  const L = qLaneOfTask(tid);
+  const tg = qKeyTarget(L, tid, dir);
+  if (!tg) { qAnnounce(`${tid} is already ${dir < 0 ? "first" : "last"} in its lane.`); return; }
+  qCommit(tid, tg.prevId, tg.nextId, tg.preferNext);
+}
+const Q_CHANGED = "The queue changed; check the order and move again.";
+async function qCommit(tid, prevId, nextId, preferNext) {
+  const proj = S.qb.project;
+  const seen = qRowsLive();
+  const x = seen.find(r => r.task_id === tid);
+  if (!qDraggable(x)) { toast(esc(`${tid} has started (${x ? x.state : "?"}); a started sprint keeps its place.`), "warn"); return renderQueueBoard(); }
+  if (qPendingFor(tid)) { toast(esc(`${tid} is still waiting for its last move.`), "warn"); return renderQueueBoard(); }
+  const L = qLaneOfTask(tid, seen), lane = L ? L.name : "";
+  if (qLaneBusy([...S.qb.pending.values()], proj, lane)) { toast("A move in this lane is still waiting. Move again once it shows up.", "warn"); return renderQueueBoard(); }
+  const guess = qDropPosition(seen, tid, prevId, nextId, preferNext);
+  if (guess === x.position) return renderQueueBoard();
+  const pd = {key: "q" + uid().slice(0, 8), tid, pos: guess, target: guess, project: proj, lane, state: "checking",
+              actionId: "", sentAt: nowS(), appliedAt: 0};
+  S.qb.pending.set(pd.key, pd);
+  delete S.qb.laneErr[lane];
+  qRebuild(); renderQueueBoard();
+  // M4: read the queue again and send only if this lane still holds what the operator saw;
+  // the position is then worked out from that fresh order
+  let fresh;
+  try { fresh = await qFetch(proj); } catch (e) { return qRollback(pd, `the queue could not be read again before sending (${e.message})`); }
+  if (!S.qb.pending.has(pd.key) || proj !== S.qb.project) return;
+  S.qb.raw = fresh.rows; S.qb.at = nowS(); if (fresh.tracks) S.qb.tracks = fresh.tracks;
+  const now = qMergeLive(qWithPending(fresh.rows, proj, pd.key), proj);
+  const fx = now.find(r => r.task_id === tid);
+  if (qLaneChanged(seen, now, S.qb.tracks, lane) || !qDraggable(fx)) {
+    S.qb.pending.delete(pd.key); qRebuild();
+    S.qb.laneErr[lane] = Q_CHANGED;
+    renderQueueBoard(); qAnnounce(`${tid} was not moved. ${Q_CHANGED}`);
+    return;
+  }
+  const pos = qDropPosition(now, tid, prevId, nextId, preferNext);
+  if (pos === fx.position) { S.qb.pending.delete(pd.key); qRebuild(); return renderQueueBoard(); }
+  Object.assign(pd, {pos, target: pos, state: "sending", sentAt: nowS()});
+  qRebuild(); renderQueueBoard();
+  qAnnounce(`${tid} moved to position ${pos}. Waiting for the coordinator.`);
+  try {
+    const a = await api("actions", {method: "POST", body: {kind: "queue_reorder", project_id: proj, task_id: tid,
+      position: pos, expected: {task_state: fx.state}, idempotency_key: uid()}});
+    if (a.duplicate && a.kind !== "queue_reorder") return qRollback(pd, `another queue change for ${tid} is still waiting (${a.summary || a.kind})`);
+    if (a.duplicate && (a.payload || {}).position !== undefined && (a.payload || {}).position !== pos) return qRollback(pd, `another move of ${tid} is still waiting (${a.summary || ""})`);
+    const cur = qNewerAction(S.actions.get(a.action_id), a);   // L2: the feed may be ahead of this reply
+    S.actions.set(a.action_id, cur);
+    pd.actionId = a.action_id; pd.state = cur.status || "accepted";
+    qOnAction(cur);
+    if (S.qb.pending.has(pd.key) && S.view === "queue") renderQueueBoard();
+  } catch (e) { qRollback(pd, e.message); }
+}
+function qRollback(pd, msg) {
+  S.qb.pending.delete(pd.key);
+  if (S.qb.project === pd.project) {
+    qRebuild();                                      // L3: the latest read, other waiting moves kept
+    S.qb.laneErr[pd.lane] = `${pd.tid} was not moved: ${msg}`;
+  }
+  toast(`<b>${esc(pd.tid)} was not moved.</b> ${esc(msg)}`, "bad", 12000);
+  if (S.view === "queue") renderQueueBoard();
+  qAnnounce(`${pd.tid} was not moved: ${msg}`);
+  setTimeout(() => loadQueueBoard(true), 800);
+}
+function qOnAction(a) {
+  let hit = false;
+  for (const pd of [...S.qb.pending.values()]) {
+    if (!pd.actionId || pd.actionId !== a.action_id) continue;
+    hit = true;
+    if (a.status === "applied") {
+      if (pd.state === "applied") continue;
+      const p = Number((a.result || {}).position);
+      Object.assign(pd, {state: "applied", appliedAt: nowS(), target: p > 0 ? p : pd.pos, pos: p > 0 ? p : pd.pos});
+      qAnnounce(`The coordinator applied the move of ${pd.tid}. Waiting for the queue to show it.`);
+      qRebuild(); if (S.view === "queue") renderQueueBoard();
+      loadQueueBoard(true);
+    } else if (["rejected", "failed", "expired", "cancelled"].includes(a.status)) qRollback(pd, a.status_detail || a.status);
+    else { pd.state = a.status === "accepted" ? "sending" : a.status; if (S.view === "queue") renderQueueBoard(); }
+  }
+  return hit;
+}
+// drag: pointer events, so a mouse, a pen and a finger all work. The handle starts a drag
+// at once (touch-action: none); on a phone a long press on the card does too.
+function qDragStart(e, li) {
+  if (QD || !li || !li.parentElement) return;
+  const r = li.getBoundingClientRect();
+  const ghost = li.cloneNode(true);
+  ghost.classList.add("qc-ghost"); ghost.removeAttribute("data-task"); ghost.setAttribute("aria-hidden", "true");
+  Object.assign(ghost.style, {left: r.left + "px", top: r.top + "px", width: r.width + "px"});
+  document.body.appendChild(ghost);
+  li.classList.add("q-placeholder");
+  QD = {li, list: li.parentElement, tid: li.dataset.task, ghost, dy: e.clientY - r.top, start: [...li.parentElement.children].indexOf(li),
+        id: e.pointerId, y: e.clientY, raf: 0};
+  // listen on the window, not the handle: moving the card in the list detaches the
+  // handle for a moment, which drops any pointer capture it had
+  addEventListener("pointermove", qDragPointer, {passive: false});
+  addEventListener("pointerup", qDragPointer);
+  addEventListener("pointercancel", qDragPointer);
+  addEventListener("blur", qDragAbort);
+  document.addEventListener("visibilitychange", qDragAbort);
+  document.addEventListener("keydown", qDragKey, true);
+  const step = () => {
+    if (!QD) return;
+    const sc = $("#queueView"), b = sc.getBoundingClientRect();
+    const v = QD.y < b.top + 56 ? -1 : QD.y > b.bottom - 56 ? 1 : 0;
+    if (v) { sc.scrollTop += v * 12; qDragPlace(QD.y); }
+    QD.raf = requestAnimationFrame(step);
+  };
+  QD.raf = requestAnimationFrame(step);
+}
+function qDragPlace(y) {
+  const sibs = [...QD.list.children].filter(c => c !== QD.li);
+  let before = null;
+  for (const c of sibs) { const r = c.getBoundingClientRect(); if (y < r.top + r.height / 2) { before = c; break; } }
+  if (before) { if (QD.li.nextElementSibling !== before) QD.list.insertBefore(QD.li, before); }
+  else if (QD.list.lastElementChild !== QD.li) QD.list.appendChild(QD.li);
+}
+function qDragPointer(e) {
+  const k = qDragEventKind(QD, e);
+  if (k === "cancel") return qDragFinish(false);
+  if (k === "commit") return qDragFinish(true);
+  if (k !== "move") return;
+  e.preventDefault();
+  QD.y = e.clientY;
+  QD.ghost.style.top = (e.clientY - QD.dy) + "px";
+  qDragPlace(e.clientY);
+}
+function qDragAbort() { if (QD) qDragFinish(false); }
+function qDragKey(e) { if (QD && e.key === "Escape") { e.preventDefault(); e.stopPropagation(); qDragFinish(false); } }
+function qDragFinish(commit) {
+  const d = QD; QD = null;
+  if (!d) return;
+  cancelAnimationFrame(d.raf);
+  d.ghost.remove(); d.li.classList.remove("q-placeholder");
+  removeEventListener("pointermove", qDragPointer, {passive: false});
+  removeEventListener("pointerup", qDragPointer);
+  removeEventListener("pointercancel", qDragPointer);
+  removeEventListener("blur", qDragAbort);
+  document.removeEventListener("visibilitychange", qDragAbort);
+  document.removeEventListener("keydown", qDragKey, true);
+  const ids = [...d.list.children].map(c => c.dataset.task);
+  const i = ids.indexOf(d.tid);
+  if (!commit || i === d.start) { renderQueueBoard(); return; }
+  qCommit(d.tid, ids[i - 1] || "", ids[i + 1] || "", i < d.start);
+}
+// a drag must not scroll the page under the finger
+document.addEventListener("touchmove", e => { if (QD) e.preventDefault(); }, {passive: false});
+(function wireQueue() {
+  const root = $("#queueView");
+  let press = null;
+  root.addEventListener("click", ev => {
+    const b = ev.target.closest("button"); if (!b) return;
+    if (b.id === "qb-refresh") return loadQueueBoard(true);
+    if (b.dataset.qopen) { selectTask(S.qb.project || S.project, b.dataset.qopen); return setView("live", {focus: true}); }
+    if (b.dataset.qmove) return qKeyMove(b.dataset.task, +b.dataset.qmove);
+    if (b.dataset.qerr !== undefined) { delete S.qb.laneErr[b.dataset.qerr]; return renderQueueBoard(); }
+  });
+  root.addEventListener("change", ev => {
+    if (ev.target.id !== "qb-project") return;
+    S.project = ev.target.value; S.task = ""; renderTaskSelect(); selectTask(S.project, S.task); loadQueueBoard(true);
+  });
+  root.addEventListener("keydown", ev => {
+    if (QD || (ev.key !== "ArrowUp" && ev.key !== "ArrowDown")) return;
+    const grip = ev.target.closest("[data-qgrip]");
+    const li = ev.target.closest("li.qc.next");
+    if (!grip && !(li && ev.altKey)) return;
+    const tid = grip ? grip.dataset.qgrip : li.dataset.task;
+    if (!li || !li.querySelector("[data-qgrip]")) return;
+    ev.preventDefault();
+    qKeyMove(tid, ev.key === "ArrowUp" ? -1 : 1);
+  });
+  root.addEventListener("pointerdown", ev => {
+    if (QD || (ev.button !== undefined && ev.button !== 0)) return;
+    const grip = ev.target.closest("[data-qgrip]");
+    if (grip) { ev.preventDefault(); return qDragStart(ev, grip.closest("li.qc")); }
+    const li = ev.target.closest("li.qc.next");
+    if (!li || ev.pointerType !== "touch" || ev.target.closest("button") || !li.querySelector("[data-qgrip]")) return;
+    const x0 = ev.clientX, y0 = ev.clientY;
+    // one listener set per press, all removed together when the press ends either way (L10)
+    const ac = new AbortController();
+    const end = () => { if (press) clearTimeout(press.t); press = null; ac.abort(); };
+    press = {id: ev.pointerId, t: setTimeout(() => { end(); if (navigator.vibrate) navigator.vibrate(12); qDragStart(ev, li); }, 420)};
+    const stop = e2 => {
+      if (!press || e2.pointerId !== press.id) return;
+      if (e2.type === "pointermove" && Math.hypot(e2.clientX - x0, e2.clientY - y0) < 8) return;
+      end();
+    };
+    for (const t of ["pointermove", "pointerup", "pointercancel"]) li.addEventListener(t, stop, {signal: ac.signal});
+  });
+  root.addEventListener("contextmenu", ev => { if (QD || press) ev.preventDefault(); });
+})();
+
+/*live-start*/
+/* ======================================================================== live session facts (v0.181.302) */
+// What the live strip above a transcript says, from what the page already holds for the
+// session (its parts, its messages, the session row): what it is doing now, how long it
+// has run, tokens and cost Kilo reported for the loaded messages, and the files its edit
+// tools named. Thinking is shown only as the API returned it. Pure.
+const LIVE_EDIT_TOOL = /(edit|write|patch|create|replace|rename|move|delete|insert)/i;
+const LIVE_FILE_KEYS = ["filePath", "file_path", "path", "filename", "file", "target_file", "targetFile"];
+function liveFiles(parts) {
+  const out = new Set();
+  for (const p of parts || []) {
+    const d = (p && p.data) || {};
+    if (p.kind === "patch") for (const f of d.files || []) if (f) out.add(String(f));
+    if (p.kind !== "tool") continue;
+    const t = d.tool || {};
+    if (!LIVE_EDIT_TOOL.test(String(t.name || "")) || t.status === "error") continue;
+    let inp = t.input;
+    if (typeof inp === "string") { try { inp = JSON.parse(inp); } catch (e) { inp = null; } }
+    if (!inp || typeof inp !== "object") continue;
+    for (const k of LIVE_FILE_KEYS) if (typeof inp[k] === "string" && inp[k].trim()) { out.add(inp[k].trim()); break; }
+    for (const e of Array.isArray(inp.edits) ? inp.edits : []) for (const k of LIVE_FILE_KEYS) if (e && typeof e[k] === "string" && e[k].trim()) { out.add(e[k].trim()); break; }
+  }
+  return [...out];
+}
+function liveFacts(parts, msgs, sess, now) {
+  parts = (parts || []).filter(Boolean).slice().sort((a, b) => (a.ts || 0) - (b.ts || 0));
+  sess = sess || {};
+  let doing = null;
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const p = parts[i], t = (p.data || {}).tool;
+    if (p.kind === "tool" && t && (t.status === "running" || t.status === "pending")) {
+      doing = {kind: "tool", name: t.name || "tool", title: t.title || "", since: ((p.data || {}).time || {}).start || p.ts || 0, status: t.status};
+      break;
+    }
+  }
+  const busySess = sess.status === "busy" || sess.status === "retry";
+  const last = parts[parts.length - 1];
+  if (!doing && last && busySess) {
+    if (last.kind === "reasoning") doing = {kind: "thinking", text: String(last.text || "").replace(/\s+/g, " ").trim().slice(-160)};
+    else if (last.kind === "text") doing = {kind: "writing"};
+    else if (last.kind === "retry") doing = {kind: "retry"};
+  }
+  const busy = busySess || !!(doing && doing.kind === "tool" && doing.status === "running");
+  const tokens = {input: 0, output: 0, reasoning: 0, cache_read: 0};
+  let cost = 0, costSeen = false;
+  for (const m of msgs || []) {
+    if (!m || m.role !== "assistant") continue;
+    const d = m.data || {}, t = d.tokens || {};
+    for (const k of Object.keys(tokens)) tokens[k] += +t[k] || 0;
+    if (d.cost !== undefined && d.cost !== null && d.cost !== "") { cost += +d.cost || 0; costSeen = true; }
+  }
+  const lastTs = parts.reduce((mx, p) => Math.max(mx, ((p.data || {}).time || {}).end || 0, p.ts || 0), 0) || sess.last_activity_ts || 0;
+  const start = sess.created_ts || (parts[0] && parts[0].ts) || 0;
+  const end = sess.ended_ts || (busy ? now : (lastTs || now));
+  const age = lastTs ? Math.max(0, now - lastTs) : Infinity;
+  const heat = busy ? clamp(0.35 + 0.65 * (1 - age / 120), 0.35, 1) : 0;
+  return {busy, doing, files: liveFiles(parts), tokens, cost, costSeen, start, end,
+          elapsed: start ? Math.max(0, end - start) : null, lastTs, heat, ended: !!sess.ended_ts, retry: sess.status === "retry"};
+}
+/*live-end*/
+function fmtK(v) { v = +v || 0; return v >= 1e6 ? (v / 1e6).toFixed(1) + "M" : v >= 1e4 ? Math.round(v / 1e3) + "k" : v >= 1e3 ? (v / 1e3).toFixed(1) + "k" : String(v); }
+function renderLivebar(pane) {
+  const el = pane.el && pane.el.querySelector(".livebar");
+  if (!el) return;
+  if (!pane.sid) { el.innerHTML = ""; el._html = ""; return; }
+  const sid = pane.sid, s = S.sessions.get(sid) || {}, now = nowS();
+  const f = liveFacts([...(S.parts.get(sid) || new Map()).values()], [...(S.messages.get(sid) || new Map()).values()], s, now);
+  const waiting = [...S.pending.values()].some(p => p.session_id === sid && p.status === "open");
+  const state = waiting ? "Waiting for you" : f.busy ? (f.retry ? "Retrying" : "Working now") : f.ended ? "Finished" : s.binding_only ? "No activity data" : "Idle";
+  const dg = f.doing;
+  const doing = dg && dg.kind === "tool" ? `${dg.status === "pending" ? "About to run" : "Running"} <code>${esc(dg.name)}</code>${dg.title ? " " + esc(String(dg.title).slice(0, 120)) : ""}${dg.since ? ` <span class="dim">for ${esc(fmtDur(now - dg.since))}</span>` : ""}`
+    : dg && dg.kind === "thinking" ? `Thinking${dg.text && P.showThinking ? `: <span class="dim">${esc(dg.text)}</span>` : ""}`
+    : dg && dg.kind === "writing" ? "Writing a reply" : dg && dg.kind === "retry" ? "Retrying after an error"
+    : waiting ? "A question or permission request is open: answer it in the inbox or the composer."
+    : f.lastTs ? `Last activity ${esc(tsText(f.lastTs))} <span class="dim">(${esc(relAge(now - f.lastTs))} ago)</span>` : "No activity captured yet";
+  const t = f.tokens;
+  const files = f.files.length ? `<details class="lb-files"${pane.filesOpen ? " open" : ""}><summary title="Files the session's edit tools named in the loaded history"><b>${f.files.length}</b> file${f.files.length === 1 ? "" : "s"} touched</summary><ul>${f.files.map(x => `<li><code>${esc(x)}</code></li>`).join("")}</ul></details>` : "";
+  const html = `<div class="lb-now"><span class="lb-dot" aria-hidden="true"></span><span class="lb-state">${esc(state)}</span><span class="lb-doing">${doing}</span></div>
+    <div class="lb-stats">${f.elapsed !== null ? `<span title="Since the session started${f.ended ? ", until it ended" : ""}"><b>${esc(fmtDur(f.elapsed))}</b> ${f.busy ? "so far" : "in all"}</span>` : ""}
+      <span title="Tokens Kilo reported for the loaded assistant messages: input ${fmtN(t.input)}, output ${fmtN(t.output)}, reasoning ${fmtN(t.reasoning)}, cache read ${fmtN(t.cache_read)}"><b>${fmtK(t.input + t.cache_read)}</b> in <b>${fmtK(t.output)}</b> out</span>
+      ${f.costSeen ? `<span title="Kilo-reported cost for the loaded messages ($0 does not prove the service is free)"><b>$${f.cost.toFixed(f.cost < 1 ? 3 : 2)}</b></span>` : ""}${files}</div>`;
+  el.className = "livebar" + (f.busy ? " hot heat-glow" : "");
+  el.style.setProperty("--heat", f.heat.toFixed(2));
+  el.setAttribute("aria-label", `Session ${state.toLowerCase()}`);
+  if (el._html !== html) {
+    el._html = html; el.innerHTML = html;
+    el.style.setProperty("--t0", T0());
+    const d = el.querySelector(".lb-files"); if (d) d.addEventListener("toggle", () => { pane.filesOpen = d.open; });
+  }
+}
 /* ======================================================================== composer */
 function setComposerMode(m) { S.composerMode = m; P.composerCollapsed = false; savePrefs(); renderComposer(true); }
 function composerTarget() {
@@ -3209,6 +4382,7 @@ async function sendDecision() {
 const STEPS = ["accepted", "claimed", "queued", "delivered", "applied"];
 function onActionUpdate(a) {
   if (a.action_id === S.lastAction) renderComposerStatus();
+  if (qOnAction(a)) return;                        // a queue move says its own outcome on the board
   if (["rejected", "failed", "expired"].includes(a.status) && S.booted && a.actor === (S.me || {}).actor) toast(`<b>${esc(a.kind)} ${esc(a.status)}</b>: ${esc(a.status_detail || "")}`, "bad", 15000);
   if (a.status === "applied" && S.booted && a.actor === (S.me || {}).actor) toast(`${esc(a.kind)} applied: ${esc(a.status_detail || "")}`);
 }
@@ -3453,7 +4627,7 @@ function layout() {
     const tpPopped = !!(tp && tp.sid && isPopped("pane:" + tp.sid));
     const show = tab === "transcript" ? (tpPopped ? poppedPlaceholder() : tp.el) : tab === "inspector" ? insp : tab === "graph" ? graph : null;
     ws.style.gridTemplate = "1fr / 1fr";
-    if (tab === "inbox") { openInbox(); S.narrow = "transcript"; return layout(); }
+    if (tab === "inbox") { S.narrow = "transcript"; openInbox(); return layout(); }   // the inbox is its own view now
     if (show) { ws.appendChild(show); show.hidden = false; }
     insp.hidden = tab !== "inspector"; graph.hidden = tab !== "graph";
     renderNarrowTabs();
@@ -3647,7 +4821,7 @@ function poppedPlaceholder() {
 }
 function renderNarrowTabs() {
   const n = $("#narrowTabs");
-  n.innerHTML = [["transcript", "Transcript"], ["inspector", "Inspector"], ["inbox", "Inbox"], ["graph", "Graph"]].map(([k, l]) => `<button role="tab" aria-selected="${S.narrow === k}" class="${S.narrow === k ? "on" : ""}" data-n="${k}">${l}</button>`).join("");
+  n.innerHTML = [["transcript", "Transcript"], ["inspector", "Inspector"], ["graph", "Graph"]].map(([k, l]) => `<button type="button" aria-pressed="${S.narrow === k}" class="${S.narrow === k ? "on" : ""}" data-n="${k}">${l}</button>`).join("");
   n.querySelectorAll("[data-n]").forEach(b => b.onclick = () => { S.narrow = b.dataset.n; layout(); });
 }
 function resizer(kind, prop, preset) {
@@ -3682,7 +4856,7 @@ function resizer(kind, prop, preset) {
 function buildPaneEl(p) {
   const el = document.createElement("section");
   el.className = "pane"; el.dataset.pane = p.id; el.setAttribute("aria-label", p.id === "main" ? "Main worker transcript" : "Helper transcript");
-  el.innerHTML = `<div class="pane-head"></div><div class="pane-note"></div><div class="pane-body"><div class="transcript" tabindex="0" aria-live="off"></div><button class="resume-live primary">Resume live ↓</button></div>`;
+  el.innerHTML = `<div class="pane-head"></div><div class="livebar" aria-live="off"></div><div class="pane-note"></div><div class="pane-body"><div class="transcript" tabindex="0" aria-live="off"></div><button class="resume-live primary">Resume live ↓</button></div>`;
   const t = el.querySelector(".transcript");
   t.addEventListener("scroll", () => {
     const atB = t.scrollHeight - t.scrollTop - t.clientHeight < 40;
@@ -4056,7 +5230,12 @@ async function boot() {
   if (!paneById("main").sid) { connectStream(); renderPane(paneById("main")); }
   renderBell(); renderSoundBtn(); renderConn(); renderComposer(true);
   if (POPOUT) { $("#composer").hidden = true; }
+  // v0.181.302: the view the page was left on (or ?view=), the decisions inbox read once
+  S.ibHidden = new Set(ibHiddenKeep(P.ibHidden, nowS()).map(x => x.id));
+  setView(POPOUT ? "live" : (QS.get("view") || P.view || "live"));
+  loadInboxData();
   S.booted = true;
+  setInterval(() => { if (document.hidden) return; if (S.view === "queue" && !QD) loadQueueBoard(); if (S.view === "inbox" || nowS() - (S.inboxAt || 0) > 60) loadInboxData(); }, 20000);
   setupGraphTimer();
   setInterval(() => { renderConn(); renderSprint(); for (const p of S.panes) renderPaneHead(p); }, 5000);
   setInterval(() => { scheduleInspector(); }, 15000);

@@ -282,7 +282,8 @@ def _ui(tmp_path, body):
     s = _script()
     return run_js(tmp_path, "const tsText = (t, m) => 'T' + t;\n" + EMIT
                   + between(s, "/*bell-start*/", "/*bell-end*/")
-                  + between(s, "/*pause-start*/", "/*pause-end*/") + body)
+                  + between(s, "/*pause-start*/", "/*pause-end*/")
+                  + between(s, "/*inbox-start*/", "/*inbox-end*/") + body)
 
 
 @node
@@ -360,7 +361,11 @@ def test_pause_text_is_escaped_and_the_inbox_row_does_not_light_the_bell(tmp_pat
 const ST = %s;
 const v = projectPauseView("proj", ST, [], %s), w = projectPauseView(%s, ST, [], %s);
 const inbox = pauseInboxHtml(ST);
-emit({ctl: pauseCtlHtml(v) + pauseCtlHtml(w), inbox, bell: bellCount([], []).badge, empty: pauseInboxHtml({})});
+// v0.181.302: the header badge is inboxBadge over the inbox items; paused projects are
+// listed there and never counted
+const items = inboxItems({now: 10, paused: ST});
+emit({ctl: pauseCtlHtml(v) + pauseCtlHtml(w), inbox, bell: bellCount([], []).badge, empty: pauseInboxHtml({}),
+      badge: inboxBadge(items), pausedRows: items.filter(i => i.kind === "paused").map(i => i.project_id).sort()});
 """ % (json.dumps(st), json.dumps(SRC_OK), json.dumps(HOSTILE), json.dumps(SRC_OK)))
     for k in ("ctl", "inbox"):
         assert "<script>" not in out[k] and "<img src=x" not in out[k], k
@@ -370,6 +375,7 @@ emit({ctl: pauseCtlHtml(v) + pauseCtlHtml(w), inbox, bell: bellCount([], []).bad
     assert "since T5" in inbox and "data-paused=\"proj\"" in inbox
     assert 'data-paused="running"' not in inbox                 # not paused: no row
     assert out["empty"] == "" and out["bell"] == 0               # info only, never counted
+    assert out["badge"] == 0 and out["pausedRows"] == sorted(["proj", HOSTILE])   # listed, not counted
 
 
 def test_page_wires_the_header_control_dialog_feed_and_inbox():
@@ -385,11 +391,16 @@ def test_page_wires_the_header_control_dialog_feed_and_inbox():
     # the feed, overview and inbox wiring
     assert 'case "project_status": S.projectStatus[e.project_id] = e;' in s
     assert "S.projectStatus = S.ov.project_status || {};" in s
-    assert "pauseInboxHtml(S.projectStatus) + decisionsInboxHtml(S.tasks) + pHtml" in s
+    # v0.181.302: the inbox is a view; a paused project is one of its items (never counted)
+    assert "paused: S.projectStatus}" in s and "pauseInboxHtml({[it.project_id]: it.paused})" in s
+    assert 'needsYou: false});' in s.split("/*inbox-start*/")[1].split("/*inbox-end*/")[0]
     assert "submitAction(body, `${kind}:${pid}`)" in s and "expected: {}" in s
-    # the bell still counts only alerts and pending requests
+    # the bell block (now only the header tooltip's alert/request counts) never reads pause state
     bell = s[s.index("/*bell-start*/"):s.index("/*bell-end*/")]
     assert "paused" not in bell and "projectStatus" not in bell
+    # the badge itself is inboxBadge over inboxItems (paused rows are needsYou: false, run above)
+    rb = s[s.index("function renderBell() {"):s.index("function openInbox()")]
+    assert "const n = inboxBadge(items);" in rb and "items = inboxItems(inboxSources())" in rb
 
 
 def test_the_coordinators_own_shapes_reach_the_overview(client, cc):

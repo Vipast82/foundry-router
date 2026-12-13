@@ -427,15 +427,19 @@ def _render(tmp_path, task, sections, extra=""):
     s = _script()
     helpers = between(s, "/*sprint-start*/", "/*sprint-end*/")
     methods = between(s, "  /*sprint-render-start*/", "  /*sprint-render-end*/")
+    # v0.181.302: the decisions reach the owner through the action inbox (its pure
+    # assembly and its row markup), no longer through a decisions block in a drawer
+    inbox = between(s, "/*inbox-start*/", "/*inbox-end*/") + between(s, "/*ibrender-start*/", "/*ibrender-end*/")
     return run_js(tmp_path, """
 const S = {tasks: new Map(), project: "proj", task: "T-1", openProv: new Set(%s)};
 const taskKey = (p, t) => p + "/" + t; const curTask = () => S.tasks.get("proj/T-1");
 const short = (s, n = 10) => s ? String(s).slice(0, n) : "";
 const tsText = t => t ? "T" + t : ""; const nowS = () => 1000;
 const fullTs = t => t ? "TS" + t : "";
+const relAge = s => Math.round(s) + "s"; const pauseInboxHtml = () => "";
 const NA = why => `<span class="dim">N/A</span>`;
 const kv = rows => rows.filter(Boolean).map(([k, v]) => `<div>${esc(k)}</div><div>${v}</div>`).join("");
-""" % json.dumps(extra and [extra] or []) + helpers + """
+""" % json.dumps(extra and [extra] or []) + helpers + inbox + """
 const R = {
 """ + methods + """
 };
@@ -443,7 +447,9 @@ const TASK = """ + json.dumps(task) + """;
 if (TASK) S.tasks.set("proj/T-1", TASK);
 const out = {};
 for (const n of """ + json.dumps(sections) + """) out[n] = R[n](null);
-out.inbox = decisionsInboxHtml(S.tasks);
+out.inbox = inboxItems({now: 1000, tasks: [...S.tasks.values()], decisions: openDecisions(S.tasks).map(({t, d}) =>
+  ({...d, project_id: t.project_id, task_id: t.task_id, task_state: t.state}))})
+  .filter(it => it.kind === "decision").map(it => ibItemHtml(it, 1000)).join("");
 console.log(JSON.stringify(out).replace(/[^\x00-\x7f]/g, c => String.fromCharCode(92) + "u" + c.charCodeAt(0).toString(16).padStart(4, "0")));
 """)
 
@@ -489,7 +495,7 @@ def test_sprint_sections_render_escaped_with_links_and_collapsed_provenance(tmp_
     assert 'data-dsubmit="dec-1"' in d and 'value="refuse"' in d and "recommended" in d
     assert "authority <b>operator</b>" in d and "build.gate" in d
     assert "1 answered / superseded" in d                           # closed ones collapsed
-    assert 'data-decide-id="dec-1"' in out["inbox"] and "scope_change" in out["inbox"]
+    assert 'data-ib="decide"' in out["inbox"] and 'data-item="dec:dec-1"' in out["inbox"] and "Decision: scope change" in out["inbox"]
     # an opened provenance block stays open across re-renders
     again = _render(tmp_path, t, ["evidence"], extra="ev:lune")
     assert '<details data-prov="ev:lune" open>' in again["evidence"]
@@ -535,7 +541,7 @@ def test_answer_form_hides_while_an_answer_is_in_flight(tmp_path, client, cc):
     out = _render(tmp_path, t, ["decisions"])
     assert 'data-dsubmit="dec-1"' not in out["decisions"]
     assert "Answer accepted by victor" in out["decisions"]
-    assert 'data-decide-id="dec-1"' not in out["inbox"] and "answer accepted" in out["inbox"]
+    assert 'data-ib="decide"' not in out["inbox"] and "Answer accepted" in out["inbox"]
 
 
 def test_sprint_sections_are_registered_and_wired():
@@ -547,7 +553,8 @@ def test_sprint_sections_are_registered_and_wired():
         assert f"  {n}(s) {{" in s and f"  {n}(sec) {{" in s, n
         assert f"{n}:" in s.split("const SECTION_TITLES =")[1].split("};")[0], n
     assert "const PREF_VERSION = 4;" in s
-    assert 'kind: "decision_answer"' in s and "decisionsInboxHtml(S.tasks) + pHtml" in s
+    assert 'kind: "decision_answer"' in s and "decisions: [...out.values()]" in s
+    assert "inboxItems(inboxSources())" in s and "openDecisions(S.tasks).map(" in s
     assert "compatPill(" in s
 
 

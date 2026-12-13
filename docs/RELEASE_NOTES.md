@@ -1,3 +1,59 @@
+## v0.181.302 - the control center, overhauled
+
+The control center opens on three views: Live, Queue and Inbox. What needs you is one list,
+the queue can be reordered by hand, and it works on a phone. Everything it did before is still
+there; no coordinator behaviour, setting or endpoint changed.
+
+Live
+- The multi-pane workspace as before, with a strip under each session's head that says what it
+  is doing now (the running tool, thinking or writing), how long, tokens in and out, cost, and
+  the files its edit tools touched. Only what runs right now glows. New messages are counted;
+  if you scrolled up you keep your place and a pill says "N new". Thinking is shown as the API
+  returns it; how it is fetched or stored did not change.
+
+Queue
+- One column per lane: the main checkout, then each track. Each shows what has started (it
+  stays where it is) and what is up next, in order.
+- A waiting sprint (QUEUED or READY) moves by its handle (drag, or long press on a phone), by
+  its arrow buttons, or by the arrow keys on the handle. Every move is the coordinator's
+  queue_reorder action, never a hold or pause. The card moves at once and waits for the
+  coordinator; if it refuses, the order goes back and its reason shows in the lane. The queue
+  is read again just before a move is sent: if the lane changed since you looked (another tab,
+  the automation board), nothing is sent and the lane says so. One move per lane at a time;
+  the card stays marked until the coordinator's new order shows it.
+
+Inbox ("Needs you")
+- One list, most urgent and newest first: open questions and permission requests, approval
+  checkpoints, open decisions, sprints stopped on a person, open alerts, your own refused or
+  failed actions of the last 6 hours, and paused projects. An alert about something already
+  listed folds into that row.
+- One-tap actions through the existing endpoints; approve, reject and decision answers ask
+  first. The count is on the Inbox tab, the phone bar and the page title (paused projects,
+  info alerts and answered decisions are not counted). Empty, it says "Nothing needs you."
+  The old inbox drawer is gone; everything it held is here.
+- While your focus or pointer is in the list, an update waits ("Show the update") instead of
+  moving the buttons under you; focus comes back to the same button after a redraw. A failing
+  inbox read waits before trying again (10 s, doubling, up to 5 min), and nothing is read while
+  the tab is hidden.
+
+Phone
+- A bottom bar (Inbox, Live, Queue, More; More holds the other header tools), buttons at least
+  44 px tall, no sideways scrolling at 375 px.
+
+Not done / needs you
+- Checked with sample data in the browser on a local test router, not against a running
+  coordinator; long-press drag not tried on a real touch screen, nor with a screen reader.
+- READY sprints can be reordered here (the automation board only moves QUEUED ones).
+- The inbox's urgency order is a first choice: a decision due within the hour comes first, and
+  your own refused actions stay listed 6 hours. Say if you want it different.
+- On a phone the Live view is still the stacked layout, so the transcript is short.
+- The live router, workstation and slots were not touched.
+- Independent review: 4 medium findings (an inbox that retried a failing read without pause,
+  a redraw that could move keyboard focus onto "Allow once", a card that jumped back after an
+  applied move, a move sent against a stale queue) and 10 low ones, all fixed before the gate.
+
+Gate: tests/ without coordinator 4933 passed, 1 skipped; tests/coordinator 1228 + 1390 passed.
+
 ## v0.181.301 - Forge, refined: the admin UI
 
 The router's pages share one look now: the warm amber Foundry identity, made calmer and deeper,
