@@ -136,11 +136,12 @@ def test_the_heartbeat_declares_slot_pool_and_its_kinds():
 def test_track_set_slot_refuses_a_released_slot(tmp_path):
     from foundry_coordinator.tracks import manager as M
     src = open(M.__file__, encoding="utf-8").read()
-    assert "SP.released(self.store, P.id, slot)" in src
+    assert src.count("SP.blocked(self.store, P.id, slot)") == 2       # create and set_slot
     store = Store()
     store.set_meta("slot_released:animaluprising:slot-2", json.dumps({"released": True,
                                                                      "to": "crashmageddon"}))
     assert SP.released(store, "animaluprising", "slot-2")["to"] == "crashmageddon"
+    assert "released for crashmageddon" in SP.blocked(store, "animaluprising", "slot-2")
 
 
 def test_auto_fill_skips_a_released_slot():

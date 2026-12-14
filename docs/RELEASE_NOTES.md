@@ -1,3 +1,61 @@
+## v0.181.308 - Slot pool, part 2: reseed, the slot doctor and the project guard
+
+Phase 2 of the Roblox game factory plan, the rest of item 2.1 (plan 8.2 steps 4-5 and "Defence in
+depth"). A slot moved with Assign to is made ready for the new project's game before that
+project uses it. Nothing changes for a slot nobody moves.
+
+The reseed (the new project's coordinator)
+- The router's slot_assigned for a real move now says reseed: true (a slot given back after a
+  move that did not finish does not). The coordinator records the reseed, and until it ends the
+  project's tracks, set-slot and the slot auto-fill leave the slot alone.
+- Once the slot is in the project's settings (its next config pull), a worker thread runs on the
+  slot host:
+  1. `foundry-slot reseed --project <id> --game <Name>`: makes the game's mirror
+     `<root>/<Name>.git`, sets FOUNDRY_PROJECT and SLOT_GAME in slot.env and recreates the
+     container when the slot is idle. The Studio sign-in volume stays (a move inside one user).
+     A busy slot answers "busy" and is tried again after 5 minutes.
+  2. A push of the project's main branch to the mirror (slot/_keep, as the slot upkeep does).
+  3. `slot-checkout slot/_keep` in the container: the first clone, the game's toolchain and
+     packages, and Studio reopened on the project's TEST place.
+  4. `foundry-slot doctor`: the container runs, it serves the project, the mirror has commits,
+     Studio runs, the Studio MCP answers, the open place is the project's TEST place, and HTTP
+     requests are on.
+- The doctor passing makes the slot **ready**; a failure leaves it unusable with the doctor's
+  reason and is tried again after 30 minutes. **Check again** runs the reseed and the doctor now,
+  and **Use anyway** lets the project use the slot as it is (POST
+  /admin/api/machines/<name>/reseed, admin only; both are orders to the slot's coordinator). A
+  Windows slot, or a container on the workstation, is marked "reseed by hand".
+- While the push, the checkout and the doctor run, the coordinator holds the host's lease, so
+  the host's image switch does not recreate the container under them, and the slot upkeep leaves
+  the slot alone until it is ready.
+- A free slot (no project before) assigned to a project is a move too: it waits for its reseed.
+- A second slot on one host (its own folder, /srv/studio-slot/<slot>) keeps the new game's
+  mirror in that folder.
+- A slot installed before this release has an older foundry-slot: the coordinator then uses the
+  copy in the slot's image checkout (an image update brings it), else it says to run
+  setup-host.sh --repair on the slot.
+- The coordinator's heartbeat carries each moved slot's state (slot_pool), and Access → Machines
+  shows **ready for <project>**, **reseeding (<step>)**, **reseed waits** or **reseed failed**
+  with the reason and the doctor's lines.
+
+The project guard
+- A slot gate now names its project (FOUNDRY_SLOT_PROJECT), and `slot-checkout` refuses it with
+  "SLOT-GUARD this slot serves <id>, not <id>" when the slot serves another project. The gate
+  then fails as tooling, never as a pass. AU's slot gates pass the same check (the slot serves
+  animaluprising); the checkout command gains the words `--expect-project animaluprising`, which
+  an older slot image ignores.
+
+On the slot host
+- `foundry-slot reseed` and `foundry-slot doctor` are new (docs/INSTALL_SLOTS.md). Project ids
+  may contain dots (as new-game allows), in the guard too.
+- The slot image release moves to 0.181.308 (slot-checkout changed), so Fleet asks for one
+  rebuild of each slot after the deploy.
+
+Not in this release: the Roblox account check and the sign-out for a move to another user's
+project (phase 4, users); the host-side idle check for Force.
+
+Gate: tests/ without coordinator 5010 passed, 1 skipped; tests/coordinator 1272 + 1455 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
 ## v0.181.307 - Slot pool, part 1: Assign to moves a Studio slot to another project
 
 Phase 2 of the Roblox game factory plan, item 2.1 (plan 8.2), the move itself. A slot belongs to

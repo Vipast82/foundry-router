@@ -117,8 +117,16 @@ def settings_for(svc, m: dict, settings: dict, to_project: str) -> dict:
         base = {"enabled": False}
         if str(m.get("os") or "linux") != "windows":
             base["container"] = "studio-slot"
-    out = derived_slot(str(m.get("host") or base.get("host") or ""), base, to_project,
-                       str(m.get("os") or base.get("os") or "linux"))
+    host = str(m.get("host") or base.get("host") or "")
+    os_name = str(m.get("os") or base.get("os") or "linux")
+    out = derived_slot(host, base, to_project, os_name)
+    # a second slot on one host has its own folder (/srv/studio-slot/<slot>/foundry): the game's
+    # mirror is there too (setup-host.sh $ROOT), not in /srv/studio-slot
+    fdir = str(base.get("foundry_host_dir") or "").rstrip("/")
+    if host and os_name != "windows" and fdir.endswith("/foundry") \
+            and fdir != "/srv/studio-slot/foundry":
+            from .machines import game_repo_name
+            out["au_push_url"] = f"ssh://{host}{fdir[:-len('/foundry')]}/{game_repo_name(to_project)}.git"
     rb = _roblox(svc, to_project)
     for src, dst in (("test_place_id", "place_id"), ("test_universe_id", "universe_id")):
         try:
@@ -218,8 +226,9 @@ def _move_now(svc, m: dict, to_project: str, actor: str, mid: int, force: bool,
     except Exception:                                            # noqa: BLE001
         log.exception("slot %s: move event not written", slot)
     try:
+        # reseed: B's coordinator gets the slot ready for its game (v0.181.308)
         svc.control.slot_action(actor, "slot_assigned", to_project,
-                                {"slot": slot, "from": a},
+                                {"slot": slot, "from": a, "reseed": True},
                                 f"slot {slot} is now {to_project}'s (from {a or 'no project'})")
     except Exception:                                            # noqa: BLE001
         log.exception("slot %s: slot_assigned for %s not queued", slot, to_project)
@@ -444,6 +453,44 @@ def install(svc) -> None:
     svc.control.add_report_hook(lambda a, status, result: on_report(svc, a, status, result))
 
 
+def readiness(svc, project: str, slot: str) -> Optional[dict]:
+    """The project's coordinator's reseed of the slot, from its heartbeat ({state, detail, ts,
+    step, doctor}), or None (no reseed reported, or no fresh coordinator)."""
+    if not project:
+        return None
+    best = None
+    try:
+        for x in svc.control.sources([project]):
+            if x.get("kind") != "coordinator" or not x.get("fresh"):
+                continue
+            r = (((x.get("detail") or {}).get("slot_pool") or {}).get(project) or {}).get(slot)
+            if isinstance(r, dict) and r.get("state") and \
+                    (best is None or float(r.get("ts") or 0) > float(best.get("ts") or 0)):
+                best = r
+    except Exception:                                            # noqa: BLE001
+        return None
+    return {k: best.get(k) for k in ("state", "detail", "ts", "step", "doctor")} if best else None
+
+
+def reseed_again(svc, name: str, actor: str, accept: bool = False) -> dict:
+    """Check again (run the reseed and the doctor now) or Use anyway (the admin accepts the slot
+    as it is): an order to the slot's current project's coordinator."""
+    m = svc.machines.get(name)
+    if not m:
+        raise SlotPoolError(f"no machine {name!r}", "not_found", 404)
+    if m["kind"] != "slot" or not m.get("slot") or not m.get("project"):
+        raise SlotPoolError(f"{name} is not a Studio slot of a project")
+    p = str(m["project"])
+    if not svc.control.coordinator_online(p):
+        raise SlotPoolError(f"{p}'s coordinator is offline", "offline", 409)
+    act = svc.control.slot_action(actor, "slot_assigned", p,
+                                  {"slot": str(m["slot"]), "accept" if accept else "retry": True},
+                                  f"slot {m['slot']}: "
+                                  + ("use it as it is" if accept else "reseed and check again"))
+    svc.machines.event(name, "slot_reseed_" + ("accepted" if accept else "retried"), "", p)
+    return {"action_id": act["action_id"], "state": "accepted" if accept else "retrying"}
+
+
 def state_of(svc, m: dict) -> dict:
     """The slot's pool state for Access → Machines: moving / refused / failed, or settled."""
     mv = moves(svc.machines.db, m["name"], 1)
@@ -456,6 +503,7 @@ def state_of(svc, m: dict) -> dict:
     else:
         st = "assigned" if m.get("project") else "free"
     return {"state": st, "last_move": last,
+            "ready": readiness(svc, str(m.get("project") or ""), str(m["slot"])),
             "confirm": None if not last else confirm_text(
                 str(m["slot"]), str(m.get("project") or "-"), last["to_project"])}
 
@@ -529,3 +577,15 @@ async def cancel_assign(request: Request, name: str):
                             headers={"Cache-Control": "no-store"})
     except SlotPoolError as e:
         return _err(e)
+
+
+@router.post(A + "/{name}/reseed")
+async def reseed_slot(request: Request, name: str):
+    """{"accept": true} = Use anyway; otherwise Check again (admin only; v0.181.308)."""
+    try:
+        b = await _body(request)
+        out = reseed_again(request.app.state.services, name, _actor(),
+                           accept=b.get("accept") is True)
+    except SlotPoolError as e:
+        return _err(e)
+    return JSONResponse(out, headers={"Cache-Control": "no-store"})

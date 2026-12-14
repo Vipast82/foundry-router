@@ -1,7 +1,9 @@
 #!/bin/bash
 # Put the slot's AU checkout (~/work/AnimalUprising) at a commit or branch from its origin (the
 # mounted AU checkout) and get Studio onto it:
-#   slot-checkout <ref>        e.g. a sha, master, track/as-d19
+#   slot-checkout <ref> [--expect-project <id>]   e.g. a sha, master, track/as-d19
+#     --expect-project (v0.181.308): refuse (exit 9, "SLOT-GUARD ...") when this slot serves
+#     another project (SLOT_PROJECT), so a gate never runs on a slot moved away
 # - fetches origin, checks out <ref> detached (the slot never commits);
 # - wally install when wally.lock changed (Packages/ is not committed);
 # - Rojo live-syncs edits, but Rojo 7.7 misses new files and project-file changes
@@ -13,6 +15,11 @@ ref="${1:?usage: slot-checkout <ref>}"
 # the game's folder name: AnimalUprising for that project and when none is set (every slot so
 # far), else the slot's project id (foundry_coordinator/slots.py game_repo_name)
 _p="${SLOT_PROJECT:-${FOUNDRY_PROJECT:-}}"         # v0.181.306: SLOT_PROJECT first
+if [ "${2:-}" = "--expect-project" ] && [ -n "${3:-}" ] && [ -n "$_p" ] \
+        && [ "${_p,,}" != "${3,,}" ]; then
+    echo "SLOT-GUARD this slot serves $_p, not ${3}: it was moved to another project (Access → Machines)"
+    exit 9
+fi
 case "${_p,,}" in ''|animaluprising) GAME_NAME=AnimalUprising ;; *) GAME_NAME="$_p" ;; esac
 AU_SOURCE="${GAME_SOURCE:-${AU_SOURCE:-/work/$GAME_NAME}}"      # GAME_* first, AU_* still read
 CO="${GAME_CHECKOUT:-${AU_CHECKOUT:-$HOME/work/$GAME_NAME}}"

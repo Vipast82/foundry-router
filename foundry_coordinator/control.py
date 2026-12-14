@@ -309,6 +309,8 @@ class ControlChannel:
                 # (Automation -> Orders)
                 "orders": self._orders_status(),
                 "watch_log": self._watch_log(),
+                # v0.181.308: slots moved here and their reseed (Access → Machines)
+                "slot_pool": SP.status(self.store, self.c.projects),
                 # the status board per project (Automation -> Status)
                 "board": self._board_status(),
                 # 2026-10-27: the project checks running in the background (verify /
@@ -656,7 +658,9 @@ class ControlChannel:
         try:
             if a["kind"] == "slot_assigned":
                 r = SP.assigned(self.c, P, str(p.get("slot") or ""), actor,
-                                from_project=str(p.get("from") or ""))
+                                from_project=str(p.get("from") or ""),
+                                reseed=bool(p.get("reseed")), retry=bool(p.get("retry")),
+                                accept=bool(p.get("accept")))
                 return self._report(a, "applied", r["detail"][:500],
                                     {"slot": str(p.get("slot") or "")})
             r = SP.release(self.c, P, str(p.get("slot") or ""), actor,

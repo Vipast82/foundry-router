@@ -47,7 +47,7 @@ LIVE_TRACK_STATES = ("planned", "running", "merging", "failed")
 # image_changes) fails when those files change and this is not moved to the release that
 # changes them (it keeps their hash).
 # v0.181.303: Kilo 7.8.40, OpenCode 2.5.1, robloxstudio-mcp 3.6.0 (ARG pins, mcp-smoke.js)
-SLOT_IMAGE_RELEASE = "0.181.306"
+SLOT_IMAGE_RELEASE = "0.181.308"
 DISK_WARN_PCT = 85
 
 

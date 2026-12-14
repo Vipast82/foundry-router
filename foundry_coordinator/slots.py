@@ -770,13 +770,21 @@ def _run_gate(a, slot: dict) -> int:
             return 3
     print(f"SLOT {a.container}{' @ ' + slot['host'] if slot['host'] else ''}: "
           f"slot-checkout {a.head[:12]} (task {a.task})", flush=True)
+    # v0.181.308: the project the gate is for (studio_calls sets it); slot-checkout refuses
+    # when the slot serves another one (an older slot-checkout ignores the extra words)
+    expect = re.sub(r"[^A-Za-z0-9_.-]", "", os.environ.get("FOUNDRY_SLOT_PROJECT", ""))
+    guard = f" --expect-project {expect}" if expect else ""
     try:
-        r = _docker(c, f"slot-checkout {shlex.quote(a.head)}", timeout=a.checkout_timeout)
+        r = _docker(c, f"slot-checkout {shlex.quote(a.head)}{guard}", timeout=a.checkout_timeout)
     except subprocess.TimeoutExpired:
         print("SLOT FAIL: slot-checkout timed out", flush=True)
         return 3
     sys.stdout.write((r.stdout or b"").decode("utf-8", "replace")[-4000:])
     text = (r.stdout or b"").decode("utf-8", "replace")
+    held = [ln for ln in text.splitlines() if ln.startswith("SLOT-GUARD ")]
+    if held:
+        print(f"SLOT FAIL: {held[-1][len('SLOT-GUARD '):]}", flush=True)
+        return 3
     if r.returncode != 0 or not any(ln.startswith("SLOT-CHECKOUT ") and " OK" in ln
                                     for ln in text.splitlines()):
         print(f"SLOT FAIL: slot-checkout rc={r.returncode}", flush=True)

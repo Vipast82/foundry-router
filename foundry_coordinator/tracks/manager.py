@@ -488,10 +488,9 @@ class TrackManager:
                 raise TrackError(f"no enabled Studio slot {slot!r} in [slots] "
                                  f"({', '.join(SL.configured(P.profile)) or 'none configured'})")
             from .. import slot_pool as SP          # plan 8.2: released for another project
-            rel = SP.released(self.store, P.id, slot)
-            if rel:
-                raise TrackError(f"{slot} was released for {rel.get('to') or 'another project'}"
-                                 f" (Access → Machines): give the track another slot")
+            why = SP.blocked(self.store, P.id, slot)   # v0.181.308: or not reseeded yet
+            if why:
+                raise TrackError(f"{why}: give the track another slot")
         if self.store.track(P.id, name):
             raise TrackError(f"track {name} already exists ({self.store.track(P.id, name)['state']})")
         sprints = self._check_sprints(P, sprints)
@@ -955,10 +954,9 @@ class TrackManager:
                              f"({', '.join(SL.configured(P.profile)) or 'none configured'})")
         if not unbind:
             from .. import slot_pool as SP          # plan 8.2: released for another project
-            rel = SP.released(self.store, P.id, slot)
-            if rel:
-                raise TrackError(f"{slot} was released for {rel.get('to') or 'another project'}"
-                                 f" (Access → Machines): bind the track to another slot")
+            why = SP.blocked(self.store, P.id, slot)   # v0.181.308: or not reseeded yet
+            if why:
+                raise TrackError(f"{why}: bind the track to another slot")
         old = str((row.get("data") or {}).get("slot") or "")
         if (unbind and not old) or old == slot:
             return row

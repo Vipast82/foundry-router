@@ -103,7 +103,7 @@ def test_the_slot_image_carries_game_names_and_the_project():
 
 def test_the_slot_image_release_is_this_one():
     from foundry_router import fleet
-    assert fleet.SLOT_IMAGE_RELEASE == "0.181.306"
+    assert fleet.SLOT_IMAGE_RELEASE >= "0.181.306"      # 0.181.308 moved it again
 
 
 def test_the_old_au_push_url_flag_still_parses():

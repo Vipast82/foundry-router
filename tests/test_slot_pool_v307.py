@@ -100,7 +100,7 @@ def test_assign_sends_a_release_then_moves_the_slot_on_applied(app, client):
     _beat(svc, "crashmageddon", sid="coordinator:b")
     acts = svc.control.claim("coordinator:b", ["crashmageddon"], [])
     assert [a["kind"] for a in acts] == ["slot_assigned"]
-    assert acts[0]["payload"] == {"slot": "slot-2", "from": "animaluprising"}
+    assert acts[0]["payload"] == {"slot": "slot-2", "from": "animaluprising", "reseed": True}
 
 
 def test_a_refusal_leaves_the_slot_with_the_reason(app, client):

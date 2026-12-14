@@ -321,7 +321,11 @@ def tick(c, P, start=None) -> list:
             return out
         state = c.__dict__.setdefault("_slotkeep", {}).setdefault(P.id, {})
         now = c.clock()
+        from . import slot_pool as SP
+        pending = SP.reseeds(c.store, P.id)
         for sid in sorted(configured):
+            if (pending.get(sid) or {}).get("state") in SP.NOT_READY:
+                continue        # a slot being reseeded (slot_pool.py): its worker has the host
             slot = {**configured[sid], "id": sid}
             st = state.setdefault(sid, {"at": -1e18})
             box = st.get("box")

@@ -5601,11 +5601,20 @@ async function tabMachines() {
       : p.state === "refused" ? pill(`move to ${lm.to_project} refused`, "bad")
       : p.state === "failed" ? pill(`move to ${lm.to_project} failed`, "bad") : "";
     const why = (p.state === "refused" || p.state === "failed") && lm.detail ? `<div class="hint" style="white-space:normal">${esc(lm.detail)}</div>` : "";
+    // v0.181.308: the new project's reseed and slot doctor (from its coordinator's heartbeat)
+    const r = p.state === "assigned" ? p.ready : null;
+    const rcls = r ? ({ready: "ok", manual: "ok", error: "bad"}[r.state] || "warn") : "";
+    const rtxt = r ? ({ready: `ready for ${m.project}`, manual: "reseed by hand", error: "reseed failed",
+      busy: "reseed waits: slot busy", waiting: "reseed waits for settings", reseeding: `reseeding (${r.step || "…"})`}[r.state] || r.state) : "";
+    const rdoc = r && (r.doctor || []).length ? `<details><summary class="hint">slot doctor</summary><div class="hint" style="white-space:pre-wrap">${esc((r.doctor || []).join("\n"))}</div></details>` : "";
+    const again = r && ["error", "busy", "waiting", "manual"].includes(r.state) ? `<button class="act" data-mc-reseed="${esc(m.name)}" title="Run the reseed and the slot doctor again now">Check again</button>` : "";
+    const anyway = r && ["error", "busy", "waiting"].includes(r.state) ? `<button class="act" data-mc-reseed-accept="${esc(m.name)}" title="Use the slot as it is: its project may then run gates on it">Use anyway</button>` : "";
+    const ready = r ? `<div>${pill(rtxt, rcls)}</div>${r.state !== "ready" && r.detail ? `<div class="hint" style="white-space:normal">${esc(r.detail)}</div>` : ""}${rdoc}${again || anyway ? `<div>${again} ${anyway}</div>` : ""}` : "";
     const opts = (pool.projects || []).filter(x => x !== m.project).map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join("");
     const pick = p.state === "releasing" ? `<button class="act" data-mc-assign-cancel="${esc(m.name)}">Cancel move</button>`
       : opts ? `<select data-mc-assign="${esc(m.name)}" title="Move the slot to another project: its coordinator releases it first"><option value="">Assign to…</option>${opts}</select>` : "";
     const force = p.state === "refused" || p.state === "failed" || p.state === "releasing" ? `<button class="act danger" data-mc-assign-force="${esc(m.name)}|${esc(lm.to_project)}" title="Only when ${esc(m.project)}'s coordinator is offline and the slot is idle">Force move</button>` : "";
-    return `<div>${st}</div>${why}<div>${pick} ${force}</div>`;
+    return `<div>${st}</div>${why}${ready}<div>${pick} ${force}</div>`;
   };
   const when = ts => ts ? esc(_tsText(ts)) : "";
   const pill = (t, cls = "") => `<span class="pill ${cls}">${esc(t)}</span>`;
@@ -5835,6 +5844,12 @@ async function tabMachines() {
     if (!to) return;
     if (!confirm(`Move ${n} to ${to}? Its project's coordinator releases it first; a sprint using it makes it refuse.`)) { sel.value = ""; return; }
     api(`machines/${encodeURIComponent(n)}/assign`, {method: "POST", body: {project: to}}).then(assignDone).catch(e => { toast(e.message, true); render(); });
+  });
+  document.querySelectorAll("[data-mc-reseed]").forEach(b => b.onclick = () =>
+    api(`machines/${encodeURIComponent(b.dataset.mcReseed)}/reseed`, {method: "POST", body: {}}).then(() => { toast("Checking again: the reseed and the slot doctor run at the coordinator's next tick"); render(); }).catch(e => toast(e.message, true)));
+  document.querySelectorAll("[data-mc-reseed-accept]").forEach(b => b.onclick = () => {
+    if (!confirm(`Use ${b.dataset.mcReseedAccept} as it is? Its project may then run gates on it although the slot doctor did not pass.`)) return;
+    api(`machines/${encodeURIComponent(b.dataset.mcReseedAccept)}/reseed`, {method: "POST", body: {accept: true}}).then(() => { toast("The slot is used as it is"); render(); }).catch(e => toast(e.message, true));
   });
   document.querySelectorAll("[data-mc-assign-cancel]").forEach(b => b.onclick = () =>
     api(`machines/${encodeURIComponent(b.dataset.mcAssignCancel)}/assign/cancel`, {method: "POST"}).then(() => { toast("Cancelled"); render(); }).catch(e => toast(e.message, true)));

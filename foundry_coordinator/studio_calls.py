@@ -1061,8 +1061,10 @@ class StudioCalls:
         except OSError:
             pass
         try:
+            # a slot gate names its project: the slot refuses it when it serves another
+            # (v0.181.308, the router's Assign to)
             proc = self._spawn(cmd, log, run_id,
-                               None if self._slot(P) is not None
+                               {"FOUNDRY_SLOT_PROJECT": P.id} if self._slot(P) is not None
                                else shared_lune_env(P.profile, self.c.state_dir))
         except OSError as e:
             d = self._d(P, tid)

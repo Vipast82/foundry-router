@@ -13,6 +13,15 @@
 #                                 Busy: it says "will switch at the next idle" and
 #                                 foundry-slot-switch.timer switches it then (every 10 minutes)
 #   foundry-slot switch-if-idle   switch to the built image when one waits and the slot is idle
+#   foundry-slot reseed --project <id> [--game <Name>]
+#                                 serve another project (v0.181.308, the router's Assign to): make
+#                                 its game mirror <root>/<Name>.git, set FOUNDRY_PROJECT and
+#                                 SLOT_GAME in slot.env and recreate the container when idle (the
+#                                 Studio sign-in stays). Busy: exit 3, nothing changed
+#   foundry-slot doctor [--project <id>] [--place-id <n>]
+#                                 check the slot: container up, serving <id>, its game mirror,
+#                                 Studio running, the Studio MCP answering on place <n> with HTTP
+#                                 requests on. One "ok"/"FAIL" line per check; exit 1 on a FAIL
 #
 # Options:
 #   --slot <id>         the slot, when this host has several (default: the only one)
@@ -24,6 +33,10 @@
 #   --rebuild           build again even when the image of that release exists
 #   --min-free-gb <n>   refuse to build with less free disk (default 5; 0 = no check)
 #   --quiet             switch-if-idle: print nothing when there is nothing to do
+#   --project <id>      reseed / doctor: the project (a-z, 0-9, _ . -)
+#   --game <Name>       reseed: the game's folder (default: AnimalUprising for animaluprising,
+#                       else the project id)
+#   --place-id <n>      doctor: the place Studio should have open
 #
 # Busy means any of: a live gate marker ($ROOT/slot-busy.gate.<run>: one per gate run, written by
 # the coordinator under the slot lock and renewed every 15 minutes, foundry_coordinator/slots.py),
@@ -32,7 +45,7 @@
 # process inside the container, or a docker that cannot say (fail safe). Switching recreates the
 # container, which restarts Studio, so it never happens while busy (unless --switch-now); the last
 # check and `docker compose up` run under the slot lock ($ROOT/.slot.lock) the gate takes too.
-# Exit codes: 0 done (switched, or nothing to do), 3 built and waiting for the next idle,
+# Exit codes: 0 done (switched, or nothing to do), 3 built and waiting for the next idle (reseed: busy),
 # 1 failed, 2 bad arguments.
 set -euo pipefail
 
@@ -42,16 +55,20 @@ IMAGE=foundry/studio-slot
 DEFAULT_REPO=https://github.com/Vipast82/foundry-router.git
 BUSY_PATTERN='foundry_coordinator[.]|slot-checkout|/blender/blender|robloxstudio-mcp|studio-mcp-official'
 CMD="" ; SLOT_ARG="" ; ROOT="" ; VERSION="" ; SOURCE="" ; SWITCH=auto ; REBUILD=0 ; MIN_FREE=5 ; QUIET=0
+PROJECT_ARG="" ; GAME_ARG="" ; PLACE_ARG=""
 ORIG_ARGS=("$@")
 
-usage() { sed -n '2,36p' "$0"; }
+usage() { sed -n '2,49p' "$0"; }
 say()  { [ "$QUIET" = 1 ] || printf '%s\n' "$*"; }
 die()  { printf 'foundry-slot: %s\n' "$*" >&2; exit 1; }
 bad()  { printf 'foundry-slot: %s (see --help)\n' "$*" >&2; exit 2; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        status|idle|update|switch-if-idle) CMD="$1"; shift ;;
+        status|idle|update|switch-if-idle|reseed|doctor) CMD="$1"; shift ;;
+        --project) PROJECT_ARG="${2:-}"; shift 2 ;;
+        --game) GAME_ARG="${2:-}"; shift 2 ;;
+        --place-id) PLACE_ARG="${2:-}"; shift 2 ;;
         --slot) SLOT_ARG="${2:-}"; shift 2 ;;
         --root) ROOT="${2:-}"; shift 2 ;;
         --version) VERSION="${2:-}"; VERSION="${VERSION#v}"; shift 2 ;;
@@ -65,7 +82,11 @@ while [ $# -gt 0 ]; do
         *) bad "unknown option: $1" ;;
     esac
 done
-[ -n "$CMD" ] || bad "say what to do: status, idle, update or switch-if-idle"
+[ -n "$CMD" ] || bad "say what to do: status, idle, update, switch-if-idle, reseed or doctor"
+case "$PROJECT_ARG" in .*|*[!a-z0-9_.-]*) bad "--project takes a project id (a-z, 0-9, _ . -)" ;; esac
+case "$GAME_ARG" in .*|*[!A-Za-z0-9_.-]*) bad "--game takes a folder name (letters, digits, _ . -)" ;; esac
+case "$PLACE_ARG" in *[!0-9]*) bad "--place-id takes a number" ;; esac
+[ "$CMD" != reseed ] || [ -n "$PROJECT_ARG" ] || bad "reseed needs --project <id>"
 case "$MIN_FREE" in ''|*[!0-9]*) bad "--min-free-gb takes a number of GB" ;; esac
 if [ -n "$VERSION" ] && ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     bad "--version takes a release like 0.181.300"
@@ -215,7 +236,7 @@ one_at_a_time() {
     [ "$HAVE_FLOCK" = 1 ] || return 0
     exec 7>>"$ROOT/.update.lock"
     if ! flock -n 7; then
-        if [ "$CMD" = switch-if-idle ]; then say "another foundry-slot update or switch runs"; exit 3; fi
+        if [ "$CMD" = switch-if-idle ] || [ "$CMD" = reseed ]; then echo "busy: another foundry-slot update or switch runs"; exit 3; fi
         die "another foundry-slot update or switch runs on $SLOT: try again when it ends"
     fi
 }
@@ -228,7 +249,107 @@ router_version() {
         | sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' || true
 }
 
+game_name() { case "${1,,}" in ''|animaluprising) echo AnimalUprising ;; *) echo "$1" ;; esac; }
+
+reseed() {                      # serve PROJECT_ARG: its mirror, slot.env, the container (idle only)
+    local game d cur
+    game="${GAME_ARG:-$(game_name "$PROJECT_ARG")}"
+    d="$(compose_dir)"
+    [ -f "$d/docker-compose.yml" ] || die "no compose file in $d: run foundry-slot update"
+    if [ "$HAVE_FLOCK" = 1 ]; then
+        exec 8>>"$ROOT/.slot.lock"
+        if ! flock -w 300 8; then echo "busy: the slot lock is held"; exit 3; fi
+    fi
+    if why=$(busy_reason); then echo "busy: $why"; exit 3; fi
+    if [ ! -d "$ROOT/$game.git" ]; then
+        git init -q --bare -b master "$ROOT/$game.git" 2>/dev/null || git init -q --bare "$ROOT/$game.git" \
+            || die "cannot make the game mirror $ROOT/$game.git"
+        say "made the game mirror $ROOT/$game.git"
+    fi
+    cur=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$CONTAINER" 2>/dev/null \
+          | sed -n 's/^SLOT_PROJECT=//p' | tail -1 || true)
+    if [ "$(envget FOUNDRY_PROJECT)" = "$PROJECT_ARG" ] && [ "$(envget SLOT_GAME)" = "$game" ] \
+            && [ "$cur" = "$PROJECT_ARG" ]; then
+        say "reseed: $SLOT already serves $PROJECT_ARG ($game)"
+        return 0
+    fi
+    envset FOUNDRY_PROJECT "$PROJECT_ARG"
+    envset SLOT_GAME "$game"
+    ln -sf "$ROOT/slot.env" "$d/.env"
+    say "reseed: $SLOT now serves $PROJECT_ARG ($game): recreating $CONTAINER (Studio restarts; it stays signed in)"
+    printf 'since=%s\n' "$(date +%s)" > "$ROOT/slot-switching"
+    if ! (cd "$d" && docker compose up -d) >>"$ROOT/build.log" 2>&1; then
+        rm -f "$ROOT/slot-switching"
+        tail -20 "$ROOT/build.log" >&2
+        die "docker compose up failed (log: $ROOT/build.log)"
+    fi
+    rm -f "$ROOT/slot-switching"
+    say "reseed: ok project=$PROJECT_ARG game=$game"
+}
+
+doctor() {                      # one ok/FAIL line per check; returns 1 on any FAIL
+    local bad=0 st proj game out line place http
+    ok()   { echo "ok $*"; }
+    fail() { echo "FAIL $*"; bad=1; }
+    st=$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>&1) || true
+    if [ "$st" != true ]; then
+        fail "container: $CONTAINER is not running (${st:0:120})"
+        return 1
+    fi
+    ok "container: $CONTAINER is running"
+    proj=$(docker exec "$CONTAINER" printenv SLOT_PROJECT 2>/dev/null || true)
+    if [ -n "$PROJECT_ARG" ] && [ "$proj" != "$PROJECT_ARG" ]; then
+        fail "project: the slot serves '${proj:-none}', not $PROJECT_ARG (foundry-slot reseed)"
+    else
+        ok "project: ${proj:-not set}"
+    fi
+    game="$(envget SLOT_GAME)"; game="${game:-$(game_name "$(envget FOUNDRY_PROJECT)")}"
+    if [ "$(git --git-dir="$ROOT/$game.git" rev-parse --is-bare-repository 2>/dev/null)" = true ]; then
+        if [ -n "$(git --git-dir="$ROOT/$game.git" for-each-ref --count=1 2>/dev/null)" ]; then
+            ok "mirror: $ROOT/$game.git"
+        else
+            fail "mirror: $ROOT/$game.git has no commits yet (the coordinator pushes the game to it)"
+        fi
+    else
+        fail "mirror: no game mirror $ROOT/$game.git"
+    fi
+    if ! docker exec "$CONTAINER" pgrep -f '[R]obloxStudioBeta' >/dev/null 2>&1; then
+        fail "studio: Studio is not running in $CONTAINER (sign in on the slot desktop, or studio-reopen)"
+        return 1
+    fi
+    ok "studio: running"
+    # the Studio MCP: the open place and its HTTP setting (game settings, Security)
+    out=$(docker exec -e WAIT_MS=8000 -e STEPS='[["execute_luau",{"code":"return \"DOCTOR place=\" .. tostring(game.PlaceId) .. \" http=\" .. (function() local ok, v = pcall(function() return game:GetService(\"HttpService\").HttpEnabled end) if ok then return tostring(v) end return \"unreadable\" end)()"}]]' \
+          "$CONTAINER" timeout 180 node /opt/studio-slot/mcp-smoke.js 2>&1 || true)
+    line=$(printf '%s' "$out" | grep -o 'DOCTOR place=[0-9]* http=[a-z]*' | tail -1 || true)
+    if [ -z "$line" ]; then
+        fail "mcp: the Studio MCP did not answer ($(printf '%s' "$out" | tail -1 | cut -c1-160))"
+        return 1
+    fi
+    place=$(printf '%s' "$line" | sed -n 's/.*place=\([0-9]*\).*/\1/p')
+    http=$(printf '%s' "$line" | sed -n 's/.*http=\([a-z]*\).*/\1/p')
+    ok "mcp: answers (place $place)"
+    if [ -n "$PLACE_ARG" ] && [ "$PLACE_ARG" != 0 ] && [ "$place" != "$PLACE_ARG" ]; then
+        fail "place: Studio has place ${place:-none} open, not $PLACE_ARG (the project's TEST place)"
+    else
+        ok "place: $place"
+    fi
+    case "$http" in
+        true) ok "http: HTTP requests are on" ;;
+        false) fail "http: HTTP requests are off in the place (Game Settings, Security)" ;;
+        *) fail "http: the Studio MCP cannot read the place's HTTP setting (${http:-no answer})" ;;
+    esac
+    return $bad
+}
+
 case "$CMD" in
+reseed)
+    one_at_a_time
+    reseed
+    exit 0 ;;
+doctor)
+    if doctor; then exit 0; fi
+    exit 1 ;;
 idle)
     if why=$(busy_reason); then echo "busy: $why"; exit 1; fi
     echo "idle"; exit 0 ;;

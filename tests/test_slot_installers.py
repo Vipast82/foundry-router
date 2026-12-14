@@ -722,8 +722,8 @@ def test_the_dockerfile_labels_the_release_and_keeps_the_pinned_args():
 
 # the files that go into the slot image, hashed; when they change, fleet.SLOT_IMAGE_RELEASE moves
 # to the release that changes them (Fleet then warns about every slot whose image is older)
-SLOT_IMAGE_INPUTS_SHA256 = "70c038967e8b42d2cb5718b9a713f0a239e1635e81fe4ab2d7f20b188f4a0736"
-SLOT_IMAGE_INPUTS_RELEASE = "0.181.306"
+SLOT_IMAGE_INPUTS_SHA256 = "0d97cff0022ed1d18dc9910c070f710cc158f5ed4d86f5b48715d8f7d389c2e3"
+SLOT_IMAGE_INPUTS_RELEASE = "0.181.308"
 
 
 def slot_image_inputs_sha256() -> str:
