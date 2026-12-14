@@ -103,6 +103,24 @@ header .grp { display:flex; align-items:center; gap:5px; flex-wrap:wrap; }
 #conn { display:flex; gap:4px; align-items:center; flex-wrap:wrap; }
 #pause-ctl { display:inline-flex; gap:4px; align-items:center; flex-wrap:wrap; }
 #pause-ctl .pill { white-space:nowrap; }
+/* v0.181.311 several games (plan 8.5): a game chip on rows, the per-game status line and the
+   All games view. Nothing of it shows while only one project reports. */
+.game-chip { background:var(--chip-bg, rgba(120,140,255,.14)); color:inherit; margin:0 4px; max-width:14ch;
+  overflow:hidden; text-overflow:ellipsis; vertical-align:middle; white-space:nowrap; }
+#games-line { font-size:12px; opacity:.85; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:44ch; }
+body[data-allgames="1"][data-view="live"] #workspace, body[data-allgames="1"][data-view="live"] #composer,
+body[data-allgames="1"][data-view="live"] #sprint, body[data-allgames="1"][data-view="live"] #narrowTabs { display:none; }
+#allGames { display:none; }
+body[data-allgames="1"] #sel-task, body[data-allgames="1"] #state-filter, body[data-allgames="1"] #task-state,
+body[data-allgames="1"] #follow-wrap, body[data-allgames="1"] #pause-ctl, body[data-allgames="1"] #layout-preset,
+body[data-allgames="1"] #btn-graph, body[data-allgames="1"] #btn-inspector, body[data-allgames="1"] #btn-chrome { display:none; }
+body[data-allgames="1"][data-view="live"] #allGames { display:block; }
+.ag-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); gap:12px; }
+.ag-game { border:1px solid var(--line, rgba(128,128,128,.3)); border-radius:8px; padding:8px 10px; }
+.ag-game h2 { font-size:14px; margin:0 0 6px; display:flex; gap:6px; align-items:center; }
+.ag-game ol { margin:4px 0 8px; padding-left:18px; }
+.ag-game li { margin:2px 0; }
+.ag-lane { font-size:12px; opacity:.8; margin-top:6px; }
 #pause-dlg { width:min(520px, 94vw); }
 #pause-dlg label.opt { display:flex; gap:6px; align-items:flex-start; padding:2px 0; }
 #pause-dlg textarea { width:100%; box-sizing:border-box; }
@@ -627,6 +645,7 @@ dialog.sheet { width:min(520px, 100vw); margin:auto auto 0; border-radius:var(--
       </div>
     </details>
     <span id="task-state"></span>
+    <span id="games-line" class="hide-narrow" aria-live="off" hidden></span>
   </div>
   <div class="grp" id="follow-wrap">
     <label title="Follow the coordinator: the main pane switches to the task's current implementation, repair or closeout session when it changes (unless you pinned a session)"><input type="checkbox" id="follow"> Follow coordinator</label>
@@ -653,6 +672,13 @@ dialog.sheet { width:min(520px, 100vw); margin:auto auto 0; border-radius:var(--
 <div id="banner" role="status"></div>
 <section id="sprint" aria-label="Sprint progress"></section>
 <div id="narrowTabs" role="group" aria-label="Live view part"></div>
+<section id="allGames" class="view" aria-labelledby="ag-h" tabindex="-1">
+  <div class="view-in">
+    <div class="view-head"><h1 id="ag-h">All games</h1><span class="sub" id="ag-sum"></span></div>
+    <p class="view-lede">Every game you may see, side by side. Open a sprint to watch it and act on it in its own game.</p>
+    <div id="ag-body"></div>
+  </div>
+</section>
 <div id="workspace"></div>
 <section id="composer" aria-label="Composer"></section>
 
@@ -1302,7 +1328,7 @@ function renderPaneHead(pane) {
   const live = !pane.pinned && (pane.id !== "main" || isCurrent || !P.followCoordinator);
   const h = pane.el.querySelector(".pane-head");
   h.innerHTML = `
-    <span class="title" title="${esc(s.title || "")}">${esc(sessionLabel(s) || "no session")}${s.task_id ? " · " + esc(s.task_id) : ""}</span>
+    <span class="title" title="${esc(s.title || "")}">${gameChip(s.project_id || S.project)}${esc(sessionLabel(s) || "no session")}${s.task_id ? " · " + esc(s.task_id) : ""}</span>
     <code class="sid" title="${esc(pane.sid)}${s.parent_id ? " · parent " + esc(s.parent_id) : ""}">${esc(short(pane.sid, 18))}</code>
     ${statusPill(s)}
     ${s.model ? `<span class="pill" title="Model id Kilo reported for this session's latest assistant turn">${esc(s.model)}</span>` : ""}
@@ -3422,7 +3448,7 @@ function ibAlertRow(a) {
       <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><span class="pill ${a.severity === "critical" ? "bad" : a.severity === "high" ? "warn" : "info"}">${esc(a.severity)}</span><span class="atitle" id="${ibTitleId(hit)}">${esc(a.title)}</span>
       <span class="spacer"></span><span class="pill">${esc(a.status)}</span></div>
       <div>${esc(a.detail || "")}</div>
-      <div class="dim">${esc(a.kind)} · ${esc(tsText(a.created_ts, "datetime"))}${a.ack_by ? ` · acknowledged by ${esc(a.ack_by)}` : ""}${a.resolution ? ` · ${esc(a.resolution)}` : ""}${a.project_id ? ` · ${esc(a.project_id)}/${esc(a.task_id)}` : ""}</div>
+      <div class="dim">${esc(a.kind)} · ${esc(tsText(a.created_ts, "datetime"))}${a.ack_by ? ` · acknowledged by ${esc(a.ack_by)}` : ""}${a.resolution ? ` · ${esc(a.resolution)}` : ""}${a.project_id ? ` · ${gameChip(a.project_id) || esc(a.project_id) + "/"}${esc(a.task_id)}` : ""}</div>
       <div class="row">${a.status === "new" ? ibBtn(hit, "ack", "Acknowledge", "", ` data-ack="${esc(a.alert_id)}"`) : ""}
         ${a.request_id && S.pending.has(a.request_id) ? ibBtn(hit, "answer", "Answer", "primary") : ""}
         ${a.session_id ? ibBtn(hit, "session", "Open session") : ""}${a.task_id ? ibBtn(hit, "task", "Open task") : ""}
@@ -3540,12 +3566,12 @@ function setView(v, opts = {}) {
   for (const b of $$("#views [data-view], #bottomNav [data-view]")) {
     if (b.dataset.view === v) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
   }
-  if (v === "live") { if (changed && S.booted) layout(); }
-  else if (v === "queue") { renderQueueBoard(); if (S.qb.project !== S.project || nowS() - S.qb.at > 5) loadQueueBoard(true); }
+  if (v === "live") { if (S.allGames) renderAllGames(); else if (changed && S.booted) layout(); }
+  else if (v === "queue") { renderQueueBoard(); if (!S.allGames && (S.qb.project !== S.project || nowS() - S.qb.at > 5)) loadQueueBoard(true); }
   else if (v === "inbox") renderInbox();
   if (opts.focus) {
-    const target = v === "queue" ? $("#queueView") : v === "inbox" ? $("#inbox") : (paneById("main") || {}).el;
-    const f = v === "live" && target ? target.querySelector(".transcript") : target;
+    const target = v === "queue" ? $("#queueView") : v === "inbox" ? $("#inbox") : S.allGames ? $("#allGames") : (paneById("main") || {}).el;
+    const f = v === "live" && target && !S.allGames ? target.querySelector(".transcript") : target;
     if (f) f.focus({preventScroll: true});
   }
   if (S.booted) {
@@ -3567,9 +3593,13 @@ function openMore() {
     ["pause", `${v.label} project`, v.pill ? v.pill.text : v.disabled ? v.title : "", v.disabled],
     ["digest", "Daily digest", ""], ["settings", "Settings", ""],
     ["automation", "Automation", "queue editor, routing, settings"], ["logout", "Sign out", ""]];
+  if (S.allGames) for (let i = rows.length - 1; i >= 0; i--)
+    if (["inspector", "graph", "follow", "pause"].includes(rows[i][0])) rows.splice(i, 1);   // bound to one game
+  if (multiGame()) rows.unshift(["game:" + ALL_GAMES, "All games", S.allGames ? "showing" : ""],
+    ...knownProjects().map(pid => ["game:" + pid, "Game " + pid, !S.allGames && pid === S.project ? "showing" : gameSentence(pid).slice(pid.length + 2)]));
   $("#more-list").innerHTML = rows.map(([k, label, sub, dis]) => k === "automation"
     ? `<li><a href="/ui/automation#queue">${esc(label)}<span class="sheet-sub">${esc(sub)}</span></a></li>`
-    : `<li><button type="button" data-more="${k}"${dis ? " disabled" : ""}>${esc(label)}${sub ? `<span class="sheet-sub">${esc(sub)}</span>` : ""}</button></li>`).join("");
+    : `<li><button type="button" data-more="${esc(k)}"${dis ? " disabled" : ""}>${esc(label)}${sub ? `<span class="sheet-sub">${esc(sub)}</span>` : ""}</button></li>`).join("");
   const d = $("#more-sheet");
   if (!d.open) d.showModal();
   const first = d.querySelector("[data-more]:not([disabled])"); if (first) first.focus();
@@ -3583,6 +3613,12 @@ $("#more-sheet").addEventListener("click", ev => {
   if (k === "follow") { P.followCoordinator = !P.followCoordinator; savePrefs(); $("#follow").checked = P.followCoordinator; applyFollow(); return openMore(); }
   if (k === "sound") { $("#sound-btn").click(); return setTimeout(openMore, 60); }
   d.close();
+  if (k.startsWith("game:")) {
+    const pid = k.slice(5);
+    if (pid === ALL_GAMES) { setAllGames(true); renderTaskSelect(); _aqHtml = ""; if (S.view === "queue") renderQueueBoard(); return; }
+    setAllGames(false); selectTask(pid, ""); if (S.view === "queue") { loadQueueBoard(true); renderQueueBoard(); }
+    return;
+  }
   if (k === "inspector" || k === "graph") {
     S.narrow = k; if (k === "graph") S.graphHidden = false; else S.inspectorHidden = false;
     setView("live"); layout();
@@ -3743,6 +3779,7 @@ function qWithPending(raw, proj, skipKey) {
 }
 function qRebuild() { if (S.qb.raw) S.qb.rows = qWithPending(S.qb.raw, S.qb.project); }
 async function loadQueueBoard(force) {
+  if (S.allGames) { allQueuesSoon(); return; }        // every game's board, read again
   const proj = S.project;
   if (!proj) { S.qb.rows = []; S.qb.raw = []; S.qb.project = ""; renderQueueBoard(); return; }
   if (S.qb.loading && !force) return;
@@ -3791,7 +3828,7 @@ function qNowCard(x) {
   const doing = STATE_DOING[x.state] || STATE_DOING[eff] || x.state;
   const block = stuck || waiting ? String(d.blocker || d.pause_reason || "").slice(0, 160) : "";
   return `<li class="qc now${heat ? " hot heat-glow" : ""}${stuck ? " stuck" : ""}${waiting ? " waiting" : ""}" data-task="${esc(x.task_id)}"${heat ? ` style="--heat:${heat.toFixed(2)};--t0:${T0()}"` : ""}>
-    <div class="qc-top"><button type="button" class="ghost qc-id" data-qopen="${esc(x.task_id)}" title="Open ${esc(x.task_id)} in the live view">${esc(x.task_id)}</button>${qStatePill(x)}</div>
+    <div class="qc-top">${gameChip(S.qb.project)}<button type="button" class="ghost qc-id" data-qopen="${esc(x.task_id)}" title="Open ${esc(x.task_id)} in the live view">${esc(x.task_id)}</button>${qStatePill(x)}</div>
     <div class="qc-line doing">${esc(doing)}${d.phase ? ` <span class="dim">(${esc(d.phase)}${d.attempt ? ", attempt " + esc(d.attempt) : ""})</span>` : ""}</div>
     ${block ? `<div class="qc-line">${esc(block)}</div>` : ""}</li>`;
 }
@@ -3805,7 +3842,7 @@ function qNextCard(x, k, L) {
   const why = !qDraggable(x) ? "Not on the coordinator's queue yet, so it has no position to move." : "";
   return `<li class="qc next${pend ? " pending" : ""}" data-task="${esc(x.task_id)}">
     ${drag ? `<button type="button" class="q-grip" data-qgrip="${esc(x.task_id)}" aria-label="Move ${esc(x.task_id)}: ${k + 1} of ${L.next.length} waiting in ${esc(where)}. Drag, or press the up or down arrow key." aria-describedby="q-help"><span aria-hidden="true">⠿</span></button>` : `<span class="q-grip" aria-hidden="true" style="visibility:hidden"></span>`}
-    <div class="qc-main"><div class="qc-top"><span class="qc-pos" title="Position in the project's queue (the order sprints start in)">#${x.position == null ? "?" : esc(x.position)}</span><button type="button" class="ghost qc-id" data-qopen="${esc(x.task_id)}" title="Open ${esc(x.task_id)} in the live view">${esc(x.task_id)}</button>${qStatePill(x)}</div>
+    <div class="qc-main"><div class="qc-top"><span class="qc-pos" title="Position in the project's queue (the order sprints start in)">#${x.position == null ? "?" : esc(x.position)}</span>${gameChip(S.qb.project)}<button type="button" class="ghost qc-id" data-qopen="${esc(x.task_id)}" title="Open ${esc(x.task_id)} in the live view">${esc(x.task_id)}</button>${qStatePill(x)}</div>
       ${deps ? `<div class="qc-line">${esc(deps)}</div>` : ""}${note ? `<div class="qc-line">${esc(note)}</div>` : ""}${why ? `<div class="qc-line">${esc(why)}</div>` : ""}</div>
     <div class="qc-move">${drag ? `<button type="button" data-qmove="-1" data-task="${esc(x.task_id)}" aria-label="Move ${esc(x.task_id)} up" ${k === 0 ? "disabled" : ""}>↑</button><button type="button" data-qmove="1" data-task="${esc(x.task_id)}" aria-label="Move ${esc(x.task_id)} down" ${k === L.next.length - 1 ? "disabled" : ""}>↓</button>` : ""}</div>
     <div class="qc-pend">${pend ? esc(Q_PEND_TEXT[pend.state] || "Moved here. Waiting for the coordinator to apply it.") : ""}</div></li>`;
@@ -3830,13 +3867,14 @@ function qLaneHtml(L, i) {
 }
 function renderQueueBoard() {
   if (QD) return;                                     // never redraw under a drag
-  const projects = [...new Set([...[...S.tasks.values()].map(t => t.project_id), S.project].filter(Boolean))].sort();
+  const projects = [...new Set([...knownProjects(), S.project].filter(Boolean))].sort();
   const age = S.qb.at ? relAge(nowS() - S.qb.at) : "";
   $("#qb-tools").innerHTML = `<label for="qb-project">Project</label>
-    <select id="qb-project">${projects.map(p => `<option ${p === S.project ? "selected" : ""}>${esc(p)}</option>`).join("") || "<option value=''>none reported</option>"}</select>
+    <select id="qb-project">${multiGame() ? `<option value="${ALL_GAMES}" ${S.allGames ? "selected" : ""}>All games</option>` : ""}${projects.map(p => `<option ${p === S.project && !S.allGames ? "selected" : ""}>${esc(p)}</option>`).join("") || "<option value=''>none reported</option>"}</select>
     <button type="button" id="qb-refresh">Refresh</button><span class="dim" aria-live="off">${S.qb.loading ? "Loading…" : age ? `Read ${esc(age)} ago` : ""}</span>
     <span class="qb-legend" id="q-help">Order changes go to the coordinator, which checks them and applies them on its next round.</span>`;
   const body = $("#qb-body");
+  if (S.allGames) { if (!_aqHtml) renderAllQueues(); return; }
   if (S.qb.rows === null || S.qb.project !== S.project) { body.innerHTML = `<p class="dim">${S.qb.err ? "" : "Loading the queue…"}</p>${S.qb.err ? `<div class="errbox" role="alert">${esc(S.qb.err)}</div>` : ""}`; $("#qb-sum").textContent = ""; return; }
   const lanes = qLanes(qRowsLive(), S.qb.tracks);
   const started = lanes.reduce((n, L) => n + L.now.length, 0), waiting = lanes.reduce((n, L) => n + L.next.length, 0);
@@ -4015,6 +4053,8 @@ document.addEventListener("touchmove", e => { if (QD) e.preventDefault(); }, {pa
   });
   root.addEventListener("change", ev => {
     if (ev.target.id !== "qb-project") return;
+    if (ev.target.value === ALL_GAMES) { setAllGames(true); renderTaskSelect(); _aqHtml = ""; return renderQueueBoard(); }
+    setAllGames(false);
     S.project = ev.target.value; S.task = ""; renderTaskSelect(); selectTask(S.project, S.task); loadQueueBoard(true);
   });
   root.addEventListener("keydown", ev => {
@@ -5118,11 +5158,121 @@ $("#set-close").onclick = () => $("#settings").close();
 $("#set-reset").onclick = () => { if (!confirm("Reset all display settings to their defaults? (Capture settings in Foundry are not changed.)")) return; P = migratePrefs(null); savePrefs(); applyDisplay(); renderSettings(); layout(); for (const p of S.panes) renderPane(p); };
 $("#follow").onchange = e => { P.followCoordinator = e.target.checked; savePrefs(); applyFollow(); };
 
+/*games-start*/
+/* ======================================================================== several games (v0.181.311) */
+// Plan 8.5: with more than one project reported, rows carry a game chip, the header names each
+// game's state, the picker offers All games (Live: every game's sprints; Queue: each game's
+// lanes side by side, read only: an order change happens inside one game). With one project
+// nothing here shows.
+const ALL_GAMES = "\t*all games";      // no project id holds a tab
+const RUNNING_STATES = ["IMPLEMENTING", "VERIFYING", "REVIEWING", "CLOSING"];
+let _games = {key: "", list: []};
+function knownProjects() {
+  // rows and cards ask often: recount only when the task or status count changes
+  const st = Object.keys(S.projectStatus || {});
+  const key = S.tasks.size + "|" + st.join(",");
+  if (_games.key === key) return _games.list;
+  const list = [...new Set([...[...S.tasks.values()].map(t => t.project_id), ...st])].filter(Boolean).sort();
+  _games = {key, list};
+  return list;
+}
+function multiGame() { return knownProjects().length > 1; }
+function gameChip(pid) {
+  return pid && multiGame() ? `<span class="pill game-chip" title="Game ${esc(pid)}">${esc(pid)}</span>` : "";
+}
+function gameCounts(pid) {
+  const c = {running: 0, waiting: 0, needs: 0, stuck: 0, paused: 0};
+  for (const t of S.tasks.values()) {
+    if (t.project_id !== pid) continue;
+    if (RUNNING_STATES.includes(t.state)) c.running++;
+    else if (["READY", "QUEUED", "CHANGES_REQUIRED"].includes(t.state)) c.waiting++;
+    else if (t.state === "AWAITING_HUMAN") c.needs++;
+    else if (["BLOCKED", "FAILED"].includes(t.state)) c.stuck++;
+    else if (t.state === "PAUSED") c.paused++;
+  }
+  return c;
+}
+function gameSentence(pid) {
+  const c = gameCounts(pid), st = (S.projectStatus || {})[pid] || {};
+  const bits = [];
+  if (st.paused || st.state === "paused") bits.push("paused");
+  if (c.running) bits.push(`${c.running} running`);
+  if (c.needs) bits.push(`${c.needs} waiting for you`);
+  if (c.stuck) bits.push(`${c.stuck} stuck`);
+  if (c.waiting) bits.push(`${c.waiting} waiting`);
+  if (c.paused) bits.push(`${c.paused} paused`);
+  return `${pid}: ${bits.join(", ") || "idle"}`;
+}
+function renderGamesLine() {
+  const el = $("#games-line"); if (!el) return;
+  if (!multiGame()) { el.hidden = true; el.textContent = ""; return; }
+  const text = knownProjects().map(gameSentence).join("; ");
+  el.hidden = false; el.textContent = text; el.title = text;
+}
+function setAllGames(on) {
+  S.allGames = !!on && multiGame() && !POPOUT;
+  document.body.dataset.allgames = S.allGames ? "1" : "";
+  if (S.allGames) renderAllGames();
+}
+function renderAllGames() {
+  if (!S.allGames) return;
+  const body = $("#ag-body"); if (!body) return;
+  const order = t => RUNNING_STATES.includes(t.state) ? 0 : t.state === "AWAITING_HUMAN" ? 1
+    : ["BLOCKED", "FAILED"].includes(t.state) ? 2 : ["READY", "QUEUED", "CHANGES_REQUIRED", "PAUSED"].includes(t.state) ? 3 : 9;
+  const games = knownProjects();
+  const sum = games.map(gameSentence).join("; ");
+  const html = `<div class="ag-grid">${games.map(pid => {
+    const rows = [...S.tasks.values()].filter(t => t.project_id === pid && order(t) < 9)
+      .sort((a, b) => order(a) - order(b) || (b.received_ts || 0) - (a.received_ts || 0)).slice(0, 30);
+    return `<section class="ag-game" aria-label="Game ${esc(pid)}"><h2>${gameChip(pid)}<span class="dim">${esc(gameSentence(pid).slice(pid.length + 2))}</span></h2>
+      ${rows.length ? `<ol>${rows.map(t => `<li>${gameChip(pid)}<button type="button" class="ghost qc-id" data-agopen="${esc(pid)}" data-agtask="${esc(t.task_id)}" title="Open ${esc(t.task_id)} of ${esc(pid)}">${esc(t.task_id)}</button> ${taskStatePill(t)}</li>`).join("")}</ol>`
+        : `<p class="dim">No sprint is running or waiting.</p>`}</section>`;
+  }).join("")}</div>`;
+  if ($("#ag-sum").textContent !== sum) $("#ag-sum").textContent = sum;
+  if (html !== _agHtml) { body.innerHTML = html; _agHtml = html; }   // keeps focus while nothing changed
+}
+let _agHtml = "";
+let _aqSeq = 0, _aqHtml = "", _aqTimer = null;
+function allQueuesSoon() { clearTimeout(_aqTimer); _aqTimer = setTimeout(renderAllQueues, 400); }
+async function renderAllQueues() {
+  const body = $("#qb-body");
+  const games = knownProjects();
+  const seq = ++_aqSeq;
+  $("#qb-sum").textContent = `${games.length} games`;
+  if (!_aqHtml || !body.querySelector || !body.querySelector(".ag-grid")) {
+    body.innerHTML = `<p class="dim">Loading every game's queue…</p>`; _aqHtml = "";
+  }
+  const got = await Promise.all(games.map(pid => qFetch(pid).then(f => ({pid, f}), e => ({pid, err: e.message}))));
+  if (seq !== _aqSeq || !S.allGames || S.view !== "queue") return;      // a newer read, or left
+  const html = `<div class="ag-grid">${got.map(({pid, f, err}) => {
+    if (err) return `<section class="ag-game"><h2>${gameChip(pid)}</h2><div class="errbox" role="alert">${esc(err)}</div></section>`;
+    const lanes = qLanes(qMergeLive(f.rows, pid), f.tracks || []);
+    return `<section class="ag-game" aria-label="Game ${esc(pid)} queue"><h2>${gameChip(pid)}
+        <button type="button" data-agqueue="${esc(pid)}" title="Show only ${esc(pid)}'s queue, where its order can be changed">Change the order</button></h2>
+      ${lanes.map(L => `<div class="ag-lane">${L.name ? "Track " + esc(L.label) : "Main checkout"}: ${L.now.length} started, ${L.next.length} waiting</div>
+        ${L.now.length + L.next.length ? `<ol>${[...L.now, ...L.next].slice(0, 12).map(x => `<li>${gameChip(pid)}<button type="button" class="ghost qc-id" data-agopen="${esc(pid)}" data-agtask="${esc(x.task_id)}">${esc(x.task_id)}</button> ${qStatePill(x)}</li>`).join("")}</ol>` : ""}`).join("")}</section>`;
+  }).join("")}</div>`;
+  if (html !== _aqHtml) { body.innerHTML = html; _aqHtml = html; }
+}
+function openGameTask(pid, tid) {
+  setAllGames(false); selectTask(pid, tid || ""); setView("live", {focus: true});
+}
+document.addEventListener("click", ev => {
+  const b = ev.target.closest && ev.target.closest("[data-agopen], [data-agqueue]"); if (!b) return;
+  if (b.dataset.agqueue) { setAllGames(false); selectTask(b.dataset.agqueue, ""); loadQueueBoard(true); renderQueueBoard(); const q = $("#queueView"); if (q) q.focus({preventScroll: true}); return; }
+  openGameTask(b.dataset.agopen, b.dataset.agtask);
+});
+/*games-end*/
+
 /* ======================================================================== task selection */
 function renderTaskSelect() {
   const projects = [...new Set([...[...S.tasks.values()].map(t => t.project_id), ...Object.keys(S.projectStatus || {})])].sort();
   if (!S.project && projects.length) S.project = projects[0];
-  $("#sel-project").innerHTML = projects.map(p => `<option ${p === S.project ? "selected" : ""}>${esc(p)}</option>`).join("") || "<option>(no projects reported)</option>";
+  if (S.allGames && projects.length < 2) setAllGames(false);
+  $("#sel-project").innerHTML = (projects.length > 1 ? `<option value="${ALL_GAMES}" ${S.allGames ? "selected" : ""}>All games</option>` : "")
+    + projects.map(p => `<option ${p === S.project && !S.allGames ? "selected" : ""}>${esc(p)}</option>`).join("") || "<option>(no projects reported)</option>";
+  renderGamesLine();
+  if (S.allGames) renderAllGames();
   // 2026-10-28 Victor: cancelled sprints out of the picker by default (kept, never deleted);
   // 2026-11-03 Victor: a tick box per state (hide COMPLETE, QUEUED ...). The task being viewed
   // always stays in the list.
@@ -5142,13 +5292,19 @@ function renderTaskSelect() {
   renderSprint();
 }
 function selectTask(p, t) {
+  if (S.allGames) setAllGames(false);          // v0.181.311: a sprint is watched in its own game
   S.project = p; S.task = t; renderTaskSelect();
   S.lanes = null; S.lanesAt = 0; S.lanesKey = "";         // lanes belong to the old selection
   const main = paneById("main"); if (main) { main.pinned = false; }
   applyFollow(); renderComposer(true); scheduleInspector(); refreshGraph();
   const u = new URL(location.href); u.searchParams.set("project", p); u.searchParams.set("task", t); history.replaceState(null, "", u);
 }
-$("#sel-project").onchange = e => { S.project = e.target.value; S.task = ""; renderTaskSelect(); selectTask(S.project, S.task); };
+$("#sel-project").onchange = e => {
+  if (e.target.value === ALL_GAMES) { setAllGames(true); renderTaskSelect(); _aqHtml = ""; if (S.view === "queue") renderQueueBoard(); return; }
+  setAllGames(false);
+  S.project = e.target.value; S.task = ""; renderTaskSelect(); selectTask(S.project, S.task);
+  if (S.view === "queue") { loadQueueBoard(true); renderQueueBoard(); }
+};
 $("#sel-task").onchange = e => selectTask(S.project, e.target.value);
 // state filter: one tick box per state present in the project, with counts
 const ACTIVE_STATES = ["IMPLEMENTING", "VERIFYING", "REVIEWING", "CLOSING", "CHANGES_REQUIRED",

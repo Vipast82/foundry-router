@@ -1,3 +1,31 @@
+## v0.181.311 - Control center: game chips and All games
+
+Phase 2 of the Roblox game factory plan, item 2.3 (plan 8.5), game part. Users and the admin's
+owner filter come with phase 4. While only one project reports, as for AU today, the control
+center looks and works exactly as before; everything below shows only when two or more projects
+report.
+
+- **Game chip.** A small chip with the project id is shown on:
+  - each queue card;
+  - each session pane's title;
+  - each Inbox history row;
+  - each row of the All games view.
+- **Status line.** The header names each game's state, for example "animaluprising: paused,
+  1 running, 1 waiting; crash: 2 running, 1 waiting for you".
+- **All games** in the project picker (and in the Queue view's picker):
+  - **Live** shows one card per game with its running, waiting, stuck and waiting-for-you
+    sprints. Opening a sprint switches to its game and task. While All games shows, the panes,
+    the composer and every control bound to one game (task picker, Follow, Pause, layout, Graph,
+    Inspector, Focus) are hidden, so no action can go to the wrong game. Any way to a sprint
+    (an Inbox link, Open, the picker) leaves All games first. A popout never shows it, and a
+    reload starts in the last single game.
+  - **Queue** shows each game's lanes side by side, read only. "Change the order" opens that
+    game's own board, where the order can be changed. A drag never moves work between games.
+    The boards are read again in the background and redrawn only when they changed.
+- **Phone.** More lists All games and each game with its state, so the picker is one tap away.
+
+Gate: tests/ without coordinator 5048 passed, 1 skipped; tests/coordinator 1281 + 1455 passed (the halves one after the other; 2 test_supervisor tests that failed while scratch checks ran beside the second half passed in a rerun of test_supervisor.py alone, 48 passed; gate venv C:/t/gvenv, mcp 1.30.0).
+
 ## v0.181.310 - Agent assignments, part 2: the coordinator's lease, the backstop and closed backends
 
 Phase 2 of the Roblox game factory plan, item 2.2 (plan 8.3), the rest. While
