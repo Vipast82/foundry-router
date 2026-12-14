@@ -45,8 +45,25 @@ def _err(e: ControlError) -> JSONResponse:
     return JSONResponse({"error": str(e), "code": e.code, **e.extra}, status_code=e.status)
 
 
+def _user_session(request: Request):
+    """An admin user's /ui session (users.py, v0.181.315) as a control-center session: one
+    sign-in for both. A `user` gets nothing here until projects have owners (phase 4)."""
+    cfg = request.app.state.services.config_store.config
+    if not getattr(getattr(cfg, "users_auth", None), "enabled", False):
+        return None
+    from . import users as U
+    u = U.store(request).session(U.token_of(request.cookies, request.url.scheme))
+    if not u or u["role"] != "admin":
+        return None
+    actor = u["user"] if str(u["user"]).startswith("key:") else f"user:{u['user']}"
+    return {"actor": actor, "client_id": actor, "scopes": ["admin"],
+            "projects": list(u.get("projects") or []), "user_session": True,
+            "csrf": u["csrf"], "expires_ts": u["expires_ts"], "created_ts": u["created_ts"],
+            "last_seen": u["last_seen"]}
+
+
 def _op(request: Request, mutate: bool = False) -> dict:
-    s = _cc(request).op_session(request.cookies.get(COOKIE, ""))
+    s = _cc(request).op_session(request.cookies.get(COOKIE, "")) or _user_session(request)
     if not s:
         raise ControlError("sign in to the control center", "login_required", 401)
     if mutate:
@@ -130,10 +147,18 @@ async def session_info(request: Request):
 @router.post("/control/api/logout")
 @_guard
 async def logout(request: Request):
-    _op(request, mutate=True)
+    s = _op(request, mutate=True)
     _cc(request).logout(request.cookies.get(COOKIE, ""))
     resp = JSONResponse({"ok": True})
     resp.delete_cookie(COOKIE, path="/control")
+    # v0.181.315: signing out here ends the pages' session too (one sign-in for both)
+    from . import users as U
+    tok = U.token_of(request.cookies, request.url.scheme)
+    if tok:
+        U.store(request).logout(tok)
+        for name in (U.COOKIE, U.CSRF_COOKIE):
+            resp.delete_cookie(name, path="/")
+            resp.delete_cookie(U.HOST_PREFIX + name, path="/", secure=True)
     return resp
 
 
@@ -688,7 +713,7 @@ async def stream(request: Request, after: int = 0, sessions: str = ""):
             while True:
                 if await request.is_disconnected():
                     return
-                if cc.op_session(request.cookies.get(COOKIE, "")) is None:
+                if cc.op_session(request.cookies.get(COOKIE, "")) is None and _user_session(request) is None:
                     yield "event: expired\ndata: {}\n\n"
                     return
                 items, last = await asyncio.to_thread(cc.feed, cursor, s["projects"], subs)

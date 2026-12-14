@@ -21,7 +21,7 @@ from __future__ import annotations
 import json
 from urllib.parse import urlsplit
 
-PROTECTED = ("/admin", "/control", "/hooks", "/ui", "/v1/foundry")
+PROTECTED = ("/admin", "/auth", "/control", "/hooks", "/ui", "/v1/foundry")
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
 

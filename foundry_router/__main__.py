@@ -18,8 +18,12 @@ def run() -> None:
     host = os.environ.get("FOUNDRY_HOST") or cfg.server.host
     port = int(os.environ.get("FOUNDRY_PORT") or cfg.server.port)
     sec = cfg.secrets
+    # v0.181.315: while users are on, the socket's own address decides (the allow-list and
+    # the try limits), so no forwarding header from loopback is believed
+    proxy = not bool(getattr(getattr(cfg, "users_auth", None), "enabled", False))
+    app.state.proxy_headers = proxy        # Access → Users says a restart is still needed
     if not sec.https_enabled:
-        uvicorn.run(app, host=host, port=port, log_level="info")
+        uvicorn.run(app, host=host, port=port, log_level="info", proxy_headers=proxy)
         return
     # Access → Secrets: a second, HTTPS-only listener (self-signed, pinned by
     # fingerprint) for secret traffic. Same app; only the plain server runs the
@@ -31,22 +35,33 @@ def run() -> None:
         cert, key, fp = ensure_cert(data_dir())
     except Exception:                                            # noqa: BLE001
         log.exception("could not make the HTTPS certificate: serving plain HTTP only")
-        uvicorn.run(app, host=host, port=port, log_level="info")
+        uvicorn.run(app, host=host, port=port, log_level="info", proxy_headers=proxy)
         return
-    app.state.tls = {"port": tls_port, "fingerprint": fp}
-    plain = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="info"))
+    plain = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="info",
+                                          proxy_headers=proxy))
     tls = uvicorn.Server(uvicorn.Config(app, host=host, port=tls_port, log_level="info",
                                         ssl_certfile=str(cert), ssl_keyfile=str(key),
-                                        lifespan="off"))
+                                        lifespan="off", proxy_headers=proxy))
     tls.capture_signals = contextlib.nullcontext      # the plain server owns the signals
+
+    async def mark_running(t):
+        # v0.181.315: "the HTTPS listener is running" only once it has bound its port
+        while not tls.started and not t.done():
+            await asyncio.sleep(0.2)
+        if tls.started and not t.done():
+            app.state.tls = {"port": tls_port, "fingerprint": fp}
+        await asyncio.wait({t})
+        app.state.tls = None
 
     async def both():
         t = asyncio.create_task(tls.serve())
+        w = asyncio.create_task(mark_running(t))
         try:
             await plain.serve()
         finally:
             tls.should_exit = True
             await t
+            w.cancel()
     asyncio.run(both())
 
 

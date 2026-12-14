@@ -21,6 +21,7 @@ AppConfig field (nested models, list items as ``[]``, dict-of-model values as
 
 from __future__ import annotations
 
+import importlib
 import inspect
 import pathlib
 import re
@@ -327,6 +328,13 @@ OWNERS = [
         read=lambda raw: raw["agent_leases"]["assignments"][0]),
     Owner("machine_specs", ("POST", "/admin/api/config/machine_specs"), [
         Region(I, "const MS_KINDS = {", '$("#ms-defaults").onclick')]),
+    # v0.181.315 Access → Users (users.py): turning users on needs an admin user with a
+    # password and the HTTPS listener, so `enabled` is checked in the handler source
+    Owner("users_auth", ("POST", "/admin/api/config/users_auth"), [
+        Region(I, '$("#ua-save").onclick', window=800)],
+        static_only={"enabled": "turning users on needs an admin key in the page, an admin "
+                                "user with a password and the HTTPS listener running, "
+                                "checked in the handler source"}),
     Owner("audio", ("POST", "/admin/api/config/audio"), [
         Region(I, '$("#au-save").onclick', '}).catch(() => { audioRow.innerHTML')]),
 ]
@@ -361,6 +369,7 @@ def _values(ctx: dict) -> dict:
     tmp = ctx["tmp"]
     return {
         "server.cors_origins": ["https://chat.example.com"],
+        "users_auth.allowlist": ["10.9.0.0/16"],
         "agent_brain.routing_mode": "brain",
         "agent_brain.provider": "openrouter",
         "agent_brain.endpoint": "http://127.0.0.1:8",
@@ -657,7 +666,9 @@ def test_handler_accepts_every_owned_field(o, client, tmp_path):
             dropped.append(f"{x.path} (sent {values[relp]!r}, stored {landed!r})")
     assert not dropped, f"{o.route}: settings sent but not saved: {dropped}"
     for leaf, reason in o.static_only.items():
-        src = _client_auth_src() if o.key == "client_auth" else ""
+        src = _client_auth_src() if o.key == "client_auth" else (
+            inspect.getsource(importlib.import_module("foundry_router.users"))
+            if o.key == "users_auth" else "")
         assert f'"{leaf}"' in src, f"{o.key}.{leaf} ({reason}) is not in the handler"
 
 

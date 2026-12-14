@@ -86,10 +86,16 @@ function toast(msg, err = false) {
 async function api(path, opts = {}) {
   const headers = {"Content-Type": "application/json", ...(opts.headers || {})};
   if (adminKey()) headers.Authorization = "Bearer " + adminKey();
+  const csrf = document.cookie.match(location.protocol === "https:" ? /(?:^|;\s*)__Host-fr_csrf=([^;]+)/ : /(?:^|;\s*)fr_csrf=([^;]+)/);     // v0.181.315: signed-in user
+  if (csrf) headers["X-Foundry-CSRF"] = decodeURIComponent(csrf[1]);
   const r = await fetch("/admin/api/" + path, {method: opts.method || "GET", headers,
     body: opts.raw !== undefined ? opts.raw : (opts.body !== undefined ? JSON.stringify(opts.body) : undefined)});
   const text = await r.text().catch(() => "");
   let data = {}; try { data = text ? JSON.parse(text) : {}; } catch (e) { data = {}; }
+  if (r.status === 401 && (data.error || {}).code === "login_required") {
+    location.href = "/ui/login?next=" + encodeURIComponent(location.pathname + location.search);
+    throw new Error("sign in first");
+  }
   if (r.status === 401 || (r.status === 403 && (data.error || {}).code === "admin_key_required")) {
     const k = prompt("This router's web UI needs an admin key:");
     if (k) { try { localStorage.setItem("foundryAdminKey", k.trim()); } catch (e) {} return api(path, opts); }

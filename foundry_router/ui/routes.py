@@ -165,8 +165,12 @@ def _brain_checks(updates: dict):
 # --------------------------------------------------------------------------- #
 
 @router.get("/ui")
-async def ui_page():
-    return FileResponse(STATIC_DIR / "index.html", media_type="text/html")
+async def ui_page(request: Request):
+    # v0.181.315: while users are on the signed-in page is never framed by another page
+    ua = getattr(request.app.state.services.config_store.config, "users_auth", None)
+    headers = {"X-Frame-Options": "DENY", "Content-Security-Policy": "frame-ancestors 'none'"} \
+        if getattr(ua, "enabled", False) else None
+    return FileResponse(STATIC_DIR / "index.html", media_type="text/html", headers=headers)
 
 
 # The shared UI kit (v0.181.120): styles and behaviour used by every page.

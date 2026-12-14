@@ -500,12 +500,20 @@ async function adminApi(path, opts = {}) {
   if (S.me && S.me.actor) o.headers["x-foundry-actor"] = S.me.actor;    // who, in history and audit
   const k = store(ADMIN_KEY);
   if (k) o.headers["authorization"] = "Bearer " + k;
+  {                                       // v0.181.315: a signed-in user's CSRF token
+    const m = document.cookie.match(location.protocol === "https:" ? /(?:^|;\s*)__Host-fr_csrf=([^;]+)/ : /(?:^|;\s*)fr_csrf=([^;]+)/);
+    if (m) o.headers["x-foundry-csrf"] = decodeURIComponent(m[1]);
+  }
   let r;
   try { r = await fetch("/admin/api/" + path, o); }
   catch (e) { const err = new Error("Foundry unreachable"); err.network = true; throw err; }
   let data = {};
   try { data = await r.json(); } catch (e) {}
   const code = data.code || (data.error && data.error.code);
+  if (r.status === 401 && code === "login_required") {
+    location.href = "/ui/login?next=" + encodeURIComponent(location.pathname + location.search + location.hash);
+    throw new Error("sign in first");
+  }
   if ((r.status === 401 || (r.status === 403 && code === "admin_key_required")) && !opts._retried) {
     // client_auth.protect_admin is on: the same admin key the dashboard asks for
     const entered = prompt("Saving settings needs this Foundry's admin client key (a key with the 'admin' scope):");

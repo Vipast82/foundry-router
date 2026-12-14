@@ -1016,6 +1016,21 @@ class ClientAuthConfig(BaseModel):
     keyless_mcp_with_client_tools: Optional[Union[str, list]] = None
 
 
+class UsersAuthConfig(BaseModel):
+    """Users and signing in (users.py, Access → Users; plan 10.2, v0.181.315). Off by default:
+    the pages keep using an admin key and nothing changes."""
+    # Turn signing in on: /admin needs a session or an admin-scoped key, pages show /ui/login.
+    enabled: bool = False
+    # Take passwords over plain HTTP too (off: sign-in only over the HTTPS listener, D12).
+    allow_http_login: bool = False
+    # How long a session lasts.
+    session_hours: float = Field(default=12, ge=0.25, le=24 * 30)
+    # Only these client addresses reach the router while users are on (D13); empty = the
+    # private ranges and loopback.
+    allowlist_enabled: bool = True
+    allowlist: list[str] = Field(default_factory=list)
+
+
 class MediaConfig(BaseModel):
     """Image generation/editing jobs (media.py). Jobs run on ONE backend and
     only on the models listed here — never on another model or provider."""
@@ -1650,6 +1665,7 @@ class AppConfig(BaseModel):
     machines: MachinesConfig = Field(default_factory=MachinesConfig)
     agent_leases: AgentLeasesConfig = Field(default_factory=AgentLeasesConfig)
     machine_specs: MachineSpecsConfig = Field(default_factory=MachineSpecsConfig)
+    users_auth: UsersAuthConfig = Field(default_factory=UsersAuthConfig)
     setup: SetupConfig = Field(default_factory=SetupConfig)
     media: MediaConfig = Field(default_factory=MediaConfig)
     # Default persona sets (profiles.py) applied at startup: missing personas

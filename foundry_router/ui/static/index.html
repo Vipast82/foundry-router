@@ -1068,13 +1068,21 @@ const jsq = v => esc(JSON.stringify(v));
 // over the tab the user is now looking at.
 let _renderSeq = 0;
 function _adminKey() { try { return localStorage.getItem("foundryAdminKey") || ""; } catch (e) { return ""; } }
+// v0.181.315: with users on, the session cookie signs requests in and every write echoes the
+// readable fr_csrf cookie in X-Foundry-CSRF; with users off, the stored admin key as before
+function _csrf() { const m = document.cookie.match(location.protocol === "https:" ? /(?:^|;\s*)__Host-fr_csrf=([^;]+)/ : /(?:^|;\s*)fr_csrf=([^;]+)/); return m ? decodeURIComponent(m[1]) : ""; }
+function _authHeaders() {
+  const h = {}, k = _adminKey(), c = _csrf();
+  if (k) h["Authorization"] = "Bearer " + k;
+  if (c) h["X-Foundry-CSRF"] = c;
+  return h;
+}
+function _toLogin() { location.href = "/ui/login?next=" + encodeURIComponent(location.pathname + location.search + location.hash); }
 async function api(path, opts={}) {
   const seq = _renderSeq;
-  const headers = {"Content-Type": "application/json"};
-  const k = _adminKey();
-  if (k) headers["Authorization"] = "Bearer " + k;
+  const headers = {"Content-Type": "application/json", ...(opts.headers || {}), ..._authHeaders()};
   const r = await fetch("/admin/api/" + path, {
-    headers, ...opts,
+    ...opts, headers,
     body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
   });
   const raw = await r.text().catch(() => "");
@@ -1084,6 +1092,7 @@ async function api(path, opts={}) {
   if (!opts.method && seq !== _renderSeq) {
     const stale = new Error("stale render"); stale.stale = true; throw stale;
   }
+  if (r.status === 401 && (data.error || {}).code === "login_required") { _toLogin(); throw new Error("sign in first"); }
   if (r.status === 401 || (r.status === 403 && (data.error || {}).code === "admin_key_required")) {
     // client_auth.protect_admin is on: ask once for an admin-scoped client key.
     const entered = prompt("This Foundry's admin UI needs an admin client key (clients[] with the 'admin' scope):");
@@ -2497,6 +2506,7 @@ const TABS = {
   "Fleet setup":    tabFleetSetup,
   "Helpers & Limits": tabLimits,
   "Agent assignments": tabAgentAssignments,
+  "Users":          tabUsers,
   "Alerts & digest": tabAlerts,
   "Client":         tabClient,
 };
@@ -2514,7 +2524,7 @@ const GROUPS = [
   ["Tools & MCP", ["Tools", "MCP Servers", "MCP Metrics", "Agents"]],
   ["Labs",        ["Research", "Benchmark", "Evals"]],
   ["Logs",        ["Usage Log", "Events", "Dev Log", "Data", "Training"]],
-  ["Access",      ["Machines", "Clients & Keys", "Secrets", "Helpers & Limits", "Agent assignments"]],
+  ["Access",      ["Machines", "Clients & Keys", "Secrets", "Helpers & Limits", "Agent assignments", "Users"]],
   // the workstation app: download, connected clients, install guide
   ["Client",      ["Client"]],
 ];
@@ -2552,6 +2562,7 @@ const TAB_HELP = {
   Fleet: "One table of every workstation and slot: system, version, disk, lanes, tunnel and what runs there, with what does not fit together.",
   "Fleet setup": "How the router, the junction (main workstation) and the slots fit, and the setup steps in order, ticked from live state.",
   "Clients & Keys": "Client keys and their scopes.", "Helpers & Limits": "Helper capacity, budgets and limits.",
+  Users: "Users, their sessions, and signing in (off by default).",
   Client: "Download the Foundry Client, see which workstations run it, and how to install it."};
 const tabLabel = leaf => TAB_LABEL[leaf] || leaf;
 const _groupOf = leaf => (GROUPS.find(g => g[1].includes(leaf)) || GROUPS[0])[0];
@@ -5324,8 +5335,7 @@ async function tabTraining() {
     `foundry-captured-calls${$("#cap-dl-q").value ? "-" + $("#cap-dl-q").value : ""}.jsonl`);
 }
 async function _downloadAdmin(path, filename) {
-  const k = _adminKey();
-  const r = await fetch("/admin/api/" + path, {headers: k ? {"Authorization": "Bearer " + k} : {}});
+  const r = await fetch("/admin/api/" + path, {headers: _authHeaders()});
   if (!r.ok) { alert(`Download failed: HTTP ${r.status}`); return; }
   const blob = await r.blob();
   if (!blob.size) { toast("Nothing captured matches that filter yet", true); return; }
@@ -5334,9 +5344,8 @@ async function _downloadAdmin(path, filename) {
   document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
 async function downloadTrainingFile(id, name) {
-  const k = _adminKey();
   const r = await fetch(`/admin/api/training/datasets/${encodeURIComponent(id)}/${name}`,
-                        {headers: k ? {"Authorization": "Bearer " + k} : {}});
+                        {headers: _authHeaders()});
   if (!r.ok) { alert(`Download failed: HTTP ${r.status}`); return; }
   const url = URL.createObjectURL(await r.blob());
   const a = document.createElement("a"); a.href = url; a.download = `${id}-${name}`;
@@ -5900,7 +5909,6 @@ function fleetTunnel(t) {
 // the Automation page's draft API (needs its X-Foundry-Automation header)
 function autoApi(path, opts = {}) {
   const headers = {"Content-Type": "application/json", "X-Foundry-Automation": "1"};
-  const k = _adminKey(); if (k) headers["Authorization"] = "Bearer " + k;
   return api(path, {...opts, headers});
 }
 // change one project's automation settings in its DRAFT (the owner reviews and deploys it on
@@ -6533,6 +6541,91 @@ async function tabLimits() {
 
 // Access → Agent assignments (agent_leases.py; Roblox game factory plan 8.3, v0.181.309): how many
 // implementer agents each project runs per backend group. Off by default: every lease is granted.
+// Access → Users (users.py; plan 10.1-10.2, v0.181.315): the users, their sessions and the
+// sign-in settings. Off by default; turning it on needs an admin user with a password and the
+// HTTPS listener (or "allow sign-in over HTTP").
+async function tabUsers() {
+  const d = await api("users");
+  const st = d.settings || {};
+  const tsText = t => t ? new Date(t * 1000).toLocaleString() : "";
+  const yes = (v, a, b) => `<span class="pill ${v ? "ok" : ""}">${esc(v ? a : b)}</span>`;
+  const rows = (d.users || []).map(u => `<tr>
+    <td><b>${esc(u.name)}</b></td>
+    <td><select data-u="${esc(u.name)}" data-f="role">${(d.roles || []).map(r => `<option${r === u.role ? " selected" : ""}>${esc(r)}</option>`).join("")}</select></td>
+    <td><label class="sw"><input type="checkbox" data-u="${esc(u.name)}" data-f="enabled"${u.enabled ? " checked" : ""}>On</label></td>
+    <td>${yes(u.has_password, "set", "none")} <input type="password" data-u="${esc(u.name)}" data-f="password" placeholder="new password" autocomplete="new-password" style="width:150px"></td>
+    <td><input type="number" min="1" data-u="${esc(u.name)}" data-f="roblox_user_id" value="${u.roblox_user_id == null ? "" : esc(u.roblox_user_id)}" placeholder="none" style="width:130px" title="The Roblox account this user's slots sign in to (D23)"></td>
+    <td><label class="sw" title="Training exports leave out this user's rows unless this is on (D15)"><input type="checkbox" data-u="${esc(u.name)}" data-f="training_include"${u.training_include ? " checked" : ""}>Include</label></td>
+    <td class="nw"><button class="act" data-u-save="${esc(u.name)}">Save</button> <button class="act danger" data-u-del="${esc(u.name)}">Delete</button></td></tr>`).join("");
+  const sess = (d.sessions || []).map(s => `<tr><td>${esc(s.user)}</td><td>${esc(s.role)}</td><td>${esc(s.via)}</td>
+    <td class="mono">${esc(s.addr)}</td><td class="nw">${esc(tsText(s.last_seen))}</td><td class="nw">${esc(tsText(s.expires_ts))}</td>
+    <td><button class="act" data-s-end="${esc(s.id)}">End</button></td></tr>`).join("");
+  $("#main").innerHTML = `
+    <h2>Users</h2>
+    <div class="card"><h3>Signing in</h3>
+      <p class="hint">Off: the pages use an admin key, as before. On: every page asks for a name and password (or an admin key) at
+        <code>/ui/login</code>, a session is an HttpOnly cookie, and only an <b>admin</b> user reaches the admin pages for now (a
+        <b>user</b>'s own pages come with project owners, in later releases). Turning it on needs an admin user with a password (below)
+        and the HTTPS listener (Access → Secrets → Transport, then a router restart), unless you allow sign-in over HTTP.</p>
+      <div class="row"><label class="sw"><input type="checkbox" id="ua-enabled"${st.enabled ? " checked" : ""}>Users on</label>
+        <label class="sw" title="Off: passwords only over the HTTPS listener (port ${esc(st.https_port)})"><input type="checkbox" id="ua-http"${st.allow_http_login ? " checked" : ""}>Allow sign-in over HTTP</label>
+        <label for="ua-hours">session hours</label><input type="number" id="ua-hours" min="0.25" max="720" step="0.25" value="${esc(st.session_hours)}" style="width:80px">
+        ${st.restart_needed ? '<span class="pill warn" title="Until the router restarts, a local proxy\'s forwarding headers are still believed">restart the router to finish</span>' : ""}
+        <span class="hint">HTTPS listener: ${st.https_running ? `running (port ${esc(st.https_port)})` : st.https_enabled ? "on, not running yet (restart the router)" : "off"}</span></div>
+      <div class="row"><label class="sw" title="While users are on, only these client addresses reach the router at all"><input type="checkbox" id="ua-allow"${st.allowlist_enabled ? " checked" : ""}>Address allow-list</label>
+        <input id="ua-ranges" style="min-width:320px" value="${esc((st.allowlist || []).join(", "))}" placeholder="${esc((st.private_ranges || []).join(", "))}"
+          title="Address ranges, comma-separated. Empty = the private ranges and loopback (home network only)">
+        <span class="hint">You are <code>${esc(st.your_address || "?")}</code>: turning users on or changing the list keeps your address allowed.</span></div>
+      ${(st.pinned || []).length ? `<div class="row"><span class="hint">Kept addresses (always allowed):</span> ${st.pinned.map(a => `<code>${esc(a)}</code> <button class="act" data-pin-del="${esc(a)}" title="Stop keeping this address allowed">Remove</button>`).join(" ")}</div>` : ""}
+      ${(st.would_refuse || []).length ? `<div class="row warn">The allow-list would refuse clients seen in the last day: ${st.would_refuse.map(w => `${esc(w.client)} <code>${esc(w.addr)}</code>`).join(", ")}. Add their ranges (Tailscale is 100.64.0.0/10) before turning users on.</div>` : ""}
+      <div class="row"><button class="act primary" id="ua-save">Save sign-in settings</button>
+        ${st.enabled && _csrf() ? '<button class="act" id="ua-signout">Sign out</button>' : ""}</div></div>
+    <div class="card"><h3>Users</h3>
+      <div class="tscroll"><table><tr><th>name</th><th>role</th><th>enabled</th><th>password</th><th>Roblox user id</th><th>training exports</th><th></th></tr>
+        ${rows || '<tr><td colspan="7" class="hint">No users yet. Make your own admin user first.</td></tr>'}</table></div>
+      <h4>Add a user</h4>
+      <div class="row"><label for="nu-name">name</label><input id="nu-name" placeholder="victor" style="width:130px" autocomplete="off">
+        <label for="nu-role">role</label><select id="nu-role">${(d.roles || []).map(r => `<option>${esc(r)}</option>`).join("")}</select>
+        <label for="nu-pw">password</label><input id="nu-pw" type="password" autocomplete="new-password" placeholder="at least ${esc(d.min_password)} characters" style="width:190px">
+        <button class="act primary" id="nu-add">Add user</button></div></div>
+    <div class="card"><h3>Sessions</h3>
+      <div class="tscroll"><table><tr><th>user</th><th>role</th><th>by</th><th>address</th><th>last seen</th><th>expires</th><th></th></tr>
+        ${sess || '<tr><td colspan="7" class="hint">Nobody is signed in.</td></tr>'}</table></div></div>`;
+  const val = (name, f) => { const el = document.querySelector(`[data-u="${CSS.escape(name)}"][data-f="${f}"]`); return el ? (el.type === "checkbox" ? el.checked : el.value) : undefined; };
+  document.querySelectorAll("[data-u-save]").forEach(b => b.onclick = async () => {
+    const name = b.dataset.uSave, body = {name, role: val(name, "role"), enabled: val(name, "enabled"),
+      training_include: val(name, "training_include"), roblox_user_id: val(name, "roblox_user_id") || null};
+    const pw = val(name, "password"); if (pw) body.password = pw;
+    try { await api("users", {method: "POST", body}); toast(`Saved ${name}`); tabUsers(); } catch (e) { toast(e.message, true); }
+  });
+  document.querySelectorAll("[data-u-del]").forEach(b => b.onclick = async () => {
+    if (!confirm(`Delete the user ${b.dataset.uDel}? Their sessions end.`)) return;
+    try { await api(`users/${encodeURIComponent(b.dataset.uDel)}/delete`, {method: "POST"}); toast("Deleted"); tabUsers(); } catch (e) { toast(e.message, true); }
+  });
+  document.querySelectorAll("[data-pin-del]").forEach(b => b.onclick = async () => {
+    if (!confirm(`Stop keeping ${b.dataset.pinDel} allowed? If that is your own address and it is outside the list, the next page load is refused.`)) return;
+    try { await api("users/pins/remove", {method: "POST", body: {addr: b.dataset.pinDel}}); toast("Removed"); tabUsers(); } catch (e) { toast(e.message, true); }
+  });
+  if ($("#ua-signout")) $("#ua-signout").onclick = async () => {
+    try { await fetch("/auth/logout", {method: "POST", headers: _authHeaders()}); } catch (e) {}
+    _toLogin();
+  };
+  document.querySelectorAll("[data-s-end]").forEach(b => b.onclick = async () => {
+    try { await api(`users/sessions/${encodeURIComponent(b.dataset.sEnd)}/end`, {method: "POST"}); toast("Session ended"); tabUsers(); } catch (e) { toast(e.message, true); }
+  });
+  $("#nu-add").onclick = async () => {
+    const body = {name: $("#nu-name").value.trim(), role: $("#nu-role").value, password: $("#nu-pw").value, enabled: true};
+    try { await api("users", {method: "POST", body}); toast(`Added ${body.name}`); tabUsers(); } catch (e) { toast(e.message, true); }
+  };
+  $("#ua-save").onclick = async () => {
+    const ranges = $("#ua-ranges").value.split(",").map(x => x.trim()).filter(Boolean);
+    const body = {enabled: $("#ua-enabled").checked, allow_http_login: $("#ua-http").checked,
+      session_hours: Number($("#ua-hours").value) || 12, allowlist_enabled: $("#ua-allow").checked, allowlist: ranges};
+    const admins = (st.admins || []).map(a => `${a.name} (changed ${tsText(a.updated_ts)})`).join(", ");
+    if (body.enabled && !st.enabled && !confirm(`Turn users on? Every page then asks you to sign in. Admin users who can sign in: ${admins || "none"}. Check that you know each of them. Keep this browser tab open until you have signed in once in another tab.`)) return;
+    try { await api("config/users_auth", {method: "POST", body}); toast("Saved"); tabUsers(); } catch (e) { toast(e.message, true); }
+  };
+}
 async function tabAgentAssignments() {
   const d = await api("agent-assignments");
   const groups = (d.groups || []).map(g => ({...g}));
@@ -11098,8 +11191,7 @@ function bindMediaCard() {
   };
   document.querySelectorAll("img.media-thumb[data-src]").forEach(async img => {
     try {
-      const k = _adminKey();
-      const r = await fetch("/admin/api/" + img.dataset.src, {headers: k ? {Authorization: "Bearer " + k} : {}});
+      const r = await fetch("/admin/api/" + img.dataset.src, {headers: _authHeaders()});
       if (!r.ok) { thumbFailed(img, `HTTP ${r.status}`); return; }
       const url = URL.createObjectURL(await r.blob());
       img.src = url; img.removeAttribute("data-src");
@@ -13486,7 +13578,7 @@ async function backupCard() {
     if (!f) return toast("Pick the .fbak file first", true);
     try {
       const up = await fetch("/admin/api/backup/restore/upload", {method: "POST", body: f,
-        headers: {"Content-Type": "application/octet-stream", ...(_adminKey() ? {Authorization: "Bearer " + _adminKey()} : {})}});
+        headers: {"Content-Type": "application/octet-stream", ..._authHeaders()}});
       const u = await up.json().catch(() => ({}));
       if (!up.ok) throw new Error((u.error || {}).message || u.error || `HTTP ${up.status}`);
       if (!confirm(`Replace EVERYTHING on this router with the backup made ${u.backup.created} on ${u.backup.host} (router v${u.backup.router_version})?\n\nThe current files are kept in data/restore/previous. The router restarts.`)) {
@@ -13681,7 +13773,7 @@ async function tabDevLog() {
 initTheme();
 initBranding();
 render();
-fetch("/admin/api/status", {headers: _adminKey() ? {Authorization: "Bearer " + _adminKey()} : {}})
+fetch("/admin/api/status", {headers: _authHeaders()})
   .then(r => r.ok ? r.json() : null).then(st => {
     if (!st) return;
     // a fresh install opens the setup wizard until it is finished (setup.completed)

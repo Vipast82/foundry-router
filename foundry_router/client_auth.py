@@ -30,6 +30,11 @@ Keys can be managed in the web UI (Access → Clients & Keys); those are stored
 hashed (client_keys.py). Recent unknown keys are listed there by fingerprint.
 `client_auth.protect_admin` — also require an admin-scoped key for /admin and
                        /ui (off by default so nobody locks themselves out).
+`users_auth.enabled` (users.py, v0.181.315) — signing in: /admin takes a user's session
+                       cookie (fr_ui) or an admin-scoped key, writes that come with the
+                       cookie need its CSRF header and a same-origin request, and only
+                       the allowed client addresses (private ranges by default) reach
+                       the router at all.
 
 Keys are read from `Authorization: Bearer`, `x-api-key` or `x-foundry-key`.
 Hermes agent caller tokens remain valid (client "agent:<name>").
@@ -105,6 +110,10 @@ def scope_for(path: str) -> Optional[str]:
         return "media"         # Foundry's built-in image tools
     if path.startswith("/mcp"):
         return None            # Foundry-MCP has its own token (mcp_aggregator.token)
+    if path.startswith("/auth/"):
+        # signing in and out (users.py): the route itself checks the password, the session
+        # and the CSRF token; nothing else lives under /auth
+        return None
     if path == "/v1/foundry/enroll":
         # A machine installer trading its one-time enrollment code for its key (machines.py):
         # the code is the credential (single use, expiring, rate-limited, audited).
@@ -202,9 +211,30 @@ class ClientAuthMiddleware:
         headers = {k.decode("latin-1").lower(): v.decode("latin-1")
                    for k, v in scope.get("headers") or []}
         client, presented = identify(cfg, headers, self.get_agent_tokens())
+        ua = getattr(cfg, "users_auth", None)
+        users_on = bool(getattr(ua, "enabled", False))
+        if users_on:
+            from . import users as U
+            peer_addr = U.peer(scope)
+            try:
+                pinned = U.store(scope["app"]).pinned() if scope.get("app") is not None else []
+            except Exception:                                    # noqa: BLE001
+                pinned = []
+            if not U.address_allowed(peer_addr, ua, pinned):
+                status, body = _deny(403, "this router takes requests from the home network only "
+                                          "(Access → Users → address allow-list)",
+                                     "address_not_allowed")
+                await send({"type": "http.response.start", "status": status,
+                            "headers": [(b"content-type", b"application/json")]})
+                await send({"type": "http.response.body", "body": body})
+                return
+            if client is None and need == "admin" and scope.get("app") is not None:
+                client = _cookie_client(scope, headers)
+                if client is not None:
+                    presented = True
         corr = correlation(headers, (client or {}).get("client_id") or "")
         mode = getattr(ca, "mode", "optional") if ca else "optional"
-        protect_admin = bool(getattr(ca, "protect_admin", False)) if ca else False
+        protect_admin = users_on or (bool(getattr(ca, "protect_admin", False)) if ca else False)
         unknown = getattr(ca, "unknown_keys", "refuse") if ca else "refuse"
         problem = None
         from .client_keys import activity
@@ -261,10 +291,22 @@ class ClientAuthMiddleware:
                 problem = _deny(403, f"client {client['client_id']!r} has no {need} access",
                                 "insufficient_scope")
         elif need == "admin" and protect_admin:
-            if client is None or "admin" not in client["scopes"]:
+            if client is None and users_on:
+                problem = _deny(401, "sign in first (/ui/login)", "login_required")
+            elif client is None or "admin" not in client["scopes"]:
                 problem = _deny(401 if client is None else 403,
-                                "the Foundry admin UI/API needs an admin-scoped client key",
+                                "the Foundry admin UI/API needs an admin-scoped client key"
+                                + (" or an admin user's session" if users_on else ""),
                                 "admin_key_required")
+            elif client.get("via_cookie") and (scope.get("method") or "GET").upper() \
+                    not in ("GET", "HEAD", "OPTIONS"):
+                from .admin_origin import cross_site
+                tok = headers.get("x-foundry-csrf", "")
+                why = cross_site(scope.get("method") or "POST", headers)
+                if why or not tok or not hmac.compare_digest(
+                        tok.encode(), str(client.get("csrf") or "").encode()):
+                    problem = _deny(403, why or "missing or wrong CSRF token (reload the page)",
+                                    "csrf")
         if problem is not None:
             status, body = problem
             await send({"type": "http.response.start", "status": status,
@@ -274,6 +316,7 @@ class ClientAuthMiddleware:
             return
         info = {**(client or {"client_id": "anonymous", "scopes": [], "personas": []}), **corr,
                 "client_addr": addr[:80], "user_agent": agent[:200]}
+        info.pop("csrf", None)                  # never in the request context or the logs
         token = _client.set(info)
         from .capture import reset_request
         reset_request()
@@ -281,6 +324,32 @@ class ClientAuthMiddleware:
             await self.app(scope, receive, send)
         finally:
             _client.reset(token)
+
+
+def _cookie_client(scope, headers: dict) -> Optional[dict]:
+    """The signed-in user of the fr_ui cookie as a client, or None (users.py)."""
+    from starlette.requests import cookie_parser
+
+    from . import users as U
+    raw = headers.get("cookie", "")
+    if U.COOKIE not in raw:
+        return None
+    try:          # the same parser as request.cookies (/auth and the control center)
+        tok = U.token_of(cookie_parser(raw), scope.get("scheme") or "http")
+    except Exception:                                            # noqa: BLE001
+        return None
+    if not tok:
+        return None
+    try:
+        s = U.store(scope["app"]).session(tok)
+    except Exception:                                            # noqa: BLE001
+        return None
+    if not s:
+        return None
+    return {"client_id": f"user:{s['user']}" if not str(s["user"]).startswith("key:")
+            else str(s["user"]), "scopes": ["admin"] if s["role"] == "admin" else [],
+            "personas": [], "user": s["user"], "role": s["role"], "via_cookie": True,
+            "projects": list(s.get("projects") or []), "csrf": s["csrf"]}
 
 
 def correlation(headers: dict, client_id: str = "") -> dict:

@@ -1,3 +1,69 @@
+## v0.181.315 - Users and signing in (off by default)
+
+Roblox game factory plan phase 4, item 4.1 (plan 10.1-10.2).
+
+**Access → Users** lists users, their sessions and the sign-in settings.
+- A user has a name, a role (`admin` or `user`), a password (stored as an scrypt hash, never
+  shown), enabled, a Roblox user id (D23) and "include in training exports" (D15).
+- Users live in the router database, never in the config file.
+- The settings are the new `users_auth` key, saved with `POST /admin/api/config/users_auth`. It
+  takes only enabled, allow_http_login, session_hours, allowlist_enabled and allowlist.
+- Users are saved with `POST /admin/api/users` (only name, role, enabled, roblox_user_id,
+  training_include and password). Deleting a user and ending a session have their own admin
+  routes.
+- The last enabled admin with a password cannot be demoted, disabled or deleted while users
+  are on.
+- A changed password or role, a disabled user and an ended session sign that user out.
+
+**Users ships off.** The pages keep using the admin key, and nothing changes for AU. Turning it
+on needs an admin user with a password, and the HTTPS listener (Access → Secrets, then a router
+restart) unless "allow sign-in over HTTP" is on. While users are on:
+
+- Every page sends you to `/ui/login`: a name and password, or an admin-scoped API key. A
+  session is an HttpOnly, SameSite=Strict cookie, and it replaces the admin key the browser
+  kept. A write made with the session needs the page's CSRF header and a same-origin request.
+  One session works for the main pages, the Automation and Setup pages and the control center.
+- `/admin` needs a session or an admin-scoped key (`client_auth.protect_admin` is implied). Only
+  an `admin` user reaches the admin pages for now. A `user` can sign in, but their own pages come
+  with project owners and data filters (4.2-4.5).
+- Over HTTPS the cookies are `__Host-fr_ui` and `__Host-fr_csrf`, so a plain-HTTP page cannot
+  plant one. `/ui` cannot be framed by another page. Sign out is on Access → Users. Signing out
+  of the control center ends the same session.
+- Passwords go over HTTPS only (D12), unless allowed over HTTP. Turning users on checks that the
+  HTTPS listener is actually running, not only switched on.
+- Five wrong tries in a row, per name and per address, make each further try wait 30 s.
+  - A try is counted before the password is checked, so tries sent at once are counted too.
+  - At most 4 password checks run at once.
+  - A sign-in that works takes back only its own try.
+  - A count starts again after 15 quiet minutes.
+  - An unknown name gets the same answer and takes the same time as a wrong password.
+  - Sign-ins and refusals are written to the event log (never a password).
+- A session made with an admin key lasts while that key does. Changing the key, disabling it,
+  deleting it or taking away its admin scope ends the session. A key limited to some projects
+  keeps that limit in the control center.
+- Only the home network reaches the router (D13): the private ranges and loopback, or the ranges
+  you list.
+  - The socket's own address counts, never X-Forwarded-For.
+  - The router then starts without uvicorn's proxy headers. Turned on from the page, the
+    router needs one restart to stop believing them; Access → Users says so until then.
+  - The admin who turns users on, or changes the list, stays allowed. Those kept addresses are
+    stored in the router database, at most 8, and each can be removed on the page.
+  - The page warns about clients seen in the last day that the list would refuse (for example
+    Tailscale, 100.64.0.0/10).
+- Turning users on needs an admin key in the page, not only an open admin page. The question
+  before it lists the admin users who can sign in, with when each was last changed. Turning
+  users off ends every session, and no session made before users were last turned on counts.
+- The HTTPS listener counts as running only once it has its port.
+
+Nothing is owned yet: turning users on changes no data. Project owners, the route
+classification and the data filters follow.
+
+**Not covered.** The router does not check the Host header, so a page that rebinds its own name
+to the router's address can still try passwords through a browser on the home network; the try
+limits apply to it.
+
+Gate: tests/ without coordinator 5119 passed, 1 skipped; tests/coordinator 1281 + 1462 passed, 1 failed (the halves one after the other; the first half ran again after drive C: filled up and stopped its first run; the one failure was test_supervisor's "coordinator exited before reporting healthy" while the machine was loaded; test_supervisor.py alone then failed one different test in each of 2 runs and passed in the next 4, 48 passed, as v0.181.314 passed in 4 runs beside it; gate venv C:/t/gvenv, mcp 1.30.0).
+
 ## v0.181.314 - Components follow the project, and ports picked
 
 Roblox game factory plan items 9.2.3 and 9.2.4.

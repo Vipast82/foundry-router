@@ -1,0 +1,866 @@
+"""Users and signing in (Roblox game factory plan 10.1-10.2, phase 4 item 4.1, v0.181.315).
+
+A user is a name, a role (`admin` or `user`), a password (scrypt hash, never shown), enabled,
+`roblox_user_id` (the Roblox account their slots sign in to, D23) and "include in training
+exports" (D15). Users live in the router database (`users`), never in the config file.
+
+`users_auth.enabled` (Access → Users, off by default) turns signing in on:
+
+  * every /admin path needs a session or an admin-scoped key (client_auth.protect_admin is
+    implied), and the web pages show a sign-in page (/ui/login) instead of asking for a key;
+  * a session is an HttpOnly, SameSite=Strict cookie (`fr_ui`, path /) plus a readable CSRF
+    cookie (`fr_csrf`) the pages echo in `X-Foundry-CSRF` on every write; a write that comes
+    with the session cookie needs that header and a same-origin request. One session works
+    for /ui, the Automation and Setup pages and the control center;
+  * sign-in goes over the HTTPS listener (secrets.https_enabled, 11436) unless "allow sign-in
+    over HTTP" is on (off by default, D12). Five wrong tries in a row (per name and per
+    address) make each further try wait 30 s, as the secret store's unlock does;
+  * a client address allow-list (D13): only private ranges (and loopback) reach the router,
+    or the ranges the admin lists; the address of the admin who saved the list is always kept,
+    so the admin can never lock themselves out. The socket's own peer address counts, never
+    X-Forwarded-For (a header anyone can send).
+
+In this release only an admin user may use the admin pages: a `user` can sign in and sees that
+their own pages come with the next releases (owners and data filters, 4.2-4.5). Nothing is owned
+yet; turning users on changes no data.
+
+Turning users on needs an enabled admin user with a password, and the HTTPS listener (or the
+HTTP switch). Turning the HTTPS listener on is a router restart, an owner step.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import ipaddress
+import logging
+import re
+import secrets
+import threading
+import time
+import weakref
+from typing import Optional
+
+from fastapi import APIRouter, Request
+from fastapi.responses import FileResponse, JSONResponse
+
+COOKIE = "fr_ui"
+CSRF_COOKIE = "fr_csrf"
+CSRF_HEADER = "x-foundry-csrf"
+ROLES = ("admin", "user")
+NAME_RE = re.compile(r"^[a-z][a-z0-9_.-]{1,31}$")
+MIN_PASSWORD = 10
+TRY_LIMIT = 5                       # wrong tries in a row before each further try waits
+TRY_WAIT_S = 30
+log = logging.getLogger(__name__)
+TRY_FORGET_S = 900                      # a key's count starts again after 15 min
+MAX_PINS = 8
+MAX_LOGIN_BODY = 4096
+HOST_PREFIX = "__Host-"
+KDF = {"n": 2 ** 14, "r": 8, "p": 1}
+PRIVATE = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16",
+           "::1/128", "fc00::/7", "fe80::/10")
+
+SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS users (
+      name TEXT PRIMARY KEY, role TEXT NOT NULL, pw_hash TEXT, enabled INTEGER NOT NULL DEFAULT 1,
+      roblox_user_id INTEGER, training_include INTEGER NOT NULL DEFAULT 0,
+      created_ts REAL, updated_ts REAL)""",
+    "CREATE TABLE IF NOT EXISTS users_meta (key TEXT PRIMARY KEY, value TEXT)",
+    """CREATE TABLE IF NOT EXISTS ui_sessions (
+      token_hash TEXT PRIMARY KEY, user TEXT NOT NULL, role TEXT NOT NULL, csrf TEXT NOT NULL,
+      created_ts REAL, expires_ts REAL, last_seen REAL, addr TEXT, via TEXT)""",
+)
+
+
+class UserError(Exception):
+    def __init__(self, message: str, code: str = "bad_request", status: int = 400, **extra):
+        super().__init__(message)
+        self.code, self.status, self.extra = code, status, extra
+
+
+# ------------------------------------------------------------------------------ passwords
+
+def hash_password(pw: str) -> str:
+    salt = secrets.token_bytes(16)
+    h = hashlib.scrypt(pw.encode("utf-8"), salt=salt, n=KDF["n"], r=KDF["r"], p=KDF["p"],
+                       dklen=32, maxmem=64 * 1024 * 1024)
+    b = base64.b64encode
+    return f"scrypt${KDF['n']}${KDF['r']}${KDF['p']}${b(salt).decode()}${b(h).decode()}"
+
+
+def check_password(pw: str, stored: str) -> bool:
+    try:
+        alg, n, r, p, salt, h = str(stored or "").split("$")
+        if alg != "scrypt":
+            return False
+        want = base64.b64decode(h)
+        got = hashlib.scrypt(pw.encode("utf-8"), salt=base64.b64decode(salt), n=int(n),
+                             r=int(r), p=int(p), dklen=len(want), maxmem=64 * 1024 * 1024)
+    except (ValueError, TypeError):
+        return False
+    return hmac.compare_digest(got, want)
+
+
+# a fixed hash to spend the same time on an unknown name as on a wrong password
+_DUMMY = hash_password(secrets.token_urlsafe(12))
+
+
+def _th(token: str) -> str:
+    return hashlib.sha256((token or "").encode()).hexdigest()
+
+
+# ------------------------------------------------------------------------------ addresses
+
+def networks(ranges) -> list:
+    out = []
+    for r in ranges or ():
+        try:
+            out.append(ipaddress.ip_network(str(r).strip(), strict=False))
+        except ValueError:
+            continue
+    return out
+
+
+def address_allowed(addr: str, cfg_ua, pinned=()) -> bool:
+    """Whether a peer address may reach the router while users are on. `pinned`: the
+    addresses of the admins who saved the settings (Users.pinned), always allowed."""
+    if not getattr(cfg_ua, "allowlist_enabled", True):
+        return True
+    try:
+        ip = ipaddress.ip_address((addr or "").split("%")[0])
+    except ValueError:
+        return False                    # no socket address (a test client, a unix socket)
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    if ip.is_loopback:
+        return True
+    ranges = list(getattr(cfg_ua, "allowlist", None) or []) or list(PRIVATE)
+    return any(ip in n for n in networks(ranges + list(pinned or ())) if n.version == ip.version)
+
+
+# ------------------------------------------------------------------------------ the store
+
+class Users:
+    """Users and their sessions in the router database. Thread-safe (the db is)."""
+
+    def __init__(self, db, clock=time.time):
+        self.db, self.clock = db, clock
+        for s in SCHEMA:
+            self.db.execute(s)
+        self._tries: dict[str, list] = {}           # key -> [fails in a row, last fail ts]
+        self._tlock = threading.Lock()
+        self._wlock = threading.Lock()              # the last-admin check and its write
+        self._pinned: Optional[list] = None
+        self.get_cfg = None                         # () -> AppConfig (store() sets it)
+
+    # --- the admins' own addresses (never locked out by the allow-list)
+    def pinned(self) -> list:
+        if self._pinned is None:
+            import json
+            r = self.db.query_one("SELECT value FROM users_meta WHERE key='pinned'")
+            try:
+                v = json.loads(r["value"]) if r else []
+            except (ValueError, TypeError):
+                v = []
+            self._pinned = [str(x) for x in v if networks([x])] if isinstance(v, list) else []
+        return list(self._pinned)
+
+    def _save_pins(self, cur: list) -> list:
+        import json
+        self.db.execute("INSERT OR REPLACE INTO users_meta (key, value) VALUES ('pinned', ?)",
+                        (json.dumps(cur),))
+        self._pinned = list(cur)
+        return list(cur)
+
+    def pin(self, addr: str) -> list:
+        if not addr or not networks([addr]):
+            return self.pinned()
+        cur = self.pinned()
+        if addr in cur:
+            return cur
+        if len(cur) >= MAX_PINS:
+            raise UserError(f"{MAX_PINS} addresses are kept already: remove one under "
+                            "Access → Users first", "too_many_pins", 409)
+        return self._save_pins(cur + [addr])
+
+    def unpin(self, addr: str) -> list:
+        cur = self.pinned()
+        if addr not in cur:
+            raise UserError(f"{addr} is not a kept address", "not_found", 404)
+        return self._save_pins([p for p in cur if p != addr])
+
+    # --- users
+    def list(self) -> list[dict]:
+        rows = self.db.query("SELECT * FROM users ORDER BY name")
+        return [self._out(r) for r in rows]
+
+    def get(self, name: str) -> Optional[dict]:
+        r = self.db.query_one("SELECT * FROM users WHERE name=?", (name,))
+        return self._out(r) if r else None
+
+    @staticmethod
+    def _out(r: dict) -> dict:
+        return {"name": r["name"], "role": r["role"], "enabled": bool(r["enabled"]),
+                "has_password": bool(r.get("pw_hash")),
+                "roblox_user_id": r.get("roblox_user_id"),
+                "training_include": bool(r.get("training_include")),
+                "created_ts": r.get("created_ts"), "updated_ts": r.get("updated_ts")}
+
+    def admins_with_password(self, but: str = "") -> int:
+        r = self.db.query_one("SELECT COUNT(*) AS n FROM users WHERE role='admin' AND enabled=1 "
+                              "AND pw_hash IS NOT NULL AND pw_hash != '' AND name != ?", (but,))
+        return int((r or {}).get("n") or 0)
+
+    def save(self, body: dict, users_on: bool) -> dict:
+        """Create or update one user from the Users page (the allow-listed fields only)."""
+        name = str(body.get("name") or "").strip().lower()
+        if not NAME_RE.match(name):
+            raise UserError("a user name is 2-32 characters: lower-case letters, digits, "
+                            "'.', '_' or '-', starting with a letter", "bad_name")
+        cur = self.db.query_one("SELECT * FROM users WHERE name=?", (name,))
+        role = str(body.get("role") or (cur or {}).get("role") or "user")
+        if role not in ROLES:
+            raise UserError("role is admin or user", "bad_role")
+        enabled = bool(body["enabled"]) if "enabled" in body else bool((cur or {"enabled": 1})["enabled"])
+        rid = body.get("roblox_user_id", (cur or {}).get("roblox_user_id"))
+        if rid in ("", None):
+            rid = None
+        else:
+            try:
+                rid = int(rid)
+            except (TypeError, ValueError):
+                raise UserError("roblox_user_id is a number (the Roblox account's user id)",
+                                "bad_roblox_user_id") from None
+            if rid <= 0:
+                raise UserError("roblox_user_id is a positive number", "bad_roblox_user_id")
+        train = bool(body["training_include"]) if "training_include" in body \
+            else bool((cur or {}).get("training_include"))
+        pw = body.get("password")
+        pw_hash = (cur or {}).get("pw_hash")
+        if pw not in (None, ""):
+            pw = str(pw)
+            if len(pw) < MIN_PASSWORD:
+                raise UserError(f"a password has at least {MIN_PASSWORD} characters",
+                                "weak_password")
+            pw_hash = hash_password(pw)
+        with self._wlock:
+            return self._write(name, cur, role, pw, pw_hash, enabled, rid, train, users_on)
+
+    def _write(self, name, cur, role, pw, pw_hash, enabled, rid, train, users_on) -> dict:
+        was = cur
+        cur = self.db.query_one("SELECT * FROM users WHERE name=?", (name,))
+        if cur and not was:
+            raise UserError(f"a user named {name!r} was just made: reload the page", "exists", 409)
+        if users_on and cur and cur["role"] == "admin" and cur["enabled"] and cur.get("pw_hash") \
+                and (role != "admin" or not enabled or not pw_hash) \
+                and not self.admins_with_password(but=name):
+            raise UserError("this is the last admin who can sign in: make another admin first",
+                            "last_admin", 409)
+        now = self.clock()
+        if cur:
+            self.db.execute("UPDATE users SET role=?, pw_hash=?, enabled=?, roblox_user_id=?, "
+                            "training_include=?, updated_ts=? WHERE name=?",
+                            (role, pw_hash, int(enabled), rid, int(train), now, name))
+            if not enabled or role != cur["role"] or (pw not in (None, "")):
+                self.end_sessions(name)            # a changed role or password signs out
+        else:
+            self.db.execute("INSERT INTO users (name, role, pw_hash, enabled, roblox_user_id, "
+                            "training_include, created_ts, updated_ts) VALUES (?,?,?,?,?,?,?,?)",
+                            (name, role, pw_hash, int(enabled), rid, int(train), now, now))
+        return self.get(name)
+
+    def delete(self, name: str, users_on: bool) -> None:
+        with self._wlock:
+            cur = self.db.query_one("SELECT * FROM users WHERE name=?", (name,))
+            if not cur:
+                raise UserError(f"no user {name!r}", "not_found", 404)
+            if users_on and cur["role"] == "admin" and cur["enabled"] and cur.get("pw_hash") \
+                    and not self.admins_with_password(but=name):
+                raise UserError("this is the last admin who can sign in: make another admin "
+                                "first", "last_admin", 409)
+            self.db.execute("DELETE FROM users WHERE name=?", (name,))
+            self.end_sessions(name)
+
+    # --- tries
+    def _begin(self, keys) -> None:
+        """One sign-in try: refused while any key has to wait, else counted as a failure
+        BEFORE the password is checked (so a burst of tries at once is counted as it
+        arrives), and taken back by _ok when it succeeds. A key's count starts again after
+        TRY_FORGET_S without a failure."""
+        now = self.clock()
+        with self._tlock:
+            w = 0.0
+            for k in keys:
+                fails, last = self._tries.get(k, [0, 0.0])
+                if now - last > TRY_FORGET_S:
+                    fails = 0
+                if fails >= TRY_LIMIT:
+                    w = max(w, TRY_WAIT_S - (now - last))
+            if w > 0:
+                raise UserError(f"too many wrong tries: wait {int(w) + 1} s and try again",
+                                "try_later", 429, retry_after=int(w) + 1)
+            prev = {}
+            for k in keys:
+                fails, last = self._tries.get(k, [0, 0.0])
+                if now - last > TRY_FORGET_S:
+                    fails, last = 0, 0.0
+                prev[k] = last
+                self._tries[k] = [fails + 1, now]
+            if len(self._tries) > 5000:                    # never grows without end
+                # entries that make nobody wait go first, the oldest of them first
+                order = sorted(self._tries, key=lambda x: (self._tries[x][0] >= TRY_LIMIT,
+                                                           self._tries[x][1]))
+                for k in [k for k in order if k not in keys][:1000]:
+                    self._tries.pop(k, None)
+            return {"ts": now, "prev": prev}
+
+    def _ok(self, keys, mark: Optional[dict] = None) -> None:
+        """A try that succeeded is not a failure: take back the count _begin added, and the
+        time it set when no failure came after it (so a sign-in that works never makes the
+        address wait longer)."""
+        with self._tlock:
+            for k in keys:
+                cur = self._tries.get(k)
+                if cur:
+                    cur[0] = max(0, cur[0] - 1)
+                    if mark and cur[1] == mark["ts"] and k in mark["prev"]:
+                        cur[1] = mark["prev"][k]
+                    if not cur[0]:
+                        self._tries.pop(k, None)
+
+    @staticmethod
+    def name_key(name: str) -> str:
+        """The try-limit key of a name: a real name as it is, anything else one fixed key
+        (never a raw string of any length kept in memory)."""
+        return f"n:{name}" if NAME_RE.match(name) else "n:?"
+
+    # --- sessions
+    def login(self, name: str, password: str, addr: str, hours: float) -> dict:
+        name = str(name or "").strip().lower()[:64]
+        keys = (self.name_key(name), f"a:{addr}")
+        mark = self._begin(keys)
+        r = self.db.query_one("SELECT * FROM users WHERE name=?", (name,)) \
+            if NAME_RE.match(name) else None
+        good = check_password(str(password or "")[:1024], (r or {}).get("pw_hash") or _DUMMY)
+        if not r or not good or not r["enabled"] or not r.get("pw_hash"):
+            raise UserError("wrong name or password", "bad_login", 401)
+        out = self._new_session(r["name"], r["role"], addr, hours, "password")
+        self._ok(keys, mark)   # takes back this try only: earlier failures stay counted
+        return out
+
+    def key_session(self, client: dict, addr: str, hours: float) -> dict:
+        """A sign-in with an admin-scoped client key (plan 10.2: a name and password, or an
+        API key). Keys have no owner before 4.2, so the session is the key's own."""
+        if "admin" not in (client.get("scopes") or []):
+            raise UserError("sign in with a key needs an admin-scoped key", "admin_key_required", 403)
+        fp = self._key_fp(client["client_id"])
+        if not fp:
+            raise UserError("sign in with a key needs a saved client key", "admin_key_required", 403)
+        return self._new_session(f"key:{client['client_id']}", "admin", addr, hours, "key:" + fp)
+
+    def _client(self, name: str):
+        cfg = self.get_cfg() if self.get_cfg else None
+        for c in getattr(cfg, "clients", None) or []:
+            if c.name == name:
+                return c
+        return None
+
+    def _key_fp(self, name: str) -> str:
+        """A short fingerprint of a client's current key (rotating it ends its sessions)."""
+        c = self._client(name)
+        k = (getattr(c, "key_hash", None) or getattr(c, "key", None)) if c else None
+        if not k:
+            return ""
+        return hmac.new(self._secret(), str(k).encode(), hashlib.sha256).hexdigest()[:16]
+
+    def _secret(self) -> bytes:
+        if getattr(self, "_fp_secret", None) is None:
+            r = self.db.query_one("SELECT value FROM users_meta WHERE key='fp_secret'")
+            if not r:
+                self.db.execute("INSERT OR IGNORE INTO users_meta (key, value) VALUES "
+                                "('fp_secret', ?)", (secrets.token_hex(32),))
+                r = self.db.query_one("SELECT value FROM users_meta WHERE key='fp_secret'")
+            self._fp_secret = str(r["value"]).encode()
+        return self._fp_secret
+
+    # --- when users were last turned on: a session made before that never counts
+    def on_since(self) -> float:
+        if getattr(self, "_on_since", None) is None:
+            r = self.db.query_one("SELECT value FROM users_meta WHERE key='on_since'")
+            try:
+                self._on_since = float(r["value"]) if r else 0.0
+            except (TypeError, ValueError):
+                self._on_since = 0.0
+        return self._on_since
+
+    def mark_on(self) -> None:
+        now = self.clock()
+        self.db.execute("INSERT OR REPLACE INTO users_meta (key, value) VALUES ('on_since', ?)",
+                        (repr(now),))
+        self._on_since = now
+
+    def _new_session(self, user: str, role: str, addr: str, hours: float, via: str) -> dict:
+        token, csrf, now = secrets.token_urlsafe(32), secrets.token_urlsafe(24), self.clock()
+        exp = now + max(0.25, float(hours or 12)) * 3600
+        self.db.execute("INSERT INTO ui_sessions (token_hash, user, role, csrf, created_ts, "
+                        "expires_ts, last_seen, addr, via) VALUES (?,?,?,?,?,?,?,?,?)",
+                        (_th(token), user, role, csrf, now, exp, now, (addr or "")[:64], via))
+        self.db.execute("DELETE FROM ui_sessions WHERE expires_ts < ?", (now,))
+        return {"token": token, "csrf": csrf, "user": user, "role": role, "expires_ts": exp}
+
+    def session(self, token: str) -> Optional[dict]:
+        """The live session for a cookie, or None (expired, ended, user gone or disabled)."""
+        if not token:
+            return None
+        r = self.db.query_one("SELECT * FROM ui_sessions WHERE token_hash=?", (_th(token),))
+        now = self.clock()
+        if not r or (r.get("expires_ts") or 0) < now \
+                or float(r.get("created_ts") or 0) < self.on_since():
+            return None
+        r = dict(r)
+        if str(r["user"]).startswith("key:"):
+            # a key's session lasts while that key does: same key, enabled, admin scope
+            name = str(r["user"])[4:]
+            c = self._client(name)
+            if c is None or not c.enabled or "admin" not in (c.scopes or []) \
+                    or not hmac.compare_digest(("key:" + self._key_fp(name)).encode(),
+                                               str(r.get("via") or "").encode()):
+                return None
+            r["projects"] = list(getattr(c, "projects", None) or [])
+        else:
+            u = self.db.query_one("SELECT role, enabled FROM users WHERE name=?", (r["user"],))
+            if not u or not u["enabled"] or u["role"] != r["role"]:
+                return None
+            r["projects"] = []
+        if now - float(r.get("last_seen") or 0) > 60:
+            self.db.execute("UPDATE ui_sessions SET last_seen=? WHERE token_hash=?",
+                            (now, r["token_hash"]))
+        return r
+
+    def logout(self, token: str) -> None:
+        self.db.execute("DELETE FROM ui_sessions WHERE token_hash=?", (_th(token),))
+
+    def end_sessions(self, user: str) -> int:
+        return self.db.execute_count("DELETE FROM ui_sessions WHERE user=?", (user,))
+
+    def end_all(self) -> int:
+        return self.db.execute_count("DELETE FROM ui_sessions", ())
+
+    def end_session(self, sid: str) -> int:
+        if not re.fullmatch(r"[0-9a-f]{12}", sid or ""):
+            raise UserError("a session id is 12 hex characters", "bad_session")
+        return self.db.execute_count("DELETE FROM ui_sessions WHERE substr(token_hash,1,12)=?",
+                                     (sid,))
+
+    def sessions(self) -> list[dict]:
+        now = self.clock()
+        rows = self.db.query("SELECT * FROM ui_sessions WHERE expires_ts >= ? ORDER BY last_seen "
+                             "DESC LIMIT 200", (now,))
+        return [{"id": r["token_hash"][:12], "user": r["user"], "role": r["role"],
+                 "created_ts": r["created_ts"], "expires_ts": r["expires_ts"],
+                 "last_seen": r["last_seen"], "addr": r.get("addr") or "",
+                 "via": str(r.get("via") or "").split(":")[0]} for r in rows]
+
+
+# ------------------------------------------------------------------------------ helpers
+
+def store(request_or_app) -> Users:
+    app = getattr(request_or_app, "app", request_or_app)
+    svc = app.state.services
+    u = getattr(svc, "users", None)
+    if u is None:
+        u = svc.users = Users(svc.db)
+        u.get_cfg = lambda: svc.config_store.config
+    return u
+
+
+def cookie_names(scheme: str) -> tuple:
+    """(session cookie, CSRF cookie) for a request's scheme: over HTTPS the __Host- names
+    (Secure, this host and path / only, so a plain-HTTP page cannot plant one)."""
+    return (HOST_PREFIX + COOKIE, HOST_PREFIX + CSRF_COOKIE) if scheme == "https" \
+        else (COOKIE, CSRF_COOKIE)
+
+
+def token_of(cookies, scheme: str) -> str:
+    """The session cookie a request sent (the one its scheme uses)."""
+    try:
+        return str(cookies.get(cookie_names(scheme)[0]) or "")
+    except Exception:                                            # noqa: BLE001
+        return ""
+
+
+def peer(scope_or_request) -> str:
+    """The socket's own peer address (never a forwarding header)."""
+    scope = getattr(scope_or_request, "scope", scope_or_request)
+    c = scope.get("client") if isinstance(scope, dict) else None
+    return str((c or ("", 0))[0] or "")
+
+
+def _cfg(request: Request):
+    return request.app.state.services.config_store.config
+
+
+def _ua(request: Request):
+    from .config import UsersAuthConfig
+    return getattr(_cfg(request), "users_auth", None) or UsersAuthConfig()
+
+
+def _err(e: UserError) -> JSONResponse:
+    headers = {"Retry-After": str(e.extra["retry_after"])} if "retry_after" in e.extra else None
+    return JSONResponse({"error": {"message": str(e), "code": e.code, **e.extra}},
+                        status_code=e.status, headers=headers)
+
+
+def _secure(request: Request) -> bool:
+    return request.scope.get("scheme") == "https"
+
+
+def _set_cookies(resp, request: Request, out: dict) -> None:
+    age = max(60, int(out["expires_ts"] - time.time()))
+    sec = _secure(request)
+    ck, cc = cookie_names(request.scope.get("scheme") or "http")
+    resp.set_cookie(ck, out["token"], httponly=True, samesite="strict", secure=sec,
+                    path="/", max_age=age)
+    resp.set_cookie(cc, out["csrf"], httponly=False, samesite="strict", secure=sec,
+                    path="/", max_age=age)
+    if sec:                       # an older plain-HTTP pair never shadows the new one
+        resp.delete_cookie(COOKIE, path="/")
+        resp.delete_cookie(CSRF_COOKIE, path="/")
+
+
+def _token(request: Request) -> str:
+    return token_of(request.cookies, request.scope.get("scheme") or "http")
+
+
+def _admin(request: Request) -> dict:
+    """The caller. The middleware already applied the admin rule every /admin route has
+    (client_auth.protect_admin, or always while users are on); a caller it let through
+    with a key or a session must have the admin scope."""
+    from .client_auth import current
+    c = current()
+    if c.get("client_id") not in (None, "anonymous") and "admin" not in (c.get("scopes") or []):
+        raise UserError("the Users page is for admins", "admin_required", 403)
+    return c
+
+
+def _keyed_admin(c: dict) -> bool:
+    return c.get("client_id") not in (None, "anonymous") and "admin" in (c.get("scopes") or [])
+
+
+async def _body(request: Request) -> dict:
+    try:
+        b = await request.json()
+    except ValueError:
+        raise UserError("body must be JSON") from None
+    if not isinstance(b, dict):
+        raise UserError("body must be a JSON object")
+    return b
+
+
+# ------------------------------------------------------------------------------ routes
+
+router = APIRouter()
+LOGIN_PAGE = __import__("pathlib").Path(__file__).resolve().parent / "ui" / "static" / "login.html"
+
+
+@router.get("/ui/login")
+async def login_page():
+    return FileResponse(LOGIN_PAGE, media_type="text/html", headers={
+        "Cache-Control": "no-store",
+        "Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+                                   "style-src 'self' 'unsafe-inline'; connect-src 'self'; "
+                                   "frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        "X-Content-Type-Options": "nosniff", "Referrer-Policy": "same-origin"})
+
+
+@router.post("/auth/login")
+async def login(request: Request):
+    from .admin_origin import cross_site
+    from starlette.concurrency import run_in_threadpool as run_sync
+    ua = _ua(request)
+    try:
+        if not ua.enabled:
+            raise UserError("users are off on this router: the pages use an admin key",
+                            "users_off", 409)
+        hdrs = {k.lower(): v for k, v in request.headers.items()}
+        why = cross_site("POST", hdrs)
+        if why:
+            raise UserError(why, "csrf", 403)
+        if not _secure(request) and not ua.allow_http_login:
+            sec = _cfg(request).secrets
+            host = (request.headers.get("host") or "").rsplit(":", 1)[0]
+            raise UserError("sign in over HTTPS: this router does not take passwords over plain "
+                            "HTTP", "https_only", 403,
+                            https_url=f"https://{host}:{sec.https_port}/ui/login" if host else "")
+        try:
+            size = int(request.headers.get("content-length") or 0)
+        except ValueError:
+            size = 0
+        if size > MAX_LOGIN_BODY:
+            raise UserError("that sign-in is too large", "too_large", 413)
+        raw = b""
+        async for chunk in request.stream():
+            raw += chunk
+            if len(raw) > MAX_LOGIN_BODY:
+                raise UserError("that sign-in is too large", "too_large", 413)
+        try:
+            b = __import__("json").loads(raw or b"null")
+        except ValueError:
+            raise UserError("body must be JSON") from None
+        if not isinstance(b, dict):
+            raise UserError("body must be a JSON object")
+        users = store(request)
+        addr = peer(request)
+        if b.get("key"):
+            from .client_auth import identify
+            mark = users._begin((f"a:{addr}",))
+            client, _ = identify(_cfg(request),
+                                 {"authorization": f"Bearer {str(b['key']).strip()[:512]}"})
+            if not client:
+                raise UserError("that key matches no client", "bad_login", 401)
+            out = users.key_session(client, addr, ua.session_hours)
+            users._ok((f"a:{addr}",), mark)   # this try only: never clears earlier ones
+        else:
+            async with _login_slots():
+                out = await run_sync(users.login, b.get("username") or b.get("name") or "",
+                                     b.get("password") or "", addr, ua.session_hours)
+    except UserError as e:
+        if e.code in ("bad_login", "try_later", "admin_key_required"):
+            _event(request, "warning", f"sign-in refused from {peer(request) or '?'}: {e.code}")
+        return _err(e)
+    _event(request, "info", f"{out['user']} signed in from {addr or '?'}")
+    resp = JSONResponse({k: v for k, v in out.items() if k != "token"})
+    _set_cookies(resp, request, out)
+    return resp
+
+
+_SLOTS: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+
+
+def _login_slots():
+    """At most 4 password checks at once (each scrypt takes 16 MB and a thread), one
+    semaphore per event loop (kept only while that loop lives)."""
+    import asyncio
+    loop = asyncio.get_running_loop()
+    sem = _SLOTS.get(loop)
+    if sem is None:
+        sem = _SLOTS[loop] = asyncio.Semaphore(4)
+    return sem
+
+
+def _event(request: Request, level: str, msg: str) -> None:
+    try:
+        request.app.state.services.db.log_event(level, "users", msg[:300])
+    except Exception:                                            # noqa: BLE001
+        log.debug("users event not written", exc_info=True)
+
+
+@router.get("/auth/session")
+async def session_info(request: Request):
+    ua = _ua(request)
+    s = store(request).session(_token(request)) if ua.enabled else None
+    if not s:
+        return JSONResponse({"error": {"message": "not signed in", "code": "login_required"},
+                             "users_enabled": bool(ua.enabled)}, status_code=401)
+    return {"user": s["user"], "role": s["role"], "expires_ts": s["expires_ts"],
+            "users_enabled": True}
+
+
+@router.post("/auth/logout")
+async def logout(request: Request):
+    from .admin_origin import cross_site
+    why = cross_site("POST", {k.lower(): v for k, v in request.headers.items()})
+    if why:
+        return _err(UserError(why, "csrf", 403))
+    tok = _token(request)
+    users = store(request)
+    s = users.session(tok)
+    if s and not hmac.compare_digest((request.headers.get(CSRF_HEADER) or "").encode(),
+                                     (s["csrf"] or "").encode()):
+        return _err(UserError("missing or wrong CSRF token", "csrf", 403))
+    if tok:
+        users.logout(tok)
+    resp = JSONResponse({"ok": True})
+    for name in (COOKIE, CSRF_COOKIE):
+        resp.delete_cookie(name, path="/")
+        resp.delete_cookie(HOST_PREFIX + name, path="/", secure=True)
+    return resp
+
+
+def _settings_out(request: Request) -> dict:
+    ua = _ua(request)
+    sec = _cfg(request).secrets
+    return {"enabled": ua.enabled, "allow_http_login": ua.allow_http_login,
+            "session_hours": ua.session_hours, "allowlist_enabled": ua.allowlist_enabled,
+            "allowlist": list(ua.allowlist), "pinned": store(request).pinned(),
+            "private_ranges": list(PRIVATE), "https_enabled": bool(sec.https_enabled),
+            "https_running": _tls_running(request),
+            "restart_needed": bool(ua.enabled and getattr(request.app.state, "proxy_headers",
+                                                          False)),
+            "admins": [{"name": u["name"], "updated_ts": u["updated_ts"]}
+                       for u in store(request).list() if u["role"] == "admin" and u["enabled"]],
+            "https_port": sec.https_port, "your_address": peer(request),
+            "would_refuse": _would_refuse(request, ua)}
+
+
+def _tls_running(request: Request) -> bool:
+    return bool(getattr(request.app.state, "tls", None))
+
+
+def _would_refuse(request: Request, ua) -> list:
+    """Clients seen in the last day whose address the allow-list would refuse (so turning
+    users on does not silently cut off a fleet machine on Tailscale or IPv6)."""
+    from .client_keys import activity
+    now, out = time.time(), []
+    pins = store(request).pinned()
+    for name, s in (activity.snapshot().get("seen") or {}).items():
+        a = str(s.get("addr") or "")
+        if a and now - float(s.get("last_ts") or 0) < 86400 and not address_allowed(a, ua, pins):
+            out.append({"client": name, "addr": a})
+    return out[:20]
+
+
+@router.get("/admin/api/users")
+async def users_view(request: Request):
+    try:
+        _admin(request)
+    except UserError as e:
+        return _err(e)
+    u = store(request)
+    return {"settings": _settings_out(request), "users": u.list(), "sessions": u.sessions(),
+            "roles": list(ROLES), "min_password": MIN_PASSWORD}
+
+
+@router.post("/admin/api/users")
+async def users_save(request: Request):
+    from starlette.concurrency import run_in_threadpool as run_sync
+    try:
+        actor = _admin(request)
+        b = await _body(request)
+        allowed = {"name", "role", "enabled", "roblox_user_id", "training_include", "password"}
+        extra = sorted(set(b) - allowed)
+        if extra:
+            raise UserError(f"unknown field(s): {', '.join(extra)}", "unknown_field")
+        out = await run_sync(store(request).save, b, bool(_ua(request).enabled))
+    except UserError as e:
+        return _err(e)
+    request.app.state.services.db.log_event(
+        "info", "users", f"user {out['name']} saved by {actor.get('client_id')} "
+        f"(role {out['role']}, {'enabled' if out['enabled'] else 'disabled'}"
+        f"{', password set' if b.get('password') else ''})")
+    return {"user": out}
+
+
+@router.post("/admin/api/users/{name}/delete")
+async def users_delete(request: Request, name: str):
+    try:
+        actor = _admin(request)
+        store(request).delete(name, bool(_ua(request).enabled))
+    except UserError as e:
+        return _err(e)
+    request.app.state.services.db.log_event(
+        "info", "users", f"user {name} deleted by {actor.get('client_id')}")
+    return {"ok": True}
+
+
+@router.post("/admin/api/users/pins/remove")
+async def pin_remove(request: Request):
+    try:
+        actor = _admin(request)
+        b = await _body(request)
+        left = store(request).unpin(str(b.get("addr") or ""))
+    except UserError as e:
+        return _err(e)
+    _event(request, "info", f"kept address {b.get('addr')} removed by {actor.get('client_id')}")
+    return {"pinned": left}
+
+
+@router.post("/admin/api/users/sessions/{sid}/end")
+async def session_end(request: Request, sid: str):
+    try:
+        _admin(request)
+        n = store(request).end_session(sid)
+    except UserError as e:
+        return _err(e)
+    return {"ended": n}
+
+
+SETTINGS = {"enabled": bool, "allow_http_login": bool, "session_hours": (int, float),
+            "allowlist_enabled": bool, "allowlist": list}
+
+
+@router.post("/admin/api/config/users_auth")
+async def save_settings(request: Request):
+    from starlette.concurrency import run_in_threadpool
+
+    from .config import UsersAuthConfig
+    svc = request.app.state.services
+    try:
+        actor = _admin(request)
+        b = await _body(request)
+        extra = sorted(set(b) - set(SETTINGS))
+        if extra:
+            raise UserError(f"unknown setting(s): {', '.join(extra)}", "unknown_field")
+        for k, t in SETTINGS.items():
+            if k in b and (not isinstance(b[k], t) or (t is not bool and isinstance(b[k], bool))):
+                raise UserError(f"{k} has the wrong type", "bad_type")
+        cur = _ua(request)
+        new = cur.model_dump()
+        new.update(b)
+        if "allowlist" in b:
+            bad = [r for r in b["allowlist"] if not networks([r])]
+            if bad:
+                raise UserError(f"not an address range: {', '.join(map(str, bad[:3]))}",
+                                "bad_range")
+            new["allowlist"] = [str(networks([r])[0]) for r in b["allowlist"]]
+        try:
+            ua = UsersAuthConfig.model_validate(new)
+        except Exception as e:                           # noqa: BLE001
+            raise UserError(f"invalid settings: {e}", "invalid") from None
+        if ua.enabled and not cur.enabled:
+            users = store(request)
+            if not _keyed_admin(actor):
+                raise UserError("turning users on needs an admin key (Access → Clients & "
+                                "Keys) in this page, so nobody else on the network can",
+                                "admin_key_required", 403)
+            if not users.admins_with_password():
+                raise UserError("make an admin user with a password first (below), then turn "
+                                "users on", "no_admin", 409)
+            if not _tls_running(request) and not ua.allow_http_login:
+                raise UserError("the HTTPS listener is not running: turn it on (Access → "
+                                "Secrets, then restart the router), or allow sign-in over HTTP",
+                                "https_needed", 409)
+        gate = ua.enabled and (not cur.enabled or ua.allowlist != cur.allowlist
+                               or ua.allowlist_enabled != cur.allowlist_enabled)
+        if gate:
+            users = store(request)
+            me = peer(request)
+            if me and networks([me]) and me not in users.pinned() \
+                    and len(users.pinned()) >= MAX_PINS:
+                raise UserError(f"{MAX_PINS} addresses are kept already: remove one first",
+                                "too_many_pins", 409)
+    except UserError as e:
+        return _err(e)
+    if ua.enabled and not cur.enabled:
+        store(request).mark_on()     # no session made before this one counts again
+    keep = {k: v for k, v in ua.model_dump().items()
+            if v != UsersAuthConfig().model_dump().get(k)}
+
+    def mutate(raw):
+        if keep:
+            raw["users_auth"] = keep
+        else:
+            raw.pop("users_auth", None)
+    await run_in_threadpool(svc.config_store.save, mutate)
+    if gate:
+        store(request).pin(peer(request))                # the admin who saved it stays in
+    if cur.enabled and not ua.enabled:
+        store(request).end_all()                         # turned off: every session ends
+    svc.db.log_event("warning" if ua.enabled != cur.enabled else "info", "users",
+                     f"users_auth saved by {actor.get('client_id')}: enabled={ua.enabled}, "
+                     f"allow_http_login={ua.allow_http_login}, allowlist_enabled="
+                     f"{ua.allowlist_enabled}")
+    return {"settings": _settings_out(request)}
+

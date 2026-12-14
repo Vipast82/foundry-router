@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<!-- Sign in to Foundry (users.py, plan 10.2, v0.181.315). Served at /ui/login while users are on. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in - Foundry</title>
+<style>
+  body { font: 15px system-ui, sans-serif; background: #12141a; color: #e6e6e6; margin: 0;
+         display: flex; min-height: 100vh; align-items: center; justify-content: center; }
+  form { background: #1b1e26; padding: 28px 30px; border-radius: 10px; width: 320px;
+         box-shadow: 0 6px 30px #0006; }
+  h1 { font-size: 20px; margin: 0 0 18px; }
+  label { display: block; font-size: 13px; color: #aab; margin: 12px 0 4px; }
+  input { width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 6px;
+          border: 1px solid #3a3f4c; background: #0f1116; color: #eee; font-size: 15px; }
+  button { margin-top: 18px; width: 100%; padding: 9px; border: 0; border-radius: 6px;
+           background: #3d7cf2; color: #fff; font-size: 15px; cursor: pointer; }
+  button:disabled { opacity: .6; }
+  .err { color: #ff8a80; font-size: 13px; margin-top: 12px; min-height: 1em; }
+  .alt { font-size: 13px; color: #8a93a6; margin-top: 14px; cursor: pointer; text-decoration: underline; }
+  a { color: #8ab4ff; }
+</style>
+</head>
+<body>
+<form id="f" autocomplete="on">
+  <h1>Sign in to Foundry</h1>
+  <div id="pw">
+    <label for="u">Name</label><input id="u" name="username" autocomplete="username" required>
+    <label for="p">Password</label><input id="p" name="password" type="password" autocomplete="current-password">
+  </div>
+  <div id="kb" hidden>
+    <label for="k">Admin API key</label><input id="k" type="password" autocomplete="off">
+  </div>
+  <button id="go" type="submit">Sign in</button>
+  <div class="err" id="err" role="alert"></div>
+  <div class="alt" id="alt" tabindex="0">Use an admin API key instead</div>
+</form>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let useKey = false;
+$("alt").onclick = () => {
+  useKey = !useKey;
+  $("pw").hidden = useKey; $("kb").hidden = !useKey;
+  $("u").required = !useKey;
+  $("alt").textContent = useKey ? "Use a name and password instead" : "Use an admin API key instead";
+};
+// only a page of this router: a path that starts with /ui (never another site)
+function nextPath() {
+  const n = new URLSearchParams(location.search).get("next") || "/ui";
+  return /^\/ui(\/|$|\?|#)/.test(n) && !n.startsWith("//") ? n : "/ui";
+}
+$("f").onsubmit = async ev => {
+  ev.preventDefault();
+  $("err").textContent = ""; $("go").disabled = true;
+  const body = useKey ? {key: $("k").value.trim()} : {username: $("u").value.trim(), password: $("p").value};
+  try {
+    const r = await fetch("/auth/login", {method: "POST", headers: {"Content-Type": "application/json"},
+                                          body: JSON.stringify(body), credentials: "same-origin"});
+    const d = await r.json().catch(() => ({}));
+    if (r.ok) {
+      try { localStorage.removeItem("foundryAdminKey"); } catch (e) {}   // the session replaces the key
+      location.replace(nextPath());
+      return;
+    }
+    const e = d.error || {};
+    $("err").textContent = e.message || ("sign-in failed (" + r.status + ")");
+    if (e.code === "https_only" && e.https_url) {
+      const a = document.createElement("a");
+      a.href = e.https_url + "?next=" + encodeURIComponent(nextPath());
+      a.textContent = " Open the HTTPS sign-in page";
+      $("err").appendChild(a);
+    }
+  } catch (e) {
+    $("err").textContent = "the router did not answer: " + e;
+  } finally {
+    $("go").disabled = false;
+  }
+};
+</script>
+</body>
+</html>
