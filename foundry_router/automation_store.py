@@ -189,7 +189,9 @@ class AutomationStore:
             doc.setdefault("role_rules", RR.all_defaults())
         return doc
 
-    def save_draft(self, project: str, doc: Any, etag: str, actor: str) -> dict:
+    def save_draft(self, project: str, doc: Any, etag: str, actor: str, guard=None) -> dict:
+        """guard(before, after), when given, runs under the store's lock once the etag
+        matched and may raise to refuse the save (v0.181.318: a project owner's limits)."""
         project = check_project(project)
         if isinstance(doc, dict):
             doc = self._normalise(project, doc)
@@ -202,21 +204,25 @@ class AutomationStore:
             if not etag or etag != cur["etag"]:
                 raise StoreError("the draft changed since you loaded it", "etag_mismatch", 409,
                                  current_etag=cur["etag"])
+            if guard is not None:
+                guard(cur["doc"], doc)
             new = self._write_draft(project, doc, cur["base_rev"], actor)
         val = self.validate(project, doc)
         self._audit(project, actor, "draft_saved", cur["base_rev"],
                     {"changes": len(D.diff(cur["doc"], doc)), "ok": val["ok"]})
         return {"etag": new, "validation": val}
 
-    def reset_draft(self, project: str, rev: Optional[int], actor: str) -> dict:
+    def reset_draft(self, project: str, rev: Optional[int], actor: str, guard=None) -> dict:
         project = check_project(project)
-        if rev is None:
-            dep = self._latest(project)
-            doc, base = (copy.deepcopy(dep["doc"]), dep["rev"]) if dep else (D.empty(project), None)
-        else:
-            r = self.revision(project, rev)
-            doc, base = r["doc"], r["rev"]
         with self._lock:
+            if rev is None:
+                dep = self._latest(project)
+                doc, base = (copy.deepcopy(dep["doc"]), dep["rev"]) if dep else (D.empty(project), None)
+            else:
+                r = self.revision(project, rev)
+                doc, base = r["doc"], r["rev"]
+            if guard is not None:
+                guard(self.draft(project, actor)["doc"], doc)
             self._write_draft(project, doc, base, actor)
         self._audit(project, actor, "draft_reset", base)
         return self.draft(project, actor)
@@ -267,13 +273,16 @@ class AutomationStore:
 
     # -- deploy / rollback ---------------------------------------------------------
 
-    def deploy(self, project: str, etag: str, note: str, actor: str) -> dict:
+    def deploy(self, project: str, etag: str, note: str, actor: str, guard=None) -> dict:
         project = check_project(project)
         with self._lock:
             cur = self.draft(project, actor)
             if not etag or etag != cur["etag"]:
                 raise StoreError("the draft changed since you loaded it", "etag_mismatch", 409,
                                  current_etag=cur["etag"])
+            if guard is not None:
+                live = self._latest(project)
+                guard(live["doc"] if live else None, cur["doc"])
             val = self.validate(project, cur["doc"])
             if not val["ok"]:
                 self._audit(project, actor, "validate_failed", None,
@@ -335,7 +344,9 @@ class AutomationStore:
         return out
 
     def rollback(self, project: str, rev: int, note: str, actor: str,
-                 reset_draft: bool = True) -> dict:
+                 reset_draft: bool = True, guard=None) -> dict:
+        """guard(before, after) runs under the lock for the deployed document and, with
+        reset_draft, for the draft (v0.181.318)."""
         project = check_project(project)
         old = self.revision(project, rev)
         val = D.validate(old["doc"], project)
@@ -343,6 +354,11 @@ class AutomationStore:
             raise StoreError(f"revision {rev} no longer validates", "invalid", 422,
                              validation=val)
         with self._lock:
+            if guard is not None:
+                live = self._latest(project)
+                guard(live["doc"] if live else None, old["doc"])
+                if reset_draft:
+                    guard(self.draft(project, actor)["doc"], old["doc"])
             out = self._append(project, old["doc"], actor, note or f"rollback to {rev}",
                                "rollback", rollback_of=int(rev))
             if reset_draft:

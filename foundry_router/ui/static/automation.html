@@ -527,6 +527,11 @@ async function adminApi(path, opts = {}) {
   return data;
 }
 const AP = p => "automation/projects/" + encodeURIComponent(p);
+// v0.181.318 (D17): a user's session edits its own projects' settings through the control
+// center's routes, never the admin API; admin-only fields are read-only for it
+const ownerMode = () => ((S.me || {}).role === "user");
+const cfgApi = (path, opts) => ownerMode() ? api(path, opts) : adminApi(path, opts);
+const EMPTY_ROUTER = () => ({project: "_router", doc: {format: "", project: "_router", settings: {}}, etag: "", dirty: false});
 function compose(live, proj, router) {
   const d = clone(live);
   d.settings = clone((proj || {}).settings || {});
@@ -570,15 +575,17 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 window.addEventListener("beforeunload", e => { if (S.live && liveChanges(S.draft).length) { e.preventDefault(); e.returnValue = ""; } });
 const C1 = {
   async load() {
-    const [seed, pl] = await Promise.all([api("automation/seed"), adminApi("automation/projects")]);
+    const [seed, pl] = await Promise.all([ownerMode() ? Promise.resolve({doc: {personas: {}, backends: {}}}) : api("automation/seed"),
+                                          cfgApi("automation/projects")]);
     const stored = (pl.projects || []).map(x => x.project).filter(p => p && p !== "_router");
     S.projects = [...new Set([...stored, ...(S.ovProjects || [])])].sort();
     if (!S.cfgProject || !S.projects.includes(S.cfgProject)) S.cfgProject = S.projects[0] || "";
     if (!S.cfgProject) throw new Error("No project yet: import a coordinator profile (POST /admin/api/automation/projects/<id>/import) or let the coordinator report one.");
     const info = Object.fromEntries((pl.projects || []).map(x => [x.project, x]));
-    const deployedDoc = async p => ((info[p] || {}).deployed_rev ? (await adminApi(`${AP(p)}/revisions/${info[p].deployed_rev}`)).doc : null);
-    const [pd, rd, pdep, rdep] = await Promise.all([adminApi(AP(S.cfgProject) + "/draft"), adminApi(AP("_router") + "/draft"),
-                                                   deployedDoc(S.cfgProject), deployedDoc("_router")]);
+    const deployedDoc = async p => ((info[p] || {}).deployed_rev ? (await cfgApi(`${AP(p)}/revisions/${info[p].deployed_rev}`)).doc : null);
+    const own = ownerMode();
+    const [pd, rd, pdep, rdep] = await Promise.all([cfgApi(AP(S.cfgProject) + "/draft"), own ? EMPTY_ROUTER() : adminApi(AP("_router") + "/draft"),
+                                                   deployedDoc(S.cfgProject), own ? null : deployedDoc("_router")]);
     S.live = seed.doc;
     S.c1 = {proj: {draft: pd, rev: (info[S.cfgProject] || {}).deployed_rev || 0},
             router: {draft: rd, rev: (info._router || {}).deployed_rev || 0}};
@@ -593,9 +600,9 @@ const C1 = {
     const errors = [];
     for (const [k, p, doc] of [["proj", S.cfgProject, proj], ["router", "_router", router]]) {
       const cur = S.c1[k].draft;
-      if (same(cur.doc, doc)) continue;
+      if (same(cur.doc, doc) || (k === "router" && ownerMode())) continue;
       try {
-        const r = await adminApi(AP(p) + "/draft", {method: "PUT", body: {doc, etag: cur.etag}});
+        const r = await cfgApi(AP(p) + "/draft", {method: "PUT", body: {doc, etag: cur.etag}});
         cur.etag = r.etag; cur.doc = doc; cur.dirty = true;
         errors.push(...(((r.validation || {}).errors) || []));
       } catch (e) {
@@ -610,19 +617,20 @@ const C1 = {
     if (!S.draft) return [];
     const map = (r, kind) => (r.changes || []).map(c => ({path: kind === "router" ? `_router.${c.path}` : c.path,
       before: c.from, after: c.to, apply: c.apply, op: c.op, kind}));
-    const [pc, rc] = await Promise.all([adminApi(AP(S.cfgProject) + "/diff"), adminApi(AP("_router") + "/diff")]);
+    const [pc, rc] = await Promise.all([cfgApi(AP(S.cfgProject) + "/diff"), ownerMode() ? {changes: []} : adminApi(AP("_router") + "/diff")]);
     return [...map(pc, "project"), ...map(rc, "router"), ...liveChanges(S.draft)];
   },
   async deploy(note) {
     const out = {notes: []};
     const live = liveChanges(S.draft);
+    if (live.length && ownerMode()) throw new Error("Routes and backends are for admins.");
     for (const c of live.filter(c => c.persona)) if (!c.after.some(x => x.enabled !== false))
       throw new Error(`${c.persona} needs at least one route turned on (an empty list would allow every model).`);
     // versioned documents first: the store validates and refuses a bad draft
     for (const [k, p] of [["proj", S.cfgProject], ["router", "_router"]]) {
       const cur = S.c1[k].draft;
       if (!S.changes.some(c => c.kind === (k === "proj" ? "project" : "router"))) continue;
-      const r = await adminApi(AP(p) + "/deploy", {method: "POST", body: {etag: cur.etag, note}});
+      const r = await cfgApi(AP(p) + "/deploy", {method: "POST", body: {etag: cur.etag, note}});
       if (k === "proj") out.revision = r.rev;
       out.notes.push(...(r.router_notes || []));
       if ((r.restart_needed || []).length) out.notes.push(`Restart the coordinator for: ${r.restart_needed.join(", ")}`);
@@ -645,13 +653,13 @@ const C1 = {
   },
   async discard() {
     for (const [k, p] of [["proj", S.cfgProject], ["router", "_router"]])
-      if (S.c1[k].draft.dirty) await adminApi(AP(p) + "/draft/reset", {method: "POST", body: {}});
+      if (S.c1[k].draft.dirty) await cfgApi(AP(p) + "/draft/reset", {method: "POST", body: {}});
   },
-  async versions() { return (await adminApi(AP(S.cfgProject) + "/revisions?limit=30")).revisions || []; },
-  async rollback(rev) { return adminApi(AP(S.cfgProject) + "/rollback", {method: "POST", body: {rev: Number(rev), reset_draft: true}}); },
-  async snapshots() { return ((await adminApi("snapshots")).snapshots || []).filter(s => /^automation page:/.test(s.reason || "")); },
+  async versions() { return (await cfgApi(AP(S.cfgProject) + "/revisions?limit=30")).revisions || []; },
+  async rollback(rev) { return cfgApi(AP(S.cfgProject) + "/rollback", {method: "POST", body: {rev: Number(rev), reset_draft: true}}); },
+  async snapshots() { return ownerMode() ? [] : ((await adminApi("snapshots")).snapshots || []).filter(s => /^automation page:/.test(s.reason || "")); },
   async restoreSnapshot(id) { return adminApi(`snapshots/${encodeURIComponent(id)}/restore`, {method: "POST", body: {}}); },
-  async schema() { return adminApi("automation/schema"); },
+  async schema() { return cfgApi("automation/schema"); },
   async testPath(role, op, value) {
     const body = {project: S.cfgProject, role, rules: rulesOf(role), op, workspace: S.workspace || ""};
     body[op === "bash" ? "command" : "path"] = value;
@@ -700,6 +708,7 @@ applyTheme(store("fr-theme") || (matchMedia("(prefers-color-scheme: light)").mat
 const VIEWS = ["ask", "routing", "settings", "rules", "queue", "tracks", "status", "orders", "services", "memory", "prep"];
 function setView(v, push = true) {
   if (!VIEWS.includes(v)) v = "routing";
+  if (ownerMode() && ["ask", "routing", "rules", "services", "prep"].includes(v)) v = "settings";
   S.view = v;
   for (const b of $$("#nav button")) {
     const on = b.dataset.view === v;
@@ -1422,7 +1431,8 @@ function fieldHtml(f) {
   const v = settingVal(f), id = "sf-" + f.key.replace(/[^a-zA-Z0-9_-]/g, "-");
   const mod = JSON.stringify(v) !== JSON.stringify(settingVal(f, S.deployed));
   const isDef = JSON.stringify(v) === JSON.stringify(f.default);
-  const dis = f.locked ? "disabled" : "";
+  const ro = f.locked || (f.admin_only && ownerMode());
+  const dis = ro ? "disabled" : "";
   const common = `id="${esc(id)}" data-act="set" data-key="${esc(f.key)}" aria-describedby="${esc(id)}-d" ${dis}`;
   const opts = f.enum || f.options;
   let ctl;
@@ -1440,8 +1450,8 @@ function fieldHtml(f) {
   const apply = f.apply === "restart" ? `<span class="pill warn" title="Takes effect when the coordinator restarts">restart needed</span>`
     : f.apply === "next_session" ? `<span class="pill info" title="Takes effect for the next session the coordinator starts">next session</span>` : "";
   return `<div class="sf${mod ? " mod" : ""}" data-sf="${esc(f.key)}">
-    <label class="k" for="${esc(id)}">${esc(f.label)} <code class="hint" style="margin:0;font-weight:400">${esc(f.key)}</code>${f.locked ? " 🔒" : ""}${apply}${f.since === "revamp" ? ` <span class="pill ok">new</span>` : ""}${mod ? ` <span class="pill info">changed</span>` : ""}</label>
-    <div class="ctl">${ctl}${isDef || f.locked ? "" : `<button class="ic" type="button" data-act="set-reset" data-key="${esc(f.key)}" title="Back to the default (${esc(dflt)})" aria-label="Reset ${esc(f.label)} to default">↺</button>`}</div>
+    <label class="k" for="${esc(id)}">${esc(f.label)} <code class="hint" style="margin:0;font-weight:400">${esc(f.key)}</code>${f.locked ? " 🔒" : ""}${f.admin_only && ownerMode() ? ` <span class="pill" title="Only an admin changes this setting">admin only</span>` : ""}${apply}${f.since === "revamp" ? ` <span class="pill ok">new</span>` : ""}${mod ? ` <span class="pill info">changed</span>` : ""}</label>
+    <div class="ctl">${ctl}${isDef || ro ? "" : `<button class="ic" type="button" data-act="set-reset" data-key="${esc(f.key)}" title="Back to the default (${esc(dflt)})" aria-label="Reset ${esc(f.label)} to default">↺</button>`}</div>
     <div class="d" id="${esc(id)}-d">${esc(f.description || "")}${f.role_binding ? ` Also set on the Routing page (${esc(f.role_binding.replace(/_/g, " "))}).` : ""} <span class="hint">Default: ${esc(dflt)}.</span></div>
     ${storeErr(f.key) ? `<div class="err" role="alert">${esc(storeErr(f.key))}</div>` : `<div class="err" role="alert" hidden></div>`}</div>`;
 }
@@ -3131,7 +3141,7 @@ async function reload() {
   if (hd) for (const d of [S.deployed, S.draft]) if (d) d.hard_denies = clone(hd);
   S.draftErrors = [];
   if (S.draft) {   // the stored draft's own validation, so problems show before the next edit
-    try { S.draftErrors = ((await adminApi(AP(S.cfgProject) + "/validate", {method: "POST", body: {}})).errors) || []; } catch (e) {}
+    try { S.draftErrors = ((await cfgApi(AP(S.cfgProject) + "/validate", {method: "POST", body: {}})).errors) || []; } catch (e) {}
   }
   await refreshChanges();
   renderView();
@@ -3141,12 +3151,14 @@ async function boot() {
   try { const s = await api("session"); S.csrf = s.csrf; S.me = s; }
   catch (e) { if (e.status === 401) return showLogin(); toast(e.message, true); return; }
   $("#who").textContent = "Signed in as " + (S.me.actor || "?");
+  if (ownerMode())          // v0.181.318: routes, role rules, chat, services and repo changes are for admins
+    for (const v of ["ask", "routing", "rules", "services", "prep"]) { const t = $("#tab-" + v); if (t) t.hidden = true; }
   $("#login").classList.remove("show");
   await refreshUsage();
   // settings and rules are per project: the first reported one unless picked
   try { const ov = await api("overview?hours=720"); S.ovProjects = ov.projects || []; } catch (e) { S.ovProjects = []; }
   try { await reload(); } catch (e) { $("#v-" + S.view).innerHTML = `<p class="hint">Could not load the settings: ${esc(e.message)}</p>`; }
-  setView(location.hash.slice(1) || "routing", false);
+  setView(location.hash.slice(1) || (ownerMode() ? "settings" : "routing"), false);
   // background refreshes never repaint a view the operator is typing or tabbing in
   const busy = id => $("#" + id).contains(document.activeElement) || !$("#modal").hidden;
   setInterval(async () => { if (document.hidden) return; await refreshUsage(); if (S.view === "routing" && !busy("v-routing")) { renderRouting(); refreshDry(); } }, 60000);

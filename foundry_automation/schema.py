@@ -23,6 +23,7 @@ A field:
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import asdict, dataclass
 from typing import Any, Optional
@@ -846,6 +847,9 @@ class Field:
     # v0.181.304: an old key read as another one ([animaluprising] studio_sync is [roblox]
     # studio_sync for AnimalUprising): still valid in a document, drawn once as `alias_of`
     alias_of: str = ""
+    # v0.181.318 (plan 6, D17): only an admin changes it; a project's owner who is not an
+    # admin sees it read-only (set below from ADMIN_ONLY_KEYS / ADMIN_ONLY_TABLES)
+    admin_only: bool = False
 
     @property
     def table(self) -> str:
@@ -872,6 +876,7 @@ class Table:
     description: str = ""
     strict: bool = False           # unknown keys are an error (else a warning)
     scope: str = "project"
+    admin_only: bool = False       # v0.181.318: every key of the table (D17)
 
     def to_json(self) -> dict:
         return asdict(self)
@@ -2217,6 +2222,88 @@ FIELDS.extend(
       min=1 if isinstance(v, int) and not isinstance(v, bool) else None)
     for k, v in PREP_QUEUE_DEFAULTS.items())
 
+# --------------------------------------------------------------------------- admin-only (D17)
+
+# Plan 6 / D17: a project's owner who is not an admin changes only these fields: the game's
+# own test place and the sprint flow (limits, review, approval rounds, commit and closeout
+# text, memory). Everything else is admin-only, also every key the schema does not describe:
+# slots, agent assignments, personas, agents, models and backends, router endpoints and URLs,
+# never-publish ids and publishing, commands and modules the coordinator runs, paths outside
+# the repo, secrets, and the role rules. An allow-list, so a new field is admin-only until
+# it is listed here.
+OWNER_EDITABLE_KEYS = frozenset((
+    "name", "version",
+    "roblox.devices", "roblox.run_last_suites",
+    "roblox.lune_timeout_s", "roblox.lune_workers",
+    "review.required", "review.deep_when", "review.max_diff_bytes", "review.max_tokens",
+    "review.max_packet_chars", "review.incremental", "review.split_when_too_big",
+    "review.max_evidence_items", "review.question",
+    "approval.deps_accept_pending", "approval.visual_full_list_after_rounds",
+    "approval.visual_rounds_max", "approval.visual_rounds_before_judge",
+    "approval.visual_inconclusive_retries", "approval.visual_inconclusive_wait_s",
+    "approval.visual_batch_frames", "approval.visual_batch_mb",
+    "limits.max_attempts", "limits.max_sessions_per_task", "limits.max_review_calls",
+    "limits.max_closeout_attempts", "limits.session_timeout_minutes", "limits.max_task_minutes",
+    "limits.infra_retry_abort_seconds", "limits.auto_resume_after_budget_reset",
+    "limits.live_checkpoint_seconds", "limits.question_withdrawn_grace_seconds",
+    "limits.context_guard_seconds", "limits.context_wrapup_margin_tokens",
+    "limits.local_fallback_probe_seconds",
+    "commit.prefix", "commit.require_prefix", "closeout.template", "closeout.steps_text",
+    "automation.decision_timeout_minutes", "automation.track_fixes_first",
+    "automation.main_one_sprint_at_a_time", "automation.reword_commits",
+    "automation.no_progress_sessions", "automation.memory_delta", "automation.project_memory",
+    "automation.memory_slice_tokens", "automation.memory_decisions",
+    "automation.memory_note_max_chars", "automation.playbook", "automation.task_minutes_auto_extend",
+    "automation.review_beside_checks", "automation.served_model_alert",
+    "automation.merge_red_repair",
+))
+
+
+def is_admin_only(path: str) -> bool:
+    """Whether a dotted settings path is one only an admin changes (D17): every path but the
+    owner-editable fields, matched exactly (no wildcard, alias or undescribed key)."""
+    return path not in OWNER_EDITABLE_KEYS
+
+
+OWNER_STR_MAX = 4000            # an owner's text field (review question, closeout text)
+OWNER_LIST_MAX = 50             # an owner's list (devices, last suites), items up to 200 chars
+
+
+def owner_value_problem(path: str, value: Any) -> Optional[str]:
+    """Why an owner may not store `value` at owner-editable `path` (None when it fits):
+    the field's own check, then bounds no owner goes past (shared capacity: one owner's
+    numbers must not hold the shared agents or the subscription). A number is at most ten
+    times the field's default, and never less than 1440."""
+    f = FIELDS_BY_KEY.get(path)
+    if f is None:
+        return "not a setting"
+    err = check_value(f, value)
+    if err:
+        return err
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        d = f.default if isinstance(f.default, (int, float)) and not isinstance(f.default, bool) else 0
+        cap = max(10 * abs(d), 1440)
+        if f.max is not None:
+            cap = min(cap, f.max)
+        return f"at most {cap}" if value > cap else None
+    if isinstance(value, str):
+        return f"at most {OWNER_STR_MAX} characters" if len(value) > OWNER_STR_MAX else None
+    if isinstance(value, list):
+        if len(value) > OWNER_LIST_MAX:
+            return f"at most {OWNER_LIST_MAX} items"
+        if any(not isinstance(x, str) or len(x) > 200 for x in value):
+            return "items are text of at most 200 characters"
+    return None
+
+
+for _f in FIELDS:
+    _f.admin_only = is_admin_only(_f.key)
+_owner_tables = {k.split(".", 1)[0] for k in OWNER_EDITABLE_KEYS}
+for _t in TABLES:
+    _t.admin_only = _t.table not in _owner_tables
+
 FIELDS_BY_KEY = {f.key: f for f in FIELDS}
 LOCAL_KEYS = tuple(f.key for f in FIELDS if f.scope == "local")
 
@@ -2278,7 +2365,9 @@ def check_value(f: Field, value: Any) -> Optional[str]:
     t = f.type
 
     def num_ok(v, kinds):
-        return isinstance(v, kinds) and not isinstance(v, bool)
+        # v0.181.318: NaN and infinities never fit (a stored NaN broke every later read)
+        return (isinstance(v, kinds) and not isinstance(v, bool)
+                and not (isinstance(v, float) and not math.isfinite(v)))
 
     if t == "bool":
         return None if isinstance(value, bool) else "must be true or false"
