@@ -28,6 +28,7 @@ import socket
 import time
 from typing import Callable, Optional
 
+from . import slot_pool as SP
 from . import states as S
 from .adapters.foundry import FoundryClient, FoundryError
 
@@ -282,7 +283,7 @@ class ControlChannel:
                                            "decision_answer", "build_rerun",
                                            *PROJECT_KINDS, *ASSISTANT_KINDS,
                                            *TRACK_KINDS, *QUEUE_KINDS, *PREP_KINDS,
-                                           *ORDER_KINDS,
+                                           *ORDER_KINDS, *SP.KINDS,
                                            *(LEAD_KINDS if lead_on else ()),
                                            *(MEMORY_KINDS if mem_on else ()),
                                            *(PLAYBOOK_KINDS if pb_on else ())]}},
@@ -295,7 +296,7 @@ class ControlChannel:
                 "features": (["decision_answer", "lifecycle"] if self._lifecycle_on() else
                              ["decision_answer"] if lead_on else [])
                 + ["project_pause", "tracks", TRACK_LANES_FEATURE, "queue", "prep_queue",
-                   "build_rerun", "orders"]
+                   "build_rerun", "orders", SP.FEATURE]
                 + (["lead_manager"] if lead_on else [])
                 + (["project_memory"] if mem_on else [])
                 + (["playbook"] if pb_on else []),
@@ -402,6 +403,8 @@ class ControlChannel:
             return self._prep_action(a, f"{a.get('actor') or 'operator'} (control center)")
         if a["kind"] in ORDER_KINDS:
             return self._order_action(a, f"{a.get('actor') or 'operator'} (control center)")
+        if a["kind"] in SP.KINDS:
+            return self._slot_action(a, f"{a.get('actor') or 'operator'} (control center)")
         t = self.store.task(pid, tid)
         if not t:
             return self._report(a, "rejected", f"{pid}/{tid} is not on this coordinator's queue")
@@ -643,6 +646,28 @@ class ControlChannel:
             return watchlog.tail(self.c, 60)
         except Exception:                                        # noqa: BLE001
             return []
+
+    def _slot_action(self, a, actor):
+        """slot_release {slot, to?}: the router's slot pool moves the slot to another project
+        once this coordinator lets it go; slot_assigned {slot, from?}: it arrived here
+        (slot_pool.py; plan 8.2)."""
+        P = self.c.projects.get(a.get("project_id") or "")
+        p = a.get("payload") or {}
+        try:
+            if a["kind"] == "slot_assigned":
+                r = SP.assigned(self.c, P, str(p.get("slot") or ""), actor,
+                                from_project=str(p.get("from") or ""))
+                return self._report(a, "applied", r["detail"][:500],
+                                    {"slot": str(p.get("slot") or "")})
+            r = SP.release(self.c, P, str(p.get("slot") or ""), actor,
+                           to_project=str(p.get("to") or ""))
+        except SP.SlotPoolError as e:
+            return self._report(a, "rejected", str(e)[:500])
+        except Exception as e:                                   # noqa: BLE001
+            return self._report(a, "failed", f"{type(e).__name__}: {e}"[:500])
+        return self._report(a, "applied", r["detail"][:500],
+                            {"slot": str(p.get("slot") or ""), "unbound": r["unbound"],
+                             "already": r["already"]})
 
     def _order_action(self, a, actor):
         """order_add / order_cancel (orders.py) and extend_time (engine.extend_time)."""

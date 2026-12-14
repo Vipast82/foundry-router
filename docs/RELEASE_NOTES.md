@@ -1,3 +1,58 @@
+## v0.181.307 - Slot pool, part 1: Assign to moves a Studio slot to another project
+
+Phase 2 of the Roblox game factory plan, item 2.1 (plan 8.2), the move itself. A slot belongs to
+one project at a time. Nothing moves unless an admin picks a project on Access → Machines.
+
+Access → Machines
+- Each slot row shows its move state and an **Assign to** menu listing the other projects.
+- A move first asks the project that has the slot to let it go. **Cancel move** gives up only
+  while nobody has taken that order; once the coordinator has it, the move waits for its answer.
+  A refusal shows that project's reason, and the slot stays where it was. An order nobody takes
+  within the hour ends the move ("the release order expired"). A release whose move did not
+  finish (the router restarted mid-move) is finished when Access → Machines next loads. An online coordinator older than
+  this release cannot release a slot, so Assign to names it and refuses at once.
+- **Force move** appears while a move waits and after a refusal or failure. It needs the typed
+  confirm text `<slot> <from> <to>`, and works only while the old project's coordinator is
+  offline (no fresh heartbeat) and the slot is not that project's [studio] main_slot. It takes
+  over an order nobody took, or one a coordinator took and then went offline holding. The old coordinator learns of it at its next config pull.
+- GET /admin/api/slot-pool lists the slots, their projects and move states. POST
+  /admin/api/machines/<name>/assign {project, force?, confirm?} and .../assign/cancel do the
+  rest (admin only).
+
+The coordinator (feature slot_pool)
+- slot_release {slot, to} is refused while a sprint holds `slot:<id>`, while a scripted Studio
+  gate of a sprint on it runs or waits, while it is the project's [studio] main_slot, or while a
+  track bound to it has unfinished work. Otherwise idle bound tracks are unbound (each keeps its
+  queue and goes on without a Studio of its own; if one cannot be unbound, the others are bound
+  again and the release is refused), and the release is recorded: binding a track to that slot
+  (set-slot, a new track, or the slot auto-fill) is then refused until the slot comes back.
+- slot_assigned {slot, from} tells the project that got the slot; it clears an old release
+  record of that slot.
+- Only the slot pool queues these two orders (they are not in the public action API), and only a
+  coordinator that declares slot_pool is handed them.
+
+The move (router)
+- On the release, the router moves `slots.<id>` from the old project's settings to the new one's
+  (audited revisions; a stale copy in the new project is replaced, never merged into; if the new
+  project refuses the settings, the old ones are put back and the old project is told the slot
+  is its own again; so is a release that failed, since it may have been recorded first). The
+  move runs off the request that reported the release, and router config saves now take one
+  lock.
+- The game's own fields are derived again for the new project: the repo path and mirror from the
+  game's folder name, and place_id, universe_id and rojo_never_place_ids from the new project's
+  [roblox] test ids and never-publish list. Everything else (container, VNC, CPU, GPU, lanes)
+  moves as it was.
+- The machine row points at the new project, and the slot's own keys (its secrets key and its
+  lane keys) are narrowed to it, so the slot can no longer read the old project's secrets.
+- A slot that the old project's settings did not hold moves at once, switched off with the
+  slot image's container until it reports ready.
+
+Not in this release: reseeding the slot for the new game (its mirror, checkout, Rojo seed and
+TEST place), the slot doctor, the SLOT_PROJECT guard in the slot scripts, and moves between
+users (with users, phase 4).
+
+Gate: tests/ without coordinator 5003 passed, 1 skipped; tests/coordinator 1272 + 1430 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
 ## v0.181.306 - The Roblox kit, part 3: Studio slots for any game
 
 Phase 1 of the Roblox game factory plan, item 1.9. A slot can now serve a kit game, not only

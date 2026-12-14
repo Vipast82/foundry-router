@@ -57,10 +57,12 @@ def free_slots(c, P) -> list:
     """Enabled slots no live lane is bound to, in name order."""
     from . import slots as SL
     from .tracks.manager import LIVE_STATES
+    from . import slot_pool as SP
     configured = SL.configured(P.profile)
     bound = {str((r.get("data") or {}).get("slot") or "")
              for r in c.store.tracks(P.id) if r["state"] in LIVE_STATES}
-    return [s for s in sorted(configured) if s not in bound]
+    # a slot released for another project (Access → Machines → Assign to) is not free here
+    return [s for s in sorted(configured) if s not in bound and not SP.released(c.store, P.id, s)]
 
 
 def _waits_for(queue: dict, tid: str) -> set:

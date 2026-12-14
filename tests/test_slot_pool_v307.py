@@ -1,0 +1,335 @@
+"""v0.181.307: the router's slot pool (Roblox game factory plan 8.2, phase 2.1). Access →
+Machines → Assign to moves a slot between projects: slot_release to the old project's
+coordinator, the settings move on its `applied`, keys narrowed, slot_assigned to the new one."""
+
+from foundry_automation import document as D
+from foundry_router import slot_pool as SP
+import pytest
+
+from foundry_router.control_center import FEATURE_GATED_ACTIONS, SLOT_POOL_ACTIONS, ACTION_KINDS
+
+
+@pytest.fixture(autouse=True)
+def _inline(monkeypatch):
+    # the move runs on a thread in the router; here it runs inside report() so tests see it
+    monkeypatch.setattr(SP, "RUN_INLINE", True)
+
+
+def _svc(app):
+    return app.state.services
+
+
+def _deploy(app, project, roblox=None):
+    d = D.empty(project)
+    d["settings"]["roles"] = {"implementer": "Foundry-Kilo-Local"}
+    if roblox:
+        d["settings"]["roblox"] = roblox
+    _svc(app).automation._append(project, d, "test", "", "test")
+
+
+def _slot(app, client):
+    _deploy(app, "animaluprising")
+    _deploy(app, "crashmageddon", {"test_place_id": 333, "test_universe_id": 444,
+                                   "never_publish_place_ids": [555]})
+    r = client.post("/admin/api/machines", json={
+        "kind": "slot", "project": "animaluprising", "slot": "slot-2", "ip": "192.168.0.52",
+        "place_link": "roblox-studio:1+launchmode:edit+task:EditPlace+placeId:111+universeId:222"})
+    assert r.status_code == 200, r.text
+    # its secrets key, as enrollment makes it
+    svc = _svc(app)
+
+    def mutate(raw):
+        raw.setdefault("clients", [])
+        raw["clients"] = (raw["clients"] or []) + [{
+            "name": "slot-2", "key_hash": "x" * 64, "key_hint": "fnd_…", "scopes": ["secrets"],
+            "projects": ["animaluprising"], "slots": ["slot-2"], "enabled": True}]
+    svc.config_store.save(mutate)
+    return svc
+
+
+def _beat(svc, project, features=("slot_pool",), sid="coordinator:ws"):
+    svc.control.heartbeat({"source": {"id": sid, "kind": "coordinator", "version": "0.181.307"},
+                           "contract": "foundry.cc.v1", "coordinator_version": "0.181.307",
+                           "features": list(features), "projects": [project]},
+                          {"client_id": "coord", "projects": []})
+
+
+def _slots(svc, project):
+    return ((svc.automation.deployed(project)["doc"]["settings"]).get("slots") or {})
+
+
+def test_the_kinds_are_gated_and_not_in_the_public_action_api():
+    for k in ("slot_release", "slot_assigned"):
+        assert k in SLOT_POOL_ACTIONS and FEATURE_GATED_ACTIONS[k] == "slot_pool"
+        assert k not in ACTION_KINDS          # only Access → Machines queues them
+
+
+def test_assign_sends_a_release_then_moves_the_slot_on_applied(app, client):
+    svc = _slot(app, client)
+    r = client.post("/admin/api/machines/slot-2/assign", json={"project": "crashmageddon"})
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["state"] == "releasing"
+    # nothing moved yet
+    assert "slot-2" in _slots(svc, "animaluprising")
+    assert "slot-2" not in _slots(svc, "crashmageddon")
+    # a coordinator without slot_pool is not handed it
+    _beat(svc, "animaluprising", features=("tracks",))
+    assert svc.control.claim("coordinator:ws", ["animaluprising"], []) == []
+    _beat(svc, "animaluprising")
+    acts = svc.control.claim("coordinator:ws", ["animaluprising"], [])
+    assert [a["kind"] for a in acts] == ["slot_release"]
+    assert acts[0]["payload"] == {"slot": "slot-2", "to": "crashmageddon"}
+    svc.control.report(acts[0]["action_id"], "coordinator:ws", "applied", "released", {})
+    # moved: A's settings lose it, B's get it with B's own game fields
+    assert "slot-2" not in _slots(svc, "animaluprising")
+    s = _slots(svc, "crashmageddon")["slot-2"]
+    assert s["host"] == "studio@192.168.0.52"
+    assert s["au_push_url"] == "ssh://studio@192.168.0.52/srv/studio-slot/crashmageddon.git"
+    assert s["repo"] == "/home/studio/work/crashmageddon"
+    assert s["place_id"] == 333 and s["universe_id"] == 444 and s["rojo_never_place_ids"] == [555]
+    m = svc.machines.get("slot-2")
+    assert m["project"] == "crashmageddon"
+    assert svc.machines.projects_of(m) == ["crashmageddon"]
+    key = next(c for c in svc.config_store.config.clients if c.name == "slot-2")
+    assert key.projects == ["crashmageddon"]
+    view = client.get("/admin/api/slot-pool").json()
+    row = next(x for x in view["slots"] if x["name"] == "slot-2")
+    assert row["project"] == "crashmageddon" and row["last_move"]["state"] == "moved"
+    # B's coordinator gets slot_assigned
+    _beat(svc, "crashmageddon", sid="coordinator:b")
+    acts = svc.control.claim("coordinator:b", ["crashmageddon"], [])
+    assert [a["kind"] for a in acts] == ["slot_assigned"]
+    assert acts[0]["payload"] == {"slot": "slot-2", "from": "animaluprising"}
+
+
+def test_a_refusal_leaves_the_slot_with_the_reason(app, client):
+    svc = _slot(app, client)
+    client.post("/admin/api/machines/slot-2/assign", json={"project": "crashmageddon"})
+    _beat(svc, "animaluprising")
+    a = svc.control.claim("coordinator:ws", ["animaluprising"], [])[0]
+    svc.control.report(a["action_id"], "coordinator:ws", "rejected",
+                       "S12 holds slot:slot-2", {})
+    assert "slot-2" in _slots(svc, "animaluprising")
+    assert svc.machines.get("slot-2")["project"] == "animaluprising"
+    row = next(x for x in client.get("/admin/api/slot-pool").json()["slots"]
+               if x["name"] == "slot-2")
+    assert row["state"] == "refused" and "S12 holds slot:slot-2" in row["last_move"]["detail"]
+    # a second assign is allowed after a refusal
+    r = client.post("/admin/api/machines/slot-2/assign", json={"project": "crashmageddon"})
+    assert r.status_code == 200 and r.json()["state"] == "releasing"
+
+
+def test_one_move_at_a_time_and_cancel(app, client):
+    _slot(app, client)
+    client.post("/admin/api/machines/slot-2/assign", json={"project": "crashmageddon"})
+    r = client.post("/admin/api/machines/slot-2/assign", json={"project": "crashmageddon"})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "busy"
+    r = client.post("/admin/api/machines/slot-2/assign/cancel")
+    assert r.status_code == 200 and r.json()["move"]["state"] == "cancelled"
+    r = client.post("/admin/api/machines/slot-2/assign/cancel")
+    assert r.status_code == 404
+
+
+def test_bad_targets_are_refused(app, client):
+    _slot(app, client)
+    r = client.post("/admin/api/machines/slot-2/assign", json={"project": "nope"})
+    assert r.status_code == 404
+    r = client.post("/admin/api/machines/slot-9/assign", json={"project": "crashmageddon"})
+    assert r.status_code == 404
+    r = client.post("/admin/api/machines/slot-2/assign", json={"project": "animaluprising"})
+    assert r.status_code == 200 and r.json()["state"] == "unchanged"
+
+
+def test_force_needs_the_confirm_text_and_an_offline_coordinator(app, client):
+    svc = _slot(app, client)
+    body = {"project": "crashmageddon", "force": True}
+    r = client.post("/admin/api/machines/slot-2/assign", json={**body, "confirm": "yes"})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "confirm"
+    assert "slot-2 animaluprising crashmageddon" in r.json()["error"]["message"]
+    _beat(svc, "animaluprising")
+    r = client.post("/admin/api/machines/slot-2/assign",
+                    json={**body, "confirm": "slot-2 animaluprising crashmageddon"})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "online"
+    # the coordinator goes quiet: force moves it at once, no release order
+    svc.db.execute("UPDATE cc_sources SET last_seen=1")
+    r = client.post("/admin/api/machines/slot-2/assign",
+                    json={**body, "confirm": "slot-2 animaluprising crashmageddon"})
+    assert r.status_code == 200, r.text
+    assert r.json()["state"] == "moved" and "forced" in r.json()["detail"]
+    assert "slot-2" in _slots(svc, "crashmageddon")
+    assert not [a for a in svc.control.claim("coordinator:ws", ["animaluprising"], [])
+                if a["kind"] == "slot_release"]
+
+
+def test_a_slot_the_old_project_does_not_hold_moves_at_once(app, client):
+    svc = _slot(app, client)
+    svc.automation.put_slot("animaluprising", "slot-2", None, "test")
+    r = client.post("/admin/api/machines/slot-2/assign", json={"project": "crashmageddon"})
+    assert r.status_code == 200, r.text
+    assert r.json()["state"] == "moved"
+    assert svc.machines.get("slot-2")["project"] == "crashmageddon"
+
+
+def test_settings_for_drops_the_old_games_fields():
+    class Svc:
+        class automation:
+            @staticmethod
+            def deployed(p):
+                return {"doc": {"settings": {}}}
+    m = {"name": "slot-2", "slot": "slot-2", "host": "studio@h", "os": "linux"}
+    old = {"host": "studio@h", "container": "studio-slot", "place_id": 1, "universe_id": 2,
+           "repo": "/home/studio/work/AnimalUprising", "rojo_never_place_ids": [9],
+           "au_push_url": "ssh://studio@h/srv/studio-slot/AnimalUprising.git",
+           "secrets": ["AU_X"], "vnc_port": 6080}
+    out = SP.settings_for(Svc, m, old, "crashmageddon")
+    assert out["container"] == "studio-slot" and out["vnc_port"] == 6080
+    assert "place_id" not in out and "universe_id" not in out and "secrets" not in out
+    assert "rojo_never_place_ids" not in out
+    assert out["au_push_url"].endswith("/crashmageddon.git")
+
+
+def test_the_machines_page_has_the_assign_menu():
+    from pathlib import Path
+    html = Path("foundry_router/ui/static/index.html").read_text(encoding="utf-8")
+    assert 'api("slot-pool")' in html and "data-mc-assign=" in html
+    assert "/assign/cancel" in html and "data-mc-assign-force" in html
+
+
+def test_cancel_is_refused_once_the_coordinator_has_the_order(app, client):
+    svc = _slot(app, client)
+    client.post("/admin/api/machines/slot-2/assign", json={"project": "crashmageddon"})
+    _beat(svc, "animaluprising")
+    a = svc.control.claim("coordinator:ws", ["animaluprising"], [])[0]
+    r = client.post("/admin/api/machines/slot-2/assign/cancel")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "taken"
+    svc.control.report(a["action_id"], "coordinator:ws", "applied", "released", {})
+    assert svc.machines.get("slot-2")["project"] == "crashmageddon"
+
+
+def test_an_expired_order_ends_the_move_and_force_is_offered(app, client):
+    svc = _slot(app, client)
+    out = client.post("/admin/api/machines/slot-2/assign", json={"project": "crashmageddon"}).json()
+    svc.db.execute("UPDATE cc_actions SET status='expired' WHERE action_id=?", (out["action_id"],))
+    row = next(x for x in client.get("/admin/api/slot-pool").json()["slots"]
+               if x["name"] == "slot-2")
+    assert row["state"] == "failed" and "expired" in row["last_move"]["detail"]
+    # no coordinator is online: force works
+    r = client.post("/admin/api/machines/slot-2/assign", json={
+        "project": "crashmageddon", "force": True,
+        "confirm": "slot-2 animaluprising crashmageddon"})
+    assert r.status_code == 200 and r.json()["state"] == "moved"
+
+
+def test_force_takes_over_an_order_nobody_took(app, client):
+    svc = _slot(app, client)
+    out = client.post("/admin/api/machines/slot-2/assign", json={"project": "crashmageddon"}).json()
+    r = client.post("/admin/api/machines/slot-2/assign", json={
+        "project": "crashmageddon", "force": True,
+        "confirm": "slot-2 animaluprising crashmageddon"})
+    assert r.status_code == 200 and r.json()["state"] == "moved"
+    assert svc.control.action_view(out["action_id"])["status"] == "cancelled"
+
+
+def test_an_older_coordinator_is_named_instead_of_waiting(app, client):
+    svc = _slot(app, client)
+    _beat(svc, "animaluprising", features=("tracks",))
+    r = client.post("/admin/api/machines/slot-2/assign", json={"project": "crashmageddon"})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "old_coordinator"
+    assert "older than v0.181.307" in r.json()["error"]["message"]
+
+
+def test_force_refuses_the_main_slot(app, client):
+    svc = _slot(app, client)
+    doc = svc.automation.deployed("animaluprising")["doc"]
+    doc["settings"]["studio"] = {"main_slot": "slot-2"}
+    svc.automation._append("animaluprising", doc, "test", "", "test")
+    r = client.post("/admin/api/machines/slot-2/assign", json={
+        "project": "crashmageddon", "force": True,
+        "confirm": "slot-2 animaluprising crashmageddon"})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "main_slot"
+
+
+def test_a_refused_move_puts_the_slot_back_and_gives_it_back(app, client, monkeypatch):
+    svc = _slot(app, client)
+    client.post("/admin/api/machines/slot-2/assign", json={"project": "crashmageddon"})
+    _beat(svc, "animaluprising")
+    a = svc.control.claim("coordinator:ws", ["animaluprising"], [])[0]
+    real = svc.automation.put_slot
+
+    def put_slot(project, slot, settings, actor, note=""):
+        if project == "crashmageddon" and settings is not None:
+            raise RuntimeError("refused")
+        return real(project, slot, settings, actor, note=note)
+    monkeypatch.setattr(svc.automation, "put_slot", put_slot)
+    svc.control.report(a["action_id"], "coordinator:ws", "applied", "released", {})
+    assert "slot-2" in _slots(svc, "animaluprising")
+    assert svc.machines.get("slot-2")["project"] == "animaluprising"
+    back = [x for x in svc.control.claim("coordinator:ws", ["animaluprising"], [])
+            if x["kind"] == "slot_assigned"]
+    assert back and back[0]["payload"] == {"slot": "slot-2", "from": "crashmageddon"}
+
+
+def test_the_lane_keys_are_narrowed_too(app, client):
+    svc = _slot(app, client)
+
+    def mutate(raw):
+        raw["clients"] += [
+            {"name": "slot-2-kilo", "key_hash": "y" * 64, "scopes": ["inference"],
+             "projects": ["animaluprising"], "slots": ["slot-2"], "enabled": True},
+            {"name": "slot-3-kilo", "key_hash": "z" * 64, "scopes": ["inference"],
+             "projects": ["animaluprising"], "slots": ["slot-3"], "enabled": True}]
+    svc.config_store.save(mutate)
+    svc.automation.put_slot("animaluprising", "slot-2", None, "test")
+    client.post("/admin/api/machines/slot-2/assign", json={"project": "crashmageddon"})
+    keys = {c.name: c.projects for c in svc.config_store.config.clients}
+    assert keys["slot-2"] == ["crashmageddon"] and keys["slot-2-kilo"] == ["crashmageddon"]
+    assert keys["slot-3-kilo"] == ["animaluprising"]
+
+
+def test_force_takes_over_a_claimed_order_once_the_coordinator_is_gone(app, client):
+    svc = _slot(app, client)
+    client.post("/admin/api/machines/slot-2/assign", json={"project": "crashmageddon"})
+    _beat(svc, "animaluprising")
+    a = svc.control.claim("coordinator:ws", ["animaluprising"], [])[0]
+    svc.db.execute("UPDATE cc_sources SET last_seen=0")          # A went offline holding it
+    r = client.post("/admin/api/machines/slot-2/assign", json={
+        "project": "crashmageddon", "force": True,
+        "confirm": "slot-2 animaluprising crashmageddon"})
+    assert r.status_code == 200 and r.json()["state"] == "moved"
+    # A answers late: the slot is already B's; A only gets its record cleared
+    svc.control.report(a["action_id"], "coordinator:ws", "applied", "released", {})
+    assert svc.machines.get("slot-2")["project"] == "crashmageddon"
+
+
+def test_a_failed_release_gives_the_slot_back(app, client):
+    svc = _slot(app, client)
+    client.post("/admin/api/machines/slot-2/assign", json={"project": "crashmageddon"})
+    _beat(svc, "animaluprising")
+    a = svc.control.claim("coordinator:ws", ["animaluprising"], [])[0]
+    svc.control.report(a["action_id"], "coordinator:ws", "failed", "boom", {})
+    back = [x for x in svc.control.claim("coordinator:ws", ["animaluprising"], [])
+            if x["kind"] == "slot_assigned"]
+    assert back and back[0]["payload"]["slot"] == "slot-2"
+    assert svc.machines.get("slot-2")["project"] == "animaluprising"
+
+
+def test_an_applied_release_whose_move_never_ran_is_finished_later(app, client, monkeypatch):
+    svc = _slot(app, client)
+    client.post("/admin/api/machines/slot-2/assign", json={"project": "crashmageddon"})
+    _beat(svc, "animaluprising")
+    a = svc.control.claim("coordinator:ws", ["animaluprising"], [])[0]
+    real = SP.on_report
+    monkeypatch.setattr(SP, "on_report", lambda *x, **k: None)   # the router "restarted"
+    svc.control.report(a["action_id"], "coordinator:ws", "applied", "released", {})
+    monkeypatch.setattr(SP, "on_report", real)
+    assert svc.machines.get("slot-2")["project"] == "animaluprising"
+    svc.machines.db.execute("UPDATE slot_moves SET updated_ts=0")
+    client.get("/admin/api/slot-pool")
+    assert svc.machines.get("slot-2")["project"] == "crashmageddon"
+
+
+def test_config_saves_take_one_lock():
+    import inspect
+    from foundry_router import config as C
+    assert "with _SAVE_LOCK:" in inspect.getsource(C.ConfigStore.save)

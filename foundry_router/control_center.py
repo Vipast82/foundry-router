@@ -258,6 +258,13 @@ TRACK_ACTIONS = ("tracks_analyze", "tracks_propose", "track_start", "track_stop"
 # handed only to a coordinator that declares `track_lanes` (an older one would refuse them)
 TRACK_LANE_ACTIONS = ("track_bring_home", "track_set_slot")
 TRACK_LANES_FEATURE = "track_lanes"
+# The router's slot pool (Roblox game factory plan 8.2, phase 2.1; slot_pool.py): Access →
+# Machines → Assign to sends slot_release {slot, to} to the project that has the slot, and once
+# the slot is moved, slot_assigned {slot, from} to the project that got it. Only the slot pool
+# queues them (never the public action API), handed only to a coordinator that declares the
+# `slot_pool` feature.
+SLOT_POOL_ACTIONS = ("slot_release", "slot_assigned")
+SLOT_POOL_FEATURE = "slot_pool"
 TRACK_SLOT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
 TRACK_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
 TRACK_PLAN_RE = re.compile(r"^trp-[0-9a-f]{12}$")
@@ -376,6 +383,7 @@ FEATURE_GATED_ACTIONS = {"decision_answer": "decision_answer", "project_pause": 
                          **{k: "queue" for k in QUEUE_ACTIONS},
                          **{k: "prep_queue" for k in PREP_ACTIONS},
                          **{k: "orders" for k in ORDER_ACTIONS},
+                         **{k: SLOT_POOL_FEATURE for k in SLOT_POOL_ACTIONS},
                          # build replay R4: re-run a journal entry on a slot
                          "build_rerun": "build_rerun"}
 # observation types that only make sense inside a project: an empty project_id
@@ -647,6 +655,9 @@ class ControlCenter:
         self._rate: dict[str, list[float]] = {}
         self._rlock = threading.Lock()
         self._listeners: list[Callable[[int], None]] = []
+        # called with (action row, status, result) after a coordinator reports an action
+        # (slot_pool.py finishes a slot move on its slot_release); errors are swallowed
+        self._report_hooks: list[Callable[[dict, str, dict], None]] = []
         for sql in SCHEMA:
             db.execute(sql)
 
@@ -4496,6 +4507,41 @@ class ControlCenter:
             self._notify()
         return out
 
+    def add_report_hook(self, fn: Callable[[dict, str, dict], None]) -> None:
+        if fn not in self._report_hooks:
+            self._report_hooks.append(fn)
+
+    def slot_action(self, actor: str, kind: str, pid: str, payload: dict, summary: str) -> dict:
+        """Queue a slot-pool order for a project's coordinator (slot_pool.py only)."""
+        if kind not in SLOT_POOL_ACTIONS:
+            raise ControlError(f"kind must be one of {', '.join(SLOT_POOL_ACTIONS)}")
+        if not pid:
+            raise ControlError("project_id is required")
+        st = self.settings()
+        now = self.clock()
+        aid = f"act-{uuid.uuid4().hex[:16]}"
+        with self._tx() as c:
+            seq = self._feed(c, "action", pid, "", aid)
+            c.execute("INSERT INTO cc_actions (action_id, idem_key, actor, kind, project_id, "
+                      "task_id, run_id, session_id, request_id, payload, summary, expected, "
+                      "status, status_detail, created_ts, expires_ts, updated_ts, seq) VALUES "
+                      "(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                      (aid, f"slot-{uuid.uuid4().hex}", actor, kind, pid, "", "", "", "",
+                       _j(payload), summary[:300], _j({}), "accepted",
+                       "stored by Foundry; waiting for the coordinator to claim it", now,
+                       now + st["action_ttl_s"], now, seq))
+            c.execute("INSERT INTO cc_action_log (action_id, ts, status, actor, detail) "
+                      "VALUES (?,?,?,?,?)", (aid, now, "accepted", actor, summary[:300]))
+        self._notify()
+        return self.action_view(aid)
+
+    def coordinator_online(self, project: str) -> bool:
+        """A coordinator that declared the project has a fresh heartbeat."""
+        for s in self.sources([project]):
+            if s.get("kind") == "coordinator" and s.get("fresh"):
+                return True
+        return False
+
     def report(self, action_id: str, source_id: str, status: str, detail: str,
                result: Optional[dict] = None) -> dict:
         if status not in ("queued", "delivered", "applied", "rejected", "failed"):
@@ -4516,6 +4562,11 @@ class ControlCenter:
                                     "status IN ('new','acknowledged')",
                                     (f"approval:{a['project_id']}:{a['task_id']}:%",)):
                 self._resolve(al["dedupe_key"], f"decided by {a['actor']}", "answered")
+        for fn in list(self._report_hooks):
+            try:
+                fn(dict(a), status, dict(result or {}))
+            except Exception:                                    # noqa: BLE001
+                log.exception("report hook failed for %s", action_id)
         return v
 
     # ------------------------------------------------------------------ retention

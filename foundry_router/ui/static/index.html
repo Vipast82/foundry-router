@@ -5589,6 +5589,24 @@ async function tabClients() {
 // exact install commands, see each machine's state, revoke or re-enroll it.
 async function tabMachines() {
   const d = await api("machines");
+  // the slot pool (plan 8.2): each slot's project, its move state and the projects it may go to
+  const pool = await api("slot-pool").catch(() => ({slots: [], projects: []}));
+  const poolOf = n => (pool.slots || []).find(x => x.name === n);
+  const poolCell = m => {
+    if (m.kind !== "slot") return "";
+    const p = poolOf(m.name);
+    if (!p) return "";
+    const lm = p.last_move || {};
+    const st = p.state === "releasing" ? pill(`moving to ${lm.to_project}`, "warn")
+      : p.state === "refused" ? pill(`move to ${lm.to_project} refused`, "bad")
+      : p.state === "failed" ? pill(`move to ${lm.to_project} failed`, "bad") : "";
+    const why = (p.state === "refused" || p.state === "failed") && lm.detail ? `<div class="hint" style="white-space:normal">${esc(lm.detail)}</div>` : "";
+    const opts = (pool.projects || []).filter(x => x !== m.project).map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join("");
+    const pick = p.state === "releasing" ? `<button class="act" data-mc-assign-cancel="${esc(m.name)}">Cancel move</button>`
+      : opts ? `<select data-mc-assign="${esc(m.name)}" title="Move the slot to another project: its coordinator releases it first"><option value="">Assign to…</option>${opts}</select>` : "";
+    const force = p.state === "refused" || p.state === "failed" || p.state === "releasing" ? `<button class="act danger" data-mc-assign-force="${esc(m.name)}|${esc(lm.to_project)}" title="Only when ${esc(m.project)}'s coordinator is offline and the slot is idle">Force move</button>` : "";
+    return `<div>${st}</div>${why}<div>${pick} ${force}</div>`;
+  };
   const when = ts => ts ? esc(_tsText(ts)) : "";
   const pill = (t, cls = "") => `<span class="pill ${cls}">${esc(t)}</span>`;
   const state = m => {
@@ -5607,7 +5625,7 @@ async function tabMachines() {
   const rows = d.machines.map(m => {
     const s = m.settings || {}, lp = m.last_pull;
     return `<tr><td class="nw"><b>${esc(m.name)}</b><div class="hint">${esc(m.kind)} · ${esc(m.project)}${m.note ? " · " + esc(m.note) : ""}</div></td>
-      <td class="nw">${state(m)}${m.code_pending ? `<div class="hint">code valid until ${when(m.code_expires)}</div>` : ""}</td>
+      <td class="nw">${state(m)}${m.code_pending ? `<div class="hint">code valid until ${when(m.code_expires)}</div>` : ""}${poolCell(m)}</td>
       <td class="nw"><code>${esc(m.host || "")}</code><div class="hint">${esc(s.container || "")}${m.enrolled_hostname ? " · " + esc(m.enrolled_hostname) : ""}</div>
         ${(m.host_keys || []).length ? `<div class="hint" title="ssh host key reported by the slot; the coordinator checks the slot against it">host key ${esc((m.host_keys.find(k => k.type === "ssh-ed25519") || m.host_keys[0]).fingerprint)}</div>`
           : (m.kind === "slot" && m.enrolled_ts ? `<div class="hint" title="Installed before v0.162.0: reinstall it (New code) so it reports its ssh host key">host key not reported</div>` : "")}</td>
@@ -5811,6 +5829,23 @@ async function tabMachines() {
   // the Lanes button opens the step-by-step checklist (lane keys, the slot's lanes setting,
   // the installer again, the project's remote_lanes; and the reverse to turn them off)
   document.querySelectorAll("[data-mc-lanes]").forEach(b => b.onclick = () => openLanesChecklist(b.dataset.mcLanes).catch(e => toast(e.message, true)));
+  const assignDone = r => { toast(r.state === "releasing" ? "Sent: the slot moves once its coordinator releases it" : r.state === "moved" ? "Moved" : (r.detail || "Done")); render(); };
+  document.querySelectorAll("[data-mc-assign]").forEach(sel => sel.onchange = () => {
+    const n = sel.dataset.mcAssign, to = sel.value;
+    if (!to) return;
+    if (!confirm(`Move ${n} to ${to}? Its project's coordinator releases it first; a sprint using it makes it refuse.`)) { sel.value = ""; return; }
+    api(`machines/${encodeURIComponent(n)}/assign`, {method: "POST", body: {project: to}}).then(assignDone).catch(e => { toast(e.message, true); render(); });
+  });
+  document.querySelectorAll("[data-mc-assign-cancel]").forEach(b => b.onclick = () =>
+    api(`machines/${encodeURIComponent(b.dataset.mcAssignCancel)}/assign/cancel`, {method: "POST"}).then(() => { toast("Cancelled"); render(); }).catch(e => toast(e.message, true)));
+  document.querySelectorAll("[data-mc-assign-force]").forEach(b => b.onclick = () => {
+    const [n, to] = b.dataset.mcAssignForce.split("|");
+    const p = poolOf(n) || {}, m0 = d.machines.find(x => x.name === n) || {};
+    const want = `${p.slot || m0.slot} ${m0.project || "-"} ${to}`;
+    const typed = prompt(`Force ${n} to ${to} without its coordinator's release? Only when ${m0.project}'s coordinator is offline and the slot is idle. Type: ${want}`);
+    if (typed == null) return;
+    api(`machines/${encodeURIComponent(n)}/assign`, {method: "POST", body: {project: to, force: true, confirm: typed}}).then(assignDone).catch(e => toast(e.message, true));
+  });
   document.querySelectorAll("[data-mc-revoke]").forEach(b => b.onclick = () => {
     const n = b.dataset.mcRevoke;
     if (confirm(`Revoke ${n}? Its key stops working now; the slot deletes its secret files at its next pull.`))

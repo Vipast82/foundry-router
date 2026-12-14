@@ -209,6 +209,9 @@ class Services:
         # Access → Machines: enrollment codes for slot hosts (machines.py)
         from .machines import Machines
         self.machines = Machines(db)
+        # the slot pool (plan 8.2): Assign to finishes a move on the coordinator's slot_release
+        from .slot_pool import install as install_slot_pool
+        install_slot_pool(self)
         # operator chat (W3): threads, tool catalog, confirm cards; its model
         # calls go through this app's own /v1/chat/completions (app set in create_app)
         from .chat_engine import ChatEngine
@@ -932,6 +935,8 @@ def create_app(config_path: Optional[Path] = None,
     app.include_router(secrets_router)
     from .machines import router as machines_router
     app.include_router(machines_router)
+    from .slot_pool import router as slot_pool_router
+    app.include_router(slot_pool_router)
     from .fleet import router as fleet_router
     app.include_router(fleet_router)
     from .provider_keys import router as provider_keys_router

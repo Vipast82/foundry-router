@@ -19,6 +19,7 @@ import logging
 import os
 import re
 import shutil
+import threading
 from pathlib import Path
 from typing import Any, Literal, Optional, Union
 
@@ -1708,6 +1709,9 @@ def _example_path() -> Path:
     return candidates[0]
 
 
+_SAVE_LOCK = threading.RLock()
+
+
 class ConfigStore:
     """Holds both the raw (unexpanded) YAML document and the parsed config.
 
@@ -1777,7 +1781,12 @@ class ConfigStore:
 
         Callers mutate the *raw* document so ${VAR} references survive the
         round trip instead of being replaced by their expanded secrets.
+        One save at a time (v0.181.307: the slot pool saves from a thread).
         """
+        with _SAVE_LOCK:
+            return self._save(mutate)
+
+    def _save(self, mutate) -> AppConfig:
         before = copy.deepcopy(self.raw)
         try:
             # v0.181.294: a mutate that raises part-way, or a write that fails, puts
