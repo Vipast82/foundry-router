@@ -85,8 +85,11 @@ def project_entry(L: dict) -> dict:
     return {"game": L["game"], "kilo_config": L["game"] + "/kilo.jsonc"}
 
 
-def client_settings(enr: dict, L: dict, secret_store: str = "auto") -> dict:
-    """The client.toml values a new workstation gets (merged onto the defaults)."""
+def client_settings(enr: dict, L: dict, secret_store: str = "auto",
+                    ports: Optional[dict] = None) -> dict:
+    """The client.toml values a new workstation gets (merged onto the defaults). `ports`: what
+    a fresh install picked (v0.181.314, ports.py); only a port that moved off its usual one is
+    written, so a machine with free ports gets the file it always got."""
     project = enr["project"]
     coord = ["KILO_SERVER_PASSWORD", "FOUNDRY_COORDINATOR_KEY"]
     comps = {
@@ -100,15 +103,33 @@ def client_settings(enr: dict, L: dict, secret_store: str = "auto") -> dict:
         comps["opencode"] = {"enabled": True,
                              "secrets": ["OPENCODE_SERVER_PASSWORD", "FOUNDRY_KEY_OPENCODE"]}
         coord.append("OPENCODE_SERVER_PASSWORD")
+    from .ports import DEFAULTS as USUAL
+    moved = {k: v for k, v in (ports or {}).items() if v and v != USUAL.get(k)}
+    for name in ("kilo", "opencode"):
+        if name in moved:
+            comps.setdefault(name, {})["port"] = moved[name]
+    client = {"backend_url": enr.get("router_http") or enr.get("router") or "",
+              "state_dir": L["state"], "secret_store": secret_store,
+              "router_key": "FOUNDRY_CLIENT_KEY"}
+    if "client" in moved:
+        client["api_port"] = moved["client"]
     return {
-        "client": {"backend_url": enr.get("router_http") or enr.get("router") or "",
-                   "state_dir": L["state"], "secret_store": secret_store,
-                   "router_key": "FOUNDRY_CLIENT_KEY"},
+        "client": client,
         "workspace": {"game": L["game"], "profiles": L["profiles"], "deploy": L["app"],
                       "kilo_config": L["game"] + "/kilo.jsonc", "project": project,
                       "projects": {project: project_entry(L)}},
         "components": comps,
     }
+
+
+def wanted_ports(enr: dict) -> dict:
+    """The ports a fresh install picks (v0.181.314): the client, Kilo, and OpenCode for an
+    OpenCode project. Rojo keeps its port (the game's default.project.json names it)."""
+    from .ports import DEFAULTS as USUAL
+    out = {"client": USUAL["client"], "kilo": USUAL["kilo"]}
+    if uses_opencode(enr):
+        out["opencode"] = USUAL["opencode"]
+    return out
 
 
 def _fill(cur: dict, want: dict, defaults: dict) -> dict:
@@ -155,7 +176,7 @@ def merged_settings(cfg: dict, want: dict, fresh: bool) -> dict:
 
 
 def project_toml(example_text: str, enr: dict, L: dict, opencode_port: int = 0,
-                 kit: Optional[dict] = None) -> str:
+                 kit: Optional[dict] = None, kilo_port: int = 0) -> str:
     """The coordinator's local project.toml from the release's project.example.toml (or the
     generic template's) with this workstation's paths and addresses (comments are not kept;
     every value is). An OpenCode project's url names `opencode_port`, this workstation's
@@ -182,7 +203,8 @@ def project_toml(example_text: str, enr: dict, L: dict, opencode_port: int = 0,
         cl["url"] = f"http://127.0.0.1:{int(opencode_port or 0) or OPENCODE.default_port}"
         cl["password_env"] = "OPENCODE_SERVER_PASSWORD"
     else:
-        cl["url"] = "http://127.0.0.1:4096"
+        cl["url"] = f"http://127.0.0.1:{int(kilo_port or 0) or 4096}"
+    rojo_probes(raw, enr)
     ext = cl.setdefault("permissions", {}).setdefault("external_directory", {})
     for k in [k for k in ext if re.match(r"^[A-Za-z]:[/\\]", k)]:       # Windows source roots
         ext.pop(k)
@@ -193,6 +215,27 @@ def project_toml(example_text: str, enr: dict, L: dict, opencode_port: int = 0,
     return ("# written by `foundry_client workstation apply` (install/workstation.sh); the router's\n"
             "# settings (Automation → Settings) overlay it, so change values there\n"
             + tomli_w.dumps(raw))
+
+
+def rojo_probes(raw: dict, enr: dict) -> dict:
+    """v0.181.314: a game whose Studio sync is not Rojo gets no Rojo preflight probe (a stopped
+    Rojo would hold every session). The mode as the coordinator reads it (studio_sync.mode_of):
+    the profile's own [roblox] / [animaluprising] value, else the router's answer, else Rojo."""
+    from foundry_automation.studio_sync import KEY, LEGACY_TABLE, TABLE, mode_of
+    tables = [raw.get(t) for t in (TABLE, LEGACY_TABLE) if isinstance(raw.get(t), dict)]
+    if any(KEY in t for t in tables):
+        sync = mode_of(raw)
+    elif enr.get("studio_sync"):
+        sync = mode_of(str(enr["studio_sync"]))
+    else:
+        return raw
+    auto = raw.get("automation") if isinstance(raw.get("automation"), dict) else None
+    eps = list((auto or {}).get("preflight_endpoints") or [])
+    if auto is not None and eps and sync != "rojo":
+        auto["preflight_endpoints"] = [
+            e for e in eps
+            if not (str(e).split("=", 1)[0].strip().lower() == "rojo" or ":34872" in str(e))]
+    return raw
 
 
 def media_config(enr: dict, L: dict) -> dict:
@@ -396,7 +439,11 @@ def apply(enr: dict, root: str = DEFAULT_ROOT, secret_store: str = "auto",
         if not secrets.get(pw):
             secrets.set_secret(pw, _random.token_urlsafe(24))
             stored.append(f"{pw} (new, random)")
-    want = client_settings(enr, L, secret_store)
+    picked: dict = {}
+    if fresh:                           # v0.181.314: a port someone else holds is not taken
+        from . import ports as _ports
+        picked = _ports.pick_all(wanted_ports(enr), _ports.busy_for_us)
+    want = client_settings(enr, L, secret_store, picked)
     merged = merged_settings(cfg, want, fresh)
     saved = config.save(merged, cfg_path)
     access = repo_access(enr, home)
@@ -413,6 +460,7 @@ def apply(enr: dict, root: str = DEFAULT_ROOT, secret_store: str = "auto",
             "project": enr["project"], "default_project": default,
             "projects": sorted((merged["workspace"].get("projects") or {}).keys()),
             "coding_clients": coding_clients(enr),
+            "ports_moved": {k: v for k, v in picked.items() if v != wanted_ports(enr).get(k)},
             "repo": {k: v for k, v in access.items()},
             "studio_slot": (enr.get("studio") or {}).get("slot") or ""}
 
@@ -477,17 +525,20 @@ def write_profile(enr: dict, root: str = DEFAULT_ROOT, cfg_path: str | None = No
         src = example_for(L["profiles"], enr["project"], L["game"])
         from_kit = (enr["project"] != KIT_EXAMPLE and os.path.normpath(src) == os.path.normpath(
             os.path.join(L["profiles"], KIT_EXAMPLE, "project.example.toml")))
-        oport = 0
-        if uses_opencode(enr):
-            from . import config
-            from .components import opencode_port
-            try:
-                oport = opencode_port(config.peek(cfg_path)["components"])
-            except (OSError, ValueError):
-                oport = 0
+        oport = kport = 0
+        from . import config
+        from .components import kilo_port, opencode_port
+        try:
+            comps = config.peek(cfg_path)["components"]
+        except (OSError, ValueError):
+            comps = {}
+        if comps:
+            if uses_opencode(enr):
+                oport = opencode_port(comps)
+            kport = kilo_port(comps)              # v0.181.314: the port this install picked
         with open(src, encoding="utf-8") as f:
             text = project_toml(f.read(), enr, L, oport,
-                                kit_game(L["game"]) if from_kit else None)
+                                kit_game(L["game"]) if from_kit else None, kport)
         os.makedirs(pdir, exist_ok=True)
         with open(out["project_toml"], "w", encoding="utf-8") as f:
             f.write(text)

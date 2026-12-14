@@ -1,3 +1,47 @@
+## v0.181.314 - Components follow the project, and ports picked
+
+Roblox game factory plan items 9.2.3 and 9.2.4.
+
+**Components follow the project.** The workstation's tools list (`install/components.toml`) has
+a new `when` key:
+- `when = "rojo"` on Rojo and its Studio plugin: ticked by default only when the project's
+  Studio sync is Rojo.
+- `when = "assets"` on Blender: ticked only when the project's asset pipeline is on.
+
+The router's workstation enrollment answer now says `studio_sync`: the project's
+`[roblox] studio_sync` (AU's `[animaluprising]` read as the same key), `rojo` when a Roblox
+project leaves it unset, and empty for a project with neither table. The asset pipeline came in
+v0.181.312.
+- `foundry-client provision` (`--enrollment`) and the Setup wizard's Components step use both
+  values.
+- A project the answer says nothing about (an older router, a non-Roblox project) gets every
+  default component, as before. AU's answer says `rojo` and an asset pipeline that is on, so its
+  selection does not change.
+- A component asked for by name (`default,+rojo`, `all`) still comes.
+
+The OpenCode or Kilo choice already followed `[client] kind` (B7). A new project.toml gets no
+Rojo preflight probe when the game's Studio sync is not Rojo: its own `[roblox] studio_sync`,
+else the router's answer. Both sides read the mode as the coordinator does (case ignored, an
+unknown value is Rojo). The kit's example already had none; this covers a project made from
+another example.
+
+**Ports picked, not fixed.** On a first install (no client.toml yet), the client's page/API port
+(47811), Kilo (4096) and OpenCode (4120, for an OpenCode project) each take their usual port when
+it is free, and otherwise the next free one. A port counts as used when something answers on
+127.0.0.1 or [::1], or it cannot be bound. Kilo's search skips 4097-4116, the range a Kilo daemon
+scans. A port held by this client or something it started (the Setup wizard's own client and its
+Kilo) counts as free.
+- Only a port that moved is new in client.toml, so a machine with free ports gets the file it
+  always got.
+- The new project.toml follows the moves: its Kilo URL.
+- A re-run never moves a port that is already set.
+- `workstation apply` returns the moves (`ports_moved`).
+- Rojo keeps 34872. The coordinator's Rojo check and the Studio gate read the port from the
+  game's default.project.json, so a Rojo port in use is reported as a clash, as before.
+- The gate's push bridge port stays what the game's game.toml says.
+
+Gate: tests/ without coordinator 5097 passed, 1 skipped; tests/coordinator 1281 + 1463 passed (the halves one after the other; the second half ran again on its own after the first run was stopped at 73 % by the one-hour job limit; gate venv C:/t/gvenv, mcp 1.30.0).
+
 ## v0.181.313 - foundry-workstation, and Linux workstations without a Studio
 
 Roblox game factory plan items 9.2.1 and 9.2.6.

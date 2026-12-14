@@ -842,9 +842,23 @@ def _user() -> str:
 
 # ------------------------------------------------------------------------------- selection
 
-def default_selection(m: Manifest, os_name: str, coding_clients=None) -> list[str]:
-    """The components ticked by default on `os_name`: every `default` one, and the coding
-    clients the project uses (B7: the enrolment answer's coding_clients; both when unknown)."""
+def project_uses(c, project: dict | None) -> bool:
+    """v0.181.314: does the project use this component (`when`)? Unknown = yes, as before."""
+    p = project if isinstance(project, dict) else {}
+    if c.when == "rojo":
+        sync = p.get("studio_sync")
+        return not isinstance(sync, str) or not sync or sync == "rojo"
+    if c.when == "assets":
+        return p.get("asset_pipeline") is not False
+    return True
+
+
+def default_selection(m: Manifest, os_name: str, coding_clients=None,
+                      project: dict | None = None) -> list[str]:
+    """The components ticked by default on `os_name`: every `default` one the project uses
+    (`when`: Rojo and its plugin only with studio_sync rojo, Blender only with the asset
+    pipeline; a project the answer says nothing about gets them all), and the coding clients the
+    project uses (B7: the enrolment answer's coding_clients; both when unknown)."""
     clients = set(coding_clients) if coding_clients else {"kilo", "opencode"}
     out = []
     for cid, c in m.components.items():
@@ -853,25 +867,38 @@ def default_selection(m: Manifest, os_name: str, coding_clients=None) -> list[st
         if c.client:
             if c.client in clients:
                 out.append(cid)
-        elif c.default:
+        elif c.default and project_uses(c, project):
             out.append(cid)
     return out
 
 
-def parse_selection(m: Manifest, os_name: str, text: str, coding_clients=None) -> list[str]:
+def project_from(enr: dict | None) -> dict:
+    """What the enrolment answer says about the project's tools (v0.181.314): studio_sync and
+    asset_pipeline, only when it says them."""
+    e = enr if isinstance(enr, dict) else {}
+    out: dict = {}
+    if isinstance(e.get("studio_sync"), str) and e["studio_sync"]:
+        out["studio_sync"] = e["studio_sync"]
+    if isinstance(e.get("asset_pipeline"), bool):
+        out["asset_pipeline"] = e["asset_pipeline"]
+    return out
+
+
+def parse_selection(m: Manifest, os_name: str, text: str, coding_clients=None,
+                    project: dict | None = None) -> list[str]:
     """--components: "default", "all", or a comma list; "default,-blender,+rojo" works too."""
     words = [w.strip() for w in str(text or "default").replace(" ", ",").split(",") if w.strip()]
     base: list[str] = []
     rest = []
     for w in words:
         if w == "default":
-            base += default_selection(m, os_name, coding_clients)
+            base += default_selection(m, os_name, coding_clients, project)
         elif w == "all":
             base += [c for c in m.ids() if m.components[c].recipe(os_name) is not None]
         else:
             rest.append(w)
     if not base and all(w.startswith(("+", "-")) for w in rest):
-        base = default_selection(m, os_name, coding_clients)
+        base = default_selection(m, os_name, coding_clients, project)
     out = list(dict.fromkeys(base))
     for w in rest:
         if w.startswith("-"):

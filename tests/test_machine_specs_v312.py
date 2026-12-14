@@ -82,7 +82,7 @@ def test_enrollment_answers_carry_the_thresholds(app, client):
     from foundry_router import machines
     src = Path(machines.__file__).read_text(encoding="utf-8")
     assert '"tls": _tls(request), "specs": _specs(svc),\n            "asset_pipeline": ' \
-        '_asset_pipeline(svc, project)}' in src                      # the workstation answer
+        '_asset_pipeline(svc, project),' in src                      # the workstation answer
 
 
 def test_the_asset_pipeline_setting_reaches_the_workstation_answer():

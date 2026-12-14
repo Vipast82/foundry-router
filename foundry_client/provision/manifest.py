@@ -19,6 +19,8 @@ GROUPS = ("basics", "coding", "roblox", "assets")
 GROUP_LABELS = {"basics": "Basics", "coding": "Coding clients and language tools",
                 "roblox": "Roblox Studio and the game's tools", "assets": "Asset tools"}
 MATCHES = ("exact", "minimum", "any")
+# v0.181.314: a default component the project may not use ("" = always)
+WHENS = ("", "rojo", "assets")
 ARCHIVES = ("zip", "tar.gz", "tar.xz", "file")
 # recipe keys that may override the component's own
 OVERRIDES = ("want", "detect", "match", "version_regex")
@@ -71,6 +73,7 @@ class Component:
     needs_game: bool = False
     client: str = ""                   # kilo | opencode: the project's coding client picks it
     client_component: str = ""         # the Foundry Client component it feeds (a path)
+    when: str = ""                     # rojo | assets: ticked only when the project uses it
     pins: dict = field(default_factory=dict)
     recipes: dict = field(default_factory=dict)
 
@@ -112,7 +115,8 @@ class Manifest:
                 continue
             known = {k: c[k] for k in ("label", "about", "group", "default", "optional", "needs",
                                        "version", "match", "detect", "version_regex",
-                                       "needs_game", "client", "client_component", "pins")
+                                       "needs_game", "client", "client_component", "pins",
+                                       "when")
                      if k in c}
             self.components[cid] = Component(id=cid, label=str(c.get("label") or cid),
                                              recipes={o: c[o] for o in OSES if isinstance(c.get(o), dict)},
@@ -136,6 +140,8 @@ class Manifest:
                 errs.append(f"{cid}: group {c.group!r} is not one of {', '.join(GROUPS)}")
             if c.match not in MATCHES:
                 errs.append(f"{cid}: match {c.match!r} is not one of {', '.join(MATCHES)}")
+            if c.when not in WHENS:
+                errs.append(f"{cid}: when {c.when!r} is not one of {', '.join(w for w in WHENS if w)}")
             for n in c.needs:
                 if n not in self.components:
                     errs.append(f"{cid}: needs unknown component {n!r}")

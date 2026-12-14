@@ -86,6 +86,19 @@ def coding_clients_from(path: str) -> list:
     return sorted(kinds) or ["kilo"]
 
 
+def project_facts_from(path: str) -> dict:
+    """The enrolment answer's studio_sync and asset_pipeline (v0.181.314)."""
+    if not path:
+        return {}
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            enr = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    from .engine import project_from
+    return project_from(enr)
+
+
 def _table(ctx: Context, ids: list) -> list[dict]:
     rows = []
     for cid in ids:
@@ -153,7 +166,8 @@ def main(argv=None, runner=None, elevate=None) -> int:
         force = [i for i in pf.get("force") or [] if i in ids]
     else:
         try:
-            ids = parse_selection(m, r.os, a.components, coding_clients_from(a.enrollment))
+            ids = parse_selection(m, r.os, a.components, coding_clients_from(a.enrollment),
+                                  project_facts_from(a.enrollment))
         except ValueError as e:
             print(f"error: {e}", file=sys.stderr)
             return 2
@@ -173,7 +187,9 @@ def main(argv=None, runner=None, elevate=None) -> int:
                 rows = _table(ctx, [i for i in m.ids() if m.components[i].recipe(r.os)])
                 if a.json:
                     print(json.dumps({"os": r.os, "components": rows,
-                                      "default": default_selection(m, r.os)}, indent=1))
+                                      "default": default_selection(
+                                          m, r.os, coding_clients_from(a.enrollment) or None,
+                                          project_facts_from(a.enrollment))}, indent=1))
                 else:
                     for row in rows:
                         v = row["version"] or ""

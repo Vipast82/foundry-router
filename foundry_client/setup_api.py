@@ -45,7 +45,7 @@ import foundry_platform as _plat
 
 from . import config
 from .provision import elevate as EL
-from .provision.engine import ACTIONS, Context, default_selection
+from .provision.engine import ACTIONS, Context, default_selection, project_from
 from .provision.manifest import GROUP_LABELS, load_manifest
 from .provision.runner import Runner
 
@@ -289,7 +289,7 @@ class SetupService:
                 "secret_store": res.get("secret_store"),
                 "projects": res.get("projects") or [],
                 "preselected": default_selection(m, self.runner_factory().os,
-                                                 keep["coding_clients"])}
+                                                 keep["coding_clients"], project_from(keep))}
 
     # ---------------------------------------------------------------- components
     def components(self, fresh: bool = False) -> dict:
@@ -302,7 +302,7 @@ class SetupService:
         ctx = Context(m, r, game=game if game and os.path.isdir(game) else "")
         enr = self.enrolment()
         clients = enr.get("coding_clients") or _clients_from_cfg(self.mgr.cfg)
-        pre = set(default_selection(m, r.os, clients))
+        pre = set(default_selection(m, r.os, clients, project_from(enr)))
         rows = []
         for cid, c in m.components.items():
             rec = c.recipe(r.os)

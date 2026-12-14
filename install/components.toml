@@ -14,6 +14,9 @@
 #   match               exact | minimum | any: how a found version is judged
 #   detect              the command whose output carries the version (version_regex, group 1)
 #   needs_game          runs in the game checkout (the game's rokit.toml), after it is cloned
+#   when                ticked by default only when the project uses it (v0.181.314): "rojo" =
+#                       [roblox] studio_sync is rojo; "assets" = [roblox] asset_pipeline is on.
+#                       A project the enrolment answer says nothing about gets it as before
 #   [components.<id>.windows] / [components.<id>.linux]: the recipe on that system
 #     kind      winget | apt | download | npm | rokit | plugin | detect_only
 #     scope     machine (needs administrator / root: Windows asks once, Linux pkexec or sudo)
@@ -357,6 +360,7 @@ about = "Syncs the game's files into Studio (optional: only for projects whose S
 group = "roblox"
 default = true
 optional = true
+when = "rojo"
 needs = ["rokit"]
 needs_game = true
 version = "7.7.1"
@@ -452,6 +456,7 @@ about = "The Studio side of Rojo, at the same version as the Rojo the slots run 
 group = "roblox"
 default = true
 optional = true
+when = "rojo"
 version = "7.7.1"
 pins = { version = "ROJO_VERSION" }
 match = "exact"
@@ -479,6 +484,7 @@ label = "Blender 4.5 LTS"
 about = "Asset sprints build models in it (with the blender-mcp add-on). About 400 MB."
 group = "assets"
 default = true
+when = "assets"
 version = "4.5.12"
 pins = { version = "BLENDER_VERSION" }
 match = "exact"

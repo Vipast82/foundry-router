@@ -473,6 +473,20 @@ def _asset_pipeline(svc, project: str) -> bool:
     return True
 
 
+def _studio_sync(svc, project: str) -> str:
+    """[roblox] studio_sync (AU's [animaluprising] read as the same key) for a Roblox project,
+    "" for one with neither table: the components the installer ticks (v0.181.314)."""
+    try:
+        doc = (svc.automation.deployed(project) or {}).get("doc") or {}
+    except Exception:                                            # noqa: BLE001
+        doc = {}
+    st = doc.get("settings") or {}
+    from foundry_automation.studio_sync import LEGACY_TABLE, TABLE, mode_of
+    if not any(isinstance(st.get(t), dict) for t in (TABLE, LEGACY_TABLE)):
+        return ""
+    return mode_of(st)                 # as the project's coordinator reads it
+
+
 def _install_commands(request: Request, m: dict, code: str) -> dict:
     """What to run where (shown with the code)."""
     from . import __version__
@@ -968,7 +982,8 @@ def _ws_answer(request: Request, svc, m: dict, project: str, keys: dict, addr: s
                      "repo_key_problem": repo_why},
             "studio": studio, "ssh_authorized_keys": authorized_keys(svc),
             "tls": _tls(request), "specs": _specs(svc),
-            "asset_pipeline": _asset_pipeline(svc, project)}
+            "asset_pipeline": _asset_pipeline(svc, project),
+            "studio_sync": _studio_sync(svc, project)}
 
 
 def _enroll_workstation(request: Request, svc, m: dict, addr: str, hostname: str) -> JSONResponse:
