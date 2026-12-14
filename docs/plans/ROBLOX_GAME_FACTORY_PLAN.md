@@ -1,7 +1,7 @@
 # Roblox game factory: one Foundry, many Roblox games, more than one user
 
-**Status:** PLAN ONLY, revision 4, 2026-12-13. Nothing is built. Victor answered D1-D31 on 2026-12-13
-(section 17.1). New questions from git hosting: D32-D37 (section 17.2).
+**Status:** PLAN ONLY, revision 5, 2026-12-13. Nothing is built. Victor answered D1-D37 on 2026-12-13
+(section 17.1). Three small questions remain, D38-D40 (section 17.2).
 **Base:** Foundry-Router v0.181.303. AnimalUprising (AU) at `C:/Roblox/AnimalUprising` was read, not changed.
 **Games:** AU (owner testing and fixes, this workstation), Crashmageddon (new, Victor's, workstation 2),
 and a game of Victor's son (new user, his own PC).
@@ -40,10 +40,11 @@ and a game of Victor's son (new user, his own PC).
 - **One workstation installer, OS chosen at install (D4, D27, phase 3)**, like the slot installer.
   It checks the machine against a recommended minimum spec and warns. A Linux workstation has no
   Studio: its Studio checks go to slots, and timing-sensitive work waits for a Windows machine.
-- **Git hosting is a per-project setting (D31, section 12):** GitHub or a git server on the LAN
-  (Forgejo or Gitea, its own LXC, nightly backups to the NAS, optional installer). Game repos are
-  already plain git; only Foundry-Router's own releases depend on GitHub, and they stay there for
-  now.
+- **Git hosting is a per-project setting (D31, D37, section 12):** GitHub, a LAN Forgejo server, or
+  both (one primary plus a mirror). Forgejo runs in its own LXC with nightly NAS backups and an
+  optional GitHub mirror per repo (D32-D34); the New Roblox game page creates repos there (D36).
+  AU and Crashmageddon stay on GitHub for now. Foundry-Router's own release source becomes a setting:
+  `github` (default), `local` or `both` (D35). Nothing moves now.
 - **Slot desktops stay open on the LAN (D30),** an accepted risk; a VNC password is an optional
   switch.
 - **AU stays safe.** Golden tests prove AU's prompts and checks do not change. Old module paths and
@@ -82,6 +83,13 @@ per machine.
 between their own projects, inside what the admin gave them; **slot desktops stay open on the LAN**;
 the son's repo goes on his own GitHub account or a git server Victor may run on the LAN, so git
 hosting becomes a per-project setting.
+
+**His answers to D32-D37 (2026-12-13):** Forgejo, in its own LXC; NAS backups for every repo plus a
+GitHub mirror per repo when the owner ticks it; Foundry-Router's releases stay on GitHub, but the
+release source becomes a setting with three choices, `github`, `local` or `both` (publish to both;
+installers and updates try one, then the other), default `github`; the New Roblox game page creates
+repos and deploy keys on the LAN Forgejo; AU and Crashmageddon stay on GitHub for now, revisited
+after a month of good backups, and per-project git hosting may also be GitHub, LAN or both.
 
 **New requirements:**
 5. **Several users.** His son is also making a Roblox game.
@@ -731,10 +739,11 @@ it, but the game still needs a project map, which the template provides.
 
 ---
 
-## 12. Git hosting per project: GitHub or a LAN git server (D31)
+## 12. Git hosting per project: GitHub, a LAN Forgejo, or both (D31-D37)
 
-The son's repo lives on his own GitHub account or on a git server Victor runs on the LAN (D31). So
-git hosting is a per-project setting that does not care which provider it is.
+The son's repo lives on his own GitHub account or on a Forgejo server Victor runs on the LAN (D31,
+D32). So git hosting is a per-project setting that does not care which provider it is, and may use
+both (D37). The same idea applies to Foundry-Router's own releases (12.4, D35).
 
 ### 12.1 What Foundry assumes about GitHub today
 
@@ -768,27 +777,43 @@ gets a UI control and a POST allow-list entry; the owner may change it, D17):
 
 | Key | Meaning |
 |---|---|
-| `git_provider` | `github`, `forgejo`, `gitea` or `plain`. Only changes help texts, web links, the push size default and whether Foundry can create the repo |
+| `git_hosting` | `github`, `lan` or `both` (D37). `both` = one primary plus a mirror |
+| `git_primary` | in `both` mode: `github` or `lan`, the remote the coordinator pushes to and the closeout waits for |
+| `git_provider` | `github`, `forgejo` or `plain`, per remote. Only changes help texts, web links, the push size default and whether Foundry can create the repo |
 | `clone_url` (exists) | ssh or https URL of the game repo |
 | `push_url` | where pushes go, if different (empty = `clone_url`) |
 | `repo_key_secret` (exists) | the deploy key (write access) or token in the project's secret group |
 | `ssh_host_key` | the server's ssh host key, pinned (a self-hosted server has no public record to trust) |
 | `web_url` | base URL for commit and branch links in the control center |
 | `push_chunk_mb` | moves from `[automation]` to the project (GitHub 1500; a LAN server can say 0 = never chunk) |
+| `mirror_url`, `mirror_key_secret`, `mirror_ssh_host_key`, `mirror_web_url` | the second remote in `both` mode |
+
+**Both (one primary plus a mirror).** The coordinator pushes only to the primary, as today; the
+closed-out sprint waits only for that push. The mirror is kept by Forgejo itself, set up by Foundry
+through the Forgejo API (the router-held admin token, D36):
+- primary LAN, mirror GitHub: a Forgejo **push mirror** (pushes on every update; D34's "GitHub
+  mirror when the owner ticks it" is this same switch);
+- primary GitHub, mirror LAN: a Forgejo **pull mirror** (fetches every 10 minutes and on a webhook
+  if one is set). This is how AU or Crashmageddon could get a LAN copy without moving (D37).
+
+Fleet and the project's Game card show the mirror's last sync; a mirror more than a day behind, or
+failing, raises an alert. A failing mirror never blocks a sprint. Whether the coordinator should push
+to both itself instead is D40.
 
 What changes in code: almost nothing in the coordinator. `pushjob.py` reads the size from the project
 and its refusal patterns cover Forgejo/Gitea messages. The seed (`new-game`) and the Studio import
 push to whatever `push_url` says. The New Roblox game page offers **GitHub** (repo made by the owner
-on github.com, then URL and key pasted) or **the LAN git server** (if one is registered: Foundry can
-make the repo and its deploy key there, D36). A test pushes to a local bare repo and to a fake
+on github.com, then URL and key pasted), **the LAN Forgejo** (Foundry makes the repo and its deploy
+key there with the router-held admin token, D36), or **both** (the repo on the LAN plus a GitHub push
+mirror, or a GitHub primary plus a LAN pull mirror). A test pushes to a local bare repo and to a fake
 remote with a small size limit.
 
 ### 12.3 A git server on the LAN (Forgejo or Gitea)
 
-- **What:** Forgejo (a community-run fork of Gitea with the same API and built-in Actions) or Gitea
-  (D32). One instance for every user.
+- **What:** Forgejo (D32), a community-run fork of Gitea with the same API and built-in Actions. One
+  instance for every user.
 - **Where it runs:** its own small LXC on Victor's Proxmox host, Debian 13, like the slot and
-  workstation LXCs (D33). 2 cores, 4 GB RAM, 200 GB disk on storage with snapshots (AU's history
+  workstation LXCs (D33, decided). 2 cores, 4 GB RAM, 200 GB disk on storage with snapshots (AU's history
   alone has passed GitHub's 2 GB per push; the slots' copy of AU is about 36 GB). Not on the router's
   host, so a router problem and a git problem never come together.
 - **LAN only:** listens on its LAN address, no port forward, registration closed. HTTPS with a
@@ -801,8 +826,7 @@ remote with a small size limit.
     already uses, with the same one-step copy that fixed the Samba replace problem (memory note
     *training-archive-samba-replace*), keeping 14 daily and 8 weekly copies;
   - a weekly Proxmox backup of the LXC;
-  - an optional push mirror per repo to GitHub as an off-site copy, which the repo's owner ticks
-    (D34);
+  - a GitHub push mirror per repo as an off-site copy, when the repo's owner ticks it (D34);
   - a restore drill as an owner step, once, after setup.
 - **The installer option:** `install/git-server.sh` plus `create-git-lxc.sh` for Proxmox, the same
   shape as the slot CLI: `install | update | backup | restore | status`. It enrols with a code from
@@ -812,23 +836,59 @@ remote with a small size limit.
 - **When it is down:** sessions keep working on local commits; closeouts wait in the push wait and
   retry, as they do today when GitHub is slow.
 
-### 12.4 Could Foundry-Router's own releases move there later?
+### 12.4 Foundry-Router's own release source: `github`, `local` or `both` (D35)
 
-Yes, as a later option. It is not needed for any game and not in this plan's phases (D35).
-- **Release source becomes a setting:** kind (GitHub or Forgejo), base URL and repo, used by the
-  installers, the router's install commands, the client update check, the Setup wizard's clone URL and
-  the live deploy. Forgejo serves the same shapes: `/releases/download/v<ver>/SHA256SUMS`,
-  `/api/v1/repos/<owner>/<repo>/releases/latest` with `tag_name`, raw files at
-  `/<owner>/<repo>/raw/tag/v<ver>/<path>`.
-- **CI is the expensive part:** Forgejo Actions runs most GitHub workflow syntax, but
-  `action-gh-release` needs a Forgejo release step, and the Windows client build needs a Windows
-  runner on one of Victor's machines (GitHub's hosted runners go away).
-- **Trust:** today the files and their `SHA256SUMS` both come from GitHub. Signing releases (for
-  example with minisign, the public key shipped in the installer) would make the source not matter,
-  and is worth doing before any move.
-- **A cheap first step:** keep GitHub as the source and add a LAN pull mirror. Installers and the
-  client try the LAN mirror first, then GitHub, with the same `SHA256SUMS` check. Installs and updates
-  then work when the internet is down.
+Releases stay on GitHub. The plan only makes the other choices possible; nothing moves.
+
+**The setting.** Setup → Releases (admin only; every value gets a UI control and a POST allow-list
+entry):
+
+| Key | Meaning |
+|---|---|
+| `release_source` | `github` (default), `local` or `both` |
+| `release_order` | in `both`: which one installers and updates try first (`github` or `local`) |
+| `release_github_repo` | `Vipast82/foundry-router` (today's hardcoded value) |
+| `release_local_url`, `release_local_repo` | the LAN Forgejo and its repo (for example `foundry/foundry-router`) |
+| `release_local_fingerprint` | the Forgejo certificate fingerprint clients pin |
+
+**Who reads it.** Everything that names GitHub today (12.1) reads the setting instead:
+- the install commands the router shows (`machines.py:457-459`);
+- the installers' own defaults and self-replacement (`workstation.ps1`, `workstation.sh`, `slot.ps1`,
+  `router.sh`, `setup-host.sh`, `foundry-slot.sh`), which take the source from the router at
+  enrollment and keep `FOUNDRY_REPO` as an override;
+- the `SHA256SUMS` download;
+- the client update check (`foundry_client/update.py`), whose `update_repo` becomes a source list
+  sent by the router;
+- the Setup wizard's clone URL (`setup_api.py:505`);
+- the live deploy's tag fetch (a second remote in `both`; the tag must point at the same commit on
+  both, or the deploy stops).
+
+Forgejo serves the same shapes as GitHub:
+- `/releases/download/v<ver>/SHA256SUMS`;
+- `/api/v1/repos/<owner>/<repo>/releases/latest` with `tag_name`;
+- raw files at `/<owner>/<repo>/raw/tag/v<ver>/<path>`.
+
+So one small source layer covers both.
+
+**Publishing.**
+- `github`: as today, GitHub Actions on a `v*` tag.
+- `both`: GitHub Actions as today, plus a **release copy** job. Forgejo pull-mirrors the code and
+  tags. The router (or a Forgejo Action on a LAN runner) copies the GitHub release's files
+  (`SHA256SUMS`, the exe, the AppImage) to a Forgejo release with the same tag. The files are
+  identical, so their sums match. Whether "both" copies GitHub's builds or builds them again on the
+  LAN is D38.
+- `local`: Forgejo Actions builds and publishes. The workflow's `action-gh-release` step needs a
+  Forgejo release step, and the Windows client build needs a Windows runner on one of Victor's
+  machines (GitHub's hosted runners go away). This is the expensive part, and only `local` needs it.
+
+**Trying one, then the other (`both`).** Installers and the client try `release_order`'s first
+source. If it cannot be reached, they try the second and log a warning. When both can be reached,
+the installer also compares the two `SHA256SUMS` and stops on a difference (D39). Installs and updates
+keep working when the internet is down.
+
+**Trust.** Today the files and their `SHA256SUMS` both come from GitHub. Signing releases (for
+example with minisign, the public key shipped in the installer) makes the source not matter. It is
+recommended before `local` is ever used.
 
 ---
 
@@ -871,7 +931,7 @@ Each phase is one or more releases (version bump and notes before the gate, memo
 | 1.5 | Asset pack in the template, generic `roblox-blender-asset`, asset pipeline settings per project (D10) |
 | 1.6 | Generic `roblox-fast-lane`, `roblox-runtime-gate`, `roblox-sprint-resume` skills |
 | 1.7 | `projects/roblox/project.example.toml` (OpenCode as the example client, D9); the installer uses it for a Roblox project |
-| 1.8 | `new-game` seed command (7.1); the Git hosting card (12.2: `git_provider`, `push_url`, `ssh_host_key`, `web_url`, per-project `push_chunk_mb`), so the seed and closeouts push to GitHub or any other git host |
+| 1.8 | `new-game` seed command (7.1); the Git hosting card (12.2: `git_hosting`, `git_primary`, `git_provider`, `push_url`, mirror keys, `ssh_host_key`, `web_url`, per-project `push_chunk_mb`), so the seed and closeouts push to GitHub or any other git host |
 | 1.9 | Slots for any game: `game_push_url`, the `slot_blender.py` hardcoded `/work/AnimalUprising`, `GAME_*` env and `SLOT_PROJECT` in the slot image (`AU_*` still read); slot image release bump (Fleet warns until slots are rebuilt) |
 
 Two parallel build sessions fit: 1.1-1.3 + 1.9 (adapter and slots) and 1.4-1.8 (template, skills,
@@ -919,13 +979,15 @@ The Studio import and the drift guard first (R2: the son's game cannot start wit
 then slot mcp_push, model checks and a release build without Rojo. Phases 4 and 5 touch different
 code and can be built in parallel.
 
-### Phase 5b: the LAN git server (optional, 12.3)
+### Phase 5b: the LAN Forgejo server (12.3)
 
-`install/git-server.sh` and `create-git-lxc.sh`, Access → Git servers (enrolment, URL, ssh host key,
-certificate fingerprint, admin token kept by the router), repo and deploy-key creation from the New
-Roblox game page (D36), nightly backups to the NAS with an alert when one is missing, the optional
-GitHub push mirror per repo (D34), Fleet status. Needed before the son's game only if his repo goes
-on the LAN server; it can be built beside phases 4 and 5.
+`install/git-server.sh` and `create-git-lxc.sh` (Forgejo in its own LXC, D32, D33); Access → Git
+servers (enrolment, URL, ssh host key, certificate fingerprint, the admin token kept by the router);
+repo and deploy-key creation from the New Roblox game page (D36); `both` mode with Forgejo push and
+pull mirrors set up through the API, and the mirror-lag alert (12.2, D37); nightly backups to the NAS
+for every repo with an alert when one is missing; the GitHub push mirror per repo when its owner
+ticks it (D34); Fleet status. Needed before the son's game only if his repo goes on the LAN; it can
+be built beside phases 4 and 5.
 
 ### Phase 6: kit upkeep
 
@@ -938,10 +1000,15 @@ on the LAN server; it can be built beside phases 4 and 5.
 `[roblox]` and the kit module paths; the 35 test files that only use `animaluprising` as a fixture
 name move to `my-game`; the shims stay one more release, then go.
 
-### Later, outside this plan: Foundry-Router's own release source (12.4, D35)
+### Phase 8: the release-source setting (12.4, D35; nothing moves)
 
-Release signing first, then a release-source setting with a LAN mirror tried before GitHub; a full
-move of releases and CI only if Victor decides to leave GitHub.
+Release signing; Setup → Releases with `release_source` = `github` (default), `local` or `both`; one
+source layer read by the router's install commands, the installers, the `SHA256SUMS` check, the
+client update check, the Setup wizard and the live deploy; try-first-then-second with the sums
+compared when both answer (D39); the release copy job for `both` (D38). Shipped with `github`
+selected, so nothing changes until Victor picks another. `local` (Forgejo Actions with a Windows
+runner) is built only if he ever selects it. This phase comes after phase 5b and does not hold up any
+game.
 
 ### Test strategy
 
@@ -965,6 +1032,12 @@ move of releases and CI only if Victor decides to leave GitHub.
 - **Git hosting** (phases 1 and 5b): seed and closeout push to a local bare repo and to a fake remote
   with a small size limit (chunking follows `push_chunk_mb`); a wrong pinned ssh host key stops the
   push with a plain reason; the git-server installer's backup and restore round trip on a test repo.
+- **Release source** (phase 8): with `github` nothing changes (the install commands and the update
+  check are byte-identical to today); in `both`, a fake first source that is down falls back to the
+  second with a warning; two sources whose `SHA256SUMS` differ stop the install; a deploy whose tag
+  points at different commits on the two remotes stops.
+- **Mirrors** (phase 5b): a fake Forgejo API sets up push and pull mirrors; a mirror a day behind
+  raises the alert; a failing mirror never blocks a closeout.
 - **Spec check** (phase 3): fake machine facts below, between and above the thresholds give red,
   yellow and none; the check never blocks on its own.
 - The 15 tests that pin AU defaults (Appendix A.3, kind c) change in the same commit as the code.
@@ -999,7 +1072,9 @@ move of releases and CI only if Victor decides to leave GitHub.
 
    **The son's game starts here.**
 5. **Phase 2.3, phase 6**, then **phase 7** after AU's owner testing ends. Phase 5b whenever
-   Victor wants the LAN git server (before the son's start if his repo goes there).
+   Victor wants the LAN Forgejo (before the son's start if his repo goes there), then phase 8.
+   After a month of good Forgejo backups, revisit AU and Crashmageddon's hosting (D37): a LAN pull
+   mirror (`both`) is the small first step.
 
 **Not needed for Crashmageddon's start:** users, the All games view (the Inbox already covers every
 project), the New Roblox game page, kit upgrade, slot mcp_push, the Studio import, the new installer
@@ -1038,6 +1113,10 @@ command, AU's move onto the kit, test renames, remote lanes.
 | The LAN git server is down | sessions keep committing locally; closeouts wait in the push wait and retry |
 | A self-hosted server is impersonated on the LAN | pinned ssh host key and certificate fingerprint per project; a mismatch stops the push |
 | A push to a host with a different size limit is refused | per-project `push_chunk_mb`; refusal patterns for each provider |
+| A mirror falls behind and nobody notices | the last sync shows on Fleet and the Game card; over a day behind, or failing, raises an alert |
+| The first push mirror of a big repo to GitHub hits the 2 GB per-push limit | a big repo starts with a GitHub primary and a LAN pull mirror, or its first GitHub push is chunked by the coordinator before the push mirror is switched on |
+| In `both`, one release source serves different files | the installer compares both `SHA256SUMS` when both answer and stops on a difference; release signing (12.4) |
+| The router-held Forgejo admin token leaks | it lives in the router's secret store, readable only by the router; never in a user key, a page or a log; rotate from Access → Git servers |
 | One router serves everything | as today; nothing new. Its restart also locks the secret store, so every game waits for the passphrase |
 
 ---
@@ -1079,17 +1158,20 @@ command, AU's move onto the kit, test renames, remote lanes.
 | D29 | Moves within one user | The user moves their own slots between their own projects and splits their agents per project, inside what the admin gave them; granting resources to a user stays admin-only |
 | D30 | Slot desktops | **Stay open on the LAN** (not the recommendation); accepted risk recorded; an optional VNC password switch, off by default |
 | D31 | The son's repo | His own GitHub account, or a self-hosted git server on the LAN (Gitea or similar) Victor may run; git hosting becomes a provider-agnostic per-project setting (section 12) |
+| D32 | LAN git server | Forgejo |
+| D33 | Where it runs | Its own LXC |
+| D34 | Off-site copy | A NAS backup for every repo, plus a GitHub mirror per repo when its owner ticks it |
+| D35 | Foundry-Router's releases | Stay on GitHub for now. The release source becomes a setting: `github` (default), `local` or `both` (publish to both; installers and updates try one, then the other). Make it possible; move nothing now |
+| D36 | Repo creation | Yes: the New Roblox game page creates the repo and deploy key on the LAN Forgejo with a router-held admin token |
+| D37 | AU and Crashmageddon hosting | Stay on GitHub for now; revisit after a month of good backups. Per-project git hosting may be GitHub, LAN or both (one primary plus a mirror) |
 
 ### 17.2 Open questions
 
 | # | Question | Recommendation |
 |---|---|---|
-| D32 | The LAN git server: Forgejo (community-run fork, same API, Actions built in) or Gitea? | Forgejo |
-| D33 | Where it runs: its own small LXC on the Proxmox host, or beside the router on its host? | Its own LXC (2 cores, 4 GB, 200 GB) |
-| D34 | Off-site copy of LAN repos: NAS backups only, or also a push mirror to GitHub per repo when its owner ticks it? | NAS for every repo, plus a GitHub mirror per repo when the owner ticks it |
-| D35 | Foundry-Router's own releases: stay on GitHub, add a LAN mirror tried first, or move fully (CI, Windows runner, releases)? | Stay on GitHub; sign releases; add the LAN mirror later; a full move only if you want off GitHub |
-| D36 | May the New Roblox game page create the repo and its deploy key on the LAN git server for the user (with an admin token only the router holds)? On GitHub that stays a manual step | Yes |
-| D37 | AU and Crashmageddon: stay on GitHub, or move to the LAN git server once it runs (GitHub kept as a mirror)? | Stay on GitHub for now; revisit after the server has run a month with good backups |
+| D38 | In release `both` mode, are the LAN release files copies of GitHub's build (the release needs the internet once), or built again on the LAN by Forgejo Actions (needs a Windows runner on one of your machines)? | Copies of GitHub's build; a LAN build only if you ever pick `local` |
+| D39 | In `both` mode, when both release sources answer, should an install stop if their `SHA256SUMS` differ? | Yes, stop (it means one source is wrong) |
+| D40 | For a project in `both` mode, who keeps the mirror: Forgejo itself (push or pull mirror, set up by Foundry), or the coordinator pushing to both remotes? | Forgejo itself; the coordinator pushes only to the primary |
 
 ---
 
