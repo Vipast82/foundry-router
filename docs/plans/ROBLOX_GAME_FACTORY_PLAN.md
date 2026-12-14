@@ -1,8 +1,7 @@
 # Roblox game factory: one Foundry, many Roblox games, more than one user
 
-**Status:** PLAN ONLY, revision 2, 2026-12-13. Nothing is built. Victor answered D1-D11 on
-2026-12-13 and added multi-user and "Rojo optional" (section 1). The new open questions are D12-D28
-in section 16.
+**Status:** PLAN ONLY, revision 3, 2026-12-13. Nothing is built. Victor answered D1-D11 and then
+D12-D28 on 2026-12-13 (section 16.1). Three small questions remain, D29-D31 (section 16.2).
 **Base:** Foundry-Router v0.181.303. AnimalUprising (AU) at `C:/Roblox/AnimalUprising` was read, not changed.
 **Games:** AU (owner testing and fixes, this workstation), Crashmageddon (new, Victor's, workstation 2),
 and a game of Victor's son (new user, his own PC).
@@ -32,12 +31,15 @@ and a game of Victor's son (new user, his own PC).
   from the start (D10), it uses OpenCode only (D9), its experiences sit under Victor's account (D7),
   and the Sprint Manager drafts its first queue for Victor to approve (D11).
 - **The son's game starts after phases 4 and 5.** Phase 4 adds users: a user is an API key plus a
-  router login, Victor stays admin, and each user sees only their own projects and data. Phase 5
-  finishes the Rojo-free path: slots without Rojo, importing a game that lives only in Studio, and
-  never overwriting a hand edit made in Studio.
-- **One workstation installer for Windows and Linux (D4, phase 3)**, like the slot installer. A
-  Linux workstation has no Studio: its Studio checks go to slots, and timing-sensitive work waits
-  for a Windows machine.
+  router login, Victor stays admin, and each user sees only their own projects and data. Users
+  create their own projects (D18), but those projects get only the slots and agents Victor gave
+  that user. Each user has their own Roblox account, so a slot moved to another user's project
+  is signed out and waits for that user to sign in themselves (D23). Phase 5 finishes the
+  Rojo-free path: slots without Rojo, importing a game that lives only in Studio (a hard
+  prerequisite for the son's game, D24), and never overwriting a hand edit made in Studio (D25).
+- **One workstation installer, OS chosen at install (D4, D27, phase 3)**, like the slot installer.
+  It checks the machine against a recommended minimum spec and warns. A Linux workstation has no
+  Studio: its Studio checks go to slots, and timing-sensitive work waits for a Windows machine.
 - **AU stays safe.** Golden tests prove AU's prompts and checks do not change. Old module paths and
   `[animaluprising]` keep working. Deploys happen only in a sprint gap after the Lead check. AU
   moves onto the kit last (phase 7), only through AU sprints Victor approves after owner testing.
@@ -59,6 +61,16 @@ installer for Windows or Linux that works with several clients and users; agents
 project or per user from the router, by backend and count; Crashmageddon under his personal
 account; kit core rules plus each game's own; OpenCode only as a per-project setting; asset
 pipeline on from the start; the Sprint Manager drafts the first queue.
+
+**His answers to D12-D28 (2026-12-13):** HTTPS-only sign-in by default; the son's PC on the home
+network only; the admin sees the son's data, marked as his; the son's training data kept but out of
+exports unless ticked; non-admins see only their own usage plus an ok/tight status; the admin-only
+settings as listed; **users create their own projects**; agents for a user come from the same
+assignment as D5; no fallback outside an assignment, ever; Lead, reviewer and helper calls not
+counted; force-moving a slot allowed with a confirm; **one Roblox account per user**; the son's game
+lives only in Studio, so the import comes first; Studio hand edits kept and asked about;
+Crashmageddon on mcp_push; **the OS chosen in the installer, with a minimum spec check**; one user
+per machine.
 
 **New requirements:**
 5. **Several users.** His son is also making a Roblox game.
@@ -222,7 +234,9 @@ one regression row).
 
 **Seed choices.** The seed asks for `studio_sync` (rojo, mcp_push or manual). A non-Rojo game gets
 no rojo pin, no Rojo plugin step, no `rojo=` preflight endpoint and the client's Rojo component
-off. The project map file stays.
+off. The project map file stays. `--rojo-fallback` keeps the rojo pin in `rokit.toml` (installed
+but not running) so a game can switch to `rojo` later without a new seed; Crashmageddon uses it
+(D26).
 
 **Kit version.** The template writes `.foundry/kit.lock`: kit version plus a hash of every kit file. A
 later `kit upgrade` (phase 6) offers a prep-queue change for kit files the game never edited, and a
@@ -258,8 +272,10 @@ sprint for the ones it did.
   a UI control and a config POST allow-list entry (memory notes *everything-configurable-in-ui*,
   *config-post-allowlist*).
 - Schema fields get an **`admin_only`** flag (phase 4). A non-admin owner sees them read-only.
-  Admin-only fields: `slots.*`, agent assignments, allowed personas and backends, router endpoints,
-  never-publish ids and the publish mode (D17).
+  Admin-only fields (D17): `slots.*`, agent assignments, allowed personas and backends, router
+  endpoints, never-publish ids and the publish mode. The project owner may change the rest.
+  Moving a slot or agents between projects of the SAME user, inside what the admin gave that user,
+  is D29.
 - A short **Game** card on top of each Roblox project: owner (user), name, kit version, TEST/LIVE
   ids, studio sync mode, active workstation, slots, agent assignment, asset pipeline on/off.
 - The control center gets a game chip (and an owner chip for the admin) on every session and queue row.
@@ -270,9 +286,9 @@ sprint for the ones it did.
 
 ### 7.1 Crashmageddon (phase 1 tools, by an admin)
 
-1. Victor: create an empty GitHub repo `Vipast82/Crashmageddon`, a TEST and a LIVE experience under
-   his personal account (D7), and give the slots' Roblox account edit access to the TEST place.
-   (Owner step.)
+1. Victor: create an empty GitHub repo `Vipast82/Crashmageddon` and a TEST and a LIVE experience
+   under his personal account (D7). His slots are signed in with his own Roblox account (D23), which
+   owns the TEST place, so no extra access step is needed. (Owner step.)
 2. Victor: put the repo deploy key and the Open Cloud key in Access → Secrets, group `crashmageddon`.
    (Owner step.)
 3. Seed: `python -m foundry_coordinator new-game --id crashmageddon --repo <url> --sync <mode>
@@ -288,11 +304,22 @@ sprint for the ones it did.
 
 ### 7.2 The New Roblox game page (phase 4)
 
-Setup → Projects → **New Roblox game** (admin): owner (user), id, display name, repo URL (empty or
-existing), studio sync mode, "game lives in Studio only" (runs the import, section 11), coding
-client, personas, TEST/LIVE ids, secret names, slots, agents. It does 7.1 steps 3-5 and shows the
-enrollment code and install command for the owner. Whether users may create their own projects is
-D18.
+Setup → Projects → **New Roblox game**, open to every signed-in user (D18):
+- Fields: id, display name, repo URL (empty or existing), studio sync mode, "game lives in Studio
+  only" (runs the import first, section 11), coding client, personas (from those the admin allows
+  the user), TEST/LIVE ids, secret names.
+- It does 7.1 steps 3-5 and shows the enrollment code and install command.
+- **The project belongs to whoever creates it.** The admin can also create one for any user.
+- **No self-granted resources.** A new project gets nothing of its own. It draws from the slots and
+  agents the admin gave its owner (sections 8.2, 8.3). With no slots or agents given yet, the page
+  says so, and the project waits with "no agents assigned" in its owner's Inbox.
+- Project ids are unique across all users; a taken id is refused with a plain message. The admin
+  sees every project, with its owner.
+- The seed never writes into a repo that already has commits. For a game that lives in Studio
+  only, the seed lays down the template, then the import adds the game's scripts on a branch the
+  owner approves (section 11, R2).
+
+The CLI `new-game` (7.1) stays for the admin and for a Linux workstation.
 
 ---
 
@@ -302,13 +329,14 @@ D18.
 
 | Thing | AU (Victor) | Crashmageddon (Victor) | Son's game (son) |
 |---|---|---|---|
-| Router | one router at 192.168.0.112, LAN only | same | same (D13: how his PC reaches it) |
+| Router | one router at 192.168.0.112, LAN only | same | same; his PC is on the home network (D13) |
 | Coordinator | this workstation | workstation 2 | son's PC |
 | Coding client | Kilo (as today), port 4096 | OpenCode, 4120 (D9) | his choice, per project |
-| Studio | Victor's Studio here: owner testing, fixes, main-line gates under `studio-reserve` | workstation 2's Studio if Windows; slots only if Linux (D27) | his own Studio (Windows) |
-| Studio sync | rojo (as today) | rojo or mcp_push (D26) | mcp_push or manual |
-| Slots | assigned in the UI, for example 1 | for example 2 | Victor assigns (D3) |
-| Agents | for example 1 Claude (cleanup) | for example 3 Claude | for example 2 local, per user |
+| Studio | Victor's Studio here: owner testing, fixes, main-line gates under `studio-reserve` | workstation 2's Studio if it is installed as Windows; slots only if Linux (OS chosen at install, D27) | his own Studio |
+| Studio sync | rojo (as today) | mcp_push, dry run and doctor first; Rojo if the first real run fails (D26) | mcp_push, after the Studio import (D24) |
+| Roblox account on slots | Victor's | Victor's | the son's (D23) |
+| Slots | assigned in the UI, for example 1 | for example 2 | from the slots Victor gives the son's user |
+| Agents | for example 1 Claude (cleanup) | for example 3 Claude | for example 2 local, given to his user |
 | Studio lock, Rojo / bridge ports | this machine, as today | its own machine | its own machine |
 | Media_Gen, router helpers | shared, tagged by project | same | same, tagged by project and user |
 | Lead and watch duties | AU's coordinator | Crashmageddon's coordinator | his coordinator; his Inbox |
@@ -341,23 +369,56 @@ project of every user.
    no longer read A's secrets).
 4. Reseed (`foundry-slot.sh reseed`, driven by B's coordinator over ssh): create B's game mirror
    on the host, clone the checkout, seed Rojo (until phase 5 adds slot mcp_push), open B's TEST
-   place in the slot's Studio, run the slot doctor (place opens, MCP connects, HTTP requests on).
+   place in the slot's Studio, run the slot doctor (right Roblox account, place opens, MCP
+   connects, HTTP requests on).
 5. The slot shows **ready for B**. A failure leaves it unassigned with the doctor's reason.
 
-If A's coordinator is offline, the admin may force the move only when the host markers show the
-slot idle (D22).
+Steps 1-5 are a move inside one user. A move to another user's project adds a sign-out and a
+sign-in (below).
+
+**Force (D22).** If A's coordinator is offline and the slot host shows the slot idle (no
+`.slot.lock`, no live gate marker), the admin may force the move after a confirm that names the
+slot, both projects and both owners. A's coordinator learns of it at its next config pull, and a
+sprint that still thinks it holds the slot fails as tooling, never as a pass.
 
 **Defence in depth:** the slot's env carries `SLOT_PROJECT`; slot scripts and the gate marker refuse
 a command for another project. The slot host keeps each game's mirror in its own folder.
 
-**Cross-user:** assigning Victor's slot to the son's project works the same way. The son's coordinator
-drives it; it reads only the son's secret group; the son sees the slot as "assigned by admin" and
-cannot reassign it. A slot the son installs on his own hardware is owned by him (D23 covers the
-Roblox account).
+**Two levels of assignment.**
+- The admin gives slots to a **user** (Access → Machines, admin only).
+- Inside a user, a slot is assigned to one of that user's projects. Within one user, slots move
+  freely between projects with no sign-in step (D23). Whether the user may do that themselves or
+  only the admin is D29.
+- A slot the son installs on his own hardware belongs to his user from the start.
+
+**One Roblox account per user (D23).** Victor's slots are signed in to Victor's Roblox account, the
+son's to the son's. Each user record holds a `roblox_user_id` (set by the user or the admin, UI
+control plus POST allow-list). Foundry never types a Roblox password; the user signs in themselves.
+
+**Moving a slot to another user's project** (steps 1-3 as above, then):
+4. **Sign out.** The reseed wipes the Studio sign-in volume (`studio-home`, the one
+   `docs/INSTALL_SLOTS.md` lists as slot state) before anything else, so the old user's Roblox
+   session never stays on a slot the new user can reach. The slot's VNC password changes to the one
+   in the new project's secret group (`SLOT_VNC_PASSWORD`).
+5. **The slot doctor checks the account.** Through the Studio MCP it reads the signed-in Roblox user
+   id (`StudioService:GetUserId()`) and compares it with the new owner's `roblox_user_id`. No
+   account or the wrong one gives the slot state **needs sign-in**. Gates never run on it.
+6. **The new owner signs in.** An Inbox item for the new owner ("Slot 2 needs your Roblox sign-in")
+   carries the slot desktop link (noVNC) and its VNC password hint. The owner signs in to Roblox
+   there, and the doctor re-checks every few minutes and on a **Check again** button. When the ids
+   match, the reseed opens the new owner's TEST place, and the slot shows **ready for B**.
+7. The same check runs at every slot start, so a slot signed in to the wrong account (after a
+   manual change, say) stops with "wrong Roblox account" instead of opening a place it should not.
+
+The new owner's TEST place opens with their own account (owner or collaborator), so no
+cross-account access step is needed.
+
+**The slot desktop is on the LAN with no password by default** (`docs/INSTALL_SLOTS.md:127-136`).
+With users, that would let one user use another user's signed-in Studio. Phase 4 makes a VNC password
+required on every slot once users are on (D30), taken from the assigned project's secret group.
 
 **Limits stay:** no frame timing work and no 2-player tests where memory is short (memory note
-*slots-no-timing-work*). Every TEST place a slot opens must give the slots' Roblox account edit
-access.
+*slots-no-timing-work*).
 
 ### 8.3 Agents: assigned per project or per user by the router (D5, D6, phase 2)
 
@@ -365,8 +426,10 @@ This replaces the fixed day-one split and the per-coordinator `claude_*` caps as
 
 **Access → Agents (admin):** a table of assignments. Each row has:
 - an owner: a project, or a user (all of that user's projects together);
-- a backend group: Claude, GPT, local (Strata), a user's own local backend, OpenRouter (groups are
-  lists of backends, editable);
+- a backend group: Claude, GPT, local (Strata), OpenRouter, or any other backend pool the admin
+  registers (groups are lists of backends, editable). There is no special rule for any machine
+  (D19): if the son's PC runs a local model later, the admin registers it as a backend, puts it in
+  a group and assigns it like any other;
 - a count;
 - an optional lower count while the account's usage is over a percentage (today's 75 % rule).
 
@@ -384,11 +447,16 @@ assignments add up to more.
   own cap.
 - **Backstop.** The router writes a budget rule per assignment (`match.project` or the user's keys,
   `max_active`, `active_by: session`), so a coordinator that skips the lease is still held.
-- **Backends outside the assignment are closed.** A user's or project's calls can never fall back
-  to a backend group it has no assignment for. The router skips those models in the persona's chain
-  (D20). Example: the son's local-only sessions never reach Claude.
+- **Backends outside the assignment are closed (D20).** A user's or project's calls never fall back
+  to a backend group it has no assignment for. The router skips those models in the persona's
+  chain. If nothing in the chain is open, the session waits or fails with a plain reason ("no
+  assigned backend can serve Foundry-Implementer for crashmageddon"), never a silent switch.
+  Example: the son's local-only sessions never reach Claude.
+- **A user's projects share the user's assignment (D18).** A project a user creates gets no agents
+  of its own. It draws from its owner's user row. Per-project limits inside that row are D29.
+  Nobody but the admin can add rows or raise counts.
 - Lead, reviewer and helper calls are not agents and are not counted (as today); backend stream
-  limits and budget rules still bound them (D21).
+  limits and budget rules still bound them (D21). The closed-backend rule still applies to them.
 - `[resources] claude_agents` and friends stay as a local ceiling only. With the router assignment
   on, the project settings page shows "decided by the router" next to them. `max_agents`
   (parallel tracks) stays per coordinator.
@@ -437,7 +505,12 @@ with this today.
 
 1. **One command per OS, like the slot CLI**: `foundry-workstation install | update | repair |
    status | --uninstall` (`.ps1` on Windows, `.sh` on Linux) around the existing provision engine,
-   so the son runs one thing. The GUI stays the easy path.
+   so the son runs one thing. The GUI stays the easy path. **The OS is a choice, not a fixed plan
+   (D27):** Access → Machines → Add workstation asks for Windows or Linux and gives the matching
+   download and command. The same project can move between a Windows and a Linux workstation
+   later (one active at a time).
+1a. **Spec check** (9.4): the installer, the Setup wizard and `status` check the machine against
+   the recommended minimum and warn.
 2. **A project from the kit**: a project created as Roblox gets `projects/roblox/project.example.toml`
    (today any game without its own example gets the generic `_template`).
 3. **Components follow the project**: OpenCode or Kilo from `[client] kind`; Rojo and its plugin
@@ -447,7 +520,8 @@ with this today.
    free port when the default is taken, and record it in `client.toml`.
 5. **Non-admin enrollment** (with phase 4): a user makes an enrollment code for their own project
    on their own Access → Machines page and runs the installer on their own PC. The keys it creates
-   belong to that user and are limited to their projects.
+   belong to that user and are limited to their projects. A user can also enrol a slot host they own
+   with the slot installer; those slots belong to their user.
 6. **Linux has no Studio.** The installer detects this and sets the project's `[studio] main_slot`
    requirement:
    - the project must have at least one slot assigned, and every Studio check of a main sprint
@@ -463,9 +537,36 @@ with this today.
 - **One user per machine (supported):** each user's PC has its own client and coordinator with
   that user's keys. One client already runs every project of its user (`--profiles`).
 - **One client for two users: not allowed.** Keys belong to one user.
-- **Two users on one machine, each with an OS account:** this needs the client to be single-instance
-  per OS user (not per machine) plus the picked ports above. One Studio at a time per machine still
-  applies. Planned only if D28 says it is needed.
+- **Two users on one machine: not supported (D28).** One user per machine. The installer refuses to
+  enrol a second user's code on a machine that already has a client for another user, with a plain
+  message. Ports are still picked automatically (9.2, item 4), so a second client of the SAME user
+  or a leftover program on a default port never blocks the install.
+
+### 9.4 Recommended minimum specs, and the check
+
+Starting points from what runs today (the workstation LXC sizes in `docs/INSTALL_WORKSTATION.md:178`,
+the slot sizes in `docs/INSTALL_SLOTS.md:64-66` and `contrib/studio-slot/README.md:55-56, 178`). They
+are reviewed after Crashmageddon's first month.
+
+| Machine | CPU | RAM | Free disk (SSD) | GPU | Network |
+|---|---|---|---|---|---|
+| Windows workstation (Studio, coding client, gates, capture) | minimum 6 cores; recommended 8+ | minimum 16 GB (multiplayer playtests stay manual); recommended 32 GB | minimum 100 GB; recommended 150 GB (game repo, Studio, Blender, caches) | a DirectX 11 GPU for Studio; 8 GB VRAM recommended with the asset pipeline (Blender) | wired, same LAN as the router; recommended gigabit and under 5 ms round trip |
+| Linux workstation (no Studio; Studio checks on slots) | minimum 4 cores; recommended 8 | minimum 16 GB; recommended 32 GB | minimum 80 GB; recommended 150 GB | none needed; a GPU helps Blender with the asset pipeline | as above, plus a fast link to the slot hosts |
+| Slot host, per slot | 6 cores | 16 GB (Studio plus a solo playtest); 20 GB for 2-player playtests | 160 GB per slot (a new slot needs 40 GB free to build) | optional; an iGPU passed in helps Studio's view and Blender's viewport | wired, same LAN |
+| Slot host, extra for the host itself | +2 cores | +4 GB | +20 GB | | |
+
+**The check:**
+- It reads the core count, RAM, free disk on the install drive, GPU name and VRAM (Windows: the
+  video controller list; Linux: `lspci`, plus `nvidia-smi` when present), the OS version (Windows 10
+  or 11, 64-bit; Debian 13 or Ubuntu 24.04), and the router: reachable, round trip, link speed when
+  the OS reports it.
+- Below the minimum shows a red warning, and the user ticks "install anyway" to go on. Between
+  minimum and recommended shows a yellow note. It never blocks on its own.
+- The result is saved and shown on Fleet beside the machine, and `status` re-runs it.
+- The thresholds live on the router (Setup → Machines → Recommended specs, admin only, a UI control
+  and a POST allow-list entry for each value), with the table above as defaults. The installer reads
+  them at enrollment. The slot installer (`foundry-slot.sh`, `create-slot-lxc.sh`) uses the same
+  values for its slot-host check, which today checks only free disk.
 
 ---
 
@@ -474,10 +575,12 @@ with this today.
 ### 10.1 The model
 
 - **User:** name, role (`admin` or `user`), a login (username and password, scrypt hash), enabled,
-  and one or more API keys. The existing `clients:` keys get an `owner` (a user). Enrollment keys
-  for a user's machines and slots are owned by that user.
-- **Projects** get an `owner` in the router (new `projects` table beside `automation_store`). A
-  project id stays unique across users.
+  `roblox_user_id` (the Roblox account their slots must be signed in to, D23), "include in training
+  exports" (off for every user but Victor, D15), and one or more API keys. The existing `clients:`
+  keys get an `owner` (a user). Enrollment keys for a user's machines and slots are owned by that
+  user. Each of these fields has a UI control on the Users page and a POST allow-list entry.
+- **Projects** get an `owner` in the router (new `projects` table beside `automation_store`): the
+  user who created it (D18), or the user the admin picked. A project id stays unique across users.
 - **Migration:** every existing project, key, machine, slot, secret group and data row becomes
   Victor's. Victor's user is the first admin, made from his existing admin key.
 - **Groups and sharing** between users are not part of this plan.
@@ -490,37 +593,44 @@ with this today.
   center.
 - Turning on users turns on `client_auth.protect_admin`. With users on, nothing under `/admin` is
   open without a session or key.
-- Logins go over the HTTPS listener (11436, self-signed, fingerprint shown) by default; plain HTTP
-  login only if the admin allows it (D12). 5 wrong tries in a row make each further try wait 30 s
-  (as the secret store does). Sessions expire; the admin can end any session.
-- **LAN only:** the router gains an optional client address allow-list (default: private ranges
-  only, the admin's own address can never be locked out). The router stays off the internet; how the
-  son's PC reaches it is D13.
+- **HTTPS-only sign-in by default (D12).** Logins go over the HTTPS listener (11436, self-signed,
+  fingerprint shown, pinned by the clients). Turning users on also turns that listener on (a router
+  restart, an owner step). A login on plain HTTP is refused with a link to the HTTPS address, unless
+  the admin switches on "allow sign-in over HTTP" (off; UI control plus POST allow-list). 5 wrong
+  tries in a row make each further try wait 30 s (as the secret store does). Sessions expire; the
+  admin can end any session.
+- **Home network only (D13).** The son's PC is on the home network. The router gains a client
+  address allow-list (default on with users: private ranges only; the admin's own address can never
+  be locked out). No port forward, ever. A VPN is a later item, only if needed.
 
 ### 10.3 What a non-admin can and cannot do
 
 | Can | Cannot |
 |---|---|
 | See their own projects, sessions, queue, Inbox, alerts, usage and logs | See anything of another user's projects, sessions, chats, training data, logs, secrets or usage |
+| See their own usage and agents in use, plus a shared-limit status (ok or tight) (D16) | See other users' numbers, or account details of the shared subscriptions (D16) |
+| Create their own projects on the New Roblox game page (D18) | Give their projects slots or agents beyond what the admin gave their user, or raise any count |
 | Use the control center and coordinator for their projects (approve, answer, reorder, pause, start) | Change router settings: backends, personas, routes, budgets, security, storage, training, TLS, users |
-| Edit their projects' settings except admin-only fields (6, D17) | Assign slots or agents, pick personas or backends outside what the admin allows |
+| Edit their projects' settings except the admin-only fields (section 6, D17) | Assign slots or agents to their user, pick personas or backends outside what the admin allows |
 | Make enrollment codes and install workstations and slots for their own projects | Reach the `shared` secret group or another user's group |
 | Set and rotate secret values in their own projects' groups (values stay write-only) | Use router tools that see shared data (the router SQLite and memory MCP servers, bench, Labs, Fleet hosts not theirs) |
-| Make and revoke their own API keys, limited to their projects, never with the admin scope | Create projects (unless D18 says yes) |
-| Chat with the personas the admin allows | Export training data other than their own (D15) |
+| Set their own `roblox_user_id` and sign their slots in to Roblox themselves | Open another user's slot desktop |
+| Make and revoke their own API keys, limited to their projects, never with the admin scope | Export training data: exports are an admin tool (D15) |
+| Chat with the personas the admin allows | |
 
 ### 10.4 Isolation, data by data
 
 Every row gets an owner through its project or its key. Every read that lists data filters by the
-caller's user; the admin sees all (D14).
+caller's user. **The admin sees everything, the son's sessions, chats and training data included,
+each marked with its owner (D14); the son knows this.** The admin's views get an owner filter.
 
 | Data | Today | Phase 4 |
 |---|---|---|
 | Project settings, drafts, revisions, audit | keyed by project; `/admin/api/automation/projects` unfiltered | filter by project owner |
 | Coordinator sessions and messages (`cc_sessions`, `work_sessions`) | project id | filter by project owner |
 | Chat threads | `actor` filter already | actor = user |
-| Training episodes, datasets, capture records | project id and client id | owner column; lists and exports filtered (D15) |
-| Request log, usage events | client id and project id | filter; per-user usage page (D16) |
+| Training episodes, datasets, capture records | project id and client id | owner column; lists filtered; **kept and tagged for every user, but an export leaves out a user's rows unless the admin ticked "include in training exports" for that user (D15)**; the archive copy to the NAS keeps everything, tagged |
+| Request log, usage events | client id and project id | filter; per-user usage page with tokens, cost and agents in use; the shared-limit status is a plain ok or tight, computed from the account windows without showing them (D16) |
 | Event log, Claude usage log, MCP call log | no owner | add project and owner columns for new rows; old rows admin-only |
 | Secrets | group per project; admin API lists metadata | a user lists and sets only their projects' groups |
 | Media jobs and files (`/media/a` links) | client-signed links | owner column; lists filtered; signed links keep working |
@@ -535,9 +645,11 @@ each kind of data of another user. Every attempt must be refused.
 
 ### 10.5 Agents and backends per user
 
-The agent assignment (8.3) takes a user as owner. The user's keys get a backend allow-list from the
-assignment, enforced at routing time, so a fallback never reaches a backend the user was not given
-(D20). Where the son's local agents run is D19.
+The agent assignment (8.3) takes a user as owner, by backend pool and count, the same way as a
+project (D19). The user's keys get a backend allow-list from the assignment, enforced at routing
+time, so a fallback never reaches a backend the user was not given; the session waits or fails with
+a plain reason (D20). The son's PC gets no special rule: a local model there later is just another
+backend pool the admin registers and assigns.
 
 ---
 
@@ -566,15 +678,25 @@ it, but the game still needs a project map, which the template provides.
 - **R1 slot mcp_push.** The slot runs the push bridge instead of `rojo serve`. Checkout and
   repair push instead of restarting Rojo; the slot doctor checks the push. The slot's mode follows
   the project's `studio_sync` (rojo stays possible). Slot image release bump.
-- **R2 Studio-first games and hand edits.**
-  - `studio_gate import` (one time): reads every script from Studio through the MCP, writes files
-    in the project-map layout plus a generated `default.project.json`, tags the instances
-    `FoundrySync`, and commits on a new branch for the owner to approve. This is how a game that
-    lives only in Studio joins.
-  - **Drift guard:** before each push, a tagged script whose Studio source differs from both the
-    last push and HEAD is a hand edit. The push leaves it alone, exports it to a `studio-edits/<date>`
-    branch, and raises an Inbox item ("3 scripts changed in Studio: keep or discard"). Foundry never
-    silently overwrites a person's work (D25).
+- **R2 Studio-first games and hand edits.** The son's game lives only in Studio today (D24), so the
+  import is a **hard prerequisite**: his project cannot start a sprint until the import is
+  approved and merged. The project's readiness shows "waiting for the Studio import".
+  - `studio_gate import` (one time, on the owner's own workstation with their place open in their
+    Studio): reads every script through the MCP, writes files in the project-map layout plus a
+    generated `default.project.json`, lists what it did not take (models, other non-script
+    instances, which stay in the place, R3), tags the scripts `FoundrySync`, and commits on an
+    `import/<date>` branch. An Inbox item asks the owner to approve it; approving merges it.
+  - A second run compares and reports instead of writing, so the import can be checked again before
+    approval.
+  - **Drift guard (D25, keep and ask):** before each push, a tagged script whose Studio source
+    differs from both the last push and HEAD is a hand edit. The push leaves it alone, exports it
+    to a `studio-edits/<date>` branch, and raises an Inbox item with three choices: **accept**
+    (merge the branch, then push), **merge** (a fast-lane task merges it with HEAD's changes) or
+    **discard** (push HEAD over it, after a confirm that names the scripts). Until the owner
+    answers, sprints that touch those scripts wait; others go on. Foundry never silently overwrites
+    a person's work.
+  - Because the son works in Studio, this is part of his normal day, not an edge case. The template's
+    "Studio sync" page explains it in plain words.
 - **R3 models and non-script files.** A non-Rojo game keeps models in the place (hybrid: scripts
   in git, models in the place). The gate checks that the instances its tests need exist, and a
   sprint that changes models states it in its plan. Optional `export_rbxm` snapshots into
@@ -583,8 +705,11 @@ it, but the game still needs a project map, which the template provides.
   the `rojo=` endpoint and turn off the Rojo component and plugin step (phases 1 and 3).
 - **R5 release build without Rojo.** The build check reads a place saved from Studio (or keeps the
   Rojo CLI as a build-only tool, never a plugin). Template docs say which.
-- **R6 first live mcp_push run.** An owner step on a TEST place: `push --dry-run`, doctor, then one
-  gate. Crashmageddon's workstation 2 is the natural first place to run it (D26).
+- **R6 first live mcp_push run (D26).** Crashmageddon uses mcp_push. Its first run is an owner step
+  on its TEST place on workstation 2: `push --dry-run`, doctor, then one real gate. If the real run
+  fails, Crashmageddon's `studio_sync` switches to `rojo` (the seed keeps the Rojo pin and the
+  project map ready for that), and the failure becomes a phase-5 fix before the son's game depends
+  on it. Note that Crashmageddon's slots still use their own Rojo until R1.
 - HTTP Requests must stay on in every TEST place (mcp_push fetches from `127.0.0.1:<bridge>`). The
   template's setup page and the slot doctor check it.
 
@@ -647,8 +772,10 @@ seed). The template test (section 5, item 8) joins them at the end.
 
 ### Phase 3: the workstation installer (9.2)
 
-One command per OS, components from the project, picked ports, the Linux no-Studio rules (main
-slot, hold timing work), non-admin enrollment wiring (finished in phase 4).
+One command per OS with the OS chosen at Add workstation (D27), the spec check and its router
+thresholds (9.4, also used by the slot installer), components from the project, picked ports, the
+one-user-per-machine refusal (D28), the Linux no-Studio rules (main slot, hold timing work),
+non-admin enrollment wiring (finished in phase 4).
 
 ### Phase 4: users (section 10)
 
@@ -659,17 +786,21 @@ slot, hold timing work), non-admin enrollment wiring (finished in phase 4).
 | 4.3 | Route classification with the "every route classified" test |
 | 4.4 | Data filters (10.4) and the cross-user refusal test |
 | 4.5 | Users page (admin), My account page, menus that show only what the role may use, `admin_only` schema fields |
-| 4.6 | Per-user agent assignments and backend allow-lists (10.5) |
-| 4.7 | New Roblox game page (7.2) |
+| 4.6 | Per-user agent assignments (by backend pool and count) and backend allow-lists (10.5); a user's projects draw only from the user's row |
+| 4.7 | New Roblox game page for every user, projects owned by their creator, no self-granted resources (7.2, D18) |
 | 4.8 | Non-admin enrollment codes for workstations and slots |
+| 4.9 | Slots given to users; one Roblox account per user: `roblox_user_id`, sign-out on a cross-user move, the slot doctor's account check, the "needs sign-in" Inbox item (8.2, D23) |
+| 4.10 | Slot desktops: a VNC password required on every slot once users are on (D30) |
+| 4.11 | Training exports leave out users not ticked (D15); per-user usage with the ok/tight status (D16) |
 
 Security work: an independent security review before the gate, and the switch stays off until
 Victor has made the son's user.
 
 ### Phase 5: Rojo-free completion (section 11: R1, R2, R3, R5)
 
-Slot mcp_push, the Studio import, the drift guard, model checks, a release build without Rojo.
-Phases 4 and 5 touch different code and can be built in parallel.
+The Studio import and the drift guard first (R2: the son's game cannot start without them, D24),
+then slot mcp_push, model checks and a release build without Rojo. Phases 4 and 5 touch different
+code and can be built in parallel.
 
 ### Phase 6: kit upkeep
 
@@ -693,9 +824,16 @@ name move to `my-game`; the shims stay one more release, then go.
 - **Slot move** (phase 2): fake slot host; a slot with a held lock, running gate or busy track
   cannot move; the slot key cannot read the old project's secrets after the move.
 - **Users** (phase 4): every route classified; a non-admin is refused on every other-user read and
-  write; login try limits; sessions end on disable; migration gives everything to the admin.
+  write; login try limits; plain-HTTP login refused while the switch is off; sessions end on
+  disable; migration gives everything to the admin; a user's new project gets no slot or agent
+  beyond the user's row; an export leaves out an unticked user's rows.
+- **Slot accounts** (phase 4): a cross-user move wipes the sign-in volume; the doctor refuses a slot
+  signed in to the wrong Roblox id (fake MCP answer); the Inbox item goes to the new owner only.
 - **No Rojo** (phase 5): mcp_push against the fake Studio in a slot layout; import round trip (place
-  → files → push = no change); a hand edit is kept and exported, never overwritten.
+  → files → push = no change); a hand edit is kept and exported, never overwritten; accept, merge
+  and discard each do what they say.
+- **Spec check** (phase 3): fake machine facts below, between and above the thresholds give red,
+  yellow and none; the check never blocks on its own.
 - The 15 tests that pin AU defaults (Appendix A.3, kind c) change in the same commit as the code.
 - Gate as today: tests minus coordinator, then the coordinator tests in two halves, one gate at a
   time, own short `--basetemp`, full output kept (memory notes *gate-split-40-min-cap*,
@@ -709,15 +847,24 @@ name move to `my-game`; the shims stay one more release, then go.
 ## 14. Order of work, and when each game starts
 
 1. **Phase 1** (two parallel build sessions), then **phase 2.1 + 2.2** (two parallel sessions).
-2. **Crashmageddon's owner steps** (last, Victor): repo and experiences under his account (D7), the
-   slot account's edit access, secrets, workstation 2 install, slot assignment (for example 2
-   Crashmageddon / 1 AU), agent assignment (for example AU 1 Claude, Crashmageddon 3 Claude), turn
-   on `agents.enforce`, the first live mcp_push run if D26 says mcp_push, approve the Sprint
-   Manager's first queue. **Crashmageddon starts here.**
-3. **Phase 3, phase 4 and phase 5** (4 and 5 in parallel; phase 3 is small).
-4. **The son's owner steps** (last, Victor and the son): make the son's user, the son's project
-   (import if his game lives only in Studio, D24), the slot account's access to his TEST place,
-   slots and agents for him, the son installs his workstation. **The son's game starts here.**
+2. **Crashmageddon's owner steps** (last, Victor): repo and experiences under his account (D7),
+   secrets, workstation 2 install (OS chosen there; Windows gives it its own Studio), slot
+   assignment (for example 2 Crashmageddon / 1 AU), agent assignment (for example AU 1 Claude,
+   Crashmageddon 3 Claude), turn on `agents.enforce`, the first live mcp_push run (dry run, doctor,
+   one gate; Rojo if it fails, D26), approve the Sprint Manager's first queue.
+   **Crashmageddon starts here.**
+3. **Phase 3, phase 4 and phase 5** (4 and 5 in parallel; phase 3 is small; in phase 5 the import
+   and drift guard come first).
+4. **The son's owner steps** (last):
+   - Victor: turn users on (HTTPS listener and a router restart, in a sprint gap after the Lead
+     check), make the son's user, give it slots and agents.
+   - The son: sign in, set his `roblox_user_id`, create his project on the New Roblox game page
+     ("game lives in Studio only"), put his secrets in his project's group, install his workstation,
+     run the Studio import and approve it (D24), sign his slots in to his Roblox account when the
+     Inbox asks.
+   - Where his repo lives is D31.
+
+   **The son's game starts here.**
 5. **Phase 2.3, phase 6**, then **phase 7** after AU's owner testing ends.
 
 **Not needed for Crashmageddon's start:** users, the All games view (the Inbox already covers every
@@ -740,7 +887,14 @@ command, AU's move onto the kit, test renames, remote lanes.
 | A coordinator ignores leases, or the router restarts and forgets them | the budget-rule backstop; leases rebuilt from session heartbeats after a restart |
 | Two coordinators overspend before enforcement is on | until `agents.enforce` is on, Victor keeps each coordinator's local caps summing to 5 |
 | A slot moves while a gate runs | the old coordinator refuses; `SLOT_PROJECT` guard on the host; force only when the host is idle |
-| The slots' Roblox account cannot open a TEST place (Crashmageddon's or the son's) | owner step; the slot doctor checks the place opens |
+| A slot moved to the son keeps Victor's Roblox sign-in (or the reverse) | the cross-user reseed wipes the sign-in volume first; the doctor checks the signed-in id at every start (D23) |
+| A user opens another user's slot desktop, where Studio is signed in to that user's Roblox account | a VNC password required on every slot once users are on, from the assigned project's group (D30) |
+| A slot waits for a sign-in nobody sees | the Inbox item goes to the new owner, and the slot shows "needs sign-in" on Machines and Fleet |
+| A slot cannot open a TEST place | the slot doctor checks the place opens with the owner's own account |
+| A user creates many projects to get more resources | projects get nothing of their own; everything comes from the user's row, which only the admin changes (D18) |
+| The son's game starts before its code is in git | the import is a readiness block: no sprint until it is approved and merged (D24) |
+| The son's hand edits and Foundry's pushes fight every day | the drift guard asks; sprints touching an unanswered script wait; the template explains the flow (D25) |
+| Turning users on needs a router restart (HTTPS listener) that locks the secret store | an owner step in a sprint gap after the Lead check; unlock right after |
 | A session publishes to the wrong experience | never-publish and TEST-only ids per project; `roblox_cloud.py` reads `game.toml`; publish denies stay |
 | A non-Rojo developer's Studio edits are overwritten by a push | the drift guard (R2) keeps them and asks |
 | mcp_push has never run against a real Studio | first live run as an owner step on a TEST place with dry run and doctor first (R6) |
@@ -762,33 +916,36 @@ command, AU's move onto the kit, test renames, remote lanes.
 | D4 | Workstation | One easy installer for Windows or Linux, every component, several clients and users |
 | D5 | Claude split | Agents assigned per project or per user from the router, by backend and count, enforced across coordinators |
 | D6 | Strata's local stream | Covered by D5: local agents assigned like any backend |
-| D7 | Crashmageddon's experiences | Under Victor's personal account; the slots' account needs edit access to the TEST place |
+| D7 | Crashmageddon's experiences | Under Victor's personal account (his slots use his own account, D23, so no extra access step) |
 | D8 | Rules | Kit core rules (general lessons plus the coordinator amendment); each game adds its own |
 | D9 | Coding client | OpenCode only, as a per-project setting |
 | D10 | Asset pipeline | On from the start for Crashmageddon (Blender, Media_Gen, asset judge) |
 | D11 | First queue | The Sprint Manager drafts it from Victor's design notes; Victor approves |
+| D12 | Sign-in on the LAN | HTTPS-only by default; plain HTTP login only if Victor switches it on |
+| D13 | The son's network | His PC is on the home network only; a VPN later only if needed; never a port forward |
+| D14 | Admin visibility | The admin sees the son's sessions, chats and training data, marked as his; the son knows |
+| D15 | The son's training data | Kept and tagged; left out of exports unless Victor ticks his user |
+| D16 | Non-admin usage view | Own usage and agents in use, plus a shared-limit ok/tight status; nothing of other users' numbers or account details |
+| D17 | Admin-only settings | Slots, agent assignments, allowed personas and backends, router endpoints, never-publish ids, publish mode; the owner may change the rest |
+| D18 | Who creates projects | **Users too.** Non-admins create their own projects on the New Roblox game page; those projects get only the slots and agents given to that user; nobody grants themselves resources; the admin sees all projects |
+| D19 | The son's local agents | Assigned to his user from the backend pools and counts, like D5; no special rule for any machine; a local model on his PC later is just another pool Victor can register and assign |
+| D20 | Fallback outside an assignment | Always blocked; the session waits or fails with a clear reason |
+| D21 | Lead, reviewer, helper calls | Not counted against assignments; backend stream limits still bound them |
+| D22 | Forcing a slot | Allowed with a confirm, once the slot host shows idle and the old coordinator is offline |
+| D23 | Roblox accounts on slots | **One per user.** Victor's slots use his account, the son's use the son's; a move between users needs the slot signed in to the new user's account (doctor check plus an Inbox item; the user signs in themselves); within one user slots move freely |
+| D24 | The son's game today | Lives only in Studio; the Studio import (R2) is a hard prerequisite for his first sprint |
+| D25 | Studio hand edits | Keep and ask: detect, export to a branch, Inbox item to accept or merge |
+| D26 | Crashmageddon's Studio sync | mcp_push, dry run and doctor first; Rojo if the first real run fails |
+| D27 | Workstation OS | Selectable in the installer (Windows or Linux), with a recommended minimum spec per OS (and for a slot host) that the installer checks and warns about |
+| D28 | Users per machine | One user per machine; ports still picked automatically |
 
 ### 16.2 Open questions
 
 | # | Question | Recommendation |
 |---|---|---|
-| D12 | How do users sign in on the LAN: only over the HTTPS listener (self-signed, fingerprint), or also plain HTTP? | HTTPS only by default; plain HTTP login only if you switch it on |
-| D13 | Is the son's PC on the same home network as the router? If not: no access, or a VPN you run (WireGuard or Tailscale)? | Home LAN only for now; a VPN later if needed; never a port forward |
-| D14 | As admin, do you see the son's sessions, chats and training data? | Yes, marked as his; he knows you can |
-| D15 | The son's training data: kept and in your exports, kept but left out of exports unless you tick his user, or not captured? | Kept and tagged, left out of exports unless you tick it |
-| D16 | What usage does a non-admin see? | Their own usage and agents in use, plus a shared-limit status (ok or tight); no other user's numbers or account details |
-| D17 | Which project settings are admin-only? | Slots, agent assignments, allowed personas and backends, router endpoints, never-publish ids and publish mode; the rest the owner may change |
-| D18 | Who creates projects: only you, or users too? | Only you for now (the New Roblox game page) |
-| D19 | Where do the son's local agents run: your Strata (shared with AU and Crashmageddon fallbacks) or a local model on his own PC registered as his backend? | His own PC if its GPU can run one; otherwise your Strata with his assignment |
-| D20 | Should a user's or project's sessions be blocked from falling back to a backend outside its assignment? | Yes, always |
-| D21 | Do Lead, reviewer and helper calls count against agent assignments? | No (as today); backend stream limits still bound them |
-| D22 | If a slot's current coordinator is offline, may you force the slot to another project once the host shows it idle? | Yes, with a confirm |
-| D23 | One Roblox account for every slot (added to each TEST place, the son's too), or one per user? | One account, added as a collaborator to each TEST place |
-| D24 | Does the son's game today live only in Studio (no files)? | Tell us. If yes, the Studio import (R2) runs before his first sprint |
-| D25 | When a non-Rojo developer edits a script by hand in Studio: keep it and ask (export to a branch plus an Inbox item), or forbid hand edits? | Keep and ask |
-| D26 | Crashmageddon's Studio sync on workstation 2: Rojo, or mcp_push (also the first live test of the no-Rojo path)? | mcp_push, with a dry run and doctor first; switch to Rojo if the first run fails |
-| D27 | Workstation 2's OS now: Windows (its own Studio for main-line gates and timing work) or Linux (all Studio checks on slots, timing work waits)? | Windows |
-| D28 | Do two users ever share one computer at the same time (two OS accounts, two clients)? | No; one user per machine. Ports are picked anyway |
+| D29 | Within one user, may the user themselves move their slots between their own projects and set per-project agent limits inside their user's assignment, or only the admin? (D23 says slots move freely within a user; D17 makes slot and agent fields admin-only.) | The user may, inside what the admin gave them; giving resources to a user stays admin-only |
+| D30 | Once users are on, require a VNC password on every slot desktop (today it is open on the LAN with no password, so one user could use another's signed-in Studio)? | Yes, required, taken from the assigned project's secret group |
+| D31 | Where does the son's game repo live: a GitHub account of his own, or a private repo under your account that he gets access to? (The seed and the import need a repo URL and a deploy key in his project's group.) | Your call; a repo under his own account keeps his work his |
 
 ---
 
