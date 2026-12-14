@@ -5950,7 +5950,7 @@ function installHtml(r, os) {
     <div class="row"><code style="font-size:20px;letter-spacing:1px">${esc(r.code)}</code> ${copyBtn(r.code)}</div>
     ${cmds}
     <p class="hint">${kind === "workstation"
-      ? "The installer stores the keys, clones Foundry and the game, starts the Foundry Client as a service and runs doctor. With a Studio here it also builds the Studio container (20-40 min) and prints how to sign Studio in once. Moving the work over: docs/INSTALL_WORKSTATION.md."
+      ? "The installer stores the keys, clones Foundry and the game, starts the Foundry Client as a service and runs doctor. With a Studio here it also builds the Studio container (20-40 min) and prints how to sign Studio in once. From then on, on that machine: <code>foundry-workstation update | repair | status | uninstall</code>. Moving the work over: docs/INSTALL_WORKSTATION.md."
       : os === "windows" ? "The installer sets up Git, Node, Kilo, OpenCode and the lane agent, enrols with the code and runs doctor --platform. Sign Studio in once on that machine."
       : "After the build (20-40 min) the installer prints how to sign Studio in once. That is the only step left."}</p>`;
 }

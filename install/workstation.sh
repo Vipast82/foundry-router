@@ -136,7 +136,7 @@ uctl() { runuser -u "$USER_NAME" -- env HOME="$HOME_DIR" XDG_RUNTIME_DIR="/run/u
 client_active() { uctl systemctl --user is-active --quiet foundry-client.service 2>/dev/null; }
 provision_src() {   # where `foundry-client provision` comes from before the release is cloned
     local d
-    for d in "$SOURCE" "$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)" /opt/foundry-install/src; do
+    for d in "$SOURCE" "$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)" /opt/foundry-install/src "$ROOT/app"; do
         if [ -n "$d" ] && [ -f "$d/foundry_client/provision/cli.py" ] && [ -f "$d/install/components.toml" ] \
                 && [ -f "$d/foundry_platform/__init__.py" ]; then
             echo "$d"; return 0
@@ -203,6 +203,11 @@ if [ "$MODE" = uninstall ]; then
         ok "the Foundry Client service is stopped and removed"
     fi
     rm -rf -- "$ROOT/app" "$ROOT/venv" && ok "removed $ROOT/app and $ROOT/venv"
+    if grep -qs "written by install/workstation.sh" /usr/local/bin/foundry-workstation \
+            && grep -qsF "FOUNDRY_WS_ROOT='$ROOT' " /usr/local/bin/foundry-workstation; then
+        rm -f /usr/local/bin/foundry-workstation && rm -rf -- /usr/local/lib/foundry-workstation \
+            && ok "removed /usr/local/bin/foundry-workstation"
+    fi
     if [ "$UN_STATE" = delete-state ]; then
         rm -rf -- "$ROOT/state" "$ROOT/config" "$ROOT/profiles"
         [ -n "${HOME_DIR:-}" ] && rm -rf -- "$HOME_DIR/.config/foundry-client"
@@ -623,6 +628,22 @@ fi
 
 bold "6/6 the Foundry Client service"
 rm -f "$ENROLL"
+# v0.181.313: one command for update / repair / status / uninstall from now on. Root runs it,
+# so it runs root-owned copies of this release's scripts, never the foundry user's checkout.
+FW_LIB=/usr/local/lib/foundry-workstation
+if [ -f "$ROOT/app/install/foundry-workstation.sh" ] && case "$ROOT" in *"'"*) false ;; *) true ;; esac; then
+    if install -d -m 755 -o root -g root "$FW_LIB" \
+        && install -m 644 -o root -g root "$ROOT/app/install/foundry-workstation.sh" "$FW_LIB/foundry-workstation.sh" \
+        && install -m 644 -o root -g root "$ROOT/app/install/workstation.sh" "$FW_LIB/workstation.sh" \
+        && printf '#!/bin/sh\n# written by install/workstation.sh (v0.181.313)\nFOUNDRY_WS_ROOT=%s exec bash %s "$@"\n' \
+            "'$ROOT'" "$FW_LIB/foundry-workstation.sh" > /usr/local/bin/foundry-workstation.new \
+        && chmod 755 /usr/local/bin/foundry-workstation.new \
+        && mv -f /usr/local/bin/foundry-workstation.new /usr/local/bin/foundry-workstation; then
+        ok "foundry-workstation update | repair | status | uninstall (from now on)"
+    else
+        warn "could not write /usr/local/bin/foundry-workstation (run install/foundry-workstation.sh from $ROOT/app)"
+    fi
+fi
 if [ "$START" = 0 ]; then
     echo "--no-start: stopped before the service. Start it with:"
     echo "   loginctl enable-linger $USER_NAME; runuser -l $USER_NAME -c '$FPY -m foundry_client install-service'"
@@ -658,11 +679,13 @@ fi
 echo
 uctl "$FPY" -m foundry_client doctor || true
 IP=$(hostname -I 2>/dev/null | awk '{print $1}' || true)
+CPORT=$(uctl "$FPY" -c 'from foundry_client import config; print(int(config.peek()["client"].get("api_port") or 47811))' 2>/dev/null || true)
+case "$CPORT" in ''|*[!0-9]*) CPORT=47811 ;; esac
 cat <<EOF
 
 $(printf '\033[1m')Done: $NAME is installed for $PROJECT.$(printf '\033[0m')
 
-  Client page   ssh -L 47811:127.0.0.1:47811 $USER_NAME@${IP:-this-machine}, then http://localhost:47811/
+  Client page   ssh -L $CPORT:127.0.0.1:$CPORT $USER_NAME@${IP:-this-machine}, then http://localhost:$CPORT/
   Status        runuser -l $USER_NAME -c '$FPY -m foundry_client status'
   Active?       Access → Machines → Workstations: if another workstation still runs $PROJECT,
                 this one is on standby until you press Make active there.

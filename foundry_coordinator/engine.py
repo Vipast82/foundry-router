@@ -898,6 +898,15 @@ class Coordinator:
         hold = modelwatch.start_hold(self, P, t, P.profile.persona("implementer", tid))
         if hold:
             return self._note(P, t, hold)
+        from . import studio_host                  # v0.181.313: the main Studio is a slot or none
+        why = studio_host.hold(self, P, t)
+        if why:
+            # a sprint between sessions (CHANGES_REQUIRED) gives the checkout back while held
+            held = set(self.store.holds(P.id, t["task_id"]))
+            give = [r for r in self._workspace_locks(P) + self._session_locks(P, t) if r in held]
+            if give:
+                self.store.release(P.id, t["task_id"], give)
+            return self._note(P, t, why)
         from . import agent_lease                  # v0.181.310: the router's agent, before any lock
         try:
             agent_lease.ask(self, P, tid, f"a{attempt}", "implementer",
@@ -7876,6 +7885,9 @@ class Coordinator:
             ots = line_ts(o)
             if not ots:
                 continue
+            from . import studio_host            # v0.181.313: held for a Studio, out of the lane
+            if studio_host.held(o):
+                continue
             try:
                 if self.tracks.project_for(P, o) is not P:
                     continue
@@ -7898,10 +7910,12 @@ class Coordinator:
         for o in self.store.tasks(P.id):
             if o["task_id"] == t["task_id"] or not o.get("started_ts"):
                 continue
-            if o["state"] in self.MAIN_IN_FLIGHT or o["state"] in (S.COMPLETE, S.CANCELLED,
-                                                                   S.FAILED):
+            from . import studio_host          # v0.181.313: held for a Studio = out of the lane
+            out = studio_host.held(o) and o["state"] not in (S.COMPLETE, S.CANCELLED, S.FAILED)
+            if not out and (o["state"] in self.MAIN_IN_FLIGHT
+                            or o["state"] in (S.COMPLETE, S.CANCELLED, S.FAILED)):
                 continue
-            if self._main_pause_is_automatic(P, o):
+            if not out and self._main_pause_is_automatic(P, o):
                 continue
             try:
                 if self.tracks.project_for(P, o) is not P:

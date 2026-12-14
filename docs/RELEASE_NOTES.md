@@ -1,3 +1,56 @@
+## v0.181.313 - foundry-workstation, and Linux workstations without a Studio
+
+Roblox game factory plan items 9.2.1 and 9.2.6.
+
+**One command per OS.** `foundry-workstation install | update | repair | status | uninstall`
+(`install/foundry-workstation.ps1` on Windows, `install/foundry-workstation.sh` on Linux) wraps
+the existing installers, so a second person runs one thing:
+
+- `install` runs the installer as it is (router address and one-time code).
+- `update` is the installer's repair without the tools (`-Repair -SkipTools` /
+  `--repair --skip-tools`): the router's release and settings, no code.
+- `repair` checks everything again, tools included.
+- `uninstall` (also `--uninstall`) is the installer's uninstall with its own questions.
+- `status` prints the Foundry Client's status (components, router, the spec check) and the
+  platform check (`doctor --platform`).
+
+Any other options pass through unchanged. The GUI way stays the Foundry Client's Setup wizard.
+The installer puts the command on the PATH:
+- Windows: `<Root>\bin\foundry-workstation.cmd`, with `<Root>\bin` added to your user PATH (a
+  new terminal finds it). The PATH is read and written as stored, so `%USERPROFILE%`-style
+  entries stay as they are.
+- Linux: `/usr/local/bin/foundry-workstation`. Root runs it, so it runs root-owned copies of the
+  release's two scripts in `/usr/local/lib/foundry-workstation`, never the `foundry` user's own
+  checkout. Each install or repair refreshes the copies.
+
+Uninstall removes the command, the copies and the PATH entry. The Windows installer now ends
+with exit code 0 after a soft warning, so the wrapper reports what a direct run reports. Both
+installers read the client's page port from client.toml instead of assuming 47811 (see
+v0.181.314).
+
+**Linux has no Studio.** These rules apply to a Roblox game's main checkout only. A track has
+its own slot, and a Windows coordinator with its own Studio (AU) is never held.
+
+- A Linux coordinator holds every main sprint with "needs a Studio" when `[studio] main_slot`
+  is empty, or names a slot that is not enabled yet.
+- When the main Studio is a slot (`[studio] main_slot` set), any coordinator holds the
+  workstation-only sprints (`[automation] workstation_only_sprints`: VFX timing, owner
+  playtests) with "needs a Windows Studio". Until now nothing stopped them going to the slot.
+
+Each hold is a plain wait: no attempt is charged, a sprint between sessions gives back the main
+checkout's locks, and a held sprint does not keep the main lane from the next one: it
+rejoins behind the sprint that took the checkout. "Needs a
+Studio" is about the whole project, so it raises one Inbox item (`operator_notice`, alert class
+`watch`) per project and reason; "needs a Windows Studio" raises one per sprint. A Windows
+coordinator whose `main_slot` names a slot that is not enabled uses its own Studio and holds
+nothing. The hold lifts by itself when its reason goes away. The owner's Studio reservation holds nothing on a Linux
+coordinator whose main Studio is a slot.
+
+Users only arrive in phase 4. So the D28 refusal (a second user's code on a machine that already
+has a client for another user) and the non-admin enrollment (9.2.5) ship with phase 4.
+
+Gate: tests/ without coordinator 5085 passed, 1 skipped; tests/coordinator 1281 + 1463 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
 ## v0.181.312 - Recommended machine specs and the spec check
 
 Phase 3 of the Roblox game factory plan, first part (plan 9.4).

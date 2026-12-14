@@ -60,6 +60,10 @@ def blocks(c, P) -> str:
         main = c.tracks.main_of(P)
     except Exception:                                            # noqa: BLE001
         main = P
+    from .studio_host import windows_here
+    from .slots import main_slot_id
+    if not windows_here() and main_slot_id(main.profile):
+        return ""          # v0.181.313: a Linux coordinator's main Studio is a slot, not the owner's
     r = get(c.store, main.id, c.clock())
     return note(r) if r else ""
 

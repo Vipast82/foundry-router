@@ -98,10 +98,33 @@ function Get-ExactTag([string]$Dir) {
     $global:LASTEXITCODE = 0
     return [string]$t
 }
+function Get-ClientPort {
+    # [client] api_port of this user's client.toml (v0.181.314: a fresh install may move it off
+    # 47811 when something else holds it), else 47811
+    $p = if ($env:FOUNDRY_CLIENT_CONFIG) { $env:FOUNDRY_CLIENT_CONFIG } else { Join-Path $env:APPDATA "FoundryClient\client.toml" }
+    $section = ""
+    if (Test-Path $p) {
+        foreach ($line in Get-Content -Encoding UTF8 $p) {
+            if ($line -match '^\s*\[([^\]]+)\]') { $section = $Matches[1].Trim() }
+            elseif ($section -eq "client" -and $line -match '^\s*api_port\s*=\s*(\d+)') { return [int]$Matches[1] }
+        }
+    }
+    return 47811
+}
 function Test-Client {
     # a Foundry Client answering on its port (401/403 included: it is there)
-    try { $null = Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 "http://127.0.0.1:47811/api/status" -ErrorAction Stop; return $true }
+    try { $null = Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 "http://127.0.0.1:$(Get-ClientPort)/api/status" -ErrorAction Stop; return $true }
     catch { return [bool]$_.Exception.Response }
+}
+function Get-UserPathRaw {
+    # the user PATH as stored (%USERPROFILE%-style entries not expanded)
+    $k = Get-Item -Path "HKCU:\Environment"
+    return [string]$k.GetValue("Path", "", [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+}
+function Set-UserPathRaw([string]$Value) {
+    # written back as REG_EXPAND_SZ, then the change announced (a new terminal sees it)
+    Set-ItemProperty -Path "HKCU:\Environment" -Name Path -Value $Value -Type ExpandString
+    [Environment]::SetEnvironmentVariable("FOUNDRY_PATH_REFRESH", $null, "User")
 }
 function Update-SessionPath {
     $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" +
@@ -309,6 +332,15 @@ if ($Uninstall) {
         Pop-Location
     } else { Warn "no ${py}: the tools stay (Components -> Remove in the Foundry Client, or uninstall them yourself)" }
     foreach ($d in @($app, $venv)) { if (Test-Path $d) { Remove-Item -Recurse -Force $d; Ok "removed $d" } }
+    # v0.181.313: the foundry-workstation command and its PATH entry
+    $bin = Join-Path $Root "bin"
+    if (Test-Path (Join-Path $bin "foundry-workstation.cmd")) {
+        Remove-Item -Force (Join-Path $bin "foundry-workstation.cmd")
+        if (-not (Get-ChildItem $bin -Force | Select-Object -First 1)) { Remove-Item -Force $bin }
+        $kept = (Get-UserPathRaw) -split ";" | Where-Object { $_ -and $_ -ne $bin }
+        Set-UserPathRaw ($kept -join ";")
+        Ok "removed foundry-workstation (and $bin from your PATH)"
+    }
     if ($State -eq "delete") {
         foreach ($d in @((Join-Path $Root "state"), (Join-Path $Root "config"), (Join-Path $Root "profiles"),
                          (Join-Path $env:APPDATA "FoundryClient"))) {
@@ -581,6 +613,23 @@ try {
 
 # ---------------------------------------------------------------------------------- 5. client
 Say "5/5 the Foundry Client"
+# v0.181.313: one command for update / repair / status / uninstall from now on, on your PATH
+$fw = Join-Path $app "install\foundry-workstation.ps1"
+if (Test-Path $fw) {
+    try {
+        $bin = Join-Path $Root "bin"
+        New-Item -ItemType Directory -Force $bin | Out-Null
+        if ($fw -match '[^\x20-\x7e]') { throw "the folder name has characters a .cmd file cannot hold" }
+        # (goto) first: cmd stops reading this file, so an uninstall that deletes it ends clean
+        Set-Content -Encoding ASCII -Path (Join-Path $bin "foundry-workstation.cmd") -Value `
+            "@(goto) 2>nul & powershell -NoProfile -ExecutionPolicy Bypass -File `"$fw`" %*"
+        $userPath = Get-UserPathRaw
+        if (-not (($userPath -split ";") -contains $bin)) {
+            Set-UserPathRaw ((@($userPath, $bin) | Where-Object { $_ }) -join ";")
+        }
+        Ok "foundry-workstation update | repair | status | uninstall (a new terminal finds it)"
+    } catch { Warn "could not put foundry-workstation on your PATH ($($_.Exception.Message)): run $fw" }
+}
 Push-Location $app
 if ($AtBoot) {
     & $py -m foundry_client install-autostart --at-boot
@@ -619,3 +668,4 @@ if (-not $NoStart) {
 Test-Exit "doctor --platform" -Soft
 Pop-Location
 Write-Host "`nDone. On Access -> Machines -> Workstations: if another workstation still runs $($en.project), this one is on standby until you press Make active there." -ForegroundColor White
+exit 0                  # a soft warning above (doctor) is not the installer failing

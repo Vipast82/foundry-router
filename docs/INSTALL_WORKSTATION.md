@@ -260,6 +260,34 @@ The client's settings page listens on 127.0.0.1:47811 of the workstation. Reach 
 `C:\Roblox\AssetLibrary` to e.g. `/srv/foundry/AssetLibrary` (owned by `foundry`), then set
 `blender.library` to it when this workstation becomes active.
 
+## One command: `foundry-workstation` (v0.181.313)
+
+Once installed, one command does every step on either system (`install/foundry-workstation.ps1`
+on Windows, `install/foundry-workstation.sh` on Linux; the installer puts it on your PATH as
+`<Root>\bin\foundry-workstation.cmd` or `/usr/local/bin/foundry-workstation`):
+
+| Command | What it does |
+|---|---|
+| `foundry-workstation install` | a new workstation: the router address and a one-time code (Access → Machines → Add a workstation, with the system chosen there) |
+| `foundry-workstation update` | the router's release and settings, the tools left as they are (no code) |
+| `foundry-workstation repair` | everything checked again, tools included (no code) |
+| `foundry-workstation status` | the Foundry Client, its components, the router, this machine against the recommended specs, and the platform check |
+| `foundry-workstation uninstall` | the installer's uninstall, with its own questions (also `--uninstall`) |
+
+Other options pass through to the installer unchanged (`-Router`, `--root`, `--components`,
+`--install-anyway`, ...).
+
+### A Linux workstation has no Studio
+
+A Roblox game's main sprints run their Studio checks on a slot: the project's `[studio]
+main_slot` (Add a workstation with **Studio** makes `<name>-studio` beside it). On a Linux
+workstation the coordinator holds every main sprint with **needs a Studio** while `main_slot` is
+empty, or names a slot that is not enabled yet. When the main Studio is a slot, the coordinator
+also holds the workstation-only sprints (`[automation] workstation_only_sprints`: VFX timing,
+owner playtests) with **needs a Windows Studio**: slots run at about 36 fps and have no real
+screen. Each hold puts one item in the Inbox, and lifts by itself when its reason goes away.
+Tracks bound to their own slots and Windows workstations with their own Studio are not held.
+
 ## Running it again: repair and upgrade (no code)
 
 An enrolled workstation needs **no code**. Run the installer again and press Enter at the code
