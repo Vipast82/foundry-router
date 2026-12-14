@@ -465,6 +465,12 @@ class Coordinator:
             # a slot moved here: reseed it for this game (slot_pool.py; work runs in threads)
             __import__(f"{__package__}.slot_pool", fromlist=["tick"]).tick(self, P)
             try:
+                # the router's agents: renew running implementers' leases, free ended ones
+                # (agent_lease.py; every 30 s, nothing without a lease)
+                __import__(f"{__package__}.agent_lease", fromlist=["tick"]).tick(self, P)
+            except Exception as e:                                # noqa: BLE001
+                self.log(f"{pid}: agent lease upkeep failed: {type(e).__name__}: {e}")
+            try:
                 # build replay: finished tasks' Blender journals by age and count (hourly)
                 build_journal.sweep(self, P)
             except Exception as e:                                # noqa: BLE001
@@ -892,6 +898,12 @@ class Coordinator:
         hold = modelwatch.start_hold(self, P, t, P.profile.persona("implementer", tid))
         if hold:
             return self._note(P, t, hold)
+        from . import agent_lease                  # v0.181.310: the router's agent, before any lock
+        try:
+            agent_lease.ask(self, P, tid, f"a{attempt}", "implementer",
+                            P.profile.persona("implementer", tid))
+        except agent_lease.AgentWait as e:
+            return self._note(P, t, str(e))
         from . import plancheck                    # the plan names things that exist
         stop = plancheck.at_start(self, P, t, spec)
         if stop:
@@ -1096,6 +1108,7 @@ class Coordinator:
         try:
             sid = self._start_session(P, tid, spec, "implement", "implementer", run_id, attempt,
                                       prompt, meta=self._lc_session_meta(P, base),
+                                      lease_key=f"a{attempt}",
                                       **({"persona": str(srf["persona"])} if srf else {}))
         except Exception as e:                                    # noqa: BLE001
             self._release_session(P, t)
@@ -1108,6 +1121,11 @@ class Coordinator:
                 if charge:
                     self._lc_charge(P, t, charge, f"attempt:{run_id}")
                 self._lc_charge(P, t, "sessions", f"session:{run_id}")
+            # the agent lease was written while the session started: keep it (agent_lease.py)
+            from .agent_lease import KEY as _LEASE
+            _held = ((self.store.task(pid, tid) or {}).get("data") or {}).get(_LEASE)
+            if _held:
+                data[_LEASE] = _held
             self.store.transition(pid, tid, S.IMPLEMENTING, {
                 "session_id": sid, "base_sha": base, "run_id": run_id, "attempt": attempt,
                 "repair": bool(findings)},
@@ -1143,8 +1161,15 @@ class Coordinator:
 
     def _start_session(self, P: Project, tid: str, spec, phase: str, role: str, run_id: str,
                        attempt: int, prompt: str, meta: Optional[dict] = None,
-                       persona: str = "") -> str:
+                       persona: str = "", lease_key: str = "") -> str:
         key = f"session:{P.id}:{tid}:{run_id}:{phase}"
+        if role == "implementer" and not (((self.store.op(key) or {}).get("result") or {})
+                                          .get("session_id")):
+            # v0.181.310 [agent leases] the router's agent for an implementer session (plan
+            # 8.3), asked before anything starts: AgentWait leaves the sprint where it is
+            from . import agent_lease as AL
+            AL.ask(self, P, tid, lease_key or run_id, role,
+                   persona or P.profile.persona(role, tid))
         existing = self.store.op_begin(key, P.id, tid, "session")
         # persona: a self-repair frontier session (decision_policy.FRONTIER_KEY)
         if persona and not (meta or {}).get("closeout_frontier"):
@@ -1310,8 +1335,11 @@ class Coordinator:
         purpose = purpose or ("review" if role in ("reviewer", "deep_reviewer", "visual_reviewer")
                               else "closeout" if "-close" in (run_id or "")
                               else "implementer" if role == "implementer" else "")
+        from . import agent_lease as AL
+        lease_meta = AL.bind_meta(self, P, tid, run_id, role)
         try:
             P.foundry.bind(sid, P.id, tid, run_id, role, persona, parent=parent, purpose=purpose,
+                           **({"meta": lease_meta} if lease_meta else {}),
                            worker_client=worker_client_of(
                                P.client, sid, self.helpers.settings(P)["worker_client"])
                            if role == "implementer" else "")

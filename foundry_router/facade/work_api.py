@@ -44,6 +44,15 @@ async def bind_session(request: Request):
                                   client_id=client_auth.current().get("client_id") or "")
     except (WorkError, ValueError) as e:
         return _bad(e, 409 if "bound to project" in str(e) else 400)
+    meta = (data or {}).get("meta") if isinstance(data, dict) else None
+    if isinstance(meta, dict) and meta.get("agent_lease"):
+        # v0.181.310: the agent lease this session serves is freed when the session ends
+        try:
+            from ..agent_guard import link
+            link(request.app.state.services.db, str(meta["agent_lease"])[:64],
+                 str(rec.get("session_id") or ""), str(rec.get("project_id") or ""))
+        except Exception:                                        # noqa: BLE001
+            pass
     return {"ok": True, "binding": rec}
 
 
@@ -57,6 +66,8 @@ async def end_session(session_id: str, request: Request):
         ended = _work(request).end(session_id, (body or {}).get("outcome") or "")
     except WorkError as e:
         return _bad(e)
+    from ..agent_guard import release_for_session
+    release_for_session(request.app.state.services.db, session_id)
     return {"ok": True, "ended": ended}
 
 

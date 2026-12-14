@@ -1129,10 +1129,11 @@ def is_strict(persona) -> bool:
     return str((persona or {}).get("routing") or "").strip().lower() == "strict"
 
 
-def strict_candidates(svc, persona) -> list[str]:
+def strict_candidates(svc, persona, ignore_closed: bool = False) -> list[str]:
     """A strict persona's models, in order: pinned_models that are allowlisted
     (the explicit fallback chain) first, then the rest of model_allowlist —
-    only the reachable, chat-capable ones. Nothing outside the allowlist."""
+    only the reachable, chat-capable ones. Nothing outside the allowlist.
+    `ignore_closed`: as if no backend were closed by the agent assignments."""
     allow = [str(a) for a in _jl_list((persona or {}).get("model_allowlist"))]
     pins = [str(p) for p in _jl_list((persona or {}).get("pinned_models"))]
     order = [p for p in pins if p in allow] + [a for a in allow if a not in pins]
@@ -1146,6 +1147,10 @@ def strict_candidates(svc, persona) -> list[str]:
         if pinned_backend and pinned_backend != route_pin["backend"]:
             return []
         pinned_backend = route_pin["backend"]
+    from ..agent_guard import closed_now
+    closed = set() if ignore_closed else closed_now()   # v0.181.310: closed to this project
+    if pinned_backend and pinned_backend in closed:
+        return []
     if pinned_backend:
         # Exact backend identity: only what THAT backend serves, and only
         # while it's usable — never the same model id from another backend.
@@ -1170,6 +1175,12 @@ def strict_candidates(svc, persona) -> list[str]:
         out.append(hit)
     if route_pin:
         out = [h for h in out if h == route_pin["model"]]
+    if closed and not pinned_backend and isinstance(getattr(svc.pool, "backends", None), dict):
+        # a model only closed backends serve leaves the chain (the pool skips them anyway);
+        # one whose open backend is only down stays, as it would without the assignments
+        out = [h for h in out if any(
+            st.config.name not in closed for st in (svc.pool.backends or {}).values()
+            if h in st.models or h in (st.config.models or []))]
     return out
 
 
@@ -2278,6 +2289,13 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
                                   f"{_route_pin['backend']}/{_route_pin['model']}, which is not "
                                   f"a reachable route of this persona's chain (not re-routed)")
         if not cands:
+            from ..agent_guard import closed_now, refusal as _closed_refusal
+            why = (_closed_refusal(persona.get("virtual_name") or "")
+                   if closed_now() and strict_candidates(svc, persona, ignore_closed=True)
+                   else None)
+            if why:
+                # v0.181.310 (D20): never a silent switch to a backend outside the assignment
+                return strict_refusal(svc, persona, logger, "agent_backend_closed", why)
             allow = _jl_list(persona.get("model_allowlist"))
             return strict_refusal(svc, persona, logger, "route_unavailable",
                                   ("no model in its allowlist is reachable "

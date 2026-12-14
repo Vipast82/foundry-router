@@ -1,3 +1,49 @@
+## v0.181.310 - Agent assignments, part 2: the coordinator's lease, the backstop and closed backends
+
+Phase 2 of the Roblox game factory plan, item 2.2 (plan 8.3), the rest. While
+`agent_leases.enforce` is off (the default), nothing waits, nothing is held and nothing is
+closed. AU's sessions start exactly as before; the only difference is a recorded lease.
+
+- **Coordinator: lease before start.** Before a fresh implementer session starts, the
+  coordinator asks the router for an agent with `POST /v1/foundry/agents/lease`. For a build or
+  a fix round it asks next to the other start gates, before any lock is taken, under the key
+  `<task>:a<attempt>`. For a close-out it asks under the close-out's run id. A key the task held
+  before is freed first.
+  - **Granted:** the lease id goes into the task's data and into the session's binding
+    (`meta.agent_lease`). The coordinator renews it every 2 minutes while the session runs.
+    It frees it once the sprint is no longer starting or running an implementer session (for
+    example paused, held, in review or finished). A lease the router let go after a stalled
+    tick is asked for again under the same key.
+  - **Wait or refused:** nothing starts and no attempt is charged. The sprint stays where it is
+    with the note "waiting for an agent: <the router's reason>", and the next tick asks again,
+    as it does at the local cap today.
+  - **No answer:** a router older than v0.181.309 (HTTP 404) is not asked again for an hour.
+    One that cannot be reached is not asked for 10 minutes and is recorded as
+    `agent_lease_unread`. In both cases sessions start as before.
+  - The local caps (`[resources] claude_agents` and its relatives) still apply as a ceiling.
+- **Router: the lease follows its session.** A binding with `meta.agent_lease` ties the lease to
+  that work session, but only a lease of the session's own project. Ending the session frees
+  it, so a coordinator that never releases does not hold the agent for the full lease time.
+- **Backstop.** While enforce is on, every assignment with a count above 0 also acts as a
+  budget rule: implementer sessions of that project on that group's backends, at most `count`
+  active at once, counted by session. A coordinator that skips the lease is held anyway. The
+  rules are derived when they are checked. They are never written into `budgets.rules`, so the
+  rule list in the config does not change, and they show in the usage view next to the
+  configured rules. A session whose binding ended holds no place, so the next session's lease is
+  not refused for 5 minutes. A session leased in another group that fell back to this group's
+  backends holds no place either.
+- **Closed backends (D20).** While enforce is on, a bound session never reaches a backend that
+  sits in a group its project has no assignment with a count above 0. The pool leaves such
+  backends out, and a strict persona's chain skips models that only they serve. When nothing in
+  the chain is open, but the chain would serve without the assignments, the call is refused
+  with the code `agent_backend_closed` (category route, so the coordinator waits) and a plain
+  reason, for example "no assigned backend can serve Foundry-Implementer for crash". It never
+  switches silently. A backend in no group stays open, and a call with no bound session (chat,
+  other clients) is never closed. Lead, reviewer and helper calls are not counted, but the
+  closed rule applies to them too, as the plan says.
+
+Gate: tests/ without coordinator 5043 passed, 1 skipped; tests/coordinator 1281 + 1455 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
 ## v0.181.309 - Agent assignments, part 1: groups, assignments and leases in the router
 
 Phase 2 of the Roblox game factory plan, item 2.2 (plan 8.3), router side. It ships off. With

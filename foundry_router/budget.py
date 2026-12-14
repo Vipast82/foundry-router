@@ -224,6 +224,32 @@ class Ledger:
     def cfg(self):
         return self.get_config()
 
+    # v0.181.310: rules derived elsewhere (agent_guard.backstop_rules: one per agent assignment
+    # while agent_leases.enforce is on), checked after the configured ones. None = none.
+    extra_rules = None
+
+    # v0.181.310: (rule, active key) -> does that key still count for the rule (agent_guard:
+    # an ended session, or one leased in another group, does not hold a backstop place)
+    active_filter = None
+
+    def _counts(self, rule, key: str) -> bool:
+        if self.active_filter is None:
+            return True
+        try:
+            return bool(self.active_filter(rule, key))
+        except Exception:                                        # noqa: BLE001
+            return True
+
+    def rules(self, cfg=None) -> list:
+        cfg = self.cfg if cfg is None else cfg
+        base = list(cfg.rules) if cfg else []
+        if self.extra_rules is None:
+            return base
+        try:
+            return base + list(self.extra_rules() or [])
+        except Exception:                                        # noqa: BLE001
+            return base
+
     # -- pauses -------------------------------------------------------------------
 
     def pauses(self) -> list[dict]:
@@ -281,7 +307,7 @@ class Ledger:
                 cache[key] = [(r, _row_ctx(r)) for r in self._rows(since)]
             return cache[key]
 
-        for rule in cfg.rules:
+        for rule in self.rules(cfg):
             if not rule.enabled or not matches(rule.match, ctx):
                 continue
             denial = self._check_rule(rule, ctx, now, rows_since)
@@ -337,7 +363,7 @@ class Ledger:
                     last[k] = max(last.get(k, 0), r.get("settled_ts") or r["ts"])
             for c in inflight:
                 last[c.key(rule.active_by)] = now
-            others = {k: t for k, t in last.items() if k != mine}
+            others = {k: t for k, t in last.items() if k != mine and self._counts(rule, k)}
             if len(others) >= rule.max_active:
                 k, t = max(others.items(), key=lambda kv: kv[1])
                 wait = max(0, t + rule.idle_seconds - now)
@@ -446,7 +472,7 @@ class Ledger:
         against the quota as it is when it actually starts."""
         import asyncio
         cfg = self.cfg
-        rule_wait = max([r.wait_seconds for r in (cfg.rules if cfg and cfg.enabled else [])
+        rule_wait = max([r.wait_seconds for r in (self.rules(cfg) if cfg and cfg.enabled else [])
                          if r.enabled and matches(r.match, ctx)] or [0])
         # v0.181.116: the backend's queue_timeout is how long a call waits for a STREAM slot
         # (backend-helpers). A rule's own denial waits only that rule's wait_seconds: a
@@ -753,7 +779,7 @@ async def monitor(svc) -> dict:
         k = (r["rule"] or "?", r["status"])
         by_rule[k] = by_rule.get(k, 0) + 1
     rules = []
-    for rule in (cfg.rules if cfg else []):
+    for rule in (ledger.rules(cfg) if cfg else []):
         rules.append({**rule.model_dump(), "usage": rule_usage(ledger, rule, now)})
     # retries: requests that needed more than one attempt at the same model
     attempts: dict = {}

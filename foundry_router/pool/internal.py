@@ -488,6 +488,12 @@ class InternalPool(BackendPool):
         healthy.sort(key=lambda s: -s.config.priority)
         retryable.sort(key=lambda s: -s.config.priority)
         out = healthy + retryable
+        # v0.181.310 agent assignments (agent_guard.py): a bound session never reaches a
+        # backend in a group its project has no assignment for (empty while enforce is off)
+        from ..agent_guard import closed_now
+        closed = closed_now()
+        if closed:
+            out = [s for s in out if s.config.name not in closed]
         from ..request_context import backend_pin
         pin = backend_pin()
         if pin == "*first":

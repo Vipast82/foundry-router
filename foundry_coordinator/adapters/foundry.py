@@ -153,6 +153,21 @@ class FoundryClient:
             q["purpose"] = purpose
         return self._req("GET", "/v1/foundry/helpers/admission", query=q, timeout=20)[0]
 
+    # -- agent leases (router agent_leases.py; plan 8.3, v0.181.310) ------------------
+
+    def agent_lease(self, project_id: str, role: str, persona: str, session: str) -> dict:
+        return self._req("POST", "/v1/foundry/agents/lease",
+                         {"project": project_id, "role": role, "persona": persona,
+                          "session": session}, timeout=20)[0]
+
+    def agent_lease_renew(self, lease_id: str) -> dict:
+        return self._req("POST", f"/v1/foundry/agents/lease/"
+                         f"{urllib.parse.quote(lease_id, safe='')}/renew", {}, timeout=20)[0]
+
+    def agent_lease_release(self, lease_id: str) -> dict:
+        return self._req("POST", f"/v1/foundry/agents/lease/"
+                         f"{urllib.parse.quote(lease_id, safe='')}/release", {}, timeout=20)[0]
+
     def end(self, session_id: str, outcome: str) -> None:
         self._req("POST", f"/v1/foundry/work/sessions/{session_id}/end", {"outcome": outcome},
                   timeout=20)

@@ -940,6 +940,10 @@ def create_app(config_path: Optional[Path] = None,
     # Access → Agent assignments and the lease API (agent_leases.py; plan 8.3, v0.181.309)
     from .agent_leases import router as agent_leases_router
     app.include_router(agent_leases_router)
+    # v0.181.310: the budget-rule backstop and the closed backends (agent_guard.py; nothing
+    # acts while agent_leases.enforce is off)
+    from .agent_guard import install as install_agent_guard
+    install_agent_guard(services)
     from .fleet import router as fleet_router
     app.include_router(fleet_router)
     from .provider_keys import router as provider_keys_router

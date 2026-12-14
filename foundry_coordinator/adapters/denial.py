@@ -26,7 +26,8 @@ def foundry_denial(text: str) -> Optional[dict]:
     if cat is None:
         for code, c in (("budget_denied", "budget"), ("optional_deferred", "budget"),
                         ("paused", "pause"),
-                        ("route_unavailable", "route"), ("persona_disabled", "config")):
+                        ("route_unavailable", "route"), ("agent_backend_closed", "route"),
+                        ("persona_disabled", "config")):
             if code in text:
                 cat = c
                 break
