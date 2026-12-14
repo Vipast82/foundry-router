@@ -1,3 +1,53 @@
+## v0.181.316 - Owners, and every route classified
+
+Roblox game factory plan phase 4, items 4.2 and 4.3 (plan 10.1 and 10.4).
+
+**Owners (4.2).** Projects, keys, machines, slots and secret groups now have an owner: a user
+(Access → Users).
+- Anything nobody was given belongs to the **first admin**: the oldest enabled admin user. This
+  is the plan's migration. Every existing project, key, machine, slot and secret group is
+  Victor's from the moment he makes his own user, with nothing moved by hand.
+- A project's owner is kept in the router (the new `project_owners` table). Project ids stay one
+  id space across users.
+- A key's owner is `clients[].owner`. It is set on the Users page, or in the key's Edit dialog
+  on Clients & Keys (a user that does not exist is refused).
+- A machine or slot follows its project's owner unless it is given its own (the new `owner`
+  column).
+- A secret group belongs to its project's owner. `shared` belongs to admins only.
+- The Users page has an **Owners** card: projects, keys, machines and slots, each with an owner
+  menu (empty = the first admin), and the secret groups with their owner.
+- `GET /admin/api/owners` lists them. `POST /admin/api/owners {kind, name, owner}` (kind project,
+  client or machine; nothing else is taken) sets one.
+- A user who still owns something by name cannot be deleted until it is given to someone else.
+- An owner name that names no user (a deleted user, or a config version restored from
+  before) counts as unset. A user made later with that name inherits nothing: making them
+  clears such entries, and the event log says what was cleared.
+
+Owners change nothing that runs yet. The data filters (4.4) read them.
+
+**Every route classified (4.3).** `foundry_router/route_classes.py` puts each router route in
+one of four classes:
+- `admin`: everything under /admin.
+- a key scope: inference, media, orchestration, telemetry or secrets.
+- `own`: the route checks its own credential. This covers sign-in, the control center's
+  session, the Media_Gen hook signature, signed media links, the enrollment code and the
+  Foundry-MCP token.
+- `open`: probes, the version, the API description, the agent card, and the page shells and
+  their static files.
+
+The `own` routes are listed by exact path, and Foundry-MCP follows its configured base path.
+A new test lists every route of the app and fails on one that is not classified, including a
+new route next to an `own` one, and every websocket route (the key check never looks at
+websockets). A second
+test fails if a control center route stops checking its session first, or writes without the
+CSRF check.
+
+**The API map while users are on.** `/openapi.json` lists every route. It stays open while users
+are off, as before. While users are on, it needs an admin key or an admin's session. A new endpoint can no longer
+ship open by accident.
+
+Gate: tests/ without coordinator 5136 passed, 1 skipped; tests/coordinator 1281 + 1463 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
 ## v0.181.315 - Users and signing in (off by default)
 
 Roblox game factory plan phase 4, item 4.1 (plan 10.1-10.2).

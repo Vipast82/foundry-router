@@ -13,6 +13,8 @@ import re
 import time
 from datetime import datetime, timedelta, timezone
 
+from typing import Optional
+
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
@@ -77,7 +79,14 @@ def _usage(svc) -> dict:
     return {r["client_id"]: {"calls_24h": r["n"], "last_logged": r["last"]} for r in rows}
 
 
-def _view(c, usage: dict, seen: dict) -> dict:
+def _owner_shown(c, live: Optional[set]) -> str:
+    """The key's owner as it counts: a name left from a deleted user shows as unset, so the
+    edit form never sends it back and refuses the whole edit (v0.181.316)."""
+    own = str(getattr(c, "owner", "") or "")
+    return own if live is None or own in live else ""
+
+
+def _view(c, usage: dict, seen: dict, live: Optional[set] = None) -> dict:
     return {"name": c.name, "scopes": list(c.scopes), "personas": list(c.personas),
             "projects": list(getattr(c, "projects", None) or []), "enabled": c.enabled, "note": c.note, "created": c.created,
             "secret_names": list(getattr(c, "secret_names", None) or []),
@@ -86,6 +95,7 @@ def _view(c, usage: dict, seen: dict) -> dict:
             "media_players": getattr(c, "media_players", None),
             "queue_class": getattr(c, "queue_class", None),
             "mcp_with_client_tools": getattr(c, "mcp_with_client_tools", None),
+            "owner": _owner_shown(c, live),
             "key_kind": client_keys.key_kind(c),
             "key_hint": c.key_hint,
             "usage": usage.get(c.name) or {}, "seen": seen.get(c.name),
@@ -105,8 +115,13 @@ async def list_clients(request: Request):
     act = client_keys.activity.snapshot()
     usage = _usage(svc)
     base = _base_url(request)
+    try:
+        from .. import owners as _own
+        live = _own._users(svc)
+    except Exception:                                            # noqa: BLE001 (no users table)
+        live = None
     return {"auth": cfg.client_auth.model_dump(),
-            "clients": [_view(c, usage, act["seen"]) for c in cfg.clients],
+            "clients": [_view(c, usage, act["seen"], live) for c in cfg.clients],
             "anonymous": usage.get("anonymous") or {},
             "rejected": act["rejected"],
             "presets": PRESETS, "scopes": list(SCOPES),
@@ -213,6 +228,12 @@ async def update_client(request: Request, name: str):
             upd[k] = [str(p) for p in body[k] or []]
     if "note" in body:
         upd["note"] = str(body["note"] or "")[:200]
+    if "owner" in body:                    # v0.181.316: the user who owns the key
+        from ..owners import OwnerError, owner_ok_for_user
+        try:
+            upd["owner"] = owner_ok_for_user(svc, body["owner"])
+        except OwnerError as e:
+            return _err(str(e))
     if "enabled" in body:
         upd["enabled"] = bool(body["enabled"])
     if "route_footer" in body:
@@ -245,7 +266,26 @@ async def update_client(request: Request, name: str):
         for c in raw.get("clients") or []:
             if c.get("name") == name:
                 c.update(upd)
-    svc.config_store.save(mutate)
+                if c.get("owner") == "":       # v0.181.316: unset = no field (the first admin)
+                    c.pop("owner", None)
+    if upd.get("owner"):
+        # the owner check and the write under the users' lock, so the user cannot be
+        # deleted in between (v0.181.316)
+        from starlette.concurrency import run_in_threadpool
+        from .. import users as U
+        from ..owners import OwnerError, owner_ok_for_user
+        lock = U.store_svc(svc)._wlock
+
+        def _save():
+            with lock:
+                owner_ok_for_user(svc, upd["owner"])
+                svc.config_store.save(mutate)
+        try:
+            await run_in_threadpool(_save)
+        except OwnerError as e:
+            return _err(str(e))
+    else:
+        svc.config_store.save(mutate)
     if "secrets" in upd.get("scopes", []) and "secrets" not in cur.scopes:
         from ..secrets_api import new_access_alert
         new_access_alert(svc, name, "given access")

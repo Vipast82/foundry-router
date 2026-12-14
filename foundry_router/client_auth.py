@@ -213,6 +213,8 @@ class ClientAuthMiddleware:
         client, presented = identify(cfg, headers, self.get_agent_tokens())
         ua = getattr(cfg, "users_auth", None)
         users_on = bool(getattr(ua, "enabled", False))
+        if users_on and path == "/openapi.json":
+            need = "admin"             # v0.181.316: the API map, for admins only with users on
         if users_on:
             from . import users as U
             peer_addr = U.peer(scope)

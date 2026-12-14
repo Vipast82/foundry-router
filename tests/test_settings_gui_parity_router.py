@@ -252,7 +252,8 @@ OWNERS = [
     Owner("clients[]", ("PATCH", "/admin/api/setup/clients/gui-parity"), [
         Region(I, '$("#nc-create").onclick', 'document.querySelectorAll("[data-rotate]")'),
         Region(I, '$("#ed-save", body).onclick', 'const rc = $("#rej-clear");')],
-        pre=(("POST", "/admin/api/setup/clients", {"name": "gui-parity", "scopes": ["inference"]}),),
+        pre=(("POST", "/admin/api/setup/clients", {"name": "gui-parity", "scopes": ["inference"]}),
+             ("POST", "/admin/api/users", {"name": "gui-owner", "role": "user"})),
         body=lambda v, c: {k: x for k, x in v.items() if k != "name"},
         read=lambda raw: _first(raw["clients"], name="gui-parity")),
     Owner("client_auth", ("POST", "/admin/api/setup/client_auth"), [
@@ -414,6 +415,7 @@ def _values(ctx: dict) -> dict:
         "clients[].queue_class": "B",
         "clients[].media_players": True,
         "clients[].mcp_with_client_tools": "off",
+        "clients[].owner": "gui-owner",          # v0.181.316: a user made by the pre step
         "client_auth.keyless_mcp_with_client_tools": "off",
         "setup.completed": False,
         "media.models": ["img-a", "img-b"],

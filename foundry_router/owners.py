@@ -1,0 +1,309 @@
+"""Owners of projects, keys, machines, slots and secret groups (Roblox game factory plan
+10.1, phase 4 item 4.2, v0.181.316).
+
+Every one of these has an owner: a user (users.py). Nothing is moved by hand to get there:
+an owner that was never set is the FIRST ADMIN (the oldest enabled admin user), so every
+existing project, key, machine, slot and secret group is Victor's from the moment he makes
+his own user (the plan's migration), and stays his until an admin gives it to someone else.
+
+- A project's owner is kept in the router (`project_owners`, beside automation_store). A
+  project id stays unique across users (it is one id space: automation_store's).
+- A key's owner is `clients[].owner` in the config (Clients & Keys, the Users page).
+- A machine or slot has its own owner column; empty = the owner of its project, so an
+  enrollment made for a user's project belongs to that user.
+- A secret group belongs to its project's owner; `shared` belongs to no user (admins only).
+
+Ownership changes nothing that runs yet: the data filters (4.4) read it. Admin only.
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Optional
+
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
+
+SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS project_owners (
+        project TEXT PRIMARY KEY, owner TEXT NOT NULL, set_ts REAL NOT NULL,
+        set_by TEXT NOT NULL DEFAULT '')""",
+)
+SHARED_GROUP = "shared"
+KINDS = ("project", "client", "machine")
+
+
+class OwnerError(Exception):
+    def __init__(self, msg: str, code: str = "bad_request", status: int = 400):
+        super().__init__(msg)
+        self.code, self.status = code, status
+
+
+def _ensure(db) -> None:
+    if getattr(db, "_project_owners_ready", False):
+        return
+    for s in SCHEMA:
+        db.execute(s)
+    try:
+        db._project_owners_ready = True
+    except AttributeError:
+        pass
+
+
+# ------------------------------------------------------------------------------ reads
+
+def first_admin(svc) -> str:
+    """The oldest enabled admin user: the owner of everything nobody was given (""
+    while there are no users)."""
+    from . import users as U
+    U.store_svc(svc)
+    r = svc.db.query_one("SELECT name FROM users WHERE role='admin' AND enabled=1 "
+                         "ORDER BY created_ts, name LIMIT 1")
+    return str(r["name"]) if r else ""
+
+
+def _users(svc) -> set:
+    from . import users as U
+    U.store_svc(svc)                      # makes the users table on a new database
+    return {r["name"] for r in svc.db.query("SELECT name FROM users")}
+
+
+def _live(svc, own: str, live: Optional[set] = None) -> str:
+    """An owner name that names no user (a deleted user, a restored config version) counts
+    as unset, so a user made later with that name never inherits it. `live`: the user
+    names, when the caller already read them."""
+    own = str(own or "")
+    return own if own and own in (live if live is not None else _users(svc)) else ""
+
+
+def live_owner(svc, own: str) -> str:
+    """For other modules: the owner name as it counts ("" when it names no user)."""
+    return _live(svc, own)
+
+
+def _explicit_projects(svc) -> dict:
+    _ensure(svc.db)
+    from . import users as U
+    U.store_svc(svc)
+    live = _users(svc)
+    return {r["project"]: r["owner"] for r in svc.db.query("SELECT project, owner FROM project_owners")
+            if r["owner"] in live}
+
+
+def project_owner(svc, project: str, _cache: Optional[dict] = None) -> str:
+    own = (_cache if _cache is not None else _explicit_projects(svc)).get(project or "")
+    return own or first_admin(svc)
+
+
+def client_owner(svc, client) -> str:
+    own = getattr(client, "owner", None) if not isinstance(client, dict) else client.get("owner")
+    return _live(svc, own) or first_admin(svc)
+
+
+def machine_owner(svc, m: dict, _cache: Optional[dict] = None) -> str:
+    return _live(svc, m.get("owner")) or project_owner(svc, str(m.get("project") or ""), _cache)
+
+
+def group_owner(svc, group: str, _cache: Optional[dict] = None) -> str:
+    """A secret group's owner: its project's, or "" for `shared` (admins only)."""
+    if group == SHARED_GROUP:
+        return ""
+    return project_owner(svc, group, _cache)
+
+
+def projects_of(svc, user: str) -> list:
+    """The project ids a user owns (by the rules above)."""
+    from .machines import _project_ids
+    cache = _explicit_projects(svc)
+    return [p for p in _project_ids(svc) if project_owner(svc, p, cache) == user]
+
+
+def view(svc) -> dict:
+    """Everything with an owner, for the Users page."""
+    from .machines import _project_ids
+    from foundry_automation import ROUTER_DOC
+    cache = _explicit_projects(svc)
+    first = first_admin(svc)
+    live = _users(svc)                    # read once for the whole page
+    pids = sorted({p for p in _project_ids(svc) if p and p != ROUTER_DOC} | set(cache))
+    projects = [{"id": p, "owner": cache.get(p) or first, "explicit": bool(cache.get(p))}
+                for p in pids]
+    clients = [{"name": c.name, "owner": _live(svc, getattr(c, "owner", ""), live) or first,
+                "explicit": bool(_live(svc, getattr(c, "owner", ""), live)),
+                "scopes": list(c.scopes or []),
+                "projects": list(getattr(c, "projects", None) or [])}
+               for c in (svc.config_store.config.clients or [])]
+    machines = []
+    try:
+        for m in svc.machines.list():
+            own = _live(svc, m.get("owner"), live)
+            machines.append({"name": m["name"], "kind": m.get("kind") or "", "project":
+                             m.get("project") or "",
+                             "owner": own or cache.get(str(m.get("project") or "")) or first,
+                             "explicit": bool(own)})
+    except Exception:                                            # noqa: BLE001 (no machines)
+        pass
+    groups = []
+    try:
+        names = set(svc.secret_store.groups())
+    except Exception:                                            # noqa: BLE001 (no store)
+        names = set()
+    for g in sorted(names | {SHARED_GROUP}):
+        groups.append({"group": g, "owner": "" if g == SHARED_GROUP else (cache.get(g) or first)})
+    return {"first_admin": first, "projects": projects, "clients": clients,
+            "machines": machines, "secret_groups": groups}
+
+
+# ------------------------------------------------------------------------------ writes
+
+def _check_user(svc, owner: str) -> str:
+    owner = str(owner or "").strip().lower()
+    if not owner:
+        return ""                    # back to the default (the first admin)
+    from . import users as U
+    if not U.store_svc(svc).get(owner):
+        raise OwnerError(f"no user {owner!r} (Access → Users)", "unknown_user")
+    return owner
+
+
+def set_owner(svc, kind: str, name: str, owner: str, actor: str = "") -> dict:
+    """Under the users' write lock, so a user cannot be deleted between the check that they
+    exist and the write that names them."""
+    from . import users as U
+    with U.store_svc(svc)._wlock:
+        return _set_owner(svc, kind, name, owner, actor)
+
+
+def _set_owner(svc, kind: str, name: str, owner: str, actor: str = "") -> dict:
+    if kind not in KINDS:
+        raise OwnerError("kind is project, client or machine", "bad_kind")
+    owner = _check_user(svc, owner)
+    name = str(name or "")
+    if kind == "project":
+        from .machines import _project_ids
+        _ensure(svc.db)
+        known = set(_project_ids(svc)) | set(_explicit_projects(svc))
+        if name not in known:
+            raise OwnerError(f"no project {name!r}", "not_found", 404)
+        if owner:
+            svc.db.execute("INSERT OR REPLACE INTO project_owners (project, owner, set_ts, "
+                           "set_by) VALUES (?,?,?,?)", (name, owner, time.time(), actor[:80]))
+        else:
+            svc.db.execute("DELETE FROM project_owners WHERE project=?", (name,))
+    elif kind == "client":
+        if not any(c.name == name for c in svc.config_store.config.clients or []):
+            raise OwnerError(f"no client {name!r}", "not_found", 404)
+
+        def mutate(raw):
+            for c in raw.get("clients") or []:
+                if c.get("name") == name:
+                    if owner:
+                        c["owner"] = owner
+                    else:
+                        c.pop("owner", None)
+        svc.config_store.save(mutate)
+    else:
+        if not svc.machines.get(name):
+            raise OwnerError(f"no machine {name!r}", "not_found", 404)
+        svc.db.execute("UPDATE machines SET owner=? WHERE name=?", (owner, name))
+    svc.db.log_event("info", "owners", f"{kind} {name}: owner {owner or '(the first admin)'}"
+                     f" set by {actor or '?'}")
+    return {"kind": kind, "name": name, "owner": owner or first_admin(svc),
+            "explicit": bool(owner)}
+
+
+def owned_by(svc, user: str) -> list:
+    """What was given to this user by name (not what falls to them as the first admin)."""
+    out = [f"project {p}" for p, o in _explicit_projects(svc).items() if o == user]
+    out += [f"key {c.name}" for c in svc.config_store.config.clients or []
+            if str(getattr(c, "owner", "") or "") == user]
+    try:
+        out += [f"machine {m['name']}" for m in svc.machines.list() if m.get("owner") == user]
+    except Exception:                                            # noqa: BLE001
+        pass
+    return out
+
+
+def forget(svc, user: str) -> list:
+    """A user made for the first time inherits nothing: owner entries that still name a
+    user of that name (a deleted user, a restored config version) are cleared first.
+    Called under the users' write lock. Returns what was cleared."""
+    _ensure(svc.db)
+    gone = [f"project {r['project']}" for r in
+            svc.db.query("SELECT project FROM project_owners WHERE owner=?", (user,))]
+    if gone:
+        svc.db.execute("DELETE FROM project_owners WHERE owner=?", (user,))
+    keys = [c.name for c in svc.config_store.config.clients or []
+            if str(getattr(c, "owner", "") or "") == user]
+    if keys:
+        def mutate(raw):
+            for c in raw.get("clients") or []:
+                if c.get("owner") == user:
+                    c.pop("owner", None)
+        svc.config_store.save(mutate)
+        gone += [f"key {k}" for k in keys]
+    try:
+        ms = [m["name"] for m in svc.machines.list() if m.get("owner") == user]
+    except Exception:                                            # noqa: BLE001
+        ms = []
+    if ms:
+        svc.db.execute("UPDATE machines SET owner='' WHERE owner=?", (user,))
+        gone += [f"machine {m}" for m in ms]
+    if gone:
+        svc.db.log_event("info", "owners", f"new user {user}: cleared the owner on "
+                         f"{', '.join(gone[:10])} left from an earlier user of that name")
+    return gone
+
+
+def owner_ok_for_user(svc, owner: str) -> str:
+    """For other modules: check an owner name ("" = the default) and return it."""
+    return _check_user(svc, owner)
+
+
+# ------------------------------------------------------------------------------ routes
+
+router = APIRouter()
+
+
+def _err(e: OwnerError) -> JSONResponse:
+    return JSONResponse({"error": {"message": str(e), "code": e.code}}, status_code=e.status)
+
+
+def _actor(request: Request) -> dict:
+    from .client_auth import current
+    c = current()
+    if c.get("client_id") not in (None, "anonymous") and "admin" not in (c.get("scopes") or []):
+        raise OwnerError("owners are set by an admin", "admin_required", 403)
+    return c
+
+
+@router.get("/admin/api/owners")
+async def owners_view(request: Request):
+    try:
+        _actor(request)
+    except OwnerError as e:
+        return _err(e)
+    from starlette.concurrency import run_in_threadpool
+    return await run_in_threadpool(view, request.app.state.services)
+
+
+@router.post("/admin/api/owners")
+async def owners_set(request: Request):
+    from starlette.concurrency import run_in_threadpool
+    try:
+        actor = _actor(request)
+        try:
+            b = await request.json()
+        except ValueError:
+            raise OwnerError("body must be JSON") from None
+        if not isinstance(b, dict):
+            raise OwnerError("body must be a JSON object")
+        extra = sorted(set(b) - {"kind", "name", "owner"})
+        if extra:
+            raise OwnerError(f"unknown field(s): {', '.join(extra)}", "unknown_field")
+        out = await run_in_threadpool(set_owner, request.app.state.services, str(b.get("kind") or ""),
+                                      str(b.get("name") or ""), str(b.get("owner") or ""),
+                                      str(actor.get("client_id") or ""))
+    except OwnerError as e:
+        return _err(e)
+    return out

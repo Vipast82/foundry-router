@@ -950,6 +950,8 @@ def create_app(config_path: Optional[Path] = None,
     # Access → Users, /ui/login and /auth/* (users.py; plan 10.1-10.2, v0.181.315)
     from .users import router as users_router
     app.include_router(users_router)
+    from .owners import router as owners_router                       # v0.181.316
+    app.include_router(owners_router)
     from .fleet import router as fleet_router
     app.include_router(fleet_router)
     from .provider_keys import router as provider_keys_router

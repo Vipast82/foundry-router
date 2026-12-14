@@ -390,3 +390,19 @@ def test_the_server_believes_no_forwarding_header_while_users_are_on():
     assert src.count("proxy_headers=proxy") == 4
     from foundry_router.admin_origin import protected
     assert protected("/auth/login")
+
+
+def test_the_api_map_is_for_admins_while_users_are_on(env):
+    """v0.181.316: /openapi.json lists every admin route. Open while users are off (as
+    before); with users on it needs an admin key or an admin's session."""
+    c = env["c"]
+    assert c.get("/openapi.json").status_code == 200
+    _admin(env)
+    env["app"].state.tls = True
+    _on(env)
+    anon = TestClient(env["peer"], base_url="https://testserver")
+    assert anon.get("/openapi.json").status_code == 401
+    assert anon.get("/openapi.json", headers={"Authorization": "Bearer " + CHAT}).status_code == 403
+    assert anon.get("/openapi.json", headers=H).status_code == 200
+    assert _login(anon).status_code == 200
+    assert anon.get("/openapi.json").status_code == 200

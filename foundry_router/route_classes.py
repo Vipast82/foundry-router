@@ -1,0 +1,97 @@
+"""Every router route, classified (Roblox game factory plan 10.4, phase 4 item 4.3, v0.181.316).
+
+A route is one of:
+
+- `admin`: needs an admin-scoped key or an admin user's session (client_auth.scope_for gives
+  "admin": everything under /admin). The data filters (4.4) let a non-admin user reach some of
+  these for their own projects; until then they are admin only.
+- `key:<scope>`: needs a client key with that scope (inference, media, orchestration,
+  telemetry, secrets), as client_auth.scope_for says.
+- `own`: the route checks its own credential (listed here with what it checks).
+- `open`: nothing to protect: liveness probes and the static page shells (no data; their
+  data comes from /admin/api or /control/api).
+
+tests/test_route_classes_v316.py lists every route of the app and fails on one that is not
+classified, so a new endpoint can never ship open by accident.
+"""
+
+from __future__ import annotations
+
+from typing import Optional
+
+# open: no credential and no data
+OPEN = {
+    "/": "liveness probe",
+    "/health": "liveness probe",
+    "/api/version": "the version (Ollama clients ask before anything else)",
+    "/openapi.json": "the API description (no data; admin only while users are on)",
+    "/.well-known/agent-card.json": "the A2A agent card (no data)",
+    "/.well-known/agent.json": "the A2A agent card, old name (no data)",
+    "/ui": "the page shell (data from /admin/api)",
+    "/ui/automation": "the page shell (data from /admin/api)",
+    "/ui/control": "the control center shell (data from /control/api)",
+    "/ui/setup": "the page shell (data from /admin/api)",
+    "/ui/login": "the sign-in page",
+    "/ui/kit.css": "a static file", "/ui/kit.js": "a static file", "/ui/forge.css": "a static file",
+}
+
+# own: the route checks its own credential. EXACT route paths, so a new route next to one
+# of them is not classified until somebody looks at it.
+OWN = {
+    "/auth/login": "the password or an admin key, the try limits (users.py)",
+    "/auth/logout": "the session and its CSRF token (users.py)",
+    "/auth/session": "the session cookie (users.py)",
+    "/control/api/login": "an operator key (control_api.login)",
+    "/hooks/media-gen": "the HMAC signature with the secret set on the Media page",
+    "/media/a/{token}": "the signed, expiring link token in the path (tool_media.py)",
+    "/media/a/{token}/view": "the signed, expiring link token in the path (tool_media.py)",
+    "/v1/foundry/enroll": "the one-time enrollment code (machines.py)",
+}
+# own by prefix: only where a test checks every route under it
+OWN_PREFIX = {
+    "/control/api/": "the control center's own session (an operator key's sign-in, or an "
+                     "admin user's session) and its CSRF token: control_api._op, and "
+                     "_op(request, mutate=True) on every write (tests/test_route_classes_v316)",
+}
+# Foundry-MCP (facade/mcp_aggregator.py) is mounted at its configured base path when it is on;
+# it checks its own token (mcp_aggregator.token)
+MCP_WHY = "Foundry-MCP's own token (mcp_aggregator.token)"
+
+
+def classify(path: str, mcp_base: str = "/mcp") -> Optional[str]:
+    """The class of a route path (a template like /admin/api/x/{id} is fine), or None when
+    it is not classified (the test fails on that). `mcp_base`: Foundry-MCP's base path."""
+    from .client_auth import scope_for
+    probe = path.replace("{", "x").replace("}", "x")
+    need = scope_for(probe)
+    if need == "admin":
+        return "admin"
+    if need:
+        return "key:" + need
+    if path in OPEN:
+        return "open"
+    if path in OWN:
+        return "own"
+    if any(path.startswith(p) for p in OWN_PREFIX):
+        return "own"
+    base = (mcp_base or "/mcp").rstrip("/") or "/mcp"
+    if path == base or path.startswith(base + "/"):
+        return "own"
+    return None
+
+
+def table(app) -> list:
+    from starlette.routing import WebSocketRoute
+    """[(path, methods, class)] for every route of the app. A websocket route is never
+    classified: the client-auth middleware does not look at websockets."""
+    try:
+        base = app.state.services.config_store.config.mcp_aggregator.base_path
+    except Exception:                                            # noqa: BLE001
+        base = "/mcp"
+    out = []
+    for r in app.routes:
+        path = getattr(r, "path", None) or getattr(r, "path_format", "") or ""
+        methods = sorted(getattr(r, "methods", None) or ["*"])
+        ws = isinstance(r, WebSocketRoute)
+        out.append((path, methods, None if ws else classify(path, base)))
+    return out

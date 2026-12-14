@@ -151,7 +151,7 @@ class Users:
             self.db.execute(s)
         self._tries: dict[str, list] = {}           # key -> [fails in a row, last fail ts]
         self._tlock = threading.Lock()
-        self._wlock = threading.Lock()              # the last-admin check and its write
+        self._wlock = threading.RLock()             # the last-admin check and its write
         self._pinned: Optional[list] = None
         self.get_cfg = None                         # () -> AppConfig (store() sets it)
 
@@ -468,7 +468,10 @@ class Users:
 
 def store(request_or_app) -> Users:
     app = getattr(request_or_app, "app", request_or_app)
-    svc = app.state.services
+    return store_svc(app.state.services)
+
+
+def store_svc(svc) -> Users:
     u = getattr(svc, "users", None)
     if u is None:
         u = svc.users = Users(svc.db)
@@ -743,7 +746,18 @@ async def users_save(request: Request):
         extra = sorted(set(b) - allowed)
         if extra:
             raise UserError(f"unknown field(s): {', '.join(extra)}", "unknown_field")
-        out = await run_sync(store(request).save, b, bool(_ua(request).enabled))
+        svc = request.app.state.services
+        users = store(request)
+
+        def _save():
+            from .owners import forget
+            with users._wlock:     # v0.181.316: a new user inherits no stale owner entry
+                name = str(b.get("name") or "").strip().lower()
+                new = users.db.query_one("SELECT 1 FROM users WHERE name=?", (name,)) is None
+                if new and NAME_RE.match(name):
+                    forget(svc, name)      # before the user exists, so a failure leaves nothing
+                return users.save(b, bool(_ua(request).enabled))
+        out = await run_sync(_save)
     except UserError as e:
         return _err(e)
     request.app.state.services.db.log_event(
@@ -755,9 +769,22 @@ async def users_save(request: Request):
 
 @router.post("/admin/api/users/{name}/delete")
 async def users_delete(request: Request, name: str):
+    from starlette.concurrency import run_in_threadpool as run_sync
     try:
         actor = _admin(request)
-        store(request).delete(name, bool(_ua(request).enabled))
+        from .owners import owned_by
+        users = store(request)
+        users_on = bool(_ua(request).enabled)
+
+        def _delete():             # in a thread: the lock is never held on the event loop
+            with users._wlock:     # v0.181.316: no owner can be set between check and delete
+                held = owned_by(request.app.state.services, name)
+                if held:           # nothing may point at a user who is gone
+                    raise UserError(f"{name} still owns {', '.join(held[:5])}"
+                                    f"{' and more' if len(held) > 5 else ''}: give them to "
+                                    "someone else first (Owners, below)", "still_owns", 409)
+                users.delete(name, users_on)
+        await run_sync(_delete)
     except UserError as e:
         return _err(e)
     request.app.state.services.db.log_event(

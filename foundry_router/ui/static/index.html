@@ -5573,6 +5573,7 @@ async function tabClients() {
       <div class="row"><label>scopes</label>${d.scopes.map(s => `<label style="min-width:0"><input type="checkbox" class="ed-scope" value="${s}" ${c.scopes.includes(s) ? "checked" : ""}> ${s}</label>`).join(" ")}</div>
       <div class="row"><label>only personas</label><input id="ed-personas" data-multi="csv" data-options="personas" data-free="0" value="${esc(c.personas.join(", "))}" placeholder="all personas (pick to restrict)"></div>
       <div class="row"><label>note</label><input id="ed-note" value="${esc(c.note || "")}" style="min-width:300px"></div>
+      <div class="row"><label title="The user who owns this key (Access → Users). Empty = the first admin.">owner</label><input id="ed-owner" value="${esc(c.owner || "")}" placeholder="the first admin" style="width:160px" autocomplete="off"></div>
       <div class="row"><label title="Only these coordinator projects (control center, telemetry, operator actions; for the secrets scope: the games whose secrets it reads besides shared). Comma-separated; empty = every project (secrets: shared only).">only projects</label><input id="ed-projects" value="${esc((c.projects || []).join(", "))}" placeholder="all projects" style="min-width:240px"></div>
       <div class="row"><label title="secrets scope: only these secret names (comma-separated; empty = every secret of its groups)">only secret names</label><input id="ed-snames" value="${esc((c.secret_names || []).join(", "))}" placeholder="all of its groups" style="min-width:240px">
         <label title="secrets scope: only these Studio slots (comma-separated; empty = any slot of its projects)">only slots</label><input id="ed-slots" value="${esc((c.slots || []).join(", "))}" placeholder="any slot"></div>
@@ -5590,7 +5591,7 @@ async function tabClients() {
       projects: list($("#ed-projects", body).value), secret_names: list($("#ed-snames", body).value), slots: list($("#ed-slots", body).value),
       enabled: $("#ed-enabled", body).checked, route_footer: $("#ed-footer", body).checked,
       media_players: ({"": null, on: true, off: false})[$("#ed-players", body).value],
-      queue_class: $("#ed-qclass", body).value || null,
+      queue_class: $("#ed-qclass", body).value || null, owner: $("#ed-owner", body).value.trim(),
       mcp_with_client_tools: _mcpPolicyRead("ed-mcp", body)}}).then(r => { closeModal(); toast((r.warnings || []).join(" ") || "Saved", !!(r.warnings || []).length); render(); }).catch(e => toast(e.message, true));
   });
   const rc = $("#rej-clear");
@@ -6546,6 +6547,7 @@ async function tabLimits() {
 // HTTPS listener (or "allow sign-in over HTTP").
 async function tabUsers() {
   const d = await api("users");
+  const ow = await api("owners").catch(() => null);   // v0.181.316: owners (owners.py)
   const st = d.settings || {};
   const tsText = t => t ? new Date(t * 1000).toLocaleString() : "";
   const yes = (v, a, b) => `<span class="pill ${v ? "ok" : ""}">${esc(v ? a : b)}</span>`;
@@ -6588,6 +6590,7 @@ async function tabUsers() {
         <label for="nu-role">role</label><select id="nu-role">${(d.roles || []).map(r => `<option>${esc(r)}</option>`).join("")}</select>
         <label for="nu-pw">password</label><input id="nu-pw" type="password" autocomplete="new-password" placeholder="at least ${esc(d.min_password)} characters" style="width:190px">
         <button class="act primary" id="nu-add">Add user</button></div></div>
+    ${ow ? _ownersCard(ow, d.users || []) : ""}
     <div class="card"><h3>Sessions</h3>
       <div class="tscroll"><table><tr><th>user</th><th>role</th><th>by</th><th>address</th><th>last seen</th><th>expires</th><th></th></tr>
         ${sess || '<tr><td colspan="7" class="hint">Nobody is signed in.</td></tr>'}</table></div></div>`;
@@ -6605,6 +6608,10 @@ async function tabUsers() {
   document.querySelectorAll("[data-pin-del]").forEach(b => b.onclick = async () => {
     if (!confirm(`Stop keeping ${b.dataset.pinDel} allowed? If that is your own address and it is outside the list, the next page load is refused.`)) return;
     try { await api("users/pins/remove", {method: "POST", body: {addr: b.dataset.pinDel}}); toast("Removed"); tabUsers(); } catch (e) { toast(e.message, true); }
+  });
+  document.querySelectorAll("[data-own-kind]").forEach(sel => sel.onchange = async () => {
+    try { await api("owners", {method: "POST", body: {kind: sel.dataset.ownKind, name: sel.dataset.ownName, owner: sel.value}}); toast("Owner saved"); tabUsers(); }
+    catch (e) { toast(e.message, true); tabUsers(); }
   });
   if ($("#ua-signout")) $("#ua-signout").onclick = async () => {
     try { await fetch("/auth/logout", {method: "POST", headers: _authHeaders()}); } catch (e) {}
@@ -6625,6 +6632,25 @@ async function tabUsers() {
     if (body.enabled && !st.enabled && !confirm(`Turn users on? Every page then asks you to sign in. Admin users who can sign in: ${admins || "none"}. Check that you know each of them. Keep this browser tab open until you have signed in once in another tab.`)) return;
     try { await api("config/users_auth", {method: "POST", body}); toast("Saved"); tabUsers(); } catch (e) { toast(e.message, true); }
   };
+}
+// v0.181.316 (owners.py): who owns each project, key and machine. Empty = the first admin, so
+// everything that was here before users is the first admin's until given to someone else.
+function _ownersCard(ow, users) {
+  const first = ow.first_admin || "";
+  const sel = (kind, name, cur, explicit) => `<select data-own-kind="${esc(kind)}" data-own-name="${esc(name)}">
+    <option value=""${explicit ? "" : " selected"}>${esc(first ? `${first} (first admin)` : "the first admin")}</option>
+    ${users.map(u => `<option value="${esc(u.name)}"${explicit && u.name === cur ? " selected" : ""}>${esc(u.name)}${u.role === "admin" ? " (admin)" : ""}</option>`).join("")}</select>`;
+  const tbl = (head, rows, empty) => `<div class="tscroll"><table><tr>${head.map(h => `<th>${esc(h)}</th>`).join("")}</tr>${rows || `<tr><td colspan="${head.length}" class="hint">${esc(empty)}</td></tr>`}</table></div>`;
+  const pr = (ow.projects || []).map(p => `<tr><td><b>${esc(p.id)}</b></td><td>${sel("project", p.id, p.owner, p.explicit)}</td></tr>`).join("");
+  const cl = (ow.clients || []).map(c => `<tr><td>${esc(c.name)}</td><td class="hint">${esc((c.scopes || []).join(", "))}</td><td>${sel("client", c.name, c.owner, c.explicit)}</td></tr>`).join("");
+  const mc = (ow.machines || []).map(m => `<tr><td>${esc(m.name)}</td><td>${esc(m.kind)}</td><td>${esc(m.project || "")}</td><td>${sel("machine", m.name, m.owner, m.explicit)}</td></tr>`).join("");
+  const sg = (ow.secret_groups || []).map(g => `<tr><td>${esc(g.group)}</td><td>${g.owner ? esc(g.owner) : '<span class="hint">admins only</span>'}</td></tr>`).join("");
+  return `<div class="card"><h3>Owners</h3>
+    <p class="hint">Who owns each project, key, machine and slot. Nothing given to anyone belongs to the first admin${first ? ` (<b>${esc(first)}</b>)` : " (make your own admin user first)"}. A machine follows its project unless it is given its own owner; a secret group belongs to its project's owner, and <code>shared</code> to admins only. Owners decide what each user will see once the data filters come (a later release); they change nothing that runs today.</p>
+    <h4>Projects</h4>${tbl(["project", "owner"], pr, "No projects yet.")}
+    <h4>Keys</h4>${tbl(["key", "scopes", "owner"], cl, "No keys.")}
+    <h4>Machines and slots</h4>${tbl(["machine", "kind", "project", "owner"], mc, "No machines.")}
+    <h4>Secret groups</h4>${tbl(["group", "owner"], sg, "No secret groups.")}</div>`;
 }
 async function tabAgentAssignments() {
   const d = await api("agent-assignments");

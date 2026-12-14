@@ -181,7 +181,9 @@ class Machines:
         # ('add' = extend the keys to the project, '' / 'rotate' = fresh keys)
         for col in ("os TEXT NOT NULL DEFAULT 'linux'", "ssh_user TEXT NOT NULL DEFAULT ''",
                     "projects TEXT NOT NULL DEFAULT '[]'",
-                    "enroll_mode TEXT NOT NULL DEFAULT ''"):
+                    "enroll_mode TEXT NOT NULL DEFAULT ''",
+                    # v0.181.316: the machine's owner (owners.py); empty = its project's
+                    "owner TEXT NOT NULL DEFAULT ''"):
             try:
                 db.execute("ALTER TABLE machines ADD COLUMN " + col)
             except Exception:                                    # noqa: BLE001 (already there)

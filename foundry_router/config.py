@@ -849,6 +849,8 @@ class ClientConfig(BaseModel):
     mcp_with_client_tools: Optional[Union[str, list]] = None
     note: str = ""                     # free text: what/where this client is
     created: Optional[str] = None      # ISO time the key was made / last rotated
+    # v0.181.316: the user who owns this key (owners.py); empty = the first admin
+    owner: str = ""
 
 
 class SecretsConfig(BaseModel):
