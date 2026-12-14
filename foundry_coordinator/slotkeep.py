@@ -86,8 +86,8 @@ def _remote(slot: dict) -> bool:
 
 
 def bare_path(slot: dict) -> str:
-    """The path of the slot's bare game copy on its host, from au_push_url ('' = none)."""
-    m = re.match(r"ssh://[^/]+(/.+)$", str(slot.get("au_push_url") or ""))
+    """The path of the slot's bare game copy on its host, from game_push_url ('' = none)."""
+    m = re.match(r"ssh://[^/]+(/.+)$", SL.game_push_url(slot))
     return m.group(1) if m else ""
 
 
@@ -236,7 +236,7 @@ def _older(a: str, b: str) -> bool:
 def keep_fresh(slot: dict, workspace: str, branch: str) -> dict:
     """Push the main branch's commit to the slot's bare copy as slot/_keep.
     {"ok", "head", "seconds", "detail"}."""
-    url = str(slot.get("au_push_url") or "")
+    url = SL.game_push_url(slot)
     if not _remote(slot) or not url:
         return {"ok": True, "head": "", "seconds": 0, "detail": "local slot: nothing to push"}
     t0 = time.time()
@@ -336,7 +336,7 @@ def tick(c, P, start=None) -> list:
             jobs: dict = {}
             hours = _hours(P)
             free = idle(c, P, sid) if _remote(slot) else False
-            if hours > 0 and _remote(slot) and slot.get("au_push_url") and free:
+            if hours > 0 and _remote(slot) and SL.game_push_url(slot) and free:
                 last = float(c.store.meta(f"slot_fresh:{P.id}:{sid}") or 0)
                 if now - last >= hours * 3600:
                     jobs = {"push": True, "workspace": P.profile.workspace,

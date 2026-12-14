@@ -27,12 +27,12 @@ A slot on ANOTHER machine (a Proxmox LXC running Docker, contrib/studio-slot/pro
 
     host = "studio@192.168.0.50"                # ssh target that runs `docker` ("" = this PC)
     ssh = ["ssh", "-o", "BatchMode=yes"]        # the ssh command (key auth, no prompts)
-    au_push_url = "ssh://studio@192.168.0.50/srv/studio-slot/AnimalUprising.git"
+    game_push_url = "ssh://studio@192.168.0.50/srv/studio-slot/AnimalUprising.git"   # (old name: au_push_url)
     foundry_push_url = "ssh://studio@192.168.0.50/srv/studio-slot/foundry.git"
     foundry_host_dir = "/srv/studio-slot/foundry"   # mounted read-only at `foundry` in the slot
 
 Every container command then runs as `ssh <host> docker exec ...` (the Kilo Studio MCP servers
-too: stdio over ssh). Before a gate run the track's commit is pushed to the host's bare AU
+too: stdio over ssh). Before a gate run the track's commit is pushed to the host's bare game
 mirror (`refs/heads/slot/<task>`; the slot's `origin`, so `slot-checkout` fetches it) and the
 deployed Foundry's HEAD to the host's Foundry mirror, which `foundry_host_dir` then checks out.
 No Windows path is mounted into a remote slot.
@@ -72,7 +72,7 @@ DEFAULTS = {"container": "", "repo": "/home/studio/work/AnimalUprising", "foundr
             "official_mcp": "/usr/local/bin/studio-mcp-official",
             "community_mcp": "/usr/local/bin/robloxstudio-mcp", "enabled": True,
             "checkout_timeout_s": 600, "host": "", "ssh": SSH_DEFAULT,
-            "au_push_url": "", "foundry_push_url": "", "foundry_host_dir": "",
+            "game_push_url": "", "au_push_url": "", "foundry_push_url": "", "foundry_host_dir": "",
             # Distributed Foundry phase b (lane_tunnel.py): off = Studio only, as before
             "lanes": False, "lanes_root": "", "lanes_secrets": "",
             "agent_port": 47811, "kilo_port": 4096, "opencode_port": 4097,
@@ -93,34 +93,61 @@ def game_repo_name(project: str) -> str:
     """The game's folder name on a slot (the host's <name>.git mirror and the container's
     ~/work/<name> checkout): AnimalUprising for that project and when none is given (every
     slot so far), else the project id. setup-host.sh, slot.ps1, entrypoint.sh and
-    foundry_router/machines.py use the same rule. The router writes a slot's au_push_url (and,
-    for another game, its repo) from it when the slot is added on Access → Machines; the
-    defaults below are AnimalUprising's for a slot configured by hand."""
+    foundry_router/machines.py use the same rule. The router writes a slot's game_push_url (and,
+    for another game, its repo) from it when the slot is added on Access → Machines; a slot
+    configured by hand gets the project's name (v0.181.306; before, always AnimalUprising's)."""
     p = str(project or "").strip()
     return "AnimalUprising" if p.lower() in ("", "animaluprising") else p
+
+
+def game_folder(project: str, url: str = "") -> str:
+    """The game's folder on a slot as the slot host names it (setup-host.sh): the push URL's
+    <name>.git when it ends so and the name is plain (letters, digits, _ . -), else
+    game_repo_name(project). A hand-set mirror URL then names the same /work/<name> and
+    checkout on both sides."""
+    base = str(url or "").rstrip("/").rsplit("/", 1)[-1]
+    base = base.rsplit(":", 1)[-1] if "/" not in str(url or "") else base
+    if base.endswith(".git"):
+        name = base[:-4]
+        if name and re.fullmatch(r"[A-Za-z0-9_.-]+", name):
+            return name
+    return game_repo_name(project)
+
+
+def game_push_url(slot: dict) -> str:
+    """The host's bare game mirror a remote slot's track commit is pushed to: game_push_url,
+    else the old key au_push_url (v0.181.306), else "" (a local slot)."""
+    return str(slot.get("game_push_url") or slot.get("au_push_url") or "")
 
 
 def configured(profile) -> dict:
     """{slot_id: settings} from the profile's [slots] table (enabled ones only)."""
     raw = (getattr(profile, "raw", None) or {}).get("slots") or {}
+    # v0.181.306: the game's folder name (AnimalUprising for AU, as every slot so far)
+    name = game_repo_name(str(getattr(profile, "id", "") or ""))
     out = {}
     for sid, cfg in raw.items() if isinstance(raw, dict) else []:
         if not isinstance(cfg, dict):
             continue
         s = {**DEFAULTS, **cfg}
+        if not cfg.get("repo"):
+            s["repo"] = f"/home/studio/work/{game_folder(name, game_push_url(s))}"
         if s.get("enabled") is False or (not s.get("container") and s.get("os") != "windows"):
             continue                # a Windows slot (b-5) has no container: Studio runs natively
         host = str(s.get("host") or "").strip()
+        url = game_push_url(s)
         if host and s.get("os") == "windows":
             # b-5: install/slot.ps1's layout; scp-style URLs (the slot's ssh shell is Git for
             # Windows' bash, which takes C:/ paths; an ssh:// URL would make them /C:/...)
-            s["au_push_url"] = s.get("au_push_url") or f"{host}:{WINDOWS_HOST_ROOT}/AnimalUprising.git"
+            url = url or f"{host}:{WINDOWS_HOST_ROOT}/{name}.git"
             s["foundry_push_url"] = s.get("foundry_push_url") or f"{host}:{WINDOWS_HOST_ROOT}/foundry.git"
             s["foundry_host_dir"] = s.get("foundry_host_dir") or f"{WINDOWS_HOST_ROOT}/foundry"
         elif host:                  # remote: setup-host.sh's mirrors unless set explicitly
-            s["au_push_url"] = s.get("au_push_url") or f"ssh://{host}{HOST_ROOT}/AnimalUprising.git"
+            url = url or f"ssh://{host}{HOST_ROOT}/{name}.git"
             s["foundry_push_url"] = s.get("foundry_push_url") or f"ssh://{host}{HOST_ROOT}/foundry.git"
             s["foundry_host_dir"] = s.get("foundry_host_dir") or f"{HOST_ROOT}/foundry"
+        if url:                     # both names, for readers of either
+            s["game_push_url"] = s["au_push_url"] = url
         out[str(sid)] = s
     return out
 
@@ -230,7 +257,9 @@ def wrap_pipeline(slot: dict, pipeline_args: list, worktree: str, task: str, hea
     remote = []
     if str(slot.get("host") or "").strip():
         remote = ["--host", str(slot["host"]), "--ssh", shlex.join(ssh_cmd(slot)),
-                  "--au-push-url", slot.get("au_push_url") or "",
+                  # the old flag name: every release's `slots run` takes it (a rollback
+                  # leaves a newer coordinator running against older code on disk)
+                  "--au-push-url", game_push_url(slot),
                   "--foundry-push-url", slot.get("foundry_push_url") or "",
                   "--foundry-host-dir", slot.get("foundry_host_dir") or ""]
     return [sys.executable, "-m", "foundry_coordinator.slots", "run",
@@ -243,7 +272,7 @@ def wrap_pipeline(slot: dict, pipeline_args: list, worktree: str, task: str, hea
         + ["--"] + list(pipeline_args)
 
 
-def lune_cache_export(path: str, seed_from: str = "") -> str:
+def lune_cache_export(path: str, seed_from: str = "", game: bool = False) -> str:
     """Shell text that exports AU_LUNE_CACHE_DIR=`path` on the slot ("" for no path). The first time
     (folder absent) it creates it and copies `seed_from` (the checkout's spec cache) in without
     overwriting, so a new lane starts warm. A failed mkdir leaves the variable unset (the checkout's
@@ -254,7 +283,8 @@ def lune_cache_export(path: str, seed_from: str = "") -> str:
     seed = (f"{{ cp -rn {shlex.quote(seed_from)}/. {q}/ 2>/dev/null || true; }}; "
             if seed_from else "true; ")
     return (f"if [ ! -d {q} ]; then mkdir -p {q} 2>/dev/null && {seed}fi; "
-            f"if [ -d {q} ]; then export AU_LUNE_CACHE_DIR={q}; fi; ")
+            f"if [ -d {q} ]; then export AU_LUNE_CACHE_DIR={q}"
+            + (f" GAME_LUNE_CACHE_DIR={q}" if game else "") + "; fi; ")
 
 
 def slot_pipeline_args(args: list, slot_repo: str) -> list:
@@ -287,14 +317,14 @@ def _git(cwd: str, *args, timeout: float = 300, env: Optional[dict] = None
 
 
 def push_sources(slot: dict, worktree: str, task: str, head: str) -> tuple:
-    """A remote slot's sources, before its gate run: the track's commit -> the host's bare AU
+    """A remote slot's sources, before its gate run: the track's commit -> the host's bare game
     mirror as `slot/<task>` (the slot's origin), and the deployed Foundry's HEAD -> the host's
     Foundry mirror, which `foundry_host_dir` (mounted at `foundry` in the slot) then checks out.
     Returns (ok, detail); a local slot (no host) has nothing to push."""
     if not str(slot.get("host") or "").strip():
         return True, "local slot"
     done = []
-    url = slot.get("au_push_url") or ""
+    url = game_push_url(slot)
     if url:
         if not _TASK_RE.fullmatch(task or ""):
             return False, f"bad task id {task!r}"
@@ -307,13 +337,13 @@ def push_sources(slot: dict, worktree: str, task: str, head: str) -> tuple:
         except subprocess.TimeoutExpired:
             # 2026-11-20 FIN-4a: the timeout was not caught, the wrapper died with a
             # traceback and nothing could tell a slow push from a broken gate
-            return False, (f"AU push: timed out after {int(SLOT_PUSH_TIMEOUT_S)} s (the slot's "
+            return False, (f"game push: timed out after {int(SLOT_PUSH_TIMEOUT_S)} s (the slot's "
                            f"copy is far behind)")
         except OSError as e:
-            return False, f"AU push: {type(e).__name__}: {e}"[:300]
+            return False, f"game push: {type(e).__name__}: {e}"[:300]
         if r.returncode != 0:
-            return False, "AU push: " + (r.stdout or b"").decode("utf-8", "replace")[-300:]
-        done.append(f"AU {head[:12]} -> slot/{task}")
+            return False, "game push: " + (r.stdout or b"").decode("utf-8", "replace")[-300:]
+        done.append(f"game {head[:12]} -> slot/{task}")
     if slot.get("foundry_push_url") and slot.get("foundry_host_dir"):
         ok, detail = push_foundry(slot)
         if not ok:
@@ -720,7 +750,7 @@ def run(a) -> int:
     """`python -m foundry_coordinator.slots run ...`: checkout -> pipeline in the slot -> copy back.
     Exit code = the pipeline's (or 3 when the slot could not be moved to the commit)."""
     slot = {"container": a.container, "host": a.host or "", "ssh": shlex.split(a.ssh) if a.ssh else None,
-            "au_push_url": a.au_push_url or "", "foundry_push_url": a.foundry_push_url or "",
+            "game_push_url": a.game_push_url or "", "foundry_push_url": a.foundry_push_url or "",
             "foundry_host_dir": a.foundry_host_dir or ""}
     # v0.181.300: the slot host sees the gate (its image switch waits for it to end)
     mark = GateMark(slot, a.task).start()
@@ -756,8 +786,10 @@ def _run_gate(a, slot: dict) -> int:
            f"FOUNDRY_GATE_RUN_ID={shlex.quote(os.environ.get('FOUNDRY_GATE_RUN_ID', ''))}; ")
     if a.path_prefix:
         env += f"export PATH={shlex.quote(a.path_prefix)}:$PATH; "
+    # GAME_LUNE_CACHE_DIR only for a game that is not AU (AU's command stays as it was)
     env += lune_cache_export(getattr(a, "lune_cache_dir", "") or "",
-                             repo.rstrip("/") + "/tmp/lune/spec_cache")
+                             repo.rstrip("/") + "/tmp/lune/spec_cache",
+                             game=not repo.rstrip("/").endswith("/AnimalUprising"))
     script = (env + f"cd {shlex.quote(repo)} && python3 -m foundry_coordinator.studio_calls "
               + " ".join(shlex.quote(x) for x in args))
     print("SLOT run: " + script[:400], flush=True)
@@ -905,7 +937,8 @@ def main(argv=None) -> int:
     r.add_argument("--checkout-timeout", type=float, default=600)
     r.add_argument("--host", default="")
     r.add_argument("--ssh", default="")
-    r.add_argument("--au-push-url", default="")
+    # v0.181.306: --au-push-url is the old name (a running coordinator of an older release)
+    r.add_argument("--game-push-url", "--au-push-url", dest="game_push_url", default="")
     r.add_argument("--foundry-push-url", default="")
     r.add_argument("--foundry-host-dir", default="")
     r.add_argument("--lune-cache-dir", default="")

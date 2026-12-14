@@ -484,7 +484,8 @@ GAME="$(game_name "$PROJECT")"
 # B18: the router names the game mirror in the slot's settings (au_push_url, written when the slot
 # was added on Access → Machines, foundry_router/machines.py derived_slot); the project rule above
 # is for settings made before that
-PUSH_NAME="$(py get settings.au_push_url)"; PUSH_NAME="${PUSH_NAME##*/}"
+PUSH_NAME="$(py get settings.game_push_url)"; [ -n "$PUSH_NAME" ] || PUSH_NAME="$(py get settings.au_push_url)"
+PUSH_NAME="${PUSH_NAME##*/}"
 case "$PUSH_NAME" in *.git) PUSH_NAME="${PUSH_NAME%.git}"
     case "$PUSH_NAME" in ''|*[!A-Za-z0-9_.-]*) ;; *) GAME="$PUSH_NAME" ;; esac ;; esac
 # this slot's folder: /srv/studio-slot, or /srv/studio-slot/<slot> when the router gave it its

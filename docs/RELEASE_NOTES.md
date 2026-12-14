@@ -1,3 +1,35 @@
+## v0.181.306 - The Roblox kit, part 3: Studio slots for any game
+
+Phase 1 of the Roblox game factory plan, item 1.9. A slot can now serve a kit game, not only
+AnimalUprising. AU's slots work as before: every AU name stays the default.
+
+The coordinator
+- A slot's game mirror has a new key, game_push_url (Project settings → slots). au_push_url stays
+  as its old name, and either works; game_push_url wins when both are set. The router still
+  writes au_push_url, so AU's slot settings do not change.
+- A slot's default checkout and mirror follow the game's folder name: /home/studio/work/<Game>
+  and ssh://<host>/srv/studio-slot/<Game>.git (AnimalUprising for AU, as before). The folder
+  name comes from the mirror URL's <name>.git when the slot has one, as the slot host names it
+  (setup-host.sh), else from the project id.
+- The Blender slot runs, the build replay and the slot keep-fresh job use the game's mirror and
+  the game's checkout (/work/<Game>), not AU's.
+- The slot pipeline and the Blender command take --game-push-url and the old --au-push-url. The
+  coordinator still sends --au-push-url, which every release takes, so a rollback that leaves a
+  newer coordinator running against older code keeps working. The pipeline's messages say
+  "game push".
+- The Lune cache export adds GAME_LUNE_CACHE_DIR for a game that is not AU; AU's slot command is
+  unchanged.
+
+The slot image (contrib/studio-slot)
+- The container gets SLOT_PROJECT, GAME_LOCK_DIR, GAME_SOURCE and GAME_CHECKOUT. The entrypoint,
+  slot-checkout.sh and rojo-seed.sh read the GAME_* names first, then the AU_* names.
+- setup-host.sh reads the slot's game_push_url, then au_push_url. install/slot.ps1 sets
+  SLOT_PROJECT.
+- The image files changed, so Fleet's slot image release moves to 0.181.306: Fleet asks for a
+  slot image rebuild on each slot (an owner step, after a deploy).
+
+Gate: tests/ without coordinator 4983 passed, 1 skipped; tests/coordinator 1255 + 1437 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
 ## v0.181.305 - The Roblox kit, part 2: the starter template, the kit skills, new-game and the Git hosting card
 
 Phase 1 of the Roblox game factory plan, items 1.4-1.8. AnimalUprising does not change: it does

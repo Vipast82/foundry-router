@@ -139,7 +139,8 @@ def run(profile, state_dir: str, pid: str, tid: str, run_id: str, new_id: str, p
     ws = str(getattr(profile, "workspace", "") or "")
     t0 = time.time()
     marks: dict = {}
-    url = slot.get("au_push_url") or f"ssh://{slot['host']}{slots.HOST_ROOT}/AnimalUprising.git"
+    game = slots.game_folder(str(getattr(profile, "id", "") or ""), slots.game_push_url(slot))
+    url = slots.game_push_url(slot) or f"ssh://{slot['host']}{slots.HOST_ROOT}/{game}.git"
     r = subprocess.run(["git", "-C", ws, "push", "-q", "--force", url,
                         f"{commit}:refs/heads/{BRANCH}"], capture_output=True, timeout=600,
                        env=slots.git_ssh_env(slot))
@@ -159,7 +160,8 @@ def run(profile, state_dir: str, pid: str, tid: str, run_id: str, new_id: str, p
     marks["library"] = time.time()
     script = SB.remote_script(BRANCH.split("/", 1)[1], wait, 0, args, library=bool(library),
                               job=1, jobs=int(slot.get("jobs") or 1),
-                              max_seconds=int(bl.get("max_job_seconds", SB.MAX_JOB_SECONDS) or 0))
+                              max_seconds=int(bl.get("max_job_seconds", SB.MAX_JOB_SECONDS) or 0),
+                              source=f"/work/{game}")
     proc = subprocess.Popen(slots.exec_argv(slot, ["bash", "-c", script], interactive=True),
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, creationflags=SB._NO_WINDOW)

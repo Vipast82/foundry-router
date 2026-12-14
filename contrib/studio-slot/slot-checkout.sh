@@ -12,10 +12,10 @@ set -euo pipefail
 ref="${1:?usage: slot-checkout <ref>}"
 # the game's folder name: AnimalUprising for that project and when none is set (every slot so
 # far), else the slot's project id (foundry_coordinator/slots.py game_repo_name)
-_p="${FOUNDRY_PROJECT:-}"
+_p="${SLOT_PROJECT:-${FOUNDRY_PROJECT:-}}"         # v0.181.306: SLOT_PROJECT first
 case "${_p,,}" in ''|animaluprising) GAME_NAME=AnimalUprising ;; *) GAME_NAME="$_p" ;; esac
-AU_SOURCE="${AU_SOURCE:-/work/$GAME_NAME}"
-CO="${AU_CHECKOUT:-$HOME/work/$GAME_NAME}"
+AU_SOURCE="${GAME_SOURCE:-${AU_SOURCE:-/work/$GAME_NAME}}"      # GAME_* first, AU_* still read
+CO="${GAME_CHECKOUT:-${AU_CHECKOUT:-$HOME/work/$GAME_NAME}}"
 export PATH="$HOME/.rokit/bin:$PATH"
 # 2026-11-11: a plain clone from the mounted mirror copies the whole history (12 GB for AU);
 # slot-3's three copies filled its disk and it went read-only mid gate. The copy borrows the

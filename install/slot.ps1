@@ -478,6 +478,7 @@ try {
     $sec = Join-Path $Root "secrets"
     Lock-Folder $sec
     $env:FOUNDRY_URL = $Router; $env:FOUNDRY_PROJECT = $project; $env:FOUNDRY_SLOT = $slot
+    $env:SLOT_PROJECT = $project            # v0.181.306: the project this slot serves
     $env:FOUNDRY_TLS_FINGERPRINT = $pinned
     $env:FOUNDRY_SLOT_KEY_FILE = $keyFile; $env:FOUNDRY_SECRETS_DIR = $sec
     $env:FOUNDRY_SECRETS_ALLOW_DISK = "1"     # no tmpfs on Windows: a folder only this user can read

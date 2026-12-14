@@ -293,7 +293,7 @@ def test_a_slot_push_that_times_out_is_a_named_fault_not_a_traceback(monkeypatch
         raise subprocess.TimeoutExpired(["git", "push"], timeout)
     monkeypatch.setattr(slots, "_git", git_timeout)
     ok, detail = slots.push_sources(slot, "wt", "FIN-4a", "7e845dfef533" + "0" * 28)
-    assert ok is False and detail.startswith("AU push: timed out after 3600 s")
+    assert ok is False and detail.startswith("game push: timed out after 3600 s")
     line = f"SLOT push ({slot['host']}): {detail}"
     assert autoheal.plan("studio_calls_error", line) == ("slot_push", "restart")
 
@@ -307,7 +307,7 @@ def test_a_slot_push_that_times_out_is_a_named_fault_not_a_traceback(monkeypatch
         (False, "Foundry push: timed out after 300 s")
     monkeypatch.setattr(slots, "_git", lambda *a, **k: (_ for _ in ()).throw(OSError("no git")))
     ok, detail = slots.push_sources(slot, "wt", "FIN-4a", "a" * 40)
-    assert ok is False and detail.startswith("AU push: OSError")
+    assert ok is False and detail.startswith("game push: OSError")
 
 
 def test_the_slot_faults_of_last_week_are_recognised_and_findings_are_not():

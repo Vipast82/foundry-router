@@ -121,7 +121,7 @@ def test_the_slot_image_scripts_name_the_game_like_the_coordinator(project, name
     assert game_repo_name(project) == router_name(project) == name
     for script in ("entrypoint.sh", "slot-checkout.sh"):
         t = text(SLOT / script)
-        start = t.index('_p="${FOUNDRY_PROJECT:-}"')
+        start = t.index('_p="${SLOT_PROJECT:-${FOUNDRY_PROJECT:-}}"')   # v0.181.306
         snippet = t[start:t.index("\n", t.index("case ", start))] + '\necho "$GAME_NAME"\n'
         r = subprocess.run([_gnu_bash(), "-c", snippet], capture_output=True, text=True,
                            env={"FOUNDRY_PROJECT": project, "PATH": "/usr/bin:/bin"})
@@ -722,8 +722,8 @@ def test_the_dockerfile_labels_the_release_and_keeps_the_pinned_args():
 
 # the files that go into the slot image, hashed; when they change, fleet.SLOT_IMAGE_RELEASE moves
 # to the release that changes them (Fleet then warns about every slot whose image is older)
-SLOT_IMAGE_INPUTS_SHA256 = "7d336830d5b1bb09acf4b2d9db851fc2e9b09dbb778228960d2c25c945331bdd"
-SLOT_IMAGE_INPUTS_RELEASE = "0.181.303"
+SLOT_IMAGE_INPUTS_SHA256 = "70c038967e8b42d2cb5718b9a713f0a239e1635e81fe4ab2d7f20b188f4a0736"
+SLOT_IMAGE_INPUTS_RELEASE = "0.181.306"
 
 
 def slot_image_inputs_sha256() -> str:

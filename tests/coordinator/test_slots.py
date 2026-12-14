@@ -219,8 +219,9 @@ def test_the_wrapped_pipeline_carries_the_remote_settings_and_run_parses_them_ba
     finally:
         SL.run = real
     a = seen["a"]
-    assert (a.host, a.au_push_url, a.foundry_host_dir) == (REMOTE["host"], REMOTE["au_push_url"],
-                                                           REMOTE["foundry_host_dir"])
+    # v0.181.306: --game-push-url (the old --au-push-url still parses into it)
+    assert (a.host, a.game_push_url, a.foundry_host_dir) == (REMOTE["host"], REMOTE["au_push_url"],
+                                                             REMOTE["foundry_host_dir"])
     assert a.ssh == "ssh -o BatchMode=yes" and a.pipeline[0] == "pipeline"
     # a local slot's wrapper has no remote flags at all
     assert "--host" not in SL.wrap_pipeline({**REMOTE, "host": ""}, [], "C:/t", "T", "h")
@@ -433,6 +434,7 @@ def test_the_seed_copies_the_checkout_cache_without_overwriting_and_cannot_fail(
     assert f"cp -rn /home/studio/work/AnimalUprising/tmp/lune/spec_cache/. {q}/" in txt
     assert "|| true" in txt and "2>/dev/null" in txt       # the copy never fails the command
     assert txt.index("mkdir -p") < txt.index("cp -rn") < txt.index("export AU_LUNE_CACHE_DIR")
+    # unset if mkdir failed; v0.181.306: a kit game's run.luau reads the GAME_ name
     assert f"if [ -d {q} ]; then export AU_LUNE_CACHE_DIR={q}; fi" in txt   # unset if mkdir failed
     assert SL.lune_cache_export("") == ""
     assert "cp -rn" not in SL.lune_cache_export("/x/y")    # no seed folder given: nothing to copy

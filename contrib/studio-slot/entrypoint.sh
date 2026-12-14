@@ -64,10 +64,10 @@ PLUGDIR="$HOME/.local/share/vinegar/prefixes/studio/drive_c/users/$(id -un)/AppD
 # Its "origin" is the mount, so `git fetch` picks up new commits and track branches.
 # The game's folder name: AnimalUprising for that project and when none is set (every slot so
 # far), else the slot's project id (foundry_coordinator/slots.py game_repo_name).
-_p="${FOUNDRY_PROJECT:-}"
+_p="${SLOT_PROJECT:-${FOUNDRY_PROJECT:-}}"         # v0.181.306: SLOT_PROJECT first
 case "${_p,,}" in ''|animaluprising) GAME_NAME=AnimalUprising ;; *) GAME_NAME="$_p" ;; esac
-AU_SOURCE="${AU_SOURCE:-/work/$GAME_NAME}"
-AU_CHECKOUT="${AU_CHECKOUT:-$HOME/work/$GAME_NAME}"
+AU_SOURCE="${GAME_SOURCE:-${AU_SOURCE:-/work/$GAME_NAME}}"      # GAME_* first, AU_* still read
+AU_CHECKOUT="${GAME_CHECKOUT:-${AU_CHECKOUT:-$HOME/work/$GAME_NAME}}"
 # the mount is owned by another user: git needs both the folder and its .git listed
 for d in "$AU_SOURCE" "$AU_SOURCE/.git"; do
     git config --global --get-all safe.directory | grep -qxF "$d" || \

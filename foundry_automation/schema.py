@@ -673,7 +673,11 @@ SLOT_FIELDS = [
      "Community Studio MCP server command in the slot.", None, None),
     ("checkout_timeout_s", "int", 600, "Seconds slot-checkout may take.", None, 30),
     ("au_push_url", "str", "", "Remote slot: the host's bare game mirror the track commit is "
-     "pushed to (empty = ssh://<host>/srv/studio-slot/AnimalUprising.git).", None, None),
+     "pushed to (empty = ssh://<host>/srv/studio-slot/<Game>.git, AnimalUprising for AU). The "
+     "old name of game_push_url; either works.", None, None),
+    ("game_push_url", "str", "", "Remote slot: the host's bare game mirror the track commit is "
+     "pushed to (v0.181.306; set, it wins over au_push_url). Empty = au_push_url, else "
+     "ssh://<host>/srv/studio-slot/<Game>.git.", None, None),
     ("foundry_push_url", "str", "", "Remote slot: the host's Foundry mirror (empty = "
      "ssh://<host>/srv/studio-slot/foundry.git).", None, None),
     ("foundry_host_dir", "str", "", "Remote slot: the host folder mounted at `foundry` (empty "

@@ -34,6 +34,7 @@ services:
       FOUNDRY_MCP_COMMUNITY: '["/usr/local/bin/robloxstudio-mcp"]'
       ROBLOX_STUDIO_NO_AUTH: "1"
       AU_LOCK_DIR: "/home/studio/locks"
+      GAME_LOCK_DIR: "/home/studio/locks"     # v0.181.306: a Roblox kit game's runner
       # 2-player playtests need about 14+ GB in software rendering; 0 keeps those rows MANUAL
       # (they run on the workstation Studio at the track's merge)
       FOUNDRY_GATE_MULTIPLAYER: "${SLOT_MULTIPLAYER:-0}"
@@ -42,12 +43,16 @@ services:
       FOUNDRY_URL: "${FOUNDRY_URL:?FOUNDRY_URL missing: run setup-host.sh}"
       FOUNDRY_TLS_FINGERPRINT: "${FOUNDRY_TLS_FINGERPRINT:-}"
       FOUNDRY_PROJECT: "${FOUNDRY_PROJECT:-animaluprising}"
+      # v0.181.306: the project this slot serves (slot scripts and the gate read it)
+      SLOT_PROJECT: "${FOUNDRY_PROJECT:-animaluprising}"
       FOUNDRY_SLOT: "${FOUNDRY_SLOT:?FOUNDRY_SLOT missing: run setup-host.sh}"
       FOUNDRY_SLOT_KEY_FILE: "/run/slot-key/slot-key.txt"
       # the game's mirror and the slot's own checkout of it (SLOT_GAME: the project's mirror
       # name, setup-host.sh; AnimalUprising when unset, as every slot so far)
       AU_SOURCE: "/work/${SLOT_GAME:-AnimalUprising}"
       AU_CHECKOUT: "/home/studio/work/${SLOT_GAME:-AnimalUprising}"
+      GAME_SOURCE: "/work/${SLOT_GAME:-AnimalUprising}"
+      GAME_CHECKOUT: "/home/studio/work/${SLOT_GAME:-AnimalUprising}"
     volumes:
       - studio-home:/home/studio
       # the bare game mirror Foundry pushes to (the slot clones and fetches from it). SLOT_ROOT:

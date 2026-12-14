@@ -209,8 +209,9 @@ fi
 
 def remote_script(run_id: str, wait: int, threads: int, blender_args: list,
                   library: bool = False, job: int = 1, jobs: int = 1,
-                  max_seconds: int = MAX_JOB_SECONDS) -> str:
+                  max_seconds: int = MAX_JOB_SECONDS, source: str = "/work/AnimalUprising") -> str:
     """The one script the slot runs (bash, in the container). `run_id` is [A-Za-z0-9._-].
+    `source` is the container's read-only game mirror (/work/<game folder>, v0.181.306).
     BLENDER_POOL_PLAN P1: job N of a slot's `jobs` has its own lock, checkout and marker, and
     Blender gets the slot's CPU divided by the jobs; every job holds the library lock shared
     (lib_sync takes it exclusive while it writes the library)."""
@@ -247,11 +248,11 @@ if ! flock -s -w {int(wait)} 8; then
 fi
 SFX=""; [ "$J" = 1 ] || SFX="-$J"
 W="$HOME/work/blender$SFX"
-{SHARE_FN}if [ ! -d "$W/.git" ]; then git clone -q --shared /work/AnimalUprising "$W" >&2 || exit 70; fi
+{SHARE_FN}if [ ! -d "$W/.git" ]; then git clone -q --shared {shlex.quote(source)} "$W" >&2 || exit 70; fi
 # a run cut off mid checkout (slot-3, 2026-11-11: the disk went read-only) left its lock; this
 # job holds the copy's flock, so no other git runs in it
 rm -f "$W/.git/index.lock"
-au_share "$W" /work/AnimalUprising || true
+au_share "$W" {shlex.quote(source)} || true
 git -C "$W" fetch -q origin "refs/heads/blender/{run_id}" >&2 || exit 70
 git -C "$W" -c advice.detachedHead=false checkout -q --force --detach FETCH_HEAD >&2 || exit 70
 git -C "$W" clean -q -fd >&2
@@ -400,6 +401,8 @@ def run(a, blender_args: list) -> int:
     for k in ("host", "container", "au_push_url"):
         if getattr(a, k, ""):
             slot[k] = getattr(a, k)
+    if getattr(a, "au_push_url", ""):        # the CLI's old flag name is the game mirror
+        slot["game_push_url"] = a.au_push_url
     if a.ssh:
         slot["ssh"] = shlex.split(a.ssh)
     return _run_slot(a, cfg, repo, blender_args, slot, 1, 1)
@@ -570,7 +573,8 @@ def _run_slot(a, cfg: dict, repo: str, blender_args: list, slot: dict, job: int,
         log("no slot to run on: give --host and --container, or a "
             f"{CONFIG} (Foundry writes it when Blender runs on a slot)")
         return 2
-    url = slot.get("au_push_url") or f"ssh://{host}{slots.HOST_ROOT}/AnimalUprising.git"
+    game = slots.game_folder(str(cfg.get("project") or ""), slots.game_push_url(slot))
+    url = slots.game_push_url(slot) or f"ssh://{host}{slots.HOST_ROOT}/{game}.git"
     # one branch per worktree, overwritten each run and kept: a push then sends only what is new.
     # (Deleting it left the mirror without branches, and every push sent all 2.5 GB again.)
     run_id = a.id or os.path.basename(repo)
@@ -611,7 +615,8 @@ def _run_slot(a, cfg: dict, repo: str, blender_args: list, slot: dict, job: int,
     marks["library"] = time.time()
     script = remote_script(run_id, a.wait, a.threads, blender_args, library=bool(library),
                            job=job, jobs=jobs,
-                           max_seconds=int(cfg.get("max_job_seconds", MAX_JOB_SECONDS) or 0))
+                           max_seconds=int(cfg.get("max_job_seconds", MAX_JOB_SECONDS) or 0),
+                           source=f"/work/{game}")
     p = subprocess.Popen(slots.exec_argv(slot, ["bash", "-c", script], interactive=True),
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE if journal else None,
@@ -838,7 +843,7 @@ def prepare(profile, state_dir: str, task_id: str = "", run_id: str = "") -> Opt
                           .get("library", "C:/Roblox/AssetLibrary") or ""),
            "max_job_seconds": int(((getattr(profile, "raw", None) or {}).get("blender") or {})
                                   .get("max_job_seconds", MAX_JOB_SECONDS) or 0),
-           **{k: s.get(k) for k in ("host", "container", "au_push_url")}}
+           **{k: s.get(k) for k in ("host", "container", "au_push_url", "game_push_url")}}
     # build replay (docs/plans/BLENDER_BUILD_REPLAY_PLAN.md R1): the task the prompt is for and
     # the journal settings, read again by every run of the drop-in
     from .build_journal import settings as journal_settings
@@ -869,7 +874,7 @@ def _prepare_pool(profile, state_dir: str, task_id: str, run_id: str) -> dict:
         if not str(s.get("host") or "").strip():
             notes.append(f"{w['id']}: a local container slot (the pool needs a mini PC)")
             continue
-        x = {**w, **{k: s.get(k) for k in ("host", "container", "au_push_url")}}
+        x = {**w, **{k: s.get(k) for k in ("host", "container", "au_push_url", "game_push_url")}}
         if [str(v) for v in (s.get("ssh") or [])] not in ([], slots.SSH_DEFAULT):
             x["ssh"] = s["ssh"]
         workers.append(x)
@@ -946,7 +951,7 @@ def add_parser(sub) -> None:
     b.add_argument("--repo", default="", help="the worktree (default: the current folder)")
     b.add_argument("--host", default="")
     b.add_argument("--container", default="")
-    b.add_argument("--au-push-url", default="")
+    b.add_argument("--game-push-url", "--au-push-url", dest="au_push_url", default="")
     b.add_argument("--ssh", default="")
     b.add_argument("--id", default="", help="run id (default: worktree name + time)")
     b.add_argument("--threads", type=int, default=0, help="0 = the slot's CPU limit")
