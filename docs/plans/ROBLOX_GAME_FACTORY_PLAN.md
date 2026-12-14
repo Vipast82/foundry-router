@@ -1,7 +1,7 @@
 # Roblox game factory: one Foundry, many Roblox games, more than one user
 
-**Status:** PLAN ONLY, revision 5, 2026-12-13. Nothing is built. Victor answered D1-D37 on 2026-12-13
-(section 17.1). Three small questions remain, D38-D40 (section 17.2).
+**Status:** PLAN COMPLETE, revision 6, 2026-12-13. Nothing is built. All 40 decisions are made: Victor
+answered D1-D40 on 2026-12-13 (section 17). No open questions remain.
 **Base:** Foundry-Router v0.181.303. AnimalUprising (AU) at `C:/Roblox/AnimalUprising` was read, not changed.
 **Games:** AU (owner testing and fixes, this workstation), Crashmageddon (new, Victor's, workstation 2),
 and a game of Victor's son (new user, his own PC).
@@ -797,8 +797,8 @@ through the Forgejo API (the router-held admin token, D36):
   if one is set). This is how AU or Crashmageddon could get a LAN copy without moving (D37).
 
 Fleet and the project's Game card show the mirror's last sync; a mirror more than a day behind, or
-failing, raises an alert. A failing mirror never blocks a sprint. Whether the coordinator should push
-to both itself instead is D40.
+failing, raises an alert. A failing mirror never blocks a sprint. The coordinator never pushes to both
+itself (D40).
 
 What changes in code: almost nothing in the coordinator. `pushjob.py` reads the size from the project
 and its refusal patterns cover Forgejo/Gitea messages. The seed (`new-game`) and the Studio import
@@ -875,15 +875,14 @@ So one small source layer covers both.
 - `both`: GitHub Actions as today, plus a **release copy** job. Forgejo pull-mirrors the code and
   tags. The router (or a Forgejo Action on a LAN runner) copies the GitHub release's files
   (`SHA256SUMS`, the exe, the AppImage) to a Forgejo release with the same tag. The files are
-  identical, so their sums match. Whether "both" copies GitHub's builds or builds them again on the
-  LAN is D38.
+  identical, so their sums match. In `both`, the LAN files are copies of GitHub's build (D38).
 - `local`: Forgejo Actions builds and publishes. The workflow's `action-gh-release` step needs a
   Forgejo release step, and the Windows client build needs a Windows runner on one of Victor's
   machines (GitHub's hosted runners go away). This is the expensive part, and only `local` needs it.
 
 **Trying one, then the other (`both`).** Installers and the client try `release_order`'s first
 source. If it cannot be reached, they try the second and log a warning. When both can be reached,
-the installer also compares the two `SHA256SUMS` and stops on a difference (D39). Installs and updates
+the installer also compares the two `SHA256SUMS` and stops on a difference (D39, decided). Installs and updates
 keep working when the internet is down.
 
 **Trust.** Today the files and their `SHA256SUMS` both come from GitHub. Signing releases (for
@@ -1164,15 +1163,13 @@ command, AU's move onto the kit, test renames, remote lanes.
 | D35 | Foundry-Router's releases | Stay on GitHub for now. The release source becomes a setting: `github` (default), `local` or `both` (publish to both; installers and updates try one, then the other). Make it possible; move nothing now |
 | D36 | Repo creation | Yes: the New Roblox game page creates the repo and deploy key on the LAN Forgejo with a router-held admin token |
 | D37 | AU and Crashmageddon hosting | Stay on GitHub for now; revisit after a month of good backups. Per-project git hosting may be GitHub, LAN or both (one primary plus a mirror) |
+| D38 | Release files in `both` | The LAN release files are copies of GitHub's build; a LAN build only if `local` is ever picked |
+| D39 | Differing hash files in `both` | Stop the install |
+| D40 | Who keeps a project's mirror in `both` | Forgejo (push or pull mirror, set up by Foundry); the coordinator pushes only to the primary |
 
 ### 17.2 Open questions
 
-| # | Question | Recommendation |
-|---|---|---|
-| D38 | In release `both` mode, are the LAN release files copies of GitHub's build (the release needs the internet once), or built again on the LAN by Forgejo Actions (needs a Windows runner on one of your machines)? | Copies of GitHub's build; a LAN build only if you ever pick `local` |
-| D39 | In `both` mode, when both release sources answer, should an install stop if their `SHA256SUMS` differ? | Yes, stop (it means one source is wrong) |
-| D40 | For a project in `both` mode, who keeps the mirror: Forgejo itself (push or pull mirror, set up by Foundry), or the coordinator pushing to both remotes? | Forgejo itself; the coordinator pushes only to the primary |
-
+None. Every decision is in 17.1.
 ---
 
 ## Appendix A: Foundry files that mention AU, by layer
