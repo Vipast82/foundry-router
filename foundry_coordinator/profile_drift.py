@@ -54,10 +54,10 @@ def checks(P) -> list[tuple[str, str, str]]:
                     "\"rojo=http://127.0.0.1:34872/api/rojo\"): a Rojo outage costs a session"))
     else:
         out.append((WARN if has_rojo else PASS, "drift: preflight rojo",
-                    f"[animaluprising] studio_sync = {sync}: Rojo is not used, but "
+                    f"[roblox] studio_sync = {sync}: Rojo is not used, but "
                     "[automation] preflight_endpoints still probes it, so a stopped Rojo "
                     "holds every session; remove that entry" if has_rojo else
-                    f"[animaluprising] studio_sync = {sync}: Rojo is not used, no Rojo "
+                    f"[roblox] studio_sync = {sync}: Rojo is not used, no Rojo "
                     "probe needed"))
     out.append((PASS if has_local else WARN, "drift: preflight local model",
                 "the local model server is probed before a session" if has_local else

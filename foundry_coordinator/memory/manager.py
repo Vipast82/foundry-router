@@ -12,9 +12,11 @@
 
 Every commit is the coordinator's own, by explicit path, with the task prefix
 (or MEMORY: when no task owns it), journaled as a coordinator_commit event. The
-AU repo's commit-msg hook refuses a "<ID>:" commit whose paths are outside the
-sprint's file list; its documented override AU_ALLOW_SCOPE is set to exactly the
-memory paths committed (COMMIT_ENV), and the commit body says so.
+project's commit hooks may refuse a "<ID>:" commit whose paths are outside the
+sprint's file list (AnimalUprising's do); the adapter's commit_env names the override
+(AU_ALLOW_SCOPE for AU, <PREFIX>_ALLOW_SCOPE for a kit game) and sets it to exactly the
+memory paths committed, and the commit body says so. A project with no override gets
+none (v0.181.304; before, every project got AU_ALLOW_SCOPE).
 """
 
 from __future__ import annotations
@@ -32,7 +34,6 @@ from .index import MemoryIndex, tokens
 from .notes import MAX_NOTES_PER_REPORT, find_secret, parse_notes, validate
 from .notes import append_to_section, replace_section
 
-COMMIT_ENV = {"AU_ALLOW_SCOPE": "{paths}"}
 SNAPSHOT_ENTRY_CHARS = 1200
 SNAPSHOT_MAX_ENTRIES = 3000
 NO_TASK = "MEMORY"
@@ -336,9 +337,11 @@ class MemoryManager:
         recorded in its coord_commits like every other bookkeeping commit."""
         from .. import bookkeeping
         msg = bookkeeping.message(P, task_id, text)
-        msg += ("\n\nCoordinator memory commit (docs/memory). Scope override AU_ALLOW_SCOPE set to "
-                "exactly these paths by the coordinator" + (f" for {actor}" if actor else "") + ".")
-        env = {k: v.replace("{paths}", ";".join(paths)) for k, v in COMMIT_ENV.items()}
+        env = bookkeeping.commit_env(P, paths)
+        msg += "\n\nCoordinator memory commit (docs/memory)."
+        if env:
+            msg += (f" Scope override {', '.join(sorted(env))} set to exactly these paths by "
+                    "the coordinator" + (f" for {actor}" if actor else "") + ".")
         ws_obj = P.ws
         if workspace and os.path.realpath(workspace) != os.path.realpath(P.profile.workspace):
             from ..adapters.git import Workspace

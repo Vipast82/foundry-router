@@ -1,3 +1,84 @@
+## v0.181.304 - The Roblox kit, part 1: the adapter moves to projects/roblox, the [roblox] table, AU names out of core
+
+Phase 1 of the Roblox game factory plan (docs/plans/ROBLOX_GAME_FACTORY_PLAN.md, items 1.1-1.3).
+AnimalUprising's behaviour does not change: golden tests recorded on v0.181.303 prove its
+prompts, checks, permissions and Studio gate commands are byte-identical.
+
+The adapter is now the Roblox kit
+- The adapter, the Studio gate runner and their helpers (lune_cache, kilo_checkpoint,
+  closeout_template, review_sheet, reference_render) moved to
+  foundry_coordinator/projects/roblox/. The class is RobloxGameAdapter, with generic values: check
+  ids roblox.*, environment prefix GAME, evidence in docs/evidence/{task}, plain agent names,
+  the kit's roblox-* skills, the owner as "the owner".
+- The old paths still work. foundry_coordinator/projects/animaluprising/ keeps small shims: the
+  AU adapter is AnimalUprisingAdapter, a subclass with AU's values (au.* checks, AU_*, the
+  UI-v3 evidence folder, au- agents, "Victor"), and the AU studio_gate shim sets AU's runner
+  profile (AU_* devices, S46 last, C:/Roblox/_scratch lock). AU's live profiles need no change.
+- The kit runner reads game.toml from the game repo ([game] env_prefix, project_id, name,
+  [gate] devices, run_last_suites, evidence_folder, [ports] push_bridge) and takes
+  --env-prefix, --devices, --run-last, --evidence-folder and --lock-dir. Its lock folder is
+  <PREFIX>_LOCK_DIR or GAME_LOCK_DIR, else C:/Roblox/_scratch/<project id> on Windows
+  (~/.foundry/_scratch/<project id> elsewhere).
+- Project settings: the schema defaults of fast_lane gate_module, studio_calls runner_module
+  and runner_captures stay AU's, so every existing profile keeps them. A project on the kit
+  adapter that does not set them gets the kit runner and docs/evidence/{task}/**. A set
+  [roblox] evidence_folder gives the capture folder for any Roblox game.
+- The coordinator hands the project's set [roblox] values (env_prefix, devices,
+  run_last_suites, evidence_folder, lock_dir) to the runner as flags on every runner command,
+  so the runner and the adapter agree. With none set (AU today) the commands do not change.
+- The coordinator reads and releases the project's own studio.lock (the adapter's lock folder),
+  not always AU's.
+
+The [roblox] table
+- Settings -> Projects has a "Roblox game" section with 25 keys: studio_sync, infra_checks,
+  python / lune / stylua, the Lune keys, live_test_sources, intermediate_outputs,
+  runtime_fingerprint, env_prefix, devices, run_last_suites, evidence_folder, lock_dir,
+  secrets_dir_deny, agent_prefix, rojo_port, push_bridge_port, asset_pipeline, the test and
+  live universe and place ids, and never_publish_place_ids. Empty keeps the adapter's default.
+  The ports and the experience ids are a record for now: new-game and the installer write them,
+  the game's own tools read game.toml, and the coordinator does not use them yet.
+- [animaluprising] is read as its alias: the eleven keys both tables share are shown once, in
+  the Roblox game section, with AU's current value; saving or resetting there moves the value
+  to [roblox]. [roblox] wins when both are set. The AU-only keys (require_rule_amendment, the
+  review evidence limits) stay in "AnimalUprising only".
+- Every reader of [animaluprising] studio_sync now reads the merged table: the permission
+  rules, auto-heal, profile drift, the service map and the Foundry Client doctor (which now also
+  checks projects on the kit adapter). The client's job classifier and the slot stop command
+  know both runner paths.
+
+AU names out of core code
+- Memory commits take the hook override from the adapter (adapter.commit_env: AU_ALLOW_SCOPE for
+  AU, <PREFIX>_ALLOW_SCOPE and GAME_ALLOW_SCOPE for a kit game). A project with no override
+  gets none; before, every project got AU_ALLOW_SCOPE.
+- Helper, planner and builder agent names come from the project (new module
+  foundry_coordinator/agent_names.py): [roblox] agent_prefix when set, else the adapter's (au-
+  for AU, plain names for a kit game). An empty agent_prefix means the adapter's own, so
+  clearing the box never renames AU's agents; "-" asks for plain names. helpers.agent, helpers.child_purposes and builder.agent
+  now default to empty, meaning these names. A project on the generic adapter keeps the old
+  au- names, so they still match the role_rules default agents.
+- The default lane skills, the 3D-model brief and the builder follow the project too (AU keeps
+  its au-* skills; a kit game gets roblox-luau, roblox-architecture, roblox-ui and
+  roblox-blender-asset). The builder has three new keys: builder.game, builder.skill and
+  builder.secrets_deny; empty gives AU's values for AU.
+- A kit game's core skills (roblox-fast-lane, roblox-runtime-gate, roblox-sprint-resume,
+  roblox-blender-asset) are never hidden from a track's skill list.
+- The Studio sync permission lift is a hook the kit adapter fills; the generic adapter has no
+  Studio and lifts nothing.
+- The persona preset animaluprising-kilo is renamed kilo-default. The old id still works in
+  config persona_profiles and the apply button, and installed personas keep their
+  animaluprising-kilo@1 stamp, so nothing in the persona table changes. Saving the start list
+  stores the new id.
+- The seeded Foundry-Kilo-Review description says "review" instead of "au-review" (new installs
+  only; existing rows are not touched).
+- The lane agent's Lune job sets a kit game's <PREFIX>_LUNE_* names when the coordinator sends
+  them; AU's job is unchanged.
+- Two games in one coordinator: each game's done_check imports its own guardlib. A guardlib
+  another project loaded is dropped first; one project's main checkout and its tracks keep
+  sharing one copy, as before.
+- The setup wizard shows the renamed persona preset id for an old config entry.
+
+Gate: tests/ without coordinator 4961 passed, 1 skipped; tests/coordinator 1230 + 1416 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0). The second half first gave 1414 passed and 2 failed: two tests still pinned the old form (the AU device name as literal source text, and a bare stand-in object for the asset-skill notice). Both were updated to the adapter's form, and their two files were rerun on the final tree: 82 passed.
+
 ## v0.181.303 - Victor's decisions: submit_feedback blocked, OpenCode off Kilo's ports, newer Kilo, OpenCode and Studio MCP
 
 Three of the open questions from the 1.0 push, decided by Victor on 2026-12-13.

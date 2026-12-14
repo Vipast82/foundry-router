@@ -159,6 +159,7 @@ LEAD_BROADER_SELECT_MODES = ("affected", "all")
 FAST_LANE_DEFAULTS = {
     "enabled": False,
     "tasks": [],                              # explicit task ids (no globs)
+    # v0.181.304: the Roblox kit's runner (an AU-adapter profile keeps the AU path, profile.py)
     "gate_module": "foundry_coordinator.projects.animaluprising.studio_gate",
     "gate_timeout_minutes": 45,               # a run still going after this = red gate
     "max_red_gates_before_handoff": 2,        # local-primary tasks then auto-request frontier_primary
@@ -179,7 +180,7 @@ FAST_LANE_DEFAULTS = {
     # the runner's capture files: still must be committed (the post-PASS capture commit),
     # but re-rendering or committing one that was dirty at run start is not "touching a
     # pre-existing change"
-    "runner_captures": ["docs/evidence/UI-v3/{task}/**"],
+    "runner_captures": ["docs/evidence/UI-v3/{task}/**"],   # a kit game: profile.py
 }
 
 # [studio_calls] (2026-10-27, reports/STUDIO_GATE_SCRIPTED_PLAN.md): the Studio half of a
@@ -838,6 +839,9 @@ class Field:
     role_binding: Optional[str] = None
     locked: bool = False
     since: str = ""
+    # v0.181.304: an old key read as another one ([animaluprising] studio_sync is [roblox]
+    # studio_sync for AnimalUprising): still valid in a document, drawn once as `alias_of`
+    alias_of: str = ""
 
     @property
     def table(self) -> str:
@@ -890,7 +894,13 @@ GROUPS = [
 TABLES = [
     Table("workspace", "Workspace", "workspace", "Where sessions may write at all."),
     Table("adapter", "Project adapter", "identity", scope="local"),
-    Table("animaluprising", "Animal Uprising adapter", "identity"),
+    Table("roblox", "Roblox game", "identity",
+          "The Roblox kit's settings for this game (Roblox game factory plan 3.4). Empty values "
+          "mean the game adapter's own default: a new game gets GAME_* names and "
+          "docs/evidence/{task}; AnimalUprising keeps AU's values. AnimalUprising's old "
+          "[animaluprising] keys are read as these keys."),
+    Table("animaluprising", "AnimalUprising only (its AGENT_RULES.md)", "identity",
+          "Kept for AnimalUprising. Its other old keys are shown under Roblox game."),
     Table("client", "Coding client", "client",
           "The agent CLI the project's sessions run on: Kilo Code (kilo serve) or OpenCode "
           "(opencode serve). More servers and per-role choice: [clients] and [client_roles]."),
@@ -1365,15 +1375,15 @@ FIELDS: list[Field] = [
       "identity", "coordinator.au_adapter"),
     F("animaluprising.python", "list", [], "Python command for AU tools (default: the "
       "coordinator's own).", "identity", "coordinator.au_adapter", "restart", "local",
-      item_type="str"),
+      item_type="str", alias_of="roblox.python"),
     F("animaluprising.lune", "str", "", "lune.exe path when not on PATH.", "identity",
-      "coordinator.au_adapter", "restart", "local"),
+      "coordinator.au_adapter", "restart", "local", alias_of="roblox.lune"),
     F("animaluprising.runtime_fingerprint", "str", "", "Runtime-vs-revision fingerprint "
-      "mode (e.g. fnv1a32-blob); empty = off.", "identity", "coordinator.au_adapter"),
+      "mode (e.g. fnv1a32-blob); empty = off.", "identity", "coordinator.au_adapter", alias_of="roblox.runtime_fingerprint"),
     F("animaluprising.infra_checks", "list", ["rojo"], "Live checks before a session: rojo "
       "(Rojo's HTTP API), studio (the live Studio probe when configured). Left unset, it "
       "follows studio_sync: [rojo] with Rojo, nothing otherwise.", "identity",
-      "coordinator.au_adapter", item_type="str"),
+      "coordinator.au_adapter", item_type="str", alias_of="roblox.infra_checks"),
     # v0.181.299 (Rojo optional): one switch every part of Foundry reads
     # (foundry_automation/studio_sync.py)
     F("animaluprising.studio_sync", "enum", "rojo", "How committed code gets into Studio: "
@@ -1383,29 +1393,121 @@ FIELDS: list[Field] = [
       "Studio by hand; the Studio script tools are allowed for the implementer only). In "
       "every mode the gate's pre-play check proves Studio holds HEAD. Studio slots keep "
       "their own Rojo.", "identity", "coordinator.au_adapter",
-      enum=["rojo", "mcp_push", "manual"], since="0.181.299"),
+      enum=["rojo", "mcp_push", "manual"], since="0.181.299", alias_of="roblox.studio_sync"),
     # v0.181.295: read by the AU adapter but missing here (TOML only)
     F("animaluprising.intermediate_outputs", "list", [], "Extra gate output files a sprint "
       "rewrites on every gate run (exact paths with {task}, no globs), beside the built-in "
-      "ones; never a hygiene failure.", "identity", "coordinator.au_adapter", item_type="str"),
+      "ones; never a hygiene failure.", "identity", "coordinator.au_adapter", item_type="str", alias_of="roblox.intermediate_outputs"),
     F("animaluprising.live_test_sources", "list",
       ["tmp/guard/cmd/*.log", "tmp/guard/lune/*.log", "docs/progress/{task}_studio_lines.txt"],
       "Where the coordinator reads a sprint's live test output ({task} = sprint id).",
-      "identity", "coordinator.au_adapter", item_type="str"),
+      "identity", "coordinator.au_adapter", item_type="str", alias_of="roblox.live_test_sources"),
     F("animaluprising.lune_reuse", "bool", True, "Carry a Lune pass over to a later revision "
       "whose Lune inputs are byte-identical (no re-run).", "identity",
-      "coordinator.au_adapter"),
+      "coordinator.au_adapter", alias_of="roblox.lune_reuse"),
     F("animaluprising.lune_timeout_s", "int", 1800, "Seconds a Lune run may take (at least "
-      "60).", "identity", "coordinator.au_adapter", min=60),
+      "60).", "identity", "coordinator.au_adapter", min=60, alias_of="roblox.lune_timeout_s"),
     F("animaluprising.lune_workers", "int", 0, "Parallel Lune workers (AU_LUNE_WORKERS for "
       "run.luau). 0 = leave the environment alone.", "identity", "coordinator.au_adapter",
-      min=0),
+      min=0, alias_of="roblox.lune_workers"),
     F("animaluprising.review_evidence_item_chars", "int", 12000, "Most characters of one "
       "evidence item in a review packet.", "identity", "coordinator.au_adapter", min=1),
     F("animaluprising.review_suite_lines", "int", 400, "Most suite verdict lines quoted in a "
       "review packet (the newest are kept).", "identity", "coordinator.au_adapter", min=1),
     F("animaluprising.stylua", "str", "", "stylua.exe path when not on PATH.", "identity",
-      "coordinator.au_adapter", "restart", "local"),
+      "coordinator.au_adapter", "restart", "local", alias_of="roblox.stylua"),
+    # [roblox] (v0.181.304, Roblox game factory plan 3.4): every Roblox game's kit settings.
+    # Empty = the game adapter's default (a new game: GAME_*; AnimalUprising: AU's values).
+    F("roblox.studio_sync", "enum", "rojo", "How committed code gets into Studio: rojo (rojo "
+      "serve + the Studio plugin sync the checkout), mcp_push (no Rojo: the gate pushes the "
+      "scripts committed at HEAD through the Studio MCP before each run, only changed files), "
+      "manual (no Rojo: the implementer copies the committed scripts into Studio by hand). In "
+      "every mode the gate's pre-play check proves Studio holds HEAD. Studio slots keep their "
+      "own Rojo.", "identity", "coordinator.roblox_adapter", enum=["rojo", "mcp_push", "manual"],
+      since="0.181.304"),
+    F("roblox.infra_checks", "list", ["rojo"], "Live checks before a session: rojo (Rojo's HTTP "
+      "API), studio (the live Studio probe when configured). Left unset, it follows "
+      "studio_sync: [rojo] with Rojo, nothing otherwise.", "identity",
+      "coordinator.roblox_adapter", item_type="str", since="0.181.304"),
+    F("roblox.python", "list", [], "Python command for the game's tools (default: the "
+      "coordinator's own).", "identity", "coordinator.roblox_adapter", "restart", "local",
+      item_type="str"),
+    F("roblox.lune", "str", "", "lune.exe path when not on PATH.", "identity",
+      "coordinator.roblox_adapter", "restart", "local"),
+    F("roblox.stylua", "str", "", "stylua.exe path when not on PATH.", "identity",
+      "coordinator.roblox_adapter", "restart", "local"),
+    F("roblox.lune_reuse", "bool", True, "Carry a Lune pass over to a later revision whose Lune "
+      "inputs are byte-identical (no re-run).", "identity", "coordinator.roblox_adapter",
+      since="0.181.304"),
+    F("roblox.lune_timeout_s", "int", 1800, "Seconds a Lune run may take (at least 60).",
+      "identity", "coordinator.roblox_adapter", min=60, since="0.181.304"),
+    F("roblox.lune_workers", "int", 0, "Parallel Lune workers (<PREFIX>_LUNE_WORKERS for "
+      "run.luau). 0 = leave the environment alone.", "identity", "coordinator.roblox_adapter",
+      min=0, since="0.181.304"),
+    F("roblox.live_test_sources", "list",
+      ["tmp/guard/cmd/*.log", "tmp/guard/lune/*.log", "docs/progress/{task}_studio_lines.txt"],
+      "Where the coordinator reads a sprint's live test output ({task} = sprint id).",
+      "identity", "coordinator.roblox_adapter", item_type="str", since="0.181.304"),
+    F("roblox.intermediate_outputs", "list", [], "Extra gate output files a sprint rewrites on "
+      "every gate run (exact paths with {task}, no globs), beside the built-in ones; never a "
+      "hygiene failure.", "identity", "coordinator.roblox_adapter", item_type="str",
+      since="0.181.304"),
+    F("roblox.runtime_fingerprint", "str", "", "Runtime-vs-revision fingerprint mode (e.g. "
+      "fnv1a32-blob); empty = off.", "identity", "coordinator.roblox_adapter",
+      since="0.181.304"),
+    F("roblox.env_prefix", "str", "", "The game's environment and device prefix: "
+      "<PREFIX>_ALLOW_SCOPE for its commit hooks, <PREFIX>_LUNE_WORKERS, the device names "
+      "<PREFIX>_1920x1080 ... Upper-case letters, digits and _. Empty = GAME (AnimalUprising: "
+      "AU). Keep it equal to env_prefix in the game's game.toml.", "identity",
+      "coordinator.roblox_adapter", since="0.181.304"),
+    F("roblox.devices", "list", [], "The Studio Device Emulator devices the gate captures on, "
+      "named <ANY>_<W>x<H> (e.g. GAME_1920x1080). Empty = the five default sizes (1920x1080, "
+      "1366x768, 1024x768, 844x390, 390x844) named with env_prefix. Set, it is passed to the "
+      "gate runner.", "identity",
+      "coordinator.roblox_adapter", item_type="str", since="0.181.304"),
+    F("roblox.run_last_suites", "list", [], "Regression suite ids the gate always runs last "
+      "(a suite with no teardown). Empty = the runner's own (none; AnimalUprising: S46). Set, "
+      "it is passed to the gate runner.", "identity",
+      "coordinator.roblox_adapter", item_type="str", since="0.181.304"),
+    F("roblox.evidence_folder", "str", "", "Where the gate writes a sprint's captures, repo "
+      "relative, with {task}. Empty = docs/evidence/{task} (AnimalUprising: "
+      "docs/evidence/UI-v3/{task}).", "identity", "coordinator.roblox_adapter",
+      since="0.181.304"),
+    F("roblox.lock_dir", "str", "", "The folder of the game's shared studio.lock. Empty = "
+      "<PREFIX>_LOCK_DIR, else C:/Roblox/_scratch/<project id> on Windows, "
+      "~/.foundry/_scratch/<project id> elsewhere (AnimalUprising: AU_LOCK_DIR or "
+      "C:/Roblox/_scratch).", "identity", "coordinator.roblox_adapter", since="0.181.304"),
+    F("roblox.secrets_dir_deny", "str", "", "A folder of secret files no session may read "
+      "(a glob). Empty = C:/Roblox/_secrets/* on Windows, ~/.foundry/_secrets/* elsewhere.",
+      "identity", "coordinator.roblox_adapter", since="0.181.304"),
+    F("roblox.agent_prefix", "str", "", "Prefix of the game's own Kilo agents and skills "
+      "(e.g. au- gives au-builder, au-helper). Empty = the adapter's own (a kit game: plain "
+      "names, AnimalUprising: au-); \"-\" = plain names.",
+      "identity", "coordinator.roblox_adapter", since="0.181.304"),
+    F("roblox.rojo_port", "int", 34872, "Rojo's port (servePort in default.project.json); "
+      "ignored when studio_sync is not rojo. Two games on one machine need two ports."
+      " A record: new-game and the installer write it from the game's game.toml; the game's own tools read game.toml, the coordinator does not use it yet.",
+      "identity", "coordinator.roblox_adapter", min=1, max=65535, since="0.181.304"),
+    F("roblox.push_bridge_port", "int", 34873, "The gate's local push bridge port (mcp_push "
+      "fetches from 127.0.0.1:<port>). Two games on one machine need two ports."
+      " A record: new-game and the installer write it from the game's game.toml; the game's own tools read game.toml, the coordinator does not use it yet.", "identity",
+      "coordinator.roblox_adapter", min=1, max=65535, since="0.181.304"),
+    F("roblox.asset_pipeline", "bool", True, "The game's asset pipeline: Blender (local or "
+      "pool), the asset skill and the Blender notices in prompts. Off = none of them; the "
+      "approval.asset_judge and Media_Gen switches keep their own settings.", "identity",
+      "coordinator.roblox_adapter", since="0.181.304"),
+    F("roblox.test_universe_id", "int", 0, "The TEST experience's universe id (0 = not set)."
+      " A record: new-game and the installer write it from the game's game.toml; the game's own tools read game.toml, the coordinator does not use it yet.",
+      "identity", "coordinator.roblox_adapter", min=0, since="0.181.304"),
+    F("roblox.test_place_id", "int", 0, "The TEST place id (0 = not set)."
+      " A record: new-game and the installer write it from the game's game.toml; the game's own tools read game.toml, the coordinator does not use it yet.", "identity", "coordinator.roblox_adapter", min=0, since="0.181.304"),
+    F("roblox.live_universe_id", "int", 0, "The LIVE experience's universe id (0 = not set)."
+      " A record: new-game and the installer write it from the game's game.toml; the game's own tools read game.toml, the coordinator does not use it yet.", "identity", "coordinator.roblox_adapter", min=0,
+      since="0.181.304"),
+    F("roblox.never_publish_place_ids", "list", [], "Place ids nothing may ever publish to "
+      "(the LIVE places)."
+      " A record: new-game and the installer write it from the game's game.toml; the game's own tools read game.toml, the coordinator does not use it yet.", "identity", "coordinator.roblox_adapter",
+      item_type="int", since="0.181.304"),
     F("foundry.url", "str", "", "Foundry router URL.", "identity", "coordinator.foundry",
       "restart", "local"),
     F("foundry.key_env", "str", "", "Env var holding the orchestration key.", "identity",
@@ -1687,15 +1789,27 @@ FIELDS: list[Field] = [
       "run on this PC.", "fast_lane", "coordinator.slot_blender", item_type="str"),
     # one fresh builder per model (docs/plans/BUILDER_PER_MODEL_PLAN.md, gap 9) ------------
     F("builder.enabled", "bool", False, "Builder per model (trial): Foundry writes the Kilo "
-      "subagent au-builder into kilo.jsonc, and the sprints matching builder.tasks build each "
-      "3D model in its own fresh au-builder session (it stops at mesh_report, side_check, "
+      "builder subagent into kilo.jsonc, and the sprints matching builder.tasks build each "
+      "3D model in its own fresh builder session (it stops at mesh_report, side_check, "
       "ref_iou and renders; the sprint exports, uploads and commits). Off until the pilot "
       "shows a gain.", "fast_lane", "coordinator.builder", "next_session"),
     F("builder.tasks", "list", ["AS-*"], "Builder per model: the task ids (globs, e.g. AS-J03R) "
       "whose sprints use it. For the two-asset trial, name the two tasks.", "fast_lane",
       "coordinator.builder", "next_session", item_type="str"),
-    F("builder.agent", "str", "au-builder", "Builder per model: the subagent's name in "
-      "kilo.jsonc.", "fast_lane", "coordinator.builder", "next_session"),
+    F("builder.agent", "str", "", "Builder per model: the subagent's name in "
+      "kilo.jsonc. Empty = <agent_prefix>builder (AnimalUprising: au-builder, a kit game: "
+      "builder).", "fast_lane", "coordinator.builder", "next_session"),
+    F("builder.game", "str", "", "Builder per model: the game named in the builder's prompt. "
+      "Empty = the project name (AnimalUprising: Animal Uprising).", "fast_lane",
+      "coordinator.builder", "next_session", since="0.181.304"),
+    F("builder.skill", "str", "", "Builder per model: the asset skill the builder loads and "
+      "may use. Empty = the project's asset skill (AnimalUprising: au-blender-asset, a kit "
+      "game: roblox-blender-asset).", "fast_lane", "coordinator.builder", "next_session",
+      since="0.181.304"),
+    F("builder.secrets_deny", "str", "", "Builder per model: the secrets folder pattern the "
+      "builder may never read or edit. Empty = [roblox] secrets_dir_deny, else "
+      "C:/Roblox/_secrets/* on Windows (~/.foundry/_secrets/* elsewhere).", "fast_lane",
+      "coordinator.builder", "next_session", since="0.181.304"),
     F("builder.model", "str", "", "Builder per model: the model the builder runs on, e.g. "
       "foundry/Foundry-Kilo-Sonnet. Empty = the calling sprint session's model.", "fast_lane",
       "coordinator.builder", "next_session"),
@@ -1747,7 +1861,8 @@ FIELDS: list[Field] = [
       "coordinator.helpers", item_type="str"),
     F("helpers.selective", "list", [], "Backends used only for high-value units.", "helpers",
       "coordinator.helpers", item_type="str"),
-    F("helpers.agent", "str", "au-helper", "Kilo agent of helper sessions.", "helpers",
+    F("helpers.agent", "str", "", "Kilo agent of helper sessions. Empty = "
+      "<agent_prefix>helper (AnimalUprising: au-helper, a kit game: helper).", "helpers",
       "coordinator.helpers", "next_session"),
     F("helpers.worker_client", "str", "", "Foundry client that runs helper sessions.",
       "helpers", "coordinator.helpers"),
@@ -1775,11 +1890,11 @@ FIELDS: list[Field] = [
       "coordinator.helpers", "next_session", role_binding="helper"),
     F("helpers.max_result_chars", "int", 20000, "Most characters of a helper's result kept "
       "and passed on.", "helpers", "coordinator.helpers", min=1),
-    F("helpers.child_purposes", "map", {"au-planner": "planning", "au-review": "review",
-                                        "au-deep-review": "review",
-                                        "au-visual-review": "review"},
+    F("helpers.child_purposes", "map", {},
       "Subagent (Kilo task tool) name -> what its session counts as (planning, review, ...). "
-      "An agent not listed counts as optional exploration. Setting it replaces the whole map.",
+      "An agent not listed counts as optional exploration. Setting it replaces the whole map. "
+      "Empty = the project's <agent_prefix>planner (planning), <agent_prefix>review, "
+      "deep-review and visual-review (review); AnimalUprising: au-planner, au-review ...",
       "helpers", "coordinator.helpers", item_type="str"),
     F("lanes.enabled", "bool", False, "Proactive helper lanes.", "helpers", "coordinator.lanes"),
     F("lanes.transcript_poll_seconds", "int", 20, "Transcript poll interval.", "helpers",

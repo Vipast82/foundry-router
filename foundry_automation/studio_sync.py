@@ -1,6 +1,7 @@
 """How a game project gets its committed code into Roblox Studio (v0.181.299, "Rojo optional").
 
-`[animaluprising] studio_sync`:
+`[roblox] studio_sync` (v0.181.304; AnimalUprising's old `[animaluprising] studio_sync` is read
+as the same key, foundry_automation/roblox_settings.py):
 
   rojo      (default) `rojo serve` and the Studio plugin sync the checkout; nothing changes
             for an existing setup
@@ -22,13 +23,14 @@ from typing import Any
 
 MODES = ("rojo", "mcp_push", "manual")
 DEFAULT = "rojo"
-TABLE = "animaluprising"
+TABLE = "roblox"
+LEGACY_TABLE = "animaluprising"
 KEY = "studio_sync"
 
 
 def _table(x: Any) -> dict:
-    """The [animaluprising] table from a Project (P.profile.raw), a Profile (.raw), a whole
-    raw profile document, or that table itself."""
+    """The effective [roblox] table ([animaluprising] overlaid by [roblox]) from a Project
+    (P.profile.raw), a Profile (.raw), a whole raw profile document, or that table itself."""
     if x is None:
         return {}
     prof = getattr(x, "profile", None)
@@ -39,8 +41,9 @@ def _table(x: Any) -> dict:
         x = raw
     if not isinstance(x, dict):
         return {}
-    if isinstance(x.get(TABLE), dict):
-        return x[TABLE]
+    if isinstance(x.get(TABLE), dict) or isinstance(x.get(LEGACY_TABLE), dict):
+        from .roblox_settings import table
+        return table(x)
     return x if KEY in x else {}
 
 

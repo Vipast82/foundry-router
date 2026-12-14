@@ -64,6 +64,38 @@ class ProfileError(ValueError):
     pass
 
 
+AU_GATE_MODULE = "foundry_coordinator.projects.animaluprising.studio_gate"
+AU_RUNNER_CAPTURES = ["docs/evidence/UI-v3/{task}/**"]
+KIT_GATE_MODULE = "foundry_coordinator.projects.roblox.studio_gate"
+KIT_RUNNER_CAPTURES = ["docs/evidence/{task}/**"]
+
+
+def _game_module_defaults(raw: dict, fast_lane: dict, studio_calls: dict) -> None:
+    """v0.181.304 (Roblox kit): the schema defaults of fast_lane.gate_module,
+    studio_calls.runner_module and fast_lane.runner_captures stay AnimalUprising's (every
+    profile that exists keeps its values). A Roblox kit game (adapter in projects.roblox)
+    gets the kit's runner and docs/evidence/{task} for each key it does not set itself; a set
+    [roblox] evidence_folder (any Roblox game, AU included) gives the capture folder."""
+    mod = str((raw.get("adapter") or {}).get("module") or "")
+    fl_raw = raw.get("fast_lane") if isinstance(raw.get("fast_lane"), dict) else {}
+    sc_raw = raw.get("studio_calls") if isinstance(raw.get("studio_calls"), dict) else {}
+    kit = "projects.roblox." in mod
+    if not kit and "projects.animaluprising" not in mod:
+        return
+    from foundry_automation.roblox_settings import table as _rt
+    ef = str(_rt(raw).get("evidence_folder") or "").strip().strip("/")
+    if "runner_captures" not in fl_raw:
+        if ef:
+            fast_lane["runner_captures"] = [ef + "/**"]
+        elif kit:
+            fast_lane["runner_captures"] = list(KIT_RUNNER_CAPTURES)
+    if kit:
+        if "gate_module" not in fl_raw:
+            fast_lane["gate_module"] = KIT_GATE_MODULE
+        if "runner_module" not in sc_raw:
+            studio_calls["runner_module"] = KIT_GATE_MODULE
+
+
 @dataclass
 class Check:
     name: str
@@ -407,6 +439,7 @@ def from_raw(raw: dict, path: str, digest: str = "") -> Profile:
     lead_manager = _lead_manager_table(path, raw.get("lead_manager"))
     fast_lane = _fast_lane_table(path, raw.get("fast_lane"))
     studio_calls = _studio_calls_table(path, raw.get("studio_calls"))
+    _game_module_defaults(raw, fast_lane, studio_calls)
     # [automation] (revamp B5-B13): validated settings with defaults (automation.py)
     from .automation import AutomationError, table as _automation_table
     try:

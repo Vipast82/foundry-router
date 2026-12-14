@@ -1273,6 +1273,9 @@ function schemaFields() {
   const out = [], seen = new Set();
   for (const f of all) {
     if (f.scope === "local" || f.scope === "router") continue;
+    // v0.181.304: an old key read as another one ([animaluprising] studio_sync is [roblox]
+    // studio_sync for AU): drawn once, as the key it stands for (settingVal shows its value)
+    if (f.alias_of) continue;
     if (!f.key.includes("*")) { out.push({...f, label: f.label || f.key.split(".").pop().replace(/_/g, " ")}); continue; }
     // "helpers.personas.*" -> one name -> value map at "helpers.personas"
     const prefix = f.key.slice(0, f.key.indexOf(".*"));
@@ -1308,7 +1311,15 @@ function schemaFields() {
 }
 function settingVal(f, d = doc()) {
   if (f.type === "submap") return submapVal(f, d);
-  const v = getPath(d.settings || {}, f.key); return v === undefined ? f.default : v;
+  const v = getPath(d.settings || {}, f.key);
+  if (v === undefined) { const a = aliasVal(f, d); if (a !== undefined) return a; }
+  return v === undefined ? f.default : v;
+}
+// the value an old alias key holds for this field ([animaluprising] for [roblox]), if any
+function aliasKeys(key) { return ((S.schema && S.schema.fields) || []).filter(x => x.alias_of === key).map(x => x.key); }
+function aliasVal(f, d = doc()) {
+  for (const k of aliasKeys(f.key)) { const v = getPath(d.settings || {}, k); if (v !== undefined) return v; }
+  return undefined;
 }
 /* by-name editors of a table that also has named keys (schemaFields: byname, submap).
    The names: the table's entries that are tables themselves, plus the known lanes for
@@ -1484,7 +1495,8 @@ function setField(t) {
     for (const k of Object.keys(submapVal(f, dd))) if (!(k in r.v)) delete cur[k];
     Object.assign(cur, r.v);
   }, false);
-  else edit(dd => { dd.settings = dd.settings || {}; setPath(dd.settings, f.key, r.v); }, false);
+  else edit(dd => { dd.settings = dd.settings || {}; setPath(dd.settings, f.key, r.v);
+                    for (const k of aliasKeys(f.key)) delPath(dd.settings, k); }, false);
   // update the row around the input in place, so Tab moves on normally
   const box = t.closest(".sf");
   const tmp = document.createElement("div"); tmp.innerHTML = fieldHtml(f);
@@ -1499,7 +1511,7 @@ function resetField(key) {
   const f = (S._fieldIndex || {})[key];
   if (f && f.type === "byname") edit(dd => { for (const n of wildNames(f, dd)) delPath(dd.settings || {}, `${f.prefix}.${n}.${f.leaf}`); });
   else if (f && f.type === "submap") edit(dd => { const cur = getPath(dd.settings || {}, f.prefix); for (const k of Object.keys(submapVal(f, dd))) delete cur[k]; });
-  else edit(dd => { delPath(dd.settings || {}, key); });
+  else edit(dd => { delPath(dd.settings || {}, key); for (const k of aliasKeys(key)) delPath(dd.settings || {}, k); });
   announce(`${key} back to its default`);
 }
 async function ensureSchema() {

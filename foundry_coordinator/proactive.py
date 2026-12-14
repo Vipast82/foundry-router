@@ -746,7 +746,9 @@ class Proactive(VisualMixin, AdvisoryMixin):
 
     def skills_for(self, lane: str, ls: dict, spec, pk: dict) -> list:
         cfg = ls["lanes"].get(lane, {})
-        base = list(cfg.get("skills") or ["au-luau-development", "au-roblox-development"])
+        # v0.181.304: a lane without skills gets the project's code skills (lanes.settings)
+        base = list(cfg.get("skills") or ls.get("code_skills")
+                    or ["au-luau-development", "au-roblox-development"])
         if lane in ("proposer", "prework") and (pk.get("ui") or lane == "prework"):
             base += list(cfg.get("ui_skills") or [])
         if lane in ("evidence", "handoff", "preflight", "research") and "skills" not in cfg:

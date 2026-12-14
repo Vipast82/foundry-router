@@ -49,6 +49,8 @@ def drawn(fields: list[dict]) -> list[tuple[str, str]]:
         key = f["key"]
         if f["scope"] in ("local", "router"):
             continue
+        if f.get("alias_of"):                 # v0.181.304: drawn as the key it stands for
+            continue
         if "*" not in key:
             out.append(("field", key))
             continue
@@ -70,7 +72,7 @@ def drawn(fields: list[dict]) -> list[tuple[str, str]]:
 
 
 def _covered_by(f: dict, editors: list[tuple[str, str]]) -> bool:
-    key = f["key"]
+    key = f.get("alias_of") or f["key"]
     keys = {k for _, k in editors}
     if "*" not in key:
         return ("field", key) in editors
@@ -96,6 +98,7 @@ def test_renderer_rule_is_the_one_copied():
     body = page[i:page.index("\nfunction ", i + 10)]
     for line in (
             'if (f.scope === "local" || f.scope === "router") continue;',
+            "if (f.alias_of) continue;",
             'if (!f.key.includes("*")) { out.push(',
             'const prefix = f.key.slice(0, f.key.indexOf(".*"));',
             'if (prefix !== "slots" && [...explicit].some(k => k.startsWith(prefix + "."))) {',

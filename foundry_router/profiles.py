@@ -42,9 +42,13 @@ def _p(name, kind, model, role, caps, *, enabled=False, out=8192, effort=None,
 
 
 PROFILES = {
-    "animaluprising-kilo": {
+    # v0.181.304 (Roblox game factory 3.1): renamed from "animaluprising-kilo", which stays an
+    # alias (ALIASES). Installed personas keep their "animaluprising-kilo@1" stamp (stamp_id),
+    # so the rename changes nothing in the persona table.
+    "kilo-default": {
         "version": 1,
-        "title": "AnimalUprising: Kilo personas",
+        "stamp_id": "animaluprising-kilo",
+        "title": "Kilo personas (default set)",
         "description": "Kilo-Local for primary coding (enabled) plus frontier helpers, "
                        "vision reviewers and image policies (all disabled until verified). "
                        "Every persona uses strict routing: its one backend and model, or a "
@@ -88,6 +92,24 @@ PROFILES = {
         ],
     },
 }
+
+
+# old profile id -> current id (config persona_profiles, the apply endpoint)
+ALIASES = {"animaluprising-kilo": "kilo-default"}
+
+
+def canonical(profile_id: str) -> str:
+    """The current id of `profile_id` (an old alias maps to its new id)."""
+    return ALIASES.get(str(profile_id), str(profile_id))
+
+
+def known(profile_id: str) -> bool:
+    return canonical(profile_id) in PROFILES
+
+
+def _stamp_id(profile_id: str, prof: dict) -> str:
+    """The id persona rows are stamped with (`<id>@<version>`)."""
+    return str(prof.get("stamp_id") or profile_id)
 
 
 def _resolve_backend(svc, kind: str) -> Optional[str]:
@@ -199,10 +221,12 @@ def apply(svc, profile_id: str) -> dict:
 
 
 def _apply(svc, profile_id: str, dry_run: bool) -> dict:
+    profile_id = canonical(profile_id)
     prof = PROFILES.get(profile_id)
     if prof is None:
         raise KeyError(profile_id)
-    tag = f"{profile_id}@{prof['version']}"
+    sid = _stamp_id(profile_id, prof)
+    tag = f"{sid}@{prof['version']}"
     report = []
     for d in prof["personas"]:
         name = d["virtual_name"]
@@ -216,7 +240,7 @@ def _apply(svc, profile_id: str, dry_run: bool) -> dict:
             if not dry_run:
                 svc.personas.upsert(name, **fields, enabled=1 if d["enabled"] else 0)
                 _stamp(svc, name, tag)
-        elif not row.get("profile") or not str(row["profile"]).startswith(profile_id + "@"):
+        elif not row.get("profile") or not str(row["profile"]).startswith(sid + "@"):
             entry["action"] = "conflict"
             entry["note"] = "a persona with this name exists and wasn't created by this profile"
         elif values_hash(row) != row.get("profile_hash"):
@@ -280,9 +304,10 @@ def fill_placeholders(svc) -> list[str]:
     profile installed from the UI doesn't wait for a restart or a manual apply)."""
     filled = []
     for pid, prof in PROFILES.items():
+        sid = _stamp_id(pid, prof)
         for d in prof["personas"]:
             row = svc.personas.get(d["virtual_name"])
-            if not row or not str(row.get("profile") or "").startswith(pid + "@"):
+            if not row or not str(row.get("profile") or "").startswith(sid + "@"):
                 continue
             fields = definition_fields(svc, d)
             if not _fillable(row, d, fields):

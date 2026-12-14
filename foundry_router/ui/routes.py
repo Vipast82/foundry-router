@@ -505,11 +505,12 @@ async def set_persona_profiles(request: Request):
         ids = _str_list((body or {}).get("persona_profiles", []), "persona_profiles")
     except _Bad as e:
         return JSONResponse({"error": str(e)}, status_code=400)
-    unknown = [i for i in ids if i not in profiles.PROFILES]
+    unknown = [i for i in ids if not profiles.known(i)]
     if unknown:
         return JSONResponse({"error": "unknown profile(s): " + ", ".join(unknown)},
                             status_code=400)
-    ids = list(dict.fromkeys(ids))
+    # v0.181.304: an old id (animaluprising-kilo) is saved as its new id (kilo-default)
+    ids = list(dict.fromkeys(profiles.canonical(i) for i in ids))
 
     def mutate(raw):
         raw["persona_profiles"] = ids
@@ -3111,7 +3112,8 @@ async def list_persona_profiles(request: Request):
     svc = _svc(request)
     return {"profiles": profiles.list_profiles(svc),
             # v0.181.295: the profiles applied at every start (persona_profiles)
-            "at_start": list(svc.config_store.config.persona_profiles or [])}
+            "at_start": list(dict.fromkeys(
+                profiles.canonical(i) for i in svc.config_store.config.persona_profiles or []))}
 
 
 @router.post("/admin/api/profiles/{profile_id}/apply")

@@ -1,7 +1,7 @@
 # Kilo personas: defaults, strict routes, metadata, validation
 
-Foundry ships a versioned default persona set for the AnimalUprising Kilo
-trial (`animaluprising-kilo`). Kilo coordinates the agents; these personas fix
+Foundry ships a versioned default persona set for Kilo (`kilo-default`; it was
+`animaluprising-kilo` until v0.181.304, and that id still works). Kilo coordinates the agents; these personas fix
 each one's inference route and limits.
 
 | Persona | Backend / model | Starts |
@@ -34,7 +34,7 @@ direct`, `fallback_policy: refuse`).
 ## Install or update
 
 Routing → Personas → **Default personas** → Install. Or set
-`persona_profiles: [animaluprising-kilo]` in config.yaml to apply it at
+`persona_profiles: [kilo-default]` in config.yaml to apply it at
 every start. The card shows what each persona will get before you click.
 
 - **Create**: a persona that doesn't exist yet is created.

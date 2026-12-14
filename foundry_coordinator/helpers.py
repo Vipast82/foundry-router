@@ -354,7 +354,9 @@ class HelperManager:
         h.setdefault("personas", {})            # backend name -> helper persona
         h.setdefault("order", [])               # backend preference (else Foundry's)
         h.setdefault("selective", [])           # backends only for value=high units
-        h.setdefault("agent", "au-helper")
+        from . import agent_names
+        if not h.get("agent"):                  # v0.181.304: <agent_prefix>helper
+            h["agent"] = agent_names.agent(P, "helper")
         h.setdefault("worker_client", "")       # Foundry client that runs Kilo sessions
         h.setdefault("max_running", 3)
         h.setdefault("max_units_per_task", 8)
@@ -371,9 +373,8 @@ class HelperManager:
         h.setdefault("max_unit_requests", 2)
         h.setdefault("max_requests_per_report", 4)
         # model-spawned child sessions (Kilo task tool): agent -> purpose
-        h.setdefault("child_purposes", {"au-planner": "planning", "au-review": "review",
-                                        "au-deep-review": "review",
-                                        "au-visual-review": "review"})
+        if not h.get("child_purposes"):
+            h["child_purposes"] = agent_names.child_purposes(P)
         return h
 
     def enabled(self, P) -> bool:
@@ -1107,7 +1108,8 @@ class HelperManager:
                 "Helpers can only read; they return proposals that arrive later in this session as "
                 "advisory text. You still write, test and commit everything yourself. Helpers run "
                 "only if the subscription quota allows optional work; a request may be deferred or "
-                "skipped, so don't wait for one to make progress. Don't start au-helper through "
+                "skipped, so don't wait for one to make progress. Don't start "
+                f"{h['agent']} through "
                 "your task tool, and don't ask helpers to review or approve your work.\n")
 
     def proposals_for(self, pid: str, tid: str, session_id: str = "",

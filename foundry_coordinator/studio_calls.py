@@ -130,7 +130,8 @@ def settings(P) -> dict:
 
 
 def shared_lune_env(profile, state_dir: str) -> dict:
-    """{AU_LUNE_CACHE_DIR: <dir>} when BOTH [studio_calls] shared_lune_cache and
+    """{AU_LUNE_CACHE_DIR: <dir>} (a kit game: its <PREFIX>_LUNE_CACHE_DIR names, v0.181.304)
+    when BOTH [studio_calls] shared_lune_cache and
     shared_lune_cache_workstation are on, else {}. 2026-11-14 item 24b: run.luau keeps ONE entry
     per spec name, so one folder shared by the main checkout and every lane makes them overwrite
     each other; each worktree's own warm cache is better, so this is opt-in (default off).
@@ -145,7 +146,8 @@ def shared_lune_env(profile, state_dir: str) -> dict:
         os.makedirs(d, exist_ok=True)
     except OSError:
         return {}
-    return {"AU_LUNE_CACHE_DIR": d}
+    from foundry_automation.roblox_settings import env_names
+    return {n: d for n in env_names(profile, "LUNE_CACHE_DIR")}
 
 
 def split_ids(v) -> list:
@@ -289,6 +291,53 @@ def _kill_tree(pid: int) -> None:
 def _sg():
     from .projects.animaluprising import studio_gate
     return studio_gate
+
+
+def _lock_file(P) -> str:
+    """The project's studio.lock (its adapter's lock folder: [roblox] lock_dir, AU_LOCK_DIR /
+    C:/Roblox/_scratch for AnimalUprising, <scratch>/<id> for a kit game); "" = the runner
+    module's own (v0.181.304: the coordinator no longer reads AU's lock for another game)."""
+    fn = getattr(getattr(P, "adapter", None), "_lock_dir", None)
+    if not callable(fn):
+        return ""
+    try:
+        return os.path.join(str(fn()), "studio.lock")
+    except Exception:                                             # noqa: BLE001
+        return ""
+
+
+def game_flags(P) -> list:
+    """The runner flags of the project's [roblox] game values (roblox_settings.runner_flags);
+    [] when none are set, so AU's commands are unchanged."""
+    try:
+        from foundry_automation.roblox_settings import runner_flags
+        return runner_flags(getattr(P, "profile", None))
+    except Exception:                                             # noqa: BLE001
+        return []
+
+
+def _flags_of(a) -> list:
+    """The pipeline's --game-flags (a JSON list) as runner arguments."""
+    raw = str(getattr(a, "game_flags", "") or "")
+    if not raw:
+        return []
+    try:
+        v = json.loads(raw)
+    except ValueError:
+        return []
+    return [str(x) for x in v] if isinstance(v, list) else []
+
+
+def _apply_flags(repo: str, flags: list) -> None:
+    """Give this pipeline process's own runner module the same game values as the runner it
+    starts (its lock helpers run in-process). Nothing to do without flags."""
+    if not flags:
+        return
+    ap = argparse.ArgumentParser(add_help=False)
+    for f in ("--env-prefix", "--devices", "--run-last", "--evidence-folder", "--lock-dir"):
+        ap.add_argument(f, default=None)
+    ns, _ = ap.parse_known_args(flags)
+    _sg().configure_from(repo, ns)
 
 
 # 2026-11-13 BOT-1 / TT-1: a bot match plays on in Studio after the session that started it
@@ -450,7 +499,7 @@ def run_pipeline(a, run: Callable = run_step, log: Callable = print) -> dict:
                  host_fail_lines=fails)
         return st
     save(phase="calls", host_rc=rc)
-    calls_cmd = (_module_cmd(a.runner) + ["--repo", repo, "--run-id", a.run_id, "--timeout",
+    calls_cmd = (_module_cmd(a.runner) + ["--repo", repo] + _flags_of(a) + ["--run-id", a.run_id, "--timeout",
                                           str(a.call_timeout), "calls", "--sprint", sprint,
                                           "--regression", a.regression or "none", "--rerun",
                                           a.rerun, "--tier", a.tier, "--budget-min",
@@ -530,8 +579,8 @@ def run_bot_block(a, run: Callable = run_step, log: Callable = print) -> dict:
         _write_json(os.path.join(gd, PIPELINE_FILE), st)
 
     save()
-    cmd = _module_cmd(a.runner) + ["--repo", repo, "--run-id", a.run_id, "--timeout",
-                                   str(a.call_timeout)]
+    cmd = _module_cmd(a.runner) + ["--repo", repo] + _flags_of(a) + [
+        "--run-id", a.run_id, "--timeout", str(a.call_timeout)]
     place = gate_place()
     if place:
         cmd += ["--place", place]                 # the TEST Studio by name, as the gate does
@@ -577,6 +626,8 @@ def _pipeline_parser() -> argparse.ArgumentParser:
     p.add_argument("--sync-wait-s", dest="sync_wait_s", type=float, default=90.0)
     # v0.181.299: [animaluprising] studio_sync (rojo | mcp_push | manual)
     p.add_argument("--sync", default="rojo", choices=["rojo", "mcp_push", "manual"])
+    # v0.181.304: the project's [roblox] game values for the runner (a JSON list of flags)
+    p.add_argument("--game-flags", dest="game_flags", default="")
     p = sub.add_parser("bots", help="a block of bot matches (the coordinator runs it)")
     p.add_argument("--repo", required=True)
     p.add_argument("--sprint", required=True)
@@ -588,6 +639,7 @@ def _pipeline_parser() -> argparse.ArgumentParser:
     p.add_argument("--run-min", dest="run_min", type=float, default=75.0)
     p.add_argument("--block-min", dest="block_min", type=float, default=600.0)
     p.add_argument("--sync", default="rojo", choices=["rojo", "mcp_push", "manual"])
+    p.add_argument("--game-flags", dest="game_flags", default="")
     return ap
 
 
@@ -596,6 +648,7 @@ def main(argv=None) -> int:
     if not ID_RE.fullmatch(a.sprint):
         print(f"bad sprint id {a.sprint!r}")
         return 2
+    _apply_flags(os.path.abspath(a.repo), _flags_of(a))
     if a.cmd == "bots":
         st = run_bot_block(a, log=lambda s: print(s, flush=True))
         print(f"PIPELINE {a.sprint} {st.get('result')} stage=bots {st.get('error') or ''}".rstrip(),
@@ -780,7 +833,8 @@ class StudioCalls:
         tid = t["task_id"]
         try:
             SG = _sg()
-            line = SG.studio_lock_read()
+            lf = _lock_file(P)
+            line = SG.studio_lock_read(lf)
         except Exception:                                         # noqa: BLE001
             return True
         if not line:
@@ -789,7 +843,8 @@ class StudioCalls:
         if len(parts) > 2 and parts[2] == tid:
             if parts[0] == SG.STUDIO_LOCK_OWNER:
                 # an earlier scripted run's lock: stale unless its runner still lives
-                if SG.lock_holder(P.profile.workspace) is None and SG.studio_lock_release(tid):
+                if SG.lock_holder(P.profile.workspace) is None and SG.studio_lock_release(
+                        tid, path=lf):
                     return True
                 self.c._note(P, t, f"scripted Studio gate waits for a running studio_gate "
                                    f"({line[:120]})")
@@ -801,7 +856,7 @@ class StudioCalls:
                                    f"is in flight in Studio ({line[:120]})")
                 return False
             try:
-                os.remove(SG.studio_lock_path())
+                os.remove(SG.studio_lock_path(lf))
             except OSError:
                 return False
             self.store.event(P.id, tid, "studio_calls_lock_released",
@@ -861,6 +916,9 @@ class StudioCalls:
         sync = mode_of(P.profile)
         if sync != "rojo":
             args = args + ["--sync", sync]
+        flags = game_flags(P)
+        if flags:                        # v0.181.304: none set (AU today) = no argument
+            args = args + ["--game-flags", json.dumps(flags)]
         return _module_cmd(settings(P)["pipeline_module"]) + args
 
     def _pipeline_args(self, P, tid: str, req: dict, files: list, run_id: str, tier: str) -> list:
@@ -1073,7 +1131,7 @@ class StudioCalls:
             st = _read_json(os.path.join(self._gate_dir(P, tid), "status.json")) or {}
             if st.get("playing"):
                 self._stop_playtest(P, tid)
-            self._release_runner_lock(tid)
+            self._release_runner_lock(tid, P)
             return self._consume(P, t, s, run, {
                 "result": "ERROR", "stage": (pj or {}).get("phase") or "unknown",
                 "error": f"the pipeline (pid {run.get('pid')}) is gone without a result; log "
@@ -1110,9 +1168,9 @@ class StudioCalls:
                              f"{int(limit // 60)} min")
         return None
 
-    def _release_runner_lock(self, tid: str) -> None:
-        try:
-            _sg().studio_lock_release(tid)        # only a studio.lock naming studio_gate + tid
+    def _release_runner_lock(self, tid: str, P=None) -> None:
+        try:                                      # only a studio.lock naming studio_gate + tid
+            _sg().studio_lock_release(tid, path=_lock_file(P) if P is not None else "")
         except Exception:                                         # noqa: BLE001
             pass
 
@@ -1135,7 +1193,8 @@ class StudioCalls:
                 self.store.event(P.id, tid, "warning", detail={"studio_calls": f"slot stop-playtest: {e}"[:300]})
             return
         try:
-            subprocess.Popen(_module_cmd(mod) + ["--repo", P.profile.workspace, "stop-playtest"],
+            subprocess.Popen(_module_cmd(mod) + ["--repo", P.profile.workspace] + game_flags(P)
+                             + ["stop-playtest"],
                              cwd=ROUTER_ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL, creationflags=_NO_WINDOW)
         except OSError as e:
@@ -1164,7 +1223,7 @@ class StudioCalls:
             slots.stop(slot)
         if st.get("playing") or slot is not None:
             self._stop_playtest(P, tid)
-        self._release_runner_lock(tid)
+        self._release_runner_lock(tid, P)
         self.store.event(P.id, tid, "studio_calls_stopped", detail={
             "head": run.get("head"), "pid": run.get("pid"), "reason": why[:300],
             "playtest_stop": bool(st.get("playing"))})

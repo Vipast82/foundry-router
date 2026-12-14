@@ -1,10 +1,15 @@
 """One fresh builder session per model (docs/plans/BUILDER_PER_MODEL_PLAN.md, gap 9).
 
-While `[builder] enabled`, Foundry writes a Kilo subagent `au-builder` into kilo.jsonc, and
+While `[builder] enabled`, Foundry writes a Kilo subagent (`<agent_prefix>builder`: au-builder
+for AnimalUprising, builder for a kit game) into kilo.jsonc, and
 the implementer sessions of tasks matching `builder.tasks` may call it (Kilo `task` tool). Each
 call is a fresh child session that builds ONE model and stops at the result lines. The sprint
 session keeps the look gate, the judge, export, upload, Studio, records and every commit.
 Off by default.
+
+v0.181.304 (Roblox game factory 3.1): the agent name, the game in the prompt, the asset skill
+and the secrets folder come from the project ([builder] agent / game / skill / secrets_deny,
+else agent_names and [roblox]); AnimalUprising's values are unchanged.
 """
 
 from __future__ import annotations
@@ -12,29 +17,37 @@ from __future__ import annotations
 import fnmatch
 from typing import Optional
 
-DEFAULTS = {"enabled": False, "tasks": ["AS-*"], "agent": "au-builder", "model": "",
-            "steps": 200}
+DEFAULTS = {"enabled": False, "tasks": ["AS-*"], "agent": "", "model": "",
+            "steps": 200, "game": "", "skill": "", "secrets_deny": ""}
 
-PROMPT = (
-    "You are a builder for ONE 3D asset of Animal Uprising. Build exactly the model the "
+PROMPT_T = (
+    "You are a builder for ONE 3D asset of {game}. Build exactly the model the "
     "caller names, with the headless Blender tools, and stop when its result lines are in: "
     "mesh_report PASS, side_check (when the pack lists sided parts), ref_iou numbers and the "
-    "render_views images. Load the au-blender-asset skill first. Work only in the files and "
+    "render_views images. Load the {skill} skill first. Work only in the files and "
     "output folders the caller gives (absolute paths inside the worktree); run Blender the way "
     "the caller says (the foundry-blender / pool command when given). Never export, upload, "
     "open Studio, commit, push or change the plan or ledger: the calling sprint does that. "
     "Your final message: the model ID, every file you wrote, the exact result lines, and what "
     "still looks wrong against the reference views (by axis: +X / -X).")
 
-DENY = ([{"permission": "bash", "pattern": p, "action": "deny"}
-         for p in ("git commit*", "git push*", "git tag*", "git reset*", "git checkout*",
-                   "git rebase*", "git merge*", "git stash*")]
-        + [{"permission": p, "pattern": "*", "action": "deny"}
-           for p in ("task", "Roblox_Studio_*", "robloxstudio-mcp_*", "foundry-media_*",
-                     "Media_Gen_*")]
-        + [{"permission": "read", "pattern": "C:/Roblox/_secrets/*", "action": "deny"},
-           {"permission": "edit", "pattern": "C:/Roblox/_secrets/*", "action": "deny"},
-           {"permission": "skill", "pattern": "au-blender-asset", "action": "allow"}])
+
+
+def deny(secrets: str, skill: str) -> list:
+    return ([{"permission": "bash", "pattern": p, "action": "deny"}
+             for p in ("git commit*", "git push*", "git tag*", "git reset*", "git checkout*",
+                       "git rebase*", "git merge*", "git stash*")]
+            + [{"permission": p, "pattern": "*", "action": "deny"}
+               for p in ("task", "Roblox_Studio_*", "robloxstudio-mcp_*", "foundry-media_*",
+                         "Media_Gen_*")]
+            + [{"permission": "read", "pattern": secrets, "action": "deny"},
+               {"permission": "edit", "pattern": secrets, "action": "deny"},
+               {"permission": "skill", "pattern": skill, "action": "allow"}])
+
+
+# AnimalUprising's values (the module constants older code and tests read)
+PROMPT = PROMPT_T.replace("{game}", "Animal Uprising").replace("{skill}", "au-blender-asset")
+DENY = deny("C:/Roblox/_secrets/*", "au-blender-asset")
 
 
 def settings(profile) -> dict:
@@ -47,7 +60,25 @@ def settings(profile) -> dict:
     if isinstance(tasks, str):
         tasks = [x for x in tasks.replace(",", " ").split() if x]
     out["tasks"] = [str(x).strip() for x in tasks if str(x).strip()]
-    out["agent"] = str(out.get("agent") or "au-builder").strip() or "au-builder"
+    from . import agent_names
+    out["agent"] = str(out.get("agent") or "").strip() or agent_names.agent(profile, "builder")
+    out["skill"] = str(out.get("skill") or "").strip() or agent_names.skill(profile, "asset")
+    game = str(out.get("game") or "").strip()
+    if not game:
+        if agent_names.prefix(profile) == agent_names.LEGACY_PREFIX:
+            game = "Animal Uprising"
+        else:
+            game = str(getattr(profile, "name", "") or getattr(profile, "id", "") or "the game")
+    out["game"] = game
+    sec = str(out.get("secrets_deny") or "").strip()
+    if not sec:
+        try:
+            from foundry_automation import roblox_settings as RS
+            sec = str(RS.table(getattr(profile, "raw", None) or {}).get("secrets_dir_deny")
+                      or "").strip() or RS.default_secrets_deny()
+        except Exception:                                         # noqa: BLE001
+            sec = "C:/Roblox/_secrets/*"
+    out["secrets_deny"] = sec
     out["model"] = str(out.get("model") or "").strip()
     try:
         out["steps"] = max(10, min(1000, int(out.get("steps") or 200)))
@@ -81,13 +112,14 @@ def agent_block(profile, role_rules: Optional[dict], workspace: str) -> Optional
     r = RR.normalize("implementer", (role_rules or {}).get("implementer"))
     lst = [{"permission": "*", "pattern": "*", "action": r.get("default") or "deny"}]
     lst += RR.session_rules("implementer", r, workspace)
-    lst += DENY
+    lst += deny(cfg["secrets_deny"], cfg["skill"])
     perm = RR.fold(lst)
     perm["task"] = "deny"                  # no nested subagents (the role's allow-list is dropped)
     block = {"description": "Builds ONE 3D asset headless (Blender) and stops at mesh_report, "
                             "side_check, ref_iou and renders; the sprint exports, uploads and "
                             "commits. Coordinator-owned (gap 9).",
-             "mode": "subagent", "steps": cfg["steps"], "prompt": PROMPT,
+             "mode": "subagent", "steps": cfg["steps"],
+             "prompt": PROMPT_T.replace("{game}", cfg["game"]).replace("{skill}", cfg["skill"]),
              "permission": perm}
     if cfg["model"]:
         block["model"] = cfg["model"]

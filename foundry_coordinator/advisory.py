@@ -50,12 +50,14 @@ class AdvisoryMixin:
     # ------------------------------------------------------------------ preflight
 
     def _preflight(self, P, t, spec, ls, ev):
-        if P.profile.roles.get("planner") and "au-planner" in (
+        from . import agent_names
+        planner = agent_names.agent(P, "planner")       # au-planner for AU (v0.181.304)
+        if P.profile.roles.get("planner") and planner in (
                 P.adapter.implement_prompt(spec, {"run_id": t["run_id"], "attempt": t["attempt"],
                                                   "base": t.get("base_sha")}) or ""):
             self.store.event(P.id, t["task_id"], "lane_reused", detail={
                 "lane": "preflight", "reason": "the approved implement prompt already runs the "
-                                               "au-planner subagent; no duplicate preflight"})
+                                               f"{planner} subagent; no duplicate preflight"})
             return None
         snap = self._snap(P, t, spec)
         uid, how = self.add(P, t, "preflight", f"run:{t['run_id']}", {

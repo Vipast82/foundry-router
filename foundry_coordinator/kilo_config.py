@@ -165,7 +165,7 @@ def merge_block(old: Optional[dict], generated: dict) -> dict:
 
 
 def _write_agents(new: str, data: dict, extra_agents: Optional[dict], out: dict) -> str:
-    """Whole agents Foundry owns (gap 9: the `au-builder` subagent), written when they
+    """Whole agents Foundry owns (gap 9: the builder subagent, au-builder for AU), written when they
     differ; recorded in out["changed"] / out["blocks"] (their permission) for the read-back."""
     agents = (data or {}).get("agent") or {}
     for name, blk in (extra_agents or {}).items():
@@ -437,6 +437,9 @@ DOCS_RE = re.compile(r"\broblox-docs\b|\broblox_docs\b", re.I)
 # list (~120 tokens each in every system prompt; no session loaded one on its own since they
 # were installed 2026-11-02). The project's own au-* skills always stay listed.
 HIDEABLE_SKILL_PREFIX = "roblox-"
+# v0.181.304: a kit game's own core skills are roblox-* too; they always stay listed
+KIT_CORE_SKILLS = frozenset({"roblox-fast-lane", "roblox-runtime-gate", "roblox-sprint-resume",
+                             "roblox-blender-asset"})
 
 
 def _plans(worktree: str, sprints) -> list:
@@ -479,7 +482,7 @@ def _narrow_skills(block: dict, keep: set) -> dict:
     if not isinstance(sk, dict):
         return block
     sk = {k: ("deny" if v == "allow" and k.startswith(HIDEABLE_SKILL_PREFIX) and k not in keep
-              else v) for k, v in sk.items()}
+              and k not in KIT_CORE_SKILLS else v) for k, v in sk.items()}
     return {**block, "skill": sk}
 
 

@@ -48,16 +48,20 @@ def _project_sync_modes(cfg: dict) -> dict:
             raw = tomllib.loads(f.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if "animaluprising" not in str((raw.get("adapter") or {}).get("module") or ""):
+        mod = str((raw.get("adapter") or {}).get("module") or "")
+        if "animaluprising" not in mod and "projects.roblox" not in mod:
             continue
         pid = str(raw.get("id") or d.name)
-        table = dict(raw.get("animaluprising") or {})
+        from foundry_automation.roblox_settings import table as _rb_table
+        table = dict(_rb_table(raw))
         try:
             body = json.loads((state / "config" / f"{pid}.json").read_text(encoding="utf-8"))
             doc = (body.get("doc") or {}) if isinstance(body, dict) else {}
-            dep = (doc.get("settings") or {}).get("animaluprising") or {}
-            if isinstance(dep, dict) and "studio_sync" in dep:
-                table["studio_sync"] = dep["studio_sync"]
+            sets = doc.get("settings") or {}
+            for tname in ("animaluprising", "roblox"):              # [roblox] wins
+                dep = sets.get(tname) or {}
+                if isinstance(dep, dict) and "studio_sync" in dep:
+                    table["studio_sync"] = dep["studio_sync"]
         except (OSError, ValueError, AttributeError):
             pass
         out[pid] = mode_of(table)

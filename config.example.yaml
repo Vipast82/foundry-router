@@ -437,7 +437,7 @@ media:
 # Default persona sets applied at startup (docs/KILO.md). Missing personas are
 # created, untouched ones follow newer profile versions, edited ones are kept.
 # Also available on demand: Routing -> Personas -> "Default personas".
-persona_profiles: []               # e.g. [animaluprising-kilo]
+persona_profiles: []               # e.g. [kilo-default] (old id animaluprising-kilo still works)
 
 # Budget ledger (docs/BUDGETS.md): every model call from every client is
 # reserved before it is sent and settled with actual tokens. Rules limit calls,

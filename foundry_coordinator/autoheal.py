@@ -464,7 +464,9 @@ def stop_playtest(P, log: str = "") -> str:
         if log:
             os.makedirs(os.path.dirname(os.path.abspath(log)), exist_ok=True)
             out = open(log, "w", encoding="utf-8")
-        subprocess.Popen([sys.executable, "-m", gm, "--repo", P.profile.workspace, "stop-playtest"],
+        from .studio_calls import game_flags
+        subprocess.Popen([sys.executable, "-m", gm, "--repo", P.profile.workspace]
+                         + game_flags(P) + ["stop-playtest"],
                          cwd=ROUTER_ROOT, stdin=subprocess.DEVNULL,
                          stdout=out or subprocess.DEVNULL,
                          stderr=subprocess.STDOUT if out else subprocess.DEVNULL,
@@ -485,7 +487,7 @@ STALE_SIGS = ("rojo_connect", "rojo", "rojo_stale", "sync_stale")
 
 
 def _studio_sync(c, P) -> str:
-    """The project's [animaluprising] studio_sync; a slot-bound track keeps Rojo."""
+    """The project's [roblox] studio_sync; a slot-bound track keeps Rojo."""
     from foundry_automation.studio_sync import mode_of
     try:
         from . import slots

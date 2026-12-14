@@ -215,7 +215,7 @@ KILO_REVIEW_SEED_TAG = "foundry-default:kilo-review@1"
 KILO_REVIEW_PERSONA = {
     "virtual_name": "Foundry-Kilo-Review",
     "description": "Normal reviewer for the development coordinator (roles.reviewer) and "
-                   "Kilo's au-review helper: exact-commit review and findings, never edits. "
+                   "Kilo's review helper: exact-commit review and findings, never edits. "
                    "Strict route: claude-sonnet-5-5, then gpt-6.1-sol; refuses otherwise.",
     "benchmark_category": "coding",
     "local_bias_strength": "prefer_paid",
@@ -239,7 +239,7 @@ KILO_REVIEW_PERSONA = {
             "with response_format json_schema, x-session-id bound to the task's run. The "
             "coordinator key must list Foundry-Kilo-Review itself; legacy aliases such as "
             "Foundry-Kilo-Sonnet don't authorize it.",
-        "Kilo": "au-review helper agent, model foundry/Foundry-Kilo-Review. Read-only: returns "
+        "Kilo": "review helper agent, model foundry/Foundry-Kilo-Review. Read-only: returns "
             "findings, never edits.",
     }),
     "enabled": 1,

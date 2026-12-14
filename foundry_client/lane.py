@@ -490,7 +490,9 @@ class LaneHost:
 
     def _lune(self, project, lane, args, say, run, log) -> int:
         """`lune run tests/lune/run.luau <args>` in the lane worktree (the AU adapter's Lune
-        rows, phase c): the lane's own warm spec cache, AU_LUNE_WORKERS as asked."""
+        rows, phase c): the lane's own warm spec cache, AU_LUNE_WORKERS as asked. A kit game
+        (v0.181.304) sends `env_prefixes` (e.g. ["CRASH", "GAME"]): its <PREFIX>_LUNE_* names
+        are set instead of AU's."""
         wt = self.worktree_of(project, lane)
         self._wait_toolchain(self.key(project, lane), run, say)
         extra = [str(a) for a in (args.get("args") or []) if isinstance(a, (str, int))]
@@ -503,9 +505,11 @@ class LaneHost:
         # gate's per-lane folders use: lane names start with a letter or digit)
         cache = os.path.join(os.path.expanduser(LUNE_CACHE), "_lanes", project, lane)
         os.makedirs(cache, exist_ok=True)
-        env = {"AU_LUNE_CACHE_DIR": cache}
+        prefixes = [str(p) for p in (args.get("env_prefixes") or ["AU"])
+                    if str(p).replace("_", "").isalnum()] or ["AU"]
+        env = {f"{p}_LUNE_CACHE_DIR": cache for p in prefixes}
         if args.get("workers"):
-            env["AU_LUNE_WORKERS"] = str(int(args["workers"]))
+            env.update({f"{p}_LUNE_WORKERS": str(int(args["workers"])) for p in prefixes})
         t = max(1.0, min(float(args.get("timeout") or 3600), 4 * 3600.0))
         say(f"LANE lune {k_of(project, lane)}: {' '.join(extra) or '(suite)'}")
         return self._sub([exe, "run", "tests/lune/run.luau", *extra], run, log, cwd=wt,

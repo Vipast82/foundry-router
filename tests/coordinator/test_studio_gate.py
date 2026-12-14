@@ -1510,7 +1510,9 @@ def test_every_device_switch_pins_landscape_and_the_run_ends_on_it():
         assert "Enum.ScreenOrientation.LandscapeRight" in code
     assert "orientation=" in G.SET_DESKTOP_DEVICE
     src = inspect.getsource(G._run_calls)
-    assert 'g.edit(SET_DESKTOP_DEVICE, "leave Studio on AU_1920x1080 landscape")' in src
+    # v0.181.304: the device name comes from the game's profile (AU: AU_1920x1080)
+    assert 'g.edit(SET_DESKTOP_DEVICE, f"leave Studio on {DESKTOP_DEVICE} landscape")' in src
+    assert G.DESKTOP_DEVICE == "AU_1920x1080"
 
 
 def test_edit_vm_steps_load_a_changed_check_module_fresh(tmp_path):

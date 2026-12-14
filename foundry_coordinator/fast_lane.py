@@ -289,6 +289,9 @@ class FastLane:
         else:
             cmd = [sys.executable, "-m", gm]
         cmd = cmd + ["--repo", P.profile.workspace, "--run-id", run_id]
+        if not gm.endswith(".py"):     # v0.181.304: [roblox] game values (none set = nothing)
+            from .studio_calls import game_flags
+            cmd += game_flags(P)
         # v0.181.299 (Rojo optional): without Rojo the runner pushes HEAD into Studio itself
         # before its verify (mcp_push) or checks the implementer's copy (manual); rojo mode
         # adds nothing, so the command is unchanged
@@ -620,7 +623,9 @@ class FastLane:
         if gm.endswith(".py"):
             return                          # a custom script: no known cleanup command
         try:
-            subprocess.Popen([sys.executable, "-m", gm, "--repo", P.profile.workspace, "stop-playtest"],
+            from .studio_calls import game_flags
+            subprocess.Popen([sys.executable, "-m", gm, "--repo", P.profile.workspace]
+                             + game_flags(P) + ["stop-playtest"],
                              cwd=ROUTER_ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL,
                              creationflags=_plat.NO_WINDOW)

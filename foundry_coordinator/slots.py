@@ -813,7 +813,8 @@ def stop(slot) -> None:
     """Best effort: stop a pipeline left running in the slot (a slot dict or a local container)."""
     try:
         _docker(slot, "pkill -f 'foundry_coordinator.studio_calls' || true; "
-                           "pkill -f 'foundry_coordinator.projects.animaluprising.studio_gate' || true",
+                           "pkill -f 'foundry_coordinator.projects.animaluprising.studio_gate' || true; "
+                           "pkill -f 'foundry_coordinator.projects.roblox.studio_gate' || true",
                 timeout=30)
     except Exception:                                             # noqa: BLE001
         pass

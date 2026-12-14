@@ -12,7 +12,8 @@ from foundry_router.pool.internal import InternalPool
 
 HITS: list = []
 STATE: dict = {}
-KILO = "animaluprising-kilo"
+KILO = "kilo-default"
+STAMP = "animaluprising-kilo"        # v0.181.304: the old id stays the persona stamp and an alias
 MODELS = {"strata": ["qwen3.8-flash-next-unsloth-ud-iq3_xxs"],
           "meridian": ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"],
           "cliproxy": ["gpt-6-luna", "gpt-6.1-sol", "gpt-6-astra", "claude-sonnet-5-5",
@@ -123,7 +124,7 @@ def test_profile_creates_strict_personas_frontier_disabled(fleet, client):
     assert [n for n, r in rows.items() if r["enabled"]] == ["Foundry-Kilo-Local"]
     for r in rows.values():
         assert r["routing"] == "strict" and r["execution_mode"] == "direct"
-        assert r["fallback_policy"] == "refuse" and r["profile"] == f"{KILO}@1"
+        assert r["fallback_policy"] == "refuse" and r["profile"] == f"{STAMP}@1"
     assert rows["Foundry-Kilo-Local"]["backend"] == "strata"
     assert rows["Foundry-Kilo-Sonnet"]["backend"] == "meridian"
     assert rows["Foundry-Kilo-Sol"]["backend"] == "cliproxy"
@@ -153,10 +154,10 @@ def test_profile_update_preserves_edits_enabled_state_and_foreign_personas(fleet
     assert rows["Foundry-Kilo-Sol"]["description"] == "mine"
     assert rows["Foundry-Kilo-Sol"]["routing"] == "flexible"
     assert rows["Foundry-Kilo-Opus"]["description"] == "my own wording"
-    assert rows["Foundry-Kilo-Opus"]["profile"] == f"{KILO}@1"
+    assert rows["Foundry-Kilo-Opus"]["profile"] == f"{STAMP}@1"
     assert rows["Foundry-Kilo-Haiku"]["max_output_tokens"] == 12000
     assert rows["Foundry-Kilo-Haiku"]["enabled"] == 1                          # kept on
-    assert rows["Foundry-Kilo-Haiku"]["profile"] == f"{KILO}@2"
+    assert rows["Foundry-Kilo-Haiku"]["profile"] == f"{STAMP}@2"
 
 
 # -- routing gates ----------------------------------------------------------------
@@ -474,3 +475,25 @@ def test_a_cleared_backend_is_not_refilled_when_backends_change(fleet, client):
     fleet.personas.upsert("Foundry-Kilo-Sol", backend="")
     assert profiles.fill_placeholders(fleet) == []
     assert not fleet.personas.get("Foundry-Kilo-Sol")["backend"]
+
+
+def test_old_profile_id_is_an_alias_and_keeps_the_stamp(fleet, client):
+    """v0.181.304 (Roblox game factory 3.1): animaluprising-kilo was renamed kilo-default.
+    The old id still applies (config persona_profiles, the apply endpoint), installed rows
+    keep the animaluprising-kilo@1 stamp, and a later apply under either id changes nothing."""
+    assert profiles.canonical(STAMP) == KILO and profiles.known(STAMP) and profiles.known(KILO)
+    assert not profiles.known("nope") and STAMP not in profiles.PROFILES
+    rep = client.post(f"/admin/api/profiles/{STAMP}/apply").json()
+    assert rep["profile"] == KILO and rep["counts"].get("create")
+    rows = {r["virtual_name"]: r for r in fleet.personas.list()}
+    assert rows["Foundry-Kilo-Opus"]["profile"] == f"{STAMP}@1"
+    for pid in (KILO, STAMP):
+        again = client.post(f"/admin/api/profiles/{pid}/apply").json()["counts"]
+        assert set(again) <= {"unchanged", "fill", "kept"}, again
+    # saving the start list with the old id stores the new one; the list shown is canonical
+    r = client.post("/admin/api/config/persona_profiles", json={"persona_profiles": [STAMP]})
+    assert r.status_code == 200 and r.json()["persona_profiles"] == [KILO]
+    assert client.get("/admin/api/profiles").json()["at_start"] == [KILO]
+    assert [p["id"] for p in client.get("/admin/api/profiles").json()["profiles"]] == [KILO]
+    r = client.post("/admin/api/config/persona_profiles", json={"persona_profiles": ["nope"]})
+    assert r.status_code == 400

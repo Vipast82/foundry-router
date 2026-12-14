@@ -75,7 +75,8 @@ def classify(name: str, cmd: str, game: str = "") -> Optional[str]:
     game = (game or "").replace("\\", "/").lower().rstrip("/")
     if "-m foundry_training" in cmd:
         return "training"
-    if "foundry_coordinator.studio_calls" in cmd or "animaluprising.studio_gate" in cmd:
+    if ("foundry_coordinator.studio_calls" in cmd or "animaluprising.studio_gate" in cmd
+            or "projects.roblox.studio_gate" in cmd):
         return "studio_check"
     if re.search(r"tools/gate\.ps1\b", cmd):
         return "gate_ps1"

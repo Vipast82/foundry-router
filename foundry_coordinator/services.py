@@ -586,11 +586,14 @@ def media_gen_upload_url() -> str:
 def models3d_brief(P, needs: list) -> str:
     """The BUILD prompt's 3D paragraph for a sprint that may call generate_3d_model ('' else).
     It follows the project's own asset rules (AU: docs/ASSET_PIPELINE.md, the
-    au-blender-asset skill, docs/THIRD_PARTY_ASSETS.md); it decides nothing about whether a
-    generated mesh ships: that stays the plan's and the owner's call."""
+    au-blender-asset skill, docs/THIRD_PARTY_ASSETS.md; a kit game: roblox-blender-asset, from
+    agent_names since v0.181.304); it decides nothing about whether a generated mesh ships:
+    that stays the plan's and the owner's call."""
     if not models3d_allowed(P, needs):
         return ""
     up = media_gen_upload_url()
+    from . import agent_names
+    skill = agent_names.skill(P, "asset")
     return (
         "\n## 3D models from a picture (Media_Gen generate_3d_model)\n"
         "Use it only where the plan asks for a mesh made from a picture (a blockout, a "
@@ -615,7 +618,7 @@ def models3d_brief(P, needs: list) -> str:
         "licence \"MIT (TRELLIS.2 / Pixal3D); Hi3D 1.0 outputs free to use\", and status "
         "\"unapproved\".\n"
         "- Then the project's own asset flow: score and normalise it with "
-        "tools/blender/ai_mesh_eval.py, mesh_report, the au-blender-asset rules; Roblox takes "
+        f"tools/blender/ai_mesh_eval.py, mesh_report, the {skill} rules; Roblox takes "
         "the FBX from export_fbx.py, never the GLB. A generated mesh is unapproved: it ships "
         "only where the plan says the owner approved that. List every GLB in your report and "
         "in the ledger Notes (\"Media_Gen (G) generate_3d_model job <id>\").\n"

@@ -72,6 +72,8 @@ LANE_DEFAULTS = {
     "failure_triage": {"max_per_task": 4, "max_running": 2},
     "incremental_review": {"max_per_task": 4, "max_running": 1, "min_interval_seconds": 600},
     "test_design": {"max_per_task": 2, "max_running": 1},
+    # v0.181.304: skills / ui_skills defaults come from the project (agent_names.skills):
+    # AnimalUprising's au-* skills, the kit's roblox-* skills for a kit game
     "proposer": {"max_per_task": 6, "max_running": 2,
                  "skills": ["au-luau-development", "au-roblox-development"],
                  "ui_skills": ["au-roblox-ui-development"]},
@@ -94,6 +96,20 @@ LANE_DEFAULTS = {
                 "skills": ["au-luau-development", "au-roblox-development"],
                 "ui_skills": ["au-roblox-ui-development"]},
 }
+
+
+def _default_skills(P) -> dict:
+    """The project's default lane skills (agent_names.skills): {lane: {skills, ui_skills}}.
+    AnimalUprising and a project on the generic adapter keep LANE_DEFAULTS' au-* names."""
+    from . import agent_names
+    try:
+        n = agent_names.skills(P)
+    except Exception:                                             # noqa: BLE001
+        return {}
+    code = [n["luau"], n["game"]]
+    return {"proposer": {"skills": code, "ui_skills": [n["ui"]]},
+            "prework": {"skills": list(code), "ui_skills": [n["ui"]]},
+            "visual": {"skills": [n["ui_review"]]}}
 
 
 def settings(P, task_id: str = "") -> dict:
@@ -127,9 +143,12 @@ def settings(P, task_id: str = "") -> dict:
             "stylua", "run_regression", "GateRunner"]),
         "lanes": {},
     }
+    sk = _default_skills(P)
+    out["code_skills"] = list((sk.get("proposer") or {}).get("skills")
+                              or LANE_DEFAULTS["proposer"]["skills"])
     for lane, dflt in LANE_DEFAULTS.items():
         sec = dict(raw.get(lane) or {})
-        merged = {**dflt, **sec}
+        merged = {**dflt, **sk.get(lane, {}), **sec}
         merged["enabled"] = bool(out["enabled"] and sec.get("enabled", False))
         out["lanes"][lane] = merged
     # revamp B5 (Victor 2026-10-21): helpers run on demand only. In the default

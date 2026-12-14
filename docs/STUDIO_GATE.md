@@ -1,7 +1,17 @@
-# Studio gate: one command proves an AnimalUprising sprint
+# Studio gate: one command proves a Roblox sprint
 
-`foundry_coordinator.projects.animaluprising.studio_gate` (UI-T0) runs every
-check a UI sprint needs against Roblox Studio and writes one JSON verdict. It
+`foundry_coordinator.projects.roblox.studio_gate` (the Roblox kit's runner; UI-T0) runs every
+check a UI sprint needs against Roblox Studio and writes one JSON verdict.
+
+**Which game it runs for (v0.181.304).** The runner moved from projects/animaluprising to the
+Roblox kit. Its game values come from the game repo's `game.toml` ([game] env_prefix,
+project_id, name; [gate] devices, run_last_suites, evidence_folder; [ports] push_bridge), then
+from the flags `--env-prefix`, `--devices`, `--run-last`, `--evidence-folder` and `--lock-dir`.
+Without them it uses the kit's defaults: devices GAME_<W>x<H>, no last suites, evidence in
+`docs/evidence/{task}`, the lock in `GAME_LOCK_DIR` or `C:/Roblox/_scratch/<project id>`.
+AnimalUprising keeps `py -m foundry_coordinator.projects.animaluprising.studio_gate`: that old
+path sets AU's values (AU_* devices, S46 last, `docs/evidence/UI-v3/{task}`, `AU_LOCK_DIR` or
+`C:/Roblox/_scratch`), so every AU command below works as before. It
 replaces the printed CALL plan that a model used to execute by hand
 (`tools/gate.ps1` + `GateRunner.run`, 40–80 MCP calls per gate with pasted
 output). No model copies tool output any more; the model reads one verdict.
@@ -144,8 +154,8 @@ capture size and fails a mismatch.
 
 ## Studio sync modes
 
-`[animaluprising] studio_sync` (project settings page, Identity group; default
-`rojo`) says how the code committed at HEAD gets into the workstation's Studio.
+`[roblox] studio_sync` (project settings page, "Roblox game" section; AnimalUprising's old
+`[animaluprising] studio_sync` is read as the same key; default `rojo`) says how the code committed at HEAD gets into the workstation's Studio.
 Studio slots (containerised Studio) always keep their own Rojo, whatever it says.
 
 | Mode | How HEAD gets into Studio | What proves it |
