@@ -153,6 +153,13 @@ async def pull_bundle(request: Request, project: str = "", slot: str = ""):
         if project and not GROUP_RE.match(project):
             raise SecretStoreError("project: a project id", "invalid_project")
         allowed = c.get("projects") or []
+        from .owners import key_projects
+        limited = key_projects(svc, who, list(allowed))     # v0.181.317: a user's key
+        if limited is not None:
+            allowed = limited
+            if not project:
+                raise SecretStoreError("a key of a user reads only its projects' groups: "
+                                       "name the project", "forbidden", 403)
         if project and project not in allowed:
             raise SecretStoreError(f"this key may not read project {project!r}", "forbidden", 403)
         slots = c.get("slots") or []
@@ -162,6 +169,8 @@ async def pull_bundle(request: Request, project: str = "", slot: str = ""):
     except SecretStoreError as e:
         return refuse(e)
     groups = [SHARED] + ([project] if project and project != SHARED else [])
+    if limited is not None:          # a user never reaches the shared group (plan 10.3)
+        groups = [g for g in groups if g != SHARED]
     config = slot_settings(svc, project, slot)
     names = list(c.get("secret_names") or [])
     wanted = [str(n) for n in (config.get("secrets") or []) if isinstance(n, str)]
@@ -171,7 +180,12 @@ async def pull_bundle(request: Request, project: str = "", slot: str = ""):
         served = store.bundle(groups, names or None) if (names or not wanted) else []
         # Distributed Foundry phase b (lane_keys.py): a slot's own model keys, group
         # lane-<slot>, only for a key whose `slots` list names that slot explicitly
-        if slot and slot in slots:
+        lane_ok = slot and slot in slots
+        if lane_ok and limited is not None:
+            # a user's key: only a slot of one of the user's projects (v0.181.317)
+            m = svc.machines.get(slot) if getattr(svc, "machines", None) else None
+            lane_ok = bool(m) and (m.get("project") or "") in allowed
+        if lane_ok:
             from .lane_keys import LaneKeyError, lane_group
             try:
                 lane = store.bundle([lane_group(slot)])

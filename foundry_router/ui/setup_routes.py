@@ -256,6 +256,13 @@ async def update_client(request: Request, name: str):
         if errs:
             return _err("; ".join(errs))
         upd["mcp_with_client_tools"] = v
+    if "owner" in upd or "scopes" in upd:     # v0.181.317: no admin key for a non-admin user
+        from ..owners import OwnerError, admin_key_owner_ok
+        try:
+            admin_key_owner_ok(svc, list(upd.get("scopes", cur.scopes) or []),
+                               upd.get("owner", str(getattr(cur, "owner", "") or "")))
+        except OwnerError as e:
+            return _err(str(e))
     loses_admin = ("admin" in cur.scopes and ("admin" not in upd.get("scopes", cur.scopes)
                                               or upd.get("enabled") is False))
     if loses_admin and cfg.client_auth.protect_admin and not _admins(cfg.clients, exclude=name):

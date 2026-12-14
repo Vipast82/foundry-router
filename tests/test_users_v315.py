@@ -173,7 +173,9 @@ def test_a_user_signs_in_but_gets_no_admin_pages(env):
     _on(env, allow_http_login=True)
     assert _login(c, "son").status_code == 200
     assert c.get("/admin/api/users").status_code == 403
-    assert c.get("/control/api/session").status_code == 401
+    # v0.181.317 (4.4): the control center, limited to their projects (none given yet)
+    s = c.get("/control/api/session").json()
+    assert s["role"] == "user" and s["projects"] == ["(none)"]
 
 
 def test_passwords_only_over_https_unless_allowed(env, app):

@@ -358,7 +358,19 @@ class Users:
         fp = self._key_fp(client["client_id"])
         if not fp:
             raise UserError("sign in with a key needs a saved client key", "admin_key_required", 403)
+        if self._users_key(self._client(client["client_id"])):
+            raise UserError("this key belongs to a user who is not an admin: it never signs in "
+                            "as an admin", "admin_key_required", 403)
         return self._new_session(f"key:{client['client_id']}", "admin", addr, hours, "key:" + fp)
+
+    def _users_key(self, c) -> bool:
+        """v0.181.317: a key given to a user who is not an enabled admin never acts as an
+        admin (plan 10.3), whatever its scopes say."""
+        own = str(getattr(c, "owner", "") or "") if c is not None else ""
+        if not own:
+            return False
+        u = self.db.query_one("SELECT role, enabled FROM users WHERE name=?", (own,))
+        return bool(u) and not (u["role"] == "admin" and u["enabled"])
 
     def _client(self, name: str):
         cfg = self.get_cfg() if self.get_cfg else None
@@ -425,6 +437,7 @@ class Users:
             name = str(r["user"])[4:]
             c = self._client(name)
             if c is None or not c.enabled or "admin" not in (c.scopes or []) \
+                    or self._users_key(c) \
                     or not hmac.compare_digest(("key:" + self._key_fp(name)).encode(),
                                                str(r.get("via") or "").encode()):
                 return None

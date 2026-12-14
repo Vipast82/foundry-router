@@ -191,8 +191,10 @@ def _set_owner(svc, kind: str, name: str, owner: str, actor: str = "") -> dict:
         else:
             svc.db.execute("DELETE FROM project_owners WHERE project=?", (name,))
     elif kind == "client":
-        if not any(c.name == name for c in svc.config_store.config.clients or []):
+        cur = next((c for c in svc.config_store.config.clients or [] if c.name == name), None)
+        if cur is None:
             raise OwnerError(f"no client {name!r}", "not_found", 404)
+        admin_key_owner_ok(svc, list(cur.scopes or []), owner)
 
         def mutate(raw):
             for c in raw.get("clients") or []:
@@ -253,6 +255,70 @@ def forget(svc, user: str) -> list:
         svc.db.log_event("info", "owners", f"new user {user}: cleared the owner on "
                          f"{', '.join(gone[:10])} left from an earlier user of that name")
     return gone
+
+
+# ------------------------------------------------------------------ limits (v0.181.317, 4.4)
+
+# a project id no project can have (project ids are letters, digits, '-' and '_'): a session
+# limited to it sees nothing, where an empty list would mean every project
+NONE_PROJECT = "(none)"
+
+
+def users_on(svc) -> bool:
+    return bool(getattr(getattr(svc.config_store.config, "users_auth", None), "enabled", False))
+
+
+def limit_to(have: list, mine: list) -> list:
+    """The projects a session may use: its own list (empty = any) cut down to `mine`;
+    never empty, so it never reads as "every project"."""
+    out = [p for p in (have or []) if p in mine] if have else list(mine)
+    return out or [NONE_PROJECT]
+
+
+def user_projects(svc, user: str) -> list:
+    """What a non-admin user's session may see: the projects given to them by name."""
+    row = svc.db.query_one("SELECT enabled FROM users WHERE name=?", (user,))
+    return limit_to([], projects_of(svc, user) if row and row["enabled"] else [])
+
+
+def key_owner_user(svc, client_id: str) -> Optional[dict]:
+    """While users are on: the user who owns this key when that user is not an enabled
+    admin ({name, role, enabled}), else None (the key acts as before). A key nobody was
+    given is the first admin's."""
+    if not users_on(svc) or not client_id:
+        return None
+    c = next((c for c in svc.config_store.config.clients or [] if c.name == client_id), None)
+    own = str(getattr(c, "owner", "") or "") if c is not None else ""
+    if not own:
+        return None
+    from . import users as U
+    U.store_svc(svc)
+    row = svc.db.query_one("SELECT name, role, enabled FROM users WHERE name=?", (own,))
+    if row is None:
+        return None                   # names nobody: unset, the first admin's
+    if row["role"] == "admin" and row["enabled"]:
+        return None
+    return dict(row)
+
+
+def key_projects(svc, client_id: str, have: list) -> Optional[list]:
+    """None = no owner limit. Else the projects a key owned by a non-admin user (or by a
+    disabled user) may act in: its own list cut down to its owner's projects."""
+    u = key_owner_user(svc, client_id)
+    if u is None:
+        return None
+    mine = projects_of(svc, u["name"]) if u["enabled"] else []
+    return limit_to(have, mine)
+
+
+def admin_key_owner_ok(svc, scopes: list, owner: str) -> None:
+    """An admin-scoped key is never given to a user who is not an admin (plan 10.3)."""
+    if not owner or "admin" not in (scopes or []):
+        return
+    row = svc.db.query_one("SELECT role FROM users WHERE name=?", (owner,))
+    if row and row["role"] != "admin":
+        raise OwnerError(f"{owner} is not an admin: an admin-scoped key cannot be theirs "
+                         "(take the admin scope off first)", "admin_key", 400)
 
 
 def owner_ok_for_user(svc, owner: str) -> str:

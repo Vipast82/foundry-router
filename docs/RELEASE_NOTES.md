@@ -1,3 +1,63 @@
+## v0.181.317 - Each user sees only their own projects
+
+Roblox game factory plan phase 4, item 4.4 (plan 10.3 and 10.4). Nothing changes while users
+are off.
+
+**A user's session in the control center.** A non-admin user who signs in on /ui/login now gets the
+control center, limited to the projects given to them by name (Access → Users → Owners):
+- They see those projects' sessions, tasks, questions, alerts, the queue, tracks, memory and search.
+- They act only on those projects: answers, pauses, queue changes, tracks, orders, memory.
+- A user with no projects sees nothing.
+- An admin still sees everything.
+- The limit is read again on every request, so taking a project away takes effect at once.
+  An open live stream ends and the page signs in again.
+- A coordinator that runs several games reports them in one heartbeat. A user gets only their
+  own projects' parts of it, never the others' board, tracks, orders, checks or watch log.
+  A bridge that watches several games shows a user only their own games' stream state.
+- Router-wide alerts (no project) are not shown to a user, and a user cannot acknowledge or
+  dismiss them.
+
+**Router-wide data stays with admins.** A user's session gets "for admins" (403) on:
+- the subscription usage, the helper status (backends and account windows), and the
+  persona and model list;
+- a dry run against live usage, the playbook, and the chat's model chain;
+- the Foundry Client's services list;
+- changing the control center's settings.
+
+Chat turns are refused too. Chat comes with the agents given to each user (4.6).
+
+**Any session limited to projects** (a user's, or a key limited to projects) also:
+- can no longer write to the shared playbook;
+- sees no watch log and no model counts on the board.
+
+The workstation stack actions and the daily digests were already refused for such sessions.
+
+**A user's keys.** A key given to a non-admin user acts only within that user's projects:
+- in the control center, the same limit as their session;
+- in secret pulls, only their projects' groups, never `shared`, and the project must be named;
+  a slot's own model keys only for a slot of one of their projects;
+- no reports, claims or Foundry Client relay (telemetry, work bindings) until non-admin
+  enrollment (4.8) gives such keys their own limits.
+
+While users are on, a control center session made with a key ends when that key is removed or
+turned off. The person's own sign-in still works, and signing out always clears the cookie.
+
+A key given to a user who is not an admin never acts as an admin: no admin pages, and no
+sign-in with it. Giving such a user an admin-scoped key is refused, and so is adding the admin
+scope to their key. A key given to a disabled user reaches no project.
+
+**The cross-user refusal test.** `tests/test_isolation_v317.py` seeds two users' projects. The
+non-admin user then:
+- reads every control center route with the other user's ids;
+- tries each kind of change on the other user's project;
+- calls every /admin route;
+- pulls secrets with their own key.
+
+Everything is refused, and nothing of the other user's comes back. The same sweep, signed in as
+the admin, does find that data, so the sweep would see a leak.
+
+Gate: tests/ without coordinator 5147 passed, 1 skipped; tests/coordinator 1281 + 1463 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
 ## v0.181.316 - Owners, and every route classified
 
 Roblox game factory plan phase 4, items 4.2 and 4.3 (plan 10.1 and 10.4).

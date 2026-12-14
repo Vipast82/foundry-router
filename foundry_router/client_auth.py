@@ -213,6 +213,20 @@ class ClientAuthMiddleware:
         client, presented = identify(cfg, headers, self.get_agent_tokens())
         ua = getattr(cfg, "users_auth", None)
         users_on = bool(getattr(ua, "enabled", False))
+        users_key = False
+        if users_on and client is not None and scope.get("app") is not None:
+            # v0.181.317: a key given to a user who is not an admin never acts as an admin,
+            # and reports or claims nothing (telemetry, the client relay, work bindings)
+            # until non-admin enrollment (plan 4.8) gives such keys their own limits
+            from .owners import key_owner_user
+            try:
+                users_key = key_owner_user(scope["app"].state.services,
+                                           client["client_id"]) is not None
+            except Exception:                                    # noqa: BLE001
+                users_key = True           # fail closed: unknown owner = no extra rights
+            if users_key:
+                client = {**client, "scopes": [x for x in client["scopes"]
+                                               if x not in ("admin", "telemetry", "orchestration")]}
         if users_on and path == "/openapi.json":
             need = "admin"             # v0.181.316: the API map, for admins only with users on
         if users_on:
@@ -267,7 +281,7 @@ class ClientAuthMiddleware:
             # the Foundry Client heart-beats with an operator key (control_api
             # refuses any other source kind from such a key)
             ok = {"telemetry", "orchestration", "admin"} | (
-                {"operator"} if path in CLIENT_RELAY_PATHS else set())
+                {"operator"} if path in CLIENT_RELAY_PATHS and not users_key else set())
             if client is None or not (ok & set(client["scopes"])):
                 problem = _deny(401 if client is None else 403,
                                 "telemetry needs a client key with the telemetry (or "
@@ -279,8 +293,8 @@ class ClientAuthMiddleware:
                                 "insufficient_scope")
         elif need == "orchestration":
             ok = {"orchestration", "admin"} | (
-                {"operator"} if path in CLIENT_RELAY_PATHS or path.startswith(
-                    "/v1/foundry/control/actions/") else set())
+                {"operator"} if (path in CLIENT_RELAY_PATHS or path.startswith(
+                    "/v1/foundry/control/actions/")) and not users_key else set())
             if client is None or not (ok & set(client["scopes"])):
                 problem = _deny(401 if client is None else 403,
                                 "work bindings need a client key with the orchestration "

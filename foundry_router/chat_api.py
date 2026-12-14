@@ -12,7 +12,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from .chat_engine import CLASS_LABEL, CONFIRM_CLASSES, ChatError
-from .control_api import _body, _op
+from .control_api import _body, _not_for_users, _op
 from .control_center import ControlError
 
 router = APIRouter()
@@ -80,6 +80,7 @@ async def turn(request: Request, thread_id: str):
     """One operator message -> one turn (model calls, auto tool calls, a confirm
     card when needed). Synchronous: the reply is the stored turn."""
     s = _op(request, mutate=True)
+    _not_for_users(s, "chat (it comes with agents given to each user)")
     b = await _body(request)
     eng = _eng(request)
     if not eng.svc.control.rate_ok(s["actor"]):
@@ -93,6 +94,7 @@ async def turn(request: Request, thread_id: str):
 async def decide(request: Request, confirm_id: str):
     """{"decision": "confirm"|"decline", "picked": [call ids]}"""
     s = _op(request, mutate=True)
+    _not_for_users(s, "chat (it comes with agents given to each user)")
     b = await _body(request)
     picked = b.get("picked")
     if picked is not None and not isinstance(picked, list):
@@ -143,7 +145,7 @@ async def put_settings(request: Request):
 @_guard
 async def get_backend(request: Request):
     """The chat's own model chain and what it could use (Chat settings)."""
-    _op(request)
+    _not_for_users(_op(request), "the chat's model chain")
     from .chat_router_tools import chat_backend_view
     return chat_backend_view(_eng(request))
 
@@ -184,4 +186,5 @@ async def services(request: Request):
     reports (status, provider, needed-by, MCP probes) and the sprints waiting for a service.
     Restart / enable buttons post the client_restart / client_service_enable actions."""
     s = _op(request)
+    _not_for_users(s, "the Foundry Client's services")
     return _eng(request).services_view(s["projects"], full=True)

@@ -1773,7 +1773,8 @@ class ControlCenter:
         return self.db.query_one("SELECT * FROM cc_alerts WHERE alert_id=?", (alert_id,))
 
     def alerts(self, projects: list, status: str = "", limit: int = 100,
-               include_log: bool = False) -> list[dict]:
+               include_log: bool = False, own_only: bool = False) -> list[dict]:
+        """own_only (a user's session, v0.181.317): no router-wide alerts (no project)."""
         where, args = [], []
         if status == "open":
             where.append("status IN ('new','acknowledged')")
@@ -1781,7 +1782,9 @@ class ControlCenter:
             where.append("status=?")
             args.append(status)
         if projects:
-            where.append(f"(project_id='' OR project_id IN ({','.join('?' * len(projects))}))")
+            ph = ",".join("?" * len(projects))
+            where.append(f"project_id IN ({ph})" if own_only
+                         else f"(project_id='' OR project_id IN ({ph}))")
             args += projects
         rows = self.db.query("SELECT * FROM cc_alerts" + (" WHERE " + " AND ".join(where)
                                                           if where else "")
@@ -1792,11 +1795,13 @@ class ControlCenter:
                                          "alert_id=? ORDER BY id DESC LIMIT 30", (r["alert_id"],))
         return rows
 
-    def acknowledge(self, alert_id: str, actor: str, projects: list) -> dict:
+    def acknowledge(self, alert_id: str, actor: str, projects: list,
+                    own_only: bool = False) -> dict:
         """Read/acknowledged: nothing else. It answers no question, grants no
         permission and resolves no blocker."""
         a = self.alert(alert_id)
-        if not a or (projects and a["project_id"] and a["project_id"] not in projects):
+        if not a or (projects and a["project_id"] and a["project_id"] not in projects) \
+                or (own_only and not a["project_id"]):
             raise ControlError("no such alert", "not_found", 404)
         now = self.clock()
         with self._tx() as c:
@@ -1812,19 +1817,21 @@ class ControlCenter:
             self._resolve(a["dedupe_key"], "auto-cleared: info record acknowledged")
         return self.alert(alert_id)
 
-    def dismiss(self, alert_id: str, actor: str, projects: list) -> dict:
+    def dismiss(self, alert_id: str, actor: str, projects: list, own_only: bool = False) -> dict:
         """Hide an alert from the bell and the open list. It stays stored (filter
         "dismissed") with who dismissed it; nothing is answered or resolved."""
         a = self.alert(alert_id)
-        if not a or (projects and a["project_id"] and a["project_id"] not in projects):
+        if not a or (projects and a["project_id"] and a["project_id"] not in projects) \
+                or (own_only and not a["project_id"]):
             raise ControlError("no such alert", "not_found", 404)
         if a["status"] in OPEN_ALERT:
             self._dismiss_rows([a], actor)
         return self.alert(alert_id)
 
-    def dismiss_info(self, actor: str, projects: list) -> dict:
+    def dismiss_info(self, actor: str, projects: list, own_only: bool = False) -> dict:
         """Bulk: dismiss every open info-severity alert the operator can see."""
-        rows = [a for a in self.alerts(projects, "open", 500) if a["severity"] == "info"]
+        rows = [a for a in self.alerts(projects, "open", 500, own_only=own_only)
+                if a["severity"] == "info"]
         self._dismiss_rows(rows, actor)
         return {"dismissed": len(rows), "alert_ids": [a["alert_id"] for a in rows]}
 
@@ -1961,6 +1968,41 @@ class ControlCenter:
             out.append(s)
         return out
 
+    # per-project blocks of a coordinator heartbeat, cut to the session's projects
+    _PER_PROJECT = ("board", "tracks", "orders", "prep_queue", "event_stream")
+    # what a session limited to projects sees of a source besides those (v0.181.317)
+    _SAFE_DETAIL = ("contract", "coordinator_version", "foundry_version", "client_version",
+                    "manager_version", "features", "overall", "tick", "uptime_s",
+                    "capture_boundary", "store_schema", "compat")
+
+    def public_sources(self, projects: Optional[list] = None) -> list[dict]:
+        """sources() as the pages get them. A session limited to projects gets each
+        source's per-project blocks cut to its projects and a few plain fields; never
+        another project's board, tracks, orders, checks, the watch log, the slot pool,
+        Kilo's numbers, components or services (v0.181.317)."""
+        out = self.sources(projects)
+        if not projects:
+            return out
+        return [self._trim_source(s, projects) for s in out]
+
+    def _trim_source(self, s: dict, projects: list) -> dict:
+        d = s.get("detail") if isinstance(s.get("detail"), dict) else _uj(s.get("detail"), {})
+        keep = {k: d[k] for k in self._SAFE_DETAIL if k in (d or {})}
+        for k in self._PER_PROJECT:
+            v = (d or {}).get(k)
+            if isinstance(v, dict):
+                keep[k] = {p: x for p, x in v.items() if p in projects}
+        keep["projects"] = [p for p in ((d or {}).get("projects") or []) if p in projects]
+        if isinstance((d or {}).get("checks"), list):
+            keep["checks"] = [c for c in d["checks"]
+                              if isinstance(c, dict) and c.get("project") in projects]
+        out = {**s, "detail": keep}
+        caps = s.get("capabilities")
+        if isinstance(caps, dict) and s.get("kind") == "bridge":
+            # a bridge reports its capabilities per project it watches
+            out["capabilities"] = {p: v for p, v in caps.items() if p in projects}
+        return out
+
     # ------------------------------------------------------------------ reads
 
     @staticmethod
@@ -2010,7 +2052,7 @@ class ControlCenter:
         pstat = self.project_statuses(projects)
         return {"contract": CONTRACT, "server_ts": self.clock(), "seq": self.last_seq(),
                 "tasks": tasks, "sessions": sessions, "pending": pend,
-                "sources": self.sources(projects), "project_status": pstat, "projects": sorted(
+                "sources": self.public_sources(projects), "project_status": pstat, "projects": sorted(
                     {t["project_id"] for t in tasks} | {s["project_id"] for s in sessions if
                                                          s.get("project_id")} | set(pstat)),
                 "settings": {k: self.settings()[k] for k in ("min_refresh_s",
@@ -2825,11 +2867,15 @@ class ControlCenter:
                      {"artifact": r["artifact_id"]}, "recapture")
 
     def feed(self, after: int, projects: list, sessions: Optional[Iterable[str]] = None,
-             limit: int = 300) -> tuple[list[dict], int]:
+             limit: int = 300, own_only: bool = False) -> tuple[list[dict], int]:
         """Changes after a cursor, coalesced to the latest per entity, with the
-        current entity. Parts are sent only for subscribed sessions."""
+        current entity. Parts are sent only for subscribed sessions. own_only (a user's
+        session, v0.181.317): nothing without a project but the sources it may see."""
         pf, pa = self._pfilter(projects)
-        if projects:
+        if projects and own_only:
+            pf = (f" AND (kind='source' OR project_id IN "
+                  f"({','.join('?' * len(projects))}))")
+        elif projects:
             pf = f" AND (project_id='' OR project_id IN ({','.join('?' * len(projects))}))"
         rows = self.db.query(f"SELECT MAX(seq) AS seq, kind, entity_id, session_id FROM cc_feed "
                              f"WHERE seq > ?{pf} GROUP BY kind, entity_id ORDER BY seq LIMIT ?",
@@ -2846,6 +2892,8 @@ class ControlCenter:
             if k == "source" and projects and ent is not None and not set(
                     (ent.get("detail") or {}).get("projects") or []) & set(projects):
                 continue
+            if k == "source" and projects and ent is not None:
+                ent = self._trim_source(ent, projects)
             if ent is not None:
                 out.append({"seq": r["seq"], "kind": k, "id": eid, "entity": ent})
         return out, last
@@ -3003,6 +3051,10 @@ class ControlCenter:
         if kind in MEMORY_ACTIONS:
             return self._create_memory_action(actor, projects, body, scopes, kind, idem, pid)
         if kind in PLAYBOOK_ACTIONS:
+            if projects:            # v0.181.317: the playbook is every project's
+                raise ControlError("the playbook is shared by every project; it needs an "
+                                   "operator session that is not restricted to projects",
+                                   "forbidden", 403)
             return self._create_memory_action(actor, projects, body, scopes, kind, idem, pid)
         if kind in QUEUE_ACTIONS:
             return self._create_queue_action(actor, projects, body, scopes, kind, idem, pid, tid)
@@ -3715,7 +3767,8 @@ class ControlCenter:
             out = {k: v for k, v in out.items() if k in projects}
         if project:
             out = {k: v for k, v in out.items() if k == project}
-        return {"board": out, "models": self.models_served(), "source": (best or {}).get("source_id"),
+        return {"board": out, "models": {} if projects else self.models_served(),
+                "source": (best or {}).get("source_id"),
                 "age_s": (round(self.clock() - (best.get("last_seen") or 0)) if best else None)}
 
     def models_served(self, limit: int = 100) -> dict:
@@ -3760,7 +3813,8 @@ class ControlCenter:
             out = {k: v for k, v in out.items() if k in projects}
         if project:
             out = {k: v for k, v in out.items() if k == project}
-        return {"orders": out, "watch_log": log, "source": (best or {}).get("source_id"),
+        return {"orders": out, "watch_log": [] if projects else log,
+                "source": (best or {}).get("source_id"),
                 "age_s": (round(self.clock() - (best.get("last_seen") or 0)) if best else None)}
 
     def prep_view(self, projects: list, project: str = "") -> dict:

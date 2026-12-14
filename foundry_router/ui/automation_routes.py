@@ -91,7 +91,8 @@ async def live_usage(svc) -> dict:
 @router.get("/control/api/automation/usage")
 @_guard
 async def automation_usage(request: Request):
-    _op(request)
+    from ..control_api import _not_for_users
+    _not_for_users(_op(request), "the subscription usage")
     return {"usage": await live_usage(request.app.state.services), "ts": time.time(),
             "stale_after_s": av.STALE_AFTER_S}
 
@@ -129,7 +130,8 @@ def _status_with_models(svc) -> list[dict]:
 @router.get("/control/api/automation/seed")
 @_guard
 async def automation_seed(request: Request):
-    _op(request)
+    from ..control_api import _not_for_users
+    _not_for_users(_op(request), "the persona and model list")
     svc = request.app.state.services
     personas = [dict(p) for p in svc.personas.list()]
     doc = av.seed_document(personas, _status_with_models(svc), _role_personas(svc), _cutoffs(svc))
@@ -146,7 +148,8 @@ def _doc(b: dict) -> dict:
 @router.post("/control/api/automation/dry-run")
 @_guard
 async def automation_dry_run(request: Request):
-    _op(request, mutate=True)
+    from ..control_api import _not_for_users
+    _not_for_users(_op(request, mutate=True), "a dry run against the live usage")
     b = await _body(request)
     doc = _doc(b)
     usage = b.get("usage") if isinstance(b.get("usage"), dict) else \

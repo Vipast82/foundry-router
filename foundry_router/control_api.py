@@ -46,24 +46,76 @@ def _err(e: ControlError) -> JSONResponse:
 
 
 def _user_session(request: Request):
-    """An admin user's /ui session (users.py, v0.181.315) as a control-center session: one
-    sign-in for both. A `user` gets nothing here until projects have owners (phase 4)."""
-    cfg = request.app.state.services.config_store.config
+    """A /ui session (users.py, v0.181.315) as a control-center session: one sign-in for both.
+    An admin sees every project. A `user` (v0.181.317, plan 4.4) is an operator limited to
+    the projects given to them by name, and never to router-wide data."""
+    svc = request.app.state.services
+    cfg = svc.config_store.config
     if not getattr(getattr(cfg, "users_auth", None), "enabled", False):
         return None
     from . import users as U
     u = U.store(request).session(U.token_of(request.cookies, request.url.scheme))
-    if not u or u["role"] != "admin":
+    if not u:
         return None
     actor = u["user"] if str(u["user"]).startswith("key:") else f"user:{u['user']}"
-    return {"actor": actor, "client_id": actor, "scopes": ["admin"],
-            "projects": list(u.get("projects") or []), "user_session": True,
+    base = {"actor": actor, "client_id": actor, "user_session": True,
             "csrf": u["csrf"], "expires_ts": u["expires_ts"], "created_ts": u["created_ts"],
             "last_seen": u["last_seen"]}
+    if u["role"] == "admin":
+        return {**base, "scopes": ["admin"], "projects": list(u.get("projects") or [])}
+    if u["role"] != "user":
+        return None
+    from .owners import user_projects
+    return {**base, "scopes": ["operator"], "role": "user", "user": u["user"],
+            "projects": user_projects(svc, u["user"])}
+
+
+def _owner_limit(request: Request, s: dict) -> dict:
+    """A control-center key session whose key belongs to a non-admin user (while users are
+    on) is limited to that user's projects, read again on every request (v0.181.317)."""
+    if s.get("user_session"):
+        return s
+    svc = request.app.state.services
+    from .owners import key_projects, users_on
+    if users_on(svc):
+        cid = str(s.get("client_id") or "")
+        c = next((c for c in svc.config_store.config.clients or [] if c.name == cid), None)
+        if c is None or not c.enabled or not ({"operator", "admin"} & set(c.scopes or [])):
+            raise ControlError("this key was removed or turned off: sign in again",
+                               "login_required", 401)
+    lim = key_projects(svc, str(s.get("client_id") or ""), list(s.get("projects") or []))
+    if lim is None:
+        return s
+    return {**s, "projects": lim, "role": "user"}
+
+
+def _session(request: Request):
+    """The caller's control-center session with its owner limit, or None. A key session
+    whose key was removed or turned off is ended, and the /ui session (if any) is used."""
+    tok = request.cookies.get(COOKIE, "")
+    s = _cc(request).op_session(tok)
+    if s:
+        try:
+            return _owner_limit(request, s)
+        except ControlError:
+            _cc(request).logout(tok)
+    s = _user_session(request)
+    return _owner_limit(request, s) if s else None
+
+
+def _own_only(s: dict) -> bool:
+    return s.get("role") == "user"
+
+
+def _not_for_users(s: dict, what: str) -> None:
+    """Router-wide data and settings stay with admins (plan 10.3): a user's session, or a
+    key of a user's, is refused."""
+    if s.get("role") == "user":
+        raise ControlError(f"{what} is for admins", "admin_only", 403)
 
 
 def _op(request: Request, mutate: bool = False) -> dict:
-    s = _cc(request).op_session(request.cookies.get(COOKIE, "")) or _user_session(request)
+    s = _session(request)
     if not s:
         raise ControlError("sign in to the control center", "login_required", 401)
     if mutate:
@@ -141,13 +193,20 @@ async def login(request: Request):
 async def session_info(request: Request):
     s = _op(request)
     return {"actor": s["actor"], "csrf": s["csrf"], "expires_ts": s["expires_ts"],
-            "projects": s["projects"], "contract": CONTRACT}
+            "projects": s["projects"], "contract": CONTRACT,
+            "role": s.get("role") or "admin"}
 
 
 @router.post("/control/api/logout")
 @_guard
 async def logout(request: Request):
-    s = _op(request, mutate=True)
+    try:
+        _op(request, mutate=True)
+    except ControlError as e:
+        if e.code != "login_required":
+            raise
+        # no live session (it ended, or its key was removed): still clear the cookies
+        # (v0.181.317), so the page is not stuck between sign-in and the control center
     _cc(request).logout(request.cookies.get(COOKIE, ""))
     resp = JSONResponse({"ok": True})
     resp.delete_cookie(COOKIE, path="/control")
@@ -255,6 +314,8 @@ async def memory(request: Request, project: str):
     if not project:
         raise ControlError("project is required")
     # "@playbook" is the cross-project playbook snapshot: readable by any operator
+    if project == "@playbook":
+        _not_for_users(s, "the playbook")
     if project != "@playbook" and s["projects"] and project not in s["projects"]:
         raise ControlError("unknown project", "not_found", 404)
     from .memory_view import summary
@@ -273,6 +334,8 @@ async def memory(request: Request, project: str):
 async def memory_search(request: Request, project: str, q: str = "", file: str = "",
                         limit: int = 20):
     s = _op(request)
+    if project == "@playbook":
+        _not_for_users(s, "the playbook")
     if project != "@playbook" and s["projects"] and project not in s["projects"]:
         raise ControlError("unknown project", "not_found", 404)
     from .memory_view import search
@@ -399,7 +462,7 @@ async def capabilities(request: Request):
     s = _op(request)
     cc = _cc(request)
     return {"contract": CONTRACT, "capture_boundary": cc.capture_boundary(),
-            "sources": cc.sources(s["projects"]),
+            "sources": cc.public_sources(s["projects"]),
             "delivery": {"visual": "in-page, while a control-center page is open",
                          "audio": "Web Audio in an open page after you press Enable sound",
                          "notification": "browser notifications from an open page after you "
@@ -414,28 +477,29 @@ async def capabilities(request: Request):
 @_guard
 async def alerts(request: Request, status: str = "open", limit: int = 100, log: int = 0):
     s = _op(request)
-    return {"alerts": _cc(request).alerts(s["projects"], status, limit, bool(log))}
+    return {"alerts": _cc(request).alerts(s["projects"], status, limit, bool(log),
+                                          own_only=_own_only(s))}
 
 
 @router.post("/control/api/alerts/{alert_id}/ack")
 @_guard
 async def ack(request: Request, alert_id: str):
     s = _op(request, mutate=True)
-    return _cc(request).acknowledge(alert_id, s["actor"], s["projects"])
+    return _cc(request).acknowledge(alert_id, s["actor"], s["projects"], own_only=_own_only(s))
 
 
 @router.post("/control/api/alerts/{alert_id}/dismiss")
 @_guard
 async def dismiss(request: Request, alert_id: str):
     s = _op(request, mutate=True)
-    return _cc(request).dismiss(alert_id, s["actor"], s["projects"])
+    return _cc(request).dismiss(alert_id, s["actor"], s["projects"], own_only=_own_only(s))
 
 
 @router.post("/control/api/alerts/dismiss-info")
 @_guard
 async def dismiss_info(request: Request):
     s = _op(request, mutate=True)
-    return _cc(request).dismiss_info(s["actor"], s["projects"])
+    return _cc(request).dismiss_info(s["actor"], s["projects"], own_only=_own_only(s))
 
 
 @router.post("/control/api/alerts/{alert_id}/delivery")
@@ -443,6 +507,10 @@ async def dismiss_info(request: Request):
 async def delivery(request: Request, alert_id: str):
     s = _op(request, mutate=True)
     b = await _body(request)
+    if s.get("role") == "user" and alert_id != "test":
+        a = _cc(request).alert(alert_id)
+        if not a or (a.get("project_id") or "") not in s["projects"]:
+            raise ControlError("no such alert", "not_found", 404)
     _cc(request).delivery(alert_id, s["actor"], str(b.get("channel")), str(b.get("result")),
                           str(b.get("detail") or ""))
     return {"ok": True}
@@ -499,6 +567,7 @@ async def put_settings(request: Request):
     s = _op(request, mutate=True)
     if not {"admin", "operator"} & set(s["scopes"]):
         raise ControlError("operator scope required", "forbidden", 403)
+    _not_for_users(s, "changing the control center's settings")
     return {"settings": _cc(request).update_settings(await _body(request), s["actor"])}
 
 
@@ -581,7 +650,7 @@ def _helper_status(svc) -> dict:
 @router.get("/control/api/helpers")
 @_guard
 async def helpers_status(request: Request):
-    _op(request)
+    _not_for_users(_op(request), "the helper status (backends and account windows)")
     return _helper_status(request.app.state.services)
 
 
@@ -589,7 +658,7 @@ async def helpers_status(request: Request):
 @_guard
 async def helpers_evaluate(request: Request):
     """Re-read the quota sources for one backend + model (non-inference)."""
-    _op(request, mutate=True)
+    _not_for_users(_op(request, mutate=True), "the helper status (backends and account windows)")
     b = await _body(request)
     gate = request.app.state.services.quota_gate
     gate._cache.pop(f"{b.get('backend')}|{b.get('model')}", None)
@@ -713,10 +782,14 @@ async def stream(request: Request, after: int = 0, sessions: str = ""):
             while True:
                 if await request.is_disconnected():
                     return
-                if cc.op_session(request.cookies.get(COOKIE, "")) is None and _user_session(request) is None:
+                now_s = _session(request)
+                if now_s is None or now_s["projects"] != s["projects"] \
+                        or now_s.get("role") != s.get("role"):
+                    # ended, or its projects changed (v0.181.317): the page signs in again
                     yield "event: expired\ndata: {}\n\n"
                     return
-                items, last = await asyncio.to_thread(cc.feed, cursor, s["projects"], subs)
+                items, last = await asyncio.to_thread(cc.feed, cursor, s["projects"], subs,
+                                                      300, _own_only(s))
                 if items or last != cursor:
                     cursor = last
                     if items:
@@ -732,7 +805,7 @@ async def stream(request: Request, after: int = 0, sessions: str = ""):
                 if idle >= 15:
                     idle = 0.0
                     yield (f"event: heartbeat\ndata: "
-                           f"{json.dumps({'server_ts': cc.clock(), 'seq': cursor, 'sources': cc.sources(s['projects'])}, default=str)}\n\n")
+                           f"{json.dumps({'server_ts': cc.clock(), 'seq': cursor, 'sources': cc.public_sources(s['projects'])}, default=str)}\n\n")
         finally:
             bump.waiters.discard(ev)
             _streams[actor] = max(0, _streams.get(actor, 1) - 1)
