@@ -18,6 +18,15 @@
 #                                 its game mirror <root>/<Name>.git, set FOUNDRY_PROJECT and
 #                                 SLOT_GAME in slot.env and recreate the container when idle (the
 #                                 Studio sign-in stays). Busy: exit 3, nothing changed
+#   foundry-slot spec-check [--slots <n>] [--new] [--json]
+#                                 this host against the router's recommended specs (v0.181.312):
+#                                 cores, RAM, the disk's size at the slot base, GPU, OS, for n
+#                                 slots (default: the slots on this host), plus the host's own
+#                                 share when this is not a container (in a slot's LXC that share
+#                                 is the Proxmox node's). --new: a slot about to be installed
+#                                 (40 GB free to build). The values come from $BASE/specs.json
+#                                 (setup-host.sh saves the router's), else the defaults. Exit 4
+#                                 below a minimum, else 0
 #   foundry-slot doctor [--project <id>] [--place-id <n>]
 #                                 check the slot: container up, serving <id>, its game mirror,
 #                                 Studio running, the Studio MCP answering on place <n> with HTTP
@@ -55,17 +64,20 @@ IMAGE=foundry/studio-slot
 DEFAULT_REPO=https://github.com/Vipast82/foundry-router.git
 BUSY_PATTERN='foundry_coordinator[.]|slot-checkout|/blender/blender|robloxstudio-mcp|studio-mcp-official'
 CMD="" ; SLOT_ARG="" ; ROOT="" ; VERSION="" ; SOURCE="" ; SWITCH=auto ; REBUILD=0 ; MIN_FREE=5 ; QUIET=0
-PROJECT_ARG="" ; GAME_ARG="" ; PLACE_ARG=""
+PROJECT_ARG="" ; GAME_ARG="" ; PLACE_ARG="" ; SPEC_SLOTS="" ; SPEC_JSON=0 ; SPEC_NEW=0
 ORIG_ARGS=("$@")
 
-usage() { sed -n '2,49p' "$0"; }
+usage() { sed -n '2,58p' "$0"; }
 say()  { [ "$QUIET" = 1 ] || printf '%s\n' "$*"; }
 die()  { printf 'foundry-slot: %s\n' "$*" >&2; exit 1; }
 bad()  { printf 'foundry-slot: %s (see --help)\n' "$*" >&2; exit 2; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        status|idle|update|switch-if-idle|reseed|doctor) CMD="$1"; shift ;;
+        status|idle|update|switch-if-idle|reseed|doctor|spec-check) CMD="$1"; shift ;;
+        --slots) SPEC_SLOTS="${2:-}"; shift 2 ;;
+        --json) SPEC_JSON=1; shift ;;
+        --new) SPEC_NEW=1; shift ;;
         --project) PROJECT_ARG="${2:-}"; shift 2 ;;
         --game) GAME_ARG="${2:-}"; shift 2 ;;
         --place-id) PLACE_ARG="${2:-}"; shift 2 ;;
@@ -82,7 +94,8 @@ while [ $# -gt 0 ]; do
         *) bad "unknown option: $1" ;;
     esac
 done
-[ -n "$CMD" ] || bad "say what to do: status, idle, update, switch-if-idle, reseed or doctor"
+[ -n "$CMD" ] || bad "say what to do: status, idle, update, switch-if-idle, reseed, doctor or spec-check"
+case "$SPEC_SLOTS" in ''|[1-9]|[1-9][0-9]) ;; *) bad "--slots takes a number of slots (1-99)" ;; esac
 case "$PROJECT_ARG" in .*|*[!a-z0-9_.-]*) bad "--project takes a project id (a-z, 0-9, _ . -)" ;; esac
 case "$GAME_ARG" in .*|*[!A-Za-z0-9_.-]*) bad "--game takes a folder name (letters, digits, _ . -)" ;; esac
 case "$PLACE_ARG" in *[!0-9]*) bad "--place-id takes a number" ;; esac
@@ -90,6 +103,160 @@ case "$PLACE_ARG" in *[!0-9]*) bad "--place-id takes a number" ;; esac
 case "$MIN_FREE" in ''|*[!0-9]*) bad "--min-free-gb takes a number of GB" ;; esac
 if [ -n "$VERSION" ] && ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     bad "--version takes a release like 0.181.300"
+fi
+
+# ---- spec-check (v0.181.312): read-only, host-wide, before the slot lookup (a new host has none)
+spec_check() {
+    local n=0 d out=""
+    [ -f "$BASE/slot.env" ] && n=$((n + 1))
+    for d in "$BASE"/*/; do [ -f "${d%/}/slot.env" ] && n=$((n + 1)); done
+    [ -n "$SPEC_SLOTS" ] && n="$SPEC_SLOTS"
+    [ "$n" -gt 0 ] || n=1
+    if [ -d "$BASE" ] && [ -w "$BASE" ]; then out="$BASE/specs-result.json"; fi
+    SPEC_N="$n" SPEC_FILE="$BASE/specs.json" SPEC_DISK="$BASE" SPEC_OUT="$out" SPEC_AS_JSON="$SPEC_JSON" \
+        SPEC_NEW="$SPEC_NEW" python3 - <<'PY'
+import json, os, shutil, subprocess, time
+D = {"slot": {"min_cores": 6, "rec_cores": 6, "min_ram_gb": 16, "rec_ram_gb": 20,
+              "min_disk_gb": 160, "rec_disk_gb": 160},
+     "slot_host_extra": {"min_cores": 2, "rec_cores": 2, "min_ram_gb": 4, "rec_ram_gb": 4,
+                         "min_disk_gb": 20, "rec_disk_gb": 20}}
+NEW_FREE_GB = 40                    # a new slot's image build and checkout (plan 9.4)
+SLACK = 0.06                        # sizes in GiB, OS overhead: a 160 GB disk shows ~157
+try:
+    th = json.load(open(os.environ["SPEC_FILE"], encoding="utf-8"))
+    th = th if isinstance(th, dict) else {}
+except (OSError, ValueError):
+    th = {}
+def row_of(k):
+    v = th.get(k)
+    return {**D[k], **{a: b for a, b in v.items() if isinstance(b, (int, float))}} \
+        if isinstance(v, dict) else dict(D[k])
+n = int(os.environ["SPEC_N"])
+def container():
+    # /run/systemd/container is readable by anyone; /proc/1/environ only by root
+    try:
+        if open("/run/systemd/container").read().strip():
+            return True
+    except OSError:
+        pass
+    try:
+        if b"container=" in open("/proc/1/environ", "rb").read():
+            return True
+    except OSError:
+        pass
+    if os.path.exists("/.dockerenv"):
+        return True
+    try:
+        return subprocess.run(["systemd-detect-virt", "-cq"], capture_output=True,
+                              timeout=5).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+inside = container()
+# inside a slot's LXC only the slots count; the host's own share is the Proxmox node's
+# (create-slot-lxc.sh checks it there)
+a, b = row_of("slot"), ({k: 0 for k in D["slot_host_extra"]} if inside else row_of("slot_host_extra"))
+need = {k: (a.get(k) or 0) * n + (b.get(k) or 0) for k in D["slot"]}
+try:
+    cores = len(os.sched_getaffinity(0))
+except AttributeError:
+    cores = os.cpu_count() or 0
+ram = 0.0
+try:
+    for line in open("/proc/meminfo"):
+        if line.startswith("MemTotal:"):
+            ram = round(int(line.split()[1]) / 1048576, 1)
+except (OSError, ValueError):
+    pass
+p = os.environ["SPEC_DISK"]
+while not os.path.exists(p) and p not in ("", "/"):
+    p = os.path.dirname(p)
+du = shutil.disk_usage(p or "/")
+total, free = round(du.total / 1024 ** 3, 1), round(du.free / 1024 ** 3, 1)
+rel = {}
+try:
+    for line in open("/etc/os-release"):
+        k, _, v = line.strip().partition("=")
+        rel[k] = v.strip('"')
+except OSError:
+    pass
+os_ok = (rel.get("ID") == "debian" and rel.get("VERSION_ID", "").split(".")[0] == "13") or \
+    (rel.get("ID") == "ubuntu" and rel.get("VERSION_ID") == "24.04")
+def run(argv):
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+gpu = [l.split(": ", 1)[-1].strip() for l in run(["lspci"]).splitlines()
+       if "VGA compatible" in l or "3D controller" in l or "Display controller" in l]
+if not gpu and os.path.exists("/dev/dri/renderD128"):
+    gpu = ["a GPU at /dev/dri/renderD128"]
+def lvl(have, lo, hi, slack=0.0):
+    eff = have * (1 + slack)
+    return "red" if lo and eff < lo else "yellow" if hi and eff < hi else "ok"
+what = f"{n} slot(s)" + ("" if inside else " and the host")
+rows = []
+for rid, label, have, lo, hi, unit, slack in (
+        ("cores", "CPU cores", cores, need["min_cores"], need["rec_cores"], "", 0.0),
+        ("ram", "RAM", ram, need["min_ram_gb"], need["rec_ram_gb"], " GB", SLACK),
+        ("disk", "Disk size", total, need["min_disk_gb"], need["rec_disk_gb"], " GB", SLACK)):
+    l = lvl(have, lo, hi, slack)
+    rows.append({"id": rid, "label": label, "have": f"{have}{unit}", "min": lo or None,
+                 "rec": hi or None, "level": l,
+                 "text": f"below the minimum of {lo}{unit} for {what}" if l == "red" else
+                 f"under the recommended {hi}{unit} for {what}" if l == "yellow" else ""})
+if os.environ.get("SPEC_NEW") == "1":
+    l = "red" if free < NEW_FREE_GB else "ok"
+    rows.append({"id": "free", "label": "Free disk", "have": f"{free} GB", "min": NEW_FREE_GB,
+                 "rec": None, "level": l,
+                 "text": f"a new slot needs {NEW_FREE_GB} GB free to build" if l == "red" else ""})
+else:
+    rows.append({"id": "free", "label": "Free disk", "have": f"{free} GB", "min": None,
+                 "rec": None, "level": "ok", "text": ""})
+if inside:
+    rows.append({"id": "host", "label": "Host's own share", "have": "not checked here",
+                 "min": None, "rec": None, "level": "info",
+                 "text": "this is a container: the Proxmox node's share is checked there "
+                         "(create-slot-lxc.sh)"})
+rows.append({"id": "gpu", "label": "GPU", "have": ", ".join(gpu)[:80] or "none found",
+             "min": None, "rec": None, "level": "ok",
+             "text": "" if gpu else "optional; an iGPU passed in helps Studio's view and Blender"})
+rows.append({"id": "os", "label": "Operating system", "have": rel.get("PRETTY_NAME", "?"),
+             "min": None, "rec": None, "level": "ok" if os_ok else "red",
+             "text": "" if os_ok else "Debian 13 or Ubuntu 24.04 is supported"})
+order = {"ok": 0, "info": 0, "yellow": 1, "red": 2}
+level = max((r["level"] for r in rows), key=order.get)
+level = "ok" if level == "info" else level
+res = {"kind": "slot_host", "slots": n, "container": inside, "ts": time.time(), "level": level,
+       "rows": rows}
+out = os.environ.get("SPEC_OUT")
+if out:
+    # this may run as root in the studio user's folder: a fresh file renamed into place, never
+    # a write through whatever the name points at
+    tmp = f"{out}.{os.getpid()}.tmp"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(res, f, indent=1)
+        os.replace(tmp, out)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+if os.environ.get("SPEC_AS_JSON") == "1":
+    print(json.dumps(res, indent=1))
+else:
+    mark = {"ok": "ok   ", "yellow": "note ", "red": "LOW  ", "info": "?    "}
+    for r in rows:
+        bits = ([f"minimum {r['min']}"] if r["min"] else []) + ([f"recommended {r['rec']}"] if r["rec"] else [])
+        print(f"   {mark[r['level']]}{r['label']:<18} {r['have']}" + (f" ({', '.join(bits)})" if bits else "")
+              + (f": {r['text']}" if r["text"] else ""))
+raise SystemExit(4 if level == "red" else 0)
+PY
+}
+if [ "$CMD" = spec-check ]; then
+    rc=0; spec_check || rc=$?
+    exit "$rc"
 fi
 
 # root runs this as the studio user: the image checkout, slot.env and docker all belong to it.

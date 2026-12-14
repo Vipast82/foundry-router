@@ -46,6 +46,27 @@ MEM=$(ask "Memory, MB (16 GB fits Studio + a solo playtest)" "16384")
 CORES=$(ask "CPU cores" "6")
 IGPU=n
 if [ -e /dev/dri/renderD128 ]; then IGPU=$(ask "Pass the Intel iGPU into the slot (faster rendering)? y/n" "n"); fi
+# v0.181.312: the sizes against the recommended minimum for a slot, and this node's own share
+# (Fleet → Setup on the router holds the values; these are its defaults). The slot installer
+# checks the container again with the router's values once enrolled, and goes on because you
+# accepted here.
+case "$MEM$CORES" in *[!0-9]*) die "memory and cores: numbers" ;; esac
+LOW=""
+[ "$CORES" -ge 6 ] || LOW="$LOW\n   LOW  CPU cores $CORES (minimum 6)"
+[ "$MEM" -ge 16384 ] || LOW="$LOW\n   LOW  memory $MEM MB (minimum 16384; 20480 for two-player playtests)"
+[ "$DISK" -ge 160 ] || LOW="$LOW\n   LOW  disk $DISK GB (minimum 160)"
+# the node's own share on top of the slot (+2 cores, +4 GB): its totals, as the slot installer
+# cannot see them from inside the container
+NODE_CORES=$(nproc 2>/dev/null || echo 0)
+NODE_MB=$(awk '/^MemTotal:/ {print int($2 / 1024)}' /proc/meminfo 2>/dev/null || echo 0)
+[ "$NODE_CORES" -ge $((CORES + 2)) ] || LOW="$LOW\n   LOW  this node has $NODE_CORES CPU threads: the slot's $CORES plus 2 for the node itself"
+[ "$NODE_MB" -ge $((MEM + 4096 - 1024)) ] || LOW="$LOW\n   LOW  this node has $NODE_MB MB memory: the slot's $MEM plus 4096 for the node itself"
+ANYWAY=()
+if [ -n "$LOW" ]; then
+    printf "   This slot is below the recommended minimum:$LOW\n"
+    [ "$(ask "Install anyway? yes/no" "no")" = yes ] || die "stopped: pick larger sizes, or answer yes"
+    ANYWAY=(--install-anyway)          # answered here: the slot installer goes on too
+fi
 read -r -p "Foundry router address (e.g. http://192.168.0.10:11435): " ROUTER
 [ -n "$ROUTER" ] || die "no router address"
 ROUTER="${ROUTER%/}"; case "$ROUTER" in http://*|https://*) ;; *) ROUTER="http://$ROUTER" ;; esac
@@ -107,7 +128,7 @@ ok "container $CTID is up"
 
 bold "running the slot installer inside it"
 pct push "$CTID" "$SETUP" /root/setup-host.sh
-args=(--router "$ROUTER" --code-stdin)
+args=(--router "$ROUTER" --code-stdin "${ANYWAY[@]}")
 [ -n "$FP" ] && args+=(--fingerprint "$FP")
 printf '%s\n' "$CODE" | pct exec "$CTID" -- bash /root/setup-host.sh "${args[@]}"
 CODE=""

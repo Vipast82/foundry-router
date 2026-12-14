@@ -73,6 +73,13 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     # the file store in tmp_path (never the real OS keyring): set below through client.toml
     monkeypatch.setattr(secrets, "_os_keyring", lambda: None)
+    # v0.181.312: the spec check reads a well-sized machine, never this PC's own hardware
+    from foundry_client import specs as SPECS
+    monkeypatch.setattr(SPECS, "measure", lambda root, router: {
+        "cores": 16, "ram_gb": 64.0, "disk_free_gb": 900.0, "disk_path": root,
+        "gpus": [{"name": "NVIDIA RTX 4070", "vram_gb": 12.0}],
+        "os": {"name": "Windows 11", "supported": True, "text": ""}, "router": "",
+        "rtt_ms": None, "link_mbps": 2500})
     monkeypatch.setattr(D, "platform_checks", lambda: {"ok": True, "facts": {"os": "Test"},
                                                        "checks": [{"id": "git", "label": "git", "status": "ok", "detail": "found"}]})
     cfg = copy.deepcopy(config.DEFAULTS)

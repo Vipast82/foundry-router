@@ -37,6 +37,8 @@ from typing import Optional
 
 import tomli_w
 
+import foundry_platform as _plat
+
 DEFAULT_ROOT = "/srv/foundry"
 # the generic profile a project without its own project.example.toml starts from
 TEMPLATE = "_template"
@@ -666,6 +668,50 @@ def restart_with_new_keys() -> dict:
     return {"restarted": done}
 
 
+def asset_pipeline_on(enr: dict) -> bool:
+    """The project's asset pipeline is on (the enrolment answer's asset_pipeline; a router
+    older than v0.181.312 sends none: off, so no VRAM note)."""
+    return enr.get("asset_pipeline") is True
+
+
+def spec_check(a) -> int:
+    """`workstation spec-check`: 0 = go on, 3 = stopped (below the minimum, not accepted)."""
+    from . import specs
+    enr: dict = {}
+    if a.enrollment:
+        try:
+            with open(a.enrollment, encoding="utf-8") as f:
+                enr = json.load(f)
+        except (OSError, ValueError):
+            enr = {}
+    router = a.router or enr.get("router_http") or enr.get("router") or ""
+    os_name = "windows" if _plat.is_windows() else "linux"
+    if a.json:
+        res = specs.check(specs.measure(a.root, router), enr.get("specs"), specs.kind_for(os_name),
+                          asset_pipeline_on(enr))
+        print(json.dumps(res, indent=1))
+        return 0
+    ask, interactive, tty = input, sys.stdin.isatty(), None
+    if not interactive and not a.no_ask and not _plat.is_windows():
+        try:                       # `curl ... | bash`: stdin is the script, the terminal is not
+            tty = open("/dev/tty", "r+", encoding="utf-8")
+            interactive = True
+
+            def ask(q, _t=tty):
+                _t.write(q)
+                _t.flush()
+                return _t.readline()
+        except OSError:
+            tty = None
+    try:
+        return specs.run_check(enr.get("specs"), a.root, router, os_name, asset_pipeline_on(enr),
+                               accept=a.install_anyway, interactive=interactive and not a.no_ask,
+                               ask=ask, warn_only=a.warn_only)
+    finally:
+        if tty is not None:
+            tty.close()
+
+
 def main(argv: list[str]) -> int:
     import argparse
     ap = argparse.ArgumentParser(prog="foundry-client workstation")
@@ -694,6 +740,18 @@ def main(argv: list[str]) -> int:
     a5 = sub.add_parser("settings", help="merge an installer's client.toml values (a JSON file, "
                                          "no secrets) without undoing edits")
     a5.add_argument("--settings", required=True)
+    sc = sub.add_parser("spec-check", help="this machine against the router's recommended specs "
+                                           "(installer step; v0.181.312)")
+    sc.add_argument("--enrollment", default="", help="the enrollment answer (its specs and router)")
+    sc.add_argument("--root", default=DEFAULT_ROOT, help="the install folder (its drive's free disk)")
+    sc.add_argument("--router", default="")
+    sc.add_argument("--install-anyway", action="store_true",
+                    help="go on below the recommended minimum")
+    sc.add_argument("--warn-only", action="store_true",
+                    help="a machine already in service (repair, update): never stop")
+    sc.add_argument("--json", action="store_true", help="print the result as JSON (no prompt)")
+    sc.add_argument("--no-ask", action="store_true",
+                    help="never ask (below the minimum without --install-anyway: exit 3)")
     e = sub.add_parser("export", help="pack this workstation's work into one encrypted file")
     e.add_argument("--out", required=True)
     e.add_argument("--passphrase-stdin", action="store_true")
@@ -732,6 +790,8 @@ def main(argv: list[str]) -> int:
             print(f"error: {ex}", file=sys.stderr)
             return 4
         return 0
+    if a.cmd == "spec-check":
+        return spec_check(a)
     if a.cmd == "settings":
         with open(a.settings, encoding="utf-8-sig") as f:      # PowerShell may write a BOM
             want = json.load(f)

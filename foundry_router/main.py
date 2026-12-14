@@ -944,6 +944,9 @@ def create_app(config_path: Optional[Path] = None,
     # acts while agent_leases.enforce is off)
     from .agent_guard import install as install_agent_guard
     install_agent_guard(services)
+    # Fleet → Setup → Recommended specs (machine_specs.py; plan 9.4, v0.181.312)
+    from .machine_specs import router as machine_specs_router
+    app.include_router(machine_specs_router)
     from .fleet import router as fleet_router
     app.include_router(fleet_router)
     from .provider_keys import router as provider_keys_router

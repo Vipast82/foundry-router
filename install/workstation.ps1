@@ -29,6 +29,10 @@
        Windows asks for the account's password itself), the Kilo role rules
        (`apply-kilo-config`), then `doctor`
 
+  Before the tools, the PC is checked against the router's recommended specs (cores, RAM, free
+  disk, GPU, Windows version, the router's round trip). Below the minimum it asks "install
+  anyway?" on a new install (-InstallAnyway answers yes); a repair or update only warns.
+
   -Components picks the tools: default | all | a,b,c | default,-blender,+rojo
   (`foundry-client provision --plan` lists them). -Uninstall removes Foundry from this PC; it
   needs -State keep|delete AND -Game keep|delete (nothing is assumed).
@@ -62,6 +66,7 @@ param(
     [switch]$Reenrol,                  # ask for a code even on an enrolled machine
     [switch]$AtBoot,                   # start the client at boot (Task Scheduler), not at sign-in
     [switch]$SkipTools,
+    [switch]$InstallAnyway,            # go on below the router's recommended minimum specs
     [switch]$NoStart,
     [switch]$Uninstall,                # remove Foundry from this PC (needs -State and -Game)
     [ValidateSet("", "keep", "delete")][string]$State = "",
@@ -328,9 +333,13 @@ if ($admin) {
 if ($Import -and -not (Test-Path $Import)) { Die "-Import: no file $Import" }
 # an enrolment already here (client.toml and its coordinator key): repair / upgrade needs no code
 $enrolled = $null
-if ((Test-Path $py) -and -not $Reenrol) {
+$inService = $false                    # v0.181.312: a machine already in service (re-enrolled too)
+if (Test-Path $py) {
     $chk = & $py -m foundry_client workstation fetch --check
-    if ($LASTEXITCODE -eq 0 -and $chk) { $enrolled = $chk | ConvertFrom-Json }
+    if ($LASTEXITCODE -eq 0 -and $chk) {
+        $inService = $true
+        if (-not $Reenrol) { $enrolled = $chk | ConvertFrom-Json }
+    }
     $global:LASTEXITCODE = 0
 }
 if ($Repair -and -not $enrolled) { Die "-Repair: this machine is not enrolled yet (run it with a code)" }
@@ -478,6 +487,19 @@ try {
         Test-Exit "pip install Foundry"
     }
     Ok "Foundry in $app (Python in $venv)"
+    if (-not $updating) {
+        # v0.181.312: this PC against the router's recommended specs (Fleet -> Setup). Below the
+        # minimum asks first on a new install; a machine already in service (its keys and
+        # client.toml here: repair, update, another project, a re-enrolment) only gets the warning
+        Say "recommended specs"
+        $sargs = @("-m", "foundry_client", "workstation", "spec-check", "--enrollment", $enrollFile,
+                   "--root", $Root, "--router", $Router)
+        if ($InstallAnyway) { $sargs += "--install-anyway" }
+        if ($inService) { $sargs += "--warn-only" }
+        & $py @sargs
+        if ($LASTEXITCODE -eq 3) { Die "below the recommended minimum. The code is used now: make a New code (Access -> Machines) and run it again with -InstallAnyway to install anyway" }
+        $global:LASTEXITCODE = 0
+    }
     Push-Location $app
     $raw = & $py -m foundry_client workstation apply --enrollment $enrollFile --root $Root --secret-store $SecretStore
     Test-Exit "storing the keys and settings"

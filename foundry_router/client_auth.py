@@ -78,7 +78,9 @@ INTERNAL_ADMIN_TOKEN = secrets.token_urlsafe(32)
 # stack actions and reports them with an operator-scoped key. These routes
 # admit that scope; control_api.py then limits such a key to source kind
 # `client` and to client_* actions (it never claims coordinator actions).
-CLIENT_RELAY_PATHS = ("/v1/foundry/telemetry/heartbeat", "/v1/foundry/control/claim")
+CLIENT_RELAY_PATHS = ("/v1/foundry/telemetry/heartbeat", "/v1/foundry/control/claim",
+                      # v0.181.312: the recommended-spec thresholds (no secrets) for `status`
+                      "/v1/foundry/telemetry/machine-specs")
 
 
 def current() -> dict:

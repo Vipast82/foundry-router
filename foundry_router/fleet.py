@@ -121,7 +121,7 @@ def _new_row(name: str, kind: str) -> _Row:
     return _Row(name=name, kind=kind, projects=[], os="", studio="", host="", source="",
                 enrolled_ts=None, enrolled_hostname="", state="", last_seen=None,
                 version="", version_from="", version_ok=None, disk_pct=None, lanes=None,
-                tunnel=None, running=[], components={}, active_for=[], standby_for=[],
+                tunnel=None, running=[], components={}, specs=None, active_for=[], standby_for=[],
                 note="", links={"machines": MACHINES_LINK, "tracks": TRACKS_LINK},
                 # v0.181.300: a workstation's two versions (B6), a slot's image (B4), the
                 # failed tracks among `running` (B5), the last secrets pull (B10)
@@ -257,6 +257,8 @@ def build(svc, now: Optional[float] = None) -> dict:
                 r["client_app_version"] = app
             r["components"] = {c.get("name"): {"enabled": c.get("enabled"), "state": c.get("state")}
                                for c in d.get("components") or [] if isinstance(c, dict)}
+            if d.get("specs"):
+                r["specs"] = d["specs"]          # v0.181.312: the machine's spec check
             if r["kind"] == "workstation" and r["state"] in ("", "reporting"):
                 r["state"] = "reporting" if s.get("fresh") else "not reporting"
         else:

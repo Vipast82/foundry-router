@@ -449,6 +449,30 @@ def _tls(request: Request) -> dict:
             "fingerprint": fp or "", "allow_http": bool(cfg.secrets.allow_http)}
 
 
+def _specs(svc) -> dict:
+    """The recommended-specs thresholds the installers check against (machine_specs.py)."""
+    try:
+        from .machine_specs import thresholds
+        return thresholds(svc.config_store.config)
+    except Exception:                                            # noqa: BLE001
+        return {}
+
+
+def _asset_pipeline(svc, project: str) -> bool:
+    """[roblox] asset_pipeline (AU's [animaluprising] read as the same key; default on), for the
+    spec check's VRAM note (Blender)."""
+    try:
+        doc = (svc.automation.deployed(project) or {}).get("doc") or {}
+    except Exception:                                            # noqa: BLE001
+        doc = {}
+    st = doc.get("settings") or {}
+    for table in ("roblox", "animaluprising"):
+        v = (st.get(table) or {}).get("asset_pipeline") if isinstance(st.get(table), dict) else None
+        if isinstance(v, bool):
+            return v
+    return True
+
+
 def _install_commands(request: Request, m: dict, code: str) -> dict:
     """What to run where (shown with the code)."""
     from . import __version__
@@ -943,7 +967,8 @@ def _ws_answer(request: Request, svc, m: dict, project: str, keys: dict, addr: s
             "game": {**_ws_game(svc, project), "repo_key": repo_key,
                      "repo_key_problem": repo_why},
             "studio": studio, "ssh_authorized_keys": authorized_keys(svc),
-            "tls": _tls(request)}
+            "tls": _tls(request), "specs": _specs(svc),
+            "asset_pipeline": _asset_pipeline(svc, project)}
 
 
 def _enroll_workstation(request: Request, svc, m: dict, addr: str, hostname: str) -> JSONResponse:
@@ -1235,7 +1260,7 @@ async def enroll(request: Request):
             "settings": slot_settings(svc, m["project"], m["slot"]),
             "vnc": _vnc_view(svc, m, slot_settings(svc, m["project"], m["slot"])),
             "ssh_authorized_keys": authorized_keys(svc),
-            "tls": _tls(request)}
+            "tls": _tls(request), "specs": _specs(svc)}
     return JSONResponse(body, headers={"Cache-Control": "no-store"})
 
 
@@ -1411,7 +1436,7 @@ async def slot_enrollment(request: Request):
                          "slot": m["slot"], "os": m.get("os") or "linux",
                          "router_version": __version__, "settings": s,
                          "vnc": _vnc_view(svc, m, s), "ssh_authorized_keys": authorized_keys(svc),
-                         "tls": _tls(request), "repair": True},
+                         "tls": _tls(request), "repair": True, "specs": _specs(svc)},
                         headers={"Cache-Control": "no-store"})
 
 

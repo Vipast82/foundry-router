@@ -1,3 +1,91 @@
+## v0.181.312 - Recommended machine specs and the spec check
+
+Phase 3 of the Roblox game factory plan, first part (plan 9.4).
+
+**Router.** Fleet → Setup has a new **Recommended specs** card. It holds the minimum and
+recommended values per machine kind, with the plan's table as defaults:
+
+| Kind | Cores | RAM | Disk | VRAM |
+|---|---|---|---|---|
+| Windows workstation | 6 / 8 | 16 / 32 GB | 100 / 150 GB free | 8 GB recommended |
+| Linux workstation | 4 / 8 | 16 / 32 GB | 80 / 150 GB free | none |
+| Slot, per slot | 6 | 16 / 20 GB | 160 GB disk size | none |
+| Slot host, extra for the host | +2 | +4 GB | +20 GB | none |
+
+Two further values are notes, not minimums: a round trip to the router over 5 ms, and a network
+link under 1000 Mbit/s.
+
+- The settings are the new `machine_specs` key, saved with `POST /admin/api/config/machine_specs`
+  (an allow-list of the four kinds and the two values). The config file keeps only what differs
+  from the defaults. A row saved in part keeps the defaults for its other values, and a minimum
+  above its row's recommended value is refused. A hand-edited row that gives one side of a pair
+  only moves the other side with it, so it never stops the router from loading.
+- `GET /admin/api/machine-specs` returns the values and the defaults.
+- The workstation and slot enrollment answers and the slot repair answer carry the values
+  (`specs`). The workstation answer also says whether the project's asset pipeline is on
+  (`asset_pipeline`, from `[roblox] asset_pipeline`; default on), for the VRAM note.
+- `GET /v1/foundry/telemetry/machine-specs` gives them to a Foundry Client. The client's relay
+  (operator) key may read it, like the heartbeat.
+
+**What the check reads** (`foundry_client/specs.py`, standard library only):
+- CPU cores: physical cores on a PC (4 cores with 8 threads count 4), the CPUs a container may
+  use inside one;
+- RAM, and free disk on the install drive;
+- GPU name and VRAM: nvidia-smi when present; on Windows the video controllers with the display
+  driver's memory size (virtual adapters such as Hyper-V's skipped); lspci on Linux (a card
+  nvidia-smi already named counts once);
+- OS: Windows 10 or 11, 64-bit; Debian 13 or Ubuntu 24.04;
+- the router's round trip (timing only; an https router's certificate is not checked for it; no
+  answer is a yellow note), and the link speed when the OS reports it.
+
+Below a minimum is red, under a recommended value is yellow. RAM gets 6 % slack, because 32 GB
+installed shows as 31.1 GB. On Windows the facts come from one PowerShell call.
+
+**Where it runs.**
+- **Workstation installers** (`install/workstation.ps1`, `install/workstation.sh`): run
+  `foundry-client workstation spec-check` after Foundry is in place and before the tools.
+  - On a new install, red asks "Install anyway? Type yes" (on Linux on the terminal, also with
+    `curl ... | bash`). `-InstallAnyway` / `--install-anyway` answers yes. With no terminal at
+    all it stops; the one-time code is spent by then, and the message says to make a New code.
+  - A machine already in service (its keys and client.toml are here: repair, update, another
+    project, a re-enrolment) only gets the warning, so AU's repairs never stop on it.
+- **Setup wizard:** its Components step shows the rows. On a new install, red keeps Install
+  disabled until "Install anyway" is ticked, and the server refuses the setup without it. Install
+  pressed before the check came back (or more than an hour after it) checks first.
+- **`foundry-client status`:** runs the check again (`/api/specs?fresh=true`) with the router's
+  current values, on the folder the installer checked (else the install folder) and with the
+  asset pipeline as the installer saw it. A machine that never had the check gets its first
+  result this way, and Fleet shows it from then on.
+- **The result** is saved beside client.toml (`specs.json`), sent in the client heartbeat
+  (bounded on the router; no thresholds or paths), and shown on Fleet beside the workstation's
+  system ("specs ok", "under recommended", "below minimum", "below minimum (accepted)"). A client
+  that has not run the check shows nothing.
+- **Slot host:**
+  - `foundry-slot spec-check [--slots n] [--new] [--json]` (new) checks cores, RAM and the
+    disk's size at the slot base for n slots, the GPU and the OS. Outside a container it adds
+    the host's own share; inside a slot's LXC that share belongs to the Proxmox node. `--new`
+    (a slot about to be installed) also needs 40 GB free to build. It uses the router's values
+    that setup-host.sh saves from the enrollment answer (`/srv/studio-slot/specs.json`). It is
+    read-only, runs before the slot lookup, and writes its files by renaming a fresh file into
+    place.
+  - setup-host.sh runs it after the enrolment. A new slot below a minimum asks first;
+    `--install-anyway` answers yes. A slot already in service (its slot.env) only warns, repaired
+    or re-enrolled.
+  - create-slot-lxc.sh checks the chosen LXC size, and the node's own share (+2 cores, +4 GB
+    over the slot), against the defaults before creating anything. When something is low it asks
+    "Install anyway?", and a yes passes `--install-anyway` to the slot installer.
+  - The existing `--min-free-gb` build refusal (default 5 GB) is unchanged.
+
+**Not covered.** A slot host's result is shown by `foundry-slot spec-check` and saved on the host.
+Fleet does not show it yet (the host has no router key of its own).
+
+**Also fixed (found by the gate).** The Media_Gen job tool remembered which databases had its
+table by `id(db)`. A new database that got a collected one's id never got the table, so a test
+failed at random; the live router keeps one database and was not affected. The mark now lives
+on the database object.
+
+Gate: tests/ without coordinator 5080 passed, 1 skipped; tests/coordinator 1281 + 1455 passed (the halves one after the other, run before two fixes the first part found in the client and the media job tool; the one coordinator file that imports the changed client module, test_newgame_v305.py, passed again after them, 25 passed, and none of them records Media_Gen jobs; gate venv C:/t/gvenv, mcp 1.30.0).
+
 ## v0.181.311 - Control center: game chips and All games
 
 Phase 2 of the Roblox game factory plan, item 2.3 (plan 8.5), game part. Users and the admin's

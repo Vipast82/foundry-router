@@ -203,3 +203,14 @@ def test_core_mode_and_the_core_list_are_settings(client):
     assert r.json()["media"]["core_tools"] == ["generate_image", "build_vehicle"]
     many = ", ".join(f"t{i}" for i in range(16))
     assert client.post("/admin/api/config/media", json={"core_tools": many}).status_code == 400
+
+
+def test_a_new_database_always_gets_its_table(tmp_path):
+    """v0.181.312: _ensure keyed by id(db) skipped a new database that reused a collected one's
+    id (the gate failed one of these tests at random)."""
+    from foundry_router.db import Database
+    for i in range(3):
+        db = Database(tmp_path / f"r{i}.sqlite")
+        media_job_tool._ensure(db)
+        assert db.query("SELECT name FROM sqlite_master WHERE name='mg_conv_jobs'")
+        del db

@@ -914,6 +914,84 @@ class AgentLeasesConfig(BaseModel):
     assignments: list[AgentAssignment] = Field(default_factory=list)
 
 
+class SpecRow(BaseModel):
+    """One machine kind's recommended minimum (machine_specs.py, Roblox game factory plan 9.4).
+    Below a min_ value is a red warning, below a rec_ value a yellow note; 0 = not checked."""
+    min_cores: int = Field(default=0, ge=0, le=512)
+    rec_cores: int = Field(default=0, ge=0, le=512)
+    min_ram_gb: int = Field(default=0, ge=0, le=4096)
+    rec_ram_gb: int = Field(default=0, ge=0, le=4096)
+    min_disk_gb: int = Field(default=0, ge=0, le=100000)
+    rec_disk_gb: int = Field(default=0, ge=0, le=100000)
+    rec_vram_gb: int = Field(default=0, ge=0, le=512)
+
+    @model_validator(mode="after")
+    def _rec_not_below_min(self):
+        for k in ("cores", "ram_gb", "disk_gb"):
+            lo, hi = getattr(self, "min_" + k), getattr(self, "rec_" + k)
+            if lo and hi and hi < lo:
+                raise ValueError(f"rec_{k} must not be below min_{k}")
+        return self
+
+
+# the plan's table (9.4); a saved row holds only what differs, and is read over these
+SPEC_ROW_DEFAULTS = {
+    "windows_workstation": dict(min_cores=6, rec_cores=8, min_ram_gb=16, rec_ram_gb=32,
+                                min_disk_gb=100, rec_disk_gb=150, rec_vram_gb=8),
+    "linux_workstation": dict(min_cores=4, rec_cores=8, min_ram_gb=16, rec_ram_gb=32,
+                              min_disk_gb=80, rec_disk_gb=150),
+    # per slot (16 GB fits Studio and a solo playtest; 20 GB two-player playtests)
+    "slot": dict(min_cores=6, rec_cores=6, min_ram_gb=16, rec_ram_gb=20, min_disk_gb=160,
+                 rec_disk_gb=160),
+    # what a slot host needs on top of its slots (checked on the host itself, not inside a
+    # slot's container)
+    "slot_host_extra": dict(min_cores=2, rec_cores=2, min_ram_gb=4, rec_ram_gb=4,
+                            min_disk_gb=20, rec_disk_gb=20),
+}
+
+
+class MachineSpecsConfig(BaseModel):
+    """Fleet → Setup → Recommended specs (machine_specs.py, v0.181.312): what the workstation
+    installer, the Setup wizard, `foundry-client status` and the slot installer check a machine
+    against. They warn; they never block on their own."""
+    windows_workstation: SpecRow = Field(
+        default_factory=lambda: SpecRow(**SPEC_ROW_DEFAULTS["windows_workstation"]))
+    linux_workstation: SpecRow = Field(
+        default_factory=lambda: SpecRow(**SPEC_ROW_DEFAULTS["linux_workstation"]))
+    slot: SpecRow = Field(default_factory=lambda: SpecRow(**SPEC_ROW_DEFAULTS["slot"]))
+    slot_host_extra: SpecRow = Field(
+        default_factory=lambda: SpecRow(**SPEC_ROW_DEFAULTS["slot_host_extra"]))
+    # the round trip to the router above this is a yellow note (0 = not checked)
+    max_rtt_ms: int = Field(default=5, ge=0, le=10000)
+    # a network link slower than this (when the OS reports it) is a yellow note (0 = not checked)
+    rec_link_mbps: int = Field(default=1000, ge=0, le=400000)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _rows_over_defaults(cls, data):
+        """A row saved in part keeps the defaults for its other values (not 0 = not checked)."""
+        if not isinstance(data, dict):
+            return data
+        out = dict(data)
+        for k, base in SPEC_ROW_DEFAULTS.items():
+            v = out.get(k)
+            if isinstance(v, dict):
+                row = {**base, **v}
+                # one side of a pair given: the default other side follows it, so a saved
+                # min_ram_gb above today's (or a future) default rec_ram_gb never fails to load
+                for a in ("cores", "ram_gb", "disk_gb"):
+                    lo, hi = "min_" + a, "rec_" + a
+                    try:
+                        if lo in v and hi not in v and row[hi] and row[lo] > row[hi]:
+                            row[hi] = row[lo]
+                        elif hi in v and lo not in v and row[hi] and row[lo] > row[hi]:
+                            row[lo] = row[hi]
+                    except TypeError:
+                        pass              # a wrong type: the field's own check says so
+                out[k] = row
+        return out
+
+
 class SetupConfig(BaseModel):
     """The first-run wizard (/ui/setup). A config.yaml made from the example on a fresh
     install gets `completed: false`, so the web UI opens the wizard until it is finished
@@ -1571,6 +1649,7 @@ class AppConfig(BaseModel):
     secrets: SecretsConfig = Field(default_factory=SecretsConfig)
     machines: MachinesConfig = Field(default_factory=MachinesConfig)
     agent_leases: AgentLeasesConfig = Field(default_factory=AgentLeasesConfig)
+    machine_specs: MachineSpecsConfig = Field(default_factory=MachineSpecsConfig)
     setup: SetupConfig = Field(default_factory=SetupConfig)
     media: MediaConfig = Field(default_factory=MediaConfig)
     # Default persona sets (profiles.py) applied at startup: missing personas

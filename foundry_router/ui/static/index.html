@@ -5956,6 +5956,14 @@ function installHtml(r, os) {
 }
 function showInstallCode(title, r, os) { bindCopy(openModal(title, installHtml(r, os))); }
 
+// v0.181.312: the machine's spec check (machine_specs.py), beside its system
+function fleetSpecs(sp) {
+  if (!sp || !sp.level) return "";
+  const low = (sp.rows || []).filter(x => x.level === "red" || x.level === "yellow");
+  const tip = low.map(x => `${x.label}: ${x.have}${x.text ? " (" + x.text + ")" : ""}`).join("; ") || "meets the recommended specs";
+  const word = sp.level === "red" ? (sp.accepted ? "below minimum (accepted)" : "below minimum") : sp.level === "yellow" ? "under recommended" : "specs ok";
+  return `<div><span class="pill ${sp.level === "red" ? "bad" : sp.level === "yellow" ? "warn" : "ok"}" title="${esc(tip)}">${esc(word)}</span></div>`;
+}
 function fleetRow(r, imageNeed) {
   const ws = r.kind === "workstation";
   const role = ws ? (r.active_for.length ? `<span class="pill ok" title="Runs these projects' sprints: the coordinator, the main checkout, and the only machine that publishes">junction</span>`
@@ -6002,7 +6010,7 @@ function fleetRow(r, imageNeed) {
   const pull = r.secrets_pull && r.secrets_pull.outcome === "locked" ? ` <span class="pill bad" title="The last secrets pull was refused: the router's secret store was locked (Access → Secrets)">secrets locked</span>` : "";
   return `<tr><td class="nw"><b>${esc(r.name)}</b> ${role}<div class="hint">${esc(r.host || r.enrolled_hostname || "")}${r.note ? " · " + esc(r.note) : ""}</div></td>
     <td>${projs || '<span class="hint">none</span>'}</td>
-    <td class="nw">${sys}</td>
+    <td class="nw">${sys}${fleetSpecs(r.specs)}</td>
     <td class="nw">${r.state ? `<span class="pill ${/connected|reporting|checked in/.test(r.state) ? "ok" : /revoked|not reporting/.test(r.state) ? "bad" : "warn"}">${esc(r.state)}</span>` : ""}${pull}
       <div class="hint">${r.enrolled_ts ? "enrolled " + esc(_tsText(r.enrolled_ts)) + "<br>" : ""}last heard ${esc(fleetAgo(r.last_seen))}</div></td>
     <td class="nw">${ver}</td>
@@ -6186,15 +6194,57 @@ async function tabFleetSetup() {
           ${cmd("foundry-client doctor")}
           <div class="hint">What the machine is and which tools it has (Git, ssh, Node, Kilo, OpenCode, Lune…), also without a running client; the Foundry Client page has the same as Doctor → <b>Platform check</b>:</div>
           ${cmd("foundry-client doctor --platform")}`)}
-      </ol></div>`;
+      </ol></div>
+    <div class="card" id="ms-card"><h3>Recommended specs</h3><div class="hint">Loading…</div></div>`;
   const root = $("#main");
   bindFleet(root); bindCopy(root);
+  machineSpecsCard();
   root.querySelectorAll("[data-fs-kind-save]").forEach(b => b.onclick = () => {
     const p = b.dataset.fsKindSave, sel = root.querySelector(`[data-fs-kind="${CSS.escape(p)}"]`);
     automationDraftEdit(p, s => { s.client = {...(s.client || {}), kind: sel.value}; })
       .then(() => toast(`${p}: coding client ${sel.value === "opencode" ? "OpenCode" : "Kilo"} in the draft. Deploy it on Automation → Settings.`))
       .catch(e => toast(e.message, true));
   });
+}
+
+// Fleet → Setup → Recommended specs (machine_specs.py, v0.181.312): what the installers, the
+// Setup wizard, `foundry-client status` and the slot installer check a machine against. Below a
+// minimum is a red warning the person must accept; under a recommended value a yellow note.
+const MS_KINDS = {windows_workstation: "Windows workstation", linux_workstation: "Linux workstation",
+                  slot: "Slot (per slot)", slot_host_extra: "Slot host, extra for the host"};
+const MS_COLS = Object.entries({min_cores: "min cores", rec_cores: "rec. cores", min_ram_gb: "min RAM GB",
+                 rec_ram_gb: "rec. RAM GB", min_disk_gb: "min disk GB", rec_disk_gb: "rec. disk GB",
+                 rec_vram_gb: "rec. VRAM GB"});
+async function machineSpecsCard() {
+  const card = $("#ms-card"); if (!card) return;
+  let d; try { d = await api("machine-specs"); } catch (e) { card.innerHTML = `<h3>Recommended specs</h3><div class="err">${esc(e.message)}</div>`; return; }
+  const v = d.values, df = d.defaults;
+  const num = (id, val, dv, label) => `<input type="number" min="0" step="1" id="${id}" value="${esc(val)}" style="width:6em" aria-label="${esc(label)}" title="default ${esc(dv)}">`;
+  card.innerHTML = `<h3>Recommended specs</h3>
+    <div class="hint">The workstation installer, the Foundry Client's Setup wizard, <code>foundry-client status</code> and the slot installer check a machine against these.
+      Below a minimum is a red warning: on a new install the person ticks <b>install anyway</b> to go on. Under a recommended value is a yellow note. It never blocks on its own,
+      and a repair or update only warns. 0 = not checked. The result shows on Fleet beside each workstation.
+      Disk is free space on a workstation's install drive, and the disk's size for a slot (a new slot also needs 40 GB free to build).
+      The host's own share is checked on a host that is not a container (in a slot's LXC, on the Proxmox node by <code>create-slot-lxc.sh</code>).</div>
+    <div class="tscroll"><table><tr><th>machine</th>${MS_COLS.map(([, l]) => `<th>${esc(l)}</th>`).join("")}</tr>
+      ${Object.entries(MS_KINDS).map(([k, label]) => `<tr><td class="nw"><b>${esc(label)}</b></td>${MS_COLS.map(([c, l]) => `<td>${num(`ms-${k}-${c}`, v[k][c], df[k][c], label + ", " + l)}</td>`).join("")}</tr>`).join("")}</table></div>
+    <div class="row"><label for="ms-rtt">Round trip to the router above (ms) is a note</label> ${num("ms-rtt", v.max_rtt_ms, df.max_rtt_ms, "round trip")}
+      <label for="ms-link">Network link under (Mbit/s) is a note</label> ${num("ms-link", v.rec_link_mbps, df.rec_link_mbps, "link speed")}</div>
+    <div class="row"><button class="act primary" id="ms-save" type="button">Save</button><button class="act" id="ms-defaults" type="button">Put the defaults back</button></div>`;
+  const collect = () => {
+    const b = {max_rtt_ms: +$("#ms-rtt").value || 0, rec_link_mbps: +$("#ms-link").value || 0};
+    for (const k of Object.keys(MS_KINDS)) { b[k] = {}; for (const [c] of MS_COLS) b[k][c] = +$(`#ms-${k}-${c}`).value || 0; }
+    return b;
+  };
+  $("#ms-save").onclick = async () => {
+    try { await api("config/machine_specs", {method: "POST", body: collect()}); toast("Recommended specs saved"); machineSpecsCard(); }
+    catch (e) { toast(e.message, true); }
+  };
+  $("#ms-defaults").onclick = async () => {
+    if (!confirm("Put every recommended-spec value back to its default?")) return;
+    try { await api("config/machine_specs", {method: "POST", body: {...df}}); toast("Defaults back"); machineSpecsCard(); }
+    catch (e) { toast(e.message, true); }
+  };
 }
 
 // Access → Secrets (secret_store.py / secrets_api.py): the central, write-only

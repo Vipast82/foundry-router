@@ -54,6 +54,7 @@ ENROLMENT_FILE = "enrolment.json"            # the enrolment answer WITHOUT keys
 MAX_EVENTS = 3000
 STACK = ("kilo", "opencode", "coordinator", "supervisor")
 DEFAULT_REPO = "Vipast82/foundry-router"
+SPECS_FRESH_S = 3600                         # a spec check older than this runs again at Install
 
 
 class SetupError(Exception):
@@ -146,6 +147,7 @@ class SetupService:
         self.elevate = elevate
         self.manifest_path = manifest_path
         self.background = background
+        self._specs_lock = threading.Lock()
         self.job: Optional[Job] = None
         self.lock = threading.Lock()
         self._rows: Optional[tuple] = None
@@ -429,10 +431,53 @@ class SetupService:
         self._spawn(job, work)
         return {"ok": True, "job": _job_brief(job.d)}
 
-    def start_setup(self, ids: list, autostart: bool = True) -> dict:
+    # ---------------------------------------------------------------- recommended specs
+    # (a result older than this is checked again before Install)
+    def specs(self, facts: Optional[dict] = None) -> dict:
+        """This PC against the router's recommended specs (v0.181.312), from the enrollment
+        answer's thresholds; saved beside client.toml. `must_accept`: below the minimum on a
+        new install, so the Install button needs the "install anyway" tick."""
+        from . import specs as S
+        from .workstation import asset_pipeline_on
+        with self._specs_lock:            # the wizard's own check and Install's, one at a time
+            return self._specs(S, asset_pipeline_on, facts)
+
+    def _specs(self, S, asset_pipeline_on, facts: Optional[dict]) -> dict:
+        enr = self.enrolment()
+        r = self.runner_factory()
+        root = enr.get("root") or default_root(r.os)
+        router = enr.get("router_http") or enr.get("router") or ""
+        res = S.check(facts or S.measure(root, router), enr.get("specs"), S.kind_for(r.os),
+                      asset_pipeline_on(enr))
+        try:
+            S.save(res, self.cfg_path.parent if self.cfg_path else None)
+        except OSError:
+            pass                          # shown anyway; Install checks again
+        return {**res, "must_accept": res["level"] == "red" and bool(enr.get("fresh", True))}
+
+    def start_setup(self, ids: list, autostart: bool = True, specs_ok: bool = False) -> dict:
         enr = self.enrolment()
         if not enr.get("project"):
             raise SetupError(409, "enrol first (step 1: the router address and a one-time code)")
+        from . import specs as S
+        cfg_dir = self.cfg_path.parent if self.cfg_path else None
+        last = S.load(cfg_dir)
+        try:
+            ts = float(last.get("ts") or 0)
+        except (TypeError, ValueError):
+            ts = 0.0
+        if enr.get("fresh", True) and (not last or ts < time.time() - SPECS_FRESH_S):
+            # no check yet (Install pressed before it came back), or an old one: check now
+            last = {k: v for k, v in self.specs().items() if k != "must_accept"}
+        if last.get("level") == "red" and enr.get("fresh", True):
+            if not specs_ok:
+                raise SetupError(409, "this PC is below the recommended minimum: tick Install "
+                                      "anyway to go on", specs_needed=True)
+            last["accepted"] = True
+            try:
+                S.save(last, cfg_dir)
+            except OSError:
+                pass                      # the tick is what counts; Fleet shows it next time
         m = self.manifest()
         unknown = [i for i in ids if i not in m.components]
         if unknown:
@@ -830,7 +875,12 @@ def register(app: FastAPI, svc: SetupService) -> None:
     async def setup_apply(request: Request):
         b = await body(request)
         return await run_in_threadpool(answer, svc.start_setup, ids_of(b),
-                                       b.get("autostart", True) is not False)
+                                       b.get("autostart", True) is not False,
+                                       b.get("specs_ok") is True)
+
+    @app.get("/api/setup/specs")
+    async def setup_specs():
+        return await run_in_threadpool(answer, svc.specs)
 
     @app.get("/api/setup/doctor")
     async def setup_doctor():

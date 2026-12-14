@@ -45,6 +45,12 @@
 # Before the code is asked for, this script runs the router's own copy of itself, checked against
 # the release's SHA256SUMS (from v0.181.300 on, no SHA256SUMS = stop; FOUNDRY_ALLOW_UNVERIFIED=1
 # runs it anyway, FOUNDRY_SETUP_SHA256=<hex> pins the hash by hand).
+# The host is checked against the router's recommended specs (Fleet → Setup) after the
+# enrolment: cores, RAM and disk size for its slots (plus the host's own share outside a
+# container), 40 GB free for a new slot, GPU, OS. Below a minimum a new slot asks "install
+# anyway?" (--install-anyway answers yes; with no terminal at all it stops, and the code is
+# used: a New code is needed); a slot already in service only warns. `foundry-slot spec-check`
+# runs it again.
 # Several slots on one host: the router gives the second slot on a host its own folder
 # (/srv/studio-slot/<slot>), container and ports; --slot <id> picks the slot to repair. A host
 # with one slot keeps /srv/studio-slot as before.
@@ -56,7 +62,7 @@ SLOT_UID=1000
 DEFAULT_REPO=https://github.com/Vipast82/foundry-router.git
 REPO="${FOUNDRY_REPO:-$DEFAULT_REPO}"   # a fork or a local mirror
 ROUTER="" ; CODE="" ; FINGERPRINT="" ; BUILD=1 ; CODE_STDIN=0 ; MODE=auto ; SLOT_ARG=""
-MIN_FREE="" ; UN_STATE="" ; UN_GAME="" ; YES=0 ; PASS=()
+MIN_FREE="" ; UN_STATE="" ; UN_GAME="" ; YES=0 ; PASS=() ; INSTALL_ANYWAY=0
 ORIG_ARGS=("$@")
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -64,6 +70,7 @@ while [ $# -gt 0 ]; do
         --code-stdin) CODE_STDIN=1; shift ;;
         --fingerprint) FINGERPRINT="$2"; shift 2 ;;
         --no-build) BUILD=0; shift ;;
+        --install-anyway) INSTALL_ANYWAY=1; shift ;;
         --repair) MODE=repair; shift ;;
         --reenrol|--reenroll) MODE=enrol; shift ;;
         --slot) SLOT_ARG="$2"; PASS+=(--slot "$2"); shift 2 ;;
@@ -75,7 +82,7 @@ while [ $# -gt 0 ]; do
         --keep-state|--delete-state) UN_STATE="${1#--}"; shift ;;
         --keep-game|--delete-game) UN_GAME="${1#--}"; shift ;;
         --yes) YES=1; shift ;;
-        -h|--help) sed -n '2,50p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,56p' "$0"; exit 0 ;;
         *) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
     esac
 done
@@ -218,6 +225,7 @@ if [ "$MODE" = uninstall ]; then
             for t in $(docker image ls --format '{{.Tag}}' foundry/studio-slot 2>/dev/null || true); do
                 docker image rm "foundry/studio-slot:$t" >/dev/null 2>&1 || true
             done
+            rm -f "$BASE/specs.json" "$BASE/specs-result.json"     # v0.181.312: the spec check's
         fi
         ok "state removed (the slot's key file is gone: Revoke it on Access → Machines too)"
     else
@@ -446,6 +454,15 @@ elif cmd == "get":                       # get <dotted.key>  (from the answer)
     for k in sys.argv[2].split("."):
         d = d.get(k) if isinstance(d, dict) else None
     print(" ".join(str(x) for x in d) if isinstance(d, list) else ("" if d is None else d))
+elif cmd == "specs-file":                # specs-file <path>: the recommended-spec values
+    d = json.load(open(os.environ["OUT"]))
+    if isinstance(d.get("specs"), dict):
+        # root writing in the studio user's folder: a fresh file renamed into place
+        tmp = f"{sys.argv[2]}.{os.getpid()}.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(d["specs"], f)
+        os.replace(tmp, sys.argv[2])
 elif cmd == "write-key":                 # write-key <path>
     d = json.load(open(os.environ["OUT"]))
     fd = os.open(sys.argv[2], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -566,6 +583,37 @@ as_studio git -C "$IMG_SRC" fetch -q --depth 1 "$REPO" "+refs/tags/v$VERSION:ref
     || die "cannot download Foundry v$VERSION from $REPO (the image's checkout)"
 as_studio git -C "$IMG_SRC" -c advice.detachedHead=false checkout -q --force "v$VERSION"
 ok "the image's checkout: v$VERSION in $IMG_SRC"
+# v0.181.312: the host against the router's recommended specs (its values from the enrolment
+# answer, kept in $BASE/specs.json for `foundry-slot spec-check`). A new slot below a minimum
+# asks first; a repair only warns
+py specs-file "$BASE/specs.json" || true
+SPEC_N=0 ; SPEC_NEW=()
+[ -f "$BASE/slot.env" ] && SPEC_N=$((SPEC_N + 1))
+for d in "$BASE"/*/; do [ -f "${d%/}/slot.env" ] && SPEC_N=$((SPEC_N + 1)); done
+# a slot already in service here (its slot.env, whether repaired or re-enrolled) only warns
+SPEC_IN_SERVICE=0
+if [ -f "$ROOT/slot.env" ]; then SPEC_IN_SERVICE=1; else SPEC_N=$((SPEC_N + 1)); SPEC_NEW=(--new); fi
+if [ -f "$IMG_SRC/contrib/studio-slot/proxmox/foundry-slot.sh" ]; then
+    echo "   recommended specs for $SPEC_N slot(s) on this host:"
+    SPEC_RC=0
+    FOUNDRY_SLOT_BASE="$BASE" bash "$IMG_SRC/contrib/studio-slot/proxmox/foundry-slot.sh" spec-check --slots "$SPEC_N" \
+        "${SPEC_NEW[@]}" || SPEC_RC=$?
+    if [ "$SPEC_RC" = 4 ]; then
+        SPEC_AGAIN="the code is used now: make a New code (Access → Machines) and run it again with --install-anyway to install anyway"
+        if [ "$SPEC_IN_SERVICE" = 1 ] || [ "$INSTALL_ANYWAY" = 1 ]; then
+            warn "this host is below the recommended minimum (the LOW lines)$([ "$SPEC_IN_SERVICE" = 1 ] && echo ': a slot already in service, a warning only')"
+        elif [ -t 0 ] || { [ "$CODE_STDIN" = 1 ] && (exec < /dev/tty) 2>/dev/null; }; then
+            if [ -t 0 ]; then
+                read -r -p "   This host is below the recommended minimum. Install anyway? Type yes to go on: " SPEC_YES || SPEC_YES=""
+            else
+                read -r -p "   This host is below the recommended minimum. Install anyway? Type yes to go on: " SPEC_YES < /dev/tty || SPEC_YES=""
+            fi
+            [ "$SPEC_YES" = yes ] || die "stopped: below the recommended minimum ($SPEC_AGAIN)"
+        else
+            die "below the recommended minimum: $SPEC_AGAIN"
+        fi
+    fi
+fi
 
 bold "4/6 ssh access for Foundry"
 # The main PC's coordinator registers its own ssh key with the router (v0.162.0), and this host

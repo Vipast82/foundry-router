@@ -325,6 +325,8 @@ OWNERS = [
         Region(I, '$("#aa-save").onclick', window=1400)],
         body=lambda v, c: {"groups": [{"name": v["group"], "backends": []}], "assignments": [v]},
         read=lambda raw: raw["agent_leases"]["assignments"][0]),
+    Owner("machine_specs", ("POST", "/admin/api/config/machine_specs"), [
+        Region(I, "const MS_KINDS = {", '$("#ms-defaults").onclick')]),
     Owner("audio", ("POST", "/admin/api/config/audio"), [
         Region(I, '$("#au-save").onclick', '}).catch(() => { audioRow.innerHTML')]),
 ]

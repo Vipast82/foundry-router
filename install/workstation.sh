@@ -45,6 +45,8 @@
 #   --repair              no code: repair / upgrade with this machine's enrolment
 #   --reenrol             ask for a code even on an enrolled machine (fresh keys)
 #   --project ID          with --repair: which of this machine's projects (default: its first)
+#   --install-anyway      go on below the router's recommended minimum specs (asked otherwise;
+#                         a repair or update only warns)
 #   --components LIST     the tools: default | all | a,b,c | default,-blender,+rojo
 #                         (foundry-client provision --plan lists them)
 #   --import FILE         an export from the old workstation (foundry-client workstation export)
@@ -71,7 +73,7 @@ REPO="${FOUNDRY_REPO:-https://github.com/Vipast82/foundry-router.git}"   # a for
 ROOT=/srv/foundry ; ROUTER="" ; CODE="" ; FINGERPRINT="" ; CODE_STDIN=0 ; IMPORT=""
 STORE=file ; STUDIO=1 ; TOOLS=1 ; START=1 ; IMPORT_ONLY=0 ; MODE=auto ; WANT_PROJECT=""
 USER_NAME=foundry
-TOOLS_ONLY=0 ; COMPONENTS=default ; SOURCE="" ; UN_STATE="" ; UN_GAME="" ; YES=0
+TOOLS_ONLY=0 ; COMPONENTS=default ; SOURCE="" ; UN_STATE="" ; UN_GAME="" ; YES=0 ; INSTALL_ANYWAY=0
 # Every tool's pin is in install/components.toml (checked against install/pins.env by
 # tests/test_components_manifest.py); this script installs only git and Python itself.
 ORIG_ARGS=("$@")
@@ -89,6 +91,7 @@ while [ $# -gt 0 ]; do
         --secret-store) STORE="$2"; shift 2 ;;
         --no-studio) STUDIO=0; shift ;;
         --skip-tools) TOOLS=0; shift ;;
+        --install-anyway) INSTALL_ANYWAY=1; shift ;;
         --tools-only) TOOLS_ONLY=1; shift ;;   # install the packages and tools, then stop (image builds)
         --components) COMPONENTS="$2"; shift 2 ;;
         --source) SOURCE="${2%/}"; shift 2 ;;
@@ -97,7 +100,7 @@ while [ $# -gt 0 ]; do
         --keep-state|--delete-state) UN_STATE="${1#--}"; shift ;;
         --keep-game|--delete-game) UN_GAME="${1#--}"; shift ;;
         --yes) YES=1; shift ;;
-        -h|--help) sed -n '2,65p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,69p' "$0"; exit 0 ;;
         *) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
     esac
 done
@@ -244,13 +247,18 @@ fi
 echo
 echo "Foundry workstation installer"
 echo "-----------------------------"
-REPAIR=0 ; ENROLLED_TXT=""
+REPAIR=0 ; ENROLLED_TXT="" ; IN_SERVICE=0
 if [ "$TOOLS_ONLY" = 0 ]; then          # --tools-only (an image build) needs no router or code
 # an enrolment already here (client.toml and its coordinator key): repair / upgrade needs no code
-if id "$USER_NAME" >/dev/null 2>&1 && [ -x "$FPY" ] && [ "$MODE" != enrol ]; then
+if id "$USER_NAME" >/dev/null 2>&1 && [ -x "$FPY" ]; then
     HOME_DIR=$(getent passwd "$USER_NAME" | cut -d: -f6)
     if ENROLLED_TXT=$(cd "$ROOT" && as_user "$FPY" -m foundry_client workstation fetch --check 2>/dev/null); then
-        [ -n "$ROUTER" ] || ROUTER=$(echo "$ENROLLED_TXT" | "$FPY" -c 'import json,sys; print(json.load(sys.stdin).get("backend_url",""))')
+        IN_SERVICE=1                    # v0.181.312: in service (a re-enrolment too): specs only warn
+        if [ "$MODE" = enrol ]; then
+            ENROLLED_TXT=""
+        else
+            [ -n "$ROUTER" ] || ROUTER=$(echo "$ENROLLED_TXT" | "$FPY" -c 'import json,sys; print(json.load(sys.stdin).get("backend_url",""))')
+        fi
     else
         ENROLLED_TXT=""
     fi
@@ -492,6 +500,19 @@ if [ -z "$UPDATING" ]; then
     as_user "$ROOT/venv/bin/pip" install -q -e "$ROOT/app[client]" >/dev/null || die "pip install of Foundry failed"
 fi
 ok "Foundry $(as_user git -C "$ROOT/app" describe --tags) in $ROOT/app (Python in $ROOT/venv)"
+if [ -z "$UPDATING" ]; then
+    # v0.181.312: this machine against the router's recommended specs (Fleet → Setup). Below the
+    # minimum asks first on a new install, on the terminal (--install-anyway answers yes); a
+    # machine already in service (repair, update, another project, a re-enrolment) only warns
+    bold "recommended specs"
+    SPEC_ARGS=(--enrollment "$ENROLL" --root "$ROOT" --router "$ROUTER")
+    [ "$INSTALL_ANYWAY" = 1 ] && SPEC_ARGS+=(--install-anyway)
+    [ "$IN_SERVICE" = 1 ] && SPEC_ARGS+=(--warn-only)
+    [ "$HAVE_TTY" = 1 ] || SPEC_ARGS+=(--no-ask)
+    SRC_RC=0
+    (cd "$ROOT" && as_user "$FPY" -m foundry_client workstation spec-check "${SPEC_ARGS[@]}") || SRC_RC=$?
+    [ "$SRC_RC" != 3 ] || die "below the recommended minimum. The code is used now: make a New code (Access → Machines) and run it again with --install-anyway to install anyway"
+fi
 # keys -> the secret store, client.toml, the repo key (values never printed)
 SUMMARY=$(cd "$ROOT" && as_user "$FPY" -m foundry_client workstation apply --enrollment "$ENROLL" --root "$ROOT" \
           --secret-store "$STORE") || die "could not store the keys and settings"

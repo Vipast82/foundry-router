@@ -815,6 +815,10 @@ class ControlCenter:
                  for k in ("name", "label", "state", "detail", "enabled", "want", "pid",
                            "uptime_s", "restarts", "pending_restart") if k in c}
                 for c in comps if isinstance(c, dict)][:12] if isinstance(comps, list) else []
+            # v0.181.312: this machine against the recommended specs (machine_specs.py)
+            if isinstance(payload.get("specs"), dict):
+                from .machine_specs import summary as _spec_summary
+                detail["specs"] = _spec_summary(payload["specs"])
             # Team Lead 5: the MCP servers Kilo can see here and the service registry
             mcp = payload.get("mcp")
             detail["mcp"] = [

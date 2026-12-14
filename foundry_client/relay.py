@@ -41,6 +41,15 @@ class RelayError(RuntimeError):
     pass
 
 
+def _saved_specs() -> dict:
+    """This machine's last spec check (specs.json beside client.toml), for Fleet."""
+    try:
+        from . import specs
+        return specs.report(specs.load())
+    except Exception:                                            # noqa: BLE001
+        return {}
+
+
 class Relay:
     def __init__(self, mgr, cfg: dict, key: str, source_id: str = "",
                  post: Optional[Callable[[str, dict], dict]] = None,
@@ -88,6 +97,17 @@ class Relay:
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
             raise RelayError(f"{path}: {e}") from None
 
+    def machine_specs(self, timeout: float = 5) -> dict:
+        """The router's recommended-specs thresholds (machine_specs.py, v0.181.312)."""
+        req = urllib.request.Request(self.url + "/v1/foundry/telemetry/machine-specs",
+                                     headers={"authorization": f"Bearer {self.key}"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                b = json.loads(r.read() or b"{}")
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+            return {}
+        return b.get("specs") if isinstance(b.get("specs"), dict) else {}
+
     # ---------------------------------------------------------------- heartbeat
 
     def beat_payload(self) -> dict:
@@ -118,6 +138,7 @@ class Relay:
                                st.get("components") or []],
                 "config_problems": list(st.get("config_problems") or []),
                 "events": list(st.get("events") or [])[-10:],
+                "specs": _saved_specs(),
                 "sent_ts": self.clock()}
 
     def heartbeat(self) -> dict:

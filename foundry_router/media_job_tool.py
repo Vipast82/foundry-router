@@ -35,15 +35,17 @@ SCHEMA = [
       conversation TEXT, job_id TEXT, server TEXT, tool TEXT, ts REAL,
       PRIMARY KEY (conversation, job_id))""",
 ]
-_ready_dbs: set = set()
-
-
 def _ensure(db) -> None:
-    if id(db) in _ready_dbs:
+    # v0.181.312: the mark lives on the database object itself. A set of id(db) said "ready"
+    # for a new database that got a collected one's id, and its table was never made.
+    if getattr(db, "_mg_conv_jobs_ready", False):
         return
     for sql in SCHEMA:
         db.execute(sql)
-    _ready_dbs.add(id(db))
+    try:
+        db._mg_conv_jobs_ready = True
+    except AttributeError:                                       # a db that takes no attributes
+        pass
 
 
 def enabled(persona: Optional[dict]) -> bool:

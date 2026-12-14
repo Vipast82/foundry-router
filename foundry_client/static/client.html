@@ -421,16 +421,34 @@ async function setupStep2(el, head, st) {
   el.innerHTML = head + `<div class="banner">Tick what this PC needs. <b>${esc((d.coding_clients || []).join(" and ") || "Kilo")}</b> ${(d.coding_clients || []).length > 1 ? "are" : "is"} ticked because the project${e.project ? " " + esc(e.project) : ""} uses ${(d.coding_clients || []).length > 1 ? "them" : "it"}. Items already installed at the right version are left as they are. Rojo, selene and StyLua come from the game's rokit.toml once the game is cloned.</div>
     <table class="comp"><tr><th>Component</th><th>On this PC</th><th>Notes</th></tr>
     ${compRows(d.components, c => `<label class="ck"><input type="checkbox" data-pick="${esc(c.id)}" ${c.selected ? "checked" : ""} ${c.state === "unsupported" ? "disabled" : ""}><span><b>${esc(c.label)}</b><div class="dim">${esc(c.about)}</div></span></label>`)}</table>
+    <h3>Recommended specs</h3><div id="su-specs" class="dim">checking this PC against the router's recommended specs…</div>
     <label class="ck" style="margin-top:12px;font-size:14px;color:var(--text);display:flex;gap:8px"><input type="checkbox" id="su-auto" checked> Start the Foundry Client when I sign in</label>
     <div class="row"><button class="act" id="su-back">Back</button><span style="flex:1"></span><button class="act" id="su-recheck">Check again</button><button class="act primary" id="su-go">Install and set up</button></div>
     <div class="dim" style="margin-top:6px">Then: the Foundry release at the router's version and its Python environment in ${esc(st.root)}, the game checkout, the project's settings, and the stack starts.</div>`;
   $("#su-back").onclick = () => { W.step = 1; renderSetup(); };
+  loadSpecs();
   $("#su-recheck").onclick = () => { W.comps = null; setupStep2(el, head, st); };
   $("#su-go").onclick = async () => {
     const ids = [...el.querySelectorAll("[data-pick]:checked")].map(x => x.dataset.pick);
-    try { await api("setup/apply", "POST", {components: ids, autostart: $("#su-auto").checked}); W.offset = 0; W.events = []; W.job = null; W.doctor = null; W.step = 3; renderSetup(); }
+    const so = $("#su-specs-ok");
+    try { await api("setup/apply", "POST", {components: ids, autostart: $("#su-auto").checked, specs_ok: !!(so && so.checked)}); W.offset = 0; W.events = []; W.job = null; W.doctor = null; W.step = 3; renderSetup(); }
     catch (err) { toast(err.message, true); }
   };
+}
+// v0.181.312: this PC against the router's recommended specs; below the minimum on a new
+// install the Install button waits for the "install anyway" tick
+const SPEC_CLS = {ok: "c-ok", yellow: "c-warn", red: "c-fail", info: "c-info"};
+async function loadSpecs() {
+  const box = $("#su-specs"); if (!box) return;
+  let d; try { d = await api("setup/specs"); } catch (e) { box.textContent = `The spec check did not run: ${e.message}`; return; }
+  if (!$("#su-specs")) return;
+  box.className = "";
+  box.innerHTML = `<div class="checks">${(d.rows || []).map(r => `<div class="check ${SPEC_CLS[r.level] || "c-info"}"><span class="dot"></span><b>${esc(r.label)}</b><span class="d">${esc(r.have || "?")}${r.min ? ` (minimum ${esc(r.min)}` : ""}${r.rec ? `${r.min ? ", " : " ("}recommended ${esc(r.rec)}` : ""}${r.min || r.rec ? ")" : ""}${r.text ? `: ${esc(r.text)}` : ""}</span></div>`).join("")}</div>`
+    + (d.must_accept ? `<div class="banner bad">This PC is below the recommended minimum. Foundry may run slowly or fail on it.</div>
+      <label class="ck" style="display:flex;gap:8px"><input type="checkbox" id="su-specs-ok"> Install anyway</label>`
+      : d.level === "red" ? `<div class="banner warn">Below the recommended minimum (a machine already set up: a warning only).</div>` : "");
+  const go = $("#su-go"), so = $("#su-specs-ok");
+  if (go && so) { go.disabled = true; so.onchange = () => { go.disabled = !so.checked; }; }
 }
 function setupStep3(el, head) {
   const paint = () => {

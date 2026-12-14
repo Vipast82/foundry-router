@@ -250,6 +250,16 @@ def main(argv=None) -> int:
         print(f"{'Foundry router':<20} " + (f"{'reachable':<10} v{r.get('version')}"
               if r.get("reachable") else f"{'unreachable':<10} {r.get('error', '')}"))
         print(f"{'Slot ssh':<20} " + _slot_ssh_line(cfg))
+        try:                                              # v0.181.312: the spec check again
+            from .specs import text_lines
+            sp = _api(cfg, "/api/specs?fresh=true", timeout=60)
+            if sp.get("rows"):
+                print(f"{'Recommended specs':<20} {sp.get('level')}"
+                      + (" (accepted at install)" if sp.get("accepted") else ""))
+                for line in text_lines(sp):
+                    print("  " + line)
+        except Exception:                                 # noqa: BLE001
+            print(f"{'Recommended specs':<20} not checked")
         for al in st.get("alerts") or []:
             print(f"! {al['text']}")
         u = st.get("update") or {}

@@ -162,6 +162,19 @@ def create_app(mgr: Manager, token: str, cfg_path: Optional[Path] = None,
     def run_doctor():
         return doctor.run(mgr)
 
+    @app.get("/api/specs")
+    def machine_specs(fresh: bool = False):
+        """This machine against the router's recommended specs (v0.181.312): the saved result,
+        or with fresh=true the check again (`foundry-client status`)."""
+        from . import specs
+        if not fresh:
+            return specs.load()
+        relay = getattr(mgr, "relay", None)
+        th = relay.machine_specs() if relay else {}
+        deploy = str((mgr.cfg.get("workspace") or {}).get("deploy") or "")
+        return specs.recheck(th, str(mgr.cfg["client"].get("backend_url") or ""),
+                             root=os.path.dirname(deploy.rstrip("/\\")) if deploy else "")
+
     @app.get("/api/doctor/platform")
     def run_platform_doctor():
         """The Doctor tab's Platform check: `doctor --platform` (this machine's system and the
