@@ -1,7 +1,7 @@
 # Roblox game factory: one Foundry, many Roblox games, more than one user
 
-**Status:** PLAN ONLY, revision 3, 2026-12-13. Nothing is built. Victor answered D1-D11 and then
-D12-D28 on 2026-12-13 (section 16.1). Three small questions remain, D29-D31 (section 16.2).
+**Status:** PLAN ONLY, revision 4, 2026-12-13. Nothing is built. Victor answered D1-D31 on 2026-12-13
+(section 17.1). New questions from git hosting: D32-D37 (section 17.2).
 **Base:** Foundry-Router v0.181.303. AnimalUprising (AU) at `C:/Roblox/AnimalUprising` was read, not changed.
 **Games:** AU (owner testing and fixes, this workstation), Crashmageddon (new, Victor's, workstation 2),
 and a game of Victor's son (new user, his own PC).
@@ -40,6 +40,12 @@ and a game of Victor's son (new user, his own PC).
 - **One workstation installer, OS chosen at install (D4, D27, phase 3)**, like the slot installer.
   It checks the machine against a recommended minimum spec and warns. A Linux workstation has no
   Studio: its Studio checks go to slots, and timing-sensitive work waits for a Windows machine.
+- **Git hosting is a per-project setting (D31, section 12):** GitHub or a git server on the LAN
+  (Forgejo or Gitea, its own LXC, nightly backups to the NAS, optional installer). Game repos are
+  already plain git; only Foundry-Router's own releases depend on GitHub, and they stay there for
+  now.
+- **Slot desktops stay open on the LAN (D30),** an accepted risk; a VNC password is an optional
+  switch.
 - **AU stays safe.** Golden tests prove AU's prompts and checks do not change. Old module paths and
   `[animaluprising]` keep working. Deploys happen only in a sprint gap after the Lead check. AU
   moves onto the kit last (phase 7), only through AU sprints Victor approves after owner testing.
@@ -55,7 +61,7 @@ and a game of Victor's son (new user, his own PC).
 3. AU stays in owner testing and fixes on THIS workstation, where Victor works as the Roblox developer.
 4. Crashmageddon starts coding at the same time, probably on a SECOND workstation that gets the slots.
 
-**His answers (2026-12-13, see section 16 for the full table):** template inside Foundry; wait for
+**His answers (2026-12-13, see section 17 for the full table):** template inside Foundry; wait for
 the real kit; slots assignable per project in any split, also to another user's project; one easy
 installer for Windows or Linux that works with several clients and users; agents assigned per
 project or per user from the router, by backend and count; Crashmageddon under his personal
@@ -71,6 +77,11 @@ counted; force-moving a slot allowed with a confirm; **one Roblox account per us
 lives only in Studio, so the import comes first; Studio hand edits kept and asked about;
 Crashmageddon on mcp_push; **the OS chosen in the installer, with a minimum spec check**; one user
 per machine.
+
+**His answers to D29-D31 (2026-12-13):** users move their own slots and split their agents
+between their own projects, inside what the admin gave them; **slot desktops stay open on the LAN**;
+the son's repo goes on his own GitHub account or a git server Victor may run on the LAN, so git
+hosting becomes a per-project setting.
 
 **New requirements:**
 5. **Several users.** His son is also making a Roblox game.
@@ -258,7 +269,7 @@ sprint for the ones it did.
 6. `game_repo_name()` stays `AnimalUprising` for AU (slots already have that mirror); every other
    project uses its id. `au_push_url` gains the name `game_push_url`; the old key is still read.
 7. **Golden tests first.** Before any code moves, record AU's adapter outputs on fixed fixtures
-   (section 12). The move must keep them byte-identical. This is the only thing that makes the
+   (section 13). The move must keep them byte-identical. This is the only thing that makes the
    move safe while AU is in owner testing.
 8. The template is the second fixture: the adapter's dry runs, the host gate half and the Lune
    runner run against a freshly seeded template in a test.
@@ -274,8 +285,8 @@ sprint for the ones it did.
 - Schema fields get an **`admin_only`** flag (phase 4). A non-admin owner sees them read-only.
   Admin-only fields (D17): `slots.*`, agent assignments, allowed personas and backends, router
   endpoints, never-publish ids and the publish mode. The project owner may change the rest.
-  Moving a slot or agents between projects of the SAME user, inside what the admin gave that user,
-  is D29.
+  Inside what the admin gave their user, the owner may move their own slots between their own
+  projects and split their agents per project (D29). Giving resources to a user stays admin-only.
 - A short **Game** card on top of each Roblox project: owner (user), name, kit version, TEST/LIVE
   ids, studio sync mode, active workstation, slots, agent assignment, asset pipeline on/off.
 - The control center gets a game chip (and an owner chip for the admin) on every session and queue row.
@@ -387,8 +398,8 @@ a command for another project. The slot host keeps each game's mirror in its own
 **Two levels of assignment.**
 - The admin gives slots to a **user** (Access → Machines, admin only).
 - Inside a user, a slot is assigned to one of that user's projects. Within one user, slots move
-  freely between projects with no sign-in step (D23). Whether the user may do that themselves or
-  only the admin is D29.
+  freely between projects with no sign-in step (D23), and the user does it themselves on their
+  own Machines page (D29). The admin can too.
 - A slot the son installs on his own hardware belongs to his user from the start.
 
 **One Roblox account per user (D23).** Victor's slots are signed in to Victor's Roblox account, the
@@ -398,13 +409,13 @@ control plus POST allow-list). Foundry never types a Roblox password; the user s
 **Moving a slot to another user's project** (steps 1-3 as above, then):
 4. **Sign out.** The reseed wipes the Studio sign-in volume (`studio-home`, the one
    `docs/INSTALL_SLOTS.md` lists as slot state) before anything else, so the old user's Roblox
-   session never stays on a slot the new user can reach. The slot's VNC password changes to the one
-   in the new project's secret group (`SLOT_VNC_PASSWORD`).
+   session never stays on a slot. If the optional VNC password is on (D30), it changes to the one in
+   the new project's secret group (`SLOT_VNC_PASSWORD`).
 5. **The slot doctor checks the account.** Through the Studio MCP it reads the signed-in Roblox user
    id (`StudioService:GetUserId()`) and compares it with the new owner's `roblox_user_id`. No
    account or the wrong one gives the slot state **needs sign-in**. Gates never run on it.
 6. **The new owner signs in.** An Inbox item for the new owner ("Slot 2 needs your Roblox sign-in")
-   carries the slot desktop link (noVNC) and its VNC password hint. The owner signs in to Roblox
+   carries the slot desktop link (noVNC), plus its password hint when the optional password is on. The owner signs in to Roblox
    there, and the doctor re-checks every few minutes and on a **Check again** button. When the ids
    match, the reseed opens the new owner's TEST place, and the slot shows **ready for B**.
 7. The same check runs at every slot start, so a slot signed in to the wrong account (after a
@@ -413,9 +424,12 @@ control plus POST allow-list). Foundry never types a Roblox password; the user s
 The new owner's TEST place opens with their own account (owner or collaborator), so no
 cross-account access step is needed.
 
-**The slot desktop is on the LAN with no password by default** (`docs/INSTALL_SLOTS.md:127-136`).
-With users, that would let one user use another user's signed-in Studio. Phase 4 makes a VNC password
-required on every slot once users are on (D30), taken from the assigned project's secret group.
+**Slot desktops stay open on the LAN (D30).** Today the desktop (noVNC) is on the LAN with no
+password by default (`docs/INSTALL_SLOTS.md:127-136`), and it stays that way with users on. This is
+an accepted risk: anyone on the home network can open any slot's desktop and use the Studio signed
+in there, with that user's Roblox account (section 16). The per-slot VNC password that exists today
+(`SLOT_VNC_PASSWORD` in the project's secret group) stays an optional switch, off by default: Access
+→ Machines → slot → **VNC password** (UI control plus POST allow-list). Nothing requires it.
 
 **Limits stay:** no frame timing work and no 2-player tests where memory is short (memory note
 *slots-no-timing-work*).
@@ -453,8 +467,9 @@ assignments add up to more.
   assigned backend can serve Foundry-Implementer for crashmageddon"), never a silent switch.
   Example: the son's local-only sessions never reach Claude.
 - **A user's projects share the user's assignment (D18).** A project a user creates gets no agents
-  of its own. It draws from its owner's user row. Per-project limits inside that row are D29.
-  Nobody but the admin can add rows or raise counts.
+  of its own. It draws from its owner's user row. The owner may split that row per project (for
+  example 1 of their 2 local agents to each game) on their own Agents page (D29). Nobody but the
+  admin can add rows or raise a user's counts.
 - Lead, reviewer and helper calls are not agents and are not counted (as today); backend stream
   limits and budget rules still bound them (D21). The closed-backend rule still applies to them.
 - `[resources] claude_agents` and friends stay as a local ceiling only. With the router assignment
@@ -614,7 +629,8 @@ are reviewed after Crashmageddon's first month.
 | Edit their projects' settings except the admin-only fields (section 6, D17) | Assign slots or agents to their user, pick personas or backends outside what the admin allows |
 | Make enrollment codes and install workstations and slots for their own projects | Reach the `shared` secret group or another user's group |
 | Set and rotate secret values in their own projects' groups (values stay write-only) | Use router tools that see shared data (the router SQLite and memory MCP servers, bench, Labs, Fleet hosts not theirs) |
-| Set their own `roblox_user_id` and sign their slots in to Roblox themselves | Open another user's slot desktop |
+| Set their own `roblox_user_id` and sign their slots in to Roblox themselves | Move another user's slots or change their settings (slot desktops themselves stay open on the LAN, an accepted risk, D30) |
+| Move their own slots between their own projects and split their agents per project, inside what the admin gave them (D29) | Give their user more slots or agents |
 | Make and revoke their own API keys, limited to their projects, never with the admin scope | Export training data: exports are an admin tool (D15) |
 | Chat with the personas the admin allows | |
 
@@ -715,7 +731,108 @@ it, but the game still needs a project map, which the template provides.
 
 ---
 
-## 12. Moving AU onto the kit without breaking its live sprints
+## 12. Git hosting per project: GitHub or a LAN git server (D31)
+
+The son's repo lives on his own GitHub account or on a git server Victor runs on the LAN (D31). So
+git hosting is a per-project setting that does not care which provider it is.
+
+### 12.1 What Foundry assumes about GitHub today
+
+**Game repos: already plain git.** Nothing in the coordinator calls a GitHub API or opens pull
+requests.
+
+| What | Where | GitHub-specific? |
+|---|---|---|
+| Clone URL for a new workstation, and a deploy key or https token from the game's secret group | `[workspace] clone_url`, `repo_key_secret` (`schema.py:1436-1442`) | no; the help text's example is a GitHub URL |
+| Work branch, remote, publish | `[workspace] branch`, `remote = "origin"`, `[publish] mode`, `remote`, `branch` (`schema.py:1432-1435, 1897-1900`) | no |
+| Chunked pushes for big closeouts | `foundry_coordinator/pushjob.py` (GitHub's 2 GB per-push limit, `[automation] push_chunk_mb` 1500) | the default and the refusal text are tuned to GitHub; other hosts work |
+| Slots | push to the slot host's private mirror; never talk to GitHub (`lane_fetch.py:15`) | no |
+| AU's origin | `https://github.com/Vipast82/AnimalUprising.git` (read from the AU repo) | a choice, not code |
+
+**Foundry-Router's own code and releases: GitHub only.**
+
+| What | Where |
+|---|---|
+| Installers clone `https://github.com/Vipast82/foundry-router.git` by default (`FOUNDRY_REPO` overrides it in two of them) | `install/workstation.ps1:56`, `install/workstation.sh:70`, `install/slot.ps1:42`, `install/router.sh:33`, `contrib/studio-slot/proxmox/setup-host.sh:56`, `foundry-slot.sh:42` |
+| Installers replace themselves with the router's release copy from `raw.githubusercontent.com` | `install/workstation.ps1:398`, `install/workstation.sh:332`, `install/slot.ps1:318`, `setup-host.sh:303`; the install commands the router shows: `foundry_router/machines.py:457-459` |
+| `SHA256SUMS` release asset, made by GitHub Actions on a `v*` tag; updates fail closed without it | `.github/workflows/client-release.yml` (`softprops/action-gh-release`); fetched in `install/workstation.ps1:117`, `install/workstation.sh:285`, `setup-host.sh:278` |
+| Client self-update reads `api.github.com/repos/<update_repo>/releases/latest` (`tag_name`) | `foundry_client/update.py:29-35`, `update_repo` default `Vipast82/foundry-router` (`foundry_client/config.py:44`), clone URL `foundry_client/setup_api.py:505` |
+| Client builds (exe, AppImage) and CI | `.github/workflows/client-release.yml`, `platform.yml`, `tests-linux.yml` (GitHub-hosted Windows and Linux runners) |
+| The live deploy checks out a tag fetched from GitHub | memory note *lead-guard-router-commits* |
+| Third-party tools (rokit, luau-lsp, the Rojo plugin, PowerShell) download from their own GitHub releases | `install/components.toml`; these are upstream and stay |
+
+### 12.2 The per-project setting
+
+The `[workspace]` group grows into **Git hosting** (one card on the project settings page; every key
+gets a UI control and a POST allow-list entry; the owner may change it, D17):
+
+| Key | Meaning |
+|---|---|
+| `git_provider` | `github`, `forgejo`, `gitea` or `plain`. Only changes help texts, web links, the push size default and whether Foundry can create the repo |
+| `clone_url` (exists) | ssh or https URL of the game repo |
+| `push_url` | where pushes go, if different (empty = `clone_url`) |
+| `repo_key_secret` (exists) | the deploy key (write access) or token in the project's secret group |
+| `ssh_host_key` | the server's ssh host key, pinned (a self-hosted server has no public record to trust) |
+| `web_url` | base URL for commit and branch links in the control center |
+| `push_chunk_mb` | moves from `[automation]` to the project (GitHub 1500; a LAN server can say 0 = never chunk) |
+
+What changes in code: almost nothing in the coordinator. `pushjob.py` reads the size from the project
+and its refusal patterns cover Forgejo/Gitea messages. The seed (`new-game`) and the Studio import
+push to whatever `push_url` says. The New Roblox game page offers **GitHub** (repo made by the owner
+on github.com, then URL and key pasted) or **the LAN git server** (if one is registered: Foundry can
+make the repo and its deploy key there, D36). A test pushes to a local bare repo and to a fake
+remote with a small size limit.
+
+### 12.3 A git server on the LAN (Forgejo or Gitea)
+
+- **What:** Forgejo (a community-run fork of Gitea with the same API and built-in Actions) or Gitea
+  (D32). One instance for every user.
+- **Where it runs:** its own small LXC on Victor's Proxmox host, Debian 13, like the slot and
+  workstation LXCs (D33). 2 cores, 4 GB RAM, 200 GB disk on storage with snapshots (AU's history
+  alone has passed GitHub's 2 GB per push; the slots' copy of AU is about 36 GB). Not on the router's
+  host, so a router problem and a git problem never come together.
+- **LAN only:** listens on its LAN address, no port forward, registration closed. HTTPS with a
+  self-signed certificate whose fingerprint clients pin (as the router does); git over ssh on a
+  fixed port.
+- **Accounts:** Victor admin; the son a normal user who owns his repos; per-repo deploy keys for
+  workstations, no shared machine account. Victor as admin can see every repo (as D14).
+- **Backups:**
+  - nightly `forgejo dump` (repos, database, settings) to the TrueNAS share the training archive
+    already uses, with the same one-step copy that fixed the Samba replace problem (memory note
+    *training-archive-samba-replace*), keeping 14 daily and 8 weekly copies;
+  - a weekly Proxmox backup of the LXC;
+  - an optional push mirror per repo to GitHub as an off-site copy, which the repo's owner ticks
+    (D34);
+  - a restore drill as an owner step, once, after setup.
+- **The installer option:** `install/git-server.sh` plus `create-git-lxc.sh` for Proxmox, the same
+  shape as the slot CLI: `install | update | backup | restore | status`. It enrols with a code from
+  Access → Git servers, which records the URL, ssh host key and certificate fingerprint. It keeps the
+  server's admin token in the router's secret store, readable only by the router itself, never by a
+  user key. Fleet shows the version, disk use and last backup; an old backup raises an alert.
+- **When it is down:** sessions keep working on local commits; closeouts wait in the push wait and
+  retry, as they do today when GitHub is slow.
+
+### 12.4 Could Foundry-Router's own releases move there later?
+
+Yes, as a later option. It is not needed for any game and not in this plan's phases (D35).
+- **Release source becomes a setting:** kind (GitHub or Forgejo), base URL and repo, used by the
+  installers, the router's install commands, the client update check, the Setup wizard's clone URL and
+  the live deploy. Forgejo serves the same shapes: `/releases/download/v<ver>/SHA256SUMS`,
+  `/api/v1/repos/<owner>/<repo>/releases/latest` with `tag_name`, raw files at
+  `/<owner>/<repo>/raw/tag/v<ver>/<path>`.
+- **CI is the expensive part:** Forgejo Actions runs most GitHub workflow syntax, but
+  `action-gh-release` needs a Forgejo release step, and the Windows client build needs a Windows
+  runner on one of Victor's machines (GitHub's hosted runners go away).
+- **Trust:** today the files and their `SHA256SUMS` both come from GitHub. Signing releases (for
+  example with minisign, the public key shipped in the installer) would make the source not matter,
+  and is worth doing before any move.
+- **A cheap first step:** keep GitHub as the source and add a LAN pull mirror. Installers and the
+  client try the LAN mirror first, then GitHub, with the same `SHA256SUMS` check. Installs and updates
+  then work when the internet is down.
+
+---
+
+## 13. Moving AU onto the kit without breaking its live sprints
 
 Rules for every step:
 - No change in what AU's sessions see or what its checks do. **Golden tests:** before the move,
@@ -738,7 +855,7 @@ Rules for every step:
 
 ---
 
-## 13. Phases, in release order
+## 14. Phases, in release order
 
 Each phase is one or more releases (version bump and notes before the gate, memory note
 *bump-before-the-gate-run*), each with an independent review before its gate.
@@ -754,7 +871,7 @@ Each phase is one or more releases (version bump and notes before the gate, memo
 | 1.5 | Asset pack in the template, generic `roblox-blender-asset`, asset pipeline settings per project (D10) |
 | 1.6 | Generic `roblox-fast-lane`, `roblox-runtime-gate`, `roblox-sprint-resume` skills |
 | 1.7 | `projects/roblox/project.example.toml` (OpenCode as the example client, D9); the installer uses it for a Roblox project |
-| 1.8 | `new-game` seed command (7.1) |
+| 1.8 | `new-game` seed command (7.1); the Git hosting card (12.2: `git_provider`, `push_url`, `ssh_host_key`, `web_url`, per-project `push_chunk_mb`), so the seed and closeouts push to GitHub or any other git host |
 | 1.9 | Slots for any game: `game_push_url`, the `slot_blender.py` hardcoded `/work/AnimalUprising`, `GAME_*` env and `SLOT_PROJECT` in the slot image (`AU_*` still read); slot image release bump (Fleet warns until slots are rebuilt) |
 
 Two parallel build sessions fit: 1.1-1.3 + 1.9 (adapter and slots) and 1.4-1.8 (template, skills,
@@ -790,7 +907,7 @@ non-admin enrollment wiring (finished in phase 4).
 | 4.7 | New Roblox game page for every user, projects owned by their creator, no self-granted resources (7.2, D18) |
 | 4.8 | Non-admin enrollment codes for workstations and slots |
 | 4.9 | Slots given to users; one Roblox account per user: `roblox_user_id`, sign-out on a cross-user move, the slot doctor's account check, the "needs sign-in" Inbox item (8.2, D23) |
-| 4.10 | Slot desktops: a VNC password required on every slot once users are on (D30) |
+| 4.10 | Slot desktops stay open (D30); the optional per-slot VNC password switch, off by default, gets a UI control and POST allow-list entry; the owner's own slot moves and per-project agent split (D29) |
 | 4.11 | Training exports leave out users not ticked (D15); per-user usage with the ok/tight status (D16) |
 
 Security work: an independent security review before the gate, and the switch stays off until
@@ -802,6 +919,14 @@ The Studio import and the drift guard first (R2: the son's game cannot start wit
 then slot mcp_push, model checks and a release build without Rojo. Phases 4 and 5 touch different
 code and can be built in parallel.
 
+### Phase 5b: the LAN git server (optional, 12.3)
+
+`install/git-server.sh` and `create-git-lxc.sh`, Access → Git servers (enrolment, URL, ssh host key,
+certificate fingerprint, admin token kept by the router), repo and deploy-key creation from the New
+Roblox game page (D36), nightly backups to the NAS with an alert when one is missing, the optional
+GitHub push mirror per repo (D34), Fleet status. Needed before the son's game only if his repo goes
+on the LAN server; it can be built beside phases 4 and 5.
+
 ### Phase 6: kit upkeep
 
 `kit.lock` and `kit upgrade`; playbooks and runbooks; router, bench and doc wording
@@ -812,6 +937,11 @@ code and can be built in parallel.
 `AU-KIT-1..3` sprints (owner-approved, after owner testing); AU's deployed settings move to
 `[roblox]` and the kit module paths; the 35 test files that only use `animaluprising` as a fixture
 name move to `my-game`; the shims stay one more release, then go.
+
+### Later, outside this plan: Foundry-Router's own release source (12.4, D35)
+
+Release signing first, then a release-source setting with a LAN mirror tried before GitHub; a full
+move of releases and CI only if Victor decides to leave GitHub.
 
 ### Test strategy
 
@@ -832,6 +962,9 @@ name move to `my-game`; the shims stay one more release, then go.
 - **No Rojo** (phase 5): mcp_push against the fake Studio in a slot layout; import round trip (place
   → files → push = no change); a hand edit is kept and exported, never overwritten; accept, merge
   and discard each do what they say.
+- **Git hosting** (phases 1 and 5b): seed and closeout push to a local bare repo and to a fake remote
+  with a small size limit (chunking follows `push_chunk_mb`); a wrong pinned ssh host key stops the
+  push with a plain reason; the git-server installer's backup and restore round trip on a test repo.
 - **Spec check** (phase 3): fake machine facts below, between and above the thresholds give red,
   yellow and none; the check never blocks on its own.
 - The 15 tests that pin AU defaults (Appendix A.3, kind c) change in the same commit as the code.
@@ -844,7 +977,7 @@ name move to `my-game`; the shims stay one more release, then go.
 
 ---
 
-## 14. Order of work, and when each game starts
+## 15. Order of work, and when each game starts
 
 1. **Phase 1** (two parallel build sessions), then **phase 2.1 + 2.2** (two parallel sessions).
 2. **Crashmageddon's owner steps** (last, Victor): repo and experiences under his account (D7),
@@ -862,10 +995,11 @@ name move to `my-game`; the shims stay one more release, then go.
      ("game lives in Studio only"), put his secrets in his project's group, install his workstation,
      run the Studio import and approve it (D24), sign his slots in to his Roblox account when the
      Inbox asks.
-   - Where his repo lives is D31.
+   - His repo: on his own GitHub account, or on the LAN git server if Victor runs one (D31, section 12).
 
    **The son's game starts here.**
-5. **Phase 2.3, phase 6**, then **phase 7** after AU's owner testing ends.
+5. **Phase 2.3, phase 6**, then **phase 7** after AU's owner testing ends. Phase 5b whenever
+   Victor wants the LAN git server (before the son's start if his repo goes there).
 
 **Not needed for Crashmageddon's start:** users, the All games view (the Inbox already covers every
 project), the New Roblox game page, kit upgrade, slot mcp_push, the Studio import, the new installer
@@ -873,7 +1007,7 @@ command, AU's move onto the kit, test renames, remote lanes.
 
 ---
 
-## 15. Risks
+## 16. Risks
 
 | Risk | Guard |
 |---|---|
@@ -888,7 +1022,7 @@ command, AU's move onto the kit, test renames, remote lanes.
 | Two coordinators overspend before enforcement is on | until `agents.enforce` is on, Victor keeps each coordinator's local caps summing to 5 |
 | A slot moves while a gate runs | the old coordinator refuses; `SLOT_PROJECT` guard on the host; force only when the host is idle |
 | A slot moved to the son keeps Victor's Roblox sign-in (or the reverse) | the cross-user reseed wipes the sign-in volume first; the doctor checks the signed-in id at every start (D23) |
-| A user opens another user's slot desktop, where Studio is signed in to that user's Roblox account | a VNC password required on every slot once users are on, from the assigned project's group (D30) |
+| Anyone on the home network opens a slot desktop and uses the Studio signed in there, with that user's Roblox account | **Accepted risk (D30).** Desktops stay open on the LAN. The router and slots stay LAN-only (D13); a VNC password is an optional switch, off by default |
 | A slot waits for a sign-in nobody sees | the Inbox item goes to the new owner, and the slot shows "needs sign-in" on Machines and Fleet |
 | A slot cannot open a TEST place | the slot doctor checks the place opens with the owner's own account |
 | A user creates many projects to get more resources | projects get nothing of their own; everything comes from the user's row, which only the admin changes (D18) |
@@ -900,13 +1034,17 @@ command, AU's move onto the kit, test renames, remote lanes.
 | mcp_push has never run against a real Studio | first live run as an owner step on a TEST place with dry run and doctor first (R6) |
 | Kit and game drift apart | `kit.lock` and `kit upgrade` (phase 6) |
 | AU names hide in core code | phase 1 core fixes; a test greps core packages for `au-` and `AU_` outside the AU package |
+| The LAN git server loses its disk | nightly dumps to the NAS (14 daily, 8 weekly), a weekly Proxmox backup, an optional GitHub mirror per repo, a restore drill once; Fleet alerts on a missing backup |
+| The LAN git server is down | sessions keep committing locally; closeouts wait in the push wait and retry |
+| A self-hosted server is impersonated on the LAN | pinned ssh host key and certificate fingerprint per project; a mismatch stops the push |
+| A push to a host with a different size limit is refused | per-project `push_chunk_mb`; refusal patterns for each provider |
 | One router serves everything | as today; nothing new. Its restart also locks the secret store, so every game waits for the passphrase |
 
 ---
 
-## 16. Decisions
+## 17. Decisions
 
-### 16.1 Decided by Victor (2026-12-13)
+### 17.1 Decided by Victor (2026-12-13)
 
 | # | Question | Answer |
 |---|---|---|
@@ -938,14 +1076,20 @@ command, AU's move onto the kit, test renames, remote lanes.
 | D26 | Crashmageddon's Studio sync | mcp_push, dry run and doctor first; Rojo if the first real run fails |
 | D27 | Workstation OS | Selectable in the installer (Windows or Linux), with a recommended minimum spec per OS (and for a slot host) that the installer checks and warns about |
 | D28 | Users per machine | One user per machine; ports still picked automatically |
+| D29 | Moves within one user | The user moves their own slots between their own projects and splits their agents per project, inside what the admin gave them; granting resources to a user stays admin-only |
+| D30 | Slot desktops | **Stay open on the LAN** (not the recommendation); accepted risk recorded; an optional VNC password switch, off by default |
+| D31 | The son's repo | His own GitHub account, or a self-hosted git server on the LAN (Gitea or similar) Victor may run; git hosting becomes a provider-agnostic per-project setting (section 12) |
 
-### 16.2 Open questions
+### 17.2 Open questions
 
 | # | Question | Recommendation |
 |---|---|---|
-| D29 | Within one user, may the user themselves move their slots between their own projects and set per-project agent limits inside their user's assignment, or only the admin? (D23 says slots move freely within a user; D17 makes slot and agent fields admin-only.) | The user may, inside what the admin gave them; giving resources to a user stays admin-only |
-| D30 | Once users are on, require a VNC password on every slot desktop (today it is open on the LAN with no password, so one user could use another's signed-in Studio)? | Yes, required, taken from the assigned project's secret group |
-| D31 | Where does the son's game repo live: a GitHub account of his own, or a private repo under your account that he gets access to? (The seed and the import need a repo URL and a deploy key in his project's group.) | Your call; a repo under his own account keeps his work his |
+| D32 | The LAN git server: Forgejo (community-run fork, same API, Actions built in) or Gitea? | Forgejo |
+| D33 | Where it runs: its own small LXC on the Proxmox host, or beside the router on its host? | Its own LXC (2 cores, 4 GB, 200 GB) |
+| D34 | Off-site copy of LAN repos: NAS backups only, or also a push mirror to GitHub per repo when its owner ticks it? | NAS for every repo, plus a GitHub mirror per repo when the owner ticks it |
+| D35 | Foundry-Router's own releases: stay on GitHub, add a LAN mirror tried first, or move fully (CI, Windows runner, releases)? | Stay on GitHub; sign releases; add the LAN mirror later; a full move only if you want off GitHub |
+| D36 | May the New Roblox game page create the repo and its deploy key on the LAN git server for the user (with an admin token only the router holds)? On GitHub that stays a manual step | Yes |
+| D37 | AU and Crashmageddon: stay on GitHub, or move to the LAN git server once it runs (GitHub kept as a mirror)? | Stay on GitHub for now; revisit after the server has run a month with good backups |
 
 ---
 
