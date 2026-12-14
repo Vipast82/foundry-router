@@ -314,6 +314,17 @@ OWNERS = [
         Region(I, 'document.querySelectorAll("input[data-qc]")', 'run(api("setup/queue"')],
         attr_keys=("data-qf",),
         body=lambda v, c: {"classes": {"B": v}}, read=lambda raw: raw["queue"]["classes"]["B"]),
+    # v0.181.309 Access → Agent assignments (agent_leases.py)
+    Owner("agent_leases", ("POST", "/admin/api/config/agent_leases"), [
+        Region(I, '$("#aa-save").onclick', window=1400)],
+        body=lambda v, c: {**_nest(v), "confirm_zero": True}),
+    Owner("agent_leases.groups[]", ("POST", "/admin/api/config/agent_leases"), [
+        Region(I, '$("#aa-save").onclick', window=1400)],
+        body=lambda v, c: {"groups": [v]}, read=lambda raw: raw["agent_leases"]["groups"][0]),
+    Owner("agent_leases.assignments[]", ("POST", "/admin/api/config/agent_leases"), [
+        Region(I, '$("#aa-save").onclick', window=1400)],
+        body=lambda v, c: {"groups": [{"name": v["group"], "backends": []}], "assignments": [v]},
+        read=lambda raw: raw["agent_leases"]["assignments"][0]),
     Owner("audio", ("POST", "/admin/api/config/audio"), [
         Region(I, '$("#au-save").onclick', '}).catch(() => { audioRow.innerHTML')]),
 ]
@@ -432,6 +443,12 @@ def _values(ctx: dict) -> dict:
         "alerts.webhook_format": "ntfy",
         "alerts.classes": {"product_decision": False},
         "queue.default_class": "B",
+        "agent_leases.groups[].name": "gui-parity",
+        "agent_leases.assignments[].project": "gui-parity",
+        "agent_leases.assignments[].group": "gui-parity",
+        "agent_leases.assignments[].count": 3,
+        "agent_leases.assignments[].low_count": 1,
+        "agent_leases.assignments[].low_over_pct": 80,
         "audio.speech_servers": {"media-gen": "Media_Gen", "other": "Other_Server"},
         "audio.speech_aliases": {"tts-1": "other"},
         "audio.default_speech": "other",

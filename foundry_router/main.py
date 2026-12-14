@@ -937,6 +937,9 @@ def create_app(config_path: Optional[Path] = None,
     app.include_router(machines_router)
     from .slot_pool import router as slot_pool_router
     app.include_router(slot_pool_router)
+    # Access → Agent assignments and the lease API (agent_leases.py; plan 8.3, v0.181.309)
+    from .agent_leases import router as agent_leases_router
+    app.include_router(agent_leases_router)
     from .fleet import router as fleet_router
     app.include_router(fleet_router)
     from .provider_keys import router as provider_keys_router

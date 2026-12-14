@@ -1,3 +1,48 @@
+## v0.181.309 - Agent assignments, part 1: groups, assignments and leases in the router
+
+Phase 2 of the Roblox game factory plan, item 2.2 (plan 8.3), router side. It ships off. With
+the switch off, every coordinator keeps its own local caps, and nothing changes for AU.
+
+- **Access → Agent assignments** (a new tab next to Helpers & Limits) holds three things:
+  - **backend groups:** named lists of backends, such as Claude, GPT, local or OpenRouter. A backend
+    may be in more than one group.
+  - **assignments:** a project, a group, a count, and an optional lower count while the group's
+    account usage is at or over a percentage. This is today's 75 % rule.
+  - **Enforce** and the **lease time** (900 s by default).
+
+  The page shows each group's capacity: the backends' streams, `helpers_allowed + 1`, or "no limit".
+  It warns when the assignments add up to more than that, when a group names a backend that does
+  not exist, and, with Enforce on, when a project has no row.
+- **Settings.** They are saved with `POST /admin/api/config/agent_leases`. Only `enforce`,
+  `lease_seconds`, `groups` and `assignments` are taken. Group names must be unique, there is one
+  row per project and group, a row must name a group that exists, and a lower count comes with
+  its percentage and is not above the count. A save with Enforce on that leaves a project with 0
+  agents it did not have before (turning Enforce on, removing a project's last row) answers
+  `confirm_zero`, and the page asks before it saves again. The
+  settings key is `agent_leases`, because `agents` already holds the agent definitions. The default
+  writes nothing to the config file.
+- **Leases.** A coordinator asks `POST /v1/foundry/agents/lease
+  {project, role, persona, session}`. This is the orchestration scope, and a project-restricted key
+  may ask only for its own projects.
+  - The router walks the persona's route chain in order. It grants a lease from the first group the
+    project has a row in with room.
+  - Otherwise it answers `wait` with the holders. It also says wait when no route of the persona
+    can serve right now (a backend down). With no row (or a count of 0) in any group of the
+    chain, it refuses with a plain reason ("no assigned backend can serve Foundry-Implementer
+    for crash"); a missing or disabled persona is refused with its own reason. A session that
+    names no persona may use any group the project has a row in.
+  - A second ask for the same session gets the same lease.
+  - `.../renew` and `.../release` keep or free a lease. A lease nobody renews ends after the lease
+    time. The page lists the leases held and can release one.
+  - Only implementer sessions take an agent. Lead, reviewer and helper calls never do.
+  - A window that has rolled over does not count toward the lower count. Leases that ended more
+    than 14 days ago are pruned.
+  - With Enforce off, every lease is granted and recorded, so the page shows who would hold what.
+- **Next.** The coordinator side, the budget-rule backstop and the closed backends (D20) come in
+  v0.181.310. Rows for users come with users in phase 4.
+
+Gate: tests/ without coordinator 5030 passed, 1 skipped; tests/coordinator 1272 + 1455 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
 ## v0.181.308 - Slot pool, part 2: reseed, the slot doctor and the project guard
 
 Phase 2 of the Roblox game factory plan, the rest of item 2.1 (plan 8.2 steps 4-5 and "Defence in

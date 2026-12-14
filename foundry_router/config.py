@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Literal, Optional, Union
 
 import yaml
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 log = logging.getLogger(__name__)
 
@@ -878,6 +878,42 @@ class MachinesConfig(BaseModel):
     code_minutes: int = Field(default=30, ge=5, le=1440)
 
 
+class AgentGroup(BaseModel):
+    """A named list of backends that agents are counted in (agent_leases.py; plan 8.3)."""
+    name: str = Field(pattern=r"^[A-Za-z0-9_.-]{1,40}$")
+    backends: list[str] = Field(default_factory=list)
+    label: str = ""
+
+
+class AgentAssignment(BaseModel):
+    """A project's implementer agents in one group: `count`, or `low_count` while the group's
+    account usage is at or over `low_over_pct` percent."""
+    project: str = Field(pattern=r"^[A-Za-z0-9_.-]{1,80}$")
+    group: str = Field(pattern=r"^[A-Za-z0-9_.-]{1,40}$")
+    count: int = Field(default=1, ge=0, le=64)
+    low_count: Optional[int] = Field(default=None, ge=0, le=64)
+    low_over_pct: Optional[float] = Field(default=None, ge=1, le=100)
+
+    @model_validator(mode="after")
+    def _low_pair(self):
+        if (self.low_count is None) != (self.low_over_pct is None):
+            raise ValueError("give the lower count and its usage percent together")
+        if self.low_count is not None and self.low_count > self.count:
+            raise ValueError("the lower count must not be above the count")
+        return self
+
+
+class AgentLeasesConfig(BaseModel):
+    """Access → Agent assignments (agent_leases.py, Roblox game factory plan 8.3, v0.181.309).
+    `enforce` off (the default): every lease is granted and recorded, and coordinators keep their
+    own local caps. On: a project gets only the agents its assignments give it."""
+    enforce: bool = False
+    # a lease nobody renews for this long ends by itself (a coordinator that went away)
+    lease_seconds: int = Field(default=900, ge=60, le=86400)
+    groups: list[AgentGroup] = Field(default_factory=list)
+    assignments: list[AgentAssignment] = Field(default_factory=list)
+
+
 class SetupConfig(BaseModel):
     """The first-run wizard (/ui/setup). A config.yaml made from the example on a fresh
     install gets `completed: false`, so the web UI opens the wizard until it is finished
@@ -1534,6 +1570,7 @@ class AppConfig(BaseModel):
     client_auth: ClientAuthConfig = Field(default_factory=ClientAuthConfig)
     secrets: SecretsConfig = Field(default_factory=SecretsConfig)
     machines: MachinesConfig = Field(default_factory=MachinesConfig)
+    agent_leases: AgentLeasesConfig = Field(default_factory=AgentLeasesConfig)
     setup: SetupConfig = Field(default_factory=SetupConfig)
     media: MediaConfig = Field(default_factory=MediaConfig)
     # Default persona sets (profiles.py) applied at startup: missing personas

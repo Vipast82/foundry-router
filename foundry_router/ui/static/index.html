@@ -1099,7 +1099,9 @@ async function api(path, opts={}) {
     const why = (e && typeof e === "object" ? (e.message || e.type) : e)
       || (typeof data.detail === "string" ? data.detail : "")
       || r.statusText || raw.replace(/<[^>]*>/g, " ").trim().slice(0, 200) || "no response body";
-    throw new Error(`${why} (HTTP ${r.status})`);
+    const err = new Error(`${why} (HTTP ${r.status})`);
+    err.status = r.status; err.body = data;
+    throw err;
   }
   return data;
 }
@@ -2494,6 +2496,7 @@ const TABS = {
   "Fleet":          tabFleet,
   "Fleet setup":    tabFleetSetup,
   "Helpers & Limits": tabLimits,
+  "Agent assignments": tabAgentAssignments,
   "Alerts & digest": tabAlerts,
   "Client":         tabClient,
 };
@@ -2511,7 +2514,7 @@ const GROUPS = [
   ["Tools & MCP", ["Tools", "MCP Servers", "MCP Metrics", "Agents"]],
   ["Labs",        ["Research", "Benchmark", "Evals"]],
   ["Logs",        ["Usage Log", "Events", "Dev Log", "Data", "Training"]],
-  ["Access",      ["Machines", "Clients & Keys", "Secrets", "Helpers & Limits"]],
+  ["Access",      ["Machines", "Clients & Keys", "Secrets", "Helpers & Limits", "Agent assignments"]],
   // the workstation app: download, connected clients, install guide
   ["Client",      ["Client"]],
 ];
@@ -6476,6 +6479,99 @@ async function tabLimits() {
     if (body.session_hold_seconds === "") delete body.session_hold_seconds;
     run(api("setup/limits", {method: "POST", body}));
   });
+}
+
+// Access → Agent assignments (agent_leases.py; Roblox game factory plan 8.3, v0.181.309): how many
+// implementer agents each project runs per backend group. Off by default: every lease is granted.
+async function tabAgentAssignments() {
+  const d = await api("agent-assignments");
+  const groups = (d.groups || []).map(g => ({...g}));
+  const asg = (d.assignments || []).map(a => ({...a}));
+  const opt = (v, sel) => `<option value="${esc(v)}"${v === sel ? " selected" : ""}>${esc(v)}</option>`;
+  const tsText = t => t ? new Date(t * 1000).toLocaleString() : "";
+  const pillHtml = (t, cls) => `<span class="pill ${cls || ""}">${esc(t)}</span>`;
+  const num = (v, ph, attrs) => `<input type="number" ${attrs} style="width:84px" value="${v == null ? "" : esc(v)}" placeholder="${esc(ph)}">`;
+  const draw = () => {
+    const gRows = groups.map((g, i) => `<tr>
+      <td><input data-g="${i}" data-f="name" value="${esc(g.name || "")}" placeholder="claude" style="width:110px"></td>
+      <td><input data-g="${i}" data-f="label" value="${esc(g.label || "")}" placeholder="optional" style="width:130px"></td>
+      <td><input data-g="${i}" data-f="backends" list="aa-backends" value="${esc((g.backends || []).join(", "))}" placeholder="backend, backend" style="min-width:220px" title="Backends in this group, comma-separated (Backends → Pool names)"></td>
+      <td class="nw">${g.capacity == null ? '<span class="hint" title="A backend of the group has no stream limit (Access → Helpers & Limits)">no limit</span>' : esc(g.capacity) + ' <span class="hint">at once</span>'}</td>
+      <td><button class="act danger" data-g-del="${i}">Remove</button></td></tr>`).join("");
+    const gNames = groups.map(g => g.name).filter(Boolean);
+    const aRows = asg.map((a, i) => `<tr>
+      <td><select data-a="${i}" data-f="project">${(d.projects || []).concat((d.projects || []).includes(a.project) || !a.project ? [] : [a.project]).map(p => opt(p, a.project)).join("")}</select></td>
+      <td><select data-a="${i}" data-f="group">${gNames.concat(gNames.includes(a.group) || !a.group ? [] : [a.group]).map(g => opt(g, a.group)).join("")}</select></td>
+      <td>${num(a.count, "1", `min="0" max="64" data-a="${i}" data-f="count"`)}</td>
+      <td>${num(a.low_count, "none", `min="0" max="64" data-a="${i}" data-f="low_count" title="A lower count while the group's account usage is at or over the percent to the right (empty = none)"`)}</td>
+      <td>${num(a.low_over_pct, "none", `min="1" max="100" data-a="${i}" data-f="low_over_pct"`)}</td>
+      <td class="nw">${a.active != null ? esc(a.active) + ' <span class="hint">holding</span>' : ""}</td>
+      <td><button class="act danger" data-a-del="${i}">Remove</button></td></tr>`).join("");
+    const leases = (d.leases || []).map(l => `<tr><td>${esc(l.project)}</td><td>${esc(l.grp || "—")}</td><td class="mono">${esc(l.session)}</td>
+      <td>${esc(l.persona || "")}</td><td class="nw">${esc(tsText(l.granted_ts))}</td><td class="nw">${esc(tsText(l.expires_ts))}</td>
+      <td>${l.enforced ? pillHtml("counted", "ok") : pillHtml("recorded", "")}</td>
+      <td><button class="act" data-l-rel="${esc(l.id)}" title="Free this agent now (its coordinator asks again)">Release</button></td></tr>`).join("");
+    const warn = (d.warnings || []).map(w => `<li>${esc(w)}</li>`).join("");
+    $("#main").innerHTML = `
+      <h2>Agent assignments</h2>
+      <p class="hint">How many implementer agents each project runs in each backend group. Before a coordinator starts an implementer session it asks the router for a lease; lead, reviewer and helper calls never take one. Rows for users come with users (phase 4).</p>
+      <datalist id="aa-backends">${(d.backends || []).map(b => `<option value="${esc(b)}">`).join("")}</datalist>
+      <div class="card"><div class="card-h">Enforce</div>
+        <label><input type="checkbox" id="aa-enforce" ${d.enforce ? "checked" : ""}> Enforce the assignments</label>
+        <div class="hint">Off (the default): every lease is granted and recorded, and coordinators keep their own local caps. On: a project runs only the agents its rows give it; a project with no row gets 0.</div>
+        <label style="margin-top:6px;display:block">Lease time (seconds) ${num(d.lease_seconds, "900", 'id="aa-lease" min="60" max="86400"')}
+          <span class="hint">a lease nobody renews for this long ends by itself</span></label></div>
+      ${warn ? `<div class="card"><div class="card-h">Warnings</div><ul class="hint" style="margin:0">${warn}</ul></div>` : ""}
+      <div class="card"><div class="card-h">Backend groups <span class="hint">— a backend may be in more than one</span></div>
+        <div class="tscroll"><table class="no-tools"><tr><th>name</th><th>label</th><th>backends</th><th>capacity</th><th></th></tr>${gRows}</table></div>
+        <button class="act" id="aa-g-add">Add group</button></div>
+      <div class="card"><div class="card-h">Assignments</div>
+        <div class="tscroll"><table class="no-tools"><tr><th>project</th><th>group</th><th>count</th><th>lower count</th><th>at usage %</th><th>now</th><th></th></tr>${aRows}</table></div>
+        <button class="act" id="aa-a-add"${gNames.length ? "" : " disabled title=\"Add a group first\""}>Add assignment</button></div>
+      <div><button class="act primary" id="aa-save">Save</button></div>
+      <div class="card"><div class="card-h">Leases now</div>
+        ${leases ? `<div class="tscroll"><table class="no-tools"><tr><th>project</th><th>group</th><th>session</th><th>persona</th><th>since</th><th>ends</th><th></th><th></th></tr>${leases}</table></div>` : '<p class="hint">No lease is held.</p>'}</div>`;
+    const read = () => {
+      document.querySelectorAll("[data-g]").forEach(el => {
+        const g = groups[+el.dataset.g];
+        g[el.dataset.f] = el.dataset.f === "backends" ? el.value.split(",").map(x => x.trim()).filter(Boolean) : el.value.trim();
+      });
+      document.querySelectorAll("[data-a]").forEach(el => {
+        const a = asg[+el.dataset.a], f = el.dataset.f;
+        a[f] = ["count", "low_count", "low_over_pct"].includes(f) ? (el.value === "" ? null : Number(el.value)) : el.value;
+      });
+    };
+    $("#aa-g-add").onclick = () => { read(); groups.push({name: "", label: "", backends: []}); draw(); };
+    $("#aa-a-add").onclick = () => { read(); asg.push({project: (d.projects || [])[0] || "", group: gNames[0] || "", count: 1}); draw(); };
+    document.querySelectorAll("[data-g-del]").forEach(b => b.onclick = () => { read(); groups.splice(+b.dataset.gDel, 1); draw(); });
+    // a renamed group: the assignments' group menus follow it at once
+    document.querySelectorAll('[data-g][data-f="name"]').forEach(el => el.onchange = () => {
+      const i = +el.dataset.g, was = groups[i].name; read();
+      asg.forEach(x => { if (was && x.group === was) x.group = groups[i].name; });
+      draw();
+    });
+    document.querySelectorAll("[data-a-del]").forEach(b => b.onclick = () => { read(); asg.splice(+b.dataset.aDel, 1); draw(); });
+    document.querySelectorAll("[data-l-rel]").forEach(b => b.onclick = () =>
+      api(`agent-assignments/leases/${encodeURIComponent(b.dataset.lRel)}/release`, {method: "POST"}).then(() => { toast("Released"); render(); }).catch(e => toast(e.message, true)));
+    $("#aa-save").onclick = async () => {
+      read();
+      const body = {enforce: $("#aa-enforce").checked, lease_seconds: Number($("#aa-lease").value || 900),
+        groups: groups.map(g => ({name: g.name, label: g.label || "", backends: g.backends || []})),
+        assignments: asg.map(a => { const o = {project: a.project, group: a.group, count: a.count == null ? 1 : a.count};
+          if (a.low_count != null) o.low_count = a.low_count; if (a.low_over_pct != null) o.low_over_pct = a.low_over_pct; return o; })};
+      try {
+        await api("config/agent_leases", {method: "POST", body});
+        toast("Saved"); render();
+      } catch (e) {
+        const zero = e.body && e.body.zero;
+        if (e.body && e.body.code === "confirm_zero" && confirm(`${e.body.error || "This save gives projects 0 agents"}. A project with 0 agents starts no implementer session. Save anyway?`)) {
+          try { await api("config/agent_leases", {method: "POST", body: {...body, confirm_zero: true}}); toast("Saved"); render(); }
+          catch (e2) { toast(e2.message, true); }
+        } else toast(e.message, true);
+      }
+    };
+  };
+  draw();
 }
 
 // Alerts & digest (alerts.py): the coordinator-down alert, which alert classes

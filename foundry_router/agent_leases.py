@@ -1,0 +1,525 @@
+"""Agent assignments and leases (Roblox game factory plan 8.3, item 2.2; v0.181.309).
+
+The router decides how many implementer agents each project may run on each backend group.
+
+- **Groups** (`agent_leases.groups`) are named lists of backends: Claude, GPT, local, OpenRouter,
+  or any other pool the admin makes. A backend may be in more than one group.
+- **Assignments** (`agent_leases.assignments`) give a project a count in a group, with an
+  optional lower count while the group's account usage is at or over a percentage (the 75 %
+  rule that each coordinator keeps locally today).
+- **Leases**: before a coordinator starts an implementer session it asks
+  `POST /v1/foundry/agents/lease {project, role, persona, session}`. The router walks the
+  persona's route chain in order, takes the groups those backends are in, and grants a lease from
+  the first group the project has an assignment with room in. Otherwise it answers "wait" with
+  the holders, or, when no group of the chain is assigned to the project at all, refuses with a
+  plain reason. A lease is renewed with `.../renew` and freed with `.../release`; one nobody
+  renews expires by itself after `lease_seconds`.
+- **Off by default.** With `agent_leases.enforce` off, every lease is granted (and recorded, so
+  Access → Agent assignments shows who would hold what) and coordinators keep their own local
+  caps. Only implementer sessions take an agent; lead, reviewer and helper calls never do.
+
+Users (rows for a user's projects together) come with phase 4.
+"""
+from __future__ import annotations
+
+import logging
+import re
+import time
+import uuid
+from typing import Optional
+
+log = logging.getLogger(__name__)
+
+TABLE = """CREATE TABLE IF NOT EXISTS agent_leases (
+  id TEXT PRIMARY KEY, project TEXT NOT NULL, role TEXT, persona TEXT, session TEXT,
+  grp TEXT, holder TEXT, enforced INTEGER, granted_ts REAL, renewed_ts REAL,
+  expires_ts REAL, released_ts REAL)"""
+COUNTED_ROLES = ("implementer",)
+_ID = re.compile(r"^[A-Za-z0-9._:@/+-]{1,160}$")
+
+
+class LeaseError(ValueError):
+    def __init__(self, msg: str, code: str = "invalid", status: int = 400):
+        super().__init__(msg)
+        self.code, self.status = code, status
+
+
+def ensure(db) -> None:
+    db.execute(TABLE)
+    db.execute("CREATE INDEX IF NOT EXISTS idx_agent_leases_live ON agent_leases"
+               "(project, grp, released_ts, expires_ts)")
+
+
+def _cfg(svc):
+    return svc.config_store.config.agent_leases
+
+
+def _clean(v, field: str, required: bool = True) -> str:
+    s = str(v or "").strip()
+    if not s:
+        if required:
+            raise LeaseError(f"{field} is required")
+        return ""
+    if not _ID.match(s):
+        raise LeaseError(f"{field} has characters that are not allowed")
+    return s
+
+
+# ---------------------------------------------------------------------------- groups and counts
+
+def groups_of(cfg, backend: str) -> list[str]:
+    """The groups a backend is in, in the order the groups are listed."""
+    return [g.name for g in cfg.groups if backend in (g.backends or [])]
+
+
+def chain_groups(cfg, routes: list) -> list[str]:
+    """The groups of a persona's route chain [(backend, model)], first route first, each once."""
+    out: list[str] = []
+    for be, _m in routes:
+        for g in groups_of(cfg, str(be)):
+            if g not in out:
+                out.append(g)
+    return out
+
+
+def assignment(cfg, project: str, group: str):
+    for a in cfg.assignments:
+        if a.project == project and a.group == group:
+            return a
+    return None
+
+
+def used_pct(windows_by_backend: dict, backends: list) -> Optional[float]:
+    """The highest `used` percent of the group's backends' account windows (a window marked
+    applies: false for the model is left out), None when nothing was read."""
+    best = None
+    for be in backends:
+        for acct in (windows_by_backend.get(be) or {}).get("accounts") or []:
+            for w in acct.get("windows") or []:
+                if w.get("applies") is False or w.get("rolled_over"):
+                    continue
+                try:
+                    u = float(w.get("used"))
+                except (TypeError, ValueError):
+                    continue
+                best = u if best is None else max(best, u)
+    return best
+
+
+def count_of(a, pct: Optional[float]) -> tuple[int, str]:
+    """The assignment's count now, and why ("" or "lower count: usage 80% >= 75%")."""
+    if a.low_count is not None and a.low_over_pct is not None and pct is not None \
+            and pct >= float(a.low_over_pct):
+        return int(a.low_count), f"lower count: usage {pct:.0f}% >= {float(a.low_over_pct):.0f}%"
+    return int(a.count), ""
+
+
+# ---------------------------------------------------------------------------- leases
+
+def live(db, project: str = "", group: str = "", now: Optional[float] = None) -> list[dict]:
+    now = time.time() if now is None else now
+    q, args = ("SELECT * FROM agent_leases WHERE released_ts IS NULL AND expires_ts > ?", [now])
+    if project:
+        q += " AND project=?"
+        args.append(project)
+    if group:
+        q += " AND grp=?"
+        args.append(group)
+    return [dict(r) for r in db.query(q + " ORDER BY granted_ts", tuple(args))]
+
+
+def _holders(rows: list) -> list[dict]:
+    return [{"lease_id": r["id"], "session": r["session"], "persona": r["persona"],
+             "since": r["granted_ts"], "holder": r["holder"]} for r in rows]
+
+
+async def _usage(svc, routes: list) -> dict:
+    """{backend: evaluation} for the chain's routes (quota sources only, never a probe)."""
+    out: dict = {}
+    gate = getattr(svc, "quota_gate", None)
+    if gate is None:
+        return out
+    for be, m in routes:
+        if be in out:
+            continue
+        try:
+            out[be] = dict(await gate.evaluate(be, m))
+        except Exception:                                        # noqa: BLE001
+            out[be] = {}
+    return out
+
+
+def _routes(svc, persona: str) -> list:
+    p = svc.personas.get(persona) if persona else None
+    if p is None or not p.get("enabled"):
+        return []
+    from .quota_gate import persona_routes
+    return list(persona_routes(svc, p))
+
+
+_PRUNED = {"ts": 0.0}
+
+
+def _same_session(db, cfg, project: str, session: str, now: float) -> Optional[dict]:
+    for r in live(db, project, now=now):
+        if r["session"] == session:              # asked again (a retry): the same lease
+            exp = now + float(cfg.lease_seconds)
+            db.execute("UPDATE agent_leases SET renewed_ts=?, expires_ts=? WHERE id=?",
+                       (now, exp, r["id"]))
+            return {"granted": True, "enforced": bool(r["enforced"]), "lease_id": r["id"],
+                    "group": r["grp"], "expires_ts": exp, "reason": "already held"}
+    return None
+
+
+async def lease(svc, body: dict, holder: str = "") -> dict:
+    """Ask for an agent. Returns {granted, enforced, lease_id?, group?, expires_ts?, wait?,
+    holders?, reason}. wait: true = try again later (no free agent, or no route of the persona
+    can serve right now); wait: false = the assignments give this persona nothing for the
+    project (or the persona does not exist)."""
+    db = svc.db
+    ensure(db)
+    cfg = _cfg(svc)
+    project = _clean(body.get("project"), "project")
+    role = _clean(body.get("role") or "implementer", "role").lower()
+    persona = _clean(body.get("persona"), "persona", required=False)
+    session = _clean(body.get("session"), "session")
+    now = time.time()
+    if now - _PRUNED["ts"] > 3600:
+        _PRUNED["ts"] = now
+        try:
+            prune(db)
+        except Exception:                                        # noqa: BLE001
+            log.exception("agent lease prune failed")
+    if role not in COUNTED_ROLES:
+        return {"granted": True, "enforced": False, "counted": False,
+                "reason": f"a {role} session does not take an agent"}
+    again = _same_session(db, cfg, project, session, now)
+    if again:
+        return again
+    p = svc.personas.get(persona) if persona else None
+    if persona and (p is None or not p.get("enabled")):
+        if cfg.enforce:
+            return {"granted": False, "enforced": True, "wait": False, "holders": [],
+                    "reason": f"persona {persona} does not exist or is disabled"}
+        routes = []
+    else:
+        routes = _routes(svc, persona) if persona else []
+    if persona:
+        groups = chain_groups(cfg, routes)
+    else:
+        # no persona named: every group the project has a row in, in the groups' order
+        groups = [g.name for g in cfg.groups if assignment(cfg, project, g.name)]
+    usage = await _usage(svc, routes) if cfg.enforce else {}
+    now = time.time()
+    # the await above may have let a retry of this same session in: look again
+    again = _same_session(db, cfg, project, session, now)
+    if again:
+        return again
+    pick, waits = "", []
+    if cfg.enforce:
+        for g in groups:
+            a = assignment(cfg, project, g)
+            if a is None or int(a.count) <= 0:
+                continue                       # no row, or a count of 0: no agents there
+            gdef = next((x for x in cfg.groups if x.name == g), None)
+            n, why = count_of(a, used_pct(usage, list(gdef.backends if gdef else [])))
+            held = live(db, project, g, now)
+            if len(held) < n:
+                pick = g
+                break
+            waits.append({"group": g, "count": n, "why": why, "holders": _holders(held)})
+        if not pick:
+            if waits:
+                full = "; ".join(f"{w['group']}: {len(w['holders'])} of {w['count']}"
+                                 + (f" ({w['why']})" if w["why"] else "") for w in waits)
+                return {"granted": False, "enforced": True, "wait": True,
+                        "holders": [h for w in waits for h in w["holders"]],
+                        "reason": f"{project} has no free agent ({full}): wait for one"}
+            if persona and not routes:
+                # the persona exists, but no route of it can serve right now (a backend down)
+                return {"granted": False, "enforced": True, "wait": True, "holders": [],
+                        "reason": f"no route of {persona} can serve right now: wait"}
+            return {"granted": False, "enforced": True, "wait": False, "holders": [],
+                    "reason": f"no assigned backend can serve {persona or 'this session'} for "
+                              f"{project} (Access → Agent assignments)"}
+    else:
+        pick = groups[0] if groups else ""
+    lid = uuid.uuid4().hex
+    exp = now + float(cfg.lease_seconds)
+    db.execute("INSERT INTO agent_leases (id, project, role, persona, session, grp, holder, "
+               "enforced, granted_ts, renewed_ts, expires_ts) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+               (lid, project, role, persona, session, pick, holder[:120], int(bool(cfg.enforce)),
+                now, now, exp))
+    return {"granted": True, "enforced": bool(cfg.enforce), "lease_id": lid, "group": pick,
+            "expires_ts": exp,
+            "reason": "granted" if cfg.enforce else "granted (agent_leases.enforce is off)"}
+
+
+def renew(svc, lease_id: str) -> dict:
+    db = svc.db
+    ensure(db)
+    now = time.time()
+    r = db.query_one("SELECT * FROM agent_leases WHERE id=?", (lease_id,))
+    if not r:
+        raise LeaseError("no such lease", "not_found", 404)
+    if r["released_ts"] is not None or float(r["expires_ts"] or 0) <= now:
+        raise LeaseError("the lease ended: ask for a new one", "ended", 409)
+    exp = now + float(_cfg(svc).lease_seconds)
+    db.execute("UPDATE agent_leases SET renewed_ts=?, expires_ts=? WHERE id=?",
+               (now, exp, lease_id))
+    return {"ok": True, "lease_id": lease_id, "expires_ts": exp}
+
+
+def release(svc, lease_id: str) -> dict:
+    db = svc.db
+    ensure(db)
+    r = db.query_one("SELECT * FROM agent_leases WHERE id=?", (lease_id,))
+    if not r:
+        raise LeaseError("no such lease", "not_found", 404)
+    if r["released_ts"] is None:
+        db.execute("UPDATE agent_leases SET released_ts=? WHERE id=?", (time.time(), lease_id))
+    return {"ok": True, "lease_id": lease_id}
+
+
+def prune(db, days: int = 14) -> None:
+    """Ended leases older than `days` go (the table stays small)."""
+    cut = time.time() - days * 86400
+    db.execute("DELETE FROM agent_leases WHERE COALESCE(released_ts, expires_ts) < ?", (cut,))
+
+
+# ---------------------------------------------------------------------------- the page
+
+def _projects(svc) -> list[str]:
+    """The deployed projects (the router's own settings document is not one)."""
+    try:
+        from foundry_automation import ROUTER_DOC
+        from .machines import _project_ids
+        return sorted(p for p in _project_ids(svc) if p and p != ROUTER_DOC)
+    except Exception:                                            # noqa: BLE001
+        return []
+
+
+def _backend_names(svc) -> list[str]:
+    try:
+        return sorted(b.name for b in svc.config_store.config.backend_pool.internal.backends)
+    except Exception:                                            # noqa: BLE001
+        return []
+
+
+def capacity(svc, group) -> Optional[int]:
+    """The streams the group's backends can run at once: helpers_allowed + 1 per backend that
+    sets it; None when any backend has no limit (a subscription or a pool without one)."""
+    try:
+        streams = {b["backend"]: b for b in svc.ledger.backend_streams()}
+    except Exception:                                            # noqa: BLE001
+        return None
+    total = 0
+    for be in group.backends or []:
+        n = (streams.get(be) or {}).get("streams_allowed")
+        if n is None:
+            return None
+        total += int(n)
+    return total
+
+
+def warnings(svc, projects: Optional[list] = None) -> list[str]:
+    cfg = _cfg(svc)
+    out = []
+    names = {g.name for g in cfg.groups}
+    backends = set(_backend_names(svc))
+    for g in cfg.groups:
+        for be in g.backends or []:
+            if backends and be not in backends:
+                out.append(f"group {g.name}: no backend named {be}")
+        cap = capacity(svc, g)
+        want = sum(int(a.count) for a in cfg.assignments if a.group == g.name)
+        if cap is not None and want > cap:
+            out.append(f"group {g.name}: the assignments add up to {want}, its backends run "
+                       f"{cap} at once")
+    known = projects if projects is not None else _projects(svc)
+    for a in cfg.assignments:
+        if a.group not in names:
+            out.append(f"{a.project}: no group named {a.group}")
+        if known and a.project not in known:
+            out.append(f"{a.project}: no project with that id is deployed")
+    if cfg.enforce:
+        have = {a.project for a in cfg.assignments if int(a.count) > 0}
+        for p in known:
+            if p not in have:
+                out.append(f"{p} has no assignment: with enforce on it gets 0 agents, and its "
+                           f"sessions cannot use a backend that is in a group")
+    return out
+
+
+def view(svc) -> dict:
+    db = svc.db
+    ensure(db)
+    cfg = _cfg(svc)
+    now = time.time()
+    rows = live(db, now=now)
+    projects = _projects(svc)
+    return {
+        "enforce": bool(cfg.enforce), "lease_seconds": int(cfg.lease_seconds),
+        "groups": [{**g.model_dump(), "capacity": capacity(svc, g)} for g in cfg.groups],
+        "assignments": [{**a.model_dump(),
+                         "active": sum(1 for r in rows if r["project"] == a.project
+                                       and r["grp"] == a.group)} for a in cfg.assignments],
+        "leases": [{k: r[k] for k in ("id", "project", "role", "persona", "session", "grp",
+                                      "holder", "enforced", "granted_ts", "renewed_ts",
+                                      "expires_ts")} for r in rows],
+        "backends": _backend_names(svc),
+        "projects": projects,
+        "warnings": warnings(svc, projects),
+    }
+
+
+def zero_projects(svc, cfg_new) -> list[str]:
+    """Projects that would get 0 agents with `cfg_new` (enforce on)."""
+    have = {a.project for a in cfg_new.assignments if int(a.count) > 0}
+    return [p for p in _projects(svc) if p not in have]
+
+
+# ---------------------------------------------------------------------------- HTTP
+
+from fastapi import APIRouter, Request                           # noqa: E402
+from fastapi.responses import JSONResponse                       # noqa: E402
+
+router = APIRouter()
+
+
+def _err(e: LeaseError) -> JSONResponse:
+    return JSONResponse({"error": str(e), "code": e.code}, status_code=e.status,
+                        headers={"Cache-Control": "no-store"})
+
+
+async def _json(request: Request) -> dict:
+    try:
+        b = await request.json()
+    except Exception:                                            # noqa: BLE001
+        raise LeaseError("the body must be JSON")
+    if not isinstance(b, dict):
+        raise LeaseError("the body must be a JSON object")
+    return b
+
+
+def _allowed(project: str) -> bool:
+    from . import client_auth
+    allowed = client_auth.current().get("projects") or []
+    return not allowed or project in allowed
+
+
+def _holder() -> str:
+    from . import client_auth
+    return str(client_auth.current().get("client_id") or "")
+
+
+def _own(svc, lease_id: str) -> None:
+    r = svc.db.query_one("SELECT project FROM agent_leases WHERE id=?", (lease_id,))
+    if r and not _allowed(str(r["project"])):
+        raise LeaseError("this key may not use that project's leases", "forbidden", 403)
+
+
+@router.post("/v1/foundry/agents/lease")
+async def lease_endpoint(request: Request):
+    """{project, role, persona, session}: an agent for an implementer session (plan 8.3)."""
+    svc = request.app.state.services
+    try:
+        b = await _json(request)
+        if not _allowed(str(b.get("project") or "")):
+            raise LeaseError("this key may not ask for that project", "forbidden", 403)
+        out = await lease(svc, b, _holder())
+    except LeaseError as e:
+        return _err(e)
+    return JSONResponse(out, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/v1/foundry/agents/lease/{lease_id}/renew")
+async def renew_endpoint(request: Request, lease_id: str):
+    svc = request.app.state.services
+    try:
+        ensure(svc.db)
+        _own(svc, lease_id)
+        return JSONResponse(renew(svc, lease_id), headers={"Cache-Control": "no-store"})
+    except LeaseError as e:
+        return _err(e)
+
+
+@router.post("/v1/foundry/agents/lease/{lease_id}/release")
+async def release_endpoint(request: Request, lease_id: str):
+    svc = request.app.state.services
+    try:
+        ensure(svc.db)
+        _own(svc, lease_id)
+        return JSONResponse(release(svc, lease_id), headers={"Cache-Control": "no-store"})
+    except LeaseError as e:
+        return _err(e)
+
+
+@router.get("/admin/api/agent-assignments")
+async def assignments_view(request: Request):
+    return JSONResponse(view(request.app.state.services), headers={"Cache-Control": "no-store"})
+
+
+@router.post("/admin/api/agent-assignments/leases/{lease_id}/release")
+async def admin_release(request: Request, lease_id: str):
+    try:
+        return JSONResponse(release(request.app.state.services, lease_id),
+                            headers={"Cache-Control": "no-store"})
+    except LeaseError as e:
+        return _err(e)
+
+
+# the settings: only these keys are taken from the page (config POST allow-list)
+ALLOWED = ("enforce", "lease_seconds", "groups", "assignments")
+
+
+@router.post("/admin/api/config/agent_leases")
+async def set_agent_leases(request: Request):
+    """{enforce?, lease_seconds?, groups?, assignments?, confirm_zero?}: groups and assignments
+    replace their lists. Turning enforce on while a project has no assignment needs
+    confirm_zero: true (that project then gets 0 agents)."""
+    from .config import AgentLeasesConfig
+    svc = request.app.state.services
+    try:
+        body = await _json(request)
+    except LeaseError as e:
+        return _err(e)
+    cur = svc.config_store.config.agent_leases.model_dump()
+    for k in ALLOWED:
+        if k in body:
+            cur[k] = body[k]
+    try:
+        new = AgentLeasesConfig.model_validate(cur)
+    except Exception as e:                                       # noqa: BLE001
+        return JSONResponse({"error": f"invalid agent assignments: {e}", "code": "invalid"},
+                            status_code=400)
+    names = [g.name for g in new.groups]
+    if len(names) != len(set(names)):
+        return JSONResponse({"error": "group names must be unique", "code": "invalid"},
+                            status_code=400)
+    pairs = [(a.project, a.group) for a in new.assignments]
+    if len(pairs) != len(set(pairs)):
+        return JSONResponse({"error": "one assignment per project and group", "code": "invalid"},
+                            status_code=400)
+    missing = [a.group for a in new.assignments if a.group not in names]
+    if missing:
+        return JSONResponse({"error": f"no group named {', '.join(sorted(set(missing)))}",
+                             "code": "invalid"}, status_code=400)
+    old = svc.config_store.config.agent_leases
+    zero = zero_projects(svc, new) if new.enforce else []
+    before = set(zero_projects(svc, old)) if old.enforce else set()
+    newly = [p for p in zero if p not in before]
+    if newly and body.get("confirm_zero") is not True:
+        return JSONResponse({"error": ("turning enforce on" if not old.enforce else "this save")
+                                      + " gives these projects 0 agents: " + ", ".join(newly),
+                             "code": "confirm_zero", "zero": newly}, status_code=409)
+    dumped = new.model_dump(exclude_defaults=True)
+
+    def mutate(raw):
+        if dumped:
+            raw["agent_leases"] = dumped
+        else:
+            raw.pop("agent_leases", None)
+    svc.config_store.save(mutate)
+    return {"ok": True, "agent_leases": svc.config_store.config.agent_leases.model_dump(),
+            "warnings": warnings(svc)}
