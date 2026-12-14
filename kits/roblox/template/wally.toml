@@ -1,0 +1,16 @@
+# Wally package manifest for {{GAME_NAME}}.
+#
+# No dependencies to start with; versions get pinned in wally.lock once you add some.
+# Common options (add only when a sprint needs them, then run `wally install`):
+#   [dependencies]         React = "roblox/react@17.3.13", ReactRoblox = "roblox/react-roblox@17.3.13"
+#   [server-dependencies]  ProfileService = "alreadypro/profileservice@1.0.4"
+# Packages/ is mounted at ReplicatedStorage.Packages (default.project.json).
+
+[package]
+name = "{{PACKAGE_NAME}}"
+version = "0.0.1"
+realm = "shared"
+registry = "https://github.com/upliftgames/wally-index"
+license = "MIT"
+
+[dependencies]

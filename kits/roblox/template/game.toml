@@ -1,0 +1,31 @@
+# The game's identity, read by the repo's own tools (Python: tools/game_config.py with tomllib;
+# Lune: @lune/serde). In-place Luau cannot read files: it reads the same ids from
+# src/shared/Config/GameConfig.lua. Keep the two in step when an id changes.
+# Never put a secret here. The Open Cloud key is a secret-store NAME; Foundry passes the value
+# in the ROBLOX_OPEN_CLOUD_KEY env var.
+
+[game]
+name = "{{GAME_NAME}}"
+project_id = "{{PROJECT_ID}}"
+env_prefix = "{{ENV_PREFIX}}"
+kit_version = "{{KIT_VERSION}}"
+studio_sync = "{{STUDIO_SYNC}}"
+
+[ports]
+rojo = {{ROJO_PORT}}
+push_bridge = {{PUSH_BRIDGE_PORT}}
+
+[ids]
+# 0 means not known yet.
+test_universe = {{TEST_UNIVERSE_ID}}
+test_place = {{TEST_PLACE_ID}}
+live_universe = {{LIVE_UNIVERSE_ID}}
+live_place = {{LIVE_PLACE_ID}}
+
+[secrets]
+open_cloud_key = "roblox_open_cloud_key"   # a secret-store NAME, never a value
+
+[gate]
+devices = [["{{ENV_PREFIX}}_1920x1080", 1920, 1080], ["{{ENV_PREFIX}}_1366x768", 1366, 768], ["{{ENV_PREFIX}}_1024x768", 1024, 768], ["{{ENV_PREFIX}}_844x390", 844, 390], ["{{ENV_PREFIX}}_390x844", 390, 844]]
+run_last_suites = []
+evidence_folder = "docs/evidence/{task}"

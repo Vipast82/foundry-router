@@ -1,0 +1,373 @@
+{
+ "status": "measured",
+ "_note": "Key poses for the rigid-accessory clipping check (tools/blender/r15_fit.py; asset bible §4: no clipping in idle, run and attack). walk_a / run_a / run_b MEASURED in Studio from the keyframes of Roblox's default R15 Animate clips on the default rig (walk 913402848, run 913376220; idles 507766388/507766666 stay inside walk) via KeyframeSequenceProvider, in this file's convention: per joint the extreme of each axis, combined into one pose (conservative — a real stride never reaches every maximum at once); the forward leg uses the larger hip of both legs (71 deg run, 54 deg walk), run_b = run_a mirrored; run_reach_a = run_a + 15 deg at hip/shoulders (stress). attack_windup / attack_strike stay hand-made for a two-hand grip (Roblox has no default attack clip). Convention unchanged: applied rx then ry then rz to the child chain at the joint pivot: +rx swings a hanging limb forward/up (hip/shoulder flexion, elbow bend, toes up); a knee BEND is negative rx; +ry swings a hanging limb towards -X (outward for Left*, inward for Right*); +rz yaws. Root rotates the whole body about the Root pivot (-rx = lean forward). Roblox Motor6D.Transform equivalent: CFrame.Angles(rad(rx), rad(rz), rad(-ry)) for small combined angles (the R15 block C0/C1 frames are axis-aligned).",
+ "poses": {
+  "idle": {},
+  "walk_a": {
+   "Root": [
+    -4,
+    0,
+    0
+   ],
+   "Waist": [
+    0,
+    0,
+    7
+   ],
+   "LeftHip": [
+    54,
+    0,
+    0
+   ],
+   "LeftKnee": [
+    -93,
+    0,
+    0
+   ],
+   "LeftAnkle": [
+    26,
+    0,
+    0
+   ],
+   "RightHip": [
+    -14,
+    0,
+    0
+   ],
+   "RightKnee": [
+    -30,
+    0,
+    0
+   ],
+   "RightAnkle": [
+    -18,
+    0,
+    0
+   ],
+   "LeftShoulder": [
+    -10,
+    0,
+    0
+   ],
+   "LeftElbow": [
+    82,
+    0,
+    0
+   ],
+   "RightShoulder": [
+    13,
+    0,
+    0
+   ],
+   "RightElbow": [
+    53,
+    0,
+    0
+   ]
+  },
+  "run_a": {
+   "Root": [
+    -12.5,
+    0,
+    0
+   ],
+   "Waist": [
+    0,
+    0,
+    16
+   ],
+   "LeftHip": [
+    71,
+    0,
+    0
+   ],
+   "LeftKnee": [
+    -144,
+    0,
+    0
+   ],
+   "LeftAnkle": [
+    27,
+    0,
+    0
+   ],
+   "RightHip": [
+    -20,
+    0,
+    0
+   ],
+   "RightKnee": [
+    -40,
+    0,
+    0
+   ],
+   "RightAnkle": [
+    -32,
+    0,
+    0
+   ],
+   "LeftShoulder": [
+    -70,
+    0,
+    0
+   ],
+   "LeftElbow": [
+    110,
+    0,
+    0
+   ],
+   "RightShoulder": [
+    41,
+    0,
+    0
+   ],
+   "RightElbow": [
+    110,
+    0,
+    0
+   ]
+  },
+  "run_b": {
+   "Root": [
+    -12.5,
+    0,
+    0
+   ],
+   "Waist": [
+    0,
+    0,
+    -16
+   ],
+   "RightHip": [
+    71,
+    0,
+    0
+   ],
+   "RightKnee": [
+    -144,
+    0,
+    0
+   ],
+   "RightAnkle": [
+    27,
+    0,
+    0
+   ],
+   "LeftHip": [
+    -20,
+    0,
+    0
+   ],
+   "LeftKnee": [
+    -40,
+    0,
+    0
+   ],
+   "LeftAnkle": [
+    -32,
+    0,
+    0
+   ],
+   "RightShoulder": [
+    -70,
+    0,
+    0
+   ],
+   "RightElbow": [
+    110,
+    0,
+    0
+   ],
+   "LeftShoulder": [
+    41,
+    0,
+    0
+   ],
+   "LeftElbow": [
+    110,
+    0,
+    0
+   ]
+  },
+  "run_reach_a": {
+   "Root": [
+    -12.5,
+    0,
+    0
+   ],
+   "Waist": [
+    0,
+    0,
+    16
+   ],
+   "LeftHip": [
+    86,
+    0,
+    0
+   ],
+   "LeftKnee": [
+    -144,
+    0,
+    0
+   ],
+   "LeftAnkle": [
+    27,
+    0,
+    0
+   ],
+   "RightHip": [
+    -20,
+    0,
+    0
+   ],
+   "RightKnee": [
+    -40,
+    0,
+    0
+   ],
+   "RightAnkle": [
+    -32,
+    0,
+    0
+   ],
+   "LeftShoulder": [
+    -85,
+    0,
+    0
+   ],
+   "LeftElbow": [
+    110,
+    0,
+    0
+   ],
+   "RightShoulder": [
+    56,
+    0,
+    0
+   ],
+   "RightElbow": [
+    110,
+    0,
+    0
+   ]
+  },
+  "tool_hold": {
+   "RightShoulder": [
+    90,
+    0,
+    0
+   ]
+  },
+  "attack_windup": {
+   "Waist": [
+    10,
+    0,
+    0
+   ],
+   "LeftShoulder": [
+    150,
+    -15,
+    0
+   ],
+   "RightShoulder": [
+    150,
+    15,
+    0
+   ],
+   "LeftElbow": [
+    20,
+    0,
+    0
+   ],
+   "RightElbow": [
+    20,
+    0,
+    0
+   ],
+   "LeftHip": [
+    20,
+    0,
+    0
+   ],
+   "LeftKnee": [
+    -25,
+    0,
+    0
+   ],
+   "RightHip": [
+    -15,
+    0,
+    0
+   ],
+   "RightKnee": [
+    -10,
+    0,
+    0
+   ]
+  },
+  "attack_strike": {
+   "Waist": [
+    -20,
+    0,
+    0
+   ],
+   "LeftShoulder": [
+    60,
+    -20,
+    0
+   ],
+   "RightShoulder": [
+    60,
+    20,
+    0
+   ],
+   "LeftElbow": [
+    10,
+    0,
+    0
+   ],
+   "RightElbow": [
+    10,
+    0,
+    0
+   ],
+   "RightWrist": [
+    -40,
+    0,
+    0
+   ],
+   "LeftHip": [
+    35,
+    0,
+    0
+   ],
+   "LeftKnee": [
+    -40,
+    0,
+    0
+   ],
+   "RightHip": [
+    -20,
+    0,
+    0
+   ],
+   "RightKnee": [
+    -10,
+    0,
+    0
+   ]
+  }
+ },
+ "required": [
+  "idle",
+  "walk_a",
+  "run_a",
+  "run_b",
+  "attack_windup",
+  "attack_strike"
+ ],
+ "stress": [
+  "run_reach_a",
+  "tool_hold"
+ ]
+}

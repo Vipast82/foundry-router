@@ -500,7 +500,11 @@ try {
         $clone = $en.game.clone_url
         if (-not $clone) { $clone = Read-Host "The game's clone URL (set workspace.clone_url on the router to skip this)" }
         if (-not $clone) { Die "no clone URL for $($en.project)" }
-        if ($summary.repo.kind -eq "ssh") {
+        # v0.181.305: the clone and checkout ssh commands (a pinned host key when the router
+        # has one) and the push URL come from the summary
+        if ($summary.repo.clone_ssh) {
+            $env:GIT_SSH_COMMAND = $summary.repo.clone_ssh
+        } elseif ($summary.repo.kind -eq "ssh") {
             $env:GIT_SSH_COMMAND = "ssh -i `"$($summary.repo.path)`" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
         }
         $branch = if ($en.game.branch) { $en.game.branch } else { "main" }
@@ -508,11 +512,15 @@ try {
         & git @gitc clone -q --branch $branch -- $clone $game
         Test-Exit "cloning $clone (a private repo needs workspace.repo_key_secret on the router)"
         Remove-Item Env:GIT_SSH_COMMAND -ErrorAction SilentlyContinue
-        if ($summary.repo.kind -eq "ssh") {
+        if ($summary.repo.core_ssh) {
+            & git -C $game config core.sshCommand $summary.repo.core_ssh
+            Test-Exit "git config core.sshCommand"
+        } elseif ($summary.repo.kind -eq "ssh") {
             & git -C $game config core.sshCommand "ssh -i `"$($summary.repo.path)`" -o IdentitiesOnly=yes"
             Test-Exit "git config core.sshCommand"
         }
         if ($summary.repo.kind -eq "https") { & git -C $game config credential.helper store; Test-Exit "git config credential.helper" }
+        if ($summary.repo.push_url) { & git -C $game config remote.origin.pushurl $summary.repo.push_url; Test-Exit "git config remote.origin.pushurl" }
     }
     $prof = (& $py -m foundry_client workstation profile --enrollment $enrollFile --root $Root) -join "`n" | ConvertFrom-Json
     Test-Exit "writing project.toml / kilo.jsonc"

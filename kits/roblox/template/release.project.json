@@ -1,0 +1,45 @@
+{
+  "name": "{{REPO_NAME}}",
+  "globIgnorePaths": [
+    "src/server/Dev",
+    "src/server/Dev/**",
+    "src/client/Dev",
+    "src/client/Dev/**"
+  ],
+  "tree": {
+    "$className": "DataModel",
+    "ReplicatedStorage": {
+      "Shared": {
+        "$path": "src/shared"
+      },
+      "Assets": {
+        "$path": { "optional": "assets/roblox" }
+      },
+      "Packages": {
+        "$path": { "optional": "Packages" }
+      }
+    },
+    "ServerScriptService": {
+      "Server": {
+        "$path": "src/server"
+      }
+    },
+    "StarterPlayer": {
+      "StarterPlayerScripts": {
+        "Client": {
+          "$path": "src/client"
+        }
+      }
+    },
+    "ReplicatedFirst": {
+      "$path": { "optional": "src/first" }
+    },
+    "Workspace": {
+      "$properties": {
+        "StreamingEnabled": true,
+        "StreamingTargetRadius": 512,
+        "StreamingMinRadius": 64
+      }
+    }
+  }
+}

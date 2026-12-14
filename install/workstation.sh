@@ -516,15 +516,28 @@ if [ ! -d "$GAME/.git" ]; then
         ask CLONE "The game's clone URL (set workspace.clone_url on the router to skip this)" ""
         [ -n "$CLONE" ] || die "no clone URL for $PROJECT"
     fi
+    # v0.181.305: the clone and checkout ssh commands (a pinned host key when the router has
+    # one) and the push URL come from the summary
+    # (only with a pin: with none the commands stay the ones this script always ran)
+    KNOWN=$(sj 'd["repo"].get("known_hosts", "")')
+    CLONE_SSH=""; CORE_SSH=""
+    if [ -n "$KNOWN" ]; then
+        CLONE_SSH=$(sj 'd["repo"].get("clone_ssh", "")'); CORE_SSH=$(sj 'd["repo"].get("core_ssh", "")')
+    fi
+    PUSH_URL=$(sj 'd["repo"].get("push_url", "")')
     GITENV=()
-    if [ "$REPO_KIND" = ssh ]; then
+    if [ -n "$CLONE_SSH" ]; then
+        GITENV=(GIT_SSH_COMMAND="$CLONE_SSH")
+    elif [ "$REPO_KIND" = ssh ]; then
         GITENV=(GIT_SSH_COMMAND="ssh -i $REPO_PATH -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new")
     fi
     GITC=(); [ "$REPO_KIND" = https ] && GITC=(-c credential.helper=store)
     as_user env "${GITENV[@]}" git "${GITC[@]}" clone -q --branch "${BRANCH:-main}" -- "$CLONE" "$GAME" \
         || die "cannot clone $CLONE (a private repo needs workspace.repo_key_secret on the router)"
-    if [ "$REPO_KIND" = ssh ]; then as_user git -C "$GAME" config core.sshCommand "ssh -i $REPO_PATH -o IdentitiesOnly=yes"; fi
+    if [ -n "$CORE_SSH" ]; then as_user git -C "$GAME" config core.sshCommand "$CORE_SSH"
+    elif [ "$REPO_KIND" = ssh ]; then as_user git -C "$GAME" config core.sshCommand "ssh -i $REPO_PATH -o IdentitiesOnly=yes"; fi
     if [ "$REPO_KIND" = https ]; then as_user git -C "$GAME" config credential.helper store; fi
+    if [ -n "$PUSH_URL" ]; then as_user git -C "$GAME" config remote.origin.pushurl "$PUSH_URL"; fi
 fi
 ok "game $PROJECT in $GAME ($(as_user git -C "$GAME" rev-parse --abbrev-ref HEAD))"
 PROFILE=$(cd "$ROOT" && as_user "$FPY" -m foundry_client workstation profile --enrollment "$ENROLL" --root "$ROOT") \

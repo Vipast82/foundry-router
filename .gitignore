@@ -39,3 +39,8 @@ packaging/foundry-client.ico
 
 # a Studio slot's own client key (contrib/studio-slot/docker-compose.yml mounts this folder)
 contrib/studio-slot/secrets/
+
+# v0.181.305: the Roblox kit template ships these (config/ and .vscode/ above are the
+# router's own; on Windows config/ also matches the template's Config/ folder)
+!kits/roblox/template/.vscode/
+!kits/roblox/template/src/shared/Config/

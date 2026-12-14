@@ -1,0 +1,63 @@
+{
+  "name": "{{REPO_NAME}}",
+  "tree": {
+    "$className": "DataModel",
+    "ReplicatedStorage": {
+      "Shared": {
+        "$path": "src/shared"
+      },
+      "TestLib": {
+        "$path": "tests/lib"
+      },
+      "Assets": {
+        "$path": { "optional": "assets/roblox" }
+      },
+      "Packages": {
+        "$path": { "optional": "Packages" }
+      }
+    },
+    "ServerScriptService": {
+      "Server": {
+        "$path": "src/server"
+      },
+      "Checks": {
+        "$path": "tests/checks"
+      },
+      "GateRunner": {
+        "$path": "tests/GateRunner.lua"
+      },
+      "GateData": {
+        "$path": "tests/GateData.lua"
+      },
+      "RegressionIndex": {
+        "$path": "tests/RegressionIndex.lua"
+      }
+    },
+    "StarterPlayer": {
+      "StarterPlayerScripts": {
+        "Client": {
+          "$path": "src/client"
+        },
+        "Checks": {
+          "$path": "tests/checks"
+        },
+        "GateRunner": {
+          "$path": "tests/GateRunner.lua"
+        },
+        "GateData": {
+          "$path": "tests/GateData.lua"
+        }
+      }
+    },
+    "ReplicatedFirst": {
+      "$path": { "optional": "src/first" }
+    },
+    "Workspace": {
+      "$properties": {
+        "StreamingEnabled": true,
+        "StreamingTargetRadius": 512,
+        "StreamingMinRadius": 64
+      }
+    }
+  }
+}

@@ -1,0 +1,10 @@
+#!/bin/sh
+# Commit guard. Enable once: git config core.hooksPath tools/hooks
+# Runs tools/hooks/precommit_check.py; see that file for every check. Never bypass with --no-verify.
+for c in "py -3" python python3; do
+  if $c -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" >/dev/null 2>&1; then
+    exec $c "$(git rev-parse --show-toplevel)/tools/hooks/precommit_check.py" pre-commit
+  fi
+done
+echo "pre-commit: no Python 3.11+ found (py / python / python3) - install it; commit blocked" >&2
+exit 1

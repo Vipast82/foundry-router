@@ -1,0 +1,15 @@
+ID: <ID>
+Sprint: <SPRINT ID>
+Source: the game's asset brief for <ID> (+ reference image for 3D)
+Tool: <owner-provided | Media_Gen generate_image / edit_image / generate_sfx / generate_bgm / generate_music / generate_speech (library game; job_id ...) | blender (headless builder)>
+Model: <image or audio model name, if the tool lets you pick>
+Template: <icon | badge | environment | SFX | music | voice>
+Size / length: <1024x1024 -> deliver 256 | 0.4 s | ...>
+Steps / guidance: <...>
+Prompt:
+<the brief's prompt template with only the [BRACKETS] filled>
+Negative / exclusions:
+<text, letters, watermark, border, gore ...>
+Seeds tried: <s1, s2, s3, s4>   Picked: <seed>   Why: <checklist items it passes>
+Post-process: <background removal, alpha check, resize to 256, sprite sheet cell | trim, -1 dBFS, OGG>
+Uploaded: <rbxassetid://... | pending owner step>

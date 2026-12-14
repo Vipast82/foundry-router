@@ -40,6 +40,8 @@ import tomli_w
 DEFAULT_ROOT = "/srv/foundry"
 # the generic profile a project without its own project.example.toml starts from
 TEMPLATE = "_template"
+# a Roblox kit game (its checkout has the kit's game.toml) starts from this one (v0.181.305)
+KIT_EXAMPLE = "roblox"
 ENROLLED_KEY = "FOUNDRY_COORDINATOR_KEY"        # machines.py WS_KEYS: <name> (orchestration)
 PASSWORDS = ("KILO_SERVER_PASSWORD", "OPENCODE_SERVER_PASSWORD")
 # the components that hold keys in their environment (restarted after a re-enrolment)
@@ -150,7 +152,8 @@ def merged_settings(cfg: dict, want: dict, fresh: bool) -> dict:
     return out
 
 
-def project_toml(example_text: str, enr: dict, L: dict, opencode_port: int = 0) -> str:
+def project_toml(example_text: str, enr: dict, L: dict, opencode_port: int = 0,
+                 kit: Optional[dict] = None) -> str:
     """The coordinator's local project.toml from the release's project.example.toml (or the
     generic template's) with this workstation's paths and addresses (comments are not kept;
     every value is). An OpenCode project's url names `opencode_port`, this workstation's
@@ -161,6 +164,8 @@ def project_toml(example_text: str, enr: dict, L: dict, opencode_port: int = 0) 
         raw["id"] = project
         raw["name"] = project
     raw.setdefault("workspace", {})["path"] = L["game"]
+    if kit:                                # a Roblox kit game: [roblox] from its game.toml
+        kit_values(raw, kit)
     game = enr.get("game") or {}
     if game.get("branch"):
         raw["workspace"]["branch"] = game["branch"]
@@ -226,11 +231,104 @@ def _write_private(path: str, text: str) -> None:
         pass
 
 
+def ssh_host(url: str) -> str:
+    """The ssh host of a clone URL as known_hosts names it: host, or [host]:port for another
+    port; "" for an https / file URL."""
+    url = str(url or "").strip()
+    m = re.match(r"^ssh://(?:[^@/]+@)?(\[[^\]]+\]|[^:/]+)(?::(\d+))?/", url)
+    if m:
+        host, port = m.group(1).strip("[]"), m.group(2)
+        return f"[{host}]:{port}" if port and port != "22" else host
+    m = re.match(r"^(?:[^@/:]+@)?([^:/]+):(?!//)", url)       # scp form: git@host:path
+    if m and "://" not in url and len(m.group(1)) > 1:      # C:/x is a Windows path
+        return m.group(1)
+    return ""
+
+
+KEY_TYPES = ("ssh-", "ecdsa-", "sk-")
+
+
+def pin_lines(pin) -> list:
+    """The pinned host key setting as lines (a list from the settings, or text)."""
+    if isinstance(pin, (list, tuple)):
+        return [str(x) for x in pin if str(x).strip()]
+    return [x for x in str(pin or "").splitlines() if x.strip()]
+
+
+def pin_entries(pin, hosts: list) -> list:
+    """known_hosts lines from the pin: `host type key` kept, a bare `type key` given every
+    host in `hosts`. Several keys run together on one line are split at each key type;
+    comments and @-marker lines are skipped."""
+    out = []
+    for ln in pin_lines(pin):
+        toks = ln.split()
+        if not toks or toks[0].startswith(("#", "@")):
+            continue
+        pending, i = None, 0
+        while i < len(toks):
+            t = toks[i]
+            if t.startswith(KEY_TYPES) and i + 1 < len(toks):
+                for h in ([pending] if pending else hosts):
+                    if h:
+                        out.append(f"{h} {t} {toks[i + 1]}")
+                pending, i = None, i + 2
+            else:
+                pending, i = t, i + 1
+    return list(dict.fromkeys(out))
+
+
+def known_hosts(enr: dict, home: str) -> str:
+    """[workspace] ssh_host_key, pinned (v0.181.305): written to
+    ~/.ssh/foundry-<id>-known_hosts. A bare `type key` line is for clone_url's and push_url's
+    ssh hosts. "" when no key is set or no line names a host."""
+    game = enr.get("game") or {}
+    hosts = [h for h in dict.fromkeys((ssh_host(game.get("clone_url") or ""),
+                                       ssh_host(game.get("push_url") or ""))) if h]
+    lines = pin_entries(game.get("ssh_host_key"), hosts)
+    if not lines:
+        return ""
+    path = os.path.join(home, ".ssh", f"foundry-{enr['project']}-known_hosts")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(lines) + "\n")
+    return path
+
+
+def git_commands(access: dict, known: str, push_url: str) -> dict:
+    """What the installers run for the clone and set in the checkout (v0.181.305):
+    clone_ssh (GIT_SSH_COMMAND for the clone), core_ssh (core.sshCommand afterwards) and
+    push_url (remote.origin.pushurl). With no pinned host key and no push URL these are the
+    commands the installers always ran."""
+    # OpenSSH reads UserKnownHostsFile as a space-separated list, and the shell git runs the
+    # command with drops quotes: a path with a space goes as ~/.ssh/<file> (ssh expands ~)
+    kh = known
+    if known and " " in known:
+        kh = "~/.ssh/" + os.path.basename(known)
+    trust = (f'-o UserKnownHostsFile="{kh}" -o StrictHostKeyChecking=yes' if known
+             else "-o StrictHostKeyChecking=accept-new")
+    if access.get("kind") == "ssh" and access.get("path"):
+        base = f'ssh -i "{access["path"]}" -o IdentitiesOnly=yes'
+        clone, core = f"{base} {trust}", (f"{base} {trust}" if known else base)
+    elif known:
+        clone = core = f"ssh {trust}"
+    else:
+        clone = core = ""
+    return {"clone_ssh": clone, "core_ssh": core, "push_url": str(push_url or "").strip(),
+            "known_hosts": known}
+
+
 def repo_access(enr: dict, home: str) -> dict:
     """Write the game's repo key where git finds it: {kind: none|ssh|https, path, git_env}.
     An ssh private key -> ~/.ssh/foundry-<id>-repo (GIT_SSH_COMMAND); anything else is an https
     token -> ~/.git-credentials for the clone URL's host (credential.helper store). No key in
-    the answer (a repair run) and an ssh key written before: that one is used."""
+    the answer (a repair run) and an ssh key written before: that one is used. v0.181.305: also
+    the clone and checkout commands (git_commands) with the pinned host key and push URL."""
+    out = _repo_key(enr, home)
+    game = enr.get("game") or {}
+    return {**out, **git_commands(out, known_hosts(enr, home), game.get("push_url") or "")}
+
+
+def _repo_key(enr: dict, home: str) -> dict:
     game = enr.get("game") or {}
     key = game.get("repo_key")
     ssh_path = os.path.join(home, ".ssh", f"foundry-{enr['project']}-repo")
@@ -317,10 +415,50 @@ def apply(enr: dict, root: str = DEFAULT_ROOT, secret_store: str = "auto",
             "studio_slot": (enr.get("studio") or {}).get("slot") or ""}
 
 
-def example_for(profiles: str, project: str) -> str:
-    """The project's own project.example.toml, else the generic template's."""
+def kit_game(game_dir: str) -> dict:
+    """The game checkout's game.toml when it is a Roblox kit game ([game] kit_version set),
+    else {} (v0.181.305)."""
+    try:
+        with open(os.path.join(game_dir, "game.toml"), "rb") as f:
+            d = tomllib.load(f)
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) and (d.get("game") or {}).get("kit_version") else {}
+
+
+def example_for(profiles: str, project: str, game_dir: str = "") -> str:
+    """The project's own project.example.toml; else, for a Roblox kit game (its checkout has
+    the kit's game.toml), the kit's projects/roblox/project.example.toml; else the generic
+    template's."""
     own = os.path.join(profiles, project, "project.example.toml")
-    return own if os.path.isfile(own) else os.path.join(profiles, TEMPLATE, "project.example.toml")
+    if os.path.isfile(own):
+        return own
+    kit = os.path.join(profiles, KIT_EXAMPLE, "project.example.toml")
+    if game_dir and kit_game(game_dir) and os.path.isfile(kit):
+        return kit
+    return os.path.join(profiles, TEMPLATE, "project.example.toml")
+
+
+def kit_values(raw: dict, game: dict) -> dict:
+    """[roblox] values of a kit game's profile from its game.toml (ids, prefix, sync, ports)."""
+    g, ids, ports = game.get("game") or {}, game.get("ids") or {}, game.get("ports") or {}
+    rb = raw.setdefault("roblox", {})
+    if g.get("env_prefix"):
+        rb["env_prefix"] = str(g["env_prefix"])
+    if g.get("studio_sync") in ("rojo", "mcp_push", "manual"):
+        rb["studio_sync"] = g["studio_sync"]
+    for src, dst in (("test_universe", "test_universe_id"), ("test_place", "test_place_id"),
+                     ("live_universe", "live_universe_id")):
+        if isinstance(ids.get(src), int):
+            rb[dst] = ids[src]
+    if isinstance(ids.get("live_place"), int) and ids["live_place"]:
+        rb["never_publish_place_ids"] = [ids["live_place"]]
+    for src, dst in (("rojo", "rojo_port"), ("push_bridge", "push_bridge_port")):
+        if isinstance(ports.get(src), int) and ports[src]:
+            rb[dst] = ports[src]
+    if g.get("name") and raw.get("name") == raw.get("id"):
+        raw["name"] = str(g["name"])
+    return raw
 
 
 def write_profile(enr: dict, root: str = DEFAULT_ROOT, cfg_path: str | None = None) -> dict:
@@ -334,7 +472,9 @@ def write_profile(enr: dict, root: str = DEFAULT_ROOT, cfg_path: str | None = No
     out = {"project_toml": os.path.join(pdir, "project.toml"),
            "kilo_jsonc": L["game"] + "/kilo.jsonc", "written": [], "problems": []}
     if not os.path.isfile(out["project_toml"]):
-        src = example_for(L["profiles"], enr["project"])
+        src = example_for(L["profiles"], enr["project"], L["game"])
+        from_kit = (enr["project"] != KIT_EXAMPLE and os.path.normpath(src) == os.path.normpath(
+            os.path.join(L["profiles"], KIT_EXAMPLE, "project.example.toml")))
         oport = 0
         if uses_opencode(enr):
             from . import config
@@ -344,12 +484,15 @@ def write_profile(enr: dict, root: str = DEFAULT_ROOT, cfg_path: str | None = No
             except (OSError, ValueError):
                 oport = 0
         with open(src, encoding="utf-8") as f:
-            text = project_toml(f.read(), enr, L, oport)
+            text = project_toml(f.read(), enr, L, oport,
+                                kit_game(L["game"]) if from_kit else None)
         os.makedirs(pdir, exist_ok=True)
         with open(out["project_toml"], "w", encoding="utf-8") as f:
             f.write(text)
         out["written"].append("project.toml" + (" (from the generic template)"
-                                                if TEMPLATE in src else ""))
+                                                if TEMPLATE in src else
+                                                " (from the Roblox kit's example)"
+                                                if from_kit else ""))
     if not os.path.isfile(out["kilo_jsonc"]):
         with open(out["kilo_jsonc"], "w", encoding="utf-8") as f:
             f.write(kilo_jsonc(enr, L))

@@ -13,7 +13,7 @@ SKILLS = sorted(d for d in os.listdir(ROOT) if d.startswith("roblox-")
 
 
 def test_the_library_has_the_planned_skills():
-    assert len(SKILLS) == 27
+    assert len(SKILLS) == 31          # v0.181.305: + the kit core skills (fast-lane, runtime-gate, sprint-resume, blender-asset)
     index = open(os.path.join(ROOT, "ROBLOX_SKILLS.md"), encoding="utf-8").read()
     for name in SKILLS:
         assert f"`{name}`" in index, f"{name} missing from ROBLOX_SKILLS.md"

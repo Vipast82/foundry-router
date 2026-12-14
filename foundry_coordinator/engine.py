@@ -4023,10 +4023,7 @@ class Coordinator:
             return ""
         if job:
             pushjob.clear(P.ws, remote, branch)
-        try:
-            chunk_mb = max(0, int(auto_get(P, "push_chunk_mb") or 0))
-        except Exception:                                         # noqa: BLE001
-            chunk_mb = 0
+        chunk_mb = pushjob.chunk_mb(P, auto_get)
         # one journaled push per commit and try (a retry after a push wait is a new try)
         key = f"push:{pid}:{tid}:{head}" + (f":retry{attempt}" if attempt else "")
         if self.store.op_begin(key, pid, tid, "push") is None:

@@ -1,3 +1,65 @@
+## v0.181.305 - The Roblox kit, part 2: the starter template, the kit skills, new-game and the Git hosting card
+
+Phase 1 of the Roblox game factory plan, items 1.4-1.8. AnimalUprising does not change: it does
+not use the template, and every new setting ships with a default that keeps today's behaviour.
+docs/ROBLOX_KIT.md describes the kit.
+
+The starter template (kits/roblox/)
+- template/ is a neutral Roblox game cut from AU by reading only. It holds the toolchain pins
+  (rojo 7.7.1 only in a Rojo game, lune 0.11.2, selene 0.33.0, stylua 2.6.0, wally 0.3.2), the
+  project map (kept in every game), game.toml, the kit's rules and guides, docs/MASTER_ORDER.md,
+  the gate (GateRunner, GateData.lua boot counts, gate.ps1), one sample service, one Lune spec,
+  one Studio check and one regression row. The gate is green on day one.
+- kit.toml lists the Rojo-only files, the asset pack and the verbatim files. Marker blocks
+  (kit:rojo-only, kit:rojo-pin, kit:assets) and {{TOKENS}} are filled in by the seed.
+- The asset pack (Blender scripts, the asset tools and playbooks) is kept only when the asset
+  pipeline is on ([roblox] asset_pipeline).
+- agent_config.template.jsonc is the coding client's agent config with plain agent names.
+
+The kit skills
+- contrib/skills gains roblox-fast-lane, roblox-runtime-gate, roblox-sprint-resume and a generic
+  roblox-blender-asset (31 Roblox skills now). A track never hides them.
+
+new-game
+- `python -m foundry_coordinator new-game` seeds a game. It refuses a repo that has commits,
+  renders the template, writes .foundry/kit.lock (options and every file's sha256), commits
+  "kit: initial v1.0.0" with the hooks on, pushes once only with --push and a typed "yes", and
+  writes <profiles>/<id>/project.draft.toml for review. No secret is read or written. The draft
+  is written before the push, and a failed push is reported, so the commit and the draft stay
+  and the push can be done later. The ids animaluprising and roblox are refused, and so is a
+  game name with quotes, backslashes or control characters.
+- projects/roblox/project.example.toml is the first settings file for a kit game: the kit
+  adapter, a [roblox] block, OpenCode as the coding client, plain role agent names, publish to
+  main, and the kit's gate runner.
+- The workstation installer starts a kit game's project.toml from that example (the checkout
+  has game.toml with [game] kit_version), with [roblox] values from game.toml. Other projects
+  start from the generic template, as before.
+
+The Git hosting card
+- Project settings has a Git hosting card: git_hosting (github, lan, both), git_primary,
+  git_provider (github, forgejo, plain), clone_url, push_url, repo_key_secret, ssh_host_key,
+  web_url, push_chunk_mb and the four mirror keys. clone_url and repo_key_secret moved there
+  from Workspace. git_hosting, git_primary and git_provider are enums, so the server refuses any
+  other value.
+- ssh_host_key pins the git server's keys, one line per key as ssh-keyscan prints them (a list,
+  so the settings page shows a box with one line per key). A bare `type key` line is for the
+  ssh hosts of clone_url and push_url. The installer writes ~/.ssh/foundry-<id>-known_hosts and
+  clones with StrictHostKeyChecking=yes, and the checkout's core.sshCommand keeps the pin. A home
+  folder with a space in it gets ~/.ssh/<file> in the command, because OpenSSH reads that option
+  as a list split at spaces.
+  push_url becomes the checkout's remote.origin.pushurl. With neither set, the installers run
+  exactly the commands they ran before (all three: workstation.sh, workstation.ps1 and the
+  client's Setup page). workstation.sh takes the commands from the router only when a key is
+  pinned.
+- push_chunk_mb is per project: -1 (the default) uses [automation] push_chunk_mb as before, 0
+  never chunks. The size-refusal patterns now also match a proxy's body limit (Forgejo or Gitea
+  behind nginx). A repository quota and a per-file limit are left out on purpose: chunks cannot
+  get under them, so they stay plain errors.
+- web_url and the mirror keys are a record for now: no page links to web_url yet, and phase 5b
+  sets the mirrors up on the LAN git server.
+
+Gate: tests/ without coordinator 4983 passed, 1 skipped; tests/coordinator 1255 + 1424 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0). The first part first gave 4980 passed and 3 failed: the router's config/ and .vscode/ ignore rules (config/ also matches Config/ on Windows) had kept four template files out of the snapshot. .gitignore now lets the template's two folders through, and the three test files that use the template were rerun on the final tree: 111 passed.
+
 ## v0.181.304 - The Roblox kit, part 1: the adapter moves to projects/roblox, the [roblox] table, AU names out of core
 
 Phase 1 of the Roblox game factory plan (docs/plans/ROBLOX_GAME_FACTORY_PLAN.md, items 1.1-1.3).

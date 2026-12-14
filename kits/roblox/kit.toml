@@ -1,0 +1,53 @@
+# The Roblox game kit. Foundry's `new-game` seed renders template/ into a new game repo.
+# Every glob below is relative to template/ and must match at least one file
+# (tests/test_roblox_kit_template.py checks this).
+
+[kit]
+name = "roblox"
+version = "1.0.0"
+
+[files]
+# Files that exist only in a Rojo game (studio_sync = "rojo").
+rojo_only = [
+  "tools/rojo_serve.ps1",
+]
+
+# The asset pack: kept only when the asset pipeline is on.
+asset_pack = [
+  "tools/blender/*.py",
+  "tools/blender/*.json",
+  "tools/blender/r15/*.json",
+  "tools/assets/*.luau",
+  "tools/assets/alpha_check.py",
+  "tools/assets/audio_post.py",
+  "tools/assets/checklist_from_bible.py",
+  "tools/assets/contact_sheet.py",
+  "tools/assets/gen_assetids.py",
+  "tools/assets/import_batch.py",
+  "tools/assets/ledger.py",
+  "tools/assets/listening_sheet.py",
+  "tools/assets/mask_alpha.py",
+  "tools/assets/palette_sample.py",
+  "tools/assets/prop_clip_json.py",
+  "tools/assets/rbxm_ids.py",
+  "tools/assets/ref_align.py",
+  "tools/assets/selftest_all.py",
+  "tools/assets/slot_capture.py",
+  "tools/assets/sprite_pack.py",
+  "tools/assets/whitebg_cut.py",
+  "tools/lune/clip_to_rbxm.luau",
+  "docs/ASSET_PIPELINE.md",
+  "docs/playbooks/PB3_2D_AUDIO.md",
+  "docs/playbooks/PB4_BLENDER.md",
+]
+
+# Copied byte for byte: no token or marker processing.
+verbatim = [
+  "tools/hooks/pre-commit",
+  "tools/hooks/commit-msg",
+  "tools/blender/r15/*.json",
+  "tools/capwin.config.json",
+  "tools/release/require_allow.json",
+  ".vscode/settings.json",
+  "**/.gitkeep",
+]

@@ -54,6 +54,10 @@ the project skill first; it names the general skills it builds on, and it wins w
 | Driving Studio through MCP | `roblox-studio-mcp` |
 | Open Cloud, HTTP, asset upload, webhooks | `roblox-open-cloud` |
 | Release readiness | `roblox-publish-checklist` |
+| Fast-lane sprint in a kit game (studio_gate stories loop) | `roblox-fast-lane` |
+| Gate and closeout of a kit game sprint (Lune, gate.ps1, evidence) | `roblox-runtime-gate` |
+| Resume a kit game sprint after a new session or compaction | `roblox-sprint-resume` |
+| One 3D asset with the kit's Blender tools | `roblox-blender-asset` |
 
 Load only what the task needs: one or two entry pages, then the references they point to.
 

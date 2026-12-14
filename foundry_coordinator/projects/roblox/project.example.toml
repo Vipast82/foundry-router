@@ -1,0 +1,132 @@
+# A Roblox game on the Foundry Roblox kit: the EXAMPLE project profile (v0.181.305, Roblox game
+# factory plan 1.7).
+#
+# Where it is used:
+#   - `python -m foundry_coordinator new-game` writes the new game's first project.toml from it,
+#     with the id, name, repo, studio_sync, client and [roblox] values filled in.
+#   - The workstation installers (foundry_client workstation apply) use it for a project whose
+#     game checkout has the kit's game.toml and no profile folder of its own.
+#   - By hand: copy it to projects/<id>/project.toml and change the lines marked EDIT.
+# The router's settings (Automation -> Settings) overlay this file, so most values are changed
+# there once the project runs.
+#
+# Secrets are never stored here: only environment-variable or secret-store NAMES.
+schema_version = 1
+id = "my-roblox-game"                        # EDIT: lower-case letters, digits, . _ -
+name = "My Roblox Game"                      # EDIT
+version = "1"
+
+[workspace]
+path = "C:/Roblox/MyRobloxGame"              # EDIT: the game repository checkout
+# where sessions may write at all; each sprint's own scope (its plan's file list) is narrower
+allowed_dirs = ["src", "tests", "docs", "tools", "assets", "default.project.json"]
+branch = "main"
+remote = "origin"
+
+[adapter]
+module = "foundry_coordinator.projects.roblox.adapter:RobloxGameAdapter"
+
+[roblox]
+# The kit's game values. Empty keeps the adapter's default; game.toml in the repo holds the
+# same ids for the game's own tools (keep the two in step).
+env_prefix = "GAME"                          # EDIT: the game's tools read <PREFIX>_* variables
+agent_prefix = ""                            # empty = the kit's plain names: helper, planner, builder
+# How committed code gets into Studio: "rojo" (rojo serve + the plugin), "mcp_push" (no Rojo,
+# the gate pushes committed scripts through the Studio MCP), "manual" (no Rojo, the implementer
+# copies committed scripts by hand). Studio slots keep their own Rojo.
+studio_sync = "mcp_push"                     # EDIT
+evidence_folder = "docs/evidence/{task}"
+asset_pipeline = true                        # Blender asset notices and the asset skill
+test_universe_id = 0                         # EDIT: 0 = not known yet
+test_place_id = 0                            # EDIT
+live_universe_id = 0                         # EDIT
+never_publish_place_ids = []                 # places the coordinator must never publish to
+# rojo_port = 34872                          # only for studio_sync = "rojo"
+# push_bridge_port = 34873
+# lune = "C:/Users/<you>/.rokit/bin/lune.exe"  # EDIT if lune is not on PATH
+# lock_dir = ""                              # "" = C:/Roblox/_scratch/<id> (Windows)
+
+[client]
+# OpenCode is the example client (decision D9). Kilo works the same way: kind = "kilo",
+# url = "http://127.0.0.1:4096", password_env = "KILO_SERVER_PASSWORD", agent = "code".
+kind = "opencode"
+url = "http://127.0.0.1:4120"                # EDIT: this machine's OpenCode server port
+password_env = "OPENCODE_SERVER_PASSWORD"
+provider = "foundry"
+agent = "build"
+api = "auto"
+session_timeout_minutes = 240
+
+[client.permissions.external_directory]
+# read sources outside the workspace (the installer adds its root). The adapter's secrets
+# folder deny stays in force regardless.
+
+[roles]
+# Foundry persona ids (Foundry -> Setup -> Personas). EDIT to the personas this project may use.
+implementer = "Foundry-Kilo-Local"
+planner = "Foundry-Kilo-Planner"
+reviewer = "Foundry-Kilo-Review"
+deep_reviewer = "Foundry-Kilo-Deep-Review"
+visual_reviewer = "Foundry-Kilo-Visual-Review"
+
+# The kit's agent names are plain (agent_prefix = ""): the role agents the coding client gets
+[role_rules.reviewer]
+agent = "review"
+[role_rules.deep_reviewer]
+agent = "deep-review"
+[role_rules.visual_reviewer]
+agent = "visual-review"
+[role_rules.planner]
+agent = "planner"
+[role_rules.researcher]
+agent = "research"
+[role_rules.helper]
+agent = "helper"
+
+[foundry]
+url = "http://127.0.0.1:11435"               # EDIT: your Foundry router
+key_env = "FOUNDRY_COORDINATOR_KEY"          # a clients: key with scopes [inference, orchestration]
+require_binding = true
+
+[review]
+required = true
+deep_when = ["risk:high"]
+
+[approval]
+deps_accept_pending = ["visual"]
+
+[[approval.rules]]
+match = "visual"
+kind = "visual"
+stage = "after_close"
+artifacts = ["docs/evidence/{task}/*.png", "docs/evidence/{task}/*.jpg"]
+
+[publish]
+# the coordinator pushes the branch after closeout verification; sessions never push
+mode = "push"
+remote = "origin"
+branch = "main"
+
+[commit]
+prefix = "{task}:"
+require_prefix = true
+
+[limits]
+max_attempts = 3
+max_sessions_per_task = 8
+max_review_calls = 4
+session_timeout_minutes = 240
+
+[closeout]
+mode = "session"
+exempt_paths = ["docs/progress/{task}_*", "docs/progress/STATE.md", "docs/MASTER_ORDER.md"]
+
+[fast_lane]
+# the kit's scripted Studio gate (projects/roblox/studio_gate.py reads game.toml)
+gate_module = "foundry_coordinator.projects.roblox.studio_gate"
+
+[helpers]
+worker_client = "opencode"
+
+[lead_manager]
+kilo_client = "opencode"

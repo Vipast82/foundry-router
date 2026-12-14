@@ -1,0 +1,450 @@
+{
+ "status": "measured",
+ "_note": "Default R15 blocky body used as the fitting template for outfits and visible gear (asset bible §4: accessories must fit a real default R15 template). MEASURED in Studio: Players:CreateHumanoidModelFromDescription(default HumanoidDescription, R15) — the same default blocky R15 a new player gets — then every child part snapped onto its parent's RigAttachment (what the Motor6Ds do in game; the edit-mode rig carries no Motor6Ds). Ground = HumanoidRootPart bottom - HipHeight; feet bottom 0.000, head top 5.458. No rotated joint frames. Kit*ThighAttachment are the kit's own (created at the thigh centre by the game's mount code).",
+ "source": "Studio MCP execute_luau, CreateHumanoidModelFromDescription R15 + RigAttachment snap",
+ "measured": "yes",
+ "hipHeight": 2.192,
+ "parts": {
+  "LeftLowerArm": {
+   "pos": [
+    -1.472,
+    2.991,
+    0
+   ],
+   "size": [
+    1.001,
+    1.118,
+    1.002
+   ]
+  },
+  "RightUpperArm": {
+   "pos": [
+    1.472,
+    3.621,
+    0
+   ],
+   "size": [
+    1.001,
+    1.242,
+    1.002
+   ]
+  },
+  "Head": {
+   "pos": [
+    0,
+    4.867,
+    0
+   ],
+   "size": [
+    1.159,
+    1.182,
+    1.161
+   ]
+  },
+  "UpperTorso": {
+   "pos": [
+    0,
+    3.442,
+    0
+   ],
+   "size": [
+    1.943,
+    1.698,
+    1.004
+   ]
+  },
+  "RightHand": {
+   "pos": [
+    1.472,
+    2.327,
+    0
+   ],
+   "size": [
+    0.984,
+    0.316,
+    1.028
+   ]
+  },
+  "LeftUpperLeg": {
+   "pos": [
+    -0.498,
+    1.721,
+    0
+   ],
+   "size": [
+    0.993,
+    1.363,
+    0.973
+   ]
+  },
+  "RightUpperLeg": {
+   "pos": [
+    0.498,
+    1.721,
+    0
+   ],
+   "size": [
+    0.993,
+    1.363,
+    0.973
+   ]
+  },
+  "LeftUpperArm": {
+   "pos": [
+    -1.472,
+    3.621,
+    0
+   ],
+   "size": [
+    1.001,
+    1.242,
+    1.002
+   ]
+  },
+  "RightLowerArm": {
+   "pos": [
+    1.472,
+    2.991,
+    0
+   ],
+   "size": [
+    1.001,
+    1.118,
+    1.002
+   ]
+  },
+  "LeftHand": {
+   "pos": [
+    -1.472,
+    2.327,
+    0
+   ],
+   "size": [
+    0.984,
+    0.316,
+    1.028
+   ]
+  },
+  "LowerTorso": {
+   "pos": [
+    0,
+    2.393,
+    0
+   ],
+   "size": [
+    1.991,
+    0.401,
+    1.004
+   ]
+  },
+  "LeftFoot": {
+   "pos": [
+    -0.498,
+    0.156,
+    0
+   ],
+   "size": [
+    1.009,
+    0.312,
+    1.001
+   ]
+  },
+  "RightLowerLeg": {
+   "pos": [
+    0.498,
+    0.858,
+    0
+   ],
+   "size": [
+    0.993,
+    1.301,
+    0.973
+   ]
+  },
+  "RightFoot": {
+   "pos": [
+    0.498,
+    0.156,
+    0
+   ],
+   "size": [
+    1.009,
+    0.312,
+    1.001
+   ]
+  },
+  "LeftLowerLeg": {
+   "pos": [
+    -0.498,
+    0.858,
+    0
+   ],
+   "size": [
+    0.993,
+    1.301,
+    0.973
+   ]
+  }
+ },
+ "joints": {
+  "Waist": {
+   "parent": "LowerTorso",
+   "pivot": [
+    0,
+    2.593,
+    0
+   ],
+   "child": "UpperTorso"
+  },
+  "LeftShoulder": {
+   "parent": "UpperTorso",
+   "pivot": [
+    -0.972,
+    4.039,
+    0
+   ],
+   "child": "LeftUpperArm"
+  },
+  "RightAnkle": {
+   "parent": "RightLowerLeg",
+   "pivot": [
+    0.498,
+    0.262,
+    0
+   ],
+   "child": "RightFoot"
+  },
+  "Neck": {
+   "parent": "UpperTorso",
+   "pivot": [
+    0,
+    4.291,
+    0
+   ],
+   "child": "Head"
+  },
+  "RightKnee": {
+   "parent": "RightUpperLeg",
+   "pivot": [
+    0.498,
+    1.272,
+    0
+   ],
+   "child": "RightLowerLeg"
+  },
+  "RightElbow": {
+   "parent": "RightUpperArm",
+   "pivot": [
+    1.472,
+    3.266,
+    0
+   ],
+   "child": "RightLowerArm"
+  },
+  "Root": {
+   "pivot": [
+    0,
+    2.192,
+    0
+   ],
+   "child": "LowerTorso",
+   "parent": null
+  },
+  "LeftAnkle": {
+   "parent": "LeftLowerLeg",
+   "pivot": [
+    -0.498,
+    0.262,
+    0
+   ],
+   "child": "LeftFoot"
+  },
+  "LeftKnee": {
+   "parent": "LeftUpperLeg",
+   "pivot": [
+    -0.498,
+    1.272,
+    0
+   ],
+   "child": "LeftLowerLeg"
+  },
+  "RightHip": {
+   "parent": "LowerTorso",
+   "pivot": [
+    0.498,
+    2.192,
+    0
+   ],
+   "child": "RightUpperLeg"
+  },
+  "RightShoulder": {
+   "parent": "UpperTorso",
+   "pivot": [
+    0.972,
+    4.039,
+    0
+   ],
+   "child": "RightUpperArm"
+  },
+  "LeftWrist": {
+   "parent": "LeftLowerArm",
+   "pivot": [
+    -1.472,
+    2.459,
+    0
+   ],
+   "child": "LeftHand"
+  },
+  "LeftElbow": {
+   "parent": "LeftUpperArm",
+   "pivot": [
+    -1.472,
+    3.266,
+    0
+   ],
+   "child": "LeftLowerArm"
+  },
+  "RightWrist": {
+   "parent": "RightLowerArm",
+   "pivot": [
+    1.472,
+    2.459,
+    0
+   ],
+   "child": "RightHand"
+  },
+  "LeftHip": {
+   "parent": "LowerTorso",
+   "pivot": [
+    -0.498,
+    2.192,
+    0
+   ],
+   "child": "LeftUpperLeg"
+  }
+ },
+ "attachments": {
+  "RightUpperArm": {
+   "RightShoulderAttachment": [
+    0,
+    0.621,
+    0
+   ]
+  },
+  "Head": {
+   "FaceFrontAttachment": [
+    0,
+    0,
+    -0.581
+   ],
+   "HatAttachment": [
+    0,
+    0.59,
+    0
+   ],
+   "HairAttachment": [
+    0,
+    0.59,
+    0
+   ],
+   "FaceCenterAttachment": [
+    0,
+    -0.094,
+    0
+   ]
+  },
+  "RightHand": {
+   "RightGripAttachment": [
+    0,
+    -0.158,
+    0
+   ]
+  },
+  "LeftUpperArm": {
+   "LeftShoulderAttachment": [
+    0,
+    0.621,
+    0
+   ]
+  },
+  "RightUpperLeg": {
+   "KitRightThighAttachment": [
+    0,
+    0,
+    0
+   ]
+  },
+  "LeftHand": {
+   "LeftGripAttachment": [
+    0,
+    -0.158,
+    0
+   ]
+  },
+  "LeftUpperLeg": {
+   "KitLeftThighAttachment": [
+    0,
+    0,
+    0
+   ]
+  },
+  "LowerTorso": {
+   "WaistBackAttachment": [
+    0,
+    -0.2,
+    0.502
+   ],
+   "WaistCenterAttachment": [
+    0,
+    -0.2,
+    0
+   ],
+   "WaistFrontAttachment": [
+    0,
+    -0.2,
+    -0.502
+   ]
+  },
+  "LeftFoot": {
+   "LeftFootAttachment": [
+    0.018,
+    -0.16,
+    -0.05
+   ]
+  },
+  "RightFoot": {
+   "RightFootAttachment": [
+    -0.018,
+    -0.16,
+    -0.05
+   ]
+  },
+  "UpperTorso": {
+   "RightCollarAttachment": [
+    0.972,
+    0.849,
+    0
+   ],
+   "BodyBackAttachment": [
+    0,
+    -0.212,
+    0.502
+   ],
+   "BodyFrontAttachment": [
+    0,
+    -0.212,
+    -0.502
+   ],
+   "LeftCollarAttachment": [
+    -0.972,
+    0.849,
+    0
+   ],
+   "NeckAttachment": [
+    0,
+    0.849,
+    0
+   ]
+  }
+ }
+}

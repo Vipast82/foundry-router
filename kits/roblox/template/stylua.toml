@@ -1,0 +1,7 @@
+# StyLua config for {{GAME_NAME}}: 4-space indent, 120 columns, LF.
+indent_type = "Spaces"
+indent_width = 4
+column_width = 120
+line_endings = "Unix"
+quote_style = "ForceDouble"
+call_parentheses = "Always"

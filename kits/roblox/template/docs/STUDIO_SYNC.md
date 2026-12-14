@@ -1,0 +1,57 @@
+# Studio sync: how code gets from the repo into Studio
+
+The game's code lives in git, in `src/`. Studio runs a copy of it. "Studio sync" is how the copy gets there. There are three modes. This game uses **{{STUDIO_SYNC}}** (`game.toml` `[game] studio_sync`).
+
+Every mode keeps `default.project.json`, the project map. It says which file becomes which script in Studio (for example `src/server` becomes `ServerScriptService.Server`). Foundry's push, the Lune tests, `GateRunner` and the gate all read it, so it stays in the repo even when Rojo is not used.
+
+| Mode | Who copies the code | Needs on the owner's machine |
+|---|---|---|
+| `rojo` | Rojo, all the time | the Rojo CLI (from `rokit.toml`) and the Rojo Studio plugin |
+| `mcp_push` | Foundry, when a sprint needs Studio | the robloxstudio-mcp Studio plugin; HTTP Requests on in the TEST place |
+| `manual` | a person, by hand | nothing extra |
+
+Agents never type code into Studio in any mode. Code is written in `src/` files and committed; tests run against what is committed.
+
+## rojo
+
+- A `rojo serve` runs in the background on the port in `game.toml` `[ports] rojo` ({{ROJO_PORT}}). The Rojo plugin in Studio connects to it and copies every change to a file into the place within a second or two.
+- There is one serve per machine for this game, run from the main checkout. Never serve a track worktree.
+- Rojo does not reload `default.project.json` by itself. When that file changes, the serve is restarted (`docs/COORDINATOR_GUIDE.md`).
+- If the plugin loses the connection, the session reports it and Foundry reopens the TEST place so the plugin reconnects. **Plugins → Rojo → Connect** is only needed when that does not work.
+- Rojo writes the file's text into the script. If someone changed that script in Studio, Rojo replaces the change. So in this mode, edit the file, not the script in Studio. If you did change a script in Studio, copy the change into the file and commit it before the next sync.
+
+## mcp_push
+
+- There is no Rojo. When a sprint needs Studio (a gate, a check), Foundry sends the committed scripts into the open TEST place through the robloxstudio-mcp plugin. The plugin fetches them from a small local bridge on `127.0.0.1`, port `game.toml` `[ports] push_bridge` ({{PUSH_BRIDGE_PORT}}).
+- **HTTP Requests must be on in the TEST place.** In Studio, with the TEST place open: **File > Game Settings > Security > Allow HTTP Requests** → on → **Save**. Turn it on in the TEST place only. Without it the push cannot fetch anything and the doctor check fails.
+- Foundry tags each script it pushes (`FoundrySync`), so it knows which scripts it owns.
+- What is pushed: Luau scripts (`.lua`, `.luau`) at the places the project map names. Models (`.rbxm`, `.rbxmx`) and data files (`.json`, `.csv`, `.toml`) are not pushed. Keep models in the place: scripts live in git, models live in the place. A sprint that changes models says so in its plan.
+- The first time, run a dry run and the doctor before a real gate: the dry run lists what would change and writes nothing.
+
+## manual
+
+- Nobody copies code automatically. After a commit, a person copies the changed scripts into Studio by hand, using the project map to find where each one goes.
+- Foundry still runs the Lune tests and the checks. A Studio check that reads a script compares it with the committed file (an FNV-1a hash), so a script that was not copied, or was copied wrong, fails the check instead of passing on old code.
+- This mode is for small games, or for a first look at a game before choosing `rojo` or `mcp_push`.
+
+## Changes made in Studio by hand
+
+People sometimes change a script directly in Studio. **Foundry never silently overwrites a Studio edit. It keeps it and asks.**
+
+- Before each push, Foundry checks every script it tagged. If the script in Studio differs from both what Foundry last pushed and what is committed, someone changed it by hand.
+- Foundry leaves that script alone. It saves the hand edit to a `studio-edits/<date>` branch and puts an item in the Inbox with three choices:
+  - **accept**: merge the branch, then push;
+  - **merge**: a short task combines the hand edit with the newer committed changes;
+  - **discard**: push the committed version over it, after a confirm that names the scripts.
+- Until the owner answers, sprints that touch those scripts wait. Other sprints go on.
+- In `rojo` mode, Rojo itself replaces Studio edits (see above), so the safe habit there is to edit files only.
+
+## Release builds
+
+- With the Rojo CLI installed: `rojo build release.project.json` makes the release place file, and `tools/release/check_build.luau` checks it (`docs/PIPELINE_RUNBOOK.md` §2).
+- Without Rojo: the release build comes from a place saved in Studio (**File > Save to File**). `python tools/assets/roblox_cloud.py publish-test --release --file <that file>` runs the same `tools/release/check_build.luau` check on it and publishes it to TEST only if it passes.
+- LIVE is never published by a session in any mode (`docs/runbooks/UPDATE.md`).
+
+## Changing the mode
+
+Change `studio_sync` in `game.toml` and in the project's settings in Foundry together. Going to `rojo` needs the Rojo line in `rokit.toml` (a game seeded with the Rojo fallback has it already) and the Rojo plugin in Studio. Going from `rojo` to `mcp_push` needs HTTP Requests on in the TEST place.

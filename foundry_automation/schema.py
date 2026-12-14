@@ -876,6 +876,7 @@ class Table:
 GROUPS = [
     {"id": "identity", "label": "Project", "order": 10},
     {"id": "workspace", "label": "Workspace & scope", "order": 20},
+    {"id": "git_hosting", "label": "Git hosting", "order": 25},
     {"id": "client", "label": "Coding client (Kilo / OpenCode)", "order": 30},
     {"id": "roles", "label": "Roles & personas", "order": 40},
     {"id": "review", "label": "Review & approval", "order": 50},
@@ -1536,12 +1537,54 @@ FIELDS: list[Field] = [
     F("workspace.remote", "str", "origin", "Git remote.", "workspace", "coordinator.git",
       "restart"),
     # a new workstation's installer clones the game from these (LINUX_WORKSTATION_PLAN W3)
+    # v0.181.305 (Roblox game factory plan 12.2): the Git hosting card. Game repos are plain
+    # git: GitHub, a LAN Forgejo / Gitea, or any git server; nothing here calls a host's API.
+    F("workspace.git_hosting", "enum", "github", "Where the game repo lives: github, lan (a git "
+      "server on the LAN, e.g. Forgejo) or both (one primary plus a mirror the git server "
+      "keeps; the coordinator only ever pushes to the primary).", "git_hosting",
+      "coordinator.profile", enum=["github", "lan", "both"], since="0.181.305"),
+    F("workspace.git_primary", "enum", "github", "In both mode: the primary remote (github or "
+      "lan), the one the coordinator pushes to and the closeout waits for. clone_url and "
+      "push_url are the primary's.", "git_hosting", "coordinator.profile",
+      enum=["github", "lan"], since="0.181.305"),
+    F("workspace.git_provider", "enum", "github", "The primary's software: github, forgejo "
+      "(Forgejo or Gitea) or plain (any other git server). It changes help texts only; pushes "
+      "are plain git on every host.", "git_hosting", "coordinator.profile",
+      enum=["github", "forgejo", "plain"], since="0.181.305"),
     F("workspace.clone_url", "str", "", "Where a new workstation clones the game from (e.g. "
-      "git@github.com:you/game.git or an https URL). Used once, by install/workstation.sh.",
-      "workspace", "coordinator.profile"),
+      "git@github.com:you/game.git, ssh://git@forgejo.lan:2222/you/game.git or an https URL). "
+      "Used once, by the workstation installer.", "git_hosting", "coordinator.profile"),
+    F("workspace.push_url", "str", "", "Where pushes go when that is not clone_url (the "
+      "installer sets it as the remote's push URL after the clone). Empty = clone_url.",
+      "git_hosting", "coordinator.profile", since="0.181.305"),
     F("workspace.repo_key_secret", "str", "", "A secret in this game's group on Access → "
       "Secrets that lets a new workstation clone the game: an ssh private key (deploy key) or an "
-      "https token. Empty = the clone needs no key.", "workspace", "coordinator.profile"),
+      "https token. Empty = the clone needs no key.", "git_hosting", "coordinator.profile"),
+    F("workspace.ssh_host_key", "list", [], "The git server's ssh host keys, pinned (one line "
+      "per key, as ssh-keyscan prints them: `host type key`; a bare `type key` line is for "
+      "clone_url's host and push_url's host). Set = the installer trusts only these keys for "
+      "the clone and later pushes; a different key stops them. Empty = trust on first use, as "
+      "before.", "git_hosting", "coordinator.profile", item_type="str", since="0.181.305"),
+    F("workspace.web_url", "str", "", "The repo's web page (e.g. https://github.com/you/game), "
+      "for commit and branch links. A record for now: no page links to it yet.",
+      "git_hosting", "coordinator.profile", since="0.181.305"),
+    F("workspace.push_chunk_mb", "int", -1, "A closeout push bigger than this (MB on disk) "
+      "goes in chunks. -1 = [automation] push_chunk_mb (1500, sized for GitHub's 2 GB per-push "
+      "limit); 0 = never chunk (a LAN server with no limit).", "git_hosting",
+      "coordinator.engine", min=-1, since="0.181.305"),
+    F("workspace.mirror_url", "str", "", "In both mode: the mirror's repo URL. A record until "
+      "the LAN git server phase: then Foundry sets up the mirror on the git server (a push "
+      "mirror to GitHub, or a pull mirror of GitHub). The coordinator never pushes to it.",
+      "git_hosting", "coordinator.profile", since="0.181.305"),
+    F("workspace.mirror_key_secret", "str", "", "In both mode: the secret (in this game's "
+      "group) the git server uses to reach the mirror. A record until the LAN git server "
+      "phase.", "git_hosting", "coordinator.profile", since="0.181.305"),
+    F("workspace.mirror_ssh_host_key", "list", [], "In both mode: the mirror server's pinned ssh "
+      "host keys (one line per key). A record until the LAN git server phase.", "git_hosting",
+      "coordinator.profile", item_type="str", since="0.181.305"),
+    F("workspace.mirror_web_url", "str", "", "In both mode: the mirror's web page. A record "
+      "until the LAN git server phase.", "git_hosting", "coordinator.profile",
+      since="0.181.305"),
     F("workspace.single_workstation", "bool", True, "Only one workstation runs this project's "
       "sprints: the router keeps the active one (Access → Machines → Make active); another "
       "coordinator stays on standby. Fails open when the router can't answer.", "workspace",

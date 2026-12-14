@@ -591,10 +591,12 @@ class SetupService:
         job.step("foundry:game", label, "running", f"cloning {clone}")
         repo = enr.get("repo") or {}
         env, pre = {}, []
-        if repo.get("kind") == "ssh" and repo.get("path"):
-            env["GIT_SSH_COMMAND"] = (f'ssh -i "{repo["path"]}" -o IdentitiesOnly=yes '
-                                      "-o StrictHostKeyChecking=accept-new")
-        elif repo.get("kind") == "https":
+        if "clone_ssh" not in repo:            # an older summary: the commands from the repo
+            from .workstation import git_commands
+            repo = {**repo, **git_commands(repo, "", g.get("push_url") or "")}
+        if repo.get("clone_ssh"):
+            env["GIT_SSH_COMMAND"] = repo["clone_ssh"]
+        if repo.get("kind") == "https":
             pre = ["-c", "credential.helper=store"]
         res = r.run([git, *pre, "clone", "-q", "--branch", g.get("branch") or "main",
                      "--", clone, game], env=env, timeout=3600)
@@ -603,11 +605,13 @@ class SetupService:
                      f"cloning {clone} failed: {_tail(res.out)} (a private repo needs "
                      "workspace.repo_key_secret on the router)")
             return False
-        if repo.get("kind") == "ssh" and repo.get("path"):
-            r.run([git, "-C", game, "config", "core.sshCommand",
-                   f'ssh -i "{repo["path"]}" -o IdentitiesOnly=yes'], timeout=60)
-        elif repo.get("kind") == "https":
+        if repo.get("core_ssh"):
+            r.run([git, "-C", game, "config", "core.sshCommand", repo["core_ssh"]], timeout=60)
+        if repo.get("kind") == "https":
             r.run([git, "-C", game, "config", "credential.helper", "store"], timeout=60)
+        if repo.get("push_url"):
+            r.run([git, "-C", game, "config", "remote.origin.pushurl", repo["push_url"]],
+                  timeout=60)
         job.step("foundry:game", label, "ok", f"cloned into {game}")
         return True
 

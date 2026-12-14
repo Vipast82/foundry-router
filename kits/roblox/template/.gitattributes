@@ -1,0 +1,29 @@
+# LF in the index AND in the working tree, so the blob and the checkout agree and
+# stylua never rewrites a whole file on a one-line edit.
+* text=auto eol=lf
+
+# Binary payloads: never let the text/EOL driver touch them. One pattern per line.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.gif binary
+*.tif binary
+*.psd binary
+*.fbx binary
+*.glb binary
+*.gltf binary
+*.blend binary
+*.blend1 binary
+*.rbxm binary
+*.rbxl binary
+*.rbxlx binary
+*.ogg binary
+*.wav binary
+*.mp3 binary
+*.mp4 binary
+
+# The commit hook scripts must stay LF (Git for Windows runs them with sh).
+# Kept AFTER the `*` rule so their explicit `text` wins for them.
+tools/hooks/pre-commit text eol=lf
+tools/hooks/commit-msg text eol=lf

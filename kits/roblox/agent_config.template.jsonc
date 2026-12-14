@@ -1,0 +1,86 @@
+// Agent client config for a kit game (Kilo kilo.jsonc / OpenCode opencode.jsonc).
+// Foundry renders this file into the game repo per machine; the rendered file is gitignored.
+// Only this file may use {{ROUTER_URL}} and {{AGENT_PREFIX}}. No LAN IPs or user paths here:
+// the router URL is filled in at render time, and Windows paths come from {env:...}.
+{
+  "$schema": "https://app.kilo.ai/config.json",
+  "model": "router/Foundry-Kilo-Local",
+  "small_model": "router/Foundry-Kilo-Local",
+  "default_agent": "{{AGENT_PREFIX}}builder",
+  "enabled_providers": ["router"],
+  "subagent_depth": 1,
+  "instructions": [
+    "docs/rules/SESSION_CORE.md",
+    ".kilo/rules/game-adapter.md",
+    ".kilo/rules/roblox-development-skills.md"
+  ],
+  "provider": {
+    "router": {
+      "name": "Foundry Router",
+      "npm": "@ai-sdk/openai-compatible",
+      "options": { "baseURL": "{{ROUTER_URL}}", "timeout": 600000 },
+      "whitelist": ["Foundry-Kilo-Local", "Foundry-Kilo-Sonnet", "Foundry-Kilo-Review", "Foundry-Kilo-Research"]
+    }
+  },
+  "permission": {
+    "*": "allow",
+    "read": { "*": "allow", ".env": "deny", ".env.*": "deny" },
+    "doom_loop": "ask",
+    // Scripts change through files on disk (Rojo or the push bridge), never through Studio MCP writes.
+    "*multi_edit": "deny",
+    "*set_script_source": "deny",
+    "*edit_script_lines": "deny",
+    "*insert_script_lines": "deny",
+    "*delete_script_lines": "deny",
+    "*find_and_replace_in_scripts": "deny",
+    "*upload_image": "deny",
+    "*insert_asset": "deny",
+    "*manage_monetization": "deny",
+    "skill": {
+      "*": "deny",
+      "roblox-*": "allow"
+    }
+  },
+  "mcp": {
+    // The official Roblox Studio MCP (installed by Studio).
+    "Roblox_Studio": {
+      "type": "local",
+      "command": ["cmd.exe", "/d", "/c", "{env:LOCALAPPDATA}\\Roblox\\mcp.bat"],
+      "enabled": true,
+      "timeout": 60000
+    },
+    // Community Studio MCP, pinned.
+    "robloxstudio-mcp": {
+      "type": "local",
+      "command": ["cmd.exe", "/d", "/c", "npx", "-y", "@chrrxs/robloxstudio-mcp@3.6.0"],
+      "enabled": true,
+      "timeout": 60000
+    }
+  },
+  "agent": {
+    "{{AGENT_PREFIX}}builder": {
+      "description": "Builds the current sprint: code, tests, gate.",
+      "mode": "primary",
+      "model": "router/Foundry-Kilo-Local"
+    },
+    "{{AGENT_PREFIX}}planner": {
+      "description": "Writes and updates sprint plans. Does not change game code.",
+      "mode": "primary",
+      "model": "router/Foundry-Kilo-Sonnet",
+      "permission": { "edit": { "*": "deny", "docs/progress/*": "allow" } }
+    },
+    "{{AGENT_PREFIX}}review": {
+      "description": "Read-only review of a sprint's diff and evidence.",
+      "mode": "subagent",
+      "model": "router/Foundry-Kilo-Review",
+      "permission": { "edit": "deny", "bash": "deny" }
+    },
+    "{{AGENT_PREFIX}}research": {
+      "description": "Bounded read-only research with file:line answers.",
+      "mode": "subagent",
+      "model": "router/Foundry-Kilo-Research",
+      "steps": 8,
+      "permission": { "edit": "deny", "bash": "deny", "task": "deny" }
+    }
+  }
+}

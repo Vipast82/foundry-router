@@ -1143,8 +1143,12 @@ def main(argv=None, clients=None, foundry=None) -> int:
     x.add_argument("project"); x.add_argument("--by", default="operator")
     x = pqs.add_parser("status", help="safe point, what waits and why, the last batch")
     x.add_argument("project", nargs="?", default="")
+    from . import newgame                  # v0.181.305: seed a new Roblox game (no state)
+    newgame.add_parser(sub)
     _add_force(ap)
     a = ap.parse_args(argv)
+    if a.cmd == "new-game":                # needs no coordinator: never opens the state store
+        return newgame.main(a)
     why = version_guard(a)
     if why:
         print(f"error: {why}", file=sys.stderr)

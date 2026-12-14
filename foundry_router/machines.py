@@ -887,8 +887,17 @@ def _ws_repo_key(svc, project: str, addr: str, who: str) -> tuple[Optional[str],
 
 def _ws_game(svc, project: str) -> dict:
     ws = _ws_settings(svc, project)
-    return {"id": project, "clone_url": str(ws.get("clone_url") or ""),
-            "branch": str(ws.get("branch") or "main"), "remote": str(ws.get("remote") or "origin")}
+    out = {"id": project, "clone_url": str(ws.get("clone_url") or ""),
+           "branch": str(ws.get("branch") or "main"), "remote": str(ws.get("remote") or "origin")}
+    # v0.181.305: the Git hosting card (a public host key and URL, never a secret), only when
+    # set, so a project without them gets the answer it always got
+    pin = ws.get("ssh_host_key")
+    pin = "\n".join(str(x) for x in pin) if isinstance(pin, list) else str(pin or "")
+    if str(ws.get("push_url") or "").strip():
+        out["push_url"] = str(ws["push_url"]).strip()
+    if pin.strip():
+        out["ssh_host_key"] = pin
+    return out
 
 
 def _coding_clients(svc, project: str) -> tuple[str, list]:
