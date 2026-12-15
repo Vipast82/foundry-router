@@ -306,7 +306,8 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
            include_reasoning: bool = True, tools: str = "used", tags: Optional[list] = None,
            tiers: Optional[list] = None, tokenizer_path: Optional[str] = None,
            known_secrets=(), out_root: Optional[str] = None, log=print,
-           out_dir: Optional[str] = None, nested: str = "object") -> dict:
+           out_dir: Optional[str] = None, nested: str = "object",
+           leave_out_clients=()) -> dict:
     """Write the keep-everything dataset for `projects`. `tags` / `tiers` narrow
     it only when given (the default is everything).
 
@@ -315,7 +316,11 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
     line's `tools` and `meta` as JSON strings, so every line has the same columns of
     the same types: the Hugging Face datasets loader (what Unsloth Studio reads JSONL
     with) infers one schema from the lines, and tool parameter schemas and the
-    per-model `meta.models` counts differ from line to line."""
+    per-model `meta.models` counts differ from line to line.
+
+    `leave_out_clients` (v0.181.326, D15): calls made with these keys are left out (the
+    router's dataset leaves out users not ticked "include in training exports"); they stay
+    in the store, tagged."""
     from pathlib import Path as _P
 
     from .export import load_tokenizer
@@ -341,6 +346,14 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
                 if e.get("request_id"):
                     outcome_labels[e["request_id"]].append(e["facts"].get("label"))
             for sid, calls in _calls(store, pid):
+                if leave_out_clients:
+                    kept = [c for c in calls
+                            if str(c["facts"].get("client_id") or "") not in leave_out_clients]
+                    if len(kept) < len(calls):
+                        stats["skipped"]["left_out_user"] += len(calls) - len(kept)
+                    if not kept:
+                        continue
+                    calls = kept
                 stats["sessions"] += 1
                 for last, inside in conversations(store, calls):
                     ex = build_example(store, last, inside, outcome_labels)

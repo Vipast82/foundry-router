@@ -214,6 +214,9 @@ def _set_owner(svc, kind: str, name: str, owner: str, actor: str = "") -> dict:
         if name not in known:
             raise OwnerError(f"no project {name!r}", "not_found", 404)
         was = project_owner(svc, name)
+        from . import training_prep           # v0.181.326 (D15): a user's rows stay theirs
+        training_prep.remember(svc, "project", name, (_explicit_projects(svc).get(name) or ""))
+        training_prep.remember(svc, "project", name, owner)
         if owner:
             svc.db.execute("INSERT OR REPLACE INTO project_owners (project, owner, set_ts, "
                            "set_by) VALUES (?,?,?,?)", (name, owner, time.time(), actor[:80]))
@@ -243,6 +246,8 @@ def _set_owner(svc, kind: str, name: str, owner: str, actor: str = "") -> dict:
 
         old = str(getattr(cur, "owner", "") or "")
         moved = bool(old) and old != owner and nonadmin_user(svc, old)
+        from . import training_prep           # v0.181.326 (D15)
+        training_prep.remember(svc, "client", name, old)
 
         def mutate(raw):
             for c in raw.get("clients") or []:
@@ -336,6 +341,8 @@ def forget(svc, user: str) -> list:
         svc.config_store.save(mutate_rows)
         gone += [f"agent assignment ({a.group})" for a in rows]
     shares = _drop_shares(svc, lambda a: a.get("by") == user)
+    from . import training_prep               # v0.181.326 (D15): left out for good
+    training_prep.forget_user(svc, user)
     gone += [f"agent share ({r.get('project')}, {r.get('group')})" for r in shares]
     try:
         ms = [m["name"] for m in svc.machines.list() if m.get("owner") == user]
@@ -420,6 +427,12 @@ def clear_cache() -> None:
         from .agent_guard import _CACHE as AGC
         AGC["closed"] = {}
         AGC["rules"] = (None, [])
+    except Exception:                                            # noqa: BLE001
+        pass
+    try:
+        from .my_usage import _MINE, _MINE_LOCK          # v0.181.326: never the old owner's
+        with _MINE_LOCK:
+            _MINE.clear()
     except Exception:                                            # noqa: BLE001
         pass
 

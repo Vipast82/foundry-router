@@ -507,7 +507,7 @@ async def denials(request: Request, session: str = "", run: str = "", since: flo
 @router.get("/v1/foundry/capture/records")
 async def capture_records(request: Request, after_id: int = 0, limit: int = 200,
                           project: str = "", backend: str = "", persona: str = "",
-                          purpose: str = ""):
+                          purpose: str = "", include_users: int = 0):
     """Captured inference records (already redacted), oldest first, after
     `after_id`: the training pipeline's incremental, idempotent source. Each
     row carries `quality` (request outcome, feedback, perf, coordinator labels)
@@ -522,6 +522,7 @@ async def capture_records(request: Request, after_id: int = 0, limit: int = 200,
     cap = svc.capture
     if not cap.cfg.enabled and cap._store is None:
         return {"records": [], "enabled": False, "next_after_id": after_id}
+    filtered = not PL.owner_limited(svc) and not include_users
     # v0.181.159: read AND turned into JSON on a worker thread. Reading unpacks
     # every record's messages (measured live: the event loop stood still for 5.2 s
     # and 10.1 s), and writing a page of whole conversations as JSON held it for
@@ -531,14 +532,44 @@ async def capture_records(request: Request, after_id: int = 0, limit: int = 200,
 
     from fastapi.responses import Response
 
-    def build() -> bytes:
+    def build():
+        users_row = None
+        if filtered:
+            # v0.181.326 (D15): the training pipeline's source leaves out users not ticked
+            # "include in training exports" (include_users=1 to read them too)
+            from .. import training_prep
+            try:
+                users_row = training_prep.left_out_rows(svc)
+            except Exception:                                     # noqa: BLE001
+                return None
         rows = cap.records(after_id, limit, project, backend=backend, persona=persona,
                            purpose=purpose, db=svc.db)
+        nxt = rows[-1]["id"] if rows else after_id      # the cursor moves past left-out rows
+        bnd = rows[0]["boundary"] if rows else None
+        if users_row is not None:
+            kept = [r for r in rows if not users_row(r)]
+            pages = 1
+            # a page that was all (or mostly) left out reads on, so a reader that stops at
+            # an empty page never stops there for good (at most 20 pages per request)
+            while rows and len(kept) < limit and pages < 20:
+                rows = cap.records(nxt, limit, project, backend=backend, persona=persona,
+                                   purpose=purpose, db=svc.db)
+                if not rows:
+                    break
+                pages += 1
+                nxt = rows[-1]["id"]
+                kept += [r for r in rows if not users_row(r)]
+            rows = kept[:limit]
+            if len(kept) > limit:
+                nxt = rows[-1]["id"]
         return _json.dumps({"records": rows, "enabled": bool(cap.cfg.enabled),
-                            "next_after_id": rows[-1]["id"] if rows else after_id,
-                            "boundary": rows[0]["boundary"] if rows else None},
+                            "next_after_id": nxt, "boundary": bnd},
                            ensure_ascii=False, default=str).encode("utf-8")
-    return Response(content=await asyncio.to_thread(build), media_type="application/json")
+    body = await asyncio.to_thread(build)
+    if body is None:
+        return JSONResponse({"error": "the users could not be read, so no records are served "
+                                      "(they would hold users' rows)"}, status_code=503)
+    return Response(content=body, media_type="application/json")
 
 
 @router.get("/v1/foundry/training/events/cursor")

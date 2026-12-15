@@ -191,6 +191,8 @@ class Services:
         self.health = HealthMonitor(self)
         from .configops import ConfigHistory
         self.config_history = ConfigHistory(self)
+        from . import training_prep                   # v0.181.326 (D15): users' keys noted
+        training_prep.install(self)
         from .orchestration import WorkRegistry, set_registry
         self.work = WorkRegistry(db)
         set_registry(self.work)
@@ -960,6 +962,8 @@ def create_app(config_path: Optional[Path] = None,
     app.include_router(my_machines_router)
     from .my_slots import router as my_slots_router                   # v0.181.325
     app.include_router(my_slots_router)
+    from .my_usage import router as my_usage_router                   # v0.181.326
+    app.include_router(my_usage_router)
     from .new_game import router as new_game_router                   # v0.181.321
     app.include_router(new_game_router)
     from .fleet import router as fleet_router

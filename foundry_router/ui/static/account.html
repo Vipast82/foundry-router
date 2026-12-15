@@ -121,6 +121,14 @@
       <div class="msg" id="m-agents" role="status"></div>
     </form>
   </section>
+  <section aria-labelledby="h-usage">
+    <h2 id="h-usage">My usage</h2>
+    <p class="hint">Your own projects and keys only. The shared subscriptions show as one status: ok, or tight when they are near their limits (work may wait or go to local models). Nobody's account details or other users' numbers are shown here.</p>
+    <p>Shared subscriptions: <strong id="u-shared">…</strong></p>
+    <table><thead><tr><th>Period</th><th>Calls</th><th>Tokens in / out</th><th>Metered cost</th><th>By kind</th></tr></thead><tbody id="usage"></tbody></table>
+    <table><thead><tr><th>Agent group</th><th>In use now</th><th>Given to you</th></tr></thead><tbody id="u-agents"></tbody></table>
+    <div class="msg" id="m-usage" role="status"></div>
+  </section>
 </main>
 <script>
 "use strict";
@@ -166,7 +174,19 @@ function render() {
   if (!$("#k-scopes").children.length)
     $("#k-scopes").innerHTML = ME.key_scopes.map(s => `<label><input type="checkbox" value="${esc(s)}" ${s === "inference" ? "checked" : ""}> ${esc(SCOPE_TEXT[s] || s)}</label>`).join("");
 }
-async function load() { ME = await call("/auth/me"); render(); await loadMachines(); await loadSlots(); }
+async function load() { ME = await call("/auth/me"); render(); await loadMachines(); await loadSlots(); await loadUsage(); }
+const SHARED_TEXT = {ok: "ok", tight: "tight (near their limits)", unknown: "unknown (not read yet)"};
+async function loadUsage() {
+  let u;
+  try { u = await call("/auth/me/usage"); } catch (err) { say("#m-usage", err.message, true); return; }
+  $("#u-shared").textContent = SHARED_TEXT[u.shared] || u.shared;
+  const row = (label, f) => f ? `<tr><td>${label}</td><td>${esc(f.calls)}</td><td>${esc(f.input_tokens)} / ${esc(f.output_tokens)}</td>
+    <td>$${esc(Number(f.cost_usd || 0).toFixed(2))}</td><td>${Object.entries(f.by_family || {}).map(([k, v]) => `${esc(k)}: ${esc(v.calls)}`).join(", ") || "none"}</td></tr>` : "";
+  $("#usage").innerHTML = row("Last 24 hours", u.day) + row("Last 7 days", u.week) ||
+    `<tr><td colspan="5" class="hint">No project or key of yours yet.</td></tr>`;
+  $("#u-agents").innerHTML = u.agents.map(a => `<tr><td>${esc(a.group)}</td><td>${esc(a.in_use)}</td><td>${a.given == null ? "none" : esc(a.given)}</td></tr>`).join("") ||
+    `<tr><td colspan="3" class="hint">No agents given to you yet.</td></tr>`;
+}
 let MS = null;
 const SLOT_STATE = {assigned: "assigned", free: "free", releasing: "moving", refused: "move refused", failed: "move failed"};
 async function loadSlots() {

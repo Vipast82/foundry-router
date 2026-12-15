@@ -113,9 +113,13 @@ def test_when_it_is_due_and_what_the_page_gets(tmp_path):
     assert s["run"]["state"] == "stopped" and "continues" in s["run"]["error"] and training_prep.due(svc) is True
 
 
-def test_the_router_starts_a_separate_process(tmp_path):
+def test_the_router_starts_a_separate_process(tmp_path, monkeypatch):
     st = _capture(tmp_path)
     svc = _svc(tmp_path, st)
+    # v0.181.326: this stand-in has no users table (a real router with none leaves nothing out;
+    # one that cannot read it refuses the build, test_training_usage_v326)
+    monkeypatch.setattr(training_prep, "leave_out",
+                        lambda svc: {"users": [], "projects": [], "clients": []})
     training_prep.start(svc)
     p = training_prep._proc["p"]
     assert p is not None and "foundry_router.training_prep_worker" in p.args

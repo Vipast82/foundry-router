@@ -23,6 +23,7 @@ import sqlite3
 import sys
 import time
 from pathlib import Path
+from typing import Optional
 
 PAGE = 200
 
@@ -102,7 +103,7 @@ def outcome_rows(db_path: str, after_id: int):
 
 
 def write_version(store, base: Path, name: str, max_tokens: int, nested: str = "json",
-                  today: str = "") -> dict:
+                  today: str = "", leave_out: Optional[dict] = None) -> dict:
     """v0.181.297: the dataset as a dated version, base/<yyyy-mm-dd>[.N]/, written
     under a temporary name and renamed when complete; an existing version is never
     written into. A build whose data files are the same as the newest version's is
@@ -116,8 +117,16 @@ def write_version(store, base: Path, name: str, max_tokens: int, nested: str = "
     tmp = base / f".{day}.tmp-{os.getpid()}-{int(time.time())}"
     if tmp.exists():
         shutil.rmtree(tmp)
-    m = sessions.export(store, store.projects(), name=name, max_tokens=max_tokens,
-                        out_dir=str(tmp), nested=nested, log=lambda s: None)
+    lo = leave_out or {}
+    gone = set(lo.get("projects") or [])
+    m = sessions.export(store, [p for p in store.projects() if p not in gone], name=name,
+                        max_tokens=max_tokens, out_dir=str(tmp), nested=nested,
+                        log=lambda s: None, leave_out_clients=frozenset(lo.get("clients") or []))
+    if gone or lo.get("clients"):
+        # v0.181.326 (D15): how much was left out, never whose
+        m["left_out"] = {"projects": len(gone & set(store.projects())),
+                         "keys": len(lo.get("clients") or []),
+                         "calls": int((m.get("skipped") or {}).get("left_out_user", 0))}
     prev = training_prep.versions(base)
     if prev:
         try:
@@ -157,6 +166,8 @@ def main(argv=None) -> int:
     ap.add_argument("--pause", type=float, default=0.02)
     ap.add_argument("--nested", choices=("json", "object"), default="json",
                     help="tools and meta as JSON strings (json, default) or as objects")
+    ap.add_argument("--leave-out", default="",
+                    help="JSON file {projects, clients} the dataset leaves out (D15)")
     a = ap.parse_args(argv)
     try:
         os.nice(10)
@@ -182,6 +193,16 @@ def main(argv=None) -> int:
 
     save(True)
     try:
+        leave_out = None
+        if a.leave_out:
+            # v0.181.326 (D15): read first; a list that cannot be read stops the run before
+            # anything is read or written
+            try:
+                leave_out = json.loads(Path(a.leave_out).read_text(encoding="utf-8"))
+            except (OSError, ValueError) as e:
+                raise ValueError(f"the leave-out list cannot be read: {e}") from None
+            if not isinstance(leave_out, dict):
+                raise ValueError("the leave-out list cannot be read: not an object")
         from foundry_training import sessions
         from foundry_training.adapters import foundry
         from foundry_training.ingest import Ingestor
@@ -223,11 +244,14 @@ def main(argv=None) -> int:
             return 0
         st["phase"] = "writing the dataset"
         save(True)
-        m = write_version(store, Path(a.out) / a.name, a.name, a.max_tokens, a.nested)
+        m = write_version(store, Path(a.out) / a.name, a.name, a.max_tokens, a.nested,
+                          leave_out=leave_out)
         st.update(state="done", phase="", finished=time.time(),
                   dataset={k: m.get(k) for k in ("path", "sessions", "conversations", "examples",
                                                  "tokens", "tiers", "skipped", "files", "version",
                                                  "unchanged")})
+        if m.get("left_out"):
+            st["dataset"]["left_out"] = m["left_out"]
         save(True)
         return 0
     except BaseException as e:                                    # noqa: BLE001

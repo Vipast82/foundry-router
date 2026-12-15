@@ -177,12 +177,141 @@ def _start(svc) -> dict:
            "--unbound", str(getattr(cfg, "prep_unbound_project", "chat") or "chat"),
            "--name", NAME, "--max-tokens", str(int(getattr(cfg, "prep_max_tokens", 32768) or 32768))]
     cmd += ["--nested", "json"]              # v0.181.297: tools / meta as JSON strings
+    try:
+        lo = leave_out(svc)                  # v0.181.326 (D15)
+    except Exception:                                            # noqa: BLE001
+        import logging
+        logging.getLogger(__name__).exception("training dataset: the leave-out list failed")
+        training_lock.release("prep")
+        why = ("the users or owners could not be read, so the dataset is not built (it would "
+               "hold users' rows)")
+        try:
+            # the last run's finish and dataset stay: the next tick tries again
+            try:
+                prev = json.loads(d["status"].read_text(encoding="utf-8"))
+                prev = prev if isinstance(prev, dict) else {}
+            except (OSError, ValueError):
+                prev = {}
+            d["status"].write_text(json.dumps({**{k: prev[k] for k in ("finished", "dataset")
+                                                  if k in prev},
+                                               "state": "error", "phase": "", "error": why}),
+                                   encoding="utf-8")
+        except OSError:
+            pass
+        return {**status(svc), "refused": why}
+    lo_file = d["root"] / "prep-leave-out.json"
+    if lo["projects"] or lo["clients"]:
+        lo_file.write_text(json.dumps({"projects": lo["projects"], "clients": lo["clients"]}),
+                           encoding="utf-8")
+        cmd += ["--leave-out", str(lo_file)]
+    else:
+        try:
+            lo_file.unlink()
+        except OSError:
+            pass
     d["status"].write_text(json.dumps({"state": "running", "phase": "starting", "started": time.time(),
                                        "records": 0}), encoding="utf-8")
     _proc["p"] = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                   stderr=subprocess.DEVNULL, cwd=str(Path(__file__).resolve().parent.parent))
     training_lock.set_alive("prep", running)
     return status(svc)
+
+
+LEFT_OUT = """CREATE TABLE IF NOT EXISTS training_users_rows (
+    kind TEXT NOT NULL, name TEXT NOT NULL, user TEXT NOT NULL, first_ts REAL NOT NULL,
+    PRIMARY KEY (kind, name, user))"""
+GONE = "(gone)"          # a deleted user's rows: left out for good
+_NOTED: set = set()      # already written (kind, name, user)
+
+
+def _ensure(db) -> None:
+    if not getattr(db, "_training_users_rows", False):
+        db.execute(LEFT_OUT)
+        db._training_users_rows = True
+
+
+def remember(svc, kind: str, name: str, owner: str) -> None:
+    """v0.181.326 (D15): `kind` ("project" or "client") `name` belongs (or belonged) to `owner`.
+    Kept for good for a user who is not an enabled admin, so their rows stay out of the dataset
+    after the project or key goes to someone else (until that user is ticked)."""
+    if not owner or not name or (id(svc.db), kind, name, owner) in _NOTED:
+        return
+    from . import owners as O
+    if not O.nonadmin_user(svc, owner):
+        return
+    _ensure(svc.db)
+    svc.db.execute("INSERT OR IGNORE INTO training_users_rows (kind, name, user, first_ts) "
+                   "VALUES (?,?,?,?)", (kind, name, owner, time.time()))
+    if len(_NOTED) > 5000:
+        _NOTED.clear()
+    _NOTED.add((id(svc.db), kind, name, owner))
+
+
+def forget_user(svc, user: str) -> None:
+    """A deleted user's rows stay out for good (a user made again under the name never ticks
+    them back in)."""
+    _ensure(svc.db)
+    _NOTED.clear()
+    svc.db.execute("UPDATE OR IGNORE training_users_rows SET user=? WHERE user=?", (GONE, user))
+    svc.db.execute("DELETE FROM training_users_rows WHERE user=?", (user,))
+
+
+def _clients_saved(svc):
+    def cb(before: dict, after: dict) -> None:
+        for raw in (before, after):
+            for c in raw.get("clients") or []:
+                if isinstance(c, dict) and c.get("owner") and c.get("name"):
+                    try:
+                        remember(svc, "client", str(c["name"]), str(c["owner"]))
+                    except Exception:                            # noqa: BLE001
+                        import logging
+                        logging.getLogger(__name__).exception("training: key owner not noted")
+    return cb
+
+
+def install(svc) -> None:
+    """Note every key a user is given, whichever page makes or changes it."""
+    cs = svc.config_store
+    cs.on_saved = getattr(cs, "on_saved", [])
+    cs.on_saved.append(_clients_saved(svc))
+
+
+def leave_out(svc) -> dict:
+    """v0.181.326 (D15): what the dataset leaves out: every project and every key that is or
+    ever was a user's (given by name, made on My account, enrolled), unless that user is an
+    enabled admin or is ticked "include in training exports" on Access → Users; a deleted
+    user's for good. Everything stays in the store and the archive, tagged. Raises when the
+    users or owners cannot be read (no dataset is built, rather than one with a user's rows)."""
+    from . import owners as O
+    from . import users as U
+    U.store_svc(svc)
+    _ensure(svc.db)
+    for p, o in O._explicit_projects(svc).items():          # what is theirs now
+        remember(svc, "project", p, o)
+    for c in svc.config_store.config.clients or []:
+        remember(svc, "client", c.name, str(getattr(c, "owner", "") or ""))
+    rows = {r["name"]: r for r in svc.db.query(
+        "SELECT name, role, enabled, training_include FROM users")}
+
+    def out(user: str) -> bool:
+        r = rows.get(user)
+        return r is None or (not (r["role"] == "admin" and r["enabled"])
+                             and not r["training_include"])
+    kept = [r for r in svc.db.query("SELECT kind, name, user FROM training_users_rows")
+            if out(r["user"])]
+    return {"users": sorted({r["user"] for r in kept}),
+            "projects": sorted({r["name"] for r in kept if r["kind"] == "project"}),
+            "clients": sorted({r["name"] for r in kept if r["kind"] == "client"})}
+
+
+def left_out_rows(svc):
+    """A test for capture rows (D15): True when the row is a left-out user's. None when nothing
+    is left out (every row goes)."""
+    lo = leave_out(svc)
+    if not lo["projects"] and not lo["clients"]:
+        return None
+    ps, cs = set(lo["projects"]), set(lo["clients"])
+    return lambda r: str(r.get("project_id") or "") in ps or str(r.get("client_id") or "") in cs
 
 
 def stop(svc) -> dict:

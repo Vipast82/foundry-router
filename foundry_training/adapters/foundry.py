@@ -42,11 +42,13 @@ def from_api(url: str, key: str, after_id: int = 0, project: str = "",
         with urllib.request.urlopen(req, timeout=60) as r:
             d = json.loads(r.read())
         rows = d.get("records") or []
-        if not rows:
-            return
         for row in rows:
             yield row
-        after_id = rows[-1]["id"]
+        # v0.181.326: the router skips rows it leaves out (D15) and says where it got to
+        nxt = max([int(d.get("next_after_id") or 0)] + [int(r["id"]) for r in rows[-1:]])
+        if nxt <= after_id:
+            return
+        after_id = nxt
 
 
 def outcomes_from_api(url: str, key: str, after_id: int = 0, page: int = 500) -> Iterator[dict]:

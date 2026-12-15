@@ -1864,7 +1864,8 @@ async def training_capture_compact(request: Request):
 @router.get("/admin/api/training/capture/download")
 async def training_capture_download(request: Request, hours: float = 0, backend: str = "",
                                     persona: str = "", project: str = "", quality: str = "",
-                                    format: str = "chatml", limit: int = 20000):
+                                    format: str = "chatml", limit: int = 20000,
+                                    include_users: int = 0):
     """Captured calls as JSONL (already redacted): `format=chatml` is one
     {messages, tools, meta} line per successful backend call, `raw` the capture
     rows as stored. `quality=ok` keeps calls the router saw succeed with no
@@ -1881,6 +1882,15 @@ async def training_capture_download(request: Request, hours: float = 0, backend:
         return JSONResponse({"error": "format must be chatml or raw"}, status_code=400)
     since = _time.time() - hours * 3600 if hours else 0.0
     limit = max(1, min(200000, int(limit)))
+    # v0.181.326 (D15): users not ticked "include in training exports" are left out unless the
+    # admin asks for them (include_users=1)
+    from .. import training_prep
+    try:
+        users_row = None if include_users else await asyncio.to_thread(
+            training_prep.left_out_rows, svc)
+    except Exception:                                             # noqa: BLE001
+        return JSONResponse({"error": "the users could not be read, so nothing is exported "
+                                      "(it would hold users' rows)"}, status_code=503)
 
     def lines():
         if cap._store is None and not cap.cfg.enabled:
@@ -1893,6 +1903,8 @@ async def training_capture_download(request: Request, hours: float = 0, backend:
                 return
             after = rows[-1]["id"]
             for r in rows:
+                if users_row is not None and users_row(r):
+                    continue
                 if not tq.passes(r, quality):
                     continue
                 if format == "raw":
