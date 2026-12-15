@@ -471,6 +471,12 @@ def _f(v) -> Optional[float]:
         return None
 
 
+def _whole(v, cap: int = 10 ** 6) -> int:
+    """A reported count: a whole number 0..cap, else 0 (never NaN or infinity)."""
+    f = _f(v)
+    return int(f) if f is not None and 0 <= f <= cap else 0
+
+
 def _past_retention(st: dict, now: float, ts: Optional[float]) -> bool:
     """A row whose own time is already older than retention_days (v0.181.282).
 
@@ -3905,6 +3911,9 @@ class ControlCenter:
                                "unknown_item", 404)
         if item.get("state") != "open":
             raise ControlError(f"item {iid} is already {item.get('state')}", "conflict", 409)
+        if choice == "merge" and item.get("kind") == "import":
+            raise ControlError("a Studio import is approved (accept) or discarded",
+                               "conflict", 409)
         if choice != "discard" and not item.get("based"):
             raise ControlError("Foundry cannot tell which commit these scripts were pushed "
                                "from, so only discard is offered (compare the branch by hand)",
@@ -3966,6 +3975,8 @@ class ControlCenter:
                     continue
                 items.append({"id": _s(i.get("id"), 20), "branch": _s(i.get("branch"), 120),
                               "state": _s(i.get("state"), 20),
+                              "kind": "import" if i.get("kind") == "import" else "edits",
+                              "taken": _whole(i.get("taken")),
                               "based": i.get("based") is not False,
                               "created": _f(i.get("created")),
                               "scripts": [_s(x, 500) for x in (i.get("scripts") or [])[:50]

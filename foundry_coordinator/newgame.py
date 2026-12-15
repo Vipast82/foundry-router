@@ -263,7 +263,7 @@ def project_raw(*, project_id: str, name: str, workspace: str, branch: str, url:
                 push_url: str, studio_sync: str, client: str, assets: bool, env_prefix: str,
                 ids: dict, rojo_port: int, push_bridge_port: int,
                 git_hosting: str = "github", git_provider: str = "github",
-                ssh_host_key: str = "", web_url: str = "",
+                ssh_host_key: str = "", web_url: str = "", studio_only: bool = False,
                 example: Path = EXAMPLE) -> dict:
     """The first settings draft as a parsed profile (v0.181.321: the router's New Roblox game
     page builds the same draft without tomli_w)."""
@@ -296,6 +296,9 @@ def project_raw(*, project_id: str, name: str, workspace: str, branch: str, url:
                "live_universe_id": int(ids.get("live_universe") or 0)})
     if ids.get("live_place"):
         rb["never_publish_place_ids"] = [int(ids["live_place"])]
+    if studio_only:
+        # v0.181.328 (D24): the game lives in Studio; no sprint before its import lands
+        rb["studio_import"] = True
     if studio_sync == "rojo":
         rb["rojo_port"] = int(rojo_port)
     if int(push_bridge_port) != DEFAULT_PUSH_BRIDGE_PORT:
@@ -340,6 +343,9 @@ def add_parser(sub) -> None:
     x.add_argument("--ssh-host-key", default="", help="the git server's pinned ssh host key "
                                                       "([workspace] ssh_host_key)")
     x.add_argument("--web-url", default="", help="the repo's web page ([workspace] web_url)")
+    x.add_argument("--studio-only", dest="studio_only", action="store_true",
+                   help="the game lives only in Studio: its settings wait for the Studio import "
+                        "([roblox] studio_import; not with --sync rojo)")
     x.add_argument("--push", action="store_true", help="push the first commit (asks for an OK)")
     x.add_argument("--yes", action="store_true", help="the OK for --push, given up front")
     x.add_argument("--draft-dir", default="", help="where <id>/project.draft.toml goes "
@@ -364,6 +370,9 @@ def seed(a, *, say: Callable[[str], None] = print, ask: Callable[[str], str] = i
     for port in (a.rojo_port, a.push_bridge_port):
         if not 1024 <= int(port) <= 65535:
             raise SeedError("ports must be 1024-65535")
+    if getattr(a, "studio_only", False) and a.studio_sync == "rojo":
+        raise SeedError("--studio-only needs --sync mcp_push or manual (the Studio import "
+                        "takes the place's scripts; Rojo would replace them)")
     draft_root = Path(a.draft_dir) if a.draft_dir else PROFILES
     draft = draft_root / pid / "project.draft.toml"
     if (draft_root / pid / "project.toml").exists() or draft.exists():
@@ -403,7 +412,8 @@ def seed(a, *, say: Callable[[str], None] = print, ask: Callable[[str], str] = i
         git_hosting=getattr(a, "git_hosting", "github") or "github",
         git_provider=getattr(a, "git_provider", "github") or "github",
         ssh_host_key=getattr(a, "ssh_host_key", "") or "",
-        web_url=getattr(a, "web_url", "") or ""),
+        web_url=getattr(a, "web_url", "") or "",
+        studio_only=bool(getattr(a, "studio_only", False))),
         encoding="utf-8", newline="\n")
     pushed = False
     target = a.push_url or url

@@ -274,7 +274,8 @@ def draft_doc(g: dict) -> dict:
         env_prefix=NG.default_env_prefix(g["id"]),
         ids={"test_universe": g["test_universe_id"], "test_place": g["test_place_id"],
              "live_universe": g["live_universe_id"], "live_place": g["live_place_id"]},
-        rojo_port=NG.DEFAULT_ROJO_PORT, push_bridge_port=NG.DEFAULT_PUSH_BRIDGE_PORT)
+        rojo_port=NG.DEFAULT_ROJO_PORT, push_bridge_port=NG.DEFAULT_PUSH_BRIDGE_PORT,
+        studio_only=bool(g.get("studio_only")))
     doc, _dropped, _notes = import_profile(raw, g["id"])
     return doc
 
@@ -330,6 +331,8 @@ def seed_command(g: dict) -> str:
              f"--name {_q(g['name'])}", f"--repo {_q(g['repo']) if g['repo'] else 'PASTE-THE-EMPTY-REPO-URL'}",
              f"--sync {g['studio_sync']}", f"--client {g['client']}",
              f"--assets {'on' if g['assets'] else 'off'}"]
+    if g.get("studio_only"):
+        parts.append("--studio-only")
     for k, flag in (("test_universe_id", "--test-universe"), ("test_place_id", "--test-place"),
                     ("live_universe_id", "--live-universe"), ("live_place_id", "--live-place")):
         if g[k]:

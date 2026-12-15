@@ -200,7 +200,8 @@ def reconcile(repo: str, current: dict) -> None:
         d = load(repo)
     except FileNotFoundError:
         return
-    stale = {i["id"] for i in d.get("items") or [] if i.get("state") == "open" and any(
+    stale = {i["id"] for i in d.get("items") or [] if i.get("state") == "open"
+             and i.get("kind") != "import" and any(
         s["path"] in current and current[s["path"]] != s["hash"] for s in i.get("scripts") or [])}
     if not stale:
         return
@@ -298,13 +299,95 @@ def _repo(P) -> str:
     return str(getattr(P.profile, "workspace", "") or "")
 
 
-def applies(P) -> bool:
-    """Only a project whose Studio sync is mcp_push has hand edits to guard."""
-    from foundry_automation.studio_sync import mode_of
+def import_required(P) -> bool:
+    """v0.181.328 (plan 11 R2, D24): [roblox] studio_import, a game that lives in Studio
+    first; no sprint starts until its Studio import has landed."""
+    from foundry_automation import roblox_settings as RS
     try:
-        return mode_of(P.profile) == "mcp_push"
+        return RS.get(P, "studio_import", False) is True
     except Exception:                                            # noqa: BLE001
         return False
+
+
+def applies(P) -> bool:
+    """A project whose Studio sync is mcp_push has hand edits to guard; one that needs its
+    Studio import has an import item (v0.181.328)."""
+    from foundry_automation.studio_sync import mode_of
+    try:
+        if mode_of(P.profile) == "mcp_push":
+            return True
+    except Exception:                                            # noqa: BLE001
+        pass
+    return import_required(P)
+
+
+def import_landed(d: dict) -> bool:
+    """The landed import is kept at the record's top level (closed items are trimmed)."""
+    return isinstance(d.get("import"), dict) and bool(d["import"].get("id"))
+
+
+IMPORT_FILE = ".foundry/studio-import.json"     # the import commits it (studio_import.py)
+
+
+def import_in_head(repo: str) -> bool:
+    """HEAD holds the landed import's hashes file (any clone, any machine)."""
+    return _git(repo, "cat-file", "-e", f"HEAD:{IMPORT_FILE}", timeout=30).returncode == 0
+
+
+def import_added_at(repo: str, rev: str = "HEAD") -> str:
+    """The commit that added the hashes file in rev's history (the import's landing), ''."""
+    lg = _git(repo, "log", "--diff-filter=A", "-1", "--format=%H", rev, "--", IMPORT_FILE,
+              timeout=60)
+    sha = lg.stdout.decode().strip() if lg.returncode == 0 else ""
+    return sha if _SHA.fullmatch(sha) else ""
+
+
+def imported(repo: str, d: dict) -> tuple:
+    """({names tuple: hash at import}, the commit that added the hashes file, {names tuple:
+    repo path}) from the hashes file at HEAD; ({}, "", {}) when HEAD has no landed import (a
+    branch cut before it landed included). Fails closed (ValueError) when HEAD's history
+    holds the landing but lost the file, or the file does not hold the scripts: the push
+    must not overwrite Studio work it can no longer tell from HEAD's."""
+    r = _git(repo, "show", f"HEAD:{IMPORT_FILE}", timeout=60)
+    landed = str((d.get("import") or {}).get("landed") or "") if import_landed(d) else ""
+    in_history = bool(landed) and _git(repo, "merge-base", "--is-ancestor", landed, "HEAD",
+                                       timeout=60).returncode == 0
+    if r.returncode != 0:
+        if in_history:
+            raise ValueError(f"{IMPORT_FILE} is gone from HEAD, so scripts changed in Studio "
+                             "since the import cannot be told apart; restore it")
+        return {}, "", {}
+    x = json.loads(r.stdout.decode("utf-8"))
+    rows = x.get("scripts") if isinstance(x, dict) else None
+    if not isinstance(rows, list) or not rows:
+        raise ValueError(f"{IMPORT_FILE} at HEAD holds no scripts; restore it")
+    out, paths = {}, {}
+    for s in rows:
+        if isinstance(s, dict) and isinstance(s.get("names"), list) and s.get("hash"):
+            k = tuple(str(n) for n in s["names"])
+            out[k] = str(s["hash"])
+            paths[k] = str(s.get("path") or "")
+    return out, import_added_at(repo), paths
+
+
+def _import_wait(P) -> str:
+    """The readiness wait of a project that needs its Studio import ('' = landed)."""
+    repo = _repo(P)
+    if not repo or not os.path.isdir(repo):
+        return "waiting for the Studio import: the project's checkout is not there yet"
+    p = _path_for(repo)
+    d = _read(p) if os.path.exists(p) else {"items": []}
+    if import_landed(d) or import_in_head(repo):
+        return ""
+    w = next((i for i in open_items(d) if i.get("kind") == "import"), None)
+    if w is None:
+        return ("waiting for the Studio import: with the place open in Studio on the owner's "
+                "workstation, run `studio_gate --repo <the checkout> --sync mcp_push import` in "
+                "the checkout this coordinator uses, then approve it in the Inbox")
+    if w.get("state") == "queued":
+        return f"waiting for the Studio import ({w['branch']}) to land through Repo changes"
+    return (f"waiting for the Studio import: approve or discard {w['branch']} in the Inbox "
+            "(`studio_gate import --compare` checks it against Studio again)")
 
 
 _PATHS: dict = {}
@@ -347,8 +430,18 @@ def hold(c, P, t: dict, spec) -> str:
         why = f"waiting: the Studio hand-edit record cannot be read ({e})"
         return why
     notice(c, P, items)
+    if import_required(P):
+        try:
+            why = _import_wait(P)
+        except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+            why = f"waiting for the Studio import: its record cannot be read ({e})"
+        if why:
+            if str((t.get("data") or {}).get(KEY) or "") != why:
+                c.store.merge_data(P.id, tid, **{KEY: why})
+            return why
     scope = list(getattr(spec, "scope", None) or [])
-    hit = [it for it in items if any(_matches(s["path"], scope) for s in it.get("scripts") or [])]
+    hit = [it for it in items if it.get("kind") != "import"
+           and any(_matches(s["path"], scope) for s in it.get("scripts") or [])]
     had = str((t.get("data") or {}).get(KEY) or "")
     if not hit:
         if had:
@@ -372,6 +465,15 @@ def notice(c, P, items: list) -> None:
             continue
         c.store.set_meta(mkey, "1")
         paths = [s["path"] for s in it.get("scripts") or []]
+        if it.get("kind") == "import":
+            c.store.event(P.id, "", "operator_notice", detail={
+                "kind": "studio_import", "alert_class": "watch",
+                "title": f"{P.id}: Studio import of {it.get('taken') or len(paths)} script(s)",
+                "text": (f"The Studio import put the place's scripts on branch {it['branch']} "
+                         "(nothing in Studio changed). Approve it in the Inbox to land it "
+                         "through Repo changes, or discard it and import again. Sprints wait "
+                         "until it lands.")[:900]})
+            continue
         c.store.event(P.id, "", "operator_notice", detail={
             "kind": "studio_edits", "alert_class": "watch",
             "title": f"{P.id}: Studio hand edits to {len(paths)} script(s)",
@@ -392,6 +494,7 @@ def status(projects: dict) -> dict:
         if items:
             out[pid] = {"items": [{"id": i["id"], "branch": i["branch"], "state": i["state"],
                                    "kind": i.get("kind") or "edits",
+                                   "taken": int(i.get("taken") or 0),
                                    "based": i.get("based", True) is not False,
                                    "created": i.get("created"),
                                    "scripts": [s["path"] for s in i.get("scripts") or []]
@@ -419,6 +522,9 @@ def answer(c, P, item_id: str, choice: str, confirm=None, actor: str = "operator
     if it.get("state") != "open":
         raise EditsError(f"item {item_id} is already {it.get('state')}")
     paths = [s["path"] for s in it.get("scripts") or []]
+    imp = it.get("kind") == "import"
+    if imp and choice == "merge":
+        raise EditsError("a Studio import is approved (accept) or discarded")
     if choice != "discard" and it.get("based") is False:
         raise EditsError("Foundry cannot tell which commit these scripts were pushed from (it "
                          "is not on HEAD), so accept or merge could undo HEAD's own changes. "
@@ -434,15 +540,24 @@ def answer(c, P, item_id: str, choice: str, confirm=None, actor: str = "operator
             for i in rec["items"]:
                 if i.get("id") == item_id and i.get("state") == "open":
                     i.update(state="discarded", answered=time.time(), actor=str(actor)[:80])
-                    rec["discard"] += [{"names": s["names"], "hash": s["hash"], "item": item_id}
-                                       for s in i.get("scripts") or []]
+                    if not imp:          # an import's scripts are untagged: nothing to write
+                        rec["discard"] += [{"names": s["names"], "hash": s["hash"],
+                                            "item": item_id}
+                                           for s in i.get("scripts") or []]
         update(repo, disc)
+        if imp:
+            return "discarded: run `studio_gate import` again"
         return f"discarded: the next push writes HEAD over {len(paths)} script(s)"
     from . import prep_queue
     if not prep_queue.settings(P).get("enabled"):
         raise EditsError("accept and merge land through Repo changes, which is off for "
                          f"{P.id}: turn it on (Automation → Settings), or discard")
-    if choice == "accept":
+    if imp:
+        e = prep_queue.add(c, P.id, "branch", f"Studio import ({it['branch']})",
+                           source=it["branch"], body=f"Approved in the Inbox: "
+                           f"{it.get('taken') or len(paths)} script(s) from the place",
+                           actor=str(actor)[:80])
+    elif choice == "accept":
         e = prep_queue.add(c, P.id, "branch", f"Studio hand edits accepted ({it['branch']})",
                            source=it["branch"], body="Accepted in the Inbox: "
                            + ", ".join(paths[:20]), actor=str(actor)[:80])
@@ -482,27 +597,36 @@ def settle(c, P) -> None:
         try:
             e = prep_queue.get(c.store, str(i.get("prep_id") or ""))
         except Exception:                                        # noqa: BLE001
-            e = None
+            continue                    # read again at the next heartbeat
         if e is None:
+            # the repo change is gone (removed from the queue's store): answer again
+            done[i["id"]] = ("open", "its repo change is gone; answer again", "")
             continue
         st = str(e.get("status") or "")
         if st in prep_queue.DONE:
-            done[i["id"]] = ("done", "")
+            done[i["id"]] = ("done", "", str(e.get("sha") or ""))
         elif st in ("failed", "removed"):
             log = e.get("log") or []
             last = str((log[-1] or {}).get("msg") or "") if log and isinstance(log[-1], dict) else ""
-            done[i["id"]] = ("open", f"the repo change {st}: {last}"[:300])
+            done[i["id"]] = ("open", f"the repo change {st}: {last}"[:300], "")
     if not done:
         return
 
     def apply(rec):
         for i in rec["items"]:
             if i.get("id") in done and i.get("state") == "queued":
-                st, why = done[i["id"]]
+                st, why, sha = done[i["id"]]
                 i["state"] = st
                 if why:
                     i["detail"] = why
-                if st == "done":
+                if st == "done" and i.get("kind") == "import":
+                    # v0.181.328: kept for good (sprints may start; the push knows each
+                    # imported script's hash, so a Studio edit since the import is kept)
+                    sha = sha or import_added_at(repo)
+                    i["landed"] = sha
+                    rec["import"] = {"id": i["id"], "branch": i.get("branch"), "landed": sha,
+                                     "ts": time.time()}
+                if st == "done" and i.get("kind") != "import":
                     # landed: HEAD now holds the edit (accept) or a merge of it, so the push may
                     # write HEAD over exactly these Studio sources
                     rec["discard"] += [{"names": s["names"], "hash": s["hash"], "item": i["id"]}

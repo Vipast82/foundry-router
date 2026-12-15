@@ -1782,6 +1782,28 @@ end
 return HS:JSONEncode(res)
 '''
 
+# v0.181.328: an imported script HEAD dropped before its first push: deleted only while it is
+# untagged, holds nothing and still hashes as it did at the import {deleted = {i}, kept = {i}}
+SYNC_DELETE_IMPORTED = r'''-- foundry-sync:delimport
+local HS = game:GetService("HttpService")
+''' + _SYNC_FNV + r'''
+local items = HS:JSONDecode(__ITEMS__)
+local res = {deleted = {}, kept = {}}
+for i, it in ipairs(items) do
+    local inst = find(it.n)
+    if inst ~= nil and inst:GetAttribute("__TAG__") == nil and inst:IsA("LuaSourceContainer")
+            and #inst:GetChildren() == 0
+            and string.format("%08x", fnv1a32(inst.Source)) == it.h then
+        inst:Destroy()
+        table.insert(res.deleted, i)
+    elseif inst ~= nil then
+        table.insert(res.kept, i)
+    end
+    if i % 25 == 0 then task.wait() end
+end
+return HS:JSONEncode(res)
+'''
+
 # write a chunk: {ok = {i...}, fail = {{i, e}...}}. Folders it creates are tagged too; an
 # instance of the wrong class is replaced only when Foundry made it (tagged)
 SYNC_PUSH = r'''-- foundry-sync:push
@@ -2183,12 +2205,43 @@ def sync_head(g, *, dry_run: bool = False, under_test=(), emit=None,
              and isinstance(live[k].get("p"), str) and live[k].get("p")
              and live[k].get("h") != live[k].get("p")
              and (tuple(targets[k]["names"]), live[k].get("h")) not in allowed]
+    # v0.181.328: a script the Studio import took has no tag until its first push: one
+    # Studio changed since the import (its hash then) is a hand edit too, never overwritten
+    try:
+        imp_hash, imp_sha, imp_paths = SE.imported(g.repo, rec)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+        if not dry_run:
+            raise GateTooling(f"Studio push: the Studio import's hashes cannot be read ({e}); "
+                              "nothing was pushed") from None
+        imp_hash, imp_sha, imp_paths = {}, "", {}
+    if adopt_clean and imp_hash:
+        raise GateTooling("Studio push: this game's scripts were imported from Studio, and "
+                          "--adopt-clean would delete scripts that live only in the place (in "
+                          "models, UI, or not taken by the import). Nothing was pushed; delete "
+                          "a script you no longer want in Studio by hand")
+    dset = set(drift)
+    idrift = [k for k in todo if k not in dset and imp_hash
+              and live[k].get("t") is False and live[k].get("h") not in ("missing", "", None)
+              and live[k].get("c") == targets[k]["cls"]
+              and tuple(targets[k]["names"]) in imp_hash
+              and live[k].get("h") != imp_hash[tuple(targets[k]["names"])]
+              and (tuple(targets[k]["names"]), live[k].get("h")) not in allowed]
+    # in an imported game, an untagged script the import did not take (it stayed in the
+    # place) where HEAD now maps a file is the owner's too: kept and asked, never overwritten
+    odrift = [k for k in todo if k not in dset and imp_hash and k not in set(idrift)
+              and live[k].get("t") is False and live[k].get("h") not in ("missing", "", None)
+              and live[k].get("c") == targets[k]["cls"]
+              and tuple(targets[k]["names"]) not in imp_hash
+              and (tuple(targets[k]["names"]), live[k].get("h")) not in allowed]
+    drift += idrift + odrift
     if drift:
         dset = set(drift)
         todo = [k for k in todo if k not in dset]
     missing = sum(1 for k in todo if live[k].get("h") == "missing")
     todo_set = set(todo)
-    adopt = [k for k, x in enumerate(live) if k not in todo_set and x.get("t") is False]
+    # (a kept hand edit is never adopted: the tag would mark Studio's version as pushed)
+    adopt = [k for k, x in enumerate(live) if k not in todo_set and k not in dset
+             and x.get("t") is False]
     conflicts = [k for k in todo if live[k].get("h") != "missing" and live[k].get("c")
                  and live[k].get("c") != targets[k]["cls"] and live[k].get("t") is False]
     got = _sync_call(g, SYNC_TAGGED, plan["roots"], "sync tagged scan")
@@ -2226,11 +2279,43 @@ def sync_head(g, *, dry_run: bool = False, under_test=(), emit=None,
             seen.add(n)
             untracked.append({"names": list(n), "cls": str(x.get("c") or ""),
                               "children": int(x.get("k") or 0)})
+    # v0.181.328: an imported script whose file HEAD no longer has (renamed or deleted before
+    # its first push gave it a tag) is deleted when Studio still holds it unchanged since the
+    # import (checked again at the delete); changed since, it is a hand edit, kept and asked
+    imp_gone: list = []
+    imp_gone_drift: list = []
+    if imp_hash:
+        tree = set()
+        rc_t, out_t = g.run_cmd(["git", "ls-tree", "-r", "--name-only", head], g.repo, 120)
+        if rc_t != 0:
+            raise GateTooling("Studio push: git ls-tree HEAD failed: " + (out_t or "")[:200])
+        tree = {x.strip() for x in (out_t or "").splitlines() if x.strip()}
+        cand = [list(n) for n in imp_hash if n not in mapped and imp_paths.get(n)
+                and imp_paths[n] not in tree]
+        if cand:
+            sc = _sync_scan(g, [{"names": n} for n in cand])
+            for n, x in zip(cand, sc):
+                if x.get("t") is not False or x.get("h") in ("missing", "", None):
+                    continue
+                if x.get("h") == imp_hash[tuple(n)]:
+                    imp_gone.append(n)
+                elif (tuple(n), x.get("h")) not in allowed:
+                    imp_gone_drift.append({"path": imp_paths[tuple(n)], "names": list(n),
+                                           "hash": x.get("h"), "tag": imp_sha, "gone": True})
+            ig = {tuple(n) for n in imp_gone} | {tuple(d["names"]) for d in imp_gone_drift}
+            untracked = [u for u in untracked if tuple(u["names"]) not in ig]
     untracked.sort(key=lambda u: (-len(u["names"]), u["names"]))
     under = set(under_test or ())
     models = [x["path"] for x in plan["not_pushed"] if x["path"] in under]
+    iset, oset = set(idrift), set(odrift)
     drift_rows = [{"path": targets[k]["path"], "names": list(targets[k]["names"]),
-                   "hash": live[k].get("h"), "tag": str(live[k].get("g") or "")} for k in drift]
+                   "hash": live[k].get("h"),
+                   # an imported script's base is the commit the import landed as; a script
+                   # that stayed in the place has none (only discard is offered)
+                   "tag": imp_sha if k in iset else "" if k in oset
+                   else str(live[k].get("g") or "")}
+                  for k in drift]
+    drift_rows += imp_gone_drift
     unmapped: list = []
     if gone_drift:
         found = _gone_paths(g, [by_names[n] for n in gone_drift], head)
@@ -2251,7 +2336,9 @@ def sync_head(g, *, dry_run: bool = False, under_test=(), emit=None,
                          f"{targets[k]['cls']})" for k in conflicts],
            "cleaned": [], "clean_kept": [], "requests": 0,
            "hand_edits": [d["path"] for d in drift_rows], "hand_edits_branch": "",
-           "hand_edits_unmapped": unmapped, "stamped": 0, "record_error": record_error}
+           "hand_edits_unmapped": unmapped, "stamped": 0, "record_error": record_error,
+           "imported": bool(imp_hash), "import_gone": [_names(n) for n in imp_gone],
+           "import_deleted": 0}
     if dry_run:
         return res
     # items whose scripts Studio no longer holds at the recorded hash are superseded
@@ -2276,6 +2363,11 @@ def sync_head(g, *, dry_run: bool = False, under_test=(), emit=None,
         raise GateTooling("Studio push (mcp_push) cannot write model files, and these are "
                           "under test: " + ", ".join(models[:6]) + ". Import them in Studio by "
                           "hand, or set [animaluprising] studio_sync = rojo for this sprint")
+    if conflicts and imp_hash:
+        raise GateTooling(f"Studio push: {len(conflicts)} instance(s) Foundry did not make have "
+                          "the wrong class for HEAD (left alone): " + "; ".join(res["conflicts"][:6])
+                          + ". This game's scripts came from Studio: check them in Studio and "
+                          "change the class or the committed file by hand")
     if conflicts and not adopt_clean:
         raise GateTooling(f"Studio push: {len(conflicts)} instance(s) Foundry did not make have "
                           "the wrong class for HEAD (left alone): " + "; ".join(res["conflicts"][:6])
@@ -2362,6 +2454,13 @@ def sync_head(g, *, dry_run: bool = False, under_test=(), emit=None,
         res["deleted"] = len(r.get("deleted") or [])
         res["kept"] = [".".join(gone[int(n) - 1]) for n in r.get("kept") or []
                        if isinstance(n, (int, float)) and 1 <= int(n) <= len(gone)]
+    if imp_gone:
+        r = _sync_call(g, SYNC_DELETE_IMPORTED,
+                       [{"n": n, "h": imp_hash[tuple(n)]} for n in imp_gone],
+                       "sync delete imported")
+        res["import_deleted"] = len(r.get("deleted") or [])
+        res["kept"] += [_names(imp_gone[int(n) - 1]) for n in r.get("kept") or []
+                        if isinstance(n, (int, float)) and 1 <= int(n) <= len(imp_gone)]
     say(sync_summary(res))
     return res
 
@@ -2461,7 +2560,14 @@ def sync_summary(res: dict) -> str:
     if res.get("conflicts"):
         out += (f"; WRONG CLASS (untagged) {len(res['conflicts'])}: "
                 + ", ".join(res["conflicts"][:6]))
-    if res.get("untracked"):
+    if res.get("import_gone"):
+        out += (f"; IMPORTED, GONE AT HEAD {len(res['import_gone'])} (unchanged since the "
+                "import; deleted): " + ", ".join(res["import_gone"][:6]))
+    if res.get("untracked") and res.get("imported"):
+        out += (f"; IN THE PLACE ONLY {len(res['untracked'])} script(s) not in git (left "
+                "alone): " + ", ".join(res["untracked"][:6])
+                + (" ..." if len(res["untracked"]) > 6 else ""))
+    elif res.get("untracked"):
         out += (f"; UNTRACKED {len(res['untracked'])} untagged script(s) HEAD does not map "
                 "(still in Studio; `push --adopt-clean` deletes them): "
                 + ", ".join(res["untracked"][:6]) + (" ..." if len(res["untracked"]) > 6 else ""))
@@ -2494,7 +2600,13 @@ def push_studio(g, mode: str, under_test=(), emit=None):
                     f"(branch {res.get('hand_edits_branch')}): " + ", ".join(res["hand_edits"][:10])
                     + ". The owner accepts, merges or discards them in the Inbox",
                     required=False))
-    if res.get("untracked"):
+    if res.get("untracked") and res.get("imported"):
+        # v0.181.328: a game imported from Studio keeps scripts that live only in the place
+        g.add(check("host.studio_place_only", "SKIP",
+                    f"{len(res['untracked'])} script(s) live only in the place (not in git; "
+                    "Foundry leaves them alone): " + ", ".join(res["untracked"][:10]),
+                    required=False))
+    elif res.get("untracked"):
         # advisory: a script HEAD deleted may still run in Studio (made before the switch
         # from Rojo); never deleted without the operator's push --adopt-clean
         g.add(check("host.studio_untracked", "FAIL",
@@ -4577,7 +4689,7 @@ def run_doctor(repo: str, place: Optional[str], out=print, official=None, commun
                          "run `studio_gate --sync mcp_push push --adopt-clean` once (deletes "
                          "the untagged wrong-class and unmapped scripts, no children only), or "
                          "fix them in Studio by hand: " + "; ".join(res["conflicts"][:6]))
-                    if res["untracked"]:
+                    if res["untracked"] and not res.get("imported"):
                         g.add(check("doctor.push_untracked", "FAIL",
                                     f"{len(res['untracked'])} untagged script(s) HEAD does not "
                                     "map still run in Studio: "
@@ -6440,8 +6552,13 @@ def run_push(a, out=print, official=None, community=None, run_cmd=default_run_cm
         for k in res["clean_kept"][:200]:
             out(f"NOT CLEANED {k}: it holds children or is not a script; remove it by hand")
         for k in res["untracked"][:200]:
-            out(f"UNTRACKED {k}: an untagged script HEAD does not map; it still runs in Studio "
-                "(push --adopt-clean deletes it)")
+            if res.get("imported"):
+                out(f"IN THE PLACE ONLY {k}: not in git; Foundry leaves it alone")
+            else:
+                out(f"UNTRACKED {k}: an untagged script HEAD does not map; it still runs in "
+                    "Studio (push --adopt-clean deletes it)")
+        for k in res.get("import_gone") or []:
+            out(f"DELETED {k}: imported, unchanged since, and gone at HEAD")
         for k in res["conflicts"][:200]:
             out(f"WRONG CLASS {k}")
         for k in res.get("hand_edits") or []:
@@ -6510,6 +6627,17 @@ def build_parser() -> argparse.ArgumentParser:
                    help="once, after leaving Rojo: also DELETE untagged scripts (no children) "
                         "under the mounted folders that HEAD no longer maps, or that have the "
                         "wrong class for HEAD; listed one per line")
+    # v0.181.328 (plan 11 R2, D24): a game that lives only in Studio gets its scripts into git
+    s = sub.add_parser("import", help="once, with the owner's place open in their Studio: read "
+                                      "every script into files under src/studio/ on an "
+                                      "import/<date> branch (nothing in Studio changes); the "
+                                      "owner approves it in the Inbox")
+    s.add_argument("--compare", action="store_true",
+                   help="read Studio again and compare it with the waiting import (or HEAD); "
+                        "nothing is written")
+    s.add_argument("--skip-mapped", dest="skip_mapped", action="store_true",
+                   help="import even though some scripts sit where the project map already "
+                        "has its own folders (they stay in the place)")
     sub.add_parser("stop-playtest", help="stop a solo playtest a killed runner left running")
     s = sub.add_parser("stories")
     s.add_argument("--sprint", required=True)
@@ -6602,6 +6730,11 @@ def main(argv=None, out=print, **inject) -> int:
                               sync=sync_mode(a))
         finally:
             release_lock(a.repo)
+    if a.cmd == "import":
+        from . import studio_import
+        return studio_import.run(a, out=out, official=inject.get("official"),
+                                 community=inject.get("community"),
+                                 run_cmd=inject.get("run_cmd") or default_run_cmd)
     if a.cmd == "push":
         return run_push(a, out=out, official=inject.get("official"),
                         community=inject.get("community"),

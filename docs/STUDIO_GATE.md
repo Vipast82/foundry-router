@@ -201,6 +201,47 @@ whatever the environment says. `push` itself always pushes:
    overwritten as before. An item whose scripts Studio no longer holds at the
    recorded hash is superseded. A hand edit to a script HEAD deleted is kept and
    exported from its commit (or kept and listed when there is none).
+3c. **The Studio import (v0.181.328, D24).** A game that lives in Studio first
+   (`[roblox] studio_import = true`; New Roblox game sets it for "game lives in
+   Studio only") starts no sprint until its import has landed; the readiness
+   wait names the next step. `studio_gate import` (the owner's workstation,
+   their place open in Studio, under the runner lock and `studio.lock`) lists
+   every script under the code services (`foundry-sync:list`, nothing in Studio
+   changes), reads them (`foundry-sync:read`, each checked against the listing's
+   hash), and commits them with git plumbing on an `import/<date>-<id>` branch on
+   top of HEAD: files under `src/studio/<Service>/` in Rojo's naming (`.server.luau`,
+   `.client.luau`, `.luau`, `init.*` for a script that holds scripts, folders for
+   Folders), plus a `$path` and `$ignoreUnknownInstances` per service in
+   `default.project.json` (a service already mounted on its own src/studio
+   folder, or on a folder with no Luau yet such as the template's src/first, is
+   filled in place), and `.foundry/studio-import.json` (every imported script's
+   hash). It prints what it did not take (scripts inside a Model, a ScreenGui
+   or any non-Folder; disabled scripts and a RunContext other than Legacy; names
+   a file cannot carry or longer than 80 characters; names another instance
+   beside it, or beside a folder it is in, also has, by case too; names or
+   services the project map already uses) and what stays in the place. It
+   refuses `--sync rojo`, a `default.project.json` that is not plain JSON, a
+   script holding what looks like a credential (the repo's commit hook would
+   refuse the landing), and scripts sitting in folders the template's map
+   already uses (rename them in Studio, or `--skip-mapped` to leave them).
+   Run it in the checkout the coordinator uses. An Inbox item asks the owner to
+   approve it (it lands as a Repo change; the kit's pre-commit hook does not
+   format or lint `src/studio/` and refuses deleting the hashes file) or
+   discard it; a run while one waits, or after one landed, compares instead
+   (`import --compare` always): what was added, changed or removed in Studio
+   since, against the waiting branch or HEAD. Readiness reads the hashes file
+   at HEAD, so any clone knows the import landed. The import tags nothing: the
+   first push after it lands adopts the scripts equal to HEAD. A script changed
+   in Studio after the import (no tag yet) is kept and asked about like any
+   hand edit (its branch sits on the commit that added the hashes file), and
+   the push fails closed when HEAD's history holds the landing but lost that
+   file (a branch cut before the landing pushes as before). An imported script
+   whose file HEAD dropped before its first push is deleted in Studio only when
+   it still hashes as at the import (checked again at the delete); changed
+   since, it is asked about like a hand edit. In an imported game, an untagged
+   script the import did not take where HEAD now maps a file is kept and asked
+   about (only discard is offered), scripts that live only in the place are
+   reported, never deleted, and `push --adopt-clean` is refused.
 4. **Adopt.** An untagged instance at a mapped path that already equals HEAD
    (same class, same hash; what Rojo left behind) gets the `FoundrySync` tag, so
    a later deletion at HEAD removes it like anything the push wrote.

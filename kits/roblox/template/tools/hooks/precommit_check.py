@@ -40,6 +40,13 @@ import subprocess
 import sys
 import tempfile
 
+# code the Studio import took from the owner's place (Roblox game factory plan 11 R2): format,
+# lint and line endings are reported, never blocking (it is the owner's code as Studio holds
+# it; blocking it would keep the import, and every hand edit accepted later, from landing)
+STUDIO = "src/studio/"
+# the landed import's hashes: without them a push cannot tell the owner's Studio edits apart
+IMPORT_FILE = ".foundry/studio-import.json"
+
 ROOT = None
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 try:
@@ -138,6 +145,12 @@ def pre_commit():
     rows = staged()
     paths = [p for _, p in rows]
     allow_eol, allow_big = env_list("ALLOW_EOL"), env_list("ALLOW_BIG")
+    gone = git("diff", "--cached", "--name-only", "--diff-filter=D", "--no-renames", "-z",
+               check=False)
+    if IMPORT_FILE in gone.split("\0"):
+        problems.append(f"{IMPORT_FILE}: the Studio import's hashes; deleting or moving it stops "
+                        "every Studio push (Foundry could no longer tell the owner's Studio "
+                        "edits apart). Keep it")
 
     for st, p in rows:
         for pat, extra, why in SCRATCH:
@@ -173,7 +186,12 @@ def pre_commit():
             if (hc > hl and sl > sc and abs(sl - hl) > 0.5 * total) or (hl > hc and sc > sl and abs(sc - hc) > 0.5 * total):
                 problems.append(f"{p}: line endings flipped for the whole file (HEAD crlf={hc} lf={hl} -> staged crlf={sc} lf={sl}); "
                                 "edit only the intended lines (AGENT_RULES §16). Approved renormalize: " + PFX + "_ALLOW_EOL")
-        if p.endswith((".lua", ".luau")) and p.startswith(("src/", "tests/")):
+        if p.endswith((".lua", ".luau")) and p.startswith(STUDIO):
+            # the owner's code as Studio holds it: never formatted or linted here (an import of
+            # thousands of scripts would also run past the commit's time limit)
+            if b"\r" in data:
+                warnings.append(f"{p}: CR characters in Luau source (from Studio; not blocking)")
+        elif p.endswith((".lua", ".luau")) and p.startswith(("src/", "tests/")):
             if b"\r" in data:
                 problems.append(f"{p}: CR characters in Luau source (stylua line_endings = Unix)")
             local = os.path.join(tmpdir, p.replace("/", "__"))

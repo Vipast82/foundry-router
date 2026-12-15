@@ -3202,8 +3202,11 @@ function inboxItems(src) {
     for (const e of (blk && blk.items) || []) {
       if (!e || !e.id) continue;
       const scripts = (e.scripts || []).map(String);
+      // v0.181.328: the Studio import of a game that lives in Studio first
+      const n = e.kind === "import" ? (e.taken || scripts.length) : scripts.length;
       add({id: "edits:" + pid + ":" + e.id, kind: "edits", urgency: 1, ts: e.created || 0,
-           title: `Studio hand edits to ${scripts.length} script${scripts.length === 1 ? "" : "s"}`,
+           title: e.kind === "import" ? `Studio import of ${n} script${n === 1 ? "" : "s"}`
+                                      : `Studio hand edits to ${n} script${n === 1 ? "" : "s"}`,
            body: scripts.slice(0, 12).join(", ") + (scripts.length > 12 ? " ..." : ""),
            edits: {...e, scripts}, project_id: pid, needsYou: e.state === "open"});
     }
@@ -3432,10 +3435,15 @@ function ibActions(it) {
     if (/^https?:\/\//i.test(u)) b.push(`<a class="btnlink" href="${esc(u)}" target="_blank" rel="noopener noreferrer" aria-describedby="${ibTitleId(it)}">Open the slot desktop</a>`);
     b.push(ibBtn(it, "slot-check", "Check again"));
   } else if (it.kind === "edits" && (it.edits || {}).state === "open") {
+    if (it.edits.kind === "import")
+      b.push(ibBtn(it, "edits-accept", "Approve", "primary", ` title="Land the imported scripts on the publish branch at the next safe point"`),
+             ibBtn(it, "edits-discard", "Discard…", "", ` title="Drop this import (nothing in Studio changes); run the import again"`));
+    else {
     if (it.edits.based !== false)
       b.push(ibBtn(it, "edits-accept", "Accept", "primary", ` title="Land the Studio version on the publish branch at the next safe point"`),
              ibBtn(it, "edits-merge", "Merge", "", ` title="Merge the Studio version with HEAD's own changes at the next safe point"`));
     b.push(ibBtn(it, "edits-discard", "Discard…", "", ` title="Push HEAD over these scripts in Studio (the hand edits stay on their branch)"`));
+    }
   }
   return b.filter(Boolean).join("");
 }
@@ -3452,7 +3460,8 @@ function ibItemHtml(it, now) {
   }
   if (it.kind === "edits") {
     const e = it.edits || {};
-    if (e.state !== "error") notes.push(`On branch <code>${esc(e.branch || "?")}</code>. The push left these scripts alone in Studio; sprints that change them wait for your answer.`);
+    if (e.kind === "import") notes.push(`On branch <code>${esc(e.branch || "?")}</code>. The import read the place's scripts into files under src/studio/; nothing in Studio changed. No sprint starts until it lands. <code>studio_gate import --compare</code> checks it against Studio again.`);
+    else if (e.state !== "error") notes.push(`On branch <code>${esc(e.branch || "?")}</code>. The push left these scripts alone in Studio; sprints that change them wait for your answer.`);
     if (e.state === "queued") notes.push("Your answer is queued as a repo change: it lands at the next safe point.");
     if (e.based === false) notes.push("Foundry cannot tell which commit these scripts were pushed from, so only discard is offered: compare the branch by hand and commit what you keep.");
     if (e.detail) notes.push(esc(e.detail));
@@ -3598,7 +3607,8 @@ async function ibClick(ev) {
   }
   if (act === "edits-accept" || act === "edits-merge" || act === "edits-discard") {
     const e = it.edits || {}, choice = act.slice(6);
-    if (choice === "discard" && !confirm(`Discard the Studio hand edits to:\n${e.scripts.join("\n")}\n\nThe next push writes HEAD over them in Studio. They stay on branch ${e.branch}.`)) return;
+    if (choice === "discard" && e.kind === "import" && !confirm(`Discard the Studio import ${e.branch}? Nothing in Studio changes; run the import again.`)) return;
+    if (choice === "discard" && e.kind !== "import" && !confirm(`Discard the Studio hand edits to:\n${e.scripts.join("\n")}\n\nThe next push writes HEAD over them in Studio. They stay on branch ${e.branch}.`)) return;
     try {
       await api("actions", {method: "POST", body: {kind: "studio_edits_answer", project_id: p, id: e.id, choice,
         confirm: choice === "discard" ? e.scripts : undefined, idempotency_key: uid()}});

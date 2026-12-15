@@ -51,6 +51,18 @@ People sometimes change a script directly in Studio. **Foundry never silently ov
 - A script pushed before this check existed has no record yet. Its first push after the update overwrites it as before; from then on it is checked.
 - In `rojo` mode, Rojo itself replaces Studio edits (see above), so the safe habit there is to edit files only.
 
+## A game that lives in Studio first
+
+A game that so far lives only in a Studio place gets its scripts into the repo once, with the Studio import. Until it has landed, no sprint starts (the project's readiness says "waiting for the Studio import").
+
+1. On your own workstation, open the place in Studio.
+2. In the game repo, run `python -m foundry_coordinator.projects.roblox.studio_gate --repo <the repo> --sync mcp_push import` (with the same Python Foundry uses). It reads every script and commits them under `src/studio/` on an `import/<date>` branch. Nothing in Studio changes. It lists what it did not take: models, UI and other instances stay in the place, and so do scripts inside them.
+3. Approve the import in the Inbox (it lands through Repo changes, which must be on), or discard it and run it again. `... import --compare` checks the waiting import against Studio again before you approve.
+
+After it lands, the first push marks the scripts that match. A script you change in Studio between the import and that first push is kept and asked about like any other hand edit. Scripts that stay in the place (in models, UI, disabled ones) are never deleted by Foundry. Code under `src/studio/` is your own as Studio holds it: the pre-commit hook does not format or lint it. Keep `.foundry/studio-import.json`: it is how Foundry tells your Studio edits apart.
+
+The import stops before writing anything when a script holds what looks like a password or key (move it out of the script), or when your scripts sit in folders the template already uses, such as ReplicatedStorage.Shared (rename the folder in Studio, for example to GameShared, and import again).
+
 ## Release builds
 
 - With the Rojo CLI installed: `rojo build release.project.json` makes the release place file, and `tools/release/check_build.luau` checks it (`docs/PIPELINE_RUNBOOK.md` §2).

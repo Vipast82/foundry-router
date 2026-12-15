@@ -1519,6 +1519,11 @@ FIELDS: list[Field] = [
       "pool), the asset skill and the Blender notices in prompts. Off = none of them; the "
       "approval.asset_judge and Media_Gen switches keep their own settings.", "identity",
       "coordinator.roblox_adapter", since="0.181.304"),
+    F("roblox.studio_import", "bool", False, "The game lives in Studio first (D24): no sprint "
+      "starts until its Studio import has landed. The owner runs `studio_gate import` with "
+      "the place open in Studio and approves the import in the Inbox (it lands through Repo "
+      "changes). New Roblox game sets it for a game that lives only in Studio.", "identity",
+      "coordinator.roblox_adapter", since="0.181.328"),
     F("roblox.test_universe_id", "int", 0, "The TEST experience's universe id (0 = not set)."
       " A record: new-game and the installer write it from the game's game.toml; the game's own tools read game.toml, the coordinator does not use it yet.",
       "identity", "coordinator.roblox_adapter", min=0, since="0.181.304"),
