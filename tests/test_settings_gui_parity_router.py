@@ -337,9 +337,9 @@ OWNERS = [
                            "assignments": [{"user": v["user"], "group": "gui-parity",
                                             "count": 1}]},
         read=lambda raw: raw["agent_leases"]["assignments"][0]),
-    # v0.181.332 Access → Git servers (git_servers.py): the alert thresholds
+    # v0.181.332 Access → Git servers (git_servers.py): the alert thresholds (+ mirrors, .333)
     Owner("git_servers", ("POST", "/admin/api/config/git_servers"), [
-        Region(I, '$("#gs-save", m).onclick', window=400)]),
+        Region(I, '$("#gs-save", m).onclick', window=700)]),
     Owner("machine_specs", ("POST", "/admin/api/config/machine_specs"), [
         Region(I, "const MS_KINDS = {", '$("#ms-defaults").onclick')]),
     # v0.181.315 Access → Users (users.py): turning users on needs an admin user with a
@@ -383,6 +383,7 @@ def _values(ctx: dict) -> dict:
     tmp = ctx["tmp"]
     return {
         "server.cors_origins": ["https://chat.example.com"],
+        "git_servers.mirror_hosts": ["codeberg.org"],               # v0.181.333: public names
         "users_auth.allowlist": ["10.9.0.0/16"],
         "agent_brain.routing_mode": "brain",
         "agent_brain.provider": "openrouter",

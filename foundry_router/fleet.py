@@ -365,6 +365,21 @@ def build(svc, now: Optional[float] = None) -> dict:
         {"kind": "git_server", "machine": g["name"],
          "text": f"Git server {g['name']}: " + "; ".join(g["problems"])}
         for g in gits if g["problems"]]
+    from . import git_repos                      # v0.181.333: mirrors (plan 12.2)
+    try:
+        mirs = git_repos.mirrors(svc)
+    except Exception:                                            # noqa: BLE001
+        mirs = []
+    by_p: dict = {}
+    for m in mirs:
+        by_p.setdefault(m["project"], []).append(
+            {k: m[k] for k in ("kind", "server", "remote_url", "last_sync_ts", "problems")})
+        if m["problems"]:
+            warns.append({"kind": "git_mirror", "machine": m["server"],
+                          "text": f"Git mirror of {m['project']} ({m['kind']}, "
+                                  f"{m['remote_url']}): " + "; ".join(m["problems"])})
+    for p in proj:
+        p["mirrors"] = by_p.get(p.get("id"), [])
     return {"router_version": rv, "now": now, "projects": proj, "machines": out_rows,
             "slot_image_release": SLOT_IMAGE_RELEASE, "git_servers": gits,
             "warnings": warns,

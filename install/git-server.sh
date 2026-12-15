@@ -7,6 +7,7 @@
 #   git-server.sh install [--router https://<router>:<https port>] [--fingerprint <SHA-256>]
 #                         [--code-stdin] [--admin <name>] [--http-port 3000] [--ssh-port 2222]
 #                         [--backup-dir <NAS folder>] [--forgejo-version <X.Y.Z>]
+#                         [--mirror-domains github.com,*.github.com,...]
 #       Installs Forgejo, makes the admin user (its first password is shown once), enrols with a
 #       code from the router's Access → Git servers, and sets up the nightly backup and the
 #       status report. Run it again to repair or to enrol again with a new code.
@@ -27,7 +28,7 @@
 # router's report token.
 set -euo pipefail
 
-VERSION="0.181.332"                          # this script's Foundry release
+VERSION="0.181.333"                          # this script's Foundry release
 STATE=/etc/foundry-git                       # git.env (settings), router.env (0600)
 WORK=/var/lib/forgejo                        # Forgejo's WORK_PATH
 CONF=/etc/forgejo/app.ini
@@ -54,7 +55,7 @@ envset() {                                   # envset <file> <KEY> <value>
 
 CMD="${1:-}"; [ $# -gt 0 ] && shift || true
 ROUTER=""; FINGERPRINT=""; CODE_STDIN=0; ADMIN=""; HTTP_PORT=""; SSH_PORT=""; BACKUP_DIR=""
-FJ_VERSION=""; FROM=""; YES=0
+FJ_VERSION=""; FROM=""; YES=0; MIRROR_DOMAINS=""
 val() { [ $# -ge 2 ] && [ -n "$2" ] || bad "$1 needs a value"; }
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -65,6 +66,7 @@ while [ $# -gt 0 ]; do
         --http-port) val "$@"; HTTP_PORT="$2"; shift 2 ;;
         --ssh-port) val "$@"; SSH_PORT="$2"; shift 2 ;;
         --backup-dir) val "$@"; BACKUP_DIR="$2"; shift 2 ;;
+        --mirror-domains) val "$@"; MIRROR_DOMAINS="$2"; shift 2 ;;
         --forgejo-version) val "$@"; FJ_VERSION="$2"; shift 2 ;;
         --from) val "$@"; FROM="$2"; shift 2 ;;
         --yes-replace-everything) YES=1; shift ;;
@@ -81,6 +83,28 @@ for p in "$HTTP_PORT" "$SSH_PORT"; do
     [[ "$p" =~ ^[0-9]{1,5}$ ]] && [ "$p" -ge 1 ] && [ "$p" -le 65535 ] || bad "ports: 1-65535"
 done
 case "$FJ_VERSION" in ''|[0-9]*.[0-9]*.[0-9]*) ;; *) bad "--forgejo-version: X.Y.Z" ;; esac
+# where mirrors may push to or pull from (Forgejo's [migrations] ALLOWED_DOMAINS; v0.181.333):
+# public host names only, the same list as the router's Access → Git servers → Mirror hosts
+# each entry: [*.]name.tld, a public name (the last label letters only: never an IP address),
+# never a LAN or wildcard-DNS name; the same rule as the router's Mirror hosts
+md_ok() {
+    local d n=0 parts=()
+    [ -n "$1" ] || return 1
+    case "$1" in *,,*|,*|*,) return 1 ;; esac
+    IFS=, read -ra parts <<< "$1"          # no glob expansion of *.name
+    for d in "${parts[@]}"; do
+        n=$((n + 1)); [ "$n" -le 30 ] || return 1
+        [[ "$d" =~ ^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] || return 1
+        case ".${d#\*.}" in
+            *.lan|*.local|*.localhost|*.internal|*.home.arpa|*.nip.io|*.sslip.io|*.xip.io|\
+            *.localtest.me|*.lvh.me|*.traefik.me|*.localdomain|*.home|*.corp|*.test) return 1 ;;
+        esac
+    done
+    return 0
+}
+[ -z "$MIRROR_DOMAINS" ] || md_ok "$MIRROR_DOMAINS" \
+    || bad "--mirror-domains: public host names separated by commas, no spaces (e.g. github.com,*.github.com)"
+DEFAULT_MIRROR_DOMAINS="github.com,*.github.com,codeberg.org,*.codeberg.org,gitlab.com,*.gitlab.com"
 case "$ADMIN" in ''|[A-Za-z0-9]*) ;; *) bad "--admin: a user name" ;; esac
 [[ -z "$ADMIN" || "$ADMIN" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$ ]] || bad "--admin: letters, digits, _ . -"
 
@@ -504,8 +528,9 @@ EOF
     systemctl daemon-reload
 }
 write_app_ini() {                            # write_app_ini <ip> <http port> <ssh port>
-    local ip="$1" hp="$2" sp="$3" sk="" it="" jw="" lj=""
+    local ip="$1" hp="$2" sp="$3" sk="" it="" jw="" lj="" md="$MIRROR_DOMAINS"
     if [ -f "$CONF" ]; then
+        [ -n "$md" ] || md=$(sed -n 's/^ALLOWED_DOMAINS *= *//p' "$CONF" | head -1)
         sk=$(sed -n 's/^SECRET_KEY *= *//p' "$CONF" | head -1)
         it=$(sed -n 's/^INTERNAL_TOKEN *= *//p' "$CONF" | head -1)
         jw=$(sed -n 's/^JWT_SECRET *= *//p' "$CONF" | head -1)
@@ -515,6 +540,12 @@ write_app_ini() {                            # write_app_ini <ip> <http port> <s
     it="${it:-$("$BIN" generate secret INTERNAL_TOKEN)}"
     jw="${jw:-$("$BIN" generate secret JWT_SECRET)}"
     lj="${lj:-$("$BIN" generate secret LFS_JWT_SECRET)}"
+    if [ -z "$md" ]; then
+        md="$DEFAULT_MIRROR_DOMAINS"
+    elif ! md_ok "$md"; then
+        warn "app.ini's ALLOWED_DOMAINS ($md) is not a plain list: using $DEFAULT_MIRROR_DOMAINS (git-server.sh install --mirror-domains sets another)"
+        md="$DEFAULT_MIRROR_DOMAINS"
+    fi
     local t; t=$(mktemp /etc/forgejo/app.ini.XXXXXX)
     cat > "$t" <<EOF
 APP_NAME = Foundry git
@@ -566,6 +597,10 @@ ROOT = $WORK/data/forgejo-repositories
 ENABLED = true
 DEFAULT_INTERVAL = 10m
 MIN_INTERVAL = 10m
+
+[migrations]
+ALLOW_LOCALNETWORKS = false
+ALLOWED_DOMAINS = $md
 
 [actions]
 ENABLED = false

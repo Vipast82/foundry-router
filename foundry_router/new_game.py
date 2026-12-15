@@ -28,9 +28,12 @@ user only reads.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import re
+import threading
 import time
+from typing import Optional
 
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse
@@ -69,6 +72,11 @@ def _guard(fn):
             return _cerr(e)
         except StoreError as e:
             return _cerr(GameError(str(e), e.code, e.status))
+        except Exception as e:                                   # noqa: BLE001
+            from .git_servers import GitServerError
+            if isinstance(e, GitServerError):                    # v0.181.333
+                return _cerr(GameError(str(e), e.code, e.status))
+            raise
     return wrap
 
 
@@ -154,10 +162,11 @@ def _data_names(svc, pid: str) -> str:
     return ""
 
 
-def taken(svc, pid: str) -> str:
+def taken(svc, pid: str, ours: Optional[dict] = None) -> str:
     """Why an id cannot be used ("" = free). Anything that names a project already (data,
     keys, secrets, machines, a coordinator's report) counts; a source that cannot be read
-    refuses (fail closed)."""
+    refuses (fail closed). `ours`: the LAN repo this request made (v0.181.333), whose secret
+    group holds only its deploy key; that group does not count."""
     from foundry_automation import ROUTER_DOC
     from foundry_coordinator.newgame import RESERVED_IDS
     if pid in RESERVED_IDS or pid == ROUTER_DOC or pid in RESERVED or \
@@ -169,7 +178,7 @@ def taken(svc, pid: str) -> str:
         groups = set(svc.secret_store.groups()) if getattr(svc, "secret_store", None) else set()
     except Exception:                                            # noqa: BLE001
         return "the secret groups could not be read: try again"
-    if pid in groups:
+    if pid in groups and not _only_ours(svc, pid, ours):
         return f"a secret group named {pid} already exists"
     cfg = svc.config_store.config
     if any(pid in (getattr(c, "projects", None) or []) for c in cfg.clients or []):
@@ -197,6 +206,17 @@ def taken(svc, pid: str) -> str:
     _ensure(svc.db)
     if svc.db.query_one("SELECT 1 FROM new_games WHERE project=?", (pid,)):
         return f"a project named {pid} already exists"
+    try:                                   # v0.181.333: a repo or mirror an old game left
+        from . import git_repos as GR
+        row = GR.repo_of(svc, pid)
+        if row and not (ours and (row["server"], row["owner"], row["repo"]) ==
+                        (ours["server"], ours["owner"], ours["repo"])):
+            return (f"a repo was made for a game named {pid} before ({row['owner']}/"
+                    f"{row['repo']}); an admin can forget it on Access -> Git servers")
+        if svc.db.query_one("SELECT 1 FROM git_mirrors WHERE project=?", (pid,)):
+            return f"a git mirror still names a project {pid}"
+    except Exception:                                            # noqa: BLE001
+        return "the git repo records could not be read: try again"
     return ""
 
 
@@ -213,6 +233,21 @@ def _int_id(b: dict, k: str) -> int:
     if n < 0 or n > MAX_ID:
         raise GameError(f"{k} is a positive number")
     return n
+
+
+def _only_ours(svc, pid: str, ours: Optional[dict]) -> bool:
+    """The group holds only the deploy key of the repo this request made (its row matches)."""
+    if not ours:
+        return False
+    try:
+        from . import git_repos as GR
+        names = {x["name"] for x in svc.secret_store.list() if x["group"] == pid}
+        row = GR.repo_of(svc, pid)
+    except Exception:                                            # noqa: BLE001
+        return False
+    return names == {GR.DEPLOY_KEY_SECRET} and bool(row) and \
+        (row["server"], row["owner"], row["repo"]) == (ours["server"], ours["owner"],
+                                                       ours["repo"])
 
 
 def _repo_host_ok(repo: str) -> bool:
@@ -260,8 +295,21 @@ def clean(b: dict) -> dict:
         raise GameError("the TEST place and the LIVE place must differ")
     if ids["test_universe_id"] and ids["test_universe_id"] == ids["live_universe_id"]:
         raise GameError("the TEST universe and the LIVE universe must differ")
+    git_server = str(b.get("git_server") or "").strip()
+    git_repo = str(b.get("git_repo") or "").strip() or pid
+    if git_server:                         # v0.181.333 (D36): the repo is made on a LAN server
+        from .git_servers import NAME_RE as SERVER_RE
+        from .git_repos import REPO_RE as GIT_REPO_RE
+        if not SERVER_RE.match(git_server):
+            raise GameError("git_server: a git server's name from Access -> Git servers")
+        if repo:
+            raise GameError("a repo made on the LAN git server has its URL made for it: leave "
+                            "the clone URL empty", "bad_repo")
+        if not GIT_REPO_RE.match(git_repo) or git_repo.lower().endswith(".git"):
+            raise GameError("git_repo: letters, digits, _ . - (up to 100)", "bad_repo")
     return {"id": pid, "name": name, "repo": repo, "studio_sync": sync, "client": client,
-            "assets": b.get("assets") is not False, "studio_only": studio_only, **ids}
+            "assets": b.get("assets") is not False, "studio_only": studio_only,
+            "git_server": git_server, "git_repo": git_repo if git_server else "", **ids}
 
 
 def draft_doc(g: dict) -> dict:
@@ -418,9 +466,21 @@ def _rows(svc, s: dict) -> list:
                             "DESC LIMIT 200" % ",".join("?" * len(mine)), tuple(mine)) \
             if mine else []
     deployed = {r["project"] for r in svc.automation.projects() if r.get("deployed_rev")}
+    from . import git_repos as GR
+    try:
+        lan = {x["project"]: x for x in GR.repos(svc)}
+        mir: dict = {}
+        for m in GR.mirrors(svc):
+            mir.setdefault(m["project"], []).append(
+                {k: m[k] for k in ("id", "kind", "remote_url", "last_sync_ts", "problems")})
+    except Exception:                                            # noqa: BLE001
+        lan, mir = {}, {}
     return [{**{k: r[k] for k in ("project", "owner", "created_ts", "created_by", "repo",
                                   "studio_sync", "studio_only", "client", "assets")},
-             "deployed": r["project"] in deployed} for r in rows]
+             "deployed": r["project"] in deployed,
+             "git": ({k: lan[r["project"]][k] for k in ("server", "owner", "repo")}
+                     if r["project"] in lan else None),
+             "mirrors": mir.get(r["project"], [])} for r in rows]
 
 
 @router.get(P)
@@ -442,6 +502,13 @@ async def newgame_info(request: Request):
            "games": _rows(svc, s)}
     if kind == "admin":
         out["users"] = sorted(_users(svc))
+    if kind:                               # v0.181.333 (D36): where a repo can be made
+        try:
+            from .git_servers import store_svc
+            out["git_servers"] = [{"name": r["name"]} for r in store_svc(svc).list()
+                                  if r.get("enrolled_ts")]
+        except Exception:                                        # noqa: BLE001
+            out["git_servers"] = []
     who = me or (first_admin(svc) if kind == "admin" else "")
     if kind and who:
         g = given(svc, who)
@@ -464,19 +531,15 @@ async def newgame_make(request: Request):
     elif "owner" in b and str(b.get("owner") or "").strip().lower() not in ("", me):
         raise GameError("a new game belongs to whoever makes it; an admin makes one for "
                         "someone else", "admin_only", 403)
-    doc = draft_doc(g)
     st = svc.automation
-    hard = st._hard_refusals(g["id"], st._normalise(g["id"], doc))
-    if hard:                               # nothing is written for a refused draft
-        raise GameError("the settings would hold " + "; ".join(
-            f"{e['path']}: {e['message']}" for e in hard[:3]), "invalid")
     actor = str(s.get("actor") or s.get("client_id") or "")[:80]
+    fj = _lan_owner(svc, kind, me, owner, b, g) if g["git_server"] else ""
 
-    def _make():
+    def _make(doc, lan):
         from . import users as U
         from .owners import OwnerError, _check_user, _set_owner, clear_cache, first_admin
         with U.store_svc(svc)._wlock, st._lock:
-            why = taken(svc, g["id"])
+            why = taken(svc, g["id"], ours=lan)
             if why:
                 raise GameError(why + ": pick another id", "taken", 409)
             try:
@@ -502,17 +565,64 @@ async def newgame_make(request: Request):
                                     "on this page, or ask an admin to deploy one", "too_many",
                                     429)
             cur = st.draft(g["id"], actor)
-            res = st.save_draft(g["id"], doc, cur["etag"], actor)
-            _ensure(svc.db)
-            svc.db.execute("INSERT INTO new_games (project, owner, created_ts, created_by, repo, "
-                           "studio_sync, studio_only, client, assets) VALUES (?,?,?,?,?,?,?,?,?)",
-                           (g["id"], own, time.time(), actor, g["repo"], g["studio_sync"],
-                            int(g["studio_only"]), g["client"], int(g["assets"])))
-            if own:
-                _set_owner(svc, "project", g["id"], own, actor)
+            try:
+                res = st.save_draft(g["id"], doc, cur["etag"], actor)
+                _ensure(svc.db)
+                svc.db.execute("INSERT INTO new_games (project, owner, created_ts, created_by, "
+                               "repo, studio_sync, studio_only, client, assets) VALUES "
+                               "(?,?,?,?,?,?,?,?,?)",
+                               (g["id"], own, time.time(), actor, g["repo"], g["studio_sync"],
+                                int(g["studio_only"]), g["client"], int(g["assets"])))
+                if own:
+                    _set_owner(svc, "project", g["id"], own, actor)
+            except BaseException:
+                # v0.181.333: nothing of a half-made game stays (taken() said the id was free)
+                for q in ("DELETE FROM automation_drafts WHERE project=?",
+                          "DELETE FROM new_games WHERE project=?",
+                          "DELETE FROM project_owners WHERE project=?"):
+                    try:
+                        svc.db.execute(q, (g["id"],))
+                    except Exception:                            # noqa: BLE001
+                        pass
+                clear_cache()
+                raise
             clear_cache()
             return own, res
-    own, res = await run_in_threadpool(_make)
+
+    def _work_inner():
+        """Everything in one thread, so a dropped connection never stops it half way: the
+        LAN repo (v0.181.333, D36) is made first (the draft holds its URL) and taken away
+        again on any later refusal."""
+        lan = None
+        if g["git_server"]:
+            lan = _make_lan_repo(svc, kind, me, owner, fj, g, actor)
+            g["repo"] = lan["clone_url"]
+        try:
+            doc = draft_doc(g)
+            if lan:
+                doc["settings"].setdefault("workspace", {}).update({
+                    "git_hosting": "lan", "git_provider": "forgejo",
+                    "clone_url": lan["clone_url"], "repo_key_secret": lan["secret"],
+                    "ssh_host_key": lan["ssh_host_key"], "web_url": lan["web_url"],
+                    "push_chunk_mb": 0})
+            hard = st._hard_refusals(g["id"], st._normalise(g["id"], doc))
+            if hard:                       # nothing is written for a refused draft
+                raise GameError("the settings would hold " + "; ".join(
+                    f"{e['path']}: {e['message']}" for e in hard[:3]), "invalid")
+            own, res = _make(doc, lan)
+        except BaseException:
+            if lan:
+                _undo_lan(svc, lan, g["id"])
+            raise
+        return lan, own, res
+
+    def _work():
+        if not g["git_server"]:
+            return _work_inner()
+        with _reserve(g["id"]):            # held in the thread, released when it is done
+            return _work_inner()
+
+    lan, own, res = await run_in_threadpool(_work)
     from .owners import first_admin
     who = own or first_admin(svc)
     gv = given(svc, who) if who else {"agents": 0, "slots": 0, "enforce": False}
@@ -521,8 +631,13 @@ async def newgame_make(request: Request):
     return JSONResponse({
         "project": g["id"], "owner": who, "draft_etag": res.get("etag"),
         "validation": res.get("validation"), "seed_command": seed_command(g),
-        "studio_only": g["studio_only"],
-        "next": [
+        "studio_only": g["studio_only"], "git": lan and {
+            k: lan[k] for k in ("server", "owner", "repo", "clone_url", "web_url", "secret")},
+        "next": ([
+            f"the repo {lan['owner']}/{lan['repo']} is on {lan['server']}, empty; its deploy key "
+            f"is {g['id']}/{lan['secret']} on Access -> Secrets, which the owner's workstation "
+            "installer uses (to seed by hand, add your own ssh key to your Forgejo account, or "
+            "use that key)"] if lan else []) + [
             "seed the repo on the owner's workstation (git uses the owner's own access): "
             "the command below; it never writes into a repo that already has commits",
             "an admin reviews and deploys the first settings (Automation -> Settings); the "
@@ -532,6 +647,113 @@ async def newgame_make(request: Request):
         ] + (["the game lives only in Studio: its Studio import comes before its first "
               "sprint"] if g["studio_only"] else []),
         "given": {**gv, "waits": _waits(gv)}}, headers={"Cache-Control": "no-store"})
+
+
+_RESERVED_LOCK = threading.Lock()
+_RESERVING: set = set()
+
+
+@contextlib.contextmanager
+def _reserve(pid: str):
+    """One make of a LAN repo per id at a time (v0.181.333): a second request for the same id
+    is refused while the first runs."""
+    with _RESERVED_LOCK:
+        if pid in _RESERVING:
+            raise GameError(f"{pid} is being made right now: pick another id", "taken", 409)
+        _RESERVING.add(pid)
+    try:
+        yield
+    finally:
+        with _RESERVED_LOCK:
+            _RESERVING.discard(pid)
+
+
+def _lan_owner(svc, kind: str, me: str, owner: str, b: dict, g: dict) -> str:
+    """The Forgejo user the repo goes under. A user's repo is under the Forgejo user of the
+    same name, never anyone else's; an admin may pick one."""
+    from .git_servers import store_svc
+    row = store_svc(svc).get(g["git_server"])
+    if not row or not row.get("enrolled_ts"):
+        raise GameError(f"no enrolled git server {g['git_server']!r}", "no_server", 404)
+    if kind == "admin":
+        return str(b.get("git_owner") or "").strip() or owner or me or row["admin_user"]
+    if str(b.get("git_owner") or "").strip() not in ("", me):
+        raise GameError("a user's repo is made under their own Forgejo user (the same name as "
+                        "here); an admin may choose another", "admin_only", 403)
+    return me
+
+
+def _make_lan_repo(svc, kind: str, me: str, owner: str, fj: str, g: dict, actor: str) -> dict:
+    """v0.181.333 (D36): the repo and its deploy key on the LAN git server, made before the
+    draft (so the draft holds its URL) and only after the cheap refusals."""
+    from . import git_repos as GR
+    why = taken(svc, g["id"])
+    if why:
+        raise GameError(why + ": pick another id", "taken", 409)
+    if kind != "admin":
+        from .owners import first_admin
+        n = _open_games(svc, owner or me or first_admin(svc))
+        if n >= MAX_OPEN:
+            raise GameError(f"you have {n} games nobody has deployed yet: remove one on this "
+                            "page, or ask an admin to deploy one", "too_many", 429)
+    return GR.make_repo(svc, g["git_server"], fj, g["git_repo"], g["id"], actor)
+
+
+def _undo_lan(svc, lan: dict, project: str) -> None:
+    from . import git_repos as GR
+    left = GR.undo_repo(svc, lan["server"], lan["owner"], lan["repo"], project, True)
+    if left:
+        svc.db.log_event("warning", "new_game", f"new game {project} refused after its repo was "
+                         "made; still to remove by hand: " + "; ".join(left))
+
+
+@router.post(P + "/{project}/mirror")
+@_guard
+async def newgame_mirror(request: Request, project: str):
+    """v0.181.333 (D34): the owner of a game whose repo was made on the LAN server ticks a
+    GitHub push mirror: {remote_url, token_secret} (the token in the game's secret group)."""
+    from . import git_repos as GR
+    from .owners import owner_of
+    s = _op(request, mutate=True)
+    svc = _svc(request)
+    kind = _may_make(request, s)
+    if not ID_RE.match(project):
+        raise GameError("no such game", "not_found", 404)
+    if kind != "admin" and owner_of(svc, project) != creator(request, s):
+        raise GameError("only the game's owner or an admin sets up its mirror", "forbidden", 403)
+    row = await run_in_threadpool(GR.repo_of, svc, project)
+    if not row:
+        raise GameError(f"{project}'s repo was not made on a LAN git server here; an admin sets "
+                        "up other mirrors on Access -> Git servers", "no_repo", 400)
+    _ensure(svc.db)
+    ng = svc.db.query_one("SELECT created_ts FROM new_games WHERE project=?", (project,))
+    if not ng or float(row["created_ts"]) < float(ng["created_ts"]) - 3600:
+        raise GameError(f"{project}'s repo record is older than the game: an admin checks it on "
+                        "Access -> Git servers", "no_repo", 409)
+    b = await _body(request)
+    actor = str(s.get("actor") or s.get("client_id") or "")[:80]
+    m = await run_in_threadpool(
+        GR.add_mirror, svc, row["server"], project, "push", row["owner"], row["repo"],
+        str(b.get("remote_url") or ""), str(b.get("token_secret") or "").strip(), actor, True)
+    return JSONResponse({"ok": True, "mirror": m}, headers={"Cache-Control": "no-store"})
+
+
+@router.delete(P + "/{project}/mirror/{mid}")
+@_guard
+async def newgame_mirror_stop(request: Request, project: str, mid: int):
+    """v0.181.333: the game's owner (or an admin) stops one of the game's mirrors."""
+    from . import git_repos as GR
+    from .owners import owner_of
+    s = _op(request, mutate=True)
+    svc = _svc(request)
+    kind = _may_make(request, s)
+    if not ID_RE.match(project):
+        raise GameError("no such game", "not_found", 404)
+    if kind != "admin" and owner_of(svc, project) != creator(request, s):
+        raise GameError("only the game's owner or an admin stops its mirror", "forbidden", 403)
+    actor = str(s.get("actor") or s.get("client_id") or "")[:80]
+    r = await run_in_threadpool(GR.remove_mirror, svc, mid, actor, project)
+    return JSONResponse(r, headers={"Cache-Control": "no-store"})
 
 
 @router.delete(P + "/{project}")
@@ -567,7 +789,18 @@ async def newgame_remove(request: Request, project: str):
             clear_cache()
     await run_in_threadpool(_rm)
     svc.db.log_event("info", "new_game", f"new game {project} removed by {actor}")
-    return JSONResponse({"ok": True, "removed": project}, headers={"Cache-Control": "no-store"})
+    kept = []
+    try:                                   # v0.181.333: a LAN repo may already hold work
+        from . import git_repos as GR
+        lan = await run_in_threadpool(GR.repo_of, svc, project)
+        if lan:
+            kept.append(f"its repo {lan['owner']}/{lan['repo']} on {lan['server']} stays, with "
+                        f"its mirrors and its deploy key ({project}/{GR.DEPLOY_KEY_SECRET} on "
+                        "Access -> Secrets): an admin deletes them if nobody wants them")
+    except Exception:                                            # noqa: BLE001
+        pass
+    return JSONResponse({"ok": True, "removed": project, "kept": kept},
+                        headers={"Cache-Control": "no-store"})
 
 
 # ------------------------------------------------------------------------------- page

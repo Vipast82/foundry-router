@@ -508,9 +508,14 @@ async def list_servers(request: Request):
     cfg = _settings(svc)
     from starlette.concurrency import run_in_threadpool
     rows = await run_in_threadpool(g.list)
+    from . import git_repos as GR
     return {"servers": [view(svc, r) for r in rows],
+            "repos": await run_in_threadpool(GR.repos, svc),
+            "mirrors": await run_in_threadpool(GR.mirrors, svc),
             "settings": {"backup_alert_hours": cfg.backup_alert_hours,
                          "offline_alert_hours": cfg.offline_alert_hours,
+                         "mirror_lag_hours": cfg.mirror_lag_hours,           # v0.181.333
+                         "mirror_hosts": list(cfg.mirror_hosts),
                          "code_minutes": svc.config_store.config.machines.code_minutes},
             "secret_store": svc.secret_store.state(),
             "events": g.events(30)}
@@ -592,6 +597,8 @@ async def delete_server(request: Request, name: str):
                           f"remove {ROUTER_GROUP}/{token_secret_name(name)} on Access → Secrets")
     g.delete(name)
     g.event(name, "deleted", _addr(request), _actor(request))
+    from . import git_repos as GR                                # v0.181.333
+    GR.forget_server(svc, name)
     try:
         svc.control._resolve(f"git_server:{name}", "the git server was removed")
     except Exception:                                            # noqa: BLE001
@@ -601,7 +608,50 @@ async def delete_server(request: Request, name: str):
                     "(remove it in Forgejo: Site administration → the admin's Applications)."}
 
 
-SETTINGS = {"backup_alert_hours": int, "offline_alert_hours": int}
+@router.post(A + "/{name}/mirrors")
+async def add_mirror_route(request: Request, name: str):
+    """v0.181.333 (D34, D37): a push mirror (a LAN repo to GitHub) or a pull mirror (GitHub to
+    the LAN) of any project, set up by an admin."""
+    from starlette.concurrency import run_in_threadpool
+    from . import git_repos as GR
+    svc = _svc(request)
+    try:
+        b = await _body(request)
+        project = str(b.get("project") or "").strip()
+        m = await run_in_threadpool(
+            GR.add_mirror, svc, name, project, str(b.get("kind") or ""),
+            str(b.get("owner") or "").strip(), str(b.get("repo") or "").strip(),
+            str(b.get("remote_url") or ""), str(b.get("token_secret") or "").strip(),
+            _actor(request))
+    except GitServerError as e:
+        return _err(e)
+    return {"ok": True, "mirror": m}
+
+
+@router.delete(A + "/repos/{project}")
+async def forget_repo_route(request: Request, project: str):
+    """v0.181.333: the repo Foundry made for a game is no longer the game's (its id can be
+    used again); the repo stays on the server."""
+    from starlette.concurrency import run_in_threadpool
+    from . import git_repos as GR
+    try:
+        return await run_in_threadpool(GR.forget_repo, _svc(request), project, _actor(request))
+    except GitServerError as e:
+        return _err(e)
+
+
+@router.delete(A + "/mirrors/{mid}")
+async def remove_mirror_route(request: Request, mid: int):
+    from starlette.concurrency import run_in_threadpool
+    from . import git_repos as GR
+    try:
+        return await run_in_threadpool(GR.remove_mirror, _svc(request), mid, _actor(request))
+    except GitServerError as e:
+        return _err(e)
+
+
+SETTINGS = {"backup_alert_hours": int, "offline_alert_hours": int,
+            "mirror_lag_hours": int, "mirror_hosts": list}         # the last two: v0.181.333
 
 
 @router.post("/admin/api/config/git_servers")
@@ -621,8 +671,8 @@ async def set_settings(request: Request):
         new = GitServersConfig.model_validate(cur)
     except Exception as e:                                       # noqa: BLE001
         return _err(GitServerError(f"invalid settings: {e}"))
-    keep = {k: v for k, v in new.model_dump().items()
-            if v != GitServersConfig.model_fields[k].default}
+    dflt = GitServersConfig().model_dump()
+    keep = {k: v for k, v in new.model_dump().items() if v != dflt[k]}
 
     def mutate(raw):
         if keep:

@@ -887,6 +887,28 @@ class GitServersConfig(BaseModel):
     backup_alert_hours: int = Field(default=36, ge=6, le=720)
     # no status report for this long
     offline_alert_hours: int = Field(default=6, ge=1, le=720)
+    # v0.181.333 (git_repos.py, D34, D37): a mirror this far behind raises its alert
+    mirror_lag_hours: int = Field(default=24, ge=1, le=720)
+    # the hosts a mirror's other end may be on (a name or a parent domain); never the LAN
+    mirror_hosts: list[str] = Field(default_factory=lambda: ["github.com", "codeberg.org",
+                                                             "gitlab.com"], max_length=20)
+
+    @field_validator("mirror_hosts")
+    @classmethod
+    def _hosts(cls, v):
+        import re as _re
+        out = []
+        for h in v:
+            h = str(h).strip().lower()
+            blocked = ("lan", "local", "localhost", "internal", "home.arpa", "nip.io", "sslip.io",
+                       "localtest.me", "lvh.me", "traefik.me", "xip.io")
+            if not _re.fullmatch(r"(?=.{1,253}\Z)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+"
+                                 r"([a-z]{2,63}|xn--[a-z0-9-]{1,59})", h) or \
+                    any(h == b or h.endswith("." + b) for b in blocked):
+                raise ValueError(f"{h!r} is not a public host name")
+            if h not in out:
+                out.append(h)
+        return out
 
 
 class AgentGroup(BaseModel):

@@ -637,6 +637,11 @@ class Services:
             except Exception:
                 log.exception("git server checks failed")
             try:
+                from . import git_repos                           # v0.181.333: mirrors
+                await asyncio.to_thread(git_repos.check_mirrors, self)
+            except Exception:
+                log.exception("git mirror checks failed")
+            try:
                 # v0.181.282: give the pages the prunes freed back to the disk, and warn
                 # on a low disk (storage.py)
                 from . import storage

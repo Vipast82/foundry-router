@@ -47,6 +47,10 @@ KNOWN_LANES = ("failure_triage", "incremental_review", "test_design", "proposer"
 
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 SECRETY_KEY = re.compile(r"(api_?key|token|secret|password|passwd)$", re.I)
+# v0.181.333: keys that hold the NAME of a secret on Access → Secrets, never its value (the
+# Git hosting card's deploy key and mirror token); only a secret's name passes there
+SECRET_NAME_KEYS = frozenset({"repo_key_secret", "mirror_key_secret"})
+SECRET_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}\Z")
 SECRETY_VAL = re.compile(r"^(sk-[A-Za-z0-9_-]{12,}|[A-Fa-f0-9]{40,}|ghp_[A-Za-z0-9]{20,}|"
                          r"eyJ[A-Za-z0-9_-]{20,}\.)")
 
@@ -825,7 +829,12 @@ def walk_secrets(d: Any, where: str = "") -> list[str]:
     if isinstance(d, dict):
         for k, v in d.items():
             loc = f"{where}.{k}" if where else str(k)
-            if isinstance(v, str) and SECRETY_KEY.search(str(k)) and v and \
+            if isinstance(v, str) and str(k) in SECRET_NAME_KEYS and \
+                    where.rsplit(".", 1)[-1] == "workspace":
+                if v and not SECRET_NAME_RE.match(v):
+                    bad.append(f"{loc} (the name of a secret on Access → Secrets, e.g. "
+                               "GIT_DEPLOY_KEY, never its value)")
+            elif isinstance(v, str) and SECRETY_KEY.search(str(k)) and v and \
                     not str(k).endswith("_env"):
                 bad.append(f"{loc} (put the value in an environment variable and use {k}_env)")
             bad += walk_secrets(v, loc)
@@ -1599,18 +1608,19 @@ FIELDS: list[Field] = [
       "goes in chunks. -1 = [automation] push_chunk_mb (1500, sized for GitHub's 2 GB per-push "
       "limit); 0 = never chunk (a LAN server with no limit).", "git_hosting",
       "coordinator.engine", min=-1, since="0.181.305"),
-    F("workspace.mirror_url", "str", "", "In both mode: the mirror's repo URL. A record until "
-      "the LAN git server phase: then Foundry sets up the mirror on the git server (a push "
-      "mirror to GitHub, or a pull mirror of GitHub). The coordinator never pushes to it.",
+    F("workspace.mirror_url", "str", "", "In both mode: the mirror's repo URL. Foundry sets "
+      "up the mirror on the git server (Access → Git servers, or the New Roblox game page: a "
+      "push mirror to GitHub, or a pull mirror of GitHub) and fills this in a draft it made. "
+      "The coordinator never pushes to it.",
       "git_hosting", "coordinator.profile", since="0.181.305"),
     F("workspace.mirror_key_secret", "str", "", "In both mode: the secret (in this game's "
-      "group) the git server uses to reach the mirror. A record until the LAN git server "
-      "phase.", "git_hosting", "coordinator.profile", since="0.181.305"),
+      "group) the git server uses to reach the mirror (a push mirror's GitHub token). A "
+      "record: the git server keeps its own copy.", "git_hosting", "coordinator.profile", since="0.181.305"),
     F("workspace.mirror_ssh_host_key", "list", [], "In both mode: the mirror server's pinned ssh "
-      "host keys (one line per key). A record until the LAN git server phase.", "git_hosting",
+      "host keys (one line per key): the LAN server's, when the mirror is on the LAN.", "git_hosting",
       "coordinator.profile", item_type="str", since="0.181.305"),
-    F("workspace.mirror_web_url", "str", "", "In both mode: the mirror's web page. A record "
-      "until the LAN git server phase.", "git_hosting", "coordinator.profile",
+    F("workspace.mirror_web_url", "str", "", "In both mode: the mirror's web page. A "
+      "record.", "git_hosting", "coordinator.profile",
       since="0.181.305"),
     F("workspace.single_workstation", "bool", True, "Only one workstation runs this project's "
       "sprints: the router keeps the active one (Access → Machines → Make active); another "

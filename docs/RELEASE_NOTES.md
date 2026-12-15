@@ -1,3 +1,115 @@
+## v0.181.333 - Repos, deploy keys and mirrors on the LAN git server
+
+Roblox game factory plan phase 5b, part 2 (12.2, D34, D36, D37). Nothing changes until a git server is enrolled (v0.181.332). AU and every project made before are untouched: nothing reads or writes their settings, and no mirror exists until someone sets one up.
+
+**The New Roblox game page makes the repo (D36).** With a git server enrolled, the page asks where the repo lives: GitHub or another host (paste its URL, as before), or the LAN git server. On the LAN server Foundry makes the repo itself, through the server's Forgejo API, with the admin token the router keeps:
+- The repo is private and empty, owned by a Forgejo user. A user's repo is always under the Forgejo user of the same name. An admin may pick another owner and repo name.
+- It gets a new ed25519 deploy key with write access. The private half goes into the game's secret group as GIT_DEPLOY_KEY. The owner's workstation installer reads it from there. It never appears in an answer or a page.
+- The first settings draft gets the Git hosting card filled in:
+  - git_hosting lan, git_provider forgejo, push_chunk_mb 0;
+  - clone_url ssh://git@<server>:<ssh port>/<owner>/<repo>.git;
+  - repo_key_secret GIT_DEPLOY_KEY;
+  - the server's pinned ssh host keys;
+  - web_url.
+- The seed command uses that URL.
+
+**What it refuses.** Before anything is made:
+- a locked secret store;
+- a game id whose secret group or repo record already exists (a stored key is never overwritten);
+- a Forgejo user that does not exist;
+- a repo name that is already taken (Foundry never takes over a repo it did not make);
+- a URL given together with the LAN server;
+- a user asking for someone else's Forgejo user.
+
+**Nothing is left behind on a refusal.** When a later step refuses, everything already made is deleted again: the repo (with its key), the stored key and the record. Later steps that can refuse:
+- the server turns down the key;
+- the settings draft is refused;
+- the id is taken meanwhile.
+
+A repo that cannot be deleted is named in the router's log for an admin. The whole make runs in one worker thread, so a dropped connection never stops it half way. Two makes of the same id never run at once: the second is refused while the first runs.
+
+**Removing a game keeps its repo.** Removing a never-deployed game leaves its LAN repo, mirrors and deploy key in place, because the repo may already hold work. The answer says so. The id stays taken while a repo or mirror record names it, so a later game of the same id can never get the old game's repo, mirrors or clone URL. An admin frees the id with Forget on Access → Git servers → Repos made by Foundry (refused while the game still has mirrors). The repo stays on the server; an admin deletes it in Forgejo if nobody wants it.
+
+**Secret names in settings.** workspace.repo_key_secret and workspace.mirror_key_secret hold the name of a secret on Access → Secrets, never its value. Until now the settings check refused any value in a key ending in "secret", so no settings save, and no coordinator profile, could hold them. The gap dates from v0.181.305 and the workstation installer. Now only a secret's name passes in those two keys (upper-case letters, digits and _, up to 64). A value such as a token or a private key is still refused. Every other key ending in secret, token, password or api_key is refused as before. The coordinator's profile check changes the same way, in this same release.
+
+**A half-made game leaves nothing.** When a write after the draft fails (the game's row or its owner), the draft, the row and the owner are deleted again. This applies to every new game, LAN or not.
+
+**Mirrors: one primary plus a mirror the git server keeps (D34, D37).**
+- **Push mirror (LAN primary, GitHub mirror).** The game's owner ticks "GitHub mirror…" on the New Roblox game page (D34's switch). The LAN repo then pushes to the GitHub repo on every change and every 8 hours. The token is a GitHub fine-grained token with Contents: read and write, kept in the game's secret group. The git server keeps its own copy.
+- **Pull mirror (GitHub primary, LAN mirror).** The git server copies a GitHub repo onto the LAN every 10 minutes. A public repo needs no token. This is how AU or Crashmageddon could get a LAN copy without moving.
+- **Where they are set up.** An admin sets up either kind for any game on Access → Git servers (a new Mirrors card), and stops it there:
+  - a stopped push mirror is taken off the repo first. When the server cannot confirm that, nothing is removed, and the answer says to try again;
+  - a stopped pull mirror's repo stays on the server as a copy, and its mirror interval is set to 0, so it stops syncing with the stored token. The answer says when that could not be done.
+- **What the other end may be.** It is an https URL whose host is on the new list Access → Git servers → Mirror hosts ([git_servers] mirror_hosts; default github.com, codeberg.org, gitlab.com, and names below them). Anything else is refused, so a LAN or IP address, a trailing dot, a port, a user or password, "..", or %-escapes never get through. The list takes public host names only: .lan, .local, .internal, home.arpa, nip.io, sslip.io, xip.io, localtest.me, lvh.me and traefik.me are refused, both as names and as parents. Wildcards are refused too (a name covers the names below it). The page shows the saved list and lag again (Access → Git servers → Alerts). The git server checks the same list itself: the installer now writes Forgejo's [migrations] ALLOW_LOCALNETWORKS = false and ALLOWED_DOMAINS. git-server.sh --mirror-domains sets the list; the default is GitHub, Codeberg and GitLab. The list is kept on re-runs; one that is not a plain list is replaced by the default, with a warning.
+- **What the token may be.** Only a secret named like GITHUB_MIRROR_TOKEN (any name ending in MIRROR_TOKEN), in the group of a project the router keeps settings for. The router's own group, the shared group and lane groups are refused, so a mirror can never hand the git server's admin token, a deploy key or an Open Cloud key to another host. Each read is recorded on Access → Secrets like a pull (client router, "git mirror").
+- **How many.** At most 5 mirrors per project. A game's owner may tick one GitHub mirror, and only for the repo made with the game; they can stop it again on the New Roblox game page. One mirror change per project runs at a time: a second waits up to 5 seconds, then is refused. Other projects never wait for a long pull-mirror copy.
+- **The coordinator never pushes to a mirror (D40).** A failing mirror never stops a sprint.
+- **A large pull mirror.** The server copies the whole repo before it answers, so the router waits up to 30 minutes. If the wait ends first, a mirror the server made from that URL is adopted.
+- **Settings.** A mirror writes the both-mode keys (git_hosting both, git_primary, mirror_url, mirror_key_secret, mirror_ssh_host_key, mirror_web_url) only into the draft of a game made on the New Roblox game page that nobody has deployed yet, and only for a push mirror of the repo Foundry made for it. Any other game's settings are never changed: the answer gives the values to set on Project settings → Git hosting. These keys are a record; nothing else reads them. The schema's help texts now say so.
+
+**The mirror check.** Every hour, the router's retention loop reads each mirror's last sync and last error from the server. A push mirror is read from its push_mirrors entry, a pull mirror from mirror_updated (RFC 3339 or the older RFC 1123 times). It raises one alert per mirror when the mirror:
+- failed its last sync;
+- is more than [git_servers] mirror_lag_hours behind (new, default 24; Access → Git servers → Alerts);
+- has never synced that long after it was set up;
+- is gone from the repo, or the repo is no longer a mirror.
+
+The alert clears when the mirror syncs again. It is raised again only when the kind of problem changes, never because an error's text changed. The check skips a server it cannot read (a locked secret store, the server offline or removed): those mirrors keep their last state and raise nothing, because the server's own alert covers it. One failing read never stops the rest. Removing a git server stops watching its mirrors and closes their alerts. Fleet shows each project's mirrors and their last sync (a new "git mirror" column under Projects) and a warning per failing mirror. The New Roblox game page shows each game's repo and mirrors.
+
+**Access.**
+- Admin routes: POST /admin/api/git-servers/{name}/mirrors and DELETE /admin/api/git-servers/mirrors/{id}. Both are under the v0.181.332 chat WRITE_DENY rule, so the operator chat cannot use them.
+- The owner's routes: POST /control/api/newgame/{project}/mirror and DELETE /control/api/newgame/{project}/mirror/{id}. They are only for the game's owner or an admin, and only for a repo Foundry made on the LAN server.
+- The operator chat now refuses any admin path with a %-escape, a backslash, a "." segment or "//". Before, git%2Dservers or /admin/api/./git-servers got past every deny rule, because the URL library and the router rewrite the path before routing (a gap older than this release; it covered every WRITE_DENY and GET_DENY entry).
+- The New Roblox game page no longer sends the git server's admin user name to users. The mirror check runs in its own step of the retention loop.
+- GET /admin/api/git-servers also lists the repos Foundry made and every mirror.
+
+Not in this release:
+- Webhooks for pull mirrors (they fetch every 10 minutes).
+- A mirror set up for a deployed game does not change its settings. The owner sets the record keys.
+- The repo's deploy key on the server is not rotated or removed by Foundry.
+- Forgejo's API paths are tested against a fake server. The first real run is an owner step.
+- A user's repo goes under the Forgejo user of the same name. Victor makes those Forgejo users with the same names as the router's users (an owner step).
+- Forgejo sends a push mirror in one push, so a LAN repo over 2 GB hits GitHub's per-push limit (push_chunk_mb does not apply to mirrors).
+- The mirror intervals (push every 8 hours and on each commit, pull every 10 minutes) are fixed.
+
+Independent review (two passes, and a check of the fixes).
+
+First pass:
+- every LAN make was refused, because taken() saw the secret group the make had just created;
+- the mirror routes could send any stored secret (the git server's admin token, a deploy key, an Open Cloud key) to any host;
+- the chat's encoded-path bypass;
+- two makes of one id could share a key;
+- a weak host check;
+- a large pull mirror could time out and be left untracked;
+- the mirror check alerted on a locked store, stormed on changing error text, and blocked;
+- a push mirror's row was dropped while Forgejo kept pushing;
+- the draft was overwritten;
+- older time formats;
+- no owner stop, and no cap.
+
+Second pass:
+- "./" paths still bypassed the chat's deny rules;
+- a reused id inherited an old game's repo and mirrors;
+- the Alerts card wiped the mirror host list;
+- a test stub had the old signature;
+- a half-made game was left behind;
+- one lock was held through a long copy;
+- a stopped pull mirror still synced with the token;
+- bare wildcard-DNS names;
+- smaller items.
+
+Check of the fixes:
+- the operator chat could still change the mirror hosts and the mirror alert's threshold (now refused, both through the settings page's route and the config tool);
+- a mirror stopped while the hourly check read it raised an alert nobody could clear;
+- the secret-name rule applied to those key names anywhere in the settings (now only in the workspace table);
+- the installer's --mirror-domains took IP addresses and LAN names (it now takes public names only, with the router's blocked list);
+- Forget could race a mirror being set up.
+
+Noted: an address that Forgejo resolves to the LAN through a public name on the mirror host list is Forgejo's own check (ALLOW_LOCALNETWORKS = false); a co.uk-style parent on the list is accepted; a mirror read that times out skips that server's later mirrors for the hour.
+
+All fixed.
+
+Gate: tests/ without coordinator 5494 passed, 1 skipped; tests/coordinator 1281 + 1556 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
 ## v0.181.332 - A LAN git server: the installer, Access → Git servers, Fleet and the backup alert
 
 Roblox game factory plan phase 5b, 12.3 (D32, D33). Nothing changes until an admin adds a git server: Fleet and the hourly check read an empty table, no alert, no Fleet row, no call goes out.

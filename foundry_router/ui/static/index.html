@@ -6072,11 +6072,12 @@ async function tabFleet() {
         <td class="nw">${g.last_backup ? esc(fleetAgo(g.last_backup)) : "none yet"}${g.backup_ok === false ? ' <span class="pill bad">failed</span>' : ""}</td>
         <td class="nw hint">${g.last_seen ? esc(fleetAgo(g.last_seen)) : "never"}</td></tr>`).join("")}</table></div></div>` : ""}
     <div class="card"><h3>Projects</h3>
-      ${(d.projects || []).length ? `<div class="tscroll"><table><tr><th>project</th><th>coding client</th><th>junction</th><th>remote lanes</th><th>slots</th><th>coordinator report</th></tr>${d.projects.map(p => `<tr>
+      ${(d.projects || []).length ? `<div class="tscroll"><table><tr><th>project</th><th>coding client</th><th>junction</th><th>remote lanes</th><th>slots</th><th title="Kept by the git server (Access → Git servers); the coordinator never pushes to it">git mirror</th><th>coordinator report</th></tr>${d.projects.map(p => `<tr>
         <td class="nw"><b>${esc(p.id)}</b></td><td class="nw">${p.client_kind === "opencode" ? "OpenCode" : p.client_kind === "kilo" ? "Kilo" : esc(p.client_kind)}</td>
         <td class="nw">${p.workstation ? esc(p.workstation) : '<span class="hint">no workstation checked in</span>'}</td>
         <td class="nw">${p.remote_lanes ? '<span class="pill ok">on</span>' : '<span class="pill">off</span>'}</td>
         <td>${Object.entries(p.slots || {}).map(([sid, s]) => `<span class="pill ${s.lanes && s.enabled ? "ok" : ""}" title="${s.enabled ? "" : "switched off · "}${s.lanes ? "lanes on" : "Studio only"}">${esc(sid)}${s.lanes ? " · lanes" : ""}${s.os === "windows" ? " · Windows" : ""}</span>`).join(" ") || '<span class="hint">none</span>'}</td>
+        <td class="nw">${(p.mirrors || []).length ? p.mirrors.map(mm => `<div title="${esc(mm.kind)} mirror on ${esc(mm.server)}: ${esc(mm.remote_url)}">${mm.kind === "push" ? "→ " : "← "}${mm.last_sync_ts ? "synced " + esc(fleetAgo(mm.last_sync_ts)) : '<span class="hint">not synced yet</span>'}${(mm.problems || []).length ? ` <span class="pill warn" title="${esc(mm.problems.join("; "))}">needs attention</span>` : ""}</div>`).join("") : '<span class="hint">none</span>'}</td>
         <td class="nw hint">${p.reported ? esc(fleetAgo(d.now - (p.coordinator_age_s || 0))) : "none yet"}</td></tr>`).join("")}</table></div>` : '<p class="hint">No project yet: the setup wizard adds one (its Game step).</p>'}</div>
     <div class="row"><button class="act" id="fl-refresh" type="button">Refresh</button>
       <a class="act" href="${esc((d.links || {}).tracks || "/ui/automation#tracks")}">Automation → Tracks</a>
@@ -6720,10 +6721,28 @@ async function tabGitServers() {
         <label>Note <input id="gs-note" placeholder="Proxmox LXC 210" style="width:260px"></label>
         <button class="act primary" id="gs-add" type="button">Add and make a code</button></div>
       <p class="hint">Recommended: 2 cores, 4 GB memory, 200 GB disk on storage with snapshots; Debian 13. Backups go to a NAS folder you mount in the LXC (the installer asks).</p></div>
+    ${(d.repos || []).length ? `<div class="card"><h3>Repos made by Foundry (${d.repos.length})</h3><table><tr><th>game</th><th>repo</th><th>server</th><th>made</th><th></th></tr>${d.repos.map(r => `<tr><td>${esc(r.project)}</td><td class="mono">${esc(r.owner)}/${esc(r.repo)}</td><td>${esc(r.server)}</td><td class="hint">${esc(_tsText(r.created_ts))} ${esc(r.created_by || "")}</td><td><button class="act" data-gs-forget="${esc(r.project)}" type="button" title="The repo is no longer this game's (its id can be used again); it stays on the server">Forget</button></td></tr>`).join("")}</table></div>` : ""}
+    <div class="card"><h3>Mirrors</h3>
+      <p class="hint">One primary plus a mirror the git server keeps. A <b>push</b> mirror sends a LAN repo to GitHub on every change (an off-site copy);
+        a <b>pull</b> mirror copies a GitHub repo onto the LAN every 10 minutes (e.g. a LAN copy of a game that stays on GitHub). The coordinator never
+        pushes to a mirror, and a failing mirror never stops a sprint; one a day behind or failing raises an alert. The token sits in the game's group on Access → Secrets.</p>
+      ${(d.mirrors || []).length ? `<table><tr><th>game</th><th>kind</th><th>repo on the server</th><th>other end</th><th>last sync</th><th></th></tr>${d.mirrors.map(m => `<tr><td>${esc(m.project)}</td><td>${esc(m.kind)}</td><td class="mono">${esc(m.server)}: ${esc(m.owner)}/${esc(m.repo)}</td><td class="mono">${esc(m.remote_url)}</td><td>${m.last_sync_ts ? esc(fleetAgo(m.last_sync_ts)) : '<span class="hint">not yet</span>'}${(m.problems || []).length ? ` <span class="pill warn" title="${esc(m.problems.join("; "))}">needs attention</span>` : ""}</td><td><button class="act danger" data-gs-unmirror="${esc(String(m.id))}" type="button">Stop</button></td></tr>`).join("")}</table>` : '<p class="hint">No mirror yet.</p>'}
+      ${list.some(g => g.enrolled_ts) ? `<div class="row">
+        <label>Server <select id="gm-server">${list.filter(g => g.enrolled_ts).map(g => `<option>${esc(g.name)}</option>`).join("")}</select></label>
+        <label>Game <input id="gm-project" placeholder="animaluprising" style="width:140px"></label>
+        <label>Kind <select id="gm-kind"><option value="pull">pull (GitHub → LAN)</option><option value="push">push (LAN → GitHub)</option></select></label>
+        <label>Forgejo owner/repo <input id="gm-repo" placeholder="victor/AnimalUprising" style="width:200px"></label>
+        <label>Other end (https) <input id="gm-remote" placeholder="https://github.com/you/Game.git" style="width:260px"></label>
+        <label>Token secret <input id="gm-secret" placeholder="GITHUB_MIRROR_TOKEN" style="width:180px"></label>
+        <button class="act" id="gm-add" type="button">Set up the mirror</button></div>
+        <p class="hint">A pull mirror of a public repo needs no token; a push mirror needs one that may push (GitHub fine-grained token, Contents: read and write).</p>` : ""}</div>
     <div class="card"><h3>Alerts</h3>
       <div class="row"><label>Backup older than (hours) <input id="gs-backup-h" type="number" min="6" max="720" value="${esc(String(st.backup_alert_hours || 36))}" style="width:80px"></label>
         <label>No report for (hours) <input id="gs-offline-h" type="number" min="1" max="720" value="${esc(String(st.offline_alert_hours || 6))}" style="width:80px"></label>
-        <button class="act" id="gs-save" type="button">Save</button></div></div>
+        <label>Mirror behind for (hours) <input id="gs-lag-h" type="number" min="1" max="720" value="${esc(String(st.mirror_lag_hours || 24))}" style="width:80px"></label></div>
+      <div class="row"><label>Mirror hosts <input id="gs-mirror-hosts" value="${esc((st.mirror_hosts || []).join(", "))}" style="width:360px" title="A mirror's other end must be on one of these hosts (or below them). Never a LAN name."></label>
+        <button class="act" id="gs-save" type="button">Save</button></div>
+      <p class="hint">Mirror hosts: where a mirror may push to or pull from (e.g. github.com). The git server keeps its own list (ALLOWED_DOMAINS in its app.ini, set by the installer's --mirror-domains); a host on this list but not on the server's is refused by the server. Keep both the same.</p></div>
     ${(d.events || []).length ? `<details class="card"><summary><b>Events</b></summary><table>${d.events.map(e => `<tr><td class="nw hint">${esc(_tsText(e.ts))}</td><td>${esc(e.server)}</td><td>${esc(e.event)}</td><td class="hint">${esc(e.detail)} ${esc(e.addr)}</td></tr>`).join("")}</table></details>` : ""}`;
   const m = $("#main");
   const showCode = (title, r) => {
@@ -6747,7 +6766,8 @@ async function tabGitServers() {
   };
   $("#gs-save", m).onclick = async () => {
     try {
-      await api("config/git_servers", {method: "POST", body: {backup_alert_hours: Number($("#gs-backup-h", m).value), offline_alert_hours: Number($("#gs-offline-h", m).value)}});
+      await api("config/git_servers", {method: "POST", body: {backup_alert_hours: Number($("#gs-backup-h", m).value), offline_alert_hours: Number($("#gs-offline-h", m).value),
+        mirror_lag_hours: Number($("#gs-lag-h", m).value), mirror_hosts: $("#gs-mirror-hosts", m).value.split(/[\s,]+/).map(x => x.trim()).filter(Boolean)}});
       toast("Saved");
     } catch (e) { toast(e.message, true); }
   };
@@ -6758,6 +6778,26 @@ async function tabGitServers() {
   });
   m.querySelectorAll("[data-gs-check]").forEach(b => b.onclick = async () => {
     try { const r = await api(`git-servers/${encodeURIComponent(b.dataset.gsCheck)}/check`, {method: "POST"}); toast(r.detail, !r.ok); render(); } catch (e) { toast(e.message, true); }
+  });
+  const gmAdd = $("#gm-add", m);
+  if (gmAdd) gmAdd.onclick = async () => {
+    const [owner, repo] = $("#gm-repo", m).value.trim().split("/");
+    try {
+      const r = await api(`git-servers/${encodeURIComponent($("#gm-server", m).value)}/mirrors`, {method: "POST", body: {project: $("#gm-project", m).value.trim(), kind: $("#gm-kind", m).value,
+        owner: owner || "", repo: repo || "", remote_url: $("#gm-remote", m).value.trim(), token_secret: $("#gm-secret", m).value.trim()}});
+      const k = (r.mirror && r.mirror.settings) || {};
+      toast(r.mirror && r.mirror.settings_written ? "Mirror set up; the game's draft settings say both mode (an admin deploys them)"
+        : `Mirror set up. On Project settings → Git hosting, set: both, primary ${k.git_primary || "?"}, mirror URL ${k.mirror_url || "?"} (a record; nothing else needs it)`);
+      render();
+    } catch (e) { toast(e.message, true); }
+  };
+  m.querySelectorAll("[data-gs-forget]").forEach(b => b.onclick = async () => {
+    if (!confirm(`Forget the repo made for ${b.dataset.gsForget}? It stays on the server; the game id can then be used again.`)) return;
+    try { const r = await api(`git-servers/repos/${encodeURIComponent(b.dataset.gsForget)}`, {method: "DELETE"}); toast(r.note || "Forgotten"); render(); } catch (e) { toast(e.message, true); }
+  });
+  m.querySelectorAll("[data-gs-unmirror]").forEach(b => b.onclick = async () => {
+    if (!confirm("Stop this mirror? A push mirror is taken off the repo; a pull mirror's repo stays on the server as a copy.")) return;
+    try { const r = await api(`git-servers/mirrors/${encodeURIComponent(b.dataset.gsUnmirror)}`, {method: "DELETE"}); toast(r.note || "Stopped"); render(); } catch (e) { toast(e.message, true); }
   });
   m.querySelectorAll("[data-gs-del]").forEach(b => b.onclick = async () => {
     const n = b.dataset.gsDel;

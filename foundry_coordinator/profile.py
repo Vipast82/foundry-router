@@ -32,6 +32,8 @@ from foundry_automation.schema import (  # noqa: F401  (re-exported; the shared 
 from foundry_automation.schema import ID_RE as _ID  # noqa: F401
 from foundry_automation.schema import SECRETY_KEY as _SECRETY_KEY  # noqa: F401
 from foundry_automation.schema import SECRETY_VAL as _SECRETY_VAL  # noqa: F401
+from foundry_automation.schema import SECRET_NAME_KEYS as _NAME_KEYS  # noqa: F401
+from foundry_automation.schema import SECRET_NAME_RE as _NAME_RE  # noqa: F401
 
 # The defaults tables and typed validators live in foundry_automation.schema
 # (shared with the router's config store and GUI). These wrappers keep the
@@ -286,7 +288,12 @@ def _walk_secrets(d: Any, where: str = "") -> list[str]:
     if isinstance(d, dict):
         for k, v in d.items():
             loc = f"{where}.{k}" if where else k
-            if isinstance(v, str) and _SECRETY_KEY.search(k) and v and not k.endswith("_env"):
+            if isinstance(v, str) and k in _NAME_KEYS and \
+                    str(where).rsplit(".", 1)[-1] == "workspace":  # v0.181.333: a secret's name
+                if v and not _NAME_RE.match(v):
+                    bad.append(f"{loc} (the name of a secret on Access → Secrets, never its "
+                               "value)")
+            elif isinstance(v, str) and _SECRETY_KEY.search(k) and v and not k.endswith("_env"):
                 bad.append(f"{loc} (put the value in an environment variable and use {k}_env)")
             bad += _walk_secrets(v, loc)
     elif isinstance(d, list):

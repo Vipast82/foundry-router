@@ -55,8 +55,16 @@
           <div class="hint">Lower-case letters, digits, _ and -. Unique across every user.</div></div>
         <div><label for="name">Display name</label><input id="name" type="text" maxlength="80" placeholder="My Game"></div>
       </div>
-      <label for="repo">Repo clone URL</label>
-      <input id="repo" type="text" placeholder="https://github.com/you/MyGame.git (an empty repo, or leave empty for now)">
+      <div id="where-box" hidden><label for="where">Where the repo lives</label>
+        <select id="where"></select>
+        <div class="hint">On the LAN git server, Foundry makes the repo (empty, private) and its deploy key for you.</div></div>
+      <div id="lan-box" hidden class="row">
+        <div><label for="git_repo">Repo name on the git server</label><input id="git_repo" type="text" maxlength="100" placeholder="the game's id"></div>
+        <div id="git-owner-box" hidden><label for="git_owner">Forgejo user who owns it</label><input id="git_owner" type="text" maxlength="40" placeholder="the game's owner">
+          <div class="hint">A user's repo is always under their own Forgejo user (the same name as here).</div></div>
+      </div>
+      <div id="url-box"><label for="repo">Repo clone URL</label>
+      <input id="repo" type="text" placeholder="https://github.com/you/MyGame.git (an empty repo, or leave empty for now)"></div>
       <div class="row">
         <div><label for="sync">Studio sync</label><select id="sync"></select>
           <div class="hint">mcp_push: no Rojo needed. rojo: the Rojo plugin in your Studio.</div></div>
@@ -107,18 +115,52 @@ function waitsHtml(g) {
   const w = (g.waits || []).map(x => `<li class="warn">${esc(x)}</li>`).join("");
   return `Given to this user: <b>${esc(g.agents)}</b> agent(s), <b>${esc(g.slots)}</b> slot(s).` + (w ? `<ul>${w}</ul>` : "");
 }
+// v0.181.333: the repo made on the LAN git server, its mirrors, and the owner's GitHub mirror
+function repoCell(r) {
+  if (!r.git) return r.repo ? `<span class="hint">${esc(r.repo)}</span>` : '<span class="hint">not set</span>';
+  const ms = (r.mirrors || []).map(m => `<div class="hint">${m.kind === "push" ? "→" : "←"} ${esc(m.remote_url)}${(m.problems || []).length ? ` <span class="warn">${esc(m.problems.join("; "))}</span>` : ""} <button type="button" class="mirstop" data-p="${esc(r.project)}" data-m="${esc(String(m.id))}" style="margin-top:0;padding:2px 8px">Stop</button></div>`).join("");
+  const can = !(r.mirrors || []).some(m => m.kind === "push");
+  return `${esc(r.git.owner)}/${esc(r.git.repo)} <span class="hint">on ${esc(r.git.server)}</span>${ms}` +
+    (can ? ` <button type="button" class="mir" data-p="${esc(r.project)}" style="margin-top:4px">GitHub mirror…</button>` : "");
+}
 function gamesHtml(rows) {
   if (!rows || !rows.length) return '<p class="hint">None yet.</p>';
-  return `<table><tr><th>project</th><th>owner</th><th>sync</th><th>client</th><th>made</th><th></th></tr>${rows.map(r =>
-    `<tr><td>${esc(r.project)}${r.studio_only ? ' <span class="hint">(Studio import first)</span>' : ""}</td><td>${esc(r.owner || "(first admin)")}</td><td>${esc(r.studio_sync)}</td><td>${esc(r.client)}</td><td>${esc(new Date(r.created_ts * 1000).toLocaleString())}</td><td>${r.deployed ? '<span class="hint">deployed</span>' : `<button type="button" class="rm" data-p="${esc(r.project)}">Remove</button>`}</td></tr>`).join("")}</table>`;
+  return `<table><tr><th>project</th><th>owner</th><th>repo</th><th>sync</th><th>client</th><th>made</th><th></th></tr>${rows.map(r =>
+    `<tr><td>${esc(r.project)}${r.studio_only ? ' <span class="hint">(Studio import first)</span>' : ""}</td><td>${esc(r.owner || "(first admin)")}</td><td>${repoCell(r)}</td><td>${esc(r.studio_sync)}</td><td>${esc(r.client)}</td><td>${esc(new Date(r.created_ts * 1000).toLocaleString())}</td><td>${r.deployed ? '<span class="hint">deployed</span>' : `<button type="button" class="rm" data-p="${esc(r.project)}">Remove</button>`}</td></tr>`).join("")}</table>`;
 }
 document.addEventListener("click", async ev => {
+  const sb = ev.target.closest && ev.target.closest("button.mirstop");
+  if (sb) {
+    if (!confirm("Stop this mirror? A GitHub mirror is taken off the repo; the GitHub copy stays as it is.")) return;
+    try {
+      const r = await call("/control/api/newgame/" + encodeURIComponent(sb.getAttribute("data-p")) + "/mirror/" + encodeURIComponent(sb.getAttribute("data-m")), {method: "DELETE"});
+      if (r.note) alert(r.note);
+      const g = await call("/control/api/newgame"); $("#games").innerHTML = gamesHtml(g.games);
+    } catch (e) { alert(e.message); }
+    return;
+  }
+  const mb = ev.target.closest && ev.target.closest("button.mir");
+  if (mb) {
+    const p = mb.getAttribute("data-p");
+    const url = prompt(`GitHub mirror of ${p}: the GitHub repo's https clone URL (an empty repo you made on github.com).\nThe LAN repo pushes to it on every change.`, "https://github.com/");
+    if (!url) return;
+    const sec = prompt(`The secret in ${p}'s group on Access -> Secrets that holds a GitHub token allowed to push there (fine-grained, Contents: read and write).`, "GITHUB_MIRROR_TOKEN");
+    if (!sec) return;
+    try {
+      const r = await call("/control/api/newgame/" + encodeURIComponent(p) + "/mirror", {method: "POST", body: {remote_url: url.trim(), token_secret: sec.trim()}});
+      alert(r.mirror && r.mirror.settings_written ? "The mirror is set up. The game's draft settings now say both (LAN primary, GitHub mirror)."
+        : "The mirror is set up. On Project settings -> Git hosting, set both, primary lan, mirror URL " + url.trim() + ".");
+      const g = await call("/control/api/newgame"); $("#games").innerHTML = gamesHtml(g.games);
+    } catch (e) { alert(e.message); }
+    return;
+  }
   const b = ev.target.closest && ev.target.closest("button.rm");
   if (!b) return;
   const p = b.getAttribute("data-p");
   if (!confirm(`Remove ${p}? Its draft settings go too; nobody deployed it yet.`)) return;
   try {
-    await call("/control/api/newgame/" + encodeURIComponent(p), {method: "DELETE"});
+    const rr = await call("/control/api/newgame/" + encodeURIComponent(p), {method: "DELETE"});
+    if (rr && (rr.kept || []).length) alert(rr.kept.join("\n"));
     const g = await call("/control/api/newgame"); $("#games").innerHTML = gamesHtml(g.games);
   } catch (e) { alert(e.message); }
 });
@@ -134,6 +176,14 @@ async function load() {
   $("#sync").innerHTML = (d.sync_modes || []).map(m => `<option${m === "mcp_push" ? " selected" : ""}>${esc(m)}</option>`).join("");
   $("#client").innerHTML = (d.clients || []).map(m => `<option>${esc(m)}</option>`).join("");
   $("#given").innerHTML = waitsHtml(d.given);
+  const gs = d.git_servers || [];
+  if (gs.length) {
+    $("#where-box").hidden = false;
+    $("#where").innerHTML = `<option value="">GitHub or another host (paste its URL)</option>` +
+      gs.map(x => `<option value="${esc(x.name)}">the LAN git server ${esc(x.name)}</option>`).join("");
+    $("#git-owner-box").hidden = !d.admin;
+    $("#where").onchange = () => { const lan = !!$("#where").value; $("#lan-box").hidden = !lan; $("#url-box").hidden = lan; };
+  }
   if (d.admin) {
     $("#owner-box").hidden = false;
     $("#owner").innerHTML = `<option value="">nobody (the first admin${d.first_admin ? ", " + esc(d.first_admin) : ""})</option>` +
@@ -148,11 +198,16 @@ async function load() {
       assets: $("#assets").checked, test_place_id: num("#test_place_id"), test_universe_id: num("#test_universe_id"),
       live_place_id: num("#live_place_id"), live_universe_id: num("#live_universe_id")};
     if (d.admin) body.owner = $("#owner").value;
+    if ($("#where") && $("#where").value) {
+      body.repo = ""; body.git_server = $("#where").value; body.git_repo = $("#git_repo").value.trim();
+      if (d.admin && $("#git_owner").value.trim()) body.git_owner = $("#git_owner").value.trim();
+    }
     try {
       const r = await call("/control/api/newgame", {method: "POST", body});
       m.className = "msg ok"; m.textContent = "Made " + r.project + ".";
       $("#s-done").hidden = false;
       $("#done").innerHTML = `<p><b>${esc(r.project)}</b> belongs to <b>${esc(r.owner || "the first admin")}</b>.</p>
+        ${r.git ? `<p>Its repo: <b>${esc(r.git.owner)}/${esc(r.git.repo)}</b> on ${esc(r.git.server)} <span class="hint">(${esc(r.git.clone_url)})</span></p>` : ""}
         <p class="hint">Seed the repo on the owner's workstation (in the Foundry folder, in PowerShell or bash):</p><div class="cmd">${esc(r.seed_command)}</div>
         <h2 style="margin-top:14px">Next</h2><ol>${(r.next || []).map(x => `<li>${esc(x)}</li>`).join("")}</ol>
         <div class="hint">${waitsHtml(r.given)}</div>`;

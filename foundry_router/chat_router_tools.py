@@ -85,6 +85,9 @@ WRITE_DENY = [
     # v0.181.332: a git server's code enrols a server whose admin token the router keeps
     (re.compile(r"^/admin/api/git-servers"), "git servers are added, given codes and removed "
      "on Access -> Git servers"),
+    # v0.181.333: where mirrors may send a game's code, and when their alert is raised
+    (re.compile(r"^/admin/api/config/git_servers"), "git server and mirror settings are set on "
+     "Access -> Git servers"),
 ]
 # can't be undone: always a card (even with the class on auto), drawn in red
 IRREVERSIBLE = re.compile(
@@ -171,6 +174,11 @@ def _admin_path_problem(path: str, method: str) -> str:
         return f"only {ADMIN_PREFIX}... paths (list_admin_endpoints shows them)"
     if ".." in path or "?" in path or "#" in path:
         return "give the path without a query string (use query / body)"
+    # v0.181.333: the deny lists read the path exactly as the router routes it, so nothing
+    # that a URL library would rewrite (%-escapes, backslashes, "." segments, "//") gets by
+    if "%" in path or "\\" in path or "//" in path or \
+            any(seg in (".", "..") for seg in path.split("/")):
+        return "give the path as it is, with no %-escapes, backslashes, . segments or //"
     for rx, why in (GET_DENY if method == "GET" else WRITE_DENY):
         if rx.search(path):
             return f"{path} is not available from the chat: {why}"
@@ -226,6 +234,8 @@ def plan_config(svc, changes: dict) -> tuple[dict, list, list]:
         parts = path.split(".")
         if parts[0] == "config_version":
             raise ChatError("config_version is managed by Foundry")
+        if parts[0] == "git_servers":                  # v0.181.333: mirror hosts, alerts
+            raise ChatError(f"{path} is set on Access -> Git servers, never through the chat")
         if any(configops.is_secret_key(p) for p in parts):
             raise ChatError(f"{path} is a secret; secrets are set in config.yaml / the dashboard, "
                             "never through the chat")
