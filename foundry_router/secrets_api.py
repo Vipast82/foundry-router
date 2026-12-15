@@ -160,6 +160,11 @@ async def pull_bundle(request: Request, project: str = "", slot: str = ""):
             if not project:
                 raise SecretStoreError("a key of a user reads only its projects' groups: "
                                        "name the project", "forbidden", 403)
+            from .lane_keys import is_lane_group
+            if is_lane_group(project) or project == SHARED:
+                # v0.181.321: a slot's own model keys come only through its slot, never as
+                # a project a user might have named after the group
+                raise SecretStoreError(f"this key may not read {project!r}", "forbidden", 403)
         if project and project not in allowed:
             raise SecretStoreError(f"this key may not read project {project!r}", "forbidden", 403)
         slots = c.get("slots") or []

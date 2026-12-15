@@ -250,13 +250,23 @@ def prepare_checkout(repo: str, dest: Optional[str], branch: str) -> tuple:
 
 # ----------------------------------------------------------------------------- the profile
 
-def project_draft(*, project_id: str, name: str, workspace: str, branch: str, url: str,
-                  push_url: str, studio_sync: str, client: str, assets: bool, env_prefix: str,
-                  ids: dict, rojo_port: int, push_bridge_port: int,
-                  git_hosting: str = "github", git_provider: str = "github",
-                  ssh_host_key: str = "", web_url: str = "",
-                  example: Path = EXAMPLE) -> str:
+def project_draft(*, example: Path = EXAMPLE, **kw) -> str:
     import tomli_w
+    raw = project_raw(example=example, **kw)
+    return ("# written by `python -m foundry_coordinator new-game` from "
+            "projects/roblox/project.example.toml.\n# A draft: the coordinator does not load it. "
+            "Review it, then rename it project.toml (or paste\n# it into Automation -> Settings) "
+            "and deploy.\n" + tomli_w.dumps(raw))
+
+
+def project_raw(*, project_id: str, name: str, workspace: str, branch: str, url: str,
+                push_url: str, studio_sync: str, client: str, assets: bool, env_prefix: str,
+                ids: dict, rojo_port: int, push_bridge_port: int,
+                git_hosting: str = "github", git_provider: str = "github",
+                ssh_host_key: str = "", web_url: str = "",
+                example: Path = EXAMPLE) -> dict:
+    """The first settings draft as a parsed profile (v0.181.321: the router's New Roblox game
+    page builds the same draft without tomli_w)."""
     with open(example, "rb") as f:
         raw = tomllib.load(f)
     raw["id"], raw["name"] = project_id, name
@@ -298,10 +308,7 @@ def project_draft(*, project_id: str, name: str, workspace: str, branch: str, ur
         cl.pop("api", None)
         raw.setdefault("helpers", {})["worker_client"] = "kilo"
         raw.setdefault("lead_manager", {})["kilo_client"] = "kilo"
-    return ("# written by `python -m foundry_coordinator new-game` from "
-            "projects/roblox/project.example.toml.\n# A draft: the coordinator does not load it. "
-            "Review it, then rename it project.toml (or paste\n# it into Automation -> Settings) "
-            "and deploy.\n" + tomli_w.dumps(raw))
+    return raw
 
 
 # ----------------------------------------------------------------------------- the command

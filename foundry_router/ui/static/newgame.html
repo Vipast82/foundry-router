@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<!-- New Roblox game (new_game.py, plan 7.2 and 4.7, D18, v0.181.321). Served at /ui/newgame. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>New Roblox game - Foundry</title>
+<style>
+  body { font: 15px system-ui, sans-serif; background: #12141a; color: #e6e6e6; margin: 0; }
+  nav { display: flex; gap: 18px; align-items: center; padding: 12px 24px; background: #1b1e26;
+        border-bottom: 1px solid #2a2e39; flex-wrap: wrap; }
+  nav b { margin-right: 12px; }
+  nav a { color: #8ab4ff; text-decoration: none; }
+  nav a[aria-current] { color: #fff; font-weight: 600; }
+  main { max-width: 860px; margin: 24px auto; padding: 0 20px; }
+  section { background: #1b1e26; border-radius: 10px; padding: 18px 22px; margin-bottom: 18px; }
+  h1 { font-size: 22px; margin: 0 0 16px; } h2 { font-size: 17px; margin: 0 0 12px; }
+  label { display: block; font-size: 13px; color: #aab; margin: 12px 0 4px; }
+  label.inline { display: inline-flex; gap: 6px; align-items: center; color: #ddd; }
+  input[type=text], input[type=number], select { width: 100%; max-width: 420px; box-sizing: border-box;
+        padding: 7px 10px; border-radius: 6px; border: 1px solid #3a3f4c; background: #0f1116;
+        color: #eee; font-size: 14px; }
+  .row { display: flex; gap: 16px; flex-wrap: wrap; } .row > div { flex: 1; min-width: 180px; }
+  button { margin-top: 16px; padding: 8px 16px; border: 0; border-radius: 6px; background: #3d7cf2;
+        color: #fff; font-size: 14px; cursor: pointer; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #2a2e39; }
+  .hint { color: #8a93a6; font-size: 13px; }
+  .msg { font-size: 13px; margin-top: 10px; min-height: 1em; }
+  .msg.bad { color: #ff8a80; } .msg.ok { color: #9be39b; }
+  .warn { color: #ffd479; }
+  .cmd { background: #0f1116; border: 1px solid #3d7cf2; padding: 10px; border-radius: 6px;
+        font-family: ui-monospace, monospace; word-break: break-all; margin-top: 8px; }
+</style>
+</head>
+<body>
+<nav aria-label="Foundry">
+  <b>Foundry</b>
+  <a href="/ui/account" id="nav-account" hidden>My account</a>
+  <a href="/ui/control">Control center</a>
+  <a href="/ui/automation#settings">Project settings</a>
+  <a href="/ui/newgame" aria-current="page">New Roblox game</a>
+</nav>
+<main>
+  <h1>New Roblox game</h1>
+  <section id="s-login" hidden><p>Sign in to the <a href="/ui/control">control center</a> first, then come back here.</p></section>
+  <section id="s-ro" hidden><p class="hint">This sign-in only reads. A new game is made by an admin or a signed-in user.</p></section>
+  <section aria-labelledby="h-form" id="s-form" hidden>
+    <h2 id="h-form">The game</h2>
+    <p class="hint">The game belongs to whoever makes it. It gets nothing of its own: it uses the agents and slots an admin gave its owner. An admin deploys its first settings.</p>
+    <div id="given" class="hint" role="status"></div>
+    <form id="f">
+      <div class="row">
+        <div><label for="id">Id</label><input id="id" type="text" required pattern="[a-z][a-z0-9_\-]{1,40}" placeholder="mygame" autocomplete="off">
+          <div class="hint">Lower-case letters, digits, _ and -. Unique across every user.</div></div>
+        <div><label for="name">Display name</label><input id="name" type="text" maxlength="80" placeholder="My Game"></div>
+      </div>
+      <label for="repo">Repo clone URL</label>
+      <input id="repo" type="text" placeholder="https://github.com/you/MyGame.git (an empty repo, or leave empty for now)">
+      <div class="row">
+        <div><label for="sync">Studio sync</label><select id="sync"></select>
+          <div class="hint">mcp_push: no Rojo needed. rojo: the Rojo plugin in your Studio.</div></div>
+        <div><label for="client">Coding client</label><select id="client"></select></div>
+      </div>
+      <label class="inline"><input id="studio_only" type="checkbox"> The game lives only in Studio (no files yet): its scripts are imported before its first sprint</label><br>
+      <label class="inline"><input id="assets" type="checkbox" checked> Asset pipeline (Blender) on</label>
+      <h2 style="margin-top:18px">Roblox places <span class="hint">(optional now; an admin checks them before the first deploy)</span></h2>
+      <div class="row">
+        <div><label for="test_place_id">TEST place id</label><input id="test_place_id" type="number" min="1" step="1"></div>
+        <div><label for="test_universe_id">TEST universe id</label><input id="test_universe_id" type="number" min="1" step="1"></div>
+      </div>
+      <div class="row">
+        <div><label for="live_place_id">LIVE place id (never published to by tests)</label><input id="live_place_id" type="number" min="1" step="1"></div>
+        <div><label for="live_universe_id">LIVE universe id</label><input id="live_universe_id" type="number" min="1" step="1"></div>
+      </div>
+      <div id="owner-box" hidden><label for="owner">Owner</label><select id="owner"></select>
+        <div class="hint">An admin may make a game for any user.</div></div>
+      <button type="submit">Make the game</button>
+      <div class="msg" id="m" role="status"></div>
+    </form>
+  </section>
+  <section aria-labelledby="h-done" id="s-done" hidden>
+    <h2 id="h-done">Made</h2>
+    <div id="done"></div>
+  </section>
+  <section aria-labelledby="h-games" id="s-games" hidden>
+    <h2 id="h-games">Games made here</h2>
+    <div id="games"></div>
+  </section>
+</main>
+<script>
+"use strict";
+const $ = s => document.querySelector(s);
+const esc = v => String(v == null ? "" : v).replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+let CSRF = "";
+async function call(path, opt) {
+  opt = opt || {};
+  const r = await fetch(path, {method: opt.method || "GET", credentials: "same-origin",
+    headers: Object.assign({"content-type": "application/json"}, CSRF ? {"x-foundry-csrf": CSRF} : {}),
+    body: opt.body ? JSON.stringify(opt.body) : undefined});
+  let d = null; try { d = await r.json(); } catch (e) { d = null; }
+  if (!r.ok) { const e = new Error((d && (d.error && (d.error.message || d.error))) || ("HTTP " + r.status)); e.status = r.status; throw e; }
+  return d;
+}
+function waitsHtml(g) {
+  if (!g) return "";
+  const w = (g.waits || []).map(x => `<li class="warn">${esc(x)}</li>`).join("");
+  return `Given to this user: <b>${esc(g.agents)}</b> agent(s), <b>${esc(g.slots)}</b> slot(s).` + (w ? `<ul>${w}</ul>` : "");
+}
+function gamesHtml(rows) {
+  if (!rows || !rows.length) return '<p class="hint">None yet.</p>';
+  return `<table><tr><th>project</th><th>owner</th><th>sync</th><th>client</th><th>made</th><th></th></tr>${rows.map(r =>
+    `<tr><td>${esc(r.project)}${r.studio_only ? ' <span class="hint">(Studio import first)</span>' : ""}</td><td>${esc(r.owner || "(first admin)")}</td><td>${esc(r.studio_sync)}</td><td>${esc(r.client)}</td><td>${esc(new Date(r.created_ts * 1000).toLocaleString())}</td><td>${r.deployed ? '<span class="hint">deployed</span>' : `<button type="button" class="rm" data-p="${esc(r.project)}">Remove</button>`}</td></tr>`).join("")}</table>`;
+}
+document.addEventListener("click", async ev => {
+  const b = ev.target.closest && ev.target.closest("button.rm");
+  if (!b) return;
+  const p = b.getAttribute("data-p");
+  if (!confirm(`Remove ${p}? Its draft settings go too; nobody deployed it yet.`)) return;
+  try {
+    await call("/control/api/newgame/" + encodeURIComponent(p), {method: "DELETE"});
+    const g = await call("/control/api/newgame"); $("#games").innerHTML = gamesHtml(g.games);
+  } catch (e) { alert(e.message); }
+});
+async function load() {
+  let s;
+  try { s = await call("/control/api/session"); } catch (e) { $("#s-login").hidden = false; return; }
+  CSRF = s.csrf || "";
+  if (s.role === "user") $("#nav-account").hidden = false;
+  const d = await call("/control/api/newgame");
+  $("#s-games").hidden = false; $("#games").innerHTML = gamesHtml(d.games);
+  if (!d.may_make) { $("#s-ro").hidden = false; return; }
+  $("#s-form").hidden = false;
+  $("#sync").innerHTML = (d.sync_modes || []).map(m => `<option${m === "mcp_push" ? " selected" : ""}>${esc(m)}</option>`).join("");
+  $("#client").innerHTML = (d.clients || []).map(m => `<option>${esc(m)}</option>`).join("");
+  $("#given").innerHTML = waitsHtml(d.given);
+  if (d.admin) {
+    $("#owner-box").hidden = false;
+    $("#owner").innerHTML = `<option value="">nobody (the first admin${d.first_admin ? ", " + esc(d.first_admin) : ""})</option>` +
+      (d.users || []).map(u => `<option value="${esc(u)}"${u === d.me ? " selected" : ""}>${esc(u)}</option>`).join("");
+  }
+  $("#f").onsubmit = async ev => {
+    ev.preventDefault();
+    const m = $("#m"); m.className = "msg"; m.textContent = "Making...";
+    const num = id => $(id).value === "" ? "" : $(id).value;
+    const body = {id: $("#id").value.trim(), name: $("#name").value.trim(), repo: $("#repo").value.trim(),
+      studio_sync: $("#sync").value, client: $("#client").value, studio_only: $("#studio_only").checked,
+      assets: $("#assets").checked, test_place_id: num("#test_place_id"), test_universe_id: num("#test_universe_id"),
+      live_place_id: num("#live_place_id"), live_universe_id: num("#live_universe_id")};
+    if (d.admin) body.owner = $("#owner").value;
+    try {
+      const r = await call("/control/api/newgame", {method: "POST", body});
+      m.className = "msg ok"; m.textContent = "Made " + r.project + ".";
+      $("#s-done").hidden = false;
+      $("#done").innerHTML = `<p><b>${esc(r.project)}</b> belongs to <b>${esc(r.owner || "the first admin")}</b>.</p>
+        <p class="hint">Seed the repo on the owner's workstation (in the Foundry folder, in PowerShell or bash):</p><div class="cmd">${esc(r.seed_command)}</div>
+        <h2 style="margin-top:14px">Next</h2><ol>${(r.next || []).map(x => `<li>${esc(x)}</li>`).join("")}</ol>
+        <div class="hint">${waitsHtml(r.given)}</div>`;
+      const g = await call("/control/api/newgame"); $("#games").innerHTML = gamesHtml(g.games);
+    } catch (e) { m.className = "msg bad"; m.textContent = e.message; }
+  };
+}
+load();
+</script>
+</body>
+</html>

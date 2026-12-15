@@ -956,6 +956,8 @@ def create_app(config_path: Optional[Path] = None,
     app.include_router(owner_settings_router)
     from .account import router as account_router                     # v0.181.319
     app.include_router(account_router)
+    from .new_game import router as new_game_router                   # v0.181.321
+    app.include_router(new_game_router)
     from .fleet import router as fleet_router
     app.include_router(fleet_router)
     from .provider_keys import router as provider_keys_router

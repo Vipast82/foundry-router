@@ -33,6 +33,7 @@ OPEN = {
     "/ui/setup": "the page shell (data from /admin/api)",
     "/ui/login": "the sign-in page",
     "/ui/account": "the My account shell (data from /auth/me)",
+    "/ui/newgame": "the New Roblox game shell (data from /control/api/newgame)",
     "/ui/kit.css": "a static file", "/ui/kit.js": "a static file", "/ui/forge.css": "a static file",
 }
 

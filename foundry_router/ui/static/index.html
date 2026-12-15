@@ -6657,7 +6657,7 @@ function _ownersCard(ow, users) {
   const sg = (ow.secret_groups || []).map(g => `<tr><td>${esc(g.group)}</td><td>${g.owner ? esc(g.owner) : '<span class="hint">admins only</span>'}</td></tr>`).join("");
   return `<div class="card"><h3>Owners</h3>
     <p class="hint">Who owns each project, key, machine and slot. Nothing given to anyone belongs to the first admin${first ? ` (<b>${esc(first)}</b>)` : " (make your own admin user first)"}. A machine follows its project unless it is given its own owner; a secret group belongs to its project's owner, and <code>shared</code> to admins only. Owners decide what each user will see once the data filters come (a later release); they change nothing that runs today.</p>
-    <h4>Projects</h4>${tbl(["project", "owner"], pr, "No projects yet.")}
+    <h4>Projects</h4><p class="hint"><a href="/ui/newgame" target="_blank" rel="noopener">New Roblox game</a>: a new project for you or any user (signed in to the control center). A user can make their own there too; it gets only what you gave that user.</p>${tbl(["project", "owner"], pr, "No projects yet.")}
     <h4>Keys</h4><p class="hint">A key given to a user who is not an admin works only on that user's projects, and only while users are on (while users are off it is refused). Moving a key away from such a user replaces its value: rotate it on Clients &amp; Keys to use it again.</p>${tbl(["key", "scopes", "owner"], cl, "No keys.")}
     <h4>Machines and slots</h4>${tbl(["machine", "kind", "project", "owner"], mc, "No machines.")}
     <h4>Secret groups</h4>${tbl(["group", "owner"], sg, "No secret groups.")}</div>`;
