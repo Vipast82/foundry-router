@@ -374,7 +374,8 @@ _WRITING = {("unblock", None), ("extend-time", None), ("approve", None), ("rejec
             ("tracks", "start"), ("tracks", "stop"), ("tracks", "merge"),
             ("tracks", "set-max-agents"), ("frontier", "request"), ("frontier", "return"),
             ("prep", "add"), ("prep", "remove"), ("prep", "move"), ("prep", "run-now"),
-            ("orders", "add"), ("orders", "cancel")}
+            ("orders", "add"), ("orders", "cancel"),
+            ("kit", "upgrade")}                # v0.181.334: --queue adds a Repo change
 
 
 def _slot_keep_cmd(c, a) -> int:
@@ -525,7 +526,8 @@ def _orders_cmd(c, a) -> int:
 def _writes(a) -> bool:
     cmd = a.cmd
     sub = (getattr(a, "qcmd", None) or getattr(a, "tcmd", None) or getattr(a, "action", None)
-           or getattr(a, "pqcmd", None) or getattr(a, "ocmd", None))
+           or getattr(a, "pqcmd", None) or getattr(a, "ocmd", None)
+           or getattr(a, "kitcmd", None))
     return (cmd, None) in _WRITING or (cmd, sub) in _WRITING
 
 
@@ -1145,10 +1147,14 @@ def main(argv=None, clients=None, foundry=None) -> int:
     x.add_argument("project", nargs="?", default="")
     from . import newgame                  # v0.181.305: seed a new Roblox game (no state)
     newgame.add_parser(sub)
+    from . import kit_upgrade              # v0.181.334: kit upkeep (status / upgrade)
+    kit_upgrade.add_parser(sub)
     _add_force(ap)
     a = ap.parse_args(argv)
     if a.cmd == "new-game":                # needs no coordinator: never opens the state store
         return newgame.main(a)
+    if a.cmd == "kit" and not getattr(a, "queue", ""):
+        return kit_upgrade.run(a)          # no coordinator either (only --queue needs it)
     why = version_guard(a)
     if why:
         print(f"error: {why}", file=sys.stderr)
@@ -1163,6 +1169,26 @@ def main(argv=None, clients=None, foundry=None) -> int:
     except (ValueError, S.TransitionError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
+
+
+def _kit_queue_cmd(c: Coordinator, a) -> int:
+    """`kit upgrade --queue PROJECT`: the branch lands as that project's Repo change, so the
+    project's main checkout must be the game checkout the upgrade read."""
+    from . import kit_upgrade, prep_queue
+    P = c.projects.get(a.queue)
+    if P is None:
+        print(f"error: unknown project {a.queue!r}", file=sys.stderr)
+        return 2
+    ws = os.path.normcase(os.path.realpath(P.profile.workspace))
+    if ws != os.path.normcase(os.path.realpath(a.repo)):
+        print(f"error: {a.queue}'s main checkout is {P.profile.workspace}, not {a.repo}: the "
+              "branch would not be there", file=sys.stderr)
+        return 2
+
+    def queue(branch, msg, body):
+        e = prep_queue.add(c, a.queue, "branch", msg, source=branch, body=body, actor=a.by)
+        return e["id"]
+    return kit_upgrade.run(a, queue=queue)
 
 
 def _kilo_config(c: Coordinator, a) -> int:
@@ -1491,6 +1517,8 @@ def _dispatch(a, c: Coordinator) -> int:
         return _studio_calls_cmd(c, a)
     if a.cmd == "prep":
         return _prep_cmd(c, a)
+    if a.cmd == "kit":
+        return _kit_queue_cmd(c, a)
     if a.cmd == "orders":
         return _orders_cmd(c, a)
     if a.cmd == "slot-keep":

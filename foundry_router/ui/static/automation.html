@@ -887,7 +887,7 @@ async function openDiff() {
 function openImport() {
   openModal(`<h3 id="modal-h">Import project.toml · ${esc(S.cfgProject)}</h3>
     <p class="hint">Paste the coordinator's profile (projects/&lt;id&gt;/project.toml). Workstation-only keys (paths, URLs, secret variable names) are dropped and listed; role rules start from the defaults plus the profile's permissions. The result replaces the draft; nothing is deployed until you deploy.</p>
-    <label class="sr-only" for="imp-toml">Profile TOML</label><textarea id="imp-toml" rows="14" spellcheck="false" placeholder="schema_version = 1&#10;id = &quot;animaluprising&quot;&#10;..."></textarea>
+    <label class="sr-only" for="imp-toml">Profile TOML</label><textarea id="imp-toml" rows="14" spellcheck="false" placeholder="schema_version = 1&#10;id = &quot;my-game&quot;&#10;..."></textarea>
     <div id="imp-out" aria-live="polite"></div>
     <div class="row" style="margin-top:10px"><span class="grow"></span><button class="act" type="button" id="imp-dry">Check</button><button class="act" type="button" data-close>Cancel</button><button class="act primary" type="button" id="imp-go">Import into the draft</button></div>`);
   const run = async dry => {
@@ -1662,9 +1662,9 @@ function renderRules() {
     <div class="card"><div class="tester">
       <label class="sr-only" for="pt-role">Role</label><select id="pt-role">${ro}</select>
       <label class="sr-only" for="pt-op">Action</label><select id="pt-op"><option value="edit">may edit</option><option value="write">may create</option><option value="read">may read</option><option value="bash">may run</option></select>
-      <label class="sr-only" for="pt-path">Path or command</label><input id="pt-path" placeholder="C:\\Roblox\\AnimalUprising\\src\\x.lua   or   git push origin" spellcheck="false">
+      <label class="sr-only" for="pt-path">Path or command</label><input id="pt-path" placeholder="C:\\Roblox\\MyGame\\src\\x.lua   or   git push origin" spellcheck="false">
       <button class="act primary" type="button" data-act="test-path">Test</button></div>
-      <div class="row"><label class="fld" for="pt-ws">Workspace (for relative globs)</label><input id="pt-ws" class="grow mono" value="${esc(S.workspace || "")}" placeholder="C:\\Roblox\\AnimalUprising" spellcheck="false"></div>
+      <div class="row"><label class="fld" for="pt-ws">Workspace (for relative globs)</label><input id="pt-ws" class="grow mono" value="${esc(S.workspace || "")}" placeholder="C:\\Roblox\\MyGame" spellcheck="false"></div>
       <div id="pt-out" aria-live="polite"></div></div>
     <h2>Hard denies</h2>
     <p class="hint">Denied for every role, always (secret files, force push, tag push or deletion, skipped hooks). Hover for which permissions each covers.</p>

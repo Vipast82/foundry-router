@@ -1,3 +1,67 @@
+## v0.181.334 - Kit upkeep: kit status and kit upgrade
+
+Roblox game factory plan phase 6 (section 4, "Kit version"). Nothing changes until someone runs the new command; no game is touched by this release. AU was never seeded from the kit and has no kit.lock, so the command refuses it.
+
+**kit status and kit upgrade.** A seeded game's `.foundry/kit.lock` holds the kit version, the seed's options and values, and the sha256 of every kit file as the kit wrote it. The new commands are `python -m foundry_coordinator kit status --repo <checkout>` and `kit upgrade --repo <checkout> [--queue <project>]`. They render the kit this Foundry ships with the lock's options and values, then compare each file three ways: what the kit wrote, what the kit writes now, and what the game holds at HEAD.
+- A file the game never edited takes the new kit file: changed, added or deleted.
+- A file the game edited, where the kit changed too, goes to a sprint, KIT-<version>:
+  - its block is added to docs/SPRINTS.md;
+  - its NOT STARTED row is added to docs/MASTER_ORDER.md;
+  - docs/progress/KIT-<version>_UPGRADE.md holds the kit's own change for each file. That is a diff from the kit file the game had to the new one, found in this Foundry checkout's git history. Without history, the notes hold the whole new file.
+- A file the game edited where only the kit's version line changed (game.toml's kit_version, say) is merged with git merge-file: that line changes and the game's edits stay. A conflict sends it to the sprint instead.
+- A file the game deleted stays deleted, at this upgrade and later ones.
+- Only a file the kit ships, or shipped in this Foundry checkout's history, is ever deleted. Any other lock entry is reported as IGNORED. A lock in a game repo is not trusted to say what to delete.
+- Files the seed's options left out (Rojo-only, the asset pack) are never added.
+- An executable file keeps its mode.
+- A text file rendered with CRLF (a Foundry checkout with autocrlf) and committed LF counts as unedited.
+
+`kit status` writes nothing. `kit upgrade` writes one branch, `kit/upgrade-<version>-<id>`, on top of HEAD, using git plumbing and its own temporary index. It never touches the working tree, the index or the checked-out branch, and it pushes nothing.
+
+The index is written with NUL-separated records, so no path can add a line of its own. The MASTER_ORDER row goes after the last row of the Order table. A second upgrade warns when an earlier upgrade branch has not landed. The branch lands as a Repo change (kind branch) at the coordinator's next safe point, through the game's hooks, as the diff of its own commits, so it still applies after later work in other files. With `--queue <project>` the command queues it, and the project's main checkout must be the checkout the upgrade read; otherwise it is refused and nothing is made. Without `--queue`, the command needs no coordinator and prints the `prep add` line.
+
+The lock keeps each edited file's old hash as its merge base and lists the file under `pending`. The notes give each file's hash when done. When the sprint has brought a file's kit change in, it sets the file's hash under `files` to that hash, and removes the file from `pending` when `pending` holds the same hash. A newer KIT sprint replaces an older one for any file both list. Until then, an upgrade with the same kit only says the files still wait (no branch). A later kit diffs from the base the lock still holds, and adds its own sprint without repeating the earlier row.
+
+The upgrade stops before writing anything when:
+- the game is on a newer kit than this Foundry;
+- the lock is missing or malformed: a path that is not a plain repo path (control characters, quotes, backslashes, `.` or `..` segments, anything under .git), a hash that is not sha256, an unknown sync mode, a version that is not a version, `pending` that is not a table, another kit's lock, or a value with a quote, backslash or control character, or an id or port that is not a number (a value goes into game.toml and the project map);
+- the new kit needs a value the lock does not have.
+
+**The kit is v1.1.0.** It adds docs/runbooks/KIT_UPGRADE.md, the game-side runbook for the commands above and the KIT sprint, and ARCHITECTURE.md lists it. The seed renders every file first and then writes them; before, a bad marker or a missing value could stop it halfway. What it writes is byte-identical.
+
+**Placeholders.** Example text for project ids, names and repos on the Automation, Access, Setup and Git servers pages says my-game / MyGame instead of AnimalUprising. The path examples in the Automation permission editor still name C:\Roblox\AnimalUprising (next release). The two benchmark texts that name AnimalUprising are left alone: the protocol bench's system prompt and the honesty eval prompt. Changing them would change every stored score's prompt, and the eval prompts' correction table, and they are Victor's to decide.
+
+If a Repo change fails to land (a file it changes was edited meanwhile), remove the failed entry (it holds back the ones after it) and run kit upgrade again.
+
+Not in this release: a button for kit upgrade on the router (the command runs on the coordinator's machine, beside the checkout); AU on the kit (phase 7).
+
+Independent review (one pass and a check of the fixes; a game repo's lock is treated as untrusted).
+
+The pass found:
+- the kit's KIT_VERSION file still at 1.0.0;
+- index records a lock path could add lines to (now NUL-separated, and lock paths are checked);
+- a lock able to delete any file in the game (only files the kit ships or shipped are deleted);
+- the older kit file never found for files carrying the kit version;
+- every version change opening a sprint;
+- the order row appended outside the Order table;
+- stacked KIT sprints claiming each other's hashes;
+- lock values not checked;
+- untested paths: the CLI --queue path through main, and several decisions;
+- small items: the duplicate check, invalid bytes rewritten, a cut fence, a long command line, a subfolder repo, an earlier unlanded branch, orphan pending entries.
+
+The check found:
+- a landed upgrade branch named again as unlanded (the prep queue lands a patch);
+- upgrades that are not a list;
+- non-ASCII digits;
+- history read through glob paths and every branch;
+- the seed accepting values the upgrade refuses;
+- ignored entries left pending;
+- a sha256 repo's zero hash;
+- the summary leaving out merged files.
+
+All fixed.
+
+Gate: tests/ without coordinator 5494 passed, 1 skipped; tests/coordinator 1281 + 1604 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
 ## v0.181.333 - Repos, deploy keys and mirrors on the LAN git server
 
 Roblox game factory plan phase 5b, part 2 (12.2, D34, D36, D37). Nothing changes until a git server is enrolled (v0.181.332). AU and every project made before are untouched: nothing reads or writes their settings, and no mirror exists until someone sets one up.

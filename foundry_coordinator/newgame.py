@@ -128,6 +128,62 @@ def token_values(*, project_id: str, name: str, repo_name: str, env_prefix: str,
     }
 
 
+def keep_flags(studio_sync: str, assets: bool, rojo_fallback: bool = False) -> dict:
+    return {"rojo-only": studio_sync == "rojo",
+            "rojo-pin": studio_sync == "rojo" or bool(rojo_fallback),
+            "assets": bool(assets)}
+
+
+def selected(rel: str, files: dict, studio_sync: str, assets: bool) -> bool:
+    """Whether the seed takes template file `rel` for these options."""
+    if rel == LOCK_REL:
+        return False
+    if _match(rel, files.get("rojo_only")) and studio_sync != "rojo":
+        return False
+    if _match(rel, files.get("asset_pack")) and not assets:
+        return False
+    return True
+
+
+def render_one(rel: str, data: bytes, values: dict, keep: dict, files: dict) -> bytes:
+    """One template file as the seed writes it: verbatim and binary files byte for byte,
+    text files with marker blocks kept or dropped and {{TOKENS}} filled in."""
+    if _match(rel, files.get("verbatim")) or not _is_text(data):
+        return data
+    lines, block = [], None
+    for line in data.decode("utf-8").splitlines(keepends=True):
+        m = MARKER_RE.search(line)
+        if m:
+            kind, edge = m.groups()
+            if kind not in keep:
+                raise SeedError(f"{rel}: unknown kit marker {kind}")
+            block = kind if edge == "begin" else None
+            continue
+        if block is not None and not keep[block]:
+            continue
+        lines.append(line)
+    text = "".join(lines)
+    for k, v in values.items():
+        text = text.replace("{{%s}}" % k, str(v))
+    left = re.findall(r"\{\{([A-Z_]+)\}\}", text)
+    if left:
+        raise SeedError(f"{rel}: no value for {', '.join(sorted(set(left)))}")
+    return text.encode("utf-8")
+
+
+def render_files(values: dict, *, studio_sync: str, assets: bool, rojo_fallback: bool = False,
+                 kit_dir: Path = KIT_DIR) -> dict:
+    """{rel: bytes}: the template rendered for these options (nothing written)."""
+    if studio_sync not in SYNC_MODES:
+        raise SeedError(f"studio_sync must be one of {', '.join(SYNC_MODES)}")
+    tdir = kit_dir / "template"
+    files = kit_manifest(kit_dir).get("files") or {}
+    keep = keep_flags(studio_sync, assets, rojo_fallback)
+    return {rel: render_one(rel, src.read_bytes(), values, keep, files)
+            for src in _files(tdir)
+            for rel in [_rel(src, tdir)] if selected(rel, files, studio_sync, assets)}
+
+
 def render(dst: Path, values: dict, *, studio_sync: str, assets: bool, rojo_fallback: bool = False,
            kit_dir: Path = KIT_DIR) -> dict:
     """Write the template into `dst` (which must not hold any of its files). Returns
@@ -136,44 +192,13 @@ def render(dst: Path, values: dict, *, studio_sync: str, assets: bool, rojo_fall
         raise SeedError(f"studio_sync must be one of {', '.join(SYNC_MODES)}")
     tdir = kit_dir / "template"
     files = kit_manifest(kit_dir).get("files") or {}
-    keep = {"rojo-only": studio_sync == "rojo",
-            "rojo-pin": studio_sync == "rojo" or bool(rojo_fallback),
-            "assets": bool(assets)}
-    plan = []
     for src in _files(tdir):
         rel = _rel(src, tdir)
-        if rel == LOCK_REL:
-            continue
-        if _match(rel, files.get("rojo_only")) and studio_sync != "rojo":
-            continue
-        if _match(rel, files.get("asset_pack")) and not assets:
-            continue
-        if (dst / rel).exists():
+        if selected(rel, files, studio_sync, assets) and (dst / rel).exists():
             raise SeedError(f"{rel} already exists in {dst}: the seed never overwrites a file")
-        plan.append((src, rel))
     out = {}
-    for src, rel in plan:
-        data = src.read_bytes()
-        if not (_match(rel, files.get("verbatim")) or not _is_text(data)):
-            lines, block = [], None
-            for line in data.decode("utf-8").splitlines(keepends=True):
-                m = MARKER_RE.search(line)
-                if m:
-                    kind, edge = m.groups()
-                    if kind not in keep:
-                        raise SeedError(f"{rel}: unknown kit marker {kind}")
-                    block = kind if edge == "begin" else None
-                    continue
-                if block is not None and not keep[block]:
-                    continue
-                lines.append(line)
-            text = "".join(lines)
-            for k, v in values.items():
-                text = text.replace("{{%s}}" % k, str(v))
-            left = re.findall(r"\{\{([A-Z_]+)\}\}", text)
-            if left:
-                raise SeedError(f"{rel}: no value for {', '.join(sorted(set(left)))}")
-            data = text.encode("utf-8")
+    for rel, data in render_files(values, studio_sync=studio_sync, assets=assets,
+                                  rojo_fallback=rojo_fallback, kit_dir=kit_dir).items():
         target = dst / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
@@ -362,6 +387,13 @@ def seed(a, *, say: Callable[[str], None] = print, ask: Callable[[str], str] = i
     name = a.name.strip() or pid
     if re.search(r'["\\\x00-\x1f]', name):
         raise SeedError('--name: no quotes, backslashes or control characters')
+    # v0.181.334: the same rule for every value the template fills in (kit upgrade checks
+    # the lock's values the same way), and a length cap
+    for label, v in (("--name", name), ("--package-name", a.package_name or ""),
+                     ("the repo name", repo_name_of(a.repo, name))):
+        if re.search(r'["\\\x00-\x1f]', v) or len(v) > 400:
+            raise SeedError(f"{label}: no quotes, backslashes or control characters, at most "
+                            "400 characters")
     env = (a.env_prefix or default_env_prefix(pid)).strip().upper()
     if not re.fullmatch(r"[A-Z][A-Z0-9_]{0,15}", env):
         raise SeedError("--env-prefix: A-Z, 0-9 and _, starting with a letter")

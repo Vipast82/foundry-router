@@ -19,7 +19,7 @@
 │   ├── STUDIO_SYNC.md               how code reaches Studio (rojo, mcp_push, manual)
 │   ├── rules/                       SESSION_CORE.md, FAST_LANE_RULES.md, GAME_RULES.md
 │   ├── playbooks/                   patterns and templates
-│   ├── runbooks/                    TEST experience, update, rollback, restore, live switches
+│   ├── runbooks/                    TEST experience, update, rollback, restore, live switches, kit upgrade
 │   ├── progress/                    STATE.md, plans, summaries, evidence logs
 │   ├── memory/                      project memory (the coordinator's)
 │   └── evidence/                    committed screenshots and reports

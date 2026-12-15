@@ -478,8 +478,8 @@ VIEWS.game = () => {
       A restored router already has its games.</p>
     <div class="card">${s.projects.length ? `Games: ${s.projects.map(p => `<span class="pill ok">${esc(p)}</span>`).join(" ")}` : '<span class="pill warn">no game yet</span>'}</div>
     <div class="card"><h3>Add a game</h3>
-      <div class="row"><label>id</label><input id="gm-id" placeholder="animaluprising" style="width:220px"><span class="hint">lower case, digits, . _ -</span></div>
-      <div class="row"><label>name</label><input id="gm-name" placeholder="Animal Uprising" style="width:260px"></div>
+      <div class="row"><label>id</label><input id="gm-id" placeholder="my-game" style="width:220px"><span class="hint">lower case, digits, . _ -</span></div>
+      <div class="row"><label>name</label><input id="gm-name" placeholder="My Game" style="width:260px"></div>
       <div class="row"><label>work branch</label><input id="gm-branch" value="main" style="width:160px"></div>
       <div class="row"><label>implementer persona</label><input id="gm-impl" list="gm-personas" value="Foundry-Kilo-Local" style="width:240px">
         <datalist id="gm-personas"></datalist><span class="hint">the persona that writes the code (install personas first)</span></div>

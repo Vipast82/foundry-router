@@ -9,7 +9,7 @@ AU keeps its own repo and its AU adapter shim.
 | Path | What |
 |---|---|
 | `kits/roblox/kit.toml` | Kit name and version. File lists: `rojo_only` (Rojo games only), `asset_pack` (kept with `--assets on`), `verbatim` (copied byte for byte). |
-| `kits/roblox/KIT_VERSION` | The kit version (1.0.0). |
+| `kits/roblox/KIT_VERSION` | The kit version (1.1.0). |
 | `kits/roblox/template/` | The game repo. Every file is neutral; the gate is green on day one with one sample service, one Lune spec, one Studio check and one regression row. |
 | `kits/roblox/agent_config.template.jsonc` | The coding client's agent config (OpenCode or Kilo), with plain agent names. |
 | `contrib/skills/roblox-fast-lane`, `roblox-runtime-gate`, `roblox-sprint-resume`, `roblox-blender-asset` | The kit's core skills. A track never hides them. |
@@ -72,6 +72,50 @@ Options:
   `--web-url`: the Git hosting card in the draft.
 
 No secret is read or written.
+
+## Kit upkeep: kit status and kit upgrade (v0.181.334)
+
+`.foundry/kit.lock` says which kit version the game has, the seed's options and values, and the
+sha256 of every kit file as the kit wrote it. When a newer Foundry ships a newer kit:
+
+```
+python -m foundry_coordinator kit status --repo <the game's checkout>
+python -m foundry_coordinator kit upgrade --repo <the game's checkout> [--queue <project>]
+```
+
+`kit status` shows what an upgrade would do and writes nothing. `kit upgrade` compares, for each
+file, the kit file the game got, the kit file now, and the file in the game at HEAD:
+
+- The game never edited it: the new kit file is taken (changed, added or deleted).
+- The game edited it and the kit changed it: it goes to a sprint, `KIT-<version>`. The sprint's
+  block is added to `docs/SPRINTS.md`, its row to `docs/MASTER_ORDER.md` (NOT STARTED), and
+  `docs/progress/KIT-<version>_UPGRADE.md` holds the kit's own change for each file: a diff from
+  the kit file the game had to the new one. That older file comes from this Foundry checkout's
+  git history. Without history, the notes hold the whole new file instead.
+- The game edited it and only the kit's version line changed: that line is merged in (git
+  merge-file) and the game's edits stay. A conflict makes it a sprint file instead.
+- The game deleted it: it stays deleted, now and at later upgrades.
+- A lock entry that is not a file the kit ships or shipped is ignored, never deleted (a lock in
+  a game repo is not trusted to say what to delete).
+- A file the seed's options left out (Rojo-only, the asset pack) is never added.
+
+Everything goes on one branch, `kit/upgrade-<version>-<id>`, on top of HEAD. The working tree,
+the index and the checked-out branch are not touched, and nothing is pushed. The branch lands as
+a Repo change (Automation -> Repo changes must be on) at the next safe point, through the game's
+own hooks. With `--queue <project>` the command queues it; the project's main checkout must be
+the checkout it read. Without `--queue` it prints the `prep add` command.
+
+The lock keeps each edited file's old hash as the base for its merge, and lists it under
+`pending` with the new kit file's hash. When the sprint has brought a file's kit change in, it
+sets the file's hash under `files` to the hash the notes give and removes the file from
+`pending` when `pending` holds that same hash. Until then, a `kit upgrade` with the same
+kit only says the files still wait. A later kit diffs from the base the lock still holds.
+
+The upgrade stops, and writes nothing, when the game is on a newer kit than this Foundry ships,
+when the lock cannot be read (a path that is not a plain repo path, a value with a quote or
+control character, a non-number id or port, another kit's lock), or when the new kit needs a
+value the lock does not have. If the Repo change fails to land, remove the failed entry (it holds
+back the ones after it) and run `kit upgrade` again.
 
 ## Git hosting (project settings -> Git hosting)
 

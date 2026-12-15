@@ -5531,7 +5531,7 @@ async function tabClients() {
       <div class="row"><label>scopes</label>${d.scopes.map(s => `<label style="min-width:0"><input type="checkbox" class="nc-scope" value="${s}" ${(ps.scopes || []).includes(s) ? "checked" : ""}> ${s}</label>`).join(" ")}</div>
       <div class="row"><label title="Leave empty for all personas. Otherwise only these are listed and usable for this client.">only personas</label><input id="nc-personas" data-multi="csv" data-options="personas" data-free="0" placeholder="all personas (pick to restrict)" value="${esc((ps.personas || []).join(", "))}">
         <button class="act primary" id="nc-create">Create client and key</button></div>
-      <div class="row"><label title="Comma-separated. Empty = every project; for the secrets scope empty = the shared group only.">only projects</label><input id="nc-projects" placeholder="e.g. animaluprising">
+      <div class="row"><label title="Comma-separated. Empty = every project; for the secrets scope empty = the shared group only.">only projects</label><input id="nc-projects" placeholder="e.g. my-game">
         <label title="secrets scope: only these Studio slots">only slots</label><input id="nc-slots" placeholder="e.g. slot-1">
         <label title="secrets scope: only these secret names">only secret names</label><input id="nc-snames" placeholder="all of its groups"></div>
       ${ps.roles ? `<p class="hint">Persona allowlist by coordinator role: ${Object.entries(ps.roles).map(([r, n]) => `<b>${esc(r)}</b> → <code>${esc(n)}</code>`).join(" · ")}. ${esc(ps.roles_note || "")} Legacy aliases (Foundry-Kilo-Sonnet, -Opus…) don't authorize these ids.</p>` : ""}
@@ -6729,9 +6729,9 @@ async function tabGitServers() {
       ${(d.mirrors || []).length ? `<table><tr><th>game</th><th>kind</th><th>repo on the server</th><th>other end</th><th>last sync</th><th></th></tr>${d.mirrors.map(m => `<tr><td>${esc(m.project)}</td><td>${esc(m.kind)}</td><td class="mono">${esc(m.server)}: ${esc(m.owner)}/${esc(m.repo)}</td><td class="mono">${esc(m.remote_url)}</td><td>${m.last_sync_ts ? esc(fleetAgo(m.last_sync_ts)) : '<span class="hint">not yet</span>'}${(m.problems || []).length ? ` <span class="pill warn" title="${esc(m.problems.join("; "))}">needs attention</span>` : ""}</td><td><button class="act danger" data-gs-unmirror="${esc(String(m.id))}" type="button">Stop</button></td></tr>`).join("")}</table>` : '<p class="hint">No mirror yet.</p>'}
       ${list.some(g => g.enrolled_ts) ? `<div class="row">
         <label>Server <select id="gm-server">${list.filter(g => g.enrolled_ts).map(g => `<option>${esc(g.name)}</option>`).join("")}</select></label>
-        <label>Game <input id="gm-project" placeholder="animaluprising" style="width:140px"></label>
+        <label>Game <input id="gm-project" placeholder="my-game" style="width:140px"></label>
         <label>Kind <select id="gm-kind"><option value="pull">pull (GitHub → LAN)</option><option value="push">push (LAN → GitHub)</option></select></label>
-        <label>Forgejo owner/repo <input id="gm-repo" placeholder="victor/AnimalUprising" style="width:200px"></label>
+        <label>Forgejo owner/repo <input id="gm-repo" placeholder="owner/MyGame" style="width:200px"></label>
         <label>Other end (https) <input id="gm-remote" placeholder="https://github.com/you/Game.git" style="width:260px"></label>
         <label>Token secret <input id="gm-secret" placeholder="GITHUB_MIRROR_TOKEN" style="width:180px"></label>
         <button class="act" id="gm-add" type="button">Set up the mirror</button></div>
