@@ -936,6 +936,9 @@ def _ws_repo_key(svc, project: str, addr: str, who: str) -> tuple[Optional[str],
     name = str(_ws_settings(svc, project).get("repo_key_secret") or "")
     if not name:
         return None, ""
+    from .git_servers import ROUTER_GROUP
+    if project == ROUTER_GROUP:                  # v0.181.332: the router's own secrets
+        return None, f"{project} is the router's own secret group"
     try:
         got = svc.secret_store.bundle([project], [name])
     except Exception as e:                                       # noqa: BLE001

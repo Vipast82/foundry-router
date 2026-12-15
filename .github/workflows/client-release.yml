@@ -11,7 +11,7 @@ permissions:
 jobs:
   # B11 (v0.181.300): SHA256SUMS of the installers that replace themselves with the router's
   # release copy (install/workstation.sh, install/workstation.ps1,
-  # contrib/studio-slot/proxmox/setup-host.sh) and the files they take with them, one line each:
+  # contrib/studio-slot/proxmox/setup-host.sh, install/git-server.sh) and the files they take with them, one line each:
   # "<sha256>  <repo path>" over the committed bytes (what raw.githubusercontent.com serves).
   # The installers fail closed on a mismatch and warn when a release has no SHA256SUMS.
   sums:
@@ -22,7 +22,8 @@ jobs:
         run: |
           mkdir -p dist
           for f in install/workstation.sh install/workstation.ps1 install/pins.env \
-                   install/components.toml contrib/studio-slot/proxmox/setup-host.sh; do
+                   install/components.toml contrib/studio-slot/proxmox/setup-host.sh \
+                   install/git-server.sh install/create-git-lxc.sh; do
             git cat-file blob "HEAD:$f" | sha256sum | awk -v f="$f" '{print $1 "  " f}'
           done > dist/SHA256SUMS
           cat dist/SHA256SUMS

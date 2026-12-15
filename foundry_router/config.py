@@ -880,6 +880,15 @@ class MachinesConfig(BaseModel):
     code_minutes: int = Field(default=30, ge=5, le=1440)
 
 
+class GitServersConfig(BaseModel):
+    """Access → Git servers (git_servers.py, v0.181.332; plan 12.3): when a LAN git server's
+    alert is raised."""
+    # its last backup older than this (or failed, or none since it enrolled)
+    backup_alert_hours: int = Field(default=36, ge=6, le=720)
+    # no status report for this long
+    offline_alert_hours: int = Field(default=6, ge=1, le=720)
+
+
 class AgentGroup(BaseModel):
     """A named list of backends that agents are counted in (agent_leases.py; plan 8.3)."""
     name: str = Field(pattern=r"^[A-Za-z0-9_.-]{1,40}$")
@@ -1676,6 +1685,7 @@ class AppConfig(BaseModel):
     client_auth: ClientAuthConfig = Field(default_factory=ClientAuthConfig)
     secrets: SecretsConfig = Field(default_factory=SecretsConfig)
     machines: MachinesConfig = Field(default_factory=MachinesConfig)
+    git_servers: GitServersConfig = Field(default_factory=GitServersConfig)
     agent_leases: AgentLeasesConfig = Field(default_factory=AgentLeasesConfig)
     machine_specs: MachineSpecsConfig = Field(default_factory=MachineSpecsConfig)
     users_auth: UsersAuthConfig = Field(default_factory=UsersAuthConfig)

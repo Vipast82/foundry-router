@@ -359,9 +359,15 @@ def build(svc, now: Optional[float] = None) -> dict:
                      if p in coord else None})
     out_rows = [dict(r) for r in sorted(rows, key=lambda x: (x["kind"] != "workstation",
                                                             x["name"]))]
+    from . import git_servers                    # v0.181.332: LAN git servers
+    gits = git_servers.fleet_rows(svc, now)
+    warns = _warnings(rows, proj, rv, now) + [
+        {"kind": "git_server", "machine": g["name"],
+         "text": f"Git server {g['name']}: " + "; ".join(g["problems"])}
+        for g in gits if g["problems"]]
     return {"router_version": rv, "now": now, "projects": proj, "machines": out_rows,
-            "slot_image_release": SLOT_IMAGE_RELEASE,
-            "warnings": _warnings(rows, proj, rv, now),
+            "slot_image_release": SLOT_IMAGE_RELEASE, "git_servers": gits,
+            "warnings": warns,
             "links": {"machines": MACHINES_LINK, "tracks": TRACKS_LINK,
                       "settings": SETTINGS_LINK}}
 

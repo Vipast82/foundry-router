@@ -118,6 +118,10 @@ def scope_for(path: str) -> Optional[str]:
         # A machine installer trading its one-time enrollment code for its key (machines.py):
         # the code is the credential (single use, expiring, rate-limited, audited).
         return None
+    if path in ("/v1/foundry/git-server/enroll", "/v1/foundry/git-server/status"):
+        # v0.181.332, a LAN git server (git_servers.py): its installer's one-time code, then its
+        # own report token (a hash on the router), are the credential; no client key
+        return None
     if path.startswith("/v1/foundry/secrets/"):
         return "secrets"         # Studio slots / machines pulling their bundle (secrets_api.py)
     if path.startswith("/v1/foundry/telemetry/"):

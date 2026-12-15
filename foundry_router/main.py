@@ -632,6 +632,11 @@ class Services:
             except Exception:
                 log.exception("training data checks failed")
             try:
+                from . import git_servers                         # v0.181.332: backups, reports
+                await asyncio.to_thread(git_servers.check, self)
+            except Exception:
+                log.exception("git server checks failed")
+            try:
                 # v0.181.282: give the pages the prunes freed back to the disk, and warn
                 # on a low disk (storage.py)
                 from . import storage
@@ -937,6 +942,8 @@ def create_app(config_path: Optional[Path] = None,
     app.include_router(secrets_router)
     from .machines import router as machines_router
     app.include_router(machines_router)
+    from .git_servers import router as git_servers_router               # v0.181.332
+    app.include_router(git_servers_router)
     from .slot_pool import router as slot_pool_router
     app.include_router(slot_pool_router)
     # Access → Agent assignments and the lease API (agent_leases.py; plan 8.3, v0.181.309)

@@ -82,6 +82,9 @@ WRITE_DENY = [
      "credentials; edit it in MCP Servers"),
     (re.compile(r"^/admin/api/gateway/(add|config_set)"), "adding gateway servers or writing "
      "their config is done in MCP Servers"),
+    # v0.181.332: a git server's code enrols a server whose admin token the router keeps
+    (re.compile(r"^/admin/api/git-servers"), "git servers are added, given codes and removed "
+     "on Access -> Git servers"),
 ]
 # can't be undone: always a card (even with the class on auto), drawn in red
 IRREVERSIBLE = re.compile(

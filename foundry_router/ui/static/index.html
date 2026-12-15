@@ -2512,6 +2512,7 @@ const TABS = {
   "Clients & Keys": tabClients,
   "Secrets":        async () => { await tabSecrets(); await providerKeysCard(); },
   "Machines":       tabMachines,
+  "Git servers":    tabGitServers,
   "Fleet":          tabFleet,
   "Fleet setup":    tabFleetSetup,
   "Helpers & Limits": tabLimits,
@@ -2534,7 +2535,7 @@ const GROUPS = [
   ["Tools & MCP", ["Tools", "MCP Servers", "MCP Metrics", "Agents"]],
   ["Labs",        ["Research", "Benchmark", "Evals"]],
   ["Logs",        ["Usage Log", "Events", "Dev Log", "Data", "Training"]],
-  ["Access",      ["Machines", "Clients & Keys", "Secrets", "Helpers & Limits", "Agent assignments", "Users"]],
+  ["Access",      ["Machines", "Git servers", "Clients & Keys", "Secrets", "Helpers & Limits", "Agent assignments", "Users"]],
   // the workstation app: download, connected clients, install guide
   ["Client",      ["Client"]],
 ];
@@ -2573,6 +2574,7 @@ const TAB_HELP = {
   "Fleet setup": "How the router, the junction (main workstation) and the slots fit, and the setup steps in order, ticked from live state.",
   "Clients & Keys": "Client keys and their scopes.", "Helpers & Limits": "Helper capacity, budgets and limits.",
   Users: "Users, their sessions, and signing in (off by default).",
+  "Git servers": "A git server on the LAN (Forgejo): enrol it with a code, see its disk and backups, and the alert when a backup is old.",
   Client: "Download the Foundry Client, see which workstations run it, and how to install it."};
 const tabLabel = leaf => TAB_LABEL[leaf] || leaf;
 const _groupOf = leaf => (GROUPS.find(g => g[1].includes(leaf)) || GROUPS[0])[0];
@@ -2840,6 +2842,7 @@ const TAB_SECTIONS = {
              ["Episodes", /^Episodes/]],
   Secrets: [["Store and values", null], ["Client keys", /^Keys with the secrets scope/], ["Transport", /^Transport/],
             ["Pull log", /^Pull log/], ["Provider keys", /^Provider keys/]],
+  "Git servers": [["Git servers", null], ["Add a git server", /^Add a git server/], ["Alerts", /^Alerts/]],
   "Clients & Keys": [["Clients", null], ["Add a client", /^Add a client/], ["Unmatched keys", /^Keys that matched no client/]],
   // v0.181.128
   Performance: [["Charts", /^Speed and latency over time/], ["By model, advisor, brain", /^Per-model breakdown/],
@@ -6061,6 +6064,13 @@ async function tabFleet() {
     <div class="card"><h3>Machines (${rows.length})</h3>
       ${rows.length ? `<div class="tscroll"><table><tr><th>machine</th><th>projects</th><th>system</th><th>enrolled · last heard</th><th>Foundry</th><th>disk</th><th title="A slot holds lanes when all three are ✓ and the project's remote_lanes is on">lanes</th><th>tunnel</th><th>running there</th><th></th></tr>${rows.map(r => fleetRow(r, d.slot_image_release || "")).join("")}</table></div>`
                     : `<p class="hint">No machine yet. Access → Machines adds slots and workstations; a workstation also shows up here when its coordinator checks in.</p>`}</div>
+    ${(d.git_servers || []).length ? `<div class="card"><h3>Git servers (${d.git_servers.length})</h3><div class="tscroll"><table><tr><th>server</th><th>state</th><th>Forgejo · installer</th><th>disk</th><th>repos</th><th>last backup</th><th>last report</th></tr>${d.git_servers.map(g => `<tr>
+        <td class="nw"><b>${esc(g.name)}</b> <span class="hint mono">${esc(g.url || "")}</span></td>
+        <td>${g.state === "ok" ? '<span class="pill ok">ok</span>' : g.state === "attention" ? `<span class="pill warn" title="${esc((g.problems || []).join("; "))}">needs attention</span>` : `<span class="pill">${esc(g.state)}</span>`}</td>
+        <td class="nw">${esc(g.forgejo || "?")} · ${esc(g.version || "?")}</td><td class="nw">${g.disk_pct != null ? esc(String(g.disk_pct)) + "%" : "?"}</td>
+        <td class="nw">${g.repos != null ? esc(String(g.repos)) : "?"}</td>
+        <td class="nw">${g.last_backup ? esc(fleetAgo(g.last_backup)) : "none yet"}${g.backup_ok === false ? ' <span class="pill bad">failed</span>' : ""}</td>
+        <td class="nw hint">${g.last_seen ? esc(fleetAgo(g.last_seen)) : "never"}</td></tr>`).join("")}</table></div></div>` : ""}
     <div class="card"><h3>Projects</h3>
       ${(d.projects || []).length ? `<div class="tscroll"><table><tr><th>project</th><th>coding client</th><th>junction</th><th>remote lanes</th><th>slots</th><th>coordinator report</th></tr>${d.projects.map(p => `<tr>
         <td class="nw"><b>${esc(p.id)}</b></td><td class="nw">${p.client_kind === "opencode" ? "OpenCode" : p.client_kind === "kilo" ? "Kilo" : esc(p.client_kind)}</td>
@@ -6669,6 +6679,93 @@ function _ownersCard(ow, users) {
     <h4>Machines and slots</h4>${tbl(["machine", "kind", "project", "owner"], mc, "No machines.")}
     <h4>Secret groups</h4>${tbl(["group", "owner"], sg, "No secret groups.")}</div>`;
 }
+// Access → Git servers (v0.181.332; plan 12.3): a LAN git server (Forgejo in its own LXC)
+// enrols with a one-time code; its admin token stays in the router's secret store
+async function tabGitServers() {
+  const d = await api("git-servers");
+  const list = d.servers || [], st = d.settings || {};
+  const pill = s => s === "ok" ? '<span class="pill ok">ok</span>' : s === "attention" ? '<span class="pill warn">needs attention</span>' : `<span class="pill">${esc(s)}</span>`;
+  const ago = ts => ts ? esc(fleetAgo(ts)) : "never";
+  const card = g => {
+    const s = g.status || {}, b = s.backup || {};
+    return `<div class="card"><h3>${esc(g.name)} ${pill(g.state)}</h3>
+      ${g.note ? `<p class="hint">${esc(g.note)}</p>` : ""}
+      ${(g.problems || []).length ? `<ul style="margin:4px 0;padding-left:18px">${g.problems.map(p => `<li>${esc(p)}</li>`).join("")}</ul>` : ""}
+      ${g.enrolled_ts ? `<table>
+        <tr><td>address</td><td class="mono">${esc(g.url)}</td></tr>
+        <tr><td>certificate SHA-256</td><td class="mono" style="overflow-wrap:anywhere">${esc(g.tls_fingerprint)}</td></tr>
+        <tr><td>git over ssh</td><td class="mono">port ${esc(String(g.ssh_port))} · ${(g.host_keys || []).map(k => esc(k.type + " " + k.fingerprint)).join("<br>")}</td></tr>
+        <tr><td>admin</td><td>${esc(g.admin_user)} <span class="hint">(its API token is in the secret store, read only by the router)</span></td></tr>
+        <tr><td>Forgejo · installer</td><td>${esc(s.forgejo || "?")} · ${esc(s.foundry || "?")}</td></tr>
+        <tr><td>disk · repos</td><td>${s.disk_pct != null ? esc(String(s.disk_pct)) + "%" : "?"} · ${s.repos != null ? esc(String(s.repos)) : "?"}</td></tr>
+        <tr><td>last backup</td><td>${b.last_ts ? ago(b.last_ts) : "none yet"}${b.ok === false ? ' <span class="pill bad">failed</span>' : ""} ${b.dest ? `<span class="hint">to ${esc(b.dest)}${b.daily != null ? ` · ${esc(String(b.daily))} daily, ${esc(String(b.weekly || 0))} weekly copies` : ""}</span>` : ""}</td></tr>
+        <tr><td>last report</td><td>${ago(g.last_seen)} <span class="hint">from ${esc(g.hostname || g.enrolled_addr || "?")}</span></td></tr>
+        ${g.checked && g.checked.ts ? `<tr><td>last check</td><td>${g.checked.ok ? '<span class="pill ok">ok</span>' : '<span class="pill bad">failed</span>'} ${esc(g.checked.detail || "")}</td></tr>` : ""}
+      </table>` : `<p class="hint">${g.code_pending ? "Waiting for its installer (the code works until " + esc(_tsText(g.code_expires)) + ")." : "Not installed yet: make a code and run the installer."}</p>`}
+      <div class="row">
+        ${g.enrolled_ts ? `<button class="act" data-gs-check="${esc(g.name)}" type="button">Check now</button>` : ""}
+        <button class="act" data-gs-code="${esc(g.name)}" type="button">${g.enrolled_ts ? "New code (install again)" : "New code and commands"}</button>
+        <button class="act danger" data-gs-del="${esc(g.name)}" type="button">Remove</button>
+      </div></div>`;
+  };
+  $("#main").innerHTML = `
+    <h2>Git servers</h2>
+    <p class="hint">A git server on your LAN (Forgejo, in its own small LXC) for game repos that should not live on GitHub. Add it here, run the
+      installer with the code, and the router keeps its admin token in the secret store (no key can read it). The server reports its disk and
+      its nightly backups here and on Fleet; an old or failed backup raises an alert. Projects choose GitHub, the LAN server or both on their
+      <b>Git hosting</b> settings. The secret store must be <b>${d.secret_store === "unlocked" ? "unlocked (it is)" : "unlocked (it is " + esc(d.secret_store || "?") + ": Access → Secrets)"}</b> when the installer enrols.</p>
+    ${list.map(card).join("") || '<div class="card"><p class="hint">No git server yet.</p></div>'}
+    <div class="card"><h3>Add a git server</h3>
+      <div class="row"><label>Name <input id="gs-name" placeholder="git-lan" style="width:160px"></label>
+        <label>Note <input id="gs-note" placeholder="Proxmox LXC 210" style="width:260px"></label>
+        <button class="act primary" id="gs-add" type="button">Add and make a code</button></div>
+      <p class="hint">Recommended: 2 cores, 4 GB memory, 200 GB disk on storage with snapshots; Debian 13. Backups go to a NAS folder you mount in the LXC (the installer asks).</p></div>
+    <div class="card"><h3>Alerts</h3>
+      <div class="row"><label>Backup older than (hours) <input id="gs-backup-h" type="number" min="6" max="720" value="${esc(String(st.backup_alert_hours || 36))}" style="width:80px"></label>
+        <label>No report for (hours) <input id="gs-offline-h" type="number" min="1" max="720" value="${esc(String(st.offline_alert_hours || 6))}" style="width:80px"></label>
+        <button class="act" id="gs-save" type="button">Save</button></div></div>
+    ${(d.events || []).length ? `<details class="card"><summary><b>Events</b></summary><table>${d.events.map(e => `<tr><td class="nw hint">${esc(_tsText(e.ts))}</td><td>${esc(e.server)}</td><td>${esc(e.event)}</td><td class="hint">${esc(e.detail)} ${esc(e.addr)}</td></tr>`).join("")}</table></details>` : ""}`;
+  const m = $("#main");
+  const showCode = (title, r) => {
+    const i = r.install || {};
+    const pre = c => `<pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(c)}</pre><div class="row">${copyBtn(c)}</div>`;
+    bindCopy(openModal(title, `<p>Enrollment code (works once, until ${esc(_tsText(r.code_expires))}):</p>
+      <div class="row"><code style="font-size:20px;letter-spacing:1px">${esc(r.code)}</code> ${copyBtn(r.code)}</div>
+      <h4>Easiest: create the LXC and install in one go</h4>
+      <p class="hint">In the Proxmox <b>host</b> shell. It asks for the IP, sizes, the router's HTTPS address (<code>${esc(i.router_url || "")}</code>) and this code.</p>
+      ${pre(i.proxmox_host || "")}
+      <h4>Or: a Debian 13 LXC you made yourself</h4><p class="hint">As root inside it.</p>${pre(i.inside_lxc || "")}
+      <p class="hint">The installer installs Forgejo (LAN only, HTTPS with its own certificate, registration closed), makes the admin user (it shows its
+        first password once), enrols here, and sets up the nightly backup and the status report. On the server afterwards:
+        <code>git-server.sh update | backup | restore | status</code>.</p>`));
+  };
+  $("#gs-add", m).onclick = async () => {
+    try {
+      const r = await api("git-servers", {method: "POST", body: {name: $("#gs-name", m).value.trim(), note: $("#gs-note", m).value}});
+      showCode(`Install ${r.server.name}`, r); render();
+    } catch (e) { toast(e.message, true); }
+  };
+  $("#gs-save", m).onclick = async () => {
+    try {
+      await api("config/git_servers", {method: "POST", body: {backup_alert_hours: Number($("#gs-backup-h", m).value), offline_alert_hours: Number($("#gs-offline-h", m).value)}});
+      toast("Saved");
+    } catch (e) { toast(e.message, true); }
+  };
+  m.querySelectorAll("[data-gs-code]").forEach(b => b.onclick = async () => {
+    const n = b.dataset.gsCode;
+    if (b.textContent.startsWith("New code (") && !confirm(`Make a new code for ${n}? Installing with it gives the server a new report token and stores the admin token again.`)) return;
+    try { showCode(`Install ${n}`, await api(`git-servers/${encodeURIComponent(n)}/code`, {method: "POST"})); } catch (e) { toast(e.message, true); }
+  });
+  m.querySelectorAll("[data-gs-check]").forEach(b => b.onclick = async () => {
+    try { const r = await api(`git-servers/${encodeURIComponent(b.dataset.gsCheck)}/check`, {method: "POST"}); toast(r.detail, !r.ok); render(); } catch (e) { toast(e.message, true); }
+  });
+  m.querySelectorAll("[data-gs-del]").forEach(b => b.onclick = async () => {
+    const n = b.dataset.gsDel;
+    if (!confirm(`Remove ${n} from the router? Its admin token leaves the secret store and its reports stop counting. The server itself and its repos stay as they are.`)) return;
+    try { const r = await api(`git-servers/${encodeURIComponent(n)}`, {method: "DELETE"}); toast(r.warning || "Removed", !!r.warning); render(); } catch (e) { toast(e.message, true); }
+  });
+}
+
 async function tabAgentAssignments() {
   const d = await api("agent-assignments");
   const groups = (d.groups || []).map(g => ({...g}));

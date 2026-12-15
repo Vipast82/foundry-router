@@ -39,7 +39,8 @@ def _gnu_bash() -> str:
                                     "contrib/studio-slot/proxmox/create-slot-lxc.sh",
                                     "contrib/studio-slot/entrypoint.sh",
                                     "contrib/studio-slot/slot-checkout.sh",
-                                    "contrib/studio-slot/lane-agent.sh"])
+                                    "contrib/studio-slot/lane-agent.sh",
+                                    "install/git-server.sh", "install/create-git-lxc.sh"])
 def test_the_slot_scripts_parse(script):
     r = subprocess.run([_gnu_bash(), "-n", str(ROOT / script)], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
@@ -51,7 +52,8 @@ def test_the_slot_scripts_parse(script):
                                     "contrib/studio-slot/Dockerfile",
                                     "contrib/studio-slot/entrypoint.sh",
                                     "contrib/studio-slot/slot-checkout.sh", "install/workstation.sh",
-                                    "install/junction/junction-entrypoint.sh", "install/pins.env"])
+                                    "install/junction/junction-entrypoint.sh", "install/pins.env",
+                                    "install/git-server.sh", "install/create-git-lxc.sh"])
 def test_shell_files_keep_lf_line_endings(script):
     assert b"\r\n" not in (ROOT / script).read_bytes()
 
@@ -60,7 +62,8 @@ def test_no_installer_assumes_a_private_router_address():
     for p in ("contrib/studio-slot/proxmox/setup-host.sh", "install/workstation.sh",
               "install/workstation.ps1", "install/slot.ps1", "install/junction/docker-compose.yml",
               "install/junction/junction-entrypoint.sh", "install/create-workstation-lxc.sh",
-              "contrib/studio-slot/proxmox/create-slot-lxc.sh"):
+              "contrib/studio-slot/proxmox/create-slot-lxc.sh", "install/git-server.sh",
+              "install/create-git-lxc.sh"):
         t = text(ROOT / p)
         assert "192.168.0.112" not in t, p
     # asked for (no default) when not given

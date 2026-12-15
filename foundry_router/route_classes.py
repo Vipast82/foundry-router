@@ -68,6 +68,10 @@ OWN = {
     "/media/a/{token}": "the signed, expiring link token in the path (tool_media.py)",
     "/media/a/{token}/view": "the signed, expiring link token in the path (tool_media.py)",
     "/v1/foundry/enroll": "the one-time enrollment code (machines.py)",
+    "/v1/foundry/git-server/enroll": "the one-time enrolment code and its try limits "
+                                     "(git_servers.py)",
+    "/v1/foundry/git-server/status": "the git server's own report token, hashed and compared "
+                                     "in constant time (git_servers.py)",
 }
 # own by prefix: only where a test checks every route under it
 OWN_PREFIX = {

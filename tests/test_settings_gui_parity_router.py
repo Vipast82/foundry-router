@@ -337,6 +337,9 @@ OWNERS = [
                            "assignments": [{"user": v["user"], "group": "gui-parity",
                                             "count": 1}]},
         read=lambda raw: raw["agent_leases"]["assignments"][0]),
+    # v0.181.332 Access → Git servers (git_servers.py): the alert thresholds
+    Owner("git_servers", ("POST", "/admin/api/config/git_servers"), [
+        Region(I, '$("#gs-save", m).onclick', window=400)]),
     Owner("machine_specs", ("POST", "/admin/api/config/machine_specs"), [
         Region(I, "const MS_KINDS = {", '$("#ms-defaults").onclick')]),
     # v0.181.315 Access → Users (users.py): turning users on needs an admin user with a

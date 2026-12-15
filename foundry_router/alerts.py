@@ -264,6 +264,8 @@ class AlertService:
             return "product_decision"
         if kind in ("permission", "secrets_locked"):
             return "user_action"
+        if kind == "git_server":                   # v0.181.332: a LAN git server's backup, disk
+            return "user_action"
         tdata = {}
         if a.get("project_id") and a.get("task_id"):
             r = self.db.query_one("SELECT data FROM cc_tasks WHERE project_id=? AND task_id=?",

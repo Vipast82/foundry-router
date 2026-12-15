@@ -152,6 +152,10 @@ async def pull_bundle(request: Request, project: str = "", slot: str = ""):
         _need_transport(request)
         if project and not GROUP_RE.match(project):
             raise SecretStoreError("project: a project id", "invalid_project")
+        from .git_servers import ROUTER_GROUP
+        if project == ROUTER_GROUP:
+            # v0.181.332: the router's own secrets (a git server's admin token): no key
+            raise SecretStoreError(f"no key may read {project!r}", "forbidden", 403)
         allowed = c.get("projects") or []
         from .owners import key_projects
         limited = key_projects(svc, who, list(allowed))     # v0.181.317: a user's key
@@ -245,7 +249,10 @@ def _keys_view(cfg) -> list[dict]:
 def readers(keys: list[dict], group: str, name: str) -> list[str]:
     """Names of the enabled keys that can read group/name."""
     out = []
+    from .git_servers import ROUTER_GROUP
     from .lane_keys import GROUP_PREFIX, is_lane_group
+    if group == ROUTER_GROUP:
+        return out                               # the router's own: no key reads it
     for k in keys:
         if not k["enabled"]:
             continue
