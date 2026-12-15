@@ -213,40 +213,87 @@ class Users:
                               "AND pw_hash IS NOT NULL AND pw_hash != '' AND name != ?", (but,))
         return int((r or {}).get("n") or 0)
 
+    @staticmethod
+    def _rid(rid):
+        if rid in ("", None):
+            return None
+        try:
+            rid = int(rid)
+        except (TypeError, ValueError):
+            raise UserError("roblox_user_id is a number (the Roblox account's user id)",
+                            "bad_roblox_user_id") from None
+        if rid <= 0:
+            raise UserError("roblox_user_id is a positive number", "bad_roblox_user_id")
+        return rid
+
     def save(self, body: dict, users_on: bool) -> dict:
-        """Create or update one user from the Users page (the allow-listed fields only)."""
+        """Create or update one user from the Users page (the allow-listed fields only).
+        v0.181.319: the stored row is read inside the write lock, so a field the body leaves
+        out keeps the value it has at the moment of the write (a save running beside an
+        admin's change never writes an older role or enabled flag back)."""
         name = str(body.get("name") or "").strip().lower()
         if not NAME_RE.match(name):
             raise UserError("a user name is 2-32 characters: lower-case letters, digits, "
                             "'.', '_' or '-', starting with a letter", "bad_name")
-        cur = self.db.query_one("SELECT * FROM users WHERE name=?", (name,))
-        role = str(body.get("role") or (cur or {}).get("role") or "user")
-        if role not in ROLES:
+        if "role" in body and str(body.get("role") or "") not in ROLES:
             raise UserError("role is admin or user", "bad_role")
-        enabled = bool(body["enabled"]) if "enabled" in body else bool((cur or {"enabled": 1})["enabled"])
-        rid = body.get("roblox_user_id", (cur or {}).get("roblox_user_id"))
-        if rid in ("", None):
-            rid = None
-        else:
-            try:
-                rid = int(rid)
-            except (TypeError, ValueError):
-                raise UserError("roblox_user_id is a number (the Roblox account's user id)",
-                                "bad_roblox_user_id") from None
-            if rid <= 0:
-                raise UserError("roblox_user_id is a positive number", "bad_roblox_user_id")
-        train = bool(body["training_include"]) if "training_include" in body \
-            else bool((cur or {}).get("training_include"))
+        rid_in = self._rid(body["roblox_user_id"]) if "roblox_user_id" in body else None
         pw = body.get("password")
-        pw_hash = (cur or {}).get("pw_hash")
+        new_hash = None
         if pw not in (None, ""):
             pw = str(pw)
             if len(pw) < MIN_PASSWORD:
                 raise UserError(f"a password has at least {MIN_PASSWORD} characters",
                                 "weak_password")
-            pw_hash = hash_password(pw)
+            new_hash = hash_password(pw)          # slow: outside the lock
+        # read before the lock only to tell "make a new user" from "change this one": a user
+        # of this name made meanwhile is refused (409), never overwritten
+        was = self.db.query_one("SELECT name FROM users WHERE name=?", (name,))
         with self._wlock:
-            return self._write(name, cur, role, pw, pw_hash, enabled, rid, train, users_on)
+            cur = self.db.query_one("SELECT * FROM users WHERE name=?", (name,))
+            role = str(body.get("role") or (cur or {}).get("role") or "user")
+            enabled = bool(body["enabled"]) if "enabled" in body \
+                else bool((cur or {"enabled": 1})["enabled"])
+            rid = rid_in if "roblox_user_id" in body else (cur or {}).get("roblox_user_id")
+            train = bool(body["training_include"]) if "training_include" in body \
+                else bool((cur or {}).get("training_include"))
+            pw_hash = new_hash or (cur or {}).get("pw_hash")
+            out = self._write(name, was, role, pw, pw_hash, enabled, rid, train, users_on)
+        _clear_owner_cache()                      # after the write (owners.key_refused)
+        return out
+
+    def set_own_password(self, name: str, role: str, new: str) -> None:
+        """My account (v0.181.319): only the password, only while the user is still enabled
+        with the role their session has; every session of theirs ends."""
+        if len(str(new or "")) < MIN_PASSWORD:
+            raise UserError(f"a password has at least {MIN_PASSWORD} characters", "weak_password")
+        h = hash_password(str(new))
+        with self._wlock:
+            n = self.db.execute_count("UPDATE users SET pw_hash=?, updated_ts=? WHERE name=? AND "
+                                      "enabled=1 AND role=?", (h, self.clock(), name, role))
+            if not n:
+                raise UserError("your account changed: sign in again", "login_required", 401)
+            self.end_sessions(name)
+        _clear_owner_cache()
+
+    def set_own_rid(self, name: str, rid) -> dict:
+        """My account (v0.181.319): only the Roblox user id, only while the user is enabled."""
+        rid = self._rid(rid)
+        with self._wlock:
+            n = self.db.execute_count("UPDATE users SET roblox_user_id=?, updated_ts=? WHERE "
+                                      "name=? AND enabled=1", (rid, self.clock(), name))
+            if not n:
+                raise UserError("your account changed: sign in again", "login_required", 401)
+        return self.get(name)
+
+    def new_session_if(self, user: str, role: str, addr: str, hours: float, via: str) -> dict:
+        """A session only while the user is still enabled with that role (one lock with the
+        writes above and the admin's saves)."""
+        with self._wlock:
+            r = self.db.query_one("SELECT role, enabled FROM users WHERE name=?", (user,))
+            if not r or not r["enabled"] or r["role"] != role:
+                raise UserError("your account changed: sign in again", "login_required", 401)
+            return self._new_session(user, role, addr, hours, via)
 
     def _write(self, name, cur, role, pw, pw_hash, enabled, rid, train, users_on) -> dict:
         was = cur
@@ -282,6 +329,7 @@ class Users:
                                 "first", "last_admin", 409)
             self.db.execute("DELETE FROM users WHERE name=?", (name,))
             self.end_sessions(name)
+        _clear_owner_cache()
 
     # --- tries
     def _begin(self, keys) -> None:
@@ -478,6 +526,11 @@ class Users:
 
 
 # ------------------------------------------------------------------------------ helpers
+
+def _clear_owner_cache() -> None:
+    from .owners import clear_cache
+    clear_cache()
+
 
 def store(request_or_app) -> Users:
     app = getattr(request_or_app, "app", request_or_app)

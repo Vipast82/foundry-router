@@ -268,7 +268,16 @@ class ClientAuthMiddleware:
                                       "allowed as anonymous" if lenient else "refused")
                 from .client_keys import _looks_like
                 sent = _looks_like(k)
-        if need and presented and client is None and getattr(cfg, "clients", None) \
+        owner_off = ""
+        if need and client is not None and scope.get("app") is not None:
+            from .owners import key_refused
+            try:
+                owner_off = key_refused(scope["app"].state.services, client["client_id"], users_on)
+            except Exception:                                    # noqa: BLE001
+                owner_off = "this key's owner could not be checked"      # fail closed
+        if owner_off:
+            problem = _deny(403, owner_off, "key_owner_off")
+        elif need and presented and client is None and getattr(cfg, "clients", None) \
                 and not lenient:
             # A key that matches nothing is refused — a typo must not silently
             # become "anonymous" (unless the operator chose unknown_keys:

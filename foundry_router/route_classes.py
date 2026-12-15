@@ -32,6 +32,7 @@ OPEN = {
     "/ui/control": "the control center shell (data from /control/api)",
     "/ui/setup": "the page shell (data from /admin/api)",
     "/ui/login": "the sign-in page",
+    "/ui/account": "the My account shell (data from /auth/me)",
     "/ui/kit.css": "a static file", "/ui/kit.js": "a static file", "/ui/forge.css": "a static file",
 }
 
@@ -41,6 +42,12 @@ OWN = {
     "/auth/login": "the password or an admin key, the try limits (users.py)",
     "/auth/logout": "the session and its CSRF token (users.py)",
     "/auth/session": "the session cookie (users.py)",
+    "/auth/me": "the session cookie of a password sign-in, CSRF on writes (account.py)",
+    "/auth/me/password": "the session, its CSRF token and the current password (account.py)",
+    "/auth/me/sessions/{sid}/end": "the session and its CSRF token; own sessions only (account.py)",
+    "/auth/me/keys": "the session and its CSRF token (account.py)",
+    "/auth/me/keys/{name}/rotate": "the session and its CSRF token; own keys only (account.py)",
+    "/auth/me/keys/{name}/delete": "the session and its CSRF token; own keys only (account.py)",
     "/control/api/login": "an operator key (control_api.login)",
     "/hooks/media-gen": "the HMAC signature with the secret set on the Media page",
     "/media/a/{token}": "the signed, expiring link token in the path (tool_media.py)",

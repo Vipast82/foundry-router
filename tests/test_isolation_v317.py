@@ -282,7 +282,9 @@ def test_a_user_never_holds_an_admin_key(env):
 
 
 def test_off_by_default_owners_limit_nothing(app, monkeypatch):
-    """While users are off a key given to a user acts as before."""
+    """While users are off nothing is limited by owners; a key owned by a user who is not
+    an admin is refused then (v0.181.319: nothing would hold it to that user's projects),
+    and a key with no owner acts as before."""
     from foundry_router import owners as O
     from foundry_router.client_keys import hash_key
     svc = app.state.services
@@ -295,6 +297,12 @@ def test_off_by_default_owners_limit_nothing(app, monkeypatch):
                            "owner": "son"}]
     svc.config_store.save(add)
     assert O.key_projects(svc, "k", []) is None
+    assert c.post("/control/api/login", json={"key": SON_KEY}).status_code == 401
+    assert O.key_refused(svc, "k")
+
+    def unown(raw):
+        raw["clients"][0]["owner"] = ""
+    svc.config_store.save(unown)
     r = c.post("/control/api/login", json={"key": SON_KEY})
     assert r.status_code == 200
     assert c.get("/control/api/session").json()["projects"] == []

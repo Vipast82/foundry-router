@@ -1055,6 +1055,16 @@ td.sb-h.g0 { padding-left: 8px !important; border-left: 1px solid var(--line); }
 <script src="/ui/kit.js?v=126"></script>
 <script>
 "use strict";
+// v0.181.319: a signed-in user (users on) gets a My account link: a user has no admin pages
+(async () => {
+  try {
+    const r = await fetch("/auth/session", {credentials: "same-origin", headers: {accept: "application/json"}});
+    if (!r.ok) return;
+    const s = await r.json();
+    if (s.role === "user") { location.replace("/ui/account"); return; }
+    const a = document.getElementById("btn-account"); if (a && !String(s.user || "").startsWith("key:")) a.hidden = false;
+  } catch (e) {}
+})();
 const $ = (s, el=document) => el.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 // A JS value for an inline handler inside a single-quoted attribute: JSON.stringify
@@ -6581,7 +6591,7 @@ async function tabUsers() {
       ${(st.pinned || []).length ? `<div class="row"><span class="hint">Kept addresses (always allowed):</span> ${st.pinned.map(a => `<code>${esc(a)}</code> <button class="act" data-pin-del="${esc(a)}" title="Stop keeping this address allowed">Remove</button>`).join(" ")}</div>` : ""}
       ${(st.would_refuse || []).length ? `<div class="row warn">The allow-list would refuse clients seen in the last day: ${st.would_refuse.map(w => `${esc(w.client)} <code>${esc(w.addr)}</code>`).join(", ")}. Add their ranges (Tailscale is 100.64.0.0/10) before turning users on.</div>` : ""}
       <div class="row"><button class="act primary" id="ua-save">Save sign-in settings</button>
-        ${st.enabled && _csrf() ? '<button class="act" id="ua-signout">Sign out</button>' : ""}</div></div>
+        ${st.enabled && _csrf() ? '<a class="act" href="/ui/account">My account</a> <button class="act" id="ua-signout">Sign out</button>' : ""}</div></div>
     <div class="card"><h3>Users</h3>
       <div class="tscroll"><table><tr><th>name</th><th>role</th><th>enabled</th><th>password</th><th>Roblox user id</th><th>training exports</th><th></th></tr>
         ${rows || '<tr><td colspan="7" class="hint">No users yet. Make your own admin user first.</td></tr>'}</table></div>
@@ -6648,7 +6658,7 @@ function _ownersCard(ow, users) {
   return `<div class="card"><h3>Owners</h3>
     <p class="hint">Who owns each project, key, machine and slot. Nothing given to anyone belongs to the first admin${first ? ` (<b>${esc(first)}</b>)` : " (make your own admin user first)"}. A machine follows its project unless it is given its own owner; a secret group belongs to its project's owner, and <code>shared</code> to admins only. Owners decide what each user will see once the data filters come (a later release); they change nothing that runs today.</p>
     <h4>Projects</h4>${tbl(["project", "owner"], pr, "No projects yet.")}
-    <h4>Keys</h4>${tbl(["key", "scopes", "owner"], cl, "No keys.")}
+    <h4>Keys</h4><p class="hint">A key given to a user who is not an admin works only on that user's projects, and only while users are on (while users are off it is refused). Moving a key away from such a user replaces its value: rotate it on Clients &amp; Keys to use it again.</p>${tbl(["key", "scopes", "owner"], cl, "No keys.")}
     <h4>Machines and slots</h4>${tbl(["machine", "kind", "project", "owner"], mc, "No machines.")}
     <h4>Secret groups</h4>${tbl(["group", "owner"], sg, "No secret groups.")}</div>`;
 }

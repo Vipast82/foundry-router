@@ -135,6 +135,16 @@ def _find(cfg, name):
     return next((c for c in cfg.clients if c.name == name), None)
 
 
+def end_key_sessions(svc, name: str) -> None:
+    """v0.181.319: a rotated or deleted key signs out of the control center at once."""
+    cc = getattr(svc, "control", None)
+    if cc is not None and hasattr(cc, "end_client_sessions"):
+        try:
+            cc.end_client_sessions(name)
+        except Exception:                                    # noqa: BLE001 (no table yet)
+            pass
+
+
 def _clean_scopes(v) -> list:
     scopes = [s for s in (v or []) if s in SCOPES]
     if not scopes:
@@ -167,12 +177,20 @@ async def create_client(request: Request):
              "note": str(body.get("note") or "")[:200],
              "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
 
+    class _Taken(Exception):
+        pass
+
     def mutate(raw):
         raw.setdefault("clients", [])
         if raw["clients"] is None:
             raw["clients"] = []
+        if any(c.get("name") == name for c in raw["clients"]):
+            raise _Taken()                # v0.181.319: checked again inside the write
         raw["clients"].append(entry)
-    svc.config_store.save(mutate)
+    try:
+        svc.config_store.save(mutate)
+    except _Taken:
+        return _err(f"a client named {name!r} already exists (rotate its key instead)", 409)
     svc.db.log_event("info", "client_auth", f"client {name} created (scopes {', '.join(scopes)})")
     if "secrets" in scopes:
         from ..secrets_api import new_access_alert
@@ -198,6 +216,7 @@ async def rotate_client(request: Request, name: str):
                 c.update(key_hash=client_keys.hash_key(key), key_hint=client_keys.hint(key),
                          created=now)
     svc.config_store.save(mutate)
+    end_key_sessions(svc, name)
     svc.db.log_event("info", "client_auth", f"client {name}: key rotated")
     return {"ok": True, "key": key, "key_hint": client_keys.hint(key),
             "shown_once": "Copy this key now: Foundry stores only its hash."}
@@ -269,12 +288,19 @@ async def update_client(request: Request, name: str):
         return _err("this is the last admin key and the web UI is protected: turn protection "
                     "off first, or make another admin client", 409)
 
+    from ..owners import nonadmin_user, retire_key_value
+    old_owner = str(getattr(cur, "owner", "") or "")
+    moved = ("owner" in upd and bool(old_owner) and upd["owner"] != old_owner
+             and nonadmin_user(svc, old_owner))      # v0.181.319: the old owner keeps no key
+
     def mutate(raw):
         for c in raw.get("clients") or []:
             if c.get("name") == name:
                 c.update(upd)
                 if c.get("owner") == "":       # v0.181.316: unset = no field (the first admin)
                     c.pop("owner", None)
+                if moved:
+                    retire_key_value(c)
     if upd.get("owner"):
         # the owner check and the write under the users' lock, so the user cannot be
         # deleted in between (v0.181.316)
@@ -293,6 +319,11 @@ async def update_client(request: Request, name: str):
             return _err(str(e))
     else:
         svc.config_store.save(mutate)
+    # v0.181.319: a key turned off, given other scopes or moved away from a user signs out of
+    # the control center at once (whether users are on or off)
+    if moved or upd.get("enabled") is False or \
+            ("scopes" in upd and set(upd["scopes"]) != set(cur.scopes or [])):
+        end_key_sessions(svc, name)
     if "secrets" in upd.get("scopes", []) and "secrets" not in cur.scopes:
         from ..secrets_api import new_access_alert
         new_access_alert(svc, name, "given access")
@@ -314,6 +345,7 @@ async def delete_client(request: Request, name: str):
     def mutate(raw):
         raw["clients"] = [c for c in raw.get("clients") or [] if c.get("name") != name]
     svc.config_store.save(mutate)
+    end_key_sessions(svc, name)
     svc.db.log_event("info", "client_auth", f"client {name} deleted")
     return {"ok": True}
 

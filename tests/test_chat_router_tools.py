@@ -225,8 +225,9 @@ def test_set_persona_fields_mcp_with_client_tools(chat, router, client):
 
 def test_set_client_tool_policy(chat, router, client):
     """v0.142.0: per client key, or 'keyless' for untracked clients."""
-    router.config_store.save(lambda raw: raw.update(clients=[{"name": "anythingllm",
-                                                             "key": "k-allm"}]))
+    # the other keys stay: the chat's own control-center session ends with its key (v0.181.319)
+    router.config_store.save(lambda raw: raw.update(clients=list(raw.get("clients") or []) + [
+        {"name": "anythingllm", "key": "k-allm"}]))
     t = chat("AnythingLLM gets media and search", reply("", [
         call("set_client_tool_policy", "c1", client="anythingllm",
              value="acestep-music, stable-audio, kokoro-tts, chatterbox-tts, searxng"),

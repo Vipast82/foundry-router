@@ -35,6 +35,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import hashlib
+import hmac
 import json
 import logging
 import re
@@ -427,6 +428,13 @@ class _Dup(Exception):
     """Leaves a transaction early: the live duplicate is returned after it."""
 
 
+def key_fp(token: str, key_ref: str) -> str:
+    """v0.181.319: the fingerprint of the key a control-center session signed in with, keyed
+    by the session's own token (the stored value alone tells nothing about the key)."""
+    return hmac.new((token or "").encode(), str(key_ref or "").encode(),
+                    hashlib.sha256).hexdigest()[:24]
+
+
 class ControlError(ValueError):
     def __init__(self, message: str, code: str = "invalid", status: int = 400, **extra):
         super().__init__(message)
@@ -660,6 +668,9 @@ class ControlCenter:
         self._report_hooks: list[Callable[[dict, str, dict], None]] = []
         for sql in SCHEMA:
             db.execute(sql)
+        cols = {r["name"] for r in db.query("PRAGMA table_info(cc_op_sessions)")}
+        if "key_fp" not in cols:                 # v0.181.319: the key a session signed in with
+            db.execute("ALTER TABLE cc_op_sessions ADD COLUMN key_fp TEXT DEFAULT ''")
 
     # ------------------------------------------------------------------ plumbing
 
@@ -2963,7 +2974,7 @@ class ControlCenter:
 
     # ------------------------------------------------------------------ operator sessions
 
-    def login(self, key: str, client: Optional[dict]) -> dict:
+    def login(self, key: str, client: Optional[dict], key_ref: str = "") -> dict:
         if not client or not ({"operator", "admin"} & set(client.get("scopes") or [])):
             raise ControlError("the control center needs a client key with the operator (or "
                                "admin) scope", "operator_key_required", 401)
@@ -2972,10 +2983,11 @@ class ControlCenter:
         now = self.clock()
         hours = self.settings()["session_hours"]
         self.db.execute("INSERT INTO cc_op_sessions (token_hash, actor, client_id, scopes, projects, "
-                        "csrf, created_ts, expires_ts, last_seen) VALUES (?,?,?,?,?,?,?,?,?)",
+                        "csrf, created_ts, expires_ts, last_seen, key_fp) VALUES (?,?,?,?,?,?,?,?,?,?)",
                         (hashlib.sha256(token.encode()).hexdigest(), client["client_id"],
                          client["client_id"], _j(client.get("scopes") or []),
-                         _j(client.get("projects") or []), csrf, now, now + hours * 3600, now))
+                         _j(client.get("projects") or []), csrf, now, now + hours * 3600, now,
+                         key_fp(token, key_ref) if key_ref else ""))
         self.db.execute("DELETE FROM cc_op_sessions WHERE expires_ts < ?", (now,))
         return {"token": token, "csrf": csrf, "actor": client["client_id"],
                 "expires_ts": now + hours * 3600, "projects": client.get("projects") or []}
@@ -2994,6 +3006,12 @@ class ControlCenter:
     def logout(self, token: str) -> None:
         self.db.execute("DELETE FROM cc_op_sessions WHERE token_hash=?",
                         (hashlib.sha256((token or "").encode()).hexdigest(),))
+
+    def end_client_sessions(self, client_id: str) -> int:
+        """v0.181.319: a rotated or deleted key's control-center sessions end at once (they
+        kept working with the old key until they expired)."""
+        return self.db.execute_count("DELETE FROM cc_op_sessions WHERE client_id=?",
+                                     (str(client_id or ""),))
 
     def rate_ok(self, actor: str) -> bool:
         now = self.clock()

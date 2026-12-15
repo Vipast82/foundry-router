@@ -666,6 +666,7 @@ dialog.sheet { width:min(520px, 100vw); margin:auto auto 0; border-radius:var(--
     <a id="btn-automation" class="btnlink" href="/ui/automation#queue" title="Queue editor, routing, settings and role rules (same sign-in)">Automation</a>
     <button id="btn-digest" class="hide-narrow" title="Daily digest: the last 7, or build one now">Digest</button>
     <button id="btn-settings" title="Settings">⚙</button>
+    <a id="btn-account" class="btnlink" href="/ui/account" title="Your password, Roblox user id, sessions and keys" hidden>My account</a>
     <button id="btn-logout" title="Sign out" class="ghost">⎋</button>
   </div>
 </header>
@@ -747,6 +748,15 @@ dialog.sheet { width:min(520px, 100vw); margin:auto auto 0; border-radius:var(--
 <script src="/ui/kit.js?v=126"></script>
 <script>
 "use strict";
+// v0.181.319: a signed-in user (users on) gets a My account link
+(async () => {
+  try {
+    const r = await fetch("/auth/session", {credentials: "same-origin", headers: {accept: "application/json"}});
+    if (!r.ok) return;
+    const s = await r.json();
+    const a = document.getElementById("btn-account"); if (a && !String(s.user || "").startsWith("key:")) a.hidden = false;
+  } catch (e) {}
+})();
 /* ======================================================================== basics */
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));

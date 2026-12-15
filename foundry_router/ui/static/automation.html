@@ -356,7 +356,8 @@
   </a>
   <div class="hdr-tools">
     <span id="who" class="hint" style="margin:0"></span>
-    <a class="act" href="/ui" title="Metrics, backends, personas">Dashboard</a>
+    <a class="act" href="/ui" id="btn-dashboard" title="Metrics, backends, personas">Dashboard</a>
+    <a class="act" href="/ui/account" id="btn-account" title="Your password, Roblox user id, sessions and keys" hidden>My account</a>
     <a class="act" href="/ui/control" title="Live sprint progress, sessions and operator actions">Control center</a>
     <button class="act" id="theme-btn" type="button">Theme</button>
     <button class="act" id="logout-btn" type="button" title="Sign out of the operator session">Sign out</button>
@@ -415,6 +416,16 @@
 <script src="/ui/kit.js?v=126" data-no-sort="1" data-no-tools="1"></script>
 <script>
 "use strict";
+// v0.181.319: a signed-in user (users on) gets a My account link
+(async () => {
+  try {
+    const r = await fetch("/auth/session", {credentials: "same-origin", headers: {accept: "application/json"}});
+    if (!r.ok) return;
+    const s = await r.json();
+    if (s.role === "user") { const d = document.getElementById("btn-dashboard"); if (d) d.hidden = true; }
+    const a = document.getElementById("btn-account"); if (a && !String(s.user || "").startsWith("key:")) a.hidden = false;
+  } catch (e) {}
+})();
 /* ======================================================================== basics */
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];

@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<!-- My account (account.py, plan 10.3, v0.181.319). Served at /ui/account while users are on. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>My account - Foundry</title>
+<style>
+  body { font: 15px system-ui, sans-serif; background: #12141a; color: #e6e6e6; margin: 0; }
+  nav { display: flex; gap: 18px; align-items: center; padding: 12px 24px; background: #1b1e26;
+        border-bottom: 1px solid #2a2e39; flex-wrap: wrap; }
+  nav b { margin-right: 12px; }
+  nav a, nav button.link { color: #8ab4ff; text-decoration: none; background: none; border: 0;
+        font: inherit; cursor: pointer; padding: 0; }
+  nav a[aria-current] { color: #fff; font-weight: 600; }
+  nav .sp { flex: 1; }
+  main { max-width: 860px; margin: 24px auto; padding: 0 20px; }
+  section { background: #1b1e26; border-radius: 10px; padding: 18px 22px; margin-bottom: 18px; }
+  h1 { font-size: 22px; margin: 0 0 16px; } h2 { font-size: 17px; margin: 0 0 12px; }
+  label { display: block; font-size: 13px; color: #aab; margin: 10px 0 4px; }
+  input[type=text], input[type=password], input[type=number] { width: 100%; max-width: 360px;
+        box-sizing: border-box; padding: 7px 10px; border-radius: 6px; border: 1px solid #3a3f4c;
+        background: #0f1116; color: #eee; font-size: 14px; }
+  button { margin-top: 12px; padding: 7px 14px; border: 0; border-radius: 6px; background: #3d7cf2;
+        color: #fff; font-size: 14px; cursor: pointer; }
+  button.quiet { background: #2c3240; margin-top: 0; padding: 4px 10px; font-size: 13px; }
+  button.danger { background: #8c2f2f; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #2a2e39; }
+  .hint { color: #8a93a6; font-size: 13px; }
+  .msg { font-size: 13px; margin-top: 10px; min-height: 1em; }
+  .msg.bad { color: #ff8a80; } .msg.ok { color: #9be39b; }
+  .once { background: #0f1116; border: 1px solid #3d7cf2; padding: 10px; border-radius: 6px;
+        font-family: ui-monospace, monospace; word-break: break-all; margin-top: 10px; }
+  .scopes label { display: inline-flex; gap: 6px; align-items: center; margin-right: 14px; color: #ddd; }
+</style>
+</head>
+<body>
+<nav aria-label="Foundry">
+  <b>Foundry</b>
+  <a href="/ui/account" aria-current="page">My account</a>
+  <a href="/ui/control">Control center</a>
+  <a href="/ui/automation#settings">Project settings</a>
+  <a href="/ui" id="nav-admin" hidden>Admin pages</a>
+  <span class="sp"></span>
+  <span class="hint" id="who"></span>
+  <button class="link" type="button" id="out">Sign out</button>
+</nav>
+<main>
+  <h1>My account</h1>
+  <section aria-labelledby="h-prof">
+    <h2 id="h-prof">You</h2>
+    <div id="prof" class="hint">Loading...</div>
+    <form id="f-rid">
+      <label for="rid">Roblox user id</label>
+      <input id="rid" type="number" min="1" step="1" placeholder="the number in your Roblox profile link">
+      <div class="hint">Lets Foundry know which Roblox account is yours (for the TEST place and tests). Leave it empty to clear it.</div>
+      <button type="submit">Save</button>
+      <div class="msg" id="m-rid" role="status"></div>
+    </form>
+  </section>
+  <section aria-labelledby="h-pw">
+    <h2 id="h-pw">Password</h2>
+    <form id="f-pw" autocomplete="on">
+      <input type="text" name="username" autocomplete="username" hidden id="pw-user">
+      <label for="pw-cur">Current password</label><input id="pw-cur" type="password" autocomplete="current-password" required>
+      <label for="pw-new">New password (at least 10 characters)</label><input id="pw-new" type="password" autocomplete="new-password" minlength="10" required>
+      <label for="pw-rep">New password again</label><input id="pw-rep" type="password" autocomplete="new-password" minlength="10" required>
+      <div class="hint">Changing it signs you out everywhere else.</div>
+      <button type="submit">Change password</button>
+      <div class="msg" id="m-pw" role="status"></div>
+    </form>
+  </section>
+  <section aria-labelledby="h-ses">
+    <h2 id="h-ses">Where you are signed in</h2>
+    <table><thead><tr><th>Since</th><th>Last seen</th><th>Address</th><th></th></tr></thead><tbody id="ses"></tbody></table>
+    <div class="msg" id="m-ses" role="status"></div>
+  </section>
+  <section aria-labelledby="h-keys">
+    <h2 id="h-keys">My keys</h2>
+    <p class="hint">Keys for your own tools (Kilo, Cline, scripts). A key works only on your projects and is never an admin key. Foundry shows a key once; it keeps only its hash.</p>
+    <table><thead><tr><th>Name</th><th>Scopes</th><th>Key</th><th>Made</th><th></th></tr></thead><tbody id="keys"></tbody></table>
+    <form id="f-key">
+      <label for="k-name">New key's name</label><input id="k-name" type="text" maxlength="40" required placeholder="e.g. my-kilo">
+      <div class="scopes" id="k-scopes" role="group" aria-label="Scopes"></div>
+      <button type="submit">Make a key</button>
+      <div class="msg" id="m-key" role="status"></div>
+      <div class="once" id="k-once" hidden></div>
+    </form>
+  </section>
+</main>
+<script>
+"use strict";
+const $ = s => document.querySelector(s);
+const ESC = {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"};
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ESC[c]);
+const when = ts => ts ? new Date(ts * 1000).toLocaleString() : "";
+const SCOPE_TEXT = {inference: "inference (chat and code models)", media: "media (pictures, sound)",
+                    operator: "operator (control center)", secrets: "secrets (your projects' secrets)"};
+let ME = null;
+function csrf() {
+  const m = document.cookie.match(location.protocol === "https:" ? /(?:^|;\s*)__Host-fr_csrf=([^;]+)/ : /(?:^|;\s*)fr_csrf=([^;]+)/);
+  return m ? decodeURIComponent(m[1]) : "";
+}
+async function call(path, body) {
+  const o = {method: body === undefined ? "GET" : "POST", credentials: "same-origin", headers: {"accept": "application/json"}};
+  if (body !== undefined) { o.body = JSON.stringify(body); o.headers["content-type"] = "application/json"; o.headers["x-foundry-csrf"] = csrf(); }
+  const r = await fetch(path, o);
+  let d = {}; try { d = await r.json(); } catch (e) {}
+  const err = d.error && typeof d.error === "object" ? d.error : {message: d.error, code: d.code};
+  if (r.status === 401 && err.code === "login_required") { location.href = "/ui/login?next=/ui/account"; throw new Error("sign in first"); }
+  if (!r.ok) throw new Error(err.message || ("HTTP " + r.status));
+  return d;
+}
+function say(id, text, bad) { const m = $(id); m.textContent = text; m.className = "msg " + (bad ? "bad" : "ok"); }
+function render() {
+  $("#who").textContent = ME.user + (ME.role === "admin" ? " (admin)" : "");
+  $("#nav-admin").hidden = ME.role !== "admin";
+  $("#pw-user").value = ME.user;
+  $("#prof").innerHTML = `<b>${esc(ME.user)}</b>, ${ME.role === "admin" ? "an admin" : "a user"}. ` +
+    (ME.projects === null ? "You see every project." :
+     ME.projects.filter(p => p !== "(none)").length ? `Your projects: ${ME.projects.filter(p => p !== "(none)").map(esc).join(", ")}.` :
+     "No project is yours yet: an admin gives you one on Access → Users.");
+  if (document.activeElement !== $("#rid")) $("#rid").value = ME.roblox_user_id ?? "";
+  $("#ses").innerHTML = ME.sessions.map(x => `<tr><td>${esc(when(x.created_ts))}</td><td>${esc(when(x.last_seen))}</td><td>${esc(x.addr)}</td>
+    <td>${x.current ? "this browser" : `<button class="quiet" type="button" data-end="${esc(x.id)}">Sign out there</button>`}</td></tr>`).join("") ||
+    `<tr><td colspan="4" class="hint">None.</td></tr>`;
+  $("#keys").innerHTML = ME.keys.map(k => `<tr><td>${esc(k.name)}${k.enabled ? "" : " (off)"}</td><td>${esc(k.scopes.join(", "))}</td>
+    <td>${esc(k.key_hint)}</td><td>${esc(k.created)}</td>
+    <td><button class="quiet" type="button" data-rot="${esc(k.name)}">New key</button>
+        <button class="quiet danger" type="button" data-del="${esc(k.name)}">Delete</button></td></tr>`).join("") ||
+    `<tr><td colspan="5" class="hint">No keys yet.</td></tr>`;
+  if (!$("#k-scopes").children.length)
+    $("#k-scopes").innerHTML = ME.key_scopes.map(s => `<label><input type="checkbox" value="${esc(s)}" ${s === "inference" ? "checked" : ""}> ${esc(SCOPE_TEXT[s] || s)}</label>`).join("");
+}
+async function load() { ME = await call("/auth/me"); render(); }
+function showOnce(key, note) {
+  const box = $("#k-once"); box.hidden = false;
+  box.textContent = key; box.title = note || "";
+}
+$("#f-rid").addEventListener("submit", async e => {
+  e.preventDefault();
+  const v = $("#rid").value.trim();
+  try { ME = await call("/auth/me", {roblox_user_id: v === "" ? null : Number(v)}); render(); say("#m-rid", "Saved."); }
+  catch (err) { say("#m-rid", err.message, true); }
+});
+$("#f-pw").addEventListener("submit", async e => {
+  e.preventDefault();
+  if ($("#pw-new").value !== $("#pw-rep").value) return say("#m-pw", "The two new passwords differ.", true);
+  try {
+    await call("/auth/me/password", {current: $("#pw-cur").value, new: $("#pw-new").value});
+    e.target.reset(); say("#m-pw", "Password changed. Every other session was signed out."); await load();
+  } catch (err) { say("#m-pw", err.message, true); }
+});
+$("#ses").addEventListener("click", async e => {
+  const b = e.target.closest("[data-end]"); if (!b) return;
+  try { await call(`/auth/me/sessions/${encodeURIComponent(b.dataset.end)}/end`, {}); await load(); say("#m-ses", "Signed out there."); }
+  catch (err) { say("#m-ses", err.message, true); }
+});
+$("#keys").addEventListener("click", async e => {
+  const rot = e.target.closest("[data-rot]"), del = e.target.closest("[data-del]");
+  try {
+    if (rot) {
+      if (!confirm(`Make a new key for ${rot.dataset.rot}? The old one stops working at once.`)) return;
+      const r = await call(`/auth/me/keys/${encodeURIComponent(rot.dataset.rot)}/rotate`, {});
+      showOnce(r.key, r.shown_once); say("#m-key", r.shown_once); await load();
+    } else if (del) {
+      if (!confirm(`Delete the key ${del.dataset.del}? Tools using it stop working.`)) return;
+      await call(`/auth/me/keys/${encodeURIComponent(del.dataset.del)}/delete`, {});
+      say("#m-key", "Deleted."); await load();
+    }
+  } catch (err) { say("#m-key", err.message, true); }
+});
+$("#f-key").addEventListener("submit", async e => {
+  e.preventDefault();
+  const scopes = [...document.querySelectorAll("#k-scopes input:checked")].map(x => x.value);
+  try {
+    const r = await call("/auth/me/keys", {name: $("#k-name").value.trim(), scopes});
+    showOnce(r.key, r.shown_once); say("#m-key", r.shown_once); $("#k-name").value = ""; await load();
+  } catch (err) { say("#m-key", err.message, true); }
+});
+$("#out").addEventListener("click", async () => {
+  try { await call("/auth/logout", {}); } catch (e) {}
+  location.href = "/ui/login";
+});
+load().catch(err => { $("#prof").textContent = "Could not load your account: " + err.message; });
+</script>
+</body>
+</html>

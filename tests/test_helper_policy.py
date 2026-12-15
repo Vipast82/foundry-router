@@ -399,8 +399,10 @@ def test_three_helpers_plus_main_and_local_one(app):
 
 def test_control_settings_csrf_persist_and_status(app, client):
     svc = app.state.services
-    svc.config_store.config.clients.append(ClientConfig(name="victor", key="op-key-1234567",
-                                                        scopes=["operator"]))
+    # saved, as real keys are: a session made with a key ends when its key is gone (v0.181.319)
+    svc.config_store.save(lambda raw: raw.update(clients=list(raw.get("clients") or []) + [
+        ClientConfig(name="victor", key="op-key-1234567",
+                     scopes=["operator"]).model_dump(exclude_defaults=True)]))
     r = client.post("/control/api/login", json={"key": "op-key-1234567"})
     h = {"x-foundry-csrf": r.json()["csrf"]}
     st = client.get("/control/api/helpers").json()

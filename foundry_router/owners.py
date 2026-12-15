@@ -18,6 +18,7 @@ Ownership changes nothing that runs yet: the data filters (4.4) read it. Admin o
 
 from __future__ import annotations
 
+import threading
 import time
 from typing import Optional
 
@@ -196,6 +197,9 @@ def _set_owner(svc, kind: str, name: str, owner: str, actor: str = "") -> dict:
             raise OwnerError(f"no client {name!r}", "not_found", 404)
         admin_key_owner_ok(svc, list(cur.scopes or []), owner)
 
+        old = str(getattr(cur, "owner", "") or "")
+        moved = bool(old) and old != owner and nonadmin_user(svc, old)
+
         def mutate(raw):
             for c in raw.get("clients") or []:
                 if c.get("name") == name:
@@ -203,7 +207,12 @@ def _set_owner(svc, kind: str, name: str, owner: str, actor: str = "") -> dict:
                         c["owner"] = owner
                     else:
                         c.pop("owner", None)
+                    if moved:
+                        retire_key_value(c)
         svc.config_store.save(mutate)
+        if moved:
+            from .ui.setup_routes import end_key_sessions
+            end_key_sessions(svc, name)
     else:
         if not svc.machines.get(name):
             raise OwnerError(f"no machine {name!r}", "not_found", 404)
@@ -299,6 +308,71 @@ def key_owner_user(svc, client_id: str) -> Optional[dict]:
     if row["role"] == "admin" and row["enabled"]:
         return None
     return dict(row)
+
+
+_RCACHE: dict = {}
+_RCACHE_TTL = 5.0
+_RLOCK = threading.Lock()
+
+
+def clear_cache() -> None:
+    """Every user write clears it (users.py), so a change counts at once."""
+    with _RLOCK:
+        _RCACHE.clear()
+
+
+def _user_row(svc, name: str):
+    now = time.monotonic()
+    key = (id(svc), name)
+    with _RLOCK:
+        hit = _RCACHE.get(key)
+        if hit and now - hit[0] < _RCACHE_TTL:
+            return hit[1]
+    from . import users as U
+    U.store_svc(svc)
+    row = svc.db.query_one("SELECT name, role, enabled FROM users WHERE name=?", (name,))
+    row = dict(row) if row else None
+    with _RLOCK:
+        if len(_RCACHE) > 1000:
+            _RCACHE.clear()
+        _RCACHE[key] = (now, row)
+    return row
+
+
+def nonadmin_user(svc, name: str) -> bool:
+    """A user who exists and is not an enabled admin."""
+    row = _user_row(svc, name) if name else None
+    return bool(row) and not (row["role"] == "admin" and row["enabled"])
+
+
+def retire_key_value(raw_client: dict) -> None:
+    """v0.181.319: the key moves away from a user who is not an admin: that user still holds
+    its value, so the value is replaced by one nobody was shown (rotate it on Clients & Keys
+    to use the key again)."""
+    from .client_keys import generate_key, hash_key
+    raw_client.pop("key", None)
+    raw_client["key_hash"] = hash_key(generate_key())
+    raw_client["key_hint"] = "(rotate it to use it)"
+
+
+def key_refused(svc, client_id: str, on: Optional[bool] = None) -> str:
+    """v0.181.319: why a key may not be used at all ("" = it may). A key owned by a disabled
+    user is refused; while users are off, so is a key owned by a user who is not an admin
+    (nothing could hold it to that user's projects). A key with no owner, or an owner that
+    names nobody, is the first admin's and is never refused here. The user's row is kept
+    for 5 seconds (every user write clears it)."""
+    c = next((c for c in svc.config_store.config.clients or [] if c.name == client_id), None)
+    own = str(getattr(c, "owner", "") or "") if c is not None else ""
+    if not own:
+        return ""
+    row = _user_row(svc, own)
+    if row is None:
+        return ""
+    if not row["enabled"]:
+        return "this key's user is turned off"
+    if not (users_on(svc) if on is None else on) and row["role"] != "admin":
+        return "this key belongs to a user: a user's keys work only while users are on"
+    return ""
 
 
 def key_projects(svc, client_id: str, have: list) -> Optional[list]:

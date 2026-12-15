@@ -76,7 +76,9 @@ def _owner_limit(request: Request, s: dict) -> dict:
     if s.get("user_session"):
         return s
     svc = request.app.state.services
-    from .owners import key_projects, users_on
+    from .owners import key_projects, key_refused, users_on
+    if key_refused(svc, str(s.get("client_id") or "")):
+        raise ControlError("this key may not be used now: sign in again", "login_required", 401)
     if users_on(svc):
         cid = str(s.get("client_id") or "")
         c = next((c for c in svc.config_store.config.clients or [] if c.name == cid), None)
@@ -89,11 +91,31 @@ def _owner_limit(request: Request, s: dict) -> dict:
     return {**s, "projects": lim, "role": "user"}
 
 
+def _key_ref(request: Request, client_id: str) -> str:
+    c = next((c for c in request.app.state.services.config_store.config.clients or []
+              if c.name == client_id), None)
+    return str((getattr(c, "key_hash", None) or getattr(c, "key", None) or "") if c else "")
+
+
+def _key_still(request: Request, s: dict, tok: str) -> bool:
+    """v0.181.319: a key session holds a fingerprint of the key it signed in with (an HMAC
+    keyed by the session's own token, so the column alone says nothing); a rotated key, or a
+    new entry under the same name, no longer matches. Sessions from before have none."""
+    fp = str(s.get("key_fp") or "")
+    if not fp:
+        return True
+    from .control_center import key_fp
+    return hmac.compare_digest(fp, key_fp(tok, _key_ref(request, str(s.get("client_id") or ""))))
+
+
 def _session(request: Request):
     """The caller's control-center session with its owner limit, or None. A key session
     whose key was removed or turned off is ended, and the /ui session (if any) is used."""
     tok = request.cookies.get(COOKIE, "")
     s = _cc(request).op_session(tok)
+    if s and not _key_still(request, s, tok):
+        _cc(request).logout(tok)          # the key was rotated or replaced (v0.181.319)
+        s = None
     if s:
         try:
             return _owner_limit(request, s)
@@ -180,7 +202,13 @@ async def login(request: Request):
         raise ControlError("paste a client key with the operator scope", "operator_key_required", 401)
     cfg = request.app.state.services.config_store.config
     client, _ = client_auth.identify(cfg, {"authorization": f"Bearer {key}"})
-    out = _cc(request).login(key, client)
+    if client is not None:
+        from .owners import key_refused
+        why = key_refused(request.app.state.services, client["client_id"])
+        if why:
+            raise ControlError(why, "operator_key_required", 401)
+    out = _cc(request).login(key, client,
+                             key_ref=_key_ref(request, client["client_id"]) if client else "")
     secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
     resp = JSONResponse({k: v for k, v in out.items() if k != "token"})
     resp.set_cookie(COOKIE, out["token"], httponly=True, samesite="strict", secure=secure,
