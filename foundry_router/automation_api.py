@@ -311,13 +311,13 @@ async def prep_action_status(request: Request, action_id: str):
 
 # --------------------------------------------------------------------------- coordinator
 
-def _coord_project(project: str) -> str:
+def _coord_project(project: str, svc=None) -> str:
     p = check_project(project)
     c = client_auth.current()
     if not {"orchestration", "admin"} & set(c.get("scopes") or []):
         raise StoreError("needs the orchestration scope", "forbidden", 403)
-    allowed = c.get("projects") or []
-    if allowed and p not in allowed:
+    from .project_limits import allowed as _allowed
+    if not _allowed(svc, p, c):         # its own list, and its owner's (v0.181.322)
         raise StoreError(f"this key may not read project {p!r}", "forbidden", 403)
     return p
 
@@ -325,7 +325,7 @@ def _coord_project(project: str) -> str:
 @router.get("/v1/foundry/control/config")
 @_guard
 async def coordinator_config(request: Request, project: str = ""):
-    p = _coord_project(project)
+    p = _coord_project(project, request.app.state.services)
     dep = _st(request).deployed(p)
     if not dep:
         raise StoreError(f"nothing deployed for {p!r}", "no_revision", 404)
@@ -341,7 +341,7 @@ async def coordinator_config(request: Request, project: str = ""):
 @_guard
 async def coordinator_applied(request: Request):
     b = await _body(request)
-    p = _coord_project(str(b.get("project") or ""))
+    p = _coord_project(str(b.get("project") or ""), request.app.state.services)
     return _st(request).record_applied(
         p, str(b.get("source_id") or client_auth.current().get("client_id") or ""),
         b.get("rev"), str(b.get("hash") or ""), str(b.get("status") or ""),

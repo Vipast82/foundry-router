@@ -532,7 +532,8 @@ class ChatEngine:
                 p["tasks"].append(row)
         for pid in self.allowed_projects(projects):
             out.setdefault(pid, {"paused": False, "tasks": []})
-        src = [s for s in cc.sources(projects) if s["kind"] == "coordinator"]
+        src = [s for s in cc.sources(projects) if s["kind"] == "coordinator"
+               and (projects or not (s.get("detail") or {}).get("user_key"))]
         return {"projects": out,
                 "coordinator": ("online" if any(s["fresh"] for s in src) else
                                 "silent" if src else "never reported")}

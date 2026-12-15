@@ -237,13 +237,19 @@ def build(svc, now: Optional[float] = None) -> dict:
         if s.get("kind") not in ("client", "coordinator"):
             continue
         host, key = str(s.get("host") or ""), str(s.get("client_id") or "")
-        r = next((x for x in rows if x["kind"] == "slot" and x.matches(host, key)), None) \
-            or next((x for x in rows if x["kind"] == "workstation" and x.matches(host, key)), None)
+        d0 = s.get("detail") if isinstance(s.get("detail"), dict) else {}
+        user = bool(d0.get("user_key"))
+        # v0.181.322: a user's heartbeat names any host it likes; it is matched by its key
+        # only, so it never lands on the admin's workstation or a slot host
+        mh = "" if user else host
+        r = next((x for x in rows if x["kind"] == "slot" and x.matches(mh, key)), None) \
+            or next((x for x in rows if x["kind"] == "workstation" and x.matches(mh, key)), None)
         if r is None:
-            r = _new_row(host or s.get("source_id") or "?", "workstation")
+            r = _new_row((f"{host} ({key})" if user and host else host)
+                         or s.get("source_id") or "?", "workstation")
             r.update(source="heartbeat", state="reporting")
             rows.append(r)
-        if host:
+        if host and not user:
             r._names.add(host.lower())
         if s.get("last_seen") and (r["last_seen"] or 0) < s["last_seen"]:
             r["last_seen"] = s["last_seen"]

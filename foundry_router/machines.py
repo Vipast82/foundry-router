@@ -1343,6 +1343,10 @@ def slot_hosts(svc) -> list[dict]:
 async def workstation_ssh(request: Request):
     """{name, public_key} from the coordinator at start -> {status, fingerprint, slots}."""
     svc = _svc(request)
+    from .project_limits import refuse_users_key
+    refused = refuse_users_key(svc, "registering a key every slot host trusts")
+    if refused is not None:            # v0.181.322: per-project trust comes with 4.8
+        return refused
     try:
         b = await _body(request)
         name = str(b.get("name") or "").strip()
@@ -1385,8 +1389,8 @@ async def workstation_active(request: Request):
         return _err(e)
     c = client_auth.current()
     client = str(c.get("client_id") or "")
-    allowed = c.get("projects") or []
-    if allowed and project not in allowed:
+    from .project_limits import allowed as _allowed
+    if not _allowed(svc, project, c):
         return _err(MachineError(f"this key may not run project {project!r}", "forbidden", 403))
     if b.get("release") is True:
         done = svc.machines.release(project, client)
@@ -1425,8 +1429,8 @@ async def workstation_enrollment(request: Request, project: str = "", repo_key: 
         return _err(MachineError("this key is not an enrolled workstation's coordinator key",
                                  "forbidden", 403))
     project = str(project or m["project"] or "").strip()
-    allowed = c.get("projects") or []
-    if not project or (allowed and project not in allowed):
+    from .project_limits import allowed as _allowed
+    if not project or not _allowed(svc, project, c):
         return _err(MachineError(f"this key does not cover project {project!r}: add the project "
                                  "to the workstation on Access → Machines and use its code",
                                  "forbidden", 403))

@@ -884,12 +884,40 @@ class ControlCenter:
                 stt = project_status(v)
                 if stt is not None:
                     statuses[pid] = stt
+        allowed = client.get("projects") or []
+        user_key = bool(client.get("owner_limited")) and bool(allowed)
+        if user_key:
+            # v0.181.322: a user's key reports only its projects (list form too); admins'
+            # keys keep what they had
+            if isinstance(detail.get("projects"), list):
+                detail["projects"] = [p for p in detail["projects"] if p in allowed]
+            for k in self._PER_PROJECT + ("slot_pool",):
+                if isinstance(detail.get(k), dict):
+                    detail[k] = {p: x for p, x in detail[k].items() if p in allowed}
+            if isinstance(detail.get("checks"), list):
+                detail["checks"] = [x for x in detail["checks"] if x.get("project") in allowed]
+            for k in ("watch_log", "kilo", "coordinator_owner"):
+                detail.pop(k, None)        # router-wide blocks
+            detail["user_key"] = True      # read by the views and the coordinator watchdog
         now = self.clock()
         server_version = _server_version()
         compat, why = compat_state(payload, server_version)
         detail["compat"] = {"state": compat, "reason": why, "server_version": server_version,
                             "checked_ts": now}
         with self._tx() as c:
+            if user_key:
+                # in the transaction, so a source made by another key meanwhile is not taken
+                row = c.execute("SELECT client_id FROM cc_sources WHERE source_id=?",
+                                (sid,)).fetchone()
+                cid = str(client.get("client_id") or "")
+                if row is not None and (row[0] or "") != cid:
+                    raise ControlError(f"source {sid} reports for another client key",
+                                       "forbidden", 403)
+                n = c.execute("SELECT COUNT(*) FROM cc_sources WHERE client_id=? AND "
+                              "last_seen > ?", (cid, self.clock() - 3600)).fetchone()[0]
+                if row is None and n >= self.MAX_USER_SOURCES:
+                    raise ControlError(f"a user's key reports at most {self.MAX_USER_SOURCES} "
+                                       "sources", "too_many", 429)
             c.execute("INSERT INTO cc_sources (source_id, kind, client_id, version, host, "
                       "capabilities, detail, first_seen, last_seen, last_source_ts) "
                       "VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(source_id) DO UPDATE SET "
@@ -906,7 +934,7 @@ class ControlCenter:
                 self._put_project_status(c, pid, self.redact(stt), sid,
                                          _f(payload.get("sent_ts")), now)
         self._resolve(f"stale:{sid}", "heartbeat received again")
-        if compat == "refuse" or (compat == "warn" and "version" in why):
+        if (compat == "refuse" or (compat == "warn" and "version" in why)) and not user_key:
             sev = "high" if compat == "refuse" else "warning"
             cur = self.db.query_one("SELECT severity FROM cc_alerts WHERE dedupe_key=? AND status "
                                     "IN ('new','acknowledged')", (f"version_mismatch:{sid}",))
@@ -939,6 +967,44 @@ class ControlCenter:
         return {"ok": True, "contract": CONTRACT, "server_ts": now, "compat": compat,
                 "compat_reason": why, "server_version": server_version}
 
+    MAX_USER_SOURCES = 4      # sources one user's key reports within an hour (v0.181.322)
+
+    def _own_source(self, source_id: str, client: dict) -> bool:
+        """Is this source unknown, or last reported by the same client key? (Asked for a
+        user's key only; a source with no client id is not its own.)"""
+        if not source_id:
+            return True
+        r = self.db.query_one("SELECT client_id FROM cc_sources WHERE source_id=?", (source_id,))
+        return r is None or (r.get("client_id") or "") == str(client.get("client_id") or "")
+
+    # observations whose row is found by its own id (a limited key never moves or rewrites
+    # another project's row: v0.181.322): type -> (table, id column, field, length)
+    _ROW_IDS = {"session": ("cc_sessions", "session_id", "id", 160),
+                "message": ("cc_messages", "message_id", "id", 160),
+                "part": ("cc_parts", "part_id", "id", 160),
+                "pending": ("cc_pending", "request_id", "request_id", 160),
+                "lane_unit": ("cc_lane_units", "unit_id", "unit_id", 60),
+                "artifact": ("cc_artifacts", "artifact_id", "artifact_id", 80),
+                "build_run": ("cc_build_runs", "run_id", "run_id", 200),
+                "coord_event": ("cc_coord_events", "event_id", "event_id", 80)}
+
+    def _foreign(self, c, t: str, o: dict) -> bool:
+        """Does the observation name a row (or a session) another project holds?"""
+        pid = _s(o.get("project_id"), 120)
+
+        def other(table, col, val):
+            if not val:
+                return False
+            r = c.execute(f"SELECT project_id FROM {table} WHERE {col}=?", (val,)).fetchone()
+            return r is not None and (r[0] or "") != pid    # a row with no project too
+        spec = self._ROW_IDS.get(t)
+        if spec and other(spec[0], spec[1], _s(o.get(spec[2]), spec[3])):
+            return True
+        if t == "session":
+            return any(other("cc_sessions", "session_id", _s(o.get(k), 160))
+                       for k in ("parent_id", "parent_session"))
+        return other("cc_sessions", "session_id", _s(o.get("session_id"), 160))
+
     def source_compat(self, source_id: str) -> Optional[str]:
         r = self.db.query_one("SELECT detail FROM cc_sources WHERE source_id=?", (source_id,))
         if not r:
@@ -961,6 +1027,9 @@ class ControlCenter:
         allowed = client.get("projects") or []
         src = _s((batch.get("source") or {}).get("id"), 120)
         bid = _s(batch.get("batch_id"), 120)
+        user_key = bool(client.get("owner_limited")) and bool(allowed)
+        if user_key and src and not self._own_source(src, client):
+            src = ""                       # v0.181.322: never another key's source
         if bid and src:
             seen = self.db.query_one("SELECT result FROM cc_batches WHERE source_id=? AND "
                                      "batch_id=?", (src, bid))
@@ -981,6 +1050,10 @@ class ControlCenter:
                 continue
             t = o.get("type")
             pid = _s(o.get("project_id"), 120)
+            if pid == PLAYBOOK_PROJECT and t == "memory" and client.get("owner_limited"):
+                # v0.181.322: a user's key never writes the shared playbook
+                skipped["project_not_allowed"] = skipped.get("project_not_allowed", 0) + 1
+                continue
             if allowed and pid and pid not in allowed and \
                     not (pid == PLAYBOOK_PROJECT and t == "memory"):
                 # the playbook snapshot is cross-project by design: any source
@@ -999,6 +1072,9 @@ class ControlCenter:
             todo.append((t, fn, red.obj(o)[0]))
         with self._tx() as c:
             for t, fn, o in todo:
+                if user_key and self._foreign(c, str(t).replace("-", "_"), o):
+                    skipped["project_mismatch"] = skipped.get("project_mismatch", 0) + 1
+                    continue
                 try:
                     d = fn(c, o, st, now, src)
                 except (TypeError, ValueError, KeyError) as e:
@@ -1942,9 +2018,19 @@ class ControlCenter:
                         if s["kind"] == "client"
                         else "workstation telemetry bridge heartbeat expired (bridge stopped, "
                              "network down or workstation asleep): live views are stale")
-                self.raise_alert(key, "source_stale", "high",
-                                 f"{s['kind']} {s['source_id']} silent for {int(age)}s",
-                                 what, {})
+                det = _uj(s.get("detail"), {}) or {}
+                if det.get("user_key"):
+                    # a user's machine asleep is theirs to see, never a router-wide alarm
+                    prj = [str(x) for x in (det.get("projects") or []) if x]
+                    if not prj:
+                        continue
+                    self.raise_alert(key, "source_stale", "warning",
+                                     f"{s['kind']} {s['source_id']} silent for {int(age)}s",
+                                     what, {"project_id": prj[0]})
+                else:
+                    self.raise_alert(key, "source_stale", "high",
+                                     f"{s['kind']} {s['source_id']} silent for {int(age)}s",
+                                     what, {})
                 out.append(key)
         # unclaimed actions past their expiry: never delivered, safe to expire
         for a in self.db.query("SELECT action_id FROM cc_actions WHERE (status='accepted' OR "
@@ -2451,6 +2537,10 @@ class ControlCenter:
         return {"units": units, "lanes": lanes, "disposition_pending": pending,
                 "server_ts": self.clock()}
 
+    # a session's rows: its own project's, or rows with none (only a key with no limit can
+    # send those); never rows another project's key sent under its id (v0.181.322)
+    _OWN_ROWS = " AND (project_id=? OR COALESCE(project_id,'')='')"
+
     def session(self, session_id: str, projects: list) -> dict:
         r = self.db.query_one("SELECT * FROM cc_sessions WHERE session_id=?", (session_id,))
         if not r:
@@ -2463,16 +2553,19 @@ class ControlCenter:
         if projects and r.get("project_id") not in projects:
             raise ControlError("unknown session", "not_found", 404)
         s = self._session_out(r)
+        # v0.181.322: rows another project's key sent under this session's id never show
+        own, sp = self._OWN_ROWS, (r.get("project_id") or "",)
         s["children"] = [self._session_out(c) for c in self.db.query(
-            "SELECT * FROM cc_sessions WHERE parent_id=? ORDER BY created_ts", (session_id,))]
+            f"SELECT * FROM cc_sessions WHERE parent_id=?{own} ORDER BY created_ts",
+            (session_id, *sp))]
         s["messages"] = []
-        for m in self.db.query("SELECT * FROM cc_messages WHERE session_id=? ORDER BY created_ts",
-                               (session_id,)):
+        for m in self.db.query(f"SELECT * FROM cc_messages WHERE session_id=?{own} ORDER BY "
+                               "created_ts", (session_id, *sp)):
             m["data"] = _uj(m["data"], {})
             s["messages"].append(m)
         s["todo"] = self.snapshot("todo", s.get("project_id") or "", session_id)
-        s["pending"] = self.db.query("SELECT * FROM cc_pending WHERE session_id=? AND status='open'",
-                                     (session_id,))
+        s["pending"] = self.db.query(f"SELECT * FROM cc_pending WHERE session_id=? AND "
+                                     f"status='open'{own}", (session_id, *sp))
         for p in s["pending"]:
             p["data"] = _uj(p["data"], {})
         s["foundry"] = self.foundry_facts(session_id)
@@ -2508,8 +2601,8 @@ class ControlCenter:
             "SELECT session_id FROM cc_sessions WHERE project_id=? AND task_id=?", (project, task))]
         k["sessions"] = len(sids)
         for sid in sids:
-            for m in self.db.query("SELECT data FROM cc_messages WHERE session_id=? AND "
-                                   "role='assistant'", (sid,)):
+            for m in self.db.query(f"SELECT data FROM cc_messages WHERE session_id=? AND "
+                                   f"role='assistant'{self._OWN_ROWS}", (sid, project)):
                 d = _uj(m["data"], {}) or {}
                 t = d.get("tokens") or {}
                 k["messages"] += 1
@@ -2538,17 +2631,19 @@ class ControlCenter:
         if projects and (not s or s["project_id"] not in projects):
             raise ControlError("unknown session", "not_found", 404)
         limit = max(1, min(500, int(limit or 200)))
+        own = self._OWN_ROWS if s else ""
+        sp = ((s or {}).get("project_id") or "",) if s else ()
         if before_ts:
-            rows = self.db.query("SELECT * FROM cc_parts WHERE session_id=? AND ts < ? ORDER BY ts "
-                                 "DESC LIMIT ?", (session_id, before_ts, limit))
+            rows = self.db.query(f"SELECT * FROM cc_parts WHERE session_id=? AND ts < ?{own} "
+                                 "ORDER BY ts DESC LIMIT ?", (session_id, before_ts, *sp, limit))
             rows.reverse()
         else:
-            rows = self.db.query("SELECT * FROM cc_parts WHERE session_id=? AND seq > ? ORDER BY ts "
-                                 "DESC LIMIT ?", (session_id, after_seq, limit))
+            rows = self.db.query(f"SELECT * FROM cc_parts WHERE session_id=? AND seq > ?{own} "
+                                 "ORDER BY ts DESC LIMIT ?", (session_id, after_seq, *sp, limit))
             rows.reverse()
         older = bool(rows) and bool(self.db.query_one(
-            "SELECT 1 AS x FROM cc_parts WHERE session_id=? AND ts < ? LIMIT 1",
-            (session_id, rows[0]["ts"])))
+            f"SELECT 1 AS x FROM cc_parts WHERE session_id=? AND ts < ?{own} LIMIT 1",
+            (session_id, rows[0]["ts"], *sp)))
         return {"parts": [self._part_out(r) for r in rows], "has_older": older,
                 "seq": self.last_seq()}
 
@@ -2657,15 +2752,22 @@ class ControlCenter:
         """The coordinator's background checks (verify / closeout: done_check, gate
         binding, the Lune suite...) from the freshest coordinator heartbeat, so the
         activity view never says "nothing running" while they run (2026-10-27)."""
-        best = None
+        best, users = None, []
         for src in self.sources(projects):
             if src.get("kind") != "coordinator":
                 continue
-            if best is None or (src.get("last_seen") or 0) > (best.get("last_seen") or 0):
-                best = src
-        if best is None:
+            dd = src.get("detail") if isinstance(src.get("detail"), dict) else \
+                _uj(src.get("detail"), {})
+            if (dd or {}).get("user_key"):
+                users.append(dd)                 # a user's coordinator: its own projects' checks
+            elif best is None or (src.get("last_seen") or 0) > (best[0].get("last_seen") or 0):
+                best = (src, dd)
+        if best is None and not users:
             return
-        d = best.get("detail") if isinstance(best.get("detail"), dict) else _uj(best.get("detail"), {})
+        checks = []
+        for dd in ([best[1]] if best else []) + users:
+            checks += [x for x in ((dd or {}).get("checks") or []) if isinstance(x, dict)]
+        d = {"checks": checks}
         state_of = {"running": "active", "PASS": "completed", "PASS (reused)": "completed",
                     "FAIL": "failed", "UNKNOWN": "failed", "error": "failed"}
         for run in (d or {}).get("checks") or []:
@@ -2787,8 +2889,11 @@ class ControlCenter:
                 edge(f"s:{r['session_id']}", jn, "media", st, {"media_job": r["id"]})
             # MCP / tool edges: only from tool parts whose server the bridge matched
             # to a configured MCP server name
-            for r in self.db.query(f"SELECT part_id, session_id, data FROM cc_parts WHERE kind='tool' "
-                                   f"AND session_id IN ({qmarks}) AND ts >= ? ORDER BY ts DESC "
+            for r in self.db.query(f"SELECT p.part_id, p.session_id, p.data FROM cc_parts p "
+                                   f"JOIN cc_sessions s ON s.session_id=p.session_id "
+                                   f"WHERE p.kind='tool' AND p.session_id IN ({qmarks}) AND "
+                                   f"p.ts >= ? AND (p.project_id=s.project_id OR "
+                                   f"COALESCE(p.project_id,'')='') ORDER BY p.ts DESC "
                                    f"LIMIT 600", (*ids, since)):
                 t = (_uj(r["data"], {}) or {}).get("tool") or {}
                 srv = t.get("mcp_server")
@@ -3767,20 +3872,53 @@ class ControlCenter:
         self._notify()
         return self.action_view(aid)
 
-    def board_view(self, projects: list, project: str = "") -> dict:
-        """The `board` block of the freshest coordinator heartbeat, per project (every
-        seat, the stopped sprints, open decisions, done, orders, machine), plus what only
-        the router knows: the models it served in its last 100 requests."""
-        best, out = None, {}
+    COORD_FRESH_S = 600                    # sources this far behind the freshest drop out
+
+    def _coord_blocks(self, projects: list, key: str) -> tuple:
+        """({project: block}, the source the page names, {project: {source, age_s}}).
+        Admins' coordinators as before: the freshest one's block, plus the blocks of other
+        admin coordinators heard within COORD_FRESH_S of it. A user's coordinator (its
+        heartbeat marked user_key, already cut to that user's projects) gives its own
+        projects' blocks where it is fresher, and never moves the cutoff or the named source
+        (v0.181.322: a user's coordinator never blanks or hides the admin's projects)."""
+        adm, usr = [], []
         for s in self.sources(projects):
             if s.get("kind") != "coordinator":
                 continue
             d = s.get("detail") if isinstance(s.get("detail"), dict) else _uj(s.get("detail"), {})
-            bd = (d or {}).get("board")
-            if not isinstance(bd, dict):
-                continue
-            if best is None or (s.get("last_seen") or 0) > (best.get("last_seen") or 0):
-                best, out = s, bd
+            blk = (d or {}).get(key)
+            if isinstance(blk, dict):
+                (usr if (d or {}).get("user_key") else adm).append(
+                    (float(s.get("last_seen") or 0), s, blk))
+        out, by, best = {}, {}, None
+        now = self.clock()
+
+        seen: dict = {}
+
+        def put(ts, s, blk):
+            for k, v in blk.items():
+                out[k] = v
+                seen[k] = ts
+                by[k] = {"source": s.get("source_id"), "age_s": round(now - ts)}
+        if adm:
+            adm.sort(key=lambda x: x[0])
+            top = adm[-1][0]
+            for ts, s, blk in adm:                # oldest first: fresher sources overwrite
+                if ts >= top - self.COORD_FRESH_S and blk:
+                    put(ts, s, blk)
+                    best = s
+            best = best or adm[-1][1]
+        for ts, s, blk in sorted(usr, key=lambda x: x[0]):
+            put(ts, s, {k: v for k, v in blk.items() if ts > seen.get(k, -1.0)})
+            if not adm:
+                best = s
+        return out, best, by
+
+    def board_view(self, projects: list, project: str = "") -> dict:
+        """The `board` block of the freshest coordinator heartbeat, per project (every
+        seat, the stopped sprints, open decisions, done, orders, machine), plus what only
+        the router knows: the models it served in its last 100 requests."""
+        out, best, _by = self._coord_blocks(projects, "board")
         if projects:
             out = {k: v for k, v in out.items() if k in projects}
         if project:
@@ -3815,18 +3953,16 @@ class ControlCenter:
     def orders_view(self, projects: list, project: str = "") -> dict:
         """The `orders` block of the freshest coordinator heartbeat, per project
         ({active, ended, kinds}), and the watch log's last lines (the Orders tab)."""
-        best, out, log = None, {}, []
-        for s in self.sources(projects):
+        out, best, _by = self._coord_blocks(projects, "orders")
+        log, seen = [], -1.0
+        for s in self.sources(projects):        # the freshest admin coordinator's watch log
             if s.get("kind") != "coordinator":
                 continue
             d = s.get("detail") if isinstance(s.get("detail"), dict) else _uj(s.get("detail"), {})
-            od = (d or {}).get("orders")
-            if not isinstance(od, dict):
-                continue
-            if best is None or (s.get("last_seen") or 0) > (best.get("last_seen") or 0):
-                best, out = s, od
-                wl = (d or {}).get("watch_log")
-                log = [_s(x, 500) for x in wl][-200:] if isinstance(wl, list) else []
+            wl = (d or {}).get("watch_log")
+            if isinstance(wl, list) and not (d or {}).get("user_key") and \
+                    float(s.get("last_seen") or 0) > seen:
+                seen, log = float(s.get("last_seen") or 0), [_s(x, 500) for x in wl][-200:]
         if projects:
             out = {k: v for k, v in out.items() if k in projects}
         if project:
@@ -3838,16 +3974,7 @@ class ControlCenter:
     def prep_view(self, projects: list, project: str = "") -> dict:
         """The `prep_queue` block of the freshest coordinator heartbeat, per project
         (the Repo changes tab): {project: {enabled, settings, entries, state, last}}."""
-        best, out = None, {}
-        for s in self.sources(projects):
-            if s.get("kind") != "coordinator":
-                continue
-            d = s.get("detail") if isinstance(s.get("detail"), dict) else _uj(s.get("detail"), {})
-            pq = (d or {}).get("prep_queue")
-            if not isinstance(pq, dict):
-                continue
-            if best is None or (s.get("last_seen") or 0) > (best.get("last_seen") or 0):
-                best, out = s, pq
+        out, best, _by = self._coord_blocks(projects, "prep_queue")
         if projects:
             out = {k: v for k, v in out.items() if k in projects}
         if project:
@@ -3859,16 +3986,7 @@ class ControlCenter:
         """The `tracks` block of the freshest coordinator heartbeat, per project
         (the Tracks tab and the chat's track_status read it): {project: status},
         plus the source and its age. Empty when no coordinator reports tracks."""
-        best, out = None, {}
-        for s in self.sources(projects):
-            if s.get("kind") != "coordinator":
-                continue
-            d = s.get("detail") if isinstance(s.get("detail"), dict) else _uj(s.get("detail"), {})
-            tr = (d or {}).get("tracks")
-            if not isinstance(tr, dict):
-                continue
-            if best is None or (s.get("last_seen") or 0) > (best.get("last_seen") or 0):
-                best, out = s, tr
+        out, best, _by = self._coord_blocks(projects, "tracks")
         if projects:
             out = {k: v for k, v in out.items() if k in projects}
         if project:

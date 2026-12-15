@@ -848,13 +848,20 @@ def _client() -> dict:
     return client_auth.current()
 
 
+def _limited_client(request: Request) -> dict:
+    """The caller with `projects` cut to its limit and `owner_limited` set (v0.181.322):
+    an admin's key reads as before, a user's key only within its user's projects."""
+    from .project_limits import as_client
+    return as_client(request.app.state.services)
+
+
 @router.post("/v1/foundry/telemetry/batch")
 @_guard
 async def telemetry_batch(request: Request):
     """A batch takes seconds (redaction, then hundreds of writes): it runs on a worker
     thread, one batch at a time and in arrival order, so streams keep flowing meanwhile."""
     b = await _body(request)
-    cc, client = _cc(request), _client()
+    cc, client = _cc(request), _limited_client(request)
     async with _ingest_lock():
         return await asyncio.to_thread(cc.ingest, b, client)
 
@@ -881,10 +888,12 @@ def _relay_only(c: dict) -> bool:
 @_guard
 async def telemetry_heartbeat(request: Request):
     b = await _body(request)
-    c = _client()
+    c = _limited_client(request)
     if _relay_only(c) and ((b.get("source") or {}).get("kind") != "client"):
         raise ControlError("an operator key may heart-beat as a Foundry Client (source.kind client) "
                            "only", "forbidden", 403)
+    if c.get("owner_limited") and (b.get("source") or {}).get("kind") == "client":
+        raise ControlError("a user's key never reports as the Foundry Client", "forbidden", 403)
     return _cc(request).heartbeat(b, c)
 
 
@@ -892,8 +901,11 @@ async def telemetry_heartbeat(request: Request):
 @_guard
 async def control_claim(request: Request):
     b = await _body(request)
-    c = _client()
+    c = _limited_client(request)
     if str(b.get("source_kind") or "") == "client":
+        if c.get("owner_limited"):
+            raise ControlError("a user's key never claims the Foundry Client's stack actions",
+                               "forbidden", 403)
         # the Foundry Client: stack actions only (control_center.claim_client);
         # an operator, orchestration or admin key may claim them
         if not {"operator", "orchestration", "admin"} & set(c.get("scopes") or []):
@@ -904,6 +916,8 @@ async def control_claim(request: Request):
     if not {"orchestration", "admin"} & set(c.get("scopes") or []):
         raise ControlError("claiming operator actions needs the orchestration scope", "forbidden", 403)
     projects = [str(p) for p in (b.get("projects") or [])][:50]
+    if c.get("owner_limited") and not _cc(request)._own_source(str(b.get("source_id") or ""), c):
+        raise ControlError("that source reports for another client key", "forbidden", 403)
     return {"actions": _cc(request).claim(str(b.get("source_id") or ""), projects,
                                           c.get("projects") or [], int(b.get("limit") or 20))}
 
@@ -912,8 +926,17 @@ async def control_claim(request: Request):
 @_guard
 async def control_status(request: Request, action_id: str):
     b = await _body(request)
-    c = _client()
+    c = _limited_client(request)
     cc = _cc(request)
+    if c.get("owner_limited"):
+        # v0.181.322: a user's key reports only its projects' actions, from its own source
+        from .control_center import CLIENT_ACTIONS
+        a = cc.action_view(action_id, with_log=False)
+        if not a or a["kind"] in CLIENT_ACTIONS or \
+                str(a.get("project_id") or "") not in (c.get("projects") or []):
+            raise ControlError("no such action for this key", "not_found", 404)
+        if not cc._own_source(str(b.get("source_id") or ""), c):
+            raise ControlError("that source reports for another client key", "forbidden", 403)
     if _relay_only(c):
         from .control_center import CLIENT_ACTIONS
         a = cc.action_view(action_id, with_log=False)

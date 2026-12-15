@@ -229,7 +229,7 @@ class ClientAuthMiddleware:
                 owner_user = None
             if users_key:
                 client = {**client, "scopes": [x for x in client["scopes"]
-                                               if x not in ("admin", "telemetry", "orchestration")]}
+                                               if x not in USERS_KEY_DROPS]}
         if users_on and path == "/openapi.json":
             need = "admin"             # v0.181.316: the API map, for admins only with users on
         if users_on:
@@ -384,6 +384,10 @@ def _cookie_client(scope, headers: dict) -> Optional[dict]:
             "projects": list(s.get("projects") or []), "csrf": s["csrf"]}
 
 
+# the scopes a key given to a user who is not an admin loses while users are on (v0.181.317):
+# the orchestration and telemetry routes keep to the user's projects since v0.181.322
+# (project_limits), and non-admin enrollment gives them back to a user's own machines
+USERS_KEY_DROPS = ("admin", "telemetry", "orchestration")
 _BINDING_FIELDS = ("session_id", "project_id", "run_id", "role", "work_task_id",
                    "parent_task_id", "purpose")
 

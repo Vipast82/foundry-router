@@ -201,7 +201,11 @@ class AlertService:
     # ------------------------------------------------------------------ coordinator down
 
     def coordinator_age(self) -> Optional[float]:
-        r = self.db.query_one("SELECT MAX(last_seen) AS t FROM cc_sources WHERE kind='coordinator'")
+        """Seconds since an admin's coordinator last heart-beat (a user's coordinator, marked
+        user_key by v0.181.322, never keeps the admin's watchdog quiet)."""
+        r = self.db.query_one("SELECT MAX(last_seen) AS t FROM cc_sources WHERE kind='coordinator' "
+                              "AND COALESCE(CASE WHEN json_valid(detail) THEN "
+                              "json_extract(detail, '$.user_key') END, 0) != 1")
         t = (r or {}).get("t")
         return None if t is None else self.clock() - float(t)
 
