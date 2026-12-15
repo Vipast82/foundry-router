@@ -214,14 +214,33 @@ def _set_owner(svc, kind: str, name: str, owner: str, actor: str = "") -> dict:
         if name not in known:
             raise OwnerError(f"no project {name!r}", "not_found", 404)
         was = project_owner(svc, name)
-        from . import training_prep           # v0.181.326 (D15): a user's rows stay theirs
-        training_prep.remember(svc, "project", name, (_explicit_projects(svc).get(name) or ""))
-        training_prep.remember(svc, "project", name, owner)
+        from . import training_prep           # v0.181.331 (D43): who owned it, and when
+        prev = svc.db.query("SELECT owner, set_ts, set_by FROM project_owners WHERE project=?",
+                            (name,))
+        try:
+            training_prep.observe_all(svc)
+        except Exception as e:                                   # noqa: BLE001
+            raise OwnerError(f"the owners could not be noted for training exports ({e}): "
+                             "nothing changed; try again", "unavailable", 503)
         if owner:
             svc.db.execute("INSERT OR REPLACE INTO project_owners (project, owner, set_ts, "
                            "set_by) VALUES (?,?,?,?)", (name, owner, time.time(), actor[:80]))
         else:
             svc.db.execute("DELETE FROM project_owners WHERE project=?", (name,))
+        try:
+            training_prep.observe(svc, "project", name,
+                                  (_explicit_projects(svc).get(name) or ""))
+        except Exception as e:                                   # noqa: BLE001
+            # never an owner change the training exports did not note: put it back
+            if prev:
+                svc.db.execute("INSERT OR REPLACE INTO project_owners (project, owner, set_ts, "
+                               "set_by) VALUES (?,?,?,?)", (name, prev[0]["owner"],
+                                                            prev[0]["set_ts"], prev[0]["set_by"]))
+            else:
+                svc.db.execute("DELETE FROM project_owners WHERE project=?", (name,))
+            clear_cache()
+            raise OwnerError(f"the owner change could not be noted for training exports ({e}): "
+                             "nothing changed; try again", "unavailable", 503)
     elif kind == "client":
         cur = next((c for c in svc.config_store.config.clients or [] if c.name == name), None)
         if cur is None:
@@ -246,8 +265,12 @@ def _set_owner(svc, kind: str, name: str, owner: str, actor: str = "") -> dict:
 
         old = str(getattr(cur, "owner", "") or "")
         moved = bool(old) and old != owner and nonadmin_user(svc, old)
-        from . import training_prep           # v0.181.326 (D15)
-        training_prep.remember(svc, "client", name, old)
+        from . import training_prep           # v0.181.331 (D43); the save notes the new one
+        try:
+            training_prep.observe_all(svc)
+        except Exception as e:                                   # noqa: BLE001
+            raise OwnerError(f"the owners could not be noted for training exports ({e}): "
+                             "nothing changed; try again", "unavailable", 503)
 
         def mutate(raw):
             for c in raw.get("clients") or []:

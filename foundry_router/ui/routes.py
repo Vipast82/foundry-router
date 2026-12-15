@@ -1885,9 +1885,18 @@ async def training_capture_download(request: Request, hours: float = 0, backend:
     # v0.181.326 (D15): users not ticked "include in training exports" are left out unless the
     # admin asks for them (include_users=1)
     from .. import training_prep
+
+    def _filter():
+        try:
+            top = training_prep.capture_top(svc)            # first: the owners cover these
+        except Exception:                                         # noqa: BLE001
+            top = None
+        row = training_prep.left_out_rows(svc, training_prep.leave_out(svc), top)
+        if row is not None and top is None:
+            raise RuntimeError("the captured rows cannot be read")
+        return top, row
     try:
-        users_row = None if include_users else await asyncio.to_thread(
-            training_prep.left_out_rows, svc)
+        top, users_row = (None, None) if include_users else await asyncio.to_thread(_filter)
     except Exception:                                             # noqa: BLE001
         return JSONResponse({"error": "the users could not be read, so nothing is exported "
                                       "(it would hold users' rows)"}, status_code=503)
@@ -1903,6 +1912,8 @@ async def training_capture_download(request: Request, hours: float = 0, backend:
                 return
             after = rows[-1]["id"]
             for r in rows:
+                if top is not None and int(r.get("id") or 0) > top:
+                    return                  # captured after the owners were read
                 if users_row is not None and users_row(r):
                     continue
                 if not tq.passes(r, quality):

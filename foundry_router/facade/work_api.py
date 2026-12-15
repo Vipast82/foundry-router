@@ -533,17 +533,35 @@ async def capture_records(request: Request, after_id: int = 0, limit: int = 200,
     from fastapi.responses import Response
 
     def build():
-        users_row = None
+        users_row, top = None, None
         if filtered:
             # v0.181.326 (D15): the training pipeline's source leaves out users not ticked
-            # "include in training exports" (include_users=1 to read them too)
+            # "include in training exports" (include_users=1 to read them too); v0.181.331
+            # (D43): for the time they owned a project or key
             from .. import training_prep
             try:
-                users_row = training_prep.left_out_rows(svc)
+                top = training_prep.capture_top(svc)       # first: the owners cover these
+            except Exception:                                     # noqa: BLE001
+                top = None
+            try:
+                users_row = training_prep.left_out_rows(svc, training_prep.leave_out(svc),
+                                                        top)
             except Exception:                                     # noqa: BLE001
                 return None
-        rows = cap.records(after_id, limit, project, backend=backend, persona=persona,
-                           purpose=purpose, db=svc.db)
+            if users_row is not None and top is None:
+                return None
+
+        def before_at(rows):
+            # a row captured after this request's snapshot is never skipped: the page stops
+            # before it (the next request reads it with a newer snapshot)
+            if top is None:
+                return rows, False
+            for i, r in enumerate(rows):
+                if int(r.get("id") or 0) > top:
+                    return rows[:i], True
+            return rows, False
+        rows, stop = before_at(cap.records(after_id, limit, project, backend=backend,
+                                           persona=persona, purpose=purpose, db=svc.db))
         nxt = rows[-1]["id"] if rows else after_id      # the cursor moves past left-out rows
         bnd = rows[0]["boundary"] if rows else None
         if users_row is not None:
@@ -551,9 +569,9 @@ async def capture_records(request: Request, after_id: int = 0, limit: int = 200,
             pages = 1
             # a page that was all (or mostly) left out reads on, so a reader that stops at
             # an empty page never stops there for good (at most 20 pages per request)
-            while rows and len(kept) < limit and pages < 20:
-                rows = cap.records(nxt, limit, project, backend=backend, persona=persona,
-                                   purpose=purpose, db=svc.db)
+            while rows and not stop and len(kept) < limit and pages < 20:
+                rows, stop = before_at(cap.records(nxt, limit, project, backend=backend,
+                                                   persona=persona, purpose=purpose, db=svc.db))
                 if not rows:
                     break
                 pages += 1

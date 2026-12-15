@@ -30,11 +30,13 @@ def test_the_leave_out_list_follows_the_tick(env):                     # noqa: F
     svc = env["svc"]
     lo = training_prep.leave_out(svc)
     # the son is a user and not ticked: his named project and his key are left out; the
-    # admin's (and AnimalUprising, nobody's by name) never
-    assert lo == {"users": ["son"], "projects": ["sonsgame"], "clients": ["sons-key"]}
+    # admin's (and AnimalUprising, nobody's by name) never (v0.181.331: for his time only)
+    assert {k: lo[k] for k in ("users", "projects", "clients")} == \
+        {"users": ["son"], "projects": ["sonsgame"], "clients": ["sons-key"]}
     r = env["c"].post("/admin/api/users", headers=H, json={"name": "son", "training_include": True})
     assert r.status_code == 200, r.text
-    assert training_prep.leave_out(svc) == {"users": [], "projects": [], "clients": []}
+    lo = training_prep.leave_out(svc)
+    assert (lo["users"], lo["spans"], lo["projects"], lo["clients"]) == ([], [], [], [])
 
 
 def test_a_users_rows_stay_out_after_their_project_or_key_moves(env):   # noqa: F811
@@ -44,8 +46,11 @@ def test_a_users_rows_stay_out_after_their_project_or_key_moves(env):   # noqa: 
                                                                 "owner": "victor"})
         assert r.status_code == 200, r.text
     # now the admin's, but the son's history on them stays out until he is ticked
-    assert training_prep.leave_out(svc) == {"users": ["son"], "projects": ["sonsgame"],
-                                            "clients": ["sons-key"]}
+    lo = training_prep.leave_out(svc)
+    assert {k: lo[k] for k in ("users", "projects", "clients")} == \
+        {"users": ["son"], "projects": ["sonsgame"], "clients": ["sons-key"]}
+    assert all(s["end"] is not None for s in lo["spans"]       # v0.181.331: his time only
+               if s["kind"] != "account")
     # a key given to a user on any page is noted when the config is saved
     from foundry_router.client_keys import hash_key
     svc.config_store.save(lambda raw: raw["clients"].append(
@@ -57,7 +62,8 @@ def test_a_users_rows_stay_out_after_their_project_or_key_moves(env):   # noqa: 
     # a user made again under a deleted user's name never ticks the old rows back in
     from foundry_router import owners as O
     O.forget(svc, "son")
-    rows = svc.db.query("SELECT DISTINCT user FROM training_users_rows")
+    rows = svc.db.query("SELECT DISTINCT user FROM training_owner_spans WHERE user IN (?, ?) "
+                        "AND kind != 'account'", ("son", training_prep.GONE))   # his sign-in: his
     assert [r["user"] for r in rows] == [training_prep.GONE]
     env["c"].post("/admin/api/users", headers=H, json={"name": "son", "training_include": True})
     assert "sonsgame" in training_prep.leave_out(svc)["projects"]
@@ -75,6 +81,8 @@ def test_the_other_exports_leave_them_out(env, monkeypatch):            # noqa: 
     monkeypatch.setattr(cap, "_store", object())
     monkeypatch.setattr(cap, "records", lambda after, limit, project="", **kw:
                         [r for r in rows if r["id"] > after][:limit])
+    monkeypatch.setattr(training_prep, "capture_top", lambda svc: 3)   # v0.181.331: snapshot
+    monkeypatch.setattr(training_prep, "_session_sets", lambda svc, lo, top=None: {})
     r = env["c"].get("/v1/foundry/capture/records", headers=H)
     assert r.status_code == 200, r.text
     assert [x["id"] for x in r.json()["records"]] == [1] and r.json()["next_after_id"] == 3
@@ -126,11 +134,16 @@ def test_the_build_passes_the_list_and_refuses_when_it_cannot_read_it(env, monke
     training_prep._start(svc)
     cmd = seen[-1]
     f = Path(cmd[cmd.index("--leave-out") + 1])
-    assert json.loads(f.read_text(encoding="utf-8")) == {"projects": ["sonsgame"],
-                                                         "clients": ["sons-key"]}
+    lo = json.loads(f.read_text(encoding="utf-8"))
+    assert {k: lo[k] for k in ("projects", "clients")} == {"projects": ["sonsgame"],
+                                                           "clients": ["sons-key"]}
+    assert {(s["kind"], s["name"]) for s in lo["spans"]} == {("project", "sonsgame"),
+                                                              ("client", "sons-key"),
+                                                              ("account", "son")}
     env["c"].post("/admin/api/users", headers=H, json={"name": "son", "training_include": True})
     training_prep._start(svc)
-    assert "--leave-out" not in seen[-1] and not f.exists()     # AU alone: the command as before
+    lo = json.loads(f.read_text(encoding="utf-8"))               # v0.181.331: the snapshot time
+    assert lo["spans"] == [] and lo["at"] > 0
     # the owners cannot be read: no dataset (it would hold users' rows), and the lock is freed
     from foundry_router import training_lock
     monkeypatch.setattr(training_prep, "leave_out", lambda svc: 1 / 0)
@@ -163,7 +176,7 @@ def test_the_dataset_leaves_out_their_projects_and_keys(tmp_path):
                         leave_out={"projects": ["sonsgame"], "clients": ["sons-key"]})
     text = (base / "2026-12-15" / "train.jsonl").read_text(encoding="utf-8")
     assert "Built A." in text and "Built B." not in text and "Built C." not in text
-    assert m["left_out"] == {"projects": 1, "keys": 1, "calls": 1}
+    assert m["left_out"] == {"projects": 1, "keys": 1, "calls": 2}     # v0.181.331: per call
     man = json.loads((base / "2026-12-15" / "manifest.json").read_text(encoding="utf-8"))
     assert man["projects"] == ["au"] and "sons-key" not in json.dumps(man)
     # nothing left out: everything, and no left_out key (the manifest as before)

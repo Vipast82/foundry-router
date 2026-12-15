@@ -119,14 +119,16 @@ def write_version(store, base: Path, name: str, max_tokens: int, nested: str = "
         shutil.rmtree(tmp)
     lo = leave_out or {}
     gone = set(lo.get("projects") or [])
-    m = sessions.export(store, [p for p in store.projects() if p not in gone], name=name,
+    # v0.181.331 (D43): each call is tested against the time a user owned its project or key
+    test = training_prep.span_test(lo)
+    m = sessions.export(store, list(store.projects()), name=name,
                         max_tokens=max_tokens, out_dir=str(tmp), nested=nested,
-                        log=lambda s: None, leave_out_clients=frozenset(lo.get("clients") or []))
-    if gone or lo.get("clients"):
-        # v0.181.326 (D15): how much was left out, never whose
+                        log=lambda s: None, leave_out_call=test, hide_projects=gone)
+    calls = int((m.get("skipped") or {}).get("left_out_user", 0))
+    if test is not None and (gone or lo.get("clients") or calls):
+        # how much was left out, never whose
         m["left_out"] = {"projects": len(gone & set(store.projects())),
-                         "keys": len(lo.get("clients") or []),
-                         "calls": int((m.get("skipped") or {}).get("left_out_user", 0))}
+                         "keys": len(lo.get("clients") or []), "calls": calls}
     prev = training_prep.versions(base)
     if prev:
         try:
@@ -203,6 +205,10 @@ def main(argv=None) -> int:
                 raise ValueError(f"the leave-out list cannot be read: {e}") from None
             if not isinstance(leave_out, dict):
                 raise ValueError("the leave-out list cannot be read: not an object")
+            try:
+                Path(a.leave_out).unlink()       # it names users: read once, never kept
+            except OSError:
+                pass
         from foundry_training import sessions
         from foundry_training.adapters import foundry
         from foundry_training.ingest import Ingestor

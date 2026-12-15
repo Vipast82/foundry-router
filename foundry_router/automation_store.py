@@ -419,6 +419,14 @@ class AutomationStore:
 
     # -- overview ------------------------------------------------------------------
 
+    def project_names(self) -> list[str]:
+        """Every project's name (and the router's own document), nothing else read."""
+        names = {r["project"] for r in self.db.query(
+            "SELECT project FROM automation_drafts UNION SELECT project FROM "
+            "automation_revisions")}
+        names.add(ROUTER_DOC)
+        return sorted(names)
+
     def projects(self) -> list[dict]:
         names = {r["project"] for r in self.db.query(
             "SELECT project FROM automation_drafts UNION SELECT project FROM "

@@ -312,6 +312,9 @@ class Users:
                             (role, pw_hash, int(enabled), rid, int(train), now, name))
             if not enabled or role != cur["role"] or (pw not in (None, "")):
                 self.end_sessions(name)            # a changed role or password signs out
+            if role != cur["role"] or bool(enabled) != bool(cur["enabled"]):
+                for h in list(getattr(self, "changed_hooks", None) or []):
+                    h(name)                        # v0.181.331: training spans follow it
         else:
             self.db.execute("INSERT INTO users (name, role, pw_hash, enabled, roblox_user_id, "
                             "training_include, created_ts, updated_ts) VALUES (?,?,?,?,?,?,?,?)",

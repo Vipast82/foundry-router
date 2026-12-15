@@ -307,7 +307,7 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
            tiers: Optional[list] = None, tokenizer_path: Optional[str] = None,
            known_secrets=(), out_root: Optional[str] = None, log=print,
            out_dir: Optional[str] = None, nested: str = "object",
-           leave_out_clients=()) -> dict:
+           leave_out_clients=(), leave_out_call=None, hide_projects=()) -> dict:
     """Write the keep-everything dataset for `projects`. `tags` / `tiers` narrow
     it only when given (the default is everything).
 
@@ -320,7 +320,8 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
 
     `leave_out_clients` (v0.181.326, D15): calls made with these keys are left out (the
     router's dataset leaves out users not ticked "include in training exports"); they stay
-    in the store, tagged."""
+    in the store, tagged. `leave_out_call` (v0.181.331, D43): a test (project_id, client_id,
+    timestamp) -> True for a call made in a left-out user's time."""
     from pathlib import Path as _P
 
     from .export import load_tokenizer
@@ -339,6 +340,8 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
              "tiers": Counter(), "tags": Counter(), "models": Counter(), "skipped": Counter(),
              "pieces_of_long": 0, "redacted_again": 0, "shortened": 0}
     seen: set = set()
+    hidden: set = set()          # projects whose every call was left out (never named)
+    kept_any: set = set()
     try:
         for pid in projects:
             outcome_labels: dict = defaultdict(list)
@@ -346,13 +349,26 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
                 if e.get("request_id"):
                     outcome_labels[e["request_id"]].append(e["facts"].get("label"))
             for sid, calls in _calls(store, pid):
-                if leave_out_clients:
-                    kept = [c for c in calls
-                            if str(c["facts"].get("client_id") or "") not in leave_out_clients]
+                if leave_out_clients or leave_out_call is not None:
+                    kept, why = [], None
+                    for c in calls:              # in time order: the first left out ends it
+                        if str(c["facts"].get("client_id") or "") in leave_out_clients:
+                            why = True
+                        elif leave_out_call is not None:
+                            why = leave_out_call(pid, c["facts"].get("client_id"),
+                                                 c.get("timestamp"))
+                        if why:
+                            break
+                        kept.append(c)
                     if len(kept) < len(calls):
-                        stats["skipped"]["left_out_user"] += len(calls) - len(kept)
+                        late = why == "late"     # after the snapshot: the next build has it
+                        stats["skipped"]["after_snapshot" if late else "left_out_user"] += \
+                            len(calls) - len(kept)
+                        if not late:
+                            hidden.add(pid)
                     if not kept:
                         continue
+                    kept_any.add(pid)
                     calls = kept
                 stats["sessions"] += 1
                 for last, inside in conversations(store, calls):
@@ -424,7 +440,9 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
                   for sp in ("train", "validation") for kind in ("chat", "text")]
     manifest = {
         "dataset": name, "kind": "sessions", "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "projects": projects, "max_tokens": max_tokens,
+        "projects": [p for p in projects
+                     if (p not in hidden and p not in hide_projects) or p in kept_any],
+        "max_tokens": max_tokens,
         "token_count": "tokenizer" if tok is not None else "estimate (chars/3.2)",
         "tokens_are_estimates": tok is None,
         "nested_fields": ("json_strings" if nested == "json" else "objects"),
