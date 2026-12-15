@@ -454,19 +454,30 @@ def _reseed_work(slot: dict, project: str, workspace: str, branch: str, box: dic
             box["error"] = f"the push to the game mirror failed: {push.get('detail') or '?'}"
             return
         box["step"] = "checkout"
-        rc, out = SK._run(SL.exec_argv(slot, ["slot-checkout", "slot/_keep"]),
+        push = box.get("sync") == "mcp_push"
+        rc, out = SK._run(SL.exec_argv(slot, ["slot-checkout", "slot/_keep"]
+                                       + (["--sync", "mcp_push"] if push else [])),
                           timeout=STEP_TIMEOUT_S["checkout"])
         if rc != 0 or "SLOT-CHECKOUT" not in out:
             box["error"] = "slot-checkout: " + _host_error(rc, out)
             return
+        # an image older than v0.181.329 serves Rojo whatever it is asked: its doctor checks Rojo
+        push = push and "(sync mcp_push)" in out
         box["step"] = "doctor"
         args = ["doctor", "--slot", sid, "--project", project]
+        if push:
+            args += ["--sync", "mcp_push"]
         place = str(slot.get("place_id") or "").strip()
         if place.isdigit() and place != "0":
             args += ["--place-id", place]
         if rid:
             args += ["--roblox-user", str(rid)]
-        rc, out = _foundry_slot(slot, args, STEP_TIMEOUT_S["doctor"])
+        # the push check adds a dry-run push (up to 240 s) to the MCP check (up to 180 s)
+        rc, out = _foundry_slot(slot, args, STEP_TIMEOUT_S["doctor"] + (360 if push else 0))
+        if push and rc == 2 and "unknown option" in out:
+            # a slot host whose foundry-slot predates --sync: the doctor without the push check
+            rc, out = _foundry_slot(slot, [x for x in args if x not in ("--sync", "mcp_push")],
+                                    STEP_TIMEOUT_S["doctor"])
         lines = _doctor_lines(out)
         box["doctor"] = lines[-12:]
         if rc != 0:
@@ -552,6 +563,11 @@ def tick(c, P, start=None) -> list:
             acct = {k: st.get(k) for k in ("signout", "account", "roblox_user", "owner") if st.get(k)}
             if acct:
                 box["acct"] = acct
+            # v0.181.329 (plan 11 R1): the slot follows the project's studio_sync (mcp_push:
+            # the checkout stops the slot's Rojo, the doctor checks a dry-run push)
+            from foundry_automation.studio_sync import mode_of
+            if mode_of(P.profile) == "mcp_push":
+                box["sync"] = "mcp_push"
             args = (slot, P.id, P.profile.workspace, P.profile.branch, box)
             if start is not None:
                 start(_reseed_work, args)

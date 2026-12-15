@@ -1166,6 +1166,9 @@ command, AU's move onto the kit, test renames, remote lanes.
 | D38 | Release files in `both` | The LAN release files are copies of GitHub's build; a LAN build only if `local` is ever picked |
 | D39 | Differing hash files in `both` | Stop the install |
 | D40 | Who keeps a project's mirror in `both` | Forgejo (push or pull mirror, set up by Foundry); the coordinator pushes only to the primary |
+| D41 | The Studio import's tags (2026-12-15) | Kept as built in v0.181.328: the import tags nothing in Studio; the first push after the import lands adopts the scripts that equal HEAD (an import nobody approved can never make a push delete scripts) |
+| D42 | Merging a Studio hand edit (2026-12-15) | Kept as built in v0.181.327: a plain three-way git merge at the next safe point; a conflict goes back to the owner (not a fast-lane coding task) |
+| D43 | Leaving a user's rows out of training exports (2026-12-15) | Time-bounded: a user's rows stay out only for the time that user owned the project or key; after it moves to an admin or a ticked user, later rows follow the new owner. Rows from a left-out period stay out for good, rebuilt datasets included. Nothing is deleted (v0.181.331, replacing v0.181.326's left-out-for-good by name) |
 
 ### 17.2 Open questions
 

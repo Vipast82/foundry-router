@@ -2049,6 +2049,24 @@ def posix_join(a: str, b: str) -> str:
     return "/".join(parts)
 
 
+def script_map(repo: str, rev: str = "HEAD") -> dict:
+    """{path: names tuple} of the Luau files mcp_push writes from git at rev: git mounts only,
+    never a wally folder (Packages, ...) or the working tree. v0.181.329: what a slot's hand-back
+    is checked against. Raises GateTooling when the project file cannot say."""
+    project = project_at(repo, rev)
+    if not isinstance(project, dict):
+        raise GateTooling(f"default.project.json is not readable at {rev[:12]}")
+    mounts = [m for m in rojo_mounts(project) if m[0].split("/", 1)[0] not in WALLY_DIRS]
+    out: dict = {}
+    for f in _ls_tree(repo, rev, sorted({src for src, _ in mounts})):
+        if not f.endswith((".lua", ".luau")):
+            continue
+        for names, cls in rojo_targets(mounts, f):
+            if cls is not None:
+                out[f] = tuple(names)
+    return out
+
+
 def sync_plan(repo: str, rev: str = "HEAD") -> dict:
     """What mcp_push writes for `rev`: {targets: [{path, names, cls, src}], files: {path:
     bytes}, not_pushed: [{path, why}], roots: [service], keep: {names tuple}, wally: n}.
@@ -2228,7 +2246,8 @@ def sync_head(g, *, dry_run: bool = False, under_test=(), emit=None,
               and (tuple(targets[k]["names"]), live[k].get("h")) not in allowed]
     # in an imported game, an untagged script the import did not take (it stayed in the
     # place) where HEAD now maps a file is the owner's too: kept and asked, never overwritten
-    odrift = [k for k in todo if k not in dset and imp_hash and k not in set(idrift)
+    odrift = [k for k in todo if k not in dset and imp_hash
+              and k not in set(idrift)
               and live[k].get("t") is False and live[k].get("h") not in ("missing", "", None)
               and live[k].get("c") == targets[k]["cls"]
               and tuple(targets[k]["names"]) not in imp_hash
@@ -2443,10 +2462,11 @@ def sync_head(g, *, dry_run: bool = False, under_test=(), emit=None,
                 if (tuple(targets[k]["names"]), live[k].get("h")) in allowed}
         if used:
             # an answer is used once: the same hand edit made again is asked about again
+            sid = SE.studio_id()        # another Studio's answers are that Studio's to use
             try:
                 SE.update(g.repo, lambda d: d.update(discard=[
-                    x for x in d["discard"]
-                    if (tuple(x.get("names") or []), str(x.get("hash") or "")) not in used]))
+                    x for x in d["discard"] if SE.studio_of(x) != sid
+                    or (tuple(x.get("names") or []), str(x.get("hash") or "")) not in used]))
             except (OSError, ValueError, TimeoutError):
                 pass
     if gone:
@@ -2492,8 +2512,7 @@ def _export_hand_edits(g, rows: list, head: str) -> list:
     branches on top of the commits they were pushed from, and open items for the Inbox."""
     from ... import studio_edits as SE
     try:
-        held = {(x["path"], x["hash"]) for i in SE.open_items(SE.load(g.repo))
-                for x in i.get("scripts") or []}
+        held = SE.held(SE.load(g.repo))
     except (OSError, ValueError) as e:
         raise GateTooling(f"Studio push: the Studio hand-edit record cannot be read ({e}); "
                           "nothing was pushed") from None

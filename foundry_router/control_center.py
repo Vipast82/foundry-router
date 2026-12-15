@@ -38,6 +38,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import re
 import secrets
 import threading
@@ -466,9 +467,11 @@ def _s(v, n: int = 160) -> str:
 
 def _f(v) -> Optional[float]:
     try:
-        return float(v) if v not in (None, "") else None
+        x = float(v) if v not in (None, "") else None
     except (TypeError, ValueError):
         return None
+    # v0.181.329: never NaN or infinity (a reported value; JSON cannot carry them)
+    return x if x is None or math.isfinite(x) else None
 
 
 def _whole(v, cap: int = 10 ** 6) -> int:
@@ -3977,6 +3980,9 @@ class ControlCenter:
                               "state": _s(i.get("state"), 20),
                               "kind": "import" if i.get("kind") == "import" else "edits",
                               "taken": _whole(i.get("taken")),
+                              # v0.181.329: the Studio slot whose place holds it ('' = the
+                              # workstation's own Studio)
+                              "studio": _s(i.get("studio"), 64),
                               "based": i.get("based") is not False,
                               "created": _f(i.get("created")),
                               "scripts": [_s(x, 500) for x in (i.get("scripts") or [])[:50]

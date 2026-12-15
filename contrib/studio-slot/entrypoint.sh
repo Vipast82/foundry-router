@@ -128,10 +128,17 @@ ROJO_PROJECT="${ROJO_PROJECT:-$AU_CHECKOUT/default.project.json}"
 [ -f "$ROJO_PROJECT" ] || [ ! -f "$AU_SOURCE/default.project.json" ] ||     ROJO_PROJECT="$AU_SOURCE/default.project.json"
 # A new slot host's game mirror may still be empty: then the first gate's slot-checkout clones
 # the game, and Rojo starts as soon as the project file exists.
+# v0.181.329 (plan 11 R1): a project that pushes its scripts itself (studio_sync mcp_push) has
+# slot-checkout write ~/.foundry-sync = mcp_push: Rojo then stays stopped until a checkout
+# without --sync takes the file away (the home volume keeps it across restarts)
 if true; then
     # supervised: slot-checkout restarts Rojo by killing it (Rojo 7.7 misses new files)
     ( while [ ! -f "$ROJO_PROJECT" ]; do sleep 10; done
       cd "$(dirname "$ROJO_PROJECT")" && while true; do
+          if [ "$(cat "$HOME/.foundry-sync" 2>/dev/null)" = mcp_push ]; then
+              sleep 5
+              continue
+          fi
           /usr/local/bin/rojo serve --port "${ROJO_PORT:-34872}" "$(basename "$ROJO_PROJECT")" \
               >>"$HOME/rojo.log" 2>&1
           sleep 2

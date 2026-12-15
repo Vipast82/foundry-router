@@ -45,6 +45,7 @@ from __future__ import annotations
 import foundry_platform as _plat
 
 import argparse
+import base64
 import io
 import json
 import os
@@ -54,6 +55,9 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
+import threading
+import time
 from typing import Optional
 
 LOCK_PREFIX = "slot:"
@@ -251,9 +255,11 @@ def lune_lane(worktree: str) -> str:
 
 
 def wrap_pipeline(slot: dict, pipeline_args: list, worktree: str, task: str, head: str,
-                  lune_cache: bool = False, lane_worktree: str = "") -> list:
+                  lune_cache: bool = False, lane_worktree: str = "", sync: str = "") -> list:
     """The host command that runs `pipeline_args` (the `studio_calls pipeline ...` argv after the
-    module, with --repo set to the HOST worktree) inside the slot and copies the outputs back."""
+    module, with --repo set to the HOST worktree) inside the slot and copies the outputs back.
+    v0.181.329 (plan 11 R1): sync = "mcp_push" (the project's studio_sync) has the slot push
+    instead of serving Rojo, when the slot can (a Linux container slot with no lane on it)."""
     remote = []
     if str(slot.get("host") or "").strip():
         remote = ["--host", str(slot["host"]), "--ssh", shlex.join(ssh_cmd(slot)),
@@ -269,7 +275,16 @@ def wrap_pipeline(slot: dict, pipeline_args: list, worktree: str, task: str, hea
             "--checkout-timeout", str(int(slot.get("checkout_timeout_s") or 600))] \
         + remote + (["--lune-cache-dir", SLOT_LUNE_CACHE + "/" + lune_lane(worktree)] if lune_cache else []) \
         + (["--lane-worktree", lane_worktree] if lane_worktree else []) \
+        + (["--sync", "mcp_push", "--studio-id", str(slot.get("id") or slot["container"])]
+           if sync == "mcp_push" and push_capable(slot, lane_worktree) else []) \
         + ["--"] + list(pipeline_args)
+
+
+def push_capable(slot: dict, lane_worktree: str = "") -> bool:
+    """A slot that can push to its Studio (R1): a Linux container slot (a Windows slot has no
+    slot-checkout of this kind) whose gate copies its outputs back to the coordinator's own
+    checkout (a lane's worktree on the slot keeps the slot's Rojo)."""
+    return bool(slot.get("container")) and slot.get("os") != "windows" and not lane_worktree
 
 
 def lune_cache_export(path: str, seed_from: str = "", game: bool = False) -> str:
@@ -774,6 +789,15 @@ def _run_gate(a, slot: dict) -> int:
     # when the slot serves another one (an older slot-checkout ignores the extra words)
     expect = re.sub(r"[^A-Za-z0-9_.-]", "", os.environ.get("FOUNDRY_SLOT_PROJECT", ""))
     guard = f" --expect-project {expect}" if expect else ""
+    push = getattr(a, "sync", "") == "mcp_push"
+    sid = re.sub(r"[^A-Za-z0-9_.-]", "", getattr(a, "studio_id", "") or "")[:64]
+    if push and not sid:
+        print("SLOT note: the slot has no usable id, so its hand edits could not be told "
+              "apart; this gate uses the slot's Rojo", flush=True)
+        push = False
+    # v0.181.329 (R1): --sync goes last (an older slot-checkout reads only its first three words,
+    # serves Rojo as before, and does not answer "(sync mcp_push)")
+    guard += " --sync mcp_push" if push else ""
     try:
         r = _docker(c, f"slot-checkout {shlex.quote(a.head)}{guard}", timeout=a.checkout_timeout)
     except subprocess.TimeoutExpired:
@@ -790,8 +814,21 @@ def _run_gate(a, slot: dict) -> int:
         print(f"SLOT FAIL: slot-checkout rc={r.returncode}", flush=True)
         return 3
     args = slot_pipeline_args(a.pipeline, repo)
+    sent = None
+    if push and not any(ln.startswith("SLOT-CHECKOUT ") and "(sync mcp_push)" in ln
+                        for ln in text.splitlines()):
+        print("SLOT note: the slot's image is older than v0.181.329 and serves Rojo; this gate "
+              "uses it (rebuild the slot image to push instead)", flush=True)
+        push = False
+    if push:
+        sent, why = put_record(c, repo, a.worktree, sid)
+        if why:
+            print(f"SLOT FAIL: {why}", flush=True)
+            return 3
+        args = [x for x in args] + ["--sync", "mcp_push"]
     env = (f"export PYTHONPATH={shlex.quote(a.foundry)} PYTHONIOENCODING=utf-8 "
-           f"FOUNDRY_GATE_RUN_ID={shlex.quote(os.environ.get('FOUNDRY_GATE_RUN_ID', ''))}; ")
+           f"FOUNDRY_GATE_RUN_ID={shlex.quote(os.environ.get('FOUNDRY_GATE_RUN_ID', ''))}"
+           + (f" FOUNDRY_STUDIO_ID={shlex.quote(sid)}" if push and sid else "") + "; ")
     if a.path_prefix:
         env += f"export PATH={shlex.quote(a.path_prefix)}:$PATH; "
     # GAME_LUNE_CACHE_DIR only for a game that is not AU (AU's command stays as it was)
@@ -804,12 +841,158 @@ def _run_gate(a, slot: dict) -> int:
     p = subprocess.Popen(exec_argv(c, ["bash", "-lc", script]), stdin=subprocess.DEVNULL,
                          stdout=sys.stdout, stderr=subprocess.STDOUT, creationflags=_NO_WINDOW)
     rc = p.wait()
+    if push:
+        try:
+            r = take_back(c, repo, a.worktree, sid, sent, a.head)
+        except Exception as e:                                    # noqa: BLE001
+            r = {"error": f"{type(e).__name__}: {e}"[:300]}
+        if r.get("error"):
+            print(f"SLOT studio edits: not handed back ({r['error']}); the slot's next push "
+                  "finds them again", flush=True)
+        elif r.get("added") or r.get("refused") or r.get("used") or r.get("superseded"):
+            print(f"SLOT studio edits: {len(r.get('added') or [])} new item(s) handed back, "
+                  f"{r.get('used', 0)} discard(s) used, {r.get('superseded', 0)} superseded"
+                  + "".join(f"; refused {i}: {w}" for i, w in r.get("refused") or []), flush=True)
     copied = copy_back(c, repo, a.worktree, a.task)
     print(f"SLOT copied back {len(copied)} file(s): " + ", ".join(copied[:20]), flush=True)
     if getattr(a, "lane_worktree", ""):
         n = copy_to_lane(c, repo, a.lane_worktree, a.task)
         print(f"SLOT copied {n} output path(s) into the lane on the slot", flush=True)
     return rc
+
+
+# --------------------------------------------- the Studio hand-edit record on a pushing slot (R1)
+
+_RECORD_DIR = ('d="$(git rev-parse --path-format=absolute --git-common-dir)/foundry" && ')
+
+
+def put_record(slot, slot_repo: str, worktree: str, sid: str = "") -> tuple:
+    """Copy the slot's part of the coordinator's hand-edit record (studio_edits.for_slot: its
+    own Studio's items and discards, the landed import; nothing of other Studios, no names)
+    into the slot's checkout before its gate, so the slot's push sees the answers given and
+    the items open. Returns (the whole record as read here, '' or why not)."""
+    from . import studio_edits as SE
+    try:
+        sent = SE.load(worktree)
+    except (OSError, ValueError) as e:
+        return None, f"the Studio hand-edit record cannot be read ({e})"[:300]
+    data = json.dumps(SE.for_slot(sent, sid), ensure_ascii=False).encode("utf-8")
+    script = (f"cd {shlex.quote(slot_repo)} && " + _RECORD_DIR + 'mkdir -p "$d" && '
+              'cat > "$d/studio-edits.json.in" && mv -f "$d/studio-edits.json.in" '
+              '"$d/studio-edits.json" && echo RECORD-PUT-OK')
+    try:
+        r = subprocess.run(exec_argv(_slot_of(slot), ["bash", "-lc", script], interactive=True),
+                           input=data, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           timeout=120, creationflags=_NO_WINDOW)
+    except (OSError, subprocess.SubprocessError) as e:
+        return None, f"the Studio hand-edit record could not be copied to the slot ({e})"[:300]
+    if r.returncode != 0 or b"RECORD-PUT-OK" not in (r.stdout or b""):
+        return None, ("the Studio hand-edit record could not be copied to the slot: "
+                      + (r.stdout or b"").decode("utf-8", "replace").strip()[-200:])
+    return sent, ""
+
+
+def take_back(slot, slot_repo: str, worktree: str, sid: str, sent: dict, head: str) -> dict:
+    """After a pushing slot's gate: read the slot's copy of the record and hand back what its
+    push changed (studio_edits.hand_back): new items with their branches (a git bundle per
+    branch, checked here), discards used, items superseded."""
+    from . import studio_edits as SE
+    deadline = time.time() + TAKE_BACK_S
+    rc, raw = _docker_capped(slot, f"cd {shlex.quote(slot_repo)} && " + _RECORD_DIR
+                             + 'f="$d/studio-edits.json"; if [ -f "$f" ]; then base64 -w0 "$f"; fi',
+                             120, RECORD_CAP)
+    if raw is None:
+        return {"error": f"the slot's record is larger than {RECORD_CAP // 1024} KB"}
+    raw = raw.strip()
+    if rc != 0:
+        return {"error": f"the slot's record could not be read (rc={rc})"}
+    if not raw:
+        return {"added": [], "refused": [], "used": 0, "superseded": 0}
+    try:
+        got = json.loads(base64.b64decode(raw.split()[-1], validate=True).decode("utf-8"),
+                         parse_constant=lambda c: None)
+    except (ValueError, UnicodeDecodeError) as e:
+        return {"error": f"the slot's record does not parse ({e})"[:200]}
+
+    def fetch(it: dict, into: str) -> bool:
+        if time.time() > deadline:
+            return False
+        return fetch_branch(slot, slot_repo, worktree, it["branch"], it["base"] or it["head"],
+                            into=into)
+    plans: dict = {}
+
+    def mapped(rev: str) -> dict:
+        # the coordinator's own reading of the project map at rev: the Luau files the push
+        # writes there from git (a slot never decides which files are scripts; wally folders
+        # and the working tree are never read)
+        if rev not in plans:
+            from .projects.roblox.studio_gate import script_map
+            plans[rev] = script_map(worktree, rev)
+        return plans[rev]
+    return SE.hand_back(worktree, sid, sent or {}, got, head, fetch, mapped=mapped)
+
+
+TAKE_BACK_S = 900                 # the whole hand-back after a slot's gate
+RECORD_CAP = 2 * 1024 * 1024      # base64 of the slot's record
+BUNDLE_CAP = 24 * 1024 * 1024     # base64 of one hand-edit branch
+
+
+def _docker_capped(slot, script: str, timeout: float, cap: int) -> tuple:
+    """(rc, stdout) of a command in the slot, stderr dropped; stdout None when it is over
+    `cap` bytes (the command is killed: a slot never fills the coordinator's memory)."""
+    p = subprocess.Popen(exec_argv(_slot_of(slot), ["bash", "-lc", script]),
+                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                         stderr=subprocess.DEVNULL, creationflags=_NO_WINDOW)
+    t = threading.Timer(timeout, p.kill)
+    t.start()
+    try:
+        data = p.stdout.read(cap + 1)
+        if len(data) > cap:
+            p.kill()
+            p.wait()
+            return -1, None
+        return p.wait(), data
+    finally:
+        t.cancel()
+
+
+_BRANCH_OK = re.compile(r"studio-edits/[0-9A-Za-z._-]{1,80}")
+_SHA40 = re.compile(r"[0-9a-f]{40}")
+
+
+def fetch_branch(slot, slot_repo: str, worktree: str, branch: str, parent: str,
+                 into: str = "") -> bool:
+    """Bring one hand-edit branch from the slot's checkout into the coordinator's repo (a git
+    bundle of the branch on top of `parent`, which this repo has: the pushed commit or one of
+    its ancestors), as the ref `into` (default the branch itself; studio_edits.hand_back
+    passes a quarantine ref and creates the branch only once the commit is checked)."""
+    into = into or f"refs/heads/{branch}"
+    if not _BRANCH_OK.fullmatch(branch) or not _SHA40.fullmatch(parent) \
+            or not re.fullmatch(r"refs/(heads/studio-edits|foundry/incoming)/[0-9A-Za-z._-]{1,80}",
+                                into):
+        return False
+    script = (f"cd {shlex.quote(slot_repo)} && f=$(mktemp) && "
+              f"git bundle create \"$f\" refs/heads/{branch} ^{parent} >/dev/null 2>&1 && "
+              'base64 -w0 "$f"; rc=$?; rm -f "$f"; exit $rc')
+    rc, out = _docker_capped(slot, script, 300, BUNDLE_CAP)
+    if rc != 0 or not out:
+        return False
+    try:
+        data = base64.b64decode(out.strip().split()[-1], validate=True)
+    except ValueError:
+        return False
+    fd, path = tempfile.mkstemp(suffix=".bundle")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        g = _git(worktree, "-c", "fetch.fsckObjects=true", "fetch", "--no-tags",
+                 "--no-write-fetch-head", path, f"refs/heads/{branch}:{into}", timeout=300)
+        return g.returncode == 0
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
 
 
 def copy_to_lane(slot, slot_repo: str, lane_wt: str, task: str) -> int:
@@ -951,6 +1134,9 @@ def main(argv=None) -> int:
     r.add_argument("--foundry-host-dir", default="")
     r.add_argument("--lune-cache-dir", default="")
     r.add_argument("--lane-worktree", default="")
+    # v0.181.329 (plan 11 R1): the slot pushes to its Studio (studio_sync mcp_push)
+    r.add_argument("--sync", default="", choices=["", "mcp_push"])
+    r.add_argument("--studio-id", dest="studio_id", default="")
     r.add_argument("pipeline", nargs=argparse.REMAINDER)
     fe = sub.add_parser("fetch", help="copy files Studio wrote on a slot into this worktree")
     fe.add_argument("--config", required=True)

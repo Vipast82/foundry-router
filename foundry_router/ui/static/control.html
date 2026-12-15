@@ -3206,7 +3206,8 @@ function inboxItems(src) {
       const n = e.kind === "import" ? (e.taken || scripts.length) : scripts.length;
       add({id: "edits:" + pid + ":" + e.id, kind: "edits", urgency: 1, ts: e.created || 0,
            title: e.kind === "import" ? `Studio import of ${n} script${n === 1 ? "" : "s"}`
-                                      : `Studio hand edits to ${n} script${n === 1 ? "" : "s"}`,
+                                      : `Studio hand edits to ${n} script${n === 1 ? "" : "s"}`
+                                        + (e.studio ? ` in ${String(e.studio)}'s Studio` : ""),
            body: scripts.slice(0, 12).join(", ") + (scripts.length > 12 ? " ..." : ""),
            edits: {...e, scripts}, project_id: pid, needsYou: e.state === "open"});
     }

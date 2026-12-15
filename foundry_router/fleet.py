@@ -48,7 +48,8 @@ LIVE_TRACK_STATES = ("planned", "running", "merging", "failed")
 # changes them (it keeps their hash).
 # v0.181.303: Kilo 7.8.40, OpenCode 2.5.1, robloxstudio-mcp 3.6.0 (ARG pins, mcp-smoke.js)
 # v0.181.325: entrypoint.sh keeps the desktop closed when a VNC password is required and none is set
-SLOT_IMAGE_RELEASE = "0.181.325"
+# v0.181.329: slot-checkout --sync mcp_push and the entrypoint's Rojo loop leave Rojo stopped while the project pushes (plan 11 R1)
+SLOT_IMAGE_RELEASE = "0.181.329"
 DISK_WARN_PCT = 85
 
 

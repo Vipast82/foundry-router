@@ -14,7 +14,8 @@ as the same key, foundry_automation/roblox_settings.py):
 
 One reader for every part of Foundry (service needs, infra checks, role rules, prompts,
 the gate's command line, auto-heal, merges), so a missing or bad value always means rojo.
-Studio slots (containerised Studio) keep their own Rojo whatever this says.
+Studio slots (containerised Studio, Linux) follow mcp_push since v0.181.329 (plan 11 R1); with
+rojo or manual they keep their own Rojo, as do Windows slots.
 """
 
 from __future__ import annotations

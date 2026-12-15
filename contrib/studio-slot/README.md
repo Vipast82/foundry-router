@@ -129,6 +129,24 @@ docker exec -w /home/studio/work/AnimalUprising studio-slot-poc bash -lc \
   changes, and when the move adds files or touches `default.project.json` restarts Rojo and
   reopens Studio (Rojo 7.7 misses new files, rojo-rbx/rojo#1300). Measured: 20 new files → ready in
   53 s.
+- A game with `studio_sync = mcp_push` (v0.181.329, plan 11 R1): the coordinator calls
+  `slot-checkout <ref> --sync mcp_push`. That stops Rojo and keeps it stopped
+  (`~/.foundry-sync`, read by the entrypoint's Rojo loop), never reopens Studio after the first
+  checkout, and answers `... OK (sync mcp_push)`; the gate then pushes HEAD into the slot's Studio
+  itself. A checkout without `--sync` takes the file away, Rojo starts again and Studio reopens.
+  An image older than this release ignores `--sync` and serves Rojo; the gate notices (no
+  `(sync mcp_push)` in the answer) and uses Rojo, so rebuild the image. The coordinator copies its
+  Studio hand-edit record into the slot's checkout before the gate and takes back what the
+  slot's push found (each item's branch comes back as a git bundle into a quarantine ref and is
+  checked: one commit on the item's base that changes only scripts the coordinator's own reading
+  of the project map pushes there). The move that leaves Rojo is still synced by Rojo, which stops
+  at its end. `foundry-slot doctor --sync mcp_push`
+  adds two checks: Rojo stopped, and a dry-run push from the slot's checkout.
+- A slot that served Rojo before still holds Rojo's scripts. Scripts HEAD no longer maps show
+  up as untracked (the gate's `host.studio_untracked` check): once, run
+  `docker exec -e FOUNDRY_STUDIO_ID=<slot id> -w /home/studio/work/<Game> <container> bash -lc 'PYTHONPATH=/opt/foundry python3 -m foundry_coordinator.projects.roblox.studio_gate --repo . --sync mcp_push push --adopt-clean'`
+  (the slot's id keeps any hand edit it finds as the slot's own; a game imported from Studio
+  refuses `--adopt-clean`: delete such scripts in the slot's Studio by hand).
 - The gate reaches the slot's MCP servers through `FOUNDRY_MCP_OFFICIAL` /
   `FOUNDRY_MCP_COMMUNITY` (set in docker-compose.yml); AU's `studio.lock` lives in `AU_LOCK_DIR`.
 - `studio_gate doctor` (same environment, `... studio_gate --repo ~/work/AnimalUprising doctor`)

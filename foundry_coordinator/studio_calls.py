@@ -908,10 +908,15 @@ class StudioCalls:
             lane_wt = str(getattr(P.profile, "__dict__", {}).get("remote_workspace") or "")
             if lane_wt:
                 kw["lane_worktree"] = lane_wt
+            # v0.181.329 (plan 11 R1): a slot pushes too when the project does (mcp_push);
+            # rojo and manual keep the slot's own Rojo (nothing is added: AU is unchanged)
+            from foundry_automation.studio_sync import mode_of
+            if mode_of(P.profile) == "mcp_push":
+                kw["sync"] = "mcp_push"
             return slots.wrap_pipeline(slot, args, P.profile.workspace, tid, head or P.ws.head(),
                                        **kw)
-        # v0.181.299: the workstation's Studio follows [animaluprising] studio_sync (a slot
-        # above always keeps its own Rojo); rojo adds nothing, so the command is unchanged
+        # v0.181.299: the workstation's Studio follows [animaluprising] studio_sync; rojo adds
+        # nothing, so the command is unchanged
         from foundry_automation.studio_sync import mode_of
         sync = mode_of(P.profile)
         if sync != "rojo":

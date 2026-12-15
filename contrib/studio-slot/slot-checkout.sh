@@ -9,9 +9,20 @@
 # - Rojo live-syncs edits, but Rojo 7.7 misses new files and project-file changes
 #   (rojo-rbx/rojo#1300): when the move adds files or touches default.project.json, Rojo is
 #   restarted and Studio reopened (Rojo reconnects and syncs on open, no prompt).
+#     --sync mcp_push (v0.181.329, plan 11 R1): the project pushes its scripts to Studio itself
+#     (studio_sync mcp_push): Rojo is stopped and stays stopped (~/.foundry-sync, read by the
+#     entrypoint's Rojo loop), Studio is not reopened, and the OK line ends "(sync mcp_push)".
+#     The move that leaves Rojo is still synced by Rojo (Studio then holds the commit's scripts,
+#     which the push adopts), and Rojo stops at its end.
+#     Without it a slot that pushed before goes back to Rojo (started again, Studio reopened).
 # Prints "SLOT-CHECKOUT <sha> OK" when Studio is ready to be gated.
 set -euo pipefail
 ref="${1:?usage: slot-checkout <ref>}"
+SYNC=rojo
+for ((i = 2; i <= $#; i++)); do
+    if [ "${!i}" = "--sync" ]; then j=$((i + 1)); SYNC="${!j:-rojo}"; fi
+done
+case "$SYNC" in mcp_push|rojo) ;; *) echo "slot-checkout: --sync is mcp_push or rojo"; exit 2 ;; esac
 # the game's folder name: AnimalUprising for that project and when none is set (every slot so
 # far), else the slot's project id (foundry_coordinator/slots.py game_repo_name)
 _p="${SLOT_PROJECT:-${FOUNDRY_PROJECT:-}}"         # v0.181.306: SLOT_PROJECT first
@@ -21,6 +32,26 @@ if [ "${2:-}" = "--expect-project" ] && [ -n "${3:-}" ] && [ -n "$_p" ] \
     exit 9
 fi
 case "${_p,,}" in ''|animaluprising) GAME_NAME=AnimalUprising ;; *) GAME_NAME="$_p" ;; esac
+FLAG="$HOME/.foundry-sync"
+TAIL=""; WAS_PUSH=0; TO_PUSH=0
+if [ "$SYNC" = mcp_push ]; then
+    TAIL=" (sync mcp_push)"
+    # leaving Rojo: Rojo syncs this move first (Studio then holds HEAD, which the push adopts),
+    # and stops at the end; a slot already pushing has Rojo stopped
+    [ "$(cat "$FLAG" 2>/dev/null)" = mcp_push ] || TO_PUSH=1
+elif [ -f "$FLAG" ]; then
+    WAS_PUSH=1      # back to Rojo: the flag goes after the checkout (Rojo never serves the old tree)
+fi
+ok() {                                  # ok <sha> <words>: Rojo stops for a pushing project
+    if [ "$SYNC" = mcp_push ]; then
+        echo mcp_push > "$FLAG"
+        pkill -f '[r]ojo serve' 2>/dev/null || true
+        sleep 2                         # a Rojo the loop started just before the flag
+        pkill -f '[r]ojo serve' 2>/dev/null || true
+    fi
+    echo "SLOT-CHECKOUT $1 OK$2$TAIL"
+    exit 0
+}
 AU_SOURCE="${GAME_SOURCE:-${AU_SOURCE:-/work/$GAME_NAME}}"      # GAME_* first, AU_* still read
 CO="${GAME_CHECKOUT:-${AU_CHECKOUT:-$HOME/work/$GAME_NAME}}"
 export PATH="$HOME/.rokit/bin:$PATH"
@@ -69,28 +100,49 @@ if [ "$first" = 1 ] || [ -z "$old" ]; then
         rokit install --no-trust-check >/dev/null
     fi
     [ -d Packages ] || [ ! -f wally.toml ] || wally install >/dev/null
-    pkill -f '[r]ojo serve' || true              # entrypoint.sh (re)starts it on the new project
-    sleep 3
-    studio-reopen --wait
-    echo "SLOT-CHECKOUT $target OK (first checkout)"
-    exit 0
-fi
-if [ "$old" = "$target" ]; then
-    echo "SLOT-CHECKOUT $target OK (already there)"
-    exit 0
+    if [ "$SYNC" = mcp_push ] && [ "$TO_PUSH" = 0 ]; then
+        studio-reopen --wait                # Rojo stays stopped; the gate's push fills Studio
+    else
+        [ "$WAS_PUSH" = 0 ] || rm -f "$FLAG"
+        pkill -f '[r]ojo serve' || true     # entrypoint.sh (re)starts it on the new project
+        if [ "$WAS_PUSH" = 1 ]; then sleep 10; else sleep 3; fi   # its loop looks every 5 s
+        studio-reopen --wait
+        [ "$TO_PUSH" = 0 ] || sleep 10      # Rojo syncs on open before it stops
+    fi
+    ok "$target" " (first checkout)"
 fi
 added=$(git diff --name-only --diff-filter=AR "$old" "$target" | wc -l)
 proj=$(git diff --name-only "$old" "$target" -- default.project.json | wc -l)
 lock=$(git diff --name-only "$old" "$target" -- wally.lock wally.toml | wc -l)
+if [ "$WAS_PUSH" = 1 ]; then
+    # back to Rojo: Studio reopens so the plugin connects and syncs the checkout
+    git -c advice.detachedHead=false checkout -q --force "$target"
+    git clean -q -fd -e Packages -e ServerPackages
+    [ "$lock" -gt 0 ] && wally install >/dev/null
+    echo "slot-checkout: the project serves Rojo again: starting it, reopening Studio"
+    rm -f "$FLAG"
+    pkill -f '[r]ojo serve' 2>/dev/null || true     # one started meanwhile serves the new tree
+    sleep 10                                 # the entrypoint's loop looks every 5 s
+    studio-reopen --wait
+    ok "$target" " (Rojo again)"
+fi
+if [ "$old" = "$target" ]; then
+    ok "$target" " (already there)"         # leaving Rojo: it has served this commit
+fi
 git -c advice.detachedHead=false checkout -q --force "$target"
 git clean -q -fd -e Packages -e ServerPackages
 [ "$lock" -gt 0 ] && wally install >/dev/null
+if [ "$SYNC" = mcp_push ] && [ "$TO_PUSH" = 0 ]; then
+    # the gate's push writes HEAD's scripts into Studio (studio_gate push): nothing to restart
+    ok "$target" ""
+fi
 if [ "$added" -gt 0 ] || [ "$proj" -gt 0 ]; then
     echo "slot-checkout: $added new file(s), project file changed: $proj -> restarting Rojo + reopening Studio"
     pkill -f '[r]ojo serve' || true          # entrypoint.sh restarts it
     sleep 3
     studio-reopen --wait
+    [ "$TO_PUSH" = 0 ] || sleep 10          # Rojo syncs on open before it stops
 else
     sleep 3                                   # Rojo pushes the edits to Studio
 fi
-echo "SLOT-CHECKOUT $target OK"
+ok "$target" ""

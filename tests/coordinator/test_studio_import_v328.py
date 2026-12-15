@@ -26,6 +26,20 @@ from tests.coordinator.test_studio_edits_v327 import (  # noqa: F401  (game is a
 from tests.coordinator.test_studio_sync_v299 import LONG, G, game, git, write  # noqa: F401
 
 SCRIPTS = ("Script", "LocalScript", "ModuleScript")
+_GATE_KEYS = ("MODULE", "ENV_PREFIX", "DEVICES", "SIZE_NAMES", "DESKTOP_DEVICE", "RUN_LAST",
+              "EVIDENCE_FOLDER", "LOCK_ENV", "LOCK_DEFAULT", "PROJECT_ID", "PLACE_WORD")
+
+
+@pytest.fixture(autouse=True)
+def keep_gate_profile(monkeypatch):
+    """`--lock-dir` applies the runner's profile for the whole process: put it back after each
+    test (a later test file reads AU_LOCK_DIR again)."""
+    saved = {k: getattr(G, k) for k in _GATE_KEYS}
+    monkeypatch.setenv("FOUNDRY_GATE_BRIDGE_PORT", "x")       # records the undo
+    monkeypatch.delenv("FOUNDRY_GATE_BRIDGE_PORT")
+    yield
+    for k, v in saved.items():
+        setattr(G, k, v)
 
 
 class ListStudio(HashStudio):

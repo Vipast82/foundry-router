@@ -31,12 +31,16 @@
 #                                 (setup-host.sh saves the router's), else the defaults. Exit 4
 #                                 below a minimum, else 0
 #   foundry-slot doctor [--project <id>] [--place-id <n>] [--roblox-user <id> [--account-only]]
+#                       [--sync mcp_push]
 #                                 check the slot: container up, serving <id>, its game mirror,
 #                                 Studio running, the Studio MCP answering on place <n> with HTTP;
 #                                 with --roblox-user, Studio signed in to that Roblox account
 #                                 ("FAIL account: ..." when not: the slot needs a sign-in);
 #                                 --account-only: only the container, Studio and the account
-#                                 requests on. One "ok"/"FAIL" line per check; exit 1 on a FAIL
+#                                 requests on. One "ok"/"FAIL" line per check; exit 1 on a FAIL.
+#                                 --sync mcp_push (v0.181.329): the project pushes its scripts
+#                                 to Studio itself: Rojo must be stopped, and a dry-run push from
+#                                 the slot's checkout must work
 #
 # Options:
 #   --slot <id>         the slot, when this host has several (default: the only one)
@@ -55,6 +59,7 @@
 #   --roblox-user <id>  doctor: the Roblox user id Studio should be signed in as
 #   --signout           reseed: remove the Studio sign-in volume first
 #   --account-only      doctor: check only the container, Studio and the Roblox account
+#   --sync <mode>       doctor: the project's studio_sync (mcp_push adds the push checks)
 #
 # Busy means any of: a live gate marker ($ROOT/slot-busy.gate.<run>: one per gate run, written by
 # the coordinator under the slot lock and renewed every 15 minutes, foundry_coordinator/slots.py),
@@ -74,9 +79,10 @@ DEFAULT_REPO=https://github.com/Vipast82/foundry-router.git
 BUSY_PATTERN='foundry_coordinator[.]|slot-checkout|/blender/blender|robloxstudio-mcp|studio-mcp-official'
 CMD="" ; SLOT_ARG="" ; ROOT="" ; VERSION="" ; SOURCE="" ; SWITCH=auto ; REBUILD=0 ; MIN_FREE=5 ; QUIET=0
 PROJECT_ARG="" ; GAME_ARG="" ; PLACE_ARG="" ; ROBLOX_ARG="" ; SIGNOUT=0 ; ACCOUNT_ONLY=0 ; SPEC_SLOTS="" ; SPEC_JSON=0 ; SPEC_NEW=0
+SYNC_ARG=rojo
 ORIG_ARGS=("$@")
 
-usage() { sed -n '2,58p' "$0"; }
+usage() { sed -n '2,63p' "$0"; }
 say()  { [ "$QUIET" = 1 ] || printf '%s\n' "$*"; }
 die()  { printf 'foundry-slot: %s\n' "$*" >&2; exit 1; }
 bad()  { printf 'foundry-slot: %s (see --help)\n' "$*" >&2; exit 2; }
@@ -93,6 +99,7 @@ while [ $# -gt 0 ]; do
         --roblox-user) ROBLOX_ARG="${2:-}"; shift 2 ;;
         --signout) SIGNOUT=1; shift ;;
         --account-only) ACCOUNT_ONLY=1; shift ;;
+        --sync) SYNC_ARG="${2:-}"; shift 2 ;;
         --slot) SLOT_ARG="${2:-}"; shift 2 ;;
         --root) ROOT="${2:-}"; shift 2 ;;
         --version) VERSION="${2:-}"; VERSION="${VERSION#v}"; shift 2 ;;
@@ -112,6 +119,7 @@ case "$PROJECT_ARG" in .*|*[!a-z0-9_.-]*) bad "--project takes a project id (a-z
 case "$GAME_ARG" in .*|*[!A-Za-z0-9_.-]*) bad "--game takes a folder name (letters, digits, _ . -)" ;; esac
 case "$PLACE_ARG" in *[!0-9]*) bad "--place-id takes a number" ;; esac
 case "$ROBLOX_ARG" in *[!0-9]*) bad "--roblox-user takes a Roblox user id (a number)" ;; esac
+case "$SYNC_ARG" in rojo|mcp_push|manual) ;; *) bad "--sync takes rojo, mcp_push or manual" ;; esac
 [ "$ACCOUNT_ONLY" = 0 ] || [ -n "$ROBLOX_ARG" ] || bad "--account-only needs --roblox-user <id>"
 [ "$CMD" != reseed ] || [ -n "$PROJECT_ARG" ] || bad "reseed needs --project <id>"
 case "$MIN_FREE" in ''|*[!0-9]*) bad "--min-free-gb takes a number of GB" ;; esac
@@ -574,6 +582,28 @@ doctor() {                      # one ok/FAIL line per check; returns 1 on any F
         false) fail "http: HTTP requests are off in the place (Game Settings, Security)" ;;
         *) fail "http: the Studio MCP cannot read the place's HTTP setting (${http:-no answer})" ;;
     esac
+    if [ "$SYNC_ARG" = mcp_push ]; then     # v0.181.329 (plan 11 R1): the slot pushes
+        if docker exec "$CONTAINER" pgrep -f '[r]ojo serve' >/dev/null 2>&1; then
+            fail "sync: Rojo still serves in the slot, though the project pushes (slot-checkout --sync mcp_push stops it)"
+        else
+            ok "sync: Rojo stopped (the project pushes its scripts to Studio)"
+        fi
+        studio_id=$(printf '%s' "${SLOT_ARG:-$CONTAINER}" | tr -cd 'A-Za-z0-9_.-' | cut -c1-64)
+        out=$(docker exec -e GAME="$game" -e FOUNDRY_STUDIO_ID="$studio_id" "$CONTAINER" bash -lc '
+            co="${GAME_CHECKOUT:-$HOME/work/$GAME}"
+            if [ ! -d "$co/.git" ]; then echo "PUSH-CHECK none"; exit 0; fi
+            m=foundry_coordinator.projects.roblox.studio_gate
+            cd "$co" && PYTHONPATH=/opt/foundry PYTHONIOENCODING=utf-8 timeout 240 python3 -m "$m" --repo . --sync mcp_push push --dry-run > /tmp/foundry-push-check.txt 2>&1
+            rc=$?
+            if grep -q "^PUSH BUSY" /tmp/foundry-push-check.txt; then echo "PUSH-CHECK busy"; exit 0; fi
+            tail -2 /tmp/foundry-push-check.txt | tr "\n" " "; echo; echo "PUSH-CHECK rc=$rc"' 2>&1 || true)
+        case "$(printf '%s' "$out" | grep -o 'PUSH-CHECK [a-z=0-9]*' | tail -1)" in
+            "PUSH-CHECK rc=0") ok "push: a dry-run push from the slot's checkout works" ;;
+            "PUSH-CHECK none") ok "push: no checkout yet (the first gate's checkout makes it)" ;;
+            "PUSH-CHECK busy") ok "push: not checked now (a gate holds the slot's Studio)" ;;
+            *) fail "push: a dry-run push from the slot's checkout failed ($(printf '%s' "$out" | grep -v 'PUSH-CHECK' | tail -1 | cut -c1-200))" ;;
+        esac
+    fi
     fi
     if [ -n "$ROBLOX_ARG" ]; then           # v0.181.324: the project owner's Roblox account
         uid=$(printf '%s' "$line" | sed -n 's/.*uid=\([0-9x]*\).*/\1/p')

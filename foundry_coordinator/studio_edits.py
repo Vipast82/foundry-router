@@ -28,6 +28,13 @@ on each script (the FoundrySyncHash attribute). Before each push, a script Found
 The record lives in the game repository's own git directory (shared by the main checkout and
 its tracks: `<git common dir>/foundry/studio-edits.json`), so the gate (a separate process,
 studio_gate.py) and the coordinator read and write the same file under a small lock file.
+
+v0.181.329 (plan 11 R1): a Studio slot pushes too. Each Studio has its own place, so items and
+discards carry the Studio they belong to (`studio`: the slot's id; none for the workstation's
+own Studio, FOUNDRY_STUDIO_ID unset). A push supersedes, consumes and dedups only its own
+Studio's entries. A slot's gate runs in the slot's own checkout: slots.py copies this record in
+before the gate and hands back what the slot's push changed (hand_back): new items, with their
+branches fetched and checked here, discards it used, and items it superseded.
 """
 
 from __future__ import annotations
@@ -35,6 +42,7 @@ from __future__ import annotations
 import contextlib
 import fnmatch
 import json
+import math
 import os
 import re
 import subprocess
@@ -164,10 +172,35 @@ def open_items(d: dict) -> list:
     return [i for i in d.get("items") or [] if i.get("state") in LIVE]
 
 
-def discards(d: dict) -> set:
-    """{(names tuple, studio hash)} the push may overwrite once."""
+def studio_id() -> str:
+    """The Studio this process pushes to: the slot's id (slots.py sets FOUNDRY_STUDIO_ID for
+    a slot's gate), '' for the workstation's own Studio."""
+    return re.sub(r"[^A-Za-z0-9_.-]", "", os.environ.get("FOUNDRY_STUDIO_ID", ""))[:64]
+
+
+def studio_of(x: dict) -> str:
+    return str((x or {}).get("studio") or "")
+
+
+def discards(d: dict, sid: Optional[str] = None) -> set:
+    """{(names tuple, studio hash)} the push to Studio `sid` (default: this process's) may
+    overwrite once."""
+    sid = studio_id() if sid is None else sid
     return {(tuple(x.get("names") or []), str(x.get("hash") or ""))
-            for x in d.get("discard") or []}
+            for x in d.get("discard") or [] if studio_of(x) == sid}
+
+
+def held(d: dict, sid: Optional[str] = None) -> set:
+    """{(path, hash)} open or queued items of Studio `sid` already hold."""
+    sid = studio_id() if sid is None else sid
+    return {(s["path"], s["hash"]) for i in open_items(d) if studio_of(i) == sid
+            for s in i.get("scripts") or []}
+
+
+def _tag_studio(row: dict, sid: str) -> dict:
+    if sid:
+        row["studio"] = sid
+    return row
 
 
 # --------------------------------------------------------------------- the gate's side
@@ -200,8 +233,9 @@ def reconcile(repo: str, current: dict) -> None:
         d = load(repo)
     except FileNotFoundError:
         return
+    sid = studio_id()            # another Studio's items are judged by that Studio's push
     stale = {i["id"] for i in d.get("items") or [] if i.get("state") == "open"
-             and i.get("kind") != "import" and any(
+             and i.get("kind") != "import" and studio_of(i) == sid and any(
         s["path"] in current and current[s["path"]] != s["hash"] for s in i.get("scripts") or [])}
     if not stale:
         return
@@ -262,10 +296,11 @@ def export(repo: str, edits: list, head: str) -> list:
     the same edit twice)."""
     p = record_path(repo)
     made: list = []
+    sid = studio_id()
     with _locked(p):
         d = _read(p)
-        held = {(s["path"], s["hash"]) for i in open_items(d) for s in i.get("scripts") or []}
-        new = [e for e in edits if (e["path"], e["hash"]) not in held]
+        have = held(d, sid)
+        new = [e for e in edits if (e["path"], e["hash"]) not in have]
         groups: dict = {}
         for e in new:
             groups.setdefault(base_of(repo, e.get("tag") or "", head), []).append(e)
@@ -274,11 +309,12 @@ def export(repo: str, edits: list, head: str) -> list:
                 chunk = rows[k:k + MAX_PER_ITEM]
                 iid = uuid.uuid4().hex[:8]
                 branch = _branch(repo, base, chunk, head, iid)
-                made.append({"id": iid, "branch": branch, "base": base, "head": head,
-                             "based": bool(base), "state": "open", "created": time.time(),
-                             "scripts": [{"path": e["path"], "names": list(e["names"]),
-                                          "hash": e["hash"], "gone": bool(e.get("gone"))}
-                                         for e in chunk]})
+                made.append(_tag_studio(
+                    {"id": iid, "branch": branch, "base": base, "head": head,
+                     "based": bool(base), "state": "open", "created": time.time(),
+                     "scripts": [{"path": e["path"], "names": list(e["names"]),
+                                  "hash": e["hash"], "gone": bool(e.get("gone"))}
+                                 for e in chunk]}, sid))
         if made:
             d["items"] += made
             closed = [i for i in d["items"] if i.get("state") not in LIVE]
@@ -497,6 +533,7 @@ def status(projects: dict) -> dict:
                                    "taken": int(i.get("taken") or 0),
                                    "based": i.get("based", True) is not False,
                                    "created": i.get("created"),
+                                   "studio": studio_of(i)[:64],
                                    "scripts": [s["path"] for s in i.get("scripts") or []]
                                    [:MAX_PER_ITEM],
                                    "detail": str(i.get("detail") or "")[:300]}
@@ -506,6 +543,252 @@ def status(projects: dict) -> dict:
 
 class EditsError(Exception):
     pass
+
+
+# --------------------------------------------------------- a Studio slot's push (R1, v0.181.329)
+
+_ITEM_ID = re.compile(r"[0-9a-f]{8}")
+_EDIT_BRANCH = re.compile(r"studio-edits/[0-9]{4}-[0-9]{2}-[0-9]{2}-([0-9a-f]{8})")
+MAX_OPEN_PER_STUDIO = 20          # a slot adds no more open items than this (it is another box)
+_HASH = re.compile(r"[0-9a-f]{8}")
+_FULL_SHA = re.compile(r"[0-9a-f]{40}")
+
+
+def _safe_path(p) -> bool:
+    return (isinstance(p, str) and 0 < len(p) <= 300 and not p.startswith(("/", "\\"))
+            and ":" not in p and "\\" not in p and ".." not in p.split("/")
+            and not any(ord(ch) < 32 for ch in p))
+
+
+def clean_item(i, sid: str) -> Optional[dict]:
+    """A new open item a slot's push reported, rebuilt from checked fields only (None when
+    anything is off). The slot is another machine: nothing it sends is taken as it is."""
+    if not isinstance(i, dict) or studio_of(i) != sid or i.get("state") != "open":
+        return None
+    iid, branch = str(i.get("id") or ""), str(i.get("branch") or "")
+    m = _EDIT_BRANCH.fullmatch(branch)
+    if not _ITEM_ID.fullmatch(iid) or not m or m.group(1) != iid or i.get("kind"):
+        return None
+    base, head = str(i.get("base") or ""), str(i.get("head") or "")
+    if (base and not _FULL_SHA.fullmatch(base)) or not _FULL_SHA.fullmatch(head):
+        return None
+    rows = i.get("scripts")
+    if not isinstance(rows, list) or not 0 < len(rows) <= MAX_PER_ITEM:
+        return None
+    scripts = []
+    for s in rows:
+        if not isinstance(s, dict) or not _safe_path(s.get("path")) \
+                or not _HASH.fullmatch(str(s.get("hash") or "")):
+            return None
+        names = s.get("names")
+        if not isinstance(names, list) or not 0 < len(names) <= 32 or not all(
+                isinstance(n, str) and 0 < len(n) <= 100 for n in names):
+            return None
+        scripts.append({"path": s["path"], "names": list(names), "hash": s["hash"],
+                        "gone": s.get("gone") is True})
+    try:
+        created = float(i.get("created") or time.time())
+    except (TypeError, ValueError):
+        created = time.time()
+    if not math.isfinite(created) or not 1.5e9 < created < 4e9:
+        created = time.time()
+    return {"id": iid, "branch": branch, "base": base, "head": head, "based": bool(base),
+            "state": "open", "created": created, "studio": sid, "scripts": scripts}
+
+
+def check_branch(repo: str, it: dict, head: str, ref: str = "", mapped=None) -> str:
+    """'' when the fetched commit (`ref`, default the item's branch) is what the item says: one
+    commit on the item's base (or, with none, its head), that base on `head` (the commit the
+    slot pushed), a diff that only changes or adds the item's scripts as plain files, and every
+    script one the push maps there: mapped(rev) -> {path: names tuple} of the Luau files the
+    push writes for rev (the slot names the scripts, so the coordinator checks them against its
+    own map: a slot can never land a hook, a workflow or the project map). Otherwise why not."""
+    ref = ref or f"refs/heads/{it['branch']}"
+    r = _git(repo, "rev-list", "--parents", "-n", "1", ref)
+    parts = r.stdout.decode().split() if r.returncode == 0 else []
+    parent = it["base"] or it["head"]
+    if len(parts) != 2 or parts[1] != parent:
+        return "its commit does not sit on the commit the item names"
+    if it["head"] != head:
+        return "it was made by a push of another commit"
+    if it["base"] and _git(repo, "merge-base", "--is-ancestor", it["base"],
+                           it["head"]).returncode != 0:
+        return "its base is not on the pushed commit"
+    d = _git(repo, "diff", "--raw", "--no-renames", "--no-abbrev", "-z", parent, parts[0])
+    if d.returncode != 0:
+        return "its diff cannot be read"
+    try:
+        fields = d.stdout.decode("utf-8").split("\0")
+    except UnicodeDecodeError:
+        return "its diff names a path that is not UTF-8"
+    changed = set()
+    for k in range(0, len(fields) - 1, 2):
+        meta, path = fields[k], fields[k + 1]
+        bits = meta.lstrip(":").split()
+        if len(bits) < 5 or bits[1] not in ("100644", "100755") or bits[4] not in ("M", "A"):
+            return f"it changes {path} in a way a hand edit never does ({' '.join(bits[1:2] + bits[4:5])})"
+        changed.add(path)
+    if not changed:
+        return "its commit changes nothing"
+    if not changed <= {s["path"] for s in it["scripts"]}:
+        return "it changes files the item does not name"
+    if mapped is None:
+        return "the push's map cannot be read here"
+    try:
+        at_head = mapped(it["head"])
+        at_base = mapped(it["base"]) if it["base"] else at_head
+    except Exception as e:                                       # noqa: BLE001
+        return f"the push's map cannot be read ({type(e).__name__})"
+    for s in it["scripts"]:
+        want = (at_base if s["gone"] else at_head).get(s["path"])
+        if want is None or tuple(want) != tuple(s["names"]):
+            return f"{s['path']} is not a script the push maps there"
+    return ""
+
+
+def hand_back(repo: str, sid: str, sent: dict, got: dict, head: str, fetch,
+              mapped=None) -> dict:
+    """Take what Studio `sid`'s push (a slot's gate, run on a copy of the record: `sent`)
+    changed in its copy (`got`) into the record of `repo`: new open items (fetch(item) brings
+    its branch here as refs/heads/<branch> and returns True; the branch is checked, and a bad
+    one is deleted and left out), the discards it used, and the items it superseded. Answers
+    given here meanwhile are never undone. Returns {added, refused, used, superseded}."""
+    out = {"added": [], "refused": [], "used": 0, "superseded": 0}
+    if not sid or not isinstance(got, dict):
+        return out
+    r = _git(repo, "rev-parse", "--verify", "--quiet", f"{head}^{{commit}}")
+    head = r.stdout.decode().strip() if r.returncode == 0 else str(head or "")
+    if not isinstance(sent, dict):
+        sent = {}
+    sent_ids = {str(i.get("id")) for i in _rows(sent, "items")}
+
+    def keys(rec):
+        return {(tuple(x["names"]), str(x.get("hash") or "")) for x in _rows(rec, "discard")
+                if studio_of(x) == sid and isinstance(x.get("names"), list)
+                and all(isinstance(n, str) for n in x["names"])}
+    # worked out before any branch is made: nothing the slot sends can raise after that
+    used = keys(sent) - keys(got)
+    sent_open = {str(i.get("id")) for i in _rows(sent, "items")
+                 if studio_of(i) == sid and i.get("state") == "open"}
+    sup = {str(i.get("id")) for i in _rows(got, "items")
+           if studio_of(i) == sid and i.get("state") == "superseded"} & sent_open
+    room = MAX_OPEN_PER_STUDIO - sum(1 for i in open_items(sent) if studio_of(i) == sid)
+    seen = set()
+    new = []
+    for i in _rows(got, "items")[-MAX_ITEMS:]:
+        if str(i.get("id")) in sent_ids or i.get("state") != "open":
+            continue
+        it = clean_item(i, sid)
+        if it is None:
+            out["refused"].append((str(i.get("id"))[:20], "not an item this slot's push makes"
+                                   + (" (the slot's Foundry is older than v0.181.329: "
+                                      "update the slot's Foundry)"
+                                      if studio_of(i) != sid else "")))
+            continue
+        if it["id"] not in seen:
+            seen.add(it["id"])
+            new.append(it)
+    kept: set = set()
+    try:
+        _take(repo, sid, head, new, room, fetch, mapped, out)
+        if not (out["added"] or used or sup):
+            return out
+        _record(repo, sid, out, used, sup, kept)
+    finally:
+        for it in out["added"]:                 # a branch no item holds is never left behind
+            if it["id"] not in kept:
+                _git(repo, "update-ref", "-d", f"refs/heads/{it['branch']}", it["_sha"])
+    out["added"] = [{k: v for k, v in it.items() if k != "_sha"} for it in out["added"]
+                    if it["id"] in kept]
+    return out
+
+
+def _rows(rec, key: str) -> list:
+    v = rec.get(key) if isinstance(rec, dict) else None
+    return [x for x in v if isinstance(x, dict)] if isinstance(v, list) else []
+
+
+def _take(repo, sid, head, new, room, fetch, mapped, out) -> None:
+    """Fetch and check each new item's branch; a good one becomes refs/heads/<branch> and is
+    added to out["added"] (with its sha), a bad one is refused. The quarantine ref goes."""
+    for it in new:
+        if len(out["added"]) >= room:
+            out["refused"].append((it["id"], f"{sid} already has {MAX_OPEN_PER_STUDIO} open "
+                                   "items: answer them first"))
+            continue
+        ref = f"refs/heads/{it['branch']}"
+        incoming = f"refs/foundry/incoming/{it['id']}"
+        if _git(repo, "rev-parse", "--verify", "--quiet", ref).returncode == 0:
+            out["refused"].append((it["id"], "a branch of that name is already here"))
+            continue
+        sha, why = "", ""
+        try:
+            try:
+                ok = bool(fetch(it, incoming))
+            except Exception as e:                               # noqa: BLE001
+                ok, why = False, f"its branch could not be fetched ({type(e).__name__})"
+            else:
+                why = "" if ok else "its branch could not be fetched"
+            if ok:
+                v = _git(repo, "rev-parse", "--verify", "--quiet", incoming)
+                sha = v.stdout.decode().strip() if v.returncode == 0 else ""
+                why = check_branch(repo, it, head, ref=incoming, mapped=mapped) if sha \
+                    else "its branch could not be fetched"
+            if not why and _git(repo, "update-ref", ref, sha, "").returncode != 0:
+                why = "a branch of that name is already here"      # create only, never move
+        except (subprocess.SubprocessError, OSError) as e:
+            why = f"its branch could not be checked ({type(e).__name__})"
+        finally:
+            try:
+                _git(repo, "update-ref", "-d", incoming)
+            except (subprocess.SubprocessError, OSError):
+                pass
+        if why:
+            out["refused"].append((it["id"], why))
+            continue
+        it["_sha"] = sha
+        out["added"].append(it)
+
+
+def _record(repo, sid, out, used, sup, kept) -> None:
+    """Write the added items, the superseded ones and the used discards into the record;
+    `kept` gets the ids of the items written (empty again when the write fails)."""
+    def fn(rec):
+        have = {i.get("id") for i in rec["items"]}
+        held_here = held(rec, sid)
+        for it in out["added"]:
+            if it["id"] not in have and not all(
+                    (s["path"], s["hash"]) in held_here for s in it["scripts"]):
+                rec["items"].append({k: v for k, v in it.items() if k != "_sha"})
+                kept.add(it["id"])
+        for i in rec["items"]:
+            if i.get("id") in sup and studio_of(i) == sid and i.get("state") == "open":
+                i.update(state="superseded", detail="Studio changed again since; a newer "
+                         "item holds what it holds now (or the edit was put back)")
+                out["superseded"] += 1
+        before = len(rec["discard"])
+        rec["discard"] = [x for x in rec["discard"] if not (
+            studio_of(x) == sid
+            and (tuple(x.get("names") or []), str(x.get("hash") or "")) in used)]
+        out["used"] = before - len(rec["discard"])
+    try:
+        update(repo, fn)
+    except BaseException:
+        kept.clear()
+        raise
+
+
+def for_slot(d: dict, sid: str) -> dict:
+    """The copy of the record a slot's push needs: its own Studio's items and discards (no
+    one's names, no queue ids, no details) and the landed import. Nothing of other Studios."""
+    keep = ("id", "branch", "base", "head", "based", "state", "created", "studio", "scripts")
+    return {"items": [{k: i[k] for k in keep if k in i} for i in d.get("items") or []
+                      if isinstance(i, dict) and studio_of(i) == sid and not i.get("kind")],
+            "discard": [{"names": x.get("names"), "hash": x.get("hash"), "studio": sid}
+                        for x in d.get("discard") or []
+                        if isinstance(x, dict) and studio_of(x) == sid],
+            **({"import": {k: d["import"].get(k) for k in ("id", "landed")}}
+               if isinstance(d.get("import"), dict) else {})}
 
 
 def answer(c, P, item_id: str, choice: str, confirm=None, actor: str = "operator") -> str:
@@ -541,8 +824,8 @@ def answer(c, P, item_id: str, choice: str, confirm=None, actor: str = "operator
                 if i.get("id") == item_id and i.get("state") == "open":
                     i.update(state="discarded", answered=time.time(), actor=str(actor)[:80])
                     if not imp:          # an import's scripts are untagged: nothing to write
-                        rec["discard"] += [{"names": s["names"], "hash": s["hash"],
-                                            "item": item_id}
+                        rec["discard"] += [_tag_studio({"names": s["names"], "hash": s["hash"],
+                                                        "item": item_id}, studio_of(i))
                                            for s in i.get("scripts") or []]
         update(repo, disc)
         if imp:
@@ -629,6 +912,7 @@ def settle(c, P) -> None:
                 if st == "done" and i.get("kind") != "import":
                     # landed: HEAD now holds the edit (accept) or a merge of it, so the push may
                     # write HEAD over exactly these Studio sources
-                    rec["discard"] += [{"names": s["names"], "hash": s["hash"], "item": i["id"]}
+                    rec["discard"] += [_tag_studio({"names": s["names"], "hash": s["hash"],
+                                                    "item": i["id"]}, studio_of(i))
                                        for s in i.get("scripts") or []]
     update(repo, apply)

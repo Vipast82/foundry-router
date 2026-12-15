@@ -27,6 +27,7 @@ Agents never type code into Studio in any mode. Code is written in `src/` files 
 - Foundry tags each script it pushes (`FoundrySync`), so it knows which scripts it owns.
 - What is pushed: Luau scripts (`.lua`, `.luau`) at the places the project map names. Models (`.rbxm`, `.rbxmx`) and data files (`.json`, `.csv`, `.toml`) are not pushed. Keep models in the place: scripts live in git, models live in the place. A sprint that changes models says so in its plan.
 - The first time, run a dry run and the doctor before a real gate: the dry run lists what would change and writes nothing.
+- Studio slots (Foundry's Studio machines) push the same way: their Rojo stays stopped while the game uses `mcp_push`, and the slot's doctor checks a dry-run push. HTTP Requests must be on in the slot's place too.
 
 ## manual
 
@@ -49,6 +50,7 @@ People sometimes change a script directly in Studio. **Foundry never silently ov
 - A script the main branch deleted but you edited in Studio is kept, not deleted, and asked about the same way.
 - Until the owner answers, sprints that touch those scripts wait. Other sprints go on. A gate whose sprint changes one of them stops instead of testing over the hand edit.
 - A script pushed before this check existed has no record yet. Its first push after the update overwrites it as before; from then on it is checked.
+- A Studio slot's place is its own: a hand edit made in a slot's Studio (on its desktop) is asked about the same way, and the Inbox names the slot ("in slot-1's Studio"). Answering it changes only that slot's Studio.
 - In `rojo` mode, Rojo itself replaces Studio edits (see above), so the safe habit there is to edit files only.
 
 ## A game that lives in Studio first

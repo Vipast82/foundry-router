@@ -156,7 +156,12 @@ capture size and fails a mismatch.
 
 `[roblox] studio_sync` (project settings page, "Roblox game" section; AnimalUprising's old
 `[animaluprising] studio_sync` is read as the same key; default `rojo`) says how the code committed at HEAD gets into the workstation's Studio.
-Studio slots (containerised Studio) always keep their own Rojo, whatever it says.
+Studio slots (containerised Studio, Linux) follow it since v0.181.329 (plan 11 R1): with
+`mcp_push` the slot's Rojo stays stopped and the gate in the slot pushes HEAD into the slot's
+Studio (`slot-checkout --sync mcp_push`; an older slot image keeps serving Rojo and the gate uses
+it). `rojo` and `manual` keep the slot's own Rojo, as before, and so do Windows slots and a lane
+whose worktree is on the slot. Hand edits in a slot's Studio are items of that slot (the record
+is copied into the slot before its gate and what the slot's push found comes back after it).
 
 | Mode | How HEAD gets into Studio | What proves it |
 |---|---|---|
