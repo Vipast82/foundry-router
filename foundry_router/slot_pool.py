@@ -20,8 +20,25 @@ not hold (never configured, or already removed) moves at once.
 after typing the confirm text `<slot> <A> <B>`. A's coordinator learns of it at its next config
 pull; a sprint that still thinks it holds the slot fails as tooling, never as a pass.
 
-Moving to another user's project (sign-out, the doctor's account check, the sign-in Inbox item)
-comes with users (phase 4).
+**Another user's project (v0.181.324, plan 8.2, D23).** The router keeps, on the slot's machine
+row, whose Roblox account the slot is signed in to (`roblox_owner`; every admin counts as one
+account), the sign-in it still needs (`signin_id`) and the last one an admin's coordinator
+confirmed (`signin_ok`). A move to a project of another user (for a row from before this
+release: not its own owner or its project's owner), or any move while a sign-in is still
+pending, makes a new sign-in: the row names the new owner, the slot_assigned order carries it
+(the coordinator blocks the slot at once, whatever its settings say yet) and so do the slot's
+settings in the new project (signin_id, signin_owner, roblox_user: a lost order is started from
+them). The slot's key then belongs to the new owner, so it never reads the shared secret group.
+Only Assign to moves a slot to another user: an owner change on Access → Users → Owners, a
+user's role change, or adding the slot again for another project is refused instead.
+Such a move needs users on, an admin's coordinator of the new project online with every fresh
+one declaring `slot_signin`, a Linux
+container slot (Windows and local slots are signed out by hand: remove and add them again) and
+no lanes on the slot (its lanes folder holds every project's lane store). Only admins'
+coordinators confirm a sign-in or show its desktop; the Inbox shows the owner each slot whose
+sign-in is pending, with the desktop once the sign-out is confirmed, and Check again. Use
+anyway is refused while a sign-in is pending. A move inside one user, with no sign-in pending,
+is as before.
 """
 from __future__ import annotations
 
@@ -46,7 +63,10 @@ STATES = ("releasing", "moved", "refused", "failed", "cancelled")
 # the game's own fields in a slot's settings: dropped on a move and derived again for the new
 # project (machines.derived_slot and the new project's [roblox] ids)
 GAME_FIELDS = ("repo", "au_push_url", "game_push_url", "place_id", "universe_id",
-               "rojo_never_place_ids", "secrets")
+               "rojo_never_place_ids", "secrets",
+               # v0.181.324: the slot's sign-in, written again for the new project when needed
+               "signin_id", "signin_owner", "roblox_user")
+SIGNIN_FEATURE = "slot_signin"    # coordinators that sign a slot out from its settings
 
 
 class SlotPoolError(Exception):
@@ -188,8 +208,50 @@ def _move_now(svc, m: dict, to_project: str, actor: str, mid: int, force: bool,
     coordinator applied slot_release (a failure gives the slot back to it)."""
     from .secrets_api import slot_settings
     a, slot = str(m.get("project") or ""), str(m["slot"])
+    try:
+        from . import owners as O
+        m = sync(svc, m)
+        to_owner = O.project_owner(svc, to_project)
+        need = needs_signin(svc, m, to_owner)
+        why = signin_refusal(svc, m, to_project, to_owner) if need else ""
+    except Exception as e:                                       # noqa: BLE001
+        # the owners could not be read: never move a slot that might keep another user's
+        # Roblox sign-in
+        _set(svc.machines.db, mid, "failed", f"the owners could not be read: {e}")
+        if released:
+            _give_back(svc, a, slot, to_project, actor)
+        raise SlotPoolError(f"the owners could not be read ({e}): try again in a moment",
+                            "unavailable", 503)
+    if why:
+        _set(svc.machines.db, mid, "failed", why)
+        if released:
+            _give_back(svc, a, slot, to_project, actor)
+        raise SlotPoolError(why, "signin", 409)
     old = slot_settings(svc, a, slot) if a else {}
     new = settings_for(svc, m, old, to_project)
+    acct: dict = {}
+    prev = (str(m.get("roblox_owner") or ""), str(m.get("signin_id") or ""),
+            str(m.get("signin_ok") or ""))
+
+    def undo_signin():
+        # the move failed: the row says again whose session the slot holds (v0.181.324)
+        if need:
+            try:
+                svc.machines.db.execute("UPDATE machines SET roblox_owner=?, signin_id=?, "
+                                        "signin_ok=? WHERE name=?", (*prev, m["name"]))
+            except Exception:                                    # noqa: BLE001
+                log.exception("slot %s: sign-in not put back", slot)
+    if need:
+        # the row first: a later failure leaves the sign-in pending, never skipped
+        try:
+            acct = _new_signin(svc, m, to_owner)
+        except Exception as e:                                   # noqa: BLE001
+            _set(svc.machines.db, mid, "failed", f"the sign-in could not be recorded: {e}")
+            if released:
+                _give_back(svc, a, slot, to_project, actor)
+            raise SlotPoolError(f"the sign-in could not be recorded ({e}): try again in a "
+                                "moment", "unavailable", 503)
+        new.update(acct)
     how = "forced" if force else "released"
     note = f"Access → Machines: slot {slot} moved {a or '(none)'} → {to_project} ({how})"
     try:
@@ -205,6 +267,7 @@ def _move_now(svc, m: dict, to_project: str, actor: str, mid: int, force: bool,
             except Exception:                                    # noqa: BLE001
                 log.exception("slot %s: could not put the settings back on %s", slot, a)
         _set(svc.machines.db, mid, "failed", f"{to_project}'s settings refused the slot: {e}")
+        undo_signin()
         if released:
             _give_back(svc, a, slot, to_project, actor)
         raise SlotPoolError(f"{to_project}'s settings refused the slot: {e}", "invalid", 422)
@@ -221,23 +284,306 @@ def _move_now(svc, m: dict, to_project: str, actor: str, mid: int, force: bool,
     except Exception as e:                                       # noqa: BLE001
         log.exception("slot %s: keys not narrowed", slot)
         notes.append(f"its keys were NOT narrowed to {to_project} (Access → Clients & Keys): {e}")
+        if need:                      # another user's slot never keeps the old project's key
+            try:
+                _close_keys(svc, m)
+                notes.append("its key was turned off instead (rotate it on Clients & Keys)")
+            except Exception:                                    # noqa: BLE001
+                log.exception("slot %s: key not turned off", slot)
+    if need:
+        notes += _give_to_owner(svc, m, to_owner, actor)
     try:
-        svc.machines.event(m["name"], "slot_moved", "", f"{a or '-'} -> {to_project} ({how})")
+        svc.machines.event(m["name"], "slot_moved", "", f"{a or '-'} -> {to_project} ({how})"
+                           + (f"; signs in again for {to_owner}" if need else ""))
     except Exception:                                            # noqa: BLE001
         log.exception("slot %s: move event not written", slot)
     try:
-        # reseed: B's coordinator gets the slot ready for its game (v0.181.308)
+        # reseed: B's coordinator gets the slot ready for its game (v0.181.308); a move to
+        # another user's project signs the slot out first (v0.181.324)
         svc.control.slot_action(actor, "slot_assigned", to_project,
-                                {"slot": slot, "from": a, "reseed": True},
-                                f"slot {slot} is now {to_project}'s (from {a or 'no project'})")
+                                {"slot": slot, "from": a, "reseed": True,
+                                 **(_order_fields(acct) if need else {})},
+                                f"slot {slot} is now {to_project}'s (from {a or 'no project'})"
+                                + ("; sign-out and Roblox sign-in" if need else ""))
     except Exception:                                            # noqa: BLE001
         log.exception("slot %s: slot_assigned for %s not queued", slot, to_project)
     detail = "; ".join([f"moved to {to_project}"]
+                       + ([f"signs out, then {to_owner} signs in to Roblox on the slot "
+                           f"desktop"] if need else [])
                        + ([f"keys narrowed: {', '.join(keys)}"] if keys else [])
                        + (["forced (the old coordinator was offline)"] if force else [])
                        + notes)
     _set(svc.machines.db, mid, "moved", detail)
     return {"state": "moved", "detail": detail, "settings": new, "keys": keys}
+
+
+def _owner_rid(svc, owner: str) -> int:
+    """The Roblox user id of a user (0: none, or no such enabled user). A failed read raises."""
+    if not owner:
+        return 0
+    from . import users as U
+    U.store_svc(svc)
+    r = svc.db.query_one("SELECT roblox_user_id, enabled FROM users WHERE name=?", (owner,))
+    try:
+        return int(r["roblox_user_id"] or 0) if r and r["enabled"] else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def pending(m: dict) -> bool:
+    """A sign-in the slot still needs (not confirmed by an admin's coordinator yet)."""
+    return bool(m.get("signin_id")) and str(m.get("signin_ok") or "") != str(m["signin_id"])
+
+
+ADMINS = "@admins"                # every admin's Roblox account counts as one (admins are trusted)
+GONE = "(gone)"                   # a recorded Roblox owner whose user was made again: no one
+
+
+def account(svc, name: str) -> str:
+    """Whose Roblox account a user name stands for: ADMINS for an enabled admin (and for "",
+    the first admin while there are no users), else the name itself."""
+    from . import owners as O
+    if not name:
+        return ADMINS
+    row = O._user_row(svc, name)
+    return ADMINS if row and row["role"] == "admin" and row["enabled"] else name
+
+
+def holders(svc, m: dict) -> set:
+    """Whose Roblox account may be signed in on the slot now (as account() names them): its
+    recorded Roblox owner, else (a row from before v0.181.324) its own owner and its
+    project's owner."""
+    from . import owners as O
+    if m.get("roblox_owner"):
+        return {account(svc, str(m["roblox_owner"]))}
+    out = {account(svc, O.machine_owner(svc, m))}
+    if m.get("project"):
+        out.add(account(svc, O.project_owner(svc, str(m["project"]))))
+    return out
+
+
+def sync(svc, m: dict) -> dict:
+    """A pending sign-in that an admin's coordinator reports done (the slot signed out and the
+    doctor passed with the account) is confirmed on the row; a confirmed one that coordinator
+    reports not done any more (its record was lost: it signs the slot out again) is pending
+    again (a reseed that keeps the sign-in does not). Returns the row as it is now."""
+    sid = str(m.get("signin_id") or "")
+    if not sid or not m.get("project"):
+        return m
+    r = readiness(svc, str(m["project"]), str(m.get("slot") or ""), admin_only=True)
+    if not r or r.get("signin_id") != sid:
+        return m
+    done = r.get("state") == "ready" and r.get("signed_out") == sid
+    if pending(m) and done:
+        svc.machines.db.execute("UPDATE machines SET signin_ok=? WHERE name=? AND signin_id=?",
+                                (sid, m["name"], sid))
+        try:
+            svc.machines.event(m["name"], "slot_signed_in", "",
+                               f"{m.get('roblox_owner') or '?'} on {m['project']}")
+        except Exception:                                        # noqa: BLE001
+            pass
+    elif not pending(m) and r.get("signed_out") != sid:
+        # the coordinator lost its record (a fresh store, a slot given back): it signs the
+        # slot out again, so the owner signs in again
+        svc.machines.db.execute("UPDATE machines SET signin_ok='' WHERE name=? AND signin_id=?",
+                                (m["name"], sid))
+    else:
+        return m
+    return svc.machines.get(m["name"]) or m
+
+
+def needs_signin(svc, m: dict, owner: str) -> bool:
+    return pending(m) or holders(svc, m) != {account(svc, owner)}
+
+
+def _signin_coordinators(svc, project: str) -> str:
+    """Why `project`'s coordinators cannot sign a slot out ("" = they can): an admin's
+    coordinator must be online and every fresh one must declare slot_signin."""
+    fresh = [x for x in svc.control.sources([project])
+             if x.get("kind") == "coordinator" and x.get("fresh")
+             and not (x.get("detail") or {}).get("user_key")]
+    if not fresh:
+        return (f"{project}'s coordinator must be online to sign the slot out (start it, then "
+                "Assign to again)")
+    old = [str(x.get("source_id") or "?") for x in fresh
+           if SIGNIN_FEATURE not in ((x.get("detail") or {}).get("features") or [])]
+    if old:
+        return (f"{project}'s coordinator ({', '.join(old)}) is older than v0.181.324 and "
+                "cannot sign a slot out: upgrade it first")
+    return ""
+
+
+def signin_refusal(svc, m: dict, to_project: str, owner: str) -> str:
+    """Why the slot cannot change users now ("" = it can)."""
+    from . import lane_keys
+    from . import owners as O
+    from .secrets_api import slot_settings
+    a, slot = str(m.get("project") or ""), str(m["slot"])
+    old = slot_settings(svc, a, slot) if a else {}
+    if (old.get("os") or m.get("os")) == "windows" or (a and not old) or \
+            (old and not (str(old.get("host") or "").strip() and old.get("container"))):
+        return (f"{slot} changes users, and only a Linux slot host is signed out by Foundry: "
+                "sign Studio out of Roblox on the slot by hand, remove the slot on Access → "
+                "Machines, then add it again for the new owner's project")
+    try:
+        lanes = set(lane_keys.key_names(slot))
+        lane_key = any(c.name in lanes for c in svc.config_store.config.clients or [])
+    except Exception:                                            # noqa: BLE001
+        lane_key = True               # cannot tell: counted as lanes
+    if old.get("lanes") is True or lane_key:
+        return (f"{slot} changes users and has lanes: its lanes folder holds every project's "
+                "lane store. Turn its lanes off (and remove its lane keys) first")
+    if O.nonadmin_user(svc, owner) and not O.users_on(svc):
+        return (f"{slot} would serve {owner}'s project: turn users on first (its key becomes "
+                f"{owner}'s, and a user's key works only while users are on)")
+    return _signin_coordinators(svc, to_project)
+
+
+def _new_signin(svc, m: dict, owner: str) -> dict:
+    """Record a new sign-in for `owner` on the row; its fields (settings and order)."""
+    import secrets as _sec
+    sid = _sec.token_hex(8)
+    rid = _owner_rid(svc, owner)
+    svc.machines.db.execute("UPDATE machines SET roblox_owner=?, signin_id=?, signin_ok='' "
+                            "WHERE name=?", (owner, sid, m["name"]))
+    return {"signin_id": sid, "signin_owner": owner, "roblox_user": rid}
+
+
+def _order_fields(sign: dict) -> dict:
+    return {"signin_id": sign["signin_id"], "owner": sign["signin_owner"],
+            "roblox_user": sign["roblox_user"]}
+
+
+def _give_to_owner(svc, m: dict, owner: str, actor: str) -> list:
+    """A slot that changed users: its own owner is cleared (it follows its new project), and
+    its key belongs to the new owner when that is a user who is not an admin (the key then
+    never reads the shared secret group), else to nobody (a key taken from a user gets a new
+    value, as Access → Users → Owners does). Returns notes on what failed or needs doing."""
+    from . import owners as O
+    notes = []
+    try:
+        if str(m.get("owner") or ""):
+            O._SLOT_MOVE.on = True
+            try:
+                O.set_owner(svc, "machine", m["name"], "", actor)
+            finally:
+                O._SLOT_MOVE.on = False
+    except Exception as e:                                       # noqa: BLE001
+        notes.append(f"its own owner is still {m.get('owner')}: {e}")
+    key = next((c for c in svc.config_store.config.clients or [] if c.name == m["name"]), None)
+    if key is not None:
+        want = owner if O.nonadmin_user(svc, owner) else ""
+        had = str(getattr(key, "owner", "") or "")
+        if had != want:
+            try:
+                O._SLOT_MOVE.on = True
+                try:
+                    O.set_owner(svc, "client", m["name"], want, actor)
+                finally:
+                    O._SLOT_MOVE.on = False
+                if had and O.nonadmin_user(svc, had):
+                    notes.append(f"its key had been {had}'s and got a new value: make a new code "
+                                 "for the slot (Access → Machines) so it can read secrets again")
+            except Exception as e:                               # noqa: BLE001
+                notes.append(f"its key's owner is still {had or 'nobody'}: {e}")
+                try:
+                    _close_keys(svc, m)
+                    notes.append("its key was turned off instead")
+                except Exception:                                # noqa: BLE001
+                    log.exception("slot %s: key not turned off", m["name"])
+    return notes
+
+
+def _close_keys(svc, m: dict) -> None:
+    """The slot's own key turned off (a move to another user whose key could not follow)."""
+    name = m["name"]
+
+    def mutate(raw):
+        for c in raw.get("clients") or []:
+            if c.get("name") == name:
+                c["enabled"] = False
+    svc.config_store.save(mutate)
+
+
+def owner_change_refusal(svc, kind: str, name: str, owner: str) -> str:
+    """Why an owner change would put a slot under another user's Roblox account ("" = it
+    would not). Slots change users only through Assign to, which signs them out."""
+    from . import owners as O
+    new = owner or O.first_admin(svc)
+    for m in svc.machines.list():
+        if m.get("kind") != "slot" or not m.get("slot") or not m.get("project"):
+            continue
+        if kind == "project" and m["project"] == name:
+            want = new
+        elif kind == "machine" and m["name"] == name:
+            want = new if owner else O.project_owner(svc, str(m["project"]))
+            if account(svc, want) == account(svc, O.project_owner(svc, str(m["project"]))):
+                continue              # the slot's own owner follows its project anyway
+        else:
+            continue
+        if pending(m) or holders(svc, m) != {account(svc, want)}:
+            return (f"slot {m['slot']} of {m['project']} is signed in to another user's Roblox "
+                    f"account: Assign it to a project of that user first (Access → Machines), "
+                    f"or move it to the new owner's project with Assign to, which signs it out")
+    return ""
+
+
+def key_owner_for(svc, m: dict) -> str:
+    """Who a slot's key belongs to: its project's owner when that is a user who is not an
+    admin (so the key never reads the shared secret group), else nobody. Raises when the
+    owners cannot be read; refuses a user's project while users are off."""
+    from . import owners as O
+    if not m.get("project"):
+        return ""
+    own = O.project_owner(svc, str(m["project"]))
+    if not O.nonadmin_user(svc, own):
+        return ""
+    if not O.users_on(svc):
+        raise SlotPoolError(f"{m['name']} serves {own}'s project: turn users on first (its key "
+                            f"becomes {own}'s)", "users_off", 409)
+    return own
+
+
+def role_change_refusal(svc, name: str, role: str, enabled: bool) -> str:
+    """Why a user's role or enabled change would change whose Roblox account a slot is held
+    to ("" = it would not)."""
+    from . import owners as O
+    now = account(svc, name)
+    after = ADMINS if role == "admin" and enabled else name
+    if now == after:
+        return ""
+    for m in svc.machines.list():
+        if m.get("kind") != "slot" or not m.get("slot"):
+            continue
+        names = {str(m.get("roblox_owner") or ""), O.machine_owner(svc, m)}
+        if m.get("project"):
+            names.add(O.project_owner(svc, str(m["project"])))
+        if name in names:
+            return (f"slot {m['slot']} ({m.get('project') or 'no project'}) is held to "
+                    f"{name}'s Roblox account as it is now: Assign it to another project "
+                    "first (Access → Machines), then change the user")
+    return ""
+
+
+def keep_free_slot_holder(svc, name: str) -> None:
+    """Before a slot gets a new own owner: record whose session it holds now (a row from before
+    v0.181.324 holds one account, or "(gone)" when it named two), so the next Assign to
+    compares with that, not with the new owner."""
+    from . import owners as O
+    m = svc.machines.get(name)
+    if not m or m.get("kind") != "slot" or m.get("roblox_owner"):
+        return
+    h = holders(svc, m)
+    if len(h) == 1:                   # one account: recorded (a mixed old row records no one)
+        who = O.machine_owner(svc, m) if not m.get("project") else (
+            O.project_owner(svc, str(m["project"])))
+        rec = who or O.first_admin(svc) or ""
+        if account(svc, rec) not in h:
+            rec = GONE
+    else:
+        rec = GONE
+    svc.machines.db.execute("UPDATE machines SET roblox_owner=? WHERE name=?", (rec or GONE,
+                                                                               name))
 
 
 def _main_slot(svc, project: str) -> str:
@@ -308,6 +654,16 @@ def assign(svc, name: str, to_project: str, actor: str, force: bool = False,
         return {"state": "unchanged", "detail": f"{slot} is already {a}'s", "move": None}
     from .secrets_api import slot_settings
     held = bool(a and slot_settings(svc, a, slot))
+    try:                              # v0.181.324: a move to another user, checked up front
+        from . import owners as O
+        to_owner = O.project_owner(svc, to_project)
+        need = needs_signin(svc, sync(svc, m), to_owner)
+        why = signin_refusal(svc, m, to_project, to_owner) if need else ""
+    except Exception as e:                                       # noqa: BLE001
+        raise SlotPoolError(f"the owners could not be read ({e}): try again in a moment",
+                            "unavailable", 503) from None
+    if why:
+        raise SlotPoolError(why, "signin", 409)
     if force:
         want = confirm_text(slot, a or "-", to_project)
         if str(confirm or "").strip() != want:
@@ -348,7 +704,8 @@ def assign(svc, name: str, to_project: str, actor: str, force: bool = False,
                      (name, slot, a, to_project, "releasing", actor[:80], int(bool(force)),
                       now, now))
     if not held or force:
-        r = _move_now(svc, m, to_project, actor, mid, force=bool(force and held))
+        with _MOVE_LOCK:              # never beside a move finishing on a report
+            r = _move_now(svc, m, to_project, actor, mid, force=bool(force and held))
         return {**r, "move": _move_view(db, mid)}
     act = svc.control.slot_action(actor, "slot_release", a, {"slot": slot, "to": to_project},
                                   f"release slot {slot} for {to_project}")
@@ -392,10 +749,25 @@ _MOVE_LOCK = threading.Lock()
 STALE_APPLIED_S = 120          # an applied release whose move has not finished by then is redone
 
 
+def _user_source(svc, source_id: str) -> bool:
+    """The source heart-beats with a user's key (detail.user_key), or cannot be read."""
+    try:
+        for x in svc.control.sources([]):
+            if str(x.get("source_id") or "") == source_id:
+                return bool((x.get("detail") or {}).get("user_key"))
+    except Exception:                                            # noqa: BLE001
+        return True
+    return False
+
+
 def on_report(svc, a: dict, status: str, result: dict) -> None:
     """The control center's report hook: finish or refuse a move on its slot_release."""
     if a.get("kind") != "slot_release" or status in ("queued", "delivered"):
         return
+    if status == "applied" and _user_source(svc, str(a.get("claimed_by") or "")):
+        # v0.181.324: only an admin's coordinator releases a slot (a user's never gets the
+        # order; one that answered anyway is taken as a failure, the slot stays)
+        status = "failed"
     if RUN_INLINE:
         _finish(svc, a, status)
     else:
@@ -453,23 +825,37 @@ def install(svc) -> None:
     svc.control.add_report_hook(lambda a, status, result: on_report(svc, a, status, result))
 
 
-def readiness(svc, project: str, slot: str) -> Optional[dict]:
+READY_KEYS = ("state", "detail", "ts", "step", "doctor")
+SIGNIN_KEYS = ("account", "owner", "signin_id", "signed_out")     # v0.181.324, when present
+
+
+def readiness(svc, project: str, slot: str, admin_only: bool = False) -> Optional[dict]:
     """The project's coordinator's reseed of the slot, from its heartbeat ({state, detail, ts,
-    step, doctor}), or None (no reseed reported, or no fresh coordinator)."""
+    step, doctor}), or None (no reseed reported, or no fresh coordinator). v0.181.324: an
+    admin's coordinator wins over a user's (a user's coordinator may report its own projects);
+    `admin_only` reads admins' coordinators only (what confirms a sign-in or shows a desktop)."""
     if not project:
         return None
-    best = None
+    best: dict = {}
     try:
         for x in svc.control.sources([project]):
             if x.get("kind") != "coordinator" or not x.get("fresh"):
                 continue
+            user = bool((x.get("detail") or {}).get("user_key"))
+            if user and admin_only:
+                continue
             r = (((x.get("detail") or {}).get("slot_pool") or {}).get(project) or {}).get(slot)
-            if isinstance(r, dict) and r.get("state") and \
-                    (best is None or float(r.get("ts") or 0) > float(best.get("ts") or 0)):
-                best = r
+            if not (isinstance(r, dict) and r.get("state")):
+                continue
+            k = "user" if user else "admin"
+            if k not in best or float(r.get("ts") or 0) > float(best[k].get("ts") or 0):
+                best[k] = r
     except Exception:                                            # noqa: BLE001
         return None
-    return {k: best.get(k) for k in ("state", "detail", "ts", "step", "doctor")} if best else None
+    b = best.get("admin") or best.get("user")
+    if not b:
+        return None
+    return {**{k: b.get(k) for k in READY_KEYS}, **{k: b[k] for k in SIGNIN_KEYS if k in b}}
 
 
 def reseed_again(svc, name: str, actor: str, accept: bool = False) -> dict:
@@ -483,8 +869,25 @@ def reseed_again(svc, name: str, actor: str, accept: bool = False) -> dict:
     p = str(m["project"])
     if not svc.control.coordinator_online(p):
         raise SlotPoolError(f"{p}'s coordinator is offline", "offline", 409)
+    m = sync(svc, m)
+    if accept and pending(m):
+        raise SlotPoolError(f"{m['slot']} needs {m.get('roblox_owner') or 'its owner'}'s Roblox "
+                            "sign-in first: Use anyway cannot skip the account check",
+                            "signin", 409)
+    extra: dict = {}
+    if not accept and pending(m):
+        # the pending sign-in with the owner's Roblox user id as it is now (v0.181.324)
+        own = str(m.get("roblox_owner") or "")
+        extra = {"signin_id": m["signin_id"], "owner": own, "roblox_user": _owner_rid(svc, own)}
+        from .secrets_api import slot_settings
+        cur = slot_settings(svc, p, str(m["slot"])) or {}
+        if cur.get("signin_id") == m["signin_id"] and \
+                int(cur.get("roblox_user") or 0) != extra["roblox_user"]:
+            svc.automation.put_slot(p, str(m["slot"]), {"roblox_user": extra["roblox_user"]},
+                                    actor, note=f"slot {m['slot']}: {own}'s Roblox user id")
     act = svc.control.slot_action(actor, "slot_assigned", p,
-                                  {"slot": str(m["slot"]), "accept" if accept else "retry": True},
+                                  {"slot": str(m["slot"]), "accept" if accept else "retry": True,
+                                   **extra},
                                   f"slot {m['slot']}: "
                                   + ("use it as it is" if accept else "reseed and check again"))
     svc.machines.event(name, "slot_reseed_" + ("accepted" if accept else "retried"), "", p)
@@ -493,6 +896,10 @@ def reseed_again(svc, name: str, actor: str, accept: bool = False) -> dict:
 
 def state_of(svc, m: dict) -> dict:
     """The slot's pool state for Access → Machines: moving / refused / failed, or settled."""
+    try:
+        m = sync(svc, m)
+    except Exception:                                            # noqa: BLE001
+        pass
     mv = moves(svc.machines.db, m["name"], 1)
     last = settle(svc, dict(mv[0])) if mv else None
     if last and last["state"] == "releasing":
@@ -503,9 +910,55 @@ def state_of(svc, m: dict) -> dict:
     else:
         st = "assigned" if m.get("project") else "free"
     return {"state": st, "last_move": last,
+            "signin": ({"owner": str(m.get("roblox_owner") or ""), "pending": True}
+                       if pending(m) else None),
             "ready": readiness(svc, str(m.get("project") or ""), str(m["slot"])),
             "confirm": None if not last else confirm_text(
                 str(m["slot"]), str(m.get("project") or "-"), last["to_project"])}
+
+
+def signins(svc, projects: list, full: bool = True) -> list:
+    """The slots whose sign-in is pending (v0.181.324, from the router's own row), for the Inbox
+    of whoever sees their project (`projects`: the session's list, empty = every project): the
+    slot, its project, the owner who signs in, the state an admin's coordinator reports, and
+    the desktop link once that coordinator signed the slot out for this sign-in."""
+    from .machines import _vnc_view
+    from .secrets_api import slot_settings
+    out = []
+    for m in svc.machines.list():
+        p = str(m.get("project") or "")
+        if m.get("kind") != "slot" or not m.get("slot") or not p:
+            continue
+        if projects and p not in projects:
+            continue
+        m = sync(svc, m)
+        if not pending(m):
+            continue
+        r = readiness(svc, p, str(m["slot"]), admin_only=True) or {}
+        mine = r.get("signin_id") == m["signin_id"]
+        out_ok = mine and r.get("signed_out") == m["signin_id"]
+        vnc = {"url": "", "password": False}
+        if out_ok:
+            try:
+                vnc = _vnc_view(svc, m, slot_settings(svc, p, str(m["slot"])) or {})
+            except Exception:                                    # noqa: BLE001
+                pass
+        detail = (str(r.get("detail") or "") if mine else
+                  "waiting for the project's coordinator to sign the slot out")
+        if not full:                  # a user sees the state, never host output or other ids
+            detail = {"needs_signin": "sign in to Roblox with your own account on the slot "
+                                      "desktop, then Check again",
+                      "error": "the slot could not be made ready: an admin looks at it on "
+                               "Access → Machines"}.get(str(r.get("state") or "") if mine else "",
+                                                        "signing the slot out first")
+        out.append({"name": m["name"], "slot": m["slot"], "project": p,
+                    "owner": str(m.get("roblox_owner") or ""),
+                    "state": (r.get("state") if mine else "waiting") or "waiting",
+                    "signed_out": out_ok, "detail": detail[:500],
+                    "ts": r.get("ts") if mine else None,
+                    "doctor": list(r.get("doctor") or [])[-12:] if mine and full else [],
+                    "desktop": vnc.get("url") or "", "password": bool(vnc.get("password"))})
+    return out
 
 
 def view(svc) -> dict:
@@ -560,8 +1013,10 @@ async def assign_slot(request: Request, name: str):
     svc = request.app.state.services
     try:
         b = await _body(request)
-        out = assign(svc, name, str(b.get("project") or ""), _actor(),
-                     force=b.get("force") is True, confirm=str(b.get("confirm") or ""))
+        from starlette.concurrency import run_in_threadpool
+        out = await run_in_threadpool(assign, svc, name, str(b.get("project") or ""), _actor(),
+                                      force=b.get("force") is True,
+                                      confirm=str(b.get("confirm") or ""))
     except SlotPoolError as e:
         return _err(e)
     except StoreError as e:
@@ -577,6 +1032,34 @@ async def cancel_assign(request: Request, name: str):
                             headers={"Cache-Control": "no-store"})
     except SlotPoolError as e:
         return _err(e)
+
+
+@router.post("/control/api/slots/{name}/check")
+async def check_slot(request: Request, name: str):
+    """Check again from the Inbox (v0.181.324): whoever may act on the slot's project (its
+    owner, an admin) runs the reseed and the slot doctor again; a control-center session with
+    its CSRF header, like every control-center write."""
+    from .control_api import ControlError, _err as _cerr, _op
+    try:
+        s = _op(request, mutate=True)
+        svc = request.app.state.services
+        m = svc.machines.get(name)
+        p = str((m or {}).get("project") or "")
+        if not m or m.get("kind") != "slot" or not p or \
+                (s["projects"] and p not in s["projects"]):
+            raise ControlError(f"no slot {name!r} of your projects", "not_found", 404)
+        if not {"operator", "admin"} & set(s.get("scopes") or []):
+            raise ControlError("Check again needs an operator session", "forbidden", 403)
+        if "admin" not in (s.get("scopes") or []) and not pending(sync(svc, m)):
+            raise ControlError("this slot needs no sign-in now (an admin runs its other checks "
+                               "on Access → Machines)", "no_signin", 409)
+        try:
+            out = reseed_again(svc, name, str(s.get("actor") or "control"), accept=False)
+        except SlotPoolError as e:
+            raise ControlError(str(e), e.code, e.status) from None
+    except ControlError as e:
+        return _cerr(e)
+    return JSONResponse(out, headers={"Cache-Control": "no-store"})
 
 
 @router.post(A + "/{name}/reseed")

@@ -817,11 +817,26 @@ async def users_save(request: Request):
 
         def _save():
             from .owners import forget
-            with users._wlock:     # v0.181.316: a new user inherits no stale owner entry
+            from . import slot_pool as SP
+            # the slot pool's lock first, then the users' lock (the order set_owner and a slot
+            # move take them in)
+            with SP._MOVE_LOCK, users._wlock:     # v0.181.316: a new user inherits no stale owner entry
                 name = str(b.get("name") or "").strip().lower()
-                new = users.db.query_one("SELECT 1 FROM users WHERE name=?", (name,)) is None
+                cur = users.db.query_one("SELECT role, enabled FROM users WHERE name=?", (name,))
+                new = cur is None
                 if new and NAME_RE.match(name):
                     forget(svc, name)      # before the user exists, so a failure leaves nothing
+                elif cur is not None and ("role" in b or "enabled" in b):
+                    # v0.181.324: a slot never comes under another Roblox account this way
+                    role = str(b.get("role") or cur["role"])
+                    enabled = bool(b["enabled"]) if "enabled" in b else bool(cur["enabled"])
+                    try:
+                        why = SP.role_change_refusal(svc, name, role, enabled)
+                    except Exception as e:                       # noqa: BLE001
+                        raise UserError(f"the slots' Roblox sign-ins could not be checked ({e}): "
+                                        "try again in a moment", "unavailable", 503)
+                    if why:
+                        raise UserError(why, "signin", 409)
                 return users.save(b, bool(_ua(request).enabled))
         out = await run_sync(_save)
     except UserError as e:

@@ -1035,6 +1035,16 @@ class StudioCalls:
             if why:
                 self.c._note(P, t, f"scripted Studio gate waits: {why}")
                 return False
+        sl = self._slot(P)
+        if sl is not None and sl.get("signin_id"):
+            # v0.181.324: a slot that changed users runs no gate before the new owner's sign-in
+            from . import slot_pool as SP
+            tm = getattr(self.c, "tracks", None)
+            main = tm.main_of(P) if tm is not None else P
+            why = SP.signin_block(self.c.store, main.id, str(sl.get("id") or ""), sl)
+            if why:
+                self.c._note(P, t, f"scripted Studio gate waits: {why}")
+                return False
         if self._slot(P) is None and not self._studio_lock_free(P, t):
             return False
         if self._slot(P) is None and not self._preflight(P, t):

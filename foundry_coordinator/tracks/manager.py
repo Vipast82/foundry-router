@@ -488,7 +488,7 @@ class TrackManager:
                 raise TrackError(f"no enabled Studio slot {slot!r} in [slots] "
                                  f"({', '.join(SL.configured(P.profile)) or 'none configured'})")
             from .. import slot_pool as SP          # plan 8.2: released for another project
-            why = SP.blocked(self.store, P.id, slot)   # v0.181.308: or not reseeded yet
+            why = SP.blocked(self.store, P.id, slot, P.profile)  # or not reseeded / signed in
             if why:
                 raise TrackError(f"{why}: give the track another slot")
         if self.store.track(P.id, name):
@@ -954,7 +954,7 @@ class TrackManager:
                              f"({', '.join(SL.configured(P.profile)) or 'none configured'})")
         if not unbind:
             from .. import slot_pool as SP          # plan 8.2: released for another project
-            why = SP.blocked(self.store, P.id, slot)   # v0.181.308: or not reseeded yet
+            why = SP.blocked(self.store, P.id, slot, P.profile)  # or not reseeded / signed in
             if why:
                 raise TrackError(f"{why}: bind the track to another slot")
         old = str((row.get("data") or {}).get("slot") or "")

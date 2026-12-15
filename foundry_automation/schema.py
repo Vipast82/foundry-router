@@ -723,6 +723,14 @@ SLOT_FIELDS = [
      None, 1),
     ("opencode_port", "int", 4097, "The slot's OpenCode server port on the slot host's "
      "127.0.0.1.", None, 1),
+    # v0.181.324 (plan 8.2, D23): written by the router's slot pool, never by hand
+    ("signin_id", "str", "", "Set by the router when Assign to moved the slot to another "
+     "user's project: the slot is signed out and not used until the doctor sees "
+     "signin_owner's Roblox account. Empty = no sign-in needed.", None, None),
+    ("signin_owner", "str", "", "Set by the router: the user whose Roblox account the slot "
+     "must be signed in to while signin_id is set.", None, None),
+    ("roblox_user", "int", 0, "Set by the router: signin_owner's Roblox user id (0 = none "
+     "set yet: the slot waits for it).", None, 0),
     ("os", "enum", "linux", "The slot machine's system: linux (Studio under Vinegar/Wine in a "
      "Docker container; setup-host.sh) or windows (Roblox's own Studio, no Docker; "
      "install/slot.ps1).", None, None),

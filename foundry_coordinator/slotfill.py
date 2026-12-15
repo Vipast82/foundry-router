@@ -63,7 +63,7 @@ def free_slots(c, P) -> list:
              for r in c.store.tracks(P.id) if r["state"] in LIVE_STATES}
     # a slot released for another project (Access → Machines → Assign to), or one not yet
     # reseeded for this one, is not free here
-    return [s for s in sorted(configured) if s not in bound and not SP.blocked(c.store, P.id, s)]
+    return [s for s in sorted(configured) if s not in bound and not SP.blocked(c.store, P.id, s, P.profile)]
 
 
 def _waits_for(queue: dict, tid: str) -> set:

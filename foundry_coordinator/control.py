@@ -296,7 +296,7 @@ class ControlChannel:
                 "features": (["decision_answer", "lifecycle"] if self._lifecycle_on() else
                              ["decision_answer"] if lead_on else [])
                 + ["project_pause", "tracks", TRACK_LANES_FEATURE, "queue", "prep_queue",
-                   "build_rerun", "orders", SP.FEATURE]
+                   "build_rerun", "orders", SP.FEATURE, SP.SIGNIN_FEATURE]
                 + (["lead_manager"] if lead_on else [])
                 + (["project_memory"] if mem_on else [])
                 + (["playbook"] if pb_on else []),
@@ -660,7 +660,8 @@ class ControlChannel:
                 r = SP.assigned(self.c, P, str(p.get("slot") or ""), actor,
                                 from_project=str(p.get("from") or ""),
                                 reseed=bool(p.get("reseed")), retry=bool(p.get("retry")),
-                                accept=bool(p.get("accept")))
+                                accept=bool(p.get("accept")),
+                                signin=p if p.get("signin_id") else None)
                 return self._report(a, "applied", r["detail"][:500],
                                     {"slot": str(p.get("slot") or "")})
             r = SP.release(self.c, P, str(p.get("slot") or ""), actor,

@@ -3187,6 +3187,13 @@ function inboxItems(src) {
          body: q, project_id: p.project_id, task_id: p.task_id, session_id: p.session_id,
          request_id: p.request_id, needsYou: true}, true);
   }
+  // v0.181.324: a slot that changed users waits for its new owner's Roblox sign-in
+  for (const s of src.signins || []) {
+    if (!s || !s.name) continue;
+    add({id: "signin:" + s.name, kind: "signin", urgency: 1, ts: s.ts || 0,
+         title: `Slot ${s.slot || s.name} needs ${s.owner ? s.owner + "'s" : "its owner's"} Roblox sign-in`, body: String(s.detail || ""),
+         signin: s, project_id: s.project, needsYou: true});
+  }
   const tasks = [...(src.tasks || [])];
   for (const t of tasks) {
     const ap = (t.data || {}).approval;
@@ -3286,6 +3293,7 @@ function inboxSources() {
     out.set(d.decision_id, {...(live.get(d.decision_id) || {}), ...d});
   }
   return {now: nowS(), pending: [...S.pending.values()], tasks: [...S.tasks.values()], decisions: [...out.values()],
+          signins: (S.inboxData && S.inboxData.signins) || [],
           alerts: [...S.alerts.values()], actions: [...S.actions.values()], me: (S.me || {}).actor || "",
           hidden: S.ibHidden, paused: S.projectStatus};
 }
@@ -3365,7 +3373,7 @@ $("#inbox-dismiss-info").onclick = async () => {
 };
 /*ibrender-start*/
 const IB_KIND_TEXT = {question: "Question", permission: "Permission", approval: "Checkpoint", decision: "Decision",
-  stopped: "Stopped", alert: "Alert", refused: "Not done", paused: "Paused"};
+  stopped: "Stopped", alert: "Alert", refused: "Not done", paused: "Paused", signin: "Sign-in"};
 function ibWhere(it) {
   if (!it.project_id) return "";
   return `<span class="ib-where">${esc(it.project_id)}${it.task_id ? " / <b>" + esc(it.task_id) + "</b>" : ""}</span>`;
@@ -3404,6 +3412,11 @@ function ibActions(it) {
     b.push(sess, open, ibBtn(it, "dismiss", "Dismiss", "", ` data-dismiss="${esc(a.alert_id)}" title="Hides it from the inbox. It stays stored (history: dismissed); nothing is answered or resolved."`));
   } else if (it.kind === "refused") b.push(open, ibBtn(it, "hide", "Got it"));
   else if (it.kind === "paused") b.push(ibBtn(it, "resume", "Resume project…"));
+  else if (it.kind === "signin") {
+    const u = String((it.signin || {}).desktop || "");
+    if (/^https?:\/\//i.test(u)) b.push(`<a class="btnlink" href="${esc(u)}" target="_blank" rel="noopener noreferrer" aria-describedby="${ibTitleId(it)}">Open the slot desktop</a>`);
+    b.push(ibBtn(it, "slot-check", "Check again"));
+  }
   return b.filter(Boolean).join("");
 }
 function ibItemHtml(it, now) {
@@ -3416,6 +3429,12 @@ function ibItemHtml(it, now) {
     if (d.deadline_ts) notes.push(esc(decDeadline(d)));
     if (d.answer_action) notes.push(`Answer ${esc(d.answer_action.status)} by ${esc(d.answer_action.by || "?")}: waiting for the coordinator.`);
     else if ((d.options || []).some(o => !ibOneTapOption(o))) notes.push("An option that needs your own words is under Other answer.");
+  }
+  if (it.kind === "signin") {
+    notes.push("Sign in to Roblox with your own account on the slot's desktop. The slot is not used until the doctor sees your account; it checks again every few minutes.");
+    if (!(it.signin || {}).signed_out) notes.push("The slot is being signed out first; the desktop link shows here once it is.");
+    else if (!(it.signin || {}).desktop) notes.push("The desktop is not on the LAN: ask the admin.");
+    if ((it.signin || {}).password) notes.push("The desktop asks for a VNC password: ask the admin.");
   }
   if (it.kind === "approval") notes.push(`Revision <code>${esc(short(it.approval.revision || "?", 12))}</code>; approving binds to it and to the file hashes.`);
   if (it.kind === "question" || it.kind === "permission") notes.push(`Waiting ${esc(relAge(now - (it.ts || now)))}. The session is paused until you reply.`);
@@ -3548,6 +3567,13 @@ async function ibClick(ev) {
     S.ibHidden.add(id);
     P.ibHidden = [...ibHiddenKeep(P.ibHidden, nowS()).filter(x => x.id !== id), {id, ts: nowS()}]; savePrefs();
     renderBell(); return renderInbox();
+  }
+  if (act === "slot-check") {
+    try {
+      await api("slots/" + encodeURIComponent(it.signin.name) + "/check", {method: "POST", body: {}});
+      toast(`Checking slot ${esc(it.signin.slot || it.signin.name)} again`);
+    } catch (e) { toast(esc(e.message), "bad"); }
+    return;
   }
   if (act === "resume") {
     const v = projectPauseView(p, S.projectStatus, [...S.actions.values()], S.sources);

@@ -187,7 +187,14 @@ class Machines:
                     # v0.181.323: the user who made the pending code ('' = an admin), and
                     # when its owner revoked it (0 = not revoked; a new code clears it)
                     "code_owner TEXT NOT NULL DEFAULT ''",
-                    "revoked_ts REAL NOT NULL DEFAULT 0"):
+                    "revoked_ts REAL NOT NULL DEFAULT 0",
+                    # v0.181.324 (slot_pool.py): a slot's Roblox sign-in: the user whose
+                    # account it is (or is to be) signed in to ('' = not recorded yet), the
+                    # sign-in it still needs ('' = none) and the last one an admin's
+                    # coordinator confirmed (signed out, then the doctor saw the account)
+                    "roblox_owner TEXT NOT NULL DEFAULT ''",
+                    "signin_id TEXT NOT NULL DEFAULT ''",
+                    "signin_ok TEXT NOT NULL DEFAULT ''"):
             try:
                 db.execute("ALTER TABLE machines ADD COLUMN " + col)
             except Exception:                                    # noqa: BLE001 (already there)
@@ -801,6 +808,11 @@ async def add_machine(request: Request):
     if other is not None and known is None:
         raise MachineError(f"a client key named {name!r} already exists (not a machine): "
                            "rename or delete it on Clients & Keys first", "name_taken", 409)
+    if known is not None and str(known.get("project") or "") != project:
+        # v0.181.324: another project goes through Assign to (it releases the slot, and signs
+        # it out when it changes users); adding it again here would skip both
+        raise MachineError(f"{name} already works for {known.get('project') or 'no project'}: "
+                           "use Assign to on Access → Machines to move it", "use_assign", 409)
     # off until its installer reports the container ready (POST /v1/foundry/secrets/ready), so
     # no gate is sent to a slot that is still being built
     base = ({"os": "windows", "studio": "native"} if os_name == "windows"
@@ -874,6 +886,11 @@ def _add_workstation(request: Request, svc, cfg, b: dict, os_name: str = "linux"
         other = svc.machines.get(slot)
         if other and other["kind"] != "slot":
             raise MachineError(f"{slot!r} is already a {other['kind']}", "name_taken", 409)
+        if other and str(other.get("project") or "") != project:
+            # v0.181.324: another project goes through Assign to (release, sign-out)
+            raise MachineError(f"{slot} already works for {other.get('project') or 'no project'}:"
+                               " use Assign to on Access → Machines to move it", "use_assign",
+                               409)
         if _client(cfg, slot) is not None and other is None:
             raise MachineError(f"a client key named {slot!r} already exists (not a machine)",
                                "name_taken", 409)
@@ -1025,6 +1042,19 @@ def _machine_user(svc, m: dict) -> tuple:
         return (own, False) if own else (first_admin(svc) or "", True)
     except Exception:                                            # noqa: BLE001
         return "", True
+
+
+def _slot_key_owner(svc, m: dict) -> str:
+    """v0.181.324: whom a slot's key belongs to (slot_pool.key_owner_for): its project's owner
+    when that is a user who is not an admin, so the key never reads the shared secret group."""
+    from . import slot_pool as SP
+    try:
+        return SP.key_owner_for(svc, m)
+    except SP.SlotPoolError as e:
+        raise MachineError(str(e), e.code, e.status)
+    except Exception as e:                                       # noqa: BLE001
+        raise MachineError(f"the slot's project owner could not be read ({e}): try again in a "
+                           "moment", "unavailable", 503)
 
 
 def _d28_refusal(svc, m: dict, b: dict) -> None:
@@ -1329,6 +1359,8 @@ async def enroll(request: Request):
         seen = svc.machines.peek(str(b.get("code") or ""))
         if seen and seen.get("kind") == "workstation":
             _d28_refusal(svc, seen, b)       # v0.181.323: before the code is spent
+        if seen and seen.get("kind") == "slot":
+            _slot_key_owner(svc, seen)       # v0.181.324: before the code is spent
         try:
             m = svc.machines.redeem(str(b.get("code") or ""))
         except MachineError:
@@ -1344,9 +1376,14 @@ async def enroll(request: Request):
             return _enroll_workstation(request, svc, m, addr, hostname)
         except MachineError as e:
             return _err(e)
+    try:
+        key_owner = _slot_key_owner(svc, m)
+    except MachineError as e:
+        return _err(e)
     key = client_keys.generate_key()
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     entry = {"name": name, "key_hash": client_keys.hash_key(key),
+             **({"owner": key_owner} if key_owner else {}),
              "key_hint": client_keys.hint(key), "scopes": ["secrets"],
              "projects": [m["project"]] if m["project"] else [],
              "slots": [m["slot"]] if m["slot"] else [], "secret_names": [], "enabled": True,

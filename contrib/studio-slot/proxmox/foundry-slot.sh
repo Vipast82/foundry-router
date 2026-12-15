@@ -13,11 +13,14 @@
 #                                 Busy: it says "will switch at the next idle" and
 #                                 foundry-slot-switch.timer switches it then (every 10 minutes)
 #   foundry-slot switch-if-idle   switch to the built image when one waits and the slot is idle
-#   foundry-slot reseed --project <id> [--game <Name>]
+#   foundry-slot reseed --project <id> [--game <Name>] [--signout]
 #                                 serve another project (v0.181.308, the router's Assign to): make
 #                                 its game mirror <root>/<Name>.git, set FOUNDRY_PROJECT and
 #                                 SLOT_GAME in slot.env and recreate the container when idle (the
-#                                 Studio sign-in stays). Busy: exit 3, nothing changed
+#                                 Studio sign-in stays). --signout (v0.181.324, a move to another
+#                                 user's project): remove the Studio sign-in volume first (the
+#                                 old user's Roblox session never stays; Studio installs again
+#                                 on start). Busy: exit 3, nothing changed
 #   foundry-slot spec-check [--slots <n>] [--new] [--json]
 #                                 this host against the router's recommended specs (v0.181.312):
 #                                 cores, RAM, the disk's size at the slot base, GPU, OS, for n
@@ -27,9 +30,12 @@
 #                                 (40 GB free to build). The values come from $BASE/specs.json
 #                                 (setup-host.sh saves the router's), else the defaults. Exit 4
 #                                 below a minimum, else 0
-#   foundry-slot doctor [--project <id>] [--place-id <n>]
+#   foundry-slot doctor [--project <id>] [--place-id <n>] [--roblox-user <id> [--account-only]]
 #                                 check the slot: container up, serving <id>, its game mirror,
-#                                 Studio running, the Studio MCP answering on place <n> with HTTP
+#                                 Studio running, the Studio MCP answering on place <n> with HTTP;
+#                                 with --roblox-user, Studio signed in to that Roblox account
+#                                 ("FAIL account: ..." when not: the slot needs a sign-in);
+#                                 --account-only: only the container, Studio and the account
 #                                 requests on. One "ok"/"FAIL" line per check; exit 1 on a FAIL
 #
 # Options:
@@ -46,6 +52,9 @@
 #   --game <Name>       reseed: the game's folder (default: AnimalUprising for animaluprising,
 #                       else the project id)
 #   --place-id <n>      doctor: the place Studio should have open
+#   --roblox-user <id>  doctor: the Roblox user id Studio should be signed in as
+#   --signout           reseed: remove the Studio sign-in volume first
+#   --account-only      doctor: check only the container, Studio and the Roblox account
 #
 # Busy means any of: a live gate marker ($ROOT/slot-busy.gate.<run>: one per gate run, written by
 # the coordinator under the slot lock and renewed every 15 minutes, foundry_coordinator/slots.py),
@@ -64,7 +73,7 @@ IMAGE=foundry/studio-slot
 DEFAULT_REPO=https://github.com/Vipast82/foundry-router.git
 BUSY_PATTERN='foundry_coordinator[.]|slot-checkout|/blender/blender|robloxstudio-mcp|studio-mcp-official'
 CMD="" ; SLOT_ARG="" ; ROOT="" ; VERSION="" ; SOURCE="" ; SWITCH=auto ; REBUILD=0 ; MIN_FREE=5 ; QUIET=0
-PROJECT_ARG="" ; GAME_ARG="" ; PLACE_ARG="" ; SPEC_SLOTS="" ; SPEC_JSON=0 ; SPEC_NEW=0
+PROJECT_ARG="" ; GAME_ARG="" ; PLACE_ARG="" ; ROBLOX_ARG="" ; SIGNOUT=0 ; ACCOUNT_ONLY=0 ; SPEC_SLOTS="" ; SPEC_JSON=0 ; SPEC_NEW=0
 ORIG_ARGS=("$@")
 
 usage() { sed -n '2,58p' "$0"; }
@@ -81,6 +90,9 @@ while [ $# -gt 0 ]; do
         --project) PROJECT_ARG="${2:-}"; shift 2 ;;
         --game) GAME_ARG="${2:-}"; shift 2 ;;
         --place-id) PLACE_ARG="${2:-}"; shift 2 ;;
+        --roblox-user) ROBLOX_ARG="${2:-}"; shift 2 ;;
+        --signout) SIGNOUT=1; shift ;;
+        --account-only) ACCOUNT_ONLY=1; shift ;;
         --slot) SLOT_ARG="${2:-}"; shift 2 ;;
         --root) ROOT="${2:-}"; shift 2 ;;
         --version) VERSION="${2:-}"; VERSION="${VERSION#v}"; shift 2 ;;
@@ -99,6 +111,8 @@ case "$SPEC_SLOTS" in ''|[1-9]|[1-9][0-9]) ;; *) bad "--slots takes a number of 
 case "$PROJECT_ARG" in .*|*[!a-z0-9_.-]*) bad "--project takes a project id (a-z, 0-9, _ . -)" ;; esac
 case "$GAME_ARG" in .*|*[!A-Za-z0-9_.-]*) bad "--game takes a folder name (letters, digits, _ . -)" ;; esac
 case "$PLACE_ARG" in *[!0-9]*) bad "--place-id takes a number" ;; esac
+case "$ROBLOX_ARG" in *[!0-9]*) bad "--roblox-user takes a Roblox user id (a number)" ;; esac
+[ "$ACCOUNT_ONLY" = 0 ] || [ -n "$ROBLOX_ARG" ] || bad "--account-only needs --roblox-user <id>"
 [ "$CMD" != reseed ] || [ -n "$PROJECT_ARG" ] || bad "reseed needs --project <id>"
 case "$MIN_FREE" in ''|*[!0-9]*) bad "--min-free-gb takes a number of GB" ;; esac
 if [ -n "$VERSION" ] && ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -435,6 +449,55 @@ reseed() {                      # serve PROJECT_ARG: its mirror, slot.env, the c
     fi
     cur=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$CONTAINER" 2>/dev/null \
           | sed -n 's/^SLOT_PROJECT=//p' | tail -1 || true)
+    if [ "$SIGNOUT" = 1 ]; then
+        # v0.181.324: a move to another user's project: the old user's Roblox session goes
+        # with the Studio sign-in volume (it also holds the Wine prefix and the Studio install,
+        # which the entrypoint sets up again on start)
+        local vol p
+        # never with lanes: the lanes folder holds every project's lane store, and the new
+        # owner's desktop and gates would read it (turn lanes off and run setup-host.sh again)
+        case ":$(envget COMPOSE_FILE):" in
+            *lanes*) die "lanes are on for $SLOT (COMPOSE_FILE names the lanes file): turn its lanes off and run setup-host.sh --repair before it changes users" ;;
+        esac
+        if docker inspect -f '{{range .Mounts}}{{println .Destination}}{{end}}' "$CONTAINER" 2>/dev/null \
+                | grep -q '^/srv/foundry-lanes'; then
+            die "lanes are on for $SLOT (its container mounts /srv/foundry-lanes): turn its lanes off and run setup-host.sh --repair before it changes users"
+        fi
+        # the volume the container really mounts at /home/studio (compose may have named it
+        # differently), else the compose project's name for it
+        vol=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/home/studio"}}{{.Name}}{{end}}{{end}}' \
+              "$CONTAINER" 2>/dev/null || true)
+        if [ -z "$vol" ]; then
+            # no container: the compose project's studio-home volume by its labels (never a
+            # guessed name, which could miss the real one and report a sign-out that did not
+            # happen)
+            p="$(envget COMPOSE_PROJECT_NAME)"; p="${p:-$(basename "$d")}"; p="${p,,}"
+            vol=$(docker volume ls -q --filter "label=com.docker.compose.project=$p" \
+                  --filter "label=com.docker.compose.volume=studio-home" 2>/dev/null | head -1)
+            if [ -z "$vol" ]; then
+                if docker volume ls -q 2>/dev/null | grep -q 'studio-home'; then
+                    die "the Studio sign-in volume of $SLOT was not found (no container, and no studio-home volume of compose project $p): remove it by hand, then reseed"
+                fi
+                say "reseed: no Studio sign-in volume on this host"
+            fi
+        fi
+        if ! (cd "$d" && docker compose down) >>"$ROOT/build.log" 2>&1; then
+            tail -20 "$ROOT/build.log" >&2
+            die "docker compose down failed (log: $ROOT/build.log)"
+        fi
+        if [ -n "$vol" ]; then
+            if docker volume inspect "$vol" >/dev/null 2>&1; then
+                docker volume rm "$vol" >/dev/null 2>&1 \
+                    || die "could not remove the Studio sign-in volume $vol"
+            fi
+            ! docker volume inspect "$vol" >/dev/null 2>&1 \
+                || die "the Studio sign-in volume $vol is still there: not signed out"
+            say "reseed: signed out: removed the Studio sign-in volume $vol"
+        else
+            say "reseed: signed out: no Studio sign-in volume was left"
+        fi
+        cur=""
+    fi
     if [ "$(envget FOUNDRY_PROJECT)" = "$PROJECT_ARG" ] && [ "$(envget SLOT_GAME)" = "$game" ] \
             && [ "$cur" = "$PROJECT_ARG" ]; then
         say "reseed: $SLOT already serves $PROJECT_ARG ($game)"
@@ -455,7 +518,8 @@ reseed() {                      # serve PROJECT_ARG: its mirror, slot.env, the c
 }
 
 doctor() {                      # one ok/FAIL line per check; returns 1 on any FAIL
-    local bad=0 st proj game out line place http
+    local bad=0 st proj game out line place http uid nonce
+    nonce=$(od -An -N6 -tx1 /dev/urandom 2>/dev/null | tr -dc '0-9a-f'); nonce="${nonce:-$$}"
     ok()   { echo "ok $*"; }
     fail() { echo "FAIL $*"; bad=1; }
     st=$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>&1) || true
@@ -464,6 +528,7 @@ doctor() {                      # one ok/FAIL line per check; returns 1 on any F
         return 1
     fi
     ok "container: $CONTAINER is running"
+    if [ "$ACCOUNT_ONLY" = 0 ]; then
     proj=$(docker exec "$CONTAINER" printenv SLOT_PROJECT 2>/dev/null || true)
     if [ -n "$PROJECT_ARG" ] && [ "$proj" != "$PROJECT_ARG" ]; then
         fail "project: the slot serves '${proj:-none}', not $PROJECT_ARG (foundry-slot reseed)"
@@ -480,15 +545,17 @@ doctor() {                      # one ok/FAIL line per check; returns 1 on any F
     else
         fail "mirror: no game mirror $ROOT/$game.git"
     fi
+    fi
     if ! docker exec "$CONTAINER" pgrep -f '[R]obloxStudioBeta' >/dev/null 2>&1; then
         fail "studio: Studio is not running in $CONTAINER (sign in on the slot desktop, or studio-reopen)"
         return 1
     fi
     ok "studio: running"
     # the Studio MCP: the open place and its HTTP setting (game settings, Security)
-    out=$(docker exec -e WAIT_MS=8000 -e STEPS='[["execute_luau",{"code":"return \"DOCTOR place=\" .. tostring(game.PlaceId) .. \" http=\" .. (function() local ok, v = pcall(function() return game:GetService(\"HttpService\").HttpEnabled end) if ok then return tostring(v) end return \"unreadable\" end)()"}]]' \
+    out=$(docker exec -e WAIT_MS=8000 -e STEPS='[["execute_luau",{"code":"return \"DOCTOR-'"$nonce"' place=\" .. tostring(game.PlaceId) .. \" http=\" .. (function() local ok, v = pcall(function() return game:GetService(\"HttpService\").HttpEnabled end) if ok then return tostring(v) end return \"unreadable\" end)() .. \" uid=\" .. (function() local ok, v = pcall(function() return game:GetService(\"StudioService\"):GetUserId() end) if ok then return tostring(v) end return \"x\" end)()"}]]' \
           "$CONTAINER" timeout 180 node /opt/studio-slot/mcp-smoke.js 2>&1 || true)
-    line=$(printf '%s' "$out" | grep -o 'DOCTOR place=[0-9]* http=[a-z]*' | tail -1 || true)
+    # the per-run nonce: printed text that only looks like the answer is not taken (v0.181.324)
+    line=$(printf '%s' "$out" | grep -o "DOCTOR-$nonce place=[0-9]* http=[a-z]*\( uid=[0-9x]*\)\?" | tail -1 || true)
     if [ -z "$line" ]; then
         fail "mcp: the Studio MCP did not answer ($(printf '%s' "$out" | tail -1 | cut -c1-160))"
         return 1
@@ -496,6 +563,7 @@ doctor() {                      # one ok/FAIL line per check; returns 1 on any F
     place=$(printf '%s' "$line" | sed -n 's/.*place=\([0-9]*\).*/\1/p')
     http=$(printf '%s' "$line" | sed -n 's/.*http=\([a-z]*\).*/\1/p')
     ok "mcp: answers (place $place)"
+    if [ "$ACCOUNT_ONLY" = 0 ]; then
     if [ -n "$PLACE_ARG" ] && [ "$PLACE_ARG" != 0 ] && [ "$place" != "$PLACE_ARG" ]; then
         fail "place: Studio has place ${place:-none} open, not $PLACE_ARG (the project's TEST place)"
     else
@@ -506,6 +574,16 @@ doctor() {                      # one ok/FAIL line per check; returns 1 on any F
         false) fail "http: HTTP requests are off in the place (Game Settings, Security)" ;;
         *) fail "http: the Studio MCP cannot read the place's HTTP setting (${http:-no answer})" ;;
     esac
+    fi
+    if [ -n "$ROBLOX_ARG" ]; then           # v0.181.324: the project owner's Roblox account
+        uid=$(printf '%s' "$line" | sed -n 's/.*uid=\([0-9x]*\).*/\1/p')
+        case "$uid" in
+            "$ROBLOX_ARG") ok "account: Studio is signed in as Roblox user $uid" ;;
+            ''|x) fail "account: Studio cannot say which Roblox account is signed in (needs sign-in)" ;;
+            0) fail "account: nobody is signed in to Roblox in Studio (needs sign-in on the slot desktop)" ;;
+            *) fail "account: Studio is signed in as Roblox user $uid, not $ROBLOX_ARG (needs sign-in on the slot desktop)" ;;
+        esac
+    fi
     return $bad
 }
 

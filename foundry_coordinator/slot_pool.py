@@ -22,6 +22,19 @@ container (the first clone, the toolchain, Studio reopened on B's TEST place) an
 `foundry-slot doctor` (container, project, mirror, Studio, MCP, place, HTTP). Until the doctor
 passes, the slot is not used by B's tracks (`blocked`); its state goes to the router in the
 heartbeat (`status`) and shows on Access → Machines.
+
+v0.181.324 (plan 8.2, D23, one Roblox account per user): when the slot changed users, the router
+writes signin_id, signin_owner and roblox_user into the slot's settings (never by hand). From
+the config pull on, the slot is not used (`blocked`, and a slot gate waits) until this sign-in
+is done; `tick` starts it from the settings alone (no order can be lost): `foundry-slot reseed
+--signout` removes the Studio sign-in volume once (cleared as soon as the host did it, so a
+later try never signs the new owner out again), the account is checked before the push and the
+checkout (`foundry-slot doctor --account-only --roblox-user <id>`) and in the full doctor. A
+slot signed in to another account is signed out again. No account, or no Roblox user id for
+the owner, gives `needs_signin`, tried again every RETRY_SIGNIN_S and on Check again; the
+heartbeat reports the sign-in id and whether it signed out, which the router confirms from an
+admin's coordinator only. Use anyway cannot skip it; a Windows or local slot is never "manual"
+while it needs a sign-in.
 """
 from __future__ import annotations
 
@@ -36,14 +49,16 @@ from . import states as S
 
 log = logging.getLogger(__name__)
 FEATURE = "slot_pool"
+SIGNIN_FEATURE = "slot_signin"   # v0.181.324: signs a slot out from its settings
 KINDS = ("slot_release", "slot_assigned")
 META = "slot_released:"
 RESEED = "slot_reseed:"          # meta slot_reseed:<project> = {slot: {state, detail, ...}}
 # waiting: for the slot to appear (enabled) in the settings; busy: the host said busy, tried again
 # after RETRY_BUSY_S; reseeding: the worker runs; ready / error: the doctor's answer; manual: a
 # slot the coordinator cannot reseed (Windows, or a container on this PC)
-NOT_READY = ("waiting", "busy", "reseeding", "error")
+NOT_READY = ("waiting", "busy", "reseeding", "error", "needs_signin")
 RETRY_BUSY_S = 300.0
+RETRY_SIGNIN_S = 180.0           # needs_signin: the account check runs again every 3 minutes
 RETRY_ERROR_S = 1800.0           # a failed reseed is tried again after half an hour
 STEP_TIMEOUT_S = {"reseed": 900.0, "checkout": 1500.0, "doctor": 400.0}
 
@@ -168,24 +183,88 @@ def release(c, P, slot: str, actor: str, to_project: str = "") -> dict:
                       f"{tail}"}
 
 
+ACCOUNT_KEYS = ("signin_id", "signout", "account", "roblox_user", "owner", "signed_out",
+                "seen")
+SEEN_MAX = 20                     # sign-in ids remembered, so a stale settings copy never restarts one
+
+
+def _rid(v) -> int:
+    try:
+        n = int(v or 0)
+    except (TypeError, ValueError):
+        return 0
+    return n if 0 < n < 10 ** 15 else 0
+
+
+def signin_block(store, project: str, sid: str, cfg: Optional[dict]) -> str:
+    """Why the slot may not be used for its sign-in ("" = it may): its settings name a sign-in
+    (v0.181.324) that this coordinator has not finished (signed out, then the doctor saw the
+    owner's Roblox account)."""
+    rec = reseeds(store, project).get(sid) or {}
+    want = str((cfg or {}).get("signin_id") or "")
+    if want and (want == rec.get("signin_id") or want in (rec.get("seen") or [])):
+        want = ""                     # begun already (a newer order may have replaced it)
+    have = str(rec.get("signin_id") or "")
+    if not want and (not have or (rec.get("state") == "ready" and rec.get("signed_out") == have)):
+        return ""
+    who = str((cfg or {}).get("signin_owner") if want else rec.get("owner") or "") or "its owner"
+    return (f"{sid} needs {who}'s Roblox sign-in before {project} uses it "
+            f"({rec.get('state') or 'waiting'}: {str(rec.get('detail') or 'signing it out')[:200]})")
+
+
+def _start_signin(store, project: str, slot: str, want: str, owner: str, rid: int,
+                  rec: dict) -> None:
+    """A new record that signs the slot out, then checks the owner's Roblox account."""
+    seen = [x for x in (rec.get("seen") or []) if x != want][-(SEEN_MAX - 1):] + [want]
+    set_reseed(store, project, slot, state=None)
+    set_reseed(store, project, slot, state="waiting", since=time.time(), tries=0, step="",
+               doctor=[], detail=f"signing the slot out for {owner or 'its owner'}",
+               signin_id=want, signout=True, account=True, roblox_user=rid, owner=owner,
+               seen=seen)
+
+
 def assigned(c, P, slot: str, actor: str, from_project: str = "", reseed: bool = False,
-             retry: bool = False, accept: bool = False) -> dict:
+             retry: bool = False, accept: bool = False, signin: Optional[dict] = None) -> dict:
     """The router moved the slot to this project: clear an old release record; `reseed` (a real
     move, not a slot given back): get the slot ready for this project's game (`tick`). `retry`
-    (Check again): reseed it now; `accept` (Use anyway): the admin takes it as it is."""
+    (Check again): reseed it now; `accept` (Use anyway): the admin takes it as it is.
+    v0.181.324: `signin` {signin_id, owner, roblox_user} (a move to another user, or Check
+    again while one is pending) starts that sign-in now, whatever the settings say yet; one the
+    settings name is started by `tick`; a reseed order keeps one begun."""
     tm = getattr(c, "tracks", None)
     if tm is not None:
         P = tm.main_of(P)
     slot = str(slot or "").strip()
     if not slot:
         raise SlotPoolError("slot is required")
+    sign = None
+    if signin and str(signin.get("signin_id") or "").strip():
+        sign = (str(signin["signin_id"])[:40], str(signin.get("owner") or "")[:80],
+                _rid(signin.get("roblox_user")))
+        old = reseeds(c.store, P.id).get(slot) or {}
+        if sign[0] != old.get("signin_id") and sign[0] in (old.get("seen") or []):
+            # an older order delivered again after a newer one: never restarted
+            c.store.event(P.id, "", "slot_signin_stale", detail={"slot": slot})
+            return {"ok": True, "detail": f"{slot}: an older sign-in, ignored"}
     if accept or retry:
-        cur = (reseeds(c.store, P.id).get(slot) or {}).get("state")
+        rec = reseeds(c.store, P.id).get(slot) or {}
+        cur = rec.get("state")
         if cur == "reseeding":
             raise SlotPoolError(f"{slot} is being reseeded now: wait for the slot doctor")
+        if accept and rec.get("signin_id") and not (rec.get("state") == "ready"
+                                                   and rec.get("signed_out") == rec["signin_id"]):
+            # v0.181.324: a slot that changed users is used only once the doctor saw the new
+            # owner's Roblox account (Use anyway would run gates on someone else's account)
+            raise SlotPoolError(f"{slot} needs {rec.get('owner') or 'its owner'}'s Roblox sign-in "
+                                "first: Use anyway cannot skip the account check")
         if accept:
             set_reseed(c.store, P.id, slot, state="manual", step="",
                        detail=f"used as it is ({actor} chose Use anyway on Access → Machines)")
+        elif sign and rec.get("signin_id") != sign[0]:
+            _start_signin(c.store, P.id, slot, sign[0], sign[1], sign[2], rec)
+        elif sign:
+            set_reseed(c.store, P.id, slot, state="waiting", step="", doctor=[],
+                       detail="checking again", owner=sign[1], roblox_user=sign[2])
         else:
             set_reseed(c.store, P.id, slot, state="waiting", step="", doctor=[],
                        detail="checking again")
@@ -195,9 +274,19 @@ def assigned(c, P, slot: str, actor: str, from_project: str = "", reseed: bool =
                                                      else "reseed and check again")}
     forget(c.store, P.id, slot)
     if reseed:
-        set_reseed(c.store, P.id, slot, state="waiting", since=time.time(), tries=0, step="",
-                   doctor=[], detail="waiting for the slot in the project's settings",
-                   source=from_project)
+        keep = {k: v for k, v in (reseeds(c.store, P.id).get(slot) or {}).items()
+                if k in ACCOUNT_KEYS} if (reseeds(c.store, P.id).get(slot) or {}).get(
+                    "signin_id") else {}
+        set_reseed(c.store, P.id, slot, state=None)     # a new move starts a new record
+        if sign:
+            _start_signin(c.store, P.id, slot, sign[0], sign[1], sign[2], keep)
+            set_reseed(c.store, P.id, slot, source=from_project)
+            c.store.event(P.id, "", "slot_signin_started", detail={"slot": slot,
+                                                                   "owner": sign[1]})
+        else:
+            set_reseed(c.store, P.id, slot, state="waiting", since=time.time(), tries=0,
+                       step="", doctor=[], detail="waiting for the slot in the project's settings",
+                       source=from_project, **keep)    # a sign-in begun stays
     c.store.event(P.id, "", "slot_assigned", detail={
         "slot": slot, "from": from_project, "actor": actor, "reseed": bool(reseed)})
     return {"ok": True, "detail": f"{slot} is now {P.id}'s"
@@ -229,9 +318,15 @@ def set_reseed(store, project: str, slot: str, **state) -> dict:
     return out
 
 
-def blocked(store, project: str, slot: str) -> str:
+def blocked(store, project: str, slot: str, profile=None) -> str:
     """Why the project must not use the slot now ("" = it may): released for another project,
-    or not reseeded for this one yet."""
+    or not reseeded for this one yet, or (v0.181.324, with the project's `profile`) its
+    settings name a sign-in not done yet."""
+    if profile is not None:
+        cfg = ((getattr(profile, "raw", None) or {}).get("slots") or {}).get(slot)
+        why = signin_block(store, project, slot, cfg if isinstance(cfg, dict) else None)
+        if why:
+            return why
     rel = released(store, project, slot)
     if rel:
         return f"{slot} was released for {rel.get('to') or 'another project'} (Access → Machines)"
@@ -248,8 +343,11 @@ def status(store, projects) -> dict:
     for pid in sorted(projects or []):
         r = reseeds(store, pid)
         if r:
-            out[pid] = {k: {x: v.get(x) for x in ("state", "detail", "ts", "step", "doctor")
-                            if v.get(x) is not None} for k, v in r.items()}
+            out[pid] = {k: {x: v.get(x) for x in ("state", "detail", "ts", "step", "doctor",
+                                                  "account", "owner", "signin_id", "signed_out")
+                            if v.get(x) is not None and (x in ("state", "detail", "ts", "step",
+                                                               "doctor") or v.get(x))}
+                        for k, v in r.items()}
     return out
 
 
@@ -278,21 +376,74 @@ def _foundry_slot(slot: dict, args: list, timeout: float) -> tuple:
     return rc, out
 
 
+def _doctor_lines(out: str) -> list:
+    return [x.strip() for x in (out or "").splitlines() if x.startswith(("ok ", "FAIL "))]
+
+
+def _signin_reason(fails: list, owner: str) -> str:
+    who = f"{owner}'s" if owner else "the owner's"
+    return (f"needs {who} Roblox sign-in on the slot desktop: " + "; ".join(fails))[:500]
+
+
 def _reseed_work(slot: dict, project: str, workspace: str, branch: str, box: dict) -> None:
-    """The worker: host reseed, push, checkout, doctor. Results into `box`."""
+    """The worker: host reseed, push, checkout, doctor. Results into `box`. box["acct"]
+    (v0.181.324): {signout, account, roblox_user, owner} from the reseed record."""
     from . import slotkeep as SK
     sid = str(slot.get("id") or "")
+    acct = box.get("acct") or {}
+    rid = _rid(acct.get("roblox_user"))
+    owner = str(acct.get("owner") or "")
     try:
         game = SL.game_folder(project, SL.game_push_url(slot))
         box["step"] = "reseed"
         rc, out = _foundry_slot(slot, ["reseed", "--slot", sid, "--project", project,
-                                       "--game", game], STEP_TIMEOUT_S["reseed"])
+                                       "--game", game]
+                                + (["--signout"] if acct.get("signout") else []),
+                                STEP_TIMEOUT_S["reseed"])
         if rc == 3:
             box["busy"] = (out.strip().splitlines() or ["busy"])[-1][:300]
             return
         if rc != 0:
             box["error"] = "foundry-slot reseed: " + _host_error(rc, out)
             return
+        if acct.get("signout"):
+            if "signed out" not in out:
+                # an older foundry-slot took the order without --signout's meaning: never go on
+                # with the old user's sign-in on the slot
+                box["error"] = ("foundry-slot reseed did not sign the slot out (an older "
+                                "foundry-slot): run setup-host.sh --repair on the slot host")
+                return
+            box["signed_out"] = True
+        if acct.get("account") or rid:
+            box["step"] = "account"
+            if not rid:
+                box["signin"] = (f"{owner or 'the owner'} has no Roblox user id: set it on My "
+                                 "account (or an admin on Access → Users), sign in to Roblox on "
+                                 "the slot desktop, then Check again")
+                return
+            rc, out = _foundry_slot(slot, ["doctor", "--slot", sid, "--account-only",
+                                           "--roblox-user", str(rid)], STEP_TIMEOUT_S["doctor"])
+            lines = _doctor_lines(out)
+            box["doctor"] = lines[-12:]
+            if rc != 0:
+                fails = [x[5:] for x in lines if x.startswith("FAIL ")]
+                if fails and not any(x.startswith("container:") for x in fails):
+                    if any(x.startswith("account: Studio is signed in as") for x in fails):
+                        # another account: never left on the slot for the owner to see
+                        rc2, out2 = _foundry_slot(slot, ["reseed", "--slot", sid, "--project",
+                                                         project, "--game", game, "--signout"],
+                                                  STEP_TIMEOUT_S["reseed"])
+                        if rc2 != 0 or "signed out" not in out2:
+                            box["error"] = ("the slot is signed in to another Roblox account and "
+                                            "could not be signed out: " + _host_error(rc2, out2))
+                            return
+                        box["signed_out"] = True
+                        fails = fails + ["signed out again"]
+                    box["signin"] = _signin_reason(fails, owner)
+                else:
+                    box["error"] = "slot doctor: " + ("; ".join(fails) if fails
+                                                      else _host_error(rc, out))
+                return
         # the host's lease while the rest runs: its image switch must not recreate the
         # container under the checkout or the doctor (the reseed itself refuses a live lease,
         # so it is written after it)
@@ -313,12 +464,18 @@ def _reseed_work(slot: dict, project: str, workspace: str, branch: str, box: dic
         place = str(slot.get("place_id") or "").strip()
         if place.isdigit() and place != "0":
             args += ["--place-id", place]
+        if rid:
+            args += ["--roblox-user", str(rid)]
         rc, out = _foundry_slot(slot, args, STEP_TIMEOUT_S["doctor"])
-        lines = [x.strip() for x in out.splitlines() if x.startswith(("ok ", "FAIL "))]
+        lines = _doctor_lines(out)
         box["doctor"] = lines[-12:]
         if rc != 0:
             fails = [x[5:] for x in lines if x.startswith("FAIL ")]
-            box["error"] = "slot doctor: " + ("; ".join(fails) if fails else _host_error(rc, out))
+            if rid and fails and all(x.startswith("account:") for x in fails):
+                box["signin"] = _signin_reason(fails, owner)
+            else:
+                box["error"] = "slot doctor: " + ("; ".join(fails) if fails
+                                                  else _host_error(rc, out))
             return
         box["ok"] = True
     except Exception as e:                                       # noqa: BLE001
@@ -340,6 +497,7 @@ def tick(c, P, start=None) -> list:
         tm = getattr(c, "tracks", None)
         if tm is not None and tm.is_track(P):
             return out
+        _signins_from_settings(c, P)
         pending = reseeds(c.store, P.id)
         if not pending:
             return out
@@ -362,6 +520,8 @@ def tick(c, P, start=None) -> list:
                 continue
             if state == "error" and now - float(st.get("ts") or 0) < RETRY_ERROR_S:
                 continue
+            if state == "needs_signin" and now - float(st.get("ts") or 0) < RETRY_SIGNIN_S:
+                continue
             slot = configured.get(sid)
             if not slot:
                 if state != "waiting":
@@ -369,6 +529,15 @@ def tick(c, P, start=None) -> list:
                                detail="waiting for the slot (enabled) in the project's settings")
                 continue
             slot = {**slot, "id": sid}
+            if (not str(slot.get("host") or "").strip() or not slot.get("container")
+                    or slot.get("os") == "windows") and st.get("signin_id"):
+                if state != "needs_signin":
+                    set_reseed(c.store, P.id, sid, state="needs_signin", step="",
+                               detail="this slot changed users and is not signed out by Foundry "
+                                      "(Windows, or a container on this PC): sign Studio out of "
+                                      "Roblox on it by hand, then remove it and add it again for "
+                                      "the new owner")
+                continue
             if not str(slot.get("host") or "").strip() or not slot.get("container")                     or slot.get("os") == "windows":
                 set_reseed(c.store, P.id, sid, state="manual",
                            detail="this slot is not reseeded by Foundry (Windows, or a container "
@@ -380,6 +549,9 @@ def tick(c, P, start=None) -> list:
                        tries=int(st.get("tries") or 0) + 1,
                        detail="reseeding: the game mirror, the container, the checkout, the doctor")
             boxes[sid] = box = {}
+            acct = {k: st.get(k) for k in ("signout", "account", "roblox_user", "owner") if st.get(k)}
+            if acct:
+                box["acct"] = acct
             args = (slot, P.id, P.profile.workspace, P.profile.branch, box)
             if start is not None:
                 start(_reseed_work, args)
@@ -394,9 +566,42 @@ def tick(c, P, start=None) -> list:
     return out
 
 
+def _signins_from_settings(c, P) -> None:
+    """A sign-in the slot's settings name (v0.181.324) that this coordinator has not begun:
+    a new record that signs the slot out first. The owner's Roblox user id follows the
+    settings (Check again on the router writes the current one)."""
+    raw = (getattr(P.profile, "raw", None) or {}).get("slots") or {}
+    if not isinstance(raw, dict):
+        return
+    for sid, cfg in raw.items():
+        if not isinstance(cfg, dict) or not str(cfg.get("signin_id") or ""):
+            continue
+        want = str(cfg["signin_id"])[:40]
+        rec = reseeds(c.store, P.id).get(sid) or {}
+        rid, owner = _rid(cfg.get("roblox_user")), str(cfg.get("signin_owner") or "")[:80]
+        if rec.get("signin_id") != want and want not in (rec.get("seen") or []):
+            # an order lost or never sent (the settings arrived first): begun from here
+            _start_signin(c.store, P.id, sid, want, owner, rid, rec)
+            c.store.event(P.id, "", "slot_signin_started", detail={"slot": sid, "owner": owner})
+        elif rec.get("signin_id") == want and (rec.get("roblox_user") != rid
+                                               or rec.get("owner") != owner) and rid:
+            set_reseed(c.store, P.id, sid, roblox_user=rid, owner=owner)
+
+
 def _collect(c, P, sid: str, box: dict) -> list:
     if (reseeds(c.store, P.id).get(sid) or {}).get("state") != "reseeding":
         return []                     # released or dropped meanwhile
+    if box.get("signed_out"):
+        # the host removed the old sign-in: never again for this sign-in (the new owner may
+        # have signed in by the next try); the router reads signed_out from the heartbeat
+        rec = reseeds(c.store, P.id).get(sid) or {}
+        set_reseed(c.store, P.id, sid, signout=False,
+                   signed_out=str(rec.get("signin_id") or "") or None)
+    if box.get("signin"):
+        set_reseed(c.store, P.id, sid, state="needs_signin", step=box.get("step") or "",
+                   doctor=box.get("doctor") or [], detail=str(box["signin"])[:500])
+        return [c.store.event(P.id, "", "slot_needs_signin", detail={
+            "slot": sid, "why": str(box["signin"])[:500]})]
     if box.get("ok"):
         set_reseed(c.store, P.id, sid, state="ready", step="done", doctor=box.get("doctor") or [],
                    detail=f"ready for {P.id}: the slot doctor passed")

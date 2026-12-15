@@ -5628,11 +5628,14 @@ async function tabMachines() {
     const r = p.state === "assigned" ? p.ready : null;
     const rcls = r ? ({ready: "ok", manual: "ok", error: "bad"}[r.state] || "warn") : "";
     const rtxt = r ? ({ready: `ready for ${m.project}`, manual: "reseed by hand", error: "reseed failed",
-      busy: "reseed waits: slot busy", waiting: "reseed waits for settings", reseeding: `reseeding (${r.step || "…"})`}[r.state] || r.state) : "";
+      busy: "reseed waits: slot busy", waiting: "reseed waits for settings", reseeding: `reseeding (${r.step || "…"})`,
+      needs_signin: `needs ${r.owner || "the owner"}'s Roblox sign-in`}[r.state] || r.state) : "";
     const rdoc = r && (r.doctor || []).length ? `<details><summary class="hint">slot doctor</summary><div class="hint" style="white-space:pre-wrap">${esc((r.doctor || []).join("\n"))}</div></details>` : "";
-    const again = r && ["error", "busy", "waiting", "manual"].includes(r.state) ? `<button class="act" data-mc-reseed="${esc(m.name)}" title="Run the reseed and the slot doctor again now">Check again</button>` : "";
-    const anyway = r && ["error", "busy", "waiting"].includes(r.state) ? `<button class="act" data-mc-reseed-accept="${esc(m.name)}" title="Use the slot as it is: its project may then run gates on it">Use anyway</button>` : "";
-    const ready = r ? `<div>${pill(rtxt, rcls)}</div>${r.state !== "ready" && r.detail ? `<div class="hint" style="white-space:normal">${esc(r.detail)}</div>` : ""}${rdoc}${again || anyway ? `<div>${again} ${anyway}</div>` : ""}` : "";
+    const again = r && ["error", "busy", "waiting", "manual", "needs_signin"].includes(r.state) ? `<button class="act" data-mc-reseed="${esc(m.name)}" title="Run the reseed and the slot doctor again now">Check again</button>` : "";
+    // v0.181.324: a slot that changed users is used only once the doctor saw the owner's account
+    const anyway = r && !p.signin && ["error", "busy", "waiting"].includes(r.state) ? `<button class="act" data-mc-reseed-accept="${esc(m.name)}" title="Use the slot as it is: its project may then run gates on it">Use anyway</button>` : "";
+    const sgn = p.signin ? `<div>${pill(`sign-in pending: ${p.signin.owner || "the owner"}'s Roblox account`, "warn")}</div>` : "";
+    const ready = sgn + (!r ? "" : `<div>${pill(rtxt, rcls)}</div>${r.state !== "ready" && r.detail ? `<div class="hint" style="white-space:normal">${esc(r.detail)}</div>` : ""}${rdoc}${again || anyway ? `<div>${again} ${anyway}</div>` : ""}`);
     const opts = (pool.projects || []).filter(x => x !== m.project).map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join("");
     const pick = p.state === "releasing" ? `<button class="act" data-mc-assign-cancel="${esc(m.name)}">Cancel move</button>`
       : opts ? `<select data-mc-assign="${esc(m.name)}" title="Move the slot to another project: its coordinator releases it first"><option value="">Assign to…</option>${opts}</select>` : "";

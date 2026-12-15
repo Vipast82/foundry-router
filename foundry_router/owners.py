@@ -167,10 +167,24 @@ def _check_user(svc, owner: str) -> str:
     return owner
 
 
+class _SlotMove(threading.local):
+    on = False
+
+
+# set while the slot pool itself clears a moved slot's owner (it has signed the slot out)
+_SLOT_MOVE = _SlotMove()
+
+
 def set_owner(svc, kind: str, name: str, owner: str, actor: str = "") -> dict:
     """Under the users' write lock, so a user cannot be deleted between the check that they
     exist and the write that names them."""
     from . import users as U
+    if kind in ("project", "machine") and not _SLOT_MOVE.on:
+        # v0.181.324: never beside a slot move (the move lock first, then the users' lock,
+        # the order a move takes them in)
+        from .slot_pool import _MOVE_LOCK
+        with _MOVE_LOCK, U.store_svc(svc)._wlock:
+            return _set_owner(svc, kind, name, owner, actor)
     with U.store_svc(svc)._wlock:
         return _set_owner(svc, kind, name, owner, actor)
 
@@ -180,6 +194,19 @@ def _set_owner(svc, kind: str, name: str, owner: str, actor: str = "") -> dict:
         raise OwnerError("kind is project, client or machine", "bad_kind")
     owner = _check_user(svc, owner)
     name = str(name or "")
+    if kind in ("project", "machine") and not _SLOT_MOVE.on:
+        # v0.181.324: a slot never comes under another user's Roblox account by an owner
+        # change (only Assign to moves it, signing it out first)
+        from . import slot_pool as SP
+        try:
+            why = SP.owner_change_refusal(svc, kind, name, owner)
+        except Exception as e:                                   # noqa: BLE001
+            raise OwnerError(f"the slots' Roblox sign-ins could not be checked ({e}): try "
+                             "again in a moment", "unavailable", 503)
+        if why:
+            raise OwnerError(why, "signin", 409)
+        if kind == "machine":
+            SP.keep_free_slot_holder(svc, name)
     if kind == "project":
         from .machines import _project_ids
         _ensure(svc.db)
@@ -196,6 +223,22 @@ def _set_owner(svc, kind: str, name: str, owner: str, actor: str = "") -> dict:
         if cur is None:
             raise OwnerError(f"no client {name!r}", "not_found", 404)
         admin_key_owner_ok(svc, list(cur.scopes or []), owner)
+        sm = svc.machines.get(name)
+        if sm and sm.get("kind") == "slot" and not _SLOT_MOVE.on:
+            # v0.181.324: a slot's key follows its project's owner (a user's slot key never
+            # reads the shared secret group; an admin's never acts as a user's)
+            from . import slot_pool as SP
+            try:
+                want = SP.key_owner_for(svc, sm)
+            except SP.SlotPoolError as e:
+                raise OwnerError(str(e), e.code, e.status)
+            except Exception as e:                               # noqa: BLE001
+                raise OwnerError(f"the slot's project owner could not be read ({e})",
+                                 "unavailable", 503)
+            if owner != want and (nonadmin_user(svc, owner) or nonadmin_user(svc, want)):
+                raise OwnerError(f"{name} is a Studio slot's key: it belongs to "
+                                 f"{want or 'nobody'} (its project's owner when that is a user "
+                                 "who is not an admin)", "slot_key", 409)
 
         old = str(getattr(cur, "owner", "") or "")
         moved = bool(old) and old != owner and nonadmin_user(svc, old)
@@ -280,6 +323,13 @@ def forget(svc, user: str) -> list:
     if ms:
         svc.db.execute("UPDATE machines SET owner='' WHERE owner=?", (user,))
         gone += [f"machine {m}" for m in ms]
+    try:                    # v0.181.324: a slot that held their Roblox session holds no one's
+        rs = [m["name"] for m in svc.machines.list() if m.get("roblox_owner") == user]
+    except Exception:                                            # noqa: BLE001
+        rs = []
+    if rs:
+        svc.db.execute("UPDATE machines SET roblox_owner='(gone)' WHERE roblox_owner=?", (user,))
+        gone += [f"slot {m}'s Roblox sign-in (signs out at its next move)" for m in rs]
     clear_cache()
     if gone:
         svc.db.log_event("info", "owners", f"new user {user}: cleared the owner on "

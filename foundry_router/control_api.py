@@ -439,7 +439,15 @@ async def inbox(request: Request):
     reason it reached you, plus open operator questions and how many decisions
     the Lead resolved itself this week."""
     s = _op(request)
-    return _cc(request).decisions_inbox(s["projects"])
+    out = _cc(request).decisions_inbox(s["projects"])
+    try:                              # v0.181.324: slots waiting for their owner's sign-in
+        from .slot_pool import signins
+        from starlette.concurrency import run_in_threadpool
+        out["signins"] = await run_in_threadpool(signins, request.app.state.services,
+                                                 s["projects"], not _own_only(s))
+    except Exception:                                            # noqa: BLE001
+        out["signins"] = []
+    return out
 
 
 @router.get("/control/api/lanes")
@@ -918,8 +926,13 @@ async def control_claim(request: Request):
     projects = [str(p) for p in (b.get("projects") or [])][:50]
     if c.get("owner_limited") and not _cc(request)._own_source(str(b.get("source_id") or ""), c):
         raise ControlError("that source reports for another client key", "forbidden", 403)
+    # v0.181.324: a user's coordinator never takes the slot pool's orders (a release it
+    # answered would move a slot its admin's coordinator still uses)
+    from .control_center import SLOT_POOL_ACTIONS
     return {"actions": _cc(request).claim(str(b.get("source_id") or ""), projects,
-                                          c.get("projects") or [], int(b.get("limit") or 20))}
+                                          c.get("projects") or [], int(b.get("limit") or 20),
+                                          exclude=SLOT_POOL_ACTIONS if c.get("owner_limited")
+                                          else ())}
 
 
 @router.post("/v1/foundry/control/actions/{action_id}/status")
@@ -930,9 +943,9 @@ async def control_status(request: Request, action_id: str):
     cc = _cc(request)
     if c.get("owner_limited"):
         # v0.181.322: a user's key reports only its projects' actions, from its own source
-        from .control_center import CLIENT_ACTIONS
+        from .control_center import CLIENT_ACTIONS, SLOT_POOL_ACTIONS
         a = cc.action_view(action_id, with_log=False)
-        if not a or a["kind"] in CLIENT_ACTIONS or \
+        if not a or a["kind"] in CLIENT_ACTIONS or a["kind"] in SLOT_POOL_ACTIONS or \
                 str(a.get("project_id") or "") not in (c.get("projects") or []):
             raise ControlError("no such action for this key", "not_found", 404)
         if not cc._own_source(str(b.get("source_id") or ""), c):

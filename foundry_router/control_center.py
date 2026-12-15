@@ -4635,7 +4635,8 @@ class ControlCenter:
 
     # coordinator side (orchestration scope)
 
-    def claim(self, source_id: str, projects: list, allowed: list, limit: int = 20) -> list[dict]:
+    def claim(self, source_id: str, projects: list, allowed: list, limit: int = 20,
+              exclude: tuple = ()) -> list[dict]:
         """Hand pending actions to the coordinator that owns the engine. A claim
         is atomic; an action claimed but never reported back is offered again
         to the same source so it can reconcile (never re-applied blindly: the
@@ -4656,7 +4657,9 @@ class ControlCenter:
         # accepted (another, capable source may claim it) with the reason shown
         feats = self.source_feature_set(source_id)
         withheld = [k for k, f in FEATURE_GATED_ACTIONS.items() if f not in feats]
-        wq = (f" AND kind NOT IN ({','.join('?' * len(withheld))})") if withheld else ""
+        # v0.181.324: kinds this caller never gets (a user's key: the slot pool's orders)
+        skip = withheld + [k for k in exclude if k not in withheld]
+        wq = (f" AND kind NOT IN ({','.join('?' * len(skip))})") if skip else ""
         noted = False
         with self._tx() as c:
             for k in withheld:
@@ -4682,7 +4685,7 @@ class ControlCenter:
                                  f"'claimed' AND claimed_ts < ?) OR (status='queued' AND kind IN "
                                  f"('answer_question','reply_permission') AND expires_ts >= ?)))){wq} "
                                  f"ORDER BY created_ts LIMIT ?",
-                              (*projects, now, source_id, now - 60, now, *withheld, limit))
+                              (*projects, now, source_id, now - 60, now, *skip, limit))
             for r in rows:
                 if r["status"] == "accepted":
                     c.execute("UPDATE cc_actions SET status='claimed', claimed_by=?, claimed_ts=?, "

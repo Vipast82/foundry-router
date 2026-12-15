@@ -270,7 +270,7 @@ def test_foundry_slot_checks_the_new_options(args, want):
 def test_foundry_slot_has_reseed_and_doctor():
     s = (SLOT_DIR / "proxmox" / "foundry-slot.sh").read_text(encoding="utf-8")
     for needle in ("reseed() {", "doctor() {", 'git init -q --bare "$ROOT/$game.git"',
-                   "envset FOUNDRY_PROJECT", "envset SLOT_GAME", "DOCTOR place=",
+                   "envset FOUNDRY_PROJECT", "envset SLOT_GAME", "DOCTOR-$nonce place=",
                    "HttpEnabled", "exit 3"):
         assert needle in s, needle
 
