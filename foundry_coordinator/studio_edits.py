@@ -1,0 +1,510 @@
+"""Studio hand edits: the drift guard (Roblox game factory plan 11, R2, D25, v0.181.327).
+
+With studio_sync = mcp_push the push writes HEAD's scripts into Studio. A person may edit a
+script in Studio by hand (the son works in Studio all day). The push records what it wrote
+on each script (the FoundrySyncHash attribute). Before each push, a script Foundry made
+(tagged) whose Studio source differs from both what was pushed last and HEAD is a hand edit:
+
+  * the push leaves it alone (never overwrites a person's work);
+  * it is exported to a branch, `studio-edits/<date>-<id>`, made on top of the commit that was
+    pushed (the tag, only when it is an ancestor of HEAD) with the Studio sources in place:
+    its own diff is the hand edits. Scripts pushed from different commits get one item per
+    commit, at most 50 scripts each. With no such commit the branch sits on HEAD and only
+    discard is offered (an own diff against HEAD would undo HEAD's changes);
+  * it is recorded here, and the owner gets an Inbox item with three choices:
+      accept   land the branch's own diff on the publish branch at the next safe point
+               (the prep queue, kind branch), then the push brings Studio to HEAD;
+      merge    a three-way `git merge` of the branch at the next safe point (prep queue kind
+               merge: keeps HEAD's own changes to the same scripts when they do not overlap;
+               a conflict fails the entry, nothing lands and the item opens again);
+      discard  push HEAD over them (after a confirm that names the scripts): the push may
+               overwrite exactly those scripts while their Studio source is still what was
+               recorded.
+  * until the owner answers, a sprint whose scope names one of those scripts waits; others go
+    on. An item whose scripts Studio no longer holds at the recorded hash (edited again, or
+    put back) is superseded. A gate whose sprint changes one of them stops (a tooling stop) instead of testing over
+    the hand edit.
+
+The record lives in the game repository's own git directory (shared by the main checkout and
+its tracks: `<git common dir>/foundry/studio-edits.json`), so the gate (a separate process,
+studio_gate.py) and the coordinator read and write the same file under a small lock file.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import fnmatch
+import json
+import os
+import re
+import subprocess
+import time
+import uuid
+from typing import Optional
+
+from foundry_platform import no_window_kw
+
+FEATURE = "studio_edits"
+KIND = "studio_edits_answer"
+CHOICES = ("accept", "merge", "discard")
+KEY = "studio_edits_hold"
+HASH_ATTR = "FoundrySyncHash"
+BRANCH_PREFIX = "studio-edits/"
+MAX_ITEMS = 50
+MAX_DISCARDS = 500
+
+_NO_WINDOW = no_window_kw()
+
+
+def _git(repo: str, *args, env=None, inp: Optional[bytes] = None, timeout: float = 120):
+    return subprocess.run(["git", "-C", repo, *args], capture_output=True, input=inp,
+                          env=env, timeout=timeout, **_NO_WINDOW)
+
+
+def record_path(repo: str) -> str:
+    """<git common dir>/foundry/studio-edits.json for the checkout `repo` (a track's
+    worktree shares its main checkout's)."""
+    r = _git(repo, "rev-parse", "--git-common-dir")
+    if r.returncode != 0:
+        raise OSError("git rev-parse --git-common-dir failed: "
+                      + r.stderr.decode("utf-8", "replace")[:200])
+    common = r.stdout.decode("utf-8", "replace").strip()
+    if not os.path.isabs(common):
+        common = os.path.join(repo, common)
+    return os.path.join(os.path.normpath(common), "foundry", "studio-edits.json")
+
+
+@contextlib.contextmanager
+def _locked(path: str, wait_s: float = 20.0):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    lock = path + ".lock"
+    end = time.time() + wait_s
+    fd = None
+    while fd is None:
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:                                     # a lock left by a dead process
+                if time.time() - os.path.getmtime(lock) > 120:
+                    os.unlink(lock)
+                    continue
+            except OSError:
+                pass
+            if time.time() > end:
+                raise TimeoutError(f"{lock} is held")
+            time.sleep(0.1)
+    try:
+        yield
+    finally:
+        os.close(fd)
+        with contextlib.suppress(OSError):
+            os.unlink(lock)
+
+
+def _read(path: str) -> dict:
+    """The record ({items: [], discard: []} when there is none). An unreadable record never
+    reads as "no hand edits": the caller stops. A file another process holds open for a
+    moment (Windows) is read again."""
+    for k in range(20):
+        try:
+            with open(path, encoding="utf-8") as f:
+                d = json.load(f)
+            if not isinstance(d, dict):
+                raise ValueError("the record is not a JSON object")
+            d.setdefault("items", [])
+            d.setdefault("discard", [])
+            return d
+        except FileNotFoundError:
+            return {"items": [], "discard": []}
+        except PermissionError:
+            if k == 19:
+                raise
+            time.sleep(0.05)
+    raise OSError("unreachable")
+
+
+def _write(path: str, d: dict) -> None:
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(d, f, indent=1, sort_keys=True)
+    for k in range(40):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:           # a reader holds the file open for a moment
+            if k == 39:
+                raise
+            time.sleep(0.05)
+
+
+def load(repo: str) -> dict:
+    return _read(record_path(repo))
+
+
+LIVE = ("open", "queued")
+
+
+def update(repo: str, fn) -> dict:
+    """fn(record) changes the record in place; written under the lock. Returns it. Items
+    still open or queued are never trimmed."""
+    p = record_path(repo)
+    with _locked(p):
+        d = _read(p)
+        fn(d)
+        closed = [i for i in d["items"] if i.get("state") not in LIVE]
+        drop = {id(i) for i in closed[:max(0, len(closed) - MAX_ITEMS)]}
+        d["items"] = [i for i in d["items"] if id(i) not in drop]
+        d["discard"] = d["discard"][-MAX_DISCARDS:]
+        _write(p, d)
+        return d
+
+
+def open_items(d: dict) -> list:
+    """Items that still hold sprints: open (waiting for the answer) or queued (landing)."""
+    return [i for i in d.get("items") or [] if i.get("state") in LIVE]
+
+
+def discards(d: dict) -> set:
+    """{(names tuple, studio hash)} the push may overwrite once."""
+    return {(tuple(x.get("names") or []), str(x.get("hash") or ""))
+            for x in d.get("discard") or []}
+
+
+# --------------------------------------------------------------------- the gate's side
+
+_SHA = re.compile(r"[0-9a-f]{7,40}")
+MAX_PER_ITEM = 50
+
+
+def base_of(repo: str, tag: str, head: str) -> str:
+    """The commit a script was pushed from (its FoundrySync tag), only when it is an
+    ancestor of the commit being pushed; '' otherwise (the branch then has no base and only
+    discard is offered: an own diff against HEAD would undo HEAD's changes)."""
+    tag = str(tag or "").strip().lower()
+    if not _SHA.fullmatch(tag):
+        return ""
+    r = _git(repo, "rev-parse", "--verify", "--quiet", f"{tag}^{{commit}}")
+    if r.returncode != 0:
+        return ""
+    sha = r.stdout.decode().strip()
+    if not head or _git(repo, "merge-base", "--is-ancestor", sha, head).returncode != 0:
+        return ""
+    return sha
+
+
+def reconcile(repo: str, current: dict) -> None:
+    """Close open items Studio no longer holds: a script whose Studio hash (current: {path:
+    hash}) is no longer the recorded one was edited again (a newer item holds it) or put
+    back. Queued items (answered, landing) are left alone."""
+    try:
+        d = load(repo)
+    except FileNotFoundError:
+        return
+    stale = {i["id"] for i in d.get("items") or [] if i.get("state") == "open" and any(
+        s["path"] in current and current[s["path"]] != s["hash"] for s in i.get("scripts") or [])}
+    if not stale:
+        return
+
+    def close(rec):
+        for i in rec["items"]:
+            if i.get("id") in stale and i.get("state") == "open":
+                i.update(state="superseded", detail="Studio changed again since; a newer "
+                         "item holds what it holds now (or the edit was put back)")
+    update(repo, close)
+
+
+def _mode(repo: str, rev: str, path: str) -> str:
+    r = _git(repo, "ls-tree", rev, "--", path)
+    m = r.stdout.decode("utf-8", "replace").split(" ", 1)[0] if r.returncode == 0 else ""
+    return m if m in ("100644", "100755") else "100644"
+
+
+def _branch(repo: str, base: str, edits: list, head: str, iid: str) -> str:
+    branch = f"{BRANCH_PREFIX}{time.strftime('%Y-%m-%d', time.gmtime())}-{iid}"
+    idx = os.path.join(os.path.dirname(record_path(repo)), f"index-{iid}")
+    env = {**os.environ, "GIT_INDEX_FILE": idx}
+    on = base or head
+    try:
+        _ok(_git(repo, "read-tree", on, env=env), "read-tree")
+        for e in edits:
+            h = _git(repo, "hash-object", "-w", "--stdin", inp=e["source"].encode("utf-8"))
+            _ok(h, "hash-object")
+            _ok(_git(repo, "update-index", "--add", "--cacheinfo",
+                     f"{_mode(repo, on, e['path'])},{h.stdout.decode().strip()},{e['path']}",
+                     env=env), "update-index")
+        t = _git(repo, "write-tree", env=env)
+        _ok(t, "write-tree")
+        msg = ("Studio hand edits: " + ", ".join(e["path"] for e in edits[:8])
+               + (" ..." if len(edits) > 8 else "")
+               + f"\n\nExported by the push before writing HEAD {head[:12]} (left alone in Studio)."
+               + ("" if base else "\nNo base: the commit these scripts were pushed from is not an "
+                  "ancestor of HEAD, so this commit sits on HEAD and its diff is not the hand "
+                  "edit alone.")
+               + "\nAnswer it in the Inbox.")
+        c = _git(repo, "-c", "user.name=Foundry", "-c", "user.email=foundry@localhost",
+                 "commit-tree", t.stdout.decode().strip(), "-p", on, "-m", msg)
+        _ok(c, "commit-tree")
+        _ok(_git(repo, "update-ref", f"refs/heads/{branch}", c.stdout.decode().strip(), ""),
+            "update-ref")
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(idx)
+    return branch
+
+
+def export(repo: str, edits: list, head: str) -> list:
+    """Record hand edits found by the push. `edits`: [{path, names, hash, tag, source,
+    gone?}]. Scripts an open or queued item already holds at the same hash add nothing. The
+    rest are grouped by the commit they were pushed from (base_of), at most 50 per item;
+    each group gets a branch on its base (nothing in the working tree changes) and an open
+    item. Returns the new items. Runs under the record's lock (two pushes never record
+    the same edit twice)."""
+    p = record_path(repo)
+    made: list = []
+    with _locked(p):
+        d = _read(p)
+        held = {(s["path"], s["hash"]) for i in open_items(d) for s in i.get("scripts") or []}
+        new = [e for e in edits if (e["path"], e["hash"]) not in held]
+        groups: dict = {}
+        for e in new:
+            groups.setdefault(base_of(repo, e.get("tag") or "", head), []).append(e)
+        for base, rows in sorted(groups.items()):
+            for k in range(0, len(rows), MAX_PER_ITEM):
+                chunk = rows[k:k + MAX_PER_ITEM]
+                iid = uuid.uuid4().hex[:8]
+                branch = _branch(repo, base, chunk, head, iid)
+                made.append({"id": iid, "branch": branch, "base": base, "head": head,
+                             "based": bool(base), "state": "open", "created": time.time(),
+                             "scripts": [{"path": e["path"], "names": list(e["names"]),
+                                          "hash": e["hash"], "gone": bool(e.get("gone"))}
+                                         for e in chunk]})
+        if made:
+            d["items"] += made
+            closed = [i for i in d["items"] if i.get("state") not in LIVE]
+            drop = {id(i) for i in closed[:max(0, len(closed) - MAX_ITEMS)]}
+            d["items"] = [i for i in d["items"] if id(i) not in drop]
+            _write(p, d)
+    return made
+
+
+def _ok(r, what: str) -> None:
+    if r.returncode != 0:
+        raise OSError(f"git {what} failed: " + r.stderr.decode("utf-8", "replace")[:300])
+
+
+# ----------------------------------------------------------------- the coordinator's side
+
+def _repo(P) -> str:
+    return str(getattr(P.profile, "workspace", "") or "")
+
+
+def applies(P) -> bool:
+    """Only a project whose Studio sync is mcp_push has hand edits to guard."""
+    from foundry_automation.studio_sync import mode_of
+    try:
+        return mode_of(P.profile) == "mcp_push"
+    except Exception:                                            # noqa: BLE001
+        return False
+
+
+_PATHS: dict = {}
+
+
+def _path_for(repo: str) -> str:
+    p = _PATHS.get(repo)
+    if p is None:
+        p = _PATHS[repo] = record_path(repo)
+    return p
+
+
+def _matches(path: str, scope) -> bool:
+    for s in scope or []:
+        s = str(s).replace("\\", "/").strip()
+        if s and (s == path or fnmatch.fnmatchcase(path, s) or path.startswith(s.rstrip("/") + "/")):
+            return True
+    return False
+
+
+def items_for(P) -> list:
+    """The project's open items ([] when it has none, or no record)."""
+    repo = _repo(P)
+    if not applies(P) or not repo or not os.path.isdir(repo):
+        return []
+    p = _path_for(repo)
+    if not os.path.exists(p):
+        return []
+    return open_items(_read(p))
+
+
+
+def hold(c, P, t: dict, spec) -> str:
+    """The wait text for a sprint whose scope names a script with an open hand edit ('' =
+    none). Each new item raises one Inbox notice."""
+    tid = t["task_id"]
+    try:
+        items = items_for(P)
+    except (OSError, ValueError) as e:
+        why = f"waiting: the Studio hand-edit record cannot be read ({e})"
+        return why
+    notice(c, P, items)
+    scope = list(getattr(spec, "scope", None) or [])
+    hit = [it for it in items if any(_matches(s["path"], scope) for s in it.get("scripts") or [])]
+    had = str((t.get("data") or {}).get(KEY) or "")
+    if not hit:
+        if had:
+            c.store.merge_data(P.id, tid, **{KEY: None})
+        return ""
+    names = sorted({s["path"] for it in hit for s in it["scripts"] if _matches(s["path"], scope)})
+    why = (f"waiting for the owner's answer on Studio hand edits ({hit[0]['branch']}): "
+           f"{', '.join(names[:6])}{' ...' if len(names) > 6 else ''}. Accept, merge or "
+           "discard them in the Inbox")
+    if had != why:
+        c.store.merge_data(P.id, tid, **{KEY: why})
+    return why
+
+
+def notice(c, P, items: list) -> None:
+    """One Inbox notice per new item (the item itself, with its buttons, comes with the
+    heartbeat's studio_edits block). Called from each heartbeat and each sprint start."""
+    for it in [i for i in items if i.get("state") == "open"]:
+        mkey = f"studio_edits_notice:{P.id}:{it['id']}"
+        if c.store.meta(mkey):
+            continue
+        c.store.set_meta(mkey, "1")
+        paths = [s["path"] for s in it.get("scripts") or []]
+        c.store.event(P.id, "", "operator_notice", detail={
+            "kind": "studio_edits", "alert_class": "watch",
+            "title": f"{P.id}: Studio hand edits to {len(paths)} script(s)",
+            "text": (f"The push found scripts edited by hand in Studio and left them alone: "
+                     f"{', '.join(paths[:8])}. They are on branch {it['branch']}. Accept, "
+                     "merge or discard them in the Inbox; sprints that change them wait.")[:900]})
+
+
+def status(projects: dict) -> dict:
+    """The heartbeat block: {project: {"items": [...]}} for projects with open items."""
+    out = {}
+    for pid, P in sorted((projects or {}).items()):
+        try:
+            items = items_for(P)
+        except (OSError, ValueError) as e:
+            out[pid] = {"items": [], "error": f"the record cannot be read ({e})"[:200]}
+            continue
+        if items:
+            out[pid] = {"items": [{"id": i["id"], "branch": i["branch"], "state": i["state"],
+                                   "kind": i.get("kind") or "edits",
+                                   "based": i.get("based", True) is not False,
+                                   "created": i.get("created"),
+                                   "scripts": [s["path"] for s in i.get("scripts") or []]
+                                   [:MAX_PER_ITEM],
+                                   "detail": str(i.get("detail") or "")[:300]}
+                                  for i in items]}
+    return out
+
+
+class EditsError(Exception):
+    pass
+
+
+def answer(c, P, item_id: str, choice: str, confirm=None, actor: str = "operator") -> str:
+    """The owner's answer. Returns what was done (raises EditsError when refused)."""
+    if choice not in CHOICES:
+        raise EditsError(f"choice is one of {', '.join(CHOICES)}")
+    if not applies(P):
+        raise EditsError(f"{P.id} does not push to Studio (studio_sync is not mcp_push)")
+    repo = _repo(P)
+    d = load(repo)
+    it = next((i for i in d.get("items") or [] if i.get("id") == item_id), None)
+    if it is None:
+        raise EditsError(f"no Studio hand-edit item {item_id}")
+    if it.get("state") != "open":
+        raise EditsError(f"item {item_id} is already {it.get('state')}")
+    paths = [s["path"] for s in it.get("scripts") or []]
+    if choice != "discard" and it.get("based") is False:
+        raise EditsError("Foundry cannot tell which commit these scripts were pushed from (it "
+                         "is not on HEAD), so accept or merge could undo HEAD's own changes. "
+                         f"Compare branch {it['branch']} by hand and commit what you keep, or "
+                         "discard")
+    if choice == "discard":
+        # the confirm names the scripts: a stale page never discards a newer edit
+        if sorted(confirm or []) != sorted(paths):
+            raise EditsError("discard needs a confirm that names exactly the item's scripts: "
+                             + ", ".join(paths))
+
+        def disc(rec):
+            for i in rec["items"]:
+                if i.get("id") == item_id and i.get("state") == "open":
+                    i.update(state="discarded", answered=time.time(), actor=str(actor)[:80])
+                    rec["discard"] += [{"names": s["names"], "hash": s["hash"], "item": item_id}
+                                       for s in i.get("scripts") or []]
+        update(repo, disc)
+        return f"discarded: the next push writes HEAD over {len(paths)} script(s)"
+    from . import prep_queue
+    if not prep_queue.settings(P).get("enabled"):
+        raise EditsError("accept and merge land through Repo changes, which is off for "
+                         f"{P.id}: turn it on (Automation → Settings), or discard")
+    if choice == "accept":
+        e = prep_queue.add(c, P.id, "branch", f"Studio hand edits accepted ({it['branch']})",
+                           source=it["branch"], body="Accepted in the Inbox: "
+                           + ", ".join(paths[:20]), actor=str(actor)[:80])
+    else:
+        # a three-way merge, committed through the project's hooks; a conflict fails the
+        # entry (nothing lands) and the item opens again
+        e = prep_queue.add(c, P.id, "merge", f"Studio hand edits merged ({it['branch']})",
+                           source=it["branch"], body="Merged in the Inbox: "
+                           + ", ".join(paths[:20]), actor=str(actor)[:80])
+
+    def q(rec):
+        for i in rec["items"]:
+            if i.get("id") == item_id and i.get("state") == "open":
+                i.update(state="queued", answered=time.time(), actor=str(actor)[:80],
+                         choice=choice, prep_id=e.get("id"))
+    update(repo, q)
+    return f"{choice}: queued as repo change {e.get('id')} (lands at the next safe point)"
+
+
+def settle(c, P) -> None:
+    """A queued item closes when its repo change landed; a failed one opens again."""
+    repo = _repo(P)
+    if not applies(P) or not repo or not os.path.isdir(repo):
+        return
+    try:
+        p = _path_for(repo)
+        if not os.path.exists(p):
+            return
+        items = [i for i in _read(p).get("items") or [] if i.get("state") == "queued"]
+    except (OSError, ValueError):
+        return
+    if not items:
+        return
+    from . import prep_queue
+    done = {}
+    for i in items:
+        try:
+            e = prep_queue.get(c.store, str(i.get("prep_id") or ""))
+        except Exception:                                        # noqa: BLE001
+            e = None
+        if e is None:
+            continue
+        st = str(e.get("status") or "")
+        if st in prep_queue.DONE:
+            done[i["id"]] = ("done", "")
+        elif st in ("failed", "removed"):
+            log = e.get("log") or []
+            last = str((log[-1] or {}).get("msg") or "") if log and isinstance(log[-1], dict) else ""
+            done[i["id"]] = ("open", f"the repo change {st}: {last}"[:300])
+    if not done:
+        return
+
+    def apply(rec):
+        for i in rec["items"]:
+            if i.get("id") in done and i.get("state") == "queued":
+                st, why = done[i["id"]]
+                i["state"] = st
+                if why:
+                    i["detail"] = why
+                if st == "done":
+                    # landed: HEAD now holds the edit (accept) or a merge of it, so the push may
+                    # write HEAD over exactly these Studio sources
+                    rec["discard"] += [{"names": s["names"], "hash": s["hash"], "item": i["id"]}
+                                       for s in i.get("scripts") or []]
+    update(repo, apply)

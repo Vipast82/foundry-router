@@ -907,6 +907,14 @@ class Coordinator:
             if give:
                 self.store.release(P.id, t["task_id"], give)
             return self._note(P, t, why)
+        from . import studio_edits                 # v0.181.327: Studio hand edits wait for the owner
+        why = studio_edits.hold(self, P, t, spec)
+        if why:
+            held = set(self.store.holds(P.id, t["task_id"]))
+            give = [r for r in self._workspace_locks(P) + self._session_locks(P, t) if r in held]
+            if give:
+                self.store.release(P.id, t["task_id"], give)
+            return self._note(P, t, why)
         from . import agent_lease                  # v0.181.310: the router's agent, before any lock
         try:
             agent_lease.ask(self, P, tid, f"a{attempt}", "implementer",

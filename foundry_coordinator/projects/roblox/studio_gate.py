@@ -1619,8 +1619,52 @@ for i, names in ipairs(items) do
     else
         out[i] = {c = inst.ClassName, h = ""}
     end
-    if inst ~= nil then out[i].t = inst:GetAttribute("__TAG__") ~= nil end
+    if inst ~= nil then
+        out[i].t = inst:GetAttribute("__TAG__") ~= nil
+        local g = inst:GetAttribute("__TAG__")
+        if type(g) == "string" then out[i].g = g end
+        local p = inst:GetAttribute("FoundrySyncHash")
+        if type(p) == "string" then out[i].p = p end
+    end
     if i % 50 == 0 then task.wait() end
+end
+return HS:JSONEncode({r = out})
+'''
+
+# v0.181.327: FoundrySyncHash on tagged scripts that already hold HEAD: [{n, h}]; set only
+# while the script's source still hashes as h (never stamps a hand edit as pushed)
+SYNC_STAMP = r'''-- foundry-sync:stamp
+local HS = game:GetService("HttpService")
+''' + _SYNC_FNV + r'''
+local items = HS:JSONDecode(__ITEMS__)
+local res = {stamped = {}}
+for i, it in ipairs(items) do
+    local inst = find(it.n)
+    if inst ~= nil and inst:IsA("LuaSourceContainer") and inst:GetAttribute("__TAG__") ~= nil
+            and string.format("%08x", fnv1a32(inst.Source)) == it.h then
+        inst:SetAttribute("FoundrySyncHash", it.h)
+        table.insert(res.stamped, i)
+    end
+    if i % 50 == 0 then task.wait() end
+end
+return HS:JSONEncode(res)
+'''
+
+# v0.181.327: the sources of scripts the push found edited by hand (exported, never written)
+SYNC_READ = r'''-- foundry-sync:read
+local HS = game:GetService("HttpService")
+''' + _SYNC_FNV + r'''
+local items = HS:JSONDecode(__ITEMS__)
+local out = {}
+for i, names in ipairs(items) do
+    local inst = find(names)
+    if inst ~= nil and inst:IsA("LuaSourceContainer") then
+        out[i] = {s = inst.Source}
+    elseif inst ~= nil and inst:IsA("StringValue") then
+        out[i] = {s = inst.Value}
+    else
+        out[i] = {}
+    end
 end
 return HS:JSONEncode({r = out})
 '''
@@ -1628,6 +1672,7 @@ return HS:JSONEncode({r = out})
 # every instance carrying the FoundrySync attribute under the mounted services
 SYNC_TAGGED = r'''-- foundry-sync:tagged
 local HS = game:GetService("HttpService")
+''' + _SYNC_FNV + r'''
 local roots = HS:JSONDecode(__ITEMS__)
 local out = {}
 local n = 0
@@ -1644,7 +1689,16 @@ for _, r in ipairs(roots) do
                     table.insert(names, 1, x.Name)
                     x = x.Parent
                 end
-                table.insert(out, {n = names, c = d.ClassName})
+                local row = {n = names, c = d.ClassName}
+                -- v0.181.327: a script's Studio hash, what was pushed last and from where
+                if d:IsA("LuaSourceContainer") then
+                    row.h = string.format("%08x", fnv1a32(d.Source))
+                    local p = d:GetAttribute("FoundrySyncHash")
+                    if type(p) == "string" then row.p = p end
+                    local g = d:GetAttribute("__TAG__")
+                    if type(g) == "string" then row.g = g end
+                end
+                table.insert(out, row)
             end
         end
     end
@@ -1697,6 +1751,10 @@ for i, names in ipairs(items) do
     local inst = find(names)
     if inst ~= nil and inst:GetAttribute("__TAG__") == nil then
         inst:SetAttribute("__TAG__", TAG)
+        local s = nil
+        if inst:IsA("LuaSourceContainer") then s = inst.Source
+        elseif inst:IsA("StringValue") then s = inst.Value end
+        if s ~= nil then inst:SetAttribute("FoundrySyncHash", string.format("%08x", fnv1a32(s))) end
         table.insert(res.adopted, i)
     end
     if i % 50 == 0 then task.wait() end
@@ -1728,6 +1786,7 @@ return HS:JSONEncode(res)
 # instance of the wrong class is replaced only when Foundry made it (tagged)
 SYNC_PUSH = r'''-- foundry-sync:push
 local HS = game:GetService("HttpService")
+''' + _SYNC_FNV + r'''
 local okSES, SES = pcall(function() return game:GetService("ScriptEditorService") end)
 local TAG = __HEAD__
 local BUNDLE = __BUNDLE__
@@ -1791,6 +1850,10 @@ for i, it in ipairs(items) do
             if not done then inst.Source = src end
         end
         inst:SetAttribute("__TAG__", TAG)
+        -- v0.181.327: what was written, so a later push can tell a hand edit from HEAD's change
+        local held = src
+        if it.c == "StringValue" then held = inst.Value else held = inst.Source end
+        inst:SetAttribute("FoundrySyncHash", string.format("%08x", fnv1a32(held)))
     end)
     if ok then table.insert(res.ok, i) else table.insert(res.fail, {i = i, e = tostring(err)}) end
     if i % 10 == 0 then task.wait() end
@@ -2103,6 +2166,26 @@ def sync_head(g, *, dry_run: bool = False, under_test=(), emit=None,
     live = _sync_scan(g, targets)
     todo = [k for k, (t, x) in enumerate(zip(targets, live))
             if x.get("h") != want[k] or x.get("c") != t["cls"]]
+    # v0.181.327 (D25): a script Foundry made whose Studio source differs from both what was
+    # pushed last (FoundrySyncHash) and HEAD is a hand edit: left alone, exported, asked about
+    from ... import studio_edits as SE
+    record_error = ""
+    try:
+        rec = SE.load(g.repo)
+    except (OSError, ValueError) as e:
+        if not dry_run:
+            raise GateTooling(f"Studio push: the Studio hand-edit record cannot be read ({e}); "
+                              "nothing was pushed") from None
+        rec, record_error = {"items": [], "discard": []}, str(e)[:200]
+    allowed = SE.discards(rec)
+    drift = [k for k in todo
+             if live[k].get("t") is True and live[k].get("h") not in ("missing", "")
+             and isinstance(live[k].get("p"), str) and live[k].get("p")
+             and live[k].get("h") != live[k].get("p")
+             and (tuple(targets[k]["names"]), live[k].get("h")) not in allowed]
+    if drift:
+        dset = set(drift)
+        todo = [k for k in todo if k not in dset]
     missing = sum(1 for k in todo if live[k].get("h") == "missing")
     todo_set = set(todo)
     adopt = [k for k, x in enumerate(live) if k not in todo_set and x.get("t") is False]
@@ -2112,6 +2195,20 @@ def sync_head(g, *, dry_run: bool = False, under_test=(), emit=None,
     tagged = [x for x in got.get("tagged") or [] if isinstance(x, dict)
               and isinstance(x.get("n"), list)]
     gone = sorted({tuple(x["n"]) for x in tagged} - plan["keep"], key=lambda n: (-len(n), n))
+    # v0.181.327: a script HEAD deleted that was edited by hand in Studio is kept, not deleted
+    by_names = {tuple(x["n"]): x for x in tagged}
+    gone_drift = [n for n in gone
+                  if isinstance(by_names[n].get("p"), str) and by_names[n].get("p")
+                  and isinstance(by_names[n].get("h"), str)
+                  and by_names[n]["h"] != by_names[n]["p"]
+                  and (n, by_names[n]["h"]) not in allowed]
+    if gone_drift:
+        gd = set(gone_drift)
+        gone = [n for n in gone if n not in gd]
+    # pushed before .327 (no hash) or left stale by an accepted edit, and equal to HEAD: stamp
+    stamp = [k for k, (t, x) in enumerate(zip(targets, live))
+             if x.get("t") is True and x.get("h") == want[k] and x.get("c") == t["cls"]
+             and x.get("p") != want[k] and t["cls"] != "StringValue"]
     # untagged scripts under the folder mounts that HEAD does not map (models' insides and
     # other non-pushed files are Rojo's/the owner's, never counted)
     mapped = {tuple(t["names"]) for t in targets}
@@ -2132,6 +2229,18 @@ def sync_head(g, *, dry_run: bool = False, under_test=(), emit=None,
     untracked.sort(key=lambda u: (-len(u["names"]), u["names"]))
     under = set(under_test or ())
     models = [x["path"] for x in plan["not_pushed"] if x["path"] in under]
+    drift_rows = [{"path": targets[k]["path"], "names": list(targets[k]["names"]),
+                   "hash": live[k].get("h"), "tag": str(live[k].get("g") or "")} for k in drift]
+    unmapped: list = []
+    if gone_drift:
+        found = _gone_paths(g, [by_names[n] for n in gone_drift], head)
+        for n in gone_drift:
+            x = by_names[n]
+            if n in found:
+                drift_rows.append({"path": found[n], "names": list(n), "hash": x["h"],
+                                   "tag": str(x.get("g") or ""), "gone": True})
+            else:
+                unmapped.append(_names(list(n)))
     res = {"head": head, "targets": len(targets), "differ": len(todo), "missing": missing,
            "changed": len(todo) - missing, "unchanged": len(targets) - len(todo),
            "gone": len(gone), "pushed": 0, "deleted": 0, "kept": [], "failed": [],
@@ -2140,9 +2249,29 @@ def sync_head(g, *, dry_run: bool = False, under_test=(), emit=None,
            "untracked": [_names(u["names"]) for u in untracked],
            "conflicts": [f"{_names(targets[k]['names'])} ({live[k].get('c')}, HEAD needs a "
                          f"{targets[k]['cls']})" for k in conflicts],
-           "cleaned": [], "clean_kept": [], "requests": 0}
+           "cleaned": [], "clean_kept": [], "requests": 0,
+           "hand_edits": [d["path"] for d in drift_rows], "hand_edits_branch": "",
+           "hand_edits_unmapped": unmapped, "stamped": 0, "record_error": record_error}
     if dry_run:
         return res
+    # items whose scripts Studio no longer holds at the recorded hash are superseded
+    current = {targets[k]["path"]: live[k].get("h") for k in range(len(targets))}
+    current.update({d["path"]: d["hash"] for d in drift_rows})
+    try:
+        SE.reconcile(g.repo, current)
+    except (OSError, ValueError, TimeoutError) as e:
+        raise GateTooling(f"Studio push: the Studio hand-edit record cannot be written ({e}); "
+                          "nothing was pushed") from None
+    if drift_rows:
+        items = _export_hand_edits(g, drift_rows, head)
+        res["hand_edits_branch"] = ", ".join(i["branch"] for i in items) or \
+            "already recorded"
+        hit = [d["path"] for d in drift_rows if d["path"] in under]
+        if hit:
+            raise GateTooling(
+                f"Studio push: {len(hit)} script(s) this sprint changes were edited by hand in "
+                f"Studio and left alone: {', '.join(hit[:6])} (branch {res['hand_edits_branch']}). "
+                "The owner accepts, merges or discards them in the Inbox; the sprint waits")
     if models:
         raise GateTooling("Studio push (mcp_push) cannot write model files, and these are "
                           "under test: " + ", ".join(models[:6]) + ". Import them in Studio by "
@@ -2166,6 +2295,11 @@ def sync_head(g, *, dry_run: bool = False, under_test=(), emit=None,
     if adopt:
         r = _sync_call(g, SYNC_ADOPT, [targets[k]["names"] for k in adopt], "sync adopt", head)
         res["adopted"] = len(r.get("adopted") or [])
+    for i in range(0, len(stamp), 250):
+        ks = stamp[i:i + 250]
+        r = _sync_call(g, SYNC_STAMP, [{"n": targets[k]["names"], "h": want[k]} for k in ks],
+                       f"sync stamp {i + 1}-{i + len(ks)} of {len(stamp)}")
+        res["stamped"] += len(r.get("stamped") or [])
     if todo:
         port = g.bridge.start()
         g.bridge.serve({targets[k]["path"]: files[targets[k]["path"]] for k in todo})
@@ -2213,6 +2347,16 @@ def sync_head(g, *, dry_run: bool = False, under_test=(), emit=None,
         if bad:
             raise GateTooling(f"Studio push: {len(bad)} file(s) still differ from HEAD "
                               f"{head[:12]} after the push: " + ", ".join(bad[:6]))
+        used = {(tuple(targets[k]["names"]), live[k].get("h")) for k in todo
+                if (tuple(targets[k]["names"]), live[k].get("h")) in allowed}
+        if used:
+            # an answer is used once: the same hand edit made again is asked about again
+            try:
+                SE.update(g.repo, lambda d: d.update(discard=[
+                    x for x in d["discard"]
+                    if (tuple(x.get("names") or []), str(x.get("hash") or "")) not in used]))
+            except (OSError, ValueError, TimeoutError):
+                pass
     if gone:
         r = _sync_call(g, SYNC_DELETE, [list(n) for n in gone], "sync delete tagged")
         res["deleted"] = len(r.get("deleted") or [])
@@ -2220,6 +2364,65 @@ def sync_head(g, *, dry_run: bool = False, under_test=(), emit=None,
                        if isinstance(n, (int, float)) and 1 <= int(n) <= len(gone)]
     say(sync_summary(res))
     return res
+
+
+def _gone_paths(g, rows: list, head: str) -> dict:
+    """{names tuple: repo path} of tagged scripts HEAD deleted, from the project map at the
+    commit each was pushed from (only one that is an ancestor of HEAD)."""
+    from ... import studio_edits as SE
+    out: dict = {}
+    plans: dict = {}
+    for x in rows:
+        base = SE.base_of(g.repo, str(x.get("g") or ""), head)
+        if not base:
+            continue
+        if base not in plans:
+            try:
+                plans[base] = {tuple(t["names"]): t["path"] for t in sync_plan(g.repo, base)
+                               ["targets"] if t["src"] == "head"}
+            except GateTooling:
+                plans[base] = {}
+        p = plans[base].get(tuple(x["n"]))
+        if p:
+            out[tuple(x["n"])] = p
+    return out
+
+
+def _export_hand_edits(g, rows: list, head: str) -> list:
+    """Read the hand-edited scripts' Studio sources and record them (studio_edits.export):
+    branches on top of the commits they were pushed from, and open items for the Inbox."""
+    from ... import studio_edits as SE
+    try:
+        held = {(x["path"], x["hash"]) for i in SE.open_items(SE.load(g.repo))
+                for x in i.get("scripts") or []}
+    except (OSError, ValueError) as e:
+        raise GateTooling(f"Studio push: the Studio hand-edit record cannot be read ({e}); "
+                          "nothing was pushed") from None
+    rows = [d for d in rows if (d["path"], d["hash"]) not in held]    # already recorded
+    if not rows:
+        return []
+    got: list = []
+    for i in range(0, len(rows), 20):
+        chunk = rows[i:i + 20]
+        r = _sync_call(g, SYNC_READ, [d["names"] for d in chunk],
+                       f"sync read hand edits {i + 1}-{i + len(chunk)} of {len(rows)}")
+        out = r.get("r")
+        if not isinstance(out, list) or len(out) != len(chunk):
+            raise GateTooling("Studio push: reading the hand-edited scripts returned "
+                              f"{len(out or [])} result(s) for {len(chunk)}")
+        for d, x in zip(chunk, out):
+            src = x.get("s") if isinstance(x, dict) else None
+            if not isinstance(src, str):
+                raise GateTooling(f"Studio push: {d['path']} could not be read from Studio")
+            if fnv1a32_hex(src.encode("utf-8")) != d["hash"]:
+                raise GateTooling(f"Studio push: {d['path']} changed in Studio while it was read; "
+                                  "nothing was pushed, try again")
+            got.append({**d, "source": src})
+    try:
+        return SE.export(g.repo, got, head)
+    except (OSError, ValueError, TimeoutError, subprocess.SubprocessError) as e:
+        raise GateTooling(f"Studio push: the hand edits could not be exported ({e}); nothing "
+                          "was pushed over them") from None
 
 
 def _utf8(b: bytes) -> bool:
@@ -2246,6 +2449,13 @@ def sync_summary(res: dict) -> str:
               if res.get("to_adopt") else "")
            + (f"; {res.get('wally')} wally package file(s) from the working tree"
               if res.get("wally") else ""))
+    if res.get("hand_edits_unmapped"):
+        out += (f"; KEPT {len(res['hand_edits_unmapped'])} hand-edited script(s) HEAD deleted "
+                "(no file to export them to): " + ", ".join(res["hand_edits_unmapped"][:6]))
+    if res.get("hand_edits"):
+        out += (f"; HAND EDITS {len(res['hand_edits'])} left alone in Studio"
+                + (f" (branch {res['hand_edits_branch']})" if res.get("hand_edits_branch") else "")
+                + ": " + ", ".join(res["hand_edits"][:6]))
     if res.get("cleaned"):
         out += f"; ADOPT-CLEAN deleted {len(res['cleaned'])}: " + ", ".join(res["cleaned"][:6])
     if res.get("conflicts"):
@@ -2272,6 +2482,18 @@ def push_studio(g, mode: str, under_test=(), emit=None):
     line = sync_summary(res)
     g.raw("studio push", "", line)
     g.add(check("host.studio_push", "PASS", line))
+    if res.get("hand_edits_unmapped"):
+        g.add(check("host.studio_hand_edits_kept", "FAIL",
+                    f"{len(res['hand_edits_unmapped'])} hand-edited script(s) HEAD deleted were "
+                    "kept in Studio (no commit to export them from): "
+                    + ", ".join(res["hand_edits_unmapped"][:10]) + ". Delete them in Studio by "
+                    "hand once their content is safe", required=False))
+    if res.get("hand_edits"):
+        g.add(check("host.studio_hand_edits", "FAIL",
+                    f"{len(res['hand_edits'])} script(s) edited by hand in Studio were left alone "
+                    f"(branch {res.get('hand_edits_branch')}): " + ", ".join(res["hand_edits"][:10])
+                    + ". The owner accepts, merges or discards them in the Inbox",
+                    required=False))
     if res.get("untracked"):
         # advisory: a script HEAD deleted may still run in Studio (made before the switch
         # from Rojo); never deleted without the operator's push --adopt-clean
@@ -6222,6 +6444,9 @@ def run_push(a, out=print, official=None, community=None, run_cmd=default_run_cm
                 "(push --adopt-clean deletes it)")
         for k in res["conflicts"][:200]:
             out(f"WRONG CLASS {k}")
+        for k in res.get("hand_edits") or []:
+            out(f"HAND EDIT {k}: edited in Studio by hand, left alone (branch "
+                f"{res.get('hand_edits_branch')}; the owner answers in the Inbox)")
         out("PUSH " + ("DRY RUN" if a.dry_run else "DONE"))
         return 0
     finally:

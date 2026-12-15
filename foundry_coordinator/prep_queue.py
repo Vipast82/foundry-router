@@ -47,7 +47,7 @@ from typing import Optional
 
 from . import states as S
 
-KINDS = ("patch", "branch", "script")
+KINDS = ("patch", "branch", "script", "merge")   # merge: v0.181.327 (Studio hand edits)
 STATUSES = ("pending", "landed", "already_applied", "failed", "removed")
 DONE = ("landed", "already_applied")
 OWNER = "prep_queue"
@@ -242,7 +242,7 @@ def add(c, project_id: str, kind: str, message: str, *, source: str = "", body: 
         source = os.path.join(d, f"{eid}.patch")
         with open(source, "w", encoding="utf-8", newline="") as f:
             f.write(patch_text if patch_text.endswith("\n") else patch_text + "\n")
-    if kind in ("patch", "branch") and not source:
+    if kind in ("patch", "branch", "merge") and not source:
         raise PrepError(f"a {kind} entry needs a source ({'patch file path or pasted patch' if kind == 'patch' else 'branch or ref'})")
     if kind == "patch" and not os.path.isfile(source):
         raise PrepError(f"patch file not found: {source}")
@@ -626,6 +626,21 @@ def _apply_one(c, P, e: dict, cfg: dict, tmpdir: str) -> tuple[Optional[str], st
         if not os.path.isfile(e["source"]):
             return None, f"patch file not found: {e['source']}"
         return _apply_patch(c, P, e, e["source"], cfg)
+    if e["kind"] == "merge":
+        # v0.181.327: a real three-way merge (the Studio hand edits' "merge"), committed by
+        # _commit (MERGE_HEAD makes it a merge commit); a conflict aborts and refuses, and a
+        # merge that changes nothing aborts too (never a half-open merge left behind)
+        ref = e["source"]
+        if _git(ws, "rev-parse", "--verify", "--quiet", ref + "^{commit}").returncode != 0:
+            return None, f"branch or ref {ref!r} not found in the main checkout"
+        m = _git(ws, "merge", "--no-commit", "--no-ff", ref)
+        if m.returncode != 0:
+            _git(ws, "merge", "--abort")
+            return None, f"git merge of {ref} stopped (overlapping edits?): {_out(m)[-1500:]}"
+        if _git(ws, "diff", "--cached", "--quiet").returncode == 0:
+            _git(ws, "merge", "--abort")
+            return "", f"{ref} changes nothing beyond HEAD"
+        return _commit(c, P, e, cfg)
     if e["kind"] == "branch":
         ref = e["source"]
         if _git(ws, "rev-parse", "--verify", "--quiet", ref + "^{commit}").returncode != 0:

@@ -102,6 +102,8 @@ PREP_KINDS = ("prep_add", "prep_remove", "prep_reorder", "prep_run_now")
 # The orders reach the router as the heartbeat's `orders` block, the log's last lines as
 # `watch_log`.
 ORDER_KINDS = ("order_add", "order_cancel", "extend_time")
+# v0.181.327: the owner's answer on Studio hand edits (studio_edits.py)
+EDITS_KINDS = ("studio_edits_answer",)
 
 
 class ControlChannel:
@@ -283,7 +285,7 @@ class ControlChannel:
                                            "decision_answer", "build_rerun",
                                            *PROJECT_KINDS, *ASSISTANT_KINDS,
                                            *TRACK_KINDS, *QUEUE_KINDS, *PREP_KINDS,
-                                           *ORDER_KINDS, *SP.KINDS,
+                                           *ORDER_KINDS, *SP.KINDS, *EDITS_KINDS,
                                            *(LEAD_KINDS if lead_on else ()),
                                            *(MEMORY_KINDS if mem_on else ()),
                                            *(PLAYBOOK_KINDS if pb_on else ())]}},
@@ -296,7 +298,7 @@ class ControlChannel:
                 "features": (["decision_answer", "lifecycle"] if self._lifecycle_on() else
                              ["decision_answer"] if lead_on else [])
                 + ["project_pause", "tracks", TRACK_LANES_FEATURE, "queue", "prep_queue",
-                   "build_rerun", "orders", SP.FEATURE, SP.SIGNIN_FEATURE]
+                   "build_rerun", "orders", SP.FEATURE, SP.SIGNIN_FEATURE, "studio_edits"]
                 + (["lead_manager"] if lead_on else [])
                 + (["project_memory"] if mem_on else [])
                 + (["playbook"] if pb_on else []),
@@ -311,6 +313,8 @@ class ControlChannel:
                 "watch_log": self._watch_log(),
                 # v0.181.308: slots moved here and their reseed (Access → Machines)
                 "slot_pool": SP.status(self.store, self.c.projects),
+                # v0.181.327: Studio hand edits waiting for the owner's answer (the Inbox)
+                "studio_edits": self._studio_edits_status(),
                 # the status board per project (Automation -> Status)
                 "board": self._board_status(),
                 # 2026-10-27: the project checks running in the background (verify /
@@ -407,6 +411,8 @@ class ControlChannel:
             return self._order_action(a, f"{a.get('actor') or 'operator'} (control center)")
         if a["kind"] in SP.KINDS:
             return self._slot_action(a, f"{a.get('actor') or 'operator'} (control center)")
+        if a["kind"] in EDITS_KINDS:
+            return self._edits_action(a, f"{a.get('actor') or 'operator'} (control center)")
         t = self.store.task(pid, tid)
         if not t:
             return self._report(a, "rejected", f"{pid}/{tid} is not on this coordinator's queue")
@@ -648,6 +654,35 @@ class ControlChannel:
             return watchlog.tail(self.c, 60)
         except Exception:                                        # noqa: BLE001
             return []
+
+    def _studio_edits_status(self) -> dict:
+        """Per project, on its own: one project's record failing never blanks the others."""
+        from . import studio_edits as SE
+        out: dict = {}
+        for pid, P in sorted(self.c.projects.items()):
+            try:
+                SE.settle(self.c, P)            # a landed (or failed) answer closes (or reopens)
+                SE.notice(self.c, P, SE.items_for(P))
+                out.update(SE.status({pid: P}))
+            except Exception as e:                                # noqa: BLE001
+                out[pid] = {"items": [], "error": f"the record cannot be read ({e})"[:200]}
+        return out
+
+    def _edits_action(self, a, actor):
+        """studio_edits_answer {id, choice accept|merge|discard, confirm: [paths]}
+        (studio_edits.py; plan 11 R2, D25)."""
+        from . import studio_edits as SE
+        from . import prep_queue
+        P = self.c.projects.get(a.get("project_id") or "")
+        if P is None:
+            return self._report(a, "rejected", "unknown project")
+        p = a.get("payload") or {}
+        try:
+            done = SE.answer(self.c, P, str(p.get("id") or ""), str(p.get("choice") or ""),
+                             confirm=p.get("confirm"), actor=actor)
+        except (SE.EditsError, prep_queue.PrepError, OSError, ValueError, TimeoutError) as e:
+            return self._report(a, "rejected", str(e)[:500])
+        return self._report(a, "applied", done[:500], {"id": p.get("id"), "choice": p.get("choice")})
 
     def _slot_action(self, a, actor):
         """slot_release {slot, to?}: the router's slot pool moves the slot to another project

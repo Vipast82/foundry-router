@@ -80,7 +80,7 @@ def test_the_heartbeat_keeps_slot_pool():
     import inspect
     from foundry_router import control_center as CC
     src = inspect.getsource(CC.ControlCenter.heartbeat)
-    assert '"orders", "watch_log", "board", "slot_pool")' in src
+    assert '"orders", "watch_log", "board", "slot_pool"' in src     # v0.181.327 adds studio_edits after it
 
 
 def test_the_machines_page_draws_the_reseed_and_the_doctor():

@@ -184,6 +184,23 @@ whatever the environment says. `push` itself always pushes:
    that sprint).
 3. One fnv1a32 hash scan of Studio (the gate's `LIVE_HASH` hash, in chunks of
    250 paths) finds what is missing or different; only those are written.
+3b. **Hand edits (v0.181.327, D25).** Every write and adopt also sets
+   `FoundrySyncHash` (the fnv1a32 of what was written). A tagged script whose
+   Studio hash differs from both that and HEAD was edited by hand: it is left
+   alone, its Studio source is read (`foundry-sync:read`) and committed with git
+   plumbing onto a `studio-edits/<date>-<id>` branch on top of the commit it was
+   pushed from (its `FoundrySync` tag, only when that is an ancestor of HEAD; one
+   item per such commit, 50 scripts at most; with none, the branch sits on HEAD
+   and only discard is offered; the working tree is untouched), and an open item goes
+   to `<git common dir>/foundry/studio-edits.json`. The coordinator holds
+   sprints whose plan scope names those scripts and raises one Inbox item with
+   accept / merge / discard (`studio_edits_answer`). A gate whose sprint changes
+   one of them stops as tooling; a discard lets the push overwrite exactly the
+   recorded Studio sources once. A tagged script equal to HEAD with no or a stale
+   hash is stamped (`foundry-sync:stamp`); one with no hash that differs is
+   overwritten as before. An item whose scripts Studio no longer holds at the
+   recorded hash is superseded. A hand edit to a script HEAD deleted is kept and
+   exported from its commit (or kept and listed when there is none).
 4. **Adopt.** An untagged instance at a mapped path that already equals HEAD
    (same class, same hash; what Rojo left behind) gets the `FoundrySync` tag, so
    a later deletion at HEAD removes it like anything the push wrote.

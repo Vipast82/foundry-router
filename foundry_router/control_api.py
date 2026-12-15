@@ -447,6 +447,11 @@ async def inbox(request: Request):
                                                  s["projects"], not _own_only(s))
     except Exception:                                            # noqa: BLE001
         out["signins"] = []
+    try:                              # v0.181.327: Studio hand edits waiting for the owner
+        out["studio_edits"] = _cc(request).studio_edits_view(s["projects"]).get("studio_edits") \
+            or {}
+    except Exception:                                            # noqa: BLE001
+        out["studio_edits"] = {}
     return out
 
 

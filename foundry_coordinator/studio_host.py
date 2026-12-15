@@ -105,5 +105,7 @@ def hold(c, P, t: dict, windows: bool | None = None) -> str:
 
 
 def held(t: dict) -> bool:
-    """A main sprint this module holds: the lane check passes over it."""
-    return bool((t.get("data") or {}).get(KEY))
+    """A main sprint this module holds (or studio_edits holds for the owner's answer on
+    Studio hand edits, v0.181.327): the lane check passes over it."""
+    d = t.get("data") or {}
+    return bool(d.get(KEY) or d.get("studio_edits_hold"))

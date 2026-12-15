@@ -38,12 +38,17 @@ Agents never type code into Studio in any mode. Code is written in `src/` files 
 
 People sometimes change a script directly in Studio. **Foundry never silently overwrites a Studio edit. It keeps it and asks.**
 
-- Before each push, Foundry checks every script it tagged. If the script in Studio differs from both what Foundry last pushed and what is committed, someone changed it by hand.
-- Foundry leaves that script alone. It saves the hand edit to a `studio-edits/<date>` branch and puts an item in the Inbox with three choices:
-  - **accept**: merge the branch, then push;
-  - **merge**: a short task combines the hand edit with the newer committed changes;
-  - **discard**: push the committed version over it, after a confirm that names the scripts.
-- Until the owner answers, sprints that touch those scripts wait. Other sprints go on.
+- Each push records on every script what it wrote (the `FoundrySyncHash` attribute). Before each push, Foundry checks every script it tagged. If the script in Studio differs from both what Foundry last pushed and what is committed, someone changed it by hand.
+- Foundry leaves that script alone. It saves the hand edit to a `studio-edits/<date>-<id>` branch (made on the commit that was pushed, so the branch's own change is exactly the hand edit) and puts an item in the Inbox with three choices:
+  - **accept**: the hand edit goes onto the main branch at the next safe point (Repo changes), then the push brings Studio up to date;
+  - **merge**: the branch is merged with the newer committed changes at the next safe point. If the same lines changed on both sides, the merge stops, nothing lands and the item comes back with the reason: choose accept or discard then;
+  - **discard**: push the committed version over it, after a confirm that names the scripts. The hand edit stays on its branch.
+- Accept and merge land through Repo changes (Automation → Repo changes), so that must be on for the project.
+- If Foundry cannot tell which commit a script was last pushed from (it is not part of the main branch's history), only discard is offered: compare the branch by hand and commit what you keep.
+- If you edit the script again, or put it back the way it was, the old item closes by itself; a new one shows what Studio holds now.
+- A script the main branch deleted but you edited in Studio is kept, not deleted, and asked about the same way.
+- Until the owner answers, sprints that touch those scripts wait. Other sprints go on. A gate whose sprint changes one of them stops instead of testing over the hand edit.
+- A script pushed before this check existed has no record yet. Its first push after the update overwrites it as before; from then on it is checked.
 - In `rojo` mode, Rojo itself replaces Studio edits (see above), so the safe habit there is to edit files only.
 
 ## Release builds

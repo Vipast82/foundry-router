@@ -223,13 +223,18 @@ ACTION_KINDS = ("answer_question", "reply_permission", "approve_review", "reject
                 "queue_approve", "queue_reorder", "queue_deps", "queue_requeue",
                 "prep_add", "prep_remove", "prep_reorder", "prep_run_now",
                 "build_rerun",
-                "order_add", "order_cancel", "extend_time")
+                "order_add", "order_cancel", "extend_time",
+                "studio_edits_answer")
 # Standing orders (foundry_coordinator/orders.py; payloads in its control.py
 # ORDER_KINDS) and the owner's own grant of minutes to one sprint: project-scoped,
 # operator sessions, handed only to a coordinator that declares the `orders` feature.
 # The orders and the watch log's last lines arrive as the heartbeat's `orders` and
 # `watch_log` blocks (orders_view); the Automation page's Orders tab reads them.
 ORDER_ACTIONS = ("order_add", "order_cancel", "extend_time")
+# v0.181.327 (plan 11 R2, D25): the owner's answer on Studio hand edits the push left alone
+EDITS_ACTIONS = ("studio_edits_answer",)
+EDITS_CHOICES = ("accept", "merge", "discard")
+EDITS_FEATURE = "studio_edits"
 ORDER_KINDS = ("keep_going", "pause_all", "claude_agents")
 ORDER_ID_RE = re.compile(r"^so-[0-9a-f]{10}$")
 ORDER_RESET_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
@@ -385,6 +390,7 @@ FEATURE_GATED_ACTIONS = {"decision_answer": "decision_answer", "project_pause": 
                          **{k: "prep_queue" for k in PREP_ACTIONS},
                          **{k: "orders" for k in ORDER_ACTIONS},
                          **{k: SLOT_POOL_FEATURE for k in SLOT_POOL_ACTIONS},
+                         **{k: EDITS_FEATURE for k in EDITS_ACTIONS},
                          # build replay R4: re-run a journal entry on a slot
                          "build_rerun": "build_rerun"}
 # observation types that only make sense inside a project: an empty project_id
@@ -803,7 +809,7 @@ class ControlCenter:
             "backoff_s", "errors", "capture_boundary", "event_stream", "monotonic_s",
             "contract", "coordinator_version", "foundry_version", "boot_id", "store_schema",
             "features", "overall", "client_version", "manager_version", "tracks", "prep_queue",
-            "orders", "watch_log", "board", "slot_pool")
+            "orders", "watch_log", "board", "slot_pool", "studio_edits")
             if payload.get(k) is not None})
         if isinstance(payload.get("checks"), list):
             # the coordinator's background project checks (verify / closeout), bounded
@@ -2066,7 +2072,7 @@ class ControlCenter:
         return out
 
     # per-project blocks of a coordinator heartbeat, cut to the session's projects
-    _PER_PROJECT = ("board", "tracks", "orders", "prep_queue", "event_stream")
+    _PER_PROJECT = ("board", "tracks", "orders", "prep_queue", "event_stream", "studio_edits")
     # what a session limited to projects sees of a source besides those (v0.181.317)
     _SAFE_DETAIL = ("contract", "coordinator_version", "foundry_version", "client_version",
                     "manager_version", "features", "overall", "tick", "uptime_s",
@@ -3185,6 +3191,8 @@ class ControlCenter:
             return self._create_prep_action(actor, projects, body, scopes, kind, idem, pid)
         if kind in ORDER_ACTIONS:
             return self._create_order_action(actor, projects, body, scopes, kind, idem, pid)
+        if kind in EDITS_ACTIONS:
+            return self._create_edits_action(actor, projects, body, scopes, kind, idem, pid)
         if not pid or not tid:
             raise ControlError("project_id and task_id are required")
         if projects and pid not in projects:
@@ -3872,6 +3880,101 @@ class ControlCenter:
         self._notify()
         return self.action_view(aid)
 
+    def _create_edits_action(self, actor: str, projects: list, body: dict, scopes, kind: str,
+                             idem: str, pid: str) -> dict:
+        """studio_edits_answer {id, choice, confirm}: the project's owner (a user's session
+        on their own project) or an admin answers an item the coordinator reported."""
+        if scopes is not None and not {"operator", "admin"} & set(scopes or []):
+            raise ControlError("answering Studio hand edits needs an operator session",
+                               "forbidden", 403)
+        if not pid:
+            raise ControlError("project_id is required")
+        if projects and pid not in projects:
+            raise ControlError("this operator may not act on that project", "forbidden", 403)
+        iid = _s(body.get("id"), 20)
+        if not re.fullmatch(r"[0-9a-f]{8}", iid):
+            raise ControlError("id must be the item's 8-character id")
+        choice = _s(body.get("choice"), 10)
+        if choice not in EDITS_CHOICES:
+            raise ControlError(f"choice must be one of {', '.join(EDITS_CHOICES)}")
+        items = (self.studio_edits_view([pid] if projects else [], pid).get("studio_edits")
+                 or {}).get(pid) or {}
+        item = next((i for i in items.get("items") or [] if i.get("id") == iid), None)
+        if item is None:
+            raise ControlError(f"no open Studio hand-edit item {iid} reported for {pid}",
+                               "unknown_item", 404)
+        if item.get("state") != "open":
+            raise ControlError(f"item {iid} is already {item.get('state')}", "conflict", 409)
+        if choice != "discard" and not item.get("based"):
+            raise ControlError("Foundry cannot tell which commit these scripts were pushed "
+                               "from, so only discard is offered (compare the branch by hand)",
+                               "conflict", 409)
+        confirm = body.get("confirm")
+        if choice == "discard":
+            if not isinstance(confirm, list) or len(confirm) > 50 or \
+                    not all(isinstance(x, str) and len(x) <= 500 for x in confirm):
+                raise ControlError("discard needs confirm: the list of the item's scripts")
+            if sorted(confirm) != sorted(item.get("scripts") or []):
+                raise ControlError("confirm must name exactly the item's scripts: "
+                                   + ", ".join((item.get("scripts") or [])[:20]))
+            confirm = [str(x) for x in confirm]
+        else:
+            confirm = None
+        payload = {"id": iid, "choice": choice, "confirm": confirm}
+        summary = self._summary(kind, payload, pid)
+        if not self.rate_ok(actor):
+            raise ControlError("too many control actions; wait a minute", "rate_limited", 429)
+        st = self.settings()
+        now = self.clock()
+        aid = f"act-{uuid.uuid4().hex[:16]}"
+        try:
+            with self._tx() as c:
+                seq = self._feed(c, "action", pid, "", aid)
+                c.execute("INSERT INTO cc_actions (action_id, idem_key, actor, kind, project_id, "
+                          "task_id, run_id, session_id, request_id, payload, summary, expected, "
+                          "status, status_detail, created_ts, expires_ts, updated_ts, seq) VALUES "
+                          "(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                          (aid, idem, actor, kind, pid, "", "", "", "", _j(payload), summary,
+                           _j({}), "accepted",
+                           "stored by Foundry; waiting for the coordinator to claim it", now,
+                           now + st["action_ttl_s"], now, seq))
+                c.execute("INSERT INTO cc_action_log (action_id, ts, status, actor, detail) "
+                          "VALUES (?,?,?,?,?)", (aid, now, "accepted", actor, summary))
+        except Exception as e:                                   # noqa: BLE001
+            if "UNIQUE" in str(e) and "idem" in str(e):
+                ex = self.db.query_one("SELECT action_id FROM cc_actions WHERE idem_key=?", (idem,))
+                return {**self.action_view(ex["action_id"]), "duplicate": True}
+            raise
+        self._notify()
+        return self.action_view(aid)
+
+    def studio_edits_view(self, projects: list, project: str = "") -> dict:
+        """The `studio_edits` block of the coordinator heartbeats, per project: the Studio
+        hand edits the push left alone, waiting for the owner's answer (the Inbox)."""
+        out, best, _by = self._coord_blocks(projects, "studio_edits")
+        if projects:
+            out = {k: v for k, v in out.items() if k in projects}
+        if project:
+            out = {k: v for k, v in out.items() if k == project}
+        clean = {}
+        for k, v in out.items():
+            if not isinstance(v, dict):
+                continue
+            items = []
+            for i in (v.get("items") or [])[:50]:
+                if not isinstance(i, dict):
+                    continue
+                items.append({"id": _s(i.get("id"), 20), "branch": _s(i.get("branch"), 120),
+                              "state": _s(i.get("state"), 20),
+                              "based": i.get("based") is not False,
+                              "created": _f(i.get("created")),
+                              "scripts": [_s(x, 500) for x in (i.get("scripts") or [])[:50]
+                                          if isinstance(x, str)],
+                              "detail": _s(i.get("detail"), 300)})
+            clean[k] = {"items": items, "error": _s(v.get("error"), 200)}
+        return {"studio_edits": clean, "source": (best or {}).get("source_id"),
+                "age_s": (round(self.clock() - (best.get("last_seen") or 0)) if best else None)}
+
     COORD_FRESH_S = 600                    # sources this far behind the freshest drop out
 
     def _coord_blocks(self, projects: list, key: str) -> tuple:
@@ -4526,6 +4629,10 @@ class ControlCenter:
                 return ControlCenter._order_payload(kind, {**p, "order_kind": p.get("kind")})[1][:300]
             except ControlError:
                 return kind.replace("_", " ")
+        if kind in EDITS_ACTIONS:
+            return (f"Studio hand edits {p.get('id')}: {p.get('choice')}"
+                    + (f" ({len(p.get('confirm') or [])} script(s) confirmed)"
+                       if p.get("choice") == "discard" else ""))[:300]
         if kind == "prep_add":
             return (f"queue repo change ({p.get('kind')}) in {tid}: {p.get('message') or ''}"
                     + (f" after {p.get('after_task')}" if p.get("after_task") else ""))[:300]

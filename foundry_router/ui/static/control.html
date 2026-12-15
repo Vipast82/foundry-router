@@ -3194,6 +3194,20 @@ function inboxItems(src) {
          title: `Slot ${s.slot || s.name} needs ${s.owner ? s.owner + "'s" : "its owner's"} Roblox sign-in`, body: String(s.detail || ""),
          signin: s, project_id: s.project, needsYou: true});
   }
+  // v0.181.327: Studio hand edits the push left alone, waiting for the owner's answer
+  for (const [pid, blk] of Object.entries(src.studioEdits || {})) {
+    if (blk && blk.error) add({id: "edits-err:" + pid, kind: "edits", urgency: 1, ts: 0,
+      title: "The Studio hand-edit record cannot be read", body: String(blk.error), edits: {state: "error", scripts: []},
+      project_id: pid, needsYou: true});
+    for (const e of (blk && blk.items) || []) {
+      if (!e || !e.id) continue;
+      const scripts = (e.scripts || []).map(String);
+      add({id: "edits:" + pid + ":" + e.id, kind: "edits", urgency: 1, ts: e.created || 0,
+           title: `Studio hand edits to ${scripts.length} script${scripts.length === 1 ? "" : "s"}`,
+           body: scripts.slice(0, 12).join(", ") + (scripts.length > 12 ? " ..." : ""),
+           edits: {...e, scripts}, project_id: pid, needsYou: e.state === "open"});
+    }
+  }
   const tasks = [...(src.tasks || [])];
   for (const t of tasks) {
     const ap = (t.data || {}).approval;
@@ -3294,6 +3308,7 @@ function inboxSources() {
   }
   return {now: nowS(), pending: [...S.pending.values()], tasks: [...S.tasks.values()], decisions: [...out.values()],
           signins: (S.inboxData && S.inboxData.signins) || [],
+          studioEdits: (S.inboxData && S.inboxData.studio_edits) || {},
           alerts: [...S.alerts.values()], actions: [...S.actions.values()], me: (S.me || {}).actor || "",
           hidden: S.ibHidden, paused: S.projectStatus};
 }
@@ -3373,7 +3388,7 @@ $("#inbox-dismiss-info").onclick = async () => {
 };
 /*ibrender-start*/
 const IB_KIND_TEXT = {question: "Question", permission: "Permission", approval: "Checkpoint", decision: "Decision",
-  stopped: "Stopped", alert: "Alert", refused: "Not done", paused: "Paused", signin: "Sign-in"};
+  stopped: "Stopped", alert: "Alert", refused: "Not done", paused: "Paused", signin: "Sign-in", edits: "Studio edits"};
 function ibWhere(it) {
   if (!it.project_id) return "";
   return `<span class="ib-where">${esc(it.project_id)}${it.task_id ? " / <b>" + esc(it.task_id) + "</b>" : ""}</span>`;
@@ -3416,6 +3431,11 @@ function ibActions(it) {
     const u = String((it.signin || {}).desktop || "");
     if (/^https?:\/\//i.test(u)) b.push(`<a class="btnlink" href="${esc(u)}" target="_blank" rel="noopener noreferrer" aria-describedby="${ibTitleId(it)}">Open the slot desktop</a>`);
     b.push(ibBtn(it, "slot-check", "Check again"));
+  } else if (it.kind === "edits" && (it.edits || {}).state === "open") {
+    if (it.edits.based !== false)
+      b.push(ibBtn(it, "edits-accept", "Accept", "primary", ` title="Land the Studio version on the publish branch at the next safe point"`),
+             ibBtn(it, "edits-merge", "Merge", "", ` title="Merge the Studio version with HEAD's own changes at the next safe point"`));
+    b.push(ibBtn(it, "edits-discard", "Discard…", "", ` title="Push HEAD over these scripts in Studio (the hand edits stay on their branch)"`));
   }
   return b.filter(Boolean).join("");
 }
@@ -3429,6 +3449,13 @@ function ibItemHtml(it, now) {
     if (d.deadline_ts) notes.push(esc(decDeadline(d)));
     if (d.answer_action) notes.push(`Answer ${esc(d.answer_action.status)} by ${esc(d.answer_action.by || "?")}: waiting for the coordinator.`);
     else if ((d.options || []).some(o => !ibOneTapOption(o))) notes.push("An option that needs your own words is under Other answer.");
+  }
+  if (it.kind === "edits") {
+    const e = it.edits || {};
+    if (e.state !== "error") notes.push(`On branch <code>${esc(e.branch || "?")}</code>. The push left these scripts alone in Studio; sprints that change them wait for your answer.`);
+    if (e.state === "queued") notes.push("Your answer is queued as a repo change: it lands at the next safe point.");
+    if (e.based === false) notes.push("Foundry cannot tell which commit these scripts were pushed from, so only discard is offered: compare the branch by hand and commit what you keep.");
+    if (e.detail) notes.push(esc(e.detail));
   }
   if (it.kind === "signin") {
     notes.push("Sign in to Roblox with your own account on the slot's desktop. The slot is not used until the doctor sees your account; it checks again every few minutes.");
@@ -3568,6 +3595,16 @@ async function ibClick(ev) {
     S.ibHidden.add(id);
     P.ibHidden = [...ibHiddenKeep(P.ibHidden, nowS()).filter(x => x.id !== id), {id, ts: nowS()}]; savePrefs();
     renderBell(); return renderInbox();
+  }
+  if (act === "edits-accept" || act === "edits-merge" || act === "edits-discard") {
+    const e = it.edits || {}, choice = act.slice(6);
+    if (choice === "discard" && !confirm(`Discard the Studio hand edits to:\n${e.scripts.join("\n")}\n\nThe next push writes HEAD over them in Studio. They stay on branch ${e.branch}.`)) return;
+    try {
+      await api("actions", {method: "POST", body: {kind: "studio_edits_answer", project_id: p, id: e.id, choice,
+        confirm: choice === "discard" ? e.scripts : undefined, idempotency_key: uid()}});
+      toast(`Studio hand edits: ${esc(choice)} sent to the coordinator`);
+    } catch (err) { toast(esc(err.message), "bad"); }
+    return;
   }
   if (act === "slot-check") {
     try {

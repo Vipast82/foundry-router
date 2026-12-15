@@ -89,7 +89,18 @@ class FakeStudio:
                     out.append({"c": x["c"], "h": ""})
                 if x is not None and len(tuple(names)) > 1:
                     out[-1]["t"] = x["tag"] is not None
+                    if x.get("p"):                       # v0.181.327: FoundrySyncHash
+                        out[-1]["p"] = x["p"]
             return {"text": json.dumps({"r": out}), "is_error": False}
+        if kind == "stamp":                              # v0.181.327
+            res = {"stamped": []}
+            for i, it in enumerate(items, 1):
+                x = self._find(it["n"])
+                if x is not None and x["tag"] is not None and \
+                        G.fnv1a32_hex(x["src"].encode("utf-8")) == it["h"]:
+                    x["p"] = it["h"]
+                    res["stamped"].append(i)
+            return {"text": json.dumps(res), "is_error": False}
         if kind == "untracked":
             got, seen = [], set()
             for root in items:
@@ -107,6 +118,8 @@ class FakeStudio:
                 x = self._find(names)
                 if x is not None and x["tag"] is None:
                     x["tag"] = tag
+                    if x["c"] in SCRIPTS:                # v0.181.327: adopt stamps the hash
+                        x["p"] = G.fnv1a32_hex(x["src"].encode("utf-8"))
                     res["adopted"].append(i)
             return {"text": json.dumps(res), "is_error": False}
         if kind == "clean":
@@ -176,6 +189,7 @@ class FakeStudio:
                 raise RuntimeError(f"class conflict: {'.'.join(names)} is a {x['c']} Foundry did "
                                    f"not make (left alone); HEAD needs a {it['c']}")
         self.put(names, it["c"], src, tag)
+        self.dm[names]["p"] = G.fnv1a32_hex(src.encode("utf-8"))   # v0.181.327
 
     def kinds(self):
         return [k for k, _ in self.calls]
@@ -311,7 +325,9 @@ def test_only_the_changed_file_is_pushed(game):
     assert fake.pushed() == [("ReplicatedStorage", "Shared", "Util")]
     assert fake.dm[("ReplicatedStorage", "Shared", "Util")]["src"] == "return {changed = true}\n"
     assert fake.dm[("ServerScriptService", "Server", "Runtime")]["src"] == "print('server')\n"
-    # a hand edit in Studio is a difference too, and HEAD wins
+    # a hand edit in Studio to a script with no recorded hash (pushed before v0.181.327) is a
+    # difference too, and HEAD wins; with a hash it is kept and asked about (test_studio_edits_v327)
+    fake.dm[("ServerScriptService", "S46_check")].pop("p")
     fake.dm[("ServerScriptService", "S46_check")]["src"] = "-- edited in Studio\n"
     _, res = run_sync(game, fake)
     assert res["pushed"] == 1
