@@ -262,7 +262,7 @@ def main(argv=None) -> int:
         return 0
     except BaseException as e:                                    # noqa: BLE001
         import traceback
-        st.update(state="error", phase="", finished=time.time(),
+        st.update(state="error", phase="", finished=time.time(), error_ts=time.time(),
                   error=f"{type(e).__name__}: {e}"[:600], trace=traceback.format_exc()[-1200:])
         save(True)
         return 1

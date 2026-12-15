@@ -182,7 +182,11 @@ class _ProcessFiles:
         tmp = f"{path}.{threading.get_ident()}.tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(text)
-        os.replace(tmp, path)
+        rr = getattr(self.SV, "replace_retry", None)   # v0.181.335: a reader holds the file
+        if callable(rr):
+            rr(tmp, path, wait_s=0.5)
+        else:
+            os.replace(tmp, path)
 
     def _request_live(self, req: dict) -> bool:
         """A JSON stop request {upgrade_id, supervisor_pid, pid, ts}: its

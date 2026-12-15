@@ -1716,9 +1716,9 @@ function renderDrawer() {
       ${["allow", "ask", "deny"].map(s => `<label><input type="radio" name="cellst" value="${s}" ${s === st ? "checked" : ""}>${STATE_ICON[s]} ${s}</label>`).join("")}</div>
       ${st === "ask" ? `<p class="hint">Unattended sessions wait for an operator answer on every "ask".</p>` : ""}</fieldset>`;
   let body = "";
-  if (col === "read") body = `<fieldset><legend>Denied paths (deny wins)</legend>${chipList("read_paths", "deny", rr.read_paths.deny, "C:\\Roblox\\AnimalUprising\\build\\*")}</fieldset>
+  if (col === "read") body = `<fieldset><legend>Denied paths (deny wins)</legend>${chipList("read_paths", "deny", rr.read_paths.deny, "C:\\Roblox\\MyGame\\build\\*")}</fieldset>
       <fieldset><legend>Also readable outside the workspace</legend>${chipList("read_paths", "allow", rr.read_paths.allow, "C:\\Roblox\\*")}</fieldset>`;
-  else if (col === "edit" || col === "write") body = `<fieldset ${st === "deny" ? "disabled" : ""}><legend>Where it may ${col === "edit" ? "edit" : "create files"} (shared by Edit and Create files)</legend>${chipList("edit_paths", "allow", rr.edit_paths.allow, "C:\\Roblox\\AnimalUprising\\*")}<p class="hint">Empty = the whole workspace. <code>*</code> matches any characters, folders included. Absolute Windows paths are fine; relative ones are inside the workspace.</p></fieldset>
+  else if (col === "edit" || col === "write") body = `<fieldset ${st === "deny" ? "disabled" : ""}><legend>Where it may ${col === "edit" ? "edit" : "create files"} (shared by Edit and Create files)</legend>${chipList("edit_paths", "allow", rr.edit_paths.allow, "C:\\Roblox\\MyGame\\*")}<p class="hint">Empty = the whole workspace. <code>*</code> matches any characters, folders included. Absolute Windows paths are fine; relative ones are inside the workspace.</p></fieldset>
       <fieldset ${st === "deny" ? "disabled" : ""}><legend>Never (deny wins)</legend>${chipList("edit_paths", "deny", rr.edit_paths.deny, "*.rbxl")}</fieldset>`;
   else if (col === "bash" || col === "git") body = `<fieldset><legend>Commands always allowed</legend>${chipList("bash", "allow", rr.bash.allow, "npm test*")}</fieldset>
       <fieldset><legend>Commands denied (deny wins)</legend>${chipList("bash", "deny", rr.bash.deny, "git tag*")}</fieldset>`;
@@ -1731,7 +1731,7 @@ function renderDrawer() {
     ${seg}
     ${bypass ? `<div class="banner warn">The shell is <b>${esc(rr.permissions.bash)}</b> for this role, so commands can write outside this scope. The scope check after the run catches that.</div>` : ""}
     ${body}
-    ${op ? `<fieldset><legend>Test</legend><div class="tester"><label class="sr-only" for="dt-path">${op === "bash" ? "Command" : "Path"}</label><input id="dt-path" placeholder="${op === "bash" ? "git push origin main" : "C:\\Roblox\\AnimalUprising\\src\\x.lua"}" spellcheck="false"><button class="act" type="button" id="dt-go">Test</button></div><div id="dt-out" aria-live="polite"></div></fieldset>` : ""}
+    ${op ? `<fieldset><legend>Test</legend><div class="tester"><label class="sr-only" for="dt-path">${op === "bash" ? "Command" : "Path"}</label><input id="dt-path" placeholder="${op === "bash" ? "git push origin main" : "C:\\Roblox\\MyGame\\src\\x.lua"}" spellcheck="false"><button class="act" type="button" id="dt-go">Test</button></div><div id="dt-out" aria-live="polite"></div></fieldset>` : ""}
     ${hd.length ? `<fieldset><legend>Hard denies (locked)</legend><div class="chips">${[...new Set(hd.map(h => h.pattern))].map(p => `<span class="chip locked">🔒 <span>${esc(p)}</span></span>`).join("")}</div></fieldset>` : ""}`;
   wireDrawer(role, op);
 }

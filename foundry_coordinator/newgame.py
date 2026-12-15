@@ -273,6 +273,41 @@ def prepare_checkout(repo: str, dest: Optional[str], branch: str) -> tuple:
     return path, url
 
 
+def _undo_render(path: Path, keep=frozenset(), drop_git: bool = False) -> None:
+    """Take a failed seed back: the entries it added (never what was there before) and the
+    index (no commit was made). drop_git: the clone was this command's own, from a URL into
+    an empty folder; its .git goes too."""
+    import shutil
+    import stat
+
+    def _writable(fn, p, _exc):                  # git's pack files are read-only (Windows)
+        os.chmod(p, stat.S_IWRITE)
+        fn(p)
+    if has_commits(path):
+        return                                   # never touch a repo with history
+    if drop_git:
+        for p in path.iterdir():
+            if p.is_dir() and not p.is_symlink():
+                if sys.version_info >= (3, 12):
+                    shutil.rmtree(p, onexc=_writable)
+                else:
+                    shutil.rmtree(p, onerror=_writable)
+            else:
+                p.unlink()
+        return
+    for p in path.iterdir():
+        if p.name == ".git" or p.name in keep:
+            continue
+        try:
+            if p.is_dir() and not p.is_symlink():
+                shutil.rmtree(p)
+            else:
+                p.unlink()
+        except OSError:
+            pass
+    _git(path, "read-tree", "--empty", check=False)
+
+
 # ----------------------------------------------------------------------------- the profile
 
 def project_draft(*, example: Path = EXAMPLE, **kw) -> str:
@@ -421,18 +456,31 @@ def seed(a, *, say: Callable[[str], None] = print, ask: Callable[[str], str] = i
                           version=version, package_name=a.package_name)
     options = {"studio_sync": a.studio_sync, "assets": a.assets == "on",
                "rojo_fallback": bool(a.rojo_fallback), "client": a.client}
-    hashes = render(path, values, studio_sync=a.studio_sync, assets=a.assets == "on",
-                    rojo_fallback=a.rojo_fallback, kit_dir=kit_dir)
-    lock = path / LOCK_REL
-    lock.parent.mkdir(parents=True, exist_ok=True)
-    lock.write_text(json.dumps(lock_doc(values, options, hashes, kit_dir), indent=1) + "\n",
-                    encoding="utf-8", newline="\n")
-    say(f"rendered kit v{version} into {path} ({len(hashes)} files)")
-    _git(path, "add", "-A")
-    _git(path, "commit", "-q", "-m", f"kit: initial v{version}",
-         "-m", f"Seeded by `python -m foundry_coordinator new-game` from kits/roblox v{version} "
-               f"(studio_sync {a.studio_sync}, assets {a.assets}"
-               + (", rojo fallback" if a.rojo_fallback else "") + f", client {a.client}).")
+    before = {p.name for p in path.iterdir()}
+    try:
+        hashes = render(path, values, studio_sync=a.studio_sync, assets=a.assets == "on",
+                        rojo_fallback=a.rojo_fallback, kit_dir=kit_dir)
+        lock = path / LOCK_REL
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text(json.dumps(lock_doc(values, options, hashes, kit_dir), indent=1) + "\n",
+                        encoding="utf-8", newline="\n")
+        say(f"rendered kit v{version} into {path} ({len(hashes)} files)")
+        _git(path, "add", "-A")
+        _git(path, "commit", "-q", "-m", f"kit: initial v{version}",
+             "-m", f"Seeded by `python -m foundry_coordinator new-game` from kits/roblox "
+                   f"v{version} (studio_sync {a.studio_sync}, assets {a.assets}"
+                   + (", rojo fallback" if a.rojo_fallback else "") + f", client {a.client}).")
+    except Exception as e:                                         # noqa: BLE001
+        # v0.181.335: nothing half-made. The repo held only .git before (prepare refuses any
+        # other file), so the rendered files go and the index is emptied: a rerun works
+        try:
+            # a clone this command made (from a URL into an empty folder) goes too: the
+            # folder must be empty again for the rerun's clone
+            _undo_render(path, keep=before, drop_git=_is_url(a.repo))
+        except Exception:                                         # noqa: BLE001
+            raise SeedError(f"{e}; the files it rendered in {path} could not all be taken "
+                            f"back: remove them before running it again") from e
+        raise SeedError(f"{e}; nothing was kept in {path}, so the command can be run again")
     sha = _git(path, "rev-parse", "HEAD").stdout.strip()
     say(f"committed {sha[:12]} kit: initial v{version} on {a.branch}")
     draft.parent.mkdir(parents=True, exist_ok=True)

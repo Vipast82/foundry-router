@@ -33,7 +33,7 @@ env_prefix = "GAME"                          # EDIT: the game's tools read <PREF
 agent_prefix = ""                            # empty = the kit's plain names: helper, planner, builder
 # How committed code gets into Studio: "rojo" (rojo serve + the plugin), "mcp_push" (no Rojo,
 # the gate pushes committed scripts through the Studio MCP), "manual" (no Rojo, the implementer
-# copies committed scripts by hand). Studio slots keep their own Rojo.
+# copies committed scripts by hand). Linux Studio slots follow it too; Windows slots keep Rojo.
 studio_sync = "mcp_push"                     # EDIT
 evidence_folder = "docs/evidence/{task}"
 asset_pipeline = true                        # Blender asset notices and the asset skill

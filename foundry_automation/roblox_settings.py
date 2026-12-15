@@ -3,9 +3,9 @@ section 3.4, v0.181.304).
 
 Every Roblox game has a `[roblox]` table. AnimalUprising keeps its old `[animaluprising]` table:
 the reader takes it as `[roblox]` (a key in `[roblox]` wins over the same key there), so AU's
-deployed settings keep working unchanged. Only three keys are about AU's own AGENT_RULES.md and
-stay AU-only (require_rule_amendment, review_evidence_item_chars, review_suite_lines); they are
-still read through here.
+deployed settings keep working unchanged. (Until v0.181.335 three keys, require_rule_amendment,
+review_evidence_item_chars and review_suite_lines, had a control only under [animaluprising];
+every game reads them from [roblox] and has its own control now.)
 
 Values left empty mean "the game adapter's own default": a new game gets the generic defaults
 below, AnimalUprising's adapter keeps AU's values (env prefix AU, the UI-v3 evidence folder, S46
@@ -20,7 +20,6 @@ from typing import Any
 
 TABLE = "roblox"
 LEGACY = "animaluprising"
-AU_ONLY = ("require_rule_amendment", "review_evidence_item_chars", "review_suite_lines")
 
 # generic defaults for a new game (AU's adapter overrides each one with AU's value)
 ENV_PREFIX = "GAME"

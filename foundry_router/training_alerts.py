@@ -94,7 +94,11 @@ def check(svc, now: float = 0.0) -> dict:
             out["prep"] = "error"
             raise_(svc, "training:prep_error", "high", "Training dataset build failed",
                    f"The dataset worker stopped with: {run.get('error') or 'an error'}. The capture "
-                   "store keeps the records; the next run starts from where this one stopped.")
+                   "store keeps the records; the next run starts from where this one stopped. " + (
+                       "It is tried again on the usual schedule (Training → Dataset)."
+                       if training_prep._early_used(svc) else
+                       "It tries once more on the next hourly pass at least 30 minutes after "
+                       "the failure, then on the usual schedule (Training → Dataset)."))
         elif run.get("state") == "done":
             out["prep"] = "ok"
             resolve(svc, "training:prep_error", "the dataset was built")

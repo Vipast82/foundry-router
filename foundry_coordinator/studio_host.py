@@ -10,6 +10,8 @@ its own slot, and AU's Windows workstation with its own Studio gets neither):
     a slot that is not enabled (yet). Every main sprint waits with "needs a Studio" until a slot
     is assigned, enabled and main_slot names it (a Windows coordinator falls back to its own
     Studio, as before);
+  * the main slot is busy (v0.181.335): reseeding, released for another project or waiting
+    for a sign-in (slot_pool.blocked); main sprints wait with "needs a Studio" until it is ready;
   * needs a Windows Studio: the main Studio is a slot (`[studio] main_slot` set) and the sprint
     is one whose Studio checks measure frames or need a real screen
     (`[automation] workstation_only_sprints`: VFX timing, owner playtests). It waits with "needs
@@ -65,6 +67,21 @@ def reason(c, P, tid: str, windows: bool | None = None) -> str:
                     f"workstation_only_sprints: its Studio checks measure frames or need a real "
                     f"screen), and {P.id}'s main Studio is slot {sid} ([studio] main_slot). Run it "
                     f"from a Windows workstation, or take it off workstation_only_sprints")
+        # v0.181.335: the slot pool's own block (reseeding for this project, released for
+        # another, a sign-in not done): a main gate on it would meet a container being
+        # rebuilt. One stable text, so a reseed's changing steps raise one notice
+        from . import slot_pool as SP
+        try:
+            busy = SP.blocked(c.store, P.id, sid, P.profile)
+        except Exception:                                        # noqa: BLE001
+            import logging
+            logging.getLogger(__name__).exception("studio host: slot pool state unreadable")
+            busy = ""
+        if busy:
+            return (f"needs a Studio: {P.id}'s main Studio is slot {sid} ([studio] main_slot), "
+                    f"which cannot be used now (reseeding, its reseed failed and is retried, "
+                    f"released for another project, or waiting for a sign-in: Access → "
+                    f"Machines). The sprint starts once the slot is ready")
         return ""
     if not windows:
         return (f"needs a Studio: this Linux workstation has no Studio, and {P.id} has no "

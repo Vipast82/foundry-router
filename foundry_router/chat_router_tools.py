@@ -88,6 +88,16 @@ WRITE_DENY = [
     # v0.181.333: where mirrors may send a game's code, and when their alert is raised
     (re.compile(r"^/admin/api/config/git_servers"), "git server and mirror settings are set on "
      "Access -> Git servers"),
+    # v0.181.335 (review): the chat reaches the router from loopback, which the allow-list
+    # always lets in, so it could remove an admin's kept address or narrow the allow-list
+    # past the own-address checks. Users, sign-in and the allow-list stay on Access -> Users
+    (re.compile(r"^/admin/api/users"), "users, kept addresses and sessions are managed on "
+     "Access -> Users"),
+    (re.compile(r"^/admin/api/config/users_auth"), "signing in and the address allow-list are "
+     "set on Access -> Users"),
+    # a whole config version brings back old keys' scopes, sign-in and allow-list settings
+    (re.compile(r"^/admin/api/config/versions/[^/]+/restore"), "restoring a whole config is "
+     "done on the dashboard (Config history)"),
 ]
 # can't be undone: always a card (even with the class on auto), drawn in red
 IRREVERSIBLE = re.compile(
@@ -236,6 +246,8 @@ def plan_config(svc, changes: dict) -> tuple[dict, list, list]:
             raise ChatError("config_version is managed by Foundry")
         if parts[0] == "git_servers":                  # v0.181.333: mirror hosts, alerts
             raise ChatError(f"{path} is set on Access -> Git servers, never through the chat")
+        if parts[0] == "users_auth":                   # v0.181.335: sign-in, the allow-list
+            raise ChatError(f"{path} is set on Access -> Users, never through the chat")
         if any(configops.is_secret_key(p) for p in parts):
             raise ChatError(f"{path} is a secret; secrets are set in config.yaml / the dashboard, "
                             "never through the chat")

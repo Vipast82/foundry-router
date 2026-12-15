@@ -336,8 +336,29 @@ def write_pid_file(path: str, pid: Optional[int] = None, *, exclusive: bool = Fa
     tmp = f"{path}.{os.getpid()}.tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         fh.write(text)
-    os.replace(tmp, path)
+    replace_retry(tmp, path)
     return rec
+
+
+def replace_retry(tmp: str, path: str, *, wait_s: float = 2.0, step_s: float = 0.02) -> None:
+    """os.replace(tmp, path), tried again while another process holds `path` open: on
+    Windows a reader's open handle (the supervisor reads the pid file every poll) makes a
+    replace fail with PermissionError (v0.181.335: the coordinator died at start when its
+    pid-file write met the supervisor's read). The temp file is removed when it never lands."""
+    end = time.monotonic() + wait_s
+    while True:
+        try:
+            os.replace(tmp, path)
+            return
+        except OSError as e:
+            if isinstance(e, PermissionError) and time.monotonic() < end:
+                time.sleep(step_s)
+                continue
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise
 
 
 def read_pid_file(path: str) -> Optional[dict]:
@@ -881,7 +902,7 @@ class Supervisor:
             with open(tmp, "w", encoding="utf-8") as fh:
                 json.dump({"upgrade_id": upgrade_id, "supervisor_pid": os.getpid(), "pid": pid,
                            "ts": time.time()}, fh)
-            os.replace(tmp, self.stop_path)
+            replace_retry(tmp, self.stop_path)        # the coordinator polls it (Windows)
             if not _plat.is_windows():
                 try:
                     os.kill(pid, signal.SIGTERM)

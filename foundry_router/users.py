@@ -20,9 +20,9 @@ exports" (D15). Users live in the router database (`users`), never in the config
     so the admin can never lock themselves out. The socket's own peer address counts, never
     X-Forwarded-For (a header anyone can send).
 
-In this release only an admin user may use the admin pages: a `user` can sign in and sees that
-their own pages come with the next releases (owners and data filters, 4.2-4.5). Nothing is owned
-yet; turning users on changes no data.
+Only an admin user may use the admin pages. A `user` gets their own pages (My account, the New
+Roblox game page) and the control center for the projects they own (owners and data filters,
+v0.181.316 onward).
 
 Turning users on needs an enabled admin user with a password, and the HTTPS listener (or the
 HTTP switch). Turning the HTTPS listener on is a router restart, an owner step.
@@ -175,6 +175,10 @@ class Users:
         return list(cur)
 
     def pin(self, addr: str) -> list:
+        with self._wlock:                 # v0.181.335: never between a removal's check and write
+            return self._pin(addr)
+
+    def _pin(self, addr: str) -> list:
         if not addr or not networks([addr]):
             return self.pinned()
         cur = self.pinned()
@@ -186,10 +190,11 @@ class Users:
         return self._save_pins(cur + [addr])
 
     def unpin(self, addr: str) -> list:
-        cur = self.pinned()
-        if addr not in cur:
-            raise UserError(f"{addr} is not a kept address", "not_found", 404)
-        return self._save_pins([p for p in cur if p != addr])
+        with self._wlock:
+            cur = self.pinned()
+            if addr not in cur:
+                raise UserError(f"{addr} is not a kept address", "not_found", 404)
+            return self._save_pins([p for p in cur if p != addr])
 
     # --- users
     def list(self) -> list[dict]:
@@ -881,7 +886,28 @@ async def pin_remove(request: Request):
     try:
         actor = _admin(request)
         b = await _body(request)
-        left = store(request).unpin(str(b.get("addr") or ""))
+        addr = str(b.get("addr") or "")
+        users = store(request)
+        me = peer(request)
+
+        def _remove():
+            # v0.181.335: never the address this admin is signed in from, when nothing else
+            # lets it in (the allow-list without the kept address): that locked the admin out.
+            # Checked and removed under the write lock (two removals at once cannot both pass)
+            with users._wlock:
+                ua = _ua(request)                 # the allow-list as it is now
+                cur = users.pinned()
+                if ua.enabled and addr in cur:
+                    rest = [p for p in cur if p != addr]
+                    if me and not address_allowed(me, ua, rest) \
+                            and address_allowed(me, ua, [addr]):
+                        raise UserError(f"{addr} is how you reach the router now and the "
+                                        "allow-list does not let you in without it: add your "
+                                        "network to the allow-list, or remove it from another "
+                                        "address", "own_address", 409)
+                return users.unpin(addr)
+        from starlette.concurrency import run_in_threadpool
+        left = await run_in_threadpool(_remove)
     except UserError as e:
         return _err(e)
     _event(request, "info", f"kept address {b.get('addr')} removed by {actor.get('client_id')}")

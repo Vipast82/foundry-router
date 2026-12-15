@@ -29,6 +29,19 @@ from typing import Optional
 log = logging.getLogger(__name__)
 
 
+def _newer(err: dict, ok: dict, ids: Optional[dict] = None) -> bool:
+    """The failure is newer than the success. Two ledger rows stamped in the same clock tick
+    (time.time() is coarse on Windows with Python 3.12) are ordered by row id (the order the
+    calls started; `ids` = {"ok": id, "err": id} of the ledger rows, given only while both
+    dicts are those rows) (v0.181.335: a failure right after a success read as "serving",
+    and the health test failed now and then)."""
+    if err["at"] != ok["at"]:
+        return err["at"] > ok["at"]
+    if ids and ids.get("err") is not None and ids.get("ok") is not None:
+        return ids["err"] > ids["ok"]
+    return True                          # a tie with a probe: the failure counts
+
+
 class HealthMonitor:
     def __init__(self, svc):
         self.svc = svc
@@ -50,6 +63,9 @@ class HealthMonitor:
         success nor a failure of the backend (v0.181.292): until then each refusal
         turned Meridian "failing" for a minute while it answered everything else."""
         out: dict = {}
+        # the rows' ids per backend, for _newer's ties (read by status() right after the call)
+        row_ids: dict = {}
+        self._row_ids = row_ids
         from .pool.internal import REFUSED
         bad = f"status != 'settled' AND COALESCE(detail,'') NOT LIKE '{REFUSED}%'"
         hour = time.time() - 3600
@@ -72,6 +88,8 @@ class HealthMonitor:
                                      "calls_1h": int(g["calls_1h"] or 0),
                                      "errors_1h": int(g["errors_1h"] or 0)}
             ok, err = last.get(g["ok_id"]), last.get(g["err_id"])
+            row_ids[g["backend"]] = {"ok": ok["id"] if ok else None,
+                                     "err": err["id"] if err else None}
             if ok:
                 e["last_ok"] = {"at": ok["settled_ts"] or ok["ts"], "model": ok["model"],
                                 "source": "real call"}
@@ -87,7 +105,9 @@ class HealthMonitor:
     def status(self) -> list[dict]:
         now = time.time()
         fresh = max(1, self.cfg.fresh_minutes) * 60
+        self._row_ids = {}
         ev = self._ledger_evidence(now - 86400)
+        rid = self._row_ids                      # empty when the evidence came from elsewhere
         out = []
         pool = self.svc.pool
         ledger = getattr(self.svc, "ledger", None)
@@ -97,19 +117,22 @@ class HealthMonitor:
             e = ev.get(c.name, {"last_ok": None, "last_error": None, "calls_1h": 0, "errors_1h": 0})
             probe = self.probes.get(c.name)
             last_ok = e["last_ok"]
+            pair = rid.get(c.name)               # both from the ledger until a probe is newer
             if probe and probe["ok"] and (not last_ok or probe["at"] > last_ok["at"]):
                 last_ok = {"at": probe["at"], "model": probe["model"], "source": "probe"}
+                pair = None
             last_err = e["last_error"]
             if probe and not probe["ok"] and (not last_err or probe["at"] > last_err["at"]):
                 last_err = {"at": probe["at"], "model": probe["model"],
                             "detail": "probe: " + (probe.get("detail") or "failed")}
+                pair = None
             if getattr(s, "failing_live", False):
                 # it lists its models and fails its generations: out of
                 # rotation, but not down (v0.181.213)
                 st = "failing"
             elif s.ever_checked and not s.healthy:
                 st = "down"
-            elif last_err and (not last_ok or last_err["at"] > last_ok["at"]) \
+            elif last_err and (not last_ok or _newer(last_err, last_ok, pair)) \
                     and now - last_err["at"] < fresh:
                 st = "failing"
             elif last_ok and now - last_ok["at"] < fresh:

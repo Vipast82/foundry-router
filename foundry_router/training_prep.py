@@ -122,6 +122,24 @@ def status(svc) -> dict:
     return out
 
 
+ERROR_RETRY_S = 1800.0
+ERROR_KEY = "training_prep_error_retried"
+
+
+def _early_used(svc) -> bool:
+    try:
+        return bool(svc.db.kv_get(ERROR_KEY))
+    except Exception:                                             # noqa: BLE001
+        return False
+
+
+def _set_early(svc, v: str) -> None:
+    try:
+        svc.db.kv_set(ERROR_KEY, v)
+    except Exception:                                             # noqa: BLE001
+        pass
+
+
 def due(svc, now: Optional[float] = None) -> bool:
     hours = int(getattr(_cfg(svc), "prep_hours", 24) or 0)
     if hours <= 0 or running():
@@ -140,6 +158,16 @@ def due(svc, now: Optional[float] = None) -> bool:
     run = s["run"]
     if run.get("state") == "stopped":
         return True                                               # unfinished: carry on
+    early = _early_used(svc)
+    if run.get("state") == "done" and early:
+        _set_early(svc, "")                       # a good build: the next failure gets its try
+    if run.get("state") == "error" and not early:
+        # v0.181.335: a failed build tries once more soon (the next hourly pass at least
+        # ERROR_RETRY_S after it), then keeps the usual schedule; it waited prep_hours before.
+        # One early try per run of failures: _start marks it when the worker starts
+        at = float(run.get("error_ts") or 0)
+        if at and (now or time.time()) - at >= ERROR_RETRY_S:
+            return True
     if (s.get("mirror") or {}).get("waiting", {}).get("files"):
         return True                            # another machine sent records: take them in
     return (now or time.time()) - float(run.get("finished") or 0) >= hours * 3600
@@ -193,9 +221,12 @@ def _start(svc) -> dict:
                 prev = prev if isinstance(prev, dict) else {}
             except (OSError, ValueError):
                 prev = {}
+            if prev.get("state") == "error":
+                _set_early(svc, "1")              # v0.181.335: this was the early try
             d["status"].write_text(json.dumps({**{k: prev[k] for k in ("finished", "dataset")
                                                   if k in prev},
-                                               "state": "error", "phase": "", "error": why}),
+                                               "state": "error", "phase": "", "error": why,
+                                               "error_ts": time.time()}),
                                    encoding="utf-8")
         except OSError:
             pass
@@ -204,8 +235,14 @@ def _start(svc) -> dict:
     lo_file.write_text(json.dumps({k: lo[k] for k in ("at", "spans", "accounts", "projects",
                                                       "clients") if k in lo}), encoding="utf-8")
     cmd += ["--leave-out", str(lo_file)]
+    try:
+        was = json.loads(d["status"].read_text(encoding="utf-8")).get("state")
+    except (OSError, ValueError, AttributeError):
+        was = ""
     d["status"].write_text(json.dumps({"state": "running", "phase": "starting", "started": time.time(),
                                        "records": 0}), encoding="utf-8")
+    if was == "error":
+        _set_early(svc, "1")                      # v0.181.335: the early try after a failure
     _proc["p"] = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                   stderr=subprocess.DEVNULL, cwd=str(Path(__file__).resolve().parent.parent))
     training_lock.set_alive("prep", running)

@@ -130,7 +130,10 @@ def _roblox(svc, project: str) -> dict:
     except Exception:                                            # noqa: BLE001
         return {}
     s = (((dep or {}).get("doc") or {}).get("settings") or {})
-    return dict(s.get("roblox") or s.get("animaluprising") or {})
+    # v0.181.335: the same merge every reader uses ([animaluprising] overlaid by [roblox]);
+    # a [roblox] table holding one key hid AU's old table's test ids
+    from foundry_automation import roblox_settings
+    return roblox_settings.table(s)
 
 
 def settings_for(svc, m: dict, settings: dict, to_project: str) -> dict:

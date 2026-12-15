@@ -1,3 +1,68 @@
+## v0.181.335 - Gap fixes 1: two flaky tests and small bugs
+
+The first release of the factory gap audit (Victor, 2026-12-15: "look for and fix gaps"). The audit list is with Victor; this release holds the fixes that need no decision. AU's settings do not change; what AU sees changes only where noted (text, and a slot moved to AU).
+
+**test_supervisor's "coordinator exited before reporting healthy".**
+- The cause: on Windows, a replace onto a file another process holds open fails with PermissionError. The supervisor reads the coordinator's pid file every poll, so the coordinator's own pid-file write could meet that read and kill it at start. It failed now and then under load, in the .315 and .323 gates.
+- The fix is in the product, not the test:
+  - the pid-file write tries the replace again for up to 2 seconds, and takes its temp file away if it never lands;
+  - the coordinator's heartbeat and process files and the supervisor's stop request use the same retry.
+- This also stops a real coordinator dropping to a bare pid file (no process identity) while the supervisor polls it.
+
+**test_bench_refused_v292's backend status.**
+- The cause: the health view called a backend failing only when its last failure was stamped later than its last success. time.time() is coarse on Windows with Python 3.12, so a success and a failure written in the same tick tied, and the backend read "serving".
+- Two rows stamped in the same tick are now ordered by row id (the order the calls started). A tie with a probe counts the failure.
+- The live health view had the same fault: a backend could read "serving" for up to fresh_minutes after a failure.
+
+**The main Studio while its slot reseeds.**
+- A main sprint whose main Studio is a slot (`[studio] main_slot`) now waits with "needs a Studio" while that slot cannot be used: reseeding, released for another project, or waiting for a sign-in.
+- Before, a main gate could run on a container being rebuilt.
+- One stable text, so a reseed's changing steps raise one Inbox notice. The wait lifts when the slot is ready. A workstation-only sprint is still told it needs a Windows Studio first.
+
+**A failed dataset build tries once more soon.**
+- A build that failed (the worker stopped with an error, or the leave-out list could not be read) is due again on the next hourly pass at least 30 minutes after the failure.
+- One early try per run of failures: the try is used when the worker really starts, or when the build is refused again (a start the archive copy refused keeps it), and a good build gives it back. A retry that fails too keeps the usual schedule. The alert says which applies.
+- Before, it waited prep_hours (24 hours) while the alert said it carried on. The alert now says when it tries again.
+- Unchanged: when the leave-out list cannot be read, the run keeps the last good build's finish time, so once that build is older than prep_hours it is tried on every hourly pass, as before.
+
+**New game seed: nothing half-made.**
+- A seed whose render or first commit fails (a hook, no git identity, a full disk) now takes back the files it added and empties the index (a clone it made from a URL goes entirely, so the folder is empty again), so the same command can be run again. If they cannot all be taken back, it says so.
+- Before, the rerun was refused because the folder held files.
+- It never touches a repo with history.
+
+**Three kit settings get their control.**
+- The kit adapter reads `require_rule_amendment`, `review_evidence_item_chars` and `review_suite_lines` from `[roblox]` for every game. Until now only AU's `[animaluprising]` names had a control on Automation → Settings, so a kit game could not set them there.
+- They are `roblox.*` fields now, with the same defaults, and AU's fields name them as their new key (alias_of), as the other AU settings do. AU's values still show; saving one writes `[roblox]`, which wins, so AU runs with the same value.
+- A new test checks that every key the kit adapter reads has a settings field.
+- The router's slot move reads the game's settings with the same merge every other reader uses (`[animaluprising]` overlaid by `[roblox]`). Before, a `[roblox]` table holding one key hid AU's old table's test ids, so a slot moved to AU then got no test ids; now it gets them.
+
+**Your own kept address.**
+- With users on, an admin can no longer remove the kept address they reach the router from when the allow-list would not let them in without it. Before, that locked them out.
+- From an address the allow-list covers, the kept address can go as before. The check and the removal run under the users' write lock, so two removals at once cannot both pass.
+- The operator chat can no longer write to Access → Users (users, kept addresses, sessions) or to the sign-in and allow-list settings, by the admin route or by set_router_config (`users_auth.*`), and it can no longer restore a whole config version (that brought back old keys' scopes and sign-in settings; Config history on the dashboard still does). It reaches the router from loopback, which the allow-list always lets in, so it could remove an admin's kept address or narrow the allow-list past every check.
+- Keeping and removing addresses always run under the users' write lock (the address kept for an admin who saves the sign-in settings can no longer be lost to a removal at the same moment).
+
+**Text.**
+- The Automation permission editor's path examples say C:\\Roblox\\MyGame.
+- The Users and Owners cards no longer say a user's pages and the data filters come in a later release; they say what a user gets.
+- The studio_sync help text says Linux Studio slots follow it (since v0.181.329) and Windows slots keep Rojo.
+- The gate doctor's fix text names the game's own device prefix, not AU_*, and no longer points at AU's docs/ENVIRONMENT.md.
+- Not changed: a game's `game.toml` `[ports] rojo` is still a record only. The kit's default.project.json sets no servePort and its rules start `rojo serve` with no port, so Rojo and the doctor both use 34872. Making the port real needs a kit change; it is in a later gap release.
+
+**The plan records Victor's answers to the audit (D44–D56, 17.1).**
+- D44, slots: one shared coordinator key, with every slot command checked against the slot's owner and project on the coordinator side.
+- D45, D46: personas per user; unbound calls count.
+- D47: Forgejo users made automatically, login off.
+- D50, D51: include_users for admin keys only; users on needs a Foundry-MCP token.
+- These come in the next gap releases. D49 (Windows slots to parity) comes after them.
+- D48, D52, D53, D54, D55 and D56 record things as they are built, or leave them unchanged.
+
+Independent review (one pass): an existing test still expecting the AU-only field; the early dataset retry looping on a build that kept failing; the operator chat able to remove a kept address from loopback; the kept-address check racing a second removal; the notes' account of the leave-out failure path; a doctor port fallback that would check a port Rojo never serves (taken back); and small items (the retry marked before the worker started, the alert's timing, an undo that missed other errors, a test reading by relative path, a stale docstring, the notes on AU). All fixed.
+
+Second pass and a check of the fixes: set_router_config still able to change `users_auth` from the chat; a whole config version restorable from the chat; keeping an address outside the write lock (and the allow-list read before it); a refused dataset build retried hourly without end; the slot pool read failing open silently, and the workstation-only notice coming second; the seed's undo removing files it had not made; a temp file left on errors other than PermissionError. All fixed.
+
+Gate: tests/ without coordinator 5503 passed, 1 skipped (the first run failed test_stall_fixes::test_backend_health_evidence_is_summed_by_the_database: the tie fix had put the ledger rows' ids into the health evidence; they now stay on the monitor and the evidence is as before; on the fixed tree the health tests passed, 605, and part 1 and half B ran again in full); tests/coordinator 1281 + 1612 passed (the halves one after the other, half A on the first tree: the fix changed only the router's health module, which no coordinator test uses; gate venv C:/t/gvenv, mcp 1.30.0).
+
 ## v0.181.334 - Kit upkeep: kit status and kit upgrade
 
 Roblox game factory plan phase 6 (section 4, "Kit version"). Nothing changes until someone runs the new command; no game is touched by this release. AU was never seeded from the kit and has no kit.lock, so the command refuses it.

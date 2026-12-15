@@ -431,8 +431,20 @@ def test_s3_chat_admin_calls_refuse_privilege_paths():
                          ("POST", "/admin/api/backup"),
                          ("POST", "/admin/api/backup/restore/upload"),
                          ("POST", "/admin/api/mcp_servers"),
-                         ("POST", "/admin/api/gateway/add")):
+                         ("POST", "/admin/api/gateway/add"),
+                         # v0.181.335: users, sign-in, the allow-list, whole-config restores
+                         ("POST", "/admin/api/users/pins/remove"),
+                         ("POST", "/admin/api/users"),
+                         ("POST", "/admin/api/users/victor/delete"),
+                         ("POST", "/admin/api/config/users_auth"),
+                         ("POST", "/admin/api/config/versions/12/restore")):
         assert "not available from the chat" in _admin_path_problem(path, method), path
+    from foundry_router.chat_router_tools import ChatError, plan_config
+    from types import SimpleNamespace
+    svc = SimpleNamespace(config_store=SimpleNamespace(raw={}))
+    for p in ("users_auth.allowlist", "users_auth.enabled", "git_servers.mirror_hosts"):
+        with pytest.raises(ChatError, match="never through the chat"):
+            plan_config(svc, {p: []})
     # what the chat is for still works
     for method, path in (("POST", "/admin/api/setup/limits"),
                          ("POST", "/admin/api/mcp_servers/toggle"),

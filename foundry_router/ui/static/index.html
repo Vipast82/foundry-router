@@ -6594,8 +6594,8 @@ async function tabUsers() {
     <h2>Users</h2>
     <div class="card"><h3>Signing in</h3>
       <p class="hint">Off: the pages use an admin key, as before. On: every page asks for a name and password (or an admin key) at
-        <code>/ui/login</code>, a session is an HttpOnly cookie, and only an <b>admin</b> user reaches the admin pages for now (a
-        <b>user</b>'s own pages come with project owners, in later releases). Turning it on needs an admin user with a password (below)
+        <code>/ui/login</code>, a session is an HttpOnly cookie, and only an <b>admin</b> user reaches the admin pages. A
+        <b>user</b> gets My account (their keys, machines and slots), the New Roblox game page and the control center for the projects they own. Turning it on needs an admin user with a password (below)
         and the HTTPS listener (Access → Secrets → Transport, then a router restart), unless you allow sign-in over HTTP.</p>
       <div class="row"><label class="sw"><input type="checkbox" id="ua-enabled"${st.enabled ? " checked" : ""}>Users on</label>
         <label class="sw" title="Off: passwords only over the HTTPS listener (port ${esc(st.https_port)})"><input type="checkbox" id="ua-http"${st.allow_http_login ? " checked" : ""}>Allow sign-in over HTTP</label>
@@ -6674,7 +6674,7 @@ function _ownersCard(ow, users) {
   const mc = (ow.machines || []).map(m => `<tr><td>${esc(m.name)}</td><td>${esc(m.kind)}</td><td>${esc(m.project || "")}</td><td>${sel("machine", m.name, m.owner, m.explicit)}</td></tr>`).join("");
   const sg = (ow.secret_groups || []).map(g => `<tr><td>${esc(g.group)}</td><td>${g.owner ? esc(g.owner) : '<span class="hint">admins only</span>'}</td></tr>`).join("");
   return `<div class="card"><h3>Owners</h3>
-    <p class="hint">Who owns each project, key, machine and slot. Nothing given to anyone belongs to the first admin${first ? ` (<b>${esc(first)}</b>)` : " (make your own admin user first)"}. A machine follows its project unless it is given its own owner; a secret group belongs to its project's owner, and <code>shared</code> to admins only. Owners decide what each user will see once the data filters come (a later release); they change nothing that runs today.</p>
+    <p class="hint">Who owns each project, key, machine and slot. Nothing given to anyone belongs to the first admin${first ? ` (<b>${esc(first)}</b>)` : " (make your own admin user first)"}. A machine follows its project unless it is given its own owner; a secret group belongs to its project's owner, and <code>shared</code> to admins only. A user sees and changes only what they own: their projects in the control center, their keys, machines, slots and secret groups' use, and their rows stay out of training exports for the time they own them (unless you tick them in, under Users).</p>
     <h4>Projects</h4><p class="hint"><a href="/ui/newgame" target="_blank" rel="noopener">New Roblox game</a>: a new project for you or any user (signed in to the control center). A user can make their own there too; it gets only what you gave that user.</p>${tbl(["project", "owner"], pr, "No projects yet.")}
     <h4>Keys</h4><p class="hint">A key given to a user who is not an admin works only on that user's projects, and only while users are on (while users are off it is refused). Moving a key away from such a user replaces its value: rotate it on Clients &amp; Keys to use it again.</p>${tbl(["key", "scopes", "owner"], cl, "No keys.")}
     <h4>Machines and slots</h4>${tbl(["machine", "kind", "project", "owner"], mc, "No machines.")}

@@ -1404,7 +1404,7 @@ FIELDS: list[Field] = [
       "restart"),
     F("animaluprising.require_rule_amendment", "bool", True,
       "Refuse to start a sprint until AGENT_RULES.md carries the coordinator amendment.",
-      "identity", "coordinator.au_adapter"),
+      "identity", "coordinator.au_adapter", alias_of="roblox.require_rule_amendment"),
     F("animaluprising.python", "list", [], "Python command for AU tools (default: the "
       "coordinator's own).", "identity", "coordinator.au_adapter", "restart", "local",
       item_type="str", alias_of="roblox.python"),
@@ -1423,8 +1423,8 @@ FIELDS: list[Field] = [
       "pushes the scripts committed at HEAD through the Studio MCP before each run, only "
       "changed files), manual (no Rojo: the implementer copies the committed scripts into "
       "Studio by hand; the Studio script tools are allowed for the implementer only). In "
-      "every mode the gate's pre-play check proves Studio holds HEAD. Studio slots keep "
-      "their own Rojo.", "identity", "coordinator.au_adapter",
+      "every mode the gate's pre-play check proves Studio holds HEAD. Linux Studio "
+      "slots follow it too (Windows slots keep Rojo).", "identity", "coordinator.au_adapter",
       enum=["rojo", "mcp_push", "manual"], since="0.181.299", alias_of="roblox.studio_sync"),
     # v0.181.295: read by the AU adapter but missing here (TOML only)
     F("animaluprising.intermediate_outputs", "list", [], "Extra gate output files a sprint "
@@ -1443,9 +1443,11 @@ FIELDS: list[Field] = [
       "run.luau). 0 = leave the environment alone.", "identity", "coordinator.au_adapter",
       min=0, alias_of="roblox.lune_workers"),
     F("animaluprising.review_evidence_item_chars", "int", 12000, "Most characters of one "
-      "evidence item in a review packet.", "identity", "coordinator.au_adapter", min=1),
+      "evidence item in a review packet.", "identity", "coordinator.au_adapter", min=1,
+      alias_of="roblox.review_evidence_item_chars"),
     F("animaluprising.review_suite_lines", "int", 400, "Most suite verdict lines quoted in a "
-      "review packet (the newest are kept).", "identity", "coordinator.au_adapter", min=1),
+      "review packet (the newest are kept).", "identity", "coordinator.au_adapter", min=1,
+      alias_of="roblox.review_suite_lines"),
     F("animaluprising.stylua", "str", "", "stylua.exe path when not on PATH.", "identity",
       "coordinator.au_adapter", "restart", "local", alias_of="roblox.stylua"),
     # [roblox] (v0.181.304, Roblox game factory plan 3.4): every Roblox game's kit settings.
@@ -1454,8 +1456,8 @@ FIELDS: list[Field] = [
       "serve + the Studio plugin sync the checkout), mcp_push (no Rojo: the gate pushes the "
       "scripts committed at HEAD through the Studio MCP before each run, only changed files), "
       "manual (no Rojo: the implementer copies the committed scripts into Studio by hand). In "
-      "every mode the gate's pre-play check proves Studio holds HEAD. Studio slots keep their "
-      "own Rojo.", "identity", "coordinator.roblox_adapter", enum=["rojo", "mcp_push", "manual"],
+      "every mode the gate's pre-play check proves Studio holds HEAD. Linux Studio slots "
+      "follow it too (Windows slots keep Rojo).", "identity", "coordinator.roblox_adapter", enum=["rojo", "mcp_push", "manual"],
       since="0.181.304"),
     F("roblox.infra_checks", "list", ["rojo"], "Live checks before a session: rojo (Rojo's HTTP "
       "API), studio (the live Studio probe when configured). Left unset, it follows "
@@ -1468,6 +1470,17 @@ FIELDS: list[Field] = [
       "coordinator.roblox_adapter", "restart", "local"),
     F("roblox.stylua", "str", "", "stylua.exe path when not on PATH.", "identity",
       "coordinator.roblox_adapter", "restart", "local"),
+    # v0.181.335: the kit adapter reads these from [roblox] for every game; only AU's
+    # [animaluprising] names had a control
+    F("roblox.require_rule_amendment", "bool", True, "Refuse to start a sprint until the game's "
+      "AGENT_RULES.md carries the coordinator amendment.", "identity",
+      "coordinator.roblox_adapter", since="0.181.335"),
+    F("roblox.review_evidence_item_chars", "int", 12000, "Most characters of one evidence item "
+      "in a review packet.", "identity", "coordinator.roblox_adapter", min=1,
+      since="0.181.335"),
+    F("roblox.review_suite_lines", "int", 400, "Most suite verdict lines quoted in a review "
+      "packet (the newest are kept).", "identity", "coordinator.roblox_adapter", min=1,
+      since="0.181.335"),
     F("roblox.lune_reuse", "bool", True, "Carry a Lune pass over to a later revision whose Lune "
       "inputs are byte-identical (no re-run).", "identity", "coordinator.roblox_adapter",
       since="0.181.304"),

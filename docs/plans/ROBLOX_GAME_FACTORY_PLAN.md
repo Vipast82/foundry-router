@@ -1169,6 +1169,19 @@ command, AU's move onto the kit, test renames, remote lanes.
 | D41 | The Studio import's tags (2026-12-15) | Kept as built in v0.181.328: the import tags nothing in Studio; the first push after the import lands adopts the scripts that equal HEAD (an import nobody approved can never make a push delete scripts) |
 | D42 | Merging a Studio hand edit (2026-12-15) | Kept as built in v0.181.327: a plain three-way git merge at the next safe point; a conflict goes back to the owner (not a fast-lane coding task) |
 | D43 | Leaving a user's rows out of training exports (2026-12-15) | Time-bounded: a user's rows stay out only for the time that user owned the project or key; after it moves to an admin or a ticked user, later rows follow the new owner. Rows from a left-out period stay out for good, rebuilt datasets included. Nothing is deleted (v0.181.331, replacing v0.181.326's left-out-for-good by name) |
+| D44 | Signing in a user's slots (gap audit, 2026-12-15) | One shared coordinator SSH key for every slot; the router decides which user may use which slot. The key never leaves the coordinator and is never handed to users; every slot command is checked on the coordinator side against the slot's assigned owner and project before it runs; moves and assignments are logged. The docs say plainly that a leaked key reaches every slot. (Recommended instead: a per-slot key scoped by command=.) |
+| D45 | Personas per user (2026-12-15) | An admin-set allowed-persona list per user, enforced on that user's keys. Users get no operator chat |
+| D46 | Calls with a user's key and no bound session (2026-12-15) | They count against the user's agent number |
+| D47 | Forgejo users (2026-12-15) | Made automatically on the user's first LAN repo, with login prohibited; the admin enables login. Replaces the owner step of making them by hand |
+| D48 | A failed reseed (2026-12-15) | Kept as built in v0.181.308: the slot stays on the new project in "error" and the reseed is retried every 30 minutes (section 8.2 step 5 said it goes back unassigned) |
+| D49 | Windows slots (2026-12-15) | Brought to parity with Linux slots (MCP push, the drift guard, per-user slots, the slot work of the gap releases) in their own release or releases after the gap fixes, with the same reviews and gates. (Recommended instead: AU and legacy only.) |
+| D50 | `capture/records?include_users=1` (2026-12-15) | Admin keys only |
+| D51 | Turning users on with no Foundry-MCP token (2026-12-15) | Refused: users on needs a Foundry-MCP token |
+| D52 | The Media_Gen client component (2026-12-15) | Router-side only: section 9.2 item 3 installs nothing for Media_Gen |
+| D53 | Old Forgejo admin tokens left by each enrolment (2026-12-15) | Documented for manual removal (the admin's Settings → Applications); no direct database edit |
+| D54 | Agent leases (2026-12-15) | Kept as built in v0.181.310: leases are kept in the router's SQLite and renewed by a 2-minute tick, not carried by the session heartbeat (the risk in section 16 is still covered) |
+| D55 | The bench and honesty eval prompts (2026-12-15) | Left unchanged (they name AnimalUprising; changing them would change every stored score's prompt) |
+| D56 | What docs/KILO.md describes (2026-12-15) | The fresh-install default; live routing is set in the UI. Live personas and routes are not touched |
 
 ### 17.2 Open questions
 

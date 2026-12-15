@@ -380,7 +380,8 @@ def test_schema_has_the_roblox_table_and_alias_fields():
     rb = [k for k in fields if k.startswith("roblox.")]
     assert len(rb) >= 25 and "roblox.agent_prefix" in fields and "roblox.env_prefix" in fields
     assert fields["animaluprising.studio_sync"].alias_of == "roblox.studio_sync"
-    assert fields["animaluprising.require_rule_amendment"].alias_of == ""     # AU only
+    # v0.181.335: every game reads it from [roblox]; AU's name is an alias now
+    assert fields["animaluprising.require_rule_amendment"].alias_of == "roblox.require_rule_amendment"
     for k, f in fields.items():
         if f.alias_of:
             assert f.alias_of in fields, k

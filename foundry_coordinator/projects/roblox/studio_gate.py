@@ -4786,7 +4786,8 @@ def run_doctor(repo: str, place: Optional[str], out=print, official=None, commun
                 need("doctor.devices", not missing,
                      ("created " + ",".join(d.get("created") or []) if d.get("created") else "all present")
                      if not missing else "missing " + ",".join(missing) + " " + str(d.get("deviceError") or ""),
-                     "create the AU_* devices in the Device Emulator (Name, Width, Height, PixelDensity 96)")
+                     f"create the {ENV_PREFIX}_* devices in the Device Emulator (Name, Width, "
+                     f"Height, PixelDensity 96)")
         # v0.181.299 (Rojo optional): Rojo is required only when it syncs Studio
         if g.sync == "rojo":
             port = rojo_port(repo)
@@ -4795,7 +4796,8 @@ def run_doctor(repo: str, place: Optional[str], out=print, official=None, commun
                     need("doctor.rojo", r.status == 200, f"rojo serve on {port}", "")
             except OSError as e:
                 need("doctor.rojo", False, f"port {port}: {e}",
-                     f"start the one rojo serve on port {port} (docs/ENVIRONMENT.md) and connect the plugin")
+                     f"start the one rojo serve on port {port} (the game's default.project.json "
+                     f"servePort, or Rojo's default) and connect the plugin")
         elif g.sync == "mcp_push":
             # a dry run: how much the next push would write (read-only, nothing written)
             if not studio_ok:
