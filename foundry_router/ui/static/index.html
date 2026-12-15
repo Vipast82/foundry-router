@@ -6678,8 +6678,17 @@ async function tabAgentAssignments() {
       <td class="nw">${g.capacity == null ? '<span class="hint" title="A backend of the group has no stream limit (Access → Helpers & Limits)">no limit</span>' : esc(g.capacity) + ' <span class="hint">at once</span>'}</td>
       <td><button class="act danger" data-g-del="${i}">Remove</button></td></tr>`).join("");
     const gNames = groups.map(g => g.name).filter(Boolean);
+    // v0.181.320 (plan 4.6): a row is for a project ("p:<id>") or a user ("u:<name>")
+    const whoOf = a => a.user ? "u:" + a.user : "p:" + (a.project || "");
+    const whoOpts = a => {
+      const ps = (d.projects || []).concat((d.projects || []).includes(a.project) || !a.project ? [] : [a.project]);
+      const us = (d.users || []).concat((d.users || []).includes(a.user) || !a.user ? [] : [a.user]);
+      const o = (v, t) => `<option value="${esc(v)}"${v === whoOf(a) ? " selected" : ""}>${esc(t)}</option>`;
+      return `<optgroup label="Projects">${ps.map(p => o("p:" + p, p + ((d.owners || {})[p] ? " (" + d.owners[p] + ")" : ""))).join("")}</optgroup>`
+        + (us.length ? `<optgroup label="Users (all their projects)">${us.map(u => o("u:" + u, "user " + u)).join("")}</optgroup>` : "");
+    };
     const aRows = asg.map((a, i) => `<tr>
-      <td><select data-a="${i}" data-f="project">${(d.projects || []).concat((d.projects || []).includes(a.project) || !a.project ? [] : [a.project]).map(p => opt(p, a.project)).join("")}</select></td>
+      <td><select data-a="${i}" data-f="who">${whoOpts(a)}</select></td>
       <td><select data-a="${i}" data-f="group">${gNames.concat(gNames.includes(a.group) || !a.group ? [] : [a.group]).map(g => opt(g, a.group)).join("")}</select></td>
       <td>${num(a.count, "1", `min="0" max="64" data-a="${i}" data-f="count"`)}</td>
       <td>${num(a.low_count, "none", `min="0" max="64" data-a="${i}" data-f="low_count" title="A lower count while the group's account usage is at or over the percent to the right (empty = none)"`)}</td>
@@ -6693,7 +6702,7 @@ async function tabAgentAssignments() {
     const warn = (d.warnings || []).map(w => `<li>${esc(w)}</li>`).join("");
     $("#main").innerHTML = `
       <h2>Agent assignments</h2>
-      <p class="hint">How many implementer agents each project runs in each backend group. Before a coordinator starts an implementer session it asks the router for a lease; lead, reviewer and helper calls never take one. Rows for users come with users (phase 4).</p>
+      <p class="hint">How many implementer agents each project runs in each backend group. Before a coordinator starts an implementer session it asks the router for a lease; lead, reviewer and helper calls never take one. A row for a user counts all of that user's projects together (their owner on Access → Users); a project uses its own row in a group first, then its owner's. While enforce is on, a key given to a user who is not an admin reaches only the groups that user's rows, or their projects' rows, give.</p>
       <datalist id="aa-backends">${(d.backends || []).map(b => `<option value="${esc(b)}">`).join("")}</datalist>
       <div class="card"><div class="card-h">Enforce</div>
         <label><input type="checkbox" id="aa-enforce" ${d.enforce ? "checked" : ""}> Enforce the assignments</label>
@@ -6705,7 +6714,7 @@ async function tabAgentAssignments() {
         <div class="tscroll"><table class="no-tools"><tr><th>name</th><th>label</th><th>backends</th><th>capacity</th><th></th></tr>${gRows}</table></div>
         <button class="act" id="aa-g-add">Add group</button></div>
       <div class="card"><div class="card-h">Assignments</div>
-        <div class="tscroll"><table class="no-tools"><tr><th>project</th><th>group</th><th>count</th><th>lower count</th><th>at usage %</th><th>now</th><th></th></tr>${aRows}</table></div>
+        <div class="tscroll"><table class="no-tools"><tr><th>project or user</th><th>group</th><th>count</th><th>lower count</th><th>at usage %</th><th>now</th><th></th></tr>${aRows}</table></div>
         <button class="act" id="aa-a-add"${gNames.length ? "" : " disabled title=\"Add a group first\""}>Add assignment</button></div>
       <div><button class="act primary" id="aa-save">Save</button></div>
       <div class="card"><div class="card-h">Leases now</div>
@@ -6717,6 +6726,11 @@ async function tabAgentAssignments() {
       });
       document.querySelectorAll("[data-a]").forEach(el => {
         const a = asg[+el.dataset.a], f = el.dataset.f;
+        if (f === "who") {
+          const v = el.value || "";
+          a.project = v.startsWith("p:") ? v.slice(2) : ""; a.user = v.startsWith("u:") ? v.slice(2) : "";
+          return;
+        }
         a[f] = ["count", "low_count", "low_over_pct"].includes(f) ? (el.value === "" ? null : Number(el.value)) : el.value;
       });
     };
@@ -6736,7 +6750,7 @@ async function tabAgentAssignments() {
       read();
       const body = {enforce: $("#aa-enforce").checked, lease_seconds: Number($("#aa-lease").value || 900),
         groups: groups.map(g => ({name: g.name, label: g.label || "", backends: g.backends || []})),
-        assignments: asg.map(a => { const o = {project: a.project, group: a.group, count: a.count == null ? 1 : a.count};
+        assignments: asg.map(a => { const o = a.user ? {user: a.user} : {project: a.project}; o.group = a.group; o.count = a.count == null ? 1 : a.count;
           if (a.low_count != null) o.low_count = a.low_count; if (a.low_over_pct != null) o.low_over_pct = a.low_over_pct; return o; })};
       try {
         await api("config/agent_leases", {method: "POST", body});

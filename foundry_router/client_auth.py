@@ -214,16 +214,19 @@ class ClientAuthMiddleware:
         ua = getattr(cfg, "users_auth", None)
         users_on = bool(getattr(ua, "enabled", False))
         users_key = False
+        owner_user = ""            # v0.181.320: the non-admin user who owns the key (None: unread)
         if users_on and client is not None and scope.get("app") is not None:
             # v0.181.317: a key given to a user who is not an admin never acts as an admin,
             # and reports or claims nothing (telemetry, the client relay, work bindings)
             # until non-admin enrollment (plan 4.8) gives such keys their own limits
             from .owners import key_owner_user
             try:
-                users_key = key_owner_user(scope["app"].state.services,
-                                           client["client_id"]) is not None
+                ku = key_owner_user(scope["app"].state.services, client["client_id"])
+                users_key = ku is not None
+                owner_user = str(ku["name"]) if ku is not None and ku.get("enabled") else ""
             except Exception:                                    # noqa: BLE001
                 users_key = True           # fail closed: unknown owner = no extra rights
+                owner_user = None
             if users_key:
                 client = {**client, "scopes": [x for x in client["scopes"]
                                                if x not in ("admin", "telemetry", "orchestration")]}
@@ -249,6 +252,8 @@ class ClientAuthMiddleware:
                 if client is not None:
                     presented = True
         corr = correlation(headers, (client or {}).get("client_id") or "")
+        if users_key and corr.get("session_id"):
+            corr = _own_session_only(scope, client, corr, owner_user)
         mode = getattr(ca, "mode", "optional") if ca else "optional"
         protect_admin = users_on or (bool(getattr(ca, "protect_admin", False)) if ca else False)
         unknown = getattr(ca, "unknown_keys", "refuse") if ca else "refuse"
@@ -341,6 +346,8 @@ class ClientAuthMiddleware:
             return
         info = {**(client or {"client_id": "anonymous", "scopes": [], "personas": []}), **corr,
                 "client_addr": addr[:80], "user_agent": agent[:200]}
+        if users_on and client is not None:
+            info["owner_user"] = owner_user     # read once here (agent_guard, request_context)
         info.pop("csrf", None)                  # never in the request context or the logs
         token = _client.set(info)
         from .capture import reset_request
@@ -375,6 +382,29 @@ def _cookie_client(scope, headers: dict) -> Optional[dict]:
             else str(s["user"]), "scopes": ["admin"] if s["role"] == "admin" else [],
             "personas": [], "user": s["user"], "role": s["role"], "via_cookie": True,
             "projects": list(s.get("projects") or []), "csrf": s["csrf"]}
+
+
+_BINDING_FIELDS = ("session_id", "project_id", "run_id", "role", "work_task_id",
+                   "parent_task_id", "purpose")
+
+
+def _own_session_only(scope, client, corr: dict, user=None) -> dict:
+    """v0.181.320: a key given to a user who is not an admin may name only a bound session of
+    that user's own projects (and of the key's own projects, when it has a list). Any other
+    session id, bound or not, is dropped with everything its binding adds (its project, role
+    and run), so the call is neither counted as that project's nor given that project's
+    backends (agent_guard). Whatever the user's key sends, session headers forwarded to a
+    backend are kept apart per user (request_context.capture)."""
+    try:
+        from .owners import owner_of
+        svc = scope["app"].state.services
+        p = str(corr.get("project_id") or "")
+        mine = list((client or {}).get("projects") or [])
+        if user and p and owner_of(svc, p) == user and (not mine or p in mine):
+            return corr
+    except Exception:                                            # noqa: BLE001
+        pass                               # fail closed: the binding is not taken
+    return {k: v for k, v in corr.items() if k not in _BINDING_FIELDS}
 
 
 def correlation(headers: dict, client_id: str = "") -> dict:

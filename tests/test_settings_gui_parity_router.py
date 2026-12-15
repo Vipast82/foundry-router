@@ -327,6 +327,16 @@ OWNERS = [
         Region(I, '$("#aa-save").onclick', window=1400)],
         body=lambda v, c: {"groups": [{"name": v["group"], "backends": []}], "assignments": [v]},
         read=lambda raw: raw["agent_leases"]["assignments"][0]),
+    # v0.181.320: a row is for a project or for a user (one of them): the user field is sent
+    # in a row of its own, for a user made first
+    Owner("agent_leases.assignments[].user", ("POST", "/admin/api/config/agent_leases"), [
+        Region(I, '$("#aa-save").onclick', window=1400)],
+        pre=(("POST", "/admin/api/users", {"name": "guiparity", "role": "user",
+                                            "password": "correct horse battery"}),),
+        body=lambda v, c: {"groups": [{"name": "gui-parity", "backends": []}],
+                           "assignments": [{"user": v["user"], "group": "gui-parity",
+                                            "count": 1}]},
+        read=lambda raw: raw["agent_leases"]["assignments"][0]),
     Owner("machine_specs", ("POST", "/admin/api/config/machine_specs"), [
         Region(I, "const MS_KINDS = {", '$("#ms-defaults").onclick')]),
     # v0.181.315 Access → Users (users.py): turning users on needs an admin user with a
@@ -458,6 +468,7 @@ def _values(ctx: dict) -> dict:
         "queue.default_class": "B",
         "agent_leases.groups[].name": "gui-parity",
         "agent_leases.assignments[].project": "gui-parity",
+        "agent_leases.assignments[].user": "guiparity",
         "agent_leases.assignments[].group": "gui-parity",
         "agent_leases.assignments[].count": 3,
         "agent_leases.assignments[].low_count": 1,

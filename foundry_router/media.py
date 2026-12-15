@@ -528,6 +528,15 @@ class MediaService:
             if not self.can_fall_back(e):
                 raise
             state, info, fallback = None, {}, self.fallback_server()
+        if state is not None:
+            # v0.181.320 (D20): a caller held to its agent assignments (a user's own key, or
+            # a bound session of a project) never reaches a backend outside them; refused,
+            # never moved to another server
+            from .agent_guard import closed_now, refusal
+            if state.config.name in closed_now():
+                raise MediaError(403, "agent_backend_closed",
+                                 refusal("image jobs") or f"backend {state.config.name} is not "
+                                 "in your agent assignments (Access → Agent assignments)")
         from . import client_auth
         client = client or client_auth.current()
         cid = client.get("client_id") or "anonymous"

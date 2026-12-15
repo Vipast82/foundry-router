@@ -60,15 +60,32 @@ def clean_request_id(rid) -> str:
     return rid if _RID_OK.fullmatch(rid) else ""
 
 
+def _owner_user() -> str:
+    """The non-admin user whose key the request carries ("" for none; "?" when it could not
+    be read, so nothing is shared with anyone)."""
+    try:
+        from .client_auth import current
+        cur = current()
+    except Exception:                                            # noqa: BLE001
+        return ""
+    if "owner_user" not in cur:
+        return ""
+    v = cur["owner_user"]
+    return "?" if v is None else str(v or "")
+
+
 def capture(headers) -> None:
     """Record the forwardable client headers + a request id for this request."""
     import uuid
     picked = {}
     try:
+        user = _owner_user()
         for k in SESSION_HEADERS:
             v = headers.get(k)
             if v:
-                picked[k] = str(v)[:200]
+                # v0.181.320: a user's key (not an admin's) never names another user's backend
+                # session or agent conversation: its session headers are kept apart per user
+                picked[k] = (f"user:{user}:{v}" if user else str(v))[:200]
         rid = clean_request_id(headers.get("x-request-id") or "")
     except Exception:
         rid = ""
@@ -90,7 +107,8 @@ def session_fallback(value) -> None:
     picked = dict(_client_headers.get() or {})
     if not any(picked.get(k) for k in ("x-session-affinity", "x-opencode-session",
                                        "x-session-id", "x-litellm-session-id")):
-        picked["x-session-id"] = value[:200]
+        user = _owner_user()
+        picked["x-session-id"] = (f"user:{user}:{value}" if user else value)[:200]
         _client_headers.set(picked)
 
 

@@ -889,8 +889,11 @@ class AgentGroup(BaseModel):
 
 class AgentAssignment(BaseModel):
     """A project's implementer agents in one group: `count`, or `low_count` while the group's
-    account usage is at or over `low_over_pct` percent."""
-    project: str = Field(pattern=r"^[A-Za-z0-9_.-]{1,80}$")
+    account usage is at or over `low_over_pct` percent. v0.181.320 (plan 4.6, 10.5): a row is
+    for a project or for a user (all of that user's projects together); a project uses its
+    own row in a group first, then its owner's."""
+    project: str = Field(default="", pattern=r"^(?:[A-Za-z0-9_.-]{1,80})?$")
+    user: str = Field(default="", pattern=r"^(?:[a-z][a-z0-9_.-]{1,31})?$")
     group: str = Field(pattern=r"^[A-Za-z0-9_.-]{1,40}$")
     count: int = Field(default=1, ge=0, le=64)
     low_count: Optional[int] = Field(default=None, ge=0, le=64)
@@ -898,6 +901,8 @@ class AgentAssignment(BaseModel):
 
     @model_validator(mode="after")
     def _low_pair(self):
+        if bool(self.project) == bool(self.user):
+            raise ValueError("an assignment is for a project or for a user (one of them)")
         if (self.low_count is None) != (self.low_over_pct is None):
             raise ValueError("give the lower count and its usage percent together")
         if self.low_count is not None and self.low_count > self.count:

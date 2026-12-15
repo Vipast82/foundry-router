@@ -845,6 +845,11 @@ def _agent_backend_refusal(svc, agent_name: str):
     if caller:
         return (f"request came from agent {caller!r} (loop protection — an agent "
                 f"can't be served by an agent)")
+    from ..agent_guard import user_held
+    if user_held():
+        # v0.181.320 (D20): an agent's own model calls cannot be held to a user's agent
+        # assignments, so a user's key is not served by an agent while they are enforced
+        return "agents are not given to a user's keys while agent assignments are enforced"
     if svc.agents.get(agent_name) is None:
         return "agent is not configured or disabled"
     if svc.agents.healthy(agent_name) is False:

@@ -217,6 +217,7 @@ def _set_owner(svc, kind: str, name: str, owner: str, actor: str = "") -> dict:
         if not svc.machines.get(name):
             raise OwnerError(f"no machine {name!r}", "not_found", 404)
         svc.db.execute("UPDATE machines SET owner=? WHERE name=?", (owner, name))
+    clear_cache()
     svc.db.log_event("info", "owners", f"{kind} {name}: owner {owner or '(the first admin)'}"
                      f" set by {actor or '?'}")
     return {"kind": kind, "name": name, "owner": owner or first_admin(svc),
@@ -230,6 +231,11 @@ def owned_by(svc, user: str) -> list:
             if str(getattr(c, "owner", "") or "") == user]
     try:
         out += [f"machine {m['name']}" for m in svc.machines.list() if m.get("owner") == user]
+    except Exception:                                            # noqa: BLE001
+        pass
+    try:                                   # v0.181.320: rows of Access -> Agent assignments
+        out += [f"agent assignment ({a.group})" for a in
+                svc.config_store.config.agent_leases.assignments if a.user == user]
     except Exception:                                            # noqa: BLE001
         pass
     return out
@@ -251,8 +257,19 @@ def forget(svc, user: str) -> list:
             for c in raw.get("clients") or []:
                 if c.get("owner") == user:
                     c.pop("owner", None)
+                    retire_key_value(c)    # v0.181.320: whoever held it does not keep it
         svc.config_store.save(mutate)
-        gone += [f"key {k}" for k in keys]
+        gone += [f"key {k} (its value was replaced: rotate it to use it)" for k in keys]
+    try:
+        rows = [a for a in svc.config_store.config.agent_leases.assignments if a.user == user]
+    except Exception:                                            # noqa: BLE001
+        rows = []
+    if rows:
+        def mutate_rows(raw):
+            al = raw.get("agent_leases") or {}
+            al["assignments"] = [a for a in al.get("assignments") or [] if a.get("user") != user]
+        svc.config_store.save(mutate_rows)
+        gone += [f"agent assignment ({a.group})" for a in rows]
     try:
         ms = [m["name"] for m in svc.machines.list() if m.get("owner") == user]
     except Exception:                                            # noqa: BLE001
@@ -260,6 +277,7 @@ def forget(svc, user: str) -> list:
     if ms:
         svc.db.execute("UPDATE machines SET owner='' WHERE owner=?", (user,))
         gone += [f"machine {m}" for m in ms]
+    clear_cache()
     if gone:
         svc.db.log_event("info", "owners", f"new user {user}: cleared the owner on "
                          f"{', '.join(gone[:10])} left from an earlier user of that name")
@@ -315,10 +333,53 @@ _RCACHE_TTL = 5.0
 _RLOCK = threading.Lock()
 
 
+_OCACHE: dict = {"ts": 0.0, "svc": None, "explicit": {}, "first": ""}
+
+
 def clear_cache() -> None:
-    """Every user write clears it (users.py), so a change counts at once."""
+    """Every user write and owner change clears it (users.py, set_owner), so a change counts
+    at once."""
     with _RLOCK:
         _RCACHE.clear()
+        _OCACHE["ts"] = 0.0
+    try:
+        from .agent_guard import _CACHE as AGC
+        AGC["closed"] = {}
+        AGC["rules"] = (None, [])
+    except Exception:                                            # noqa: BLE001
+        pass
+
+
+def owners_snapshot(svc) -> tuple:
+    """(the projects given by name {project: owner}, the first admin), read at most every 5
+    seconds (agent assignments read it on every routed call while users have rows)."""
+    now = time.monotonic()
+    with _RLOCK:
+        if _OCACHE["svc"] == id(svc) and _OCACHE["ts"] and now - _OCACHE["ts"] < _RCACHE_TTL:
+            return _OCACHE["explicit"], _OCACHE["first"]
+    ex, first = _explicit_projects(svc), first_admin(svc)
+    with _RLOCK:
+        _OCACHE.update(ts=now, svc=id(svc), explicit=ex, first=first)
+    return ex, first
+
+
+def owner_of(svc, project: str) -> str:
+    """A project's owner, from the snapshot above."""
+    ex, first = owners_snapshot(svc)
+    return ex.get(project or "") or first
+
+
+def key_user(svc, client_id: str) -> str:
+    """While users are on: the name of the enabled non-admin user who owns this key ("" for
+    every other key), from the cached user rows."""
+    if not client_id or not users_on(svc):
+        return ""
+    c = next((c for c in svc.config_store.config.clients or [] if c.name == client_id), None)
+    own = str(getattr(c, "owner", "") or "") if c is not None else ""
+    row = _user_row(svc, own) if own else None
+    if not row or not row["enabled"] or row["role"] == "admin":
+        return ""
+    return own
 
 
 def _user_row(svc, name: str):
