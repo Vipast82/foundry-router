@@ -130,7 +130,8 @@ Register:
 3. `python tools/assets/gen_assetids.py` regenerates `src/shared/Config/AssetIds.lua`. That file is generated. Never hand-edit it.
 
 A model re-upload is not in the game until `assets/roblox/<Category>/<ID>.rbxm` is re-registered from the new id
-(`register_model.luau`, then `export_rbxm`). `rbxm_ids.py` lists a file's mesh ids offline to check it.
+(`register_model.luau`, then `export_rbxm`). With `studio_sync` `mcp_push` or `manual` the model lives in the place:
+re-register it in Studio and keep the snapshot under `assets/models/` (never a mapped folder; `docs/STUDIO_SYNC.md`). `rbxm_ids.py` lists a file's mesh ids offline to check it.
 
 ## 5. Traps (2D and audio)
 
@@ -264,7 +265,7 @@ The Windows console needs `PYTHONIOENCODING=utf-8` for tools that print `≤` or
 13. `mode = "cleanup"`, always. In Team Create anything left in Workspace is shared and saved.
 
 **E. Records**
-14. Evidence lines into `docs/progress/<task>_EVIDENCE_RAW.log`. `.rbxm` under `assets/roblox/` (`register_model.luau`, then `export_rbxm`), an entry in `assets/models/model_ids.json`, then `gen_assetids.py`. `ledger.py set ...`.
+14. Evidence lines into `docs/progress/<task>_EVIDENCE_RAW.log`. `.rbxm` under `assets/roblox/` (`register_model.luau`, then `export_rbxm`; with `mcp_push` or `manual`, in the place and a snapshot under `assets/models/`), an entry in `assets/models/model_ids.json`, then `gen_assetids.py`. `ledger.py set ...`.
 
 ### 7.6 Traps (3D)
 - `export_fbx.py` **replaces the open scene** with the re-imported FBX for its round-trip check. Run it last, from the saved `.blend`. Never save after it.

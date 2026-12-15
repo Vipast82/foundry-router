@@ -185,8 +185,18 @@ whatever the environment says. `push` itself always pushes:
    LocalScript, other `.lua(u)` ModuleScript, `init.*` makes the folder itself
    the script, `.txt` a StringValue. `.json`, `.csv`, `.toml`, `.model.json` and
    models (`.rbxm`/`.rbxmx`) are **not pushed**; the result lists them. A model
-   file that is under test stops the gate (import it by hand or use `rojo` for
-   that sprint).
+   file that is under test stops the gate (models live in the place: change it
+   in Studio, or use `rojo` for that sprint).
+2b. **Models in the place (v0.181.330, plan 11 R3).** `tests/place_instances.json`
+   (`{"instances": [["Workspace", "Map"], "ServerStorage.Enemies"]}`, at most
+   500) names the instances the tests need from the place. In `mcp_push` (after
+   the push) and `manual`, each Studio step (calls, bots, the gate) checks them
+   through the MCP (`FindService`, so a missing service counts as missing):
+   `host.place_instances` passes; a missing instance adds a FAIL row and stops the
+   gate as tooling, naming them (an environment problem for the owner, not a
+   rework). A list that is not JSON, over 500 entries, an entry that is not a path
+   of names, or a git failure stops the gate as tooling too. No file, or `rojo`
+   (a slot that falls back to Rojo included): no check.
 3. One fnv1a32 hash scan of Studio (the gate's `LIVE_HASH` hash, in chunks of
    250 paths) finds what is missing or different; only those are written.
 3b. **Hand edits (v0.181.327, D25).** Every write and adopt also sets

@@ -2380,8 +2380,11 @@ def sync_head(g, *, dry_run: bool = False, under_test=(), emit=None,
                 "The owner accepts, merges or discards them in the Inbox; the sprint waits")
     if models:
         raise GateTooling("Studio push (mcp_push) cannot write model files, and these are "
-                          "under test: " + ", ".join(models[:6]) + ". Import them in Studio by "
-                          "hand, or set [animaluprising] studio_sync = rojo for this sprint")
+                          "under test: " + ", ".join(models[:6]) + ". Models live in the place: "
+                          "change the model in Studio (the plan says the sprint changes models), "
+                          "keep a .rbxm only as a snapshot under assets/models/ (not in the "
+                          "project map), and list what the tests need in "
+                          + PLACE_INSTANCES_FILE + "; or set [roblox] studio_sync = rojo")
     if conflicts and imp_hash:
         raise GateTooling(f"Studio push: {len(conflicts)} instance(s) Foundry did not make have "
                           "the wrong class for HEAD (left alone): " + "; ".join(res["conflicts"][:6])
@@ -2596,9 +2599,105 @@ def sync_summary(res: dict) -> str:
     return out
 
 
+# v0.181.330 (plan 11 R3): a game without Rojo keeps its models in the place (scripts in git,
+# models in Studio). tests/place_instances.json names the instances its tests need from the
+# place: {"instances": [["Workspace", "Map", "Arena"], "ServerStorage.Enemies", ...]}
+# (a list of names, or one string split on "."); the gate checks they exist before testing.
+PLACE_INSTANCES_FILE = "tests/place_instances.json"
+MAX_PLACE_INSTANCES = 500
+SYNC_INSTANCES = r'''-- foundry-sync:instances
+local HS = game:GetService("HttpService")
+local function have(names)
+    -- FindService: a service the place does not have is missing (GetService would make it)
+    local ok, inst = pcall(function() return game:FindService(names[1]) end)
+    if not ok then return nil end
+    for i = 2, #names do
+        if inst == nil then return nil end
+        inst = inst:FindFirstChild(names[i])
+    end
+    return inst
+end
+local items = HS:JSONDecode(__ITEMS__)
+local res = {missing = {}}
+for i, names in ipairs(items) do
+    if have(names) == nil then table.insert(res.missing, i) end
+    if i % 100 == 0 then task.wait() end
+end
+return HS:JSONEncode(res)
+'''
+
+
+def place_instances(repo: str, rev: str = "HEAD") -> Optional[list]:
+    """The instances tests/place_instances.json at rev names ([names list]); None when the
+    file is not there. Raises GateTooling when it is there but unreadable, too long, or git
+    cannot say (never guesses)."""
+    if PLACE_INSTANCES_FILE not in _ls_tree(repo, rev, [PLACE_INSTANCES_FILE]):
+        return None
+    text = show_at(repo, rev, PLACE_INSTANCES_FILE)
+    if text is None:
+        raise GateTooling(f"{PLACE_INSTANCES_FILE} could not be read at {rev[:12]}")
+    try:
+        doc = json.loads(text)
+    except ValueError as e:
+        raise GateTooling(f"{PLACE_INSTANCES_FILE} is not JSON ({e})") from None
+    rows = doc.get("instances") if isinstance(doc, dict) else None
+    if not isinstance(rows, list):
+        raise GateTooling(f"{PLACE_INSTANCES_FILE} needs an \"instances\" list")
+    if len(rows) > MAX_PLACE_INSTANCES:
+        raise GateTooling(f"{PLACE_INSTANCES_FILE} lists {len(rows)} instances; at most "
+                          f"{MAX_PLACE_INSTANCES} are checked (list fewer, or their parents)")
+    out = []
+    for x in rows:
+        names = x.split(".") if isinstance(x, str) else x
+        if not isinstance(names, list) or not names or not all(
+                isinstance(n, str) and n and len(n) <= 100 for n in names) or len(names) > 32:
+            raise GateTooling(f"{PLACE_INSTANCES_FILE}: {str(x)[:80]!r} is not an instance path "
+                              "(a list of names, or one string split on \".\")")
+        out.append([str(n) for n in names])
+    return out
+
+
+def _instance_name(names: list) -> str:
+    # a name with a dot in it is shown as a list, so it never reads as a path
+    return ".".join(names) if not any("." in n for n in names) else json.dumps(names)
+
+
+def check_place_instances(g, emit=None) -> Optional[list]:
+    """The check for the instances the tests need from the place (R3): a PASS row when Studio
+    has every one. A missing one is the place's problem, not the code's: a row, then a tooling
+    stop naming them (the owner, or a sprint that changes models, adds them in Studio; nothing
+    is tested over a place without them). None when the game lists none."""
+    want = place_instances(g.repo, getattr(g, "head", "") or "HEAD")
+    if not want:
+        return None
+    got = _sync_call(g, SYNC_INSTANCES, want, f"place instances ({len(want)})")
+    miss = [_instance_name(want[int(i) - 1]) for i in got.get("missing") or []
+            if str(i).isdigit() and 0 < int(i) <= len(want)]
+    from foundry_coordinator import studio_edits as _SE
+    sid = _SE.studio_id()
+    where = f"{sid}'s Studio" if sid else "the place"
+    if miss:
+        line = (f"{len(miss)} of {len(want)} instance(s) the tests need are not in {where}: "
+                + ", ".join(miss[:10]) + (" ..." if len(miss) > 10 else ""))
+        g.raw("place instances", "", line)
+        g.add(check("host.place_instances", "FAIL", line, required=False))
+        raise GateTooling(line + ". Models live in the place: add them in Studio (and save the "
+                          "place" + (", the slot's too" if sid else "") + "), then gate again; "
+                          "nothing was tested")
+    line = f"{where} has all {len(want)} instance(s) the tests need"
+    g.raw("place instances", "", line)
+    g.add(check("host.place_instances", "PASS", line))
+    return miss
+
+
 def push_studio(g, mode: str, under_test=(), emit=None):
     """The push step before a Studio step's verify: sync_head in mcp_push mode (a check row
-    and a raw-log line), nothing in rojo or manual mode. Raises GateTooling on failure."""
+    and a raw-log line), nothing in rojo mode. v0.181.330: mcp_push and manual also check the
+    instances the tests need from the place (tests/place_instances.json). Raises GateTooling
+    on failure."""
+    if mode == "manual":
+        check_place_instances(g, emit=emit)
+        return None
     if mode != "mcp_push":
         return None
     if hasattr(g, "status"):
@@ -2633,6 +2732,7 @@ def push_studio(g, mode: str, under_test=(), emit=None):
                     "map (they still run): " + ", ".join(res["untracked"][:10])
                     + ". Run `studio_gate --sync mcp_push push --adopt-clean` once to delete "
                     "them (scripts with no children only)", required=False))
+    check_place_instances(g, emit=emit)
     return res
 
 
@@ -5703,6 +5803,7 @@ def _run_calls(a, sprint, run_id, out, official, community, run_cmd) -> int:
         elif g.sync == "manual":
             g.emit("NOTE studio_sync = manual: Studio holds what the implementer copied; "
                    "PRE-PLAY verify below proves it equals HEAD")
+            check_place_instances(g)                                 # v0.181.330 (R3)
         g.status("verify", "pre-play")
         running = {str(e.get("file") or "") for e in exec_rows} - {""}
         g.live_verify(expect, cid="calls.verify_pre", running=running)

@@ -25,7 +25,7 @@ Agents never type code into Studio in any mode. Code is written in `src/` files 
 - There is no Rojo. When a sprint needs Studio (a gate, a check), Foundry sends the committed scripts into the open TEST place through the robloxstudio-mcp plugin. The plugin fetches them from a small local bridge on `127.0.0.1`, port `game.toml` `[ports] push_bridge` ({{PUSH_BRIDGE_PORT}}).
 - **HTTP Requests must be on in the TEST place.** In Studio, with the TEST place open: **File > Game Settings > Security > Allow HTTP Requests** → on → **Save**. Turn it on in the TEST place only. Without it the push cannot fetch anything and the doctor check fails.
 - Foundry tags each script it pushes (`FoundrySync`), so it knows which scripts it owns.
-- What is pushed: Luau scripts (`.lua`, `.luau`) at the places the project map names. Models (`.rbxm`, `.rbxmx`) and data files (`.json`, `.csv`, `.toml`) are not pushed. Keep models in the place: scripts live in git, models live in the place. A sprint that changes models says so in its plan.
+- What is pushed: Luau scripts (`.lua`, `.luau`) at the places the project map names. Models (`.rbxm`, `.rbxmx`) and data files (`.json`, `.csv`, `.toml`) are not pushed. Keep models in the place: scripts live in git, models live in the place (see Models below).
 - The first time, run a dry run and the doctor before a real gate: the dry run lists what would change and writes nothing.
 - Studio slots (Foundry's Studio machines) push the same way: their Rojo stays stopped while the game uses `mcp_push`, and the slot's doctor checks a dry-run push. HTTP Requests must be on in the slot's place too.
 
@@ -34,6 +34,14 @@ Agents never type code into Studio in any mode. Code is written in `src/` files 
 - Nobody copies code automatically. After a commit, a person copies the changed scripts into Studio by hand, using the project map to find where each one goes.
 - Foundry still runs the Lune tests and the checks. A Studio check that reads a script compares it with the committed file (an FNV-1a hash), so a script that was not copied, or was copied wrong, fails the check instead of passing on old code.
 - This mode is for small games, or for a first look at a game before choosing `rojo` or `mcp_push`.
+
+## Models (mcp_push and manual)
+
+- Models, parts, UI and other non-script instances live in the TEST place, not in git. Change them in Studio.
+- A sprint that changes models says so in its plan: a line `Models: <what changes in the place>`.
+- `tests/place_instances.json` lists the instances your tests need from the place, for example `{"instances": [["Workspace", "Map", "Arena"], "ServerStorage.Enemies"]}` (a list of names, or one string split on `.`; at most 500). Before each Studio step the gate checks they exist (`host.place_instances`); when one is not there it stops before testing and names the missing ones (add them in Studio and save the place). A Studio slot checks its own place. A list over 500, or one git cannot read, stops the gate too.
+- For history, a model can be saved as a snapshot under `assets/models/` (the Studio MCP tool `export_rbxm`). Keep it out of the project map: a mapped model file that a sprint changes stops the gate.
+- With `rojo`, models are files Rojo builds, as before; the list is not checked.
 
 ## Changes made in Studio by hand
 
