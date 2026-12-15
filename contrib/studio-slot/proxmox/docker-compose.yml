@@ -23,6 +23,8 @@ services:
       - "${SLOT_NOVNC_BIND:-127.0.0.1}:${SLOT_NOVNC_PORT:-6080}:6080"
     environment:
       GEOMETRY: "${SLOT_GEOMETRY:-2560x1440}"
+      # v0.181.325 (D30): 1 = the desktop opens only with a VNC password (entrypoint.sh)
+      SLOT_VNC_REQUIRED: "${SLOT_VNC_REQUIRED:-0}"
       # Mesa's software renderer (llvmpipe / lavapipe: no GPU) uses this many threads; it
       # follows the slot's CPU limit, so an idle Studio cannot take every core of the host
       LP_NUM_THREADS: "${SLOT_RENDER_THREADS:-4}"

@@ -173,6 +173,12 @@ def backstop_rules(app_cfg) -> list:
                 max_active=int(a.count),
                 active_by="session", window_minutes=0, idle_seconds=300))
             continue
+        if getattr(a, "share", False):
+            # v0.181.325: a user's share caps its project only while it counts (its maker still
+            # owns the project and has a row in the group); the user row's rule caps the rest
+            from .agent_leases import share_counts
+            if not share_counts(c, a, _owner_of(a.project)):
+                continue
         out.append(BudgetRule(
             name=f"agents:{a.project}:{a.group}",
             match={"project": a.project, "role": "implementer", "backend": bes},
@@ -242,7 +248,7 @@ def user_closed(app_cfg, user: str) -> set:
             if int(urow[0].count) > 0:
                 open_groups.add(g.name)
         elif any(a.group == g.name and a.project in mine and int(a.count) > 0
-                 for a in c.assignments if a.project):
+                 for a in c.assignments if a.project and not getattr(a, "share", False)):
             open_groups.add(g.name)
     out = _closed_for(c, open_groups)
     if len(_CACHE["closed"]) > 256:

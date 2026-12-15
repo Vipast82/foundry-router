@@ -127,7 +127,8 @@ def test_vnc_is_on_the_lan_by_default_with_a_password_warning(app, client):
     _deployed(app)
     out = _add(client).json()
     v = out["machine"]["vnc"]
-    assert v == {"lan": True, "port": 6080, "password": False, "url": "http://192.168.0.52:6080/"}
+    assert v == {"lan": True, "port": 6080, "password": False, "required": False,
+                 "url": "http://192.168.0.52:6080/"}
     code = out["code"]
     e = client.post("/v1/foundry/enroll", json={"code": code}).json()
     assert e["vnc"]["lan"] is True and e["vnc"]["port"] == 6080      # setup-host.sh reads these
@@ -139,7 +140,8 @@ def test_vnc_settings_from_the_add_form_and_the_vnc_button(app, client):
     out = _add(client, vnc_lan=False, vnc_port="6090").json()
     s = svc.automation.deployed("animaluprising")["doc"]["settings"]["slots"]["slot-2"]
     assert s["vnc_lan"] is False and s["vnc_port"] == 6090
-    assert out["machine"]["vnc"] == {"lan": False, "port": 6090, "password": False, "url": ""}
+    assert out["machine"]["vnc"] == {"lan": False, "port": 6090, "password": False,
+                                     "required": False, "url": ""}
     r = client.post("/admin/api/machines/slot-2/vnc", json={"vnc_lan": True, "vnc_port": 6081})
     assert r.status_code == 200, r.text
     assert r.json()["vnc"]["url"] == "http://192.168.0.52:6081/"

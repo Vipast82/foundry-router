@@ -614,7 +614,8 @@ def _vnc_view(svc, m: dict, settings: dict) -> dict:
                 password = True
     except Exception:                                            # noqa: BLE001
         pass
-    return {"lan": lan, "port": port, "password": password,
+    required = settings.get("vnc_password") is True        # v0.181.325 (D30): optional
+    return {"lan": lan, "port": port, "password": password, "required": required,
             "url": f"http://{ip}:{port}/" if lan and ip else ""}
 
 
@@ -697,7 +698,8 @@ def _project_ids(svc) -> list:
 def _slot_settings_from(b: dict) -> dict:
     out = {}
     for k in ("container", "place_id", "universe_id", "rojo_never_place_ids", "enabled",
-              "checkout_timeout_s", "vnc_lan", "vnc_port", "cpu_limit", "desktop_size", "gpu"):
+              "checkout_timeout_s", "vnc_lan", "vnc_port", "vnc_password", "cpu_limit",
+              "desktop_size", "gpu"):
         if k in b and b[k] is not None and (b[k] != "" or k == "desktop_size"):
             out[k] = b[k]
     if "desktop_size" in out:
@@ -714,7 +716,7 @@ def _slot_settings_from(b: dict) -> dict:
         raise MachineError("vnc_port: a port number (1-65535)")
     if "cpu_limit" in out and not 0 <= out["cpu_limit"] <= 256:
         raise MachineError("cpu_limit: 0 (a third of the host's cores) or a number of cores")
-    for k in ("vnc_lan", "gpu"):
+    for k in ("vnc_lan", "vnc_password", "gpu"):
         if k in out:
             out[k] = out[k] is True or str(out[k]).lower() in ("1", "true", "on")
     if "rojo_never_place_ids" in out:
@@ -1198,7 +1200,8 @@ async def new_machine_code(request: Request, name: str):
                         headers={"Cache-Control": "no-store"})
 
 
-HOST_KEYS = ("vnc_lan", "vnc_port", "cpu_limit", "desktop_size", "gpu", "place_id", "universe_id")
+HOST_KEYS = ("vnc_lan", "vnc_port", "vnc_password", "cpu_limit", "desktop_size", "gpu",
+             "place_id", "universe_id")
 
 
 @router.post(A + "/{name}/vnc")
@@ -1219,11 +1222,24 @@ async def machine_host_settings(request: Request, name: str):
     for k in ("place_id", "universe_id"):
         if k in s and s[k] < 0:
             raise MachineError(f"{k}: a Roblox id (0 = none)")
-    if not s:
+    drop: tuple = ()
+    if "vnc_password" in s:
+        # v0.181.325: stored only while on (a coordinator older than this release refuses a
+        # slot with a key it does not know), and only for coordinators that know it
+        if s["vnc_password"]:
+            old = _old_for_vnc(svc, m["project"])
+            if old:
+                raise MachineError(f"{m['project']}'s coordinator ({', '.join(old)}) is older than "
+                                   "v0.181.325 and would refuse the slot's settings: upgrade it "
+                                   "first", "old_coordinator", 409)
+        else:
+            s.pop("vnc_password")
+            drop = ("vnc_password",)
+    if not s and not drop:
         raise MachineError("one of " + ", ".join(HOST_KEYS))
     rev = svc.automation.put_slot(m["project"], m["slot"], s, _actor(),
-                                  note=f"Access → Machines: {name} host settings")
-    svc.machines.event(name, "vnc_changed" if set(s) <= {"vnc_lan", "vnc_port"}
+                                  note=f"Access → Machines: {name} host settings", remove=drop)
+    svc.machines.event(name, "vnc_changed" if set(s) <= {"vnc_lan", "vnc_port", "vnc_password"}
                        else "place_changed" if set(s) <= {"place_id", "universe_id"}
                        else "host_settings", _addr(),
                        ", ".join(f"{k}={v}" for k, v in s.items()))
@@ -1231,6 +1247,22 @@ async def machine_host_settings(request: Request, name: str):
     cur = slot_settings(svc, m["project"], m["slot"])
     return {"ok": True, "settings_rev": rev.get("rev"), "vnc": _vnc_view(svc, m, cur),
             "host": _host_view(cur, svc.machines.host_info(name))}
+
+
+def _old_for_vnc(svc, project: str) -> list:
+    """Fresh coordinators of the project older than v0.181.325 (they refuse vnc_password)."""
+    out = []
+    for x in svc.control.sources([project]):
+        if x.get("kind") != "coordinator" or not x.get("fresh"):
+            continue
+        v = str((x.get("detail") or {}).get("coordinator_version") or x.get("version") or "")
+        try:
+            parts = tuple(int(n) for n in v.split(".")[:3])
+        except ValueError:
+            parts = ()
+        if parts < (0, 181, 325):
+            out.append(str(x.get("source_id") or "?"))
+    return out
 
 
 def _host_view(settings: dict, reported: Optional[dict] = None) -> dict:

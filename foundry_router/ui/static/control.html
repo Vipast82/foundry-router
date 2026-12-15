@@ -3435,6 +3435,7 @@ function ibItemHtml(it, now) {
     if (!(it.signin || {}).signed_out) notes.push("The slot is being signed out first; the desktop link shows here once it is.");
     else if (!(it.signin || {}).desktop) notes.push("The desktop is not on the LAN: ask the admin.");
     if ((it.signin || {}).password) notes.push("The desktop asks for a VNC password: ask the admin.");
+    if ((it.signin || {}).password_missing) notes.push("This slot requires a VNC password and none is set: ask the admin to set one (SLOT_VNC_PASSWORD), or the desktop may stay closed.");
   }
   if (it.kind === "approval") notes.push(`Revision <code>${esc(short(it.approval.revision || "?", 12))}</code>; approving binds to it and to the file hashes.`);
   if (it.kind === "question" || it.kind === "permission") notes.push(`Waiting ${esc(relAge(now - (it.ts || now)))}. The session is paused until you reply.`);

@@ -303,7 +303,7 @@ class AutomationStore:
         return out
 
     def put_slot(self, project: str, slot: str, settings: Optional[dict], actor: str,
-                 note: str = "") -> dict:
+                 note: str = "", remove: tuple = ()) -> dict:
         """Add, change (settings) or remove (None) one Studio slot as a new DEPLOYED revision,
         and the same in an open draft, so a later deploy of that draft keeps it (Access →
         Machines, machines.py). Needs a deployed revision to build on."""
@@ -326,6 +326,8 @@ class AutomationStore:
                         doc["settings"].pop("slots", None)
                 else:
                     slots[slot] = {**(slots.get(slot) or {}), **settings}
+                    for k in remove:          # v0.181.325: a key taken out again
+                        slots[slot].pop(k, None)
                 return doc
             new = apply(dep["doc"])
             if D.canonical(new) == D.canonical(dep["doc"]):

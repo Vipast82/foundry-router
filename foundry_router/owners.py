@@ -213,6 +213,7 @@ def _set_owner(svc, kind: str, name: str, owner: str, actor: str = "") -> dict:
         known = set(_project_ids(svc)) | set(_explicit_projects(svc))
         if name not in known:
             raise OwnerError(f"no project {name!r}", "not_found", 404)
+        was = project_owner(svc, name)
         if owner:
             svc.db.execute("INSERT OR REPLACE INTO project_owners (project, owner, set_ts, "
                            "set_by) VALUES (?,?,?,?)", (name, owner, time.time(), actor[:80]))
@@ -264,10 +265,28 @@ def _set_owner(svc, kind: str, name: str, owner: str, actor: str = "") -> dict:
         svc.db.execute("UPDATE machines SET code_hash=CASE WHEN owner=? THEN code_hash ELSE NULL "
                        "END, owner=? WHERE name=?", (owner, owner, name))
     clear_cache()
+    if kind == "project" and project_owner(svc, name) != was:
+        _drop_shares(svc, lambda a: a.get("project") == name)   # v0.181.325: never inherited
     svc.db.log_event("info", "owners", f"{kind} {name}: owner {owner or '(the first admin)'}"
                      f" set by {actor or '?'}")
     return {"kind": kind, "name": name, "owner": owner or first_admin(svc),
             "explicit": bool(owner)}
+
+
+def _drop_shares(svc, which) -> list:
+    """Remove users' agent shares (v0.181.325, My account) that `which(row)` picks."""
+    try:
+        rows = [a.model_dump() for a in svc.config_store.config.agent_leases.assignments]
+    except Exception:                                            # noqa: BLE001
+        return []
+    gone = [r for r in rows if r.get("share") and which(r)]
+    if gone:
+        def mutate(raw):
+            al = raw.get("agent_leases") or {}
+            al["assignments"] = [r for r in al.get("assignments") or []
+                                 if not (r.get("share") and which(r))]
+        svc.config_store.save(mutate)
+    return gone
 
 
 def owned_by(svc, user: str) -> list:
@@ -316,6 +335,8 @@ def forget(svc, user: str) -> list:
             al["assignments"] = [a for a in al.get("assignments") or [] if a.get("user") != user]
         svc.config_store.save(mutate_rows)
         gone += [f"agent assignment ({a.group})" for a in rows]
+    shares = _drop_shares(svc, lambda a: a.get("by") == user)
+    gone += [f"agent share ({r.get('project')}, {r.get('group')})" for r in shares]
     try:
         ms = [m["name"] for m in svc.machines.list() if m.get("owner") == user]
     except Exception:                                            # noqa: BLE001

@@ -522,6 +522,8 @@ PLACE="$(py get settings.place_id)"; UNIVERSE="$(py get settings.universe_id)"
 NEVER="$(py get settings.rojo_never_place_ids)"
 # noVNC: on the LAN unless the slot's "VNC on the LAN" setting is off (Access → Machines → VNC)
 VNC_LAN="$(py get vnc.lan)"; VNC_PORT="$(py get vnc.port)"; VNC_PW="$(py get vnc.password)"
+# v0.181.325 (D30): the optional "Require a VNC password" switch (Access → Machines → VNC)
+if [ "$(py get vnc.required)" = True ]; then VNC_REQUIRED=1; else VNC_REQUIRED=0; fi
 case "$VNC_PORT" in ''|*[!0-9]*) VNC_PORT=6080 ;; esac
 if [ "$VNC_LAN" = False ]; then VNC_BIND=127.0.0.1; else VNC_BIND=0.0.0.0; fi
 port_or() { case "$1" in ''|*[!0-9]*) echo "$2" ;; *) echo "$1" ;; esac; }
@@ -742,6 +744,7 @@ umask 077
     echo "SLOT_CONTAINER=$CONTAINER"
     echo "SLOT_NOVNC_BIND=$VNC_BIND"
     echo "SLOT_NOVNC_PORT=$VNC_PORT"
+    echo "SLOT_VNC_REQUIRED=$VNC_REQUIRED"
     echo "SLOT_CPUS=$CPUS"
     echo "SLOT_RENDER_THREADS=$CPUS"
     echo "SLOT_GEOMETRY=$SIZE"
@@ -851,6 +854,7 @@ IP=$(hostname -I 2>/dev/null | awk '{print $1}' || true)
 if [ "$VNC_BIND" = 0.0.0.0 ]; then
     OPEN="Open from any PC on your LAN:  http://$IP:$VNC_PORT/"
     if [ "$VNC_PW" = True ]; then OPEN="$OPEN   (it asks for the VNC password)"
+    elif [ "$VNC_REQUIRED" = 1 ]; then OPEN="closed: a VNC password is required and none is set (the SLOT_VNC_PASSWORD secret on Access → Secrets, then restart the container)"
     else OPEN="$OPEN   (no password; optional: the SLOT_VNC_PASSWORD secret on Access → Secrets)"; fi
 else
     OPEN="On your PC:  ssh -L $VNC_PORT:localhost:$VNC_PORT $USER_NAME@$IP

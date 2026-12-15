@@ -103,6 +103,24 @@
       <div class="once" id="mc-once" hidden></div>
     </form>
   </section>
+  <section aria-labelledby="h-slots">
+    <h2 id="h-slots">My slots</h2>
+    <p class="hint">Studio slots an admin gave to your projects. Move one between your own projects here: its old project lets it go, the new one gets it ready. A slot that still needs your Roblox sign-in (Inbox) moves once that is done.</p>
+    <table><thead><tr><th>Slot</th><th>Project</th><th>State</th><th>Move to</th></tr></thead><tbody id="slots"></tbody></table>
+    <div class="msg" id="m-slots" role="status"></div>
+  </section>
+  <section aria-labelledby="h-agents">
+    <h2 id="h-agents">My agents</h2>
+    <p class="hint">The agents an admin gave you, and how you split them between your projects. A project with no share of its own draws from your total. A share never adds agents: your total stays what the admin gave you, and a share counts only while you have agents in that group. A row an admin set for one of your projects stays the admin's.</p>
+    <table><thead><tr><th>Group</th><th>Your total</th><th>Shares per project</th></tr></thead><tbody id="agents"></tbody></table>
+    <form id="f-share">
+      <label for="sh-proj">Project</label><select id="sh-proj" required></select>
+      <label for="sh-group">Group</label><select id="sh-group" required></select>
+      <label for="sh-count">Agents (empty = no share of its own)</label><input id="sh-count" type="number" min="0" max="64">
+      <button type="submit">Save the share</button>
+      <div class="msg" id="m-agents" role="status"></div>
+    </form>
+  </section>
 </main>
 <script>
 "use strict";
@@ -148,7 +166,26 @@ function render() {
   if (!$("#k-scopes").children.length)
     $("#k-scopes").innerHTML = ME.key_scopes.map(s => `<label><input type="checkbox" value="${esc(s)}" ${s === "inference" ? "checked" : ""}> ${esc(SCOPE_TEXT[s] || s)}</label>`).join("");
 }
-async function load() { ME = await call("/auth/me"); render(); await loadMachines(); }
+async function load() { ME = await call("/auth/me"); render(); await loadMachines(); await loadSlots(); }
+let MS = null;
+const SLOT_STATE = {assigned: "assigned", free: "free", releasing: "moving", refused: "move refused", failed: "move failed"};
+async function loadSlots() {
+  try { MS = await call("/auth/me/slots"); } catch (err) { say("#m-slots", err.message, true); return; }
+  $("#slots").innerHTML = MS.slots.map(s => {
+    const st = s.signin ? "needs your Roblox sign-in (Inbox)" : s.state === "releasing" ? `moving to ${esc(s.moving_to)}` :
+      esc(SLOT_STATE[s.state] || s.state) + (s.ready ? ` (${esc(s.ready)})` : "");
+    const opts = (MS.move_to || []).filter(p => p !== s.project).map(p => `<option value="${esc(p)}">${esc(p)}</option>`).join("");
+    return `<tr><td>${esc(s.slot)}</td><td>${esc(s.project)}</td><td>${st}</td>
+      <td>${opts && !s.signin && s.state !== "releasing" ? `<select data-sto="${esc(s.name)}">${opts}</select>
+        <button class="quiet" type="button" data-smove="${esc(s.name)}">Move</button>` : ""}</td></tr>`;
+  }).join("") || `<tr><td colspan="4" class="hint">No slot serves your projects yet (an admin gives slots).</td></tr>`;
+  const a = MS.agents;
+  $("#agents").innerHTML = a.rows.map(r => `<tr><td>${esc(r.group)}</td><td>${esc(r.count)}</td>
+    <td>${a.shares.filter(x => x.group === r.group).map(x => `${esc(x.project)}: ${esc(x.count)}${x.admin ? " (set by an admin)" : ""}`).join(", ") || "none"}</td></tr>`).join("") ||
+    `<tr><td colspan="3" class="hint">No agents given to you yet (an admin gives them on Access → Agent assignments).</td></tr>`;
+  $("#sh-proj").innerHTML = MS.projects.map(p => `<option value="${esc(p)}">${esc(p)}</option>`).join("");
+  $("#sh-group").innerHTML = a.rows.map(r => `<option value="${esc(r.group)}">${esc(r.group)}</option>`).join("");
+}
 let MY = null;
 async function loadMachines() {
   try { MY = await call("/auth/me/machines"); } catch (err) { say("#m-mach", err.message, true); return; }
@@ -235,6 +272,21 @@ $("#mach").addEventListener("click", async e => {
       say("#m-mach", "Removed."); await loadMachines();
     }
   } catch (err) { say("#m-mach", err.message, true); }
+});
+$("#slots").addEventListener("click", async e => {
+  const b = e.target.closest("[data-smove]"); if (!b) return;
+  const to = document.querySelector(`[data-sto="${CSS.escape(b.dataset.smove)}"]`).value;
+  if (!confirm(`Move ${b.dataset.smove} to ${to}? Its current project lets it go first.`)) return;
+  try { const r = await call(`/auth/me/slots/${encodeURIComponent(b.dataset.smove)}/assign`, {project: to});
+        say("#m-slots", r.detail || r.state); await loadSlots(); }
+  catch (err) { say("#m-slots", err.message, true); }
+});
+$("#f-share").addEventListener("submit", async e => {
+  e.preventDefault();
+  const v = $("#sh-count").value.trim();
+  try { await call("/auth/me/agents", {project: $("#sh-proj").value, group: $("#sh-group").value, count: v === "" ? null : Number(v)});
+        say("#m-agents", "Saved."); await loadSlots(); }
+  catch (err) { say("#m-agents", err.message, true); }
 });
 $("#out").addEventListener("click", async () => {
   try { await call("/auth/logout", {}); } catch (e) {}

@@ -898,11 +898,17 @@ class AgentAssignment(BaseModel):
     count: int = Field(default=1, ge=0, le=64)
     low_count: Optional[int] = Field(default=None, ge=0, le=64)
     low_over_pct: Optional[float] = Field(default=None, ge=1, le=100)
+    # v0.181.325 (D29): a row the project's owner made on My account: a share inside their own
+    # user row, counted only while that owner has a row in the group (never a grant of its own)
+    share: bool = False
+    by: str = Field(default="", pattern=r"^(?:[a-z][a-z0-9_.-]{1,31})?$")   # who made the share
 
     @model_validator(mode="after")
     def _low_pair(self):
         if bool(self.project) == bool(self.user):
             raise ValueError("an assignment is for a project or for a user (one of them)")
+        if self.share and (not self.project or not self.by):
+            raise ValueError("a share is a project's row and names who made it")
         if (self.low_count is None) != (self.low_over_pct is None):
             raise ValueError("give the lower count and its usage percent together")
         if self.low_count is not None and self.low_count > self.count:

@@ -31,6 +31,12 @@ if [ -s "$PW_IN" ] && (umask 077; vncpasswd -f <"$PW_IN" >"$PW_OUT") 2>/dev/null
 else
     rm -f "$PW_OUT"
     echo "VNC password: none (optional: SLOT_VNC_PASSWORD on Access → Secrets)" >"$HOME/xvnc.log"
+    # v0.181.325 (D30): "Require a VNC password" on (Access → Machines → VNC): no desktop
+    # without one (Studio still runs; gates reach it through the MCP, never through VNC)
+    if [ "${SLOT_VNC_REQUIRED:-0}" = 1 ]; then
+        echo "VNC password: required and none set: the desktop stays closed" >"$HOME/xvnc.log"
+        NOVNC_CLOSED=1
+    fi
 fi
 Xvnc :1 -geometry "$GEOM" -depth 24 "${VNC_SEC[@]}" -localhost yes \
      -AlwaysShared -AcceptSetDesktopSize >>"$HOME/xvnc.log" 2>&1 &
@@ -38,7 +44,11 @@ for _ in $(seq 1 50); do [ -e /tmp/.X11-unix/X1 ] && break; sleep 0.2; done
 
 eval "$(dbus-launch --sh-syntax)"
 openbox >"$HOME/openbox.log" 2>&1 &
-websockify --web /usr/share/novnc 6080 localhost:5901 >"$HOME/novnc.log" 2>&1 &
+if [ "${NOVNC_CLOSED:-0}" = 1 ]; then
+    echo "noVNC not started: a VNC password is required and none is set" >"$HOME/novnc.log"
+else
+    websockify --web /usr/share/novnc 6080 localhost:5901 >"$HOME/novnc.log" 2>&1 &
+fi
 
 # a terminal on the desktop for manual checks
 xterm -geometry 120x30+20+20 -iconic >/dev/null 2>&1 &

@@ -58,6 +58,8 @@ CREATE TABLE IF NOT EXISTS slot_moves (
     force INTEGER NOT NULL DEFAULT 0, detail TEXT NOT NULL DEFAULT '',
     created_ts REAL NOT NULL, updated_ts REAL NOT NULL)
 """
+# v0.181.325: a user's own move (My account): the user it is for; it lands only in their project
+FOR_USER_COL = "ALTER TABLE slot_moves ADD COLUMN for_user TEXT NOT NULL DEFAULT ''"
 OPEN = ("releasing",)
 STATES = ("releasing", "moved", "refused", "failed", "cancelled")
 # the game's own fields in a slot's settings: dropped on a move and derived again for the new
@@ -78,6 +80,11 @@ class SlotPoolError(Exception):
 
 def ensure(db) -> None:
     db.execute(SCHEMA)
+    if not getattr(db, "_slot_moves_for_user", False):
+        cols = {r["name"] for r in db.query("PRAGMA table_info(slot_moves)")}
+        if "for_user" not in cols:
+            db.execute(FOR_USER_COL)
+        db._slot_moves_for_user = True
 
 
 def _now() -> float:
@@ -212,6 +219,9 @@ def _move_now(svc, m: dict, to_project: str, actor: str, mid: int, force: bool,
         from . import owners as O
         m = sync(svc, m)
         to_owner = O.project_owner(svc, to_project)
+        row = svc.machines.db.query_one("SELECT for_user FROM slot_moves WHERE id=?", (mid,))
+        for_user = str(row["for_user"] or "") if row else ""
+        gone = bool(for_user) and (to_owner != for_user or O.project_owner(svc, a) != for_user)
         need = needs_signin(svc, m, to_owner)
         why = signin_refusal(svc, m, to_project, to_owner) if need else ""
     except Exception as e:                                       # noqa: BLE001
@@ -222,6 +232,14 @@ def _move_now(svc, m: dict, to_project: str, actor: str, mid: int, force: bool,
             _give_back(svc, a, slot, to_project, actor)
         raise SlotPoolError(f"the owners could not be read ({e}): try again in a moment",
                             "unavailable", 503)
+    if gone:
+        # a user's own move: a project changed hands meanwhile, so it never lands in (or takes
+        # a slot from) someone else's project
+        _set(svc.machines.db, mid, "failed", f"{to_project} or {a} is no longer {for_user}'s: "
+             "the slot stays")
+        if released:
+            _give_back(svc, a, slot, to_project, actor)
+        raise SlotPoolError(f"{to_project} or {a} is no longer {for_user}'s", "not_yours", 409)
     if why:
         _set(svc.machines.db, mid, "failed", why)
         if released:
@@ -510,6 +528,18 @@ def owner_change_refusal(svc, kind: str, name: str, owner: str) -> str:
     would not). Slots change users only through Assign to, which signs them out."""
     from . import owners as O
     new = owner or O.first_admin(svc)
+    if kind == "project":
+        # a user's own move (My account) to or from the project: settled first (an order
+        # nobody took ends), then it holds the owner change until it finishes
+        ensure(svc.machines.db)
+        for mv in svc.machines.db.query("SELECT * FROM slot_moves WHERE state='releasing' AND "
+                                        "for_user != '' AND (to_project=? OR from_project=?)",
+                                        (name, name)):
+            mv = settle(svc, dict(mv))
+            if mv and mv.get("state") == "releasing":
+                return (f"{mv.get('for_user')} is moving slot {mv['slot']} to or from {name}: "
+                        "wait for the move, or cancel it on Access → Machines (a slot whose "
+                        "old coordinator is gone: Force move it)")
     for m in svc.machines.list():
         if m.get("kind") != "slot" or not m.get("slot") or not m.get("project"):
             continue
@@ -636,8 +666,10 @@ def settle(svc, mv: Optional[dict]) -> Optional[dict]:
 
 
 def assign(svc, name: str, to_project: str, actor: str, force: bool = False,
-           confirm: str = "") -> dict:
-    """Start moving the slot machine `name` to `to_project`."""
+           confirm: str = "", for_user: str = "", from_project: Optional[str] = None) -> dict:
+    """Start moving the slot machine `name` to `to_project`. `for_user` (a user's own move,
+    v0.181.325): the move lands only in a project of that user and only from `from_project`,
+    checked again when it finishes."""
     db = svc.machines.db
     ensure(db)
     m = svc.machines.get(name)
@@ -650,6 +682,8 @@ def assign(svc, name: str, to_project: str, actor: str, force: bool = False,
         raise SlotPoolError(f"no project {to_project!r} (it needs deployed settings)",
                             "not_found", 404)
     a, slot = str(m.get("project") or ""), str(m["slot"])
+    if from_project is not None and a != from_project:
+        raise SlotPoolError(f"{slot} moved meanwhile: reload and try again", "busy", 409)
     if to_project == a:
         return {"state": "unchanged", "detail": f"{slot} is already {a}'s", "move": None}
     from .secrets_api import slot_settings
@@ -700,9 +734,10 @@ def assign(svc, name: str, to_project: str, actor: str, force: bool = False,
                                 f"and use Force move", "old_coordinator", 409)
     now = _now()
     mid = db.execute("INSERT INTO slot_moves (machine, slot, from_project, to_project, state, "
-                     "actor, force, created_ts, updated_ts) VALUES (?,?,?,?,?,?,?,?,?)",
+                     "actor, force, created_ts, updated_ts, for_user) VALUES "
+                     "(?,?,?,?,?,?,?,?,?,?)",
                      (name, slot, a, to_project, "releasing", actor[:80], int(bool(force)),
-                      now, now))
+                      now, now, for_user[:80]))
     if not held or force:
         with _MOVE_LOCK:              # never beside a move finishing on a report
             r = _move_now(svc, m, to_project, actor, mid, force=bool(force and held))
@@ -957,7 +992,8 @@ def signins(svc, projects: list, full: bool = True) -> list:
                     "signed_out": out_ok, "detail": detail[:500],
                     "ts": r.get("ts") if mine else None,
                     "doctor": list(r.get("doctor") or [])[-12:] if mine and full else [],
-                    "desktop": vnc.get("url") or "", "password": bool(vnc.get("password"))})
+                    "desktop": vnc.get("url") or "", "password": bool(vnc.get("password")),
+                    "password_missing": bool(vnc.get("required")) and not vnc.get("password")})
     return out
 
 

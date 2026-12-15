@@ -47,7 +47,8 @@ LIVE_TRACK_STATES = ("planned", "running", "merging", "failed")
 # image_changes) fails when those files change and this is not moved to the release that
 # changes them (it keeps their hash).
 # v0.181.303: Kilo 7.8.40, OpenCode 2.5.1, robloxstudio-mcp 3.6.0 (ARG pins, mcp-smoke.js)
-SLOT_IMAGE_RELEASE = "0.181.308"
+# v0.181.325: entrypoint.sh keeps the desktop closed when a VNC password is required and none is set
+SLOT_IMAGE_RELEASE = "0.181.325"
 DISK_WARN_PCT = 85
 
 

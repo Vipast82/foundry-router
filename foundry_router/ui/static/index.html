@@ -5819,13 +5819,17 @@ async function tabMachines() {
       <p class="hint">On: open <code>http://&lt;slot IP&gt;:&lt;port&gt;/</code> from your LAN (it goes straight to the Studio desktop). Off: only
         <code>ssh -L &lt;port&gt;:localhost:&lt;port&gt; studio@&lt;slot IP&gt;</code>. The slot host applies a change when its installer runs again:
         <code>bash setup-host.sh</code> on the slot host again, pressing Enter at the code question (no code needed).</p>
-      <p class="hint">Password (optional): ${v.password ? "on" : "none"}. It is the secret
+      <div class="row"><label title="Off (the default): the desktop asks for a password only when the secret below is set. On: it opens only with it; with no password set the desktop stays closed.">Require a VNC password</label>
+        <label class="sw"><input type="checkbox" id="mv-vncpw" ${v.required ? "checked" : ""}>On</label>
+        <span class="hint">optional; off by default (the desktop stays open on your LAN); applies when the slot's installer runs again</span></div>
+      <p class="hint">Password (optional): ${v.password ? "on" : "none"}${v.required && !v.password ? " (required: once the slot's installer runs again, the desktop stays closed until it is set)" : ""}. It is the secret
         <code>SLOT_VNC_PASSWORD</code> (file <code>slot_vnc_password.txt</code>) in the game's group on Access → Secrets; the slot uses it after its
         container restarts. VNC uses only its first 8 characters.</p>
       <div class="row"><button class="act primary" id="mv-save">Save</button></div>`);
     $("#mv-save", body).onclick = () => {
       const size = $("#mv-size", body).value.trim();
       const hb = {vnc_lan: $("#mv-lan", body).checked, vnc_port: Number($("#mv-port", body).value || 6080),
+                  ...($("#mv-vncpw", body).checked !== !!v.required ? {vnc_password: $("#mv-vncpw", body).checked} : {}),
                   cpu_limit: Number($("#mv-cpu", body).value || 0), desktop_size: size === "2560x1440" ? "" : size,
                   gpu: $("#mv-gpu", body).checked};
       const place = $("#mv-place", body).value.trim(), uni = $("#mv-universe", body).value.trim();
@@ -6691,7 +6695,7 @@ async function tabAgentAssignments() {
         + (us.length ? `<optgroup label="Users (all their projects)">${us.map(u => o("u:" + u, "user " + u)).join("")}</optgroup>` : "");
     };
     const aRows = asg.map((a, i) => `<tr>
-      <td><select data-a="${i}" data-f="who">${whoOpts(a)}</select></td>
+      <td><select data-a="${i}" data-f="who">${whoOpts(a)}</select>${a.share && a.project ? ' <span class="hint" title="Made by the project\'s owner on My account: a share inside their own user row, counted only while they have a row in this group">owner\'s share</span>' : ""}</td>
       <td><select data-a="${i}" data-f="group">${gNames.concat(gNames.includes(a.group) || !a.group ? [] : [a.group]).map(g => opt(g, a.group)).join("")}</select></td>
       <td>${num(a.count, "1", `min="0" max="64" data-a="${i}" data-f="count"`)}</td>
       <td>${num(a.low_count, "none", `min="0" max="64" data-a="${i}" data-f="low_count" title="A lower count while the group's account usage is at or over the percent to the right (empty = none)"`)}</td>
@@ -6731,10 +6735,14 @@ async function tabAgentAssignments() {
         const a = asg[+el.dataset.a], f = el.dataset.f;
         if (f === "who") {
           const v = el.value || "";
-          a.project = v.startsWith("p:") ? v.slice(2) : ""; a.user = v.startsWith("u:") ? v.slice(2) : "";
+          const p = v.startsWith("p:") ? v.slice(2) : "", u = v.startsWith("u:") ? v.slice(2) : "";
+          if (p !== a.project || u !== (a.user || "")) a.share = false;   // the admin's row now
+          a.project = p; a.user = u;
           return;
         }
-        a[f] = ["count", "low_count", "low_over_pct"].includes(f) ? (el.value === "" ? null : Number(el.value)) : el.value;
+        const nv = ["count", "low_count", "low_over_pct"].includes(f) ? (el.value === "" ? null : Number(el.value)) : el.value;
+        if (nv !== a[f] && (f === "group" || f === "count")) a.share = false;  // an admin's edit: the admin's row
+        a[f] = nv;
       });
     };
     $("#aa-g-add").onclick = () => { read(); groups.push({name: "", label: "", backends: []}); draw(); };
@@ -6754,7 +6762,8 @@ async function tabAgentAssignments() {
       const body = {enforce: $("#aa-enforce").checked, lease_seconds: Number($("#aa-lease").value || 900),
         groups: groups.map(g => ({name: g.name, label: g.label || "", backends: g.backends || []})),
         assignments: asg.map(a => { const o = a.user ? {user: a.user} : {project: a.project}; o.group = a.group; o.count = a.count == null ? 1 : a.count;
-          if (a.low_count != null) o.low_count = a.low_count; if (a.low_over_pct != null) o.low_over_pct = a.low_over_pct; return o; })};
+          if (a.low_count != null) o.low_count = a.low_count; if (a.low_over_pct != null) o.low_over_pct = a.low_over_pct;
+          if (a.share && a.project) { o.share = true; o.by = a.by; } return o; })};
       try {
         await api("config/agent_leases", {method: "POST", body});
         toast("Saved"); render();

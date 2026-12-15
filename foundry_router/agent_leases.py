@@ -127,7 +127,18 @@ def rows_for(cfg, project: str, group: str, owner: str = "") -> list:
     user's total never grows by giving one of their projects a row of its own (plan 8.3,
     D29). An empty list: the project has no row in the group."""
     return [a for a in cfg.assignments if a.group == group and (
-        (a.project and a.project == project) or (owner and a.user and a.user == owner))]
+        (a.project and a.project == project and share_counts(cfg, a, owner))
+        or (owner and a.user and a.user == owner))]
+
+
+def share_counts(cfg, a, owner: str) -> bool:
+    """v0.181.325: an admin's project row always counts; a user's share only while the user who
+    made it still owns the project and has a row in its group (it never outlives the admin's
+    grant, nor passes to a new owner)."""
+    if not getattr(a, "share", False):
+        return True
+    return bool(owner) and getattr(a, "by", "") == owner and any(
+        x.user == owner and x.group == a.group for x in cfg.assignments)
 
 
 def open_in(cfg, project: str, group: str, owner: str = "") -> bool:
@@ -454,7 +465,8 @@ def zero_free(svc, cfg, projects: list) -> list:
         o = owner_of(p)
         if any(open_in(cfg, p, g.name, o) for g in cfg.groups):
             out.append(p)
-        elif any(a.project == p and int(a.count) > 0 for a in cfg.assignments):
+        elif any(a.project == p and int(a.count) > 0 and not getattr(a, "share", False)
+                 for a in cfg.assignments):
             out.append(p)                  # a row in a group the page has not made yet
     return out
 

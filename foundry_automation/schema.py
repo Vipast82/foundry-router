@@ -695,6 +695,11 @@ SLOT_FIELDS = [
      "(Access → Secrets). Applies when the slot's installer runs again (New code).", None, None),
     ("vnc_port", "int", 6080, "The slot host's port for noVNC. Applies when the slot's installer "
      "runs again.", None, 1),
+    # v0.181.325 (plan 8.2, D30): optional, off by default (the desktop stays open)
+    ("vnc_password", "bool", False, "Require a VNC password on the slot's desktop: noVNC opens "
+     "only with the SLOT_VNC_PASSWORD secret of the slot's project, and with none set the "
+     "desktop stays closed. Off (the default): the desktop asks for the password only when the "
+     "secret is set. Applies when the slot's installer runs again.", None, None),
     ("cpu_limit", "int", 0, "Cores the slot's container may use (0 = automatic: all but 2 with "
      "the GPU in use, else a third of the host's; at least 4). Without a GPU, Studio redraws its view in software on every core it gets, even "
      "when idle. Applied within 5 minutes by the slot host's timer; its renderer threads "
