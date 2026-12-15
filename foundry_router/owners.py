@@ -216,7 +216,10 @@ def _set_owner(svc, kind: str, name: str, owner: str, actor: str = "") -> dict:
     else:
         if not svc.machines.get(name):
             raise OwnerError(f"no machine {name!r}", "not_found", 404)
-        svc.db.execute("UPDATE machines SET owner=? WHERE name=?", (owner, name))
+        # v0.181.323: a new owner cancels a pending code (a code made for the old owner would
+        # otherwise make keys under the new rules)
+        svc.db.execute("UPDATE machines SET code_hash=CASE WHEN owner=? THEN code_hash ELSE NULL "
+                       "END, owner=? WHERE name=?", (owner, owner, name))
     clear_cache()
     svc.db.log_event("info", "owners", f"{kind} {name}: owner {owner or '(the first admin)'}"
                      f" set by {actor or '?'}")

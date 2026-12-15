@@ -228,8 +228,11 @@ class SetupService:
         try:
             c = connect(router, fingerprint)
             try:
+                # D28: whose client this PC already runs (the router refuses another user's
+                # code before it is spent, v0.181.323)
                 c.request("POST", "/v1/foundry/enroll",
-                          json.dumps({"code": code, "hostname": socket.gethostname()}),
+                          json.dumps({"code": code, "hostname": socket.gethostname(),
+                                      **workstation.enroll_fields(self.cfg_path)}),
                           {"Content-Type": "application/json",
                            "User-Agent": "foundry-client-setup/1"})
                 r = c.getresponse()
@@ -261,6 +264,8 @@ class SetupService:
                 default_root(self.runner_factory().os)).replace("\\", "/").rstrip("/")
         try:
             res = workstation.apply(data, root, "auto", cfg_path=self.cfg_path)
+        except workstation.OtherUser as e:                   # one user per machine (D28)
+            raise SetupError(409, str(e)) from None
         except (ValueError, OSError, RuntimeError) as e:
             raise SetupError(400, f"the keys could not be stored: {e}") from None
         finally:

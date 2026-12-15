@@ -245,6 +245,24 @@ def conn(router, fp):
         if input("   Same as Access -> Secrets -> Transport shows? [y/N] ").strip().lower() != "y":
             sys.exit("X stopped: certificate not confirmed")
     return c
+def _owner_fields():
+    # D28 (v0.181.323): whose Foundry client this PC already runs, so the router refuses
+    # another user's code before it is spent (the same file foundry_client writes)
+    p = os.environ.get("FOUNDRY_CLIENT_CONFIG") or os.path.join(
+        os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming"),
+        "FoundryClient", "client.toml")
+    try:
+        with open(os.path.join(os.path.dirname(p), "machine-owner"), encoding="utf-8") as f:
+            had = f.read().strip()[:40]
+    except OSError:
+        had = ""
+    try:                 # enrolled = a [workspace] project in client.toml (written at enrolment;
+        with open(p, encoding="utf-8") as f:    # the client's first run writes none)
+            enrolled = any(l.split("=")[0].strip() == "project"
+                           and l.split("=", 1)[1].strip().strip('"\'') for l in f if "=" in l)
+    except OSError:
+        enrolled = False
+    return {"machine_owner": had, "has_client": enrolled}
 cmd = sys.argv[1]
 router, fp, out = os.environ.get("ROUTER", ""), os.environ.get("FINGERPRINT", ""), os.environ.get("OUT", "")
 if cmd == "health":
@@ -258,7 +276,8 @@ elif cmd == "enroll":
     try:
         c = conn(router, fp)
         c.request("POST", "/v1/foundry/enroll",
-                  json.dumps({"code": os.environ["CODE"], "hostname": socket.gethostname()}),
+                  json.dumps({"code": os.environ["CODE"], "hostname": socket.gethostname(),
+                              **_owner_fields()}),
                   {"Content-Type": "application/json", "User-Agent": "foundry-workstation-installer-win/1"})
         r = c.getresponse(); raw = r.read()
     except OSError as e:

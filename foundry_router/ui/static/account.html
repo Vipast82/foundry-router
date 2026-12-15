@@ -33,6 +33,7 @@
   .once { background: #0f1116; border: 1px solid #3d7cf2; padding: 10px; border-radius: 6px;
         font-family: ui-monospace, monospace; word-break: break-all; margin-top: 10px; }
   .scopes label { display: inline-flex; gap: 6px; align-items: center; margin-right: 14px; color: #ddd; }
+  #mc-once { white-space: pre-wrap; word-break: break-word; }
 </style>
 </head>
 <body>
@@ -89,6 +90,19 @@
       <div class="once" id="k-once" hidden></div>
     </form>
   </section>
+  <section aria-labelledby="h-mach">
+    <h2 id="h-mach">My machines</h2>
+    <p class="hint">Your own PCs that run a workstation for one of your projects. Make a code here, then run the installer on that PC. Its keys work only on your projects. One person per PC: a PC that already runs someone else's workstation refuses your code. A Studio slot is given by an admin.</p>
+    <table><thead><tr><th>Name</th><th>Projects</th><th>State</th><th></th></tr></thead><tbody id="mach"></tbody></table>
+    <form id="f-mach">
+      <label for="mc-name">PC name</label><input id="mc-name" type="text" maxlength="40" required placeholder="e.g. my-desktop">
+      <label for="mc-proj">Project</label><select id="mc-proj" required></select>
+      <label for="mc-os">System</label><select id="mc-os"><option value="windows">Windows</option><option value="linux">Linux</option></select>
+      <button type="submit">Make a code</button>
+      <div class="msg" id="m-mach" role="status"></div>
+      <div class="once" id="mc-once" hidden></div>
+    </form>
+  </section>
 </main>
 <script>
 "use strict";
@@ -134,7 +148,25 @@ function render() {
   if (!$("#k-scopes").children.length)
     $("#k-scopes").innerHTML = ME.key_scopes.map(s => `<label><input type="checkbox" value="${esc(s)}" ${s === "inference" ? "checked" : ""}> ${esc(SCOPE_TEXT[s] || s)}</label>`).join("");
 }
-async function load() { ME = await call("/auth/me"); render(); }
+async function load() { ME = await call("/auth/me"); render(); await loadMachines(); }
+let MY = null;
+async function loadMachines() {
+  try { MY = await call("/auth/me/machines"); } catch (err) { say("#m-mach", err.message, true); return; }
+  $("#mach").innerHTML = MY.machines.map(m => `<tr><td>${esc(m.name)}</td><td>${esc(m.projects.join(", "))}</td>
+    <td>${m.enrolled ? "enrolled " + esc(when(m.enrolled_ts)) : m.code_pending ? "code made, not installed yet" : "no code"}</td>
+    <td><button class="quiet" type="button" data-mcode="${esc(m.name)}">New code</button>
+        <button class="quiet danger" type="button" data-mrev="${esc(m.name)}">Revoke</button>
+        <button class="quiet danger" type="button" data-mrm="${esc(m.name)}">Remove</button></td></tr>`).join("") ||
+    `<tr><td colspan="4" class="hint">No machines yet.</td></tr>`;
+  const sel = $("#mc-proj"), keep = sel.value;
+  sel.innerHTML = MY.projects.map(p => `<option value="${esc(p)}">${esc(p)}</option>`).join("") ||
+    `<option value="" disabled selected>no project is yours yet</option>`;
+  if (MY.projects.includes(keep)) sel.value = keep;
+}
+function showCode(r) {
+  const i = r.install || {}, box = $("#mc-once"); box.hidden = false;
+  box.textContent = `Code: ${r.code} (until ${r.code_expires})\n\nWindows, in PowerShell as yourself (not as administrator):\n${i.windows || ""}\n\nLinux (Debian or Ubuntu), as root:\n${i.inside_lxc || ""}\n\nThe installer asks for the code.`;
+}
 function showOnce(key, note) {
   const box = $("#k-once"); box.hidden = false;
   box.textContent = key; box.title = note || "";
@@ -179,6 +211,30 @@ $("#f-key").addEventListener("submit", async e => {
     const r = await call("/auth/me/keys", {name: $("#k-name").value.trim(), scopes});
     showOnce(r.key, r.shown_once); say("#m-key", r.shown_once); $("#k-name").value = ""; await load();
   } catch (err) { say("#m-key", err.message, true); }
+});
+$("#f-mach").addEventListener("submit", async e => {
+  e.preventDefault();
+  try {
+    const r = await call("/auth/me/machines", {name: $("#mc-name").value.trim(), project: $("#mc-proj").value, os: $("#mc-os").value});
+    showCode(r); say("#m-mach", "Code made: run the installer on that PC."); $("#mc-name").value = ""; await loadMachines();
+  } catch (err) { say("#m-mach", err.message, true); }
+});
+$("#mach").addEventListener("click", async e => {
+  const c = e.target.closest("[data-mcode]"), v = e.target.closest("[data-mrev]"), rm = e.target.closest("[data-mrm]");
+  try {
+    if (c) {
+      const r = await call(`/auth/me/machines/${encodeURIComponent(c.dataset.mcode)}/code`, {});
+      showCode(r); say("#m-mach", "New code made."); await loadMachines();
+    } else if (v) {
+      if (!confirm(`Revoke ${v.dataset.mrev}? Its keys stop working at once.`)) return;
+      await call(`/auth/me/machines/${encodeURIComponent(v.dataset.mrev)}/revoke`, {});
+      say("#m-mach", "Revoked."); await loadMachines();
+    } else if (rm) {
+      if (!confirm(`Remove ${rm.dataset.mrm} and its keys? Revoke it first.`)) return;
+      await call(`/auth/me/machines/${encodeURIComponent(rm.dataset.mrm)}/remove`, {});
+      say("#m-mach", "Removed."); await loadMachines();
+    }
+  } catch (err) { say("#m-mach", err.message, true); }
 });
 $("#out").addEventListener("click", async () => {
   try { await call("/auth/logout", {}); } catch (e) {}

@@ -183,7 +183,11 @@ class Machines:
                     "projects TEXT NOT NULL DEFAULT '[]'",
                     "enroll_mode TEXT NOT NULL DEFAULT ''",
                     # v0.181.316: the machine's owner (owners.py); empty = its project's
-                    "owner TEXT NOT NULL DEFAULT ''"):
+                    "owner TEXT NOT NULL DEFAULT ''",
+                    # v0.181.323: the user who made the pending code ('' = an admin), and
+                    # when its owner revoked it (0 = not revoked; a new code clears it)
+                    "code_owner TEXT NOT NULL DEFAULT ''",
+                    "revoked_ts REAL NOT NULL DEFAULT 0"):
             try:
                 db.execute("ALTER TABLE machines ADD COLUMN " + col)
             except Exception:                                    # noqa: BLE001 (already there)
@@ -239,11 +243,13 @@ class Machines:
             out = sorted(out + [m["project"]])
         return out
 
-    def mint(self, name: str, minutes: int) -> tuple[str, float]:
+    def mint(self, name: str, minutes: int, by: str = "") -> tuple[str, float]:
+        """A one-time code; `by`: the user who made it on My machines ('' = an admin)."""
         code = new_code()
         exp = self.clock() + max(5, int(minutes)) * 60
-        self.db.execute("UPDATE machines SET code_hash=?, code_expires=?, code_made_ts=? WHERE "
-                        "name=?", (code_hash(code), exp, self.clock(), name))
+        self.db.execute("UPDATE machines SET code_hash=?, code_expires=?, code_made_ts=?, "
+                        "code_owner=?, revoked_ts=0 WHERE name=?",
+                        (code_hash(code), exp, self.clock(), str(by or "")[:40], name))
         return code, exp
 
     def fail_check(self, addr: str) -> None:
@@ -985,7 +991,59 @@ def _ws_answer(request: Request, svc, m: dict, project: str, keys: dict, addr: s
             "studio": studio, "ssh_authorized_keys": authorized_keys(svc),
             "tls": _tls(request), "specs": _specs(svc),
             "asset_pipeline": _asset_pipeline(svc, project),
-            "studio_sync": _studio_sync(svc, project)}
+            "studio_sync": _studio_sync(svc, project),
+            "owner": _machine_user(svc, m)[0], "owner_admin": _machine_user(svc, m)[1]}
+
+
+def _key_owner_for(svc, m: dict) -> str:
+    """The user a workstation's keys belong to (v0.181.323): the machine's OWN owner (set on
+    My machines, or by an admin on Access → Users → Owners) when that is a user who is not an
+    admin; else "" (no owner: an admin's workstation, keys as before). A workstation that only
+    follows a user's project stays the admin's. An owner read that fails refuses: keys with
+    no owner would act as an admin's."""
+    try:
+        from .owners import _user_row, live_owner, nonadmin_user
+        own = live_owner(svc, str(m.get("owner") or ""))
+        if not (own and nonadmin_user(svc, own)):
+            return ""
+        row = _user_row(svc, own)
+    except Exception:                                            # noqa: BLE001
+        raise MachineError("the machine's owner could not be read: make a new code in a "
+                           "moment", "unavailable", 503) from None
+    if not row or not row["enabled"]:
+        raise MachineError(f"{own}'s user is turned off: this code makes no keys",
+                           "forbidden", 403)
+    return own
+
+
+def _machine_user(svc, m: dict) -> tuple:
+    """(the machine's owner as the installer records it, is it an admin's) for D28 (one user
+    per machine); ("", True) while there are no users or on a failed read."""
+    try:
+        from .owners import first_admin
+        own = _key_owner_for(svc, m)
+        return (own, False) if own else (first_admin(svc) or "", True)
+    except Exception:                                            # noqa: BLE001
+        return "", True
+
+
+def _d28_refusal(svc, m: dict, b: dict) -> None:
+    """D28, before the code is spent: a user's workstation code is refused on a PC whose
+    installer says it already runs a client for someone else (its machine-owner file), or a
+    client set up before owners were recorded (an admin's). An admin's code is never refused
+    here: an admin may take a PC over."""
+    own = _key_owner_for(svc, m)
+    if not own:
+        return
+    had = str(b.get("machine_owner") or "").strip()[:40]
+    if had and had != own:
+        raise MachineError(f"this PC already runs a Foundry client for {had}: one user per PC. "
+                           f"Install on another PC, or remove {had}'s client from this one first",
+                           "other_user", 409)
+    if not had and b.get("has_client") is True:
+        raise MachineError("this PC already runs a Foundry client set up by an admin: one user "
+                           "per PC. Install on another PC, or ask an admin to remove that "
+                           "client first", "other_user", 409)
 
 
 def _enroll_workstation(request: Request, svc, m: dict, addr: str, hostname: str) -> JSONResponse:
@@ -993,10 +1051,35 @@ def _enroll_workstation(request: Request, svc, m: dict, addr: str, hostname: str
     an enrolled workstation) its enabled keys extended to that project: those stay as they are
     and are not in the answer (`keys_kept`), the missing ones are made."""
     name = m["name"]
+    # v0.181.323: a user's own workstation makes keys that belong to that user, so they keep
+    # to the user's projects, and only for projects still theirs; an admin's workstation makes
+    # keys with no owner, as before. All read before any write.
+    own = _key_owner_for(svc, m)
+    by = str(m.get("code_owner") or "")
+    if by and by != own:
+        # a user's code, and the machine has since gone to someone else (or to an admin)
+        raise MachineError("this machine's owner changed after the code was made: this code "
+                           "makes no keys", "forbidden", 403)
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     projects = Machines.projects_of(m)
-    adding = m.get("enroll_mode") == "add"
     have = {c.name: c for c in svc.config_store.config.clients}
+    if own:
+        try:
+            from .owners import projects_of
+            theirs = set(projects_of(svc, own))
+        except Exception:                                        # noqa: BLE001
+            raise MachineError("the owner's projects could not be read: make a new code in a "
+                               "moment", "unavailable", 503) from None
+        if m["project"] not in theirs:
+            raise MachineError(f"{m['project']} is no longer {own}'s project: this code makes "
+                               "no keys", "forbidden", 403)
+        projects = [p for p in projects if p in theirs]
+        for suffix, _s, _e in WS_KEYS:
+            c = have.get(name + suffix)
+            if c is not None and str(getattr(c, "owner", "") or "") != own:
+                raise MachineError(f"a key named {name + suffix!r} belongs to someone else: "
+                                   "this code makes no keys", "name_taken", 409)
+    adding = m.get("enroll_mode") == "add"
     made, keys, kept = [], {}, []
     for suffix, scopes, envs in WS_KEYS:
         c = have.get(name + suffix)
@@ -1013,8 +1096,17 @@ def _enroll_workstation(request: Request, svc, m: dict, addr: str, hostname: str
         for e in envs:
             keys[e] = key
     names = {x["name"] for x in made}
+    if own:
+        for x in made:
+            x["owner"] = own
 
     def mutate(raw):
+        if own:
+            # a revoke or remove that ran after the code was redeemed wins (v0.181.323)
+            now_m = svc.machines.get(name)
+            if not now_m or float(now_m.get("revoked_ts") or 0) > 0:
+                raise MachineError("this workstation was revoked or removed meanwhile: no keys "
+                                   "were made", "revoked", 409)
         raw.setdefault("clients", [])
         if raw["clients"] is None:
             raw["clients"] = []
@@ -1029,8 +1121,9 @@ def _enroll_workstation(request: Request, svc, m: dict, addr: str, hostname: str
                        f"{hostname} ({m['project']}; keys kept: {len(kept)}, made: {len(made)})"
                        if adding else hostname)
     studio = None
-    # a code that adds a project leaves the Studio slot's own enrolment alone
-    if m.get("slot") and svc.machines.get(m["slot"]) and not adding:
+    # a code that adds a project leaves the Studio slot's own enrolment alone; a user's own
+    # workstation never hands out a slot's code (slots are an admin's, v0.181.323)
+    if m.get("slot") and svc.machines.get(m["slot"]) and not adding and not own:
         code, exp = svc.machines.mint(m["slot"], svc.config_store.config.machines.code_minutes)
         svc.machines.event(m["slot"], "code_made", addr, f"by workstation {name}'s enrollment")
         studio = {"slot": m["slot"], "code": code, "code_expires": exp}
@@ -1233,6 +1326,9 @@ async def enroll(request: Request):
             raise MachineError("this router hands out keys only over HTTPS: use the HTTPS port "
                                f"{cfg.secrets.https_port}", "https_only", 403)
         b = await _body(request)
+        seen = svc.machines.peek(str(b.get("code") or ""))
+        if seen and seen.get("kind") == "workstation":
+            _d28_refusal(svc, seen, b)       # v0.181.323: before the code is spent
         try:
             m = svc.machines.redeem(str(b.get("code") or ""))
         except MachineError:
@@ -1244,7 +1340,10 @@ async def enroll(request: Request):
     name = m["name"]
     hostname = re.sub(r"[^A-Za-z0-9_.-]", "", str(b.get("hostname") or ""))[:64]
     if m["kind"] == "workstation":
-        return _enroll_workstation(request, svc, m, addr, hostname)
+        try:
+            return _enroll_workstation(request, svc, m, addr, hostname)
+        except MachineError as e:
+            return _err(e)
     key = client_keys.generate_key()
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     entry = {"name": name, "key_hash": client_keys.hash_key(key),

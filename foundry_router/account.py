@@ -236,7 +236,9 @@ async def create_key(request: Request):
             cfg = svc.config_store.config
             if any(c.name == name for c in cfg.clients or []):
                 raise AccountError(f"a key named {name!r} already exists", "exists", 409)
-            if len(_own_keys(svc, s["user"])) >= MAX_KEYS:
+            # v0.181.323: keys made here (named <user>.<name>); a workstation's keys don't count
+            if len([c for c in _own_keys(svc, s["user"])
+                    if c.name.startswith(s["user"] + ".")]) >= MAX_KEYS:
                 raise AccountError(f"at most {MAX_KEYS} keys per user", "too_many", 409)
 
             def mutate(raw):

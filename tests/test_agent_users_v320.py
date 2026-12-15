@@ -190,9 +190,10 @@ def test_a_users_key_reaches_only_their_groups_and_projects(env):
         {"user": "son", "group": "local", "count": 1}]})
     _users_on(env)
     son = {"Authorization": "Bearer " + SONKEY}
-    # a user's key has no orchestration scope while users are on (v0.181.317) ...
-    for p in ("animaluprising", "crash"):
-        assert _ask(env, p, "x1", son).status_code == 403
+    # a user's key keeps the orchestration scope since v0.181.323 (the routes keep it to its
+    # user's projects): another user's project is refused, its own is served ...
+    assert _ask(env, "animaluprising", "x1", son).status_code == 403
+    assert _ask(env, "crash", "x1", son).status_code != 403
     AG.install(env["svc"])
     tok = client_auth._client.set({"client_id": "son.tool"})
     try:

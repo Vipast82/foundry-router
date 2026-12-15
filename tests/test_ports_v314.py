@@ -132,7 +132,7 @@ def test_the_router_says_how_the_project_syncs_studio():
     assert machines._studio_sync(svc, "au") == "rojo"          # unset: Rojo, as always
     assert machines._studio_sync(svc, "plain") == "" and machines._studio_sync(svc, "x") == ""
     src = (Path(machines.__file__)).read_text(encoding="utf-8")
-    assert '"studio_sync": _studio_sync(svc, project)}' in src
+    assert '"studio_sync": _studio_sync(svc, project)' in src     # (v0.181.323: owner after it)
 
 
 def test_a_port_held_by_this_client_or_its_children_is_not_busy(monkeypatch):

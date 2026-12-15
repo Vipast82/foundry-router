@@ -49,6 +49,13 @@ OWN = {
     "/auth/me/keys": "the session and its CSRF token (account.py)",
     "/auth/me/keys/{name}/rotate": "the session and its CSRF token; own keys only (account.py)",
     "/auth/me/keys/{name}/delete": "the session and its CSRF token; own keys only (account.py)",
+    "/auth/me/machines": "the session and its CSRF token; own projects only (my_machines.py)",
+    "/auth/me/machines/{name}/code": "the session and its CSRF token; own machines only "
+                                     "(my_machines.py)",
+    "/auth/me/machines/{name}/revoke": "the session and its CSRF token; own machines only "
+                                       "(my_machines.py)",
+    "/auth/me/machines/{name}/remove": "the session and its CSRF token; own machines only "
+                                       "(my_machines.py)",
     "/control/api/login": "an operator key (control_api.login)",
     "/hooks/media-gen": "the HMAC signature with the secret set on the Media page",
     "/media/a/{token}": "the signed, expiring link token in the path (tool_media.py)",

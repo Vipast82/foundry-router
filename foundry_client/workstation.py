@@ -407,6 +407,58 @@ class NotEnrolled(ValueError):
     pass
 
 
+class OtherUser(ValueError):
+    """One user per machine (D28, v0.181.323)."""
+
+
+OWNER_FILE = "machine-owner"            # beside client.toml: whose client this machine runs
+
+
+def recorded_owner(cfg_path: Path) -> str:
+    try:
+        return (Path(cfg_path).parent / OWNER_FILE).read_text(encoding="utf-8").strip()[:40]
+    except OSError:
+        return ""
+
+
+def check_owner(enr: dict, cfg_path: Path, fresh: bool) -> str:
+    """The enrollment's owner (the router names it from v0.181.323; "" from an older router).
+    D28, one user per machine: a user's workstation (owner_admin false) is refused on a machine
+    that already runs a client for someone else, or a client set up before owners were recorded
+    (an admin's). An admin's enrollment or repair is never refused: an admin may take a PC over.
+    The router refuses the same before the code is spent; this is the second check."""
+    owner = str(enr.get("owner") or "").strip()[:40]
+    had = recorded_owner(cfg_path)
+    user = bool(owner) and enr.get("owner_admin") is False
+    if user and not fresh and had != owner:
+        who = had or "an admin"
+        raise OtherUser(f"this machine already runs a Foundry client for {who}: one user per "
+                        f"machine. Install {owner}'s workstation on another PC, or remove "
+                        f"that client from this one first (uninstall it, then delete "
+                        f"{Path(cfg_path).parent})")
+    return owner or had
+
+
+def enrolled_before(cfg_path: Path) -> bool:
+    """Does this PC already hold a workstation enrolment (not merely the client.toml the
+    client writes on its first run, before the setup wizard)? A read that fails counts as
+    one when client.toml exists (D28 stays on the safe side)."""
+    p = Path(cfg_path)
+    if not p.is_file():
+        return False
+    try:
+        return bool(enrolled(p).get("enrolled"))
+    except Exception:                                            # noqa: BLE001
+        return True
+
+
+def enroll_fields(cfg_path: Optional[Path] = None) -> dict:
+    """What an enrollment request says about this PC (D28): whose client it already runs."""
+    from . import config
+    p = Path(cfg_path or config.config_path())
+    return {"machine_owner": recorded_owner(p), "has_client": enrolled_before(p)}
+
+
 def apply(enr: dict, root: str = DEFAULT_ROOT, secret_store: str = "auto",
           home: Optional[str] = None, cfg_path: Optional[Path] = None) -> dict:
     """Everything a workstation needs from its enrollment (or repair) answer. Returns a
@@ -420,6 +472,9 @@ def apply(enr: dict, root: str = DEFAULT_ROOT, secret_store: str = "auto",
     home = home or os.path.expanduser("~")
     p = Path(cfg_path or config.config_path())
     fresh = not p.is_file()
+    # D28, before anything is written; a client.toml with no enrolment (the client writes one
+    # on its first run, before the setup wizard) is a fresh machine here
+    owner = check_owner(enr, p, not enrolled_before(p))
     cfg = config.load(cfg_path)
     if not fresh and secret_store == "auto":     # a re-run keeps the store it has
         secret_store = str(cfg["client"].get("secret_store") or "auto")
@@ -446,6 +501,8 @@ def apply(enr: dict, root: str = DEFAULT_ROOT, secret_store: str = "auto",
     want = client_settings(enr, L, secret_store, picked)
     merged = merged_settings(cfg, want, fresh)
     saved = config.save(merged, cfg_path)
+    if owner:
+        (Path(saved).parent / OWNER_FILE).write_text(owner + "\n", encoding="utf-8")
     access = repo_access(enr, home)
     os.makedirs(L["config"], exist_ok=True)
     default = merged["workspace"].get("project") or enr["project"]
@@ -462,7 +519,7 @@ def apply(enr: dict, root: str = DEFAULT_ROOT, secret_store: str = "auto",
             "coding_clients": coding_clients(enr),
             "ports_moved": {k: v for k, v in picked.items() if v != wanted_ports(enr).get(k)},
             "repo": {k: v for k, v in access.items()},
-            "studio_slot": (enr.get("studio") or {}).get("slot") or ""}
+            "studio_slot": (enr.get("studio") or {}).get("slot") or "", "owner": owner}
 
 
 def kit_game(game_dir: str) -> dict:
@@ -822,6 +879,9 @@ def main(argv: list[str]) -> int:
         except NotEnrolled as ex:
             print(f"error: {ex}", file=sys.stderr)
             return 3
+        except OtherUser as ex:                              # one user per machine (D28)
+            print(f"error: {ex}", file=sys.stderr)
+            return 5
         print(json.dumps(res, indent=2))
         return 0
     if a.cmd == "fetch":

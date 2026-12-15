@@ -216,9 +216,9 @@ class ClientAuthMiddleware:
         users_key = False
         owner_user = ""            # v0.181.320: the non-admin user who owns the key (None: unread)
         if users_on and client is not None and scope.get("app") is not None:
-            # v0.181.317: a key given to a user who is not an admin never acts as an admin,
-            # and reports or claims nothing (telemetry, the client relay, work bindings)
-            # until non-admin enrollment (plan 4.8) gives such keys their own limits
+            # v0.181.317: a key given to a user who is not an admin never acts as an admin;
+            # since v0.181.323 it reports and coordinates within its user's projects
+            # (project_limits), never as the Foundry Client's relay
             from .owners import key_owner_user
             try:
                 ku = key_owner_user(scope["app"].state.services, client["client_id"])
@@ -384,10 +384,10 @@ def _cookie_client(scope, headers: dict) -> Optional[dict]:
             "projects": list(s.get("projects") or []), "csrf": s["csrf"]}
 
 
-# the scopes a key given to a user who is not an admin loses while users are on (v0.181.317):
-# the orchestration and telemetry routes keep to the user's projects since v0.181.322
-# (project_limits), and non-admin enrollment gives them back to a user's own machines
-USERS_KEY_DROPS = ("admin", "telemetry", "orchestration")
+# the scopes a key given to a user who is not an admin loses while users are on (v0.181.317).
+# v0.181.323: only admin; the orchestration and telemetry routes keep to the user's projects
+# (project_limits, v0.181.322), so a user's own enrolled workstation reports and coordinates
+USERS_KEY_DROPS = ("admin",)
 _BINDING_FIELDS = ("session_id", "project_id", "run_id", "role", "work_task_id",
                    "parent_task_id", "purpose")
 
