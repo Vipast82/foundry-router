@@ -506,6 +506,12 @@ class TrackManager:
             needs = AN._normalize(n for p in plans for n in p.needs)
         if remote:
             return self._create_remote(P, name, kind, sprints, needs, actor, slot, remote)
+        if slot:
+            # v0.181.343 (D49 W1): a track bound to a slot runs its Studio gate there
+            from .. import slots as _SL
+            why = _SL.studio_refusal({**(_SL.configured(P.profile).get(slot) or {}), "id": slot})
+            if why:
+                raise TrackError(why)
         if slot and "studio" not in (needs or []):
             # 2026-11-01: a slot track's kilo.jsonc enables (and points at the slot) only the
             # Studio MCP servers its needs turn on. Blender plans read as `blender` alone, so
@@ -952,6 +958,10 @@ class TrackManager:
         if not unbind and slot not in SL.configured(P.profile):
             raise TrackError(f"no enabled Studio slot {slot!r} in [slots] "
                              f"({', '.join(SL.configured(P.profile)) or 'none configured'})")
+        if not unbind and str((row.get("data") or {}).get("slot") or "") != slot:
+            why = SL.studio_refusal({**SL.configured(P.profile)[slot], "id": slot})
+            if why:                                 # v0.181.343 (D49 W1)
+                raise TrackError(why)
         if not unbind:
             from .. import slot_pool as SP          # plan 8.2: released for another project
             why = SP.blocked(self.store, P.id, slot, P.profile)  # or not reseeded / signed in

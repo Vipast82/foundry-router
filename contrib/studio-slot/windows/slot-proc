@@ -1,0 +1,68 @@
+#!/bin/bash
+# slot-proc: what pgrep -f / pkill -f do in a Linux slot's container, for a Windows slot
+# (v0.181.343, Windows slot parity D49 W1). Git for Windows' bash has neither, and Studio, the
+# gates and the Studio MCP run on the slot's host itself. install/slot.ps1 puts this in
+# C:\Foundry\bin; the coordinator runs it over ssh (foundry_coordinator/slots.py SLOT_PROC).
+#
+#   slot-proc busy <regex>   exit 0 and print up to 3 matches ("<pid> <command line>") when a
+#                            process's command line matches; 10 when none does. Any other exit
+#                            (no PowerShell, the list failed, an error) means it cannot tell:
+#                            callers count that as busy, so a failure never reads as idle
+#   slot-proc kill <regex>   stop every matching process (and what it started); prints
+#                            "killed <n>"; exit 0, or 3 when the list failed
+#
+# The regex is .NET's (PowerShell -match, case-insensitive). Never matched: this command's own
+# process chain (walked up while each parent started before its child: a parent that exited
+# long ago may have had its id given to another process), and any command line that names
+# slot-proc (the shell that runs this, whose own text holds the regex).
+set -u
+verb="${1:-}"
+pat="${2:-}"
+case "$verb" in busy|kill) ;; *) echo "usage: slot-proc busy|kill <regex>" >&2; exit 2 ;; esac
+[ -n "$pat" ] || { echo "slot-proc: a regex is needed" >&2; exit 2; }
+command -v powershell.exe >/dev/null 2>&1 || { echo "slot-proc: no powershell.exe" >&2; exit 4; }
+# the regex and the verb go in the environment, never into the PowerShell text
+SLOT_PROC_PATTERN="$pat" SLOT_PROC_VERB="$verb" exec powershell.exe -NoLogo -NoProfile \
+    -NonInteractive -Command '
+$ErrorActionPreference = "Stop"
+try {
+    $all = @(Get-CimInstance Win32_Process)
+    $byId = @{}
+    foreach ($p in $all) { $byId[[int]$p.ProcessId] = $p }
+    $skip = @{}
+    $cur = $byId[[int]$PID]
+    while ($cur -and -not $skip.ContainsKey([int]$cur.ProcessId)) {
+        $skip[[int]$cur.ProcessId] = 1
+        $up = $byId[[int]$cur.ParentProcessId]
+        if (-not $up -or ($up.CreationDate -and $cur.CreationDate -and
+                          $up.CreationDate -gt $cur.CreationDate)) { break }
+        $cur = $up
+    }
+    $pat = $env:SLOT_PROC_PATTERN
+    $hits = @($all | Where-Object {
+        -not $skip.ContainsKey([int]$_.ProcessId) -and $_.CommandLine -and
+        $_.CommandLine -match $pat -and $_.CommandLine -notmatch "slot-proc" })
+    if ($env:SLOT_PROC_VERB -eq "busy") {
+        if ($hits.Count -eq 0) { exit 10 }
+        foreach ($h in ($hits | Select-Object -First 3)) {
+            $c = [string]$h.CommandLine
+            if ($c.Length -gt 160) { $c = $c.Substring(0, 160) }
+            Write-Output ("{0} {1}" -f $h.ProcessId, $c)
+        }
+        exit 0
+    }
+} catch {
+    Write-Output ("slot-proc: cannot list the processes: " + $_.Exception.Message)
+    exit 3
+}
+$n = 0
+# a child already stopped with its parent is "not found": not an error here
+$ErrorActionPreference = "Continue"
+foreach ($h in $hits) {
+    # taskkill /T: what the process started goes too (a gate starts Studio helpers)
+    $null = & taskkill.exe /PID ([int]$h.ProcessId) /T /F 2>&1
+    if ($LASTEXITCODE -eq 0) { $n++ }
+}
+Write-Output ("killed " + $n)
+exit 0
+'

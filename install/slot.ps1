@@ -248,6 +248,12 @@ $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
 if (-not $admin) { Die "run this as an administrator (it installs the OpenSSH server)" }
 
 Write-Host "`nFoundry Studio slot installer (Windows, lanes)" -ForegroundColor White
+# v0.181.343 (D49 W1): the coordinator reaches a Windows slot at C:\Foundry (slots.py
+# WINDOWS_HOST_ROOT, its slot.env and slot-proc); another root would leave it guarding the
+# wrong project and every busy check saying busy
+if ($Root.Replace('/', '\').TrimEnd('\') -ne "C:\Foundry") {
+    Die "-Root: a Windows slot lives in C:\Foundry (the coordinator looks for it there); another folder is not supported yet"
+}
 $slotDir = Join-Path $Root "studio-slot"
 $keyFile = Join-Path $slotDir "slot-key.txt"
 $slotJson = Join-Path $slotDir "slot.json"           # router, fingerprint, slot (no secret)
@@ -472,6 +478,18 @@ try {
         if ($LASTEXITCODE -ne 0) { & git init -q --bare $store; Test-Exit "git init $store" }
     }
     Ok "copy $mirror; lane store $store"
+    # v0.181.343 (Windows slot parity D49 W1): the project this slot serves, for the
+    # coordinator's ssh commands (an ssh shell has no container environment: slots.py guard_sh
+    # reads slot.env), and slot-proc (the busy check and stop by command line) in C:\Foundry\bin
+    if ($project -notmatch '^[A-Za-z0-9_.-]{1,64}$' -or $game -notmatch '^[A-Za-z0-9_.-]{1,64}$') {
+        Die "the router named an unexpected project or game ($project / $game)"
+    }
+    [IO.File]::WriteAllText((Join-Path $slotDir "slot.env"),
+        "FOUNDRY_SLOT=$slot`nSLOT_PROJECT=$project`nFOUNDRY_PROJECT=$project`nSLOT_GAME=$game`n", $Utf8)
+    $bin = Join-Path $Root "bin"
+    New-Item -ItemType Directory -Force -Path $bin | Out-Null
+    Copy-Item -Force (Join-Path $app "contrib\studio-slot\windows\slot-proc") (Join-Path $bin "slot-proc")
+    Ok "slot.env ($project) and $bin\slot-proc"
 
     # ------------------------------------------------------------------------------ 6. secrets
     Say "6/8 secrets"

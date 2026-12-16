@@ -694,7 +694,7 @@ def test_cancelling_studio_calls_stops_the_slot_pipeline_of_this_project_only():
     from foundry_coordinator import studio_calls
     src = inspect.getsource(studio_calls)
     assert "slots.stop(slot, P.id)" in src
-    assert "slots.guard_sh(P.id)     # v0.181.337 (D44)" in src
+    assert "slots.guard_sh(P.id, slot)  # v0.181.337 (D44)" in src
 
 
 def test_the_gate_marker_names_its_project():

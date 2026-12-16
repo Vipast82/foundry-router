@@ -627,9 +627,14 @@ def _vnc_view(svc, m: dict, settings: dict) -> dict:
     """The slot's noVNC: on the LAN or not, its port and URL, and whether a VNC password is set
     for it (the SLOT_VNC_PASSWORD secret, readable by this slot's key, default file name)."""
     from .secrets_api import _keys_view, readers
+    ip = (m.get("host") or "").split("@")[-1]
+    if (m.get("os") or settings.get("os") or "linux") == "windows":
+        # v0.181.343 (D49 W1): a Windows slot has no noVNC; its desktop is reached with Remote
+        # Desktop as the slot's Windows account
+        return {"lan": True, "port": 3389, "password": False, "required": False, "url": "",
+                "windows": True, "rdp": ip}
     lan = settings.get("vnc_lan", True) is not False
     port = int(settings.get("vnc_port") or 6080)
-    ip = (m.get("host") or "").split("@")[-1]
     password = False
     try:
         keys = _keys_view(svc.config_store.config)
@@ -835,6 +840,16 @@ async def add_machine(request: Request):
     if other is not None and known is None:
         raise MachineError(f"a client key named {name!r} already exists (not a machine): "
                            "rename or delete it on Clients & Keys first", "name_taken", 409)
+    # v0.181.343 (D49 W1): a Windows machine holds one slot (Studio runs natively, one desktop):
+    # no second slot on its address, and no Windows slot on an address that holds slots. Nothing
+    # awaits between this check and the add below, so two adds cannot both pass it.
+    twin = [x for x in svc.machines.list() if x.get("kind") == "slot" and x["name"] != name
+            and (x.get("host") or "").split("@")[-1] == ip
+            and (os_name == "windows" or (x.get("os") or "linux") == "windows")]
+    if twin:
+        t_os = "Windows slot" if (twin[0].get("os") or "linux") == "windows" else "slot"
+        raise MachineError(f"{ip} already holds {t_os} {twin[0]['name']}: a Windows machine "
+                           "holds one slot (its one desktop and Studio)", "one_per_host", 409)
     if known is not None and str(known.get("project") or "") != project:
         # v0.181.324: another project goes through Assign to (it releases the slot, and signs
         # it out when it changes users); adding it again here would skip both

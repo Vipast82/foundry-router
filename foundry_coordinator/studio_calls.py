@@ -46,6 +46,7 @@ import os
 import re
 import secrets
 import shutil
+import shlex
 import signal
 import subprocess
 import sys
@@ -1033,6 +1034,28 @@ class StudioCalls:
         tid = t["task_id"]
         if self.c._held(P, t, "scripted Studio gate start"):
             return False
+        sl = self._slot(P)
+        from . import slots as _SL
+        why = _SL.studio_refusal(sl)
+        if why:
+            # v0.181.343 (D49 W1): a Windows slot has no Studio gate yet. Binding a track to one
+            # is refused; a lane on one, a slot made Windows later or [studio] main_slot gets
+            # here: the gate does not start, before any lock is taken, and says why (as a gate
+            # that could not start does: the task stops BLOCKED with the reason)
+            d = self._d(P, tid)
+            d.pop("pending", None)
+            why = f"the scripted Studio gate could not start: {why}"
+            # a run id of its own each time: the merge batch and `studio-calls run` tell a new
+            # result from the last by it (an empty one read as "never started": a loop)
+            run_id = f"{tid}-refused-{secrets.token_hex(6)}"
+            if pend.get("cli") or pend.get("track"):
+                d["last"] = {"result": "ERROR", "error": why, "stage": "start",
+                             "run_id": run_id, "head": ""}
+                self._save(P, tid, d)
+                return False
+            self._save(P, tid, d)
+            self._tooling(P, t, None, {"run_id": run_id}, why)
+            return False
         # a track's merge Studio batch runs under the track's Studio lease (it holds the
         # same rows), so it takes no task locks of its own
         # 2026-10-28 UI-SKIN2: the run writes docs/progress/<ID>_* into the main checkout and
@@ -1047,7 +1070,6 @@ class StudioCalls:
             if why:
                 self.c._note(P, t, f"scripted Studio gate waits: {why}")
                 return False
-        sl = self._slot(P)
         if sl is not None and sl.get("signin_id"):
             # v0.181.324: a slot that changed users runs no gate before the new owner's sign-in
             from . import slot_pool as SP
@@ -1209,8 +1231,9 @@ class StudioCalls:
                 from . import slots
                 subprocess.Popen(
                     slots.exec_argv(slot, ["bash", "-lc",
-                                           slots.guard_sh(P.id)     # v0.181.337 (D44)
-                                           + f"cd {slot['repo']} && PYTHONPATH={slot['foundry']} python3 -m {mod} "
+                                           slots.guard_sh(P.id, slot)  # v0.181.337 (D44)
+                                           + f"cd {slot['repo']} && PYTHONPATH={slot['foundry']} "
+                                           f"{shlex.quote(slot.get('python') or 'python3')} -m {mod} "
                                            f"--repo {slot['repo']} stop-playtest"]),
                     cwd=ROUTER_ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL, creationflags=_NO_WINDOW)

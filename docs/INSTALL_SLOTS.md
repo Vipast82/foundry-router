@@ -312,7 +312,8 @@ What a lane on a slot does (v0.181.270):
 - **Here:** the coordinator reads it through a sparse read mirror, `<game>/.lanes/<slot>/<lane>`.
 - **At merge time** it is brought home (`tracks bring-home` does the same by hand) and merges as a
   local track.
-- **Not yet:** Blender on a lane, and Studio on a Windows slot.
+- **Not yet:** Blender on a lane, and Studio on a Windows slot (a Windows slot holds lanes
+  without Studio; see "A Windows slot" below).
 
 Turn any switch off to go back: new lanes are then made on this machine as before.
 Cut-over steps: `docs/plans/DISTRIBUTED_FOUNDRY_CUTOVER.md`.
@@ -373,6 +374,24 @@ Linux lane pilot has passed; it has not run on a real slot yet).
 4. Run it again without a code to repair / upgrade (`-Repair`); the Kilo and OpenCode server
    passwords and your `client.toml` edits are kept. `-Reenrol` asks for a code.
 5. Install Roblox Studio and sign in once yourself. Studio on a Windows lane is not built yet.
+
+**What a Windows slot does today (v0.181.343, Windows slot parity D49, part 1).** It holds lanes.
+The coordinator's commands run in Git bash on the machine itself, under `C:\Foundry` (the installer
+refuses another `-Root`). The installer writes `C:\Foundry\studio-slot\slot.env`, which names the
+project the slot serves; the coordinator's guard reads it. After **Assign to**, run the installer
+again so it names the new project. The installer also puts `slot-proc` in `C:\Foundry\bin`, which
+checks and stops processes by command line, because Git bash has no pgrep or pkill. The host lock
+is a folder (`.slot.lock.d`), because Git bash has no flock; a lock folder untouched for 15 minutes
+is taken over. `slot-keep foundry` works as on Linux. The busy check reads every process on the
+machine: a Studio MCP server (`robloxstudio-mcp`, `studio-mcp-official`) someone runs there by hand
+counts as busy, so keep the slot machine for the slot.
+
+Not yet: a Studio gate, the Studio MCP and the MCP push on a Windows slot. A track is not bound to a
+Windows slot (`tracks create --slot` and `set-slot` refuse, naming why), slot fill gives it only
+remote lanes whose sprints need neither Studio nor Blender, and a gate asked for on one stops the
+sprint BLOCKED with the reason. A Windows
+machine holds one slot. Its desktop is reached with Remote Desktop, signed in as the slot's
+Windows account; Access → Machines shows that address in place of a noVNC link.
 
 ## Moving a slot from this PC to Proxmox (slot-1)
 

@@ -5671,6 +5671,8 @@ async function tabMachines() {
   // noVNC: a link when it is on the LAN, and whether the optional VNC password is on
   const vncCell = v => {
     if (!v) return "";
+    // v0.181.343: a Windows slot's desktop is reached with Remote Desktop, not noVNC
+    if (v.windows) return `<span title="Open Remote Desktop to this address and sign in as the slot's Windows account">Remote Desktop ${v.rdp ? `<code>${esc(v.rdp)}</code>` : ""}</span>`;
     if (!v.lan) return `<span class="hint" title="Reach it with: ssh -L ${esc(v.port)}:localhost:${esc(v.port)} studio@&lt;slot IP&gt;">ssh tunnel only</span>`;
     return `${v.url ? `<a href="${esc(v.url)}" target="_blank" rel="noopener">Studio desktop</a>` : `LAN :${esc(v.port)}`}
       <div class="hint" title="Optional: add a secret named SLOT_VNC_PASSWORD (file slot_vnc_password.txt) in the game&#39;s group on Access → Secrets, then restart the slot's container; noVNC then asks for it.">${v.password ? "password on" : "no password"}</div>`;
@@ -5807,6 +5809,8 @@ async function tabMachines() {
     const gs = h.gpu_state || {};
     const gpuNow = gs.in_use ? `in use${gs.name ? " (" + esc(gs.name) + ")" : ""}` : gs.device ? "present on the host, not used yet (run the installer again)" : "no GPU reported by the host";
     const st = m.settings || {};
+    // v0.181.343: a Windows slot has no noVNC (its desktop is Remote Desktop): no VNC rows, none saved
+    const win = !!v.windows;
     const body = openModal(`Settings for ${n}`, `
       <h4>Place</h4>
       <div class="row"><label title="The slot's own copy of the game: a place id, or paste a roblox-studio: link / games URL">Place id or link</label>
@@ -5831,7 +5835,8 @@ async function tabMachines() {
         reaches the slot within 5 minutes (0 = automatic: all cores but 2 when the GPU draws Studio, so Blender gets them; a third of the host's cores in software drawing; at least 4); its renderer then uses that many threads
         from the next container start. A smaller desktop draws less; gate screenshots get that size. The desktop size applies
         when the slot's installer runs again.</p>
-      <h4>VNC</h4>
+      ${win ? `<h4>Desktop</h4>
+      <p class="hint">A Windows slot has no noVNC: open Remote Desktop to <code>${esc(v.rdp || "")}</code> and sign in as the slot's Windows account.</p>` : `<h4>VNC</h4>
       <div class="row"><label>VNC on the LAN</label><label class="sw"><input type="checkbox" id="mv-lan" ${v.lan ? "checked" : ""}>On</label>
         <label>port</label><input type="number" id="mv-port" min="1" max="65535" value="${esc(v.port)}" style="width:90px"></div>
       <p class="hint">On: open <code>http://&lt;slot IP&gt;:&lt;port&gt;/</code> from your LAN (it goes straight to the Studio desktop). Off: only
@@ -5842,12 +5847,12 @@ async function tabMachines() {
         <span class="hint">optional; off by default (the desktop stays open on your LAN); applies when the slot's installer runs again</span></div>
       <p class="hint">Password (optional): ${v.password ? "on" : "none"}${v.required && !v.password ? " (required: once the slot's installer runs again, the desktop stays closed until it is set)" : ""}. It is the secret
         <code>SLOT_VNC_PASSWORD</code> (file <code>slot_vnc_password.txt</code>) in the game's group on Access → Secrets; the slot uses it after its
-        container restarts. VNC uses only its first 8 characters.</p>
+        container restarts. VNC uses only its first 8 characters.</p>`}
       <div class="row"><button class="act primary" id="mv-save">Save</button></div>`);
     $("#mv-save", body).onclick = () => {
       const size = $("#mv-size", body).value.trim();
-      const hb = {vnc_lan: $("#mv-lan", body).checked, vnc_port: Number($("#mv-port", body).value || 6080),
-                  ...($("#mv-vncpw", body).checked !== !!v.required ? {vnc_password: $("#mv-vncpw", body).checked} : {}),
+      const hb = {...(win ? {} : {vnc_lan: $("#mv-lan", body).checked, vnc_port: Number($("#mv-port", body).value || 6080),
+                  ...($("#mv-vncpw", body).checked !== !!v.required ? {vnc_password: $("#mv-vncpw", body).checked} : {})}),
                   cpu_limit: Number($("#mv-cpu", body).value || 0), desktop_size: size === "2560x1440" ? "" : size,
                   gpu: $("#mv-gpu", body).checked};
       const place = $("#mv-place", body).value.trim(), uni = $("#mv-universe", body).value.trim();

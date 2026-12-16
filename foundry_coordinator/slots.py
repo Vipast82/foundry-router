@@ -81,7 +81,20 @@ DEFAULTS = {"container": "", "repo": "/home/studio/work/AnimalUprising", "foundr
             "lanes": False, "lanes_root": "", "lanes_secrets": "",
             "agent_port": 47811, "kilo_port": 4096, "opencode_port": 4097,
             # b-5: a Windows slot runs Studio natively and holds lanes without Docker
-            "os": "linux", "studio": "container"}
+            "os": "linux", "studio": "container",
+            # v0.181.343 (D49 W1): the interpreter the slot's gate runs (a Windows slot: its
+            # venv's, WINDOWS_DEFAULTS); derived, not a [slots] setting (SLOT_FIELDS)
+            "python": "python3"}
+# v0.181.343 (D49 W1): a Windows slot's own layout (install/slot.ps1), where its settings name
+# none: the game copy, the Foundry checkout push_foundry keeps current, the venv's python and the
+# Studio MCP wrappers in C:/Foundry/bin
+WINDOWS_DEFAULTS = {"foundry": f"{WINDOWS_HOST_ROOT}/foundry", "path_prefix": "",
+                    "python": "C:/Foundry/venv/Scripts/python.exe",
+                    "official_mcp": "C:/Foundry/bin/studio-mcp-official",
+                    "community_mcp": "C:/Foundry/bin/robloxstudio-mcp"}
+WINDOWS_BIN = "C:/Foundry/bin"
+SLOT_PROC = WINDOWS_BIN + "/slot-proc"          # busy / kill by command line (PowerShell)
+WINDOWS_SLOT_ENV = WINDOWS_HOST_ROOT + "/slot.env"  # the project marker slot.ps1 writes
 # 2026-11-14 item 24b: the slot's Lune spec caches ([studio_calls] shared_lune_cache), ONE FOLDER PER
 # LANE under this base: the runner keeps one entry per spec name, so lanes with different trees that
 # shared one folder would overwrite each other. In /home/studio (the persistent studio-home volume),
@@ -136,6 +149,10 @@ def configured(profile) -> dict:
         s = {**DEFAULTS, **cfg}
         if not cfg.get("repo"):
             s["repo"] = f"/home/studio/work/{game_folder(name, game_push_url(s))}"
+        if s.get("os") == "windows":
+            s.update({k: v for k, v in WINDOWS_DEFAULTS.items() if k not in cfg})
+            if not cfg.get("repo"):
+                s["repo"] = f"{WINDOWS_HOST_ROOT}/work/{game_folder(name, game_push_url(s))}"
         if s.get("enabled") is False or (not s.get("container") and s.get("os") != "windows"):
             continue                # a Windows slot (b-5) has no container: Studio runs natively
         host = str(s.get("host") or "").strip()
@@ -195,6 +212,18 @@ def slot_for(c, P) -> Optional[dict]:
         return None
     s = configured(c.tracks.main_of(P).profile if getattr(c, "tracks", None) else P.profile).get(sid)
     return {**s, "id": sid} if s else None
+
+
+def studio_refusal(slot: Optional[dict]) -> str:
+    """v0.181.343 (D49 W1): why a track's Studio work (its gate, its Studio MCP) cannot run on
+    this slot, '' when it can. A Windows slot holds lanes but has no Studio gate yet: its
+    slot-checkout, studio-reopen and push come in a later release (D49 W2)."""
+    if slot and slot.get("os") == "windows":
+        name = f"slot {slot['id']}" if slot.get("id") else "this slot"
+        return (f"{name} is a Windows slot, which runs no Studio gate yet (Windows slot "
+                "parity, D49: its checkout and push come in a later release); use a Linux slot "
+                "for Studio work, or a lane without Studio")
+    return ""
 
 
 def lock_name(slot: dict) -> str:
@@ -277,6 +306,8 @@ def wrap_pipeline(slot: dict, pipeline_args: list, worktree: str, task: str, hea
         + (["--lane-worktree", lane_worktree] if lane_worktree else []) \
         + (["--sync", "mcp_push", "--studio-id", str(slot.get("id") or slot["container"])]
            if sync == "mcp_push" and push_capable(slot, lane_worktree) else []) \
+        + (["--os", "windows", "--python", str(slot.get("python") or WINDOWS_DEFAULTS["python"])]
+           if slot.get("os") == "windows" else []) \
         + ["--"] + list(pipeline_args)
 
 
@@ -398,9 +429,41 @@ def host_lock(slot: dict, wait: int = LOCK_WAIT_S, on_timeout: str = "") -> str:
     root = host_root(slot)
     if not root:
         return ""
+    if slot.get("os") == "windows":
+        return _mkdir_lock(root, wait, on_timeout)
     lock = shlex.quote(root + "/" + LOCK_FILE)
     return (f"if command -v flock >/dev/null 2>&1 && exec 9>>{lock}; then "
             f"flock -w {int(wait)} 9 || {{ {on_timeout or 'true'}; }}; fi; ")
+
+
+LOCK_STALE_S = 900          # a mkdir lock older than this was left by a holder that died
+
+
+def _mkdir_lock(root: str, wait: int, on_timeout: str = "") -> str:
+    """v0.181.343 (D49 W1): the host lock on a Windows slot, whose Git bash has no flock: an
+    atomic mkdir of $ROOT/.slot.lock.d holding an owner token; the shell that made it removes it
+    when it exits, only while it still holds its token. Holders keep it for seconds to minutes
+    (a marker write, a checkout); one untouched for LOCK_STALE_S was left by a holder that died
+    and is taken over by renaming it away (one rename wins) and checking that the renamed lock
+    still holds the token that was read and is still that old (else it was a fresh one: put
+    back, which fails only when a third shell made a lock in that moment). A lock that vanished
+    between the mkdir and the stat is tried again at once (never read as stale). `on_timeout`
+    as in host_lock."""
+    d = shlex.quote(root + "/" + LOCK_FILE + ".d")
+    return (f"_fl={d}; _fk=\"$$.$RANDOM.$RANDOM\"; _fn=0; _fg=; while :; do "
+            f"if mkdir \"$_fl\" 2>/dev/null; then printf '%s' \"$_fk\" > \"$_fl/owner\"; _fg=1; break; fi; "
+            f"_fn=$((_fn + 1)); if [ \"$_fn\" -gt {int(wait)} ]; then {on_timeout or 'true'}; break; fi; "
+            f"if ! _ft=$(stat -c %Y \"$_fl\" 2>/dev/null); then continue; fi; "
+            f"if [ $(( $(date +%s) - _ft )) -gt {LOCK_STALE_S} ]; then "
+            f"_fo=$(cat \"$_fl/owner\" 2>/dev/null); _fx=\"$_fl.stale.$_fk\"; "
+            f"if mv -T \"$_fl\" \"$_fx\" 2>/dev/null; then "
+            f"_fy=$(stat -c %Y \"$_fx\" 2>/dev/null || date +%s); "
+            f"if [ \"$(cat \"$_fx/owner\" 2>/dev/null)\" = \"$_fo\" ] && "
+            f"[ $(( $(date +%s) - _fy )) -gt {LOCK_STALE_S} ]; then rm -rf \"$_fx\"; "
+            f"else mv -T \"$_fx\" \"$_fl\" 2>/dev/null || true; fi; fi; continue; fi; "
+            f"sleep 1; done; "
+            f"if [ -n \"$_fg\" ]; then trap '[ \"$(cat \"$_fl/owner\" 2>/dev/null)\" = \"$_fk\" ] "
+            f"&& rm -rf \"$_fl\"' EXIT; fi; ")
 
 
 def busy_guard(slot: dict) -> str:
@@ -417,7 +480,15 @@ def busy_guard(slot: dict) -> str:
                 f"case \"$u\" in ''|*[!0-9]*) u=0 ;; esac; "
                 f"if [ \"$u\" -gt \"$now\" ]; then echo \"BUSY: $(basename \"$f\")\"; exit {BUSY_RC}; fi; done; ")
     c = str(slot.get("container") or "")
-    if c and slot.get("os") != "windows":
+    if slot.get("os") == "windows":
+        # v0.181.343 (D49 W1): Studio and the gates run on the host itself: slot-proc reads
+        # every process's command line (0 busy, 10 idle, else it cannot tell: busy)
+        out += (f"_pb=$({SLOT_PROC} busy {shlex.quote(BUSY_PATTERN)} 2>&1); _pr=$?; "
+                f"case \"$_pr\" in 0) echo \"BUSY: a gate, Blender job or Studio MCP runs on the "
+                f"slot: $(printf '%s' \"$_pb\" | head -1)\"; exit {BUSY_RC} ;; 10) ;; "
+                f"*) echo \"BUSY: cannot check the processes on the slot (slot-proc rc $_pr)\"; "
+                f"exit {BUSY_RC} ;; esac; ")
+    elif c:
         qc = shlex.quote(c)
         out += (f"st=$(docker inspect -f '{{{{.State.Running}}}}' {qc} 2>&1); "
                 f"case \"$st\" in false) ;; *'No such'*) ;; "
@@ -773,6 +844,8 @@ def run(a) -> int:
     slot = {"container": a.container, "host": a.host or "", "ssh": shlex.split(a.ssh) if a.ssh else None,
             "game_push_url": a.game_push_url or "", "foundry_push_url": a.foundry_push_url or "",
             "foundry_host_dir": a.foundry_host_dir or ""}
+    if getattr(a, "os", "linux") == "windows":     # v0.181.343: the commands run on the host
+        slot.update(os="windows", python=a.python or WINDOWS_DEFAULTS["python"])
     # v0.181.300: the slot host sees the gate (its image switch waits for it to end)
     mark = GateMark(slot, a.task, os.environ.get("FOUNDRY_SLOT_PROJECT", "")).start()
     try:
@@ -856,7 +929,8 @@ def _run_gate(a, slot: dict) -> int:
     env += lune_cache_export(getattr(a, "lune_cache_dir", "") or "",
                              repo.rstrip("/") + "/tmp/lune/spec_cache",
                              game=not repo.rstrip("/").endswith("/AnimalUprising"))
-    script = (env + f"cd {shlex.quote(repo)} && python3 -m foundry_coordinator.studio_calls "
+    script = (env + f"cd {shlex.quote(repo)} && {shlex.quote(slot.get('python') or 'python3')} "
+              "-m foundry_coordinator.studio_calls "
               + " ".join(shlex.quote(x) for x in args))
     print("SLOT run: " + script[:400], flush=True)
     p = subprocess.Popen(exec_argv(c, ["bash", "-lc", script]), stdin=subprocess.DEVNULL,
@@ -1034,11 +1108,14 @@ def copy_to_lane(slot, slot_repo: str, lane_wt: str, task: str) -> int:
     """Distributed Foundry phase c: a remote lane's gate outputs also go into the lane's own
     worktree ON the slot (the same OUTPUT_GLOBS), so the coordinator's commit of them happens
     there without sending the files back over the network. Returns the paths copied."""
-    if not _TASK_RE.fullmatch(task or "") or not lane_wt.startswith("/"):
+    # a Windows slot's lanes live under C:/Foundry/lanes (Git bash takes C:/ paths)
+    absolute = lane_wt.startswith("/") or (slot.get("os") == "windows"
+                                           and re.match(r"^[A-Za-z]:/", lane_wt or ""))
+    if not _TASK_RE.fullmatch(task or "") or not absolute:
         return 0
     globs = " ".join(g.replace("{task}", task) for g in OUTPUT_GLOBS)
     expect = os.environ.get("FOUNDRY_SLOT_PROJECT", "")
-    script = (guard_sh(expect) + f"cd {shlex.quote(slot_repo)} && shopt -s nullglob && set -- {globs}; n=0; "
+    script = (guard_sh(expect, slot) + f"cd {shlex.quote(slot_repo)} && shopt -s nullglob && set -- {globs}; n=0; "
               f'for p in "$@"; do mkdir -p {shlex.quote(lane_wt)}/"$(dirname "$p")" && '
               f'cp -a "$p" {shlex.quote(lane_wt)}/"$(dirname "$p")"/ && n=$((n+1)); done; echo "$n"')
     try:
@@ -1051,15 +1128,22 @@ def copy_to_lane(slot, slot_repo: str, lane_wt: str, task: str) -> int:
         return 0
 
 
-def guard_sh(project: str) -> str:
+def guard_sh(project: str, slot: Optional[dict] = None) -> str:
     """v0.181.337 (gap audit, D44): shell text run first in the slot that refuses (exit 9,
     "SLOT-GUARD ...") when the slot serves another project than `project` (SLOT_PROJECT, else
     FOUNDRY_PROJECT, none set = animaluprising, as slot-checkout reads it). Coordinator-side,
-    so it holds on a slot whose image predates the scripts' own guard. '' for no project."""
+    so it holds on a slot whose image predates the scripts' own guard. '' for no project.
+    v0.181.343 (D49 W1): a Windows slot's ssh shell has no container environment: the marker
+    file slot.ps1 writes (C:/Foundry/studio-slot/slot.env) is read when neither is set."""
     p = re.sub(r"[^A-Za-z0-9_.-]", "", str(project or ""))[:64].lower()
     if not p:
         return ""
-    return ('_g="${SLOT_PROJECT:-${FOUNDRY_PROJECT:-animaluprising}}"; '
+    read = ""
+    if slot and slot.get("os") == "windows":
+        f = shlex.quote(WINDOWS_SLOT_ENV)
+        read = (f'if [ -z "${{SLOT_PROJECT:-}}${{FOUNDRY_PROJECT:-}}" ] && [ -f {f} ]; then '
+                f"SLOT_PROJECT=$(sed -n 's/^SLOT_PROJECT=//p' {f} | tail -1 | tr -d '\\r\"'); fi; ")
+    return read + ('_g="${SLOT_PROJECT:-${FOUNDRY_PROJECT:-animaluprising}}"; '
             f'if [ "${{_g,,}}" != {shlex.quote(p)} ]; then echo "SLOT-GUARD this slot serves '
             f'$_g, not {p}: it was moved to another project (Access → Machines)"; exit 9; fi; ')
 
@@ -1069,6 +1153,9 @@ def resync(slot: dict, restart_rojo: bool = True, timeout: float = 420,
     """Repair a stale Studio <-> Rojo sync INSIDE the slot (never the workstation): restart the
     slot's supervised `rojo serve` (its loop starts a fresh one), then `studio-reopen --wait` so
     the Rojo plugin auto-reconnects and syncs. Returns (ok, detail)."""
+    why = studio_refusal(slot)
+    if why:                     # v0.181.343: no studio-reopen on a Windows slot yet (D49 W2)
+        return False, why[:200]
     # -x rojo: the binary only (a -f 'rojo serve' match also hit this shell and the supervisor)
     script = guard_sh(project) + ("pkill -x rojo || true; sleep 3; " if restart_rojo else "") + \
              "studio-reopen --wait" + (" --expect-project " + shlex.quote(
@@ -1087,11 +1174,17 @@ def stop(slot, project: str = "") -> None:
     """Best effort: stop a pipeline left running in the slot (a slot dict or a local container).
     v0.181.337 (D44): with `project`, only on a slot that serves it (a slot moved away runs
     the other project's gates now)."""
+    if isinstance(slot, dict) and slot.get("os") == "windows":
+        # v0.181.343 (D49 W1): Git bash has no pkill; slot-proc stops them by command line
+        script = (guard_sh(project, slot) + f"{SLOT_PROC} kill " + shlex.quote(
+            "foundry_coordinator[.](studio_calls|projects[.](animaluprising|roblox)[.]studio_gate)")
+            + " || true")
+    else:
+        script = (guard_sh(project) + "pkill -f 'foundry_coordinator.studio_calls' || true; "
+                  "pkill -f 'foundry_coordinator.projects.animaluprising.studio_gate' || true; "
+                  "pkill -f 'foundry_coordinator.projects.roblox.studio_gate' || true")
     try:
-        _docker(slot, guard_sh(project) + "pkill -f 'foundry_coordinator.studio_calls' || true; "
-                           "pkill -f 'foundry_coordinator.projects.animaluprising.studio_gate' || true; "
-                           "pkill -f 'foundry_coordinator.projects.roblox.studio_gate' || true",
-                timeout=30)
+        _docker(slot, script, timeout=30)
     except Exception:                                             # noqa: BLE001
         pass
 
@@ -1190,6 +1283,9 @@ def main(argv=None) -> int:
     # v0.181.329 (plan 11 R1): the slot pushes to its Studio (studio_sync mcp_push)
     r.add_argument("--sync", default="", choices=["", "mcp_push"])
     r.add_argument("--studio-id", dest="studio_id", default="")
+    # v0.181.343 (D49 W1): a Windows slot (commands on the host, its venv's python)
+    r.add_argument("--os", default="linux", choices=["linux", "windows"])
+    r.add_argument("--python", default="")
     r.add_argument("pipeline", nargs=argparse.REMAINDER)
     fe = sub.add_parser("fetch", help="copy files Studio wrote on a slot into this worktree")
     fe.add_argument("--config", required=True)

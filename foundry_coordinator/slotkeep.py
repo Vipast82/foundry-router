@@ -89,8 +89,13 @@ def _remote(slot: dict) -> bool:
 
 
 def bare_path(slot: dict) -> str:
-    """The path of the slot's bare game copy on its host, from game_push_url ('' = none)."""
-    m = re.match(r"ssh://[^/]+(/.+)$", SL.game_push_url(slot))
+    """The path of the slot's bare game copy on its host, from game_push_url ('' = none): an
+    ssh:// URL's path, or (v0.181.343, D49 W1) a Windows slot's scp form host:C:/... path."""
+    url = SL.game_push_url(slot)
+    m = re.match(r"ssh://[^/]+(/.+)$", url)
+    if m:
+        return m.group(1)
+    m = re.match(r"^[^/:]+:([A-Za-z]:/.+)$", url) if slot.get("os") == "windows" else None
     return m.group(1) if m else ""
 
 
@@ -243,7 +248,7 @@ def lease(slot: dict, busy: bool, why: str = "", owner: str = "") -> bool:
     owner's file is ever removed: another coordinator's lease and every gate marker are left
     alone (a gate removes its own; foundry-slot clears dead ones by age). True when written."""
     root = SL.host_root(slot)
-    if not _remote(slot) or not root or slot.get("os") == "windows":
+    if not _remote(slot) or not root:       # v0.181.343 (D49 W1): Windows slots too (Git bash)
         return False
     owner = re.sub(r"[^A-Za-z0-9_.-]", "_", owner or "coordinator")[:80]
     f = shlex.quote(f"{root}/slot-busy.lease.{owner}")
@@ -394,8 +399,10 @@ def tick(c, P, start=None) -> list:
                 if now - last >= hours * 3600:
                     jobs = {"push": True, "workspace": P.profile.workspace,
                             "branch": P.profile.branch}
-            if _remote(slot) and slot.get("os") != "windows":
+            if _remote(slot):
                 # the host's lease: its image switch waits while the coordinator uses the slot
+                # (v0.181.343, D49 W1: written on a Windows slot too, where the coordinator's
+                # busy check reads it; nothing on the Windows host reads it yet)
                 jobs["busy"] = not free
                 jobs["why"] = "" if free else f"{P.id} holds {sid} (a track or its lock)"
                 jobs["owner"] = owner_id(P.id)

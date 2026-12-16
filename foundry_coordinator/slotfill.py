@@ -63,7 +63,38 @@ def free_slots(c, P) -> list:
              for r in c.store.tracks(P.id) if r["state"] in LIVE_STATES}
     # a slot released for another project (Access → Machines → Assign to), or one not yet
     # reseeded for this one, is not free here
-    return [s for s in sorted(configured) if s not in bound and not SP.blocked(c.store, P.id, s, P.profile)]
+    return [s for s in sorted(configured) if s not in bound and not SP.blocked(c.store, P.id, s, P.profile)
+            and _takes_a_track(c, P, s, configured[s])]
+
+
+def _slot_for(c, P, slots: list, tid: str, plan: Optional[dict] = None) -> str:
+    """v0.181.343 (D49 W1): the first of `slots` that takes `tid`. A Windows slot takes only a
+    remote lane without Studio or Blender (it would refuse the sprint, and the refusal keeps the
+    sprint off every slot for 30 minutes); any other slot, as before. `plan` is the sprint's
+    entry in the track analysis (its needs, read as `tracks create` reads them); none or no
+    needs list = it may need Studio. '' = none."""
+    from . import slots as SL
+    configured = SL.configured(P.profile)
+    raw = (plan or {}).get("needs") if isinstance(plan, dict) else None
+    needs = set(raw) if isinstance(raw, (list, tuple, set)) else {"studio"}
+    for slot in slots:
+        if not SL.studio_refusal({**(configured.get(slot) or {}), "id": slot}):
+            return slot
+        if not needs & {"studio", "blender"}:
+            return slot
+    return ""
+
+
+def _takes_a_track(c, P, slot: str, settings: dict) -> bool:
+    """v0.181.343 (D49 W1): a Windows slot takes no track bound to it (no Studio gate yet), only
+    a remote lane: left out otherwise, so the fill never tries it first and starves the rest."""
+    from . import slots as SL
+    if not SL.studio_refusal({**settings, "id": slot}):
+        return True
+    try:
+        return bool(c.tracks._remote_lane_slot(P, slot))
+    except Exception:                                             # noqa: BLE001
+        return False
 
 
 def _waits_for(queue: dict, tid: str) -> set:
@@ -104,8 +135,11 @@ def _clash(an: dict, tid: str, others: list) -> str:
     return ""
 
 
-def pick(c, P) -> dict:
-    """What would start on a free slot now: {"sprint", "rule", "drop"} or {"why"}."""
+def pick(c, P, slots: Optional[list] = None) -> dict:
+    """What would start on a free slot now: {"sprint", "rule", "drop", "slot"} or {"why"}.
+    v0.181.343 (D49 W1): `slots` (the free slots, in order; None = free_slots) is where it may
+    start; a sprint none of them takes (only Windows slots are free and it needs Studio) is
+    passed over with a reason, and "slot" is the first that takes the one picked."""
     from .board import _workstation_only
     pid = P.id
     tm = c.tracks
@@ -175,7 +209,12 @@ def pick(c, P) -> dict:
             if clash:
                 whys.append(f"{tid} {clash}" if not clash.startswith(tid) else clash)
                 continue
-            return {"sprint": tid, "rule": rule, "drop": drop}
+            slot = _slot_for(c, P, slots if slots is not None else free_slots(c, P), tid,
+                             (an.get("sprints") or {}).get(tid))
+            if not slot:
+                whys.append(f"{tid} needs Studio or Blender; only Windows slots are free")
+                continue
+            return {"sprint": tid, "rule": rule, "drop": drop, "slot": slot}
     return {"why": "; ".join(whys[:4]) or "the queue has no sprint that could start"}
 
 
@@ -195,7 +234,7 @@ def state(c, P) -> dict:
         if tm.agents_running() >= tm.max_agents():
             out["why"] = f"max_agents {tm.max_agents()} is in use"
             return out
-        got = pick(c, P)
+        got = pick(c, P, out["free"])
         out["next"] = got if got.get("sprint") else None
         out["why"] = got.get("why") or ""
     except Exception as e:                                       # noqa: BLE001
@@ -238,11 +277,11 @@ def step(c, P) -> Optional[dict]:
         tm = c.tracks
         if tm.agents_running() >= tm.max_agents():
             return None
-        got = pick(c, P)
+        got = pick(c, P, waited)
         tid = got.get("sprint")
         if not tid:
             return None
-        return _start(c, P, waited[0], tid, got["rule"], got.get("drop") or [])
+        return _start(c, P, got["slot"], tid, got["rule"], got.get("drop") or [])
     except Exception as e:                                       # noqa: BLE001
         try:
             c.log(f"{P.id}: slot fill failed: {type(e).__name__}: {e}")

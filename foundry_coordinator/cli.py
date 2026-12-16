@@ -450,7 +450,8 @@ def _slot_keep_cmd(c, a) -> int:
             elif a.kcmd in ("image", "foundry"):
                 # v0.181.300: only while the coordinator itself holds nothing on the slot; the
                 # slot host checks again (gate marker, lease, processes) before it changes a thing
-                if not K._remote(slot) or slot.get("os") == "windows":
+                # v0.181.343 (D49 W1): a Windows slot's Foundry checkout is pushed the same way
+                if not K._remote(slot) or (slot.get("os") == "windows" and a.kcmd == "image"):
                     print(f"{sid}: {a.kcmd}: only a remote Linux slot (setup-host.sh) has one")
                     rc = rc or 2
                     continue
