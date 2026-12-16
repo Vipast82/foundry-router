@@ -519,6 +519,16 @@ async def capture_records(request: Request, after_id: int = 0, limit: int = 200,
         if not project or project not in lim:
             return PL.forbidden("a user's key reads the records of one of its projects: "
                                 "name it (project=)")
+    from ..owners import users_on
+    if include_users and users_on(svc):
+        # v0.181.338 (D50, Victor: "admin keys only"): while users are on, reading the users'
+        # left-out rows too needs a key with the admin scope; the training pipeline's own key
+        # reads without them
+        from .. import client_auth
+        if "admin" not in (client_auth.current().get("scopes") or []):
+            return PL.forbidden("include_users=1 needs a key with the admin scope (Access → "
+                                "Clients & Keys); without it the records leave out the "
+                                "users' rows")
     cap = svc.capture
     if not cap.cfg.enabled and cap._store is None:
         return {"records": [], "enabled": False, "next_after_id": after_id}

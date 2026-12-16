@@ -61,6 +61,12 @@ OWN = {
                                     "(my_slots.py)",
     "/auth/me/agents": "the session and its CSRF token; own projects and agent rows only "
                        "(my_slots.py)",
+    "/auth/me/secrets": "the session of a password sign-in; own projects' groups only, no "
+                        "values (my_secrets.py)",
+    "/auth/me/secrets/{group}/{name}": "the session and its CSRF token; own projects' groups "
+                                       "only, values write-only (my_secrets.py)",
+    "/auth/me/secrets/{group}/{name}/clear": "the session and its CSRF token; own projects' "
+                                             "groups only (my_secrets.py)",
     "/auth/me/usage": "the session of a password sign-in; own projects and keys only, the "
                       "shared status as ok or tight (my_usage.py)",
     "/control/api/login": "an operator key (control_api.login)",

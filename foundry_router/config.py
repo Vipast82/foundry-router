@@ -721,6 +721,9 @@ class MCPAggregatorConfig(BaseModel):
     # AnythingLLM) tight-polling a status tool to its own tool-call limit while a
     # job is still running. 0 = off.
     poll_guard_threshold: int = 4
+    # v0.181.338 (plan 10.4): while users are on, the MCP servers a key given to a user who is
+    # not an admin never sees on /mcp (the router's own data); matched without case.
+    user_hidden_servers: list[str] = Field(default_factory=lambda: ["SQLite", "memory"])
 
 
 class AgentConfig(BaseModel):
@@ -1073,6 +1076,12 @@ class UsersAuthConfig(BaseModel):
     # private ranges and loopback.
     allowlist_enabled: bool = True
     allowlist: list[str] = Field(default_factory=list)
+    # v0.181.338 (gap audit item 29): while users are on, answer only requests whose Host
+    # header is an address, localhost, this machine's name, a name in the HTTPS certificate or
+    # one of host_names (a leading "*." matches any sub-name), against password tries through
+    # DNS rebinding. Off by default.
+    host_check: bool = False
+    host_names: list[str] = Field(default_factory=list)
 
 
 class MediaConfig(BaseModel):

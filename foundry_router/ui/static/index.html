@@ -6598,6 +6598,7 @@ async function tabUsers() {
     <td>${yes(u.has_password, "set", "none")} <input type="password" data-u="${esc(u.name)}" data-f="password" placeholder="new password" autocomplete="new-password" style="width:150px"></td>
     <td><input type="number" min="1" data-u="${esc(u.name)}" data-f="roblox_user_id" value="${u.roblox_user_id == null ? "" : esc(u.roblox_user_id)}" placeholder="none" style="width:130px" title="The Roblox account this user's slots sign in to (D23)"></td>
     <td><label class="sw" title="Training exports leave out this user's rows unless this is on (D15)"><input type="checkbox" data-u="${esc(u.name)}" data-f="training_include"${u.training_include ? " checked" : ""}>Include</label></td>
+    <td><input data-u="${esc(u.name)}" data-f="personas" oninput="this.dataset.edited='1'" value="${esc((u.personas || []).filter(p => p !== "\u0000none").join(", "))}" placeholder="${(u.personas || []).includes("\u0000none") ? "unreadable: allows nothing" : "every persona"}" style="width:170px" title="v0.181.338 (D45): the personas this user's keys may use, comma-separated (empty = every persona). An admin's keys are not limited. A key's own persona list still applies within this one; on Foundry-MCP (/mcp) the user's keys see only these personas' tools, never the router's own SQLite and memory servers"></td>
     <td class="nw"><button class="act" data-u-save="${esc(u.name)}">Save</button> <button class="act danger" data-u-del="${esc(u.name)}">Delete</button></td></tr>`).join("");
   const sess = (d.sessions || []).map(s => `<tr><td>${esc(s.user)}</td><td>${esc(s.role)}</td><td>${esc(s.via)}</td>
     <td class="mono">${esc(s.addr)}</td><td class="nw">${esc(tsText(s.last_seen))}</td><td class="nw">${esc(tsText(s.expires_ts))}</td>
@@ -6618,13 +6619,18 @@ async function tabUsers() {
         <input id="ua-ranges" style="min-width:320px" value="${esc((st.allowlist || []).join(", "))}" placeholder="${esc((st.private_ranges || []).join(", "))}"
           title="Address ranges, comma-separated. Empty = the private ranges and loopback (home network only)">
         <span class="hint">You are <code>${esc(st.your_address || "?")}</code>: turning users on or changing the list keeps your address allowed.</span></div>
+      <div class="row"><label class="sw" title="While users are on, answer only requests that name this router by an address, localhost, its own names or the names below (against password tries through DNS rebinding). Off by default."><input type="checkbox" id="ua-hostcheck"${st.host_check ? " checked" : ""}>Host name check</label>
+        <input id="ua-hosts" style="min-width:280px" value="${esc((st.host_names || []).join(", "))}" placeholder="more names, e.g. router.lan, *.home.lan"
+          title="Names besides the router's own, comma-separated. A leading *. matches any sub-name. Addresses are always answered.">
+        <span class="hint">Own names: ${(st.own_host_names || []).map(n => `<code>${esc(n)}</code>`).join(" ")}. This page came in as <code>${esc(st.your_host || "?")}</code>.</span></div>
+      ${(st.hosts_refused || []).length ? `<div class="row warn">The host name check would refuse names clients used in the last day: ${st.hosts_refused.map(w => `<code>${esc(w.host)}</code> (${esc(w.client || "no key")})`).join(", ")}. Add them to the names before turning it on.</div>` : ""}
       ${(st.pinned || []).length ? `<div class="row"><span class="hint">Kept addresses (always allowed):</span> ${st.pinned.map(a => `<code>${esc(a)}</code> <button class="act" data-pin-del="${esc(a)}" title="Stop keeping this address allowed">Remove</button>`).join(" ")}</div>` : ""}
       ${(st.would_refuse || []).length ? `<div class="row warn">The allow-list would refuse clients seen in the last day: ${st.would_refuse.map(w => `${esc(w.client)} <code>${esc(w.addr)}</code>`).join(", ")}. Add their ranges (Tailscale is 100.64.0.0/10) before turning users on.</div>` : ""}
       <div class="row"><button class="act primary" id="ua-save">Save sign-in settings</button>
         ${st.enabled && _csrf() ? '<a class="act" href="/ui/account">My account</a> <button class="act" id="ua-signout">Sign out</button>' : ""}</div></div>
     <div class="card"><h3>Users</h3>
-      <div class="tscroll"><table><tr><th>name</th><th>role</th><th>enabled</th><th>password</th><th>Roblox user id</th><th>training exports</th><th></th></tr>
-        ${rows || '<tr><td colspan="7" class="hint">No users yet. Make your own admin user first.</td></tr>'}</table></div>
+      <div class="tscroll"><table><tr><th>name</th><th>role</th><th>enabled</th><th>password</th><th>Roblox user id</th><th>training exports</th><th>personas</th><th></th></tr>
+        ${rows || '<tr><td colspan="8" class="hint">No users yet. Make your own admin user first.</td></tr>'}</table></div>
       <h4>Add a user</h4>
       <div class="row"><label for="nu-name">name</label><input id="nu-name" placeholder="victor" style="width:130px" autocomplete="off">
         <label for="nu-role">role</label><select id="nu-role">${(d.roles || []).map(r => `<option>${esc(r)}</option>`).join("")}</select>
@@ -6638,6 +6644,9 @@ async function tabUsers() {
   document.querySelectorAll("[data-u-save]").forEach(b => b.onclick = async () => {
     const name = b.dataset.uSave, body = {name, role: val(name, "role"), enabled: val(name, "enabled"),
       training_include: val(name, "training_include"), roblox_user_id: val(name, "roblox_user_id") || null};
+    // personas only when edited: a stored list the page cannot show (unreadable) stays as it is
+    const pel = document.querySelector(`[data-u="${CSS.escape(name)}"][data-f="personas"]`);
+    if (pel && pel.dataset.edited) body.personas = pel.value.split(",").map(x => x.trim()).filter(Boolean);
     const pw = val(name, "password"); if (pw) body.password = pw;
     try { await api("users", {method: "POST", body}); toast(`Saved ${name}`); tabUsers(); } catch (e) { toast(e.message, true); }
   });
@@ -6667,7 +6676,8 @@ async function tabUsers() {
   $("#ua-save").onclick = async () => {
     const ranges = $("#ua-ranges").value.split(",").map(x => x.trim()).filter(Boolean);
     const body = {enabled: $("#ua-enabled").checked, allow_http_login: $("#ua-http").checked,
-      session_hours: Number($("#ua-hours").value) || 12, allowlist_enabled: $("#ua-allow").checked, allowlist: ranges};
+      session_hours: Number($("#ua-hours").value) || 12, allowlist_enabled: $("#ua-allow").checked, allowlist: ranges,
+      host_check: $("#ua-hostcheck").checked, host_names: $("#ua-hosts").value.split(",").map(x => x.trim()).filter(Boolean)};
     const admins = (st.admins || []).map(a => `${a.name} (changed ${tsText(a.updated_ts)})`).join(", ");
     if (body.enabled && !st.enabled && !confirm(`Turn users on? Every page then asks you to sign in. Admin users who can sign in: ${admins || "none"}. Check that you know each of them. Keep this browser tab open until you have signed in once in another tab.`)) return;
     try { await api("config/users_auth", {method: "POST", body}); toast("Saved"); tabUsers(); } catch (e) { toast(e.message, true); }
@@ -7595,6 +7605,8 @@ async function tabBackends() {
         <label title="Poll guard: after this many identical (same tool + same args) calls within ~2 minutes, the aggregator stops executing them and returns a 'stop polling' message to the client. Defends against a client agent (AnythingLLM/Cline) tight-polling a status tool (e.g. check_music_job) to its own tool-call limit while a job is still running. 0 = off. Applies immediately, no restart.">poll guard</label>
         <input id="agg-pg" type="number" min="0" step="1" value="4" style="width:60px">
         <input type="checkbox" id="agg-pep"><label for="agg-pep" title="Also serve one endpoint per persona at {base}/persona/{name} with exactly that persona's MCP tools. Default on. Changing this needs a restart.">per-persona endpoints</label>
+        <label for="agg-uhide" title="v0.181.338: while users are on, a key given to a user who is not an admin never sees these MCP servers on Foundry-MCP (comma-separated, any case). Default: SQLite, memory (the router's own data). Applies at once.">hidden from users</label>
+        <input id="agg-uhide" size="22" placeholder="SQLite, memory">
         <input type="checkbox" id="agg-sse"><label for="agg-sse" title="Also serve the older HTTP+SSE transport at <endpoint>/sse (Cline's &quot;type&quot;: &quot;sse&quot;, older MCP clients) beside streamable HTTP, on the base, profile and media endpoints. Changing this needs a restart.">legacy SSE at /sse</label></div>
       <div class="row"><button class="act primary" id="save-agg">Save aggregator</button>
         <button class="act" id="restart-foundry" title="Terminate and restart Foundry so endpoint changes take effect. Requires a supervisor (Docker restart policy / systemd) to bring it back.">↻ Restart Foundry</button>
@@ -7693,6 +7705,7 @@ async function tabBackends() {
   $("#agg-pg").value = agg.poll_guard_threshold != null ? agg.poll_guard_threshold : 4;
   $("#agg-sse").checked = agg.legacy_sse !== false;
   $("#agg-pep").checked = agg.persona_endpoints !== false;
+  $("#agg-uhide").value = (agg.user_hidden_servers || ["SQLite", "memory"]).join(", ");
   $("#agg-profiles").value = JSON.stringify(agg.profiles || {});
   // Live activity poller — self-cleans when the tab is gone (element removed).
   if (window._actTimer) clearInterval(window._actTimer);
@@ -7746,6 +7759,7 @@ async function tabBackends() {
                   poll_guard_threshold: parseInt($("#agg-pg").value, 10) || 0,
                   legacy_sse: $("#agg-sse").checked,
                   persona_endpoints: $("#agg-pep").checked,
+                  user_hidden_servers: $("#agg-uhide").value.split(",").map(x => x.trim()).filter(Boolean),
                   profiles};
     const tok = $("#agg-token").value;                 // blank = leave unchanged
     if (tok) body.token = tok;

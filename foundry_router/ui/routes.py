@@ -1148,8 +1148,16 @@ async def set_mcp_aggregator(request: Request):
     body = await request.json()
     allowed = {"enabled", "token", "token_header", "base_path", "advertise_url",
                "profiles", "progress_heartbeat_seconds", "poll_guard_threshold",
-               "persona_endpoints", "legacy_sse"}
+               "persona_endpoints", "legacy_sse", "user_hidden_servers"}
     updates = {k: v for k, v in body.items() if k in allowed}
+    cur = svc.config_store.config.mcp_aggregator
+    on = bool(updates.get("enabled", cur.enabled))
+    tok = updates["token"] if "token" in updates else cur.token
+    if on and not str(tok or "").strip() and svc.config_store.config.users_auth.enabled:
+        # v0.181.338 (D51): while users are on, /mcp keeps a token
+        return JSONResponse({"error": "users are on: Foundry-MCP needs a token (an empty "
+                                      "one leaves /mcp open to everyone on the network)",
+                             "code": "mcp_token_needed"}, status_code=409)
 
     def mutate(raw):
         raw.setdefault("mcp_aggregator", {}).update(updates)

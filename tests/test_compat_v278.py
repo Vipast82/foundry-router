@@ -177,7 +177,11 @@ def test_the_mcp_endpoint_takes_a_bearer_token():
             handled.append(True)
             await send({"type": "http.response.start", "status": 200, "headers": []})
     cfg = SimpleNamespace(token="s3cret-token", token_header="X-API-KEY")
-    app = MCPAggregator._guarded(None, Mgr(), cfg)
+    # v0.181.338: the guard reads the token and the client keys live from the config
+    live = SimpleNamespace(mcp_aggregator=cfg, users_auth=SimpleNamespace(enabled=False),
+                           clients=[])
+    agg = MCPAggregator(SimpleNamespace(config_store=SimpleNamespace(config=live)))
+    app = agg._guarded(Mgr(), cfg)
     assert _asgi_call(app, [(b"x-api-key", b"s3cret-token")])[0]["status"] == 200
     assert _asgi_call(app, [(b"authorization", b"Bearer s3cret-token")])[0]["status"] == 200
     bad = _asgi_call(app, [(b"authorization", b"Bearer nope")])

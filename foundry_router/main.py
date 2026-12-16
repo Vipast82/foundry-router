@@ -974,6 +974,8 @@ def create_app(config_path: Optional[Path] = None,
     app.include_router(my_machines_router)
     from .my_slots import router as my_slots_router                   # v0.181.325
     app.include_router(my_slots_router)
+    from .my_secrets import router as my_secrets_router               # v0.181.338
+    app.include_router(my_secrets_router)
     from .my_usage import router as my_usage_router                   # v0.181.326
     app.include_router(my_usage_router)
     from .new_game import router as new_game_router                   # v0.181.321

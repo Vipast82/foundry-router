@@ -96,6 +96,34 @@ client_auth:
   in the browser.
 - Hermes agent caller tokens keep working (client `agent:<name>`).
 
+### Keys given to users (Access → Users, v0.181.338)
+
+While users are on, a key an admin gives to a user who is not an admin has extra limits:
+
+- **Personas.** The Users card has a personas field per user (empty = every persona). The
+  user's keys reach only those personas; a key's own persona list still applies inside it
+  (a key and user list with nothing in common reach nothing).
+- **Foundry-MCP (`/mcp`).** The key is accepted there, but sees only tools its allowed
+  personas grant (every persona's when not limited) and never the servers listed under
+  "hidden from users" on the aggregator card (default SQLite and memory).
+- **Agent numbers.** With agent assignments enforced, the calls the user's keys make with no
+  bound coordinator session count against the user's own row, like their projects'
+  implementer sessions: each of the user's sessions (its session header, else one per key and
+  persona) counts as one agent while a call of it is in flight.
+- **Training records.** `capture/records?include_users=1` (the users' left-out rows too)
+  needs a key with the admin scope.
+
+Two more settings on the Users card, both for while users are on:
+
+- **Host name check** (off by default): the router answers only requests that name it by an
+  address, `localhost`, its own names (the machine's names and the HTTPS certificate's) or the
+  extra names listed (a leading `*.` matches any sub-name, e.g. `*.ts.net`). Other names get
+  421. This stops a web page from trying passwords through DNS rebinding. Saving it is refused
+  when it would refuse the page doing the save, and the card lists the names clients used in
+  the last day that it would refuse: add them first (a router in Docker knows itself only by
+  its container id, so add its LAN name). A wildcard needs two labels after `*.`.
+- **Foundry-MCP token:** users cannot be turned on while the aggregator is on with no token.
+
 ## Correlation ids
 
 A client can tag requests so a coding session and its helper runs can be

@@ -34,6 +34,7 @@ import base64
 import hashlib
 import hmac
 import ipaddress
+import json
 import logging
 import re
 import secrets
@@ -78,6 +79,61 @@ class UserError(Exception):
     def __init__(self, message: str, code: str = "bad_request", status: int = 400, **extra):
         super().__init__(message)
         self.code, self.status, self.extra = code, status, extra
+
+
+# ------------------------------------------------------------------------------ personas
+MAX_PERSONAS = 100
+NO_PERSONA = "\x00none"           # a limit that leaves nothing (key and user lists disjoint)
+
+
+def clean_personas(v) -> Optional[str]:
+    """v0.181.338 (D45): the Users page's allowed personas as stored: a JSON list of persona
+    names, or None for every persona (an empty list)."""
+    if v in (None, ""):
+        return None
+    if isinstance(v, str):
+        v = [x.strip() for x in v.split(",")]
+    if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+        raise UserError("personas is a list of persona names", "bad_personas")
+    out = []
+    for x in v:
+        x = x.strip()
+        if not x:
+            continue
+        if len(x) > 80 or any(ord(ch) < 32 for ch in x):
+            raise UserError(f"not a persona name: {x[:40]!r}", "bad_personas")
+        if x not in out:
+            out.append(x)
+    if len(out) > MAX_PERSONAS:
+        raise UserError(f"at most {MAX_PERSONAS} personas", "bad_personas")
+    return json.dumps(out) if out else None
+
+
+def personas_of_row(r) -> list:
+    try:
+        v = json.loads((r or {}).get("personas") or "[]")
+    except (TypeError, ValueError):
+        return [NO_PERSONA]                 # unreadable: allows nothing (fail closed)
+    return [x for x in v if isinstance(x, str)] if isinstance(v, list) else [NO_PERSONA]
+
+
+def limit_personas(key_list, user_list) -> list:
+    """The personas a user's key may use: the key's own list within the user's (either empty
+    = no limit from that side). Disjoint lists leave nothing."""
+    key_list, user_list = list(key_list or []), list(user_list or [])
+    if not user_list:
+        return key_list
+    if not key_list:
+        return user_list
+    both = [p for p in key_list if p in user_list or p.split(":")[0] in user_list]
+    return both or [NO_PERSONA]
+
+
+def user_personas(svc, name: str) -> list:
+    """The personas user `name` is allowed ([] = every persona)."""
+    store_svc(svc)
+    return personas_of_row(svc.db.query_one("SELECT personas FROM users WHERE name=?",
+                                            (str(name or ""),)))
 
 
 # ------------------------------------------------------------------------------ passwords
@@ -140,6 +196,131 @@ def address_allowed(addr: str, cfg_ua, pinned=()) -> bool:
     return any(ip in n for n in networks(ranges + list(pinned or ())) if n.version == ip.version)
 
 
+# ------------------------------------------------------------------------------ host names
+HOST_RE = re.compile(r"^(\*\.)?[a-z0-9]([a-z0-9-]{0,62})(\.[a-z0-9]([a-z0-9-]{0,62}))*\.?$")
+MAX_HOST_NAMES = 50
+_OWN_NAMES: dict = {}
+
+
+def host_only(h) -> str:
+    """The name or address of a Host header, lower case, without port or brackets."""
+    h = str(h or "").strip().lower()
+    if h.startswith("["):
+        return h[1:h.find("]")] if "]" in h else h[1:]
+    if h.count(":") == 1:
+        h = h.split(":", 1)[0]
+    return h.rstrip(".")
+
+
+def clean_host_names(v) -> list:
+    if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+        raise UserError("host_names is a list of names", "bad_host")
+    out = []
+    for x in v:
+        x = x.strip().lower().rstrip(".")
+        if not x:
+            continue
+        if len(x) > 253 or not HOST_RE.match(x) or x == "*":
+            raise UserError(f"not a host name: {x[:60]!r}", "bad_host")
+        if x.startswith("*.") and x[2:].count(".") < 1:
+            # "*.com" or "*.lan" would let nearly any name in
+            raise UserError(f"{x}: a wildcard needs at least two labels after '*.' "
+                            "(e.g. *.home.lan)", "bad_host")
+        if x not in out:
+            out.append(x)
+    if len(out) > MAX_HOST_NAMES:
+        raise UserError(f"at most {MAX_HOST_NAMES} host names", "bad_host")
+    return out
+
+
+def _read_own_names(slow: bool) -> list:
+    import socket
+    names = {"localhost"}
+    for f in ((socket.gethostname, socket.getfqdn) if slow else (socket.gethostname,)):
+        try:
+            n = str(f() or "").lower().rstrip(".")
+            if n:
+                names.add(n)
+                names.add(n.split(".")[0])
+        except Exception:                                        # noqa: BLE001
+            pass
+    try:
+        from .config import data_dir
+        from .tls import cert_names, paths
+        names |= set(cert_names(paths(data_dir())[0]))
+    except Exception:                                            # noqa: BLE001
+        pass
+    return sorted(names)
+
+
+def _refresh_own_names() -> None:
+    try:
+        _OWN_NAMES.update(names=_read_own_names(True), at=time.time())
+    finally:
+        _OWN_NAMES["busy"] = False
+
+
+def own_host_names() -> list:
+    """localhost, this machine's names and the HTTPS certificate's names. The full read (the
+    machine's DNS name, a reverse lookup that can take seconds) runs on a thread once a
+    minute, never on the request; until the first one finishes, the fast names are used."""
+    now = time.time()
+    if "names" not in _OWN_NAMES:
+        _OWN_NAMES.update(names=_read_own_names(False), at=0)
+    if _OWN_NAMES.get("at", 0) <= now - 60 and not _OWN_NAMES.get("busy"):
+        _OWN_NAMES["busy"] = True
+        threading.Thread(target=_refresh_own_names, daemon=True,
+                         name="own-host-names").start()
+    return list(_OWN_NAMES["names"])
+
+
+_HOSTS_SEEN: dict = {}            # host -> (last ts, client), while users are on
+MAX_HOSTS_SEEN = 200
+
+
+def note_host(header, client: str) -> None:
+    """The host names clients reached the router by (for the check's "would refuse" list)."""
+    h = host_only(str(header or "")[:300])[:253]
+    if not h:
+        return
+    if len(_HOSTS_SEEN) >= MAX_HOSTS_SEEN and h not in _HOSTS_SEEN:
+        oldest = min(_HOSTS_SEEN, key=lambda k: _HOSTS_SEEN[k][0])
+        _HOSTS_SEEN.pop(oldest, None)
+    _HOSTS_SEEN[h] = (time.time(), str(client or "")[:80])
+
+
+def hosts_refused(ua, names=None) -> list:
+    """Host names clients used in the last day that the check would refuse."""
+    probe = type("UA", (), {"host_check": True,
+                            "host_names": list(names if names is not None else
+                                               getattr(ua, "host_names", None) or [])})()
+    now = time.time()
+    return [{"host": h, "client": c} for h, (t, c) in sorted(_HOSTS_SEEN.items())
+            if now - t < 86400 and not host_allowed(h, probe)][:20]
+
+
+def host_allowed(header, ua) -> bool:
+    """The Host header passes the host name check (or the check is off). An address is always
+    allowed (rebinding needs a name), and so is a request without a Host header."""
+    if not getattr(ua, "host_check", False):
+        return True
+    h = host_only(header)
+    if not h:
+        return True
+    try:
+        ipaddress.ip_address(h)
+        return True
+    except ValueError:
+        pass
+    if h == "localhost" or h.endswith(".localhost"):
+        return True
+    names = set(own_host_names()) | set(getattr(ua, "host_names", None) or [])
+    if h in names:
+        return True
+    return any(n.startswith("*.") and h.endswith(n[1:]) and len(h) > len(n) - 1
+               for n in names)
+
+
 # ------------------------------------------------------------------------------ the store
 
 class Users:
@@ -149,6 +330,10 @@ class Users:
         self.db, self.clock = db, clock
         for s in SCHEMA:
             self.db.execute(s)
+        cols = {r["name"] for r in self.db.query("PRAGMA table_info(users)")}
+        if "personas" not in cols:
+            # v0.181.338 (D45): the personas an admin allows this user (JSON list; NULL = all)
+            self.db.execute("ALTER TABLE users ADD COLUMN personas TEXT")
         self._tries: dict[str, list] = {}           # key -> [fails in a row, last fail ts]
         self._tlock = threading.Lock()
         self._wlock = threading.RLock()             # the last-admin check and its write
@@ -211,6 +396,7 @@ class Users:
                 "has_password": bool(r.get("pw_hash")),
                 "roblox_user_id": r.get("roblox_user_id"),
                 "training_include": bool(r.get("training_include")),
+                "personas": personas_of_row(r),
                 "created_ts": r.get("created_ts"), "updated_ts": r.get("updated_ts")}
 
     def admins_with_password(self, but: str = "") -> int:
@@ -243,6 +429,7 @@ class Users:
         if "role" in body and str(body.get("role") or "") not in ROLES:
             raise UserError("role is admin or user", "bad_role")
         rid_in = self._rid(body["roblox_user_id"]) if "roblox_user_id" in body else None
+        personas_in = clean_personas(body["personas"]) if "personas" in body else None
         pw = body.get("password")
         new_hash = None
         if pw not in (None, ""):
@@ -263,7 +450,9 @@ class Users:
             train = bool(body["training_include"]) if "training_include" in body \
                 else bool((cur or {}).get("training_include"))
             pw_hash = new_hash or (cur or {}).get("pw_hash")
-            out = self._write(name, was, role, pw, pw_hash, enabled, rid, train, users_on)
+            per = personas_in if "personas" in body else (cur or {}).get("personas")
+            out = self._write(name, was, role, pw, pw_hash, enabled, rid, train, users_on,
+                              per)
         _clear_owner_cache()                      # after the write (owners.key_refused)
         return out
 
@@ -300,7 +489,8 @@ class Users:
                 raise UserError("your account changed: sign in again", "login_required", 401)
             return self._new_session(user, role, addr, hours, via)
 
-    def _write(self, name, cur, role, pw, pw_hash, enabled, rid, train, users_on) -> dict:
+    def _write(self, name, cur, role, pw, pw_hash, enabled, rid, train, users_on,
+               personas=None) -> dict:
         was = cur
         cur = self.db.query_one("SELECT * FROM users WHERE name=?", (name,))
         if cur and not was:
@@ -313,8 +503,8 @@ class Users:
         now = self.clock()
         if cur:
             self.db.execute("UPDATE users SET role=?, pw_hash=?, enabled=?, roblox_user_id=?, "
-                            "training_include=?, updated_ts=? WHERE name=?",
-                            (role, pw_hash, int(enabled), rid, int(train), now, name))
+                            "training_include=?, personas=?, updated_ts=? WHERE name=?",
+                            (role, pw_hash, int(enabled), rid, int(train), personas, now, name))
             if not enabled or role != cur["role"] or (pw not in (None, "")):
                 self.end_sessions(name)            # a changed role or password signs out
             if role != cur["role"] or bool(enabled) != bool(cur["enabled"]):
@@ -322,8 +512,10 @@ class Users:
                     h(name)                        # v0.181.331: training spans follow it
         else:
             self.db.execute("INSERT INTO users (name, role, pw_hash, enabled, roblox_user_id, "
-                            "training_include, created_ts, updated_ts) VALUES (?,?,?,?,?,?,?,?)",
-                            (name, role, pw_hash, int(enabled), rid, int(train), now, now))
+                            "training_include, personas, created_ts, updated_ts) "
+                            "VALUES (?,?,?,?,?,?,?,?,?)",
+                            (name, role, pw_hash, int(enabled), rid, int(train), personas,
+                             now, now))
         return self.get(name)
 
     def delete(self, name: str, users_on: bool) -> None:
@@ -772,6 +964,9 @@ def _settings_out(request: Request) -> dict:
     return {"enabled": ua.enabled, "allow_http_login": ua.allow_http_login,
             "session_hours": ua.session_hours, "allowlist_enabled": ua.allowlist_enabled,
             "allowlist": list(ua.allowlist), "pinned": store(request).pinned(),
+            "host_check": bool(ua.host_check), "host_names": list(ua.host_names),
+            "own_host_names": own_host_names(), "your_host": host_only(request.headers.get("host")),
+            "hosts_refused": hosts_refused(ua),
             "private_ranges": list(PRIVATE), "https_enabled": bool(sec.https_enabled),
             "https_running": _tls_running(request),
             "restart_needed": bool(ua.enabled and getattr(request.app.state, "proxy_headers",
@@ -816,7 +1011,8 @@ async def users_save(request: Request):
     try:
         actor = _admin(request)
         b = await _body(request)
-        allowed = {"name", "role", "enabled", "roblox_user_id", "training_include", "password"}
+        allowed = {"name", "role", "enabled", "roblox_user_id", "training_include", "password",
+                   "personas"}
         extra = sorted(set(b) - allowed)
         if extra:
             raise UserError(f"unknown field(s): {', '.join(extra)}", "unknown_field")
@@ -925,7 +1121,8 @@ async def session_end(request: Request, sid: str):
 
 
 SETTINGS = {"enabled": bool, "allow_http_login": bool, "session_hours": (int, float),
-            "allowlist_enabled": bool, "allowlist": list}
+            "allowlist_enabled": bool, "allowlist": list, "host_check": bool,
+            "host_names": list}
 
 
 @router.post("/admin/api/config/users_auth")
@@ -946,6 +1143,8 @@ async def save_settings(request: Request):
         cur = _ua(request)
         new = cur.model_dump()
         new.update(b)
+        if "host_names" in b:
+            new["host_names"] = clean_host_names(b["host_names"])
         if "allowlist" in b:
             bad = [r for r in b["allowlist"] if not networks([r])]
             if bad:
@@ -969,6 +1168,18 @@ async def save_settings(request: Request):
                 raise UserError("the HTTPS listener is not running: turn it on (Access → "
                                 "Secrets, then restart the router), or allow sign-in over HTTP",
                                 "https_needed", 409)
+            agg = _cfg(request).mcp_aggregator
+            if agg.enabled and not str(agg.token or "").strip():
+                # v0.181.338 (D51): an empty Foundry-MCP token leaves /mcp open to the LAN,
+                # every user's network included
+                raise UserError("Foundry-MCP (/mcp) has no token, so anyone on the network can "
+                                "use its tools: set a token on the Foundry-MCP aggregator card first, "
+                                "then turn users on", "mcp_token_needed", 409)
+        if ua.host_check and not host_allowed(request.headers.get("host"), ua):
+            # never a setting that refuses the page saving it
+            raise UserError(f"this page reached the router as {host_only(request.headers.get('host'))!r}, "
+                            "which the host name check would refuse: add it to the host names "
+                            "first", "host_refused", 409)
         gate = ua.enabled and (not cur.enabled or ua.allowlist != cur.allowlist
                                or ua.allowlist_enabled != cur.allowlist_enabled)
         if gate:
@@ -998,6 +1209,6 @@ async def save_settings(request: Request):
     svc.db.log_event("warning" if ua.enabled != cur.enabled else "info", "users",
                      f"users_auth saved by {actor.get('client_id')}: enabled={ua.enabled}, "
                      f"allow_http_login={ua.allow_http_login}, allowlist_enabled="
-                     f"{ua.allowlist_enabled}")
+                     f"{ua.allowlist_enabled}, host_check={ua.host_check}")
     return {"settings": _settings_out(request)}
 

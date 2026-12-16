@@ -136,7 +136,12 @@ _MATCH_ATTR = {"backend": "backend", "persona": "persona", "client": "client_id"
 
 def matches(match: dict, ctx: CallCtx) -> bool:
     for k, v in (match or {}).items():
-        if k == "paid":
+        if k == "any":
+            # v0.181.338: one of these matches (agent_guard's user rows: a user's bound
+            # sessions, or the calls their keys make with no bound session)
+            if not any(matches(m, ctx) for m in (v or []) if isinstance(m, dict)):
+                return False
+        elif k == "paid":
             if bool(v) != bool(ctx.paid):
                 return False
         elif k in _MATCH_ATTR:
@@ -175,7 +180,10 @@ def context_for(model: str, backend_cfg, est_tokens: int = 0) -> CallCtx:
     return CallCtx(model=model, backend=backend_cfg.name, account=account_of(backend_cfg, model),
                    paid=is_paid(backend_cfg), persona=r.get("persona") or "",
                    client_id=c.get("client_id") or "anonymous",
-                   session_id=c.get("session_id") or "", task_id=c.get("task_id") or "",
+                   # v0.181.338 (D46): a user's own session header with no binding
+                   # (user:<name>:<header>), so the ledger's rows key it as the call did
+                   session_id=c.get("session_id") or c.get("session_key") or "",
+                   task_id=c.get("task_id") or "",
                    parent_task_id=c.get("parent_task_id") or "",
                    request_id=request_context.request_id() or "", est_tokens=est_tokens,
                    project_id=c.get("project_id") or "", work_task_id=c.get("work_task_id") or "",

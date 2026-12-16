@@ -385,6 +385,8 @@ def _values(ctx: dict) -> dict:
         "server.cors_origins": ["https://chat.example.com"],
         "git_servers.mirror_hosts": ["codeberg.org"],               # v0.181.333: public names
         "users_auth.allowlist": ["10.9.0.0/16"],
+        # v0.181.338: turning the host name check on must keep the saving page's own name
+        "users_auth.host_names": ["testserver", "router.home.lan"],
         "agent_brain.routing_mode": "brain",
         "agent_brain.provider": "openrouter",
         "agent_brain.endpoint": "http://127.0.0.1:8",

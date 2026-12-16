@@ -31,6 +31,10 @@ from ..tools.sync import is_gateway_management_tool
 log = logging.getLogger(__name__)
 
 _POLL_WINDOW = 120.0   # seconds: identical calls within this window count toward the poll guard
+# v0.181.338 (plan 10.4): the default of mcp_aggregator.user_hidden_servers (the router's own
+# data servers; a user's key never sees them on /mcp)
+ROUTER_DATA_SERVERS = ("sqlite", "memory")
+NO_TOOLS = {"user": "?", "personas": ["\x00none"]}
 
 
 
@@ -51,6 +55,142 @@ class MCPAggregator:
         self.svc = svc
         self._endpoints: list[dict] = []   # {scope, path, servers} for the UI
         self._recent: dict = {}            # tool_key -> {count, first, last} for the poll guard
+
+    # -- who calls (v0.181.338, plan 10.4) ----------------------------------------
+
+    def _users_on(self) -> bool:
+        try:
+            return bool(self.svc.config_store.config.users_auth.enabled)
+        except Exception:                                        # noqa: BLE001
+            return True                                          # fail closed
+
+    def _token_ok(self, headers: dict, agg=None) -> bool:
+        """The shared Foundry-MCP token (the configured header, or Authorization: Bearer).
+        `agg`: the settings to read it from (the live ones by default). Header values are
+        compared as the bytes the client sent (latin-1, as the ASGI server decoded them)."""
+        import hmac as _hmac
+        agg = agg if agg is not None else self.svc.config_store.config.mcp_aggregator
+        tok = str(agg.token or "").encode("utf-8")
+        if not tok:
+            return False
+
+        def raw(v) -> bytes:
+            try:
+                return str(v or "").encode("latin-1")
+            except UnicodeEncodeError:
+                return str(v or "").encode("utf-8")
+        given = raw(headers.get((agg.token_header or "X-API-KEY").lower()))
+        if given and _hmac.compare_digest(given, tok):
+            return True
+        auth = raw(headers.get("authorization"))
+        return auth[:7].lower() == b"bearer " and _hmac.compare_digest(auth[7:].strip(), tok)
+
+    def _key_of(self, headers: dict):
+        """(client, why refused): a client key that may use /mcp (scope inference or admin,
+        an owner who is not turned off), else (None, why)."""
+        from .. import client_auth
+        cfg = self.svc.config_store.config
+        c, presented = client_auth.identify(cfg, headers)
+        if c is None or c.get("internal"):
+            return None, ("unknown Foundry client key" if presented else "")
+        scopes = set(c.get("scopes") or [])
+        try:
+            from ..owners import key_owner_user
+            if key_owner_user(self.svc, c["client_id"]) is not None:
+                scopes -= set(client_auth.USERS_KEY_DROPS)     # a user's key is never admin
+        except Exception:                                        # noqa: BLE001
+            scopes -= set(client_auth.USERS_KEY_DROPS)
+        if not scopes & {"inference", "admin"}:
+            return None, "this key has neither the inference nor the admin scope"
+        try:
+            from ..owners import key_refused
+            why = key_refused(self.svc, c["client_id"], bool(cfg.users_auth.enabled))
+        except Exception:                                        # noqa: BLE001
+            why = "this key's owner could not be checked"
+        return (None, why) if why else (c, "")
+
+    def _caller(self, headers: dict) -> Optional[dict]:
+        """None: every tool (the shared token, an admin's key, or an open endpoint with users
+        off). Else {"user", "personas"}: a key given to a user who is not an admin (or a key
+        limited to personas) sees only the tools of its allowed personas, and a user's key
+        never the router's own data servers (SQLite, memory)."""
+        if not self._users_on():
+            return None                 # users off: /mcp as before (the token, or open)
+        if self._token_ok(headers):
+            return None
+        c, _why = self._key_of(headers)
+        if c is None:
+            # users on: the guard let in only the token or a key, so this key changed (its
+            # owner turned off, the key removed) after the guard: nothing (fail closed)
+            return dict(NO_TOOLS)
+        from .. import users as U
+        try:
+            from ..owners import key_owner_user
+            u = key_owner_user(self.svc, c["client_id"])
+            if u is None:
+                per = list(c.get("personas") or [])
+                return {"user": "", "personas": per} if per else None
+            return {"user": str(u["name"]), "personas": U.limit_personas(
+                c.get("personas"), U.user_personas(self.svc, str(u["name"])))}
+        except Exception:                                        # noqa: BLE001
+            return dict(NO_TOOLS)                                # fail closed
+
+    def _all_persona_tools(self) -> set:
+        """Every tool some persona grants (a user with no persona limit sees no tool that no
+        persona has: control or admin-only servers stay out)."""
+        from ..tools.sync import parse_preferred_mcp
+        reg, out = self.svc.tool_registry, set()
+        try:
+            listing = self.svc.personas.list(enabled_only=True)
+        except Exception:                                        # noqa: BLE001
+            return out
+        for p in listing or []:
+            try:
+                if "*" in parse_preferred_mcp(p)[2]:
+                    continue        # a persona granting every tool counts only when named
+                out |= {t.name for t in reg.mcp_tools_for_persona(p)}
+            except Exception:                                    # noqa: BLE001
+                continue
+        return out
+
+    def _is_hidden(self, td, hidden: set) -> bool:
+        """The tool's server, or its Docker MCP Gateway prefix (SQLite__read_query through a
+        gateway connection), is in the hidden list."""
+        from ..tools.sync import split_tool_prefix
+        if td is None:
+            return True
+        if str(getattr(td, "server", "") or "").lower() in hidden:
+            return True
+        for n in (getattr(td, "mcp_tool", None), getattr(td, "name", None)):
+            pre = split_tool_prefix(n or "")[0]
+            if pre and pre.lower() in hidden:
+                return True
+        return False
+
+    def _hidden_servers(self) -> set:
+        try:
+            v = self.svc.config_store.config.mcp_aggregator.user_hidden_servers
+        except Exception:                                        # noqa: BLE001
+            v = None
+        return {str(x).lower() for x in (v if v is not None else ROUTER_DATA_SERVERS)}
+
+    def _caller_names(self, lim: dict, names: Optional[set]) -> set:
+        """The tool names a limited caller may see within `names` (None = every tool)."""
+        reg = self.svc.tool_registry
+        allowed: Optional[set] = None
+        if lim.get("personas"):
+            allowed = set()
+            for pn in lim["personas"]:
+                p = self.svc.personas.get(pn) if pn != "\x00none" else None
+                if p is not None and p.get("enabled", 1) not in (0, False):
+                    allowed |= {t.name for t in reg.mcp_tools_for_persona(p)}
+        if lim.get("user"):
+            base = allowed if allowed is not None else self._all_persona_tools()
+            hidden = self._hidden_servers()
+            allowed = {n for n in base if not self._is_hidden(reg.get(n), hidden)}
+        if allowed is None:
+            return names if names is not None else set()
+        return allowed if names is None else (names & allowed)
 
     # -- tool exposure ---------------------------------------------------------
 
@@ -305,8 +445,16 @@ class MCPAggregator:
                         req.headers.get("x-request-id") or ""))
                 except Exception:
                     pass
+            lim = None
+            if req is not None:
+                try:
+                    lim = self._caller({k.lower(): v for k, v in req.headers.items()})
+                except Exception:                                # noqa: BLE001
+                    lim = dict(NO_TOOLS)
+            elif self._users_on():
+                lim = dict(NO_TOOLS)            # no request to read: nothing (fail closed)
             if not persona_mode:
-                return scope_name, None, client
+                return scope_name, (self._caller_names(lim, None) if lim else None), client
             name = ""
             if req is not None:
                 path = str(req.url.path)
@@ -318,6 +466,11 @@ class MCPAggregator:
             persona, names = self._persona_scope(name)
             if persona is None:
                 raise ValueError(f"no persona named {name!r}")
+            if lim:
+                per = lim.get("personas") or []
+                if per and name not in per and name.split(":")[0] not in per:
+                    raise ValueError(f"this key may not use the persona {name!r}")
+                names = self._caller_names(lim, names)
             return f"persona:{name}", names, client
 
         def _finder_persona(scope: str):
@@ -532,29 +685,39 @@ class MCPAggregator:
 
     def _guarded(self, manager, cfg):
         """ASGI wrapper enforcing the shared-secret header before delegating to
-        the MCP session manager. Empty token = open (trusted-LAN deployments)."""
-        import hmac as _hmac
-        token = (cfg.token or "").encode()
+        the MCP session manager. Empty token = open (trusted-LAN deployments).
+        v0.181.338 (plan 10.4): while users are on, a client key (scope inference or admin) is
+        let in too and the token is read live; what a key sees is limited per call (_caller),
+        and an empty token never leaves the endpoint open. Users off: exactly as before."""
         header = (cfg.token_header or "X-API-KEY").lower().encode()
 
-        def _ok(headers: dict) -> bool:
+        def _ok(raw: dict) -> bool:
             # the configured header, or (v0.181.278) "Authorization: Bearer <token>": Open
-            # WebUI's Bearer auth type, Cline and OpenCode send that form
-            given = headers.get(header) or b""
-            if given and _hmac.compare_digest(given, token):
+            # WebUI's Bearer auth type, Cline and OpenCode send that form; while users are on,
+            # also a client key, and the token read live
+            headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in raw.items()}
+            if not self._users_on():
+                return self._token_ok(headers, cfg)      # as before: the token at mount time
+            if self._token_ok(headers):
                 return True
-            auth = headers.get(b"authorization") or b""
-            return auth[:7].lower() == b"bearer " and _hmac.compare_digest(auth[7:].strip(), token)
+            return self._key_of(headers)[0] is not None
+
+        def _need() -> bool:
+            if self._users_on():
+                return True                 # users on: never open
+            return bool(str(cfg.token or ""))
 
         async def asgi(scope, receive, send):
-            if scope["type"] == "http" and token:
+            if scope["type"] == "http" and _need():
                 headers = dict(scope.get("headers") or [])
                 if not _ok(headers):
                     # JSON that says what to send, and WWW-Authenticate so an MCP client
                     # sees a bearer token and does not start an OAuth flow that cannot work
                     body = json.dumps({"error": "unauthorized", "message": (
                         f"foundry-mcp: unauthorized; send the token as "
-                        f"'{header.decode()}: <token>' or 'Authorization: Bearer <token>' "
+                        f"'{header.decode()}: <token>' or 'Authorization: Bearer <token>', "
+                        f"(while users are on, also a Foundry client key with the inference "
+                        f"scope, sent the same way) "
                         f"(no OAuth: turn OAuth off for this server in the client)")}).encode()
                     await send({"type": "http.response.start", "status": 401,
                                 "headers": [(b"content-type", b"application/json"),

@@ -36,6 +36,17 @@ def fingerprint(cert_path: Path) -> Optional[str]:
     return ":".join(h[i:i + 2] for i in range(0, len(h), 2))
 
 
+def cert_names(cert_path: Path) -> list:
+    """v0.181.338: the DNS names in the certificate (lower case), or [] when there is none."""
+    try:
+        from cryptography import x509
+        cert = x509.load_pem_x509_certificate(Path(cert_path).read_bytes())
+        san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+        return [str(n).lower() for n in san.get_values_for_type(x509.DNSName)]
+    except Exception:                                            # noqa: BLE001
+        return []
+
+
 def ensure_cert(data: Path) -> tuple[Path, Path, str]:
     """(cert path, key path, fingerprint), making the pair when missing."""
     cert_path, key_path = paths(data)

@@ -146,6 +146,15 @@ actually running. Same data at `GET /admin/api/activity`.
   control surface.
 - **Auth:** the `X-API-KEY` token is required if set; empty = open (trusted LAN
   only). It's masked in the UI and never returned to the browser.
+- **Client keys (v0.181.338, only while users are on):** a Foundry client key with the
+  `inference` (or `admin`) scope is accepted the same way as the token, and the token is read
+  from the live settings. The token and an admin's key see every tool. A key with a persona
+  list sees only those personas' tools. A key given to a user who is not an admin (Access →
+  Users) sees only tools some persona grants (only the user's allowed personas' when the admin
+  limited them) and never the servers in "hidden from users" (default SQLite and memory, the
+  router's own data). An empty token no longer leaves `/mcp` open: a key or the token is
+  needed, users cannot be turned on while the aggregator is on with no token, and the token
+  cannot be emptied while users are on. With users off, `/mcp` works exactly as before.
 - This path uses AnythingLLM's model choice (via Foundry's routing), not the
   Foundry brain's tool orchestration. If you'd rather Foundry's brain pick and
   run tools server-side while AnythingLLM just chats, that's the separate

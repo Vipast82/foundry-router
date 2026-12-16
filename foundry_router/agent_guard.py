@@ -54,7 +54,14 @@ def counts(db, rule, key: str) -> bool:
         return True
     b = _REGISTRY.lookup(key)
     if b is None:
+        # v0.181.338 (D46): a user's call with no bound session (keyed user:<name>:<its own
+        # session header>, or client/persona without one; budget CallCtx.key) holds a place
+        # in its user's row only while it is in flight, so a chat that ended never keeps the
+        # user's sprint sessions waiting
+        if name.startswith("agents:@") and ("/" in key or key.startswith("user:")):
+            return _in_flight(key)
         return False
+
     try:
         import json
         meta = b.get("meta") or {}
@@ -75,6 +82,13 @@ def counts(db, rule, key: str) -> bool:
             _CACHE["lease_grp"].clear()
         _CACHE["lease_grp"][lid] = hit
     return not hit or hit == group
+
+
+def _in_flight(key: str) -> bool:
+    try:
+        return any(c.key("session") == key for c in list(_SVC.ledger._active.values()))
+    except Exception:                                            # noqa: BLE001
+        return True                     # cannot tell: it counts (fail closed)
 
 
 def _cfg(app_cfg):
@@ -140,6 +154,36 @@ def _projects_of(user: str) -> list:
     return sorted(mine)
 
 
+# a key with these scopes is a coordinator's or a workstation's (its sprint work is counted
+# through its bound sessions), never a person's own client
+MACHINE_SCOPES = {"orchestration", "telemetry"}
+
+
+def _machine_keys() -> set:
+    """The keys of enrolled workstations (coordinator, Kilo, relay, OpenCode): a machine's,
+    never a person's own client."""
+    try:
+        from .machines import ws_key_names
+        return {k for m in _SVC.machines.list() if m.get("kind") == "workstation"
+                for k in ws_key_names(str(m.get("name") or "")) if m.get("name")}
+    except Exception:                                            # noqa: BLE001
+        return set()
+
+
+def _nonadmin(user: str) -> bool:
+    """While users are on: `user` exists and is not an enabled admin."""
+    try:
+        from .owners import nonadmin_user, users_on
+        return users_on(_SVC) and nonadmin_user(_SVC, user)
+    except Exception:                                            # noqa: BLE001
+        return False
+
+
+def _literal(s: str) -> str:
+    """`s` as an fnmatch pattern that matches only itself."""
+    return "".join(f"[{ch}]" if ch in "*?[" else ch for ch in str(s))
+
+
 def backstop_rules(app_cfg) -> list:
     c = _cfg(app_cfg)
     if c is None or not c.enforce:
@@ -165,11 +209,28 @@ def backstop_rules(app_cfg) -> list:
                 if hit[0] is c:
                     return hit[1]
                 continue                   # the project rows still get theirs
-            if not projects:
+            # v0.181.338 (D46): while users are on, the calls a non-admin user's own keys make
+            # with no bound session count against the same number (escaped: rules match with
+            # fnmatch, and a key name is any text)
+            keys = []
+            if _nonadmin(a.user):
+                mk = _machine_keys()
+                keys = [_literal(k.name) for k in (app_cfg.clients or [])
+                        if str(getattr(k, "owner", "") or "") == a.user and k.name
+                        and k.name not in mk
+                        and not set(getattr(k, "scopes", None) or []) & MACHINE_SCOPES]
+            if not projects and not keys:
                 continue
+            if not keys:                   # as before v0.181.338
+                match = {"backend": bes, "project": projects, "role": "implementer"}
+            else:
+                arms = [{"client": keys, "project": ""}]
+                if projects:
+                    arms.insert(0, {"project": projects, "role": "implementer"})
+                match = {"backend": bes, "any": arms}
             out.append(BudgetRule(
                 name=f"agents:@{a.user}:{a.group}",
-                match={"project": projects, "role": "implementer", "backend": bes},
+                match=match,
                 max_active=int(a.count),
                 active_by="session", window_minutes=0, idle_seconds=300))
             continue

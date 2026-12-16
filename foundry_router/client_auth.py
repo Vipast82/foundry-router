@@ -224,16 +224,24 @@ class ClientAuthMiddleware:
             # since v0.181.323 it reports and coordinates within its user's projects
             # (project_limits), never as the Foundry Client's relay
             from .owners import key_owner_user
+            from . import users as U
+            per = None
             try:
                 ku = key_owner_user(scope["app"].state.services, client["client_id"])
                 users_key = ku is not None
                 owner_user = str(ku["name"]) if ku is not None and ku.get("enabled") else ""
+                if users_key:
+                    # v0.181.338 (D45): the admin's allowed personas for the key's user
+                    per = U.limit_personas(client.get("personas"), U.user_personas(
+                        scope["app"].state.services, str(ku["name"])))
             except Exception:                                    # noqa: BLE001
                 users_key = True           # fail closed: unknown owner = no extra rights
                 owner_user = None
+                per = [U.NO_PERSONA]
             if users_key:
                 client = {**client, "scopes": [x for x in client["scopes"]
-                                               if x not in USERS_KEY_DROPS]}
+                                               if x not in USERS_KEY_DROPS],
+                          "personas": per if per is not None else [U.NO_PERSONA]}
         if users_on and path == "/openapi.json":
             need = "admin"             # v0.181.316: the API map, for admins only with users on
         if users_on:
@@ -243,6 +251,14 @@ class ClientAuthMiddleware:
                 pinned = U.store(scope["app"]).pinned() if scope.get("app") is not None else []
             except Exception:                                    # noqa: BLE001
                 pinned = []
+            if not U.host_allowed(headers.get("host"), ua):
+                # v0.181.338 (item 29): a name the router does not answer to (DNS rebinding)
+                status, body = _deny(421, "this router does not answer to that host name "
+                                          "(Access → Users → host name check)", "host_not_allowed")
+                await send({"type": "http.response.start", "status": status,
+                            "headers": [(b"content-type", b"application/json")]})
+                await send({"type": "http.response.body", "body": body})
+                return
             if not U.address_allowed(peer_addr, ua, pinned):
                 status, body = _deny(403, "this router takes requests from the home network only "
                                           "(Access → Users → address allow-list)",
@@ -251,6 +267,10 @@ class ClientAuthMiddleware:
                             "headers": [(b"content-type", b"application/json")]})
                 await send({"type": "http.response.body", "body": body})
                 return
+            if client is not None:
+                # the names known clients reach the router by (the host check's would-refuse
+                # list): only from allowed addresses, with a key
+                U.note_host(headers.get("host"), client.get("client_id") or "")
             if client is None and need == "admin" and scope.get("app") is not None:
                 client = _cookie_client(scope, headers)
                 if client is not None:
@@ -412,7 +432,12 @@ def _own_session_only(scope, client, corr: dict, user=None) -> dict:
             return corr
     except Exception:                                            # noqa: BLE001
         pass                               # fail closed: the binding is not taken
-    return {k: v for k, v in corr.items() if k not in _BINDING_FIELDS}
+    out = {k: v for k, v in corr.items() if k not in _BINDING_FIELDS}
+    if user and corr.get("session_id"):
+        # v0.181.338 (D46): the user's own session header, kept apart per user, so each of
+        # their unbound sessions counts as one agent (never a binding: nothing else reads it)
+        out["session_key"] = f"user:{user}:{corr['session_id']}"[:200]
+    return out
 
 
 def correlation(headers: dict, client_id: str = "") -> dict:

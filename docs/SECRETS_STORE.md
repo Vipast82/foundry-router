@@ -60,6 +60,15 @@ other scopes, where no projects means every project.
 - No page or API route ever returns a value. The admin API lists metadata only: set or not, set
   when and by whom, last pulled when, by whom and from where, and which keys can read it.
 
+## A user's own groups (My account → My secrets, v0.181.338)
+
+While users are on, a user who is not an admin keeps the secrets of their own projects (each
+project given to them by name) on My account: add a name, set or rotate a value, clear it. The
+same rules apply as here: values are write-only and never shown again, value writes go over
+HTTPS unless HTTP is allowed (Transport), and the store must be unlocked. A user never reaches
+`shared`, the router's own group or another user's project. Their writes are recorded as
+`user:<name>`.
+
 ## Keys (Access → Clients & Keys)
 
 Give each container or machine its own client key with the **secrets** scope (preset **slot**).
