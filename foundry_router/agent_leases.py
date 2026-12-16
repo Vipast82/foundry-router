@@ -512,6 +512,21 @@ def assignments_rev(assignments) -> str:
     return hashlib.sha256(json.dumps(rows, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
+def no_agents(svc, projects: list) -> list[dict]:
+    """v0.181.341 (gap audit item 32, plan 7.2): the Inbox's "no agents assigned" items: the
+    session's projects (empty = every project) that get 0 agents while assignments are enforced
+    (they wait). Nothing while enforce is off (every lease is granted)."""
+    cfg = _cfg(svc)
+    if not cfg.enforce:
+        return []
+    known = _projects(svc)
+    mine = [p for p in known if not projects or p in projects]
+    have = set(zero_free(svc, cfg, mine))
+    return [{"project": p, "text": "no agents assigned: its sprints wait until an admin gives "
+             "it (or its owner) agents on Access -> Agent assignments"}
+            for p in mine if p not in have]
+
+
 def zero_projects(svc, cfg_new) -> list[str]:
     """Projects that would get 0 agents with `cfg_new` (enforce on)."""
     known = _projects(svc)

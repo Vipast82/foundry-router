@@ -28,6 +28,7 @@ user only reads.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import functools
 import re
@@ -307,9 +308,74 @@ def clean(b: dict) -> dict:
                             "the clone URL empty", "bad_repo")
         if not GIT_REPO_RE.match(git_repo) or git_repo.lower().endswith(".git"):
             raise GameError("git_repo: letters, digits, _ . - (up to 100)", "bad_repo")
+    roles = b.get("roles") or {}
+    if not isinstance(roles, dict) or any(
+            k not in ROLES or not isinstance(v, str) or (v.strip() and not PERSONA_RE.match(
+                v.strip()))
+            for k, v in roles.items()):
+        raise GameError(f"roles: {{role: persona}} for the roles {', '.join(ROLES)}",
+                        "bad_roles")
+    roles = {k: v.strip() for k, v in roles.items() if v.strip()}
     return {"id": pid, "name": name, "repo": repo, "studio_sync": sync, "client": client,
             "assets": b.get("assets") is not False, "studio_only": studio_only,
-            "git_server": git_server, "git_repo": git_repo if git_server else "", **ids}
+            "git_server": git_server, "git_repo": git_repo if git_server else "", **ids,
+            "roles": roles}
+
+
+# v0.181.341 (gap audit item 32, plan 7.2): the personas a new game's roles use, picked on
+# the page from those the creator may use (an admin: every enabled persona; a user: their
+# allowed list, D45); a role left out keeps the kit's default
+ROLES = ("implementer", "planner", "reviewer", "deep_reviewer", "visual_reviewer")
+PERSONA_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:+-]{0,99}$")
+
+
+def allowed_personas(svc, kind: str, me: str) -> list:
+    names = [str(p["virtual_name"]) for p in svc.personas.list(enabled_only=True)
+             if PERSONA_RE.match(str(p["virtual_name"]))]        # names a role can hold
+    if kind == "admin":
+        return names
+    from . import users as U
+    lim = U.user_personas(svc, me)
+    if not lim:
+        return names
+    return [n for n in names if n in lim or n.split(":")[0] in lim]
+
+
+def _limited_users(svc, names: list) -> dict:
+    """{user: the personas a game made for them may use}, only for users that limit (D45)."""
+    out = {}
+    for n in names:
+        if _is_user(svc, n):
+            from . import users as U
+            if U.user_personas(svc, n):
+                out[n] = allowed_personas(svc, "user", n)
+    return out
+
+
+def _is_user(svc, name: str) -> bool:
+    """True for a non-admin user while users are on (an admin's personas are never limited,
+    and D45 limits only while users are on)."""
+    from . import users as U
+    from .owners import users_on
+    if not users_on(svc):
+        return False
+    U.store_svc(svc)
+    r = svc.db.query_one("SELECT role FROM users WHERE name=?", (str(name or ""),))
+    return bool(r) and r["role"] != "admin"
+
+
+@functools.lru_cache(maxsize=1)
+def _role_defaults() -> tuple:
+    import tomllib
+    from foundry_coordinator import newgame as NG
+    with open(NG.EXAMPLE, "rb") as f:
+        r = tomllib.load(f).get("roles") or {}
+    return tuple((k, str(r.get(k) or "")) for k in ROLES)
+
+
+def role_defaults() -> dict:
+    """The kit's [roles] personas (project.example.toml), shown as each role's default."""
+    return dict(_role_defaults())
 
 
 def draft_doc(g: dict) -> dict:
@@ -325,6 +391,8 @@ def draft_doc(g: dict) -> dict:
         rojo_port=int(g.get("rojo_port") or NG.DEFAULT_ROJO_PORT),
         push_bridge_port=int(g.get("push_bridge_port") or NG.DEFAULT_PUSH_BRIDGE_PORT),
         studio_only=bool(g.get("studio_only")))
+    for k, v in (g.get("roles") or {}).items():
+        raw.setdefault("roles", {})[k] = v
     doc, _dropped, _notes = import_profile(raw, g["id"])
     return doc
 
@@ -520,12 +588,70 @@ def _rows(svc, s: dict) -> list:
                 {k: m[k] for k in ("id", "kind", "remote_url", "last_sync_ts", "problems")})
     except Exception:                                            # noqa: BLE001
         lan, mir = {}, {}
+    cards = _cards(svc, [r["project"] for r in rows])
     return [{**{k: r[k] for k in ("project", "owner", "created_ts", "created_by", "repo",
                                   "studio_sync", "studio_only", "client", "assets")},
              "deployed": r["project"] in deployed,
              "git": ({k: lan[r["project"]][k] for k in ("server", "owner", "repo")}
                      if r["project"] in lan else None),
-             "mirrors": mir.get(r["project"], [])} for r in rows]
+             "mirrors": mir.get(r["project"], []),
+             "card": cards.get(r["project"], {})} for r in rows]
+
+
+CARD_KEYS = ("roblox.test_place_id", "roblox.test_universe_id", "roblox.live_universe_id",
+             "roblox.never_publish_place_ids", "roblox.studio_sync", "roblox.asset_pipeline",
+             "roblox.studio_import", "workspace.web_url", "workspace.single_workstation")
+
+
+def _cards(svc, projects: list) -> dict:
+    """v0.181.341 (gap audit item 32): what a game card shows beside the New game row: its
+    settings (the draft, else the deployed revision), the machines given to it, its agent rows
+    (its own and its owner's user row) and the leases it holds now. A piece that cannot be read
+    is left out of every card; nothing here writes."""
+    from foundry_automation.document import flatten
+    out: dict = {p: {} for p in projects}
+    st = svc.automation
+    for p in projects:
+        try:
+            row = st._draft_row(p) or st._latest(p)
+            flat = flatten(((row or {}).get("doc") or {}).get("settings") or {})
+            out[p]["settings"] = {k: flat[k] for k in CARD_KEYS if k in flat}
+        except Exception:                                        # noqa: BLE001
+            pass
+    try:
+        for m in svc.machines.list():
+            if m.get("project") in out:
+                out[m["project"]].setdefault("machines", []).append(
+                    {"name": m.get("name"), "kind": m.get("kind") or ""})
+    except Exception:                                            # noqa: BLE001
+        pass
+    from . import agent_leases as AL
+    try:
+        cfg = AL._cfg(svc)
+        from .owners import owner_of
+        have = set(AL.zero_free(svc, cfg, projects))
+        for p in projects:
+            own = owner_of(svc, p)
+            out[p]["agents"] = [
+                {"group": a.group, "count": a.count, "low_count": a.low_count,
+                 "row": "project" if a.project else "user",
+                 "share": bool(getattr(a, "share", False))}
+                for a in cfg.assignments
+                if (a.project and a.project == p) or (own and a.user and a.user == own)]
+            out[p]["enforce"] = bool(cfg.enforce)
+            out[p]["gets_agents"] = p in have       # the same verdict as the Inbox's
+    except Exception:                                            # noqa: BLE001
+        pass
+    try:
+        AL.ensure(svc.db)
+        held: dict = {}
+        for r in AL.live(svc.db):
+            held[r["project"]] = held.get(r["project"], 0) + 1
+        for p in projects:
+            out[p]["leases"] = held.get(p, 0)
+    except Exception:                                            # noqa: BLE001
+        pass
+    return out
 
 
 @router.get(P)
@@ -544,7 +670,7 @@ async def newgame_info(request: Request):
            "first_admin": first_admin(svc) if kind == "admin" else "",
            "sync_modes": list(SYNC_MODES),
            "clients": list(CLIENTS), "kit_version": kit_version(),
-           "games": _rows(svc, s)}
+           "games": await asyncio.to_thread(_rows, svc, s)}
     if kind == "admin":
         out["users"] = sorted(_users(svc))
     if kind:                               # v0.181.333 (D36): where a repo can be made
@@ -558,6 +684,18 @@ async def newgame_info(request: Request):
     if kind and who:
         g = given(svc, who)
         out["given"] = {**g, "waits": _waits(g)}
+    if kind:                               # v0.181.341: the roles' personas to pick from
+        try:
+            out["personas"] = await asyncio.to_thread(allowed_personas, svc, kind, me)
+            out["roles"] = await asyncio.to_thread(role_defaults)
+        except Exception:                                        # noqa: BLE001
+            out["personas"], out["roles"] = [], {}
+        if kind == "admin":                # a game made for a user picks from that user's list
+            try:
+                out["user_personas"] = await asyncio.to_thread(
+                    _limited_users, svc, out.get("users") or [])
+            except Exception:                                    # noqa: BLE001
+                out["user_personas"] = {}
     return JSONResponse(out, headers={"Cache-Control": "no-store"})
 
 
@@ -588,7 +726,15 @@ async def newgame_make(request: Request):
             raise GameError(str(e), "bad_owner") from None
     fj = _lan_owner(svc, kind, me, owner, b, g) if g["git_server"] else ""
     # v0.181.340 (gap audit): ports no other game uses (checked again under the locks)
-    import asyncio
+    if g["roles"]:                   # v0.181.341: only personas the creator may use
+        # an admin making a game for a user picks from that user's personas (D45)
+        who, as_kind = (owner, "user") if kind == "admin" and owner and owner != me and \
+            await asyncio.to_thread(_is_user, svc, owner) else (me, kind)
+        may = set(await asyncio.to_thread(allowed_personas, svc, as_kind, who))
+        bad = sorted({v for v in g["roles"].values() if v not in may})
+        if bad:
+            raise GameError(f"personas you may not use (or that are not enabled): "
+                            f"{', '.join(bad)}", "bad_roles", 403)
     g["rojo_port"], g["push_bridge_port"] = await asyncio.to_thread(pick_ports, svc)
 
     def _make(doc, lan):
@@ -707,8 +853,13 @@ async def newgame_make(request: Request):
             "the command below; it never writes into a repo that already has commits",
             "an admin reviews and deploys the first settings (Automation -> Settings); the "
             "TEST and LIVE ids, the coding client and the personas are an admin's to check",
-            "an admin adds the workstation (Access -> Machines) and the repo deploy key and "
-            f"Open Cloud key (Access -> Secrets, group {g['id']})",
+            "an admin adds the workstation (Access -> Machines)",
+            # v0.181.341 (plan 7.2): the secret names the game uses, and where they go
+            f"the game's secrets go in group {g['id']}: ROBLOX_OPEN_CLOUD_KEY (the Open Cloud "
+            "key, the name game.toml [secrets] open_cloud_key gives it)" + (
+                "" if lan else ", and the repo's deploy key under the name an admin sets "
+                "in workspace.repo_key_secret") + "; the owner adds them on My account -> My "
+            "secrets, an admin on Access -> Secrets",
         ] + (["the game lives only in Studio: its Studio import comes before its first "
               "sprint"] if g["studio_only"] else []),
         "given": {**gv, "waits": _waits(gv)}}, headers={"Cache-Control": "no-store"})

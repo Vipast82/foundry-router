@@ -91,7 +91,15 @@ async def _apply_router_doc(request: Request, doc: Optional[dict] = None) -> lis
 
 @router.get(P + "/schema")
 async def get_schema(request: Request):
-    return _st(request).schema()
+    out = _st(request).schema()
+    # v0.181.341: the admin's Project settings shows "decided by the router" beside the
+    # claude_* caps while agent assignments are enforced (plan 8.3)
+    try:
+        out["agent_leases_enforce"] = bool(
+            request.app.state.services.config_store.config.agent_leases.enforce)
+    except Exception:                                            # noqa: BLE001
+        out["agent_leases_enforce"] = False
+    return out
 
 
 @router.get(P + "/projects")

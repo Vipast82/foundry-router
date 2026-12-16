@@ -1436,6 +1436,7 @@ function slotSet(t) {
   edit(dd => { dd.settings = dd.settings || {}; dd.settings.slots = dd.settings.slots || {};
                (dd.settings.slots[t.dataset.slot] = dd.settings.slots[t.dataset.slot] || {})[t.dataset.k] = v; }, false);
 }
+// v0.181.341: the claude_* caps, while the router's agent assignments are enforced (plan 8.3)
 function fieldHtml(f) {
   if (f.type === "slots") return slotsHtml(f);
   if (f.type === "byname") return bynameHtml(f);
@@ -1461,11 +1462,12 @@ function fieldHtml(f) {
   const apply = f.apply === "restart" ? `<span class="pill warn" title="Takes effect when the coordinator restarts">restart needed</span>`
     : f.apply === "next_session" ? `<span class="pill info" title="Takes effect for the next session the coordinator starts">next session</span>` : "";
   return `<div class="sf${mod ? " mod" : ""}" data-sf="${esc(f.key)}">
-    <label class="k" for="${esc(id)}">${esc(f.label)} <code class="hint" style="margin:0;font-weight:400">${esc(f.key)}</code>${f.locked ? " 🔒" : ""}${f.admin_only && ownerMode() ? ` <span class="pill" title="Only an admin changes this setting">admin only</span>` : ""}${apply}${f.since === "revamp" ? ` <span class="pill ok">new</span>` : ""}${mod ? ` <span class="pill info">changed</span>` : ""}</label>
+    <label class="k" for="${esc(id)}">${esc(f.label)} <code class="hint" style="margin:0;font-weight:400">${esc(f.key)}</code>${routerDecides(f) ? ` <span class="pill info" title="Agent assignments are enforced (Access → Agent assignments): the router decides how many agents run; this stays a local ceiling only">decided by the router</span>` : ""}${f.locked ? " 🔒" : ""}${f.admin_only && ownerMode() ? ` <span class="pill" title="Only an admin changes this setting">admin only</span>` : ""}${apply}${f.since === "revamp" ? ` <span class="pill ok">new</span>` : ""}${mod ? ` <span class="pill info">changed</span>` : ""}</label>
     <div class="ctl">${ctl}${isDef || ro ? "" : `<button class="ic" type="button" data-act="set-reset" data-key="${esc(f.key)}" title="Back to the default (${esc(dflt)})" aria-label="Reset ${esc(f.label)} to default">↺</button>`}</div>
     <div class="d" id="${esc(id)}-d">${esc(f.description || "")}${f.role_binding ? ` Also set on the Routing page (${esc(f.role_binding.replace(/_/g, " "))}).` : ""} <span class="hint">Default: ${esc(dflt)}.</span></div>
     ${storeErr(f.key) ? `<div class="err" role="alert">${esc(storeErr(f.key))}</div>` : `<div class="err" role="alert" hidden></div>`}</div>`;
 }
+function routerDecides(f) { return !!(S.schema && S.schema.agent_leases_enforce) && /^resources\.claude_/.test(f.key); }
 // the config store's own validation, shown on the field it names
 function storeErr(key) { const e = (S.draftErrors || []).find(x => x.path === key || x.path === "settings." + key); return e ? e.message : ""; }
 function parseField(t, f) {
@@ -2400,6 +2402,11 @@ async function loadPrep() {
   const known = Array.from(new Set([...(S.ovProjects || []), ...ids]));
   if (!S.pq.project || !known.includes(S.pq.project)) S.pq.project = ids[0] || known[0] || "";
 }
+// v0.181.341 (gap audit item 32): a landed commit links to the game's repo page
+function shaLink(pid, sha) {
+  const w = (((S.me || {}).web) || {})[pid], t = `<span class="mono" title="landed commit">${esc(sha)}</span>`;
+  return w && /^[0-9a-f]{7,64}$/i.test(String(sha)) ? `<a href="${esc(w.url + "/commit/" + sha)}" target="_blank" rel="noopener noreferrer">${t}</a>` : t;
+}
 function prepRow(e, i, n) {
   const cond = e.condition && e.condition.after_task ? `after <span class="mono">${esc(e.condition.after_task)}</span> ${esc(e.condition.state || "COMPLETE")}` : "<span class='hint' style='margin:0'>none</span>";
   const movable = e.status === "pending" || e.status === "failed";
@@ -2407,7 +2414,7 @@ function prepRow(e, i, n) {
   const src = e.kind === "script" ? e.command : e.source;
   return `<tr>
     <td class="mono">${e.order}</td>
-    <td><span class="pill ${PQ_CLS[e.status] || ""}">${esc(e.status)}</span>${e.sha ? ` <span class="mono" title="landed commit">${esc(e.sha)}</span>` : ""}</td>
+    <td><span class="pill ${PQ_CLS[e.status] || ""}">${esc(e.status)}</span>${e.sha ? ` ${shaLink(S.pq.project, e.sha)}` : ""}</td>
     <td><b>${esc(e.message)}</b><div class="hint" style="margin:0"><span class="mono">${id}</span> · ${esc(e.kind)} · <span class="mono" title="${esc(src || "")}">${esc(String(src || "").split(/[\\/]/).slice(-2).join("/"))}</span>${(e.paths || []).length ? " · commits " + esc(e.paths.join(", ")) : ""}</div></td>
     <td>${cond}</td>
     <td>${(e.after_actions || []).map(a => `<span class="pill">${esc(a.length > 40 ? a.slice(0, 40) + "…" : a)}</span>`).join(" ") || "<span class='hint' style='margin:0'>none</span>"}${(e.hold_tasks || []).length ? `<div class="hint" style="margin:0">holds ${esc(e.hold_tasks.join(", "))} (${e.hold_minutes} min)</div>` : ""}</td>

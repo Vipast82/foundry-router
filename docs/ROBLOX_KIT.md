@@ -9,7 +9,7 @@ AU keeps its own repo and its AU adapter shim.
 | Path | What |
 |---|---|
 | `kits/roblox/kit.toml` | Kit name and version. File lists: `rojo_only` (Rojo games only), `asset_pack` (kept with `--assets on`), `verbatim` (copied byte for byte). |
-| `kits/roblox/KIT_VERSION` | The kit version. Read the file for the current one (v0.181.334 made it 1.1.0, v0.181.340 1.2.0; later releases raise it). |
+| `kits/roblox/KIT_VERSION` | The kit version. Read the file for the current one (v0.181.334 made it 1.1.0, v0.181.340 1.2.0, v0.181.341 1.3.0; later releases raise it). |
 | `kits/roblox/template/` | The game repo. Every file is neutral; the gate is green on day one with one sample service, three Lune specs (the sample service, the environment rule and the visual harness's VisDiff), one Studio check and one regression row. |
 | (removed in v0.181.340) `kits/roblox/agent_config.template.jsonc` | Nothing ever read it: a game's Kilo or OpenCode config comes from the router's settings (`foundry_coordinator/kilo_config.py`, `agent_config.py`). |
 | `contrib/skills/roblox-fast-lane`, `roblox-runtime-gate`, `roblox-sprint-resume`, `roblox-blender-asset` | The kit's core skills. A track never hides them. |
@@ -147,7 +147,7 @@ calls the LAN git server's Forgejo API only to make a game's repo, its deploy ke
 | `clone_url`, `push_url` | Where a new workstation clones from. Where pushes go, if somewhere else. The installer sets `remote.origin.pushurl`. |
 | `repo_key_secret` | The deploy key or token, a secret-store name. |
 | `ssh_host_key` | The server's ssh host keys, pinned: one line per key, as `ssh-keyscan` prints them (`host type key`). A bare `type key` line is for the ssh hosts of `clone_url` and `push_url`. The installer writes `~/.ssh/foundry-<id>-known_hosts` and uses `StrictHostKeyChecking=yes` for the clone and for the checkout's later pushes. With an https `clone_url`, only the pushes use ssh, so only they check it. |
-| `web_url` | The repo's web page. Nothing links to it yet. |
+| `web_url` | The repo's web page (http(s)). The Control Center links reviewed and head commits and Studio import branches to it, and the Automation page's Prep tab links landed prep commits (v0.181.341). |
 | `push_chunk_mb` | -1 = `[automation] push_chunk_mb` (1500, for GitHub's 2 GB limit). 0 = never chunk. |
 | `mirror_*` | The mirror in `both` mode. A record: nothing reads it. The git server keeps the mirror itself (Access -> Git servers -> Mirrors, or the New Roblox game page's GitHub mirror), and the coordinator never pushes to it. |
 

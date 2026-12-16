@@ -185,6 +185,13 @@ async def schema(request: Request):
     s = _op(request)
     out = _st(request).schema()
     out["you_may_change_admin_only"] = not _limited(s)
+    # v0.181.341 (gap audit, plan 8.3): with agent assignments enforced the router decides how
+    # many agents run; the claude_* caps stay a local ceiling only
+    try:
+        out["agent_leases_enforce"] = bool(
+            request.app.state.services.config_store.config.agent_leases.enforce)
+    except Exception:                                            # noqa: BLE001
+        out["agent_leases_enforce"] = False
     return out
 
 

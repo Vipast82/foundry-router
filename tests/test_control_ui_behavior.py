@@ -393,6 +393,7 @@ const fullTs = ts => ts ? "TS" + ts : ""; const approvalCard = () => "";
 const stateCls = st => ""; let TASK = """ + json.dumps(task) + """;
 const curTask = () => TASK;
 """ + between(s, "/*build-start*/", "/*build-end*/") + """
+""" + between(s, "/*repo-links-start*/", "/*repo-links-end*/") + """
 const R = {
 """ + method + """
 };

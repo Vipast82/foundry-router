@@ -1617,7 +1617,8 @@ FIELDS: list[Field] = [
       "the clone and later pushes; a different key stops them. Empty = trust on first use, as "
       "before.", "git_hosting", "coordinator.profile", item_type="str", since="0.181.305"),
     F("workspace.web_url", "str", "", "The repo's web page (e.g. https://github.com/you/game), "
-      "for commit and branch links. A record for now: no page links to it yet.",
+      "for commit and branch links (the Control Center's commits and Studio import "
+      "branches, and the Automation page's landed prep commits, v0.181.341; http(s) only).",
       "git_hosting", "coordinator.profile", since="0.181.305"),
     F("workspace.push_chunk_mb", "int", -1, "A closeout push bigger than this (MB on disk) "
       "goes in chunks. -1 = [automation] push_chunk_mb (1500, sized for GitHub's 2 GB per-push "

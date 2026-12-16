@@ -338,7 +338,7 @@ def test_the_real_kit_seeds_a_game_that_is_up_to_date(tmp_path):
     assert p["unchanged"] == len(files) and KU.changes(p) == 0 and not p["edited"]
     assert NG.LOCK_REL not in files and "tools/rojo_serve.ps1" not in files
     assert (NG.KIT_DIR / "KIT_VERSION").read_text(encoding="utf-8").strip() == \
-        NG.kit_version() == "1.2.0"                             # v0.181.340: kit 1.2.0
+        NG.kit_version() == "1.3.0"                             # v0.181.341: kit 1.3.0
     assert (NG.KIT_DIR / "template" / "docs" / "runbooks" / "KIT_UPGRADE.md").is_file()
 
 

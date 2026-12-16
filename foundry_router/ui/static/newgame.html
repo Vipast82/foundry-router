@@ -7,6 +7,8 @@
 <title>New Roblox game - Foundry</title>
 <style>
   body { font: 15px system-ui, sans-serif; background: #12141a; color: #e6e6e6; margin: 0; }
+  .pill { display: inline-block; padding: 1px 8px; border-radius: 10px; background: #2a2e39; font-size: 13px; }
+  tr.card td { border-top: 0; }
   nav { display: flex; gap: 18px; align-items: center; padding: 12px 24px; background: #1b1e26;
         border-bottom: 1px solid #2a2e39; flex-wrap: wrap; }
   nav b { margin-right: 12px; }
@@ -81,6 +83,8 @@
         <div><label for="live_place_id">LIVE place id (never published to by tests)</label><input id="live_place_id" type="number" min="1" step="1"></div>
         <div><label for="live_universe_id">LIVE universe id</label><input id="live_universe_id" type="number" min="1" step="1"></div>
       </div>
+      <div id="roles-box" hidden><h2 style="margin-top:18px">Personas <span class="hint">(optional: a role left at its default uses the kit's)</span></h2>
+        <div id="roles"></div></div>
       <div id="owner-box" hidden><label for="owner">Owner</label><select id="owner"></select>
         <div class="hint">An admin may make a game for any user.</div></div>
       <button type="submit">Make the game</button>
@@ -123,10 +127,44 @@ function repoCell(r) {
   return `${esc(r.git.owner)}/${esc(r.git.repo)} <span class="hint">on ${esc(r.git.server)}</span>${ms}` +
     (can ? ` <button type="button" class="mir" data-p="${esc(r.project)}" style="margin-top:4px">GitHub mirror…</button>` : "");
 }
+// v0.181.341 (gap audit item 32): the game card under each row: ids, sync, assets, its web
+// page, the machines and agents it has, and the leases it holds now
+function cardHtml(r) {
+  const c = r.card || {}, st = c.settings || {}, bits = [];
+  const id = k => st[k] ? esc(String(st[k])) : '<span class="hint">not set</span>';
+  bits.push(`TEST place ${id("roblox.test_place_id")}, universe ${id("roblox.test_universe_id")}`);
+  const np = st["roblox.never_publish_place_ids"], live = Array.isArray(np) ? np.map(String).join(", ") : "";
+  bits.push(`LIVE universe ${id("roblox.live_universe_id")}${live ? `, place ${esc(live)} (never published by Foundry)` : ""}`);
+  bits.push(`sync ${esc(st["roblox.studio_sync"] || r.studio_sync || "rojo")}${st["roblox.studio_import"] ? " (Studio import first)" : ""}`);
+  bits.push(`assets ${st["roblox.asset_pipeline"] === false ? "off" : "on"}`);
+  if (/^https?:\/\//.test(st["workspace.web_url"] || "")) bits.push(`<a href="${esc(st["workspace.web_url"])}" target="_blank" rel="noopener noreferrer">repo page</a>`);
+  const ms = c.machines || [];
+  const ws = ms.filter(m => m.kind !== "slot").map(m => esc(m.name)), sl = ms.filter(m => m.kind === "slot").map(m => esc(m.name));
+  bits.push(`workstation ${ws.length ? ws.join(", ") : '<span class="hint">none yet</span>'}${st["workspace.single_workstation"] ? " (single)" : ""}`);
+  bits.push(`slots ${sl.length ? sl.join(", ") : '<span class="hint">none</span>'}`);
+  if (c.agents) {
+    const ag = c.agents.map(a => `${esc(a.group)} ${esc(String(a.count))}${a.low_count != null ? `/${esc(String(a.low_count))}` : ""} (${a.row === "user" ? "owner's row" : a.share ? "a share of the owner's row" : "own row"})`);
+    const none = c.enforce && c.gets_agents === false;
+    bits.push(`agents ${ag.length ? ag.join(", ") : '<span class="hint">no rows</span>'}${none ? ' <span class="warn">gets 0 agents while assignments are enforced</span>' : ""}, ${esc(String(c.leases || 0))} running`);
+  }
+  return `<tr class="card"><td></td><td colspan="6" class="hint" style="padding-top:0">${bits.join(" · ")}</td></tr>`;
+}
+function ownerFilterHtml(rows) {
+  const owners = [...new Set((rows || []).map(r => r.owner || "(first admin)"))].sort();
+  if (OWNERF && !owners.includes(OWNERF)) OWNERF = "";      // that owner has no game now
+  if (!INFO.admin || owners.length < 2) { OWNERF = ""; return ""; }
+  return `<label style="margin-bottom:6px;display:inline-block">Owner <select id="ownerf"><option value="">everyone</option>${owners.map(o => `<option ${o === OWNERF ? "selected" : ""}>${esc(o)}</option>`).join("")}</select></label>`;
+}
+let OWNERF = "", INFO = {}, GAMES = [];
+document.addEventListener("change", ev => {
+  if (ev.target && ev.target.id === "ownerf") { OWNERF = ev.target.value; $("#games").innerHTML = gamesHtml(GAMES); }
+});
 function gamesHtml(rows) {
   if (!rows || !rows.length) return '<p class="hint">None yet.</p>';
-  return `<table><tr><th>project</th><th>owner</th><th>repo</th><th>sync</th><th>client</th><th>made</th><th></th></tr>${rows.map(r =>
-    `<tr><td>${esc(r.project)}${r.studio_only ? ' <span class="hint">(Studio import first)</span>' : ""}</td><td>${esc(r.owner || "(first admin)")}</td><td>${repoCell(r)}</td><td>${esc(r.studio_sync)}</td><td>${esc(r.client)}</td><td>${esc(new Date(r.created_ts * 1000).toLocaleString())}</td><td>${r.deployed ? '<span class="hint">deployed</span>' : `<button type="button" class="rm" data-p="${esc(r.project)}">Remove</button>`}</td></tr>`).join("")}</table>`;
+  const filter = ownerFilterHtml(rows);
+  const shown = rows.filter(r => !OWNERF || (r.owner || "(first admin)") === OWNERF);
+  return filter + `<table><tr><th>project</th><th>owner</th><th>repo</th><th>sync</th><th>client</th><th>made</th><th></th></tr>${shown.map(r =>
+    `<tr><td>${esc(r.project)}${r.studio_only ? ' <span class="hint">(Studio import first)</span>' : ""}</td><td><span class="pill">${esc(r.owner || "(first admin)")}</span></td><td>${repoCell(r)}</td><td>${esc(r.studio_sync)}</td><td>${esc(r.client)}</td><td>${esc(new Date(r.created_ts * 1000).toLocaleString())}</td><td>${r.deployed ? '<span class="hint">deployed</span>' : `<button type="button" class="rm" data-p="${esc(r.project)}">Remove</button>`}</td></tr>` + cardHtml(r)).join("")}</table>`;
 }
 document.addEventListener("click", async ev => {
   const db = ev.target.closest && ev.target.closest("button.mirdraft");
@@ -145,7 +183,7 @@ document.addEventListener("click", async ev => {
     try {
       const r = await call("/control/api/newgame/" + encodeURIComponent(sb.getAttribute("data-p")) + "/mirror/" + encodeURIComponent(sb.getAttribute("data-m")), {method: "DELETE"});
       if (r.note) alert(r.note);
-      const g = await call("/control/api/newgame"); $("#games").innerHTML = gamesHtml(g.games);
+      const g = await call("/control/api/newgame"); GAMES = g.games || []; $("#games").innerHTML = gamesHtml(g.games);
     } catch (e) { alert(e.message); }
     return;
   }
@@ -160,7 +198,7 @@ document.addEventListener("click", async ev => {
       const r = await call("/control/api/newgame/" + encodeURIComponent(p) + "/mirror", {method: "POST", body: {remote_url: url.trim(), token_secret: sec.trim()}});
       alert(r.mirror && r.mirror.settings_written ? "The mirror is set up. The game's draft settings now say both (LAN primary, GitHub mirror)."
         : "The mirror is set up. On Project settings -> Git hosting, set both, primary lan, mirror URL " + url.trim() + ".");
-      const g = await call("/control/api/newgame"); $("#games").innerHTML = gamesHtml(g.games);
+      const g = await call("/control/api/newgame"); GAMES = g.games || []; $("#games").innerHTML = gamesHtml(g.games);
     } catch (e) { alert(e.message); }
     return;
   }
@@ -171,7 +209,7 @@ document.addEventListener("click", async ev => {
   try {
     const rr = await call("/control/api/newgame/" + encodeURIComponent(p), {method: "DELETE"});
     if (rr && (rr.kept || []).length) alert(rr.kept.join("\n"));
-    const g = await call("/control/api/newgame"); $("#games").innerHTML = gamesHtml(g.games);
+    const g = await call("/control/api/newgame"); GAMES = g.games || []; $("#games").innerHTML = gamesHtml(g.games);
   } catch (e) { alert(e.message); }
 });
 async function load() {
@@ -180,11 +218,14 @@ async function load() {
   CSRF = s.csrf || "";
   if (s.role === "user") $("#nav-account").hidden = false;
   const d = await call("/control/api/newgame");
+  INFO = d; GAMES = d.games || [];
   $("#s-games").hidden = false; $("#games").innerHTML = gamesHtml(d.games);
   if (!d.may_make) { $("#s-ro").hidden = false; return; }
   $("#s-form").hidden = false;
   $("#sync").innerHTML = (d.sync_modes || []).map(m => `<option${m === "mcp_push" ? " selected" : ""}>${esc(m)}</option>`).join("");
   $("#client").innerHTML = (d.clients || []).map(m => `<option>${esc(m)}</option>`).join("");
+  // v0.181.341 (plan 7.2): each role's persona, from the personas this user may use
+  fillRoles(d, d.admin ? (d.user_personas || {})[d.me] : null);
   $("#given").innerHTML = waitsHtml(d.given);
   const gs = d.git_servers || [];
   if (gs.length) {
@@ -198,6 +239,7 @@ async function load() {
     $("#owner-box").hidden = false;
     $("#owner").innerHTML = `<option value="">nobody (the first admin${d.first_admin ? ", " + esc(d.first_admin) : ""})</option>` +
       (d.users || []).map(u => `<option value="${esc(u)}"${u === d.me ? " selected" : ""}>${esc(u)}</option>`).join("");
+    $("#owner").onchange = () => fillRoles(d, (d.user_personas || {})[$("#owner").value]);
   }
   $("#f").onsubmit = async ev => {
     ev.preventDefault();
@@ -208,6 +250,9 @@ async function load() {
       assets: $("#assets").checked, test_place_id: num("#test_place_id"), test_universe_id: num("#test_universe_id"),
       live_place_id: num("#live_place_id"), live_universe_id: num("#live_universe_id")};
     if (d.admin) body.owner = $("#owner").value;
+    const roles = {};
+    document.querySelectorAll("#roles select[data-role]").forEach(s => { if (s.value) roles[s.dataset.role] = s.value; });
+    if (Object.keys(roles).length) body.roles = roles;
     if ($("#where") && $("#where").value) {
       body.repo = ""; body.git_server = $("#where").value; body.git_repo = $("#git_repo").value.trim();
       if (d.admin && $("#git_owner").value.trim()) body.git_owner = $("#git_owner").value.trim();
@@ -221,9 +266,20 @@ async function load() {
         <p class="hint">Seed the repo on the owner's workstation (in the Foundry folder, in PowerShell or bash):</p><div class="cmd">${esc(r.seed_command)}</div>
         <h2 style="margin-top:14px">Next</h2><ol>${(r.next || []).map(x => `<li>${esc(x)}</li>`).join("")}</ol>
         <div class="hint">${waitsHtml(r.given)}</div>`;
-      const g = await call("/control/api/newgame"); $("#games").innerHTML = gamesHtml(g.games);
+      const g = await call("/control/api/newgame"); GAMES = g.games || []; $("#games").innerHTML = gamesHtml(g.games);
     } catch (e) { m.className = "msg bad"; m.textContent = e.message; }
   };
+}
+// v0.181.341 (plan 7.2): each role's persona, from the personas the game's owner may use
+// (for an admin's game made for a user, that user's list; a pick kept only if still offered)
+function fillRoles(d, list) {
+  const names = list || d.personas || [], rl = Object.entries(d.roles || {});
+  if (!rl.length || !(d.personas || []).length) return;
+  const was = {};
+  document.querySelectorAll("#roles select[data-role]").forEach(s => { was[s.dataset.role] = s.value; });
+  $("#roles-box").hidden = false;
+  $("#roles").innerHTML = `<div class="row" style="flex-wrap:wrap">${rl.map(([r, dflt]) => `<div><label for="role-${esc(r)}">${esc(r.replace(/_/g, " "))}</label>
+    <select id="role-${esc(r)}" data-role="${esc(r)}"><option value="">default${dflt ? ` (${esc(dflt)})` : ""}</option>${names.map(n => `<option${was[r] === n ? " selected" : ""}>${esc(n)}</option>`).join("")}</select></div>`).join("")}</div>`;
 }
 load();
 </script>

@@ -43,12 +43,13 @@ def test_the_kit_ships_a_neutral_visual_harness():
     assert "ships no harness" not in rule and "tests/lib/VisHarness.lua" in rule
 
 
-def test_the_unused_agent_config_is_gone_and_the_kit_is_1_2_0():
+def test_the_unused_agent_config_is_gone_and_the_kit_is_1_2_0_or_later():
     import tomllib
     assert not (KIT / "agent_config.template.jsonc").exists()
     manifest = tomllib.loads((KIT / "kit.toml").read_text(encoding="utf-8"))
-    assert manifest["kit"]["version"] == "1.2.0"
-    assert (KIT / "KIT_VERSION").read_text(encoding="utf-8").strip() == "1.2.0"
+    v = (KIT / "KIT_VERSION").read_text(encoding="utf-8").strip()
+    assert manifest["kit"]["version"] == v
+    assert tuple(map(int, v.split("."))) >= (1, 2, 0)
     assert "docs/ENVIRONMENT.md" in manifest["files"]["asset_pack"]
     assert (TEMPLATE / "docs" / "ENVIRONMENT.md").exists()
 

@@ -2564,9 +2564,9 @@ const SECTION_RENDER = {
     const bc = buildCont(t);
     const rows = [["State", `${taskStatePill(t)}${d.stage ? " · stage " + esc(d.stage) : ""}${vv.previous_run ? ' <span class="dim">(a new run is in progress; results below are from a previous run)</span>' : ""}`],
       ["Attempts", `${attempts} · sessions ${esc(d.sessions ?? 0)} / ${esc(lim.max_sessions_per_task ?? "?")}${bc ? '<div class="dim">BUILD continuation: no attempt used</div>' : ""}${recText}`],
-      ["Reviewed SHA", d.reviewed_sha ? `<code>${esc(short(d.reviewed_sha, 12))}</code>` : NA("no review yet")],
-      ["Head SHA", d.head_sha ? `<code>${esc(short(d.head_sha, 12))}</code>` : NA()],
-      ["Workspace HEAD", d.workspace_head ? `<code>${esc(short(d.workspace_head, 12))}</code>${d.reviewed_sha && d.workspace_head !== d.reviewed_sha ? ' <span class="pill warn">differs from reviewed</span>' : ""}` : NA()]];
+      ["Reviewed SHA", d.reviewed_sha ? shaCode(t.project_id, d.reviewed_sha) : NA("no review yet")],
+      ["Head SHA", d.head_sha ? shaCode(t.project_id, d.head_sha) : NA()],
+      ["Workspace HEAD", d.workspace_head ? `${shaCode(t.project_id, d.workspace_head)}${d.reviewed_sha && d.workspace_head !== d.reviewed_sha ? ' <span class="pill warn">differs from reviewed</span>' : ""}` : NA()]];
     const rv = (d.reviews || []).slice(-1)[0];
     const rvv = vv.review || {};
     if (rv) rows.push([rvv.previous_run ? "Review (previous run)" : "Review", `<span class="pill ${rv.verdict === "APPROVED" ? "ok" : rv.valid ? "warn" : "bad"}">${esc(rv.verdict || (rv.valid ? "?" : "invalid"))}</span> ${esc(rv.persona || "")} @ <code>${esc(short(rv.reviewed_sha))}</code>${when(rvv.ts || rv.ts)}${prevTag(rvv.previous_run)}${olderWarn(rv.reviewed_sha, "reviewed")}`]);
@@ -3194,6 +3194,13 @@ function inboxItems(src) {
          title: `Slot ${s.slot || s.name} needs ${s.owner ? s.owner + "'s" : "its owner's"} Roblox sign-in`, body: String(s.detail || ""),
          signin: s, project_id: s.project, needsYou: true});
   }
+  // v0.181.341 (plan 7.2): a game that gets 0 agents while assignments are enforced waits
+  for (const n of src.noAgents || []) {
+    if (!n || !n.project) continue;
+    add({id: "noagents:" + n.project, kind: "noagents", urgency: 2, ts: 0,
+         title: "No agents assigned", body: String(n.text || ""), project_id: n.project,
+         needsYou: (S.me || {}).role !== "user"});       // an admin gives agents; a user cannot
+  }
   // v0.181.327: Studio hand edits the push left alone, waiting for the owner's answer
   for (const [pid, blk] of Object.entries(src.studioEdits || {})) {
     if (blk && blk.error) add({id: "edits-err:" + pid, kind: "edits", urgency: 1, ts: 0,
@@ -3313,6 +3320,7 @@ function inboxSources() {
   return {now: nowS(), pending: [...S.pending.values()], tasks: [...S.tasks.values()], decisions: [...out.values()],
           signins: (S.inboxData && S.inboxData.signins) || [],
           studioEdits: (S.inboxData && S.inboxData.studio_edits) || {},
+          noAgents: (S.inboxData && S.inboxData.no_agents) || [],
           alerts: [...S.alerts.values()], actions: [...S.actions.values()], me: (S.me || {}).actor || "",
           hidden: S.ibHidden, paused: S.projectStatus};
 }
@@ -3392,7 +3400,8 @@ $("#inbox-dismiss-info").onclick = async () => {
 };
 /*ibrender-start*/
 const IB_KIND_TEXT = {question: "Question", permission: "Permission", approval: "Checkpoint", decision: "Decision",
-  stopped: "Stopped", alert: "Alert", refused: "Not done", paused: "Paused", signin: "Sign-in", edits: "Studio edits"};
+  stopped: "Stopped", alert: "Alert", refused: "Not done", paused: "Paused", signin: "Sign-in", edits: "Studio edits",
+  noagents: "Waiting"};
 function ibWhere(it) {
   if (!it.project_id) return "";
   return `<span class="ib-where">${esc(it.project_id)}${it.task_id ? " / <b>" + esc(it.task_id) + "</b>" : ""}</span>`;
@@ -3461,8 +3470,8 @@ function ibItemHtml(it, now) {
   }
   if (it.kind === "edits") {
     const e = it.edits || {};
-    if (e.kind === "import") notes.push(`On branch <code>${esc(e.branch || "?")}</code>. The import read the place's scripts into files under src/studio/; nothing in Studio changed. No sprint starts until it lands. <code>studio_gate import --compare</code> checks it against Studio again.`);
-    else if (e.state !== "error") notes.push(`On branch <code>${esc(e.branch || "?")}</code>. The push left these scripts alone in Studio; sprints that change them wait for your answer.`);
+    if (e.kind === "import") notes.push(`On branch ${branchCode(it.project_id, e.branch)}. The import read the place's scripts into files under src/studio/; nothing in Studio changed. No sprint starts until it lands. <code>studio_gate import --compare</code> checks it against Studio again.`);
+    else if (e.state !== "error") notes.push(`On branch ${branchCode(it.project_id, e.branch)}. The push left these scripts alone in Studio; sprints that change them wait for your answer.`);
     if (e.state === "queued") notes.push("Your answer is queued as a repo change: it lands at the next safe point.");
     if (e.based === false) notes.push("Foundry cannot tell which commit these scripts were pushed from, so only discard is offered: compare the branch by hand and commit what you keep.");
     if (e.detail) notes.push(esc(e.detail));
@@ -5265,6 +5274,38 @@ function multiGame() { return knownProjects().length > 1; }
 function gameChip(pid) {
   return pid && multiGame() ? `<span class="pill game-chip" title="Game ${esc(pid)}">${esc(pid)}</span>` : "";
 }
+/*repo-links-start*/
+// v0.181.341 (gap audit item 32): commits and branches link to the game's repo page
+// (workspace.web_url; the session lists each game's)
+function repoWeb(pid) { return ((S.me || {}).web || {})[pid] || null; }
+function shaCode(pid, sha, n) {
+  const w = repoWeb(pid), t = `<code>${esc(short(sha, n || 12))}</code>`;
+  return w && /^[0-9a-f]{7,64}$/i.test(String(sha)) ? `<a href="${esc(w.url + "/commit/" + sha)}" target="_blank" rel="noopener noreferrer" title="${esc(sha)} on the repo page">${t}</a>` : t;
+}
+function branchCode(pid, b) {
+  const w = repoWeb(pid), t = `<code>${esc(b || "?")}</code>`;
+  if (!w || !b) return t;
+  // the page's own host decides (a hand-set web_url may point at a GitHub mirror)
+  const gh = /^https?:\/\/(www\.)?github\.com\//i.test(w.url);
+  const path = !gh && w.provider === "forgejo" ? "/src/branch/" : "/tree/";
+  return `<a href="${esc(w.url + path + String(b).split("/").map(encodeURIComponent).join("/"))}" target="_blank" rel="noopener noreferrer">${t}</a>`;
+}
+/*repo-links-end*/
+// v0.181.341 (gap audit item 32): the admin sees each game's owner and can show one owner's
+function ownerOf(pid) {
+  const o = (S.me || {}).owners; if (!o) return "";
+  return (o.projects || {})[pid] || o.first_admin || "";
+}
+function ownerChip(pid) {
+  const o = ownerOf(pid);
+  return o ? `<span class="pill" title="Owner of ${esc(pid)}">${esc(o)}</span>` : "";
+}
+function ownerFilterHtml(games) {
+  const owners = [...new Set(games.map(ownerOf).filter(Boolean))].sort();
+  if (S.agOwner && !owners.includes(S.agOwner)) S.agOwner = "";   // that owner has no game now
+  if (owners.length < 2) { S.agOwner = ""; return ""; }
+  return `<label class="dim">Owner <select id="ag-owner">${["", ...owners].map(o => `<option value="${esc(o)}" ${o === (S.agOwner || "") ? "selected" : ""}>${esc(o || "everyone")}</option>`).join("")}</select></label>`;
+}
 function gameCounts(pid) {
   const c = {running: 0, waiting: 0, needs: 0, stuck: 0, paused: 0};
   for (const t of S.tasks.values()) {
@@ -5304,12 +5345,14 @@ function renderAllGames() {
   const body = $("#ag-body"); if (!body) return;
   const order = t => RUNNING_STATES.includes(t.state) ? 0 : t.state === "AWAITING_HUMAN" ? 1
     : ["BLOCKED", "FAILED"].includes(t.state) ? 2 : ["READY", "QUEUED", "CHANGES_REQUIRED", "PAUSED"].includes(t.state) ? 3 : 9;
-  const games = knownProjects();
+  const all = knownProjects();
+  const filter = ownerFilterHtml(all);
+  const games = all.filter(pid => !S.agOwner || ownerOf(pid) === S.agOwner);
   const sum = games.map(gameSentence).join("; ");
-  const html = `<div class="ag-grid">${games.map(pid => {
+  const html = filter + `<div class="ag-grid">${games.map(pid => {
     const rows = [...S.tasks.values()].filter(t => t.project_id === pid && order(t) < 9)
       .sort((a, b) => order(a) - order(b) || (b.received_ts || 0) - (a.received_ts || 0)).slice(0, 30);
-    return `<section class="ag-game" aria-label="Game ${esc(pid)}"><h2>${gameChip(pid)}<span class="dim">${esc(gameSentence(pid).slice(pid.length + 2))}</span></h2>
+    return `<section class="ag-game" aria-label="Game ${esc(pid)}"><h2>${gameChip(pid)}${ownerChip(pid)}<span class="dim">${esc(gameSentence(pid).slice(pid.length + 2))}</span></h2>
       ${rows.length ? `<ol>${rows.map(t => `<li>${gameChip(pid)}<button type="button" class="ghost qc-id" data-agopen="${esc(pid)}" data-agtask="${esc(t.task_id)}" title="Open ${esc(t.task_id)} of ${esc(pid)}">${esc(t.task_id)}</button> ${taskStatePill(t)}</li>`).join("")}</ol>`
         : `<p class="dim">No sprint is running or waiting.</p>`}</section>`;
   }).join("")}</div>`;
@@ -5348,6 +5391,10 @@ document.addEventListener("click", ev => {
   openGameTask(b.dataset.agopen, b.dataset.agtask);
 });
 /*games-end*/
+// v0.181.341: the All games owner filter (outside the games block: its test counts clicks)
+document.addEventListener("change", ev => {
+  if (ev.target && ev.target.id === "ag-owner") { S.agOwner = ev.target.value; renderAllGames(); }
+});
 
 /* ======================================================================== task selection */
 function renderTaskSelect() {

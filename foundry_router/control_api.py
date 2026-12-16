@@ -220,9 +220,43 @@ async def login(request: Request):
 @_guard
 async def session_info(request: Request):
     s = _op(request)
-    return {"actor": s["actor"], "csrf": s["csrf"], "expires_ts": s["expires_ts"],
-            "projects": s["projects"], "contract": CONTRACT,
-            "role": s.get("role") or "admin"}
+    out = {"actor": s["actor"], "csrf": s["csrf"], "expires_ts": s["expires_ts"],
+           "projects": s["projects"], "contract": CONTRACT,
+           "role": s.get("role") or "admin"}
+    if not _own_only(s) and not s["projects"]:
+        # v0.181.341 (gap audit item 32): each game's owner, for the admin's owner chip and
+        # filter (a user sees only their own games, so they get none)
+        try:
+            from .owners import owners_snapshot
+            ex, first = owners_snapshot(request.app.state.services)
+            out["owners"] = {"projects": dict(ex), "first_admin": first}
+        except Exception:                                        # noqa: BLE001
+            pass
+    try:                              # v0.181.341: commit and branch links (workspace.web_url)
+        out["web"] = await asyncio.to_thread(repo_links, request.app.state.services,
+                                             s["projects"])
+    except Exception:                                            # noqa: BLE001
+        out["web"] = {}
+    return out
+
+
+def repo_links(svc, projects: list) -> dict:
+    """{project: {"url", "provider"}} of the session's projects (empty = every project) whose
+    deployed settings name an http(s) workspace.web_url (v0.181.341, gap audit item 32)."""
+    from foundry_automation.document import flatten
+    st = svc.automation
+    out = {}
+    for r in st.projects():
+        p = str(r.get("project") or "")
+        if not p or (projects and p not in projects):
+            continue
+        row = st._latest(p)
+        flat = flatten(((row or {}).get("doc") or {}).get("settings") or {})
+        url = str(flat.get("workspace.web_url") or "").strip().rstrip("/")
+        if url.lower().startswith(("https://", "http://")) and not any(
+                c in url for c in ' "<>`'):
+            out[p] = {"url": url, "provider": str(flat.get("workspace.git_provider") or "github")}
+    return out
 
 
 @router.post("/control/api/logout")
@@ -452,6 +486,13 @@ async def inbox(request: Request):
             or {}
     except Exception:                                            # noqa: BLE001
         out["studio_edits"] = {}
+    try:                              # v0.181.341 (plan 7.2): games that get 0 agents
+        from .agent_leases import no_agents
+        from starlette.concurrency import run_in_threadpool
+        out["no_agents"] = await run_in_threadpool(no_agents, request.app.state.services,
+                                                   s["projects"])
+    except Exception:                                            # noqa: BLE001
+        out["no_agents"] = []
     return out
 
 

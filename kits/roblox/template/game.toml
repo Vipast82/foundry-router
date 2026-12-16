@@ -23,7 +23,7 @@ live_universe = {{LIVE_UNIVERSE_ID}}
 live_place = {{LIVE_PLACE_ID}}
 
 [secrets]
-open_cloud_key = "roblox_open_cloud_key"   # a secret-store NAME, never a value
+open_cloud_key = "ROBLOX_OPEN_CLOUD_KEY"   # a secret-store NAME (in the game's group), never a value
 
 [gate]
 devices = [["{{ENV_PREFIX}}_1920x1080", 1920, 1080], ["{{ENV_PREFIX}}_1366x768", 1366, 768], ["{{ENV_PREFIX}}_1024x768", 1024, 768], ["{{ENV_PREFIX}}_844x390", 844, 390], ["{{ENV_PREFIX}}_390x844", 390, 844]]
