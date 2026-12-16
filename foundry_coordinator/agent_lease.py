@@ -33,6 +33,12 @@ class AgentWait(RuntimeError):
     """The router has no free agent for this session (the message says why)."""
 
 
+class AgentRefused(AgentWait):
+    """v0.181.336: the router refused the agent and said waiting will not help (wait: false:
+    the persona is missing or disabled, no assigned backend can serve it). The sprint still
+    waits (it starts by itself once that is fixed), and the owner is told once."""
+
+
 def _router_gone(pid: str) -> bool:
     return float(_NO_ROUTER.get(pid) or 0) > time.time()
 
@@ -68,6 +74,8 @@ def ask(engine, P, tid: str, run_id: str, role: str, persona: str) -> str:
         engine.store.merge_data(P.id, tid, **{KEY: None})
     if not ans.get("granted"):
         why = str(ans.get("reason") or "the router has no free agent")[:400]
+        if ans.get("wait") is False:
+            raise AgentRefused(f"waiting for an agent the router refused: {why}")
         raise AgentWait(f"waiting for an agent: {why}")
     lid = str(ans.get("lease_id") or "")
     if lid:

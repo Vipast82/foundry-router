@@ -1,3 +1,55 @@
+## v0.181.336 - Gap fixes 2: stops the coordinator handles itself
+
+The second release of the factory gap audit (Victor, 2026-12-15: "look for and fix gaps"). Stops that went to a paid Lead case or to Victor although the coordinator can handle them, and checks that skipped without a word. AU's settings, personas and routes do not change; every change below only acts when its stop happens.
+
+**The Studio gate's own stops.** The auto-heal step (lead manager on) now knows these stops by their text:
+- A script this sprint changes was edited by hand in Studio (the push left it alone). The sprint waits for the owner's answer on that hand-edit item in the Inbox. It is never counted as a retry and never opens a Lead case. It runs again once the item the stop names is answered (accepted, merged or discarded). The record is read from disk every minute, with no Studio call. A record that cannot be read lets the stop go on as before.
+- Instances the tests need are missing from the place. This is the owner's work in Studio, so there is no rerun and no Lead case. The task is BLOCKED, and its blocker says what comes next. On the workstation's own Studio the coordinator runs the new `studio_gate place-check` command every 15 minutes. That command is the place check alone: no push, no test, under the runner lock and studio.lock. While it runs, the coordinator holds the project's Studio lease, so no gate starts beside it. It is not started while another sprint or a gate has Studio (asked again in 2 minutes). A check still running after 5 minutes is killed. So is a check whose sprint the owner retried, unblocked or cancelled meanwhile, and its lease is given back. After a coordinator restart, a check from before is waited for and read, never killed by its process number alone. The sprint starts again by itself once the place has the instances. On a slot's Studio the owner retries the sprint.
+- Instances Foundry did not make have the wrong class for HEAD. Deleting them could lose scripts that live only in Studio, so this goes to the owner the same way (push --adopt-clean, or a fix in Studio). Nothing is deleted on its own.
+- The push failed, or a file still differs after it: retried like a stale sync. The next run pushes first; nothing restarts Rojo or reopens Studio.
+- The hand-edit record could not be read or written (a file held on Windows): retried.
+- A slot moved to another project under the run, or the hand-edit record could not be copied to the slot: retried, with nothing repaired on the slot (a moved slot's Rojo and Studio are the other project's now). A moved slot then waits at the sprint's start for a Studio.
+
+The session of an owner stop is not counted against the sprint. The Control Center no longer raises "needs you" for a retry the coordinator scheduled itself, or for an outage it waits for. Its line says "Retrying by itself" or "Waiting: it restarts by itself". It still raises "needs you" for the owner's stops. Missing instances under the place check show "Needs you in Studio: it runs again by itself once fixed". Hand edits show "Needs your answer on Studio hand edits (Inbox)". The other owner stops keep the usual line, and their blocker says to Retry. The outage alert after infra_wait_notice_minutes is unchanged.
+
+**The sprint's own files go back to its session.** A broken tests/place_instances.json (not JSON, no "instances" list, an entry that is not a path, over 500 entries), or model files under test with mcp_push, now go back to the same session with the gate's text, as an unmapped file already did. This applies to both the scripted calls run and the fast lane. There is no Lead case. In the fast lane, the project-map errors the scripted calls run already sent to the session (an unmapped file, one Rojo cannot read; AU's too) now go back to the session as well; before, they went to the ordinary gate-error repair. In the fast lane, the same head coming back unchanged takes the ordinary repair path. The scripted calls run sends one prompt per run, as before.
+
+**Slots.**
+- A slot whose reseed has failed 3 times in a row raises one watch alert. A ready slot, or a new assignment, starts a new count.
+- A slot release refused only for something that clears by itself (a sprint's lock on the slot, a running scripted gate, a reseed) is no longer refused at once. It is queued, reported as "queued" with the reason, and tried again on every control poll. It is released and reported "applied" as soon as that clears. After 6 hours it is refused. A release refused for unfinished track work, or for the project's main_slot, is refused at once as before: the track's sprints, or the setting, are the owner's to move. A decision whose report does not reach the router is kept and reported again on each poll, so the router's move does not wait for good. One the router never takes is dropped after a day, with a log line. A project no longer loaded gets its queued release reported failed. On Access → Machines, a queued move can now be cancelled or forced. A release that lands after the cancel gives the slot back to its project (the router's existing path).
+- A hand-edit item a slot handed back that was refused (a branch that cannot be fetched or checked, a slot Foundry older than v0.181.329, too many open items) is kept in the record's refused list (the last 50). The coordinator raises one watch alert for each. An old slot is told to run `foundry-slot update` while idle.
+
+**Leases and refusals.**
+- A lease the router refuses with wait: false (the persona is missing or disabled, no assigned backend can serve it) still keeps the sprint waiting, so it starts by itself once that is fixed. The owner now gets one alert for each reason.
+- A call refused because the persona is disabled now stops the sprint BLOCKED with one alert ("Enable it on Personas, then Retry"). No paid Lead case opens. Other config refusals stop as before.
+- agent_backend_closed refusals pause the sprint and come back as before. After 3 of them in 2 hours, one alert goes up (at most every 6 hours per project).
+- The refusal's own code is now read from the router's error.
+
+**A kit branch that cannot land.** A Repo change of a kit/upgrade-* branch that fails to land is made again from the checkout's HEAD by kit upgrade and queued in its place, once per failed change. There is no alert when it is the batch's only change. A branch made this way that fails too gets the usual alert. Nothing is pushed.
+
+**The Studio import nobody ran.** A game whose sprints wait for its Studio import ([roblox] studio_import) now gets one Inbox notice that says how to run it. It said so only on each sprint's line before. Once the import lands, a later need tells again. The import is always run by the owner; the coordinator never runs it.
+
+**Router: silent skips and self-repair.**
+- The hourly mirror check skipped mirrors when the secret store was locked, without a word. It now raises the store's own alert (secrets_locked, cleared when the store is unlocked). So does a git server enrolment refused by a locked store.
+- A New game whose LAN repo undo did not finish now raises an alert naming what to remove by hand. Only the event log said it before.
+- A mirror with no open alert and a sync problem (Forgejo's last sync failed, behind, never synced) is first asked to sync through Forgejo's API (mirror-sync, push_mirrors-sync). The next hourly check alerts only if that did not help. A refused sync alerts at once. So do a repo or mirror that is gone, and a server that did not answer the read (one failed read included). A mirror already alerted gets its alert changed at once.
+- A failed git server backup is tried once more before it alerts. The router's answer to the server's 5-minute report asks for a backup now, and the installer's helper starts the backup service. The failure shows as a note while the retry runs, up to 3 hours. A second failure, or a retry that never reports, raises the alert. A good backup ends the run. Reports now carry the backup's last try time (tried_ts; the installer dropped it before). Only a server whose reports carry it is asked. An older installer gets the alert at once, as before, until it is updated (git-server.sh update). The retry is kept in the router's memory: after a router restart, a failure still open is asked for once more.
+
+Not in this release:
+- The wrong-class conflict is never adopted on its own; the owner decides.
+- A slot's Studio is not checked by the coordinator between owner retries.
+- An old slot Foundry is not updated by the coordinator; the alert says how.
+- The Studio import is not run by the coordinator, so it has no credential refusals of its own.
+- Slot and Studio limits from v0.181.312-330, and D44's coordinator-side check of each slot command, are next (v0.181.337).
+
+Independent review (one pass and a check of the fixes):
+- First pass: a failed push restarting AU's Rojo or reopening the owner's Studio, the installer dropping tried_ts (a second failure only a note), a release decision lost with its report (the router's move stuck), a project not loaded dropped in silence, queued moves that could not be cancelled, unfinished track work queued behind its own sprints, the place check never killed and running outside the Studio lease, slot repairs on a moved slot, the sync-first hiding a gone mirror and a changed alert, and notes that overclaimed.
+- The check: a finished check's process number kept on the task (a reused one could be killed), leases kept when the owner retried during a check, a report the router refuses for good retried forever, and the hand-edit label on a retry.
+
+All fixed.
+
+Gate: tests/ without coordinator 5515 passed, 1 skipped; tests/coordinator 1281 + 1651 passed (the halves one after the other; gate venv C:/t/gvenv, mcp 1.30.0).
+
 ## v0.181.335 - Gap fixes 1: two flaky tests and small bugs
 
 The first release of the factory gap audit (Victor, 2026-12-15: "look for and fix gaps"). The audit list is with Victor; this release holds the fixes that need no decision. AU's settings do not change; what AU sees changes only where noted (text, and a slot moved to AU).

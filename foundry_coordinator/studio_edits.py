@@ -406,6 +406,26 @@ def imported(repo: str, d: dict) -> tuple:
     return out, import_added_at(repo), paths
 
 
+IMPORT_NOT_RUN = "waiting for the Studio import: with the place open"
+
+
+def import_notice(c, P) -> None:
+    """v0.181.336 (gap audit): a game whose sprints wait for a Studio import nobody has run
+    said so only on each sprint's line; one Inbox notice per project now (again only after
+    the import landed and is needed once more)."""
+    mkey = f"studio_import_needed:{P.id}"
+    if c.store.meta(mkey):
+        return
+    c.store.set_meta(mkey, "1")
+    c.store.event(P.id, "", "operator_notice", detail={
+        "kind": "studio_import_needed", "alert_class": "watch",
+        "title": f"{P.id}: run the Studio import",
+        "text": (f"{P.id}'s sprints wait for its Studio import ([roblox] studio_import). With "
+                 "the place open in Studio on your workstation, run `studio_gate --repo <the "
+                 "checkout> --sync mcp_push import` in the checkout this coordinator uses, then "
+                 "approve the import in the Inbox. Sprints start once it lands.")[:900]})
+
+
 def _import_wait(P) -> str:
     """The readiness wait of a project that needs its Studio import ('' = landed)."""
     repo = _repo(P)
@@ -474,7 +494,11 @@ def hold(c, P, t: dict, spec) -> str:
         if why:
             if str((t.get("data") or {}).get(KEY) or "") != why:
                 c.store.merge_data(P.id, tid, **{KEY: why})
+            if why.startswith(IMPORT_NOT_RUN):
+                import_notice(c, P)
             return why
+        if c.store.meta(f"studio_import_needed:{P.id}"):
+            c.store.set_meta(f"studio_import_needed:{P.id}", "")    # landed: a later need tells again
     scope = list(getattr(spec, "scope", None) or [])
     hit = [it for it in items if it.get("kind") != "import"
            and any(_matches(s["path"], scope) for s in it.get("scripts") or [])]
@@ -691,16 +715,67 @@ def hand_back(repo: str, sid: str, sent: dict, got: dict, head: str, fetch,
     kept: set = set()
     try:
         _take(repo, sid, head, new, room, fetch, mapped, out)
-        if not (out["added"] or used or sup):
-            return out
-        _record(repo, sid, out, used, sup, kept)
+        if out["added"] or used or sup:
+            _record(repo, sid, out, used, sup, kept)
     finally:
         for it in out["added"]:                 # a branch no item holds is never left behind
             if it["id"] not in kept:
                 _git(repo, "update-ref", "-d", f"refs/heads/{it['branch']}", it["_sha"])
+        if out["refused"]:
+            _note_refused(repo, sid, out["refused"])
     out["added"] = [{k: v for k, v in it.items() if k != "_sha"} for it in out["added"]
                     if it["id"] in kept]
     return out
+
+
+MAX_REFUSED = 50
+
+
+def _note_refused(repo: str, sid: str, refused: list) -> None:
+    """v0.181.336 (gap audit): items a slot handed back that were refused (a bad or forged
+    branch, a slot Foundry too old, too many open) are kept in the record's `refused` list;
+    the coordinator raises one watch alert for each (refused_notice). Best effort: the gate
+    line already says it."""
+    now = time.time()
+
+    def fn(rec):
+        have = [x for x in rec.get("refused") or [] if isinstance(x, dict)]
+        known = {(x.get("studio"), x.get("id")) for x in have}
+        for i, why in refused:
+            if (sid, str(i)) not in known:
+                have.append({"studio": sid, "id": str(i)[:40], "why": str(why)[:300], "ts": now})
+        rec["refused"] = have[-MAX_REFUSED:]
+    try:
+        update(repo, fn)
+    except Exception:                                            # noqa: BLE001
+        pass
+
+
+def refused_notice(c, P) -> None:
+    """One watch alert per refused hand-back (the record's `refused` list). A slot whose
+    Foundry is too old to make items this one takes is told to update."""
+    repo = _repo(P)
+    if not applies(P) or not repo or not os.path.isdir(repo):
+        return
+    p = _path_for(repo)
+    if not os.path.exists(p):
+        return
+    for x in [r for r in _read(p).get("refused") or [] if isinstance(r, dict)]:
+        mkey = f"studio_edits_refused:{P.id}:{x.get('studio')}:{x.get('id')}"
+        if c.store.meta(mkey):
+            continue
+        c.store.set_meta(mkey, "1")
+        old = "older than v0.181.329" in str(x.get("why") or "")
+        c.store.event(P.id, "", "operator_notice", detail={
+            "kind": "studio_edits_refused", "alert_class": "watch",
+            "title": f"{P.id}: a Studio hand edit from {x.get('studio')} was refused",
+            "text": (f"Slot {x.get('studio')} handed back hand-edit item {x.get('id')}, and it "
+                     f"was refused: {x.get('why')}. "
+                     + ("Update the slot when it is idle: on the slot, `foundry-slot update` (Fleet "
+                   "lists the slot's image)."
+                        if old else "Nothing was taken from it; the edit stays in the slot's "
+                        "Studio. If you did not expect hand edits there, check who can reach "
+                        "the slot."))[:900]})
 
 
 def _rows(rec, key: str) -> list:

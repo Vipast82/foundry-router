@@ -717,7 +717,8 @@ def assign(svc, name: str, to_project: str, actor: str, force: bool = False,
         if mv.get("action_id"):
             st = str((svc.control.action_view(mv["action_id"], with_log=False) or {})
                      .get("status") or "")
-        if not force or st not in ("", "accepted", "claimed"):
+        # v0.181.336: "queued" = A's coordinator waits for what holds the slot (as claimed)
+        if not force or st not in ("", "accepted", "claimed", "queued"):
             raise SlotPoolError(f"{name} is already being moved: wait for it, or cancel it",
                                 "busy", 409)
         if mv.get("action_id") and st == "accepted":   # takes over an order nobody took
@@ -756,7 +757,10 @@ def assign(svc, name: str, to_project: str, actor: str, force: bool = False,
 
 def cancel(svc, name: str, actor: str) -> dict:
     """Give up an open move while its release order is not yet taken. Once A's coordinator
-    has the order, the move waits for its answer (A may already be unbinding tracks)."""
+    has the order, the move waits for its answer (A may already be unbinding tracks).
+    v0.181.336: an order A's coordinator queued (it waits for a lock, a gate or a reseed to
+    clear) may be given up too: if A releases the slot later, the slot is given back to A
+    (_finish, as for a replaced move)."""
     db = svc.machines.db
     mv = settle(svc, open_move(db, name))
     if not mv or mv["state"] != "releasing":
@@ -764,6 +768,10 @@ def cancel(svc, name: str, actor: str) -> dict:
     if mv["action_id"]:
         st = str((svc.control.action_view(mv["action_id"], with_log=False) or {})
                  .get("status") or "")
+        if st == "queued":
+            _set(db, mv["id"], "cancelled", f"cancelled by {actor} (queued at "
+                 f"{mv['from_project']}: a release that lands later gives the slot back)")
+            return _move_view(db, mv["id"])
         if st != "accepted":
             raise SlotPoolError(f"{mv['from_project']}'s coordinator has the order already: "
                                 f"wait for its answer", "taken", 409)

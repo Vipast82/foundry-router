@@ -119,7 +119,8 @@ def test_the_control_handler_reports_applied_and_rejected():
     SP.forget(c.store, "animaluprising", "slot-2")
     bridge._slot_action({"kind": "slot_release", "project_id": "animaluprising",
                          "payload": {"slot": "slot-2"}}, "victor")
-    assert reports[-1][0] == "rejected" and "holds slot:slot-2" in reports[-1][1]
+    # v0.181.336: a lock clears by itself: the release is queued, tried again on each poll
+    assert reports[-1][0] == "queued" and "holds slot:slot-2" in reports[-1][1]
     bridge._slot_action({"kind": "slot_assigned", "project_id": "animaluprising",
                          "payload": {"slot": "slot-2", "from": "x"}}, "victor")
     assert reports[-1][0] == "applied"

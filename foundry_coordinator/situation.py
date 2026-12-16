@@ -104,6 +104,20 @@ def situation(t: dict, raw: Optional[dict] = None, decisions: Optional[list] = N
             return _sit("LEAD_RECOVERY", "The Lead is repairing it", LEAD, blk)
         if blk.startswith("waiting for operator decision"):
             return _sit("DECISION_PENDING", "Decision pending", COORD, blk)
+        ah = d.get("auto_heal") if isinstance(d.get("auto_heal"), dict) else {}
+        if ah.get("owner") and blk == _s(ah.get("blocker"), 300):
+            return _sit("NEEDS_YOU", "Needs you in Studio: it runs again by itself once fixed",
+                        HUMAN, blk)
+        if ah.get("signature") == "hand_edits" and ah.get("wait_since") and \
+                blk == _s(ah.get("blocker"), 300):
+            return _sit("NEEDS_YOU", "Needs your answer on Studio hand edits (Inbox): it runs "
+                        "again by itself", HUMAN, blk)
+        if ah and not ah.get("owner") and blk == _s(ah.get("blocker"), 300):
+            # v0.181.336 (gap audit): a retry the coordinator scheduled itself, or an outage
+            # or owner's answer it waits for (its own notice says so): not a "needs you" stop
+            if ah.get("wait_since"):
+                return _sit("WAITING", "Waiting: it restarts by itself", COORD, nxt or blk)
+            return _sit("RETRYING", "Retrying by itself (auto-heal)", COORD, nxt or blk)
         return _sit("BLOCKED", "Stopped: clear the blocker, then unblock", HUMAN, blk)
 
     if state == "PAUSED":

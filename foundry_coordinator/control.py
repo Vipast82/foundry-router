@@ -162,6 +162,10 @@ class ControlChannel:
                 self._report(a, "failed", f"coordinator error: {type(e).__name__}: {e}"[:500])
         self.report_messages()
         self._publish_memory()
+        try:
+            SP.retry_queued(self.c, self._report)        # v0.181.336: queued slot releases
+        except Exception as e:                           # noqa: BLE001
+            self.log(f"control: queued slot releases: {type(e).__name__}: {e}")
 
     def _memory_on(self) -> bool:
         mem = getattr(self.c, "memory", None)
@@ -355,7 +359,8 @@ class ControlChannel:
         self.log(f"control: the router answers again after {back['down_s']} s; checking every "
                  f"live session")
 
-    def _report(self, a: dict, status: str, detail: str, result: Optional[dict] = None) -> None:
+    def _report(self, a: dict, status: str, detail: str, result: Optional[dict] = None) -> bool:
+        """Record and send the outcome; False when Foundry could not be told (v0.181.336)."""
         key = f"control:{a['action_id']}"
         if status in ("applied", "rejected", "failed"):
             self.store.op_update(key, "done", {"status": status, "detail": detail,
@@ -369,6 +374,8 @@ class ControlChannel:
             # Foundry offers the claimed action again after a minute; the op key
             # makes the second pass report the stored outcome, not redo it.
             self.log(f"control: could not report {a['action_id']} {status}: {e}")
+            return False
+        return True
 
     # ------------------------------------------------------------------ actions
 
@@ -663,6 +670,7 @@ class ControlChannel:
             try:
                 SE.settle(self.c, P)            # a landed (or failed) answer closes (or reopens)
                 SE.notice(self.c, P, SE.items_for(P))
+                SE.refused_notice(self.c, P)    # v0.181.336: refused hand-backs
                 out.update(SE.status({pid: P}))
             except Exception as e:                                # noqa: BLE001
                 out[pid] = {"items": [], "error": f"the record cannot be read ({e})"[:200]}
@@ -702,6 +710,14 @@ class ControlChannel:
             r = SP.release(self.c, P, str(p.get("slot") or ""), actor,
                            to_project=str(p.get("to") or ""))
         except SP.SlotPoolError as e:
+            if a["kind"] == "slot_release" and SP.queueable(str(e)):
+                # v0.181.336 (gap audit): a lock, a running gate or a reseed holds the slot:
+                # the release waits for it (poll tries again); unfinished track work and
+                # main_slot (the owner's to change) go back at once
+                SP.queue_release(self.c.store, P.id, str(p.get("slot") or ""), a, actor, str(e))
+                return self._report(a, "queued", (
+                    f"waiting: {e}. Released as soon as that clears (refused after "
+                    f"{int(SP.RELEASE_QUEUE_MAX_S // 3600)} h)")[:500])
             return self._report(a, "rejected", str(e)[:500])
         except Exception as e:                                   # noqa: BLE001
             return self._report(a, "failed", f"{type(e).__name__}: {e}"[:500])

@@ -78,6 +78,13 @@ MAX_GATE_FILES = 200
 PREFLIGHT_EVERY_S = 30.0
 PREFLIGHT_MAX_WAIT_S = 600.0
 PROJECT_MARKERS = ("PROJECT: not mapped in default.project.json", "PROJECT: Rojo cannot serve")
+# v0.181.336 (gap audit): the sprint's own files keep the gate from running: the session fixes
+# them (no Lead case). A broken tests/place_instances.json, or model files under test in
+# mcp_push. Instances missing from the place are the owner's (autoheal OWNER_SIGS), never these.
+OWN_FILE_MARKERS = PROJECT_MARKERS + (
+    "place_instances.json is not JSON", "place_instances.json needs an \"instances\" list",
+    "is not an instance path", "instances; at most",
+    "cannot write model files, and these are under test")
 
 
 def _task_scope(P, task_id: str) -> list:
@@ -1518,7 +1525,7 @@ class StudioCalls:
                 self.c.store.release(P.id, tid, self._run_locks(P))
                 return outcome
             cur = self.store.task(P.id, tid) or t
-            if any(m in str(outcome["error"]) for m in PROJECT_MARKERS) and \
+            if any(m in str(outcome["error"]) for m in OWN_FILE_MARKERS) and \
                     cur.get("session_id"):
                 # the sprint's own file is unmapped (UI-SKIN2 2026-10-28) or one Rojo cannot
                 # read (AS-H07 2026-11-02): the session fixes it

@@ -212,6 +212,47 @@ def parse_condition(after_task: str = "", state: str = "") -> dict:
 
 # --------------------------------------------------------------------------- editing
 
+KIT_BRANCH_PREFIX = "kit/upgrade-"
+
+
+def _kit_requeue(c, P, e: dict, note: str) -> str:
+    """v0.181.336 (gap audit): a kit upgrade branch (kit/upgrade-*) that failed to land is
+    made again by `kit upgrade` from the checkout's HEAD now and queued in its place. Once
+    per failed entry, and never for a branch made by a requeue that failed too (the owner
+    gets the alert then). Returns the new entry's id, '' when not requeued. Never raises."""
+    src = str(e.get("source") or "")
+    if e.get("kind") != "branch" or not src.startswith(KIT_BRANCH_PREFIX):
+        return ""
+    mkey = f"kit_requeue:{P.id}:{e['id']}"
+    try:
+        if c.store.meta(mkey) or c.store.meta(f"kit_requeued_branch:{P.id}:{src}"):
+            return ""
+        c.store.set_meta(mkey, "1")
+        import types
+        from . import kit_upgrade
+        lines: list = []
+        got: dict = {}
+
+        def queue(branch, msg, body):
+            x = add(c, P.id, "branch", msg, source=branch, body=body + f" (made again after "
+                    f"{e['id']} could not land: {note[:200]})", actor="coordinator")
+            got["id"] = x["id"]
+            c.store.set_meta(f"kit_requeued_branch:{P.id}:{branch}", e["id"])
+            return x["id"]
+        a = types.SimpleNamespace(repo=P.profile.workspace, kitcmd="upgrade", kit_dir="")
+        kit_upgrade.run(a, out=lines.append, queue=queue)
+        c.store.event(P.id, "", "kit_requeue", detail={
+            "failed": e["id"], "branch": src, "new": got.get("id") or "",
+            "lines": [str(x)[:300] for x in lines[-12:]]})
+        return str(got.get("id") or "")
+    except Exception as ex:                                      # noqa: BLE001
+        try:
+            c.log(f"{P.id}: kit requeue after {e.get('id')}: {type(ex).__name__}: {ex}")
+        except Exception:                                        # noqa: BLE001
+            pass
+        return ""
+
+
 def add(c, project_id: str, kind: str, message: str, *, source: str = "", body: str = "",
         condition: Optional[dict] = None, after_actions=None, hold_tasks=None,
         hold_minutes: int = 0, paths=None, command: str = "", patch_text: str = "",
@@ -874,6 +915,16 @@ def land(c, P, batch: list[dict], cfg: Optional[dict] = None) -> dict:
                               "error": note[-3000:], "rolled_back": rb, "start": start,
                               "alert_class": "prep_failed",
                               "entries": [x["id"] for x in batch]}
+                    again = _kit_requeue(c, P, e, note)
+                    if again:
+                        detail["kit_requeued"] = again
+                    if again and len(batch) == 1:
+                        # v0.181.336: a kit upgrade branch that could not land is made again
+                        # from the new HEAD and queued; no alert unless that fails too
+                        detail.pop("alert_class", None)
+                        store.event(pid, "", "prep_kit_requeued", state="failed", detail=detail)
+                        return {"batch": bid, "result": "failed", "detail": note[-500:],
+                                "failed": e["id"], "kit_requeued": again}
                     store.event(pid, "", "prep_failed", state="failed", detail=detail)
                     c.log(f"{pid}: prep batch {bid} failed at {e['id']}: {note[:200]}")
                     return {"batch": bid, "result": "failed", "detail": note[-500:],

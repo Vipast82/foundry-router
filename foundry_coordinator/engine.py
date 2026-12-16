@@ -602,6 +602,9 @@ class Coordinator:
     def _step(self, P: Project, t: dict) -> None:
         st = t["state"]
         self._close_session_notes(P, t)
+        if self.__dict__.get("_place_checks"):
+            from . import autoheal                        # v0.181.336: checks nobody waits for
+            autoheal.sweep_checks(self)
         if st == S.BLOCKED and (t.get("data") or {}).get("auto_heal"):
             from . import autoheal                        # revamp B9: a scheduled retry
             if autoheal.step(self, P, t):
@@ -919,6 +922,13 @@ class Coordinator:
         try:
             agent_lease.ask(self, P, tid, f"a{attempt}", "implementer",
                             P.profile.persona("implementer", tid))
+        except agent_lease.AgentRefused as e:
+            # v0.181.336 (gap audit): waiting will not help; the owner is told once per reason
+            self._owner_notice(P, tid, "agent_refused", str(e),
+                               f"{P.id}/{tid} cannot get an agent",
+                               f"{e}. The sprint starts by itself once that is fixed (the "
+                               "persona on Personas, or Access → Agent assignments).")
+            return self._note(P, t, str(e))
         except agent_lease.AgentWait as e:
             return self._note(P, t, str(e))
         from . import plancheck                    # the plan names things that exist
@@ -2260,8 +2270,27 @@ class Coordinator:
         retry = denial.get("retry_after")
         self.frontier.on_refusal(P, tid, str(cat))
         self._release_session(P, t)
+        code = str(denial.get("code") or "")
+        if cat == "config" and code == "persona_disabled":
+            # v0.181.336 (gap audit): only the owner can enable the persona; a paid Lead
+            # case cannot. BLOCKED with one notice; retried by the owner once it is enabled
+            why = f"Foundry refused the call: the persona is disabled ({text[:300]})"
+            self.store.release(pid, tid)
+            try:
+                self.store.transition(pid, tid, S.BLOCKED,
+                                      {"blocker": why, "blocker_kind": "owner"},
+                                      blocker=why[:1000],
+                                      next_action="the owner enables the persona, then retries")
+            except S.TransitionError:
+                return self._block(P, t, why)
+            self._owner_notice(P, tid, "persona_disabled", why, f"{P.id}/{tid}: persona disabled",
+                               f"{why}. Enable it on Personas (or pick another for the role), "
+                               f"then Retry {tid} on the Queue.")
+            return None
         if cat in ("config", "auth"):
             return self._block(P, t, f"Foundry refused the call ({cat}): {text[:300]}")
+        if cat == "route" and code == "agent_backend_closed":
+            self._backend_closed_count(P, tid, text)
         until = None
         if cat == "budget":
             from .infra import budget_reset_seconds
@@ -8525,6 +8554,49 @@ class Coordinator:
                        blocker=why[:1000])
         else:
             self._block(P, cur, why)
+
+    BACKEND_CLOSED_ALERT_N = 3            # v0.181.336: closed-backend refusals ...
+    BACKEND_CLOSED_WINDOW_S = 7200.0      # ... in this window raise one watch alert ...
+    BACKEND_CLOSED_QUIET_S = 6 * 3600.0   # ... at most this often per project
+
+    def _owner_notice(self, P: Project, tid: str, kind: str, why: str, title: str,
+                      text: str) -> None:
+        """v0.181.336: one watch alert per task, kind and reason (never repeated while the
+        reason stays the same)."""
+        mkey = f"owner_notice:{P.id}:{tid}:{kind}"
+        if self.store.meta(mkey) == why[:200]:
+            return
+        self.store.set_meta(mkey, why[:200])
+        self.store.event(P.id, tid, "operator_notice", detail={
+            "kind": kind, "alert_class": "watch", "title": title[:120], "text": text[:900]})
+
+    def _backend_closed_count(self, P: Project, tid: str, text: str) -> None:
+        """agent_backend_closed refusals pause the sprint for ROUTE_RETRY_S and come back,
+        for ever: after BACKEND_CLOSED_ALERT_N of them in BACKEND_CLOSED_WINDOW_S the owner
+        is told (one alert per BACKEND_CLOSED_QUIET_S)."""
+        import json as _json
+        key = f"backend_closed:{P.id}"
+        now = self.clock()
+        try:
+            st = _json.loads(self.store.meta(key) or "{}")
+        except ValueError:
+            st = {}
+        seen = [float(x) for x in st.get("ts") or [] if now - float(x) < self.BACKEND_CLOSED_WINDOW_S]
+        seen.append(now)
+        st["ts"] = seen[-20:]
+        if len(seen) >= self.BACKEND_CLOSED_ALERT_N and (
+                st.get("alerted") is None
+                or now - float(st["alerted"]) > self.BACKEND_CLOSED_QUIET_S):
+            st["alerted"] = now
+            self.store.event(P.id, tid, "operator_notice", detail={
+                "kind": "backend_closed", "alert_class": "watch",
+                "title": f"{P.id}: the agent backend keeps refusing",
+                "text": (f"The router refused {len(seen)} calls of {P.id} in the last "
+                         f"{int(self.BACKEND_CLOSED_WINDOW_S // 60)} min because the agent's "
+                         f"backend is closed (last: {text[:300]}). Sprints pause and try again "
+                         "every few minutes. Check the backend on Access → Agent assignments "
+                         "or Personas.")[:900]})
+        self.store.set_meta(key, _json.dumps(st))
 
     def _block(self, P: Project, t: dict, why: str) -> None:
         self.store.release(P.id, t["task_id"])

@@ -60,6 +60,10 @@ NOT_READY = ("waiting", "busy", "reseeding", "error", "needs_signin")
 RETRY_BUSY_S = 300.0
 RETRY_SIGNIN_S = 180.0           # needs_signin: the account check runs again every 3 minutes
 RETRY_ERROR_S = 1800.0           # a failed reseed is tried again after half an hour
+RESEED_ALERT_TRIES = 3           # v0.181.336: a watch alert once this many tries in a row failed
+RELEASE_QUEUE_KEY = "slot_release_queue"
+RELEASE_QUEUE_MAX_S = 6 * 3600   # v0.181.336: a queued release is refused after this long
+REPORT_KEEP_S = 24 * 3600     # v0.181.336: a decision the router never takes is dropped
 STEP_TIMEOUT_S = {"reseed": 900.0, "checkout": 1500.0, "doctor": 400.0}
 
 
@@ -186,6 +190,107 @@ def release(c, P, slot: str, actor: str, to_project: str = "") -> dict:
 ACCOUNT_KEYS = ("signin_id", "signout", "account", "roblox_user", "owner", "signed_out",
                 "seen")
 SEEN_MAX = 20                     # sign-in ids remembered, so a stale settings copy never restarts one
+
+
+def queueable(why: str) -> bool:
+    """v0.181.336: a refused release worth waiting for (a lock, a running gate, a reseed);
+    never one only the owner can change (main_slot) and never unfinished track work (the
+    track's waiting sprints would hold it for good: they are moved or finished first)."""
+    return bool(why) and "main_slot" not in why and "has unfinished work" not in why
+
+
+def _queue(store) -> list:
+    try:
+        v = json.loads(store.meta(RELEASE_QUEUE_KEY) or "[]")
+    except ValueError:
+        return []
+    return [x for x in v if isinstance(x, dict)] if isinstance(v, list) else []
+
+
+def queue_release(store, project: str, slot: str, action: dict, actor: str, why: str,
+                  now: Optional[float] = None) -> None:
+    """Keep a refused slot_release to try again when what held it clears (one per slot; a
+    later order for the slot replaces it)."""
+    q = [x for x in _queue(store) if x.get("decided")
+         or not (x.get("project") == project and x.get("slot") == slot)]
+    q.append({"project": project, "slot": slot, "actor": str(actor)[:120],
+              "why": str(why)[:500], "ts": float(now if now is not None else time.time()),
+              "action": {k: action.get(k) for k in ("action_id", "kind", "project_id",
+                                                     "task_id", "payload")}})
+    store.set_meta(RELEASE_QUEUE_KEY, json.dumps(q[-50:]))
+
+
+def retry_queued(c, report, now: Optional[float] = None) -> list:
+    """Try each queued release again: report(action, status, detail, result) once it is
+    released (applied), refused for good (rejected: main_slot now, or past
+    RELEASE_QUEUE_MAX_S), or failed. Returns what was decided. Never raises."""
+    now = float(now if now is not None else time.time())
+    q = _queue(c.store)
+    if not q:
+        return []
+    keep, done = [], []
+    since: dict = {}                    # action id -> when it was decided
+    for x in q:
+        a = x.get("action") or {}
+        if not a.get("action_id"):
+            continue
+        if x.get("decided"):            # decided, its report did not get through: report again
+            at = float(x.get("decided_ts") or now)
+            if now - at > REPORT_KEEP_S:
+                log.warning("slot release %s: the router never took its %s report; dropped",
+                            a.get("action_id"), (x["decided"] or ["?"])[0])
+                continue
+            since[a["action_id"]] = at
+            done.append((a, *x["decided"]))
+            continue
+        P = (getattr(c, "projects", None) or {}).get(x.get("project") or "")
+        if P is None:
+            done.append((a, "failed", f"project {x.get('project')} is not loaded here", {}))
+            continue
+        p = a.get("payload") or {}
+        try:
+            r = release(c, P, str(x.get("slot") or ""), str(x.get("actor") or "slot pool"),
+                        to_project=str(p.get("to") or "") if isinstance(p, dict) else "")
+        except SlotPoolError as e:
+            why = str(e)
+            if not queueable(why) or now - float(x.get("ts") or now) > RELEASE_QUEUE_MAX_S:
+                waited = int((now - float(x.get("ts") or now)) // 60)
+                done.append((a, "rejected", f"still refused after {waited} min: {why}"[:500], {}))
+            else:
+                keep.append({**x, "why": why[:500]})
+            continue
+        except Exception as e:                                   # noqa: BLE001
+            done.append((a, "failed", f"{type(e).__name__}: {e}"[:500], {}))
+            continue
+        done.append((a, "applied", str(r.get("detail") or "released")[:500],
+                     {"slot": str(x.get("slot") or ""), "unbound": r.get("unbound") or [],
+                      "already": bool(r.get("already"))}))
+    # decided entries stay queued (with what was decided) until their report gets through:
+    # the router's move waits for it and offers a queued order to nobody again
+    pending = [{"project": (a.get("project_id") or ""), "slot": str((a.get("payload") or {})
+                .get("slot") or "") if isinstance(a.get("payload"), dict) else "",
+                "action": a, "decided": [st, detail, res], "ts": now,
+                "decided_ts": since.get(a.get("action_id"), now)}
+               for a, st, detail, res in done]
+    try:
+        c.store.set_meta(RELEASE_QUEUE_KEY, json.dumps(keep + pending))
+    except Exception:                                            # noqa: BLE001
+        return []                       # kept: tried again next time, nothing reported
+    sent = set()
+    for a, st, detail, res in done:
+        try:
+            if report(a, st, detail, res) is not False:
+                sent.add(a.get("action_id"))
+        except Exception:                                        # noqa: BLE001
+            pass
+    if sent:
+        try:
+            left = [x for x in _queue(c.store) if not (
+                x.get("decided") and (x.get("action") or {}).get("action_id") in sent)]
+            c.store.set_meta(RELEASE_QUEUE_KEY, json.dumps(left))
+        except Exception:                                        # noqa: BLE001
+            pass                        # reported again next time: the router ignores repeats
+    return done
 
 
 def _rid(v) -> int:
@@ -315,6 +420,8 @@ def set_reseed(store, project: str, slot: str, **state) -> dict:
         out = {**(allv.get(slot) or {}), **state, "ts": time.time()}
         allv[slot] = out
     store.set_meta(RESEED + project, json.dumps(allv) if allv else "")
+    if state.get("tries") == 0 or state.get("state", "") is None:
+        store.set_meta(f"slot_reseed_alert:{project}:{slot}", "")   # a new run of tries
     return out
 
 
@@ -620,13 +727,27 @@ def _collect(c, P, sid: str, box: dict) -> list:
             "slot": sid, "why": str(box["signin"])[:500]})]
     if box.get("ok"):
         set_reseed(c.store, P.id, sid, state="ready", step="done", doctor=box.get("doctor") or [],
-                   detail=f"ready for {P.id}: the slot doctor passed")
+                   detail=f"ready for {P.id}: the slot doctor passed", tries=0)
         return [c.store.event(P.id, "", "slot_reseeded", detail={"slot": sid, "state": "ready"})]
     if box.get("busy"):
         set_reseed(c.store, P.id, sid, state="busy", detail=f"the slot is busy: {box['busy']}")
         return []
     why = str(box.get("error") or "the reseed ended without an answer")
-    set_reseed(c.store, P.id, sid, state="error", step=box.get("step") or "",
-               doctor=box.get("doctor") or [], detail=why[:500])
-    return [c.store.event(P.id, "", "slot_reseed_failed", detail={
+    rec = set_reseed(c.store, P.id, sid, state="error", step=box.get("step") or "",
+                     doctor=box.get("doctor") or [], detail=why[:500])
+    out = [c.store.event(P.id, "", "slot_reseed_failed", detail={
         "slot": sid, "step": box.get("step"), "why": why[:500]})]
+    tries = int((rec or {}).get("tries") or 0)
+    mkey = f"slot_reseed_alert:{P.id}:{sid}"
+    if tries >= RESEED_ALERT_TRIES and not c.store.meta(mkey):
+        # v0.181.336 (gap audit): a reseed that keeps failing was retried every half hour
+        # with nothing raised; one watch alert per run of failures (a ready slot clears it)
+        c.store.set_meta(mkey, "1")
+        out.append(c.store.event(P.id, "", "operator_notice", detail={
+            "kind": "slot_reseed_failing", "alert_class": "watch", "slot": sid,
+            "title": f"{P.id}: slot {sid} failed its reseed {tries} times",
+            "text": (f"Slot {sid} has failed its reseed for {P.id} {tries} times in a row "
+                     f"(last at {box.get('step') or 'an unknown step'}: {why[:400]}). It is "
+                     f"tried again every {int(RETRY_ERROR_S // 60)} min; sprints that need it "
+                     "wait. Check the slot on Access → Machines.")[:900]}))
+    return out

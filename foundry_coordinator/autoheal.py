@@ -46,6 +46,33 @@ _NOT_A_QUANTITY = (r"(?!\s*(?:ms|s|secs?|seconds?|milliseconds?|m|mins?|minutes?
                    r"tokens?|bytes?|kb|mb|gb|lines?|files?|%)\b)")
 # known infrastructure signatures (01_issue_audit.md F10) -> name
 INFRA_SIGNATURES = (
+    # v0.181.336 (gap audit, Lead coverage): the Studio gate's own stops that say what is
+    # wrong. First, so a later generic pattern never claims them.
+    #  * the push left a script this sprint changes alone (the owner hand-edited it in
+    #    Studio): the sprint waits for the owner's Inbox answer, then runs again
+    ("hand_edits", re.compile(r"were edited by hand in Studio and left alone", re.I)),
+    #  * instances the tests need are missing from the place: only the owner can add them in
+    #    Studio; one notice, no rerun, no Lead case
+    ("place_instances", re.compile(r"instance\(s\) the tests need are not in", re.I)),
+    #  * instances Foundry did not make have the wrong class for HEAD: deleting them would
+    #    lose scripts that live only in Studio, so the owner decides (push --adopt-clean, or a
+    #    fix in Studio); one notice, no Lead case
+    ("class_conflict", re.compile(r"instance\(s\) Foundry did not make have the wrong class",
+                                  re.I)),
+    #  * the slot was moved to another project under the run: the sprint starts again and
+    #    waits at its start for a Studio (studio_host) instead of a Lead case
+    ("slot_moved", re.compile(r"SLOT FAIL: this slot serves [^\n]{0,200}moved to another "
+                              r"project", re.I)),
+    #  * the hand-edit record could not be copied to the slot (ssh, a held file)
+    ("slot_record", re.compile(r"SLOT FAIL: the Studio hand-edit record (?:cannot be read|"
+                               r"could not be copied to the slot)", re.I)),
+    #  * the push did not land (a Studio call failed, a file still differs after it): the
+    #    next run pushes first, so it is retried like a stale sync
+    ("studio_push_failed", re.compile(r"Studio push failed for \d+ of|file\(s\) still differ "
+                                      r"from HEAD", re.I)),
+    #  * a record file another process held (Windows) or a read that failed: transient
+    ("record_held", re.compile(r"hand-edit record cannot be (?:read|written)|import's hashes "
+                               r"cannot be read", re.I)),
     ("kilo_not_admitted", re.compile(r"did not admit the prompt|prompt_not_admitted", re.I)),
     ("kilo_aborted", re.compile(r"MessageAbortedError|aborted every turn", re.I)),
     # Kilo sat in "retry" (router or model outage) until the coordinator stopped it
@@ -137,7 +164,7 @@ VERIFY_CLASSES = ("fast_lane_gate_error", "checks_unknown")
 SESSION_CLASSES = ("session_blocked", "session_needs_human", "session_error")
 # a scripted run that never reached the slot's Studio (the slot's git copy or checkout), or
 # whose process vanished: nothing about the sprint, and nothing to reopen
-SLOT_SIGS = ("slot_push", "slot_checkout", "gate_runner_gone")
+SLOT_SIGS = ("slot_push", "slot_checkout", "gate_runner_gone", "slot_moved", "slot_record")
 MAX_BACKOFF = 900
 
 
@@ -162,7 +189,8 @@ def plan(cls: str, reason: str) -> Optional[tuple[str, str]]:
         # merge's new check files missing in Studio (live=missing): the Rojo restart and
         # reopen (v0.157.74) never ran for this class; both sprints went to a lead case.
         sig = infra_signature(reason)
-        if sig in STUDIO_SYNC_SIGS or sig in SLOT_SIGS:
+        if sig in STUDIO_SYNC_SIGS or sig in SLOT_SIGS or sig in TRANSIENT_SIGS \
+                or sig in OWNER_WAIT_SIGS or sig in OWNER_SIGS:
             return sig, "restart"
     return None
 
@@ -183,7 +211,8 @@ def plan(cls: str, reason: str) -> Optional[tuple[str, str]]:
 # it. A fault that cannot be seen (a slot's Studio, a slot push) keeps the bounded retries.
 WAIT_STUDIO = ("studio", "studio_reload")
 WAIT_ROUTER = ("connection", "backend_5xx", "router_storage", "kilo_retry")
-WAIT_WHAT = {"studio": "Studio with the TEST place", "router": "the router"}
+WAIT_WHAT = {"studio": "Studio with the TEST place", "router": "the router",
+             "studio_edits": "the owner's answer on Studio hand edits (Inbox)"}
 PROBE_CACHE_S = 45.0
 WAIT_RECHECK_S = 60.0
 WAIT_REPAIR_S = 900.0
@@ -193,10 +222,11 @@ RECENT_PER_RETRY = 3             # x auto_heal_retries: restarts of one class an
 
 
 def wait_family(sig: str) -> str:
-    return "studio" if sig in WAIT_STUDIO else "router" if sig in WAIT_ROUTER else ""
+    return "studio" if sig in WAIT_STUDIO else "router" if sig in WAIT_ROUTER else \
+        "studio_edits" if sig in OWNER_WAIT_SIGS else ""
 
 
-def fault_present(c, P, sig: str) -> Optional[bool]:
+def fault_present(c, P, sig: str, reason: str = "") -> Optional[bool]:
     """Is the fault a stop signature names still there? True (seen), False (seen gone) or
     None (no way to look: retry as before). One look per project and family per
     PROBE_CACHE_S, however many tasks wait. Never raises."""
@@ -210,6 +240,8 @@ def fault_present(c, P, sig: str) -> Optional[bool]:
     except Exception:                                            # noqa: BLE001
         main = P
     key = (main.id, fam)
+    if fam == "studio_edits":
+        return edits_waiting(main, reason)
     if fam == "studio":
         try:
             from . import slots
@@ -240,6 +272,24 @@ def fault_present(c, P, sig: str) -> Optional[bool]:
         out, why = None, f"{type(e).__name__}: {e}"
     cache[key] = (now, out, str(why or "")[:200])
     return out
+
+
+def edits_waiting(P, reason: str) -> Optional[bool]:
+    """v0.181.336: is the owner's answer on the hand edits a stop names still missing? The
+    branches it names (the push's "(branch kit/...)" text) are looked up in the hand-edit
+    record (no Studio call): True while one is open or landing, False once all are answered,
+    None when the record cannot be read or the stop names no branch."""
+    m = re.search(r"\(branch ([^)]+)\)", reason or "")
+    names = {b.strip() for b in m.group(1).split(",")} if m else set()
+    names.discard("already recorded")
+    try:
+        from . import studio_edits
+        live = [i for i in studio_edits.items_for(P) if i.get("kind") != "import"]
+    except Exception:                                            # noqa: BLE001
+        return None
+    if not names:
+        return bool(live) or None        # no branch named: any open item holds it
+    return any(str(i.get("branch") or "") in names for i in live)
 
 
 def _fault_why(c, P, sig: str) -> str:
@@ -276,6 +326,204 @@ def _mark_infra_session(c, P, t: dict, sig: str, key: str) -> None:
             "session_id": sid, "signature": sig, "why": f"{type(e).__name__}: {e}"[:300]})
 
 
+OWNER_RECHECK_S = 900        # the place check while a sprint waits for the owner
+OWNER_BUSY_S = 120           # ... again this soon when Studio was busy
+OWNER_CHECK_MAX_S = 300      # a check running longer than this is given up
+
+
+def _can_check(c, P) -> bool:
+    """The place check runs on the workstation's own Studio only (a slot's Studio is checked
+    by the sprint's own gate when the owner retries it) and with the kit's gate module."""
+    try:
+        from . import slots
+        if slots.slot_for(c, P) is not None:
+            return False
+        from .fast_lane import settings
+        return not str(settings(P)["gate_module"]).strip().endswith(".py")
+    except Exception:                                            # noqa: BLE001
+        return False
+
+
+def _owner_stop(c, P, t: dict, evidence: dict, cls: str, sig: str, action: str, reason: str,
+                fields: dict) -> Optional[dict]:
+    """v0.181.336: a stop only the owner can fix (instances missing from the place): BLOCKED
+    (the Control Center's alert for it says what comes next), the session not counted
+    against the sprint; no rerun and no paid Lead case. On the workstation's Studio the coordinator runs the
+    place check alone (`place-check`, no push or test) every OWNER_RECHECK_S and runs the
+    sprint again once the place has them; otherwise the owner retries it."""
+    pid, tid = P.id, t["task_id"]
+    cur = c.store.task(pid, tid) or t
+    if cur["state"] in S.TERMINAL or cur["state"] == S.BLOCKED:
+        return None
+    check = sig in OWNER_CHECK_SIGS and _can_check(c, P)
+    # the Control Center's "BLOCKED" alert carries this text: it says what comes next
+    tail = (f" The place is checked every {OWNER_RECHECK_S // 60} min and the sprint runs "
+            "again by itself once it has them (or Retry it on the Queue)." if check else
+            " Retry the sprint on the Queue once it is fixed; nothing else runs it again.")
+    blocker = f"needs the owner ({sig}): {reason[:1000 - 40 - len(tail)]}.{tail}"
+    ev = {**evidence, "blocker": blocker, "blocker_kind": "owner"}
+    try:
+        S.check(cur["state"], S.BLOCKED, ev)
+    except S.TransitionError:
+        return None
+    extra = {k: fields[k] for k in ("verification_id", "head_sha") if fields.get(k)}
+    data = dict(fields.get("data") or cur.get("data") or {})
+    if check:
+        data["auto_heal"] = {
+            "owner": True, "key": f"owner|{cls}|{sig}", "n": 1, "action": action,
+            "signature": sig, "class": cls, "blocker": blocker, "reason": reason[:500],
+            "retry_at": c.clock() + OWNER_RECHECK_S,
+            "verification_id": evidence.get("verification_id")
+            or fields.get("verification_id") or ""}
+    c.store.release(pid, tid)
+    out = c.store.transition(
+        pid, tid, S.BLOCKED, ev, blocker=blocker, data=data,
+        next_action=("the owner adds them in Studio; the place is checked every "
+                     f"{OWNER_RECHECK_S // 60} min and the sprint runs again by itself"
+                     if check else "the owner fixes it in Studio, then retries the sprint"),
+        **extra)
+    _mark_infra_session(c, P, cur, sig, f"owner|{cls}|{sig}")
+    c.store.event(pid, tid, "owner_stop", detail={"signature": sig, "check": check,
+                                                  "reason": reason[:300]})
+    return out
+
+
+def _check_log(P, tid: str) -> str:
+    return os.path.join(os.path.abspath(P.profile.workspace), ".plan", "tmp", "gate",
+                        f"place-check-{re.sub(r'[^A-Za-z0-9_.-]', '_', tid)[:80]}.log")
+
+
+def _studio_leases(c, P) -> list:
+    """The coordinator's own Studio resources for this project (held while place-check runs,
+    so no gate starts beside it)."""
+    try:
+        return [r for r in c._session_locks(P) if str(r).startswith("studio")]
+    except Exception:                                            # noqa: BLE001
+        return []
+
+
+def _end_check(proc) -> None:
+    try:
+        from .studio_calls import _kill_tree
+        _kill_tree(int(proc.pid))
+    except Exception:                                            # noqa: BLE001
+        pass
+    try:
+        proc.wait(timeout=5)
+    except Exception:                                            # noqa: BLE001
+        pass
+
+
+def sweep_checks(c) -> None:
+    """A place-check whose sprint no longer waits for it (the owner retried, unblocked or
+    cancelled it) is ended and its Studio leases given back. Runs before every step, so the
+    leases are free before the retried sprint takes its own. Never raises."""
+    procs = c.__dict__.get("_place_checks") or {}
+    for cpid, rec in list(procs.items()):
+        try:
+            if not isinstance(rec, dict):
+                procs.pop(cpid, None)
+                continue
+            t = c.store.task(rec["project"], rec["task"]) or {}
+            ah = (t.get("data") or {}).get("auto_heal") or {}
+            if t.get("state") == S.BLOCKED and ah.get("owner") and ah.get("check_pid") == cpid:
+                continue
+            proc = rec.get("proc")
+            if proc is not None and callable(getattr(proc, "poll", None)) \
+                    and proc.poll() is None:
+                _end_check(proc)
+            if rec.get("leases") and t.get("state") not in S.TERMINAL:
+                c.store.release(rec["project"], rec["task"], list(rec["leases"]))
+            procs.pop(cpid, None)
+        except Exception:                                        # noqa: BLE001
+            procs.pop(cpid, None)
+
+
+def _owner_check(c, P, t: dict, data: dict, ah: dict) -> bool:
+    """A sprint waiting for the owner (OWNER_SIGS) at its check time: start `place-check` in
+    the background, read its answer on a later tick. False on OK (the caller releases the
+    sprint as a retry); True otherwise (still waiting, the next check scheduled)."""
+    pid, tid = P.id, t["task_id"]
+    now = c.clock()
+    log = _check_log(P, tid)
+    ah = dict(ah)
+    if ah.get("check_ts"):
+        procs = c.__dict__.setdefault("_place_checks", {})
+        rec = procs.get(ah.get("check_pid"))
+        proc = rec.get("proc") if isinstance(rec, dict) else None
+        poll = getattr(proc, "poll", None)
+        # after a coordinator restart there is no process object: the bare pid only says to
+        # wait (it may be reused), and is never killed
+        alive = (poll() is None) if callable(poll) else pid_alive(ah.get("check_pid"))
+        if alive and now - float(ah["check_ts"]) < OWNER_CHECK_MAX_S:
+            return True
+        procs.pop(ah.get("check_pid"), None)
+        if alive and callable(poll):    # given up: never left holding studio.lock
+            _end_check(proc)
+        if ah.get("check_leases"):
+            try:
+                c.store.release(pid, tid, list(ah["check_leases"]))
+            except Exception:                                    # noqa: BLE001
+                pass
+        last = ""
+        try:
+            with open(log, encoding="utf-8", errors="replace") as f:
+                lines = [ln.strip() for ln in f if ln.strip().startswith("PLACE CHECK")]
+            last = lines[-1] if lines else ""
+        except OSError:
+            pass
+        for k in ("check_ts", "check_pid", "check_leases"):
+            ah.pop(k, None)
+        if last.startswith("PLACE CHECK OK"):
+            data["auto_heal"] = ah
+            c.store.update_task(pid, tid, data=data)     # the check is over, whatever follows
+            c.store.event(pid, tid, "owner_fixed", detail={"signature": ah.get("signature"),
+                                                           "check": last[:300]})
+            return False
+        ah["retry_at"] = now + (OWNER_BUSY_S if last.startswith("PLACE CHECK BUSY")
+                                else OWNER_RECHECK_S)
+        ah["last_check"] = (last or "no answer from place-check")[:300]
+        data["auto_heal"] = ah
+        c.store.update_task(pid, tid, data=data)
+        return True
+    busy = studio_guard(c, P, t)
+    leases = _studio_leases(c, P)
+    if not busy and leases and callable(getattr(c, "_acquire", None)):
+        held = c._acquire(P, t, leases)
+        busy = f"Studio is leased to {held.get('project_id')}/{held.get('task_id')}" \
+            if held else ""
+    if busy:                            # a gate or a sprint has Studio: ask again soon
+        ah["retry_at"] = now + OWNER_BUSY_S
+        ah["last_check"] = f"not checked: {busy}"[:300]
+        data["auto_heal"] = ah
+        c.store.update_task(pid, tid, data=data)
+        return True
+    try:
+        from .fast_lane import ROUTER_ROOT, settings
+        from .studio_calls import game_flags
+        gm = str(settings(P)["gate_module"]).strip()
+        os.makedirs(os.path.dirname(log), exist_ok=True)
+        with open(log, "w", encoding="utf-8") as out:
+            proc = subprocess.Popen(
+                [sys.executable, "-m", gm, "--repo", P.profile.workspace] + game_flags(P)
+                + ["place-check"], cwd=ROUTER_ROOT, stdin=subprocess.DEVNULL, stdout=out,
+                stderr=subprocess.STDOUT, creationflags=_plat.NO_WINDOW)
+        ah.update(check_ts=now, check_pid=proc.pid, check_leases=leases)
+        c.__dict__.setdefault("_place_checks", {})[proc.pid] = {      # polled, never a zombie
+            "proc": proc, "project": pid, "task": tid, "leases": leases}
+    except (OSError, KeyError) as e:
+        ah["retry_at"] = now + OWNER_RECHECK_S
+        ah["last_check"] = f"place-check did not start: {e}"[:300]
+        if leases:
+            try:
+                c.store.release(pid, tid, leases)
+            except Exception:                                    # noqa: BLE001
+                pass
+    data["auto_heal"] = ah
+    c.store.update_task(pid, tid, data=data)
+    return True
+
+
 def try_heal(c, P, t: dict, to: str, evidence: dict, cls: str, fields: dict) -> Optional[dict]:
     """Called by Coordinator._stop before a lead case is opened. Returns the
     BLOCKED transition of a scheduled retry, or None (the stop proceeds)."""
@@ -286,6 +534,8 @@ def try_heal(c, P, t: dict, to: str, evidence: dict, cls: str, fields: dict) -> 
     if got is None:
         return None
     sig, action = got
+    if sig in OWNER_SIGS:
+        return _owner_stop(c, P, t, evidence, cls, sig, action, reason, fields)
     # v0.181.299: with studio_sync = manual only the implementer puts code into Studio:
     # re-running the gate would find the same stale copy, so the session restarts and copies
     # HEAD again; never a Lead case or the owner. A stale copy is the session's omission,
@@ -316,7 +566,13 @@ def try_heal(c, P, t: dict, to: str, evidence: dict, cls: str, fields: dict) -> 
     recent_all = dict(data.get("auto_heal_recent") or {})
     recent = [float(x) for x in recent_all.get(rkey) or [] if now - float(x) < RECENT_WINDOW_S]
     waiting = False
-    if n >= retries or len(recent) >= retries * RECENT_PER_RETRY:
+    if sig in OWNER_WAIT_SIGS:
+        seen = fault_present(c, P, sig, reason)
+        if seen is True:
+            waiting = True               # the owner's answer: waited for, never counted
+        elif seen is None:
+            return None                  # the record cannot be read: the stop proceeds
+    if not waiting and (n >= retries or len(recent) >= retries * RECENT_PER_RETRY):
         if fault_present(c, P, sig) is not True:
             c.store.event(pid, tid, "auto_heal_exhausted", detail={
                 "key": key, "retries": n, "action": action, "reason": reason[:300],
@@ -481,9 +737,21 @@ def stop_playtest(P, log: str = "") -> str:
 
 # stops a Studio reopen can fix (the plugin lost Rojo, Studio not connected)
 STUDIO_SYNC_SIGS = ("rojo_connect", "rojo", "rojo_stale", "studio", "studio_reload",
-                    "sync_stale")
+                    "sync_stale", "studio_push_failed")
+# v0.181.336: stops the coordinator retries as they are (a held file, a failed read)
+TRANSIENT_SIGS = ("record_held",)
+# v0.181.336: stops that wait for the owner's answer: no count, no Lead case; the sprint runs
+# again once the answer is in (fault_present looks at the answer)
+OWNER_WAIT_SIGS = ("hand_edits",)
+# v0.181.336: stops only the owner can fix, with nothing the coordinator can look at: one
+# Inbox notice, BLOCKED for the owner's retry; no rerun and no Lead case
+OWNER_SIGS = ("place_instances", "class_conflict")
+# ... and of those, the ones the coordinator can check cheaply itself (`place-check`)
+OWNER_CHECK_SIGS = ("place_instances",)
 # v0.181.299: Studio's code is not HEAD (a sync, not Studio itself, is behind)
-STALE_SIGS = ("rojo_connect", "rojo", "rojo_stale", "sync_stale")
+STALE_SIGS = ("rojo_connect", "rojo", "rojo_stale", "sync_stale",
+              # v0.181.336: a failed mcp_push push is only pushed again (never Rojo or Studio)
+              "studio_push_failed")
 
 
 def _studio_sync(c, P) -> str:
@@ -558,6 +826,11 @@ def repair(c, P, t: dict, sig: str, action: str) -> list[dict]:
 
     def add(name, ok, detail=""):
         out.append({"repair": name, "ok": bool(ok), "detail": str(detail)[:300]})
+    if sig in OWNER_WAIT_SIGS or sig in OWNER_SIGS or sig in TRANSIENT_SIGS \
+            or sig in ("slot_moved", "slot_record"):
+        # v0.181.336: nothing on the host to repair (a moved slot serves another project now:
+        # its Rojo and Studio are that project's; a record copy is retried by the next run)
+        return out
     try:
         slot = None
         try:
@@ -688,13 +961,15 @@ def step(c, P, t: dict) -> bool:
         return False
     if c.clock() < float(ah.get("retry_at") or 0):
         return True
+    if ah.get("owner") and _owner_check(c, P, t, data, ah):
+        return True                      # v0.181.336: the place still lacks them (or busy)
     if ah.get("studio_job"):
         if not _studio_job_settled(c, P, t, data, ah):
             return True                  # the Studio reopen is still running
         ah = {k: v for k, v in ah.items() if k not in ("studio_job", "studio_job_ts")}
         data["auto_heal"] = ah           # settled and journaled once (a wait asks again)
     sig = str(ah.get("signature") or "")
-    if fault_present(c, P, sig) is True:
+    if fault_present(c, P, sig, str(ah.get("reason") or "")) is True:
         _keep_waiting(c, P, t, data, ah)
         return True                      # still down: nothing is restarted or counted
     if ah.get("wait_since"):
@@ -743,10 +1018,14 @@ def _keep_waiting(c, P, t: dict, data: dict, ah: dict) -> None:
             ah.update(studio_job=job, studio_job_ts=now)
     data["auto_heal"] = ah
     why = _fault_why(c, P, sig)
-    note = (f"waiting for {WAIT_WHAT[fam]}"
-            + (f" ({why})" if why else "")
-            + f": down for {int(waited // 60)} min, checked every {int(WAIT_RECHECK_S)} s; "
-              f"no attempt, session or Lead call is used")
+    if fam == "studio_edits":
+        note = (f"waiting for {WAIT_WHAT[fam]}: {int(waited // 60)} min so far, checked every "
+                f"{int(WAIT_RECHECK_S)} s; the sprint runs again once it is answered")
+    else:
+        note = (f"waiting for {WAIT_WHAT[fam]}"
+                + (f" ({why})" if why else "")
+                + f": down for {int(waited // 60)} min, checked every {int(WAIT_RECHECK_S)} s; "
+                  f"no attempt, session or Lead call is used")
     c.store.update_task(pid, tid, data=data, next_action=note[:500])
     if first:
         c.store.event(pid, tid, "infra_waiting", detail={"signature": sig, "family": fam,
@@ -757,6 +1036,8 @@ def _keep_waiting(c, P, t: dict, data: dict, ah: dict) -> None:
 def _outage_notice(c, P, fam: str, sig: str, why: str, since: float) -> None:
     """One alert per outage, not per waiting task: raised when the oldest wait on it passed
     infra_wait_notice_minutes, and forgotten when nothing waits on it any more."""
+    if fam == "studio_edits":
+        return                           # v0.181.336: the Inbox item asks the owner already
     try:
         main = c.tracks.main_of(P)
     except Exception:                                            # noqa: BLE001

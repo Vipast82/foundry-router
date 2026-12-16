@@ -6692,6 +6692,48 @@ def run_push(a, out=print, official=None, community=None, run_cmd=default_run_cm
         release_lock(a.repo)
 
 
+def run_place_check(a, out=print, official=None, community=None, run_cmd=default_run_cmd) -> int:
+    """`place-check` (v0.181.336): the place-instances check alone, under the runner lock and
+    studio.lock (never beside a gate). The coordinator runs it while a sprint waits for the
+    owner to add instances in Studio, and runs the sprint again on OK. The last line says it:
+    PLACE CHECK OK (exit 0), MISSING (1), BUSY or ERROR (2)."""
+    busy = acquire_lock(a.repo, "place-check", "place-check")
+    if busy:
+        out(f"PLACE CHECK BUSY: another studio_gate runner is driving Studio ({busy})")
+        return 2
+    try:
+        held = studio_lock_acquire("place-check", "studio_gate place-check")
+        if held:
+            out(f"PLACE CHECK BUSY: studio.lock is held: {held}")
+            return 2
+        g = None
+        try:
+            g = Gate(a.repo, "place-check", "place-check", place=a.place, official=official,
+                     community=community, run_cmd=run_cmd, call_timeout=min(a.timeout, 60.0),
+                     out=out, sync=sync_mode(a), create_dir=False)
+            g.official.resolve()
+            try:
+                want = check_place_instances(g)
+            except GateTooling as e:
+                if "the tests need are not in" in str(e):
+                    out(f"PLACE CHECK MISSING: {one_line(str(e), 600)}")
+                    return 1
+                raise
+        except (GateTooling, M.McpError) as e:
+            out(f"PLACE CHECK ERROR: {one_line(str(e), 600)}")
+            return 2
+        finally:
+            if g is not None:
+                g.close()
+            studio_lock_release("place-check")
+        # check_place_instances: None = the game lists none, [] = Studio has every one
+        out("PLACE CHECK OK" + (f": {PLACE_INSTANCES_FILE} lists nothing" if want is None
+                                else ""))
+        return 0
+    finally:
+        release_lock(a.repo)
+
+
 def stop_playtest_cmd(repo: str, place: Optional[str], out=print, community=None) -> int:
     """Best-effort cleanup after a runner was killed mid-playtest (fast_lane._kill)."""
     busy = acquire_lock(repo, "stop-playtest", "stop-playtest")
@@ -6761,6 +6803,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="import even though some scripts sit where the project map already "
                         "has its own folders (they stay in the place)")
     sub.add_parser("stop-playtest", help="stop a solo playtest a killed runner left running")
+    sub.add_parser("place-check", help="v0.181.336: only the check that the place has the "
+                                       "instances " + PLACE_INSTANCES_FILE + " lists at HEAD "
+                                       "(no push, no test); PLACE CHECK OK / MISSING / BUSY / "
+                                       "ERROR")
     s = sub.add_parser("stories")
     s.add_argument("--sprint", required=True)
     s.add_argument("--story", action="append")
@@ -6865,6 +6911,10 @@ def main(argv=None, out=print, **inject) -> int:
         return run_status(a.repo, a.sprint, a.wait, out=out, poll=inject.get("poll"))
     if a.cmd == "stop-playtest":
         return stop_playtest_cmd(a.repo, a.place, out=out, community=inject.get("community"))
+    if a.cmd == "place-check":
+        return run_place_check(a, out=out, official=inject.get("official"),
+                               community=inject.get("community"),
+                               run_cmd=inject.get("run_cmd") or default_run_cmd)
     if a.cmd == "calls":
         if a.dry_run:
             return calls_dry_run(a, out=out, run_cmd=inject.get("run_cmd") or default_run_cmd)

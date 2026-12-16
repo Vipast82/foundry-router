@@ -54,7 +54,7 @@ DISK_WARN_PCT = 85
 STATUS_TEXT = ("foundry", "forgejo")
 STATUS_NUM = ("disk_pct", "disk_free_gb", "repos", "uptime_s")
 BACKUP_TEXT = ("detail", "dest")
-BACKUP_NUM = ("last_ts", "size_mb", "daily", "weekly")
+BACKUP_NUM = ("last_ts", "size_mb", "daily", "weekly", "tried_ts")
 MAX_TEXT = 300
 
 SCHEMA = """
@@ -364,6 +364,35 @@ def state(svc, row: dict, now: Optional[float] = None) -> tuple[str, list[str]]:
 SEVERITY = {"note": 0, "warning": 1, "high": 2}
 
 
+BACKUP_RETRY_WAIT_S = 3 * 3600   # v0.181.336: how long a requested backup is waited for
+
+
+def _retries(svc) -> dict:
+    return svc.__dict__.setdefault("_gs_backup_retry", {})
+
+
+def backup_now(svc, name: str, status: dict, now: Optional[float] = None) -> bool:
+    """v0.181.336 (gap audit): a failed backup is tried once more before it alerts: the answer
+    to the server's report asks it to back up now (its helper starts the backup service). One
+    request per run of failures; a good backup ends the run. Only an installer that reports
+    tried_ts (v0.181.336 on) is asked: an older one ignores the request, so its failure alerts
+    at once, as before. The run is kept in memory: after a router restart a failure still
+    open is asked for once more."""
+    now = now or time.time()
+    b = status.get("backup") if isinstance(status.get("backup"), dict) else {}
+    r = _retries(svc)
+    if b.get("ok") is not False:
+        r.pop(name, None)
+        return False
+    tried = b.get("tried_ts")
+    if not isinstance(tried, (int, float)) or isinstance(tried, bool) or tried <= 0:
+        return False                    # an older installer: it would not run the retry
+    if name in r:
+        return False                    # asked once already for this run of failures
+    r[name] = {"for": tried, "ts": now}
+    return True
+
+
 def graded(svc, row: dict, now: Optional[float] = None) -> tuple[str, list[tuple[str, str]]]:
     """(state, [(problem, severity)]): "high" for backups (old, failed, none), "warning" for
     offline and a full disk, "note" for backups kept on the server itself (shown, no alert)."""
@@ -384,7 +413,14 @@ def graded(svc, row: dict, now: Optional[float] = None) -> tuple[str, list[tuple
         if now - since > cfg.backup_alert_hours * 3600:
             out.append(("no backup has run yet", "high"))
     elif b.get("ok") is False:
-        out.append((f"the last backup failed: {str(b.get('detail') or '')[:120]}", "high"))
+        rt = _retries(svc).get(row["name"]) or {}
+        if rt.get("for") is not None and rt.get("for") == b.get("tried_ts") and \
+                now - float(rt.get("ts") or 0) < BACKUP_RETRY_WAIT_S:
+            # the retry asked for has not reported yet: shown, not alerted
+            out.append((f"the last backup failed ({str(b.get('detail') or '')[:100]}); a new "
+                        "one was asked for and has not reported yet", "note"))
+        else:
+            out.append((f"the last backup failed: {str(b.get('detail') or '')[:120]}", "high"))
     elif now - float(last) > cfg.backup_alert_hours * 3600:
         out.append((f"the last backup is {(now - float(last)) / 3600:.0f} h old", "high"))
     elif str(b.get("dest") or "") == "local":
@@ -757,6 +793,16 @@ async def enroll(request: Request):
                                  "Access → Git servers", "bad_code", 403)
         f = _check_enrol(b)
         if svc.secret_store.state() != "unlocked":
+            try:
+                # v0.181.336 (gap audit): the installer's error was the only trace
+                svc.control.raise_alert(
+                    "secrets_locked", "secrets_locked", "high",
+                    "Secret store is locked: a git server could not enrol",
+                    f"Git server {row['name']} tried to enrol from {addr}, but the secret store "
+                    "is locked (or has no passphrase yet). Unlock it on Access → Secrets, then "
+                    "run the installer again (the code still works).", {})
+            except Exception:                                    # noqa: BLE001
+                pass
             raise GitServerError("the router's secret store is locked (or has no passphrase "
                                  "yet): unlock it on Access → Secrets, then run the installer "
                                  "again (the code still works)", "secrets_locked", 503)
@@ -842,7 +888,7 @@ def _clip_status(b: dict) -> dict:
             kb["ok"] = bk["ok"]
         for k in BACKUP_NUM:
             if num(bk.get(k)):
-                kb[k] = float(bk[k]) if k in ("last_ts", "size_mb") else int(bk[k])
+                kb[k] = float(bk[k]) if k in ("last_ts", "size_mb", "tried_ts") else int(bk[k])
         for k in BACKUP_TEXT:
             if text(bk.get(k), MAX_TEXT) is not None:
                 kb[k] = text(bk[k], MAX_TEXT)
@@ -865,9 +911,11 @@ async def report_status(request: Request):
         b = await _body(request)
     except GitServerError as e:
         return _err(e)
-    g.report(row["name"], _clip_status(b))
+    st = _clip_status(b)
+    g.report(row["name"], st)
     return {"ok": True, "server": row["name"],
-            "backup_alert_hours": _settings(svc).backup_alert_hours}
+            "backup_alert_hours": _settings(svc).backup_alert_hours,
+            **({"backup_now": True} if backup_now(svc, row["name"], st) else {})}
 
 
 # ----------------------------------------------------------------------------- Fleet rows

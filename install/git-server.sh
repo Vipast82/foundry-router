@@ -28,7 +28,7 @@
 # router's report token.
 set -euo pipefail
 
-VERSION="0.181.335"                          # this script's Foundry release
+VERSION="0.181.336"                          # this script's Foundry release
 STATE=/etc/foundry-git                       # git.env (settings), router.env (0600)
 WORK=/var/lib/forgejo                        # Forgejo's WORK_PATH
 CONF=/etc/forgejo/app.ini
@@ -193,6 +193,12 @@ elif cmd == "report":
         sys.exit(f"cannot reach the router ({e})")
     if st != 200:
         sys.exit(f"the router refused the report: {why(st, data)}")
+    if isinstance(data, dict) and data.get("backup_now") is True:
+        # v0.181.336: the last backup failed; the router asks for one more try now
+        import subprocess
+        subprocess.run(["systemctl", "start", "--no-block", "foundry-git-backup.service"],
+                       check=False)
+        print("the router asked for a new backup: started")
 elif cmd == "version":                       # the router's version, its certificate pinned
     vals = {}
     for line in open(os.environ["OUT"]):
@@ -371,7 +377,7 @@ if disk:
 if free:
     out["disk_free_gb"] = int(free)
 try:
-    out["backup"] = {k: v for k, v in json.load(open(path)).items() if k != "tried_ts"}
+    out["backup"] = json.load(open(path))     # v0.181.336: tried_ts too (the retry reads it)
 except (OSError, ValueError):
     pass
 print(json.dumps(out))

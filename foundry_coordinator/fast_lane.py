@@ -798,6 +798,19 @@ class FastLane:
         if res == "ERROR":
             # v0.181.299: the runner's own error goes along (a failed Studio push says why)
             err = str(v.get("error") or "").strip()
+            from .studio_calls import OWN_FILE_MARKERS
+            own = err + " " + " ".join(failed_check_lines(v)[:6])
+            if any(m in own for m in OWN_FILE_MARKERS) and t.get("session_id"):
+                # v0.181.336: the sprint's own files keep the gate from running (a broken
+                # tests/place_instances.json, model files under test): the session fixes them,
+                # no Lead case. The same head back again takes the ordinary repair path.
+                vid = self.store.save_verification(P.id, tid, head, "verify", generic + rows)
+                self.store.event(P.id, tid, "fast_lane_own_files", detail={"error": err[:500]})
+                return self._continue(
+                    P, t, spec, head, vid, f"fast-lane:own:{head}",
+                    f"Studio gate did not run at {head[:12]}: the sprint's own files",
+                    [err[:1200]] if err else failed_check_lines(v)[:6],
+                    "the studio gate could not run over this sprint's files")
             return self._error(P, t, head, generic + rows,
                                "the studio gate reported ERROR (tooling / not ready): "
                                + "; ".join(failed_check_lines(v)[:4] + ([err[:400]] if err

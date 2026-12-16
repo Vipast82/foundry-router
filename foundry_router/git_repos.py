@@ -643,6 +643,26 @@ def read_mirror(svc, m: dict) -> tuple[Optional[float], str]:
     return _ts(r.get("mirror_updated")), ""
 
 
+SYNC_KINDS = ("failed", "behind", "never")   # v0.181.336: problems one sync may clear
+# read_mirror's own errors (a repo or mirror gone, a server that did not answer): no sync
+# clears them, so they alert at once
+NO_SYNC_ERRORS = ("the repo is gone", "the push mirror is gone", "the mirror repo is gone",
+                  "the repo is no longer a mirror", "the server did not")
+
+
+def sync_mirror(svc, m: dict) -> str:
+    """v0.181.336 (gap audit): ask the server to sync one mirror now (Forgejo's mirror-sync /
+    push_mirrors-sync). '' when the server took the order, else why not. Never raises."""
+    try:
+        row = server_row(svc, m["server"])
+        base = f"/api/v1/repos/{_q(m['owner'])}/{_q(m['repo'])}"
+        path = base + ("/push_mirrors-sync" if m["kind"] == "push" else "/mirror-sync")
+        s, r = api(svc, row, "POST", path, timeout=30)
+        return "" if s in (200, 202, 204) else f"the server refused the sync ({_why(s, r)})"
+    except Exception as e:                                       # noqa: BLE001
+        return f"{type(e).__name__}: {e}"[:200]
+
+
 def check_mirrors(svc, now: Optional[float] = None) -> int:
     """Read every mirror's state and raise (or clear) its alert. Returns how many alert. A
     server the check cannot reach or read (locked store, offline, removed) is skipped for this
@@ -664,6 +684,15 @@ def check_mirrors(svc, now: Optional[float] = None) -> int:
             except GitServerError as e:
                 if e.code in UNSEEN:
                     skip.add(m["server"])
+                    if e.code == "secrets_locked":
+                        # v0.181.336 (gap audit): skipped in silence before; the store's own
+                        # alert (one key, cleared when it is unlocked) says what waits on it
+                        svc.control.raise_alert(
+                            "secrets_locked", "secrets_locked", "high",
+                            "Secret store is locked: git mirrors are not checked",
+                            "The hourly mirror check could not read the git server's token "
+                            "because the secret store is locked (the router restarted). "
+                            "Unlock it on Access → Secrets.", {})
                     continue
                 last, err = None, str(e)[:300]
             last = last or m.get("last_sync_ts")     # a failed read keeps the last good sync
@@ -673,6 +702,23 @@ def check_mirrors(svc, now: Optional[float] = None) -> int:
             probs = mirror_problems(svc, m, now)
             kinds = ",".join(sorted(k for k, _t in probs))
             key = _alert_key(m)
+            tried = svc.__dict__.setdefault("_mirror_sync_tried", {})
+            if probs and not m.get("alert_kinds") and \
+                    all(k in SYNC_KINDS for k, _t in probs) and tried.get(m["id"]) != kinds \
+                    and not str(err or "").startswith(NO_SYNC_ERRORS):
+                # v0.181.336: a mirror with no open alert gets one sync from the server first;
+                # the next hourly check alerts only if it did not help (a repo or mirror that
+                # is gone, or a server that did not answer, alerts at once; a mirror already
+                # alerted gets its alert changed at once)
+                tried[m["id"]] = kinds
+                why = sync_mirror(svc, m)
+                svc.db.log_event("info", "git_mirror", f"{m['kind']} mirror {m['id']} of "
+                                 f"{m['project']}: {kinds}; " + (f"sync refused: {why}" if why
+                                                                 else "asked the server to sync"))
+                if not why:
+                    continue
+            elif not probs:
+                tried.pop(m["id"], None)
             if not svc.db.query_one("SELECT 1 AS x FROM git_mirrors WHERE id=?", (m["id"],)):
                 continue                       # stopped while it was being read
             if probs:

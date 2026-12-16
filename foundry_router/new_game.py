@@ -705,6 +705,17 @@ def _undo_lan(svc, lan: dict, project: str) -> None:
     if left:
         svc.db.log_event("warning", "new_game", f"new game {project} refused after its repo was "
                          "made; still to remove by hand: " + "; ".join(left))
+        try:
+            # v0.181.336 (gap audit): only the event log said it before
+            svc.control.raise_alert(
+                f"new_game_undo:{project}", "git_server", "warning",
+                f"New game {project}: remove what was left on the git server",
+                f"Making game {project} was refused after its repo was made on the LAN git "
+                f"server, and taking it back did not finish. Still to remove by hand: "
+                + "; ".join(left)[:600] + ". Then Forget the id on Access → Git servers if "
+                "it should be free again.", {"project_id": project})
+        except Exception:                                        # noqa: BLE001
+            pass
 
 
 @router.post(P + "/{project}/mirror")
