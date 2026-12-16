@@ -32,9 +32,9 @@ Use a **separate experience**. All places in one experience share the same save 
 1. In Studio, with the **TEST** place open (title bar says [TEST]): **File > Experience Settings > Security** → turn on **Enable Studio Access to API Services** → **Save**.
 2. Studio then reads and writes the TEST experience's real data stores. That is why you do this only on TEST.
 
-## 4. HTTP Requests (games that use `mcp_push`)
+## 4. HTTP Requests (games that use `mcp_push`, and every game on a Studio slot)
 
-With the TEST place open: **File > Game Settings > Security > Allow HTTP Requests** → on → **Save**. The push fetches scripts from a local bridge, so without this nothing reaches Studio (`docs/STUDIO_SYNC.md`). TEST place only.
+With the TEST place open: **File > Game Settings > Security > Allow HTTP Requests** → on → **Save**. The push fetches scripts from a local bridge, so without this nothing reaches Studio (`docs/STUDIO_SYNC.md`). A Studio slot's doctor checks this setting for every game, whatever its sync mode, and fails without it, so turn it on before **Assign to** gives the game a slot. TEST place only.
 
 ## 5. Fill in the ids
 

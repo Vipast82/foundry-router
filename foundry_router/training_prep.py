@@ -173,9 +173,21 @@ def due(svc, now: Optional[float] = None) -> bool:
     return (now or time.time()) - float(run.get("finished") or 0) >= hours * 3600
 
 
+_START_LOCK = threading.Lock()      # v0.181.340: one start at a time (both run in threads)
+
+
 def start(svc) -> dict:
-    if running():
-        return status(svc)
+    if not _START_LOCK.acquire(blocking=False):
+        return status(svc)              # another start is reading the leave-out list
+    try:
+        if running():
+            return status(svc)
+        return _start_one(svc)
+    finally:
+        _START_LOCK.release()
+
+
+def _start_one(svc) -> dict:
     from . import training_lock
     # v0.181.297: never beside the archive copy (training_lock.py); the hold lasts as long
     # as the worker's process does
@@ -208,6 +220,7 @@ def _start(svc) -> dict:
     cmd += ["--nested", "json"]              # v0.181.297: tools / meta as JSON strings
     try:
         lo = leave_out(svc)                  # v0.181.326 (D15)
+        lo["moved"] = moved_sessions(svc, lo)   # v0.181.340
     except Exception:                                            # noqa: BLE001
         import logging
         logging.getLogger(__name__).exception("training dataset: the leave-out list failed")
@@ -233,7 +246,8 @@ def _start(svc) -> dict:
         return {**status(svc), "refused": why}
     lo_file = d["root"] / "prep-leave-out.json"
     lo_file.write_text(json.dumps({k: lo[k] for k in ("at", "spans", "accounts", "projects",
-                                                      "clients") if k in lo}), encoding="utf-8")
+                                                      "clients", "moved") if k in lo}),
+                       encoding="utf-8")
     cmd += ["--leave-out", str(lo_file)]
     try:
         was = json.loads(d["status"].read_text(encoding="utf-8")).get("state")
@@ -260,6 +274,12 @@ SPANS = """CREATE TABLE IF NOT EXISTS training_owner_spans (
     kind TEXT NOT NULL, name TEXT NOT NULL, user TEXT NOT NULL, start_ts REAL NOT NULL,
     end_ts REAL, admin INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (kind, name, user, start_ts))"""
 META = "CREATE TABLE IF NOT EXISTS training_spans_meta (k TEXT PRIMARY KEY, v TEXT)"
+# v0.181.340 (gap audit): each span's session read, kept so a router start carries on from
+# where the last read stopped instead of reading every span's rows again
+READS = ("CREATE TABLE IF NOT EXISTS training_session_reads (k TEXT PRIMARY KEY, store TEXT, "
+         "span_end REAL, to_id INTEGER, sets TEXT, fp_id INTEGER, fp_uid TEXT)")
+SAVE_EVERY_S = 300          # a read that saw new rows is kept at most this often (and at once
+                            # when it is a span's first)
 GONE = "(gone)"          # a deleted user's rows: left out for good
 KINDS = ("project", "client", "account")   # account: a user's own sign-in (client user:<name>)
 # a call is captured when it ends: one that ends this long after a move is still tested
@@ -280,6 +300,13 @@ def _ensure(db) -> None:
         db.execute(LEFT_OUT)
         db.execute(SPANS)
         db.execute(META)
+        db.execute(READS)
+        for col in ("fp_id INTEGER", "fp_uid TEXT"):     # a table made before the fingerprint
+            try:
+                db.execute("ALTER TABLE training_session_reads ADD COLUMN " + col)
+            except Exception as e:                                # noqa: BLE001
+                if "duplicate column" not in str(e).lower():
+                    raise
         db._training_owner_spans = True
 
 
@@ -548,6 +575,31 @@ def leave_out(svc) -> dict:
             "clients": sorted({r["name"] for r in kept if r["kind"] == "client"})}
 
 
+def moved_sessions(svc, lo: dict) -> list:
+    """v0.181.340 (gap audit): [[client, session, ts]] for every session a left-out row began
+    under a key: the same key going on with that session in another project from that time on
+    is left out of a dataset build too (the build cuts a session only within its project).
+    Raises when the captured rows cannot be read (the build is then refused)."""
+    sets = _session_sets(svc, lo)
+    firsts = {(k[0][len(CLIENT_MARK):], k[1]): f for k, f in sets.items()
+              if k[0].startswith(CLIENT_MARK) and k[0] != CLIENT_MARK}
+    if not firsts:
+        return []
+    st = svc.capture.store
+    ids = sorted(set(firsts.values()))
+    ts: dict = {}
+    for i in range(0, len(ids), 500):
+        part = ids[i:i + 500]
+        q = "SELECT id, ts FROM capture_records WHERE id IN (%s)" % ",".join("?" * len(part))
+        for r in st.ro_query(q, part):
+            ts[int(r["id"])] = r["ts"]
+    out = []
+    for (client, sess), f in sorted(firsts.items()):
+        t = ts.get(f)
+        out.append([client, sess, float(t) if isinstance(t, (int, float)) else None])
+    return out
+
+
 def span_test(lo: dict, late: bool = True):
     """A test (project_id, client_id, ts): True when the row is a left-out user's: in a
     left-out span of its project, its key, or (client user:<name>) its user's own sign-in (a
@@ -567,7 +619,24 @@ def span_test(lo: dict, late: bool = True):
             spans[("client", c)] = [(float("-inf"), float("inf"))]
     at = lo.get("at") if late else None
     at = float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else None
-    if not spans and at is None:
+    moved: dict = {}
+
+    def add_moved(client, sess, t0) -> None:
+        """A session a left-out call began under `client`: its later calls under that key, in
+        any project, are left out (the build adds the ones it finds in the training store)."""
+        if not client or not sess:
+            return
+        client, sess = str(client), str(sess)
+        t0 = float(t0) if isinstance(t0, (int, float)) and not isinstance(t0, bool) else None
+        prev = moved.get((client, sess), "unset")
+        moved[(client, sess)] = t0 if prev == "unset" else (
+            None if prev is None or t0 is None else min(prev, t0))
+    for m in lo.get("moved") or []:
+        try:
+            add_moved(m[0], m[1], m[2])
+        except (TypeError, IndexError, KeyError):
+            continue
+    if not spans and at is None and not moved:
         return None
 
     def hit(key, t) -> bool:
@@ -578,7 +647,7 @@ def span_test(lo: dict, late: bool = True):
             return True
         return any(a <= t < b + CALL_MARGIN_S for a, b in got)
 
-    def test(project_id, client_id, ts):
+    def test(project_id, client_id, ts, session=None):
         try:
             t = float(ts)
             t = t if t > 0 else None
@@ -590,7 +659,14 @@ def span_test(lo: dict, late: bool = True):
         if cid.startswith("user:"):
             if hit(("account", cid[5:].split(":", 1)[0]), t):
                 return True
+        if session and (cid, str(session)) in moved:
+            t0 = moved[(cid, str(session))]
+            if t0 is None or t is None or t >= t0:
+                return True
         return hit(("project", str(project_id or "")), t) or hit(("client", cid), t)
+    test.wants_session = True            # v0.181.340: the build passes the session id
+    if spans or moved:
+        test.add_moved = add_moved       # nobody left out: the build reads nothing more
     return test
 
 
@@ -609,6 +685,7 @@ def _read_span(st, x: dict, c: dict, top: int) -> None:
         first = _first_id_from(st, a)
         if first is None:
             c["to"] = top
+            c["dirty"] = True
             return
         start = max(start, first)
     if x["kind"] == "project":
@@ -619,27 +696,116 @@ def _read_span(st, x: dict, c: dict, top: int) -> None:
         pre = f"user:{x['name']}"
         cond, extra = "(client_id = ? OR substr(client_id, 1, ?) = ?)", [pre, len(pre) + 1,
                                                                         pre + ":"]
-    q = ("SELECT project_id, session_id, MIN(id) AS f FROM capture_records WHERE id BETWEEN ? "
-         "AND ? AND ts >= ? AND ts < ? AND session_id IS NOT NULL AND session_id != '' AND "
-         + cond + " GROUP BY project_id, session_id")
+    q = ("SELECT project_id, session_id, client_id, MIN(id) AS f FROM capture_records WHERE id "
+         "BETWEEN ? AND ? AND ts >= ? AND ts < ? AND session_id IS NOT NULL AND session_id != '' "
+         "AND " + cond + " GROUP BY project_id, session_id, client_id")
     sets = c["sets"]
     while start <= top:
         end = min(top, start + SESSION_STEP - 1)
         for r in st.ro_query(q, [start, end, a, b if b != float("inf") else 1e300] + extra):
-            k = (str(r["project_id"] or ""), str(r["session_id"]))
-            sets[k] = min(int(r["f"]), sets.get(k, int(r["f"])))
+            f = int(r["f"])
+            ks = [(str(r["project_id"] or ""), str(r["session_id"]))]
+            if r["client_id"]:
+                # v0.181.340: the same key going on with the session in another project (a
+                # row with no key is followed only within its project, as the build does)
+                ks.append((CLIENT_MARK + str(r["client_id"]), str(r["session_id"])))
+            for k in ks:
+                if sets.get(k, f + 1) > f:
+                    sets[k] = f
+                    c["changed"] = True
         start = end + 1
         c["to"] = end
+        c["dirty"] = True
     c["to"] = max(c["to"], top)
 
 
+CLIENT_MARK = "\x00client:"   # a sets key of (CLIENT_MARK + client_id, session): never a project id
+
+
+def _store_name(st) -> str:
+    return str(getattr(st, "path", "") or getattr(st, "db_path", "") or id(st))
+
+
+def _read_key(x: dict) -> str:
+    return f"{x['kind']}\x1f{x['name']}\x1f{float(x['start'])!r}"
+
+
+def _load_read(svc, st, x: dict, top: int) -> Optional[dict]:
+    """The kept read of span x (v0.181.340), or None when there is none, it is for another
+    capture store or another end, it read past the store's newest row, or the row it noted
+    last is gone or another (a store replaced or restored: read again)."""
+    try:
+        _ensure(svc.db)
+        r = svc.db.query_one("SELECT store, span_end, to_id, sets, fp_id, fp_uid FROM "
+                             "training_session_reads WHERE k=?", (_read_key(x),))
+    except Exception:                                            # noqa: BLE001
+        return None
+    if not r or r["store"] != _store_name(st) or r["span_end"] != x.get("end") \
+            or int(r["to_id"] or 0) > top or _fingerprint(st, int(r["to_id"] or 0)) != (
+                r["fp_id"], r["fp_uid"]):
+        return None
+    try:
+        sets = {(str(p), str(s)): int(f) for p, s, f in json.loads(r["sets"] or "[]")}
+    except (ValueError, TypeError):
+        return None
+    return {"end": x.get("end"), "to": int(r["to_id"] or 0), "sets": sets,
+            "saved_at": time.time()}
+
+
+def _fingerprint(st, to: int) -> tuple:
+    """(id, record_uid) of the newest captured row at or below `to`, (None, None) when none."""
+    got = st.ro_query("SELECT id, record_uid FROM capture_records WHERE id <= ? ORDER BY id "
+                      "DESC LIMIT 1", [int(to)])
+    if not got:
+        return (None, None)
+    return (int(got[0]["id"]), None if got[0]["record_uid"] is None
+            else str(got[0]["record_uid"]))
+
+
+def _save_read(svc, st, x: dict, c: dict, now: Optional[float] = None) -> None:
+    now = time.time() if now is None else now
+    if c.get("saved_at") is not None and now - c["saved_at"] < SAVE_EVERY_S:
+        return                       # the rows since are read again after a restart
+    try:
+        _ensure(svc.db)
+        fp_id, fp_uid = _fingerprint(st, int(c["to"]))
+        if c.get("saved_at") is not None and not c.get("changed"):
+            # the sets are as kept: only how far the read got (a row that is gone makes the
+            # update miss, and the next start reads again)
+            svc.db.execute("UPDATE training_session_reads SET to_id=?, fp_id=?, fp_uid=? "
+                           "WHERE k=? AND store=?", (int(c["to"]), fp_id, fp_uid,
+                                                     _read_key(x), _store_name(st)))
+        else:
+            svc.db.execute("INSERT OR REPLACE INTO training_session_reads (k, store, span_end, "
+                           "to_id, sets, fp_id, fp_uid) VALUES (?,?,?,?,?,?,?)",
+                           (_read_key(x), _store_name(st), x.get("end"), int(c["to"]),
+                            json.dumps([[p, s, f] for (p, s), f in sorted(c["sets"].items())]),
+                            fp_id, fp_uid))
+        c["dirty"] = False
+        c["changed"] = False
+        c["saved_at"] = now
+    except Exception:                                            # noqa: BLE001
+        pass                         # kept in memory; read again after a restart
+
+
+def _drop_reads(svc, keep: set) -> None:
+    try:
+        _ensure(svc.db)
+        for r in svc.db.query("SELECT k FROM training_session_reads"):
+            if r["k"] not in keep:
+                svc.db.execute("DELETE FROM training_session_reads WHERE k=?", (r["k"],))
+    except Exception:                                            # noqa: BLE001
+        pass
+
+
 def _session_sets(svc, lo: dict, top: Optional[int] = None) -> dict:
-    """{(project, session): the id of its first left-out row}: from every span that ended
-    (a session that went on after a user's time), and from the open spans of keys and own
-    sign-ins (a session another key continues). Each span's rows are read once, then only
-    the rows captured since (a row stamped late is still found); one reader at a time."""
-    want = [x for x in lo.get("spans") or []
-            if x.get("end") is not None or x["kind"] in ("client", "account")]
+    """{(project, session): the id of its first left-out row}, and {(CLIENT_MARK + key,
+    session): the same} (v0.181.340: the key going on with it in another project): from
+    every span, ended or open (a session that went on after a user's time, another key or
+    another project continuing it). Each span's rows are read once, then only the rows
+    captured since (a row stamped late is still found), and the read is kept in the router
+    database; one reader at a time."""
+    want = list(lo.get("spans") or [])
     if not want:
         return {}
     st = svc.capture.store
@@ -653,12 +819,18 @@ def _session_sets(svc, lo: dict, top: Optional[int] = None) -> dict:
             live.add(k)
             c = _SESSIONS.get(k)
             if c is None or c["end"] != x.get("end"):
-                c = _SESSIONS[k] = {"end": x.get("end"), "to": 0, "sets": {}}
+                c = _load_read(svc, st, x, top) or {"end": x.get("end"), "to": 0, "sets": {}}
+                _SESSIONS[k] = c
             _read_span(st, x, c, top)
+            if c.get("dirty"):
+                _save_read(svc, st, x, c)
             for kk, f in c["sets"].items():
                 out[kk] = min(f, out.get(kk, f))
-        for k in [k for k in _SESSIONS if k not in live]:
+        gone = [k for k in _SESSIONS if k not in live]
+        for k in gone:
             del _SESSIONS[k]
+        if gone:
+            _drop_reads(svc, {_read_key(x) for x in want})
     return out
 
 
@@ -677,9 +849,15 @@ def left_out_rows(svc, lo: Optional[dict] = None, top: Optional[int] = None):
         if t(r.get("project_id"), r.get("client_id"), r.get("ts")):
             return True
         sid = str(r.get("session_id") or "")
-        f = sets.get((str(r.get("project_id") or ""), sid)) if sid else None
-        if f is None:
+        if not sid:
             return False
+        cid = str(r.get("client_id") or "")
+        fs = [x for x in (sets.get((str(r.get("project_id") or ""), sid)),
+                          sets.get((CLIENT_MARK + cid, sid)) if cid else None)
+              if x is not None]
+        if not fs:
+            return False
+        f = min(fs)
         try:
             return f < int(r.get("id"))
         except (TypeError, ValueError):

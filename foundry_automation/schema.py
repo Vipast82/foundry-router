@@ -1529,13 +1529,15 @@ FIELDS: list[Field] = [
       "(e.g. au- gives au-builder, au-helper). Empty = the adapter's own (a kit game: plain "
       "names, AnimalUprising: au-); \"-\" = plain names.",
       "identity", "coordinator.roblox_adapter", since="0.181.304"),
-    F("roblox.rojo_port", "int", 34872, "Rojo's port (servePort in default.project.json); "
-      "ignored when studio_sync is not rojo. Two games on one machine need two ports."
-      " A record: new-game and the installer write it from the game's game.toml; the game's own tools read game.toml, the coordinator does not use it yet.",
+    F("roblox.rojo_port", "int", 34872, "Rojo's port (game.toml [ports] rojo; "
+      "tools/rojo_serve.ps1 serves on it); Rojo runs only when studio_sync is rojo. Two games "
+      "on one machine need two ports. The New Roblox game page picks a free pair and writes it "
+      "here and in the game's game.toml; the doctor warns when the two differ.",
       "identity", "coordinator.roblox_adapter", min=1, max=65535, since="0.181.304"),
     F("roblox.push_bridge_port", "int", 34873, "The gate's local push bridge port (mcp_push "
-      "fetches from 127.0.0.1:<port>). Two games on one machine need two ports."
-      " A record: new-game and the installer write it from the game's game.toml; the game's own tools read game.toml, the coordinator does not use it yet.", "identity",
+      "fetches from 127.0.0.1:<port>). Two games on one machine need two ports. The New "
+      "Roblox game page picks a free pair and writes it here and in the game's game.toml; the "
+      "doctor warns when the two differ.", "identity",
       "coordinator.roblox_adapter", min=1, max=65535, since="0.181.304"),
     F("roblox.asset_pipeline", "bool", True, "The game's asset pipeline: Blender (local or "
       "pool), the asset skill and the Blender notices in prompts. Off = none of them; the "

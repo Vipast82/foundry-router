@@ -18,7 +18,6 @@ import pytest
 REPO = Path(__file__).resolve().parents[1]
 KIT = REPO / "kits" / "roblox"
 TEMPLATE = KIT / "template"
-AGENT_CONFIG = KIT / "agent_config.template.jsonc"
 SKILLS = [REPO / "contrib" / "skills" / n for n in
           ("roblox-fast-lane", "roblox-runtime-gate", "roblox-sprint-resume", "roblox-blender-asset")]
 
@@ -157,8 +156,8 @@ def test_no_source_game_leftovers_in_the_template():
     assert not _leftover_hits(TEMPLATE)
 
 
-def test_no_source_game_leftovers_in_agent_config_and_skills():
-    hits = _leftover_hits(AGENT_CONFIG)
+def test_no_source_game_leftovers_in_the_skills():
+    hits = []
     for skill in SKILLS:
         assert skill.is_dir(), skill
         hits += _leftover_hits(skill, skill.name + "/")
@@ -189,14 +188,10 @@ def test_only_allowed_tokens_in_non_verbatim_template_files():
     assert not problems
 
 
-def test_agent_config_tokens_and_shape():
-    text = AGENT_CONFIG.read_text(encoding="utf-8")
-    assert not _token_problems(AGENT_CONFIG.name, text, TOKENS | AGENT_ONLY_TOKENS)
-    assert "{{ROUTER_URL}}" in text and "{{AGENT_PREFIX}}builder" in text
-    assert "@chrrxs/robloxstudio-mcp@3.6.0" in text
-    for deny in ("set_script_source", "edit_script_lines", "insert_script_lines", "delete_script_lines"):
-        assert f'"*{deny}": "deny"' in text
-    # the two agent-only tokens appear nowhere in the template
+def test_the_unused_agent_config_template_is_gone():
+    # v0.181.340 (gap audit): nothing ever read it; a game's coding-client config comes from the
+    # router's Kilo/OpenCode settings (foundry_coordinator/kilo_config.py, agent_config.py)
+    assert not (KIT / "agent_config.template.jsonc").exists()
     for rel, body in _text_files(TEMPLATE):
         for tok in AGENT_ONLY_TOKENS:
             assert "{{%s}}" % tok not in body, rel

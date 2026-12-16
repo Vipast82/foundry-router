@@ -4,7 +4,7 @@
 
 [kit]
 name = "roblox"
-version = "1.1.0"
+version = "1.2.0"
 
 [files]
 # Files that exist only in a Rojo game (studio_sync = "rojo").
@@ -37,6 +37,7 @@ asset_pack = [
   "tools/assets/whitebg_cut.py",
   "tools/lune/clip_to_rbxm.luau",
   "docs/ASSET_PIPELINE.md",
+  "docs/ENVIRONMENT.md",
   "docs/playbooks/PB3_2D_AUDIO.md",
   "docs/playbooks/PB4_BLENDER.md",
 ]

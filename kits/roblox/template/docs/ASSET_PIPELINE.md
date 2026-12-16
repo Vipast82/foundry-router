@@ -5,7 +5,7 @@ Read it before an asset task instead of rediscovering the tools.
 §1–§6 cover 2D and audio. §7 is the 3D runbook. §8 covers the asset library.
 
 Rules that always hold:
-- Do not rewrite a tool to make it pass. A tool bug: write down the failing input, add a row to `state/KNOWN_ISSUES.md`, and stop that item.
+- Do not rewrite a tool to make it pass. A tool bug: write down the failing input, send a `MEMORY_NOTE` for `KNOWN_ISSUES.md` (the coordinator writes it to `docs/memory/KNOWN_ISSUES.md`), and stop that item.
 - Every tool prints a verdict line (`... PASS` / `... FAIL`). Exit code 0 = pass.
 - Scratch output goes under `tmp/` (git-ignored). Never edit a committed asset to test a tool. Copy it first.
 - Sizes, budgets and loudness live in `docs/ENVIRONMENT.md`. This page repeats them only for convenience.
@@ -131,7 +131,7 @@ Register:
 
 A model re-upload is not in the game until `assets/roblox/<Category>/<ID>.rbxm` is re-registered from the new id
 (`register_model.luau`, then `export_rbxm`). With `studio_sync` `mcp_push` or `manual` the model lives in the place:
-re-register it in Studio and keep the snapshot under `assets/models/` (never a mapped folder; `docs/STUDIO_SYNC.md`). `rbxm_ids.py` lists a file's mesh ids offline to check it.
+re-register it in Studio and keep the snapshot as `assets/models/<Category>/<ID>.rbxm` (never a mapped folder; `docs/STUDIO_SYNC.md`). `gen_assetids.py` finds the file there when it is not under `assets/roblox/`; the entry's `file` is the same `<Category>/<ID>.rbxm`. `rbxm_ids.py` lists a file's mesh ids offline to check it.
 
 ## 5. Traps (2D and audio)
 
@@ -180,7 +180,7 @@ Write the Blender exe path in `docs/ENVIRONMENT.md` once. One command proves all
 | `export_fbx.py` | `-- --out assets/exports/<ID>.fbx [--objects A,B] [--action Clip]` | `EXPORT_FBX PASS\|FAIL` | Refuses without a calibrated `fbx_settings.json` (§7.4). Re-imports to check dimensions ±1 %. |
 | `calibrate_export.py` | `-- [--out tmp/fbx_calibration] [--only A,B] [--custom-scale f]` | `CALIBRATE_EXPORT PASS` | Builds the test cube, axis probe and 2-bone rig per candidate setting, plus the owner's ACTION block (`ACTION_OWNER.md`). |
 | `palette_remap.py` | see §8 | `PALETTE_REMAP PASS` | Recolours library pieces onto the game's palette atlas. |
-| `pack_images.py` | `<file.blend> -- --save <abs .blend>` | `PACK_IMAGES PASS` | Packs textures into the `.blend` so another machine can render it. |
+| `pack_images.py` | `<file.blend> -- --save <abs .blend>` | `PACK_IMAGES PASS` | Packs textures into the `.blend` so another machine can render it. It has no selftest (`selftest_all.py` does not run it). |
 | `envkit.py` | library module | — | Shared geometry, palette and Studio-snippet helpers for environment kit builders. |
 | `rig_common.py`, `rig_quadruped.py` | library modules | — | Shared rig-family code for `build_rig_<family>.py` builders (§7.7). |
 | `r15_fit.py` | see `--help` | `R15_FIT ... PASS` | Checks that outfits and gear fit the default R15 body in idle, run and attack poses. |
@@ -265,7 +265,7 @@ The Windows console needs `PYTHONIOENCODING=utf-8` for tools that print `≤` or
 13. `mode = "cleanup"`, always. In Team Create anything left in Workspace is shared and saved.
 
 **E. Records**
-14. Evidence lines into `docs/progress/<task>_EVIDENCE_RAW.log`. `.rbxm` under `assets/roblox/` (`register_model.luau`, then `export_rbxm`; with `mcp_push` or `manual`, in the place and a snapshot under `assets/models/`), an entry in `assets/models/model_ids.json`, then `gen_assetids.py`. `ledger.py set ...`.
+14. Evidence lines into `docs/progress/<task>_EVIDENCE_RAW.log`. `.rbxm` under `assets/roblox/` (`register_model.luau`, then `export_rbxm`; with `mcp_push` or `manual`, in the place and a snapshot as `assets/models/<Category>/<ID>.rbxm`, which `gen_assetids.py` reads), an entry in `assets/models/model_ids.json`, then `gen_assetids.py`. `ledger.py set ...`.
 
 ### 7.6 Traps (3D)
 - `export_fbx.py` **replaces the open scene** with the re-imported FBX for its round-trip check. Run it last, from the saved `.blend`. Never save after it.

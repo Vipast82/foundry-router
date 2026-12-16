@@ -8,7 +8,9 @@ Roblox kit. Its game values come from the game repo's `game.toml` ([game] env_pr
 project_id, name; [gate] devices, run_last_suites, evidence_folder; [ports] push_bridge), then
 from the flags `--env-prefix`, `--devices`, `--run-last`, `--evidence-folder` and `--lock-dir`.
 Without them it uses the kit's defaults: devices GAME_<W>x<H>, no last suites, evidence in
-`docs/evidence/{task}`, the lock in `GAME_LOCK_DIR` or `C:/Roblox/_scratch/<project id>`.
+`docs/evidence/{task}`, the lock in the first of `<PREFIX>_LOCK_DIR` and `GAME_LOCK_DIR` that is
+set, else `<source root>/_scratch/<project id>` (source root: `C:/Roblox` on Windows,
+`~/.foundry` elsewhere).
 AnimalUprising keeps `py -m foundry_coordinator.projects.animaluprising.studio_gate`: that old
 path sets AU's values (AU_* devices, S46 last, `docs/evidence/UI-v3/{task}`, `AU_LOCK_DIR` or
 `C:/Roblox/_scratch`), so every AU command below works as before. It
@@ -54,7 +56,7 @@ The CALL plan is executed exactly as `GateRunner` prints it:
 | `vm=server` | community `eval_server_runtime` |
 | `vm=client` | community `eval_client_runtime` |
 | `vm=edit` | official `execute_luau`, datamodel Edit |
-| `MANUAL (bridge)` in the server VM | serves the AU repo on a free `127.0.0.1` port, loads the suite through `HttpService:GetAsync` into a temporary ModuleScript, `require`s it through community `execute_luau target="server"`. Re-boots `ServiceLoader` first if `HeartbeatConn == nil`, except for `S11_5_boot_check` (never manufacture a boot) and `S20_check` (its runbook runs it on the never-booted eval cache; a re-booted set has no generated map). The source runs as a function body with `print` captured, so a script that only prints its lines, a module that returns its report, and a module that returns a function (called for the report, S44) all work; a crash keeps the lines printed before it and names the error and traceback, and a dependency that fails to load gets its console error attached. Values a runbook hands over on `_G` (S33: `S33_ABILITY_SOURCE` = AbilityService at HEAD) are set right before the `require`. |
+| `MANUAL (bridge)` in the server VM | serves the repo's committed test files on the runner's repo bridge (`127.0.0.1`, the bridge port below: 34873 unless set), loads the suite through `HttpService:GetAsync` into a temporary ModuleScript, `require`s it through community `execute_luau target="server"`. Re-boots `ServiceLoader` first if `HeartbeatConn == nil`, except for `S11_5_boot_check` (never manufacture a boot) and `S20_check` (its runbook runs it on the never-booted eval cache; a re-booted set has no generated map). The source runs as a function body with `print` captured, so a script that only prints its lines, a module that returns its report, and a module that returns a function (called for the report, S44) all work; a crash keeps the lines printed before it and names the error and traceback, and a dependency that fails to load gets its console error attached. Values a runbook hands over on `_G` (S33: `S33_ABILITY_SOURCE` = AbilityService at HEAD) are set right before the `require`. |
 | `MANUAL (bridge)` in the Edit VM | the same wrapper through official `execute_luau` (Edit), no re-boot |
 | bridge the runner cannot run | `UNKNOWN` with the reason, never sent, never retried: a suite that reads the host filesystem through `io.*` (S00), or needs a host runner on a `127.0.0.1` port that is not listening (S05 `:8431`, S13.6 `:8436`) |
 | bridge whose every `FAIL:` line says the session shape is missing | `UNKNOWN` (the raw lines stay in the tally): "Needs a 2-client playtest", "needs a Studio PLAY session", "verified in play session", "needs a live client" |
@@ -143,8 +145,9 @@ counts a pending reply as done.
   `tests/lib/UiLayoutCheck.lua` at `ReplicatedStorage.TestLib`;
 - `GateRunner` and `RegressionIndex` in `ServerScriptService`;
 - with `studio_sync = "rojo"` (the default): one `rojo serve` on the
-  `servePort` in `default.project.json` (default 34872), with the Studio plugin
-  connected. Without Rojo see "Studio sync modes" below;
+  port in `game.toml` `[ports] rojo` (a kit game's `tools/rojo_serve.ps1`; without a
+  game.toml, the `servePort` in `default.project.json`, default 34872), with the Studio
+  plugin connected. Without Rojo see "Studio sync modes" below;
 - Lune on PATH (`rokit install` in the AU repo).
 
 **Captures and display scaling.** The community capture returns the PNG at
@@ -176,8 +179,8 @@ coordinator passes it outside rojo mode); without it the runner is in rojo mode,
 whatever the environment says. `push` itself always pushes:
 
 1. The mounts come from `default.project.json` at HEAD, the files from
-   `git ls-tree -r HEAD` under the mounted paths. `Packages/` and
-   `ServerPackages/` (wally-installed, never committed) are read from the
+   `git ls-tree -r HEAD` under the mounted paths. `Packages/`,
+   `ServerPackages/` and `DevPackages/` (wally-installed, never committed) are read from the
    working tree, read-only; each wally package folder is a nested Rojo project
    and its own `default.project.json` decides what is synced, as in Rojo. A
    mounted wally folder that is not installed stops the push (nothing deleted).
@@ -217,8 +220,8 @@ whatever the environment says. `push` itself always pushes:
    recorded hash is superseded. A hand edit to a script HEAD deleted is kept and
    exported from its commit (or kept and listed when there is none).
 3c. **The Studio import (v0.181.328, D24).** A game that lives in Studio first
-   (`[roblox] studio_import = true`; New Roblox game sets it for "game lives in
-   Studio only") starts no sprint until its import has landed; the readiness
+   (`[roblox] studio_import = true`; the New Roblox game page sets it when "The game
+   lives only in Studio" is ticked, `new-game --studio-only` too) starts no sprint until its import has landed; the readiness
    wait names the next step. `studio_gate import` (the owner's workstation,
    their place open in Studio, under the runner lock and `studio.lock`) lists
    every script under the code services (`foundry-sync:list`, nothing in Studio
@@ -260,8 +263,13 @@ whatever the environment says. `push` itself always pushes:
 4. **Adopt.** An untagged instance at a mapped path that already equals HEAD
    (same class, same hash; what Rojo left behind) gets the `FoundrySync` tag, so
    a later deletion at HEAD removes it like anything the push wrote.
-5. The runner's repo bridge (127.0.0.1:34873, the port Studio's Assistant HTTP
-   allow list already permits) serves exactly those files' committed bytes.
+5. The runner's repo bridge serves exactly those files' committed bytes, on
+   `127.0.0.1` and a fixed port: `FOUNDRY_GATE_BRIDGE_PORT` when set, else the
+   game's `game.toml` `[ports] push_bridge`, else 34873. Studio's Assistant HTTP
+   allow list matches host and port, so a random port would be denied; a busy
+   port still falls back to a free one. The coordinator does not pass the
+   project's `[roblox] push_bridge_port` to the runner: keep it equal to
+   game.toml's. Two games on one machine need two ports.
    Each Edit-DM `execute_luau` chunk (at most 50 files and 512 KB of source)
    fetches its files with **one** `HttpService:GetAsync` (`/b/<id>`, a JSON map
    of path to source, built only from the handed files; a non-UTF-8 file is
@@ -329,20 +337,43 @@ holds HEAD is the gate's pre-play verify, in every mode.
 ## Commands
 
 ```
-py -m foundry_coordinator.projects.animaluprising.studio_gate [--repo DIR] [--place NAME] [--timeout S] <cmd>
+py -m foundry_coordinator.projects.roblox.studio_gate [--repo DIR] [--place NAME] [--timeout S]
+    [--run-id ID] [--sync rojo|mcp_push|manual] [--env-prefix P] [--devices A,B]
+    [--run-last S1,S2] [--evidence-folder F] [--lock-dir DIR] <cmd>
   doctor                                    preflight; prints FIX lines
   stories  --sprint ID [--story NAME ...] [--background]
   sprint   --sprint ID [--files a,b] [--selection SEL] [--tier A|B|C] [--base REV] [--background]
+  baseline --sprint ID [--selection SEL] [--background]
+                                            regression at HEAD, recorded as the sprint's baseline.json
   regression --selection ui|full|S45,S46 [--sprint ID] [--background]
+  calls    --sprint ID [--suites S1,S2] [--regression none|full|subset:<name>|S45,S46]
+           [--tier A|B|C] [--rerun failed|affected|all] [--budget-min M] [--group-min M]
+           [--sync-wait-s S] [--background] [--dry-run]
+                                            the session gate's Studio half (gate.ps1 NEXT CALLs) as a script
+  bots     --sprint ID (--runs B64 | --runs-file FILE) [--files a,b] [--run-min M]
+           [--block-min M] [--poll-s S]     a block of bot matches (below)
+  push     [--dry-run] [--adopt-clean]      mcp_push by hand (Studio sync modes, above)
+  import   [--compare] [--skip-mapped]      the Studio import (3c above)
+  place-check                               only the place-instances check (v0.181.336):
+                                            PLACE CHECK OK / MISSING / BUSY / ERROR
   status   --sprint ID [--wait [MINUTES]]
   stop-playtest                             stop a solo playtest a killed runner left running
 ```
 
-- `--repo` is the AU checkout (default: the current directory).
+AnimalUprising runs the same commands through
+`py -m foundry_coordinator.projects.animaluprising.studio_gate` (AU's values, above).
+
+- `--repo` is the game checkout's absolute root, a folder with `.git` and
+  `default.project.json` (default: the current directory); anything else is refused.
 - `--timeout` is seconds per MCP tool call (default 120; `doctor` caps it at 60).
 - `--run-id ID` (or env `FOUNDRY_GATE_RUN_ID`) is the caller's run nonce,
   written into the verdict and `status.json` as `run_id`, so a caller can
   tell its own run from an older one at the same head.
+- `--sync` comes only from the command line (the coordinator passes it outside
+  rojo mode); without it the runner is in rojo mode.
+- `--env-prefix`, `--devices`, `--run-last`, `--evidence-folder` and `--lock-dir`
+  win over `game.toml` (the coordinator passes the project's `[roblox]` values
+  that are set).
 - Sprint ids are letters, digits, `.`, `_` and `-` only.
 
 Examples:
@@ -385,11 +416,14 @@ it whenever a gate may outlast a shell call's timeout (Kilo). Output goes to
 `solo_playtest` stop: cleanup after a runner was killed mid-playtest. Exit 0
 stopped, 1 stop failed, 2 BUSY (another runner holds the lock) or no MCP.
 
-**Runner lock.** `doctor`, `stories`, `sprint`, `regression` and
-`stop-playtest` take `.plan/tmp/gate/runner.lock` (pid, sprint, mode) while
-they drive Studio. A second runner prints `GATE <ID> BUSY: another
+**Runner lock.** Every command but `status` (`doctor`, `stories`, `sprint`,
+`baseline`, `regression`, `calls`, `bots`, `push`, `import`, `place-check` and
+`stop-playtest`; not `calls --dry-run`) takes `.plan/tmp/gate/runner.lock` (pid,
+sprint, mode) while it drives Studio. `calls`, `bots`, `push` (not with
+`--dry-run`), `import` and `place-check` also take the shared `studio.lock`. A second runner prints `GATE <ID> BUSY: another
 studio_gate runner is driving Studio (...)` (`doctor` / `stop-playtest`:
-`BUSY: ...`) and exits 2 without touching the other run's `status.json`;
+`BUSY: ...`; `push`, `import`, `place-check`: `PUSH BUSY`, `IMPORT BUSY`,
+`PLACE CHECK BUSY`) and exits 2 without touching the other run's `status.json`;
 `--background` checks the lock before it starts. A lock whose pid is dead is
 stale and taken over.
 
@@ -577,7 +611,7 @@ Check ids:
 
 | Prefix | Checks |
 |---|---|
-| `host.*` | `head`, `gate_plan`, `clean_tree`, `crlf`, `hash_expect`, `no_code` (tier C), `live_hash`, `playtest` |
+| `host.*` | `head`, `gate_plan`, `clean_tree`, `crlf`, `hash_expect`, `no_code` (tier C), `live_hash`, `playtest`; in `mcp_push` also `studio_push` (the push's summary); in `mcp_push` and `manual` with a `tests/place_instances.json`, `place_instances` (models in the place); and the advisory (not required) `studio_untracked`, `studio_hand_edits`, `studio_hand_edits_kept` and `studio_place_only` |
 | `lune.*` | `specs`, `negative_control` |
 | `story.<name>@<WxH>` | one per story and size; `story.none` when nothing was selected |
 | `wiring.<id>`, `touch.<id>`, `focus.<id>` | the gate file's checks |

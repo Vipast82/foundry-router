@@ -168,7 +168,10 @@ def test_a_session_that_crosses_the_move_stays_out_from_the_users_turn_on(env, t
                                            ("sonsgame", "T", time.time() + 4000)])]
     out = TP.left_out_rows(svc, TP.leave_out(svc))
     assert out(rows[0]) and out(rows[1])                           # his turn, and its repeat
-    assert not out(rows[2]) and not out(rows[3])                   # another project, session
+    # v0.181.340 (gap audit): the same key going on with the session in another project too
+    assert out(rows[2])
+    assert not out(rows[3])                                        # another session
+    assert not out({**rows[2], "client_id": "another-key"})        # another key there
 
 
 def test_a_failed_note_puts_the_owner_change_back(env, monkeypatch):    # noqa: F811
@@ -277,7 +280,7 @@ def test_the_clock_going_back_never_shortens_a_users_time(env):        # noqa: F
     assert TP.span_test(TP.leave_out(svc), late=False)("animaluprising", "", time.time())
 
 
-def test_no_session_reads_without_a_closed_users_span(env, monkeypatch):  # noqa: F811
+def test_no_session_reads_without_a_users_span(env, monkeypatch):     # noqa: F811
     svc = env["svc"]
 
     class NoStore:
@@ -285,9 +288,12 @@ def test_no_session_reads_without_a_closed_users_span(env, monkeypatch):  # noqa
             raise AssertionError("read the captured rows")
     monkeypatch.setattr(type(svc.capture), "store", property(lambda self: NoStore()))
     assert TP._session_sets(svc, {"spans": []}) == {}
-    assert TP._session_sets(svc, {"spans": [{"kind": "project", "name": "p", "start": 0.0,
-                                             "end": None}]}) == {}  # an open project span
     assert TP.span_test({"spans": []}) is None                      # nobody: nothing tested
+    # v0.181.340: an open project span is read too (its key going on in another project)
+    import pytest
+    with pytest.raises(AssertionError, match="read the captured rows"):
+        TP._session_sets(svc, {"spans": [{"kind": "project", "name": "p", "start": 0.0,
+                                          "end": None}]})
 
 
 def test_a_change_found_late_keeps_the_users_time_until_now(env):      # noqa: F811

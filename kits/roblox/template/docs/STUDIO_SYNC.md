@@ -7,7 +7,7 @@ Every mode keeps `default.project.json`, the project map. It says which file bec
 | Mode | Who copies the code | Needs on the owner's machine |
 |---|---|---|
 | `rojo` | Rojo, all the time | the Rojo CLI (from `rokit.toml`) and the Rojo Studio plugin |
-| `mcp_push` | Foundry, when a sprint needs Studio | the robloxstudio-mcp Studio plugin; HTTP Requests on in the TEST place |
+| `mcp_push` | Foundry, when a sprint needs Studio | Studio's own MCP server (Foundry writes the scripts with its `execute_luau`); HTTP Requests on in the TEST place |
 | `manual` | a person, by hand | nothing extra |
 
 Agents never type code into Studio in any mode. Code is written in `src/` files and committed; tests run against what is committed.
@@ -22,12 +22,13 @@ Agents never type code into Studio in any mode. Code is written in `src/` files 
 
 ## mcp_push
 
-- There is no Rojo. When a sprint needs Studio (a gate, a check), Foundry sends the committed scripts into the open TEST place through the robloxstudio-mcp plugin. The plugin fetches them from a small local bridge on `127.0.0.1`, port `game.toml` `[ports] push_bridge` ({{PUSH_BRIDGE_PORT}}).
+- There is no Rojo. When a sprint needs Studio (a gate, a check), Foundry sends the committed scripts into the open TEST place through Studio's own MCP server (`execute_luau` in the edit place). The code it runs fetches them from a small local bridge on `127.0.0.1`, port `game.toml` `[ports] push_bridge` ({{PUSH_BRIDGE_PORT}}).
 - **HTTP Requests must be on in the TEST place.** In Studio, with the TEST place open: **File > Game Settings > Security > Allow HTTP Requests** → on → **Save**. Turn it on in the TEST place only. Without it the push cannot fetch anything and the doctor check fails.
 - Foundry tags each script it pushes (`FoundrySync`), so it knows which scripts it owns.
 - What is pushed: Luau scripts (`.lua`, `.luau`) at the places the project map names. Models (`.rbxm`, `.rbxmx`) and data files (`.json`, `.csv`, `.toml`) are not pushed. Keep models in the place: scripts live in git, models live in the place (see Models below).
 - The first time, run a dry run and the doctor before a real gate: the dry run lists what would change and writes nothing.
-- Studio slots (Foundry's Studio machines) push the same way: their Rojo stays stopped while the game uses `mcp_push`, and the slot's doctor checks a dry-run push. HTTP Requests must be on in the slot's place too.
+- Studio slots (Foundry's Studio machines) push the same way: their Rojo stays stopped while the game uses `mcp_push`, and the slot's doctor checks a dry-run push.
+- **Every game that uses a Studio slot needs HTTP Requests on in the slot's place, whatever its sync mode**: the slot's doctor reads the setting and fails without it, and a failed doctor holds the slot's gates.
 
 ## manual
 
@@ -66,7 +67,7 @@ People sometimes change a script directly in Studio. **Foundry never silently ov
 A game that so far lives only in a Studio place gets its scripts into the repo once, with the Studio import. Until it has landed, no sprint starts (the project's readiness says "waiting for the Studio import").
 
 1. On your own workstation, open the place in Studio.
-2. In the game repo, run `python -m foundry_coordinator.projects.roblox.studio_gate --repo <the repo> --sync mcp_push import` (with the same Python Foundry uses). It reads every script and commits them under `src/studio/` on an `import/<date>` branch. Nothing in Studio changes. It lists what it did not take: models, UI and other instances stay in the place, and so do scripts inside them.
+2. In the game repo, run `python -m foundry_coordinator.projects.roblox.studio_gate --repo <the repo> --sync mcp_push import` (with the same Python Foundry uses). It reads every script and commits them under `src/studio/` on an `import/<date>-<id>` branch. Nothing in Studio changes. It lists what it did not take: models, UI and other instances stay in the place, and so do scripts inside them.
 3. Approve the import in the Inbox (it lands through Repo changes, which must be on), or discard it and run it again. `... import --compare` checks the waiting import against Studio again before you approve.
 
 After it lands, the first push marks the scripts that match. A script you change in Studio between the import and that first push is kept and asked about like any other hand edit. Scripts that stay in the place (in models, UI, disabled ones) are never deleted by Foundry. Code under `src/studio/` is your own as Studio holds it: the pre-commit hook does not format or lint it. Keep `.foundry/studio-import.json`: it is how Foundry tells your Studio edits apart.

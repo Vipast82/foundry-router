@@ -9,9 +9,9 @@ AU keeps its own repo and its AU adapter shim.
 | Path | What |
 |---|---|
 | `kits/roblox/kit.toml` | Kit name and version. File lists: `rojo_only` (Rojo games only), `asset_pack` (kept with `--assets on`), `verbatim` (copied byte for byte). |
-| `kits/roblox/KIT_VERSION` | The kit version (1.1.0). |
-| `kits/roblox/template/` | The game repo. Every file is neutral; the gate is green on day one with one sample service, one Lune spec, one Studio check and one regression row. |
-| `kits/roblox/agent_config.template.jsonc` | The coding client's agent config (OpenCode or Kilo), with plain agent names. |
+| `kits/roblox/KIT_VERSION` | The kit version. Read the file for the current one (v0.181.334 made it 1.1.0, v0.181.340 1.2.0; later releases raise it). |
+| `kits/roblox/template/` | The game repo. Every file is neutral; the gate is green on day one with one sample service, three Lune specs (the sample service, the environment rule and the visual harness's VisDiff), one Studio check and one regression row. |
+| (removed in v0.181.340) `kits/roblox/agent_config.template.jsonc` | Nothing ever read it: a game's Kilo or OpenCode config comes from the router's settings (`foundry_coordinator/kilo_config.py`, `agent_config.py`). |
 | `contrib/skills/roblox-fast-lane`, `roblox-runtime-gate`, `roblox-sprint-resume`, `roblox-blender-asset` | The kit's core skills. A track never hides them. |
 | `foundry_coordinator/projects/roblox/adapter.py` | `RobloxGameAdapter`, the coordinator side of a kit game. |
 | `foundry_coordinator/projects/roblox/studio_gate.py` | The Studio gate runner. It reads the game's `game.toml`. |
@@ -42,7 +42,10 @@ coordinator passes the ones that are set as flags.
 
 ## Seeding a new game
 
-The owner makes the empty repo first: on GitHub, or (after phase 5b) on the LAN Forgejo. Then:
+The owner makes the empty repo first: on GitHub or another host, or on the LAN git server. The
+New Roblox game page makes a LAN repo itself (v0.181.333): it makes the private repo and its deploy
+key on the enrolled git server and puts the clone URL in the draft (docs/INSTALL_GIT_SERVER.md).
+Then:
 
 ```
 python -m foundry_coordinator new-game --id crashmageddon --name Crashmageddon \
@@ -52,24 +55,34 @@ python -m foundry_coordinator new-game --id crashmageddon --name Crashmageddon \
 
 The seed then works in this order:
 
-1. It clones the repo, or opens a local folder. It refuses a repo with commits on either side.
-2. It renders the template.
-3. It writes `.foundry/kit.lock`: the options and every file's sha256.
-4. It commits `kit: initial v1.0.0`. The hooks run.
-5. With `--push`, it pushes once, but only after you type `yes` (or pass `--yes`).
+1. It checks the values, and refuses when `<profiles>/<id>/` already holds a `project.toml` or a
+   `project.draft.toml`.
+2. It clones the repo, or opens a local folder. It refuses a repo with commits on either side.
+3. It renders the template.
+4. It writes `.foundry/kit.lock`: the options and every file's sha256.
+5. It commits `kit: initial v<kit version>`. The hooks run. If rendering or the commit fails, it
+   takes back what it added (a clone it made from a URL too), so it can be run again.
 6. It writes `<profiles>/<id>/project.draft.toml`. Review the draft, rename it to
    `project.toml` (or paste it into Automation -> Settings) and deploy.
+7. With `--push`, it pushes once, but only after you type `yes` (or pass `--yes`). A failed push
+   keeps the commit and the draft.
 
 Options:
 
 - `--sync rojo|mcp_push|manual`: how Studio gets the code.
 - `--rojo-fallback`: keeps the Rojo pins in a non-Rojo game.
+- `--studio-only`: the game lives only in Studio; the draft sets `[roblox] studio_import`, so no
+  sprint starts before the Studio import lands. Not with `--sync rojo`.
 - `--assets on|off`: the asset pack and `[roblox] asset_pipeline`.
 - `--client opencode|kilo`: the coding client.
-- `--env-prefix`, `--package-name`, the experience ids and the ports.
+- `--env-prefix`, `--package-name`, the experience ids (`--test-universe`, `--test-place`,
+  `--live-universe`, `--live-place`) and the ports (`--rojo-port`, `--push-bridge-port`).
+- `--dest`: where a URL is cloned (default: `<source root>/<repo name>`).
+- `--branch`: the work branch (default `main`).
 - `--push-url`: when pushes go somewhere other than the clone URL.
 - `--git-hosting github|lan|both`, `--git-provider github|forgejo|plain`, `--ssh-host-key`,
   `--web-url`: the Git hosting card in the draft.
+- `--draft-dir`: where `<id>/project.draft.toml` goes (default: `foundry_coordinator/projects`).
 
 No secret is read or written.
 
@@ -82,6 +95,9 @@ sha256 of every kit file as the kit wrote it. When a newer Foundry ships a newer
 python -m foundry_coordinator kit status --repo <the game's checkout>
 python -m foundry_coordinator kit upgrade --repo <the game's checkout> [--queue <project>]
 ```
+
+A game seeded from kit 1.1.0 or later also has `docs/runbooks/KIT_UPGRADE.md`, the same steps
+for the game's owner.
 
 `kit status` shows what an upgrade would do and writes nothing. `kit upgrade` compares, for each
 file, the kit file the game got, the kit file now, and the file in the game at HEAD:
@@ -119,7 +135,9 @@ back the ones after it) and run `kit upgrade` again.
 
 ## Git hosting (project settings -> Git hosting)
 
-Game repos are plain git. Nothing calls a host's API.
+Game repos are plain git. The coordinator and the installers never call a host's API. The router
+calls the LAN git server's Forgejo API only to make a game's repo, its deploy key and its mirrors
+(v0.181.333; docs/INSTALL_GIT_SERVER.md).
 
 | Key | Meaning |
 |---|---|
@@ -131,7 +149,7 @@ Game repos are plain git. Nothing calls a host's API.
 | `ssh_host_key` | The server's ssh host keys, pinned: one line per key, as `ssh-keyscan` prints them (`host type key`). A bare `type key` line is for the ssh hosts of `clone_url` and `push_url`. The installer writes `~/.ssh/foundry-<id>-known_hosts` and uses `StrictHostKeyChecking=yes` for the clone and for the checkout's later pushes. With an https `clone_url`, only the pushes use ssh, so only they check it. |
 | `web_url` | The repo's web page. Nothing links to it yet. |
 | `push_chunk_mb` | -1 = `[automation] push_chunk_mb` (1500, for GitHub's 2 GB limit). 0 = never chunk. |
-| `mirror_*` | The mirror in `both` mode. A record until phase 5b sets mirrors up on the git server. |
+| `mirror_*` | The mirror in `both` mode. A record: nothing reads it. The git server keeps the mirror itself (Access -> Git servers -> Mirrors, or the New Roblox game page's GitHub mirror), and the coordinator never pushes to it. |
 
 A closeout push refused for its size is chunked. The refusal patterns cover GitHub, Forgejo,
 Gitea and a reverse proxy's body limit.

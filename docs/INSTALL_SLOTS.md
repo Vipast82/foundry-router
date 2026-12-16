@@ -136,13 +136,16 @@ Since v0.161.1, the desktop (noVNC) is on the LAN by default, at `http://<slot I
     it.
 
   VNC uses only the first 8 characters. Access → Machines shows "password on" or "no password".
-- **Change it:** Access → Machines → **VNC**, which sets "VNC on the LAN" and the port. Off means
-  only an ssh tunnel reaches it:
+- **Require a VNC password** (v0.181.325, off by default; Access → Machines → **Settings**): the
+  desktop then opens only with the password, and stays closed while none is set.
+- **Change it:** Access → Machines → the slot's **Settings** button → VNC, which sets "VNC on the
+  LAN" and the port. Off means only an ssh tunnel reaches it:
 
       ssh -L 6080:localhost:6080 studio@<slot IP>    then http://localhost:6080/
 
-  The slot host applies a change when its installer runs again: **New code**, then
-  `bash setup-host.sh` in the slot.
+  The slot host applies a change when its installer runs again: `bash setup-host.sh` in the slot,
+  pressing Enter at the code question (or `--repair`). No new code is needed: it reads the slot's
+  settings again with its own key.
 - **Behind Nginx Proxy Manager:** add a proxy host to `http://<slot IP>:6080`.
   - Turn **Websockets Support** on.
   - For LAN only, add an Access List that allows your LAN and denies all others.
@@ -160,10 +163,10 @@ The slot is ready. On the first gate, Foundry:
 |---|---|
 | see a slot | Access → Machines: state (waiting for its installer, not ready yet, connected), last secrets pull, events |
 | change its place, never-sync places, or switch it off | Automation → Settings → Studio slots, then deploy |
-| change its VNC (on the LAN, port) | Access → Machines → **Settings**, then reinstall (New code) |
-| let Studio draw on the host's GPU | Proxmox → the LXC → Resources → Add → **Device Passthrough** `/dev/dri/renderD128`, mode `0666`, then restart the LXC and reinstall (New code). Machines shows "GPU in use". slot-1 on an Intel UHD 630: ~145% CPU instead of ~1300%. **Settings → Use the GPU** off = software drawing |
+| change its VNC (on the LAN, port, password required) | Access → Machines → **Settings**, then run `setup-host.sh` again in the slot (Enter at the code question; no code needed) |
+| let Studio draw on the host's GPU | Proxmox → the LXC → Resources → Add → **Device Passthrough** `/dev/dri/renderD128`, mode `0666`, then restart the LXC and run `setup-host.sh` again (Enter at the code question). Machines shows "GPU in use". slot-1 on an Intel UHD 630: ~145% CPU instead of ~1300%. **Settings → Use the GPU** off = software drawing |
 | limit its CPU | Access → Machines → **Settings** → CPU limit. With no GPU, Studio redraws in software on every core it gets, even when idle. The default (0) is automatic: **all cores but 2** while the GPU draws Studio (Studio needs ~1.5 cores then, and Blender on the slot gets the rest), otherwise a third of the host's cores; at least 4. It applies within 5 minutes; the renderer's threads follow at the next container start |
-| a smaller desktop (less drawing) | Access → Machines → **Settings** → desktop size, e.g. `1920x1080`, then reinstall. Gate screenshots get that size |
+| a smaller desktop (less drawing) | Access → Machines → **Settings** → desktop size, e.g. `1920x1080`, then run `setup-host.sh` again (Enter at the code question). Gate screenshots get that size |
 | repair, upgrade or apply changed settings | run `setup-host.sh` again in the slot and press Enter at the code question (or `--repair`): **no code needed**. It reads the slot's settings again with its own key (`GET /v1/foundry/secrets/enrollment`), keeps the key, and leaves the Foundry checkout alone while the slot runs (the coordinator moves it before each gate). Since v0.181.300 it builds the image from `image-src` at the router's release and recreates the container **only while the slot is idle**; a busy slot keeps running and switches at its next idle |
 | see which image a slot runs | Fleet: "image v<release>" next to "Foundry v<release>" on the slot's row (a warning when it is older than the last release that changed the image, or has no release label). On the slot: `foundry-slot status` |
 | update the image only | on the slot, `foundry-slot update` (as `studio` or root: no code, no apt), or `setup-host.sh --update`; from the workstation `python -m foundry_coordinator slot-keep <project> image --yes [--slot <id>]`. See **Updating a slot** below |
@@ -174,6 +177,36 @@ The slot is ready. On the first gate, Foundry:
 | revoke a slot (stolen, retired) | **Revoke**: its key stops working now, and the slot deletes its secret files at its next pull |
 | remove a slot | **Delete**: removes its key and its settings; the LXC itself is untouched (`pct destroy <id>` on Proxmox) |
 | check from the slot | `docker exec studio-slot slot-secrets --status`, `docker logs studio-slot` |
+
+## A slot given to another user: the sign-in (v0.181.324, v0.181.337)
+
+With users on, each slot's Studio is signed in to one Roblox account: the account of the user
+whose project holds the slot. All admins count as one account, so a move between admins'
+projects, or inside one user's projects, changes nothing.
+
+- **Only Assign to moves a slot to another user** (admin only). The move is refused unless users
+  are on, the new project has an admin's coordinator online on v0.181.324 or newer, the slot is a
+  Linux slot host, and the slot has no lanes. A Windows or local slot: sign Studio out by hand,
+  delete the slot and add it again.
+- **The sign-out.** The new project's coordinator runs `foundry-slot reseed --signout`: it removes
+  the Studio sign-in volume (the old user's Roblox session; Studio installs again on start). A slot
+  host whose `foundry-slot` does not say it signed out stops the reseed: run `setup-host.sh
+  --repair` on the slot host.
+- **The account check.** `foundry-slot doctor --account-only --roblox-user <id>` asks Studio which
+  account is signed in. The id is the owner's Roblox user id (My account, or Access → Users). No
+  account, another account, or no id for the owner puts the slot in **needs sign-in**: it is not
+  used for tracks or gates until the sign-in is done. It is checked again every 3 minutes.
+- **The Inbox.** Whoever sees the project (its owner, an admin) gets a **Sign-in** item: who signs
+  in, the state, **Open the slot desktop** (only after the slot was signed out) and **Check
+  again** (at most 3 a minute per slot and person, v0.181.339). The owner signs in to Roblox in
+  the slot's Studio on that desktop. Access → Machines shows "sign-in pending", and hides **Use
+  anyway** meanwhile.
+- **Later checks (v0.181.337).** Every reseed checks the account when the slot's settings name the
+  owner's Roblox user (the router writes it only while users are on). The slot upkeep also checks
+  it on an idle slot every hour and after every container start. Studio or its MCP not answering
+  three rounds in a row on an idle slot also counts as needs sign-in (Studio stops at its sign-in
+  screen when it was signed out). Fleet shows "needs sign-in" until a reseed passes.
+- A slot whose settings name no Roblox user (users off, AnimalUprising's slots) is never checked.
 
 ## Updating a slot (v0.181.300)
 
@@ -260,7 +293,9 @@ this order. Only on a spare slot until the pilot (release b-4) has passed:
 1. Access → Machines → the slot → **Lanes: on**. This makes the slot's two model keys
    (`<slot>-kilo`, `<slot>-opencode`) and needs the secret store unlocked.
 2. Automation → Settings → Studio slots → the slot → **lanes** on.
-3. **New code**, then run `setup-host.sh` again on the slot host. With lanes on, it makes
+3. Run `setup-host.sh --repair` on the slot host (or press Enter at the code question): no code
+   is needed, it reads the settings again with the slot's key (a slot installed before
+   v0.181.271 has no repair yet: **New code** once). With lanes on, it makes
    `/srv/foundry-lanes/<project>.git` and adds `docker-compose.lanes.yml`: the lane agent,
    Kilo and OpenCode, on the slot host's 127.0.0.1 only.
 4. Automation → Settings → the project → **remote_lanes** on.
@@ -268,7 +303,8 @@ this order. Only on a spare slot until the pilot (release b-4) has passed:
 
 To check:
 - `tracks status` shows `on <slot> (remote)` and `lane tunnel <slot>: up`;
-- on the slot, `docker exec studio-slot tail ~/lane-agent.log`.
+- on the slot host, `docker exec studio-slot tail /home/studio/lane-agent.log` (the container's
+  own home; a further slot's container is `studio-<slot>`).
 
 What a lane on a slot does (v0.181.270):
 - **Runs on the slot:** its sessions (the slot's own Kilo / OpenCode), its Lune rows, its Studio
@@ -314,7 +350,7 @@ its own never-sync places on Access → Machines.
 `install\slot.ps1` is the Windows twin of `setup-host.sh` (decision Db5: run it only after the
 Linux lane pilot has passed; it has not run on a real slot yet).
 
-1. Access → Machines → **Add a Studio slot**, **OS: Windows**, and the **ssh user**: the Windows
+1. Access → Machines → **Add a Studio slot**, **system: Windows**, and the **ssh user**: the Windows
    administrator account the installer runs as (the coordinator logs in as it). The router sets
    the slot's `os = windows` and `studio = native` (no container) and shows the PowerShell line.
 2. As that administrator on the Windows machine:
@@ -325,8 +361,10 @@ Linux lane pilot has passed; it has not run on a real slot yet).
    ```
 
    An https router: `-Router https://<router>:11436 -Fingerprint <SHA-256>`.
-3. It installs Git, Node 22 and Python 3.12 (winget, at `install\pins.env`'s versions where winget
-   takes one), Kilo and OpenCode (npm, integrity checked); the OpenSSH server with Git for
+3. It installs Git and Python 3.12 (winget, at `install\pins.env`'s versions where winget takes
+   one), Node 22 from nodejs.org (the win-x64 zip at `NODE_VERSION`, into `Program Files\nodejs`,
+   SHA-256 checked against `NODE_WINDOWS_SHA256` or nodejs.org's `SHASUMS256.txt`; another Node
+   major version already installed stops it), Kilo and OpenCode (npm, integrity checked); the OpenSSH server with Git for
    Windows' bash as its shell; the workstation keys in `administrators_authorized_keys` and the
    scheduled task **Foundry slot keys** that keeps them in step every 5 minutes (as SYSTEM:
    `install\slot-keys-win.py`, lines it manages end in `foundry-managed`, lines you added stay);

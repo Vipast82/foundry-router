@@ -322,7 +322,8 @@ def draft_doc(g: dict) -> dict:
         env_prefix=NG.default_env_prefix(g["id"]),
         ids={"test_universe": g["test_universe_id"], "test_place": g["test_place_id"],
              "live_universe": g["live_universe_id"], "live_place": g["live_place_id"]},
-        rojo_port=NG.DEFAULT_ROJO_PORT, push_bridge_port=NG.DEFAULT_PUSH_BRIDGE_PORT,
+        rojo_port=int(g.get("rojo_port") or NG.DEFAULT_ROJO_PORT),
+        push_bridge_port=int(g.get("push_bridge_port") or NG.DEFAULT_PUSH_BRIDGE_PORT),
         studio_only=bool(g.get("studio_only")))
     doc, _dropped, _notes = import_profile(raw, g["id"])
     return doc
@@ -365,6 +366,45 @@ def ids_in_use(svc) -> dict:
     return out
 
 
+def ports_in_use(svc, skip: str = "") -> dict:
+    """v0.181.340 (gap audit): {port: project} of every project's Rojo and push bridge ports.
+    A project whose settings name none uses the defaults (34872, 34873), so those count."""
+    from foundry_coordinator import newgame as NG
+    out = {}
+    for p, flat in _flat_settings(svc):          # each draft and revision on its own
+        if p == skip:
+            continue
+        got = set()
+        for k, v in flat.items():
+            leaf = k.rsplit(".", 1)[-1]
+            if leaf in ("rojo_port", "push_bridge_port") and isinstance(v, int) \
+                    and not isinstance(v, bool):
+                out.setdefault(v, p)
+                got.add(leaf)
+        for leaf, port in (("rojo_port", NG.DEFAULT_ROJO_PORT),
+                           ("push_bridge_port", NG.DEFAULT_PUSH_BRIDGE_PORT)):
+            if leaf not in got:
+                out.setdefault(port, p)
+    return out
+
+
+def pick_ports(svc) -> tuple:
+    """The first (rojo, push bridge) pair from 34872/34873 upward, two at a time, that no
+    project uses, so two games on one machine never share a port."""
+    from foundry_coordinator import newgame as NG
+    try:
+        used = ports_in_use(svc)
+    except Exception:                                            # noqa: BLE001
+        raise GameError("the projects' ports could not be read; try again", "ports",
+                        503) from None
+    rojo, bridge = NG.DEFAULT_ROJO_PORT, NG.DEFAULT_PUSH_BRIDGE_PORT
+    while rojo in used or bridge in used:
+        rojo, bridge = rojo + 2, bridge + 2
+        if bridge > 65535:
+            raise GameError("no free Rojo and push bridge ports from 34872 up", "ports", 409)
+    return rojo, bridge
+
+
 def prefixes_in_use(svc) -> dict:
     out = {}
     for p, flat in _flat_settings(svc):
@@ -379,6 +419,11 @@ def seed_command(g: dict) -> str:
              f"--name {_q(g['name'])}", f"--repo {_q(g['repo']) if g['repo'] else 'PASTE-THE-EMPTY-REPO-URL'}",
              f"--sync {g['studio_sync']}", f"--client {g['client']}",
              f"--assets {'on' if g['assets'] else 'off'}"]
+    from foundry_coordinator import newgame as NG
+    if g.get("rojo_port") and int(g["rojo_port"]) != NG.DEFAULT_ROJO_PORT:
+        parts.append(f"--rojo-port {int(g['rojo_port'])}")
+    if g.get("push_bridge_port") and int(g["push_bridge_port"]) != NG.DEFAULT_PUSH_BRIDGE_PORT:
+        parts.append(f"--push-bridge-port {int(g['push_bridge_port'])}")
     if g.get("studio_only"):
         parts.append("--studio-only")
     for k, flag in (("test_universe_id", "--test-universe"), ("test_place_id", "--test-place"),
@@ -542,6 +587,9 @@ async def newgame_make(request: Request):
         except OwnerError as e:
             raise GameError(str(e), "bad_owner") from None
     fj = _lan_owner(svc, kind, me, owner, b, g) if g["git_server"] else ""
+    # v0.181.340 (gap audit): ports no other game uses (checked again under the locks)
+    import asyncio
+    g["rojo_port"], g["push_bridge_port"] = await asyncio.to_thread(pick_ports, svc)
 
     def _make(doc, lan):
         from . import users as U
@@ -554,6 +602,15 @@ async def newgame_make(request: Request):
                 own = _check_user(svc, owner) if owner else ""
             except OwnerError as e:
                 raise GameError(str(e), "bad_owner") from None
+            try:
+                taken_ports = ports_in_use(svc, skip=g["id"])
+            except Exception:                                    # noqa: BLE001
+                raise GameError("the projects' ports could not be read; try again", "ports",
+                                503) from None
+            for port in (g["rojo_port"], g["push_bridge_port"]):
+                if port in taken_ports:
+                    raise GameError(f"port {port} was just taken by {taken_ports[port]}: try "
+                                    "again", "ports", 409)
             used = ids_in_use(svc)
             for k in ("test_place_id", "test_universe_id", "live_place_id", "live_universe_id"):
                 if g[k] and g[k] in used:

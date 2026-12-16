@@ -2,8 +2,11 @@
 # factory plan 1.7).
 #
 # Where it is used:
-#   - `python -m foundry_coordinator new-game` writes the new game's first project.toml from it,
-#     with the id, name, repo, studio_sync, client and [roblox] values filled in.
+#   - `python -m foundry_coordinator new-game` writes the new game's first settings draft from it
+#     (projects/<id>/project.draft.toml), with the id, name, repo, studio_sync, client and
+#     [roblox] values filled in. The coordinator does not load a draft: review it, rename it
+#     project.toml (or paste it into Automation -> Settings) and deploy. The router's New Roblox
+#     game page builds the same draft.
 #   - The workstation installers (foundry_client workstation apply) use it for a project whose
 #     game checkout has the kit's game.toml and no profile folder of its own.
 #   - By hand: copy it to projects/<id>/project.toml and change the lines marked EDIT.
@@ -33,7 +36,9 @@ env_prefix = "GAME"                          # EDIT: the game's tools read <PREF
 agent_prefix = ""                            # empty = the kit's plain names: helper, planner, builder
 # How committed code gets into Studio: "rojo" (rojo serve + the plugin), "mcp_push" (no Rojo,
 # the gate pushes committed scripts through the Studio MCP), "manual" (no Rojo, the implementer
-# copies committed scripts by hand). Linux Studio slots follow it too; Windows slots keep Rojo.
+# copies committed scripts by hand). Linux Studio slots follow it too (since v0.181.329: with
+# mcp_push the slot's Rojo stays stopped and the gate in the slot pushes); Windows slots and
+# slot images older than v0.181.329 keep Rojo.
 studio_sync = "mcp_push"                     # EDIT
 evidence_folder = "docs/evidence/{task}"
 asset_pipeline = true                        # Blender asset notices and the asset skill
@@ -41,10 +46,10 @@ test_universe_id = 0                         # EDIT: 0 = not known yet
 test_place_id = 0                            # EDIT
 live_universe_id = 0                         # EDIT
 never_publish_place_ids = []                 # places the coordinator must never publish to
-# rojo_port = 34872                          # only for studio_sync = "rojo"
-# push_bridge_port = 34873
+# rojo_port = 34872                          # Rojo runs only with studio_sync = "rojo"; keep equal to game.toml [ports] rojo
+# push_bridge_port = 34873                   # the gate reads game.toml [ports] push_bridge: keep both equal
 # lune = "C:/Users/<you>/.rokit/bin/lune.exe"  # EDIT if lune is not on PATH
-# lock_dir = ""                              # "" = C:/Roblox/_scratch/<id> (Windows)
+# lock_dir = ""                              # "" = C:/Roblox/_scratch/<id> (Windows), ~/.foundry/_scratch/<id> elsewhere
 
 [client]
 # OpenCode is the example client (decision D9). Kilo works the same way: kind = "kilo",
@@ -62,7 +67,7 @@ session_timeout_minutes = 240
 # folder deny stays in force regardless.
 
 [roles]
-# Foundry persona ids (Foundry -> Setup -> Personas). EDIT to the personas this project may use.
+# Foundry persona ids (the router's Routing -> Personas). EDIT to the personas this project may use.
 implementer = "Foundry-Kilo-Local"
 planner = "Foundry-Kilo-Planner"
 reviewer = "Foundry-Kilo-Review"

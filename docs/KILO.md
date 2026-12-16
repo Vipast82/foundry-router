@@ -4,9 +4,14 @@ Foundry ships a versioned default persona set for Kilo (`kilo-default`; it was
 `animaluprising-kilo` until v0.181.304, and that id still works). Kilo coordinates the agents; these personas fix
 each one's inference route and limits.
 
-| Persona | Backend / model | Starts |
+This page describes the defaults a fresh install gets (the `kilo-default` profile in
+`foundry_router/profiles.py`, and `Foundry-Kilo-Review`, which the router seeds itself). The
+routing a running router uses is set in the router UI (Routing → Personas and Routes) and can
+differ from this table: check it there, not here.
+
+| Persona | Backend / model (fresh-install default) | Starts |
 |---|---|---|
-| `Foundry-Kilo-Local` | local Strata / `qwen3.8-flash-next-iq3_s` | **enabled** |
+| `Foundry-Kilo-Local` | local Strata / `qwen3.8-flash-next-unsloth-ud-iq3_xxs` | **enabled** |
 | `Foundry-Kilo-Review` | `claude-sonnet-5-5`, then `gpt-6.1-sol` (automatic backend) | **enabled**, not validated — a Foundry default, not part of this profile (below) |
 | `Foundry-Kilo-Haiku` / `-Sonnet` / `-Opus` | Meridian / `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5` | disabled |
 | `Foundry-Kilo-Luna` / `-Sol` / `-Astra` | CLIProxyAPI / `gpt-6-luna`, `gpt-6.1-sol`, `gpt-6-astra` | disabled |
@@ -81,7 +86,7 @@ real name is filled in.
  "top_provider": {"context_length": 131072, "max_completion_tokens": 32768},
  "architecture": {"input_modalities": ["text"], "output_modalities": ["text"]},
  "capabilities": {"tools": true, "vision": false, "reasoning": false},
- "foundry": {"routing": "strict", "served_model": "qwen3.8-flash-next-iq3_s",
+ "foundry": {"routing": "strict", "served_model": "qwen3.8-flash-next-unsloth-ud-iq3_xxs",
              "backend": "strata", "validation": "passed"}}
 ```
 
@@ -96,8 +101,9 @@ previous behaviour (largest routable window).
 ### Kilo configuration
 
 Kilo sizes compaction from its own provider config, not from `/v1/models`.
-On the Default personas card, **Kilo provider config** prints a block for
-`kilo.jsonc` with each persona's limits, tool-calling and image support:
+On the Default personas card, pick the client in the list beside it (Kilo, OpenCode 2.x,
+OpenCode 1.x or OpenCode 2.4+ native) and click **Provider config**. It prints a block for
+`kilo.jsonc` (or `opencode.jsonc`) with each persona's limits, tool-calling and image support:
 
 ```json
 {"provider": {"foundry": {

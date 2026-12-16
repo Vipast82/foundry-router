@@ -180,7 +180,9 @@ commands the asset plans use on the workstation (with `blender` instead of the W
    enrollment code.
 2. Proxmox host shell: `bash create-slot-lxc.sh`. It creates the LXC and runs `setup-host.sh`
    inside it; on a machine you made yourself, run `setup-host.sh` directly.
-3. Sign Studio in once through the noVNC tunnel the installer prints.
+3. Sign Studio in once on the slot's desktop. The installer prints its address: on the LAN at
+   `http://<slot IP>:6080/` by default, or an ssh tunnel when the slot's "VNC on the LAN" setting
+   is off (Access → Machines → Settings).
 
 How a remote slot works: the workstation's Foundry drives it over **ssh**
 (`foundry_coordinator/slots.py`, a slot with `host`).
@@ -190,7 +192,9 @@ How a remote slot works: the workstation's Foundry drives it over **ssh**
   (`slot/<task>`, the slot's `origin`) and the deployed Foundry to the host's Foundry mirror, whose
   checkout is the slot's `/opt/foundry`.
 - The push targets default to the installer's layout under `/srv/studio-slot`.
-- A new host's ssh key is accepted on first contact.
+- A slot that reported its ssh host key to the router is checked strictly against Foundry's own
+  known_hosts (`StrictHostKeyChecking=yes`, `~/.foundry-coordinator/ssh/known_hosts`). Only a host
+  that reported none (installed before v0.162.0) is accepted on first contact.
 - The first gate clones the game into the slot.
 
 Memory: Studio + a solo playtest fits 12 GB in software rendering; 2-player rows need about 14+ GB

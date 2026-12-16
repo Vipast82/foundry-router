@@ -3,7 +3,7 @@
 What this game's sessions should know without reading old code or old chats. **The coordinator owns these files.** Sessions never edit them: they send `MEMORY_NOTE` lines in their report, and the coordinator writes them here after closeout (`docs/rules/SESSION_CORE.md` §12).
 
 ```
-MEMORY_NOTE: <file> | <one or two plain sentences>
+MEMORY_NOTE: file=<DECISIONS.md | CONVENTIONS.md | KNOWN_ISSUES.md | ASSETS.md | sprints/<ID>.md | tracks/<name>.md> heading="<section>" text="<one or two sentences>"
 ```
 
 | File | What goes in it |

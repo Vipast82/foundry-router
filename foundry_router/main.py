@@ -651,7 +651,9 @@ class Services:
             try:
                 from . import training_prep
                 if training_prep.due(self):
-                    training_prep.start(self)                     # its own process
+                    # its own process; v0.181.340: off the loop (the leave-out list reads
+                    # the captured rows of the users' sessions first)
+                    await asyncio.to_thread(training_prep.start, self)
             except Exception:
                 log.exception("training dataset preparation check failed")
             try:

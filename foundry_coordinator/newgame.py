@@ -359,7 +359,8 @@ def project_raw(*, project_id: str, name: str, workspace: str, branch: str, url:
     if studio_only:
         # v0.181.328 (D24): the game lives in Studio; no sprint before its import lands
         rb["studio_import"] = True
-    if studio_sync == "rojo":
+    if studio_sync == "rojo" or int(rojo_port) != DEFAULT_ROJO_PORT:
+        # v0.181.340: a picked port is recorded whatever the sync mode (game.toml has it)
         rb["rojo_port"] = int(rojo_port)
     if int(push_bridge_port) != DEFAULT_PUSH_BRIDGE_PORT:
         rb["push_bridge_port"] = int(push_bridge_port)

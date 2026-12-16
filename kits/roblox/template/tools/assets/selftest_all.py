@@ -17,7 +17,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 # the kit's tools; a game's own tools with a --selftest are added at the end of each list
 PY_TOOLS = ["slot_capture.py", "alpha_check.py", "sprite_pack.py", "contact_sheet.py", "audio_post.py", "listening_sheet.py",
-            "ledger.py", "checklist_from_bible.py", "import_batch.py", "whitebg_cut.py", "mask_alpha.py", "ref_align.py"]
+            "ledger.py", "checklist_from_bible.py", "import_batch.py", "whitebg_cut.py", "mask_alpha.py", "ref_align.py",
+            "palette_sample.py", "rbxm_ids.py", "prop_clip_json.py", "gen_assetids.py"]
+# tools whose selftest prints its own pass line instead of "SELFTEST PASS"
+PASS_LINE = {"prop_clip_json.py": "SELFTEST prop_clip_json PASS", "gen_assetids.py": "gen_assetids selftest: PASS"}
 BL_TOOLS = ["palette_remap.py", "mesh_report.py", "render_views.py", "export_fbx.py", "ref_setup.py", "calibrate_export.py",
             "r15_fit.py", "export_clip_json.py", "ref_iou.py", "retarget_r15.py"]
 # every Blender builder the game adds (tools/blender/build_*.py) runs its --selftest too
@@ -25,11 +28,11 @@ BL_DIR = os.path.join(ROOT, "tools", "blender")
 if os.path.isdir(BL_DIR):
     BL_TOOLS += sorted(n for n in os.listdir(BL_DIR) if n.startswith("build_") and n.endswith(".py"))
 
-def run(cmd, label, extra_env=None):
+def run(cmd, label, extra_env=None, pass_line="SELFTEST PASS"):
     env = dict(os.environ, **(extra_env or {}))
     p = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=ROOT)
     out = (p.stdout or "") + (p.stderr or "")
-    ok = p.returncode == 0 and "SELFTEST PASS" in out
+    ok = p.returncode == 0 and pass_line in out
     print(f"{'PASS' if ok else 'FAIL'}: {label}")
     if not ok:
         print("\n".join("    " + l for l in out.strip().splitlines()[-25:]))
@@ -42,7 +45,8 @@ def main():
     ap.add_argument("--ffmpeg", help="path to ffmpeg(.exe) if it is not on PATH")
     a = ap.parse_args()
     env = {"FFMPEG": a.ffmpeg} if a.ffmpeg else None
-    results = [run([sys.executable, os.path.join(HERE, t), "--selftest"], f"tools/assets/{t}", env) for t in PY_TOOLS]
+    results = [run([sys.executable, os.path.join(HERE, t), "--selftest"], f"tools/assets/{t}", env,
+                   PASS_LINE.get(t, "SELFTEST PASS")) for t in PY_TOOLS]
     results.append(run([sys.executable, os.path.join(HERE, "roblox_cloud.py"), "selftest"], "tools/assets/roblox_cloud.py"))
     if os.path.isfile(os.path.join(ROOT, "tools", "hash_fnv.py")):
         results.append(run([sys.executable, os.path.join(ROOT, "tools", "hash_fnv.py"), "--selftest"], "tools/hash_fnv.py"))

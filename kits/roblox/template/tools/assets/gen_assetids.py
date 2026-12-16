@@ -7,7 +7,9 @@ Sources, read-only:
   assets/exports/ui192/sheets/<sheet>.rects.json   bible id -> [x, y, w, h] inside that sheet
   docs/design/ASSET_LEDGER.md             an id is emitted only when its row says `uploaded`
   assets/models/model_ids.json            3D model record -> `Models` (file under
-                                          assets/roblox/, the Rojo-synced ReplicatedStorage.Assets)
+                                          assets/roblox/, the Rojo-synced ReplicatedStorage.Assets;
+                                          in an mcp_push or manual game the snapshot under
+                                          assets/models/, the model itself living in the place)
 
 Emitted sections:
   Sheets  sheet bible id          -> "rbxassetid://<image asset id>"
@@ -30,7 +32,10 @@ renders nothing in ImageLabel.Image/ImageButton.Image, so `decalAssetId` is prov
 and an entry without `imageAssetId` makes the generator die instead of emitting a dead id.
 
 Models rule: an entry is emitted only when (a) its `file` exists under assets/roblox/
-(the project-map mount of ReplicatedStorage.Assets, so the path can never be dead), (b) the file stem is
+(the project-map mount of ReplicatedStorage.Assets, so the path can never be dead) or, for a game
+whose models live in the place (studio_sync mcp_push or manual), as the snapshot under
+assets/models/ (the same <Folder>/<id>.rbxm; register_model.luau puts the model at the same
+ReplicatedStorage.Assets path in the place), (b) the file stem is
 the bible id (Rojo names the instance after the file), and (c) the ledger row says
 `in-engine-verified` or `uploaded`. With no record / an empty record the output is byte-identical
 to the image-only output (the `Models = {}` comment block is unchanged).
@@ -63,6 +68,7 @@ LEDGER = os.path.join(ROOT, "docs", "design", "ASSET_LEDGER.md")
 OUT = os.path.join(ROOT, "src", "shared", "Config", "AssetIds.lua")
 MODELS_RECORD = os.path.join(ROOT, "assets", "models", "model_ids.json")
 ROBLOX_ASSETS = os.path.join(ROOT, "assets", "roblox")  # Rojo: ReplicatedStorage.Assets
+MODEL_SNAPSHOTS = os.path.join(ROOT, "assets", "models")  # mcp_push / manual: snapshots of the place's models
 
 # VFX- covers the VFX-TEX-* / VFX-SPR-* particle textures (plain images).
 BIBLE_ID_RE = re.compile(r"^(ICO|UI|BDG|SFX|TWR|EN|CH|PET|BP|GEAR|PRP|ENV|ART|VFX)-[A-Za-z0-9._-]+$")
@@ -106,7 +112,7 @@ def ledger_uploaded(path):
     return set(i for i, status in ledger_status(path).items() if status == "uploaded" and BIBLE_ID_RE.match(i))
 
 
-def build_models(record, statuses, assets_dir):
+def build_models(record, statuses, assets_dir, snapshot_dir=None):
     """the `models` block of assets/models/model_ids.json -> Models entries.
 
     record = { "<bible id>": { "file": "<Folder>/<id>.rbxm", "offset": [x,y,z]?,
@@ -145,8 +151,10 @@ def build_models(record, statuses, assets_dir):
         for folder in parts[:-1]:
             if not re.match(r"^[A-Za-z][A-Za-z0-9_]*$", folder):
                 die("%s.file folder %s is not a plain instance name" % (where, folder))
-        if not os.path.isfile(os.path.join(assets_dir, *parts)):
-            die("%s.file %s does not exist under assets/roblox/ (commit the .rbxm first)" % (where, rel))
+        if not os.path.isfile(os.path.join(assets_dir, *parts)) and not (
+                snapshot_dir and os.path.isfile(os.path.join(snapshot_dir, *parts))):
+            die("%s.file %s does not exist under assets/roblox/ or, for a game whose models live in "
+                "the place, under assets/models/ (commit the .rbxm first)" % (where, rel))
         ledger_id = TIER_SUFFIX_RE.sub("", ident) if ident not in statuses else ident
         status = statuses.get(ledger_id)
         if status not in MODEL_STATUSES:
@@ -291,8 +299,20 @@ def split_frames(frames_json):
     return frames, images
 
 
+def models_live_in_place(root=ROOT):
+    """True when game.toml says studio_sync is mcp_push or manual (the models live in the place,
+    so assets/models/ snapshots count); a Rojo game, or no readable game.toml, is False."""
+    try:
+        import tomllib
+        with open(os.path.join(root, "game.toml"), "rb") as f:
+            sync = str(tomllib.load(f).get("game", {}).get("studio_sync") or "rojo")
+    except (OSError, ValueError, ImportError):
+        return False
+    return sync in ("mcp_push", "manual")
+
+
 def build(root=ROOT, ui192_dir=UI192, ledger_path=LEDGER, models_record=MODELS_RECORD,
-          roblox_assets=ROBLOX_ASSETS):
+          roblox_assets=ROBLOX_ASSETS, model_snapshots=MODEL_SNAPSHOTS):
     ids = load_json(os.path.join(ui192_dir, "upload_ids.json"))
     statuses = ledger_status(ledger_path)
     uploaded = set(i for i, status in statuses.items() if status == "uploaded" and BIBLE_ID_RE.match(i))
@@ -334,7 +354,8 @@ def build(root=ROOT, ui192_dir=UI192, ledger_path=LEDGER, models_record=MODELS_R
 
     sounds = {k: int(v) for k, v in sorted(ids.get("sounds", {}).items()) if v}
     badges = {k: int(v) for k, v in sorted(ids.get("badges", {}).items()) if v}
-    models = build_models(load_models_record(models_record), statuses, roblox_assets)
+    snaps = model_snapshots if models_live_in_place(root) else None  # a Rojo game: never
+    models = build_models(load_models_record(models_record), statuses, roblox_assets, snaps)
     return sheets, rects, frames, images, sounds, badges, models
 
 
@@ -513,6 +534,29 @@ def selftest_models(empty_text):
         assert models["EN-SLIME"]["model"] == "ReplicatedStorage.Assets.Enemies.EN-SLIME", models["EN-SLIME"]
         assert models["BS-GOLEM"] == {"model": "ReplicatedStorage.Assets.BS-GOLEM"}, "root-level file"
         assert models["EN-SLIME"]["offset"] == [0.0, -1.5, 0.0]
+        # a game whose models live in the place: the snapshot under assets/models/ counts, at
+        # the same instance path; a file in neither folder still dies
+        snaps = os.path.join(tmp, "_snapshots")
+        os.makedirs(os.path.join(snaps, "Npcs"))
+        with io.open(os.path.join(snaps, "Npcs", "NPC-GUIDE.rbxm"), "wb") as fh:
+            fh.write(b"\x00")
+        empty = os.path.join(tmp, "_none")
+        os.makedirs(empty)
+        snap = build_models({"NPC-GUIDE": {"file": "Npcs/NPC-GUIDE.rbxm"}}, statuses, empty, snaps)
+        assert snap["NPC-GUIDE"]["model"] == "ReplicatedStorage.Assets.Npcs.NPC-GUIDE", snap
+        try:
+            build_models({"NPC-GUIDE": {"file": "Npcs/NPC-GUIDE.rbxm"}}, statuses, empty)
+        except SystemExit:
+            pass
+        else:
+            raise AssertionError("a file in neither folder must die")
+        # only a game whose game.toml says mcp_push or manual reads the snapshots
+        for sync, want in (("mcp_push", True), ("manual", True), ("rojo", False)):
+            with io.open(os.path.join(tmp, "game.toml"), "w", encoding="utf-8") as fh:
+                fh.write('[game]\nstudio_sync = "%s"\n' % sync)
+            assert models_live_in_place(tmp) is want, sync
+        os.remove(os.path.join(tmp, "game.toml"))
+        assert models_live_in_place(tmp) is False, "no game.toml: Rojo"
         # NPC-/EL-/COS- prefixes, a tier id resolving to its base ledger row, record-only pieces
         d1 = {
             "TWR-CANNON_T2": {"file": "Towers/TWR-CANNON_T2.rbxm"},

@@ -2163,7 +2163,40 @@ Change no code or test file in this session; if one needs changing, stop and rep
                     f"core.hooksPath = {hooks or '(unset)'}"))
         out.append((PASS if shutil.which("lune") else "WARN", "lune",
                     shutil.which("lune") or "not on PATH (Lune checks will be UNKNOWN)"))
+        out.extend(self.port_drift())
         return out
+
+    def port_drift(self) -> list:
+        """v0.181.340 (gap audit): the game's tools read game.toml [ports]; the project's
+        [roblox] rojo_port and push_bridge_port are what the router counts as taken when it
+        picks a new game's ports. A WARN when they differ (nothing for a game with no
+        game.toml, such as AnimalUprising)."""
+        path = os.path.join(self.p.workspace, "game.toml")
+        if not os.path.exists(path):
+            return []
+        try:
+            import tomllib
+            with open(path, "rb") as f:
+                ports = tomllib.load(f).get("ports") or {}
+        except (OSError, ValueError) as e:
+            return [("WARN", "ports", f"game.toml could not be read ({e})")]
+        if not isinstance(ports, dict):
+            return [("WARN", "ports", "game.toml [ports] is not a table")]
+        from foundry_coordinator.newgame import DEFAULT_PUSH_BRIDGE_PORT, DEFAULT_ROJO_PORT
+        gaps = []
+        for key, setting, default in (("rojo", "rojo_port", DEFAULT_ROJO_PORT),
+                                      ("push_bridge", "push_bridge_port",
+                                       DEFAULT_PUSH_BRIDGE_PORT)):
+            want = self.cfg.get(setting, default)
+            have = ports.get(key)
+            if have is not None and str(have) != str(want):
+                gaps.append(f"game.toml [ports] {key} = {have}, the project's roblox.{setting} "
+                            f"= {want}")
+        if gaps:
+            return [("WARN", "ports", "; ".join(gaps) + ": the game's tools use game.toml; set "
+                     "the project setting to match (Project settings -> Roblox) so the router "
+                     "never gives another game the same port")]
+        return [(PASS, "ports", "game.toml [ports] match the project settings")]
 
     # -- evidence / lifecycle contract (v0.122; every hook optional, engine uses getattr) ----
     #

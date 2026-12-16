@@ -301,6 +301,26 @@ def _split(group: str, seed: str, fraction: float) -> str:
     return "validation" if (h / 0xFFFFFFFF) < fraction else "train"
 
 
+def _find_moved(store, leave_out_clients, leave_out_call) -> None:
+    """v0.181.340 (gap audit, D43): every session a left-out call began under a key, from the
+    training store itself (it keeps what the capture store's retention pruned), handed to
+    the test's add_moved, so that key's later calls of the session in other projects are
+    left out too. A test without add_moved: nothing."""
+    add = getattr(leave_out_call, "add_moved", None)
+    if add is None:
+        return
+    rows = store.norm.q(
+        "SELECT project_id, session_id, timestamp, cid FROM (SELECT project_id, session_id, "
+        "timestamp, json_extract(facts, '$.client_id') AS cid FROM events WHERE deleted=0 AND "
+        "event_type='model_call' AND session_id IS NOT NULL AND session_id != '') "
+        "WHERE cid IS NOT NULL AND cid != ''")
+    for r in rows:
+        cid = str(r["cid"])
+        if cid in leave_out_clients or leave_out_call(r["project_id"], cid,
+                                                      r["timestamp"]) is True:
+            add(cid, r["session_id"], r["timestamp"])
+
+
 def export(store, projects: list, name: str = "", max_tokens: int = 32768,
            validation_fraction: float = 0.05, seed: str = "sessions-v1",
            include_reasoning: bool = True, tools: str = "used", tags: Optional[list] = None,
@@ -343,6 +363,7 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
     hidden: set = set()          # projects whose every call was left out (never named)
     kept_any: set = set()
     try:
+        _find_moved(store, leave_out_clients, leave_out_call)
         for pid in projects:
             outcome_labels: dict = defaultdict(list)
             for e in store.events(pid, "event_type='router_outcome'"):
@@ -355,8 +376,12 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
                         if str(c["facts"].get("client_id") or "") in leave_out_clients:
                             why = True
                         elif leave_out_call is not None:
-                            why = leave_out_call(pid, c["facts"].get("client_id"),
-                                                 c.get("timestamp"))
+                            if getattr(leave_out_call, "wants_session", False):
+                                why = leave_out_call(pid, c["facts"].get("client_id"),
+                                                     c.get("timestamp"), session=sid)
+                            else:
+                                why = leave_out_call(pid, c["facts"].get("client_id"),
+                                                     c.get("timestamp"))
                         if why:
                             break
                         kept.append(c)

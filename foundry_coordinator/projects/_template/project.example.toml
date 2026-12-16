@@ -45,7 +45,7 @@ session_timeout_minutes = 240
 # read sources the coding session may reach outside the workspace (the installer adds its root)
 
 [roles]
-# Foundry persona ids (Foundry → Setup → Personas). EDIT to the personas you have.
+# Foundry persona ids (the router's Routing → Personas). EDIT to the personas you have.
 implementer = "Foundry-Kilo-Local"
 reviewer = "Foundry-Kilo-Review"
 

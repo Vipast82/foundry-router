@@ -64,7 +64,7 @@ Sessions do this themselves; the owner is not asked (details: `docs/runbooks/TES
 ## 3. Uploads and store items
 
 - `python tools/assets/roblox_cloud.py selftest` proves the tool offline.
-- One file: `upload --file F --name N --type model|decal|audio|animation [--description D]` → `ASSET name= id= moderation= state=`. Many files: `upload-batch --manifest M.json --out ids.json`.
+- One file: `upload --file F --name N --type model|decal|audio|animation (--user-id U | --group-id G) [--description D]` (exactly one creator) → `ASSET name= id= moderation= state=`. Many files: `upload-batch --manifest M.json --user-id U --out ids.json`.
 - Polling: `status --operation OP` (one poll) or `asset --id N`. Wait for moderation `Approved` before a Studio check. Stop after 2 rejections.
 - Store items: `store-list`, `store-get`, and the owner-only `store-update` / `store-batch` with `--yes-owner-approved`. Robux tests use TEST copies of the items, never LIVE.
 - **TEST-only raw access** (`raw --method … --path /…`): data-store, memory-store and Luau-execution paths are allowed only on the TEST universe; DELETE, secrets and inventory are always refused.

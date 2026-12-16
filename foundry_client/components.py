@@ -340,6 +340,22 @@ def coordinator_env(cfg: dict) -> dict:
             **(c.get("env") or {})}
 
 
+def kit_rojo_port(game_dir: str) -> int:
+    """A Roblox kit game's game.toml [ports] rojo ([game] kit_version set), else 0 (AU and
+    any game without the kit's game.toml)."""
+    try:
+        import tomllib
+        with open(os.path.join(game_dir or "", "game.toml"), "rb") as f:
+            d = tomllib.load(f)
+    except (OSError, ValueError):
+        return 0
+    if not isinstance(d, dict) or not (d.get("game") or {}).get("kit_version"):
+        return 0
+    port = (d.get("ports") or {}).get("rojo")
+    return port if isinstance(port, int) and not isinstance(port, bool) and 0 < port < 65536 \
+        else 0
+
+
 def build(cfg: dict) -> dict[str, Spec]:
     cl, ws, comps = cfg["client"], cfg["workspace"], cfg["components"]
     state = expand(cl["state_dir"])
@@ -419,6 +435,10 @@ def build(cfg: dict) -> dict[str, Spec]:
                                                      "~/.aftman/bin/rojo.exe", "~/.aftman/bin/rojo"])
     rport = int(r.get("port") or 34872)
     project = expand(r.get("project") or "") or game
+    if rport == 34872:
+        # v0.181.340 (gap audit): a kit game serves on its game.toml [ports] rojo, which the
+        # coordinator's Rojo check reads; a port someone set stays
+        rport = kit_rojo_port(project) or rport
     out["rojo"] = Spec("rojo", "Rojo", [rojo, "serve", "--port", str(rport), *r["args"]],
                        cwd=project, env=r.get("env") or {}, secrets=r.get("secrets") or [],
                        health=lambda: rojo_health(rport), port=rport,

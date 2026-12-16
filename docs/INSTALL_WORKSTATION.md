@@ -336,7 +336,7 @@ the running client (`systemctl --user restart foundry-client`) so nothing keeps 
 
 The GUI installer above is the easy way. The same from PowerShell, **as yourself** (not "Run as
 administrator": the machine-wide steps ask once; per-user tools and the keys must land in your
-own profile). Access → Machines shows this line with the router's address (choose OS: Windows
+own profile). Access → Machines shows this line with the router's address (choose system: Windows
 when adding the workstation):
 
 ```powershell

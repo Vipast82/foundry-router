@@ -1,0 +1,258 @@
+# Installing the LAN git server (Forgejo): one code, one command
+
+Since v0.181.332 (repos and mirrors since v0.181.333). The **git server** is Forgejo in its own
+small LXC on your LAN, one for every user, for game repos that should not live on GitHub. You
+add it in the router, run one installer, and the router keeps the Forgejo admin's API token.
+Nothing runs until an admin adds a server. Source: the Roblox game factory plan, 12.2 and 12.3
+(D32-D37, D47, D53).
+
+Code: `install/create-git-lxc.sh`, `install/git-server.sh`, `foundry_router/git_servers.py`
+(enrolment, status, alerts) and `foundry_router/git_repos.py` (repos, deploy keys, mirrors).
+
+## Before you start
+
+- **The release is pushed.** Both installers download `git-server.sh` from the GitHub tag of the
+  router's version (`raw.githubusercontent.com/.../v<router version>/install/`) and check it
+  against that release's `SHA256SUMS`. A release that is deployed but not pushed (or whose release
+  files are not up yet) cannot be installed: push it first, then wait a few minutes.
+- **The router's HTTPS listener is on** (Access → Secrets → Transport). The git server enrols
+  over HTTPS only, and the router takes the admin token only over HTTPS.
+- **The secret store is unlocked** (Access → Secrets). With it locked the enrolment is refused,
+  and the code still works.
+- **Optional: a NAS folder for the nightly backups**, mounted in the LXC. It can be set later.
+
+## 1. Add it in the router: Access → Git servers → Add a git server
+
+| Field | What to enter |
+|---|---|
+| Name | e.g. `git-lan`: lower-case letters, digits and `-`, starting with a letter, up to 31 characters |
+| Note | anything, e.g. `Proxmox LXC 210` |
+
+**Add and make a code** shows a one-time **enrollment code** and the commands for your release.
+The code works once, until it expires (Access → Machines' code lifetime, 30 minutes by default).
+Ten wrong codes from one address in 10 minutes are refused. **New code (install again)** on the
+server's card makes another.
+
+## 2. Run the installer
+
+*Easiest: the Proxmox host makes the LXC too.* In Proxmox: Datacenter → your node → **Shell**,
+as root:
+
+    curl -fsSLO https://raw.githubusercontent.com/Vipast82/foundry-router/v<release>/install/create-git-lxc.sh
+    bash create-git-lxc.sh
+
+It asks the following; Enter accepts the default shown:
+
+| Question | Default |
+|---|---|
+| container id | the next free one |
+| name | `foundry-git` |
+| static IP with prefix | `192.168.0.60/24` |
+| gateway | read from the host |
+| network bridge | `vmbr0` |
+| storage (one with snapshots) | the first active one that holds containers |
+| disk | 200 GB (it warns under 100 GB) |
+| memory | 4096 MB |
+| cores | 2 |
+| the router's HTTPS address | none: type it, e.g. `https://192.168.0.10:11436` |
+| the enrollment code | typing is hidden |
+| Forgejo admin user name | `victor` |
+| NAS folder for the nightly backups, as the LXC sees it | none (set it later) |
+
+It then:
+- reads the router's certificate and shows its SHA-256: answer `y` only when it matches Access →
+  Secrets → Transport;
+- reads the router's version with that certificate pinned, downloads `git-server.sh` of that
+  release and checks it against `SHA256SUMS` (it stops when the sums cannot be read;
+  `FOUNDRY_ALLOW_UNVERIFIED=1` runs it anyway, an unchecked script as root on the Proxmox
+  host: never set it outside a test; `FOUNDRY_LOCAL_INSTALLER=1` uses the copy beside it, for
+  developers);
+- downloads the Debian 13 template if needed;
+- creates the LXC (unprivileged, `nesting=1`, starts at boot);
+- runs `git-server.sh install` inside it with the router, the fingerprint, the admin and the code.
+
+At the end it reminds you to set a weekly Proxmox backup of the container (Datacenter → Backup).
+
+*Or: a Debian 13 LXC you made yourself.* As root inside it (the Add dialog shows this line with
+your router's address):
+
+    apt-get update -qq && apt-get install -y -qq curl && curl -fsSLO https://raw.githubusercontent.com/Vipast82/foundry-router/v<release>/install/git-server.sh && bash git-server.sh install --router https://<router>:<https port>
+
+It asks for the code, shows the router's certificate for you to confirm, and asks for the admin's
+name and the NAS folder.
+
+**What `git-server.sh install` does**, printing ✓ per step:
+1. Installs git, git-lfs, curl, openssl, python3, sqlite3 and unzip.
+2. Installs Forgejo: the newest release from codeberg.org, or `--forgejo-version X.Y.Z`. The
+   download is checked against Forgejo's published SHA-256 (`FOUNDRY_FORGEJO_SHA256` pins one);
+   a mismatch changes nothing.
+3. Makes a certificate for the LAN address (10 years) and the server's ssh host key.
+4. Writes Forgejo's `app.ini`: HTTPS and git over ssh on the LAN address only (ports 3000 and
+   2222), registration closed, sign-in needed to see anything, private repos by default, Actions
+   and mail off, mirrors on (10 minutes at least), mirrors only to and from the hosts in
+   `ALLOWED_DOMAINS` and never to the LAN (`ALLOW_LOCALNETWORKS = false`).
+5. Makes the admin user. Its first password is shown **once**; you change it at the first
+   sign-in. Names Forgejo keeps for itself (admin, api, assets, user, org, explore, login, ghost)
+   are refused.
+6. Makes the admin's API token (`foundry-router-<date>`) and sends it with the code to the router.
+   The token is piped to its helper: never printed, never on a command line, never in a file.
+7. Turns on the nightly backup timer and the status report every 5 minutes.
+
+Run it again to repair, or to enrol again: both need a new code.
+
+Options of `git-server.sh install`:
+
+| Option | What |
+|---|---|
+| `--router https://<router>:<https port>` | the router (kept for later runs) |
+| `--fingerprint <SHA-256>` | the router certificate's SHA-256, instead of confirming it by hand |
+| `--code-stdin` | read the code from stdin (needs `--fingerprint`) |
+| `--admin <name>` | the Forgejo admin (default `victor`) |
+| `--http-port <n>`, `--ssh-port <n>` | default 3000 and 2222 |
+| `--backup-dir <folder>` | the NAS folder for the backups |
+| `--forgejo-version X.Y.Z` | a Forgejo release instead of the newest |
+| `--mirror-domains a,b,...` | where mirrors may push to or pull from (below) |
+
+## 3. What the router checks at enrolment
+
+- The server's address is `https://` and a LAN address given as numbers (10.x, 172.16-31.x,
+  192.168.x or an IPv6 ULA). Never loopback, link-local or a public address.
+- The router calls the server with the certificate fingerprint the installer sent pinned, and
+  the token must belong to that admin, and be an admin's. Five failed checks burn the code. The
+  errors never say what answered.
+- Only then does it keep the token, in the secret store's `router-only` group. No client key can
+  read that group.
+- The server gets its own report token (the router keeps only its hash).
+
+Then **Access → Git servers** shows the server: its address, certificate and ssh host key
+fingerprints, admin, Forgejo and installer versions, disk, repos, last backup and last report.
+**Check now** calls the server with the stored token. Fleet lists git servers in their own card.
+
+## 4. Backups and alerts
+
+- **Every night** (03:15, up to 15 minutes later) `git-server.sh backup` runs `forgejo dump` and
+  copies it to the NAS folder in one step (a `.part` file renamed over the target, so a short or
+  failed copy never replaces the last good dump). It keeps 14 daily and 8 weekly copies, named
+  `forgejo-dump-<host>-<date>.zip`, so two servers can share a folder.
+- **No NAS folder:** the dumps stay on the server (`/var/lib/foundry-git/dumps`), and the router
+  shows that as a note. To set the folder later: mount it in the LXC, make a new code, and run
+  `git-server.sh install --backup-dir <folder>`.
+- **Alerts** (one per server, on Access → Git servers → Alerts):
+
+  | Setting (`[git_servers]`) | Default | Alert when |
+  |---|---|---|
+  | `backup_alert_hours` | 36 | the last backup is older, failed, or none ran that long after enrolment |
+  | `offline_alert_hours` | 6 | the server has not reported for that long |
+  | (fixed) | 85% | its disk is that full |
+
+  A failed backup is asked for once more before it alerts (v0.181.336).
+
+## 5. On the server
+
+| Command | What |
+|---|---|
+| `git-server.sh status` | what runs, the address, the last backup and the router |
+| `git-server.sh backup` | a backup now |
+| `git-server.sh update [--forgejo-version X.Y.Z]` | a backup first, then the newest Forgejo (the old binary is kept and put back if the new one does not start), and this script from the router's release when it matches `SHA256SUMS` |
+| `git-server.sh restore --from <dump.zip> --yes-replace-everything` | stops Forgejo, moves today's data aside (never deleted) and puts the dump back with its keys. On a new LXC the certificate is new: make a new code and run `install` again |
+| `git-server.sh report` | sends the status to the router now (the timer does it every 5 minutes) |
+
+## 6. Repos made by Foundry
+
+On the **New Roblox game page**, "Where the repo lives" offers the LAN git server once one is
+enrolled. Foundry then makes the repo itself:
+- A private, empty repo. A user's repo is always under the Forgejo user of the same name; an
+  admin may pick another owner and repo name.
+- **Forgejo users are made for you (D47, v0.181.339).** When the repo goes under the name of the
+  Foundry user the game is for (its owner, or who makes it) and that Forgejo user does not exist
+  yet, the router makes it with sign-in prohibited and a random password it does not keep. Any
+  other owner must already exist. To let such a user sign in to Forgejo: Site administration →
+  User accounts → edit the user, allow sign-in and set a password.
+- A new write deploy key. Its private half goes into the game's secret group as
+  `GIT_DEPLOY_KEY`, where the owner's workstation installer reads it.
+- The first settings draft gets the Git hosting card: `git_hosting lan`, `git_provider forgejo`,
+  `clone_url ssh://git@<server>:<ssh port>/<owner>/<repo>.git`, `repo_key_secret
+  GIT_DEPLOY_KEY`, the pinned ssh host keys and `web_url`.
+
+Access → Git servers → **Repos made by Foundry** lists them:
+- **Rotate key** makes a new deploy key, stores it over `GIT_DEPLOY_KEY`, then removes the old one
+  from the repo. Machines take the new key at their next secrets pull.
+- **Forget**: the repo is no longer the game's, and its id can be used again. Its deploy keys are
+  removed from the repo; the repo itself stays on the server (delete it in Forgejo if nobody
+  wants it). Stop the game's mirrors first. Refused while the secret store is locked.
+
+Removing a never-deployed game keeps its repo, mirrors and deploy key; the id stays taken until
+Forget.
+
+## 7. Mirrors
+
+One primary plus a mirror the git server keeps. The coordinator never pushes to a mirror, and a
+failing mirror never stops a sprint.
+
+- **Push mirror** (LAN primary, GitHub mirror): the LAN repo pushes on every change, and every
+  `push_mirror_hours` anyway. It needs a token that may push (a GitHub fine-grained token with
+  Contents: read and write).
+- **Pull mirror** (GitHub primary, LAN mirror): the server copies the other repo every
+  `pull_mirror_minutes`. A public repo needs no token. The server copies the whole repo before
+  it answers; the router waits up to 30 minutes, and adopts the mirror if the copy finishes later.
+
+Where to set them up:
+- An admin: Access → Git servers → **Mirrors**: the server, the game, the kind, the Forgejo
+  `owner/repo`, the other end's https clone URL, and the token's secret name. **Sync now** syncs
+  one at once; **Stop** takes a push mirror off the repo (a pull mirror's repo stays as a copy and
+  stops syncing).
+- A game's owner: **GitHub mirror…** on the New Roblox game page, one push mirror for the repo
+  made with the game. **Put into draft** writes the mirror's Git hosting keys into the game's draft
+  settings (to check and deploy); nothing deploys by itself.
+
+The rules:
+- The token is a secret named like `GITHUB_MIRROR_TOKEN` (any name ending in `MIRROR_TOKEN`) in the
+  game's own group on Access → Secrets. Never the router's group, the shared group or a lane group.
+- At most 5 mirrors per project.
+- The other end is an https URL with no user, password or port, on a host of **Mirror hosts**
+  (Access → Git servers → Alerts; default `github.com`, `codeberg.org`, `gitlab.com`, and names
+  below them). Public host names only: LAN names (`.lan`, `.local`, `.internal`, `home.arpa`,
+  `.localdomain`, `.home`, `.corp`, `.test` and similar), wildcard-DNS names (`nip.io`, `sslip.io`
+  and similar), IP addresses, and a public suffix itself (`co.uk`, `com.au`, `github.io`,
+  `pages.dev` and similar) are refused. A name below one, such as `git.example.co.uk`, is fine.
+  The router's list takes no `*.` names: a name already covers the names below it.
+- The server keeps its own list: `ALLOWED_DOMAINS` in its `app.ini`, set with `git-server.sh
+  install --mirror-domains github.com,*.github.com,...` (default GitHub, Codeberg and GitLab, with
+  `*.` names). It applies the same rules. A host on the router's list but not on the server's is
+  refused by the server: keep both the same.
+- A LAN repo over 2 GB hits GitHub's per-push limit in a push mirror (Forgejo pushes it in one go).
+
+Settings on Access → Git servers → Alerts:
+
+| Setting (`[git_servers]`) | Default | What |
+|---|---|---|
+| `push_mirror_hours` | 8 (1-168) | how often a push mirror pushes anyway. Push mirrors made from then on use a new value (Forgejo cannot change one in place) |
+| `pull_mirror_minutes` | 10 (10-10080) | how often a pull mirror copies. A change reaches every pull mirror Foundry watches at once; one not reached takes it at the hourly mirror check |
+| `mirror_lag_hours` | 24 | a mirror this far behind, failing, gone, or never synced raises its alert |
+| `mirror_hosts` | `github.com`, `codeberg.org`, `gitlab.com` | where a mirror's other end may be |
+
+## 8. Old admin tokens (D53)
+
+Each enrolment, and each enrolment that failed, leaves a `foundry-router-<date>` token in Forgejo.
+Only the newest is the one the router holds. Remove the others by hand: sign in to Forgejo as the
+admin, **Settings → Applications**, delete the older `foundry-router-*` tokens. Never edit
+Forgejo's database for this.
+
+**Remove** on Access → Git servers takes the token out of the router's secret store and stops
+watching the server's mirrors. The server keeps running and the token still works on it: delete it
+in Forgejo the same way.
+
+## Troubleshooting
+
+| Message | Fix |
+|---|---|
+| "cannot download git-server.sh for v..." or "cannot read v...'s SHA256SUMS" | the release is not pushed, or its files are not up yet: push it, wait a few minutes, run again |
+| "the git server enrols over HTTPS only" | use the router's HTTPS address (Access → Secrets → Transport) |
+| "the router's certificate is not the one pinned" | the fingerprint does not match the router: check Access → Secrets → Transport |
+| "the router refused the enrolment: ...secret store is locked" | unlock it on Access → Secrets and run again (the code still works) |
+| "unknown, used or expired enrollment code" | **New code (install again)** on the server's card |
+| "not enrolled (Forgejo runs; ...)" | fix the reason and run `install` again, with a new code if it was spent. The token made for that try stays in Forgejo: remove it (section 8) |
+| "Forgejo did not answer at ..." | `journalctl -u forgejo` in the LXC |
+| "no report for N h" alert | is the LXC on? `git-server.sh report` in it says why a report fails |
+| "the last backup failed" alert | `git-server.sh status`; is the NAS folder mounted and writable? `git-server.sh backup` tries again |
+| a mirror's other end is refused | add its host to Mirror hosts on the router **and** to the server's `--mirror-domains` |

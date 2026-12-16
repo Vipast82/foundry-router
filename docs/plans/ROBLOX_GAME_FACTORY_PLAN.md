@@ -483,11 +483,11 @@ assignments add up to more.
 - `[resources] claude_agents` and friends stay as a local ceiling only. With the router assignment
   on, the project settings page shows "decided by the router" next to them. `max_agents`
   (parallel tracks) stays per coordinator.
-- **Off by default.** The switch `agents.enforce` ships off; coordinators keep today's local caps
+- **Off by default.** The switch `agent_leases.enforce` ships off; coordinators keep today's local caps
   until Victor fills the table and turns it on. Turning it on with no row for a project gives that
   project 0 agents, and the page says so before saving.
 
-Every new setting (the assignments, groups, `agents.enforce`, lease timeouts) gets a UI control and
+Every new setting (the assignments, groups, `agent_leases.enforce`, lease timeouts) gets a UI control and
 a config POST allow-list entry.
 
 ### 8.4 Ports and Studio per machine
@@ -586,7 +586,7 @@ are reviewed after Crashmageddon's first month.
 - Below the minimum shows a red warning, and the user ticks "install anyway" to go on. Between
   minimum and recommended shows a yellow note. It never blocks on its own.
 - The result is saved and shown on Fleet beside the machine, and `status` re-runs it.
-- The thresholds live on the router (Setup → Machines → Recommended specs, admin only, a UI control
+- The thresholds live on the router (Fleet → Setup → Recommended specs, admin only, a UI control
   and a POST allow-list entry for each value), with the table above as defaults. The installer reads
   them at enrollment. The slot installer (`foundry-slot.sh`, `create-slot-lxc.sh`) uses the same
   values for its slot-host check, which today checks only free disk.
@@ -902,7 +902,7 @@ Rules for every step:
 - Deploy only in a sprint gap: run the Lead-case check, read it, then deploy (memory note
   *deploy-after-lead-check*). Never restart the live stack from a planning or build session.
 - Phases 2 and 4 change shared router code AU depends on (leases, slots, logins). Both ship with
-  their switch off (`agents.enforce`, users off). AU keeps working exactly as today until Victor
+  their switch off (`agent_leases.enforce`, users off). AU keeps working exactly as today until Victor
   turns them on.
 - AU repo changes only through AU sprints Victor approves, queued after owner testing ends (phase 7):
   - `AU-KIT-1`: replace AU's copies of kit tools that are identical.
@@ -941,7 +941,7 @@ seed). The template test (section 5, item 8) joins them at the end.
 | Item | What |
 |---|---|
 | 2.1 | Slot pool and **Assign to** (8.2): release order, document move, key narrowing, reseed, slot doctor, `SLOT_PROJECT` guard |
-| 2.2 | Agent assignments and leases (8.3): Access → Agents, lease API, coordinator asks first, budget-rule backstop, closed backends, `agents.enforce` off by default |
+| 2.2 | Agent assignments and leases (8.3): Access → Agent assignments, lease API, coordinator asks first, budget-rule backstop, closed backends, `agent_leases.enforce` off by default |
 | 2.3 | Control center: game chips and the All games view (8.5) |
 
 2.1 and 2.2 touch different files and can be built in parallel. 2.3 can follow Crashmageddon's start.
@@ -1055,7 +1055,7 @@ game.
 2. **Crashmageddon's owner steps** (last, Victor): repo and experiences under his account (D7),
    secrets, workstation 2 install (OS chosen there; Windows gives it its own Studio), slot
    assignment (for example 2 Crashmageddon / 1 AU), agent assignment (for example AU 1 Claude,
-   Crashmageddon 3 Claude), turn on `agents.enforce`, the first live mcp_push run (dry run, doctor,
+   Crashmageddon 3 Claude), turn on `agent_leases.enforce`, the first live mcp_push run (dry run, doctor,
    one gate; Rojo if it fails, D26), approve the Sprint Manager's first queue.
    **Crashmageddon starts here.**
 3. **Phase 3, phase 4 and phase 5** (4 and 5 in parallel; phase 3 is small; in phase 5 the import
@@ -1064,7 +1064,7 @@ game.
    - Victor: turn users on (HTTPS listener and a router restart, in a sprint gap after the Lead
      check), make the son's user, give it slots and agents.
    - The son: sign in, set his `roblox_user_id`, create his project on the New Roblox game page
-     ("game lives in Studio only"), put his secrets in his project's group, install his workstation,
+     ("The game lives only in Studio"), put his secrets in his project's group, install his workstation,
      run the Studio import and approve it (D24), sign his slots in to his Roblox account when the
      Inbox asks.
    - His repo: on his own GitHub account, or on the LAN git server if Victor runs one (D31, section 12).
@@ -1078,6 +1078,55 @@ game.
 **Not needed for Crashmageddon's start:** users, the All games view (the Inbox already covers every
 project), the New Roblox game page, kit upgrade, slot mcp_push, the Studio import, the new installer
 command, AU's move onto the kit, test renames, remote lanes.
+
+### Owner steps (Victor, last)
+
+The steps that so far lived only in release notes, in one order. Each runs after the autonomous
+work, in a sprint gap after the Lead check. The release that added each step is in brackets.
+
+1. **mcp 1.30 in the live venv** [v0.181.277]. `requirements.txt` pins `mcp>=1.30,<2` and
+   `pydantic==2.11.10`. In the venv the live stack runs from (the deploy checkout's), run
+   `pip install -r requirements.txt`, then restart the Foundry Client. The gates ran on mcp 1.30.0.
+2. **Push the release before anything enrols** [v0.181.300, v0.181.332]. The slot, git server and
+   workstation installers download their scripts from the GitHub tag of the router's version and
+   check them against that release's `SHA256SUMS`. Deploy the router, push its tag, wait for the
+   release files, then enrol.
+3. **Recommended specs** [v0.181.312]: Fleet → Setup → Recommended specs. Check the values before
+   adding machines: installers read them at enrolment, and the Access → Machines command for a new
+   slot passes them to `create-slot-lxc.sh` when they differ from the defaults [v0.181.337].
+4. **Agent assignments, then enforce** [v0.181.309, v0.181.310, v0.181.320]: Access → Agent
+   assignments. Add a row for every project (or its owner) in every group it uses first. Only then
+   tick **Enforce the assignments** (`agent_leases.enforce`). With enforce on, a project with no
+   row gets 0 agents; the page names such projects and asks before it saves.
+5. **Each slot game's TEST place** [v0.181.308]. Before **Assign to** moves a slot to a game, the
+   place the slot opens for that game must exist with Game Settings → Security → Allow HTTP
+   Requests on. The reseed's `foundry-slot doctor` checks the open place and HTTP requests.
+6. **`setup-host.sh --repair` on every slot host** [v0.181.324, v0.181.329]. As root in each slot's
+   LXC, one at a time, Enter at the code question. It installs the new `foundry-slot`
+   (`reseed --signout` and the account check from v0.181.324, `doctor --sync mcp_push` from
+   v0.181.329). An older one stops a cross-user reseed and skips the mcp_push checks.
+7. **Slot image updates** [v0.181.329, v0.181.337]. `foundry-slot update` on each slot (or
+   `python -m foundry_coordinator slot-keep <project> image --yes --slot <id>` from the
+   workstation). Fleet says when a slot's image is older than the last release that changed it
+   (now v0.181.337).
+8. **The LAN git server** [v0.181.332, v0.181.333]: follow `docs/INSTALL_GIT_SERVER.md` (the LXC,
+   enrolment on Access → Git servers, the NAS folder for backups). Step 2 comes first.
+9. **The first real Forgejo run** [v0.181.333]. Forgejo's API was tested only against a fake
+   server. Make one test game on the New Roblox game page with its repo on the LAN server, then
+   check the repo, its deploy key, the first seed push, and one mirror with **Sync now**.
+10. **Forgejo users** [v0.181.339, D47]. Nothing to make by hand: a user's first LAN repo makes
+    their Forgejo user, with sign-in prohibited. Only for a user who should sign in to Forgejo:
+    in Forgejo, Site administration → User accounts → edit the user, allow sign-in and set a
+    password (Foundry keeps none).
+11. **Old Forgejo admin tokens** [v0.181.332, D53]. Each enrolment (and each failed try) leaves a
+    `foundry-router-<date>` token in Forgejo. Sign in to Forgejo as its admin, Settings →
+    Applications, and delete all but the newest (the router holds the newest; removing a git
+    server on Access → Git servers leaves its token working too). Never edit Forgejo's database.
+12. **The shared coordinator SSH key** [v0.181.337, D44]. One key,
+    `~/.foundry-coordinator/ssh/id_ed25519` on the coordinator's PC, reaches every slot: a leaked
+    key reaches every slot. Keep it on the coordinator only; never copy it to a user's machine.
+    Access → Machines → Workstations → **Remove** takes a PC's key off every slot within 5
+    minutes.
 
 ---
 
@@ -1093,7 +1142,7 @@ command, AU's move onto the kit, test renames, remote lanes.
 | The `/mcp` global token gives any holder every router tool, including the router's SQLite | per-key MCP access; router-data servers admin-only |
 | A son's session falls back to Claude through a persona chain | closed backends per user and project at routing time (D20) |
 | A coordinator ignores leases, or the router restarts and forgets them | the budget-rule backstop; leases rebuilt from session heartbeats after a restart |
-| Two coordinators overspend before enforcement is on | until `agents.enforce` is on, Victor keeps each coordinator's local caps summing to 5 |
+| Two coordinators overspend before enforcement is on | until `agent_leases.enforce` is on, Victor keeps each coordinator's local caps summing to 5 |
 | A slot moves while a gate runs | the old coordinator refuses; `SLOT_PROJECT` guard on the host; force only when the host is idle |
 | A slot moved to the son keeps Victor's Roblox sign-in (or the reverse) | the cross-user reseed wipes the sign-in volume first; the doctor checks the signed-in id at every start (D23) |
 | Anyone on the home network opens a slot desktop and uses the Studio signed in there, with that user's Roblox account | **Accepted risk (D30).** Desktops stay open on the LAN. The router and slots stay LAN-only (D13); a VNC password is an optional switch, off by default |

@@ -4679,6 +4679,17 @@ def project_name(repo: str) -> Optional[str]:
 
 
 def rojo_port(repo: str) -> int:
+    """The port Rojo serves on: game.toml [ports] rojo (a kit game's tools/rojo_serve.ps1
+    passes it with --port; v0.181.340), else default.project.json's servePort, else Rojo's
+    default."""
+    try:
+        import tomllib
+        with open(os.path.join(repo, "game.toml"), "rb") as f:
+            port = (tomllib.load(f).get("ports") or {}).get("rojo")
+        if isinstance(port, int) and not isinstance(port, bool) and 0 < port < 65536:
+            return port
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
     try:
         with open(os.path.join(repo, "default.project.json"), encoding="utf-8") as f:
             return int(json.load(f).get("servePort") or DEFAULT_ROJO_PORT)
@@ -4854,8 +4865,8 @@ def run_doctor(repo: str, place: Optional[str], out=print, official=None, commun
                 need("doctor.devices", not missing,
                      ("created " + ",".join(d.get("created") or []) if d.get("created") else "all present")
                      if not missing else "missing " + ",".join(missing) + " " + str(d.get("deviceError") or ""),
-                     f"create the {ENV_PREFIX}_* devices in the Device Emulator (Name, Width, "
-                     f"Height, PixelDensity 96)")
+                     f"create the missing devices ({', '.join(missing) or '-'}) in the Device "
+                     f"Emulator (Name, Width, Height, PixelDensity 96)")
         # v0.181.299 (Rojo optional): Rojo is required only when it syncs Studio
         if g.sync == "rojo":
             port = rojo_port(repo)
@@ -4864,8 +4875,8 @@ def run_doctor(repo: str, place: Optional[str], out=print, official=None, commun
                     need("doctor.rojo", r.status == 200, f"rojo serve on {port}", "")
             except OSError as e:
                 need("doctor.rojo", False, f"port {port}: {e}",
-                     f"start the one rojo serve on port {port} (the game's default.project.json "
-                     f"servePort, or Rojo's default) and connect the plugin")
+                     f"start the one rojo serve on port {port} (game.toml [ports] rojo; a kit "
+                     f"game's tools/rojo_serve.ps1 starts it) and connect the plugin")
         elif g.sync == "mcp_push":
             # a dry run: how much the next push would write (read-only, nothing written)
             if not studio_ok:
