@@ -898,7 +898,11 @@ class StudioCalls:
         s = settings(P)
         budget = int(s["full_run_budget_minutes"] if req.get("regression") == "full"
                       else s["run_budget_minutes"])
-        return (int(s["host_timeout_minutes"]) + budget + 15) * 60
+        # v0.181.345: a slot's checkout past the usual 10 minutes (a Windows slot's may wait
+        # out a Studio update: 35) counts on top of the 15 minutes' slack
+        slot = self._slot(P) if req.get("kind") != "bots" else None
+        extra = max(0, int((slot or {}).get("checkout_timeout_s") or 600) - 600) // 60
+        return (int(s["host_timeout_minutes"]) + budget + 15 + extra) * 60
 
     def _command(self, P, tid: str, req: dict, files: list, run_id: str, tier: str,
                  head: str = "") -> list:
@@ -1234,7 +1238,7 @@ class StudioCalls:
                                            slots.guard_sh(P.id, slot)  # v0.181.337 (D44)
                                            + slots.mcp_env(slot)       # v0.181.344 (D58)
                                            + f"cd {slot['repo']} && PYTHONPATH={slot['foundry']} "
-                                           f"{shlex.quote(slot.get('python') or 'python3')} -m {mod} "
+                                           f"{slots.slot_python(slot)} -m {mod} "
                                            f"--repo {slot['repo']} stop-playtest"]),
                     cwd=ROUTER_ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL, creationflags=_NO_WINDOW)

@@ -23,6 +23,27 @@
        OpenCode server passwords and your client.toml edits are kept on a re-run
     8. tells the router the slot is ready, then `foundry-client doctor --platform`
 
+  -StudioUser <account> (v0.181.345, D49 W2, D58/D59): the second, non-admin Windows account
+  that runs Studio and holds the owner's Roblox sign-in (make it yourself, sign in to it once,
+  install Roblox Studio there and sign in to Roblox). This installer then:
+    - gives it the relay folder C:\Foundry\studio-slot\relay (that account may write, this
+      account may read, administrators and SYSTEM; nothing inherited);
+    - writes its Foundry Client settings (in its own profile): no lanes, no servers, the
+      Studio MCP relay on, readable by this account too (studio.mcp_relay_reader), and the
+      Studio reopen a slot gate asks for (the place from the slot's router settings, no idle
+      wait, the TEST window title starting "[SLOT-");
+    - starts that client when the account signs in (task "Foundry Studio client");
+    - starts THIS account's client (the lanes, and Rojo serving the game copy) at boot without
+      a sign-in (task "Foundry lanes client"; not elevated), in place of the sign-in entry (a
+      client running from the sign-in entry is stopped and started from the task);
+    - tells the router Studio gates run here (studio_gate) once the slot's place is set and
+      that account's client has written its relay file (sign in to it, then run this again).
+  Without it the slot holds lanes but runs no Studio gate (a run before with it is undone: its
+  tasks go, and this account's client runs from its sign-in entry again). Every run makes
+  C:\Foundry writable only by administrators (elevated) and SYSTEM, owned by administrators;
+  other accounts read, and this account's own client writes only C:\Foundry\lanes and its
+  secrets (C:\Foundry\secrets, the slot key).
+
   Re-running is safe: what exists is kept; a code re-enrolls (a fresh key, and the running
   client is restarted so it keeps no revoked key). -Reenrol asks for a code even when enrolled.
   Native Roblox Studio is installed and signed in by you (Roblox's own installer); phase b
@@ -44,7 +65,8 @@ param(
     [switch]$Reenrol,                  # ask for a code even on an enrolled slot
     [switch]$SkipTools,
     [switch]$NoStart,
-    [switch]$Matched                   # set when the router's own copy of this script runs
+    [switch]$Matched,                  # set when the router's own copy of this script runs
+    [string]$StudioUser = ""           # v0.181.345 (D59): the non-admin account that runs Studio
 )
 $ErrorActionPreference = "Stop"
 $Utf8 = New-Object System.Text.UTF8Encoding($false)      # no BOM: tomllib and git read these
@@ -71,6 +93,66 @@ function Lock-Folder([string]$Path) {
     New-Item -ItemType Directory -Force -Path $Path | Out-Null
     & icacls $Path /inheritance:r /grant:r "$($env:USERNAME):(OI)(CI)F" "SYSTEM:(OI)(CI)F" | Out-Null
     Test-Exit "icacls $Path"
+}
+function Get-StudioAccount([string]$Name) {
+    # v0.181.345 (D59): an existing local account, not an administrator and not this one, that
+    # has signed in once (its profile holds Studio and the client's settings)
+    if ($Name -notmatch '^[A-Za-z0-9_.-]{1,20}$') { Die "-StudioUser: '$Name' is not a local account name" }
+    $u = Get-LocalUser -Name $Name -ErrorAction SilentlyContinue
+    if (-not $u) { Die "-StudioUser: there is no local account '$Name'. Make it (a standard account, not an administrator), sign in to it once, install Roblox Studio there and sign in to Roblox, then run this again" }
+    $sid = $u.SID.Value
+    $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $me = $id.User.Value
+    if ($sid -eq $me) { Die "-StudioUser: '$Name' is the account running this installer (the upkeep account); Studio runs in a second account (D59)" }
+    # read the group's members by SID; a read that fails refuses (Get-LocalGroupMember fails on a
+    # group holding an orphaned SID: then the members' SIDs are read through ADSI)
+    $admins = $null
+    try { $admins = @(Get-LocalGroupMember -SID "S-1-5-32-544" -ErrorAction Stop | ForEach-Object { $_.SID.Value }) } catch {
+        try {
+            $gname = (New-Object Security.Principal.SecurityIdentifier "S-1-5-32-544").Translate([Security.Principal.NTAccount]).Value.Split("\")[-1]
+            $admins = @(([ADSI]"WinNT://./$gname,group").psbase.Invoke("Members") | ForEach-Object {
+                $b = $_.GetType().InvokeMember("objectSid", "GetProperty", $null, $_, $null)
+                (New-Object Security.Principal.SecurityIdentifier($b, 0)).Value })
+        } catch { $admins = $null }
+    }
+    if ($null -eq $admins) { Die "-StudioUser: could not read the Administrators group to check '$Name' is not in it" }
+    if ($admins -contains $sid) { Die "-StudioUser: '$Name' is an administrator; Studio runs in a standard account (D59). Take it out of Administrators first" }
+    $prof = Get-CimInstance Win32_UserProfile | Where-Object { $_.SID -eq $sid } | Select-Object -First 1
+    if (-not $prof -or -not $prof.LocalPath -or -not (Test-Path $prof.LocalPath)) {
+        Die "-StudioUser: '$Name' has not signed in yet (no profile). Sign in to it once, install Roblox Studio and sign in to Roblox, then run this again"
+    }
+    @{ Name = $Name; Sid = $sid; Me = $me; MeName = $id.Name; Profile = $prof.LocalPath; Full = "$env:COMPUTERNAME\$Name" }
+}
+function Read-SlotPlace {
+    # the slot's place from its router settings (slot-secrets wrote ~\.config\foundry-slot\slot.env)
+    $f = Join-Path $HOME ".config\foundry-slot\slot.env"
+    $out = @{ place = 0; universe = 0; never = @() }
+    if (-not (Test-Path $f)) { return $out }
+    foreach ($line in (Get-Content -Encoding UTF8 $f)) {
+        if ($line -match '^STUDIO_OPEN=.*placeId:(\d{1,16})') { $out.place = [int64]$Matches[1] }
+        if ($line -match '^STUDIO_OPEN=.*universeId:(\d{1,16})') { $out.universe = [int64]$Matches[1] }
+        if ($line -match "^ROJO_NEVER_PLACE_IDS='?([0-9 ]*)'?") {
+            $out.never = @($Matches[1].Split(" ", [StringSplitOptions]::RemoveEmptyEntries) | ForEach-Object { [int64]$_ })
+        }
+    }
+    $out
+}
+function Stop-SignInClient([string]$Venv) {
+    # v0.181.345: the Foundry Client this account started at sign-in (its venv's python running
+    # `-m foundry_client run`), with the servers it started (taskkill /T); then its port is free
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $procs = @(Get-CimInstance Win32_Process | Where-Object {
+        $_.CommandLine -and $_.CommandLine -match "-m foundry_client run" -and $_.ExecutablePath -and
+        $_.ExecutablePath.StartsWith($Venv, [StringComparison]::OrdinalIgnoreCase) -and
+        (Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid).Sid -eq $me })
+    foreach ($p in $procs) { & (Join-Path $env:SystemRoot "System32\taskkill.exe") /PID $p.ProcessId /T /F | Out-Null }
+    for ($i = 0; $i -lt 30; $i++) {
+        try { $null = Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 "http://127.0.0.1:47811/api/status" -ErrorAction Stop } catch {
+            if (-not $_.Exception.Response) { return }
+        }
+        Start-Sleep -Seconds 1
+    }
+    Warn "the Foundry Client still answers on 127.0.0.1:47811: stop it (tray -> Quit), then run Start-ScheduledTask 'Foundry lanes client'"
 }
 function New-Password {
     # 24 bytes from the OS's cryptographic generator (never Get-Random)
@@ -236,11 +318,14 @@ elif cmd == "ready":
     key = open(os.environ["KEYFILE"], encoding="utf-8").read().strip()
     try:
         c, _ = conn(router, fp or "x" if router.startswith("https") else "")
-        st, d = call(c, "POST", "/v1/foundry/secrets/ready", key=key)
+        st, d = call(c, "POST", "/v1/foundry/secrets/ready",
+                     body={"studio_gate": os.environ.get("STUDIO_GATE") == "1"}, key=key)
     except OSError as e:
         sys.exit(f"cannot reach the router ({e})")
     if st != 200:
         sys.exit(why(st, d))
+    if d.get("note"):
+        print(f"   !!  {d['note']}")
 '@
 
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
@@ -248,6 +333,8 @@ $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
 if (-not $admin) { Die "run this as an administrator (it installs the OpenSSH server)" }
 
 Write-Host "`nFoundry Studio slot installer (Windows, lanes)" -ForegroundColor White
+$studio = $null
+if ($StudioUser) { $studio = Get-StudioAccount $StudioUser }     # before anything changes
 # v0.181.343 (D49 W1): the coordinator reaches a Windows slot at C:\Foundry (slots.py
 # WINDOWS_HOST_ROOT, its slot.env and slot-proc); another root would leave it guarding the
 # wrong project and every busy check saying busy
@@ -472,6 +559,24 @@ try {
     if (-not (Test-Path (Join-Path $fdir ".git"))) { & git clone -q $fmirror $fdir; Test-Exit "git clone $fmirror" -Soft }
     $lanes = Join-Path $Root "lanes"
     New-Item -ItemType Directory -Force -Path $lanes | Out-Null
+    # v0.181.345: C:\Foundry is written only by administrators (elevated: the coordinator's ssh
+    # commands, this installer) and SYSTEM (it inherited C:\'s Authenticated Users: Modify).
+    # Everyone else reads, this account's own client too: it runs without administrator rights
+    # (and its lanes' agents with it) and writes only its lanes and its secrets. So the Studio
+    # account (D59) does not change what SYSTEM and the elevated admin run here (the venv, app,
+    # bin, the slot's Foundry checkout, slot.env). Folders locked on their own (secrets, the
+    # relay folder, the slot key) keep their permissions. Known risk until W3: a lane's agent
+    # runs as this account, so it shares this account's profile (~/.rokit, ~/.gitconfig) and
+    # the lane store with the elevated gate (docs/INSTALL_SLOTS.md).
+    # Before any client starts: what an earlier client made here (its __pycache__) is owned by
+    # administrators again, so no one else may change its permissions
+    & icacls $Root /setowner "*S-1-5-32-544" /T /C /Q | Out-Null
+    Test-Exit "icacls $Root /setowner"
+    & icacls $Root /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" `
+        "*S-1-5-32-545:(OI)(CI)RX" | Out-Null
+    Test-Exit "icacls $Root"
+    & icacls $lanes /grant:r "*$([Security.Principal.WindowsIdentity]::GetCurrent().User.Value):(OI)(CI)M" | Out-Null
+    Test-Exit "icacls $lanes"
     $store = Join-Path $lanes "$project.git"
     if (-not (Test-Path $store)) {
         & git clone -q --bare --shared $mirror $store
@@ -491,10 +596,12 @@ try {
     Copy-Item -Force (Join-Path $app "contrib\studio-slot\windows\slot-proc") (Join-Path $bin "slot-proc")
     # v0.181.344 (D58): the Studio MCP wrappers the coordinator's sessions start over ssh; they
     # reach Studio through the Foundry Client's relay (studio.mcp_relay)
-    foreach ($w in "studio-mcp-official", "robloxstudio-mcp") {
+    # v0.181.345 (D49 W2): slot-checkout and studio-reopen, the gate's (Studio through the
+    # Studio account's client)
+    foreach ($w in "studio-mcp-official", "robloxstudio-mcp", "slot-checkout", "studio-reopen") {
         Copy-Item -Force (Join-Path $app "contrib\studio-slot\windows\$w") (Join-Path $bin $w)
     }
-    Ok "slot.env ($project) and $bin\slot-proc, studio-mcp-official, robloxstudio-mcp"
+    Ok "slot.env ($project) and $bin\slot-proc, studio-mcp-official, robloxstudio-mcp, slot-checkout, studio-reopen"
 
     # ------------------------------------------------------------------------------ 6. secrets
     Say "6/8 secrets"
@@ -545,23 +652,121 @@ try {
             supervisor = @{ enabled = $false }
         }
     }
+    $gameCopy = "C:/Foundry/studio-slot/work/$game"
+    if ($studio) {
+        # v0.181.345 (D49 W2): this account's client serves the game copy with Rojo (the
+        # slot's Studio connects to it on 127.0.0.1); slot-checkout restarts or stops it
+        $want.components.rojo = @{ enabled = $true; project = $gameCopy; port = 34872 }
+    }
     $wantFile = Join-Path $work "client-settings.json"
     [IO.File]::WriteAllText($wantFile, ($want | ConvertTo-Json -Depth 6), $Utf8)
     Push-Location $app
     & $py -m foundry_client workstation settings --settings $wantFile | Out-Null
     Test-Exit "writing client.toml"
-    & $py -m foundry_client install-autostart | Out-Null
-    Test-Exit "install-autostart" -Soft
+    if ($studio) {
+        # D59: no one signs in to this account; its client starts at boot, not elevated
+        & $py -m foundry_client remove-autostart | Out-Null
+        Test-Exit "remove-autostart" -Soft
+        $act = New-ScheduledTaskAction -Execute (Join-Path $venv "Scripts\pythonw.exe") `
+            -Argument "-m foundry_client run --headless" -WorkingDirectory $app
+        $prin = New-ScheduledTaskPrincipal -UserId $studio.MeName -LogonType S4U -RunLevel Limited
+        $set = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries `
+            -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+        Register-ScheduledTask -TaskName "Foundry lanes client" -Action $act -Trigger (New-ScheduledTaskTrigger -AtStartup) `
+            -Principal $prin -Settings $set -Force | Out-Null
+    } else {
+        & $py -m foundry_client install-autostart | Out-Null
+        Test-Exit "install-autostart" -Soft
+    }
     Pop-Location
-    if ($running -and $keysChanged) {
+    if ($running -and $studio) {
+        # D59: the client moves to the boot task (and reads Rojo's new settings): the one this
+        # account started at sign-in stops, with its servers, and the task starts it again
+        Stop-SignInClient $venv
+        if (-not $NoStart) { Start-ScheduledTask -TaskName "Foundry lanes client" }
+        Ok "the running client stopped$(if (-not $NoStart) { '; the boot task started it again' })"
+    } elseif ($running -and $keysChanged) {
         # re-enrolled: the old key is revoked; the running client and its servers start again
         & $py -m foundry_client workstation restart | Out-Null
         Test-Exit "restarting the client" -Soft
         Ok "the running client restarted"
     } elseif (-not $running -and -not $NoStart) {
-        Start-Process -FilePath (Join-Path $venv "Scripts\pythonw.exe") -ArgumentList "-m", "foundry_client", "run", "--headless" -WorkingDirectory $app
+        if ($studio) { Start-ScheduledTask -TaskName "Foundry lanes client" }
+        else { Start-Process -FilePath (Join-Path $venv "Scripts\pythonw.exe") -ArgumentList "-m", "foundry_client", "run", "--headless" -WorkingDirectory $app }
     }
-    Ok "client settings $cfgDir\client.toml; starts at sign-in"
+    if ($studio) { Ok "client settings $cfgDir\client.toml; starts at boot (task 'Foundry lanes client'); Rojo serves $gameCopy" }
+    else { Ok "client settings $cfgDir\client.toml; starts at sign-in" }
+
+    $studioReady = $false
+    if ($studio) {
+        # ------------------------------------------------------------ 7b. the Studio account
+        # v0.181.345 (D49 W2, D58/D59): Studio runs in $($studio.Name)'s desktop session; its
+        # Foundry Client there runs Studio's MCP servers and its reopen for the gate (the relay)
+        Say "7/8 the Studio account $($studio.Name) (D59)"
+        $relayDir = Join-Path $slotDir "relay"
+        New-Item -ItemType Directory -Force -Path $relayDir | Out-Null
+        & icacls $relayDir /inheritance:r /grant:r "*$($studio.Sid):(OI)(CI)M" "*$($studio.Me):(OI)(CI)RX" `
+            "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" | Out-Null
+        Test-Exit "icacls $relayDir"
+        $place = Read-SlotPlace
+        $studioCfg = Join-Path $studio.Profile "AppData\Roaming\FoundryClient\client.toml"
+        $sw = @{
+            client = @{ backend_url = $Router; relay_enabled = $false; update_check = $false;
+                        api_port = 47812; secret_store = "file" }
+            lane = @{ enabled = $false }
+            components = @{ kilo = @{ enabled = $false }; opencode = @{ enabled = $false };
+                            coordinator = @{ enabled = $false }; supervisor = @{ enabled = $false };
+                            rojo = @{ enabled = $false } }
+            studio = @{ mcp_relay = $true; mcp_relay_file = "C:/Foundry/studio-slot/relay/mcp-relay.json";
+                        mcp_relay_reader = $studio.Me; idle_minutes = 0; max_per_hour = 20;
+                        rojo_auto_sync = $true; title_match = "[SLOT-" }
+        }
+        if ($place.place -gt 0 -and $place.universe -gt 0) {
+            $sw.studio.auto_reopen = $true
+            $sw.studio.place_id = $place.place
+            $sw.studio.universe_id = $place.universe
+            $sw.studio.never_place_ids = @($place.never)
+        } else {
+            Warn "the slot's router settings name no place yet: the Studio reopen and Studio gates stay off (set the slot's place on Access -> Machines, then run this again)"
+        }
+        $swFile = Join-Path $work "studio-client-settings.json"
+        [IO.File]::WriteAllText($swFile, ($sw | ConvertTo-Json -Depth 6), $Utf8)
+        $env:FOUNDRY_CLIENT_CONFIG = $studioCfg
+        Push-Location $app
+        & $py -m foundry_client workstation settings --settings $swFile | Out-Null
+        $rc = $LASTEXITCODE
+        Pop-Location
+        Remove-Item Env:FOUNDRY_CLIENT_CONFIG -ErrorAction SilentlyContinue
+        if ($rc -ne 0) { $studioReady = $false; Die "writing $studioCfg failed (exit $rc)" }
+        $act = New-ScheduledTaskAction -Execute (Join-Path $venv "Scripts\pythonw.exe") `
+            -Argument "-m foundry_client run --headless" -WorkingDirectory $app
+        $prin = New-ScheduledTaskPrincipal -UserId $studio.Full -LogonType Interactive -RunLevel Limited
+        $set = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries `
+            -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+        Register-ScheduledTask -TaskName "Foundry Studio client" -Action $act `
+            -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $studio.Full) -Principal $prin -Settings $set -Force | Out-Null
+        Ok "relay folder $relayDir; $($studio.Name)'s client settings $studioCfg; it starts when $($studio.Name) signs in (task 'Foundry Studio client')"
+        # Studio gates run here once that client has written its relay file (it signed in)
+        if ($sw.studio.auto_reopen -and (Test-Path (Join-Path $relayDir "mcp-relay.json"))) {
+            $studioReady = $true
+        } elseif ($sw.studio.auto_reopen) {
+            Warn "$($studio.Name)'s Foundry Client has not written its relay file yet: sign in to $($studio.Name) (its client starts), then run this again; until then the slot gets no Studio work"
+        }
+    } else {
+        # a run before with -StudioUser: its tasks go, and the client the boot task started
+        # stops and starts again from the sign-in entry (install-autostart above)
+        if (Get-ScheduledTask -TaskName "Foundry lanes client" -ErrorAction SilentlyContinue) {
+            foreach ($t in "Foundry Studio client", "Foundry lanes client") {
+                Unregister-ScheduledTask -TaskName $t -Confirm:$false -ErrorAction SilentlyContinue
+            }
+            Stop-SignInClient $venv
+            if (-not $NoStart) {
+                Start-Process -FilePath (Join-Path $venv "Scripts\pythonw.exe") -ArgumentList "-m", "foundry_client", "run", "--headless" -WorkingDirectory $app
+            }
+            Ok "the Studio account's tasks removed; this account's client runs from its sign-in entry again (its Rojo stays set up; turn it off on its page if you like)"
+        }
+        Warn "no -StudioUser: this slot holds lanes but runs no Studio gate (D59: run this again with -StudioUser <the non-admin account that runs Studio>)"
+    }
 
     # the workstation keys stay in step: a task every 5 minutes as SYSTEM (slot-keys-win.py)
     $taskPy = Join-Path $app "install\slot-keys-win.py"
@@ -578,9 +783,11 @@ try {
     # ------------------------------------------------------------------------------ 8. ready
     Say "8/8 ready"
     $env:KEYFILE = $keyFile
-    Invoke-Helper @("ready") | Out-Null
+    # v0.181.345 (D49 W2): Studio gates run here only with the Studio account set up (7b)
+    $env:STUDIO_GATE = if ($studioReady) { "1" } else { "0" }
+    Invoke-Helper @("ready") | ForEach-Object { if ($_) { Write-Host $_ } }
     $rc = $LASTEXITCODE
-    Remove-Item Env:KEYFILE -ErrorAction SilentlyContinue
+    Remove-Item Env:KEYFILE, Env:STUDIO_GATE -ErrorAction SilentlyContinue
     if ($rc -eq 0) { Ok "the router switched $slot on" } else { Warn "could not report ready (exit $rc)" }
     Push-Location $app
     & $py -m foundry_client doctor --platform

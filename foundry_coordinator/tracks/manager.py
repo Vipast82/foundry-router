@@ -509,7 +509,9 @@ class TrackManager:
         if slot:
             # v0.181.343 (D49 W1): a track bound to a slot runs its Studio gate there
             from .. import slots as _SL
-            why = _SL.studio_refusal({**(_SL.configured(P.profile).get(slot) or {}), "id": slot})
+            s = {**(_SL.configured(P.profile).get(slot) or {}), "id": slot}
+            why = _SL.studio_refusal(s) or (
+                "blender" in (needs or []) and _SL.blender_refusal(s))  # v0.181.345
             if why:
                 raise TrackError(why)
         if slot and "studio" not in (needs or []):
@@ -597,14 +599,16 @@ class TrackManager:
     def _create_remote(self, P, name: str, kind: str, sprints: list, needs, actor: str,
                        slot: str, s: dict) -> dict:
         from .. import lane_fetch as LF
+        from .. import slots as _SL
         if needs is None:
             plans = [AN.plan_from_spec(P.adapter.describe(x)) for x in sprints]
             needs = AN._normalize(n for pl in plans for n in pl.needs)
         # phase c: Studio (the slot's own, its gate and MCP) and Lune run on the slot. Not yet:
-        # Blender on a lane (its pool runs from this machine's worktree), and Studio on a
-        # Windows slot (its native-Studio gate is not built)
+        # Blender on a lane (its pool runs from this machine's worktree). v0.181.345 (D49 W2):
+        # Studio on a Windows slot runs (its gate and MCP through the Studio account's client)
+        # once its installer ran with -StudioUser (studio_gate)
         bad = sorted({n for n in (needs or []) if n == "blender"
-                      or (n == "studio" and s.get("os") == "windows")})
+                      or (n == "studio" and _SL.studio_refusal(s))})
         if bad:
             raise TrackError(f"a lane on slot {slot} has no {' or '.join(bad)} yet: start the "
                              f"track without lanes, or turn [automation] remote_lanes off")
@@ -670,10 +674,11 @@ class TrackManager:
                         and block.get("enabled") is not False):
                     continue
                 if mname in SL.STUDIO_MCP and slot.get(SL.STUDIO_MCP[mname]):
-                    # phase c: the slot's own Studio MCP server, a local command on the slot
+                    # phase c: the slot's own Studio MCP server, a local command on the slot.
+                    # v0.181.345 (D49 W2): on a Windows slot the lane's Kilo starts commands
+                    # with no shell, so not the bash wrapper: the relay connector itself
                     text = jsonc.replace_value(text, ("mcp", mname), {
-                        **block, "enabled": True,
-                        "command": [str(slot[SL.STUDIO_MCP[mname]])]})
+                        **block, "enabled": True, **SL.lane_mcp_block(slot, mname, block)})
                     continue
                 text = jsonc.replace_value(text, ("mcp", mname), {**block, "enabled": False})
         except Exception as e:                                    # noqa: BLE001
@@ -959,8 +964,10 @@ class TrackManager:
             raise TrackError(f"no enabled Studio slot {slot!r} in [slots] "
                              f"({', '.join(SL.configured(P.profile)) or 'none configured'})")
         if not unbind and str((row.get("data") or {}).get("slot") or "") != slot:
-            why = SL.studio_refusal({**SL.configured(P.profile)[slot], "id": slot})
-            if why:                                 # v0.181.343 (D49 W1)
+            s = {**SL.configured(P.profile)[slot], "id": slot}
+            why = SL.studio_refusal(s) or (         # v0.181.343 (D49 W1); Blender v0.181.345
+                "blender" in (row.get("needs") or []) and SL.blender_refusal(s))
+            if why:
                 raise TrackError(why)
         if not unbind:
             from .. import slot_pool as SP          # plan 8.2: released for another project

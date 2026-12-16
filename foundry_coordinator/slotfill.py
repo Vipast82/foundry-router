@@ -68,26 +68,29 @@ def free_slots(c, P) -> list:
 
 
 def _slot_for(c, P, slots: list, tid: str, plan: Optional[dict] = None) -> str:
-    """v0.181.343 (D49 W1): the first of `slots` that takes `tid`. A Windows slot takes only a
-    remote lane without Studio or Blender (it would refuse the sprint, and the refusal keeps the
-    sprint off every slot for 30 minutes); any other slot, as before. `plan` is the sprint's
-    entry in the track analysis (its needs, read as `tracks create` reads them); none or no
-    needs list = it may need Studio. '' = none."""
+    """v0.181.343 (D49 W1): the first of `slots` that takes `tid`. v0.181.345 (D49 W2): a
+    Windows slot runs Studio gates now and takes any sprint that needs no Blender (its refusal
+    would keep the sprint off every slot for 30 minutes); a slot that refuses Studio takes only
+    a sprint that needs neither. `plan` is the sprint's entry in the track analysis (its needs,
+    read as `tracks create` reads them); none or no needs list = it may need Studio or Blender
+    (so never a Windows slot). '' = none."""
     from . import slots as SL
     configured = SL.configured(P.profile)
     raw = (plan or {}).get("needs") if isinstance(plan, dict) else None
-    needs = set(raw) if isinstance(raw, (list, tuple, set)) else {"studio"}
+    needs = set(raw) if isinstance(raw, (list, tuple, set)) else {"studio", "blender"}
     for slot in slots:
-        if not SL.studio_refusal({**(configured.get(slot) or {}), "id": slot}):
-            return slot
-        if not needs & {"studio", "blender"}:
+        s = {**(configured.get(slot) or {}), "id": slot}
+        if "blender" in needs and SL.blender_refusal(s):
+            continue
+        if not SL.studio_refusal(s) or not needs & {"studio", "blender"}:
             return slot
     return ""
 
 
 def _takes_a_track(c, P, slot: str, settings: dict) -> bool:
-    """v0.181.343 (D49 W1): a Windows slot takes no track bound to it (no Studio gate yet), only
-    a remote lane: left out otherwise, so the fill never tries it first and starves the rest."""
+    """v0.181.343 (D49 W1): a slot that refuses Studio (v0.181.345: a Windows slot whose
+    installer ran without -StudioUser) takes no track bound to it, only a remote lane: left out
+    otherwise, so the fill never tries it first and starves the rest."""
     from . import slots as SL
     if not SL.studio_refusal({**settings, "id": slot}):
         return True
@@ -138,8 +141,8 @@ def _clash(an: dict, tid: str, others: list) -> str:
 def pick(c, P, slots: Optional[list] = None) -> dict:
     """What would start on a free slot now: {"sprint", "rule", "drop", "slot"} or {"why"}.
     v0.181.343 (D49 W1): `slots` (the free slots, in order; None = free_slots) is where it may
-    start; a sprint none of them takes (only Windows slots are free and it needs Studio) is
-    passed over with a reason, and "slot" is the first that takes the one picked."""
+    start; a sprint none of them takes (v0.181.345: only Windows slots are free and it needs
+    Blender) is passed over with a reason, and "slot" is the first that takes the one picked."""
     from .board import _workstation_only
     pid = P.id
     tm = c.tracks
@@ -212,7 +215,8 @@ def pick(c, P, slots: Optional[list] = None) -> dict:
             slot = _slot_for(c, P, slots if slots is not None else free_slots(c, P), tid,
                              (an.get("sprints") or {}).get(tid))
             if not slot:
-                whys.append(f"{tid} needs Studio or Blender; only Windows slots are free")
+                whys.append(f"{tid} needs Blender; only Windows slots are free (they run no "
+                            f"Blender pipeline)")
                 continue
             return {"sprint": tid, "rule": rule, "drop": drop, "slot": slot}
     return {"why": "; ".join(whys[:4]) or "the queue has no sprint that could start"}

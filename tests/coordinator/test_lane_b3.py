@@ -211,9 +211,11 @@ def test_a_remote_lane_needs_both_switches(monkeypatch):
 
 
 @pytest.mark.parametrize("needs,slot,why", [
-    # phase c lifted the adapter and Studio refusals; Blender, and Studio on Windows, remain
+    # phase c lifted the adapter and Studio refusals; Blender remains. v0.181.345 (D49 W2):
+    # Studio on a Windows slot is refused only while its installer ran without -StudioUser
     (["blender", "code"], {"id": "slot-4"}, "no blender yet"),
     (["studio"], {"id": "slot-w", "os": "windows"}, "no studio yet"),
+    (["blender"], {"id": "slot-w", "os": "windows", "studio_gate": True}, "no blender yet"),
 ])
 def test_what_a_remote_lane_cannot_do_yet_is_refused(needs, slot, why):
     from foundry_coordinator.tracks import manager as M

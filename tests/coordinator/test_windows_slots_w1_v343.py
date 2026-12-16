@@ -2,7 +2,9 @@
 commands in Git for Windows' bash on the host itself (no container): its own layout and
 interpreter, the project marker file, a process check and stop by command line (slot-proc), a
 mkdir lock where flock is missing, C:/ lane paths and scp-style mirror URLs. Until its Studio
-gate is built (W2) a track is never bound to one and a gate never starts on one.
+gate is built (W2) a track is never bound to one and a gate never starts on one; v0.181.345
+(W2) lifted that, and the tests below that checked the refusal now check the lift
+(tests/coordinator/test_windows_gate_w2b_v345.py has the rest).
 
 The shell text runs for real under Git bash where this machine has it. slot-proc is tried only
 on a process this test starts and with a random token: never the real gate pattern (this
@@ -26,6 +28,8 @@ from tests.coordinator.test_tracks_manager import env
 ROOT = Path(__file__).resolve().parents[2]
 SLOT_PROC_SRC = ROOT / "contrib" / "studio-slot" / "windows" / "slot-proc"
 WIN = {"os": "windows", "studio": "native", "host": "slotadmin@10.0.0.7"}
+# v0.181.345: a Windows slot whose installer ran with -StudioUser (it reports studio_gate)
+WIN_GATE = {**WIN, "studio_gate": True}
 
 
 def _gnu_bash():
@@ -77,22 +81,26 @@ def test_a_windows_slot_gets_its_own_layout_and_a_linux_slot_is_unchanged():
     assert "python" not in {f[0] for f in SCH.SLOT_FIELDS}
 
 
-def test_a_track_is_never_bound_to_a_windows_slot(tmp_path):
+def test_a_track_is_bound_to_a_windows_slot_since_w2(tmp_path):
+    """v0.181.345 lifted W1's refusal: a track is bound to a Windows slot as to any slot, once
+    its installer ran with -StudioUser (studio_gate); without it the refusal names why."""
     c, P, root = env(tmp_path)
     P.profile.raw.setdefault("slots", {}).update({
         "slot-1": {"container": "studio-slot", "host": "studio@10.0.0.5"},
-        "slot-w": dict(WIN)})
-    with pytest.raises(TrackError, match="slot slot-w is a Windows slot, which runs no Studio"):
-        c.tracks.create(P, "art", ["B1"], actor="victor", slot="slot-w")
-    assert c.store.track("game", "art") is None
-    c.tracks.create(P, "art", ["B1"], actor="victor", slot="slot-1")
-    with pytest.raises(TrackError, match="Windows slot"):
-        c.tracks.set_slot(P, "art", "slot-w")
-    assert c.store.track("game", "art")["data"]["slot"] == "slot-1"
+        "slot-w": dict(WIN), "slot-g": dict(WIN_GATE)})
+    with pytest.raises(TrackError, match="ran without -StudioUser"):
+        c.tracks.create(P, "code", ["T1"], actor="victor", slot="slot-w")
+    row = c.tracks.create(P, "code", ["T1"], actor="victor", slot="slot-g")
+    assert row["data"]["slot"] == "slot-g" and "studio" in (row["needs"] or [])
+    assert SL.studio_refusal({**WIN_GATE, "id": "slot-g"}) == ""
+    assert SL.studio_refusal({**WIN, "id": "slot-w"}).startswith(
+        "slot slot-w is a Windows slot that runs no Studio gate")
     assert SL.studio_refusal({"container": "studio-slot"}) == ""
 
 
-def test_a_gate_on_a_windows_slot_stops_with_the_reason_before_any_lock(tmp_path, monkeypatch):
+def test_a_gate_on_a_windows_slot_goes_on_to_the_lock_since_w2(tmp_path, monkeypatch):
+    """v0.181.345 lifted W1's refusal: the gate on a Windows slot takes its lock as any slot's,
+    and a refusal (studio_refusal, empty today) still stops it before any lock."""
     from foundry_coordinator import studio_calls as SC
     c, P, root = env(tmp_path)
     c.approve("game", "B1", [], "victor")
@@ -101,33 +109,26 @@ def test_a_gate_on_a_windows_slot_stops_with_the_reason_before_any_lock(tmp_path
     monkeypatch.setattr(c, "_held", lambda *a, **k: False, raising=False)
     monkeypatch.setattr(c, "_acquire", lambda *a, **k: acquired.append(a) or None, raising=False)
     calls = SC.StudioCalls(c) if not getattr(c, "studio_calls", None) else c.studio_calls
-    monkeypatch.setattr(calls, "_slot", lambda P_: {**WIN, "id": "slot-w"})
+    monkeypatch.setattr(calls, "_slot", lambda P_: {**WIN_GATE, "id": "slot-w"})
     monkeypatch.setattr(calls, "_tooling", lambda P_, t_, o, run, why: stopped.append(why))
     d = calls._d(P, "B1")
     d["pending"] = {"req": {}}
     calls._save(P, "B1", d)
+    monkeypatch.setattr(c, "_acquire", lambda *a, **k: acquired.append(a) or "held", raising=False)
+    assert calls._start(P, t, {"req": {}}) is False and len(acquired) == 1   # the lock is asked
+    assert stopped == []
+    # a refusal, were there one, stops the gate before any lock, with a run id of its own
+    acquired.clear()
+    monkeypatch.setattr(SL, "studio_refusal", lambda s: "a test refusal")
+    d = calls._d(P, "B1")
+    d["pending"] = {"req": {}}
+    calls._save(P, "B1", d)
     assert calls._start(P, t, {"req": {}}) is False
-    assert acquired == [] and c.store.locks() == []          # no lock was ever asked for
-    assert stopped == ["the scripted Studio gate could not start: slot slot-w is a Windows slot, "
-                       "which runs no Studio gate yet (Windows slot parity, D49: its checkout "
-                       "and push come in a later release); use a Linux slot for Studio work, or "
-                       "a lane without Studio"]
-    assert "pending" not in calls._d(P, "B1")                # not asked again every tick
-    # a track's merge batch or `studio-calls run`: the result says why, nothing stops
-    stopped.clear()
+    assert acquired == [] and stopped == ["the scripted Studio gate could not start: a test "
+                                          "refusal"]
     assert calls._start(P, t, {"req": {}, "track": "art"}) is False
     last = calls._d(P, "B1")["last"]
-    assert stopped == [] and last["result"] == "ERROR" and "Windows slot" in last["error"]
-    # each refusal is a new result (the merge batch and `studio-calls run` compare run ids)
-    assert last["run_id"].startswith("B1-refused-")
-    assert calls._start(P, t, {"req": {}, "track": "art"}) is False
-    assert calls._d(P, "B1")["last"]["run_id"] not in ("", last["run_id"])
-    # a Linux slot goes on to the lock as before
-    monkeypatch.setattr(calls, "_slot", lambda P_: {"container": "studio-slot", "id": "s1"})
-    monkeypatch.setattr(c, "_acquire", lambda *a, **k: acquired.append(a) or "held", raising=False)
-    assert calls._start(P, t, {"req": {}}) is False and len(acquired) == 1
-    ok, why = SL.resync({**WIN, "id": "slot-w"})
-    assert not ok and "Windows slot" in why
+    assert last["result"] == "ERROR" and last["run_id"].startswith("B1-refused-")
 
 
 # ------------------------------------------------------------------ the gate's command line
@@ -362,7 +363,7 @@ from tests.coordinator.test_lane_track import world  # noqa: E402,F401  (the lan
 
 def _windows_lane_slot(world):
     s = world["P"].profile.raw["slots"]["slot-4"]
-    s.update(os="windows", studio="native", container="", host="")
+    s.update(os="windows", studio="native", container="", host="", studio_gate=True)
     return s
 
 
@@ -374,7 +375,7 @@ def test_a_remote_lane_on_a_windows_slot_is_still_made(world):
     assert os.path.isdir(row["data"]["remote_worktree"])
 
 
-def test_the_slot_fill_skips_a_windows_slot_unless_it_takes_a_lane(world):
+def test_the_slot_fill_offers_a_windows_slot_for_lanes_and_bound_tracks_since_w2(world):
     from foundry_coordinator import slotfill
     c, P = world["c"], world["P"]
     _windows_lane_slot(world)
@@ -382,10 +383,11 @@ def test_the_slot_fill_skips_a_windows_slot_unless_it_takes_a_lane(world):
     assert slotfill.free_slots(c, P) == ["slot-1", "slot-4"]          # remote lanes on
     from foundry_coordinator import automation
     automation.set_live(P, "remote_lanes", False)
-    assert slotfill.free_slots(c, P) == ["slot-1"]                    # a bound track: no
+    # v0.181.345 (D49 W2): a bound track runs its Studio gate on a Windows slot too
+    assert slotfill.free_slots(c, P) == ["slot-1", "slot-4"]
 
 
-def test_the_slot_fill_gives_a_windows_slot_only_a_sprint_without_studio(world, monkeypatch):
+def test_the_slot_fill_gives_a_windows_slot_any_sprint_but_blender_since_w2(world, monkeypatch):
     from foundry_coordinator import slotfill
     c, P = world["c"], world["P"]
     _windows_lane_slot(world)
@@ -393,10 +395,12 @@ def test_the_slot_fill_gives_a_windows_slot_only_a_sprint_without_studio(world, 
     # the needs come from the track analysis, as `tracks create` reads them
     plain, studio = {"needs": ["backend"]}, {"needs": ["studio"]}
     assert slotfill._slot_for(c, P, ["slot-4", "slot-z"], "T1", plain) == "slot-4"
-    assert slotfill._slot_for(c, P, ["slot-4", "slot-z"], "B1", studio) == "slot-z"
-    assert slotfill._slot_for(c, P, ["slot-4"], "B1", studio) == ""            # waits instead
+    # v0.181.345 (D49 W2): Studio runs on a Windows slot; Blender does not (outside D49)
+    assert slotfill._slot_for(c, P, ["slot-4", "slot-z"], "B1", studio) == "slot-4"
     assert slotfill._slot_for(c, P, ["slot-4"], "B1", {"needs": ["blender"]}) == ""
-    assert slotfill._slot_for(c, P, ["slot-4"], "T1", None) == ""              # unknown needs
+    assert slotfill._slot_for(c, P, ["slot-4", "slot-z"], "B1",
+                              {"needs": ["studio", "blender"]}) == "slot-z"
+    assert slotfill._slot_for(c, P, ["slot-4"], "T1", None) == ""    # unknown: may need Blender
     assert slotfill._slot_for(c, P, ["slot-z"], "B1", None) == "slot-z"        # Linux as before
     # pick() passes over a sprint no free slot takes, saying why, and names the slot
     an = {"sprints": {"T1": {"needs": ["studio"], "files": ["src/a.txt"]},
@@ -406,12 +410,13 @@ def test_the_slot_fill_gives_a_windows_slot_only_a_sprint_without_studio(world, 
     monkeypatch.setattr(c.tracks, "main_tasks", lambda P_: [{"task_id": "X", "state": S.IMPLEMENTING}])
     c.approve("game", "T1", [], "victor")
     c.approve("game", "B1", [], "victor")
+    an["sprints"]["T1"]["needs"] = ["blender"]
     got = slotfill.pick(c, P, ["slot-4"])
     assert got.get("sprint") == "B1" and got["slot"] == "slot-4", got
-    an["sprints"]["B1"]["needs"] = ["studio"]
+    an["sprints"]["B1"]["needs"] = ["blender"]
     got = slotfill.pick(c, P, ["slot-4"])
-    assert "sprint" not in got and "T1 needs Studio or Blender; only Windows slots are free" \
-        in got["why"]
+    assert "sprint" not in got and "T1 needs Blender; only Windows slots are free (they run " \
+        "no Blender pipeline)" in got["why"]
     assert slotfill.pick(c, P, ["slot-z"])["slot"] == "slot-z"
 
 

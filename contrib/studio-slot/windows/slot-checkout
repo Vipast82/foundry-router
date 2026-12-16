@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+# slot-checkout on a Windows slot (D49 W2, v0.181.345): the twin of
+# contrib/studio-slot/slot-checkout.sh for a slot whose commands run in Git bash on the machine
+# itself (install/slot.ps1). Puts the slot's game copy at a commit or branch from its origin
+# (the slot's bare mirror the coordinator pushes slot/<task> to) and gets Studio onto it:
+#   slot-checkout <ref> [--expect-project <id>] [--sync mcp_push|rojo]
+# - fetches origin, checks out <ref> detached (the slot never commits);
+# - rokit and wally install on the first checkout, wally again when wally.lock changes;
+# - Rojo (served by this account's Foundry Client, components.rojo) is restarted and Studio
+#   reopened when the move adds files or touches default.project.json, as on a Linux slot;
+# - --sync mcp_push: the project pushes its scripts itself; the client's Rojo is stopped, Studio
+#   is not reopened, and the OK line ends "(sync mcp_push)".
+# Studio runs in the Studio account's session (D59): its MCP servers and its reopen go through
+# the Foundry Client there (its Studio MCP relay, foundry_client/mcp_relay.py), so a slot whose
+# relay file is missing fails at once, naming it.
+# Prints "SLOT-CHECKOUT <sha> OK" when Studio is ready to be gated.
+# FOUNDRY_SLOT_ROOT, FOUNDRY_DIR, FOUNDRY_PY, FOUNDRY_STUDIO_REOPEN and FOUNDRY_MCP_RELAY_FILE
+# move its folders, python, studio-reopen and relay file (tests; the defaults are slot.ps1's);
+# FOUNDRY_SLOT_NAP=0 skips its waits for Rojo (tests).
+set -euo pipefail
+ref="${1:?usage: slot-checkout <ref>}"
+SYNC=rojo
+EXPECT=""
+for ((i = 2; i <= $#; i++)); do
+    if [ "${!i}" = "--sync" ]; then j=$((i + 1)); SYNC="${!j:-rojo}"; fi
+    if [ "${!i}" = "--expect-project" ]; then j=$((i + 1)); EXPECT="${!j:-}"; fi
+done
+case "$SYNC" in mcp_push|rojo) ;; *) echo "slot-checkout: --sync is mcp_push or rojo"; exit 2 ;; esac
+ROOT="${FOUNDRY_SLOT_ROOT:-C:/Foundry/studio-slot}"
+F="${FOUNDRY_DIR:-$ROOT/foundry}"
+PY="${FOUNDRY_PY:-C:/Foundry/venv/Scripts/python.exe}"
+REOPEN="${FOUNDRY_STUDIO_REOPEN:-C:/Foundry/bin/studio-reopen}"
+RELAY="${FOUNDRY_MCP_RELAY_FILE:-$ROOT/relay/mcp-relay.json}"
+# the project and game this slot serves: slot.ps1's marker (run it again after Assign to)
+val() { [ -f "$ROOT/slot.env" ] && sed -n "s/^$1=//p" "$ROOT/slot.env" | tail -1 | tr -d '\r"' || true; }
+_p="${SLOT_PROJECT:-${FOUNDRY_PROJECT:-}}"
+[ -n "$_p" ] || _p="$(val SLOT_PROJECT)"
+_g="${_p:-animaluprising}"
+if [ -n "$EXPECT" ] && [ "${_g,,}" != "${EXPECT,,}" ]; then
+    echo "SLOT-GUARD this slot serves $_g, not ${EXPECT}: it was moved to another project (Access → Machines)"
+    exit 9
+fi
+GAME_NAME="$(val SLOT_GAME)"
+if [ -z "$GAME_NAME" ]; then
+    case "${_p,,}" in ''|animaluprising) GAME_NAME=AnimalUprising ;; *) GAME_NAME="$_p" ;; esac
+fi
+if [ ! -f "$RELAY" ]; then
+    echo "slot-checkout: the Studio account's Foundry Client runs no Studio MCP relay ($RELAY is" \
+         "missing): run install/slot.ps1 -StudioUser <account> and sign that account in (D59)"
+    exit 4
+fi
+FLAG="$ROOT/.foundry-sync"
+TAIL=""; WAS_PUSH=0; TO_PUSH=0
+if [ "$SYNC" = mcp_push ]; then
+    TAIL=" (sync mcp_push)"
+    [ "$(cat "$FLAG" 2>/dev/null)" = mcp_push ] || TO_PUSH=1
+elif [ -f "$FLAG" ]; then
+    WAS_PUSH=1      # back to Rojo: the flag goes after the checkout (Rojo never serves the old tree)
+fi
+# python never imports from the game copy (a commit's foundry_client/ or json.py would run as
+# this admin account): no current folder on its path, and it runs from the slot's folder
+export PYTHONSAFEPATH=1
+client() { (cd "$ROOT" && PYTHONPATH="$F" PYTHONIOENCODING=utf-8 "$PY" -m foundry_client "$@"); }
+rojo_restart() {                        # the client's Rojo serves the game copy (new files too)
+    (cd "$ROOT" && PYTHONPATH="$F" PYTHONIOENCODING=utf-8 timeout 300 \
+        "$PY" -m foundry_client restart rojo --force --wait) >/dev/null 2>&1 \
+        || echo "slot-checkout: Rojo did not restart (this account's Foundry Client, components.rojo)"
+}
+reopen() { (cd "$ROOT" && FOUNDRY_TASK="${FOUNDRY_TASK:-checkout}" "$REOPEN" --wait); }
+nap() { [ "${FOUNDRY_SLOT_NAP:-1}" = 0 ] || sleep "$1"; }   # FOUNDRY_SLOT_NAP=0: tests only
+ok() {                                  # ok <sha> <words>: Rojo stops for a pushing project
+    if [ "$SYNC" = mcp_push ]; then
+        echo mcp_push > "$FLAG"
+        client stop rojo >/dev/null 2>&1 || true
+    fi
+    echo "SLOT-CHECKOUT $1 OK$2$TAIL"
+    exit 0
+}
+SOURCE="${GAME_SOURCE:-$ROOT/$GAME_NAME.git}"
+CO="${GAME_CHECKOUT:-$ROOT/work/$GAME_NAME}"
+export PATH="$HOME/.rokit/bin:$PATH"
+# the copy borrows the mirror's objects (alternates), as on a Linux slot
+share() {
+    co="$1"; src="$2"
+    alt="$co/.git/objects/info/alternates"
+    [ -s "$alt" ] && return 0
+    objs="$(git -C "$src" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/objects"
+    [ -d "$objs" ] || return 0
+    head=$(git -C "$co" rev-parse -q --verify HEAD 2>/dev/null || true)
+    if [ -n "$head" ] && ! git -C "$src" cat-file -e "$head^{commit}" 2>/dev/null; then
+        return 0
+    fi
+    mkdir -p "$co/.git/objects/info"
+    echo "$objs" > "$alt"
+    git -C "$co" repack -a -d -l -q && git -C "$co" prune-packed -q
+    echo "slot: $co now shares $objs"
+}
+first=0
+if [ ! -d "$CO/.git" ]; then
+    mkdir -p "$(dirname "$CO")"
+    git -c core.longpaths=true clone -q --no-checkout --shared "$SOURCE" "$CO"
+    first=1
+fi
+# the files exactly as committed (Git for Windows checks text out with CRLF by default, also
+# for files .gitattributes marks as text, and Rojo would sync those into Studio), and paths
+# past 260 characters
+git -C "$CO" config core.autocrlf false
+git -C "$CO" config core.eol lf
+git -C "$CO" config core.longpaths true
+find "$CO/.git/index.lock" -mmin +10 -delete 2>/dev/null || true
+share "$CO" "$SOURCE" || true
+cd "$CO"
+git fetch -q origin '+refs/heads/*:refs/remotes/origin/*'
+target=$(git rev-parse --verify -q "origin/$ref^{commit}" || git rev-parse --verify "$ref^{commit}")
+old=$(git rev-parse -q --verify HEAD || true)
+if [ "$first" = 1 ] || [ -z "$old" ]; then
+    git -c advice.detachedHead=false checkout -q --force "$target"
+    echo "slot-checkout: first checkout of the game: installing its toolchain and packages"
+    if [ -f rokit.toml ]; then
+        rokit self-install >/dev/null 2>&1 || true
+        rokit install --no-trust-check >/dev/null
+    fi
+    [ -d Packages ] || [ ! -f wally.toml ] || wally install >/dev/null
+    if [ "$SYNC" = mcp_push ] && [ "$TO_PUSH" = 0 ]; then
+        reopen                              # Rojo stays stopped; the gate's push fills Studio
+    else
+        [ "$WAS_PUSH" = 0 ] || rm -f "$FLAG"
+        rojo_restart
+        reopen
+        [ "$TO_PUSH" = 0 ] || nap 10      # Rojo syncs on open before it stops
+    fi
+    ok "$target" " (first checkout)"
+fi
+added=$(git diff --name-only --diff-filter=AR "$old" "$target" | wc -l)
+proj=$(git diff --name-only "$old" "$target" -- default.project.json | wc -l)
+lock=$(git diff --name-only "$old" "$target" -- wally.lock wally.toml | wc -l)
+if [ "$WAS_PUSH" = 1 ]; then
+    git -c advice.detachedHead=false checkout -q --force "$target"
+    git clean -q -fd -e Packages -e ServerPackages
+    [ "$lock" -eq 0 ] || wally install >/dev/null
+    echo "slot-checkout: the project serves Rojo again: starting it, reopening Studio"
+    rm -f "$FLAG"
+    rojo_restart
+    reopen
+    ok "$target" " (Rojo again)"
+fi
+if [ "$old" = "$target" ]; then
+    ok "$target" " (already there)"
+fi
+git -c advice.detachedHead=false checkout -q --force "$target"
+git clean -q -fd -e Packages -e ServerPackages
+[ "$lock" -eq 0 ] || wally install >/dev/null
+if [ "$SYNC" = mcp_push ] && [ "$TO_PUSH" = 0 ]; then
+    ok "$target" ""                         # the gate's push writes HEAD's scripts into Studio
+fi
+if [ "$added" -gt 0 ] || [ "$proj" -gt 0 ]; then
+    echo "slot-checkout: $added new file(s), project file changed: $proj -> restarting Rojo + reopening Studio"
+    rojo_restart
+    reopen
+    [ "$TO_PUSH" = 0 ] || nap 10          # Rojo syncs on open before it stops
+else
+    nap 3                                 # Rojo pushes the edits to Studio
+fi
+ok "$target" ""

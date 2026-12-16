@@ -90,6 +90,9 @@ DEFAULTS = {"container": "", "repo": "/home/studio/work/AnimalUprising", "foundr
 # Studio MCP wrappers in C:/Foundry/bin
 WINDOWS_DEFAULTS = {"foundry": f"{WINDOWS_HOST_ROOT}/foundry", "path_prefix": "",
                     "python": "C:/Foundry/venv/Scripts/python.exe",
+                    # v0.181.345: Studio's reopen may wait out a Studio update (the client
+                    # answers within 25 min, mcp_relay.REOPEN_WAIT_S) after a Rojo restart (5)
+                    "checkout_timeout_s": 2100,
                     "official_mcp": "C:/Foundry/bin/studio-mcp-official",
                     "community_mcp": "C:/Foundry/bin/robloxstudio-mcp"}
 WINDOWS_BIN = "C:/Foundry/bin"
@@ -219,14 +222,32 @@ def slot_for(c, P) -> Optional[dict]:
 
 def studio_refusal(slot: Optional[dict]) -> str:
     """v0.181.343 (D49 W1): why a track's Studio work (its gate, its Studio MCP) cannot run on
-    this slot, '' when it can. A Windows slot holds lanes but has no Studio gate yet: its
-    slot-checkout, studio-reopen and push come in a later release (D49 W2)."""
+    this slot, '' when it can. v0.181.345 (D49 W2): a Windows slot runs its Studio gate too
+    (contrib/studio-slot/windows/slot-checkout and studio-reopen; Studio's MCP servers and its
+    reopen go through the Foundry Client in the Studio account's session, D58/D59) once its
+    installer ran with -StudioUser: it reports studio_gate at ready (or the owner sets it on
+    Access → Machines). Without it the slot holds lanes but gets no Studio work."""
+    if slot and slot.get("os") == "windows" and slot.get("studio_gate") is not True:
+        name = f"slot {slot['id']}" if slot.get("id") else "this slot"
+        return (f"{name} is a Windows slot that runs no Studio gate: its installer ran without "
+                "-StudioUser (run install\\slot.ps1 -StudioUser <account> on it, D59)")
+    return ""
+
+
+def blender_refusal(slot: Optional[dict]) -> str:
+    """v0.181.345: why a sprint needing Blender cannot run on this slot, '' when it can. A
+    Windows slot runs no Blender pipeline (slot_blender needs a container; Blender is outside
+    D49), so slot fill gives it no sprint that needs Blender."""
     if slot and slot.get("os") == "windows":
         name = f"slot {slot['id']}" if slot.get("id") else "this slot"
-        return (f"{name} is a Windows slot, which runs no Studio gate yet (Windows slot "
-                "parity, D49: its checkout and push come in a later release); use a Linux slot "
-                "for Studio work, or a lane without Studio")
+        return f"{name} is a Windows slot, which runs no Blender pipeline (outside D49)"
     return ""
+
+
+def checkout_cmd(slot: dict) -> str:
+    """v0.181.345 (D49 W2): the slot's slot-checkout: on a Linux slot the container's own
+    (on its PATH), on a Windows slot install/slot.ps1's copy in C:/Foundry/bin."""
+    return WINDOWS_BIN + "/slot-checkout" if slot.get("os") == "windows" else "slot-checkout"
 
 
 def lock_name(slot: dict) -> str:
@@ -315,12 +336,14 @@ def wrap_pipeline(slot: dict, pipeline_args: list, worktree: str, task: str, hea
 
 
 def push_capable(slot: dict, lane_worktree: str = "") -> bool:
-    """A slot that can push to its Studio (R1): a Linux container slot (a Windows slot has no
-    slot-checkout of this kind). v0.181.337 (gap audit): a lane whose worktree is on the slot
-    pushes too: its gate checks out the lane's commit in the slot's game copy like any slot
-    gate, the push runs there, and the hand-edit record goes through the lane's read mirror
-    here, a worktree of the main checkout (the same record; the commit is here first)."""
-    return bool(slot.get("container")) and slot.get("os") != "windows"
+    """A slot that can push to its Studio (R1): a Linux container slot, and (v0.181.345, D49 W2)
+    a Windows slot, whose slot-checkout answers "(sync mcp_push)" too (an older one does not,
+    and its gate then serves Rojo: _run_gate's handshake). v0.181.337 (gap audit): a lane whose
+    worktree is on the slot pushes too: its gate checks out the lane's commit in the slot's
+    game copy like any slot gate, the push runs there, and the hand-edit record goes through
+    the lane's read mirror here, a worktree of the main checkout (the same record; the commit
+    is here first)."""
+    return bool(slot.get("container")) or slot.get("os") == "windows"
 
 
 def lune_cache_export(path: str, seed_from: str = "", game: bool = False) -> str:
@@ -880,8 +903,13 @@ def _run_gate(a, slot: dict) -> int:
     # v0.181.329 (R1): --sync goes last (an older slot-checkout reads only its first three words,
     # serves Rojo as before, and does not answer "(sync mcp_push)")
     guard += " --sync mcp_push" if push else ""
+    # v0.181.345 (D49 W2): a Windows slot's slot-checkout is C:/Foundry/bin's; the task names
+    # the reopen in the Studio account's client
+    cmd = checkout_cmd(slot)
+    if slot.get("os") == "windows":
+        cmd = f"FOUNDRY_TASK={shlex.quote(a.task)} {cmd}"
     try:
-        r = _docker(c, f"slot-checkout {shlex.quote(a.head)}{guard}", timeout=a.checkout_timeout)
+        r = _docker(c, f"{cmd} {shlex.quote(a.head)}{guard}", timeout=a.checkout_timeout)
     except subprocess.TimeoutExpired:
         print("SLOT FAIL: slot-checkout timed out", flush=True)
         return 3
@@ -933,7 +961,7 @@ def _run_gate(a, slot: dict) -> int:
     env += lune_cache_export(getattr(a, "lune_cache_dir", "") or "",
                              repo.rstrip("/") + "/tmp/lune/spec_cache",
                              game=not repo.rstrip("/").endswith("/AnimalUprising"))
-    script = (env + f"cd {shlex.quote(repo)} && {shlex.quote(slot.get('python') or 'python3')} "
+    script = (env + f"cd {shlex.quote(repo)} && {slot_python(slot)} "
               "-m foundry_coordinator.studio_calls "
               + " ".join(shlex.quote(x) for x in args))
     print("SLOT run: " + script[:400], flush=True)
@@ -1158,12 +1186,22 @@ def resync(slot: dict, restart_rojo: bool = True, timeout: float = 420,
     slot's supervised `rojo serve` (its loop starts a fresh one), then `studio-reopen --wait` so
     the Rojo plugin auto-reconnects and syncs. Returns (ok, detail)."""
     why = studio_refusal(slot)
-    if why:                     # v0.181.343: no studio-reopen on a Windows slot yet (D49 W2)
+    if why:
         return False, why[:200]
-    # -x rojo: the binary only (a -f 'rojo serve' match also hit this shell and the supervisor)
-    script = guard_sh(project) + ("pkill -x rojo || true; sleep 3; " if restart_rojo else "") + \
-             "studio-reopen --wait" + (" --expect-project " + shlex.quote(
-                 re.sub(r"[^A-Za-z0-9_.-]", "", project)[:64]) if project else "")
+    expect = (" --expect-project " + shlex.quote(re.sub(r"[^A-Za-z0-9_.-]", "", project)[:64])
+              if project else "")
+    if slot.get("os") == "windows":
+        # v0.181.345 (D49 W2): Rojo is the upkeep account's Foundry Client component, and
+        # Studio is reopened by the Studio account's client through its relay. The same 7
+        # minutes as a Linux slot (auto-heal waits on it): a reopen that waits out a Studio
+        # update goes on in the client after this caller has gone
+        script = guard_sh(project, slot) + f"{WINDOWS_BIN}/studio-reopen --wait" + \
+            (" --rojo" if restart_rojo else "") + expect
+    else:
+        # -x rojo: the binary only (a -f 'rojo serve' match also hit this shell and the
+        # supervisor)
+        script = guard_sh(project) + ("pkill -x rojo || true; sleep 3; " if restart_rojo
+                                      else "") + "studio-reopen --wait" + expect
     try:
         r = _docker(slot, script, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -1195,6 +1233,15 @@ def stop(slot, project: str = "") -> None:
 
 # ----------------------------------------------------------------------------- kilo config
 
+def slot_python(slot: dict) -> str:
+    """The slot's python for a command run in its game copy, shell-quoted. v0.181.345: on a
+    Windows slot with -P, so a file in the game copy (a commit's json.py or foundry_coordinator/)
+    is never imported by a command the elevated admin account runs; children are not affected.
+    A Linux slot's command is unchanged (its container runs it as the studio user)."""
+    py = shlex.quote(str(slot.get("python") or "python3"))
+    return py + " -P" if slot.get("os") == "windows" else py
+
+
 def mcp_env(slot: dict) -> str:
     """v0.181.344 (D58): on a Windows slot the gate (and its stop-playtest) reach Studio's MCP
     servers through the Foundry Client's relay, which runs them in the Studio account's
@@ -1204,10 +1251,31 @@ def mcp_env(slot: dict) -> str:
     if slot.get("os") != "windows":
         return ""
     py = str(slot.get("python") or WINDOWS_DEFAULTS["python"])
+    # v0.181.345: -P, as the gate's other python calls in the game copy (slot_python)
     return "".join(
-        f"export {var}={shlex.quote(json.dumps([py, '-m', RELAY_MODULE, 'connect', kind]))}; "
+        f"export {var}={shlex.quote(json.dumps([py, '-P', '-m', RELAY_MODULE, 'connect', kind]))}; "
         for var, kind in (("FOUNDRY_MCP_OFFICIAL", "official"),
                           ("FOUNDRY_MCP_COMMUNITY", "community")))
+
+
+RELAY_KIND = {"Roblox_Studio": "official", "robloxstudio-mcp": "community"}
+
+
+def lane_mcp_block(slot: dict, name: str, block: Optional[dict] = None) -> dict:
+    """v0.181.345 (D49 W2): the command a lane's Kilo ON the slot starts for a Studio MCP server
+    (`name`, a STUDIO_MCP key): the slot's wrapper on a Linux slot; on a Windows slot, whose
+    Kilo starts commands with no shell (no bash wrapper), the relay connector itself, run by
+    the slot's python with its Foundry checkout on PYTHONPATH (the block's own environment
+    kept)."""
+    if slot.get("os") != "windows":
+        return {"command": [str(slot[STUDIO_MCP[name]])]}
+    env = dict((block or {}).get("environment") or {}) if isinstance(
+        (block or {}).get("environment"), dict) else {}
+    env.update({"PYTHONPATH": str(slot.get("foundry") or WINDOWS_DEFAULTS["foundry"]),
+                "PYTHONIOENCODING": "utf-8"})
+    return {"command": [str(slot.get("python") or WINDOWS_DEFAULTS["python"]), "-P", "-m",
+                        RELAY_MODULE, "connect", RELAY_KIND[name]],
+            "environment": env}
 
 
 def kilo_mcp_overrides(slot: dict) -> dict:

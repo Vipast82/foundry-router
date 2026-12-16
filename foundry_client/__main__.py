@@ -209,6 +209,14 @@ def main(argv=None) -> int:
     x.add_argument("component", choices=config.COMPONENTS)
     x.add_argument("--force", action="store_true", help="don't wait for a safe point")
     x.add_argument("--wait", action="store_true", help="return once it is running again")
+    # v0.181.345 (D49 W2): a Windows slot's checkout stops the client's Rojo for a game that
+    # pushes its scripts (studio_sync mcp_push) and starts it for one that serves Rojo
+    for verb, what in (("start", "start a component (until the client restarts or it is "
+                                 "stopped)"),
+                       ("stop", "stop a component (until the client restarts or it is "
+                                "started)")):
+        y = sub.add_parser(verb, help=what)
+        y.add_argument("component", choices=config.COMPONENTS)
     ia = sub.add_parser("install-autostart",
                         help="start the client at sign-in (default) or at boot")
     g = ia.add_mutually_exclusive_group()
@@ -297,6 +305,14 @@ def main(argv=None) -> int:
                   + (f" (restart pending: {c['pending_reason']})" if c["pending_restart"] else ""))
             return 1
         return 0
+    if a.cmd in ("start", "stop"):
+        try:
+            st = _api(cfg, f"/api/components/{a.component}/{a.cmd}", "POST", {}, timeout=60)
+        except (urllib.error.URLError, OSError):
+            print("the Foundry Client is not running")
+            return 1
+        print(f"{st['label']}: {st['state']} {st['detail']}")
+        return 1 if st.get("state") == "error" else 0
     if a.cmd == "doctor":
         try:
             d = _api(cfg, "/api/doctor", timeout=60)

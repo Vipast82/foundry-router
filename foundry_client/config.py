@@ -94,7 +94,10 @@ DEFAULTS: dict[str, Any] = {
                "max_per_hour": 2, "rojo_auto_sync": True,
                # v0.181.344 (D58): the Studio MCP relay a Windows slot's gate and sessions
                # reach Studio through (mcp_relay.py); off by default
-               "mcp_relay": False, "mcp_relay_port": 0, "mcp_relay_file": ""},
+               "mcp_relay": False, "mcp_relay_port": 0, "mcp_relay_file": "",
+               # v0.181.345: one more account allowed to read the relay file (a SID; slot.ps1
+               # sets the slot's upkeep account, whose lanes' Kilo reaches Studio through it)
+               "mcp_relay_reader": ""},
     "components": {
         # hostname: the address `kilo serve` / `opencode serve` binds (one of LANE_LISTEN);
         # components.py used 127.0.0.1 when unset, so the default is that same address

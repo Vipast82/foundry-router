@@ -54,4 +54,5 @@ def test_the_settings_modal_has_no_vnc_rows_for_a_windows_slot():
     s = (ROOT / "foundry_router" / "ui" / "static" / "index.html").read_text(encoding="utf-8")
     assert "const win = !!v.windows;" in s
     assert "${win ? `<h4>Desktop</h4>" in s
-    assert "const hb = {...(win ? {} : {vnc_lan:" in s
+    # v0.181.345: a Windows slot's save sends its Studio gate switch, no VNC keys
+    assert 'const hb = {...(win ? {studio_gate: $("#mv-studiogate", body).checked} : {vnc_lan:' in s

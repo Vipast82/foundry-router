@@ -24,6 +24,13 @@ and passes its stdin and stdout through a loopback socket.
              {"v": 1, "token": ..., "server": ...}, waits for {"ok": true}, then passes
              bytes both ways until either side ends.
 
+  reopen     python -m foundry_client.mcp_relay reopen [--slot-env F] [--task T] (v0.181.345,
+             D49 W2): the slot's studio-reopen. One line {"v": 1, "token": ..., "op":
+             "reopen", "place_id", "universe_id", "never", "task"}; the client reopens Studio
+             (studio.py, forced: Studio is ended when it asks to save) and answers one line
+             when the reopen has ended. The place comes from the slot's router settings
+             (slot.env's STUDIO_OPEN and ROJO_NEVER_PLACE_IDS), else the client's own.
+
 The caller names only which server: the commands are fixed here (Studio's own mcp.bat of
 the client's account, and the pinned robloxstudio-mcp), never taken from the caller. When
 the caller's side closes, the server gets end of input and a few seconds to exit, then its
@@ -38,6 +45,7 @@ import hmac
 import json
 import os
 import secrets as _rnd
+import select
 import socket
 import subprocess
 import sys
@@ -60,6 +68,10 @@ MAX_HANDSHAKES = 16           # connections still sending their first line
 MAX_SESSIONS = 8
 GRACE_S = 5.0                 # a server's time to exit after its end of input
 RETRY_S = 30.0
+# v0.181.345 (D49 W2): requests other than a server session (the slot's studio-reopen)
+OPS = ("reopen",)
+MAX_OPS = 2                   # requests running at once
+REOPEN_WAIT_S = 1500          # a Studio update (15 min), the close, the open and its settle
 STDERR_KEEP = 2000            # the tail of a server's stderr kept for the client's events
 # the slot layout's relay file (the connector's and the client's default on Windows)
 SLOT_FILE = "C:/Foundry/studio-slot/relay/mcp-relay.json"
@@ -118,17 +130,25 @@ def _own_sid() -> str:
         return ""
 
 
-def lock_file(path: Path) -> str:
+SID_RE = r"S-1-5-21-\d{1,10}-\d{1,10}-\d{1,10}-\d{1,10}"     # a local or domain account
+
+
+def lock_file(path: Path, reader: str = "") -> str:
     """Windows: the file or folder keeps no inherited permission; only this account,
-    administrators and SYSTEM may use it (a folder: and what is made in it). '' when done,
-    else why not."""
+    administrators and SYSTEM may use it (a folder: and what is made in it). v0.181.345:
+    `reader` (an account's SID, studio.mcp_relay_reader) may read it too: the slot's upkeep
+    account, whose lanes' Kilo runs without administrator rights. '' when done, else why not."""
+    import re
     sid = _own_sid()
     if not sid:
         return "the account running the client could not be read (whoami /user)"
+    if reader and not re.fullmatch(SID_RE, reader):
+        return f"studio.mcp_relay_reader {reader!r} is not an account SID"
     inh = "(OI)(CI)" if Path(path).is_dir() else ""
     try:
         r = subprocess.run([_system32("icacls.exe"), str(path), "/inheritance:r", "/grant:r",
-                            f"*{sid}:{inh}F", f"*S-1-5-32-544:{inh}F", f"*S-1-5-18:{inh}F"],
+                            f"*{sid}:{inh}F", f"*S-1-5-32-544:{inh}F", f"*S-1-5-18:{inh}F"]
+                           + ([f"*{reader}:{inh}R"] if reader else []),
                            capture_output=True, timeout=30,
                            creationflags=_plat.no_window_flags())
     except (OSError, subprocess.TimeoutExpired) as e:
@@ -216,7 +236,8 @@ class RelayServer:
 
     def __init__(self, file: Path, port: int = 0, commands: Optional[dict] = None,
                  log: Callable[[str], None] = print, max_sessions: int = MAX_SESSIONS,
-                 locker: Optional[Callable[[Path], str]] = None):
+                 locker: Optional[Callable[..., str]] = None,
+                 ops: Optional[dict] = None, reader: str = ""):
         self.file = Path(file)
         self.port_wanted = int(port or 0)
         self.commands = commands
@@ -231,6 +252,10 @@ class RelayServer:
         self.handshakes = 0
         self.served = 0
         self.refused = 0
+        self.ops = dict(ops or {})          # v0.181.345: {"reopen": callable(hello) -> reply}
+        self.reader = str(reader or "")     # v0.181.345: one more account may read the file
+        self.ops_running = 0
+        self.requests = 0
         self._stop = threading.Event()
         self._n = 0
 
@@ -272,7 +297,7 @@ class RelayServer:
                                          "pid": os.getpid()}).encode("utf-8"))
             finally:
                 os.close(fd)
-            why = self.locker(tmp)
+            why = self.locker(tmp, self.reader) if self.reader else self.locker(tmp)
             if why:
                 raise OSError(f"the relay file could not be made private: {why}")
             os.replace(tmp, self.file)
@@ -313,7 +338,7 @@ class RelayServer:
         with self.lock:
             return {"on": not self._stop.is_set(), "port": self.port, "file": str(self.file),
                     "sessions": len(self.sessions), "served": self.served,
-                    "refused": self.refused}
+                    "refused": self.refused, "requests": self.requests}
 
     # ---------------------------------------------------------------- sessions
     def _accept(self) -> None:
@@ -361,6 +386,49 @@ class RelayServer:
             with self.lock:
                 self.handshakes -= 1
 
+    def _op(self, conn: socket.socket, op, hello: dict) -> None:
+        """One request (OPS), answered with one line when it has ended; at most MAX_OPS run."""
+        fn = self.ops.get(op) if isinstance(op, str) and op in OPS else None
+        if fn is None:
+            return self._refuse(conn, f"unknown request {op!r}" + (
+                "" if self.ops else " (this client takes no requests)"))
+        with self.lock:
+            full = self.ops_running >= MAX_OPS
+            if not full:
+                self.ops_running += 1
+                self.requests += 1
+        if full:
+            return self._refuse(conn, f"{MAX_OPS} requests are running; try again later")
+        def gone() -> bool:                 # the caller closed (its ssh session ended)
+            try:                            # a request sends nothing more: read and drop it
+                while True:
+                    r, _, _ = select.select([conn], [], [], 0)
+                    if not r:
+                        return False
+                    if conn.recv(4096) == b"":
+                        return True
+            except (OSError, ValueError):
+                return True
+        try:
+            try:
+                out = fn(hello, gone)
+            except Exception as e:                                # noqa: BLE001
+                out = {"ok": False, "state": "failed", "error": f"{type(e).__name__}: {e}"[:300]}
+            if not isinstance(out, dict):
+                out = {"ok": False, "error": "the request gave no answer"}
+            try:
+                conn.settimeout(10)
+                conn.sendall((json.dumps(out) + "\n").encode("utf-8"))
+            except OSError:
+                pass
+        finally:
+            with self.lock:
+                self.ops_running -= 1
+            try:
+                conn.close()
+            except OSError:
+                pass
+
     def _session(self, conn: socket.socket) -> None:
         hello, rest = self._hello(conn)
         if isinstance(hello, str):
@@ -370,6 +438,8 @@ class RelayServer:
         if not hmac.compare_digest(str(hello.get("token") or "").encode("utf-8"),
                                    self.token.encode("utf-8")):
             return self._refuse(conn, "wrong token (read the relay file again)")
+        if "op" in hello:                               # v0.181.345: a request, not a session
+            return self._op(conn, hello.get("op"), hello)
         kind = hello.get("server")
         if kind not in KINDS:
             return self._refuse(conn, f"unknown server {kind!r} (known: {', '.join(KINDS)})")
@@ -491,11 +561,45 @@ def _note(mgr, log) -> Callable[[str], None]:
     return log or (lambda s: mgr._event("client", s) if hasattr(mgr, "_event") else None)
 
 
+def reopen_op(mgr, wait_s: float = REOPEN_WAIT_S, poll: float = 1.0) -> Callable[..., dict]:
+    """v0.181.345 (D49 W2): the "reopen" request. The client's own Studio reopen (studio.py),
+    forced (a slot's Studio is ended when it asks to save, as the Linux slot's studio-reopen
+    kills it) and opened on the place the request names (studio.clean_overrides keeps only
+    place ids). The answer comes when the job has ended, or after wait_s with the job going on;
+    a caller that has gone stops the wait (its request slot is free again), not the job."""
+    def run(hello: dict, gone: Callable[[], bool] = lambda: False) -> dict:
+        reopen = getattr(mgr, "studio", None)
+        if reopen is None:
+            return {"ok": False, "state": "failed", "error": "this client has no Studio reopen"}
+        ov = {"place_id": hello.get("place_id"), "universe_id": hello.get("universe_id"),
+              "never_place_ids": hello.get("never")}
+        task = str(hello.get("task") or "")[:80] or "a slot gate"
+        job = reopen.start(task=task, overrides=ov, force=True)
+        jid = str(job.get("job") or "")
+        t0 = time.monotonic()
+        while job.get("state") == "running" and time.monotonic() - t0 < wait_s:
+            if gone():
+                return {"ok": False, "state": "running", "job": jid,
+                        "error": "the caller left; the reopen goes on in the client"}
+            time.sleep(poll)
+            job = reopen.get(jid) or job
+        state = str(job.get("state") or "")
+        if state == "running":
+            return {"ok": False, "state": state, "job": jid,
+                    "error": f"Studio's reopen had not ended after {int(wait_s)} s; it goes on "
+                             f"in the client (job {jid})"}
+        res = str(job.get("result") or "")
+        return {"ok": state == "done", "state": state, "job": jid, "result": res,
+                **({} if state == "done" else {"error": res or state})}
+    return run
+
+
 def _start(mgr, cfg: dict, note: Callable[[str], None]) -> bool:
     st = cfg.get("studio") or {}
     try:
         mgr.mcp_relay = RelayServer(relay_file(st), port=int(st.get("mcp_relay_port") or 0),
-                                    log=note).start()
+                                    log=note, ops={"reopen": reopen_op(mgr)},
+                                    reader=str(st.get("mcp_relay_reader") or "").strip()).start()
         mgr.mcp_relay_error = ""
         return True
     except (OSError, ValueError) as e:
@@ -529,7 +633,8 @@ def follow_setting(mgr, cfg: Optional[dict] = None,
         on = st.get("mcp_relay") is True
         cur = getattr(mgr, "mcp_relay", None)
         if cur is not None and (not on or cur.port_wanted != int(st.get("mcp_relay_port") or 0)
-                                or cur.file != relay_file(st)):
+                                or cur.file != relay_file(st)
+                                or cur.reader != str(st.get("mcp_relay_reader") or "").strip()):
             cur.stop()
             mgr.mcp_relay = None
             if not on:
@@ -581,11 +686,13 @@ def status(mgr) -> dict:
 
 
 # ------------------------------------------------------------------ the connector
-def connect(kind: str, file: str = "", stdin_fd: int = 0, stdout_fd: int = 1,
-            err: Callable[[str], None] = None) -> int:
-    """Pass this process's stdin and stdout through the client's relay to one Studio MCP
-    server. Exit codes: 0 the session ended, 2 refused or no relay to reach."""
-    err = err or (lambda s: (sys.stderr.write(s + "\n"), sys.stderr.flush()))
+def _err(err):
+    return err or (lambda s: (sys.stderr.write(s + "\n"), sys.stderr.flush()))
+
+
+def _ask(file: str, extra: dict, wait_s: float, err: Callable[[str], None]):
+    """Send the first line (the token from the relay file, and `extra`) and read the answer
+    line: (socket, reply, bytes after it), or an exit code (2) once `err` has said why."""
     path = file or os.environ.get("FOUNDRY_MCP_RELAY_FILE") or str(default_file())
     try:
         info = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -594,17 +701,33 @@ def connect(kind: str, file: str = "", stdin_fd: int = 0, stdout_fd: int = 1,
         err(f"mcp-relay: no Studio MCP relay to reach ({path}: {e}); the Foundry Client in "
             "the Studio account's session runs it (studio.mcp_relay)")
         return 2
+    s = None
     try:
         s = socket.create_connection(("127.0.0.1", port), timeout=HANDSHAKE_S)
-        s.sendall((json.dumps({"v": PROTOCOL, "token": token, "server": kind}) + "\n")
-                  .encode("utf-8"))
-        line, rest = _read_line(s, HANDSHAKE_MAX, time.monotonic() + HANDSHAKE_S)
+        s.sendall((json.dumps({"v": PROTOCOL, "token": token, **extra}) + "\n").encode("utf-8"))
+        line, rest = _read_line(s, HANDSHAKE_MAX, time.monotonic() + wait_s)
         reply = json.loads(line.decode("utf-8") or "{}")
     except (OSError, ValueError) as e:
+        if s is not None:
+            s.close()
         err(f"mcp-relay: the relay on 127.0.0.1:{port} did not answer ({e})")
         return 2
-    if not (isinstance(reply, dict) and reply.get("ok") is True):
-        err(f"mcp-relay: refused: {reply.get('error') if isinstance(reply, dict) else reply}")
+    if not isinstance(reply, dict):
+        reply = {"ok": False, "error": repr(reply)[:200]}
+    return s, reply, rest
+
+
+def connect(kind: str, file: str = "", stdin_fd: int = 0, stdout_fd: int = 1,
+            err: Callable[[str], None] = None) -> int:
+    """Pass this process's stdin and stdout through the client's relay to one Studio MCP
+    server. Exit codes: 0 the session ended, 2 refused or no relay to reach."""
+    err = _err(err)
+    got = _ask(file, {"server": kind}, HANDSHAKE_S, err)
+    if isinstance(got, int):
+        return got
+    s, reply, rest = got
+    if reply.get("ok") is not True:
+        err(f"mcp-relay: refused: {reply.get('error')}")
         s.close()
         return 2
     s.settimeout(None)
@@ -644,6 +767,60 @@ def connect(kind: str, file: str = "", stdin_fd: int = 0, stdout_fd: int = 1,
     return 0
 
 
+def read_slot_env(path: str) -> dict:
+    """The slot's router settings as slot-secrets writes them (slot.env): {place_id,
+    universe_id, never} from STUDIO_OPEN and ROJO_NEVER_PLACE_IDS; {} for anything unread."""
+    import re
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return {}
+    out, vals = {}, {}
+    for line in text.splitlines():
+        m = re.match(r"\s*(STUDIO_OPEN|ROJO_NEVER_PLACE_IDS)=['\"]?([^'\"]*)['\"]?\s*$", line)
+        if m:
+            vals[m.group(1)] = m.group(2)
+    link = vals.get("STUDIO_OPEN", "")
+    for key, name in (("place_id", "placeId"), ("universe_id", "universeId")):
+        m = re.search(r"(?:^|\+)" + name + r":(\d{1,16})(?:\+|$)", link)
+        if m and int(m.group(1)) > 0:
+            out[key] = int(m.group(1))
+    never = [int(x) for x in vals.get("ROJO_NEVER_PLACE_IDS", "").split()
+             if x.isdigit() and len(x) <= 16 and int(x) > 0][:50]
+    if never:
+        out["never"] = never
+    return out
+
+
+def default_slot_env() -> str:
+    """Where slot-secrets writes the slot's router settings for the account running it."""
+    return str(Path.home() / ".config" / "foundry-slot" / "slot.env")
+
+
+def reopen(file: str = "", slot_env: str = "", task: str = "",
+           out: Callable[[str], None] = print, err: Callable[[str], None] = None,
+           wait_s: float = REOPEN_WAIT_S + 60) -> int:
+    """v0.181.345: ask the client to reopen Studio and wait for it. Exit codes: 0 Studio is
+    back, 1 the reopen failed (the line says why), 2 no relay to reach or refused."""
+    err = _err(err)
+    req = {"op": "reopen", "task": str(task or "")[:80],
+           **read_slot_env(slot_env or default_slot_env())}
+    got = _ask(file, req, wait_s, err)
+    if isinstance(got, int):
+        return got
+    s, reply, _ = got
+    s.close()
+    if reply.get("ok") is True:
+        out(f"studio-reopen: Studio is back ({str(reply.get('result') or 'reopened')[:300]})")
+        return 0
+    why = str(reply.get("error") or reply.get("state") or "no reason given")[:400]
+    if "state" not in reply:                    # the relay refused before any reopen
+        err(f"mcp-relay: refused: {why}")
+        return 2
+    out(f"studio-reopen: Studio was not reopened: {why}")
+    return 1
+
+
 def main(argv=None) -> int:
     import argparse
     ap = argparse.ArgumentParser(prog="python -m foundry_client.mcp_relay")
@@ -652,7 +829,14 @@ def main(argv=None) -> int:
     c.add_argument("server", choices=KINDS)
     c.add_argument("--file", default="", help="the relay file (default: FOUNDRY_MCP_RELAY_FILE, "
                                               f"else {SLOT_FILE} on Windows)")
+    ro = sub.add_parser("reopen", help="reopen Studio through the client (a slot's studio-reopen)")
+    ro.add_argument("--file", default="", help="the relay file (as for connect)")
+    ro.add_argument("--slot-env", default="", help="the slot's router settings (default: "
+                                                   "~/.config/foundry-slot/slot.env)")
+    ro.add_argument("--task", default="")
     a = ap.parse_args(argv)
+    if a.cmd == "reopen":
+        return reopen(a.file, a.slot_env, a.task)
     if _is_windows():
         import msvcrt
         msvcrt.setmode(0, os.O_BINARY)

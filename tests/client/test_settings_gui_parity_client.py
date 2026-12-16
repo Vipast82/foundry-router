@@ -13,6 +13,7 @@
   AttributeError from the removed `relay.start` call.
 """
 import copy
+import os
 import fnmatch
 import re
 import sys
@@ -166,6 +167,9 @@ _OTHER = {"client.backend_url": "http://127.0.0.1:1", "client.router_key": "OTHE
 def _other(path, default, t):
     if path in _OTHER:
         return _OTHER[path]
+    if path == "studio.mcp_relay_reader":       # v0.181.345: an account SID (this one's, so
+        from foundry_client import mcp_relay    # the relay file can be locked for it)
+        return (mcp_relay._own_sid() if os.name == "nt" else "") or "S-1-5-21-1-2-3-1001"
     if t == "bool":
         return not default
     if t == "number":

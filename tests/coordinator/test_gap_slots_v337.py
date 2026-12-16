@@ -400,7 +400,8 @@ def test_a_lane_worktree_on_a_slot_pushes_too():
     i = argv.index("--")
     assert argv[i - 4:i] == ["--sync", "mcp_push", "--studio-id", "slot-4"]
     assert "--lane-worktree" in argv
-    assert not SL.push_capable({**slot, "os": "windows"})
+    # v0.181.345 (D49 W2): a Windows slot pushes too (its slot-checkout answers the handshake)
+    assert SL.push_capable({**slot, "container": "", "os": "windows"})
 
 
 # ---- item 21: an edit made during the push is left alone --------------------------------

@@ -339,6 +339,24 @@ socket on 127.0.0.1 (D58).
   tree is held in a job object, so it also ends when the client exits or is killed. A server
   that exits closes the socket; its exit code and the end of its error output go to the
   client's events.
+- **The Studio reopen** (v0.181.345, D49 W2): `python -m foundry_client.mcp_relay reopen
+  [--slot-env F] [--task T]`, the Windows slot's `studio-reopen`, sends one request with the
+  place from the slot's router settings (`~/.config/foundry-slot/slot.env`: STUDIO_OPEN,
+  ROJO_NEVER_PLACE_IDS). The client runs its own Studio reopen (Studio auto-reopen above),
+  forced: when Studio asks to save it is ended (`taskkill /T /F`), its auto-recovery copies
+  are removed, and a reopen already done never answers it (a forced reopen still running for
+  the same place does; while another reopen runs it is refused, saying which). The request's
+  never-open places add to the client's own `never_place_ids`, never replace them. It
+  answers one line when the job has ended (at most 25 minutes, a Studio update included); exit
+  0 Studio is back, 1 it was not (the line says why), 2 refused or no relay. At most 2 requests
+  run at once; one whose caller has gone stops waiting (the reopen goes on). Only place ids are taken from the request; the client's own settings apply
+  otherwise (auto_reopen must be on).
+- **The reader** (`studio.mcp_relay_reader`, v0.181.345): one more account, by SID, that may
+  read the relay file. A Windows slot's installer sets the admin (upkeep) account, whose lanes'
+  Kilo runs without administrator rights and starts the connector itself.
+- **`foundry-client start <component>` / `stop <component>`** (v0.181.345): start or stop one
+  component until the client restarts (a Windows slot's checkout stops Rojo for a game that
+  pushes its scripts).
 
 ## Troubleshooting
 

@@ -399,14 +399,69 @@ by the Studio account and administrators, so no one else can replace the file. T
 (Studio's own `mcp.bat` of the Studio account, or the pinned `robloxstudio-mcp`); the client
 never runs a command it is sent. A gate on a Windows slot sets `FOUNDRY_MCP_OFFICIAL` and
 `FOUNDRY_MCP_COMMUNITY` to the relay connector, and the installer puts the wrappers
-`studio-mcp-official` and `robloxstudio-mcp` in `C:\Foundry\bin` for the sessions' Kilo. The
-installer steps that make the Studio account, lock the relay folder and turn the relay on come
-with the next release, together with the Windows gate.
+`studio-mcp-official` and `robloxstudio-mcp` in `C:\Foundry\bin` for the sessions' Kilo.
 
-Not yet: a Studio gate and the MCP push on a Windows slot. A track is not bound to a
-Windows slot (`tracks create --slot` and `set-slot` refuse, naming why), slot fill gives it only
-remote lanes whose sprints need neither Studio nor Blender, and a gate asked for on one stops the
-sprint BLOCKED with the reason. A Windows
+**The Studio gate on a Windows slot (v0.181.345, D49 W2).** Make the Studio account yourself
+first: a standard (not administrator) local account. Sign in to it once, install Roblox Studio
+there and sign in to Roblox with the owner's account. Name the slot's TEST place so its window
+title starts with `[SLOT-` (or change `studio.title_match` on that account's client page). Then
+run the installer again, as the admin account, with `-StudioUser <that account>`. It refuses an
+account that does not exist, is an administrator, is the admin account itself or has never signed
+in. It then:
+
+- makes `C:\Foundry\studio-slot\relay`: the Studio account may write there, the admin account
+  may read, administrators and SYSTEM have full control, nothing is inherited;
+- writes the Studio account's Foundry Client settings in its own profile: no lanes and no
+  servers, its page on port 47812, the relay on and readable by the admin account too
+  (`studio.mcp_relay_reader`), and the Studio reopen for the gate (the place from the slot's
+  router settings, no idle wait, at most 20 an hour). With no place set on Access → Machines yet,
+  the reopen stays off: set the place, then run the installer again;
+- registers the task "Foundry Studio client", which starts that client when the Studio account
+  signs in (keep that account signed in: Studio needs its desktop);
+- starts the admin account's own client (the lanes, and Rojo serving the game copy
+  `C:\Foundry\studio-slot\work\<game>` on port 34872) at boot with no sign-in and without
+  administrator rights (task "Foundry lanes client"), in place of its sign-in entry;
+- puts `slot-checkout` and `studio-reopen` in `C:\Foundry\bin`;
+- tells the router that Studio gates run here (the slot setting `studio_gate`, shown as
+  **Studio gates run here** in the slot's Settings on Access → Machines), once the place is set
+  and the Studio account's client has written its relay file: sign in to the Studio account
+  after the first run, then run the installer again.
+
+Every run also makes `C:\Foundry` writable only by administrators (elevated) and SYSTEM, and
+owned by administrators; other accounts may read, and the admin account's own client (not
+elevated) and its lanes' agents write only `C:\Foundry\lanes` and its secrets
+(`C:\Foundry\secrets`, the slot key). So the Studio account does not change what SYSTEM and the
+elevated admin run there. A run without `-StudioUser` after one with it undoes it: its two tasks
+go, and the admin account's client runs from its sign-in entry again (its Rojo stays set up).
+
+Without `-StudioUser` the slot holds lanes but runs no Studio gate. With it, a track may be bound
+to the Windows slot, slot fill offers it any sprint except one that needs Blender or whose needs
+are unknown (Blender stays on Linux slots, outside D49; `tracks create --slot` and `set-slot`
+refuse it too), and a lane on it may need Studio. The gate runs `slot-checkout` there: it
+moves the game copy (checked out with `core.autocrlf` off and `core.eol` lf, as committed),
+restarts the admin
+client's Rojo and reopens Studio when files are added or the project file changes, and for a game
+that pushes its scripts (`studio_sync = "mcp_push"`) stops Rojo and lets the gate push. Studio is
+reopened by the Studio account's client, asked through the relay: it closes Studio, ends it when
+it asks to save (a slot's place comes from the game's commit), removes its auto-recovery copies,
+and opens the place. A slot whose relay file is missing fails the checkout at once, naming it.
+A Windows slot's checkout may take 35 minutes by default (`checkout_timeout_s` 2100: the reopen
+may wait out a Studio update). The slot's Foundry python never imports from the game copy.
+Known risk (until W3): the gate's pipeline runs as the admin account over ssh, which Windows
+makes elevated, so the game copy's own gate tools (`tools/gate.ps1`, rokit, wally, Lune) and
+the first checkout's `rokit install` run with administrator rights (on a Linux slot they run
+in the container as the studio user). And a lane's agent runs as that same admin account (not
+elevated): it shares the account's profile (`~/.rokit/bin`, which the gate puts first on PATH,
+and `~/.gitconfig`) and the lane store the coordinator pushes to as the elevated admin (its
+hooks). So, until W3 separates them, a lane's agent on a Windows slot can reach administrator
+rights there, and no review of the game's commits catches that. Run lanes on a Windows slot
+only with agents you would trust with that machine. Check in the pilot that the lanes client
+started by the boot task (S4U: no stored Windows credentials) runs Kilo, OpenCode and git as it
+did from the sign-in entry, and that a relay connector left by an ended ssh session ends too
+(else it holds one of the client's 2 request places until its reopen ends).
+Not verified on a real Windows slot yet: this is the pilot (owner steps). Not yet: the slot's
+upkeep (foundry-slot's status, reseed, sign-out and account checks; W3), and slot-secrets is not
+run again at each gate (re-run the installer after a change of the slot's place). A Windows
 machine holds one slot. Its desktop is reached with Remote Desktop, signed in as the slot's
 Windows account; Access → Machines shows that address in place of a noVNC link.
 

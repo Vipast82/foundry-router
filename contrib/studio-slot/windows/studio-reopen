@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# studio-reopen on a Windows slot (D49 W2, v0.181.345): close the slot's Studio and open its
+# place again (what contrib/studio-slot/studio-reopen.sh does in a Linux slot's container).
+# The coordinator's commands run over ssh as the admin (upkeep) account; Studio runs in the
+# Studio account's desktop session (D59). The Foundry Client there reopens it (studio.py,
+# forced: Studio is ended when it asks to save, as a slot's place content comes from the game's
+# commit), asked through its Studio MCP relay (foundry_client/mcp_relay.py reopen). The place is
+# the slot's router settings (slot.env's STUDIO_OPEN), else the Studio client's own.
+#   studio-reopen [--wait] [--rojo] [--expect-project <id>]
+#     --wait: accepted for the Linux script's callers (the reopen is always waited for)
+#     --rojo: restart Rojo first (this account's Foundry Client serves the game copy)
+#     --expect-project: refuse (exit 9, "SLOT-GUARD ...") when this slot serves another
+#     project (C:/Foundry/studio-slot/slot.env's SLOT_PROJECT; none set = animaluprising)
+# FOUNDRY_DIR: the Foundry checkout the coordinator keeps current; FOUNDRY_PY: its python;
+# FOUNDRY_SLOT_ROOT: the slot's folder; FOUNDRY_TASK: the task named in the client's log.
+set -u
+F="${FOUNDRY_DIR:-C:/Foundry/studio-slot/foundry}"
+PY="${FOUNDRY_PY:-C:/Foundry/venv/Scripts/python.exe}"
+ROOT="${FOUNDRY_SLOT_ROOT:-C:/Foundry/studio-slot}"
+_x=""
+ROJO=0
+for ((i = 1; i <= $#; i++)); do
+    case "${!i}" in
+        --expect-project) j=$((i + 1)); _x="${!j:-}" ;;
+        --rojo) ROJO=1 ;;
+    esac
+done
+_g="${SLOT_PROJECT:-${FOUNDRY_PROJECT:-}}"
+if [ -z "$_g" ] && [ -f "$ROOT/slot.env" ]; then
+    _g="$(sed -n 's/^SLOT_PROJECT=//p' "$ROOT/slot.env" | tail -1 | tr -d '\r"')"
+fi
+_g="${_g:-animaluprising}"
+if [ -n "$_x" ] && [ "${_g,,}" != "${_x,,}" ]; then
+    echo "SLOT-GUARD this slot serves $_g, not $_x: it was moved to another project (Access → Machines)"
+    exit 9
+fi
+# python never imports from the current folder (the game copy, when slot-checkout calls this)
+export PYTHONPATH="$F" PYTHONIOENCODING=utf-8 PYTHONSAFEPATH=1
+cd "$ROOT" 2>/dev/null || cd /
+if [ "$ROJO" = 1 ]; then
+    timeout 300 "$PY" -m foundry_client restart rojo --force --wait >/dev/null 2>&1 \
+        || echo "studio-reopen: Rojo did not restart (this account's Foundry Client, components.rojo)" >&2
+fi
+exec "$PY" -m foundry_client.mcp_relay reopen --task "${FOUNDRY_TASK:-slot}"

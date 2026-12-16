@@ -730,14 +730,22 @@ LOCAL_BLENDER = ("*blender.exe*", "*Blender Foundation*")
 LOCAL_BLENDER_POSIX = ("blender *", "* blender *", "*/opt/blender/*", "*/bin/blender *")
 
 
+def _windows_slot(profile, sid: str) -> bool:
+    """v0.181.345 (D49 W2): a Windows slot runs no Blender pipeline (slots.blender_refusal)."""
+    s = ((getattr(profile, "raw", None) or {}).get("slots") or {}).get(sid)
+    return isinstance(s, dict) and s.get("os") == "windows"
+
+
 def blender_slot(profile) -> str:
     """The slot this project's Blender runs on ('' = this PC): a track bound to a slot uses
-    its own slot (D-B1), else the project's `blender.slot` setting."""
+    its own slot (D-B1), else the project's `blender.slot` setting. Never a Windows slot
+    (v0.181.345): a track bound to one gets the project's setting."""
     d = getattr(profile, "__dict__", {}) or {}
-    if d.get("slot"):
+    if d.get("slot") and not _windows_slot(profile, str(d["slot"])):
         return str(d["slot"])
     raw = getattr(profile, "raw", None) or {}
-    return str((raw.get("blender") or {}).get("slot") or "").strip()
+    s = str((raw.get("blender") or {}).get("slot") or "").strip()
+    return "" if _windows_slot(profile, s) else s
 
 
 def pool(profile) -> list:
@@ -766,13 +774,13 @@ def pool(profile) -> list:
             jobs = max(1, min(8, int(jobs)))
         except (TypeError, ValueError):
             jobs = 1
-        if wid and wid not in seen:
+        if wid and wid not in seen and not _windows_slot(profile, wid):
             seen.add(wid)
             out.append({"id": wid, "jobs": jobs})
     if not out:
         return []
     tslot = str((getattr(profile, "__dict__", {}) or {}).get("slot") or "")
-    if tslot:
+    if tslot and not _windows_slot(profile, tslot):
         mine = [w for w in out if w["id"] == tslot] or [{"id": tslot, "jobs": 1}]
         out = mine + [w for w in out if w["id"] != tslot]
     # this PC is always the last choice (D-P1)

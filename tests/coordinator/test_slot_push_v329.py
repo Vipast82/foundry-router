@@ -50,9 +50,10 @@ def test_the_slot_command_asks_for_the_push_only_for_mcp_push_container_slots():
     i = push.index("--")
     assert push[i - 4:i] == ["--sync", "mcp_push", "--studio-id", "slot-1"]
     assert push[i + 1:] == args                         # the pipeline's own argv is unchanged
-    # a Windows slot keeps its Rojo; v0.181.337: a lane's worktree on the slot pushes too
-    assert "--sync" not in SL.wrap_pipeline({**LOCAL, "os": "windows"}, args, "C:/w", "T1",
-                                            "abc", sync="mcp_push")
+    # v0.181.345 (D49 W2): a Windows slot pushes too (it kept its Rojo before);
+    # v0.181.337: a lane's worktree on the slot pushes too
+    assert "--sync" in SL.wrap_pipeline({**LOCAL, "os": "windows"}, args, "C:/w", "T1",
+                                        "abc", sync="mcp_push")
     assert "--sync" in SL.wrap_pipeline(LOCAL, args, "C:/w", "T1", "abc", sync="mcp_push",
                                         lane_worktree="/srv/lanes/a")
     seen = {}                                           # the run parser takes the new flags

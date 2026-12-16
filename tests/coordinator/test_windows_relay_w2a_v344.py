@@ -24,9 +24,10 @@ LINUX = {"host": "", "container": "c", "repo": "/home/studio/work/crash", "found
 def test_the_relay_env_names_the_connector_only_on_a_windows_slot():
     assert SL.mcp_env(LINUX) == "" and SL.mcp_env({**LINUX, "os": "linux"}) == ""
     env = SL.mcp_env(WIN)
-    assert env == ("export FOUNDRY_MCP_OFFICIAL='[\"C:/Foundry/venv/Scripts/python.exe\", \"-m\", "
+    # v0.181.345: -P (python never imports from the game copy it is started in)
+    assert env == ("export FOUNDRY_MCP_OFFICIAL='[\"C:/Foundry/venv/Scripts/python.exe\", \"-P\", \"-m\", "
                    "\"foundry_client.mcp_relay\", \"connect\", \"official\"]'; "
-                   "export FOUNDRY_MCP_COMMUNITY='[\"C:/Foundry/venv/Scripts/python.exe\", \"-m\", "
+                   "export FOUNDRY_MCP_COMMUNITY='[\"C:/Foundry/venv/Scripts/python.exe\", \"-P\", \"-m\", "
                    "\"foundry_client.mcp_relay\", \"connect\", \"community\"]'; ")
 
 
@@ -52,7 +53,8 @@ def test_a_windows_slots_gate_runs_with_the_relay_and_a_linux_one_without(monkey
     s = _Slot(monkeypatch)
     assert SL._run_gate(_a(WIN["repo"]), dict(WIN)) == 0
     assert SL.mcp_env(WIN) in s.spawned[0]
-    assert "C:/Foundry/venv/Scripts/python.exe -m foundry_coordinator.studio_calls" in s.spawned[0]
+    # v0.181.345: -P (python never imports from the game copy)
+    assert "C:/Foundry/venv/Scripts/python.exe -P -m foundry_coordinator.studio_calls" in s.spawned[0]
     s.spawned.clear()
     SL._run_gate(_a(LINUX["repo"]), dict(LINUX))
     assert "FOUNDRY_MCP" not in s.spawned[0]
@@ -128,7 +130,9 @@ def test_the_exported_env_carries_the_gate_through_the_relay_for_real(tmp_path):
 def test_the_windows_installer_puts_the_wrappers_beside_slot_proc():
     with open(os.path.join(ROOT, "install", "slot.ps1"), encoding="utf-8") as f:
         ps1 = f.read()
-    assert 'foreach ($w in "studio-mcp-official", "robloxstudio-mcp")' in ps1
+    # v0.181.345: slot-checkout and studio-reopen go there too
+    assert 'foreach ($w in "studio-mcp-official", "robloxstudio-mcp", "slot-checkout", ' \
+        '"studio-reopen")' in ps1
     for w, kind in (("studio-mcp-official", "official"), ("robloxstudio-mcp", "community")):
         with open(os.path.join(ROOT, "contrib", "studio-slot", "windows", w), encoding="utf-8",
                   newline="") as f:

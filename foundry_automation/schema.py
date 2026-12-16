@@ -715,6 +715,11 @@ SLOT_FIELDS = [
     ("desktop_size", "str", "", "The slot desktop's size, e.g. 1920x1080 (empty = 2560x1440). "
      "Smaller means less software drawing; gate screenshots get this size. Applies when the "
      "slot's installer runs again.", None, None),
+    # v0.181.345 (D49 W2): set by a Windows slot's installer at ready, or on Access → Machines
+    ("studio_gate", "bool", False, "Windows slots: Studio gates run here, because the slot's "
+     "installer ran with -StudioUser (a second, non-admin account runs Studio and its Foundry "
+     "Client). Off = the slot holds lanes but gets no Studio work. A Linux slot ignores it.",
+     None, None),
     # Distributed Foundry phase b (docs/plans/DISTRIBUTED_FOUNDRY_PHASE_B.md) ----------------
     ("lanes", "bool", False, "Lanes on this slot (Distributed Foundry, being built): the slot "
      "runs its own lane agent, Kilo and OpenCode, and the coordinator keeps one ssh tunnel to "

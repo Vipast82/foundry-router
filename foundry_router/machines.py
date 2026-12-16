@@ -632,7 +632,9 @@ def _vnc_view(svc, m: dict, settings: dict) -> dict:
         # v0.181.343 (D49 W1): a Windows slot has no noVNC; its desktop is reached with Remote
         # Desktop as the slot's Windows account
         return {"lan": True, "port": 3389, "password": False, "required": False, "url": "",
-                "windows": True, "rdp": ip}
+                "windows": True, "rdp": ip,
+                # v0.181.345 (D49 W2): its installer ran with -StudioUser (Studio gates run)
+                "studio_gate": settings.get("studio_gate") is True}
     lan = settings.get("vnc_lan", True) is not False
     port = int(settings.get("vnc_port") or 6080)
     password = False
@@ -725,11 +727,15 @@ def _project_ids(svc) -> list:
         return []
 
 
-def _slot_settings_from(b: dict) -> dict:
+def _slot_settings_from(b: dict, gate: bool = False) -> dict:
+    """The slot settings a body names. studio_gate (v0.181.345) only where `gate` (the slot's
+    Settings dialog, which checks the OS and the coordinators): never from the add routes."""
     out = {}
     for k in ("container", "place_id", "universe_id", "rojo_never_place_ids", "enabled",
               "checkout_timeout_s", "vnc_lan", "vnc_port", "vnc_password", "cpu_limit",
-              "desktop_size", "gpu"):
+              "desktop_size", "gpu", "studio_gate"):
+        if k == "studio_gate" and not gate:
+            continue
         if k in b and b[k] is not None and (b[k] != "" or k == "desktop_size"):
             out[k] = b[k]
     if "desktop_size" in out:
@@ -746,7 +752,7 @@ def _slot_settings_from(b: dict) -> dict:
         raise MachineError("vnc_port: a port number (1-65535)")
     if "cpu_limit" in out and not 0 <= out["cpu_limit"] <= 256:
         raise MachineError("cpu_limit: 0 (a third of the host's cores) or a number of cores")
-    for k in ("vnc_lan", "vnc_password", "gpu"):
+    for k in ("vnc_lan", "vnc_password", "gpu", "studio_gate"):
         if k in out:
             out[k] = out[k] is True or str(out[k]).lower() in ("1", "true", "on")
     if "rojo_never_place_ids" in out:
@@ -1244,7 +1250,9 @@ async def new_machine_code(request: Request, name: str):
 
 
 HOST_KEYS = ("vnc_lan", "vnc_port", "vnc_password", "cpu_limit", "desktop_size", "gpu",
-             "place_id", "universe_id")
+             "place_id", "universe_id", "studio_gate")
+# v0.181.345 (D49 W2): coordinators older than this refuse a slot with studio_gate (strict keys)
+STUDIO_GATE_SINCE = (0, 181, 345)
 
 
 @router.post(A + "/{name}/vnc")
@@ -1261,11 +1269,26 @@ async def machine_host_settings(request: Request, name: str):
     if not m or m["kind"] != "slot":
         raise MachineError(f"no slot {name!r}", "not_found", 404)
     b = await _body(request)
-    s = {k: v for k, v in _slot_settings_from(b).items() if k in HOST_KEYS}
+    s = {k: v for k, v in _slot_settings_from(b, gate=True).items() if k in HOST_KEYS}
     for k in ("place_id", "universe_id"):
         if k in s and s[k] < 0:
             raise MachineError(f"{k}: a Roblox id (0 = none)")
     drop: tuple = ()
+    if "studio_gate" in s:
+        # v0.181.345: a Windows slot's own switch; stored only while on, and only for
+        # coordinators that know it (as vnc_password)
+        if (m.get("os") or "linux") != "windows":
+            raise MachineError("studio_gate: only a Windows slot has it (a Linux slot always "
+                               "runs Studio gates)")
+        if s["studio_gate"]:
+            old = _old_for_vnc(svc, m["project"], STUDIO_GATE_SINCE)
+            if old:
+                raise MachineError(f"{m['project']}'s coordinator ({', '.join(old)}) is older than "
+                                   "v0.181.345 and would refuse the slot's settings: upgrade it "
+                                   "first", "old_coordinator", 409)
+        else:
+            s.pop("studio_gate")
+            drop = ("studio_gate",)
     if "vnc_password" in s:
         # v0.181.325: stored only while on (a coordinator older than this release refuses a
         # slot with a key it does not know), and only for coordinators that know it
@@ -1277,7 +1300,7 @@ async def machine_host_settings(request: Request, name: str):
                                    "first", "old_coordinator", 409)
         else:
             s.pop("vnc_password")
-            drop = ("vnc_password",)
+            drop = drop + ("vnc_password",)
     if not s and not drop:
         raise MachineError("one of " + ", ".join(HOST_KEYS))
     rev = svc.automation.put_slot(m["project"], m["slot"], s, _actor(),
@@ -1292,8 +1315,9 @@ async def machine_host_settings(request: Request, name: str):
             "host": _host_view(cur, svc.machines.host_info(name))}
 
 
-def _old_for_vnc(svc, project: str) -> list:
-    """Fresh coordinators of the project older than v0.181.325 (they refuse vnc_password)."""
+def _old_for_vnc(svc, project: str, since: tuple = (0, 181, 325)) -> list:
+    """Fresh coordinators of the project older than `since` (v0.181.325: they refuse
+    vnc_password; v0.181.345: studio_gate)."""
     out = []
     for x in svc.control.sources([project]):
         if x.get("kind") != "coordinator" or not x.get("fresh"):
@@ -1303,7 +1327,7 @@ def _old_for_vnc(svc, project: str) -> list:
             parts = tuple(int(n) for n in v.split(".")[:3])
         except ValueError:
             parts = ()
-        if parts < (0, 181, 325):
+        if parts < since:
             out.append(str(x.get("source_id") or "?"))
     return out
 
@@ -1495,20 +1519,40 @@ async def enroll(request: Request):
 @router.post("/v1/foundry/secrets/ready")
 async def machine_ready(request: Request):
     """A slot's installer, once its container runs and pulled its secrets: switch the slot on
-    (secrets-scope key; only the caller's own slot)."""
+    (secrets-scope key; only the caller's own slot). v0.181.345 (D49 W2): a Windows slot's
+    installer also sends {"studio_gate": true|false} (it ran with -StudioUser or not); stored
+    only while true, and only for coordinators that know it (else left off, said in "note")."""
     svc = _svc(request)
+    try:
+        b = await request.json()
+    except Exception:                                            # noqa: BLE001
+        b = {}                       # older installers send no body
+    b = b if isinstance(b, dict) else {}
     c = client_auth.current()
     name = str(c.get("client_id") or "")
     m = svc.machines.get(name)
     if not m or m["kind"] != "slot" or m["slot"] not in (c.get("slots") or []):
         return _err(MachineError("this key is not an enrolled slot", "forbidden", 403))
+    put, drop, note = {"enabled": True}, (), ""
+    if (m.get("os") or "linux") == "windows" and "studio_gate" in b:
+        if b.get("studio_gate") is True:
+            old = _old_for_vnc(svc, m["project"], STUDIO_GATE_SINCE)
+            if old:
+                note = (f"Studio gates stay off: {m['project']}'s coordinator ({', '.join(old)}) "
+                        "is older than v0.181.345; upgrade it and run the installer again")
+            else:
+                put["studio_gate"] = True
+        if "studio_gate" not in put:
+            drop = ("studio_gate",)
     try:
-        rev = svc.automation.put_slot(m["project"], m["slot"], {"enabled": True}, name,
-                                      note=f"slot {m['slot']} ready")
+        rev = svc.automation.put_slot(m["project"], m["slot"], put, name,
+                                      note=f"slot {m['slot']} ready", remove=drop)
     except Exception as e:                                       # noqa: BLE001
         return _err(e)
-    svc.machines.event(name, "ready", _addr())
-    return {"ok": True, "settings_rev": rev.get("rev")}
+    svc.machines.event(name, "ready", _addr(), note or (
+        "Studio gate on" if put.get("studio_gate") else "Studio gate off" if drop else ""))
+    return {"ok": True, "settings_rev": rev.get("rev"), **({"note": note} if note else {}),
+            **({"studio_gate": bool(put.get("studio_gate"))} if "studio_gate" in b else {})}
 
 
 # ----------------------------------------------------------------------------- ssh (v0.162.0)
