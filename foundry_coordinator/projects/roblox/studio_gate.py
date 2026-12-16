@@ -1846,6 +1846,12 @@ for i, it in ipairs(items) do
             src = HS:GetAsync(it.u, true)
         end
         local inst = parent:FindFirstChild(names[#names])
+        -- v0.181.337: the source as the scan read it (it.h); one changed since is a hand
+        -- edit made during the push: left alone, and the next push asks about it
+        local check = it.h ~= nil and inst ~= nil and inst.ClassName == it.c
+        local function edited(cur)
+            return check and string.format("%08x", fnv1a32(cur)) ~= it.h
+        end
         if inst ~= nil and inst.ClassName ~= it.c then
             if inst:GetAttribute("__TAG__") == nil then
                 error("class conflict: " .. inst:GetFullName() .. " is a " .. inst.ClassName
@@ -1862,13 +1868,24 @@ for i, it in ipairs(items) do
             inst.Name = names[#names]
             inst.Parent = parent
         end
+        local during = "changed in Studio during the push (left alone; the next push asks "
+            .. "about it): " .. inst:GetFullName()
         if it.c == "StringValue" then
+            if edited(inst.Value) then error(during) end
             inst.Value = src
         else
-            local done = false
+            if edited(inst.Source) then error(during) end
+            local done, changed = false, false
             if okSES and SES ~= nil then
-                done = pcall(function() SES:UpdateSourceAsync(inst, function() return src end) end)
+                done = pcall(function() SES:UpdateSourceAsync(inst, function(old)
+                    if type(old) == "string" and edited(old) then
+                        changed = true
+                        return old
+                    end
+                    return src
+                end) end)
             end
+            if changed then error(during) end
             if not done then inst.Source = src end
         end
         inst:SetAttribute("__TAG__", TAG)
@@ -2418,6 +2435,7 @@ def sync_head(g, *, dry_run: bool = False, under_test=(), emit=None,
         port = g.bridge.start()
         g.bridge.serve({targets[k]["path"]: files[targets[k]["path"]] for k in todo})
         failed = []
+        during: list = []       # v0.181.337: changed in Studio between the scan and the write
         done = 0
         for ks in _push_chunks(todo, targets, files):
             bundled = [k for k in ks if _utf8(files[targets[k]["path"]])]
@@ -2426,6 +2444,9 @@ def sync_head(g, *, dry_run: bool = False, under_test=(), emit=None,
             items = []
             for k in ks:
                 it = {"n": targets[k]["names"], "c": targets[k]["cls"]}
+                h = str(live[k].get("h") or "")
+                if re.fullmatch(r"[0-9a-f]{8}", h):
+                    it["h"] = h         # v0.181.337: as scanned; changed since = left alone
                 if k in bundled:
                     it["k"] = targets[k]["path"]
                 else:
@@ -2438,14 +2459,22 @@ def sync_head(g, *, dry_run: bool = False, under_test=(), emit=None,
                            bundle=url)
             done += len(ks)
             okn = {int(n) for n in r.get("ok") or [] if isinstance(n, (int, float))}
+            left = set()
             for f in r.get("fail") or []:
                 if isinstance(f, dict) and isinstance(f.get("i"), (int, float)) \
                         and 1 <= int(f["i"]) <= len(ks):
+                    if "changed in Studio during the push" in str(f.get("e") or "") \
+                            and "h" in items[int(f["i"]) - 1]:
+                        # a hand edit, not a failure: asked about below, never written over
+                        during.append(ks[int(f["i"]) - 1])
+                        left.add(int(f["i"]))
+                        continue
                     failed.append(f"{targets[ks[int(f['i']) - 1]]['path']}: "
                                   f"{one_line(f.get('e'), 200)}")
             lost = [targets[ks[n - 1]]["path"] for n in range(1, len(ks) + 1)
-                    if n not in okn and not any(x.startswith(targets[ks[n - 1]]["path"] + ":")
-                                                for x in failed)]
+                    if n not in okn and n not in left
+                    and not any(x.startswith(targets[ks[n - 1]]["path"] + ":")
+                                for x in failed)]
             failed += [f"{p}: no answer for it" for p in lost]
             res["pushed"] += len(okn)
             if hasattr(g, "beat"):
@@ -2454,15 +2483,54 @@ def sync_head(g, *, dry_run: bool = False, under_test=(), emit=None,
         if failed:
             raise GateTooling(f"Studio push failed for {len(failed)} of {len(todo)} file(s) "
                               f"at HEAD {head[:12]}: " + "; ".join(failed[:4]))
+        if during:
+            # v0.181.337 (gap audit): edited in Studio while the push ran: kept and asked
+            # about now, like any hand edit (its base: the commit it was last pushed from)
+            sc = _sync_scan(g, [targets[k] for k in during])
+            def base_of(k):
+                # as drift_rows: an untagged script the import took is based on the import's
+                # commit; one that stayed in the place has no base; a tagged one, its tag
+                if live[k].get("t") is False and imp_hash:
+                    return imp_sha if tuple(targets[k]["names"]) in imp_hash else ""
+                return str(live[k].get("g") or "")
+            rows = [{"path": targets[k]["path"], "names": list(targets[k]["names"]),
+                     "hash": x.get("h"), "tag": base_of(k)}
+                    for k, x in zip(during, sc) if x.get("h") not in ("missing", "", None)
+                    and x.get("h") != live[k].get("h")]
+            # (the same hash as the scan read: an editor draft differs, not Studio's source;
+            # nothing to export, and the script still holds old code: a push failure below)
+            draft = [targets[k]["path"] for k, x in zip(during, sc)
+                     if x.get("h") in ("missing", "", None) or x.get("h") == live[k].get("h")]
+            made = _export_hand_edits(g, rows, head) if rows else []
+            res["edited_during"] = [d["path"] for d in rows]
+            res["hand_edits"] = list(res["hand_edits"]) + res["edited_during"]
+            if made:
+                res["hand_edits_branch"] = ", ".join(
+                    x for x in [res["hand_edits_branch"]] + [i["branch"] for i in made] if x)
+        if during and draft:
+            raise GateTooling(f"Studio push: {len(draft)} script(s) are open in a Studio script "
+                              f"editor with an unsaved draft that differs from the script, so "
+                              f"the push left them alone (HEAD {head[:12]}): "
+                              + ", ".join(draft[:4]) + ". Close or save the editor in Studio, "
+                              "then retry the sprint")
+        skip = set(during)
         # the push itself is checked: what was written must now hash as HEAD
-        again = _sync_scan(g, [targets[k] for k in todo])
-        bad = [targets[k]["path"] for k, x in zip(todo, again)
+        checked = [k for k in todo if k not in skip]
+        again = _sync_scan(g, [targets[k] for k in checked]) if checked else []
+        bad = [targets[k]["path"] for k, x in zip(checked, again)
                if x.get("h") != want[k] or x.get("c") != targets[k]["cls"]]
         if bad:
             raise GateTooling(f"Studio push: {len(bad)} file(s) still differ from HEAD "
                               f"{head[:12]} after the push: " + ", ".join(bad[:6]))
+        hit = [targets[k]["path"] for k in during if targets[k]["path"] in under]
+        if hit:
+            raise GateTooling(
+                f"Studio push: {len(hit)} script(s) this sprint changes were edited by hand in "
+                f"Studio and left alone: {', '.join(hit[:6])} (branch "
+                f"{res['hand_edits_branch'] or 'already recorded'}). "
+                "The owner accepts, merges or discards them in the Inbox; the sprint waits")
         used = {(tuple(targets[k]["names"]), live[k].get("h")) for k in todo
-                if (tuple(targets[k]["names"]), live[k].get("h")) in allowed}
+                if k not in skip and (tuple(targets[k]["names"]), live[k].get("h")) in allowed}
         if used:
             # an answer is used once: the same hand edit made again is asked about again
             sid = SE.studio_id()        # another Studio's answers are that Studio's to use

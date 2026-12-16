@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 import time
 from typing import Optional
@@ -177,6 +178,13 @@ def release(c, P, slot: str, actor: str, to_project: str = "") -> dict:
     c.store.set_meta(_key(P.id, slot), json.dumps({
         "released": True, "ts": time.time(), "actor": actor, "to": to_project,
         "unbound": unbound}))
+    try:
+        from . import studio_edits as SE
+        n = SE.slot_left(P, slot)       # v0.181.337: its discard-only items stop holding
+        if n:
+            c.store.event(P.id, "", "studio_edits_slot_left", detail={"slot": slot, "closed": n})
+    except Exception:                                             # noqa: BLE001
+        pass
     if slot in reseeds(c.store, P.id):
         set_reseed(c.store, P.id, slot, state=None)
     c.store.event(P.id, "", "slot_released", detail={
@@ -458,6 +466,31 @@ def status(store, projects) -> dict:
     return out
 
 
+def use(c) -> dict:
+    """v0.181.337 (gap audit): {project: {slot: "gate" | "bound"}} for the heartbeat: a slot
+    whose lock is held (a gate runs) or a live track is bound to (Access -> Machines shows it).
+    Slots in neither state are left out. Never raises."""
+    out: dict = {}
+    try:
+        from .tracks.manager import LIVE_STATES
+        held = {str(l["resource"])[len(SL.LOCK_PREFIX):] for l in c.store.locks()
+                if str(l.get("resource") or "").startswith(SL.LOCK_PREFIX)}
+        for pid in sorted(c.projects or {}):
+            P = c.projects[pid]
+            mine = {}
+            for sid in SL.configured(P.profile):
+                if sid in held:
+                    mine[sid] = "gate"
+                elif any(str((r.get("data") or {}).get("slot") or "") == sid
+                         for r in c.store.tracks(pid) if r["state"] in LIVE_STATES):
+                    mine[sid] = "bound"
+            if mine:
+                out[pid] = mine
+    except Exception:                                            # noqa: BLE001
+        pass
+    return out
+
+
 def _host_error(rc: int, out: str) -> str:
     tail = (out or "").strip().splitlines()[-1:] or [""]
     if rc == 127 or "command not found" in out or "No such file" in out:
@@ -562,7 +595,10 @@ def _reseed_work(slot: dict, project: str, workspace: str, branch: str, box: dic
             return
         box["step"] = "checkout"
         push = box.get("sync") == "mcp_push"
-        rc, out = SK._run(SL.exec_argv(slot, ["slot-checkout", "slot/_keep"]
+        # v0.181.337 (D44): the slot refuses when it serves another project (an older
+        # slot-checkout reads --expect-project in this place too)
+        rc, out = SK._run(SL.exec_argv(slot, ["slot-checkout", "slot/_keep", "--expect-project",
+                                              re.sub(r"[^A-Za-z0-9_.-]", "", project)[:64]]
                                        + (["--sync", "mcp_push"] if push else [])),
                           timeout=STEP_TIMEOUT_S["checkout"])
         if rc != 0 or "SLOT-CHECKOUT" not in out:
@@ -573,17 +609,24 @@ def _reseed_work(slot: dict, project: str, workspace: str, branch: str, box: dic
         box["step"] = "doctor"
         args = ["doctor", "--slot", sid, "--project", project]
         if push:
-            args += ["--sync", "mcp_push"]
+            # v0.181.337 (gap audit): the real push, so the slot's Studio holds HEAD after a
+            # reseed (the doctor's dry run alone left the saved place's scripts in it)
+            args += ["--sync", "mcp_push", "--push"]
         place = str(slot.get("place_id") or "").strip()
         if place.isdigit() and place != "0":
             args += ["--place-id", place]
         if rid:
             args += ["--roblox-user", str(rid)]
-        # the push check adds a dry-run push (up to 240 s) to the MCP check (up to 180 s)
-        rc, out = _foundry_slot(slot, args, STEP_TIMEOUT_S["doctor"] + (360 if push else 0))
+        # the push adds up to 600 s to the MCP check (up to 180 s)
+        rc, out = _foundry_slot(slot, args, STEP_TIMEOUT_S["doctor"] + (720 if push else 0))
+        if push and rc == 2 and "unknown option: --push" in out:
+            # a slot host older than v0.181.337: its dry-run push check (the gate pushes first)
+            args = [x for x in args if x != "--push"]
+            rc, out = _foundry_slot(slot, args, STEP_TIMEOUT_S["doctor"] + 360)
         if push and rc == 2 and "unknown option" in out:
             # a slot host whose foundry-slot predates --sync: the doctor without the push check
-            rc, out = _foundry_slot(slot, [x for x in args if x not in ("--sync", "mcp_push")],
+            rc, out = _foundry_slot(slot, [x for x in args if x not in ("--sync", "mcp_push",
+                                                                        "--push")],
                                     STEP_TIMEOUT_S["doctor"])
         lines = _doctor_lines(out)
         box["doctor"] = lines[-12:]
@@ -668,6 +711,13 @@ def tick(c, P, start=None) -> list:
                        detail="reseeding: the game mirror, the container, the checkout, the doctor")
             boxes[sid] = box = {}
             acct = {k: st.get(k) for k in ("signout", "account", "roblox_user", "owner") if st.get(k)}
+            # v0.181.337 (gap audit): every reseed checks the account when the slot's settings
+            # name its owner's Roblox user (written by the router when users are on; AU's
+            # slots name none, so nothing changes there)
+            cfg = slot_cfg(P, sid)
+            if not acct.get("roblox_user") and _rid(cfg.get("roblox_user")):
+                acct["roblox_user"] = _rid(cfg.get("roblox_user"))
+                acct.setdefault("owner", str(cfg.get("signin_owner") or "")[:80])
             if acct:
                 box["acct"] = acct
             # v0.181.329 (plan 11 R1): the slot follows the project's studio_sync (mcp_push:
@@ -687,6 +737,25 @@ def tick(c, P, start=None) -> list:
         except Exception:                                        # noqa: BLE001
             pass
     return out
+
+
+def slot_cfg(P, sid: str) -> dict:
+    """The slot's own table in the project's settings ({} when none)."""
+    raw = (getattr(P.profile, "raw", None) or {}).get("slots") or {}
+    cfg = raw.get(sid) if isinstance(raw, dict) else None
+    return cfg if isinstance(cfg, dict) else {}
+
+
+def account_failed(c, P, sid: str, fails: list, rid: int, owner: str) -> dict:
+    """v0.181.337 (gap audit): the hourly or slot-start account check found no account or
+    another one: the slot needs its owner's sign-in (gates wait), and the retry (a reseed
+    every RETRY_SIGNIN_S) checks again and signs another account out."""
+    why = _signin_reason(fails, owner)
+    rec = set_reseed(c.store, P.id, sid, state="needs_signin", step="account",
+                     account=True, roblox_user=rid, owner=owner, detail=why)
+    c.store.event(P.id, "", "slot_needs_signin", detail={"slot": sid, "why": why,
+                                                          "found_by": "account check"})
+    return rec
 
 
 def _signins_from_settings(c, P) -> None:

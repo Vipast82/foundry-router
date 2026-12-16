@@ -282,9 +282,11 @@ def wrap_pipeline(slot: dict, pipeline_args: list, worktree: str, task: str, hea
 
 def push_capable(slot: dict, lane_worktree: str = "") -> bool:
     """A slot that can push to its Studio (R1): a Linux container slot (a Windows slot has no
-    slot-checkout of this kind) whose gate copies its outputs back to the coordinator's own
-    checkout (a lane's worktree on the slot keeps the slot's Rojo)."""
-    return bool(slot.get("container")) and slot.get("os") != "windows" and not lane_worktree
+    slot-checkout of this kind). v0.181.337 (gap audit): a lane whose worktree is on the slot
+    pushes too: its gate checks out the lane's commit in the slot's game copy like any slot
+    gate, the push runs there, and the hand-edit record goes through the lane's read mirror
+    here, a worktree of the main checkout (the same record; the commit is here first)."""
+    return bool(slot.get("container")) and slot.get("os") != "windows"
 
 
 def lune_cache_export(path: str, seed_from: str = "", game: bool = False) -> str:
@@ -484,9 +486,11 @@ class GateMark:
 
     _n = 0
 
-    def __init__(self, slot: dict, task: str):
+    def __init__(self, slot: dict, task: str, project: str = ""):
         import threading
         self.slot, self.root = slot, host_root(slot)
+        # v0.181.337 (gap audit): the project whose gate it is (the router's force names it)
+        self.project = re.sub(r"[^A-Za-z0-9_.-]", "", str(project or ""))[:64]
         GateMark._n += 1
         safe = re.sub(r"[^A-Za-z0-9_.-]", "_", str(task or "gate"))[:48] or "gate"
         self.name = f"slot-busy.gate.{safe}-{os.getpid()}-{GateMark._n}"
@@ -498,8 +502,10 @@ class GateMark:
     def _write_script(self) -> str:
         f = shlex.quote(self.root + "/" + self.name)
         tmp = shlex.quote(self.root + "/." + self.name + ".tmp")
-        return (f"printf 'until=%s\\nby=%s\\nowner=%s\\n' $(( $(date +%s) + {GATE_MARK_S} )) "
-                f"{shlex.quote(self.by)} {shlex.quote(self.name)} > {tmp} && mv -f {tmp} {f}")
+        return (f"printf 'until=%s\\nby=%s\\nowner=%s\\nproject=%s\\n' "
+                f"$(( $(date +%s) + {GATE_MARK_S} )) {shlex.quote(self.by)} "
+                f"{shlex.quote(self.name)} {shlex.quote(self.project or '-')} > {tmp} "
+                f"&& mv -f {tmp} {f}")
 
     def _sh(self, script: str, timeout: float) -> int:
         try:
@@ -768,7 +774,7 @@ def run(a) -> int:
             "game_push_url": a.game_push_url or "", "foundry_push_url": a.foundry_push_url or "",
             "foundry_host_dir": a.foundry_host_dir or ""}
     # v0.181.300: the slot host sees the gate (its image switch waits for it to end)
-    mark = GateMark(slot, a.task).start()
+    mark = GateMark(slot, a.task, os.environ.get("FOUNDRY_SLOT_PROJECT", "")).start()
     try:
         return _run_gate(a, slot)
     finally:
@@ -821,7 +827,22 @@ def _run_gate(a, slot: dict) -> int:
               "uses it (rebuild the slot image to push instead)", flush=True)
         push = False
     if push:
-        sent, why = put_record(c, repo, a.worktree, sid)
+        from . import studio_edits as SE
+        left = SE.pending_sent(a.worktree, sid)
+        if left:
+            # v0.181.337 (gap audit): the last gate's wrapper was killed before its hand-back:
+            # take back what that push left in the slot's record before it is overwritten
+            try:
+                r = take_back(c, repo, a.worktree, sid, left["sent"],
+                              left.get("head") or a.head, resume=True)
+            except Exception as e:                                # noqa: BLE001
+                r = {"error": f"{type(e).__name__}: {e}"[:300]}
+            if not r.get("error"):
+                SE.clear_sent(a.worktree, sid)
+            print("SLOT studio edits: the last gate's leftover record "
+                  + (f"not handed back ({r['error']})" if r.get("error") else
+                     f"handed back ({len(r.get('added') or [])} new item(s))"), flush=True)
+        sent, why = put_record(c, repo, a.worktree, sid, a.head)
         if why:
             print(f"SLOT FAIL: {why}", flush=True)
             return 3
@@ -847,11 +868,17 @@ def _run_gate(a, slot: dict) -> int:
         except Exception as e:                                    # noqa: BLE001
             r = {"error": f"{type(e).__name__}: {e}"[:300]}
         if r.get("error"):
-            print(f"SLOT studio edits: not handed back ({r['error']}); the slot's next push "
-                  "finds them again", flush=True)
-        elif r.get("added") or r.get("refused") or r.get("used") or r.get("superseded"):
+            print(f"SLOT studio edits: not handed back ({r['error']}); the slot's next gate "
+                  "tries again", flush=True)
+        else:
+            from . import studio_edits as SE
+            SE.clear_sent(a.worktree, sid)
+        if not r.get("error") and (r.get("added") or r.get("refused") or r.get("used")
+                                   or r.get("superseded") or r.get("deferred")):
             print(f"SLOT studio edits: {len(r.get('added') or [])} new item(s) handed back, "
                   f"{r.get('used', 0)} discard(s) used, {r.get('superseded', 0)} superseded"
+                  + (f", {len(r['deferred'])} kept back (the slot has "
+                     f"{SE.MAX_OPEN_PER_STUDIO} open)" if r.get("deferred") else "")
                   + "".join(f"; refused {i}: {w}" for i, w in r.get("refused") or []), flush=True)
     copied = copy_back(c, repo, a.worktree, a.task)
     print(f"SLOT copied back {len(copied)} file(s): " + ", ".join(copied[:20]), flush=True)
@@ -866,7 +893,7 @@ def _run_gate(a, slot: dict) -> int:
 _RECORD_DIR = ('d="$(git rev-parse --path-format=absolute --git-common-dir)/foundry" && ')
 
 
-def put_record(slot, slot_repo: str, worktree: str, sid: str = "") -> tuple:
+def put_record(slot, slot_repo: str, worktree: str, sid: str = "", head: str = "") -> tuple:
     """Copy the slot's part of the coordinator's hand-edit record (studio_edits.for_slot: its
     own Studio's items and discards, the landed import; nothing of other Studios, no names)
     into the slot's checkout before its gate, so the slot's push sees the answers given and
@@ -889,10 +916,17 @@ def put_record(slot, slot_repo: str, worktree: str, sid: str = "") -> tuple:
     if r.returncode != 0 or b"RECORD-PUT-OK" not in (r.stdout or b""):
         return None, ("the Studio hand-edit record could not be copied to the slot: "
                       + (r.stdout or b"").decode("utf-8", "replace").strip()[-200:])
+    if sid:
+        try:
+            SE.note_sent(worktree, sid, sent, head)
+        except OSError as e:
+            return None, ("the Studio hand-edit record could not be copied to the slot "
+                          f"(not noted here: {e})")[:300]
     return sent, ""
 
 
-def take_back(slot, slot_repo: str, worktree: str, sid: str, sent: dict, head: str) -> dict:
+def take_back(slot, slot_repo: str, worktree: str, sid: str, sent: dict, head: str,
+              resume: bool = False) -> dict:
     """After a pushing slot's gate: read the slot's copy of the record and hand back what its
     push changed (studio_edits.hand_back): new items with their branches (a git bundle per
     branch, checked here), discards used, items superseded."""
@@ -929,7 +963,8 @@ def take_back(slot, slot_repo: str, worktree: str, sid: str, sent: dict, head: s
             from .projects.roblox.studio_gate import script_map
             plans[rev] = script_map(worktree, rev)
         return plans[rev]
-    return SE.hand_back(worktree, sid, sent or {}, got, head, fetch, mapped=mapped)
+    return SE.hand_back(worktree, sid, sent or {}, got, head, fetch, mapped=mapped,
+                        resume=resume)
 
 
 TAKE_BACK_S = 900                 # the whole hand-back after a slot's gate
@@ -1002,7 +1037,8 @@ def copy_to_lane(slot, slot_repo: str, lane_wt: str, task: str) -> int:
     if not _TASK_RE.fullmatch(task or "") or not lane_wt.startswith("/"):
         return 0
     globs = " ".join(g.replace("{task}", task) for g in OUTPUT_GLOBS)
-    script = (f"cd {shlex.quote(slot_repo)} && shopt -s nullglob && set -- {globs}; n=0; "
+    expect = os.environ.get("FOUNDRY_SLOT_PROJECT", "")
+    script = (guard_sh(expect) + f"cd {shlex.quote(slot_repo)} && shopt -s nullglob && set -- {globs}; n=0; "
               f'for p in "$@"; do mkdir -p {shlex.quote(lane_wt)}/"$(dirname "$p")" && '
               f'cp -a "$p" {shlex.quote(lane_wt)}/"$(dirname "$p")"/ && n=$((n+1)); done; echo "$n"')
     try:
@@ -1015,13 +1051,28 @@ def copy_to_lane(slot, slot_repo: str, lane_wt: str, task: str) -> int:
         return 0
 
 
-def resync(slot: dict, restart_rojo: bool = True, timeout: float = 420) -> tuple:
+def guard_sh(project: str) -> str:
+    """v0.181.337 (gap audit, D44): shell text run first in the slot that refuses (exit 9,
+    "SLOT-GUARD ...") when the slot serves another project than `project` (SLOT_PROJECT, else
+    FOUNDRY_PROJECT, none set = animaluprising, as slot-checkout reads it). Coordinator-side,
+    so it holds on a slot whose image predates the scripts' own guard. '' for no project."""
+    p = re.sub(r"[^A-Za-z0-9_.-]", "", str(project or ""))[:64].lower()
+    if not p:
+        return ""
+    return ('_g="${SLOT_PROJECT:-${FOUNDRY_PROJECT:-animaluprising}}"; '
+            f'if [ "${{_g,,}}" != {shlex.quote(p)} ]; then echo "SLOT-GUARD this slot serves '
+            f'$_g, not {p}: it was moved to another project (Access → Machines)"; exit 9; fi; ')
+
+
+def resync(slot: dict, restart_rojo: bool = True, timeout: float = 420,
+           project: str = "") -> tuple:
     """Repair a stale Studio <-> Rojo sync INSIDE the slot (never the workstation): restart the
     slot's supervised `rojo serve` (its loop starts a fresh one), then `studio-reopen --wait` so
     the Rojo plugin auto-reconnects and syncs. Returns (ok, detail)."""
     # -x rojo: the binary only (a -f 'rojo serve' match also hit this shell and the supervisor)
-    script = ("pkill -x rojo || true; sleep 3; " if restart_rojo else "") + \
-             "studio-reopen --wait"
+    script = guard_sh(project) + ("pkill -x rojo || true; sleep 3; " if restart_rojo else "") + \
+             "studio-reopen --wait" + (" --expect-project " + shlex.quote(
+                 re.sub(r"[^A-Za-z0-9_.-]", "", project)[:64]) if project else "")
     try:
         r = _docker(slot, script, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -1032,10 +1083,12 @@ def resync(slot: dict, restart_rojo: bool = True, timeout: float = 420) -> tuple
     return r.returncode == 0, (text.splitlines()[-1] if text else f"rc={r.returncode}")[:200]
 
 
-def stop(slot) -> None:
-    """Best effort: stop a pipeline left running in the slot (a slot dict or a local container)."""
+def stop(slot, project: str = "") -> None:
+    """Best effort: stop a pipeline left running in the slot (a slot dict or a local container).
+    v0.181.337 (D44): with `project`, only on a slot that serves it (a slot moved away runs
+    the other project's gates now)."""
     try:
-        _docker(slot, "pkill -f 'foundry_coordinator.studio_calls' || true; "
+        _docker(slot, guard_sh(project) + "pkill -f 'foundry_coordinator.studio_calls' || true; "
                            "pkill -f 'foundry_coordinator.projects.animaluprising.studio_gate' || true; "
                            "pkill -f 'foundry_coordinator.projects.roblox.studio_gate' || true",
                 timeout=30)

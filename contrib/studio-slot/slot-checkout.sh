@@ -19,16 +19,20 @@
 set -euo pipefail
 ref="${1:?usage: slot-checkout <ref>}"
 SYNC=rojo
+EXPECT=""
 for ((i = 2; i <= $#; i++)); do
     if [ "${!i}" = "--sync" ]; then j=$((i + 1)); SYNC="${!j:-rojo}"; fi
+    if [ "${!i}" = "--expect-project" ]; then j=$((i + 1)); EXPECT="${!j:-}"; fi
 done
 case "$SYNC" in mcp_push|rojo) ;; *) echo "slot-checkout: --sync is mcp_push or rojo"; exit 2 ;; esac
 # the game's folder name: AnimalUprising for that project and when none is set (every slot so
 # far), else the slot's project id (foundry_coordinator/slots.py game_repo_name)
 _p="${SLOT_PROJECT:-${FOUNDRY_PROJECT:-}}"         # v0.181.306: SLOT_PROJECT first
-if [ "${2:-}" = "--expect-project" ] && [ -n "${3:-}" ] && [ -n "$_p" ] \
-        && [ "${_p,,}" != "${3,,}" ]; then
-    echo "SLOT-GUARD this slot serves $_p, not ${3}: it was moved to another project (Access → Machines)"
+# v0.181.337 (gap audit): a slot with no project set serves animaluprising (the game folder
+# below says the same), so an empty SLOT_PROJECT no longer skips the check
+_g="${_p:-animaluprising}"
+if [ -n "$EXPECT" ] && [ "${_g,,}" != "${EXPECT,,}" ]; then
+    echo "SLOT-GUARD this slot serves $_g, not ${EXPECT}: it was moved to another project (Access → Machines)"
     exit 9
 fi
 case "${_p,,}" in ''|animaluprising) GAME_NAME=AnimalUprising ;; *) GAME_NAME="$_p" ;; esac

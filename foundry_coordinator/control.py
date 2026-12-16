@@ -317,6 +317,8 @@ class ControlChannel:
                 "watch_log": self._watch_log(),
                 # v0.181.308: slots moved here and their reseed (Access → Machines)
                 "slot_pool": SP.status(self.store, self.c.projects),
+                # v0.181.337: slots a gate holds or a track is bound to (Access → Machines)
+                "slot_use": SP.use(self.c),
                 # v0.181.327: Studio hand edits waiting for the owner's answer (the Inbox)
                 "studio_edits": self._studio_edits_status(),
                 # the status board per project (Automation -> Status)
@@ -506,7 +508,8 @@ class ControlChannel:
                   "studio": str(s.get("studio") or "container"),
                   **{k: (kept.get(sid) or {})[k] for k in ("disk_pct", "foundry", "behind",
                                                            "image", "image_created",
-                                                           "image_pending")
+                                                           "image_pending", "specs",
+                                                           "account")
                      if (kept.get(sid) or {}).get(k) is not None}}
             for sid, s in sorted(conf.items())}
         try:

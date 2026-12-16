@@ -11,7 +11,26 @@
 #
 # It asks (with defaults; Enter accepts): container id, name, IP, gateway, bridge, storage, disk,
 # memory, cores, the router address and the enrollment code. Nothing else to edit by hand.
+#
+# v0.181.337: the size check reads the router's recommended specs (Fleet → Setup) when the
+# command from Access → Machines passes them (--min-cores, --min-ram-gb, --min-disk-gb,
+# --rec-ram-gb, --host-cores, --host-ram-gb: whole numbers); without them, the defaults below.
 set -euo pipefail
+S_CORES=6 S_RAM=16 S_DISK=160 S_RAM_REC=20 H_CORES=2 H_RAM=4
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --min-cores|--min-ram-gb|--min-disk-gb|--rec-ram-gb|--host-cores|--host-ram-gb)
+            [ $# -ge 2 ] || { echo "$1 needs a value" >&2; exit 2; }
+            case "$2" in ''|*[!0-9]*|0?*) echo "$1: a whole number (no leading 0)" >&2; exit 2 ;; esac
+            [ "${#2}" -le 5 ] || { echo "$1: too large" >&2; exit 2; }
+            case "$1" in
+                --min-cores) S_CORES=$2 ;; --min-ram-gb) S_RAM=$2 ;; --min-disk-gb) S_DISK=$2 ;;
+                --rec-ram-gb) S_RAM_REC=$2 ;; --host-cores) H_CORES=$2 ;; --host-ram-gb) H_RAM=$2 ;;
+            esac
+            shift 2 ;;
+        *) echo "unknown option: $1" >&2; exit 2 ;;
+    esac
+done
 
 bold() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 ok()   { printf '   \033[32m✓\033[0m %s\n' "$*"; }
@@ -39,11 +58,11 @@ ST_DEF=$(pvesm status -content rootdir 2>/dev/null | awk 'NR>1 && $3=="active"{p
 STORAGE=$(ask "Storage for the disk" "${ST_DEF:-local-lvm}")
 # 160 GB (v0.181.300): the slots made with 80 stood at 90-92% within a month (the game copy ~36 GB,
 # Blender checkouts 11-17 GB each, two images while one switches); setup-host.sh wants 40 GB free
-DISK=$(ask "Disk size, GB (image ~6 GB, build cache ~3 GB, game copy ~36 GB, Blender checkouts 11-17 GB each)" "160")
+DISK=$(ask "Disk size, GB (image ~6 GB, build cache ~3 GB, game copy ~36 GB, Blender checkouts 11-17 GB each)" "$S_DISK")
 case "$DISK" in ''|*[!0-9]*) die "disk size: a number of GB" ;; esac
 [ "$DISK" -ge 60 ] || echo "   ! ${DISK} GB is small: setup-host.sh refuses to build with under 40 GB free"
-MEM=$(ask "Memory, MB (16 GB fits Studio + a solo playtest)" "16384")
-CORES=$(ask "CPU cores" "6")
+MEM=$(ask "Memory, MB (16 GB fits Studio + a solo playtest)" "$((S_RAM * 1024))")
+CORES=$(ask "CPU cores" "$S_CORES")
 IGPU=n
 if [ -e /dev/dri/renderD128 ]; then IGPU=$(ask "Pass the Intel iGPU into the slot (faster rendering)? y/n" "n"); fi
 # v0.181.312: the sizes against the recommended minimum for a slot, and this node's own share
@@ -52,15 +71,15 @@ if [ -e /dev/dri/renderD128 ]; then IGPU=$(ask "Pass the Intel iGPU into the slo
 # accepted here.
 case "$MEM$CORES" in *[!0-9]*) die "memory and cores: numbers" ;; esac
 LOW=""
-[ "$CORES" -ge 6 ] || LOW="$LOW\n   LOW  CPU cores $CORES (minimum 6)"
-[ "$MEM" -ge 16384 ] || LOW="$LOW\n   LOW  memory $MEM MB (minimum 16384; 20480 for two-player playtests)"
-[ "$DISK" -ge 160 ] || LOW="$LOW\n   LOW  disk $DISK GB (minimum 160)"
+[ "$CORES" -ge "$S_CORES" ] || LOW="$LOW\n   LOW  CPU cores $CORES (minimum $S_CORES)"
+[ "$MEM" -ge $((S_RAM * 1024)) ] || LOW="$LOW\n   LOW  memory $MEM MB (minimum $((S_RAM * 1024)); $((S_RAM_REC * 1024)) for two-player playtests)"
+[ "$DISK" -ge "$S_DISK" ] || LOW="$LOW\n   LOW  disk $DISK GB (minimum $S_DISK)"
 # the node's own share on top of the slot (+2 cores, +4 GB): its totals, as the slot installer
 # cannot see them from inside the container
 NODE_CORES=$(nproc 2>/dev/null || echo 0)
 NODE_MB=$(awk '/^MemTotal:/ {print int($2 / 1024)}' /proc/meminfo 2>/dev/null || echo 0)
-[ "$NODE_CORES" -ge $((CORES + 2)) ] || LOW="$LOW\n   LOW  this node has $NODE_CORES CPU threads: the slot's $CORES plus 2 for the node itself"
-[ "$NODE_MB" -ge $((MEM + 4096 - 1024)) ] || LOW="$LOW\n   LOW  this node has $NODE_MB MB memory: the slot's $MEM plus 4096 for the node itself"
+[ "$NODE_CORES" -ge $((CORES + H_CORES)) ] || LOW="$LOW\n   LOW  this node has $NODE_CORES CPU threads: the slot's $CORES plus $H_CORES for the node itself"
+[ "$NODE_MB" -ge $((MEM + H_RAM * 1024 - 1024)) ] || LOW="$LOW\n   LOW  this node has $NODE_MB MB memory: the slot's $MEM plus $((H_RAM * 1024)) for the node itself"
 ANYWAY=()
 if [ -n "$LOW" ]; then
     printf "   This slot is below the recommended minimum:$LOW\n"

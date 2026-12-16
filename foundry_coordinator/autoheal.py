@@ -66,6 +66,9 @@ INFRA_SIGNATURES = (
     #  * the hand-edit record could not be copied to the slot (ssh, a held file)
     ("slot_record", re.compile(r"SLOT FAIL: the Studio hand-edit record (?:cannot be read|"
                                r"could not be copied to the slot)", re.I)),
+    #  * v0.181.337: a script editor in Studio holds a draft the push must not overwrite:
+    #    the owner closes or saves it (a retry or a Studio restart would only repeat or lose it)
+    ("studio_draft", re.compile(r"open in a Studio script editor with an unsaved draft", re.I)),
     #  * the push did not land (a Studio call failed, a file still differs after it): the
     #    next run pushes first, so it is retried like a stale sync
     ("studio_push_failed", re.compile(r"Studio push failed for \d+ of|file\(s\) still differ "
@@ -745,7 +748,7 @@ TRANSIENT_SIGS = ("record_held",)
 OWNER_WAIT_SIGS = ("hand_edits",)
 # v0.181.336: stops only the owner can fix, with nothing the coordinator can look at: one
 # Inbox notice, BLOCKED for the owner's retry; no rerun and no Lead case
-OWNER_SIGS = ("place_instances", "class_conflict")
+OWNER_SIGS = ("place_instances", "class_conflict", "studio_draft")
 # ... and of those, the ones the coordinator can check cheaply itself (`place-check`)
 OWNER_CHECK_SIGS = ("place_instances",)
 # v0.181.299: Studio's code is not HEAD (a sync, not Studio itself, is behind)
@@ -843,7 +846,8 @@ def repair(c, P, t: dict, sig: str, action: str) -> list[dict]:
             # Studio twice (11:00, 11:04: the main sprint's Studio closed, the slot unchanged).
             # A slot track's Studio / Rojo repairs run inside its slot, never on the workstation.
             if sig in ("gate_tooling",) + STUDIO_SYNC_SIGS or action == "verify":
-                ok, detail = slots.resync(slot, restart_rojo=sig != "studio_reload")
+                ok, detail = slots.resync(slot, restart_rojo=sig != "studio_reload",
+                                          project=P.id)
                 add("slot_resync", ok, f"slot {slot['id']}: {detail}")
             if out:
                 c.store.event(P.id, t["task_id"], "auto_heal_repair", detail={

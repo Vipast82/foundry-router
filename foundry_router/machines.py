@@ -525,13 +525,38 @@ def _install_commands(request: Request, m: dict, code: str) -> dict:
         }
     return {
         "router_url": url,
-        "proxmox_host": f"curl -fsSLO {raw}/create-slot-lxc.sh && bash create-slot-lxc.sh",
+        "proxmox_host": f"curl -fsSLO {raw}/create-slot-lxc.sh && bash create-slot-lxc.sh"
+                        + _slot_spec_args(request),
         "inside_lxc": (f"apt-get update -qq && apt-get install -y -qq curl && "
                        f"curl -fsSLO {raw}/setup-host.sh && bash setup-host.sh"
                        + (f" --router {url}" if url else "")),
         "windows": windows,
         "code": code,
     }
+
+
+SLOT_SPEC_ARGS = (("slot", "min_cores", "--min-cores", 6), ("slot", "min_ram_gb", "--min-ram-gb", 16),
+                  ("slot", "min_disk_gb", "--min-disk-gb", 160),
+                  ("slot", "rec_ram_gb", "--rec-ram-gb", 20),
+                  ("slot_host_extra", "min_cores", "--host-cores", 2),
+                  ("slot_host_extra", "min_ram_gb", "--host-ram-gb", 4))
+
+
+def _slot_spec_args(request: Request) -> str:
+    """v0.181.337 (gap audit): create-slot-lxc.sh's size check with the router's recommended
+    specs (Fleet → Setup): only the values that differ from the script's own defaults, so the
+    command is unchanged until someone changes them."""
+    try:
+        from .machine_specs import thresholds
+        t = thresholds(_cfg(request))
+    except Exception:                                            # noqa: BLE001
+        return ""
+    out = ""
+    for row, key, flag, default in SLOT_SPEC_ARGS:
+        v = (t.get(row) or {}).get(key)
+        if isinstance(v, int) and not isinstance(v, bool) and 0 < v < 100000 and v != default:
+            out += f" {flag} {v}"
+    return out
 
 
 def _windows_command(request: Request, inst: str, script: str, url: str) -> str:

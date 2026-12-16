@@ -59,6 +59,10 @@ ROOTS = (
     (("StarterPack",), "src/studio/StarterPack"),
     (("Workspace",), "src/studio/Workspace"),
 )
+# v0.181.337 (gap audit): services that can hold scripts the import does not take; each one
+# found is reported as staying in the place (never silently left out)
+OTHER_SERVICES = ("Lighting", "SoundService", "Teams", "Chat", "TextChatService",
+                  "MaterialService", "LocalizationService", "TestService")
 SCRIPT_CLASSES = ("Script", "LocalScript", "ModuleScript")
 SUFFIX = {"Script": ".server.luau", "LocalScript": ".client.luau", "ModuleScript": ".luau"}
 INIT = {"Script": "init.server.luau", "LocalScript": "init.client.luau",
@@ -155,7 +159,7 @@ for r, names in ipairs(roots) do
                 end
                 local okE, en = pcall(function() return d.Enabled end)
                 local okR, rc = false, ""
-                if d.ClassName == "Script" then
+                if d:IsA("Script") then     -- v0.181.337: a LocalScript is a Script too
                     okR, rc = pcall(function() return d.RunContext.Name end)
                 end
                 local other = 0
@@ -174,6 +178,19 @@ for r, names in ipairs(roots) do
         end
     end
     if out.more then break end
+end
+-- v0.181.337: scripts under the services the import does not take (they stay in the place)
+out.x, out.xn = {}, 0
+for _, sname in ipairs(HS:JSONDecode(__OTHER__)) do
+    local okS, svc = pcall(function() return game:GetService(sname) end)
+    if okS and svc ~= nil then
+        for _, d in ipairs(svc:GetDescendants()) do
+            if d:IsA("LuaSourceContainer") then
+                out.xn = out.xn + 1
+                if #out.x < 200 then table.insert(out.x, d:GetFullName()) end
+            end
+        end
+    end
 end
 return HS:JSONEncode(out)
 '''
@@ -322,7 +339,17 @@ def plan(listing: dict, project: Optional[dict], reuse: Optional[dict] = None) -
         on = int(listing.get("on") or len(other))
     except (TypeError, ValueError):
         on = len(other)
+    # v0.181.337: scripts under services the import does not take
+    xs = [str(x)[:300] for x in (listing.get("x") or []) if isinstance(x, str)][:200]
+    try:
+        xn = max(int(listing.get("xn") or 0), len(xs))
+    except (TypeError, ValueError):
+        xn = len(xs)
+    for x in xs:
+        not_taken.append({"path": x, "why": "under a service the import does not take "
+                                            "(stays in the place)"})
     return {"files": files, "not_taken": not_taken, "other": other, "other_count": on,
+            "elsewhere_count": xn,
             "mapped_skips": [x for x in not_taken if x.get("mapped")],
             "roots": sorted({f["r"] for f in files.values()}), "more": bool(listing.get("more"))}
 
@@ -422,7 +449,27 @@ def hashes_doc(branch: str, files: dict) -> dict:
         for path, f in sorted(files.items())]}
 
 
-def commit(repo: str, files: dict, project: dict, message: str, hashes: dict) -> tuple:
+def release_project(repo: str) -> Optional[dict]:
+    """v0.181.337 (gap audit): release.project.json at HEAD (the kit's release build map),
+    None when HEAD has none. One that does not parse stops the import (its mounts would be
+    lost)."""
+    if not _has_head(repo):
+        return None
+    r = _git(repo, "show", "HEAD:release.project.json")
+    if r.returncode != 0:
+        return None
+    try:
+        d = json.loads(r.stdout.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        d = None
+    if not isinstance(d, dict):
+        raise ImportError_("release.project.json at HEAD is not plain JSON (comments or "
+                           "trailing commas?); fix it first, nothing was written")
+    return d
+
+
+def commit(repo: str, files: dict, project: dict, message: str, hashes: dict,
+           release: Optional[dict] = None) -> tuple:
     """(branch, sha, base): an import/<date>-<id> branch on top of HEAD (or a root commit in
     an empty repository) holding `files` {path: text}, default.project.json and the hashes
     file. The working tree and the index are untouched. Two batched git calls write every
@@ -441,6 +488,9 @@ def commit(repo: str, files: dict, project: dict, message: str, hashes: dict) ->
             _git(repo, "read-tree", "--empty", env=env), "read-tree")
         blobs = dict(files)
         blobs["default.project.json"] = json.dumps(project, indent=2, ensure_ascii=False) + "\n"
+        if release is not None:      # v0.181.337: the release build mounts the same folders
+            blobs["release.project.json"] = json.dumps(release, indent=2,
+                                                       ensure_ascii=False) + "\n"
         blobs[IMPORT_FILE] = json.dumps({**hashes, "branch": branch}, indent=1,
                                         ensure_ascii=False) + "\n"
         paths = sorted(blobs)
@@ -552,7 +602,8 @@ def scan(g) -> tuple:
     """(plan, sources, project) from the open place."""
     from foundry_coordinator.projects.roblox import studio_gate as G
     project, reuse = _project(g.repo)
-    code = G.fill(SYNC_LIST, max=str(MAX_SCRIPTS))
+    code = G.fill(SYNC_LIST, max=str(MAX_SCRIPTS),
+                  other=G.luau_long(json.dumps(list(OTHER_SERVICES))))
     code = G.fill(code, items=G.luau_long(json.dumps([list(r) for r, _ in ROOTS])))
     text, err = g.edit(code, "import list", max(float(getattr(g, "call_timeout", 120) or 120),
                                                  300.0))
@@ -597,6 +648,9 @@ def report(p: dict, out) -> None:
         out(f"NOT TAKEN {x['path']}: {x['why']}")
     for x in p["other"][:500]:
         out(f"STAYS IN THE PLACE {x['path']} ({x['class']}, {x['descendants']} inside)")
+    if p.get("elsewhere_count", 0) > 200:
+        out(f"NOT TAKEN ... {p['elsewhere_count'] - 200} more script(s) under services the "
+            "import does not take")
     if p.get("other_count", 0) > len(p["other"][:500]):
         out(f"STAYS IN THE PLACE ... {p['other_count'] - len(p['other'][:500])} more")
     kept = [path for path, f in p["files"].items() if f.get("kept")]
@@ -709,16 +763,20 @@ def run(a, out=print, official=None, community=None, run_cmd=None) -> int:
                 "Rename those folders in Studio (for example Shared to GameShared) and import "
                 "again, or pass --skip-mapped to leave them in the place")
             return 2
+        reuse = {f["r"]: f["base"] for f in p["files"].values()
+                 if not f["base"].startswith("src/studio/")}
         proj = project_with_roots(project, [r for r in p["roots"]], name=os.path.basename(
-            os.path.abspath(a.repo)), reuse={f["r"]: f["base"] for f in p["files"].values()
-                                              if not f["base"].startswith("src/studio/")})
+            os.path.abspath(a.repo)), reuse=reuse)
         try:
+            rel = release_project(a.repo)
+            if rel is not None:
+                rel = project_with_roots(rel, [r for r in p["roots"]], reuse=reuse)
             branch, sha, base = commit(a.repo, sources, proj, (
                 f"Studio import: {len(p['files'])} script(s) from the place\n\n"
                 f"Not taken: {len(p['not_taken'])}; staying in the place: "
                 f"{p.get('other_count', len(p['other']))}.\n"
                 "Approve it in the Inbox (it lands through Repo changes)."),
-                hashes_doc("", p["files"]))
+                hashes_doc("", p["files"]), release=rel)
             item = record(a.repo, branch, sha, base, p)
         except (ImportError_, OSError, ValueError, TimeoutError,
                 subprocess.TimeoutExpired) as e:

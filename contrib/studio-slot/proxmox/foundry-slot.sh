@@ -40,7 +40,9 @@
 #                                 requests on. One "ok"/"FAIL" line per check; exit 1 on a FAIL.
 #                                 --sync mcp_push (v0.181.329): the project pushes its scripts
 #                                 to Studio itself: Rojo must be stopped, and a dry-run push from
-#                                 the slot's checkout must work
+#                                 the slot's checkout must work; with --push (v0.181.337) the
+#                                 real push runs instead, so Studio holds the checkout's scripts
+#                                 (the coordinator asks for it after a reseed)
 #
 # Options:
 #   --slot <id>         the slot, when this host has several (default: the only one)
@@ -60,6 +62,7 @@
 #   --signout           reseed: remove the Studio sign-in volume first
 #   --account-only      doctor: check only the container, Studio and the Roblox account
 #   --sync <mode>       doctor: the project's studio_sync (mcp_push adds the push checks)
+#   --push              doctor with --sync mcp_push: push the checkout to Studio for real
 #
 # Busy means any of: a live gate marker ($ROOT/slot-busy.gate.<run>: one per gate run, written by
 # the coordinator under the slot lock and renewed every 15 minutes, foundry_coordinator/slots.py),
@@ -78,11 +81,11 @@ IMAGE=foundry/studio-slot
 DEFAULT_REPO=https://github.com/Vipast82/foundry-router.git
 BUSY_PATTERN='foundry_coordinator[.]|slot-checkout|/blender/blender|robloxstudio-mcp|studio-mcp-official'
 CMD="" ; SLOT_ARG="" ; ROOT="" ; VERSION="" ; SOURCE="" ; SWITCH=auto ; REBUILD=0 ; MIN_FREE=5 ; QUIET=0
-PROJECT_ARG="" ; GAME_ARG="" ; PLACE_ARG="" ; ROBLOX_ARG="" ; SIGNOUT=0 ; ACCOUNT_ONLY=0 ; SPEC_SLOTS="" ; SPEC_JSON=0 ; SPEC_NEW=0
+PROJECT_ARG="" ; GAME_ARG="" ; PLACE_ARG="" ; ROBLOX_ARG="" ; SIGNOUT=0 ; ACCOUNT_ONLY=0 ; SPEC_SLOTS="" ; SPEC_JSON=0 ; SPEC_NEW=0 ; PUSH_REAL=0
 SYNC_ARG=rojo
 ORIG_ARGS=("$@")
 
-usage() { sed -n '2,63p' "$0"; }
+usage() { sed -n '2,75p' "$0"; }
 say()  { [ "$QUIET" = 1 ] || printf '%s\n' "$*"; }
 die()  { printf 'foundry-slot: %s\n' "$*" >&2; exit 1; }
 bad()  { printf 'foundry-slot: %s (see --help)\n' "$*" >&2; exit 2; }
@@ -100,6 +103,7 @@ while [ $# -gt 0 ]; do
         --signout) SIGNOUT=1; shift ;;
         --account-only) ACCOUNT_ONLY=1; shift ;;
         --sync) SYNC_ARG="${2:-}"; shift 2 ;;
+        --push) PUSH_REAL=1; shift ;;
         --slot) SLOT_ARG="${2:-}"; shift 2 ;;
         --root) ROOT="${2:-}"; shift 2 ;;
         --version) VERSION="${2:-}"; VERSION="${VERSION#v}"; shift 2 ;;
@@ -121,6 +125,7 @@ case "$PLACE_ARG" in *[!0-9]*) bad "--place-id takes a number" ;; esac
 case "$ROBLOX_ARG" in *[!0-9]*) bad "--roblox-user takes a Roblox user id (a number)" ;; esac
 case "$SYNC_ARG" in rojo|mcp_push|manual) ;; *) bad "--sync takes rojo, mcp_push or manual" ;; esac
 [ "$ACCOUNT_ONLY" = 0 ] || [ -n "$ROBLOX_ARG" ] || bad "--account-only needs --roblox-user <id>"
+[ "$PUSH_REAL" = 0 ] || [ "$SYNC_ARG" = mcp_push ] || bad "--push needs --sync mcp_push"
 [ "$CMD" != reseed ] || [ -n "$PROJECT_ARG" ] || bad "reseed needs --project <id>"
 case "$MIN_FREE" in ''|*[!0-9]*) bad "--min-free-gb takes a number of GB" ;; esac
 if [ -n "$VERSION" ] && ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -589,19 +594,43 @@ doctor() {                      # one ok/FAIL line per check; returns 1 on any F
             ok "sync: Rojo stopped (the project pushes its scripts to Studio)"
         fi
         studio_id=$(printf '%s' "${SLOT_ARG:-$CONTAINER}" | tr -cd 'A-Za-z0-9_.-' | cut -c1-64)
-        out=$(docker exec -e GAME="$game" -e FOUNDRY_STUDIO_ID="$studio_id" "$CONTAINER" bash -lc '
+        # --push (v0.181.337): the real push (Studio then holds the checkout's scripts), only
+        # when every check so far passed and, with --roblox-user, Studio is signed in as that
+        # user (never into a wrong place or another user's Studio); a real push that fails is
+        # followed by the dry run, which gives the verdict (the first gate pushes then)
+        real="$PUSH_REAL" push_note=""
+        if [ "$real" = 1 ] && [ "$bad" != 0 ]; then real=0; push_note=" (no real push: a check above failed)"; fi
+        if [ "$real" = 1 ] && { [ -z "$PLACE_ARG" ] || [ "$PLACE_ARG" = 0 ] || [ "$place" != "$PLACE_ARG" ]; }; then
+            real=0; push_note=" (no real push: the slot has no TEST place id to check the open place against)"
+        fi
+        if [ "$real" = 1 ] && [ -n "$ROBLOX_ARG" ] \
+                && [ "$(printf '%s' "$line" | sed -n 's/.*uid=\([0-9x]*\).*/\1/p')" != "$ROBLOX_ARG" ]; then
+            real=0; push_note=" (no real push: Studio is not signed in as the owner)"
+        fi
+        for pass in 1 2; do
+        if [ "$real" = 1 ]; then dry=""; t=600; else dry="--dry-run"; t=240; fi
+        out=$(docker exec -e GAME="$game" -e FOUNDRY_STUDIO_ID="$studio_id" -e DRY="$dry" -e T="$t" "$CONTAINER" bash -lc '
             co="${GAME_CHECKOUT:-$HOME/work/$GAME}"
             if [ ! -d "$co/.git" ]; then echo "PUSH-CHECK none"; exit 0; fi
             m=foundry_coordinator.projects.roblox.studio_gate
-            cd "$co" && PYTHONPATH=/opt/foundry PYTHONIOENCODING=utf-8 timeout 240 python3 -m "$m" --repo . --sync mcp_push push --dry-run > /tmp/foundry-push-check.txt 2>&1
+            cd "$co" && PYTHONPATH=/opt/foundry PYTHONIOENCODING=utf-8 timeout "$T" python3 -m "$m" --repo . --sync mcp_push push $DRY > /tmp/foundry-push-check.txt 2>&1
             rc=$?
             if grep -q "^PUSH BUSY" /tmp/foundry-push-check.txt; then echo "PUSH-CHECK busy"; exit 0; fi
             tail -2 /tmp/foundry-push-check.txt | tr "\n" " "; echo; echo "PUSH-CHECK rc=$rc"' 2>&1 || true)
-        case "$(printf '%s' "$out" | grep -o 'PUSH-CHECK [a-z=0-9]*' | tail -1)" in
-            "PUSH-CHECK rc=0") ok "push: a dry-run push from the slot's checkout works" ;;
+        res="$(printf '%s' "$out" | grep -o 'PUSH-CHECK [a-z=0-9]*' | tail -1)"
+        if [ "$real" = 1 ] && [ "$pass" = 1 ] && [ "$res" != "PUSH-CHECK rc=0" ] \
+                && [ "$res" != "PUSH-CHECK none" ] && [ "$res" != "PUSH-CHECK busy" ]; then
+            push_note=" (the real push did not finish: $(printf '%s' "$out" | grep -v 'PUSH-CHECK' | tail -1 | cut -c1-160); the first gate pushes)"
+            real=0
+            continue
+        fi
+        break
+        done
+        case "$res" in
+            "PUSH-CHECK rc=0") if [ "$real" = 1 ]; then ok "push: the slot's checkout was pushed to Studio (scripts left alone, if any, are in the push's summary)"; else ok "push: a dry-run push from the slot's checkout works$push_note"; fi ;;
             "PUSH-CHECK none") ok "push: no checkout yet (the first gate's checkout makes it)" ;;
             "PUSH-CHECK busy") ok "push: not checked now (a gate holds the slot's Studio)" ;;
-            *) fail "push: a dry-run push from the slot's checkout failed ($(printf '%s' "$out" | grep -v 'PUSH-CHECK' | tail -1 | cut -c1-200))" ;;
+            *) fail "push: a ${dry:+dry-run }push from the slot's checkout failed ($(printf '%s' "$out" | grep -v 'PUSH-CHECK' | tail -1 | cut -c1-200))$push_note" ;;
         esac
     fi
     fi

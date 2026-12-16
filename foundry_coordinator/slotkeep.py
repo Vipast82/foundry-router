@@ -48,6 +48,7 @@ from __future__ import annotations
 import foundry_platform as _plat
 
 import os
+import json
 import re
 import shlex
 import subprocess
@@ -63,6 +64,8 @@ ALERT_AGAIN_S = 24 * 3600.0
 KEEP_REF = "refs/heads/slot/_keep"
 CMD_TIMEOUT_S = 60.0
 FOUNDRY_RETRY_S = 3600.0    # an idle Foundry push that failed is tried again after an hour
+ACCOUNT_EVERY_S = 3600.0    # v0.181.337: the idle account check (and at every container start)
+UNREAD_SIGNIN = 3           # rounds (CHECK_EVERY_S each) Studio does not answer: sign-in
 _NO_WINDOW = _plat.NO_WINDOW
 
 
@@ -155,7 +158,8 @@ def parse_image(text: str) -> dict:
     vals: dict = {}
     for line in (text or "").splitlines():
         k, sep, v = line.strip().partition("=")
-        if sep and k in ("IMAGE_ID", "IMAGE_RELEASE", "IMAGE_CREATED", "IMAGE_PENDING"):
+        if sep and k in ("IMAGE_ID", "IMAGE_RELEASE", "IMAGE_CREATED", "IMAGE_PENDING",
+                         "STARTED"):
             vals[k] = v.strip()
     if not vals.get("IMAGE_ID"):
         return {}
@@ -164,6 +168,8 @@ def parse_image(text: str) -> dict:
     out = {"image": rel, "image_created": vals.get("IMAGE_CREATED", "")[:19]}
     if vals.get("IMAGE_PENDING"):
         out["image_pending"] = vals["IMAGE_PENDING"][:40]
+    if vals.get("STARTED"):
+        out["started"] = vals["STARTED"][:40]       # v0.181.337: the container's start
     return out
 
 
@@ -173,11 +179,37 @@ def image_script(slot: dict) -> str:
     c = shlex.quote(str(slot.get("container") or ""))
     env = shlex.quote(SL.host_root(slot) + "/slot.env") if SL.host_root(slot) else "/dev/null"
     return (f"i=$(docker inspect -f '{{{{.Image}}}}' {c} 2>/dev/null) || exit 0; echo IMAGE_ID=$i; "
+            f"echo STARTED=$(docker inspect -f '{{{{.State.StartedAt}}}}' {c} 2>/dev/null); "
             f"echo IMAGE_RELEASE=$(docker image inspect -f '{{{{index .Config.Labels \"{LABEL}\"}}}}' $i 2>/dev/null); "
             f"echo IMAGE_CREATED=$(docker image inspect -f '{{{{.Created}}}}' $i 2>/dev/null); "
             f"t=$(sed -n 's/^SLOT_IMAGE_TAG=//p' {env} 2>/dev/null | tail -1); "
             f"if [ -n \"$t\" ]; then w=$(docker image inspect -f '{{{{.Id}}}}' {IMAGE}:$t 2>/dev/null); "
             f"if [ -n \"$w\" ] && [ \"$w\" != \"$i\" ]; then echo IMAGE_PENDING=$t; fi; fi")
+
+
+def read_specs(slot: dict) -> dict:
+    """v0.181.337 (gap audit): the slot host's last spec check (foundry-slot spec-check writes
+    specs-result.json in its base folder: the slot's folder or the one above it), cut to
+    {level, rows: [{label, have, level, text}]}; {} when none can be read."""
+    root = SL.host_root(slot)
+    if not _remote(slot) or not root or slot.get("os") == "windows":
+        return {}
+    q = shlex.quote(root + "/specs-result.json")
+    up = shlex.quote(root.rsplit("/", 1)[0] + "/specs-result.json") if "/" in root.strip("/") else q
+    rc, out = _run(SL.host_argv(slot, ["sh", "-c", f"cat {q} 2>/dev/null || cat {up} 2>/dev/null"
+                                       " || true"]))
+    if rc != 0 or not (out or "").strip():
+        return {}
+    try:
+        d = json.loads(out[:20000])
+    except ValueError:
+        return {}
+    if not isinstance(d, dict) or d.get("level") not in ("ok", "yellow", "red"):
+        return {}
+    rows = [{k: str(r.get(k) or "")[:120] for k in ("label", "have", "level", "text")}
+            for r in (d.get("rows") or [])[:12] if isinstance(r, dict)]
+    ts = d.get("ts") if isinstance(d.get("ts"), (int, float)) else None
+    return {"level": d["level"], "rows": rows, "ts": ts}
 
 
 def read_image(slot: dict) -> dict:
@@ -190,7 +222,8 @@ def read_image(slot: dict) -> dict:
     else:                       # a container on this PC: docker here, no shell needed
         rc, out = _run(["docker", "inspect", "-f",
                         "IMAGE_ID={{.Image}}\nIMAGE_RELEASE={{index .Config.Labels \"" + LABEL
-                        + "\"}}\nIMAGE_CREATED={{.Created}}", str(slot["container"])])
+                        + "\"}}\nIMAGE_CREATED={{.Created}}\nSTARTED={{.State.StartedAt}}",
+                        str(slot["container"])])
     return parse_image(out) if rc == 0 else {}
 
 
@@ -289,6 +322,8 @@ def _work(slot: dict, jobs: dict, box: dict) -> None:
             box["lease"] = lease(slot, bool(jobs["busy"]), str(jobs.get("why") or ""),
                                  str(jobs.get("owner") or ""))
         box["disk"] = read_disk(slot)
+        if jobs.get("specs"):
+            box["specs"] = read_specs(slot)
         box["foundry"] = fnd = read_foundry(slot)
         # B3 (v0.181.300): an idle slot whose Foundry is older than this coordinator's gets the
         # deployed Foundry now, the way a gate would send it (slots.push_foundry); the host
@@ -303,6 +338,18 @@ def _work(slot: dict, jobs: dict, box: dict) -> None:
                                             if k in ("version", "head")}}
         if jobs.get("push"):
             box["push"] = keep_fresh(slot, jobs["workspace"], jobs["branch"])
+        rid = int(jobs.get("account") or 0)
+        started = str(fnd.get("started") or "")
+        if rid and (jobs.get("account_due") or (started and started != jobs.get("started"))):
+            # v0.181.337 (gap audit): the owner's Roblox account, hourly and after every
+            # container start (a hand change on the desktop stops gates, D23)
+            from . import slot_pool as SP
+            rc, out = SP._foundry_slot(slot, ["doctor", "--slot", str(slot.get("id") or ""),
+                                              "--account-only", "--roblox-user", str(rid)],
+                                       SP.STEP_TIMEOUT_S["doctor"])
+            lines = SP._doctor_lines(out)
+            box["account"] = {"rc": rc, "started": started, "rid": rid,
+                              "fails": [x[5:] for x in lines if x.startswith("FAIL ")][:8]}
     except Exception as e:                                       # noqa: BLE001
         box["error"] = f"{type(e).__name__}: {e}"[:300]
     finally:
@@ -328,6 +375,8 @@ def tick(c, P, start=None) -> list:
                 continue        # a slot being reseeded (slot_pool.py): its worker has the host
             slot = {**configured[sid], "id": sid}
             st = state.setdefault(sid, {"at": -1e18})
+            if st.get("account") == "needs sign-in":
+                st.pop("account")       # the reseed passed since: signed in (Fleet stops saying it)
             box = st.get("box")
             if box is not None:
                 if "done" not in box:
@@ -350,10 +399,18 @@ def tick(c, P, start=None) -> list:
                 jobs["busy"] = not free
                 jobs["why"] = "" if free else f"{P.id} holds {sid} (a track or its lock)"
                 jobs["owner"] = owner_id(P.id)
+            rid = SP._rid(SP.slot_cfg(P, sid).get("roblox_user"))
+            if free and rid and _remote(slot) and slot.get("container") \
+                    and slot.get("os") != "windows":
+                jobs["account"] = rid
+                jobs["account_due"] = now - float(st.get("acct_at") or -1e18) >= ACCOUNT_EVERY_S
+                jobs["started"] = str(st.get("started") or "")
             if (free and slot.get("foundry_push_url") and slot.get("foundry_host_dir")
                     and now - float(st.get("foundry_tried") or -1e18) >= FOUNDRY_RETRY_S):
                 from . import __version__ as mine
                 jobs["foundry_to"] = mine
+            if now - float(st.get("specs_at") or -1e18) >= ACCOUNT_EVERY_S:
+                jobs["specs"] = True          # v0.181.337: the host's spec check, hourly
             st["box"] = box = {}
             if start is not None:
                 start(_work, (slot, jobs, box))
@@ -373,6 +430,43 @@ def _collect(c, P, sid: str, st: dict, box: dict, now: float) -> list:
     pid = P.id
     disk, fnd, push = box.get("disk") or {}, box.get("foundry") or {}, box.get("push")
     st["disk"], st["foundry"], st["read_ts"] = disk, fnd, now
+    if "specs" in box:
+        st["specs_at"] = now
+        if box["specs"]:
+            st["specs"] = box["specs"]
+    acct = box.get("account")
+    if acct is not None:
+        from . import slot_pool as SP
+        fails = acct.get("fails") or []
+        here = sid in SL.configured(P.profile) and not SP.released(c.store, pid, sid)
+        studio_down = bool(fails) and all(x.startswith(("studio:", "mcp:")) for x in fails)
+        st["unread"] = int(st.get("unread") or 0) + 1 if studio_down else 0
+        if studio_down and st["unread"] >= UNREAD_SIGNIN:
+            # Studio has not answered on an idle slot for half an hour: most often signed
+            # out on the desktop (Studio stops at the sign-in screen); the reseed's own
+            # doctor reads it the same way
+            fails = ["account: Studio has not answered for "
+                     f"{int(UNREAD_SIGNIN * CHECK_EVERY_S // 60)} minutes ({fails[0][:120]}); "
+                     "it may be signed out (needs sign-in on the slot desktop)"]
+            st["unread"] = 0
+        if acct.get("rc") == 0 or (fails and all(x.startswith("account:") for x in fails)):
+            st["acct_at"] = now          # a real answer: the next check in an hour
+            if acct.get("started"):
+                st["started"] = acct["started"]
+        if acct.get("rc") == 0:
+            st["account"] = "ok"
+        elif fails and all(x.startswith("account:") for x in fails) and here and \
+                (SP.reseeds(c.store, pid).get(sid) or {}).get("state") not in SP.NOT_READY:
+            st["account"] = "needs sign-in"
+            SP.account_failed(c, P, sid, fails, int(acct.get("rid") or 0),
+                              str(SP.slot_cfg(P, sid).get("signin_owner") or "")[:80])
+            out.append({"slot": sid, "account": fails})
+        elif not (fails and all(x.startswith("account:") for x in fails)):
+            # the doctor could not check (Studio still starting after a restart, busy, ssh):
+            # neither the hour nor the start is counted, so the next round checks again
+            st["account"] = "not read"
+    elif (box.get("foundry") or {}).get("started"):
+        st.setdefault("started", box["foundry"]["started"])
     fp = box.get("foundry_push")
     if fp is not None and not fp.get("busy"):
         st["foundry_tried"] = now                 # at most one try an hour (FOUNDRY_RETRY_S)
@@ -441,6 +535,10 @@ def view(c, P) -> dict:
             for k in ("image_created", "image_pending"):
                 if fnd.get(k):
                     row[k] = fnd[k]
+        if st.get("specs"):
+            row["specs"] = st["specs"]          # v0.181.337: Fleet shows the host's check
+        if st.get("account"):
+            row["account"] = st["account"]      # ok / needs sign-in / not read
         try:
             last = float(c.store.meta(f"slot_fresh:{P.id}:{sid}") or 0)
         except Exception:                                        # noqa: BLE001

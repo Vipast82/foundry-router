@@ -476,7 +476,8 @@ def test_setup_host_builds_from_its_own_checkout_and_switches_only_through_found
     # B9: 40 GB free for a new slot, 5 for a repair, an override
     assert 'if [ -n "$ENR_ROOT" ]; then MIN_FREE=5; else MIN_FREE=40; fi' in t
     assert "--min-free-gb <n>" in t
-    assert '"160")' in text(SLOT / "proxmox" / "create-slot-lxc.sh")
+    lxc = text(SLOT / "proxmox" / "create-slot-lxc.sh")          # v0.181.337: the router's
+    assert '"$S_DISK")' in lxc and "S_DISK=160" in lxc            # value, 160 by default
     # B15: a fork or mirror, and then no self-replace from GitHub
     assert 'DEFAULT_REPO=https://github.com/Vipast82/foundry-router.git\nREPO="${FOUNDRY_REPO:-$DEFAULT_REPO}"' in t
     assert 'if [ -z "${FOUNDRY_SETUP_MATCHED:-}" ] && [ -z "${FOUNDRY_REPO:-}" ]' in t
@@ -725,8 +726,8 @@ def test_the_dockerfile_labels_the_release_and_keeps_the_pinned_args():
 
 # the files that go into the slot image, hashed; when they change, fleet.SLOT_IMAGE_RELEASE moves
 # to the release that changes them (Fleet then warns about every slot whose image is older)
-SLOT_IMAGE_INPUTS_SHA256 = "6c3fcb055894dc59700ae04f033ba43486f0cf2210342b65d45c40a664eb6821"
-SLOT_IMAGE_INPUTS_RELEASE = "0.181.329"
+SLOT_IMAGE_INPUTS_SHA256 = "ff7d381cdb8be0345ac5b6134e96e21763c5ab3e7081ac60aa310486442fe0b7"
+SLOT_IMAGE_INPUTS_RELEASE = "0.181.337"
 
 
 def slot_image_inputs_sha256() -> str:

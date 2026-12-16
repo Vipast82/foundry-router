@@ -50,11 +50,11 @@ def test_the_slot_command_asks_for_the_push_only_for_mcp_push_container_slots():
     i = push.index("--")
     assert push[i - 4:i] == ["--sync", "mcp_push", "--studio-id", "slot-1"]
     assert push[i + 1:] == args                         # the pipeline's own argv is unchanged
-    # a Windows slot and a lane's worktree on the slot keep the slot's Rojo
+    # a Windows slot keeps its Rojo; v0.181.337: a lane's worktree on the slot pushes too
     assert "--sync" not in SL.wrap_pipeline({**LOCAL, "os": "windows"}, args, "C:/w", "T1",
                                             "abc", sync="mcp_push")
-    assert "--sync" not in SL.wrap_pipeline(LOCAL, args, "C:/w", "T1", "abc", sync="mcp_push",
-                                            lane_worktree="/srv/lanes/a")
+    assert "--sync" in SL.wrap_pipeline(LOCAL, args, "C:/w", "T1", "abc", sync="mcp_push",
+                                        lane_worktree="/srv/lanes/a")
     seen = {}                                           # the run parser takes the new flags
     real = SL.run
     try:
@@ -92,10 +92,11 @@ class _Slot:
         self.calls, self.spawned, self.put, self.back = [], [], [], []
         monkeypatch.setattr(SL, "_docker", self.docker)
         monkeypatch.setattr(SL, "copy_back", lambda *a, **k: [])
-        monkeypatch.setattr(SL, "put_record", lambda c, repo, wt, sid="":
+        monkeypatch.setattr(SL, "put_record", lambda c, repo, wt, sid="", head="":
                             self.put.append((repo, wt, sid)) or ({"items": [], "discard": []}, ""))
-        monkeypatch.setattr(SL, "take_back", lambda *a: self.back.append(a)
+        monkeypatch.setattr(SL, "take_back", lambda *a, **k: self.back.append(a)
                             or {"added": [], "refused": [], "used": 0, "superseded": 0})
+        self.real_popen = subprocess.Popen
         monkeypatch.setattr(SL.subprocess, "Popen", self.popen)
         self.checkout = checkout
 
@@ -104,6 +105,8 @@ class _Slot:
         return subprocess.CompletedProcess([], 0, self.checkout)
 
     def popen(self, argv, **kw):
+        if argv and argv[0] == "git":          # the coordinator's own git (the sent note)
+            return self.real_popen(argv, **kw)
         self.spawned.append(argv[-1])
         return SimpleNamespace(wait=lambda: 0)
 
@@ -337,7 +340,8 @@ def test_a_slot_adds_no_more_than_its_share_of_open_items(game):
     r = SE.hand_back(str(game), "slot-1", {"items": mine, "discard": []},
                      {"items": mine + [new], "discard": []}, head,
                      fetch=lambda it, into: called.append(it) or False)
-    assert called == [] and "answer them first" in r["refused"][0][1]
+    # v0.181.337: kept back for the next gate (not refused), never fetched now
+    assert called == [] and r["refused"] == [] and r["deferred"] == ["fedcba98"]
 
 
 def test_a_slot_keeps_hand_edits_of_imported_scripts_as_its_own(game, tmp_path, monkeypatch):
@@ -454,7 +458,8 @@ def test_the_reseed_asks_the_slot_to_push_and_the_doctor_to_check_it(monkeypatch
     SP._reseed_work({"id": "slot-1", "container": "c", "host": "studio@h"}, "crash", "C:/w",
                     "main", box)
     assert box.get("ok") is True, box
-    assert any("slot-checkout slot/_keep --sync mcp_push" in s for s in seen)
+    assert any("slot-checkout slot/_keep --expect-project crash --sync mcp_push" in s
+               for s in seen)
     assert any("doctor" in s and "--sync mcp_push" in s for s in seen)
     # an older image (no "(sync mcp_push)") gets the doctor without the push check
     seen.clear()
@@ -537,7 +542,7 @@ def test_the_entrypoint_rojo_loop_and_the_doctor_follow_the_mode():
     f = (SLOT_DIR / "proxmox" / "foundry-slot.sh").read_text(encoding="utf-8")
     for needle in ('--sync) SYNC_ARG="${2:-}"; shift 2 ;;',
                    """docker exec "$CONTAINER" pgrep -f '[r]ojo serve'""", '"PUSH-CHECK busy") ok',
-                   "--sync mcp_push push", "--dry-run", '"PUSH-CHECK rc=0") ok "push:'):
+                   "--sync mcp_push push", "--dry-run", '"PUSH-CHECK rc=0") if [ "$real" = 1 ]; then ok "push:'):
         assert needle in f, needle
 
 
@@ -551,4 +556,4 @@ def test_foundry_slot_refuses_a_bad_sync_mode():
 
 def test_the_slot_image_release_moved():
     from foundry_router import fleet
-    assert fleet.SLOT_IMAGE_RELEASE == "0.181.329"
+    assert fleet.SLOT_IMAGE_RELEASE >= "0.181.329"        # moved again by v0.181.337 (D44)

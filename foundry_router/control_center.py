@@ -818,7 +818,9 @@ class ControlCenter:
             "backoff_s", "errors", "capture_boundary", "event_stream", "monotonic_s",
             "contract", "coordinator_version", "foundry_version", "boot_id", "store_schema",
             "features", "overall", "client_version", "manager_version", "tracks", "prep_queue",
-            "orders", "watch_log", "board", "slot_pool", "studio_edits")
+            "orders", "watch_log", "board", "slot_pool", "studio_edits",
+            # v0.181.337: slots a gate holds or a track is bound to (Access → Machines)
+            "slot_use")
             if payload.get(k) is not None})
         if isinstance(payload.get("checks"), list):
             # the coordinator's background project checks (verify / closeout), bounded

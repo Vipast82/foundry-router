@@ -475,6 +475,15 @@ def items_for(P) -> list:
     return open_items(_read(p))
 
 
+def deferred_for(P) -> list:
+    """v0.181.337: the project's kept-back items (rec["deferred"]: a slot over its open cap)."""
+    repo = _repo(P)
+    if not applies(P) or not repo or not os.path.isdir(repo):
+        return []
+    p = _path_for(repo)
+    return _rows(_read(p), "deferred") if os.path.exists(p) else []
+
+
 
 def hold(c, P, t: dict, spec) -> str:
     """The wait text for a sprint whose scope names a script with an open hand edit ('' =
@@ -504,6 +513,23 @@ def hold(c, P, t: dict, spec) -> str:
            and any(_matches(s["path"], scope) for s in it.get("scripts") or [])]
     had = str((t.get("data") or {}).get(KEY) or "")
     if not hit:
+        # v0.181.337: a kept-back item (its slot is at its open cap) holds the scripts too:
+        # the slot's push leaves them alone, so a sprint changing them would stop there
+        try:
+            back = [it for it in (deferred_for(P) if scope else [])
+                    if any(_matches(str(s.get("path") or ""), scope)
+                           for s in it.get("scripts") or [] if isinstance(s, dict))]
+        except (OSError, ValueError):
+            back = []
+        if back:
+            names = sorted({str(s.get("path")) for it in back for s in it.get("scripts") or []
+                            if isinstance(s, dict) and _matches(str(s.get("path") or ""), scope)})
+            why = (f"waiting: Studio hand edits in {studio_of(back[0])}'s Studio are kept back "
+                   f"until the owner answers some of that Studio's open items in the Inbox: "
+                   f"{', '.join(names[:6])}{' ...' if len(names) > 6 else ''}")
+            if had != why:
+                c.store.merge_data(P.id, tid, **{KEY: why})
+            return why
         if had:
             c.store.merge_data(P.id, tid, **{KEY: None})
         return ""
@@ -671,19 +697,31 @@ def check_branch(repo: str, it: dict, head: str, ref: str = "", mapped=None) -> 
 
 
 def hand_back(repo: str, sid: str, sent: dict, got: dict, head: str, fetch,
-              mapped=None) -> dict:
+              mapped=None, resume: bool = False) -> dict:
     """Take what Studio `sid`'s push (a slot's gate, run on a copy of the record: `sent`)
     changed in its copy (`got`) into the record of `repo`: new open items (fetch(item) brings
     its branch here as refs/heads/<branch> and returns True; the branch is checked, and a bad
     one is deleted and left out), the discards it used, and the items it superseded. Answers
-    given here meanwhile are never undone. Returns {added, refused, used, superseded}."""
-    out = {"added": [], "refused": [], "used": 0, "superseded": 0}
+    given here meanwhile are never undone. Returns {added, refused, used, superseded}.
+    `resume` (v0.181.337): a leftover hand-back run again; a branch it already made at the
+    same commit is adopted after the full check instead of refused."""
+    out = {"added": [], "refused": [], "used": 0, "superseded": 0, "deferred": []}
     if not sid or not isinstance(got, dict):
         return out
     r = _git(repo, "rev-parse", "--verify", "--quiet", f"{head}^{{commit}}")
     head = r.stdout.decode().strip() if r.returncode == 0 else str(head or "")
     if not isinstance(sent, dict):
         sent = {}
+    # v0.181.337: `sent` is the whole record as read before the gate; its kept-back items
+    # (rec["deferred"], not items) count as new again and take no room
+    had_deferred = any(studio_of(x) == sid for x in _rows(sent, "deferred"))
+    kept_back = {str(x.get("id")): x for x in _rows(sent, "deferred") if studio_of(x) == sid}
+    try:
+        # an item the record already holds (a hand-back that was cut off after it wrote, run
+        # again from the leftover note) is skipped, never refused as a clash
+        have_now = {str(i.get("id")) for i in _rows(load(repo), "items")}
+    except Exception:                                            # noqa: BLE001
+        have_now = set()
     sent_ids = {str(i.get("id")) for i in _rows(sent, "items")}
 
     def keys(rec):
@@ -699,10 +737,14 @@ def hand_back(repo: str, sid: str, sent: dict, got: dict, head: str, fetch,
     room = MAX_OPEN_PER_STUDIO - sum(1 for i in open_items(sent) if studio_of(i) == sid)
     seen = set()
     new = []
-    for i in _rows(got, "items")[-MAX_ITEMS:]:
-        if str(i.get("id")) in sent_ids or i.get("state") != "open":
+    # the slot's copy holds the items sent to it first: the window is over the rest only
+    for i in [x for x in _rows(got, "items")
+              if str(x.get("id")) not in sent_ids][-(MAX_ITEMS + MAX_DEFERRED):]:
+        if str(i.get("id")) in have_now or i.get("state") != "open":
             continue
         it = clean_item(i, sid)
+        if it is not None and resume:
+            it["_resume"] = True
         if it is None:
             out["refused"].append((str(i.get("id"))[:20], "not an item this slot's push makes"
                                    + (" (the slot's Foundry is older than v0.181.329: "
@@ -711,24 +753,32 @@ def hand_back(repo: str, sid: str, sent: dict, got: dict, head: str, fetch,
             continue
         if it["id"] not in seen:
             seen.add(it["id"])
+            k = kept_back.get(it["id"])
+            if k is not None and all(it.get(f) == k.get(f) for f in
+                                     ("branch", "base", "head", "scripts")):
+                # v0.181.337: an item kept back at an earlier gate is checked against the
+                # commit that gate pushed (the coordinator's own note of it), not this one
+                it["_pushed"] = str(k.get("pushed") or head)
             new.append(it)
     kept: set = set()
     try:
         _take(repo, sid, head, new, room, fetch, mapped, out)
-        if out["added"] or used or sup:
+        if out["added"] or used or sup or out["deferred"] or had_deferred:
             _record(repo, sid, out, used, sup, kept)
     finally:
         for it in out["added"]:                 # a branch no item holds is never left behind
-            if it["id"] not in kept:
+            if it["id"] not in kept and not it.get("_adopted"):
                 _git(repo, "update-ref", "-d", f"refs/heads/{it['branch']}", it["_sha"])
         if out["refused"]:
             _note_refused(repo, sid, out["refused"])
-    out["added"] = [{k: v for k, v in it.items() if k != "_sha"} for it in out["added"]
-                    if it["id"] in kept]
+    out["added"] = [{k: v for k, v in it.items() if k not in ("_sha", "_pushed", "_resume", "_adopted")}
+                    for it in out["added"] if it["id"] in kept]
+    out["deferred"] = [it["id"] for it in out["deferred"]]
     return out
 
 
 MAX_REFUSED = 50
+MAX_DEFERRED = 50                  # per Studio
 
 
 def _note_refused(repo: str, sid: str, refused: list) -> None:
@@ -760,7 +810,28 @@ def refused_notice(c, P) -> None:
     p = _path_for(repo)
     if not os.path.exists(p):
         return
-    for x in [r for r in _read(p).get("refused") or [] if isinstance(r, dict)]:
+    rec = _read(p)
+    # v0.181.337: a slot with items kept back (its open items at the cap): one alert per slot
+    waiting: dict = {}
+    for x in _rows(rec, "deferred"):
+        waiting[studio_of(x)] = waiting.get(studio_of(x), 0) + 1
+    mkey = f"studio_edits_deferred:{P.id}"
+    try:
+        told = set(json.loads(c.store.meta(mkey) or "[]"))
+    except (ValueError, TypeError):
+        told = set()
+    if told - set(waiting) or set(waiting) - told:
+        c.store.set_meta(mkey, json.dumps(sorted(set(waiting))))   # a slot told again later
+    for sid, n in waiting.items():
+        if sid in told:
+            continue
+        c.store.event(P.id, "", "operator_notice", detail={
+            "kind": "studio_edits_waiting", "alert_class": "watch",
+            "title": f"{P.id}: {sid} has more Studio hand edits waiting",
+            "text": (f"Slot {sid} already has {MAX_OPEN_PER_STUDIO} open hand-edit items, so "
+                     f"{n} more wait in the slot until some are answered (Inbox → Studio hand "
+                     "edits). Nothing is lost; they come in after the slot's next gate.")[:900]})
+    for x in [r for r in rec.get("refused") or [] if isinstance(r, dict)]:
         mkey = f"studio_edits_refused:{P.id}:{x.get('studio')}:{x.get('id')}"
         if c.store.meta(mkey):
             continue
@@ -788,12 +859,17 @@ def _take(repo, sid, head, new, room, fetch, mapped, out) -> None:
     added to out["added"] (with its sha), a bad one is refused. The quarantine ref goes."""
     for it in new:
         if len(out["added"]) >= room:
-            out["refused"].append((it["id"], f"{sid} already has {MAX_OPEN_PER_STUDIO} open "
-                                   "items: answer them first"))
+            # v0.181.337 (gap audit): kept back, not refused: the slot gets it again in its
+            # copy of the record (for_slot), so its pushes do not make it anew each gate, and
+            # it is handed back once the owner has answered some (one alert per slot)
+            it["_pushed"] = it.get("_pushed") or head
+            out.setdefault("deferred", []).append(it)
             continue
         ref = f"refs/heads/{it['branch']}"
         incoming = f"refs/foundry/incoming/{it['id']}"
-        if _git(repo, "rev-parse", "--verify", "--quiet", ref).returncode == 0:
+        e = _git(repo, "rev-parse", "--verify", "--quiet", ref)
+        existing = e.stdout.decode().strip() if e.returncode == 0 else ""
+        if existing and not it.get("_resume"):
             out["refused"].append((it["id"], "a branch of that name is already here"))
             continue
         sha, why = "", ""
@@ -807,9 +883,18 @@ def _take(repo, sid, head, new, room, fetch, mapped, out) -> None:
             if ok:
                 v = _git(repo, "rev-parse", "--verify", "--quiet", incoming)
                 sha = v.stdout.decode().strip() if v.returncode == 0 else ""
-                why = check_branch(repo, it, head, ref=incoming, mapped=mapped) if sha \
+                why = check_branch(repo, it, it.get("_pushed") or head, ref=incoming,
+                                   mapped=mapped) if sha \
                     else "its branch could not be fetched"
-            if not why and _git(repo, "update-ref", ref, sha, "").returncode != 0:
+            if not why and existing:
+                # v0.181.337: a hand-back cut off after it made this branch and before the
+                # record was written, run again from the leftover note: the same commit,
+                # checked again in full, is adopted; any other commit is refused
+                if existing != sha:
+                    why = "a branch of that name is already here"
+                else:
+                    it["_adopted"] = True       # not this run's to delete if left out
+            elif not why and _git(repo, "update-ref", ref, sha, "").returncode != 0:
                 why = "a branch of that name is already here"      # create only, never move
         except (subprocess.SubprocessError, OSError) as e:
             why = f"its branch could not be checked ({type(e).__name__})"
@@ -834,7 +919,8 @@ def _record(repo, sid, out, used, sup, kept) -> None:
         for it in out["added"]:
             if it["id"] not in have and not all(
                     (s["path"], s["hash"]) in held_here for s in it["scripts"]):
-                rec["items"].append({k: v for k, v in it.items() if k != "_sha"})
+                rec["items"].append({k: v for k, v in it.items()
+                                     if k not in ("_sha", "_pushed", "_resume", "_adopted")})
                 kept.add(it["id"])
         for i in rec["items"]:
             if i.get("id") in sup and studio_of(i) == sid and i.get("state") == "open":
@@ -846,6 +932,12 @@ def _record(repo, sid, out, used, sup, kept) -> None:
             studio_of(x) == sid
             and (tuple(x.get("names") or []), str(x.get("hash") or "")) in used)]
         out["used"] = before - len(rec["discard"])
+        # v0.181.337: this Studio's kept-back items are exactly the ones kept back this time
+        # (the slot hands back every open item of its copy that is not in the record)
+        rec["deferred"] = [x for x in _rows(rec, "deferred") if studio_of(x) != sid] + [
+            {**{k: v for k, v in it.items() if k not in ("_sha", "_pushed", "_resume", "_adopted")},
+             "pushed": it.get("_pushed") or ""}
+            for it in (out.get("deferred") or [])[:MAX_DEFERRED]]
     try:
         update(repo, fn)
     except BaseException:
@@ -853,12 +945,78 @@ def _record(repo, sid, out, used, sup, kept) -> None:
         raise
 
 
+def _sent_path(repo: str, sid: str) -> str:
+    return os.path.join(os.path.dirname(record_path(repo)),
+                        "slot-sent-" + re.sub(r"[^A-Za-z0-9_.-]", "", sid)[:64] + ".json")
+
+
+def note_sent(repo: str, sid: str, sent: dict, head: str) -> None:
+    """v0.181.337 (gap audit): the record as copied to slot `sid` before its gate, kept here
+    (never on the slot) until its hand-back is done: a gate wrapper killed in between leaves
+    it, and the slot's next gate hands back the leftover first (pending_sent)."""
+    p = _sent_path(repo, sid)
+    os.makedirs(os.path.dirname(p), exist_ok=True)   # a new game has no record folder yet
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"sent": sent, "head": str(head or ""), "ts": time.time()}, f)
+    os.replace(tmp, p)
+
+
+def pending_sent(repo: str, sid: str) -> Optional[dict]:
+    try:
+        with open(_sent_path(repo, sid), encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) and isinstance(d.get("sent"), dict) else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def clear_sent(repo: str, sid: str) -> None:
+    try:
+        os.remove(_sent_path(repo, sid))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+
+
+def slot_left(P, sid: str) -> int:
+    """v0.181.337 (gap audit): slot `sid` left the project (moved to another one). Its open
+    items that can only be discarded (Foundry cannot tell their base) are closed and stop
+    holding sprints: a discard would only matter to the slot's next push, which is another
+    project's now. Its discards and kept-back items go too. Items that can still be
+    accepted or merged stay open. Returns how many were closed. Never raises."""
+    repo = _repo(P)
+    if not sid or not applies(P) or not repo or not os.path.isdir(repo):
+        return 0
+    n = [0]
+
+    def fn(rec):
+        for i in rec["items"]:
+            if studio_of(i) == sid and i.get("state") == "open" and i.get("based") is False \
+                    and not i.get("kind"):
+                i.update(state="closed", answered=time.time(), actor="slot pool",
+                         detail=f"{sid} left {P.id}: its Studio is another project's now, so "
+                                "there is nothing to discard (the branch stays)")
+                n[0] += 1
+        rec["discard"] = [x for x in rec["discard"] if studio_of(x) != sid]
+        rec["deferred"] = [x for x in _rows(rec, "deferred") if studio_of(x) != sid]
+    try:
+        update(repo, fn)
+        clear_sent(repo, sid)
+    except Exception:                                            # noqa: BLE001
+        return 0
+    return n[0]
+
+
 def for_slot(d: dict, sid: str) -> dict:
     """The copy of the record a slot's push needs: its own Studio's items and discards (no
     one's names, no queue ids, no details) and the landed import. Nothing of other Studios."""
     keep = ("id", "branch", "base", "head", "based", "state", "created", "studio", "scripts")
+    # v0.181.337: the items kept back for this Studio go to it as open too, so its push does
+    # not make them again (they are handed back again after each of its gates)
     return {"items": [{k: i[k] for k in keep if k in i} for i in d.get("items") or []
-                      if isinstance(i, dict) and studio_of(i) == sid and not i.get("kind")],
+                      if isinstance(i, dict) and studio_of(i) == sid and not i.get("kind")]
+            + [{**{k: x[k] for k in keep if k in x}, "state": "open", "deferred": True}
+               for x in _rows(d, "deferred") if studio_of(x) == sid],
             "discard": [{"names": x.get("names"), "hash": x.get("hash"), "studio": sid}
                         for x in d.get("discard") or []
                         if isinstance(x, dict) and studio_of(x) == sid],

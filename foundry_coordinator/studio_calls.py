@@ -1209,7 +1209,8 @@ class StudioCalls:
                 from . import slots
                 subprocess.Popen(
                     slots.exec_argv(slot, ["bash", "-lc",
-                                           f"cd {slot['repo']} && PYTHONPATH={slot['foundry']} python3 -m {mod} "
+                                           slots.guard_sh(P.id)     # v0.181.337 (D44)
+                                           + f"cd {slot['repo']} && PYTHONPATH={slot['foundry']} python3 -m {mod} "
                                            f"--repo {slot['repo']} stop-playtest"]),
                     cwd=ROUTER_ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL, creationflags=_NO_WINDOW)
@@ -1244,7 +1245,7 @@ class StudioCalls:
         if slot is not None:
             # killing the host wrapper leaves the in-container pipeline running: stop it too
             from . import slots
-            slots.stop(slot)
+            slots.stop(slot, P.id)
         if st.get("playing") or slot is not None:
             self._stop_playtest(P, tid)
         self._release_runner_lock(tid, P)

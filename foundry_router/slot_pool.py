@@ -904,6 +904,26 @@ def readiness(svc, project: str, slot: str, admin_only: bool = False) -> Optiona
     return {**{k: b.get(k) for k in READY_KEYS}, **{k: b[k] for k in SIGNIN_KEYS if k in b}}
 
 
+def slot_use(svc, project: str, slot: str) -> str:
+    """v0.181.337 (gap audit): "gate" (a gate holds the slot) or "bound" (a track is bound to
+    it) from the project's fresh coordinators' heartbeats, else ""."""
+    if not project:
+        return ""
+    got = ""
+    try:
+        for x in svc.control.sources([project]):
+            if x.get("kind") != "coordinator" or not x.get("fresh"):
+                continue
+            u = (((x.get("detail") or {}).get("slot_use") or {}).get(project) or {}).get(slot)
+            if u == "gate":
+                return "gate"
+            if u == "bound":
+                got = "bound"
+    except Exception:                                            # noqa: BLE001
+        return ""
+    return got
+
+
 def reseed_again(svc, name: str, actor: str, accept: bool = False) -> dict:
     """Check again (run the reseed and the doctor now) or Use anyway (the admin accepts the slot
     as it is): an order to the slot's current project's coordinator."""
@@ -955,7 +975,17 @@ def state_of(svc, m: dict) -> dict:
         st = last["state"]
     else:
         st = "assigned" if m.get("project") else "free"
-    return {"state": st, "last_move": last,
+    # v0.181.337 (gap audit, D22): the owners a move is between, and what uses the slot now
+    owner = to_owner = ""
+    try:
+        from . import owners as O
+        owner = O.project_owner(svc, str(m.get("project") or "")) if m.get("project") else ""
+        if last and last.get("to_project"):
+            to_owner = O.project_owner(svc, str(last["to_project"]))
+    except Exception:                                            # noqa: BLE001
+        pass
+    return {"state": st, "last_move": last, "owner": owner, "to_owner": to_owner,
+            "use": slot_use(svc, str(m.get("project") or ""), str(m["slot"])),
             "signin": ({"owner": str(m.get("roblox_owner") or ""), "pending": True}
                        if pending(m) else None),
             "ready": readiness(svc, str(m.get("project") or ""), str(m["slot"])),
@@ -1011,7 +1041,14 @@ def signins(svc, projects: list, full: bool = True) -> list:
 def view(svc) -> dict:
     """Every slot with its project, pool state and the projects it may move to."""
     rows = [m for m in svc.machines.list() if m["kind"] == "slot"]
-    return {"projects": _projects(svc),
+    projects = _projects(svc)
+    owners = {}
+    try:                                   # v0.181.337: Assign to names each project's owner
+        from . import owners as O
+        owners = {p: O.project_owner(svc, p) for p in projects}
+    except Exception:                                            # noqa: BLE001
+        pass
+    return {"projects": projects, "owners": owners,
             "slots": [{"name": m["name"], "slot": m["slot"], "project": m["project"],
                        "host": m.get("host") or "", **state_of(svc, m)} for m in rows]}
 

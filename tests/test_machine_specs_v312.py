@@ -416,7 +416,8 @@ def test_the_slot_installers_check_the_host():
     assert 'SPEC_YES || SPEC_YES=""' in sh                           # EOF at the question
     assert 'rm -f "$BASE/specs.json" "$BASE/specs-result.json"' in sh
     assert lxc.index('LOW=""') < lxc.index('bold "checking the router"')
-    assert '-ge $((CORES + 2))' in lxc                # the node's own share
+    assert '-ge $((CORES + H_CORES))' in lxc          # the node's own share (v0.181.337: the
+    assert 'H_CORES=2' in lxc                         # router's value when the command passes it)
 
 
 @pytest.mark.parametrize("new", ["0", "1"])

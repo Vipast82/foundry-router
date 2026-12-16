@@ -5639,11 +5639,19 @@ async function tabMachines() {
     const anyway = r && !p.signin && ["error", "busy", "waiting"].includes(r.state) ? `<button class="act" data-mc-reseed-accept="${esc(m.name)}" title="Use the slot as it is: its project may then run gates on it">Use anyway</button>` : "";
     const sgn = p.signin ? `<div>${pill(`sign-in pending: ${p.signin.owner || "the owner"}'s Roblox account`, "warn")}</div>` : "";
     const ready = sgn + (!r ? "" : `<div>${pill(rtxt, rcls)}</div>${r.state !== "ready" && r.detail ? `<div class="hint" style="white-space:normal">${esc(r.detail)}</div>` : ""}${rdoc}${again || anyway ? `<div>${again} ${anyway}</div>` : ""}`);
-    const opts = (pool.projects || []).filter(x => x !== m.project).map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join("");
+    const opts = (pool.projects || []).filter(x => x !== m.project).map(x => `<option value="${esc(x)}">${esc(x)}${(pool.owners || {})[x] ? ` (${esc(pool.owners[x])})` : ""}</option>`).join("");
     const pick = p.state === "releasing" ? `<button class="act" data-mc-assign-cancel="${esc(m.name)}">Cancel move</button>`
       : opts ? `<select data-mc-assign="${esc(m.name)}" title="Move the slot to another project: its coordinator releases it first"><option value="">Assign to…</option>${opts}</select>` : "";
     const force = p.state === "refused" || p.state === "failed" || p.state === "releasing" ? `<button class="act danger" data-mc-assign-force="${esc(m.name)}|${esc(lm.to_project)}" title="Only when ${esc(m.project)}'s coordinator is offline and the slot is idle">Force move</button>` : "";
-    return `<div>${st}</div>${why}${ready}<div>${pick} ${force}</div>`;
+    // v0.181.337 (gap audit): whose slot it is and what it does now (free, bound, gate
+    // running, reseeding, error)
+    const doing = !m.project ? pill("free")
+      : p.use === "gate" ? pill("gate running", "warn")
+      : r && r.state === "reseeding" ? pill("reseeding", "warn")
+      : r && r.state === "error" ? pill("error", "bad")
+      : p.use === "bound" ? pill("bound to a track") : pill("idle", "ok");
+    const own = p.owner ? `<div class="hint">owner: ${esc(p.owner)}</div>` : "";
+    return `<div>${doing} ${st}</div>${own}${why}${ready}<div>${pick} ${force}</div>`;
   };
   const when = ts => ts ? esc(_tsText(ts)) : "";
   const pill = (t, cls = "") => `<span class="pill ${cls}">${esc(t)}</span>`;
@@ -5890,7 +5898,10 @@ async function tabMachines() {
     const [n, to] = b.dataset.mcAssignForce.split("|");
     const p = poolOf(n) || {}, m0 = d.machines.find(x => x.name === n) || {};
     const want = `${p.slot || m0.slot} ${m0.project || "-"} ${to}`;
-    const typed = prompt(`Force ${n} to ${to} without its coordinator's release? Only when ${m0.project}'s coordinator is offline and the slot is idle. Type: ${want}`);
+    // v0.181.337 (D22): the confirm names both owners; the new project's reseed still waits
+    // while the slot host's lock or a gate marker holds the slot
+    const who = `${m0.project || "-"} (${p.owner || "?"}) to ${to} (${p.to_owner || "?"})`;
+    const typed = prompt(`Force ${n} from ${who} without its coordinator's release? Only when ${m0.project}'s coordinator is offline and the slot is idle${p.use ? ` (it reports: ${p.use === "gate" ? "a gate is running" : "a track is bound"})` : ""}. The slot host's lock and gate markers still hold the reseed until they clear. Type: ${want}`);
     if (typed == null) return;
     api(`machines/${encodeURIComponent(n)}/assign`, {method: "POST", body: {project: to, force: true, confirm: typed}}).then(assignDone).catch(e => toast(e.message, true));
   });
@@ -6036,7 +6047,8 @@ function fleetRow(r, imageNeed) {
   const live = (r.running || []).filter(x => x.state !== "failed"), failed = (r.running || []).filter(x => x.state === "failed");
   const run = (live.map(runLine).join("") || (failed.length ? "" : '<span class="hint">nothing</span>'))
     + (failed.length ? `<details class="fl-attn"><summary><span class="pill bad">needs attention: ${failed.length} failed</span></summary>${failed.map(runLine).join("")}<div class="hint">Automation → Tracks: retry, bring home or close each.</div></details>` : "");
-  const pull = r.secrets_pull && r.secrets_pull.outcome === "locked" ? ` <span class="pill bad" title="The last secrets pull was refused: the router's secret store was locked (Access → Secrets)">secrets locked</span>` : "";
+  const pull = (r.secrets_pull && r.secrets_pull.outcome === "locked" ? ` <span class="pill bad" title="The last secrets pull was refused: the router's secret store was locked (Access → Secrets)">secrets locked</span>` : "")
+    + (r.needs_signin ? ` <span class="pill warn" title="Gates wait until the owner signs in to Roblox on the slot desktop (Access → Machines, or the owner's Inbox)">needs sign-in</span>` : "");
   return `<tr><td class="nw"><b>${esc(r.name)}</b> ${role}<div class="hint">${esc(r.host || r.enrolled_hostname || "")}${r.note ? " · " + esc(r.note) : ""}</div></td>
     <td>${projs || '<span class="hint">none</span>'}</td>
     <td class="nw">${sys}${fleetSpecs(r.specs)}</td>

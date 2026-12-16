@@ -49,7 +49,8 @@ LIVE_TRACK_STATES = ("planned", "running", "merging", "failed")
 # v0.181.303: Kilo 7.8.40, OpenCode 2.5.1, robloxstudio-mcp 3.6.0 (ARG pins, mcp-smoke.js)
 # v0.181.325: entrypoint.sh keeps the desktop closed when a VNC password is required and none is set
 # v0.181.329: slot-checkout --sync mcp_push and the entrypoint's Rojo loop leave Rojo stopped while the project pushes (plan 11 R1)
-SLOT_IMAGE_RELEASE = "0.181.329"
+# v0.181.337: slot-checkout and studio-reopen check the project wherever --expect-project stands, and an empty SLOT_PROJECT means animaluprising (D44)
+SLOT_IMAGE_RELEASE = "0.181.337"
 DISK_WARN_PCT = 85
 
 
@@ -189,6 +190,15 @@ def build(svc, now: Optional[float] = None) -> dict:
         if r["kind"] == "slot":
             sid = m.get("slot") or m["name"]
             r["slot"] = sid
+            # v0.181.337 (gap audit): a sign-in the router waits for, or one the slot's
+            # coordinator reports (needs_signin), shows on the row
+            try:
+                from . import slot_pool as SPL
+                rd = SPL.readiness(svc, str(m.get("project") or ""), str(sid)) or {}
+                if SPL.pending(m) or rd.get("state") == "needs_signin":
+                    r["needs_signin"] = True
+            except Exception:                                    # noqa: BLE001
+                pass
             r._keys |= {m["name"], f"{sid}-kilo", f"{sid}-opencode"}
             os_ = str(settings.get("os") or m.get("os") or "linux")
             r.update(os=os_, studio=str(settings.get("studio")
@@ -318,6 +328,15 @@ def build(svc, now: Optional[float] = None) -> dict:
             if "image" in info:                  # read by the slot upkeep ('' = no label)
                 r.update(image=_v(info["image"]), image_created=str(info.get("image_created") or ""),
                          image_pending=str(info.get("image_pending") or ""))
+            # v0.181.337 (gap audit): the slot host's spec check, as its coordinator read it
+            sp = info.get("specs")
+            if isinstance(sp, dict) and sp.get("level") in ("ok", "yellow", "red") \
+                    and not r.get("specs"):
+                r["specs"] = {"level": sp["level"], "kind": "slot_host",
+                              "rows": [x for x in (sp.get("rows") or []) if isinstance(x, dict)][:12],
+                              "ts": sp.get("ts")}
+            if info.get("account") == "needs sign-in":
+                r["needs_signin"] = True
         for sid, tv in tun.items():
             r = slots_by_id.get((pid, sid))
             if r is None or not isinstance(tv, dict):
