@@ -1232,6 +1232,7 @@ class StudioCalls:
                 subprocess.Popen(
                     slots.exec_argv(slot, ["bash", "-lc",
                                            slots.guard_sh(P.id, slot)  # v0.181.337 (D44)
+                                           + slots.mcp_env(slot)       # v0.181.344 (D58)
                                            + f"cd {slot['repo']} && PYTHONPATH={slot['foundry']} "
                                            f"{shlex.quote(slot.get('python') or 'python3')} -m {mod} "
                                            f"--repo {slot['repo']} stop-playtest"]),

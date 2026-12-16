@@ -95,6 +95,9 @@ WINDOWS_DEFAULTS = {"foundry": f"{WINDOWS_HOST_ROOT}/foundry", "path_prefix": ""
 WINDOWS_BIN = "C:/Foundry/bin"
 SLOT_PROC = WINDOWS_BIN + "/slot-proc"          # busy / kill by command line (PowerShell)
 WINDOWS_SLOT_ENV = WINDOWS_HOST_ROOT + "/slot.env"  # the project marker slot.ps1 writes
+# v0.181.344 (D58): the relay connector the gate's MCP servers are reached through on a
+# Windows slot (foundry_client/mcp_relay.py, run from the slot's Foundry checkout)
+RELAY_MODULE = "foundry_client.mcp_relay"
 # 2026-11-14 item 24b: the slot's Lune spec caches ([studio_calls] shared_lune_cache), ONE FOLDER PER
 # LANE under this base: the runner keeps one entry per spec name, so lanes with different trees that
 # shared one folder would overwrite each other. In /home/studio (the persistent studio-home volume),
@@ -925,6 +928,7 @@ def _run_gate(a, slot: dict) -> int:
            + (f" FOUNDRY_STUDIO_ID={shlex.quote(sid)}" if push and sid else "") + "; ")
     if a.path_prefix:
         env += f"export PATH={shlex.quote(a.path_prefix)}:$PATH; "
+    env += mcp_env(slot)                    # v0.181.344 (D58): '' on a Linux slot
     # GAME_LUNE_CACHE_DIR only for a game that is not AU (AU's command stays as it was)
     env += lune_cache_export(getattr(a, "lune_cache_dir", "") or "",
                              repo.rstrip("/") + "/tmp/lune/spec_cache",
@@ -1190,6 +1194,21 @@ def stop(slot, project: str = "") -> None:
 
 
 # ----------------------------------------------------------------------------- kilo config
+
+def mcp_env(slot: dict) -> str:
+    """v0.181.344 (D58): on a Windows slot the gate (and its stop-playtest) reach Studio's MCP
+    servers through the Foundry Client's relay, which runs them in the Studio account's
+    session: FOUNDRY_MCP_OFFICIAL / FOUNDRY_MCP_COMMUNITY name the relay connector, run by
+    the slot's python from the Foundry checkout on PYTHONPATH. '' for any other slot (a Linux
+    slot's container sets its own, so its command line is unchanged)."""
+    if slot.get("os") != "windows":
+        return ""
+    py = str(slot.get("python") or WINDOWS_DEFAULTS["python"])
+    return "".join(
+        f"export {var}={shlex.quote(json.dumps([py, '-m', RELAY_MODULE, 'connect', kind]))}; "
+        for var, kind in (("FOUNDRY_MCP_OFFICIAL", "official"),
+                          ("FOUNDRY_MCP_COMMUNITY", "community")))
+
 
 def kilo_mcp_overrides(slot: dict) -> dict:
     """{mcp name: server block} pointing the Studio MCP servers at the slot."""

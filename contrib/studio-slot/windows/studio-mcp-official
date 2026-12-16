@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# studio-mcp-official on a Windows slot (D58, v0.181.344): the official Studio MCP server, reached through
+# the Foundry Client's relay. The client runs in the Studio account's session and starts the
+# server there; this passes stdin and stdout through 127.0.0.1 (foundry_client/mcp_relay.py).
+# Kilo sessions on the coordinator start it over ssh (slots.kilo_mcp_overrides).
+# FOUNDRY_DIR: the Foundry checkout the coordinator keeps current; FOUNDRY_PY: its python;
+# FOUNDRY_MCP_RELAY_FILE: the relay file (default C:/Foundry/studio-slot/relay/mcp-relay.json).
+F="${FOUNDRY_DIR:-C:/Foundry/studio-slot/foundry}"
+PY="${FOUNDRY_PY:-C:/Foundry/venv/Scripts/python.exe}"
+export PYTHONPATH="$F" PYTHONIOENCODING=utf-8
+exec "$PY" -m foundry_client.mcp_relay connect official

@@ -15,6 +15,7 @@ import tomllib
 
 from foundry_automation import agent_backends as AB
 from foundry_coordinator import mcp_stdio
+from foundry_client import mcp_relay
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -49,6 +50,8 @@ def test_every_robloxstudio_mcp_version_literal_is_the_same():
         "mcp-smoke.js": _one(r'"@chrrxs/robloxstudio-mcp@([\d.]+)"',
                              _read("contrib/studio-slot/mcp-smoke.js"), "mcp-smoke.js"),
         "mcp_stdio.COMMUNITY_PACKAGE": mcp_stdio.COMMUNITY_PACKAGE.rsplit("@", 1)[1],
+        # v0.181.344 (D58): the Foundry Client's relay starts its own copy on a Windows slot
+        "mcp_relay.COMMUNITY_PACKAGE": mcp_relay.COMMUNITY_PACKAGE.rsplit("@", 1)[1],
         "agent_backends tested (low)": AB.TESTED_VERSIONS["robloxstudio-mcp"][0],
         "agent_backends tested (high)": AB.TESTED_VERSIONS["robloxstudio-mcp"][1],
     }

@@ -91,7 +91,10 @@ DEFAULTS: dict[str, Any] = {
     # Studio auto-reopen (studio.py): off by default; the TEST place only
     "studio": {"auto_reopen": False, "place_id": 0, "universe_id": 0, "title_match": "",
                "never_place_ids": [], "idle_minutes": 2, "max_wait_minutes": 10,
-               "max_per_hour": 2, "rojo_auto_sync": True},
+               "max_per_hour": 2, "rojo_auto_sync": True,
+               # v0.181.344 (D58): the Studio MCP relay a Windows slot's gate and sessions
+               # reach Studio through (mcp_relay.py); off by default
+               "mcp_relay": False, "mcp_relay_port": 0, "mcp_relay_file": ""},
     "components": {
         # hostname: the address `kilo serve` / `opencode serve` binds (one of LANE_LISTEN);
         # components.py used 127.0.0.1 when unset, so the default is that same address

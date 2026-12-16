@@ -106,8 +106,10 @@ def create_app(mgr: Manager, token: str, cfg_path: Optional[Path] = None,
 
     @app.get("/api/status")
     def status():
+        from . import mcp_relay as _mcp_relay
         return {**mgr.status(), "version": __version__,
                 "backend_url": mgr.cfg["client"]["backend_url"],
+                "mcp_relay": _mcp_relay.status(mgr),
                 "resources": getattr(getattr(mgr, "resources", None), "last", {}) or {}}
 
     @app.get("/api/mcp")
@@ -289,8 +291,15 @@ def create_app(mgr: Manager, token: str, cfg_path: Optional[Path] = None,
                     mgr.procs[n].want = True
                 if not new["components"][n]["enabled"] and mgr.procs[n].want:
                     mgr.stop(n)
-        return {"ok": True, "note": "saved; running components use the new settings after "
-                                    "their next restart"}
+        # v0.181.344 (D58): the Studio MCP relay follows studio.mcp_relay at once (outside the
+        # settings lock: making its file private runs icacls; its own lock orders the starts)
+        from . import mcp_relay as _mcp_relay
+        relay = _mcp_relay.follow_setting(mgr)         # the settings as they are now (mgr.cfg)
+        note = "saved; running components use the new settings after their next restart"
+        if relay == "failed":
+            note += ("; the Studio MCP relay did not start: " + (getattr(mgr, "mcp_relay_error", "")
+                     or "unknown") + " (tried again every 30 s while it is on)")
+        return {"ok": True, "note": note, "mcp_relay": _mcp_relay.status(mgr)}
 
     @app.get("/api/secrets")
     def get_secrets():

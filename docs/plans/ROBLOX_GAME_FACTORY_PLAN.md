@@ -1231,6 +1231,9 @@ work, in a sprint gap after the Lead check. The release that added each step is 
 | D54 | Agent leases (2026-12-15) | Kept as built in v0.181.310: leases are kept in the router's SQLite and renewed by a 2-minute tick, not carried by the session heartbeat (the risk in section 16 is still covered) |
 | D55 | The bench and honesty eval prompts (2026-12-15) | Left unchanged (they name AnimalUprising; changing them would change every stored score's prompt) |
 | D56 | What docs/KILO.md describes (2026-12-15) | The fresh-install default; live routing is set in the UI. Live personas and routes are not touched |
+| D57 | A generic session id resumed after a gap (gap audit item 37, 2026-12-16) | Keep excluding: no 24 h gap cut. A session that continues a left-out session stays out of training exports |
+| D58 | A probe on a spare Windows VM before W2 (2026-12-16) | Skipped. A Windows slot's Studio MCP runs through a relay in the Foundry Client (in the signed-in Studio session), not as a server started over ssh |
+| D59 | The Windows slot's accounts (2026-12-16) | A second, non-admin Windows account runs Studio and holds the owner's Roblox sign-in (the owner's desktop for signing in). The admin account that ssh logs in to is for upkeep only |
 
 ### 17.2 Open questions
 

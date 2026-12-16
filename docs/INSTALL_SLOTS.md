@@ -386,7 +386,24 @@ is taken over. `slot-keep foundry` works as on Linux. The busy check reads every
 machine: a Studio MCP server (`robloxstudio-mcp`, `studio-mcp-official`) someone runs there by hand
 counts as busy, so keep the slot machine for the slot.
 
-Not yet: a Studio gate, the Studio MCP and the MCP push on a Windows slot. A track is not bound to a
+**The Studio MCP relay (v0.181.344, D58, D59).** On a Windows slot, Studio runs in a second,
+non-admin Windows account that also holds the owner's Roblox sign-in. The admin account that ssh
+logs in to is for upkeep only (D59). The coordinator's commands arrive over ssh with no desktop,
+so they do not start Studio's MCP servers themselves. The Foundry Client, running in the Studio
+account's session, starts them there and passes their input and output through 127.0.0.1 (the
+client setting **Studio MCP relay**, `studio.mcp_relay`, off by default). At each start the
+client writes the port and a fresh token to its relay file, which the gate and the sessions read:
+`C:\Foundry\studio-slot\relay\mcp-relay.json`, readable only by the Studio account,
+administrators and SYSTEM (the client sets that on the file). The folder is to be writable only
+by the Studio account and administrators, so no one else can replace the file. The caller names only which server
+(Studio's own `mcp.bat` of the Studio account, or the pinned `robloxstudio-mcp`); the client
+never runs a command it is sent. A gate on a Windows slot sets `FOUNDRY_MCP_OFFICIAL` and
+`FOUNDRY_MCP_COMMUNITY` to the relay connector, and the installer puts the wrappers
+`studio-mcp-official` and `robloxstudio-mcp` in `C:\Foundry\bin` for the sessions' Kilo. The
+installer steps that make the Studio account, lock the relay folder and turn the relay on come
+with the next release, together with the Windows gate.
+
+Not yet: a Studio gate and the MCP push on a Windows slot. A track is not bound to a
 Windows slot (`tracks create --slot` and `set-slot` refuse, naming why), slot fill gives it only
 remote lanes whose sprints need neither Studio nor Blender, and a gate asked for on one stops the
 sprint BLOCKED with the reason. A Windows

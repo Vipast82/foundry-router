@@ -489,7 +489,12 @@ try {
     $bin = Join-Path $Root "bin"
     New-Item -ItemType Directory -Force -Path $bin | Out-Null
     Copy-Item -Force (Join-Path $app "contrib\studio-slot\windows\slot-proc") (Join-Path $bin "slot-proc")
-    Ok "slot.env ($project) and $bin\slot-proc"
+    # v0.181.344 (D58): the Studio MCP wrappers the coordinator's sessions start over ssh; they
+    # reach Studio through the Foundry Client's relay (studio.mcp_relay)
+    foreach ($w in "studio-mcp-official", "robloxstudio-mcp") {
+        Copy-Item -Force (Join-Path $app "contrib\studio-slot\windows\$w") (Join-Path $bin $w)
+    }
+    Ok "slot.env ($project) and $bin\slot-proc, studio-mcp-official, robloxstudio-mcp"
 
     # ------------------------------------------------------------------------------ 6. secrets
     Say "6/8 secrets"

@@ -93,6 +93,10 @@ DEFAULTS = {
     "max_per_hour": 2,
     # 2026-10-30 Victor: "make Rojo automatically connect and sync so it doesn't ask"
     "rojo_auto_sync": True,
+    # v0.181.344 (D58): mcp_relay.py; off by default
+    "mcp_relay": False,
+    "mcp_relay_port": 0,
+    "mcp_relay_file": "",
 }
 
 # Rojo plugin settings (rojo-rbx/rojo v7.7.1 plugin/src/App/init.lua): autoReconnect
@@ -141,7 +145,8 @@ def apply_rojo_auto_sync(never_place_ids=(), base: Optional[str] = None) -> list
 
 def validate(st: dict) -> list[str]:
     errs = []
-    for k in ("auto_reopen", "rojo_auto_sync"):
+    st = {**{k: DEFAULTS[k] for k in ("mcp_relay", "mcp_relay_port", "mcp_relay_file")}, **st}
+    for k in ("auto_reopen", "rojo_auto_sync", "mcp_relay"):
         if not isinstance(st.get(k), bool):
             errs.append(f"studio.{k} must be true or false")
     for k in ("place_id", "universe_id", "idle_minutes", "max_wait_minutes", "max_per_hour"):
@@ -150,6 +155,11 @@ def validate(st: dict) -> list[str]:
             errs.append(f"studio.{k} must be a whole number, 0 or more")
     if not isinstance(st.get("title_match"), str):
         errs.append("studio.title_match must be text")
+    rp = st.get("mcp_relay_port")
+    if isinstance(rp, bool) or not isinstance(rp, int) or not 0 <= rp <= 65535:
+        errs.append("studio.mcp_relay_port must be a port number (0 = a free port)")
+    if not isinstance(st.get("mcp_relay_file"), str) or "\x00" in str(st.get("mcp_relay_file")):
+        errs.append("studio.mcp_relay_file must be text (a file path)")
     nv = st.get("never_place_ids")
     if not (isinstance(nv, list) and all(isinstance(x, int) and not isinstance(x, bool)
                                          for x in nv)):

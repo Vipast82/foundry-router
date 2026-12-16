@@ -107,6 +107,11 @@ def cmd_run(cfg, headless: bool, no_start: bool, setup: bool = False) -> int:
     from . import relay as _relay
     mgr.relay_stop = stop
     mgr.relay = _relay.start_if_enabled(mgr, cfg, stop)
+    # v0.181.344 (D58): the Studio MCP relay (studio.mcp_relay, off by default); a settings
+    # save follows it through mcp_relay.follow_setting
+    from . import mcp_relay as _mcp_relay
+    _mcp_relay.follow_setting(mgr, cfg)
+    _mcp_relay.keep(mgr, stop)               # tried again while it is on and not running
     try:
         if headless or not run_tray(mgr, url, stop):
             print(f"Foundry Client running headless; settings: http://127.0.0.1:{port}/ "
@@ -118,6 +123,7 @@ def cmd_run(cfg, headless: bool, no_start: bool, setup: bool = False) -> int:
     finally:
         stop.set()
         server.should_exit = True
+        _mcp_relay.shutdown(mgr)
         mgr.shutdown(stop_components=not getattr(mgr, "keep_components_on_exit", False))
     return 0
 

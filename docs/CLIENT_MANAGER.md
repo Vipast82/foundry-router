@@ -26,6 +26,7 @@ They become one cross-platform app that anyone can install. Victor chose (2026-1
 | `autostart.py` | Start at logon. Windows uses a Startup-folder shortcut; Linux uses an XDG autostart `.desktop` file. A `systemd --user` unit covers headless use. |
 | `setup_api.py` | The Setup wizard and Components tab behind the page (v0.181.300): enrolment with a one-time code, the component list, install / repair / remove jobs with JSON progress events, the setup job (release clone, venv, game, profile, stack start) and the doctor. |
 | `provision/` | `foundry-client provision`: detect / plan / install / verify / uninstall of the workstation's tools from `install/components.toml` (the standard library and `foundry_platform` only), the elevated helper for machine-wide steps (Windows UAC once; Linux pkexec or the exact sudo line). |
+| `mcp_relay.py` | The Studio MCP relay (v0.181.344, D58; off by default, `studio.mcp_relay`): on a Windows slot it runs Studio's MCP servers in the Studio account's session for the coordinator's gate and sessions. See "Studio MCP relay" below. |
 | `__main__.py` | Entry point `foundry-client`: `run` (manager, API and tray), `run --headless`, `status`, `restart <component>`, `install-autostart` / `remove-autostart`. The same executable also runs `coordinator ...` and `supervisor ...`, so the bundle needs no separate Python. |
 
 ## Components
@@ -302,6 +303,42 @@ files there, so "restart Kilo" works from the Automation page even when the coor
 3. Restart the client. Without a key the client logs "relay: no router key" and runs without
    the relay; with the coordinator's `orchestration` key present it falls back to that.
 4. `client.relay_enabled = false` in `client.toml` turns the relay off.
+
+## Studio MCP relay (`mcp_relay.py`, v0.181.344)
+
+On a Windows slot the coordinator's commands arrive over ssh as the admin account, with no
+desktop, while Studio runs in another account's desktop session (D59). So the client, which runs
+in Studio's session, starts Studio's MCP servers and passes their input and output through a
+socket on 127.0.0.1 (D58).
+
+- **Settings** (page section "Studio MCP relay (a Windows slot)"): `studio.mcp_relay` (off by
+  default), `studio.mcp_relay_port` (0 = a free port), `studio.mcp_relay_file` (empty = the
+  slot's `C:/Foundry/studio-slot/relay/mcp-relay.json` on Windows, where the gate and the
+  wrappers look; `~/.config/foundry-client/mcp-relay.json` elsewhere). Saving switches the relay
+  on, off or to the new port or file at once. A relay that cannot start (a port in use, a file
+  that cannot be written) is named in the save's answer and in `GET /api/status` (`mcp_relay`),
+  and is tried again every 30 s while the setting is on.
+- **The relay file** holds the port and a fresh token, written at each start and removed on a
+  clean stop. Whoever can read it can use Studio's MCP servers. The client writes it in a
+  folder of its own that it makes private first (on Windows: only its own account,
+  administrators and SYSTEM, no inherited permissions; on Linux mode 700), gives the file the
+  same permissions, then moves it into place; a file it cannot make private is not written
+  and the relay does not start. Whoever can write the folder can still remove or replace the file, so
+  on a slot the folder itself is to be writable only by the Studio account and administrators
+  (the slot installer does that in the next release).
+- **The connector**: `python -m foundry_client.mcp_relay connect official|community [--file F]`
+  (the standard library and `foundry_platform` only). It sends one line naming the server and the token, then passes bytes
+  both ways. It exits 2 when there is no relay file, the relay does not answer, or it is refused.
+  `FOUNDRY_MCP_RELAY_FILE` names another file.
+- **Commands are fixed**: `official` is Studio's own `%LOCALAPPDATA%\Roblox\mcp.bat` of the
+  account running the client; `community` is the pinned `@chrrxs/robloxstudio-mcp`. A caller
+  names only which one. At most 8 sessions at once, and at most 16 connections still sending
+  their first line, which has 10 seconds in all. When the caller's side closes, the server gets
+  end of input and 5 seconds to exit, then its whole process tree is ended (also a child that
+  outlived it); on Windows the
+  tree is held in a job object, so it also ends when the client exits or is killed. A server
+  that exits closes the socket; its exit code and the end of its error output go to the
+  client's events.
 
 ## Troubleshooting
 
