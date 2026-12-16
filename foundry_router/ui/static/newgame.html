@@ -147,7 +147,14 @@ function cardHtml(r) {
     const none = c.enforce && c.gets_agents === false;
     bits.push(`agents ${ag.length ? ag.join(", ") : '<span class="hint">no rows</span>'}${none ? ' <span class="warn">gets 0 agents while assignments are enforced</span>' : ""}, ${esc(String(c.leases || 0))} running`);
   }
-  return `<tr class="card"><td></td><td colspan="6" class="hint" style="padding-top:0">${bits.join(" · ")}</td></tr>`;
+  // v0.181.342 (plan 7.2): the Kit card, once a coordinator runs the game (deployed)
+  // a redraw keeps an action in flight (buttons off) and the last report (KIT_OUT is escaped)
+  const busy = KIT_BUSY.has(r.project) ? " disabled" : "";
+  const kit = r.deployed ? `<div style="margin-top:4px">Kit: <button type="button" class="kitb" data-kit="status" data-p="${esc(r.project)}"${busy}>Check the kit</button>
+    <button type="button" class="kitb" data-kit="upgrade" data-p="${esc(r.project)}"${busy}>Upgrade the kit</button>
+    <span class="hint">(the upgrade makes a branch and queues it as a Repo change; it lands at a safe point, nothing is pushed)</span>
+    <div class="kitout" data-p="${esc(r.project)}">${KIT_OUT.get(r.project) || ""}</div></div>` : "";
+  return `<tr class="card"><td></td><td colspan="6" class="hint" style="padding-top:0">${bits.join(" · ")}${kit}</td></tr>`;
 }
 function ownerFilterHtml(rows) {
   const owners = [...new Set((rows || []).map(r => r.owner || "(first admin)"))].sort();
@@ -158,6 +165,39 @@ function ownerFilterHtml(rows) {
 let OWNERF = "", INFO = {}, GAMES = [];
 document.addEventListener("change", ev => {
   if (ev.target && ev.target.id === "ownerf") { OWNERF = ev.target.value; $("#games").innerHTML = gamesHtml(GAMES); }
+});
+// v0.181.342: Check the kit / Upgrade the kit: a control action the game's coordinator runs;
+// the page follows it for up to two minutes and shows the report's lines
+const KIT_FINAL = ["applied", "rejected", "failed", "expired", "cancelled"];
+const KIT_BUSY = new Set(), KIT_OUT = new Map();
+document.addEventListener("click", async ev => {
+  const b = ev.target && ev.target.closest && ev.target.closest("button.kitb");
+  if (!b || b.disabled) return;
+  const p = b.dataset.p, k = b.dataset.kit;
+  if (KIT_BUSY.has(p)) return;
+  if (k === "upgrade" && !confirm(`Upgrade ${p}'s kit? A branch is made and queued as a Repo change; it lands at the coordinator's next safe point.`)) return;
+  const buttons = on => document.querySelectorAll("button.kitb").forEach(x => { if (x.dataset.p === p) x.disabled = on; });
+  const show = (t, lines, bad) => {
+    const html = `<div class="${bad ? "warn" : ""}">${esc(t)}</div>${(lines || []).length ? `<div class="cmd" style="white-space:pre-wrap">${esc(lines.join("\n"))}</div>` : ""}`;
+    KIT_OUT.set(p, html);
+    // looked up each time: the games list may have been drawn again meanwhile
+    const box = [...document.querySelectorAll(".kitout")].find(x => x.dataset.p === p);
+    if (box) box.innerHTML = html;
+  };
+  KIT_BUSY.add(p); buttons(true);
+  try {
+    const key = "kit-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+    let a = await call("/control/api/actions", {method: "POST", body: {kind: "kit_" + k, project_id: p, idempotency_key: key}});
+    show("Waiting for the game's coordinator...");
+    for (let i = 0; i < 60 && !KIT_FINAL.includes(a.status); i++) {
+      await new Promise(r => setTimeout(r, 2000));
+      a = await call("/control/api/actions/" + encodeURIComponent(a.action_id));
+    }
+    const lines = ((a.result || {}).lines || []).map(String);
+    if (!KIT_FINAL.includes(a.status)) show(`Not answered yet (${a.status}: ${a.status_detail || "waiting"}). The action stays open until it expires and may still run then (Control Center -> Actions).`, [], true);
+    else show(`${a.status}: ${a.status_detail || ""}`, lines, a.status !== "applied");
+  } catch (e) { show(e.message, [], true); }
+  finally { KIT_BUSY.delete(p); buttons(false); }
 });
 function gamesHtml(rows) {
   if (!rows || !rows.length) return '<p class="hint">None yet.</p>';

@@ -225,7 +225,7 @@ ACTION_KINDS = ("answer_question", "reply_permission", "approve_review", "reject
                 "prep_add", "prep_remove", "prep_reorder", "prep_run_now",
                 "build_rerun",
                 "order_add", "order_cancel", "extend_time",
-                "studio_edits_answer")
+                "studio_edits_answer", "kit_status", "kit_upgrade")
 # Standing orders (foundry_coordinator/orders.py; payloads in its control.py
 # ORDER_KINDS) and the owner's own grant of minutes to one sprint: project-scoped,
 # operator sessions, handed only to a coordinator that declares the `orders` feature.
@@ -236,6 +236,11 @@ ORDER_ACTIONS = ("order_add", "order_cancel", "extend_time")
 EDITS_ACTIONS = ("studio_edits_answer",)
 EDITS_CHOICES = ("accept", "merge", "discard")
 EDITS_FEATURE = "studio_edits"
+# v0.181.342 (gap audit item 32, plan 7.2): the New game page's Kit card: `kit status` and
+# `kit upgrade` on a game's checkout (the upgrade's branch is queued as a Repo change);
+# project-scoped operator actions, the owner's or an admin's, for a coordinator with `kit`
+KIT_ACTIONS = ("kit_status", "kit_upgrade")
+KIT_FEATURE = "kit"
 ORDER_KINDS = ("keep_going", "pause_all", "claude_agents")
 ORDER_ID_RE = re.compile(r"^so-[0-9a-f]{10}$")
 ORDER_RESET_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
@@ -392,6 +397,7 @@ FEATURE_GATED_ACTIONS = {"decision_answer": "decision_answer", "project_pause": 
                          **{k: "orders" for k in ORDER_ACTIONS},
                          **{k: SLOT_POOL_FEATURE for k in SLOT_POOL_ACTIONS},
                          **{k: EDITS_FEATURE for k in EDITS_ACTIONS},
+                         **{k: KIT_FEATURE for k in KIT_ACTIONS},
                          # build replay R4: re-run a journal entry on a slot
                          "build_rerun": "build_rerun"}
 # observation types that only make sense inside a project: an empty project_id
@@ -3198,7 +3204,20 @@ class ControlCenter:
             return self._create_memory_action(actor, projects, body, scopes, kind, idem, pid)
         if kind in QUEUE_ACTIONS:
             return self._create_queue_action(actor, projects, body, scopes, kind, idem, pid, tid)
-        if kind in PREP_ACTIONS:
+        if kind in KIT_ACTIONS and scopes is not None and not {"operator", "admin"} & set(
+                scopes or []):
+            raise ControlError("the kit actions need an operator session", "forbidden", 403)
+        if kind in KIT_ACTIONS and projects and pid not in projects:
+            raise ControlError("this operator may not act on that project", "forbidden", 403)
+        if kind in KIT_ACTIONS and pid and not self.coordinator_online(pid):
+            raise ControlError(f"no coordinator runs {pid} now (deploy its settings and start "
+                               "its coordinator first)", "no_coordinator", 409)
+        if kind in KIT_ACTIONS and pid and not self.coordinator_online(pid, KIT_FEATURE):
+            # an older coordinator would leave it waiting (and run it once updated)
+            raise ControlError(f"{pid}'s coordinator is older than v0.181.342 and cannot run "
+                               "the kit from here; update it, or run kit status / kit upgrade "
+                               "on its machine", "no_kit_feature", 409)
+        if kind in PREP_ACTIONS or kind in KIT_ACTIONS:
             return self._create_prep_action(actor, projects, body, scopes, kind, idem, pid)
         if kind in ORDER_ACTIONS:
             return self._create_order_action(actor, projects, body, scopes, kind, idem, pid)
@@ -3683,7 +3702,7 @@ class ControlCenter:
     def _prep_payload(kind: str, body: dict) -> dict:
         """The validated payload of a prep_* action (the coordinator checks again:
         files, task ids, after-action syntax); ControlError otherwise."""
-        if kind == "prep_run_now":
+        if kind == "prep_run_now" or kind in KIT_ACTIONS:
             return {}
         if kind in ("prep_remove", "prep_reorder"):
             eid = _s(body.get("id"), 20)
@@ -4661,6 +4680,10 @@ class ControlCenter:
             return f"move repo change {p.get('id')} to position {p.get('position')} ({tid})"
         if kind == "prep_run_now":
             return f"land repo changes in {tid} at the next safe point (retry failed)"
+        if kind == "kit_status":
+            return f"check {tid}'s kit (kit status)"
+        if kind == "kit_upgrade":
+            return f"upgrade {tid}'s kit (a branch queued as a Repo change)"
         if kind == "decision_answer":
             return (f"answer decision {p.get('decision_id')} ({p.get('decision_kind') or '?'}) as "
                     f"{p.get('authority')}" + (" · option chosen" if p.get("option") else "")
@@ -4858,10 +4881,12 @@ class ControlCenter:
         self._notify()
         return self.action_view(aid)
 
-    def coordinator_online(self, project: str) -> bool:
-        """A coordinator that declared the project has a fresh heartbeat."""
+    def coordinator_online(self, project: str, feature: str = "") -> bool:
+        """A coordinator that declared the project has a fresh heartbeat (and, with feature,
+        declared that feature)."""
         for s in self.sources([project]):
-            if s.get("kind") == "coordinator" and s.get("fresh"):
+            if s.get("kind") == "coordinator" and s.get("fresh") and (
+                    not feature or feature in ((s.get("detail") or {}).get("features") or [])):
                 return True
         return False
 

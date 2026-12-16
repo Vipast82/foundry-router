@@ -133,6 +133,16 @@ control character, a non-number id or port, another kit's lock), or when the new
 value the lock does not have. If the Repo change fails to land, remove the failed entry (it holds
 back the ones after it) and run `kit upgrade` again.
 
+**From the router (v0.181.342).** The New Roblox game page shows a Kit row on each deployed
+game's card: Check the kit runs `kit status` on the game's coordinator and shows its report;
+Upgrade the kit runs `kit upgrade` there and queues its branch as a Repo change by the person who
+clicked it (nothing is pushed; it lands at the next safe point). An operator session on the game may
+use them (while users are on: the game's owner or an admin), only while a coordinator runs the
+game; a game made without the kit says why. Upgrade the kit says why and queues nothing while the
+checkout is not at the Repo changes' safe point (a sprint working in it, the game paused,
+uncommitted changes), while HEAD has commits the remote does not have yet, or while an
+earlier kit upgrade's Repo change is still pending or failed.
+
 ## Git hosting (project settings -> Git hosting)
 
 Game repos are plain git. The coordinator and the installers never call a host's API. The router

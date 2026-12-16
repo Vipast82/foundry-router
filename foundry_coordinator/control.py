@@ -104,6 +104,11 @@ PREP_KINDS = ("prep_add", "prep_remove", "prep_reorder", "prep_run_now")
 ORDER_KINDS = ("order_add", "order_cancel", "extend_time")
 # v0.181.327: the owner's answer on Studio hand edits (studio_edits.py)
 EDITS_KINDS = ("studio_edits_answer",)
+# v0.181.342 (gap audit item 32, plan 7.2): the New game page's Kit card. kit_status {}
+# reports what `kit status` reports; kit_upgrade {} runs `kit upgrade` and queues its branch
+# as a Repo change (it lands at a safe point through the game's hooks; nothing is pushed)
+KIT_KINDS = ("kit_status", "kit_upgrade")
+KIT_FEATURE = "kit"
 
 
 class ControlChannel:
@@ -289,7 +294,7 @@ class ControlChannel:
                                            "decision_answer", "build_rerun",
                                            *PROJECT_KINDS, *ASSISTANT_KINDS,
                                            *TRACK_KINDS, *QUEUE_KINDS, *PREP_KINDS,
-                                           *ORDER_KINDS, *SP.KINDS, *EDITS_KINDS,
+                                           *ORDER_KINDS, *SP.KINDS, *EDITS_KINDS, *KIT_KINDS,
                                            *(LEAD_KINDS if lead_on else ()),
                                            *(MEMORY_KINDS if mem_on else ()),
                                            *(PLAYBOOK_KINDS if pb_on else ())]}},
@@ -302,7 +307,8 @@ class ControlChannel:
                 "features": (["decision_answer", "lifecycle"] if self._lifecycle_on() else
                              ["decision_answer"] if lead_on else [])
                 + ["project_pause", "tracks", TRACK_LANES_FEATURE, "queue", "prep_queue",
-                   "build_rerun", "orders", SP.FEATURE, SP.SIGNIN_FEATURE, "studio_edits"]
+                   "build_rerun", "orders", SP.FEATURE, SP.SIGNIN_FEATURE, "studio_edits",
+                   KIT_FEATURE]
                 + (["lead_manager"] if lead_on else [])
                 + (["project_memory"] if mem_on else [])
                 + (["playbook"] if pb_on else []),
@@ -422,6 +428,8 @@ class ControlChannel:
             return self._slot_action(a, f"{a.get('actor') or 'operator'} (control center)")
         if a["kind"] in EDITS_KINDS:
             return self._edits_action(a, f"{a.get('actor') or 'operator'} (control center)")
+        if a["kind"] in KIT_KINDS:
+            return self._kit_action(a, f"{a.get('actor') or 'operator'} (control center)")
         t = self.store.task(pid, tid)
         if not t:
             return self._report(a, "rejected", f"{pid}/{tid} is not on this coordinator's queue")
@@ -678,6 +686,80 @@ class ControlChannel:
             except Exception as e:                                # noqa: BLE001
                 out[pid] = {"items": [], "error": f"the record cannot be read ({e})"[:200]}
         return out
+
+    def _kit_action(self, a, actor):
+        """kit_status / kit_upgrade {} on the project's checkout (kit_upgrade.py). The
+        report's lines go back in the result; an upgrade's branch is queued as a Repo change
+        by this actor. A game made without the kit (no kit lock) is rejected with the reason."""
+        import types
+        from . import kit_upgrade
+        from . import prep_queue
+        P = self.c.projects.get(a.get("project_id") or "")
+        if P is None:
+            return self._report(a, "rejected", "unknown project")
+        lines: list = []
+        got: dict = {}
+        if a["kind"] == "kit_upgrade":
+            # one kit upgrade at a time: a second branch would fail once the first lands and
+            # hold back the Repo changes after it
+            try:
+                open_ = [e for e in prep_queue.entries(self.store, P.id)
+                         if e.get("kind") == "branch" and e.get("status") in ("pending", "failed")
+                         and str(e.get("source") or "").startswith("kit/upgrade-")]
+            except Exception as e:                               # noqa: BLE001
+                return self._report(a, "failed", f"kit upgrade: the Repo changes cannot be "
+                                                 f"read ({type(e).__name__})")
+            if open_:
+                e = open_[0]
+                return self._report(a, "rejected", (
+                    f"kit upgrade: Repo change {e['id']} ({e.get('source')}) is still "
+                    f"{e.get('status')}; let it land, or remove it (Automation -> Repo "
+                    "changes), then upgrade again")[:500])
+            # the branch is cut from HEAD: only while the checkout is quiet and HEAD holds
+            # nothing the remote lacks (a sprint's unlanded commits would ride along)
+            try:
+                ok, why = prep_queue.safe_point(self.c, P)
+            except Exception as e:                               # noqa: BLE001
+                ok, why = False, f"the checkout cannot be checked ({type(e).__name__})"
+            if not ok:
+                return self._report(a, "rejected", f"kit upgrade: not now: {why}; try again "
+                                                   "once that clears"[:500])
+            r = prep_queue._git(P.profile.workspace, "rev-list", "--count", "@{u}..HEAD",
+                                timeout=60, env={"LC_ALL": "C", "LANGUAGE": "C"})
+            ahead = r.stdout.strip() if r.returncode == 0 else ""
+            if r.returncode != 0 and "no upstream configured" not in (r.stderr or ""):
+                # only a branch with no upstream skips this check, never a git error
+                return self._report(a, "rejected", (
+                    "kit upgrade: not now: cannot tell whether HEAD holds commits the remote "
+                    f"lacks: {(r.stderr or '').strip()[:300] or 'git rev-list failed'}")[:500])
+            if ahead.isdigit() and int(ahead) > 0:
+                return self._report(a, "rejected", (
+                    f"kit upgrade: not now: HEAD has {ahead} commit(s) the remote does not "
+                    "have yet; upgrade once they are pushed")[:500])
+
+        def queue(branch, msg, body):
+            x = prep_queue.add(self.c, P.id, "branch", msg, source=branch, body=body,
+                               actor=actor)
+            got["id"] = x["id"]
+            return x["id"]
+        try:
+            rc = kit_upgrade.run(types.SimpleNamespace(
+                repo=P.profile.workspace, kitcmd="status" if a["kind"] == "kit_status"
+                else "upgrade", kit_dir=""), out=lines.append, queue=queue)
+        except Exception as e:                                   # noqa: BLE001
+            return self._report(a, "failed", f"kit {a['kind'][4:]}: {type(e).__name__}: "
+                                             f"{e}"[:500])
+        lines = [str(x)[:300] for x in lines][-60:]
+        self.store.event(P.id, "", a["kind"], detail={
+            "actor": actor, "rc": rc, "queued": got.get("id") or "", "lines": lines[-12:]})
+        # the status's first line sums it up; an upgrade's last KIT line says what happened
+        last = next((x for x in reversed(lines) if x.startswith("KIT ")), "") if \
+            a["kind"] == "kit_upgrade" or rc != 0 else ""
+        last = last or (lines[0] if lines else "")
+        res = {"lines": lines, "queued": got.get("id") or ""}
+        if rc != 0:
+            return self._report(a, "rejected", last[:500] or "kit: not done", res)
+        return self._report(a, "applied", (last or "kit: done")[:500], res)
 
     def _edits_action(self, a, actor):
         """studio_edits_answer {id, choice accept|merge|discard, confirm: [paths]}

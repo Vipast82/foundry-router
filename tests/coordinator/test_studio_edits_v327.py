@@ -355,7 +355,7 @@ def test_the_coordinator_declares_the_action_and_wires_the_hold():
     assert "studio_edits_answer" in control.EDITS_KINDS
     src = open(control.__file__, encoding="utf-8").read()
     assert '"studio_edits": self._studio_edits_status()' in src
-    assert 'SP.SIGNIN_FEATURE, "studio_edits"]' in src
+    assert 'SP.SIGNIN_FEATURE, "studio_edits",' in src           # a declared feature
     import inspect
     from foundry_coordinator import engine as E
     src = inspect.getsource(E.Coordinator)
