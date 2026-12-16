@@ -20,7 +20,9 @@ Give every client its own Foundry key so requests, budgets and the logs know
 - **Edit** scopes, personas, projects, note or enabled; **New key** rotates (the old key
   stops working at once); **Delete**. The name is the client's identifier in
   logs, budget rules (`match: {client: …}`) and the Work view, so it isn't
-  renamed.
+  renamed. A deleted key's name is never given out again on this page or on
+  My account (v0.181.339): its usage and records stay with that name. Rotate a
+  key (**New key**) to keep its name.
 - **Access** settings:
   - requests without a key: allowed or refused (`mode`);
   - keys that match no client: refuse or let through (`unknown_keys`);

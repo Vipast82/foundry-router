@@ -1118,6 +1118,9 @@ async def cancel_assign(request: Request, name: str):
         return _err(e)
 
 
+CHECKS_PER_MINUTE = 3
+
+
 @router.post("/control/api/slots/{name}/check")
 async def check_slot(request: Request, name: str):
     """Check again from the Inbox (v0.181.324): whoever may act on the slot's project (its
@@ -1137,6 +1140,11 @@ async def check_slot(request: Request, name: str):
         if "admin" not in (s.get("scopes") or []) and not pending(sync(svc, m)):
             raise ControlError("this slot needs no sign-in now (an admin runs its other checks "
                                "on Access → Machines)", "no_signin", 409)
+        from .rate_limit import allow
+        if not allow("slot_check", f"{s.get('actor') or 'control'}|{name}", CHECKS_PER_MINUTE):
+            # v0.181.339: each Check again runs the reseed and the slot doctor
+            raise ControlError("Check again ran for this slot several times in the last minute: "
+                               "wait a moment", "rate_limited", 429)
         try:
             out = reseed_again(svc, name, str(s.get("actor") or "control"), accept=False)
         except SlotPoolError as e:

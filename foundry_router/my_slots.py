@@ -29,6 +29,14 @@ from . import users as U
 from .account import AccountError, _body, _guard, _me, _svc
 
 router = APIRouter()
+MOVES_PER_MINUTE = 6         # v0.181.339: slot moves and share saves, per user
+SHARES_PER_MINUTE = 20
+
+
+def _slow_down(what: str) -> JSONResponse:
+    return JSONResponse({"error": {"message": f"too many {what} in a minute: wait a moment, "
+                                   "then try again", "code": "rate_limited"}},
+                        status_code=429, headers={"Cache-Control": "no-store", "Retry-After": "60"})
 
 
 def _own_projects(svc, user: str) -> list:
@@ -111,6 +119,9 @@ async def move_my_slot(request: Request, name: str):
     b = await _body(request)
     to = str(b.get("project") or "").strip()
     user = s["user"]
+    from .rate_limit import allow
+    if not allow("slot_move", user, MOVES_PER_MINUTE):
+        return _slow_down("slot moves")
 
     def move():
         try:
@@ -165,6 +176,9 @@ async def set_my_share(request: Request):
     svc = _svc(request)
     b = await _body(request)
     user = s["user"]
+    from .rate_limit import allow
+    if not allow("agent_share", user, SHARES_PER_MINUTE):
+        return _slow_down("share saves")
     project = str(b.get("project") or "").strip()
     group = str(b.get("group") or "").strip()
     count = b.get("count")

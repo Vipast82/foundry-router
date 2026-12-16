@@ -808,10 +808,12 @@ def log_subscription_usage(db: Database, model: str, backend: str,
     dollars are the wrong unit for subscription models; tokens against the
     5-hour/weekly window are what actually deplete."""
     try:
+        from .request_context import project_owner
+        project, owner = project_owner()
         db.execute(
             "INSERT INTO claude_usage_log (ts, model, backend, prompt_tokens, "
-            "completion_tokens) VALUES (?,?,?,?,?)",
-            (utcnow(), model, backend, prompt_tokens, completion_tokens))
+            "completion_tokens, project_id, owner) VALUES (?,?,?,?,?,?,?)",
+            (utcnow(), model, backend, prompt_tokens, completion_tokens, project, owner))
     except Exception:
         log.exception("failed to write claude_usage_log row")
 

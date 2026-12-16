@@ -28,7 +28,7 @@
 # router's report token.
 set -euo pipefail
 
-VERSION="0.181.338"                          # this script's Foundry release
+VERSION="0.181.339"                          # this script's Foundry release
 STATE=/etc/foundry-git                       # git.env (settings), router.env (0600)
 WORK=/var/lib/forgejo                        # Forgejo's WORK_PATH
 CONF=/etc/forgejo/app.ini
@@ -99,6 +99,15 @@ md_ok() {
             *.lan|*.local|*.localhost|*.internal|*.home.arpa|*.nip.io|*.sslip.io|*.xip.io|\
             *.localtest.me|*.lvh.me|*.traefik.me|*.localdomain|*.home|*.corp|*.test) return 1 ;;
         esac
+        # v0.181.339: never a public suffix itself (co.uk, github.io): anyone has names below it
+        case "${d#\*.}" in
+            github.io|gitlab.io|codeberg.page|pages.dev|workers.dev|netlify.app|vercel.app|\
+            herokuapp.com|fly.dev|onrender.com|web.app|firebaseapp.com|appspot.com|blogspot.com|\
+            azurewebsites.net|cloudfront.net|amazonaws.com|s3.amazonaws.com|duckdns.org|ngrok.io|\
+            ngrok-free.app|trycloudflare.com|repl.co|glitch.me|surge.sh|now.sh|dyndns.org|\
+            no-ip.org|ddns.net) return 1 ;;
+        esac
+        [[ "${d#\*.}" =~ ^(co|com|net|org|gov|edu|ac|or|ne|go|gob|mil|nic|ltd|plc|sch|nhs|police|biz|info|nom|gen|firm)\.[a-z]{2}$ ]] && return 1
     done
     return 0
 }

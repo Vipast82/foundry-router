@@ -499,7 +499,17 @@ def view(svc) -> dict:
         "backends": _backend_names(svc),
         "projects": projects,
         "warnings": warnings(svc, projects),
+        "rev": assignments_rev(cfg.assignments),
     }
+
+
+def assignments_rev(assignments) -> str:
+    """v0.181.339: a short hash of the assignment rows, so a page that saves the whole list
+    learns when a user's share (My account) or another admin changed it meanwhile."""
+    import hashlib
+    import json
+    rows = [a.model_dump() if hasattr(a, "model_dump") else dict(a) for a in assignments or []]
+    return hashlib.sha256(json.dumps(rows, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
 def zero_projects(svc, cfg_new) -> list[str]:
@@ -614,9 +624,10 @@ ALLOWED = ("enforce", "lease_seconds", "groups", "assignments")
 
 @router.post("/admin/api/config/agent_leases")
 async def set_agent_leases(request: Request):
-    """{enforce?, lease_seconds?, groups?, assignments?, confirm_zero?}: groups and assignments
-    replace their lists. Turning enforce on while a project has no assignment needs
-    confirm_zero: true (that project then gets 0 agents)."""
+    """{enforce?, lease_seconds?, groups?, assignments?, confirm_zero?, rev?}: groups and
+    assignments replace their lists. Turning enforce on while a project has no assignment needs
+    confirm_zero: true (that project then gets 0 agents). v0.181.339: with rev (from the view),
+    a save of assignments answers 409 when the rows changed meanwhile (a user's share)."""
     from .config import AgentLeasesConfig
     svc = request.app.state.services
     try:
@@ -653,8 +664,18 @@ async def set_agent_leases(request: Request):
                                       + " gives these projects 0 agents: " + ", ".join(newly),
                              "code": "confirm_zero", "zero": newly}, status_code=409)
     dumped = new.model_dump(exclude_defaults=True)
+    rev = body.get("rev")
+    if rev is not None and not isinstance(rev, str):
+        return JSONResponse({"error": "rev is text", "code": "invalid"}, status_code=400)
 
     def mutate(raw):
+        if rev and "assignments" in body:
+            # under the config store's write: the rows as they are now
+            now_rows = AgentLeasesConfig.model_validate(raw.get("agent_leases") or {}).assignments
+            if assignments_rev(now_rows) != rev:
+                raise LeaseError("the agent assignments changed meanwhile (a user's share or "
+                                 "another admin): reload the page and save again",
+                                 "changed", 409)
         if dumped:
             raw["agent_leases"] = dumped
         else:
@@ -677,6 +698,10 @@ async def set_agent_leases(request: Request):
         except LeaseError as e:
             return _err(e)
     else:
-        svc.config_store.save(mutate)
+        try:
+            svc.config_store.save(mutate)
+        except LeaseError as e:
+            return _err(e)
     return {"ok": True, "agent_leases": svc.config_store.config.agent_leases.model_dump(),
-            "warnings": warnings(svc)}
+            "warnings": warnings(svc), "rev": assignments_rev(
+                svc.config_store.config.agent_leases.assignments)}

@@ -883,6 +883,35 @@ class MachinesConfig(BaseModel):
     code_minutes: int = Field(default=30, ge=5, le=1440)
 
 
+# never a mirror host: LAN and wildcard-DNS names (install/git-server.sh md_ok has the same list)
+MIRROR_BLOCKED = ("lan", "local", "localhost", "internal", "home.arpa", "nip.io", "sslip.io",
+                  "localtest.me", "lvh.me", "traefik.me", "xip.io", "localdomain", "home", "corp",
+                  "test")
+# v0.181.339 (gap audit item 31): names below which anyone can register or host a name (the
+# public suffix list's common multi-label entries); a mirror host must be a name below them
+SHARED_SUFFIXES = (
+    "github.io", "gitlab.io", "codeberg.page", "pages.dev", "workers.dev", "netlify.app",
+    "vercel.app", "herokuapp.com", "fly.dev", "onrender.com", "web.app", "firebaseapp.com",
+    "appspot.com", "blogspot.com", "azurewebsites.net", "cloudfront.net", "amazonaws.com",
+    "s3.amazonaws.com", "duckdns.org", "ngrok.io", "ngrok-free.app", "trycloudflare.com",
+    "repl.co", "glitch.me", "surge.sh", "now.sh", "dyndns.org", "no-ip.org", "ddns.net")
+_SECOND_LEVEL = ("co", "com", "net", "org", "gov", "edu", "ac", "or", "ne", "go", "gob", "mil",
+                 "nic", "ltd", "plc", "sch", "nhs", "police", "biz", "info", "nom", "gen", "firm")
+
+
+def public_suffix_only(h: str) -> bool:
+    """`h` is itself a public suffix: a shared hosting suffix (github.io), or a country's
+    second level (co.uk, com.au, org.nz: a known second-level label over a two-letter country
+    code)."""
+    h = str(h or "").strip().lower().rstrip(".")
+    if h.startswith("*."):
+        h = h[2:]
+    if h in SHARED_SUFFIXES:
+        return True
+    parts = h.split(".")
+    return len(parts) == 2 and len(parts[1]) == 2 and parts[0] in _SECOND_LEVEL
+
+
 class GitServersConfig(BaseModel):
     """Access → Git servers (git_servers.py, v0.181.332; plan 12.3): when a LAN git server's
     alert is raised."""
@@ -895,6 +924,11 @@ class GitServersConfig(BaseModel):
     # the hosts a mirror's other end may be on (a name or a parent domain); never the LAN
     mirror_hosts: list[str] = Field(default_factory=lambda: ["github.com", "codeberg.org",
                                                              "gitlab.com"], max_length=20)
+    # v0.181.339 (gap audit item 31): how often the git server syncs a mirror. A push mirror
+    # also pushes on every change (this is its backstop); a pull mirror copies on this clock.
+    # A change reaches the pull mirrors Foundry watches at once; push mirrors made from then on.
+    push_mirror_hours: int = Field(default=8, ge=1, le=168)
+    pull_mirror_minutes: int = Field(default=10, ge=10, le=10080)
 
     @field_validator("mirror_hosts")
     @classmethod
@@ -903,12 +937,20 @@ class GitServersConfig(BaseModel):
         out = []
         for h in v:
             h = str(h).strip().lower()
-            blocked = ("lan", "local", "localhost", "internal", "home.arpa", "nip.io", "sslip.io",
-                       "localtest.me", "lvh.me", "traefik.me", "xip.io")
             if not _re.fullmatch(r"(?=.{1,253}\Z)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+"
                                  r"([a-z]{2,63}|xn--[a-z0-9-]{1,59})", h) or \
-                    any(h == b or h.endswith("." + b) for b in blocked):
+                    any(h == b or h.endswith("." + b) for b in MIRROR_BLOCKED[:11]):
                 raise ValueError(f"{h!r} is not a public host name")
+            if public_suffix_only(h) or \
+                    any(h == b or h.endswith("." + b) for b in MIRROR_BLOCKED[11:]):
+                # v0.181.339: "co.uk" or "github.io" would let every name below it in, and the
+                # installer already refused .home/.corp/.test/.localdomain. Left out (never a
+                # refusal here, so a config saved before still loads); the settings save refuses
+                # it (git_servers.set_settings).
+                import logging as _logging
+                _logging.getLogger("foundry.config").warning(
+                    "git_servers.mirror_hosts: %s left out (a public suffix or a LAN name)", h)
+                continue
             if h not in out:
                 out.append(h)
         return out

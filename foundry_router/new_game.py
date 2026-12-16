@@ -533,6 +533,14 @@ async def newgame_make(request: Request):
                         "someone else", "admin_only", 403)
     st = svc.automation
     actor = str(s.get("actor") or s.get("client_id") or "")[:80]
+    if g["git_server"] and kind == "admin" and owner:
+        # v0.181.339 (D47): the owner an admin typed is checked before the LAN repo, so a
+        # typo never makes a Forgejo user (it is checked again under the locks below)
+        from .owners import OwnerError, _check_user
+        try:
+            _check_user(svc, owner)
+        except OwnerError as e:
+            raise GameError(str(e), "bad_owner") from None
     fj = _lan_owner(svc, kind, me, owner, b, g) if g["git_server"] else ""
 
     def _make(doc, lan):
@@ -696,12 +704,17 @@ def _make_lan_repo(svc, kind: str, me: str, owner: str, fj: str, g: dict, actor:
         if n >= MAX_OPEN:
             raise GameError(f"you have {n} games nobody has deployed yet: remove one on this "
                             "page, or ask an admin to deploy one", "too_many", 429)
-    return GR.make_repo(svc, g["git_server"], fj, g["git_repo"], g["id"], actor)
+    # D47 (v0.181.339): a missing Forgejo user is made only under the name of the Foundry user
+    # the game is for (its owner, or who makes it); any other owner an admin types must exist,
+    # so a typo never makes a stray user
+    return GR.make_repo(svc, g["git_server"], fj, g["git_repo"], g["id"], actor,
+                        make_user_ok=fj in {x for x in (owner, me) if x})
 
 
 def _undo_lan(svc, lan: dict, project: str) -> None:
     from . import git_repos as GR
-    left = GR.undo_repo(svc, lan["server"], lan["owner"], lan["repo"], project, True)
+    # v0.181.339: the Forgejo user too, when this make created it (D47)
+    left = GR.undo_made_repo(svc, lan["server"], lan["owner"], lan["repo"], project)
     if left:
         svc.db.log_event("warning", "new_game", f"new game {project} refused after its repo was "
                          "made; still to remove by hand: " + "; ".join(left))
@@ -747,6 +760,29 @@ async def newgame_mirror(request: Request, project: str):
         GR.add_mirror, svc, row["server"], project, "push", row["owner"], row["repo"],
         str(b.get("remote_url") or ""), str(b.get("token_secret") or "").strip(), actor, True)
     return JSONResponse({"ok": True, "mirror": m}, headers={"Cache-Control": "no-store"})
+
+
+@router.post(P + "/{project}/mirror/{mid}/draft")
+@_guard
+async def newgame_mirror_draft(request: Request, project: str, mid: int):
+    """v0.181.339: the game's owner (or an admin) puts a mirror's Git hosting keys into the
+    game's draft ("Put into draft"); a deployed game's settings change only when it deploys."""
+    from . import git_repos as GR
+    from .git_servers import GitServerError
+    from .owners import owner_of
+    s = _op(request, mutate=True)
+    svc = _svc(request)
+    kind = _may_make(request, s)
+    if not ID_RE.match(project):
+        raise GameError("no such game", "not_found", 404)
+    if kind != "admin" and owner_of(svc, project) != creator(request, s):
+        raise GameError("only the game's owner or an admin changes its draft", "forbidden", 403)
+    actor = str(s.get("actor") or s.get("client_id") or "")[:80]
+    try:
+        r = await run_in_threadpool(GR.put_in_draft, svc, mid, project, actor)
+    except GitServerError as e:
+        raise GameError(str(e), e.code, e.status) from None
+    return JSONResponse(r, headers={"Cache-Control": "no-store"})
 
 
 @router.delete(P + "/{project}/mirror/{mid}")

@@ -713,6 +713,15 @@ class Database:
             ("bench_results", "case_hash", "TEXT DEFAULT ''"),
             # media hand-back: a long-running tool job's text result
             ("media_jobs", "result_text", "TEXT"),
+            # v0.181.339 (gap audit item 30): whose project and user a row belongs to, so the
+            # users' own views can be read without the admin's rows ("" = the router's own)
+            ("event_log", "project_id", "TEXT DEFAULT ''"),
+            ("event_log", "owner", "TEXT DEFAULT ''"),
+            ("claude_usage_log", "project_id", "TEXT DEFAULT ''"),
+            ("claude_usage_log", "owner", "TEXT DEFAULT ''"),
+            ("mcp_call_log", "project_id", "TEXT DEFAULT ''"),
+            ("mcp_call_log", "owner", "TEXT DEFAULT ''"),
+            ("media_jobs", "owner", "TEXT DEFAULT ''"),
         ]
         with self._lock:
             for table, column, ddl in added:
@@ -1110,9 +1119,12 @@ class Database:
 
     def log_event(self, level: str, source: str, message: str, detail: str = "") -> None:
         try:
+            from .request_context import project_owner
+            project, owner = project_owner()
             self.execute(
-                "INSERT INTO event_log(ts, level, source, message, detail) VALUES(?,?,?,?,?)",
-                (utcnow(), level, source, message[:500], (detail or "")[:4000]),
+                "INSERT INTO event_log(ts, level, source, message, detail, project_id, owner) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (utcnow(), level, source, message[:500], (detail or "")[:4000], project, owner),
             )
         except Exception:  # logging must never take down a request
             log.exception("failed to write event_log row")

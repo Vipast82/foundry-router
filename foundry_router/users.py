@@ -495,6 +495,16 @@ class Users:
         cur = self.db.query_one("SELECT * FROM users WHERE name=?", (name,))
         if cur and not was:
             raise UserError(f"a user named {name!r} was just made: reload the page", "exists", 409)
+        if not cur:
+            # v0.181.339 (gap audit item 30): a user's machines are named <user>-<name> and
+            # their keys <user>.<name>: a name inside another user's, or holding one, would
+            # share them ("son" and "son-pc")
+            for r in self.db.query("SELECT name FROM users"):
+                o = str(r["name"])
+                if any(name.startswith(o + s) or o.startswith(name + s) for s in ("-", ".")):
+                    raise UserError(f"{name!r} overlaps the user {o!r} (their machines and keys "
+                                    f"are named {o}-… and {o}.…): pick another name",
+                                    "name_overlap", 409)
         if users_on and cur and cur["role"] == "admin" and cur["enabled"] and cur.get("pw_hash") \
                 and (role != "admin" or not enabled or not pw_hash) \
                 and not self.admins_with_password(but=name):

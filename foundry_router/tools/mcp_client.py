@@ -633,18 +633,20 @@ class MCPManager:
         except Exception:
             args_chars = 0
         rc = len(result.text) if result is not None else 0
+        project, owner = request_context.project_owner()
         try:
             self.db.execute(
                 "INSERT INTO mcp_call_log (ts, source, caller, client, server, tool, ok, "
                 "duration_ms, connect_ms, pace_ms, attempts, rate_limited, timed_out, "
                 "session, error, args_chars, result_chars, result_tokens, content_types, "
-                "request_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "request_id, project_id, owner) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (utcnow(), attr.get("source") or "other", (attr.get("caller") or "")[:120],
                  (attr.get("client") or "")[:120], server, tool, 1 if ok else 0,
                  duration_ms, connect_ms, pace_ms, attempts, 1 if rate_limited else 0,
                  1 if timed_out else 0, session, (error or "")[:500], args_chars, rc,
                  (rc + 3) // 4, ",".join(result.content_types) if result is not None else "",
-                 request_context.request_id() or ""))
+                 request_context.request_id() or "", project, owner))
         except Exception:
             log.debug("mcp_call_log write failed", exc_info=True)
 

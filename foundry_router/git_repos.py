@@ -38,8 +38,8 @@ MIRROR_KINDS = ("push", "pull")
 MAX_MIRRORS = 5                                   # per project
 # a mirror's other end: an https URL with no user, password or port in it
 REMOTE_RE = re.compile(r"^https://([A-Za-z0-9.-]{1,253})/[A-Za-z0-9._~/+-]{1,300}$")
-PUSH_INTERVAL = "8h0m0s"
-PULL_INTERVAL = "10m0s"
+PUSH_INTERVAL = "8h0m0s"          # the defaults of [git_servers] push_mirror_hours and
+PULL_INTERVAL = "10m0s"           # pull_mirror_minutes (v0.181.339)
 # reasons the check cannot see a mirror at all: not the mirror's fault, and alerted elsewhere
 UNSEEN = ("secrets_locked", "no_token", "unreachable", "no_server")
 
@@ -59,6 +59,16 @@ _LOCKS_GUARD = threading.Lock()
 _PROJECT_LOCKS: dict = {}
 
 
+_OWNER_LOCKS: dict = {}
+
+
+def _owner_lock(server: str, owner: str) -> threading.Lock:
+    """v0.181.339: one repo make per Forgejo owner at a time (D47 makes and may take away the
+    user)."""
+    with _LOCKS_GUARD:
+        return _OWNER_LOCKS.setdefault((server, owner.lower()), threading.Lock())
+
+
 def _project_lock(project: str) -> threading.Lock:
     """One mirror change per project at a time (a pull mirror's copy can take many minutes,
     and other projects never wait for it)."""
@@ -74,6 +84,17 @@ def ensure(db) -> None:
     for stmt in SCHEMA.split(";"):
         if stmt.strip():
             db.execute(stmt)
+    cols = {str(r.get("name")) for r in db.query("PRAGMA table_info(git_repos)")}
+    for col, decl in (("deploy_key_id", "INTEGER"),           # v0.181.339: Rotate and Forget
+                      ("made_user", "INTEGER NOT NULL DEFAULT 0"),    # D47
+                      # v0.181.339: ids of older keys a Rotate could not remove (Forget tries)
+                      ("old_key_ids", "TEXT NOT NULL DEFAULT ''")):
+        if col not in cols:
+            try:
+                db.execute(f"ALTER TABLE git_repos ADD COLUMN {col} {decl}")
+            except Exception as e:                               # noqa: BLE001
+                if "duplicate column" not in str(e).lower():     # another thread added it
+                    raise
     try:
         db._git_repos_ready = True
     except AttributeError:
@@ -121,8 +142,12 @@ def api(svc, row: dict, method: str, path: str, body: Optional[dict] = None,
         raise GitServerError(f"{row['name']}'s certificate is not the pinned one: enrol it "
                              "again if it was reinstalled", "unreachable", 502) from None
     except (OSError, socket.timeout, http.client.HTTPException) as e:
-        raise GitServerError(f"cannot reach {row['name']} ({type(e).__name__})", "unreachable",
-                             502) from None
+        err = GitServerError(f"cannot reach {row['name']} ({type(e).__name__})", "unreachable",
+                             502)
+        # v0.181.339: a read that timed out (the server answered the connection) is told
+        # apart, so one slow repo does not skip the server's other mirrors
+        err.timed_out = isinstance(e, (socket.timeout, TimeoutError))
+        raise err from None
 
 
 def _why(st: int, data, hide: str = "") -> str:
@@ -171,11 +196,14 @@ def check_names(owner: str, repo: str) -> None:
 
 # ----------------------------------------------------------------------------- D36: make a repo
 
-def make_repo(svc, server: str, owner: str, repo: str, project: str, actor: str) -> dict:
+def make_repo(svc, server: str, owner: str, repo: str, project: str, actor: str,
+              make_user_ok: bool = False) -> dict:
     """Make owner/repo (private, empty) on the server with a write deploy key, the key's
     private half stored as GIT_DEPLOY_KEY in the game's secret group. Returns the Git hosting
     settings for the game. Undoes everything it made when a step fails. The caller holds the
-    id (new_game reserves it), so two makes of one id never run at once."""
+    id (new_game reserves it), so two makes of one id never run at once. `make_user_ok`
+    (v0.181.339, D47): the owner is the Foundry user making their own repo, so a missing
+    Forgejo user of that name is made (an admin's chosen owner must exist)."""
     from .secret_store import check_group
     ensure(svc.db)
     check_names(owner, repo)
@@ -202,20 +230,59 @@ def make_repo(svc, server: str, owner: str, repo: str, project: str, actor: str)
                              "id was made before): pick another id, or an admin removes them "
                              "on Access → Secrets", "key_exists", 409)
     token = _admin_token(svc, server)
+    # v0.181.339: one make per Forgejo owner at a time, undo included (D47 makes and may take
+    # away the user)
+    olock = _owner_lock(server, owner)
+    if not olock.acquire(timeout=120):
+        raise GitServerError(f"another repo of {owner} is being made on {server}: try again "
+                             "in a moment", "busy", 409)
+    try:
+        return _make_repo_locked(svc, row, server, owner, repo, project, actor, token,
+                                 make_user_ok)
+    finally:
+        olock.release()
+
+
+def _make_repo_locked(svc, row, server, owner, repo, project, actor, token, make_user_ok):
+    st = svc.secret_store
     s, u = api(svc, row, "GET", f"/api/v1/users/{_q(owner)}", token=token)
-    if s == 404:
+    made_user = False
+    if s == 404 and make_user_ok:
+        # v0.181.339 (D47): the first LAN repo of a user makes their Forgejo user, with sign-in
+        # prohibited (the repo is reached with its deploy key; an admin can allow sign-in)
+        make_user(svc, row, owner, token)
+        made_user = True
+    elif s == 404:
         raise GitServerError(f"there is no user {owner} on {server}: make it in Forgejo first "
                              "(Site administration → User accounts)", "no_user", 400)
-    if s != 200 or not isinstance(u, dict):
+    elif s != 200 or not isinstance(u, dict):
         raise GitServerError(f"{server} could not look up {owner} ({_why(s, u)})", "server", 502)
-    s, r = api(svc, row, "POST", f"/api/v1/admin/users/{_q(owner)}/repos", token=token, body={
-        "name": repo, "private": True, "auto_init": False, "default_branch": "main",
-        "description": f"Foundry game {project}"[:250]})
-    if s == 409:
-        raise GitServerError(f"{owner} already has a repo named {repo} on {server}: pick another "
-                             "name (Foundry never takes over a repo it did not make)", "exists",
-                             409)
+
+    def take_back_new_user():
+        # the user is new, so any repo under it is this make's (a call may have landed before
+        # it failed): the repo first (Forgejo never deletes a user who owns one), then the user
+        try:
+            api(svc, row, "DELETE", f"/api/v1/repos/{_q(owner)}/{_q(repo)}", token=token)
+        except Exception:                                        # noqa: BLE001
+            pass
+        drop_user(svc, row, owner, token)
+
+    try:
+        s, r = api(svc, row, "POST", f"/api/v1/admin/users/{_q(owner)}/repos", token=token,
+                   body={"name": repo, "private": True, "auto_init": False,
+                         "default_branch": "main",
+                         "description": f"Foundry game {project}"[:250]})
+    except BaseException:
+        if made_user:
+            take_back_new_user()
+        raise
     if s not in (200, 201):
+        if made_user:
+            take_back_new_user()
+        if s == 409:
+            raise GitServerError(f"{owner} already has a repo named {repo} on {server}: pick "
+                                 "another name (Foundry never takes over a repo it did not "
+                                 "make)", "exists", 409)
         raise GitServerError(f"{server} did not make the repo ({_why(s, r)})", "server", 502)
     stored = False
     try:
@@ -231,14 +298,186 @@ def make_repo(svc, server: str, owner: str, repo: str, project: str, actor: str)
         st.set_value(project, DEPLOY_KEY_SECRET, priv, actor or "new-game")
         priv = ""
         svc.db.execute("INSERT INTO git_repos (project, server, owner, repo, created_ts, "
-                       "created_by) VALUES (?,?,?,?,?,?)",
-                       (project, server, owner, repo, time.time(), actor[:80]))
+                       "created_by, deploy_key_id, made_user) VALUES (?,?,?,?,?,?,?,?)",
+                       (project, server, owner, repo, time.time(), actor[:80],
+                        _key_id(k), int(made_user)))
     except BaseException:
         undo_repo(svc, server, owner, repo, project, stored, token=token)
+        if made_user:
+            drop_user(svc, row, owner, token)
         raise
     GS.store_svc(svc).event(server, "repo_made", "", f"{owner}/{repo} for {project}")
     return {"server": server, "owner": owner, "repo": repo, "secret": DEPLOY_KEY_SECRET,
             **lan_urls(row, owner, repo)}
+
+
+def _key_ids(rec: dict) -> list:
+    """The older deploy key ids kept on a repo row (digits only; anything else is dropped)."""
+    return [x for x in str(rec.get("old_key_ids") or "").split(",") if x.isascii() and
+            x.isdigit()][-50:]
+
+
+def undo_made_repo(svc, server: str, owner: str, repo: str, project: str) -> list:
+    """v0.181.339: a new game refused after make_repo finished: undo_repo, and the Forgejo
+    user too when the make created it (D47), under the owner's lock. A record that cannot be
+    read keeps the user (and never stops the rest of the undo or its alert)."""
+    try:
+        rec = repo_of(svc, project) or {}
+    except Exception:                                            # noqa: BLE001
+        rec = {}
+    olock = _owner_lock(server, owner)
+    with olock:
+        left = undo_repo(svc, server, owner, repo, project, True)
+        if rec.get("made_user") and (rec.get("server"), rec.get("owner")) == (server, owner):
+            try:
+                row = server_row(svc, server)
+                why = drop_user(svc, row, owner, _admin_token(svc, server))
+            except GitServerError as e:
+                why = str(e)
+            if why:
+                left.append(f"the Forgejo user {owner} on {server} ({why}): delete it in "
+                            "Forgejo once it holds no repo")
+    return left
+
+
+def _key_id(k) -> Optional[int]:
+    v = k.get("id") if isinstance(k, dict) else None
+    return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else None
+
+
+def make_user(svc, row: dict, owner: str, token: str) -> None:
+    """v0.181.339 (D47): a Forgejo user for a Foundry user's repos, sign-in prohibited. Its
+    password is random and never kept (nobody signs in as it)."""
+    import secrets as _secrets
+    pw = _secrets.token_urlsafe(24) + "aA1!"
+
+    def landed_anyway() -> None:
+        # the create may have landed before the call failed: a user found now is this make's
+        # (there was none a moment ago, under the owner's lock), and holds no repo
+        try:
+            s2, _u = api(svc, row, "GET", f"/api/v1/users/{_q(owner)}", token=token)
+            if s2 == 200:
+                drop_user(svc, row, owner, token)
+        except Exception:                                        # noqa: BLE001
+            pass
+    try:
+        s, r = api(svc, row, "POST", "/api/v1/admin/users", token=token, body={
+            "username": owner, "login_name": owner, "email": f"{owner}@users.foundry.invalid",
+            "password": pw, "must_change_password": False, "send_notify": False,
+            "visibility": "private"})
+    except BaseException:
+        landed_anyway()
+        raise
+    finally:
+        pw = ""
+    if s >= 500:
+        landed_anyway()
+    if s not in (200, 201):
+        raise GitServerError(f"{row['name']} has no user {owner}, and could not make it "
+                             f"({_why(s, r)}): make it in Forgejo (Site administration → User "
+                             "accounts)", "no_user", 502 if s >= 500 else 400)
+    try:
+        s, r = api(svc, row, "PATCH", f"/api/v1/admin/users/{_q(owner)}", token=token, body={
+            "login_name": owner, "source_id": 0, "prohibit_login": True})
+    except BaseException:
+        drop_user(svc, row, owner, token)
+        raise
+    if s not in (200, 201):
+        drop_user(svc, row, owner, token)
+        raise GitServerError(f"{row['name']} made the user {owner} but did not prohibit its "
+                             f"sign-in ({_why(s, r)}); it was taken away again", "server", 502)
+    GS.store_svc(svc).event(row["name"], "user_made", "", f"{owner} (sign-in prohibited)")
+
+
+def drop_user(svc, row: dict, owner: str, token: str) -> str:
+    """Take away a user make_user made in this same make (never one that was there). Never
+    purged: Forgejo refuses to delete a user who still owns a repo, so a repo someone else
+    made under it meanwhile can never go with it. Returns "" or why it is still there (also
+    logged)."""
+    why = ""
+    try:
+        s, r = api(svc, row, "DELETE", f"/api/v1/admin/users/{_q(owner)}", token=token)
+        if s not in (200, 204, 404):
+            why = f"HTTP {s}"
+    except Exception as e:                                       # noqa: BLE001
+        why = str(e)[:200] or type(e).__name__
+    if why:
+        try:
+            svc.db.log_event("warning", "git_repos",
+                             f"the Forgejo user {owner} made for a repo on {row.get('name')} "
+                             f"could not be taken away ({why}): delete it in Forgejo (Site "
+                             "administration → User accounts) once it holds no repo")
+        except Exception:                                        # noqa: BLE001
+            pass
+    return why
+
+
+def remove_deploy_key(svc, rec: dict, token: Optional[str] = None) -> str:
+    """'' when the repo's Foundry deploy key is gone from the server (or was never known),
+    else why not, in plain words."""
+    kid = rec.get("deploy_key_id")
+    if not kid:
+        return (f"the deploy key's id was not kept (made before v0.181.339): remove "
+                f"foundry-{rec['project']} under {rec['owner']}/{rec['repo']} → Settings → "
+                "Deploy keys in Forgejo")
+    try:
+        row = server_row(svc, rec["server"])
+        s, r = api(svc, row, "DELETE", f"/api/v1/repos/{_q(rec['owner'])}/{_q(rec['repo'])}"
+                   f"/keys/{int(kid)}", token=token)
+    except GitServerError as e:
+        return f"{e}"
+    return "" if s in (200, 204, 404) else f"the server refused ({_why(s, r)})"
+
+
+def rotate_deploy_key(svc, project: str, actor: str) -> dict:
+    """A new deploy key for the repo Foundry made for `project`: added to the repo, its
+    private half stored over GIT_DEPLOY_KEY, then the old key removed from the repo. A failure
+    before the store write leaves the old key working (the new one is taken away again)."""
+    ensure(svc.db)
+    rec = repo_of(svc, project)
+    if not rec:
+        raise GitServerError(f"no repo was made for {project}", "not_found", 404)
+    if svc.secret_store.state() != "unlocked":
+        raise GitServerError("the router's secret store is locked: unlock it on Access → "
+                             "Secrets", "secrets_locked", 503)
+    lock = _project_lock(project)
+    if not lock.acquire(timeout=5):
+        raise GitServerError(f"{project}'s repo is being changed: try again in a moment",
+                             "busy", 409)
+    try:
+        rec = repo_of(svc, project)          # again, under the lock (a Forget or Rotate ran)
+        if not rec:
+            raise GitServerError(f"no repo was made for {project}", "not_found", 404)
+        row = server_row(svc, rec["server"])
+        token = _admin_token(svc, rec["server"])
+        base = f"/api/v1/repos/{_q(rec['owner'])}/{_q(rec['repo'])}"
+        priv, pub = new_deploy_key(f"foundry-{project}")
+        s, k = api(svc, row, "POST", base + "/keys", token=token, body={
+            "title": f"foundry-{project}-{int(time.time())}", "key": pub, "read_only": False})
+        if s not in (200, 201) or _key_id(k) is None:
+            raise GitServerError(f"{rec['server']} did not take the new deploy key "
+                                 f"({_why(s, k)}); the old key still works", "server", 502)
+        new_id = _key_id(k)
+        try:
+            svc.secret_store.set_value(project, DEPLOY_KEY_SECRET, priv, actor or "rotate")
+        except BaseException:
+            api(svc, row, "DELETE", f"{base}/keys/{new_id}", token=token)
+            raise
+        finally:
+            priv = ""
+        left = remove_deploy_key(svc, rec, token=token)
+        old = _key_ids(rec)
+        if left and rec.get("deploy_key_id"):
+            old.append(str(int(rec["deploy_key_id"])))       # Forget tries it again
+        svc.db.execute("UPDATE git_repos SET deploy_key_id=?, old_key_ids=? WHERE project=?",
+                       (new_id, ",".join(old[-50:]), project))
+    finally:
+        lock.release()
+    GS.store_svc(svc).event(rec["server"], "deploy_key_rotated", "",
+                            f"{rec['owner']}/{rec['repo']} of {project} ({actor[:40]})")
+    return {"ok": True, "note": ("the new key is stored; machines pull it at their next "
+                                 "secrets pull" + (f". The old key is still on the repo: {left}"
+                                                   if left else ""))}
 
 
 def undo_repo(svc, server: str, owner: str, repo: str, project: str, stored: bool,
@@ -395,6 +634,55 @@ def add_mirror(svc, server: str, project: str, kind: str, owner: str, repo: str,
     return {**mirror_view(svc, m), "settings": keys, "settings_written": where == "draft"}
 
 
+def intervals(svc) -> tuple[str, str]:
+    """(push, pull) mirror intervals as Forgejo reads them, from [git_servers]
+    push_mirror_hours and pull_mirror_minutes (v0.181.339)."""
+    s = _settings(svc)
+    try:
+        h = max(1, min(168, int(getattr(s, "push_mirror_hours", 8) or 8)))
+        m = max(10, min(10080, int(getattr(s, "pull_mirror_minutes", 10) or 10)))
+    except (TypeError, ValueError):
+        return PUSH_INTERVAL, PULL_INTERVAL
+    mh, mm = divmod(m, 60)
+    # Go's duration text, as Forgejo shows it back (90 minutes is 1h30m0s)
+    return f"{h}h0m0s", (f"{mh}h{mm}m0s" if mh else f"{mm}m0s")
+
+
+def apply_intervals(svc, actor: str) -> dict:
+    """v0.181.339 (gap audit item 31): set the pull interval on every pull mirror Foundry
+    watches (Forgejo's repo PATCH). Forgejo cannot change a push mirror's interval in place;
+    push mirrors also push on every change, so theirs is only a backstop: the new one applies
+    to push mirrors made from now on. Returns what changed and what did not."""
+    ensure(svc.db)
+    _push, pull = intervals(svc)
+    done, failed = [], []
+    down: set = set()
+    for m in svc.db.query("SELECT * FROM git_mirrors WHERE kind='pull' ORDER BY id"):
+        if m["server"] in down:
+            failed.append({"id": m["id"], "why": f"{m['server']} did not answer"})
+            continue
+        try:
+            row = server_row(svc, m["server"])
+            s, r = api(svc, row, "PATCH", f"/api/v1/repos/{_q(m['owner'])}/{_q(m['repo'])}",
+                       body={"mirror_interval": pull}, timeout=30)
+            if s in (200, 201):
+                done.append(m["id"])
+            else:
+                failed.append({"id": m["id"], "why": _why(s, r)})
+        except Exception as e:                                   # noqa: BLE001
+            down.add(m["server"])          # one wait per server, not one per mirror
+            failed.append({"id": m["id"], "why": f"{type(e).__name__}: {e}"[:200]})
+    if done or failed:
+        svc.db.log_event("info" if not failed else "warning", "git_mirrors",
+                         f"pull mirror interval {pull} set on {len(done)} mirror(s)"
+                         + (f", {len(failed)} refused" if failed else "") + f" ({actor[:40]})")
+    return {"ok": not failed, "pull_interval": pull, "push_interval": _push,
+            "updated": done, "failed": failed,
+            "push_note": "push mirrors keep their interval (they push on every change); "
+                         "new push mirrors use the new one",
+            "retry_note": "a mirror that was not reached takes it at the hourly mirror check"}
+
+
 def _create_mirror(svc, row, kind, owner, repo, remote_url, project, token):
     base = f"/api/v1/repos/{_q(owner)}/{_q(repo)}"
     if kind == "push":
@@ -403,9 +691,9 @@ def _create_mirror(svc, row, kind, owner, repo, remote_url, project, token):
             raise GitServerError(f"{row['name']} has no repo {owner}/{repo}", "no_repo", 400)
         return api(svc, row, "POST", base + "/push_mirrors", body={
             "remote_address": remote_url, "remote_username": "foundry",
-            "remote_password": token, "interval": PUSH_INTERVAL, "sync_on_commit": True})
+            "remote_password": token, "interval": intervals(svc)[0], "sync_on_commit": True})
     body = {"clone_addr": remote_url, "repo_owner": owner, "repo_name": repo,
-            "mirror": True, "mirror_interval": PULL_INTERVAL, "private": True,
+            "mirror": True, "mirror_interval": intervals(svc)[1], "private": True,
             "service": "git", "description": f"Foundry mirror of {project}"[:250]}
     if token:
         body.update({"auth_username": "foundry", "auth_password": token})
@@ -463,6 +751,39 @@ def note_in_draft(svc, m: dict, keys: dict, actor: str) -> str:
         return "draft"
     except Exception:                                            # noqa: BLE001
         return ""
+
+
+def put_in_draft(svc, mid: int, project: str, actor: str) -> dict:
+    """v0.181.339 (gap audit item 31): the owner's "Put into draft" for a game that is already
+    deployed: the mirror's Git hosting keys go into the project's draft (made from the deployed
+    revision when there is none), for the owner to check and deploy. Nothing is deployed."""
+    ensure(svc.db)
+    m = svc.db.query_one("SELECT * FROM git_mirrors WHERE id=? AND project=?",
+                         (int(mid), project))
+    if not m:
+        raise GitServerError(f"no mirror {mid} of {project}", "not_found", 404)
+    keys = mirror_settings(svc, m)
+    st = svc.automation
+    with st._lock:
+        try:
+            cur = st.draft(project, actor)
+        except Exception as e:                                   # noqa: BLE001
+            raise GitServerError(f"{project} has no settings to draft ({str(e)[:200]})",
+                                 "draft", 409) from None
+        doc = cur["doc"]
+        ws = doc.setdefault("settings", {}).setdefault("workspace", {})
+        if not isinstance(ws, dict):
+            raise GitServerError("the draft's workspace settings are not a table", "draft", 409)
+        if all(ws.get(k) == v for k, v in keys.items()):
+            return {"ok": True, "changed": False, "keys": keys}
+        ws.update(keys)
+        try:
+            st.save_draft(project, doc, cur["etag"], actor)
+        except Exception as e:                                   # noqa: BLE001
+            raise GitServerError(f"the draft could not be saved ({str(e)[:200]})", "draft",
+                                 409) from None
+    return {"ok": True, "changed": True, "keys": keys,
+            "note": "the keys are in the draft: check it on Project settings, then deploy"}
 
 
 def remove_mirror(svc, mid: int, actor: str, project: Optional[str] = None) -> dict:
@@ -530,14 +851,29 @@ def forget_repo(svc, project: str, actor: str) -> dict:
     row = repo_of(svc, project)
     if not row:
         raise GitServerError(f"no repo was made for {project}", "not_found", 404)
+    if svc.secret_store.state() != "unlocked":
+        # the deploy key is removed with the router-held admin token
+        raise GitServerError("the router's secret store is locked: unlock it on Access → "
+                             "Secrets, then Forget again", "secrets_locked", 503)
     lock = _project_lock(project)
     if not lock.acquire(timeout=5):
         raise GitServerError(f"a mirror of {project} is being set up: try again when it is done",
                              "busy", 409)
     try:
+        row = repo_of(svc, project)          # again, under the lock (a Rotate ran)
+        if not row:
+            raise GitServerError(f"no repo was made for {project}", "not_found", 404)
         if svc.db.query_one("SELECT id FROM git_mirrors WHERE project=?", (project,)):
             raise GitServerError(f"stop {project}'s mirrors first (Mirrors, above)",
                                  "has_mirrors", 409)
+        # v0.181.339: the repo's Foundry deploy key goes with it (the stored private half
+        # would otherwise keep write access to a repo that is no longer the game's), and any
+        # older key a Rotate could not remove
+        left = remove_deploy_key(svc, row)
+        for kid in _key_ids(row):
+            more = remove_deploy_key(svc, {**row, "deploy_key_id": int(kid)})
+            if more:
+                left = (left + "; " if left else "") + f"key id {kid}: {more}"
         svc.db.execute("DELETE FROM git_repos WHERE project=?", (project,))
     finally:
         lock.release()
@@ -548,7 +884,9 @@ def forget_repo(svc, project: str, actor: str) -> dict:
         pass
     return {"ok": True, "note": f"{row['owner']}/{row['repo']} stays on {row['server']}; "
                                 f"delete it in Forgejo if nobody wants it, and remove "
-                                f"{project}/{DEPLOY_KEY_SECRET} on Access → Secrets"}
+                                f"{project}/{DEPLOY_KEY_SECRET} on Access → Secrets"
+                                + (f". The deploy key is still on the repo: {left}" if left
+                                   else "; its deploy key was removed from the repo")}
 
 
 def forget_server(svc, server: str) -> None:
@@ -640,9 +978,26 @@ def read_mirror(svc, m: dict) -> tuple[Optional[float], str]:
         return None, f"the server did not answer for the repo ({_why(s, r)})"
     if r.get("mirror") is not True:
         return None, "the repo is no longer a mirror (converted in Forgejo?)"
+    want = intervals(svc)[1]
+    have = str(r.get("mirror_interval") or "")
+    if have and have != want and have != "0s" and _INTERVAL_TRIED.get(m["id"]) != want:
+        # v0.181.339: a pull interval change that did not reach this mirror is set now (tried
+        # once per mirror and interval: a refusal is logged, never retried every hour)
+        _INTERVAL_TRIED[m["id"]] = want
+        try:
+            s2, r2 = api(svc, row, "PATCH", base, body={"mirror_interval": want}, timeout=20)
+            if s2 not in (200, 201):
+                svc.db.log_event("warning", "git_mirrors",
+                                 f"pull mirror {m['id']} ({m['owner']}/{m['repo']}): the server "
+                                 f"refused the interval {want} ({_why(s2, r2)}); Forgejo's "
+                                 "[mirror] MIN_INTERVAL may be higher")
+        except GitServerError:
+            _INTERVAL_TRIED.pop(m["id"], None)
     return _ts(r.get("mirror_updated")), ""
 
 
+_INTERVAL_TRIED: dict = {}   # v0.181.339: mirror id -> the interval last asked of the server
+SLOW_READS_SKIP = 3          # v0.181.339: timed-out reads in one round before a server is skipped
 SYNC_KINDS = ("failed", "behind", "never")   # v0.181.336: problems one sync may clear
 # read_mirror's own errors (a repo or mirror gone, a server that did not answer): no sync
 # clears them, so they alert at once
@@ -675,13 +1030,25 @@ def check_mirrors(svc, now: Optional[float] = None) -> int:
         return 0
     n = 0
     skip: set = set()
+    slow: dict = {}
+    answered: set = set()
     for m in rows:
         if m["server"] in skip:
             continue
         try:
             try:
                 last, err = read_mirror(svc, m)
+                answered.add(m["server"])
             except GitServerError as e:
+                if getattr(e, "timed_out", False):
+                    # v0.181.339: this repo's read was slow; the mirror keeps its last state
+                    # and the server's other mirrors are still read (three slow reads in one
+                    # round: the server is skipped, its own alert covers it). A server that
+                    # has not answered once this round is skipped at its first timeout.
+                    slow[m["server"]] = slow.get(m["server"], 0) + 1
+                    if m["server"] not in answered or slow[m["server"]] >= SLOW_READS_SKIP:
+                        skip.add(m["server"])
+                    continue
                 if e.code in UNSEEN:
                     skip.add(m["server"])
                     if e.code == "secrets_locked":

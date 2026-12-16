@@ -121,6 +121,7 @@ async def list_clients(request: Request):
     except Exception:                                            # noqa: BLE001 (no users table)
         live = None
     return {"auth": cfg.client_auth.model_dump(),
+            "retired_names": client_keys.retired_names(svc.db),     # v0.181.339
             "clients": [_view(c, usage, act["seen"], live) for c in cfg.clients],
             "anonymous": usage.get("anonymous") or {},
             "rejected": act["rejected"],
@@ -163,6 +164,8 @@ async def create_client(request: Request):
         return _err("name: letters, digits and . _ : - (up to 40), starting with a letter or digit")
     if _find(svc.config_store.config, name):
         return _err(f"a client named {name!r} already exists (rotate its key instead)", 409)
+    if client_keys.name_retired(svc.db, name):
+        return _err(f"{name}: {client_keys.RETIRED_TEXT}", 409)
     try:
         scopes = _clean_scopes(body.get("scopes") or ["inference"])
     except ValueError as e:
@@ -186,6 +189,8 @@ async def create_client(request: Request):
             raw["clients"] = []
         if any(c.get("name") == name for c in raw["clients"]):
             raise _Taken()                # v0.181.319: checked again inside the write
+        if client_keys.name_retired(svc.db, name):
+            raise _Taken()                # v0.181.339: a delete landed meanwhile
         raw["clients"].append(entry)
     try:
         svc.config_store.save(mutate)
@@ -330,6 +335,16 @@ async def update_client(request: Request, name: str):
     return {"ok": True, "warnings": tool_warnings}
 
 
+@router.delete("/admin/api/setup/retired-names/{name}")
+async def release_retired_name(request: Request, name: str):
+    """v0.181.339: give a deleted key's name back (a new key of it inherits its records)."""
+    svc = _svc(request)
+    if not client_keys.release_name(svc.db, name):
+        return _err(f"{name!r} is not a deleted key's name", 404)
+    svc.db.log_event("info", "client_auth", f"deleted key name {name} given back")
+    return {"ok": True}
+
+
 @router.delete("/admin/api/setup/clients/{name}")
 async def delete_client(request: Request, name: str):
     svc = _svc(request)
@@ -343,6 +358,8 @@ async def delete_client(request: Request, name: str):
                     "off first, or make another admin client", 409)
 
     def mutate(raw):
+        # v0.181.339: kept inside the write, so a create can never take the name in between
+        client_keys.retire_name(svc.db, name, "admin")
         raw["clients"] = [c for c in raw.get("clients") or [] if c.get("name") != name]
     svc.config_store.save(mutate)
     end_key_sessions(svc, name)

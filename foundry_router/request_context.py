@@ -74,6 +74,24 @@ def _owner_user() -> str:
     return "?" if v is None else str(v or "")
 
 
+def project_owner() -> tuple[str, str]:
+    """v0.181.339 (gap audit item 30): (project, owner) of the current request for the logs:
+    the bound session's project, and the non-admin user whose key made the call, else the
+    project's owner while users are on ("" outside a request; never raises)."""
+    try:
+        from .client_auth import current
+        cur = current() or {}
+        project = str(cur.get("project_id") or "")[:80]
+        owner = _owner_user()
+        if not owner and project and "owner_user" in cur:
+            # only while users are on (the middleware sets owner_user only then)
+            from .agent_guard import _owner_of
+            owner = _owner_of(project)
+        return project, str(owner or "")[:80]
+    except Exception:                                            # noqa: BLE001
+        return "", ""
+
+
 def capture(headers) -> None:
     """Record the forwardable client headers + a request id for this request."""
     import uuid

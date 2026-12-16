@@ -222,6 +222,9 @@ async def create_key(request: Request):
         raise AccountError("name: letters, digits, _ and - (up to 40 with your name in front), "
                            "starting with a letter or digit", "bad_name")
     name = f"{s['user']}.{name}"
+    from .client_keys import RETIRED_TEXT, name_retired
+    if await run_in_threadpool(name_retired, _svc(request).db, name):
+        raise AccountError(f"{name}: {RETIRED_TEXT}", "name_retired", 409)
     scopes = _clean_scopes(b.get("scopes"))
     svc, users = _svc(request), U.store(request)
     key = generate_key()
@@ -246,6 +249,9 @@ async def create_key(request: Request):
                     raw["clients"] = []
                 if any(c.get("name") == name for c in raw["clients"]):
                     raise AccountError(f"a key named {name!r} already exists", "exists", 409)
+                from .client_keys import RETIRED_TEXT, name_retired
+                if name_retired(svc.db, name):          # v0.181.339: a delete landed meanwhile
+                    raise AccountError(f"{name}: {RETIRED_TEXT}", "name_retired", 409)
                 raw["clients"].append(entry)
             svc.config_store.save(mutate)
     await run_in_threadpool(write)
@@ -294,6 +300,10 @@ async def delete_key(request: Request, name: str):
     s = _me(request, write=True)
 
     def change(raw):
+        if any(c.get("name") == name and c.get("owner") == s["user"]
+               for c in raw.get("clients") or []):
+            from .client_keys import retire_name   # v0.181.339: inside the write
+            retire_name(_svc(request).db, name, f"user:{s['user']}")
         raw["clients"] = [c for c in raw.get("clients") or []
                           if not (c.get("name") == name and c.get("owner") == s["user"])]
     await run_in_threadpool(_own_key_write, request, s, name, change)

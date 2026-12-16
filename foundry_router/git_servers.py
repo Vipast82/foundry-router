@@ -552,6 +552,8 @@ async def list_servers(request: Request):
                          "offline_alert_hours": cfg.offline_alert_hours,
                          "mirror_lag_hours": cfg.mirror_lag_hours,           # v0.181.333
                          "mirror_hosts": list(cfg.mirror_hosts),
+                         "push_mirror_hours": cfg.push_mirror_hours,         # v0.181.339
+                         "pull_mirror_minutes": cfg.pull_mirror_minutes,
                          "code_minutes": svc.config_store.config.machines.code_minutes},
             "secret_store": svc.secret_store.state(),
             "events": g.events(30)}
@@ -676,6 +678,37 @@ async def forget_repo_route(request: Request, project: str):
         return _err(e)
 
 
+@router.post(A + "/repos/{project}/rotate-key")
+async def rotate_key_route(request: Request, project: str):
+    """v0.181.339: a new deploy key for the repo Foundry made for a game (the old one is
+    removed from the repo once the new one is stored)."""
+    from starlette.concurrency import run_in_threadpool
+    from . import git_repos as GR
+    try:
+        return await run_in_threadpool(GR.rotate_deploy_key, _svc(request), project,
+                                       _actor(request))
+    except GitServerError as e:
+        return _err(e)
+
+
+@router.post(A + "/mirrors/{mid}/sync")
+async def sync_mirror_route(request: Request, mid: int):
+    """v0.181.339: Sync now: the git server syncs this mirror at once."""
+    from starlette.concurrency import run_in_threadpool
+    from . import git_repos as GR
+    svc = _svc(request)
+    GR.ensure(svc.db)
+    m = svc.db.query_one("SELECT * FROM git_mirrors WHERE id=?", (int(mid),))
+    if not m:
+        return _err(GitServerError(f"no mirror {mid}", "not_found", 404))
+    why = await run_in_threadpool(GR.sync_mirror, svc, m)
+    if why:
+        return _err(GitServerError(why, "server", 502))
+    svc.db.log_event("info", "git_mirror", f"{m['kind']} mirror {mid} of {m['project']}: "
+                                           f"Sync now by {_actor(request)[:40]}")
+    return {"ok": True}
+
+
 @router.delete(A + "/mirrors/{mid}")
 async def remove_mirror_route(request: Request, mid: int):
     from starlette.concurrency import run_in_threadpool
@@ -687,7 +720,8 @@ async def remove_mirror_route(request: Request, mid: int):
 
 
 SETTINGS = {"backup_alert_hours": int, "offline_alert_hours": int,
-            "mirror_lag_hours": int, "mirror_hosts": list}         # the last two: v0.181.333
+            "mirror_lag_hours": int, "mirror_hosts": list,         # the last two: v0.181.333
+            "push_mirror_hours": int, "pull_mirror_minutes": int}  # v0.181.339
 
 
 @router.post("/admin/api/config/git_servers")
@@ -707,6 +741,15 @@ async def set_settings(request: Request):
         new = GitServersConfig.model_validate(cur)
     except Exception as e:                                       # noqa: BLE001
         return _err(GitServerError(f"invalid settings: {e}"))
+    if "mirror_hosts" in b and isinstance(b["mirror_hosts"], list):
+        # v0.181.339: the config leaves out a public suffix or LAN name (an older config still
+        # loads); a save names it and is refused
+        gone = [str(h) for h in b["mirror_hosts"]
+                if str(h).strip().lower() not in new.mirror_hosts]
+        if gone:
+            return _err(GitServerError(
+                f"not a mirror host: {', '.join(gone)[:200]} (a public suffix such as co.uk or "
+                "github.io, or a LAN name): name the host itself, e.g. git.example.co.uk"))
     dflt = GitServersConfig().model_dump()
     keep = {k: v for k, v in new.model_dump().items() if v != dflt[k]}
 
@@ -715,8 +758,15 @@ async def set_settings(request: Request):
             raw["git_servers"] = keep
         else:
             raw.pop("git_servers", None)
+    was = svc.config_store.config.git_servers.pull_mirror_minutes
     svc.config_store.save(mutate)
-    return {"ok": True, "settings": new.model_dump()}
+    out = {"ok": True, "settings": new.model_dump()}
+    if new.pull_mirror_minutes != was:
+        # v0.181.339: the pull mirrors Foundry watches take the new interval now
+        from starlette.concurrency import run_in_threadpool
+        from . import git_repos as GR
+        out["intervals"] = await run_in_threadpool(GR.apply_intervals, svc, _actor(request))
+    return out
 
 
 def _check_enrol(b: dict) -> dict:

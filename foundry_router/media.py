@@ -568,13 +568,15 @@ class MediaService:
             if dup:
                 return dup, True
         job_id = "img_" + secrets.token_hex(8)
+        from .request_context import project_owner
         self.db.execute(
             "INSERT INTO media_jobs (id, created_at, created_ts, op, status, model, backend, "
-            "persona, client_id, session_id, task_id, idem_key, params) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "persona, client_id, session_id, task_id, idem_key, params, owner) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (job_id, utcnow(), time.time(), op, "queued", model_id,
              fallback or state.config.name, persona,
-             cid, client.get("session_id"), client.get("task_id"), key, json.dumps(params)))
+             cid, client.get("session_id"), client.get("task_id"), key, json.dumps(params),
+             project_owner()[1]))
         self._inputs[job_id] = (raw_images, raw_mask)
         self._events[job_id] = asyncio.Event()
         self._tasks[job_id] = asyncio.create_task(self._run(job_id))
@@ -938,15 +940,16 @@ class MediaService:
             args = "{}"
         job_id = "img_" + secrets.token_hex(8)
         now = time.time()
+        from .request_context import project_owner
         self.db.execute(
             "INSERT INTO media_jobs (id, created_at, created_ts, started_ts, op, status, model, "
-            "backend, persona, client_id, session_id, task_id, idem_key, params) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "backend, persona, client_id, session_id, task_id, idem_key, params, owner) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (job_id, utcnow(), now, now, op, status, f"{server}/{tool}", "mcp:" + server,
              persona, client.get("client_id") or "anonymous",
              client.get("session_id"), client.get("task_id"), idem_key,
              json.dumps({"prompt": f"{server}/{tool} {args}"[:500], "tool": f"{server}/{tool}",
-                         "arguments": args})))
+                         "arguments": args}), project_owner()[1]))
         return job_id
 
     def write_tool_artifacts(self, job_id: str, items: list[dict]) -> list[dict]:

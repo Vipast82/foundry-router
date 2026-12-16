@@ -5538,7 +5538,10 @@ async function tabClients() {
       <p class="hint">Scopes: <b>inference</b> chat/models · <b>media</b> image jobs · <b>orchestration</b> coordinator bindings, training capture and control-center actions · <b>telemetry</b> the workstation bridge · <b>operator</b> a person using the control center · <b>secrets</b> a Studio slot or machine pulling its keys (Access → Secrets) · <b>admin</b> this web UI's API.</p></div>
     <div class="card"><h3>Keys that matched no client</h3>
       <p class="hint">A program sending a key Foundry doesn't know (since restart; only a fingerprint is kept, never the key). Usually a placeholder or an old key in that program's API-key field: make a client above and paste its key there.</p>
-      ${rej ? `<div class="tscroll"><table><tr><th>fingerprint</th><th>looks like</th><th>requests</th><th>result</th><th>last path</th><th>from</th><th>last</th></tr>${rej}</table></div><div class="row"><button class="act" id="rej-clear">Clear list</button></div>` : '<p class="hint">None.</p>'}</div>`;
+      ${rej ? `<div class="tscroll"><table><tr><th>fingerprint</th><th>looks like</th><th>requests</th><th>result</th><th>last path</th><th>from</th><th>last</th></tr>${rej}</table></div><div class="row"><button class="act" id="rej-clear">Clear list</button></div>` : '<p class="hint">None.</p>'}</div>
+    ${(d.retired_names || []).length ? `<details class="card"><summary><b>Deleted key names (${d.retired_names.length})</b></summary>
+      <p class="hint">v0.181.339: a deleted key's name is not given out again, here or on My account, since its usage and records stay with the name. Give one back only when a new key should carry the old one's records.</p>
+      <table><tr><th>name</th><th>deleted</th><th>by</th><th></th></tr>${d.retired_names.map(r => `<tr><td class="mono">${esc(r.name)}</td><td class="hint">${esc(new Date(r.ts * 1000).toLocaleString())}</td><td>${esc(r.by || "")}</td><td><button class="act" data-rn-release="${esc(r.name)}" type="button">Give back</button></td></tr>`).join("")}</table></details>` : ""}`;
   const scopesOf = sel => [...document.querySelectorAll(sel)].filter(x => x.checked).map(x => x.value);
   const list = v => v.split(",").map(x => x.trim()).filter(Boolean);
   const showKey = (title, name, key, preset) => {
@@ -5609,6 +5612,10 @@ async function tabClients() {
   });
   const rc = $("#rej-clear");
   if (rc) rc.onclick = () => run(api("setup/rejected", {method: "DELETE"}), "Cleared");
+  document.querySelectorAll("[data-rn-release]").forEach(b => b.onclick = () => {
+    if (!confirm(`Give the name ${b.dataset.rnRelease} back? A new key of that name will carry the deleted key's usage and records.`)) return;
+    run(api(`setup/retired-names/${encodeURIComponent(b.dataset.rnRelease)}`, {method: "DELETE"}), "Given back");
+  });
 }
 
 // Access → Machines (machines.py): add a Studio slot, get its one-time enrollment code and the
@@ -6743,12 +6750,12 @@ async function tabGitServers() {
         <label>Note <input id="gs-note" placeholder="Proxmox LXC 210" style="width:260px"></label>
         <button class="act primary" id="gs-add" type="button">Add and make a code</button></div>
       <p class="hint">Recommended: 2 cores, 4 GB memory, 200 GB disk on storage with snapshots; Debian 13. Backups go to a NAS folder you mount in the LXC (the installer asks).</p></div>
-    ${(d.repos || []).length ? `<div class="card"><h3>Repos made by Foundry (${d.repos.length})</h3><table><tr><th>game</th><th>repo</th><th>server</th><th>made</th><th></th></tr>${d.repos.map(r => `<tr><td>${esc(r.project)}</td><td class="mono">${esc(r.owner)}/${esc(r.repo)}</td><td>${esc(r.server)}</td><td class="hint">${esc(_tsText(r.created_ts))} ${esc(r.created_by || "")}</td><td><button class="act" data-gs-forget="${esc(r.project)}" type="button" title="The repo is no longer this game's (its id can be used again); it stays on the server">Forget</button></td></tr>`).join("")}</table></div>` : ""}
+    ${(d.repos || []).length ? `<div class="card"><h3>Repos made by Foundry (${d.repos.length})</h3><table><tr><th>game</th><th>repo</th><th>server</th><th>made</th><th></th></tr>${d.repos.map(r => `<tr><td>${esc(r.project)}</td><td class="mono">${esc(r.owner)}/${esc(r.repo)}</td><td>${esc(r.server)}</td><td class="hint">${esc(_tsText(r.created_ts))} ${esc(r.created_by || "")}</td><td><button class="act" data-gs-rotate="${esc(r.project)}" type="button" title="v0.181.339: a new deploy key for this repo; the old one is removed from the repo once the new one is in the game's secret group">Rotate key</button> <button class="act" data-gs-forget="${esc(r.project)}" type="button" title="The repo is no longer this game's (its id can be used again); it stays on the server">Forget</button></td></tr>`).join("")}</table></div>` : ""}
     <div class="card"><h3>Mirrors</h3>
       <p class="hint">One primary plus a mirror the git server keeps. A <b>push</b> mirror sends a LAN repo to GitHub on every change (an off-site copy);
-        a <b>pull</b> mirror copies a GitHub repo onto the LAN every 10 minutes (e.g. a LAN copy of a game that stays on GitHub). The coordinator never
+        a <b>pull</b> mirror copies a GitHub repo onto the LAN on its interval (Alerts below; e.g. a LAN copy of a game that stays on GitHub). The coordinator never
         pushes to a mirror, and a failing mirror never stops a sprint; one a day behind or failing raises an alert. The token sits in the game's group on Access → Secrets.</p>
-      ${(d.mirrors || []).length ? `<table><tr><th>game</th><th>kind</th><th>repo on the server</th><th>other end</th><th>last sync</th><th></th></tr>${d.mirrors.map(m => `<tr><td>${esc(m.project)}</td><td>${esc(m.kind)}</td><td class="mono">${esc(m.server)}: ${esc(m.owner)}/${esc(m.repo)}</td><td class="mono">${esc(m.remote_url)}</td><td>${m.last_sync_ts ? esc(fleetAgo(m.last_sync_ts)) : '<span class="hint">not yet</span>'}${(m.problems || []).length ? ` <span class="pill warn" title="${esc(m.problems.join("; "))}">needs attention</span>` : ""}</td><td><button class="act danger" data-gs-unmirror="${esc(String(m.id))}" type="button">Stop</button></td></tr>`).join("")}</table>` : '<p class="hint">No mirror yet.</p>'}
+      ${(d.mirrors || []).length ? `<table><tr><th>game</th><th>kind</th><th>repo on the server</th><th>other end</th><th>last sync</th><th></th></tr>${d.mirrors.map(m => `<tr><td>${esc(m.project)}</td><td>${esc(m.kind)}</td><td class="mono">${esc(m.server)}: ${esc(m.owner)}/${esc(m.repo)}</td><td class="mono">${esc(m.remote_url)}</td><td>${m.last_sync_ts ? esc(fleetAgo(m.last_sync_ts)) : '<span class="hint">not yet</span>'}${(m.problems || []).length ? ` <span class="pill warn" title="${esc(m.problems.join("; "))}">needs attention</span>` : ""}</td><td><button class="act" data-gs-sync="${esc(String(m.id))}" type="button" title="v0.181.339: the git server syncs this mirror now">Sync now</button> <button class="act danger" data-gs-unmirror="${esc(String(m.id))}" type="button">Stop</button></td></tr>`).join("")}</table>` : '<p class="hint">No mirror yet.</p>'}
       ${list.some(g => g.enrolled_ts) ? `<div class="row">
         <label>Server <select id="gm-server">${list.filter(g => g.enrolled_ts).map(g => `<option>${esc(g.name)}</option>`).join("")}</select></label>
         <label>Game <input id="gm-project" placeholder="my-game" style="width:140px"></label>
@@ -6762,6 +6769,8 @@ async function tabGitServers() {
       <div class="row"><label>Backup older than (hours) <input id="gs-backup-h" type="number" min="6" max="720" value="${esc(String(st.backup_alert_hours || 36))}" style="width:80px"></label>
         <label>No report for (hours) <input id="gs-offline-h" type="number" min="1" max="720" value="${esc(String(st.offline_alert_hours || 6))}" style="width:80px"></label>
         <label>Mirror behind for (hours) <input id="gs-lag-h" type="number" min="1" max="720" value="${esc(String(st.mirror_lag_hours || 24))}" style="width:80px"></label></div>
+      <div class="row"><label title="v0.181.339: a push mirror pushes on every change; this is how often it pushes anyway (push mirrors made from now on)">Push mirror every (hours) <input id="gs-push-hours" type="number" min="1" max="168" value="${esc(String(st.push_mirror_hours || 8))}" style="width:80px"></label>
+        <label title="v0.181.339: how often a pull mirror copies the other end (10 minutes at least); a change reaches every pull mirror at once">Pull mirror every (minutes) <input id="gs-pull-min" type="number" min="10" max="10080" value="${esc(String(st.pull_mirror_minutes || 10))}" style="width:90px"></label></div>
       <div class="row"><label>Mirror hosts <input id="gs-mirror-hosts" value="${esc((st.mirror_hosts || []).join(", "))}" style="width:360px" title="A mirror's other end must be on one of these hosts (or below them). Never a LAN name."></label>
         <button class="act" id="gs-save" type="button">Save</button></div>
       <p class="hint">Mirror hosts: where a mirror may push to or pull from (e.g. github.com). The git server keeps its own list (ALLOWED_DOMAINS in its app.ini, set by the installer's --mirror-domains); a host on this list but not on the server's is refused by the server. Keep both the same.</p></div>
@@ -6789,8 +6798,11 @@ async function tabGitServers() {
   $("#gs-save", m).onclick = async () => {
     try {
       await api("config/git_servers", {method: "POST", body: {backup_alert_hours: Number($("#gs-backup-h", m).value), offline_alert_hours: Number($("#gs-offline-h", m).value),
-        mirror_lag_hours: Number($("#gs-lag-h", m).value), mirror_hosts: $("#gs-mirror-hosts", m).value.split(/[\s,]+/).map(x => x.trim()).filter(Boolean)}});
-      toast("Saved");
+        mirror_lag_hours: Number($("#gs-lag-h", m).value), mirror_hosts: $("#gs-mirror-hosts", m).value.split(/[\s,]+/).map(x => x.trim()).filter(Boolean),
+        push_mirror_hours: Number($("#gs-push-hours", m).value), pull_mirror_minutes: Number($("#gs-pull-min", m).value)}}).then(r => {
+          const iv = r && r.intervals;
+          toast(iv ? `Saved; ${iv.updated.length} pull mirror(s) now sync every ${iv.pull_interval}` + (iv.failed.length ? `, ${iv.failed.length} refused: ${iv.failed.map(f => f.why).join("; ")}` : "") : "Saved", !!(iv && iv.failed.length));
+        });
     } catch (e) { toast(e.message, true); }
   };
   m.querySelectorAll("[data-gs-code]").forEach(b => b.onclick = async () => {
@@ -6816,6 +6828,13 @@ async function tabGitServers() {
   m.querySelectorAll("[data-gs-forget]").forEach(b => b.onclick = async () => {
     if (!confirm(`Forget the repo made for ${b.dataset.gsForget}? It stays on the server; the game id can then be used again.`)) return;
     try { const r = await api(`git-servers/repos/${encodeURIComponent(b.dataset.gsForget)}`, {method: "DELETE"}); toast(r.note || "Forgotten"); render(); } catch (e) { toast(e.message, true); }
+  });
+  m.querySelectorAll("[data-gs-rotate]").forEach(b => b.onclick = async () => {
+    if (!confirm(`Make a new deploy key for ${b.dataset.gsRotate}'s repo? The new private key goes into the game's secret group (GIT_DEPLOY_KEY); machines pick it up on their next pull, and the old key stops working.`)) return;
+    try { const r = await api(`git-servers/repos/${encodeURIComponent(b.dataset.gsRotate)}/rotate-key`, {method: "POST"}); toast(r.note || "New deploy key in place"); render(); } catch (e) { toast(e.message, true); }
+  });
+  m.querySelectorAll("[data-gs-sync]").forEach(b => b.onclick = async () => {
+    try { await api(`git-servers/mirrors/${encodeURIComponent(b.dataset.gsSync)}/sync`, {method: "POST"}); toast("The git server is syncing it"); } catch (e) { toast(e.message, true); }
   });
   m.querySelectorAll("[data-gs-unmirror]").forEach(b => b.onclick = async () => {
     if (!confirm("Stop this mirror? A push mirror is taken off the repo; a pull mirror's repo stays on the server as a copy.")) return;
@@ -6918,7 +6937,8 @@ async function tabAgentAssignments() {
       api(`agent-assignments/leases/${encodeURIComponent(b.dataset.lRel)}/release`, {method: "POST"}).then(() => { toast("Released"); render(); }).catch(e => toast(e.message, true)));
     $("#aa-save").onclick = async () => {
       read();
-      const body = {enforce: $("#aa-enforce").checked, lease_seconds: Number($("#aa-lease").value || 900),
+      // v0.181.339: the list as this page read it; a save after someone else's answers 409
+      const body = {rev: d.rev, enforce: $("#aa-enforce").checked, lease_seconds: Number($("#aa-lease").value || 900),
         groups: groups.map(g => ({name: g.name, label: g.label || "", backends: g.backends || []})),
         assignments: asg.map(a => { const o = a.user ? {user: a.user} : {project: a.project}; o.group = a.group; o.count = a.count == null ? 1 : a.count;
           if (a.low_count != null) o.low_count = a.low_count; if (a.low_over_pct != null) o.low_over_pct = a.low_over_pct;
@@ -6927,6 +6947,7 @@ async function tabAgentAssignments() {
         await api("config/agent_leases", {method: "POST", body});
         toast("Saved"); render();
       } catch (e) {
+        if (e.body && e.body.code === "changed") { toast("Someone changed the assignments meanwhile: the page reloads with theirs; make your change again", true); render(); return; }
         const zero = e.body && e.body.zero;
         if (e.body && e.body.code === "confirm_zero" && confirm(`${e.body.error || "This save gives projects 0 agents"}. A project with 0 agents starts no implementer session. Save anyway?`)) {
           try { await api("config/agent_leases", {method: "POST", body: {...body, confirm_zero: true}}); toast("Saved"); render(); }

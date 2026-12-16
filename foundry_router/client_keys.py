@@ -25,6 +25,55 @@ PREFIX = "fnd_"
 MAX_REJECTED = 50
 
 
+# v0.181.339 (gap audit item 30): the names of keys deleted on the Clients card or My account.
+# Usage, training rows and logs are kept by key name, so a new key of a deleted key's name
+# would inherit them: those names are never given out again from those pages.
+_RETIRED_SQL = ("CREATE TABLE IF NOT EXISTS retired_client_names (name TEXT PRIMARY KEY, "
+                "ts REAL NOT NULL, by TEXT NOT NULL DEFAULT '')")
+
+
+def retire_name(db, name: str, by: str = "") -> None:
+    """Keep a deleted key's name (never raises: a failure is logged)."""
+    try:
+        db.execute(_RETIRED_SQL)
+        db.execute("INSERT OR IGNORE INTO retired_client_names (name, ts, by) VALUES (?,?,?)",
+                   (str(name), time.time(), str(by or "")[:80]))
+    except Exception:                                            # noqa: BLE001
+        import logging
+        logging.getLogger("foundry.client_keys").warning("could not keep the deleted key "
+                                                         "name %s", name, exc_info=True)
+
+
+def name_retired(db, name: str) -> bool:
+    """A key of this name was deleted (on a read failure: True, so the name waits)."""
+    try:
+        db.execute(_RETIRED_SQL)
+        return db.query_one("SELECT name FROM retired_client_names WHERE name=?",
+                            (str(name),)) is not None
+    except Exception:                                            # noqa: BLE001
+        return True
+
+
+def retired_names(db) -> list:
+    """Deleted key names, newest first (Access → Clients & keys)."""
+    try:
+        db.execute(_RETIRED_SQL)
+        return db.query("SELECT name, ts, by FROM retired_client_names ORDER BY ts DESC "
+                        "LIMIT 500")
+    except Exception:                                            # noqa: BLE001
+        return []
+
+
+def release_name(db, name: str) -> bool:
+    """An admin gives a deleted key's name back (a new key of it then inherits its records)."""
+    db.execute(_RETIRED_SQL)
+    return bool(db.execute_count("DELETE FROM retired_client_names WHERE name=?", (str(name),)))
+
+
+RETIRED_TEXT = ("a deleted key had this name, and its usage and records stay with it: pick "
+                "another name (rotate a key instead of deleting it to keep its name)")
+
+
 def generate_key() -> str:
     return PREFIX + secrets.token_urlsafe(32)
 

@@ -445,7 +445,7 @@ def test_the_page_has_the_tab_and_sends_exactly_the_settings():
     assert '"Git servers":    tabGitServers' in page
     assert '["Access",      ["Machines", "Git servers",' in page
     i = page.index('$("#gs-save", m).onclick')
-    seg = page[i:i + 400]
+    seg = page[i:i + 700]                          # v0.181.339: two more fields
     for k in G.SETTINGS:
         assert k in seg
     assert "async function tabGitServers()" in page

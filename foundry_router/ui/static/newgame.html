@@ -118,7 +118,7 @@ function waitsHtml(g) {
 // v0.181.333: the repo made on the LAN git server, its mirrors, and the owner's GitHub mirror
 function repoCell(r) {
   if (!r.git) return r.repo ? `<span class="hint">${esc(r.repo)}</span>` : '<span class="hint">not set</span>';
-  const ms = (r.mirrors || []).map(m => `<div class="hint">${m.kind === "push" ? "→" : "←"} ${esc(m.remote_url)}${(m.problems || []).length ? ` <span class="warn">${esc(m.problems.join("; "))}</span>` : ""} <button type="button" class="mirstop" data-p="${esc(r.project)}" data-m="${esc(String(m.id))}" style="margin-top:0;padding:2px 8px">Stop</button></div>`).join("");
+  const ms = (r.mirrors || []).map(m => `<div class="hint">${m.kind === "push" ? "→" : "←"} ${esc(m.remote_url)}${(m.problems || []).length ? ` <span class="warn">${esc(m.problems.join("; "))}</span>` : ""} <button type="button" class="mirstop" data-p="${esc(r.project)}" data-m="${esc(String(m.id))}" style="margin-top:0;padding:2px 8px">Stop</button>${r.deployed ? ` <button type="button" class="mirdraft" data-p="${esc(r.project)}" data-m="${esc(String(m.id))}" style="margin-top:0;padding:2px 8px" title="v0.181.339: put this mirror's Git hosting keys into the game's draft settings, to check and deploy on Project settings. Nothing is deployed.">Put into draft</button>` : ""}</div>`).join("");
   const can = !(r.mirrors || []).some(m => m.kind === "push");
   return `${esc(r.git.owner)}/${esc(r.git.repo)} <span class="hint">on ${esc(r.git.server)}</span>${ms}` +
     (can ? ` <button type="button" class="mir" data-p="${esc(r.project)}" style="margin-top:4px">GitHub mirror…</button>` : "");
@@ -129,6 +129,16 @@ function gamesHtml(rows) {
     `<tr><td>${esc(r.project)}${r.studio_only ? ' <span class="hint">(Studio import first)</span>' : ""}</td><td>${esc(r.owner || "(first admin)")}</td><td>${repoCell(r)}</td><td>${esc(r.studio_sync)}</td><td>${esc(r.client)}</td><td>${esc(new Date(r.created_ts * 1000).toLocaleString())}</td><td>${r.deployed ? '<span class="hint">deployed</span>' : `<button type="button" class="rm" data-p="${esc(r.project)}">Remove</button>`}</td></tr>`).join("")}</table>`;
 }
 document.addEventListener("click", async ev => {
+  const db = ev.target.closest && ev.target.closest("button.mirdraft");
+  if (db) {
+    const p = db.getAttribute("data-p");
+    if (!confirm(`Put this mirror's Git hosting keys into ${p}'s draft settings? Nothing is deployed: check and deploy them on Project settings.`)) return;
+    try {
+      await call("/control/api/newgame/" + encodeURIComponent(p) + "/mirror/" + encodeURIComponent(db.getAttribute("data-m")) + "/draft", {method: "POST", body: {}});
+      alert(`The keys are in ${p}'s draft. Deploy it on Project settings when it looks right.`);
+    } catch (e) { alert(e.message); }
+    return;
+  }
   const sb = ev.target.closest && ev.target.closest("button.mirstop");
   if (sb) {
     if (!confirm("Stop this mirror? A GitHub mirror is taken off the repo; the GitHub copy stays as it is.")) return;
