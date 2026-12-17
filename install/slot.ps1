@@ -13,6 +13,16 @@
     2. enrollment: trades the one-time code from Access -> Machines -> Add a Studio slot
        (OS: Windows) for this slot's key (a file only this user and SYSTEM can read; never
        printed). Run again WITHOUT a code it repairs / upgrades with the key it has.
+       Then (v0.181.349, D49 W4) this PC is checked against the router's recommended specs
+       (cores, RAM, disk, 40 GB free for a new slot, GPU, OS: foundry_client.slot_specs, the
+       Linux spec-check's twin), before ssh, the accounts and the lanes and Studio grants. The
+       router's values are kept in C:\Foundry\specs.json for `foundry-slot spec-check`. Below a
+       minimum, or when the check cannot run, a new slot stops, naming the LOW lines or why
+       (-InstallAnyway goes on; the slot keeps its enrolment, so no new code is needed); a slot
+       already in service only warns. Before the enrolment writes in it, C:\Foundry is locked
+       (administrators and SYSTEM write, other accounts read), as step 5 locks it again. Until a
+       run went to the end on this PC, every item already in C:\Foundry is checked first: one
+       another account owns (or a link) stops the run, naming it.
     3. ssh: the OpenSSH server, allowing the workstation keys the router hands out, and the
        scheduled task "Foundry slot keys" that keeps them in step every 5 minutes
        (install\slot-keys-win.py, the twin of the Linux foundry-slot-keys timer)
@@ -96,7 +106,8 @@ param(
     [switch]$NoStart,
     [switch]$Matched,                  # set when the router's own copy of this script runs
     [string]$StudioUser = "",          # v0.181.345 (D59): the non-admin account that runs Studio
-    [string]$LanesUser = ""            # v0.181.347 (D60): the non-admin account that runs the lanes
+    [string]$LanesUser = "",           # v0.181.347 (D60): the non-admin account that runs the lanes
+    [switch]$InstallAnyway             # v0.181.349 (D49 W4): go on below the recommended specs
 )
 $ErrorActionPreference = "Stop"
 $Utf8 = New-Object System.Text.UTF8Encoding($false)      # no BOM: tomllib and git read these
@@ -235,6 +246,54 @@ function Assert-NoReparse([string]$Path) {
             if ($e -is [IO.DirectoryInfo]) { $todo.Push($e) }
         }
     }
+}
+function Get-ForeignOwned([string]$Path, [string[]]$Trusted, [hashtable]$AlsoIn) {
+    # v0.181.349: every item under $Path (\\?\ paths; a link is never followed) whose owner is not
+    # in $Trusted (or, below a folder named in $AlsoIn, in its list too), as "path (why)". A link,
+    # an owner that cannot be read and a folder that cannot be listed count too. At most 10, then
+    # "... and more"
+    $full = [IO.Path]::GetFullPath($Path).TrimEnd('\')
+    if (-not $full.StartsWith("\\?\")) { $full = "\\?\" + $full }
+    $also = @{}
+    foreach ($k in $AlsoIn.Keys) { $also[[IO.Path]::GetFullPath($k).TrimEnd('\')] = @($AlsoIn[$k]) }
+    $found = New-Object System.Collections.Generic.List[string]
+    $todo = New-Object System.Collections.Generic.Stack[System.IO.FileSystemInfo]
+    $todo.Push((New-Object System.IO.DirectoryInfo $full))
+    while ($todo.Count -gt 0) {
+        $e = $todo.Pop()
+        $show = $e.FullName.Substring(4)
+        $ok = $Trusted
+        foreach ($k in $also.Keys) {
+            if ($show -ieq $k -or $show.StartsWith($k + "\", [StringComparison]::OrdinalIgnoreCase)) { $ok = $ok + $also[$k] }
+        }
+        $why = ""
+        if ($e.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            $why = "a link (junction or symbolic link)"
+        } else {
+            $o = ""
+            foreach ($p in $e.FullName, $show) {
+                try {
+                    if ($e -is [IO.DirectoryInfo]) { $acl = [IO.Directory]::GetAccessControl($p, [Security.AccessControl.AccessControlSections]::Owner) }
+                    else { $acl = [IO.File]::GetAccessControl($p, [Security.AccessControl.AccessControlSections]::Owner) }
+                    $o = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+                    break
+                } catch { $o = "" }
+            }
+            if (-not $o) { $why = "its owner cannot be read" }
+            elseif ($ok -notcontains $o) {
+                $who = try { (New-Object Security.Principal.SecurityIdentifier $o).Translate([Security.Principal.NTAccount]).Value } catch { $o }
+                $why = "owned by $who"
+            }
+        }
+        if (-not $why -and $e -is [IO.DirectoryInfo]) {
+            try { foreach ($c in $e.GetFileSystemInfos()) { $todo.Push($c) } } catch { $why = "cannot be listed" }
+        }
+        if ($why) {
+            if ($found.Count -ge 10) { $found.Add("... and more"); break }
+            $found.Add("$show ($why)")
+        }
+    }
+    return $found.ToArray()
 }
 function Lock-LanesFolder([string]$Path, [string]$Sid) {
     # v0.181.347 (D60): a folder whose files the lanes account may read, add, replace and remove
@@ -496,6 +555,22 @@ elif cmd == "get":
     for k in sys.argv[2].split("."):
         d = d.get(k) if isinstance(d, dict) else None
     print(json.dumps(d) if isinstance(d, (list, dict)) else ("" if d is None else d))
+elif cmd == "specs-file":
+    # v0.181.349 (D49 W4): the router's recommended-spec values (its enrolment answer) for the
+    # spec check; none given: nothing written (the module's defaults, or the values kept before)
+    d = json.load(open(out, encoding="utf-8"))
+    sp = d.get("specs")
+    if isinstance(sp, dict) and sp:
+        tmp = f"{sys.argv[2]}.{os.getpid()}.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(sp, f)
+            os.replace(tmp, sys.argv[2])
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        print("saved")
 elif cmd == "write-key":
     d = json.load(open(out, encoding="utf-8"))
     with open(sys.argv[2], "w", encoding="utf-8") as f:
@@ -638,6 +713,103 @@ try {
         }
     }
 
+    # ------------------------------------------------------------------- C:\Foundry, locked first
+    # v0.181.349: C:\Foundry is locked as soon as it is made or found, before the enrolment
+    # writes in it and before the spec check (2b) runs anything. Until step 5 it inherited C:\'s
+    # Authenticated Users: Modify, so a run stopped on the way (2b stops a new slot below the
+    # minimum) left it writable by every account. The same commands as step 5's for the root
+    # (step 5 applies them again and adds the lanes and Studio grants below it)
+    # The order: the link checks, then the root's DACL (no other account writes in it from
+    # here), then the owners (root always; every item without the mark), then /setowner
+    $rootFound = Test-Path -LiteralPath $Root
+    if ($rootFound -and ([IO.File]::GetAttributes($Root) -band [IO.FileAttributes]::ReparsePoint)) {
+        Die "$Root is a link (junction or symbolic link): remove it, then run this again"
+    }
+    New-Item -ItemType Directory -Force -Path $Root | Out-Null
+    foreach ($d in (Join-Path $Root "lanes"), (Join-Path $Root "secrets"),
+                   (Join-Path $slotDir "work"), (Join-Path $slotDir "state")) { Assert-NoReparse $d }
+    # first the DACL, on the root only (no /T; a DACL change keeps every owner, so the walk below
+    # still sees who made what): no inherited entry from C:\ (Authenticated Users: Modify), so
+    # no other account makes anything in C:\Foundry between the owner check and the /setowner
+    & icacls $Root /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" `
+        "*S-1-5-32-545:(OI)(CI)RX" /L | Out-Null
+    Test-Exit "icacls $Root"
+    # /grant:r replaces only the named accounts' entries: an entry another account set on the
+    # root itself (it made C:\Foundry before the first run) goes too
+    $rootAllowed = @("S-1-5-32-544", "S-1-5-18", "S-1-5-32-545")
+    $rootOther = @((Get-Acl -LiteralPath $Root).GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]) |
+                   ForEach-Object { $_.IdentityReference.Value } | Where-Object { $rootAllowed -notcontains $_ } | Select-Object -Unique)
+    foreach ($otherSid in $rootOther) {
+        & icacls $Root /remove "*$otherSid" /L /C /Q | Out-Null
+        Test-Exit "icacls $Root /remove $otherSid"
+        Warn "$Root had an entry of its own for ${otherSid}: removed"
+    }
+    $rootOwner = ""
+    try { $rootOwner = (Get-Acl -LiteralPath $Root).GetOwner([Security.Principal.SecurityIdentifier]).Value } catch { $rootOwner = "" }
+    # the last run that went to the end (it locked C:\Foundry too); in HKLM, which only
+    # administrators write, never in C:\Foundry: until one did, nothing found in C:\Foundry is run.
+    # The mark holds C:\Foundry's creation time too (RootCreated, UTC ticks): it counts only for
+    # the same folder, found here (not made just now) and owned by administrators or SYSTEM. A
+    # C:\Foundry removed and made again (by another account) has no mark
+    $doneKey = "HKLM:\SOFTWARE\Foundry\StudioSlot"
+    $lastComplete = ""
+    try { $lastComplete = [string](Get-ItemProperty -LiteralPath $doneKey -Name CompleteRun -ErrorAction Stop).CompleteRun } catch { $lastComplete = "" }
+    if ($lastComplete) {
+        $markCreated = ""
+        try { $markCreated = [string](Get-ItemProperty -LiteralPath $doneKey -Name RootCreated -ErrorAction Stop).RootCreated } catch { $markCreated = "" }
+        $rootCreated = ""
+        try { $rootCreated = [string](Get-Item -LiteralPath $Root -Force -ErrorAction Stop).CreationTimeUtc.Ticks } catch { $rootCreated = "" }
+        if (-not ($rootFound -and $markCreated -and $rootCreated -and ($markCreated -eq $rootCreated) -and
+                  (@("S-1-5-32-544", "S-1-5-18") -contains $rootOwner))) {
+            Warn "the mark of a complete run in $doneKey is not for this $Root (made again since, or not administrators'): its owners are checked as on a first run"
+            $lastComplete = ""
+        }
+    }
+    # the root's own owner, always (also when C:\Foundry is empty): administrators, SYSTEM,
+    # TrustedInstaller or this account
+    $trusted = @("S-1-5-32-544", "S-1-5-18",
+                 "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464", $lanesAcct.Me)
+    if ($trusted -notcontains $rootOwner) {
+        $who = if ($rootOwner) { try { (New-Object Security.Principal.SecurityIdentifier $rootOwner).Translate([Security.Principal.NTAccount]).Value } catch { $rootOwner } } else { "an owner that cannot be read" }
+        Die "$Root itself is owned by $who, so another account made it before a run of this installer went to the end here. Check it, remove $Root (or move it aside) and run this again (removing it removes the slot's enrolment too: then use a new code)"
+    }
+    if (-not $lastComplete) {
+        # v0.181.349: no run went to the end here yet, so C:\Foundry may hold what another
+        # account made while it was open (C:\ lets any account make folders): an app\.git (its
+        # hooks, core.fsmonitor), a venv python, the mirrors or studio-slot\foundry, which step 4
+        # and 5 reuse as the elevated admin. Before the /setowner below hides who made them,
+        # every item is checked (\\?\ paths, never through a link): its owner must be
+        # administrators, SYSTEM, TrustedInstaller or this account; below lanes, secrets,
+        # studio-slot\work and studio-slot\state also the lanes account -LanesUser names; below
+        # studio-slot\relay also the Studio account -StudioUser names (never an account read from
+        # slot.json, which any account could have written here). A link anywhere counts too. A
+        # slot installed before v0.181.349 passes (step 5 made every item administrators' on each
+        # run, and since then only these accounts wrote there); it gets the mark at the end of
+        # this run. The root's own owner was checked above, also for an empty C:\Foundry
+        $rootUsed = $true
+        try { $rootUsed = (@(Get-ChildItem -Force -LiteralPath $Root -ErrorAction Stop).Count -gt 0) } catch { $rootUsed = $true }
+        if ($rootUsed) {
+            $alsoIn = @{}
+            if ($PSBoundParameters.ContainsKey("LanesUser")) {
+                foreach ($d in (Join-Path $Root "lanes"), (Join-Path $Root "secrets"),
+                               (Join-Path $slotDir "work"), (Join-Path $slotDir "state")) { $alsoIn[$d] = @($lanesAcct.Sid) }
+            }
+            if ($studio) { $alsoIn[(Join-Path $slotDir "relay")] = @($studio.Sid) }
+            $foreign = @(Get-ForeignOwned $Root $trusted $alsoIn)
+            if ($foreign.Count -gt 0) {
+                Die "$Root holds items another account made before a run of this installer went to the end here: $($foreign -join '; '). Check them, remove $Root (or move it aside) and run this again (removing it removes the slot's enrolment too: then use a new code). Items of the lanes and Studio accounts in their own folders pass when -LanesUser and -StudioUser name them"
+            }
+        }
+        & icacls $Root /setowner "*S-1-5-32-544" /T /L /C /Q | Out-Null
+        Test-Exit "icacls $Root /setowner"
+    } else {
+        # a run went to the end: step 5 makes everything administrators' again (/T); here only
+        # the root, so the tree is not walked twice
+        & icacls $Root /setowner "*S-1-5-32-544" /L /C /Q | Out-Null
+        Test-Exit "icacls $Root /setowner"
+    }
+    Ok "$Root locked (administrators and SYSTEM write, other accounts read)"
+
     # ------------------------------------------------------------------------------ 2. enroll
     $keysChanged = $false
     if ($Repair -or ($enrolled -and -not $CodeFile)) {
@@ -695,6 +867,78 @@ try {
     if ($prevLanes) { $sj.lanes_user_prev = $prevLanes }
     [IO.File]::WriteAllText($slotJson, ($sj | ConvertTo-Json), $Utf8)
     Ok "slot $slot for $project; key in $keyFile ($(if ($keysChanged) { 'new' } else { 'kept' }))"
+
+    # ------------------------------------------------------------------------- 2b. the specs
+    # v0.181.349 (D49 W4, the twin of setup-host.sh's check): this PC against the router's
+    # recommended specs, before ssh, the accounts and the lanes and Studio grants below (only
+    # C:\Foundry's own lock, above, comes first). The router's values (its enrolment answer) go
+    # in C:\Foundry\specs.json for `foundry-slot spec-check`; none given: nothing is written, so
+    # the values kept there before apply, else the module's defaults. A slot already in service
+    # (Foundry installed) only warns; a new one below a minimum stops unless -InstallAnyway
+    Say "2/8 this PC against the recommended specs"
+    $saved = [string](Invoke-Helper @("specs-file", (Join-Path $Root "specs.json")))
+    if ($LASTEXITCODE -ne 0) { Warn "could not save the router's recommended specs in $Root\specs.json: the check uses the values kept there before, or the defaults" }
+    elseif (-not $saved) { Warn "the router sent no recommended specs: the check uses the values kept in $Root\specs.json before, or the defaults" }
+    $global:LASTEXITCODE = 0
+    $specPy = Join-Path $Root "venv\Scripts\python.exe"
+    $specInService = (Test-Path $specPy) -and (Test-Path (Join-Path $Root "app\.git"))
+    # C:\Foundry's own python only after a run went to the end (it locked C:\Foundry): files
+    # found there before that may have been put there by any account while it was open
+    $specTrusted = $specInService -and [bool]$lastComplete -and
+                   (Test-Path (Join-Path $Root "app\foundry_client\slot_specs.py"))
+    $specArgs = @("-P", "-m", "foundry_client.slot_specs", "--root", $Root, "--slots", "1")
+    if (-not $specInService) { $specArgs += "--new" }     # a new slot: 40 GB free to build
+    $specRc = -1
+    $specWhy = ""
+    $specOut = @()
+    # in this run's private folder: a program the check starts by its bare name is never looked
+    # for in the folder this installer was started from
+    Push-Location $work
+    try {
+        if ($specTrusted) {
+            # a re-run: the installed Foundry's python (its release, before this run moves it)
+            $specOut = @(& $specPy @specArgs)
+            $specRc = $LASTEXITCODE
+        } else {
+            # the first run (or no run went to the end yet, or an installed Foundry older than
+            # v0.181.349): the python just installed, with this release's module from a copy in
+            # this run's private folder (removed at the end); C:\Foundry\app is made only once
+            # this check let the run go on
+            $specSrc = Join-Path $work "specs-src"
+            & git -c advice.detachedHead=false clone -q --depth 1 --branch "v$version" -- $Repo $specSrc
+            if ($LASTEXITCODE -eq 0) {
+                $env:PYTHONPATH = $specSrc
+                try { $specOut = @(& py -3.12 @specArgs); $specRc = $LASTEXITCODE } finally { Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue }
+            } else {
+                $specWhy = "git could not clone v$version from $Repo (exit $LASTEXITCODE)"
+            }
+        }
+    } finally { Pop-Location }
+    $global:LASTEXITCODE = 0
+    if (-not $specWhy) { $specWhy = "exit $specRc" }
+    foreach ($ln in $specOut) { Write-Host "   $ln" }
+    $low = (@($specOut | Where-Object { [string]$_ -match '\bLOW\b' } | ForEach-Object { ([string]$_).Trim() }) -join "; ")
+    if (-not $low) { $low = "see above" }
+    # what a stop here leaves: the enrolment, C:\Foundry locked, and the check's own files
+    $specLeft = "Only the enrolment (the slot key and slot.json in $slotDir), the lock of $Root (administrators write, other accounts read) and the check's files ($Root\specs.json when the router sent values, $Root\specs-result.json when the check ran) changed; the slot keeps its enrolment (no new code is needed: -Repair)"
+    $specAdvice = "in Git Bash run as administrator: C:/Foundry/bin/foundry-slot spec-check"
+    if ($specRc -eq 4) {
+        if ($specInService) {
+            Warn "this PC is below the recommended minimum (the LOW lines: $low): a slot already in service, a warning only"
+        } elseif ($InstallAnyway) {
+            Warn "this PC is below the recommended minimum (the LOW lines: $low): going on (-InstallAnyway)"
+        } else {
+            Die "this PC is below the recommended minimum (the LOW lines: $low). $specLeft. To install anyway, run it again with the same options plus -Repair -InstallAnyway (give -StudioUser again: the installer does not keep it)"
+        }
+    } elseif ($specRc -eq 0) {
+        Ok "this PC meets the recommended minimum ($Root\specs-result.json)"
+    } elseif ($specInService) {
+        Warn "the spec check did not run ($specWhy): a slot already in service goes on; once this run is done, $specAdvice"
+    } elseif ($InstallAnyway) {
+        Warn "the spec check did not run ($specWhy): going on (-InstallAnyway); once this run is done, $specAdvice"
+    } else {
+        Die "the spec check did not run ($specWhy), so this new slot was not checked. $specLeft. To check again, run it again with the same options plus -Repair; to install without the check, run it again with the same options plus -Repair -InstallAnyway (give -StudioUser again: the installer does not keep it)"
+    }
 
     # ------------------------------------------------------------------------------ 3. ssh
     Say "3/8 ssh access for the coordinator"
@@ -918,7 +1162,10 @@ try {
                    "foundry-slot", "slot-secrets", "studio-reset.ps1") {
         Copy-Item -Force (Join-Path $app "contrib\studio-slot\windows\$w") (Join-Path $bin $w)
     }
-    Ok "slot.env ($project) and $bin\slot-proc, studio-mcp-official, robloxstudio-mcp, slot-checkout, studio-reopen, foundry-slot, slot-secrets, studio-reset.ps1"
+    # v0.181.349 (D49 W4): the scripts' release, one line (foundry-slot status prints it as
+    # "scripts: v<release>"; Fleet shows it, and when it is older than the coordinator)
+    [IO.File]::WriteAllText((Join-Path $bin ".release"), "$version`n", $Utf8)
+    Ok "slot.env ($project) and $bin\slot-proc, studio-mcp-official, robloxstudio-mcp, slot-checkout, studio-reopen, foundry-slot, slot-secrets, studio-reset.ps1 (release $version in .release)"
 
     # ------------------------------------------------------------------------------ 6. secrets
     Say "6/8 secrets"
@@ -1133,6 +1380,20 @@ try {
     & $py -m foundry_client doctor --platform
     Test-Exit "doctor --platform" -Soft
     Pop-Location
+    # v0.181.349: this run went to the end (step 5 locked C:\Foundry again): a later run may
+    # start C:\Foundry's own python before it moves Foundry (the spec check, 2b). Written only
+    # here, in HKLM (administrators only), never in C:\Foundry. A failed write only warns: the
+    # run itself is done (the next run checks C:\Foundry's owners again and writes it then).
+    # RootCreated (C:\Foundry's creation time, UTC ticks) binds the mark to this folder: one
+    # removed and made again has another, and its next run checks the owners again
+    try {
+        if (-not (Test-Path -LiteralPath $doneKey)) { $null = New-Item -Path $doneKey -Force }
+        $rootTicks = [string](Get-Item -LiteralPath $Root -Force -ErrorAction Stop).CreationTimeUtc.Ticks
+        $null = New-ItemProperty -LiteralPath $doneKey -Name RootCreated -Value $rootTicks -PropertyType String -Force
+        $null = New-ItemProperty -LiteralPath $doneKey -Name CompleteRun -Value $version -PropertyType String -Force
+    } catch {
+        Warn "could not record this complete run in $doneKey ($($_.Exception.Message)): the next run checks $Root's owners again"
+    }
 } finally {
     Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 }

@@ -6074,6 +6074,17 @@ function fleetRow(r, imageNeed) {
     ver += `<div><span class="pill ${r.image_ok === false ? "warn" : "ok"}" title="${esc((r.image_created ? "built " + r.image_created.slice(0, 10) + " · " : "") + (imageNeed ? "the slot image needs v" + imageNeed + " or newer (the last release that changed it)" : ""))}">${esc(it)}</span></div>`
       + (r.image_pending ? `<div class="hint">${esc(r.image_pending)} built, switches at the next idle</div>` : "");
   }
+  // v0.181.349 (D49 W4): a Windows slot's Studio version and its scripts' release (its
+  // foundry-slot status, read by the coordinator's upkeep while the slot is idle)
+  if (!ws && r.studio_version) ver += `<div class="hint">Studio ${esc(r.studio_version)}</div>`;
+  if (!ws && (r.scripts || r.scripts_behind)) {
+    ver += `<div><span class="pill ${r.scripts_behind ? "warn" : "ok"}" title="${esc(r.scripts_behind || "the release of the slot's scripts (its installer's)")}">${r.scripts ? "scripts v" + esc(r.scripts) : "scripts: no release mark"}</span></div>`
+      + (r.scripts_behind ? `<div class="hint">${esc(r.scripts_behind)}</div>` : "");
+  }
+  // when that status was last read; a failed read keeps the last reading, and after three
+  // upkeep rounds without one the coordinator's status_stale says since when
+  if (!ws && r.status_at) ver += `<div class="hint">status read ${esc(fleetAgo(r.status_at))}</div>`;
+  if (!ws && r.status_stale) ver += `<div><span class="pill warn" title="The coordinator could not read the slot's foundry-slot status (as its administrator) for a while">${esc(r.status_stale)}</span></div>`;
   const ln = r.lanes;
   const lanes = ln ? [fleetTick(ln.keys, "lane keys", "Step 1: the slot's own model keys for its Kilo and OpenCode (Lanes button)"),
                       fleetTick(ln.setting, "lanes setting", `Step 2: slots.${r.slot}.lanes on in the project's automation settings`),

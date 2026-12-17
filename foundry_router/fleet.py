@@ -337,6 +337,19 @@ def build(svc, now: Optional[float] = None) -> dict:
                               "ts": sp.get("ts")}
             if info.get("account") == "needs sign-in":
                 r["needs_signin"] = True
+            # v0.181.349 (D49 W4): a Windows slot's Studio version and scripts' release (its
+            # `foundry-slot status`, read by the upkeep), and scripts_behind when they are older
+            # than the last release that changed the slot's scripts or its installer (or carry
+            # no release mark); only when reported (a Linux row gets none of them)
+            for k, n in (("studio_version", 40), ("scripts", 20), ("scripts_behind", 200),
+                         ("status_stale", 80)):
+                if isinstance(info.get(k), str) and info[k]:
+                    r[k] = info[k][:n]
+            # when its status was last read (epoch; the page shows the age), and status_stale
+            # above when that is more than three upkeep rounds ago
+            if isinstance(info.get("status_at"), (int, float)) \
+                    and not isinstance(info["status_at"], bool):
+                r["status_at"] = float(info["status_at"])
         for sid, tv in tun.items():
             r = slots_by_id.get((pid, sid))
             if r is None or not isinstance(tv, dict):
@@ -421,7 +434,11 @@ def _warnings(rows: list, projects: list, rv: str, now: Optional[float] = None) 
     a machine on another Foundry version than this router. v0.181.300: a workstation whose
     Foundry Client and coordinator run different releases; a slot image older than the last
     image change (SLOT_IMAGE_RELEASE) or without a release label; a disk at DISK_WARN_PCT or
-    more; machines whose last secrets pull was refused because the secret store was locked."""
+    more; machines whose last secrets pull was refused because the secret store was locked.
+    v0.181.349 (D49 W4): a Windows slot whose scripts are older than the last release that
+    changed them or its installer, or carry no release mark (windows_scripts_old, its
+    coordinator's text as the fix); a slot whose spec check is below the minimum
+    (slot_specs_red, its LOW rows named)."""
     now = now or time.time()
     out = []
     by_name = {r["name"]: r for r in rows}
@@ -494,6 +511,24 @@ def _warnings(rows: list, projects: list, rv: str, now: Optional[float] = None) 
                                  + (f", on {r['image_created'][:10]}" if r.get("image_created")
                                     else "") + "), so its tool versions cannot be checked. ")
                                 + fix})
+        # v0.181.349 (D49 W4): a Windows slot's scripts older than the last release that
+        # changed them or its installer (or with no release mark): its coordinator's text
+        # names the fix
+        if r["kind"] == "slot" and r.get("scripts_behind"):
+            out.append({"kind": "windows_scripts_old", "machine": r["name"],
+                        "fix": r["scripts_behind"],
+                        "text": f"{r['name']}: {r['scripts_behind']}."})
+        # a slot whose spec check is below the minimum: name the LOW rows
+        sp = r.get("specs") if isinstance(r.get("specs"), dict) else {}
+        if r["kind"] == "slot" and sp.get("level") == "red":
+            rows_ = sp.get("rows") if isinstance(sp.get("rows"), list) else []
+            low = [str(x.get("label") or "?")[:40] for x in rows_
+                   if isinstance(x, dict) and x.get("level") == "red"]
+            fix = (f"a slot below the minimum ({', '.join(low)}): fix those or remove it from "
+                   "the pool" if low else
+                   "a slot below the minimum: fix what it lacks or remove it from the pool")
+            out.append({"kind": "slot_specs_red", "machine": r["name"], "rows": low, "fix": fix,
+                        "text": f"{r['name']}'s spec check is LOW: {fix}."})
         pct = r.get("disk_pct")
         if pct is not None and pct >= DISK_WARN_PCT:
             out.append({"kind": "disk_full", "machine": r["name"], "pct": pct,

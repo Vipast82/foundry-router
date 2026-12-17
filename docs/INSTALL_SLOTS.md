@@ -354,6 +354,10 @@ its own never-sync places on Access → Machines.
 `install\slot.ps1` is the Windows twin of `setup-host.sh` (decision Db5: run it only after the
 Linux lane pilot has passed; it has not run on a real slot yet).
 
+The owner's steps, in order, from a bare PC to a pilot gate (the three accounts, the PC's
+settings, the install command and a smoke checklist) are in
+[WINDOWS_SLOT_RUNBOOK.md](WINDOWS_SLOT_RUNBOOK.md). This section explains what each part does.
+
 1. Access → Machines → **Add a Studio slot**, **system: Windows**, and the **ssh user**: the Windows
    administrator account the installer runs as (the coordinator logs in as it). The router sets
    the slot's `os = windows` and `studio = native` (no container) and shows the PowerShell line.
@@ -491,7 +495,8 @@ after every Studio start. A Windows slot installed before v0.181.346 uses the co
 (no router address in its `slot.env`) until the installer runs again. A Windows slot without the
 Studio gate stays "manual" (nothing to reseed). A Windows slot with the Studio gate and a lanes
 account is signed out by Foundry when it moves to another user (v0.181.348, below);
-`foundry-slot update` and `spec-check` are refused there (W4). Its desktop is reached with Remote Desktop, signed in as the slot's
+`foundry-slot update` is refused there (a Windows slot has no image); `spec-check` runs there
+since v0.181.349 (below). Its desktop is reached with Remote Desktop, signed in as the slot's
 Windows account; Access → Machines shows that address in place of a noVNC link.
 
 **The lanes account (v0.181.347, D60).** A third Windows account runs the lanes, Rojo and the
@@ -664,6 +669,70 @@ Checks for the pilot: a Group Policy execution policy (AllSigned, RemoteSigned w
 marked as downloaded) wins over `-ExecutionPolicy Bypass` and stops the reset; PowerShell module
 logging is not needed for anything here (the password is built without a cmdlet parameter,
 but check the slot's PowerShell log once after a reset).
+
+**Upkeep, specs and the Studio version (v0.181.349, D49 W4).**
+
+- **spec-check.** `foundry-slot spec-check [--slots n] [--new] [--json]` runs on a Windows slot
+  too, as the admin account only (refused as the lanes account). It is the Linux one's twin: the
+  same thresholds and defaults, the same rows, exit 4 below a minimum, 40 GB free with `--new`.
+  It reads `C:\Foundry\specs.json` and writes `C:\Foundry\specs-result.json`. Each hour the
+  coordinator's upkeep runs it itself on an idle Windows slot and reads that file for Fleet.
+  The installer runs the same check right after its tools and the enrolment, before ssh, the
+  accounts and the lanes and Studio grants. Only the lock of `C:\Foundry` comes first: the
+  installer locks it (administrators and SYSTEM write, other accounts read) as soon as it makes
+  or finds it, so a run stopped by the check never leaves it writable by other accounts. It
+  saves the router's values in `C:\Foundry\specs.json`. A router that sends none
+  leaves an earlier `specs.json` in place; the defaults apply only when there is none.
+  Below a minimum a new slot stops, naming the LOW lines; run it again with the same
+  options plus `-Repair -InstallAnyway` to go on (no new code is needed: the slot keeps its
+  enrolment; give `-StudioUser` again: the installer does not keep it). A check that does not
+  run (the release's copy cannot be cloned, or python fails) stops a new slot too, naming
+  `-InstallAnyway`. A slot already in service only warns in both cases. The check runs in the
+  run's private temp folder. It uses `C:\Foundry`'s own python only once a run of the
+  installer went to the end on this PC (a mark in `HKLM\SOFTWARE\Foundry\StudioSlot`, which
+  only administrators write); before that, files found in `C:\Foundry` may have been put there
+  by any account, and the check runs with the python the installer just installed and a fresh
+  copy of the release.
+- **Owner check before the first complete run.** The mark protects more than the spec check.
+  Steps 4 and 5 reuse what they find, as the elevated admin: an existing `app\.git` (its hooks,
+  `core.fsmonitor`), the venv's python (pip), the game and Foundry mirrors and
+  `studio-slot\foundry`. `C:\` lets any account make folders, so a standard account that signed
+  in before the first run could have made them. The early lock runs in this order. First the
+  link checks. Then the DACL of `C:\Foundry` itself (not `/T`): nothing inherited from `C:\`,
+  Administrators and SYSTEM full, Users read. From here no other account makes anything in it,
+  and a DACL change keeps every owner. Then the owners. The owner of `C:\Foundry` itself is
+  always checked, also when it is empty. With no mark and a `C:\Foundry` that is not empty, the
+  installer also walks every item, before its first `/setowner` (which would hide who made
+  what). Then the `/setowner`. The walk uses `\\?\` paths and never follows a link (the link
+  check of the lanes account's folders runs first). Each item's owner, and the root's, must be
+  Administrators, SYSTEM, TrustedInstaller or the account running the installer. Below `lanes`, `secrets`, `studio-slot\work` and
+  `studio-slot\state` the lanes account is allowed too, and below `studio-slot\relay` the
+  Studio account, but only when this run names them (`-LanesUser`, `-StudioUser`): an account
+  read from `slot.json` is never trusted here, since any account could have written that file.
+  A link, an owner that cannot be read and a folder that cannot be listed count as well. Any
+  such item stops the run. It names up to 10 of them with their owners and says: check them,
+  remove `C:\Foundry` (or move it aside) and run again. Removing it removes the slot's
+  enrolment too, so a new code is needed. A slot installed before v0.181.349 passes when run
+  with `-LanesUser` and `-StudioUser` as the runbook says: step 5 made every item
+  administrators' on each run, and since then only those accounts wrote there. It gets the mark
+  at the end of this run. The mark is bound to the folder: it holds the creation time of
+  `C:\Foundry` (`RootCreated`, UTC ticks). It counts only when `C:\Foundry` was there before the
+  run, is owned by Administrators or SYSTEM, and has that creation time. A `C:\Foundry` removed
+  and made again (by any account) has no mark, so its owners are checked as on a first run.
+  With the mark, the early lock sets the owner of `C:\Foundry` itself only; step 5 still sets
+  it on every item. A mark that cannot be written only warns: the run is done, and the next run
+  checks the owners again.
+- **Studio version.** `foundry-slot status` prints `studio: running since <t>, version <v>`
+  (`version ?` when it cannot be read), and `doctor` prints an information line
+  `ok studio-version: <v>` (never a FAIL). Fleet shows it on the slot's row.
+- **Scripts line.** The installer writes its release into `C:\Foundry\bin\.release`.
+  `foundry-slot status` prints `scripts: v<release>` (or `scripts: unknown`). Fleet shows it.
+  Fleet and the board say the scripts are behind when they are older than the last release that
+  changed the Windows slot scripts (not every Foundry release; most leave them as they are), or
+  carry no release mark: run `install\slot.ps1 -Repair` on the slot as its administrator when it
+  is idle (give `-StudioUser` again). The runbook's "After a Foundry release" has the steps.
+- **slot-keep image.** Refused on a Windows slot, which has no image. Its tools' pins move when
+  `install\slot.ps1` runs again on it, as its administrator.
 
 ## Moving a slot from this PC to Proxmox (slot-1)
 

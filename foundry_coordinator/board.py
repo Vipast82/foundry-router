@@ -333,12 +333,14 @@ def text(b: dict, last_check: Optional[float] = None, models: Optional[dict] = N
             L.append(f"  {s['seat']:13} idle: {s.get('why') or ''}")
             if s.get("auto"):
                 L.append(f"  {'':13} {s['auto']}")
-        if s.get("upkeep"):
-            L.append(f"  {'':13} {s['upkeep']}")
         else:
             L.append(f"  {s['seat']:13} {s.get('sprint')}  {s.get('state')}"
                      + (f"/{s['phase']}" if s.get("phase") else "")
                      + f"  for {_mins(s.get('minutes'))}  {s.get('doing') or ''}")
+        # v0.181.349: the slot upkeep's line is its own, under either (a busy seat kept its
+        # sprint line, an idle seat without a reading printed "None None")
+        if s.get("upkeep"):
+            L.append(f"  {'':13} {s['upkeep']}")
     bl = b.get("blockers") or []
     L.append(f"\nStopped ({len(bl)})")
     for r in bl:

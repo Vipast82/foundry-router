@@ -66,7 +66,21 @@ CMD_TIMEOUT_S = 60.0
 FOUNDRY_RETRY_S = 3600.0    # an idle Foundry push that failed is tried again after an hour
 ACCOUNT_EVERY_S = 3600.0    # v0.181.337: the idle account check (and at every container start)
 UNREAD_SIGNIN = 3           # rounds (CHECK_EVERY_S each) Studio does not answer: sign-in
+STATUS_STALE_ROUNDS = 3     # v0.181.349: a Windows slot's status not read for longer: say so
 _NO_WINDOW = _plat.NO_WINDOW
+# The release that last changed what a Windows slot gets from its installer: its scripts
+# (contrib/studio-slot/windows, which install\slot.ps1 copies to C:\Foundry\bin and marks with
+# its own release in bin\.release) or the installer itself (install/slot.ps1 and
+# install/slot-keys-win.py: what it sets up changes, and running it again is the fix). A slot
+# whose mark is older, or which has none, is told to run the installer's -Repair (view's
+# scripts_behind); a Foundry release that touches none of those files flags nothing.
+# tests/coordinator/test_windows_w4_v349.py (test_the_windows_scripts_release_moves_when_the_
+# scripts_change) keeps their hash and fails when they change and this is not moved.
+# v0.181.349: D49 W4 (status's scripts line, spec-check, studio-reset.ps1, the installer's spec
+# step)
+WINDOWS_SCRIPTS_RELEASE = "0.181.349"
+REPAIR_HINT = ("run install\\slot.ps1 -Repair on it as its administrator when it is idle "
+               "(with -StudioUser again if it runs Studio gates)")
 
 
 def _run(argv: list, timeout: float = CMD_TIMEOUT_S, stdout=None,
@@ -199,15 +213,38 @@ def image_script(slot: dict) -> str:
 def read_specs(slot: dict) -> dict:
     """v0.181.337 (gap audit): the slot host's last spec check (foundry-slot spec-check writes
     specs-result.json in its base folder: the slot's folder or the one above it), cut to
-    {level, rows: [{label, have, level, text}]}; {} when none can be read."""
+    {level, rows: [{label, have, level, text}]}; {} when none can be read.
+    v0.181.349 (D49 W4): a remote Windows slot too, as its admin (host_argv, never the lanes
+    account): the check is run there and then (`foundry-slot spec-check --json`: the result
+    JSON alone on its output, exit 0, or 4 below a minimum; it also writes
+    C:/Foundry/specs-result.json, the slot root's parent); any other exit, or output that is no
+    result, falls back to that file as the last check left it (its Git bash has sh and cat)."""
     root = SL.host_root(slot)
-    if not _remote(slot) or not root or slot.get("os") == "windows":
+    if not _remote(slot) or not root:
         return {}
     q = shlex.quote(root + "/specs-result.json")
     up = shlex.quote(root.rsplit("/", 1)[0] + "/specs-result.json") if "/" in root.strip("/") else q
-    rc, out = _run(SL.host_argv(slot, ["sh", "-c", f"cat {q} 2>/dev/null || cat {up} 2>/dev/null"
-                                       " || true"]))
-    if rc != 0 or not (out or "").strip():
+    if slot.get("os") == "windows":
+        rc, out = _run(SL.host_argv(slot, [SL.FOUNDRY_SLOT_WIN, "spec-check", "--json"]),
+                       timeout=SPEC_CHECK_TIMEOUT_S)
+        got = _specs_cut(out) if rc in (0, 4) else {}
+        if got:
+            return got
+        script = f"cat {up} 2>/dev/null || true"
+    else:
+        script = f"cat {q} 2>/dev/null || cat {up} 2>/dev/null || true"
+    rc, out = _run(SL.host_argv(slot, ["sh", "-c", script]))
+    if rc != 0:
+        return {}
+    return _specs_cut(out)
+
+
+SPEC_CHECK_TIMEOUT_S = 120      # v0.181.349: a Windows slot's spec-check, run by the upkeep
+
+
+def _specs_cut(out: str) -> dict:
+    """A spec check's result JSON cut to {level, rows, ts}; {} when it is none."""
+    if not (out or "").strip():
         return {}
     try:
         d = json.loads(out[:20000])
@@ -216,9 +253,54 @@ def read_specs(slot: dict) -> dict:
     if not isinstance(d, dict) or d.get("level") not in ("ok", "yellow", "red"):
         return {}
     rows = [{k: str(r.get(k) or "")[:120] for k in ("label", "have", "level", "text")}
-            for r in (d.get("rows") or [])[:12] if isinstance(r, dict)]
+            for r in (d["rows"] if isinstance(d.get("rows"), list) else [])[:12]
+            if isinstance(r, dict)]
     ts = d.get("ts") if isinstance(d.get("ts"), (int, float)) else None
     return {"level": d["level"], "rows": rows, "ts": ts}
+
+
+STATUS_TIMEOUT_S = 60
+
+
+def parse_status(text: str) -> dict:
+    """v0.181.349 (D49 W4): a Windows slot's `foundry-slot status` -> {"studio_version",
+    "scripts"} (each only when read): "studio: running since <t>, version <v>" ("?" = not
+    read) and "scripts: v<X.Y.Z>" ("scripts: unknown" = none), the scripts' release bare.
+    The first line of each kind counts, and nothing from the busy/idle line on (a busy line
+    names a process's command line, which may hold any text): a line that is exactly "idle" or
+    starts with "busy:", as foundry-slot status prints them (the first line names the slot,
+    whose id may start with either word)."""
+    out: dict = {}
+    seen: set = set()
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if line == "idle" or line.startswith("busy:"):
+            break
+        key = line.split(":", 1)[0] if ":" in line else ""
+        if key not in ("studio", "scripts") or key in seen:
+            continue
+        seen.add(key)
+        if key == "studio":
+            m = re.fullmatch(r"studio:.*\bversion\s+(\d+(?:\.\d+){1,4})", line)
+            if m:
+                out["studio_version"] = m.group(1)[:40]
+        else:
+            m = re.fullmatch(r"scripts:\s*v(\d+\.\d+\.\d+)", line)
+            if m:
+                out["scripts"] = m.group(1)
+    return out
+
+
+def read_status(slot: dict) -> dict:
+    """v0.181.349 (D49 W4): a remote Windows slot's `C:/Foundry/bin/foundry-slot status`, run as
+    its admin (host_argv; never the lanes account): parse_status's keys, {"error"} when it
+    did not answer. {} for any other slot."""
+    if slot.get("os") != "windows" or not _remote(slot):
+        return {}
+    rc, out = _run(SL.host_argv(slot, [SL.FOUNDRY_SLOT_WIN, "status"]), timeout=STATUS_TIMEOUT_S)
+    if rc != 0:
+        return {"error": (out or "no output").strip()[-200:]}
+    return parse_status(out)
 
 
 STUDIO_PROC = "RobloxStudioBeta[.]exe"
@@ -340,11 +422,15 @@ def idle(c, P, sid: str) -> bool:
 
 def _work(slot: dict, jobs: dict, box: dict) -> None:
     """The worker thread: commands only, results into `box`."""
+    if jobs.get("status"):
+        box["status"] = {"error": "not read"}   # v0.181.349: until read_status answers
     try:
         if "busy" in jobs:
             box["lease"] = lease(slot, bool(jobs["busy"]), str(jobs.get("why") or ""),
                                  str(jobs.get("owner") or ""))
         box["disk"] = read_disk(slot)
+        if jobs.get("status"):
+            box["status"] = read_status(slot)       # v0.181.349: an idle Windows slot's
         if jobs.get("specs"):
             box["specs"] = read_specs(slot)
         box["foundry"] = fnd = read_foundry(slot)
@@ -424,6 +510,10 @@ def tick(c, P, start=None) -> list:
                 jobs["busy"] = not free
                 jobs["why"] = "" if free else f"{P.id} holds {sid} (a track or its lock)"
                 jobs["owner"] = owner_id(P.id)
+            if free and slot.get("os") == "windows" and _remote(slot):
+                # v0.181.349 (D49 W4): its Studio version and scripts' release for Fleet (its
+                # foundry-slot status, as the admin), each round while idle, gate or not
+                jobs["status"] = True
             rid = SP._rid(SP.slot_cfg(P, sid).get("roblox_user"))
             # v0.181.346 (D49 W3): a Windows slot running Studio gates too (its foundry-slot)
             if free and rid and _remote(slot) and (
@@ -461,6 +551,15 @@ def _collect(c, P, sid: str, st: dict, box: dict, now: float) -> list:
         st["specs_at"] = now
         if box["specs"]:
             st["specs"] = box["specs"]
+    sts = box.get("status")
+    if isinstance(sts, dict) and "error" not in sts:
+        st["status"] = sts          # v0.181.349: a failed read keeps the last one
+        st["status_at"] = now       # the last good read (epoch); view says when it is old
+        st.pop("status_failed_at", None)
+    elif "status" in box:
+        # asked and not answered (a worker that failed before the read counts too): the first
+        # such round since the last good read, so view can say how long it has not been read
+        st.setdefault("status_failed_at", now)
     acct = box.get("account")
     if acct is not None:
         from . import slot_pool as SP
@@ -569,6 +668,31 @@ def view(c, P) -> dict:
             row["specs"] = st["specs"]          # v0.181.337: Fleet shows the host's check
         if st.get("account"):
             row["account"] = st["account"]      # ok / needs sign-in / not read
+        sts = st.get("status") or {}            # v0.181.349 (D49 W4): a Windows slot's
+        if sts.get("studio_version"):
+            row["studio_version"] = sts["studio_version"]
+        if sts.get("scripts"):
+            row["scripts"] = sts["scripts"]
+            # behind only when older than the last release that changed them (not every
+            # Foundry release: most leave the slot's scripts as they are)
+            if _older(sts["scripts"], WINDOWS_SCRIPTS_RELEASE):
+                row["scripts_behind"] = (f"slot scripts v{sts['scripts']}, these need "
+                                         f"v{WINDOWS_SCRIPTS_RELEASE}: {REPAIR_HINT}")
+        elif "status" in st:
+            # read, but no release mark ("scripts: unknown" or no scripts line): installed
+            # before the mark existed
+            row["scripts_behind"] = (f"slot scripts older than v{WINDOWS_SCRIPTS_RELEASE} "
+                                     f"(no release mark): {REPAIR_HINT}")
+        at, failed = st.get("status_at"), st.get("status_failed_at")
+        if at is not None:
+            row["status_at"] = at
+        # a failed read keeps the last reading; once the last good one is older than
+        # STATUS_STALE_ROUNDS rounds (or none ever came), say since when it was not read
+        if failed is not None and (at is None
+                                   or now - at > STATUS_STALE_ROUNDS * CHECK_EVERY_S):
+            since = at if at is not None else failed
+            row["status_stale"] = ("status not read since "
+                                   + time.strftime("%Y-%m-%d %H:%M", time.localtime(since)))
         try:
             last = float(c.store.meta(f"slot_fresh:{P.id}:{sid}") or 0)
         except Exception:                                        # noqa: BLE001
@@ -594,6 +718,22 @@ def words(row: dict) -> str:
                        if row.get("image_pending") else ""))
     if row.get("fresh_hours") is not None:
         bits.append(f"copy refreshed {row['fresh_hours']} h ago")
+    # v0.181.349 (D49 W4): a Windows slot's Studio and scripts (the board and the Lead see them)
+    if row.get("studio_version"):
+        bits.append(f"Studio {row['studio_version']}")
+    if row.get("scripts"):
+        bits.append(f"scripts v{row['scripts']}"
+                    + (f" ({row['scripts_behind']})" if row.get("scripts_behind") else ""))
+    elif row.get("scripts_behind"):
+        bits.append(row["scripts_behind"])          # no release mark on the slot
+    if row.get("status_stale"):
+        bits.append(row["status_stale"])
+    # v0.181.349: a spec check below the recommended (yellow) or the minimum (red), by row
+    sp = row.get("specs") or {}
+    if sp.get("level") in ("red", "yellow"):
+        low = [str(r.get("label") or "?") for r in sp.get("rows") or []
+               if isinstance(r, dict) and r.get("level") == sp["level"]]
+        bits.append(f"specs {sp['level']}" + (": " + ", ".join(low) if low else ""))
     return ", ".join(bits)
 
 

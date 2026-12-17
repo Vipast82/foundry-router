@@ -189,6 +189,7 @@ def test_the_doctor_checks_the_slot_through_the_studio_accounts_relay(slot):
         "ok project: crash",
         f"ok mirror: {_posix(slot['root'])}/Crash.git",
         "ok studio: running",
+        "ok studio-version: not read",      # v0.181.349: no STUDIO_USER here, not asked
         "ok mcp: answers (place 333)",
         "ok place: 333",
         "ok http: HTTP requests are on",
@@ -308,7 +309,8 @@ def test_idle_and_status(slot):
     r = slot["run"]("status")
     assert r.returncode == 0 and r.stdout.splitlines() == [
         f"w (Windows): Foundry {__version__}, serves crash (Crash)", "caps: account push",
-        "studio: running since 2026-12-16T02:26:18Z", "idle"]
+        # v0.181.349: no STUDIO_USER here (version not asked); no bin/.release here
+        "studio: running since 2026-12-16T02:26:18Z, version ?", "scripts: unknown", "idle"]
     assert slot["run"]("status", FAKE_STUDIO="10").stdout.splitlines()[2] == "studio: not running"
 
 
@@ -443,7 +445,7 @@ def test_a_reseed_changes_nothing_while_busy(slot):
 
 @needs_bash
 def test_refused_verbs_and_options(slot):
-    for verb in ("update", "switch-if-idle", "spec-check"):
+    for verb in ("update", "switch-if-idle"):          # spec-check runs since v0.181.349
         r = slot["run"](verb)
         assert r.returncode == 1 and "a Windows slot has no image" in r.stderr
     r = slot["run"]("idle", "--slot", "w2")

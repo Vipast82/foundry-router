@@ -451,7 +451,13 @@ def _slot_keep_cmd(c, a) -> int:
                 # v0.181.300: only while the coordinator itself holds nothing on the slot; the
                 # slot host checks again (gate marker, lease, processes) before it changes a thing
                 # v0.181.343 (D49 W1): a Windows slot's Foundry checkout is pushed the same way
-                if not K._remote(slot) or (slot.get("os") == "windows" and a.kcmd == "image"):
+                if slot.get("os") == "windows" and a.kcmd == "image":
+                    # v0.181.349 (D49 W4): no remote winget over ssh; the owner reruns the installer
+                    print(f"{sid}: image: a Windows slot has no image: its tools' pins move when "
+                          "install\\slot.ps1 runs again on it (as its administrator)")
+                    rc = rc or 2
+                    continue
+                if not K._remote(slot):
                     print(f"{sid}: {a.kcmd}: only a remote Linux slot (setup-host.sh) has one")
                     rc = rc or 2
                     continue

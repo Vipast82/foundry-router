@@ -8,7 +8,11 @@
 # LANES_USER); push-check runs as that account, never as the admin, and the admin never touches
 # that account's files or its Foundry Client (its next checkout re-points its Rojo).
 #
-#   foundry-slot status           the slot's Foundry, the project it serves, Studio, busy or idle
+#   foundry-slot status           the slot's Foundry, the project it serves, Studio (since when,
+#                                 its version: v0.181.349, read only from a Studio the Studio
+#                                 account (STUDIO_USER) runs, else "?"), the slot's scripts
+#                                 (bin/.release), busy or idle; text from processes is printed
+#                                 on one line (control characters as spaces)
 #   foundry-slot idle             exit 0 when nothing uses the slot, 1 (and why) when busy
 #   foundry-slot reseed --project <id> [--game <Name>] [--signout]
 #                                 serve another project of the same owner (the router's Assign
@@ -33,7 +37,8 @@
 #                       [--sync mcp_push [--push]]
 #                                 check the slot, one "ok"/"FAIL" line per check, exit 1 on a
 #                                 FAIL: the Studio account's client answers on its relay, the
-#                                 project, the game mirror, Studio running, the Studio MCP
+#                                 project, the game mirror, Studio running (and its version, an
+#                                 information line, never a FAIL; v0.181.349), the Studio MCP
 #                                 answering on place <n> with HTTP on; --roblox-user: Studio
 #                                 signed in as that Roblox user ("FAIL account: ..."); with
 #                                 --account-only only the relay, Studio, the MCP and the
@@ -44,8 +49,17 @@
 #                                 as the lanes account (v0.181.347, D60): the relay, the open
 #                                 place, Rojo stopped and the push from the slot's checkout
 #                                 (the game copy's tools never run as the admin)
-#   update, switch-if-idle, spec-check: refused (a Windows slot has no image; install/slot.ps1
-#                                 updates it)
+#   foundry-slot spec-check [--slots <n>] [--new] [--json]
+#                                 (v0.181.349) this machine against the router's recommended
+#                                 specs, as on a Linux slot host: cores, RAM, disk size, free
+#                                 disk, GPU, OS for n slots (default 1) and the host's own share;
+#                                 --new: a slot about to be installed (40 GB free). The values
+#                                 come from <base>/specs.json (install/slot.ps1 saves the
+#                                 router's), else the defaults; the result goes to
+#                                 <base>/specs-result.json (foundry_client.slot_specs: the
+#                                 Foundry checkout's when it has it, else the venv's own). As the
+#                                 admin only. Exit 4 below a minimum, else 0
+#   update, switch-if-idle: refused (a Windows slot has no image; install/slot.ps1 updates it)
 #
 # Options: --slot <id> (this slot's id, from slot.env), --root <dir> (default
 # C:/Foundry/studio-slot), --quiet, and the verbs' own as above.
@@ -53,10 +67,12 @@
 # slot), a gate, slot-checkout, Blender or Studio MCP process on the machine (slot-proc), or a
 # process list that cannot be read (fail safe). The reseed's last busy check runs under the
 # slot lock ($ROOT/.slot.lock.d) the gate takes too.
-# FOUNDRY_SLOT_ROOT, FOUNDRY_DIR, FOUNDRY_PY, FOUNDRY_SLOT_PROC, FOUNDRY_SLOT_SECRETS,
-# FOUNDRY_STUDIO_RESET, FOUNDRY_POWERSHELL and FOUNDRY_MCP_RELAY_FILE move its folders, python,
-# helpers and relay file (tests; the defaults are slot.ps1's).
-# Exit codes: 0 done, 1 failed (doctor: a FAIL), 2 bad arguments, 3 reseed: busy.
+# FOUNDRY_SLOT_ROOT, FOUNDRY_SLOT_BASE (default: the root's parent, C:/Foundry),
+# FOUNDRY_SLOT_BIN (default <base>/bin), FOUNDRY_DIR, FOUNDRY_PY, FOUNDRY_SLOT_PROC,
+# FOUNDRY_SLOT_SECRETS, FOUNDRY_STUDIO_RESET, FOUNDRY_POWERSHELL and FOUNDRY_MCP_RELAY_FILE move
+# its folders, python, helpers and relay file (tests; the defaults are slot.ps1's).
+# Exit codes: 0 done, 1 failed (doctor: a FAIL), 2 bad arguments, 3 reseed: busy,
+# 4 spec-check: below a minimum.
 set -uo pipefail
 
 ROOT="${FOUNDRY_SLOT_ROOT:-C:/Foundry/studio-slot}"
@@ -65,6 +81,7 @@ CMD="" ; SLOT_ARG="" ; QUIET=0
 PROJECT_ARG="" ; GAME_ARG="" ; PLACE_ARG="" ; ROBLOX_ARG="" ; SIGNOUT=0 ; ACCOUNT_ONLY=0 ; PUSH_REAL=0
 STUDIO_ONLY=0
 SYNC_ARG=rojo
+SPEC_SLOTS="" ; SPEC_NEW=0 ; SPEC_JSON=0
 
 usage() { sed -n '2,/^# Exit codes/p' "$0"; }
 say()  { [ "$QUIET" = 1 ] || printf '%s\n' "$*"; }
@@ -73,8 +90,8 @@ bad()  { printf 'foundry-slot: %s (see --help)\n' "$*" >&2; exit 2; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        status|idle|reseed|doctor|push-check) CMD="$1"; shift ;;
-        update|switch-if-idle|spec-check)
+        status|idle|reseed|doctor|push-check|spec-check) CMD="$1"; shift ;;
+        update|switch-if-idle)
             die "$1: a Windows slot has no image (run install/slot.ps1 on it to update it)" ;;
         --project) PROJECT_ARG="${2:-}"; shift 2 ;;
         --game) GAME_ARG="${2:-}"; shift 2 ;;
@@ -85,6 +102,9 @@ while [ $# -gt 0 ]; do
         --account-only) ACCOUNT_ONLY=1; shift ;;
         --sync) SYNC_ARG="${2:-}"; shift 2 ;;
         --push) PUSH_REAL=1; shift ;;
+        --slots) SPEC_SLOTS="${2:-}"; shift 2 ;;
+        --new) SPEC_NEW=1; shift ;;
+        --json) SPEC_JSON=1; shift ;;
         --slot) SLOT_ARG="${2:-}"; shift 2 ;;
         --root) ROOT="${2:-}"; shift 2 ;;
         --quiet) QUIET=1; shift ;;
@@ -92,7 +112,11 @@ while [ $# -gt 0 ]; do
         *) bad "unknown option: $1" ;;
     esac
 done
-[ -n "$CMD" ] || bad "say what to do: status, idle, reseed, doctor or push-check"
+[ -n "$CMD" ] || bad "say what to do: status, idle, reseed, doctor, push-check or spec-check"
+if [ "$CMD" != spec-check ] && { [ -n "$SPEC_SLOTS" ] || [ "$SPEC_NEW" = 1 ] || [ "$SPEC_JSON" = 1 ]; }; then
+    bad "--slots, --new and --json are for spec-check"
+fi
+case "$SPEC_SLOTS" in 0*|*[!0-9]*) bad "--slots takes a number of slots (1 or more)" ;; esac
 PUSH_ONLY=0
 if [ "$CMD" = push-check ]; then
     [ "$SYNC_ARG" = rojo ] || [ "$SYNC_ARG" = mcp_push ] || bad "push-check takes no --sync"
@@ -127,7 +151,12 @@ PROC="${FOUNDRY_SLOT_PROC:-C:/Foundry/bin/slot-proc}"
 SECRETS="${FOUNDRY_SLOT_SECRETS:-C:/Foundry/bin/slot-secrets}"
 # a slot installed before v0.181.346 has no slot-secrets in its bin: the Foundry checkout's copy
 [ -f "$SECRETS" ] || [ -n "${FOUNDRY_SLOT_SECRETS:-}" ] || SECRETS="$F/contrib/studio-slot/windows/slot-secrets"
-[ -f "$ROOT/slot.env" ] || die "$ROOT/slot.env is missing: run install/slot.ps1 on this slot first"
+# v0.181.349: the slot's base folder (specs.json, specs-result.json) and its scripts' folder
+BASE="${FOUNDRY_SLOT_BASE:-$(dirname "${ROOT%/}")}"
+BIN="${FOUNDRY_SLOT_BIN:-$BASE/bin}"
+# spec-check also runs before the slot is installed (no slot.env yet)
+[ -f "$ROOT/slot.env" ] || [ "$CMD" = spec-check ] \
+    || die "$ROOT/slot.env is missing: run install/slot.ps1 on this slot first"
 
 envget() { sed -n "s/^$1=//p" "$ROOT/slot.env" 2>/dev/null | tail -1 | tr -d '\r"'; }
 envset() {                      # envset KEY value [KEY value ...]: one new slot.env, in one move
@@ -161,6 +190,11 @@ case "$STUDIO_USER" in *[!A-Za-z0-9_.-]*) die "slot.env's STUDIO_USER is not an 
 me="$(id -un 2>/dev/null || whoami 2>/dev/null)"; me="${me##*\\}"
 is_lanes() { [ -n "$LANES_USER" ] && [ "${me,,}" = "${LANES_USER,,}" ]; }
 
+# v0.181.349: one line of text another program wrote (a process's command line, the relay's,
+# the MCP's or a push's output), control characters as spaces: a bare CR in it would fake a
+# line of status or doctor for a reader that splits lines on CR too
+oneline() { LC_ALL=C tr '\000-\037\177' ' ' | sed 's/ *$//'; }
+
 # python never imports from the folder it runs in (a game copy could hold a foundry_client/)
 relay()  { (cd "$ROOT" && PYTHONPATH="$F" PYTHONIOENCODING=utf-8 PYTHONSAFEPATH=1 "$PY" -P -m foundry_client.mcp_relay "$@"); }
 
@@ -172,7 +206,7 @@ busy_reason() {                 # prints why the slot is busy and returns 0; ret
         until=$(sed -n 's/^until=//p' "$f" | tail -1 | tr -d '\r')
         case "$until" in ''|*[!0-9]*) until=0 ;; esac
         if [ "$until" -gt "$now" ]; then
-            by=$(sed -n 's/^by=//p' "$f" | tail -1 | tr -d '\r')
+            by=$(sed -n 's/^by=//p' "$f" | tail -1 | tr -d '\r' | oneline)
             echo "${by:-$(basename "$f")} (until $(date -d "@$until" '+%H:%M' 2>/dev/null || echo "$until"))"
             return 0
         fi
@@ -183,8 +217,8 @@ busy_reason() {                 # prints why the slot is busy and returns 0; ret
     out=$("$PROC" busy "$BUSY_PATTERN" 2>&1) && rc=0 || rc=$?
     case "$rc" in
         10) return 1 ;;
-        0) echo "running on the slot: $(printf '%s' "$out" | head -1 | cut -c1-120)"; return 0 ;;
-        *) echo "cannot check the processes on the slot (slot-proc rc $rc: $(printf '%s' "$out" | tail -1 | cut -c1-120))"; return 0 ;;
+        0) echo "running on the slot: $(printf '%s' "$out" | head -1 | cut -c1-120 | oneline)"; return 0 ;;
+        *) echo "cannot check the processes on the slot (slot-proc rc $rc: $(printf '%s' "$out" | tail -1 | cut -c1-120 | oneline))"; return 0 ;;
     esac
 }
 
@@ -296,16 +330,16 @@ reseed() {                      # serve PROJECT_ARG (same owner): mirror, Rojo, 
 }
 
 doctor() {                      # one ok/FAIL line per check; returns 1 on any FAIL
-    local bad=0 out rc proj game line place http uid nonce lua co
+    local bad=0 out rc proj game line place http uid nonce lua co v
     nonce=$(od -An -N6 -tx1 /dev/urandom 2>/dev/null | tr -dc '0-9a-f'); nonce="${nonce:-$$}"
     ok()   { echo "ok $*"; }
     fail() { echo "FAIL $*"; bad=1; }
     out=$(relay ping 2>&1) && rc=0 || rc=$?
     if [ "$rc" != 0 ]; then
-        fail "relay: the Studio account's Foundry Client does not answer ($(printf '%s' "$out" | tail -1 | cut -c1-160)): sign that account in, or run install/slot.ps1 -StudioUser <account>"
+        fail "relay: the Studio account's Foundry Client does not answer ($(printf '%s' "$out" | tail -1 | cut -c1-160 | oneline)): sign that account in, or run install/slot.ps1 -StudioUser <account>"
         return 1
     fi
-    ok "$(printf '%s' "$out" | grep '^relay: ' | tail -1 | cut -c1-200)"
+    ok "$(printf '%s' "$out" | grep '^relay: ' | tail -1 | cut -c1-200 | oneline)"
     game="$(envget SLOT_GAME)"; game="${game:-$(game_name "$(serves)")}"
     if [ "$ACCOUNT_ONLY" = 0 ] && [ "$PUSH_ONLY" = 0 ]; then
     proj="$(serves)"
@@ -329,7 +363,9 @@ doctor() {                      # one ok/FAIL line per check; returns 1 on any F
     if [ "$PUSH_ONLY" = 0 ]; then
     out=$("$PROC" busy 'RobloxStudioBeta[.]exe' 2>&1) && rc=0 || rc=$?
     case "$rc" in
-        0) ok "studio: running" ;;
+        0) ok "studio: running"
+           # v0.181.349: information only, never a FAIL (not in the account check alone)
+           if [ "$ACCOUNT_ONLY" = 0 ]; then v="$(studio_version)"; ok "studio-version: ${v:-not read}"; fi ;;
         10) fail "studio: Studio is not running in the Studio account's session (sign that account in; its client opens Studio)"; return 1 ;;
         *) fail "studio: cannot check the processes on the slot (slot-proc rc $rc)"; return 1 ;;
     esac
@@ -341,7 +377,7 @@ doctor() {                      # one ok/FAIL line per check; returns 1 on any F
     # the per-run nonce: printed text that only looks like the answer is not taken
     line=$(printf '%s' "$out" | grep -o "DOCTOR-$nonce place=[0-9]* http=[a-z]*\( uid=[0-9x]*\)\?" | tail -1 || true)
     if [ -z "$line" ]; then
-        fail "mcp: the Studio MCP did not answer through the relay ($(printf '%s' "$out" | tail -1 | cut -c1-160))"
+        fail "mcp: the Studio MCP did not answer through the relay ($(printf '%s' "$out" | tail -1 | cut -c1-160 | oneline))"
         return 1
     fi
     place=$(printf '%s' "$line" | sed -n 's/.*place=\([0-9]*\).*/\1/p')
@@ -408,7 +444,7 @@ doctor() {                      # one ok/FAIL line per check; returns 1 on any F
         res="$(printf '%s' "$out" | grep -o 'PUSH-CHECK [a-z=0-9]*' | tail -1)"
         if [ "$real" = 1 ] && [ "$pass" = 1 ] && [ "$res" != "PUSH-CHECK rc=0" ] \
                 && [ "$res" != "PUSH-CHECK none" ] && [ "$res" != "PUSH-CHECK busy" ]; then
-            push_note=" (the real push did not finish: $(printf '%s' "$out" | grep -v 'PUSH-CHECK' | tail -1 | cut -c1-160); the first gate pushes)"
+            push_note=" (the real push did not finish: $(printf '%s' "$out" | grep -v 'PUSH-CHECK' | tail -1 | cut -c1-160 | oneline); the first gate pushes)"
             real=0
             continue
         fi
@@ -418,7 +454,7 @@ doctor() {                      # one ok/FAIL line per check; returns 1 on any F
             "PUSH-CHECK rc=0") if [ "$real" = 1 ]; then ok "push: the slot's checkout was pushed to Studio (scripts left alone, if any, are in the push's summary)"; else ok "push: a dry-run push from the slot's checkout works$push_note"; fi ;;
             "PUSH-CHECK none") ok "push: no checkout yet (the first gate's checkout makes it)" ;;
             "PUSH-CHECK busy") ok "push: not checked now (a gate holds the slot's Studio)" ;;
-            *) fail "push: a ${dry:+dry-run }push from the slot's checkout failed ($(printf '%s' "$out" | grep -v 'PUSH-CHECK' | tail -1 | cut -c1-200))$push_note" ;;
+            *) fail "push: a ${dry:+dry-run }push from the slot's checkout failed ($(printf '%s' "$out" | grep -v 'PUSH-CHECK' | tail -1 | cut -c1-200 | oneline))$push_note" ;;
         esac
     fi
     fi
@@ -434,7 +470,35 @@ doctor() {                      # one ok/FAIL line per check; returns 1 on any F
     return $bad
 }
 
+studio_version() {              # Studio's file version (slot-proc version), "" when not read
+    local out rc
+    # only a Studio the Studio account runs (slot-proc opens no file of another account's
+    # process); no Studio account in slot.env: not read, and slot-proc is not asked
+    [ -n "$STUDIO_USER" ] || return 0
+    out=$(SLOT_PROC_OWNER="$STUDIO_USER" "$PROC" version 'RobloxStudioBeta[.]exe' 2>/dev/null) && rc=0 || rc=$?
+    [ "$rc" = 0 ] || return 0
+    out=$(printf '%s' "$out" | head -1 | tr -d '\r' | tr -cd '0-9A-Za-z.+ -' | cut -c1-40)
+    [ "$out" = "?" ] || printf '%s' "$out"
+}
+
 case "$CMD" in
+spec-check)
+    # v0.181.349 (W4): writes C:/Foundry, which only the admin account may (D60)
+    if is_lanes; then
+        die "spec-check runs as the admin account, not as the lanes account $LANES_USER"
+    fi
+    spec=(--root "$BASE" --slots "${SPEC_SLOTS:-1}")
+    [ "$SPEC_NEW" = 1 ] && spec+=(--new)
+    [ "$SPEC_JSON" = 1 ] && spec+=(--json)
+    cd "$BASE" 2>/dev/null || cd / || true
+    # the Foundry checkout's copy when it has one; else (a slot whose $F predates W4) the venv's
+    # own install, C:/Foundry/app (editable), with no PYTHONPATH pointing at an older tree
+    if [ -f "$F/foundry_client/slot_specs.py" ]; then
+        PYTHONPATH="$F" PYTHONIOENCODING=utf-8 PYTHONSAFEPATH=1 "$PY" -P -m foundry_client.slot_specs "${spec[@]}"
+    else
+        env -u PYTHONPATH PYTHONIOENCODING=utf-8 PYTHONSAFEPATH=1 "$PY" -P -m foundry_client.slot_specs "${spec[@]}"
+    fi
+    exit $? ;;
 reseed)
     reseed
     exit 0 ;;
@@ -451,10 +515,14 @@ status)
     echo "caps: account push"
     out=$("$PROC" started 'RobloxStudioBeta[.]exe' 2>&1) && rc=0 || rc=$?
     case "$rc" in
-        0) echo "studio: running since $(printf '%s' "$out" | head -1)" ;;
+        0) v="$(studio_version)"
+           echo "studio: running since $(printf '%s' "$out" | head -1 | cut -c1-40 | oneline), version ${v:-?}" ;;
         10) echo "studio: not running" ;;
         *) echo "studio: cannot tell (slot-proc rc $rc)" ;;
     esac
+    # v0.181.349: the slot's scripts' release (install/slot.ps1 writes bin/.release)
+    rel=$(head -1 "$BIN/.release" 2>/dev/null | tr -d '\r' | tr -cd '0-9.')
+    if [ -n "$rel" ]; then echo "scripts: v$rel"; else echo "scripts: unknown"; fi
     if why=$(busy_reason); then echo "busy: $why"; else echo "idle"; fi
     exit 0 ;;
 esac

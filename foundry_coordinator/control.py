@@ -517,7 +517,11 @@ class ControlChannel:
                   **{k: (kept.get(sid) or {})[k] for k in ("disk_pct", "foundry", "behind",
                                                            "image", "image_created",
                                                            "image_pending", "specs",
-                                                           "account")
+                                                           "account",
+                                                           # v0.181.349 (D49 W4): a Windows slot's
+                                                           "studio_version", "scripts",
+                                                           "scripts_behind", "status_at",
+                                                           "status_stale")
                      if (kept.get(sid) or {}).get(k) is not None}}
             for sid, s in sorted(conf.items())}
         try:

@@ -14,6 +14,25 @@
 #                            (UTC, 2026-12-16T09:30:00Z); exit 0, 10 when none matches, 3 when
 #                            the list failed (the coordinator's account check after a Studio
 #                            start reads it)
+#   slot-proc version <regex>  (v0.181.349) Studio's version: print the file version of the
+#                            newest matching process named RobloxStudioBeta.exe (its FileVersion
+#                            numbers, else its FileVersion or ProductVersion text), one line;
+#                            exit 0; 10 (and nothing printed) when no process of that name
+#                            matches, 3 when the list failed (foundry-slot status and doctor
+#                            name Studio's version with it). Run by the elevated admin, it opens
+#                            no file another account chooses: it prints "?" (exit 0) without
+#                            reading any file unless a match is owned by the account named in
+#                            SLOT_PROC_OWNER (foundry-slot sets slot.env's STUDIO_USER; unset or
+#                            not an account name: "?"), and its executable path is on a fixed
+#                            local drive ("X:\...", never \\server\..., \\?\UNC\... or a
+#                            mapped drive), already in its full form, under that account's
+#                            <profile>\AppData\Local\Roblox\Versions\ (the profile read from
+#                            HKLM ProfileList by the account's SID; none: "?"), with no link
+#                            (reparse point) on the way from the drive root, each folder checked
+#                            before it is entered. SLOT_PROC_STUDIO_DIR replaces the Versions
+#                            folder (tests). A running executable's folders cannot be renamed
+#                            while it runs; a link planted between the check and the read would
+#                            need Developer Mode on the slot (the runbook keeps it off)
 #
 # The regex is .NET's (PowerShell -match, case-insensitive). Never matched: this command's own
 # process chain (walked up while each parent started before its child: a parent that exited
@@ -22,7 +41,7 @@
 set -u
 verb="${1:-}"
 pat="${2:-}"
-case "$verb" in busy|kill|started) ;; *) echo "usage: slot-proc busy|kill|started <regex>" >&2; exit 2 ;; esac
+case "$verb" in busy|kill|started|version) ;; *) echo "usage: slot-proc busy|kill|started|version <regex>" >&2; exit 2 ;; esac
 [ -n "$pat" ] || { echo "slot-proc: a regex is needed" >&2; exit 2; }
 command -v powershell.exe >/dev/null 2>&1 || { echo "slot-proc: no powershell.exe" >&2; exit 4; }
 # the regex and the verb go in the environment, never into the PowerShell text
@@ -49,7 +68,9 @@ try {
     if ($env:SLOT_PROC_VERB -eq "busy") {
         if ($hits.Count -eq 0) { exit 10 }
         foreach ($h in ($hits | Select-Object -First 3)) {
-            $c = [string]$h.CommandLine
+            # control characters as spaces: a bare CR in a command line would fake a line of
+            # foundry-slot status
+            $c = ([string]$h.CommandLine) -replace "[\x00-\x1f\x7f]", " "
             if ($c.Length -gt 160) { $c = $c.Substring(0, 160) }
             Write-Output ("{0} {1}" -f $h.ProcessId, $c)
         }
@@ -62,6 +83,79 @@ try {
         if ($new.Count -eq 0) { exit 10 }
         Write-Output ($new[0].CreationDate.ToUniversalTime().ToString("yyyy-MM-dd'T'HH':'mm':'ss'Z'",
                       [Globalization.CultureInfo]::InvariantCulture))
+        exit 0
+    }
+    if ($env:SLOT_PROC_VERB -eq "version") {
+        # Studio only (see the header): never a file of a process another account chose
+        $studio = @($hits | Where-Object { ([string]$_.Name) -ieq "RobloxStudioBeta.exe" })
+        if ($studio.Count -eq 0) { exit 10 }
+        $sid = ""
+        $owner = [string]$env:SLOT_PROC_OWNER
+        if ($owner -match "^[A-Za-z0-9_.-]{1,20}$") {
+            # a local account of this machine first
+            foreach ($n in @(($env:COMPUTERNAME + "\" + $owner), $owner)) {
+                try {
+                    $sid = [string](New-Object Security.Principal.NTAccount($n)).Translate(
+                        [Security.Principal.SecurityIdentifier]).Value
+                    break
+                } catch { $sid = "" }
+            }
+        }
+        if ($sid -notmatch "^S-1-[0-9-]+$") { $sid = "" }
+        $dir = ""
+        if ($sid) {
+            if ($env:SLOT_PROC_STUDIO_DIR) { $dir = [string]$env:SLOT_PROC_STUDIO_DIR }
+            else {
+                try {
+                    $prof = [string](Get-ItemProperty -LiteralPath ("HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\" + $sid) -Name ProfileImagePath).ProfileImagePath
+                    if ($prof) { $dir = [IO.Path]::Combine($prof, "AppData\Local\Roblox\Versions") }
+                } catch { $dir = "" }
+            }
+        }
+        $local = {
+            param([string]$p, [string]$under)
+            if (-not $p -or -not $under) { return $false }
+            foreach ($x in @($p, $under)) {
+                if ($x -notmatch "^[A-Za-z]:\\" -or $x.IndexOf(":", 2) -ge 0) { return $false }
+            }
+            if ([IO.Path]::GetFullPath($p) -cne $p) { return $false }
+            if ([IO.Path]::GetFileName($p) -ine "RobloxStudioBeta.exe") { return $false }
+            $u = [IO.Path]::GetFullPath($under).TrimEnd([char]92) + [char]92
+            if (-not $p.StartsWith($u, [StringComparison]::OrdinalIgnoreCase)) { return $false }
+            if ([string](New-Object IO.DriveInfo($p.Substring(0, 1))).DriveType -ne "Fixed") { return $false }
+            $cur = $p.Substring(0, 3)
+            foreach ($part in $p.Substring(3).Split([char]92)) {
+                if (-not $part) { return $false }
+                $cur = [IO.Path]::Combine($cur, $part)
+                if ([IO.File]::GetAttributes($cur) -band [IO.FileAttributes]::ReparsePoint) { return $false }
+            }
+            return $true
+        }
+        $good = @()
+        if ($sid -and $dir) {
+            foreach ($s in $studio) {
+                try {
+                    $o = Invoke-CimMethod -InputObject $s -MethodName GetOwnerSid
+                    if ($o.ReturnValue -ne 0 -or ([string]$o.Sid) -ne $sid) { continue }
+                    if (& $local ([string]$s.ExecutablePath) $dir) { $good += $s }
+                } catch { }
+            }
+        }
+        $v = ""
+        $new = @($good | Sort-Object CreationDate | Select-Object -Last 1)
+        if ($new.Count -gt 0) {
+            try {
+                $fi = [Diagnostics.FileVersionInfo]::GetVersionInfo([string]$new[0].ExecutablePath)
+                if ($fi.FileMajorPart -or $fi.FileMinorPart -or $fi.FileBuildPart -or $fi.FilePrivatePart) {
+                    $v = "{0}.{1}.{2}.{3}" -f $fi.FileMajorPart, $fi.FileMinorPart, $fi.FileBuildPart, $fi.FilePrivatePart
+                } elseif ($fi.FileVersion) { $v = [string]$fi.FileVersion
+                } elseif ($fi.ProductVersion) { $v = [string]$fi.ProductVersion }
+            } catch { $v = "" }
+        }
+        $v = ($v -replace "[^0-9A-Za-z.+ -]", "").Trim()
+        if ($v.Length -gt 40) { $v = $v.Substring(0, 40).Trim() }
+        if (-not $v) { $v = "?" }
+        Write-Output $v
         exit 0
     }
 } catch {

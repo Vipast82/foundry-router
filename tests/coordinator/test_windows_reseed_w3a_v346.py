@@ -204,6 +204,8 @@ def test_the_hourly_account_check_runs_on_a_windows_slot(monkeypatch):
         monkeypatch.setattr(SK, "read_disk", lambda s: {})
         monkeypatch.setattr(SK, "read_foundry", lambda s: {"started": "2026-12-16T02:00:00Z"})
         monkeypatch.setattr(SK, "read_specs", lambda s: {})
+        # v0.181.349 (D49 W4): an idle remote Windows slot's status is read too (over ssh)
+        monkeypatch.setattr(SK, "read_status", lambda s: {})
         monkeypatch.setattr(SK, "lease", lambda *a, **k: True)
         monkeypatch.setattr(SK, "idle", lambda c_, P_, sid: True)
         monkeypatch.setattr(SP, "_foundry_slot", lambda s, args, t: seen.append(args)
