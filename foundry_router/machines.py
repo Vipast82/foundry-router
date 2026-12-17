@@ -1443,6 +1443,10 @@ async def delete_machine(request: Request, name: str, remove_slot: bool = True):
         raw["clients"] = [c for c in raw.get("clients") or [] if c.get("name") not in names]
     svc.config_store.save(mutate)
     svc.machines.remove(name)
+    try:                                         # v0.181.348 (D61): its Studio password goes
+        svc.secret_store.drop_studio_password(name)
+    except Exception:                                            # noqa: BLE001
+        svc.machines.event(name, "studio_password_kept", _addr(), "could not be dropped")
     svc.machines.event(name, "deleted", _addr())
     return {"ok": True}
 

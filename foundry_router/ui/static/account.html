@@ -221,7 +221,8 @@ async function loadSlots() {
     const opts = (MS.move_to || []).filter(p => p !== s.project).map(p => `<option value="${esc(p)}">${esc(p)}</option>`).join("");
     return `<tr><td>${esc(s.slot)}</td><td>${esc(s.project)}</td><td>${st}</td>
       <td>${opts && !s.signin && s.state !== "releasing" ? `<select data-sto="${esc(s.name)}">${opts}</select>
-        <button class="quiet" type="button" data-smove="${esc(s.name)}">Move</button>` : ""}</td></tr>`;
+        <button class="quiet" type="button" data-smove="${esc(s.name)}">Move</button>` : ""}
+        ${s.windows ? `<button class="quiet" type="button" data-spw="${esc(s.name)}" title="The password of the slot's Studio account, for Remote Desktop (made when the slot moved to you)">Studio password</button>` : ""}</td></tr>`;
   }).join("") || `<tr><td colspan="4" class="hint">No slot serves your projects yet (an admin gives slots).</td></tr>`;
   const a = MS.agents;
   $("#agents").innerHTML = a.rows.map(r => `<tr><td>${esc(r.group)}</td><td>${esc(r.count)}</td>
@@ -318,6 +319,15 @@ $("#mach").addEventListener("click", async e => {
   } catch (err) { say("#m-mach", err.message, true); }
 });
 $("#slots").addEventListener("click", async e => {
+  const pw = e.target.closest("[data-spw]");
+  if (pw) {
+    try { const r = await call(`/auth/me/slots/${encodeURIComponent(pw.dataset.spw)}/studio-password`, {});
+          say("#m-slots", `Remote Desktop to the slot as ${r.account}, password ${r.password}. Then open Studio and sign in to Roblox with your own account.${r.pending ? " The account is being reset again: this password may stop working soon; show it again later." : ""}`);
+          // not left on the page
+          setTimeout(() => { const el = $("#m-slots"); if (el && el.textContent.includes(r.password)) say("#m-slots", "The Studio password was hidden again (show it again if you need it)."); }, 120000); }
+    catch (err) { say("#m-slots", err.message, true); }
+    return;
+  }
   const b = e.target.closest("[data-smove]"); if (!b) return;
   const to = document.querySelector(`[data-sto="${CSS.escape(b.dataset.smove)}"]`).value;
   if (!confirm(`Move ${b.dataset.smove} to ${to}? Its current project lets it go first.`)) return;

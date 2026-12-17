@@ -13,6 +13,10 @@ on every write its CSRF header and a same-origin request).
   another of the user's projects (the slot pool's Assign to: the old project's coordinator
   releases it, the new one reseeds it). Never to another user's project, never while the slot
   still needs a Roblox sign-in, never forced.
+- POST /auth/me/slots/{name}/studio-password (v0.181.348, plan D61): a Windows slot's Studio
+  account and its current password, for the slot's new owner only (the user its pending or last
+  sign-in names, for that sign-in's password), with the session's CSRF header; each showing is
+  an event naming the user (never the value).
 - POST /auth/me/agents {project, group, count | null}: the user's share of one of their agent
   rows for one of their projects (count at most the user's own count in that group; null
   removes the share, so the project draws from the user's row again). A share never raises the
@@ -30,6 +34,7 @@ from .account import AccountError, _body, _guard, _me, _svc
 
 router = APIRouter()
 MOVES_PER_MINUTE = 6         # v0.181.339: slot moves and share saves, per user
+PASSWORDS_PER_MINUTE = 6     # v0.181.348: Studio password showings, per user
 SHARES_PER_MINUTE = 20
 
 
@@ -73,7 +78,18 @@ def _slot_view(svc, m: dict, own: list) -> dict:
     return {"name": m["name"], "slot": m["slot"], "project": m.get("project") or "",
             "state": st["state"], "ready": str(r.get("state") or ""),
             "signin": st.get("signin"),
-            "moving_to": to if not to or to in own else "another project"}
+            "moving_to": to if not to or to in own else "another project",
+            # v0.181.348 (D61): a Windows slot's Studio account (its password on request)
+            "windows": str(m.get("os") or "") == "windows"}
+
+
+def _studio_mine(svc, user: str, m: dict) -> bool:
+    """The user is the slot's new owner: its sign-in names them and the stored password is
+    this sign-in's (a later owner's reset makes an older one unreadable here)."""
+    meta = svc.secret_store.studio_password_meta(m["name"]) or {}
+    sid = str(m.get("signin_id") or "")
+    return bool(meta.get("set")) and bool(sid) and str(m.get("roblox_owner") or "") == user \
+        and str(meta.get("signin_id") or "") == sid and str(meta.get("owner") or "") == user
 
 
 def _agents(svc, user: str) -> dict:
@@ -166,6 +182,40 @@ async def move_my_slot(request: Request, name: str):
         return JSONResponse({"error": {"message": str(e), "code": e.code}},
                             status_code=e.status, headers={"Cache-Control": "no-store"})
     svc.db.log_event("info", "slot_pool", f"{user} moved slot {name} to {to}: {out['state']}")
+    return JSONResponse(out, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/auth/me/slots/{name}/studio-password")
+@_guard
+async def my_studio_password(request: Request, name: str):
+    s = _me(request, write=True)
+    svc = _svc(request)
+    user = s["user"]
+    from .rate_limit import allow
+    if not allow("studio_password", user, PASSWORDS_PER_MINUTE):
+        return _slow_down("password showings")
+
+    def read():
+        from . import slot_pool as SP
+        m = svc.machines.get(name)
+        if not m or m.get("kind") != "slot" or not _owned(svc, user,
+                                                         str(m.get("project") or "")):
+            raise AccountError(f"no slot {name!r} of yours", "not_found", 404)
+        if str(m.get("os") or "") != "windows" or not _studio_mine(svc, user, m):
+            raise AccountError("no Studio password of this slot is yours (it is made when the "
+                               "slot moves to you)", "not_found", 404)
+        try:
+            v = SP.studio_password_view(svc, m, f"user:{user}", True)
+        except SP.SlotPoolError as e:
+            raise AccountError("the router cannot show it now (its secret store is locked: "
+                               "ask an admin)" if e.status == 503 else str(e), e.code, e.status)
+        return {"account": v["account"], "password": v.get("password") or "",
+                "set_at": v["set_at"], "pending": bool(v.get("pending"))}
+    try:
+        out = await run_in_threadpool(read)
+    except AccountError as e:
+        return JSONResponse({"error": {"message": str(e), "code": e.code}},
+                            status_code=e.status, headers={"Cache-Control": "no-store"})
     return JSONResponse(out, headers={"Cache-Control": "no-store"})
 
 

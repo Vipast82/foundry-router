@@ -76,6 +76,9 @@ WRITE_DENY = [
     (re.compile(r"^/admin/api/code-checks"), "a code check runs a command on the router host; "
      "set it up in the dashboard"),
     (re.compile(r"^/admin/api/secrets"), "secrets are handled in Access -> Secrets"),
+    # v0.181.348 (D61): a Windows slot's Studio password is shown to an admin in the dashboard
+    (re.compile(r"^/admin/api/machines/[^/]+/studio-password"), "a slot's Studio password is "
+     "shown on Access -> Machines (the slot's Settings) and to its owner on My account"),
     (re.compile(r"^/admin/api/backup"), "a backup holds every secret; make or restore it in "
      "Logs -> Data -> Backup"),
     (re.compile(r"^/admin/api/mcp_servers/?$"), "an MCP server's URL and headers can carry "

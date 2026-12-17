@@ -39,6 +39,23 @@ coordinators confirm a sign-in or show its desktop; the Inbox shows the owner ea
 sign-in is pending, with the desktop once the sign-out is confirmed, and Check again. Use
 anyway is refused while a sign-in is pending. A move inside one user, with no sign-in pending,
 is as before.
+
+**A Windows slot changes users (v0.181.348, plan D61).** A remote Windows slot that runs Studio
+gates (studio_gate) with a lanes account (lanes_user) and no lanes may move to another user
+too, when every fresh coordinator of the new project also declares `studio_reset`. Its
+coordinator makes a fresh random password for the slot's Studio account, stages it here (POST
+/v1/foundry/control/studio-password, the key of a coordinator of that project online; never a
+user's key), runs the elevated `foundry-slot reseed --signout` (the Studio account disabled,
+logged off, its password set, Roblox's sign-in and AutoSave files removed, the old owner's game
+copies and mirrors removed, the lane store and the game copies' folder locked against it,
+enabled again) and confirms the password once the slot set it. The secret store keeps it
+encrypted where no pull reaches it (no client key's pull serves it, the slot key's included, so
+nothing the lanes account reads holds it); Access → Machines (admins) and My account (the
+slot's new owner, for this sign-in) show it, each showing audited without the value; it is
+never logged or put in an Inbox item. A slot with lanes is refused as a Linux slot is (its
+lanes account runs the new owner's gates). Held: `WINDOWS_USER_MOVES` is off until D62 is built (a
+fresh profile for both accounts, a later release; the lanes account's profile is not reset), so a Windows slot's move to another user is refused
+before any of this; the tests turn it on.
 """
 from __future__ import annotations
 
@@ -49,6 +66,14 @@ import time
 from typing import Optional
 
 log = logging.getLogger(__name__)
+STUDIO_RESET_FEATURE = "studio_reset"   # v0.181.348 (D61): resets a Windows slot's Studio account
+# v0.181.348 (Victor, 2026-12-17: "A"): a Windows slot's move to another user stays refused
+# until D62 is built (a fresh profile for each owner, decided 2026-12-17, its own release after
+# W4: neither the lanes account's profile nor the Studio account's, beyond Roblox's files, is
+# reset by D61; the old owner's Run keys, Startup items or logon tasks there would run in the
+# new owner's gates or Remote Desktop session). Turn it on only once D62 resets both;
+# the D61 reset is built and tested behind this (a code constant, not a setting)
+WINDOWS_USER_MOVES = False
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS slot_moves (
@@ -426,9 +451,10 @@ def needs_signin(svc, m: dict, owner: str) -> bool:
     return pending(m) or holders(svc, m) != {account(svc, owner)}
 
 
-def _signin_coordinators(svc, project: str) -> str:
+def _signin_coordinators(svc, project: str, windows: bool = False) -> str:
     """Why `project`'s coordinators cannot sign a slot out ("" = they can): an admin's
-    coordinator must be online and every fresh one must declare slot_signin."""
+    coordinator must be online and every fresh one must declare slot_signin (a Windows slot:
+    studio_reset too, v0.181.348)."""
     fresh = [x for x in svc.control.sources([project])
              if x.get("kind") == "coordinator" and x.get("fresh")
              and not (x.get("detail") or {}).get("user_key")]
@@ -440,6 +466,29 @@ def _signin_coordinators(svc, project: str) -> str:
     if old:
         return (f"{project}'s coordinator ({', '.join(old)}) is older than v0.181.324 and "
                 "cannot sign a slot out: upgrade it first")
+    if windows:
+        old = [str(x.get("source_id") or "?") for x in fresh
+               if STUDIO_RESET_FEATURE not in ((x.get("detail") or {}).get("features") or [])]
+        if old:
+            return (f"{project}'s coordinator ({', '.join(old)}) is older than v0.181.348 and "
+                    "cannot reset a Windows slot's Studio account: upgrade it first")
+    return ""
+
+
+def windows_reset_refusal(old: dict, m: dict) -> str:
+    """Why a Windows slot's Studio account cannot be reset by Foundry ("" = it can,
+    v0.181.348): it must be reached over ssh, run Studio gates and have a lanes account."""
+    slot = str(m["slot"])
+    if not str(old.get("host") or "").strip():
+        return (f"{slot} changes users and names no host: sign Studio out of Roblox on it by "
+                "hand, remove the slot on Access → Machines, then add it again for the new "
+                "owner's project")
+    if old.get("studio_gate") is not True:
+        return (f"{slot} changes users and runs no Studio gate (its installer ran without "
+                "-StudioUser): run install\\slot.ps1 -StudioUser <account> on it first")
+    if not str(old.get("lanes_user") or "").strip():
+        return (f"{slot} changes users and has no lanes account: run install\\slot.ps1 "
+                "-LanesUser <account> on it first (D60)")
     return ""
 
 
@@ -450,9 +499,25 @@ def signin_refusal(svc, m: dict, to_project: str, owner: str) -> str:
     from .secrets_api import slot_settings
     a, slot = str(m.get("project") or ""), str(m["slot"])
     old = slot_settings(svc, a, slot) if a else {}
-    if (old.get("os") or m.get("os")) == "windows" or (a and not old) or \
+    win = (old.get("os") or m.get("os")) == "windows"
+    if win and not WINDOWS_USER_MOVES:
+        return (f"{slot} changes users, and a Windows slot does not yet: the reset of its Studio "
+                "account is built (D61), but its lanes and Studio accounts' profiles are not reset yet (D62, "
+                "a later release), so the old owner could leave something there that runs in "
+                "the new owner's gates or Remote Desktop session. Keep the slot with its user (Assign to among their "
+                "projects); or remove the slot on Access → Machines, make its Studio and lanes "
+                "accounts again by hand, run install\\slot.ps1 and add it for the new owner")
+    if win and old:
+        # v0.181.348 (D61): Foundry resets its Studio account (studio-reset.ps1); its lanes
+        # are refused as on a Linux slot below (its lanes account, which runs the new owner's
+        # gates, could read every project's lane store)
+        why = windows_reset_refusal(old, m)
+        if why:
+            return why
+    elif win or (a and not old) or \
             (old and not (str(old.get("host") or "").strip() and old.get("container"))):
-        return (f"{slot} changes users, and only a Linux slot host is signed out by Foundry: "
+        return (f"{slot} changes users, and only a Linux slot host (or a Windows slot named in "
+                "its project's settings) is signed out by Foundry: "
                 "sign Studio out of Roblox on the slot by hand, remove the slot on Access → "
                 "Machines, then add it again for the new owner's project")
     try:
@@ -466,7 +531,7 @@ def signin_refusal(svc, m: dict, to_project: str, owner: str) -> str:
     if O.nonadmin_user(svc, owner) and not O.users_on(svc):
         return (f"{slot} would serve {owner}'s project: turn users on first (its key becomes "
                 f"{owner}'s, and a user's key works only while users are on)")
-    return _signin_coordinators(svc, to_project)
+    return _signin_coordinators(svc, to_project, windows=win)
 
 
 def _new_signin(svc, m: dict, owner: str) -> dict:
@@ -1030,8 +1095,13 @@ def signins(svc, projects: list, full: bool = True) -> list:
                 pass
         detail = (str(r.get("detail") or "") if mine else
                   "waiting for the project's coordinator to sign the slot out")
+        win = str(m.get("os") or "") == "windows"
         if not full:                  # a user sees the state, never host output or other ids
-            detail = {"needs_signin": "sign in to Roblox with your own account on the slot "
+            detail = {"needs_signin": ("sign in to the slot by Remote Desktop as its Studio "
+                                       "account (its password: My account → My slots), sign in "
+                                       "to Roblox in Studio with your own account, then Check "
+                                       "again") if win else
+                                      "sign in to Roblox with your own account on the slot "
                                       "desktop, then Check again",
                       "error": "the slot could not be made ready: an admin looks at it on "
                                "Access → Machines"}.get(str(r.get("state") or "") if mine else "",
@@ -1043,6 +1113,10 @@ def signins(svc, projects: list, full: bool = True) -> list:
                     "ts": r.get("ts") if mine else None,
                     "doctor": list(r.get("doctor") or [])[-12:] if mine and full else [],
                     "desktop": vnc.get("url") or "", "password": bool(vnc.get("password")),
+                    # v0.181.348 (D61): a Windows slot is reached by Remote Desktop as its
+                    # Studio account; its password is on My account / Access → Machines only
+                    "rdp": (str(vnc.get("rdp") or "") if win and out_ok else ""),
+                    "windows": win,
                     "password_missing": bool(vnc.get("required")) and not vnc.get("password")})
     return out
 
@@ -1161,6 +1235,150 @@ async def check_slot(request: Request, name: str):
     except ControlError as e:
         return _cerr(e)
     return JSONResponse(out, headers={"Cache-Control": "no-store"})
+
+
+# ------------------------------------------------------- the Studio password (v0.181.348, D61)
+
+def _studio_slot(svc, project: str, slot: str) -> dict:
+    for m in svc.machines.list():
+        if m.get("kind") == "slot" and str(m.get("project") or "") == project and \
+                str(m.get("slot") or "") == slot:
+            return m
+    raise SlotPoolError(f"no slot {slot!r} of {project!r}", "not_found", 404)
+
+
+def studio_password_report(svc, cur: dict, b: dict) -> dict:
+    """The coordinator's {project, slot, signin_id, attempt, password} (stage) or {project,
+    slot, signin_id, attempt, account, confirm: true} (the slot set it). Only an orchestration
+    key the project allows that is not a user's (an admin's coordinator: the project's own
+    `[foundry] key`, or the one it heart-beats with), while a coordinator of the project that
+    declares studio_reset is online, for a Windows slot of the project whose current sign-in is
+    `signin_id` (pending, or confirmed and found signed in to another Roblox account: reset
+    again, and pending again here once the slot set the new password, so the owner is told)."""
+    from .project_limits import allowed, owner_limited
+    from .secret_store import SecretStoreError
+    from .secrets_api import slot_settings
+    try:
+        limited = owner_limited(svc, cur)
+    except Exception:                                            # noqa: BLE001
+        limited = True                    # cannot tell whose key this is: refused
+    if limited:
+        raise SlotPoolError("a user's key never sets a slot's Studio password", "forbidden", 403)
+    project, slot = str(b.get("project") or ""), str(b.get("slot") or "")
+    if not project or not allowed(svc, project, cur):
+        raise SlotPoolError(f"this key may not act on project {project!r}", "forbidden", 403)
+    if not any(x.get("kind") == "coordinator" and x.get("fresh")
+               and not (x.get("detail") or {}).get("user_key")
+               and STUDIO_RESET_FEATURE in ((x.get("detail") or {}).get("features") or [])
+               for x in svc.control.sources([project])):
+        raise SlotPoolError(f"no coordinator of {project} online resets Studio accounts "
+                            "(v0.181.348 or newer)", "forbidden", 403)
+    m = _studio_slot(svc, project, slot)
+    st = slot_settings(svc, project, slot) or {}
+    if (st.get("os") or m.get("os")) != "windows":
+        raise SlotPoolError(f"{slot} is not a Windows slot", "not_windows", 409)
+    sid = str(b.get("signin_id") or "")
+    if not sid or sid != str(m.get("signin_id") or "") or not str(m.get("roblox_owner") or ""):
+        raise SlotPoolError(f"{slot} has no sign-in {sid!r}", "no_signin", 409)
+    attempt = str(b.get("attempt") or "")
+    try:
+        if b.get("confirm") is True:
+            ok = svc.secret_store.confirm_studio_password(m["name"], attempt,
+                                                          str(b.get("account") or ""))
+            if not ok:
+                raise SlotPoolError("no such staged password (a later attempt replaced it)",
+                                    "stale", 409)
+            if ok == "set":
+                svc.machines.event(m["name"], "studio_password_set", "",
+                                   f"{b.get('account')} for {m.get('roblox_owner') or '?'}")
+                if not pending(m):
+                    # a confirmed sign-in reset again (Studio was signed in to another Roblox
+                    # account), now that the slot set the new password: the owner signs in
+                    # again with it (the Inbox item comes back)
+                    svc.machines.db.execute("UPDATE machines SET signin_ok='' WHERE name=? AND "
+                                            "signin_id=?", (m["name"], sid))
+                    svc.machines.event(m["name"], "slot_signin_again", "",
+                                       f"{m.get('roblox_owner') or '?'}: the Studio account was "
+                                       "reset again")
+            return {"ok": True, "state": "current"}
+        svc.secret_store.stage_studio_password(m["name"], attempt, b.get("password"),
+                                               str(m.get("roblox_owner") or ""), sid)
+    except SecretStoreError as e:
+        raise SlotPoolError(str(e), e.code, e.status) from None
+    return {"ok": True, "state": "pending"}
+
+
+def studio_password_view(svc, m: dict, actor: str, reveal: bool) -> dict:
+    """The facts of the slot's current Studio password, and (reveal, an admin's POST) the
+    value, and a pending one's (a reset whose end the coordinator never heard: it may be the
+    account's real password), each reveal an event naming who (never the value)."""
+    from .secret_store import SecretStoreError
+    meta = svc.secret_store.studio_password_meta(m["name"]) or {}
+    out = {"set": bool(meta.get("set")), "account": meta.get("account") or "",
+           "owner": meta.get("owner") or "", "set_at": meta.get("set_at"),
+           "pending": bool(meta.get("pending")),
+           "current_signin": str(meta.get("signin_id") or "") == str(m.get("signin_id") or "")}
+    if reveal and (out["set"] or out["pending"]):
+        try:
+            if out["set"]:
+                out["password"] = svc.secret_store.studio_password(m["name"]) or ""
+            if out["pending"]:
+                out["pending_password"] = svc.secret_store.studio_password(
+                    m["name"], "pending") or ""
+        except SecretStoreError as e:
+            raise SlotPoolError(str(e), e.code, e.status) from None
+        svc.machines.event(m["name"], "studio_password_shown", "", f"to {actor}")
+    return out
+
+
+@router.post("/v1/foundry/control/studio-password")
+async def studio_password_route(request: Request):
+    from . import client_auth
+    from starlette.concurrency import run_in_threadpool
+    try:
+        b = await _body(request)
+        out = await run_in_threadpool(studio_password_report, request.app.state.services,
+                                      client_auth.current(), b)
+    except SlotPoolError as e:
+        return _err(e)
+    return JSONResponse(out, headers={"Cache-Control": "no-store"})
+
+
+def _studio_password_admin(request: Request, name: str, reveal: bool, cur: dict):
+    svc = request.app.state.services
+    m = svc.machines.get(name)
+    try:
+        if reveal and "admin" not in ((cur or {}).get("scopes") or []):
+            # whatever the router's admin protection: only an admin's session or admin key
+            # (never a slot key, a lane key or an open /admin) sees the password
+            raise SlotPoolError("the Studio password needs an admin's sign-in or an "
+                                "admin-scoped key", "forbidden", 403)
+        if not m or m.get("kind") != "slot":
+            raise SlotPoolError(f"no slot {name!r}", "not_found", 404)
+        out = studio_password_view(svc, m, _actor(), reveal)
+    except SlotPoolError as e:
+        return _err(e)
+    return JSONResponse(out, headers={"Cache-Control": "no-store"})
+
+
+@router.get(A + "/{name}/studio-password")
+async def studio_password_facts(request: Request, name: str):
+    """An admin's Access → Machines: the Windows slot's Studio account, never its password
+    (v0.181.348, D61)."""
+    from starlette.concurrency import run_in_threadpool
+    from . import client_auth
+    return await run_in_threadpool(_studio_password_admin, request, name, False,
+                                   client_auth.current())
+
+
+@router.post(A + "/{name}/studio-password")
+async def studio_password_admin(request: Request, name: str):
+    """An admin's Access → Machines: the Studio account's password (a POST: each showing is
+    an event naming who)."""
+    from starlette.concurrency import run_in_threadpool
+    from . import client_auth
+    return await run_in_threadpool(_studio_password_admin, request, name, True,
+                                   client_auth.current())
 
 
 @router.post(A + "/{name}/reseed")

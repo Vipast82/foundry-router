@@ -59,6 +59,10 @@ OWN = {
     "/auth/me/slots": "the session of a password sign-in; own projects only (my_slots.py)",
     "/auth/me/slots/{name}/assign": "the session and its CSRF token; own slots and projects only "
                                     "(my_slots.py)",
+    "/auth/me/slots/{name}/studio-password": "the session and its CSRF token; a Windows slot "
+                                             "of an own project whose current sign-in and "
+                                             "Studio password are this user's (my_slots.py, "
+                                             "v0.181.348)",
     "/auth/me/agents": "the session and its CSRF token; own projects and agent rows only "
                        "(my_slots.py)",
     "/auth/me/secrets": "the session of a password sign-in; own projects' groups only, no "

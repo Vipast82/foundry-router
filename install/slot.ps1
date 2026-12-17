@@ -36,7 +36,16 @@
     - starts that client when the account signs in (task "Foundry Studio client");
     - sets the lanes account's client up to serve the game copy with Rojo;
     - tells the router Studio gates run here (studio_gate) once the slot's place is set and
-      that account's client has written its relay file (sign in to it, then run this again).
+      that account's client has written its relay file (sign in to it, then run this again);
+    - v0.181.348 (D61): names it in slot.env (STUDIO_USER), installs studio-reset.ps1 (the
+      elevated reset `foundry-slot reseed --signout` runs when the slot changes users: the
+      account disabled, logged off, given a new password the router keeps, Roblox's sign-in
+      and AutoSave files removed, enabled again) and locks the lane store, the game copies and
+      the game mirrors against it (a deny read entry; the reset removes the old owner's mirrors
+      and locks the lane store and the game copies again; a mirror a reseed makes later serves
+      the slot's current owner and has no deny). The slot's
+      owner signs in to it by Remote Desktop: it must be in Remote Desktop Users (a warning
+      says so when it is not).
   Without it the slot holds lanes but runs no Studio gate (a run before with it is undone: its
   task goes). Every run makes C:\Foundry writable only by administrators (elevated) and
   SYSTEM, owned by administrators; other accounts read, and the lanes account writes only its
@@ -514,6 +523,16 @@ if (-not $admin) { Die "run this as an administrator (it installs the OpenSSH se
 Write-Host "`nFoundry Studio slot installer (Windows, lanes)" -ForegroundColor White
 $studio = $null
 if ($StudioUser) { $studio = Get-StudioAccount $StudioUser }     # before anything changes
+if ($studio) {
+    # v0.181.348 (D61): the slot's owner signs in to the Studio account by Remote Desktop
+    $rdp = $null
+    try { $rdp = @(Get-LocalGroupMember -SID "S-1-5-32-555" -ErrorAction Stop | ForEach-Object { $_.SID.Value }) } catch { $rdp = $null }
+    if ($null -eq $rdp) {
+        Warn "could not read Remote Desktop Users: check $StudioUser is in it (the slot's owner signs in to it by Remote Desktop)"
+    } elseif ($rdp -notcontains $studio.Sid) {
+        Warn "$StudioUser is not directly in Remote Desktop Users: the slot's owner signs in to it by Remote Desktop (add it: net localgroup `"Remote Desktop Users`" $StudioUser /add; a group it is in, or a right given by policy, may already let it)"
+    }
+}
 $studioStopped = $false
 # v0.181.343 (D49 W1): the coordinator reaches a Windows slot at C:\Foundry (slots.py
 # WINDOWS_HOST_ROOT, its slot.env and slot-proc); another root would leave it guarding the
@@ -840,6 +859,19 @@ try {
         & icacls $keyFile /grant "*$($lanesAcct.Sid):(R)" | Out-Null
         Test-Exit "icacls $keyFile"
     }
+    if ($studio) {
+        # v0.181.348 (D61): the Studio account (signed in to by the slot's owner, who may be
+        # another user than the projects whose lanes run here) never reads the lane store, the
+        # game copies or the game mirrors: a deny read entry each, inherited below (no link
+        # under lanes and work: checked above; the mirrors are written by administrators only)
+        $deny = @($lanes, $workDir) + @(Get-ChildItem -LiteralPath $slotDir -Directory -Filter "*.git" -Force |
+                                         Where-Object { $_.Name -ine "foundry.git" } | ForEach-Object { $_.FullName })
+        foreach ($d in $deny) {
+            & icacls $d /deny "*$($studio.Sid):(OI)(CI)RX" /L /C /Q | Out-Null
+            Test-Exit "icacls $d /deny"
+        }
+        Ok "the lane store, the game copies and mirrors are closed to $($studio.Name)"
+    }
     # git refuses folders another account owns: the lanes account trusts C:\Foundry's (the game
     # mirrors, copies and lane stores, all owned by administrators)
     $gv = [string](& git --version)
@@ -869,7 +901,9 @@ try {
     [IO.File]::WriteAllText((Join-Path $slotDir "slot.env"),
         ("FOUNDRY_SLOT=$slot`nSLOT_PROJECT=$project`nFOUNDRY_PROJECT=$project`nSLOT_GAME=$game`n" +
          "FOUNDRY_URL=$Router`nFOUNDRY_TLS_FINGERPRINT=$pinned`n" +
-         "LANES_USER=$LanesUser`n"), $Utf8)
+         "LANES_USER=$LanesUser`n" +
+         # v0.181.348 (D61): the Studio account `foundry-slot reseed --signout` resets
+         "STUDIO_USER=$(if ($studio) { $studio.Name } else { '' })`n"), $Utf8)
     $bin = Join-Path $Root "bin"
     New-Item -ItemType Directory -Force -Path $bin | Out-Null
     Copy-Item -Force (Join-Path $app "contrib\studio-slot\windows\slot-proc") (Join-Path $bin "slot-proc")
@@ -879,11 +913,12 @@ try {
     # Studio account's client)
     # v0.181.346 (D49 W3): foundry-slot (status, idle, reseed, doctor: the coordinator's slot
     # pool and upkeep) and slot-secrets (the slot's settings before each gate)
+    # v0.181.348 (D61): studio-reset.ps1 (foundry-slot reseed --signout runs it, elevated)
     foreach ($w in "studio-mcp-official", "robloxstudio-mcp", "slot-checkout", "studio-reopen",
-                   "foundry-slot", "slot-secrets") {
+                   "foundry-slot", "slot-secrets", "studio-reset.ps1") {
         Copy-Item -Force (Join-Path $app "contrib\studio-slot\windows\$w") (Join-Path $bin $w)
     }
-    Ok "slot.env ($project) and $bin\slot-proc, studio-mcp-official, robloxstudio-mcp, slot-checkout, studio-reopen, foundry-slot, slot-secrets"
+    Ok "slot.env ($project) and $bin\slot-proc, studio-mcp-official, robloxstudio-mcp, slot-checkout, studio-reopen, foundry-slot, slot-secrets, studio-reset.ps1"
 
     # ------------------------------------------------------------------------------ 6. secrets
     Say "6/8 secrets"

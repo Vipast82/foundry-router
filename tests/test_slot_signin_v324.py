@@ -171,7 +171,9 @@ def test_a_slot_with_lanes_or_on_windows_does_not_change_users(app, client, user
     monkeypatch.setattr(O, "users_on", lambda svc: True)
     svc.automation.put_slot("animaluprising", "slot-2", {"os": "windows"}, "test")
     r = client.post("/admin/api/machines/slot-2/assign", json={"project": "crashmageddon"})
-    assert r.status_code == 409 and "only a Linux slot host" in r.json()["error"]["message"]
+    # v0.181.348: a Windows slot does not change users until D62 (its D61 reset is built behind
+    # that: tests/test_windows_studio_reset_d61_v348.py)
+    assert r.status_code == 409 and "a Windows slot does not yet" in r.json()["error"]["message"]
 
 
 def test_a_failed_owner_read_never_moves_the_slot(app, client, monkeypatch):
@@ -542,7 +544,10 @@ def test_a_windows_slot_that_changed_users_is_never_manual():
     started = []
     CSP.tick(c, P, start=lambda fn, args: started.append(args))
     st = CSP.reseeds(c.store, "crash")["slot-2"]
-    assert not started and st["state"] == "needs_signin" and "remove it" in st["detail"]
+    # v0.181.348 (D61): one with Studio gates and a lanes account is reset by Foundry
+    # (tests/coordinator/test_windows_studio_reset_d61_v348.py); this one has neither
+    assert not started and st["state"] == "needs_signin"
+    assert "-StudioUser and -LanesUser" in st["detail"]
     assert CSP.blocked(c.store, "crash", "slot-2", P.profile)
 
 

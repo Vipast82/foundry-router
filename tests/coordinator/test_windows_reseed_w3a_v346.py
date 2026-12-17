@@ -4,9 +4,9 @@ owner's Roblox account checked, as a Linux slot is.
 The slot pool runs the slot's own foundry-slot (C:/Foundry/bin, else the copy in the slot's
 Foundry checkout) for the reseed and the doctor, and its own slot-checkout in between (with the
 slot's longer checkout time). The upkeep's hourly account check runs there too, and again after
-every Studio start (slot-proc started). A Windows slot is not signed out by Foundry yet: one that
-changed users still needs a sign-in by hand. A Windows slot without the Studio gate, and a Linux
-slot, behave as before."""
+every Studio start (slot-proc started). A Windows slot without the Studio gate, and a Linux
+slot, behave as before. (v0.181.348, D61: a Windows slot that changed users has its Studio
+account reset: tests/coordinator/test_windows_studio_reset_d61_v348.py.)"""
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -93,11 +93,14 @@ def test_a_windows_slot_without_the_studio_gate_stays_manual():
         assert SP.blocked(c.store, "crash", "slot-w") == ""
 
 
-def test_a_windows_slot_that_changed_users_is_not_signed_out_by_foundry():
-    c, P = _c({**WIN, "signin_id": "abc123", "roblox_user": 42, "signin_owner": "son"})
+def test_a_windows_slot_without_the_studio_gate_that_changed_users_is_not_signed_out():
+    # v0.181.348 (D61): one with Studio gates and a lanes account is reset by Foundry
+    c, P = _c({**WIN, "studio_gate": False, "signin_id": "abc123", "roblox_user": 42,
+               "signin_owner": "son"})
     SP.tick(c, P, start=lambda fn, args: pytest.fail("no reseed for a user change"))
     rec = SP.reseeds(c.store, "crash")["slot-w"]
-    assert rec["state"] == "needs_signin" and "sign Studio out of Roblox on it by hand" in rec["detail"]
+    assert rec["state"] == "needs_signin" and "is not signed out by Foundry" in rec["detail"]
+    assert "-StudioUser and -LanesUser" in rec["detail"]
     assert SP.blocked(c.store, "crash", "slot-w")
 
 
@@ -225,7 +228,7 @@ def test_the_windows_busy_check_sees_a_lanes_relay_connector():
 
 def test_the_installer_puts_foundry_slot_and_slot_secrets_on_the_slot():
     ps = (ROOT / "install" / "slot.ps1").read_text(encoding="utf-8")
-    assert '"foundry-slot", "slot-secrets") {' in ps
+    assert '"foundry-slot", "slot-secrets", "studio-reset.ps1") {' in ps      # v0.181.348
     assert '"FOUNDRY_URL=$Router`nFOUNDRY_TLS_FINGERPRINT=$pinned`n"' in ps
     # slot.env is written after the fingerprint is known
     assert ps.index("$pinned = [string](Invoke-Helper") < ps.index('"FOUNDRY_URL=$Router')

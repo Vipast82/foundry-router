@@ -35,6 +35,18 @@ the owner, gives `needs_signin`, tried again every RETRY_SIGNIN_S and on Check a
 heartbeat reports the sign-in id and whether it signed out, which the router confirms from an
 admin's coordinator only. Use anyway cannot skip it; a Windows or local slot is never "manual"
 while it needs a sign-in.
+
+v0.181.348 (plan D61): a remote Windows slot with Studio gates and a lanes account is signed out
+too. The worker makes a fresh random password for the slot's Studio account, stages it on the
+router (POST /v1/foundry/control/studio-password; the router refuses the reset's start when its
+secret store is locked), sends it to `foundry-slot reseed --signout` on its standard input
+(never a command line; the elevated reset disables the account, logs it off, sets the password,
+removes Roblox's sign-in and AutoSave files and locks the lane store and the game copies against
+it) and confirms it once the slot printed "studio password: set for <account>". Not confirmed,
+the slot is not counted as signed out: the next try resets it again with a new password. The
+password is never logged, kept in the reseed record or put in an event. The owner then signs in
+by Remote Desktop as the Studio account (the Studio account's client not answering is the sign-in
+the owner still has to do, never an error).
 """
 from __future__ import annotations
 
@@ -51,6 +63,13 @@ from . import states as S
 log = logging.getLogger(__name__)
 FEATURE = "slot_pool"
 SIGNIN_FEATURE = "slot_signin"   # v0.181.324: signs a slot out from its settings
+STUDIO_RESET_FEATURE = "studio_reset"   # v0.181.348 (D61): resets a Windows slot's Studio account
+STUDIO_PW_PATH = "/v1/foundry/control/studio-password"
+# a Windows reset: logoff waits, the lock walk over the lane store, and up to 10 minutes'
+# wait for an earlier reset still running (studio-reset.ps1's lock)
+WIN_RESET_EXTRA_S = 1500.0
+# the new Studio password's letters (none that read alike: 0 O 1 l I)
+PW_SETS = ("ABCDEFGHJKLMNPQRSTUVWXYZ", "abcdefghijkmnopqrstuvwxyz", "23456789")
 KINDS = ("slot_release", "slot_assigned")
 META = "slot_released:"
 RESEED = "slot_reseed:"          # meta slot_reseed:<project> = {slot: {state, detail, ...}}
@@ -196,7 +215,7 @@ def release(c, P, slot: str, actor: str, to_project: str = "") -> dict:
 
 
 ACCOUNT_KEYS = ("signin_id", "signout", "account", "roblox_user", "owner", "signed_out",
-                "seen")
+                "seen", "signed_in", "pw_unconfirmed", "signout_mode")   # v0.181.348: Windows
 SEEN_MAX = 20                     # sign-in ids remembered, so a stale settings copy never restarts one
 
 
@@ -506,7 +525,8 @@ def _host_error(rc: int, out: str, slot: Optional[dict] = None) -> str:
     return f"rc {rc}: {tail[0][:300]}"
 
 
-def _foundry_slot(slot: dict, args: list, timeout: float, lanes: bool = False) -> tuple:
+def _foundry_slot(slot: dict, args: list, timeout: float, lanes: bool = False,
+                  stdin: Optional[bytes] = None) -> tuple:
     """Run foundry-slot on the slot host: the installed one, else (older than v0.181.308) the
     copy in the slot's image checkout, which a slot image update brings to the release.
     v0.181.346 (D49 W3): on a Windows slot install/slot.ps1's C:/Foundry/bin/foundry-slot, else
@@ -517,14 +537,15 @@ def _foundry_slot(slot: dict, args: list, timeout: float, lanes: bool = False) -
     root = SL.host_root(slot)
     if slot.get("os") == "windows":
         argv = SL.exec_argv if lanes else SL.host_argv
-        rc, out = SK._run(argv(slot, [SL.FOUNDRY_SLOT_WIN] + args), timeout=timeout)
+        kw = {"stdin": stdin} if stdin is not None else {}
+        rc, out = SK._run(argv(slot, [SL.FOUNDRY_SLOT_WIN] + args), timeout=timeout, **kw)
         fdir = str(slot.get("foundry_host_dir") or "").rstrip("/")
         # only bash's own "not found" for the installed script: foundry-slot's output may name
         # a missing file itself (a relay file, a push's tail), and is never run twice
         if rc == 127 and SL.FOUNDRY_SLOT_WIN in out and fdir and root:
             alt = fdir + "/contrib/studio-slot/windows/foundry-slot"
             rc2, out2 = SK._run(argv(slot, ["bash", alt, "--root", root] + args),
-                                timeout=timeout)
+                                timeout=timeout, **kw)
             if rc2 != 127:
                 return rc2, out2
         return rc, out
@@ -549,9 +570,104 @@ def _doctor_lines(out: str) -> list:
     return [x.strip() for x in (out or "").splitlines() if x.startswith(("ok ", "FAIL "))]
 
 
-def _signin_reason(fails: list, owner: str) -> str:
+def _signin_reason(fails: list, owner: str, win: bool = False) -> str:
     who = f"{owner}'s" if owner else "the owner's"
+    if win:
+        # v0.181.348 (D61): the owner signs in to the Studio account first
+        return (f"needs {who} sign-in: Remote Desktop to the slot as its Studio account (its "
+                "password: My account → My slots, or Access → Machines), open Studio and sign "
+                "in to Roblox with their own account, then Check again: "
+                + "; ".join(fails))[:500]
     return (f"needs {who} Roblox sign-in on the slot desktop: " + "; ".join(fails))[:500]
+
+
+def new_studio_password() -> str:
+    """Five groups of four, each kind of letter present (Windows' complexity rule, if set)."""
+    import secrets as _s
+    alpha = "".join(PW_SETS)
+    while True:
+        pw = "-".join("".join(_s.choice(alpha) for _ in range(4)) for _ in range(5))
+        if all(any(ch in cs for ch in pw) for cs in PW_SETS):
+            return pw
+
+
+def _confirm_lost(slot: dict, project: str, box: dict) -> None:
+    """A reset that set its password but whose confirm was lost (box["pw_unconfirmed"]: its
+    attempt id and account, never the password): confirmed now, at the start of any reseed of
+    the Windows slot, so the router (and the owner's My account) holds the account's real
+    password whatever this try does."""
+    prev = box.get("pw_unconfirmed")
+    client, sign = box.get("router"), str(box.get("signin_id") or "")
+    if client is None or not sign or not isinstance(prev, dict) or not prev.get("attempt") \
+            or not prev.get("account"):
+        return
+    try:
+        client._req("POST", STUDIO_PW_PATH, {"project": project, "slot": str(slot.get("id") or ""),
+                                             "signin_id": sign, "attempt": prev["attempt"],
+                                             "account": prev["account"], "confirm": True},
+                    timeout=30)
+        box["pw_unconfirmed"] = None
+    except Exception as e:                                       # noqa: BLE001
+        if " 409 stale " in f" {e} " or " 409 no_signin " in f" {e} ":
+            box["pw_unconfirmed"] = None      # replaced since, or another sign-in: nothing to keep
+        # else kept: the next try sends it again (no new password is staged over it)
+
+
+def _win_signout(slot: dict, project: str, game: str, box: dict,
+                 studio_only: bool = False) -> tuple:
+    """v0.181.348 (D61): reset a Windows slot's Studio account (see the module docstring).
+    (rc, output) like foundry-slot's; box["pw_confirmed"] once the router took the new
+    password. The password itself goes nowhere else. studio_only: a reset of the same owner's
+    sign-in again (Studio found signed in to another Roblox account): the Studio account
+    only; the lanes account, its lane stores and the game copies are the owner's and stay."""
+    import secrets as _s
+    sid = str(slot.get("id") or "")
+    client, sign = box.get("router"), str(box.get("signin_id") or "")
+    if client is None or not sign:
+        return 1, "no router client or sign-in for the Studio account's new password"
+    _confirm_lost(slot, project, box)
+    if box.get("pw_unconfirmed"):
+        # the account may hold that earlier password: a new one staged over it, and this reset
+        # stopped before it set its own, would leave the router without the account's password
+        return 1, ("the router did not take the confirm of the Studio account's last password: "
+                   "the next try sends it again before any new one")
+    attempt = _s.token_hex(8)
+    body = {"project": project, "slot": sid, "signin_id": sign, "attempt": attempt}
+    pw = new_studio_password()
+    try:
+        client._req("POST", STUDIO_PW_PATH, {**body, "password": pw}, timeout=30)
+    except Exception as e:                                       # noqa: BLE001
+        return 1, (f"the router did not take the Studio account's new password, so it was not "
+                   f"reset ({str(e)[:200]}): unlock Access → Secrets if it is locked")
+    rc, out = _foundry_slot(slot, ["reseed", "--slot", sid, "--project", project, "--game", game,
+                                   "--signout"] + (["--studio-only"] if studio_only else []),
+                            STEP_TIMEOUT_S["reseed"] + WIN_RESET_EXTRA_S,
+                            stdin=(pw + "\n").encode("ascii"))
+    pw = ""
+    m = re.search(r"^studio password: set for ([A-Za-z0-9][A-Za-z0-9_.-]{0,19})\s*$", out or "",
+                  re.M)
+    if not m:
+        if rc != 0 and ("not signed out by Foundry yet" in (out or "")
+                        or (studio_only and "unknown option: --studio-only" in (out or ""))):
+            return rc, ("the slot's foundry-slot is older than v0.181.348 (it cannot reset the "
+                        "Studio account): run install\\slot.ps1 on it again")
+        return rc, out
+    err = ""
+    for i in range(3):
+        if i:
+            time.sleep(5 * i)
+        try:
+            client._req("POST", STUDIO_PW_PATH, {**body, "account": m.group(1), "confirm": True},
+                        timeout=30)
+            box["pw_confirmed"] = True
+            box["pw_unconfirmed"] = None
+            return rc, out
+        except Exception as e:                                   # noqa: BLE001
+            err = str(e)[:200]
+    # its attempt (never the password) is kept: the next try confirms it first
+    box["pw_unconfirmed"] = {"attempt": attempt, "account": m.group(1)}
+    return 1, (f"the Studio account's password was set, but the router did not confirm it "
+               f"({err}): the next try resets it again")
 
 
 def _reseed_work(slot: dict, project: str, workspace: str, branch: str, box: dict) -> None:
@@ -562,13 +678,24 @@ def _reseed_work(slot: dict, project: str, workspace: str, branch: str, box: dic
     acct = box.get("acct") or {}
     rid = _rid(acct.get("roblox_user"))
     owner = str(acct.get("owner") or "")
+    win = slot.get("os") == "windows"
     try:
         game = SL.game_folder(project, SL.game_push_url(slot))
         box["step"] = "reseed"
-        rc, out = _foundry_slot(slot, ["reseed", "--slot", sid, "--project", project,
-                                       "--game", game]
-                                + (["--signout"] if acct.get("signout") else []),
-                                STEP_TIMEOUT_S["reseed"])
+        if win:
+            _confirm_lost(slot, project, box)
+        if win and acct.get("signout"):
+            rc, out = _win_signout(slot, project, game, box,
+                                   studio_only=acct.get("signout_mode") == "studio")
+            if box.get("pw_confirmed") and re.search(r"^reseed: \S+ signed out", out or "", re.M):
+                # the account was reset and the router holds its password: signed out for this
+                # sign-in, even if a later step of this reseed fails (never reset twice)
+                box["signed_out"] = True
+        else:
+            rc, out = _foundry_slot(slot, ["reseed", "--slot", sid, "--project", project,
+                                           "--game", game]
+                                    + (["--signout"] if acct.get("signout") else []),
+                                    STEP_TIMEOUT_S["reseed"])
         if rc == 3:
             box["busy"] = (out.strip().splitlines() or ["busy"])[-1][:300]
             return
@@ -576,11 +703,13 @@ def _reseed_work(slot: dict, project: str, workspace: str, branch: str, box: dic
             box["error"] = "foundry-slot reseed: " + _host_error(rc, out, slot)
             return
         if acct.get("signout"):
-            if "signed out" not in out:
+            if "signed out" not in out or (win and not box.get("pw_confirmed")):
                 # an older foundry-slot took the order without --signout's meaning: never go on
                 # with the old user's sign-in on the slot
                 box["error"] = ("foundry-slot reseed did not sign the slot out (an older "
-                                "foundry-slot): run setup-host.sh --repair on the slot host")
+                                "foundry-slot): " + ("run install\\slot.ps1 on the slot again"
+                                                     if win else "run setup-host.sh --repair "
+                                                     "on the slot host"))
                 return
             box["signed_out"] = True
         if acct.get("account") or rid:
@@ -588,7 +717,9 @@ def _reseed_work(slot: dict, project: str, workspace: str, branch: str, box: dic
             if not rid:
                 box["signin"] = (f"{owner or 'the owner'} has no Roblox user id: set it on My "
                                  "account (or an admin on Access → Users), sign in to Roblox on "
-                                 "the slot desktop, then Check again")
+                                 + ("the slot (Remote Desktop as its Studio account, the "
+                                    "password on My account → My slots)" if win else
+                                    "the slot desktop") + ", then Check again")
                 return
             rc, out = _foundry_slot(slot, ["doctor", "--slot", sid, "--account-only",
                                            "--roblox-user", str(rid)], STEP_TIMEOUT_S["doctor"])
@@ -596,21 +727,52 @@ def _reseed_work(slot: dict, project: str, workspace: str, branch: str, box: dic
             box["doctor"] = lines[-12:]
             if rc != 0:
                 fails = [x[5:] for x in lines if x.startswith("FAIL ")]
+                if win and fails and fails[0].startswith(("relay:", "studio:", "mcp:")) and \
+                        (box.get("signed_out") or box.get("reset_done")):
+                    # v0.181.348 (D61): the Studio account was reset for this sign-in, so it is
+                    # not signed in until the owner signs in by Remote Desktop: their sign-in,
+                    # never an error (without a reset a relay failure stays a host error)
+                    box["signin"] = _signin_reason(fails, owner, win=True)
+                    return
                 # the host's own first line (a Linux slot's container, a Windows slot's
                 # relay to the Studio account's client) failing is no sign-in matter
                 if fails and not any(x.startswith(("container:", "relay:")) for x in fails):
                     if any(x.startswith("account: Studio is signed in as") for x in fails):
                         # another account: never left on the slot for the owner to see
-                        rc2, out2 = _foundry_slot(slot, ["reseed", "--slot", sid, "--project",
-                                                         project, "--game", game, "--signout"],
-                                                  STEP_TIMEOUT_S["reseed"])
-                        if rc2 != 0 or "signed out" not in out2:
+                        box.pop("pw_confirmed", None)
+                        if win and (box.get("router") is None or not box.get("signin_id")):
+                            # no sign-in of the router's (a slot given by hand): nothing to
+                            # store a new password with
+                            box["error"] = ("the slot is signed in to another Roblox account: "
+                                            "sign Studio out of Roblox on it by hand (Remote "
+                                            "Desktop as its Studio account), then Check again")
+                            return
+                        if win:
+                            # the same owner's sign-in again: the Studio account only (their
+                            # lanes and game copies stay); a failure or a lost confirm is
+                            # tried again by the next reseed (box["resignout"]); a reset done
+                            # and confirmed counts even when a later step failed
+                            rc2, out2 = _win_signout(slot, project, game, box, studio_only=True)
+                            done = bool(box.get("pw_confirmed")) and bool(
+                                re.search(r"^reseed: \S+ signed out", out2 or "", re.M))
+                            if done:
+                                box["signed_out"] = True
+                                rc2 = 0
+                            else:
+                                box["resignout"] = "studio"
+                        else:
+                            rc2, out2 = _foundry_slot(slot, ["reseed", "--slot", sid,
+                                                             "--project", project, "--game",
+                                                             game, "--signout"],
+                                                      STEP_TIMEOUT_S["reseed"])
+                        if rc2 != 0 or "signed out" not in out2 or \
+                                (win and not box.get("pw_confirmed")):
                             box["error"] = ("the slot is signed in to another Roblox account and "
                                             "could not be signed out: " + _host_error(rc2, out2, slot))
                             return
                         box["signed_out"] = True
                         fails = fails + ["signed out again"]
-                    box["signin"] = _signin_reason(fails, owner)
+                    box["signin"] = _signin_reason(fails, owner, win=win)
                 else:
                     box["error"] = "slot doctor: " + ("; ".join(fails) if fails
                                                       else _host_error(rc, out, slot))
@@ -686,7 +848,7 @@ def _reseed_work(slot: dict, project: str, workspace: str, branch: str, box: dic
         if rc != 0:
             fails = [x[5:] for x in lines if x.startswith("FAIL ")]
             if rid and fails and all(x.startswith("account:") for x in fails):
-                box["signin"] = _signin_reason(fails, owner)
+                box["signin"] = _signin_reason(fails, owner, win=win)
             else:
                 box["error"] = "slot doctor: " + ("; ".join(fails) if fails
                                                   else _host_error(rc, out, slot))
@@ -754,19 +916,26 @@ def tick(c, P, start=None) -> list:
             host = str(slot.get("host") or "").strip()
             win = slot.get("os") == "windows"
             # v0.181.346 (D49 W3): a remote Windows slot running Studio gates (studio_gate, its
-            # installer ran with -StudioUser) is reseeded by its own foundry-slot, for the same
-            # owner; it is not signed out by Foundry yet (a move to another user stays refused)
+            # installer ran with -StudioUser) is reseeded by its own foundry-slot
             # v0.181.347 (D60): and with its lanes account (the checkout runs as it)
+            # v0.181.348 (D61): such a slot is signed out by Foundry too (its Studio account
+            # reset, _win_signout)
             reseeds_it = bool(host) and (slot.get("studio_gate") is True
                                          and not SL.lanes_refusal(slot) if win
                                          else bool(slot.get("container")))
-            if (not reseeds_it or win) and st.get("signin_id"):
+            if not reseeds_it and st.get("signin_id"):
                 if state != "needs_signin":
                     set_reseed(c.store, P.id, sid, state="needs_signin", step="",
-                               detail="this slot changed users and is not signed out by Foundry "
-                                      "(Windows, or a container on this PC): sign Studio out of "
-                                      "Roblox on it by hand, then remove it and add it again for "
-                                      "the new owner")
+                               detail=("this Windows slot changed users and is not signed out "
+                                       "by Foundry (it needs a host, Studio gates and a lanes "
+                                       "account: install\\slot.ps1 -StudioUser and -LanesUser; "
+                                       "else sign Studio out of Roblox on it by hand, then "
+                                       "remove it and add it again for the new owner)"
+                                       if win else
+                                       "this slot changed users and is not signed out by Foundry "
+                                       "(a container on this PC): sign Studio out of "
+                                       "Roblox on it by hand, then remove it and add it again for "
+                                       "the new owner"))
                 continue
             lanes_why = SL.lanes_refusal(slot) if win and host else ""
             if lanes_why and slot.get("studio_gate") is True:
@@ -792,7 +961,8 @@ def tick(c, P, start=None) -> list:
                        tries=int(st.get("tries") or 0) + 1,
                        detail="reseeding: the game mirror, the container, the checkout, the doctor")
             boxes[sid] = box = {}
-            acct = {k: st.get(k) for k in ("signout", "account", "roblox_user", "owner") if st.get(k)}
+            acct = {k: st.get(k) for k in ("signout", "account", "roblox_user", "owner",
+                                           "signout_mode") if st.get(k)}
             # v0.181.337 (gap audit): every reseed checks the account when the slot's settings
             # name its owner's Roblox user (written by the router when users are on; AU's
             # slots name none, so nothing changes there)
@@ -802,6 +972,18 @@ def tick(c, P, start=None) -> list:
                 acct.setdefault("owner", str(cfg.get("signin_owner") or "")[:80])
             if acct:
                 box["acct"] = acct
+            if win and st.get("signin_id"):
+                # v0.181.348 (D61): the router client the new Studio password is stored with
+                # (the first reset, and a later one when another Roblox account signed in)
+                box["router"] = getattr(P, "foundry", None)
+                box["signin_id"] = str(st.get("signin_id") or "")
+            if win and st.get("signin_id") and st.get("signed_out") == st.get("signin_id") \
+                    and st.get("signed_in") != st.get("signin_id"):
+                # this sign-in's reset ran and the owner was not seen signed in since: the relay
+                # not answering is their sign-in (once seen, it is a host error again)
+                box["reset_done"] = True
+            if win and isinstance(st.get("pw_unconfirmed"), dict):
+                box["pw_unconfirmed"] = st["pw_unconfirmed"]
             # v0.181.329 (plan 11 R1): the slot follows the project's studio_sync (mcp_push:
             # the checkout stops the slot's Rojo, the doctor checks a dry-run push)
             from foundry_automation.studio_sync import mode_of
@@ -832,7 +1014,7 @@ def account_failed(c, P, sid: str, fails: list, rid: int, owner: str) -> dict:
     """v0.181.337 (gap audit): the hourly or slot-start account check found no account or
     another one: the slot needs its owner's sign-in (gates wait), and the retry (a reseed
     every RETRY_SIGNIN_S) checks again and signs another account out."""
-    why = _signin_reason(fails, owner)
+    why = _signin_reason(fails, owner, win=slot_cfg(P, sid).get("os") == "windows")
     rec = set_reseed(c.store, P.id, sid, state="needs_signin", step="account",
                      account=True, roblox_user=rid, owner=owner, detail=why)
     c.store.event(P.id, "", "slot_needs_signin", detail={"slot": sid, "why": why,
@@ -865,12 +1047,25 @@ def _signins_from_settings(c, P) -> None:
 def _collect(c, P, sid: str, box: dict) -> list:
     if (reseeds(c.store, P.id).get(sid) or {}).get("state") != "reseeding":
         return []                     # released or dropped meanwhile
+    if "pw_unconfirmed" in box:
+        # v0.181.348: a Windows reset's attempt id whose confirm was lost (never a password)
+        set_reseed(c.store, P.id, sid, pw_unconfirmed=box["pw_unconfirmed"] or None)
     if box.get("signed_out"):
         # the host removed the old sign-in: never again for this sign-in (the new owner may
         # have signed in by the next try); the router reads signed_out from the heartbeat
         rec = reseeds(c.store, P.id).get(sid) or {}
-        set_reseed(c.store, P.id, sid, signout=False,
-                   signed_out=str(rec.get("signin_id") or "") or None)
+        set_reseed(c.store, P.id, sid, signout=False, signout_mode=None,
+                   signed_out=str(rec.get("signin_id") or "") or None, signed_in=None)
+    if box.get("resignout"):
+        # v0.181.348: a Windows slot's reset of the same sign-in again that failed or was not
+        # confirmed: the next reseed resets the Studio account again (only it)
+        set_reseed(c.store, P.id, sid, signout=True, signout_mode=str(box["resignout"]))
+    if box.get("ok") and box.get("acct"):
+        # the owner's account was seen signed in (v0.181.348: a Windows slot's relay failing
+        # later is a host error again, not their sign-in)
+        rec = reseeds(c.store, P.id).get(sid) or {}
+        if rec.get("signin_id"):
+            set_reseed(c.store, P.id, sid, signed_in=str(rec["signin_id"]))
     if box.get("signin"):
         set_reseed(c.store, P.id, sid, state="needs_signin", step=box.get("step") or "",
                    doctor=box.get("doctor") or [], detail=str(box["signin"])[:500])

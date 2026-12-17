@@ -69,10 +69,14 @@ UNREAD_SIGNIN = 3           # rounds (CHECK_EVERY_S each) Studio does not answer
 _NO_WINDOW = _plat.NO_WINDOW
 
 
-def _run(argv: list, timeout: float = CMD_TIMEOUT_S, stdout=None) -> tuple:
-    """(returncode, text). -1 with the reason when it could not run or ran out of time."""
+def _run(argv: list, timeout: float = CMD_TIMEOUT_S, stdout=None,
+         stdin: Optional[bytes] = None) -> tuple:
+    """(returncode, text). -1 with the reason when it could not run or ran out of time.
+    `stdin` (v0.181.348): bytes the command reads (a Windows slot's new Studio password: never
+    on a command line)."""
     try:
-        r = subprocess.run(argv, stdin=subprocess.DEVNULL,
+        r = subprocess.run(argv, input=stdin, stdin=None if stdin is not None
+                           else subprocess.DEVNULL,
                            stdout=stdout if stdout is not None else subprocess.PIPE,
                            stderr=subprocess.PIPE if stdout is not None else subprocess.STDOUT,
                            timeout=timeout, creationflags=_NO_WINDOW)

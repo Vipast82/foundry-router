@@ -10,7 +10,7 @@
 #
 #   foundry-slot status           the slot's Foundry, the project it serves, Studio, busy or idle
 #   foundry-slot idle             exit 0 when nothing uses the slot, 1 (and why) when busy
-#   foundry-slot reseed --project <id> [--game <Name>]
+#   foundry-slot reseed --project <id> [--game <Name>] [--signout]
 #                                 serve another project of the same owner (the router's Assign
 #                                 to): make its game mirror <root>/<Name>.git, mark the slot
 #                                 moved (state/.reseeded), set FOUNDRY_PROJECT,
@@ -19,8 +19,16 @@
 #                                 must be pulled and set). The next checkout (as the lanes
 #                                 account) points its Rojo at <root>/work/<Name>,
 #                                 restarts it and reopens Studio there. Busy: exit 3, nothing
-#                                 changed. --signout is refused: a Windows slot is not signed out
-#                                 by Foundry yet (a move to another user stays refused)
+#                                 changed. --signout (v0.181.348, D61: the slot changes users):
+#                                 first, under the lock and only when idle, reset the Studio
+#                                 account (slot.env's STUDIO_USER) with studio-reset.ps1: the new
+#                                 password is the first line of standard input (the coordinator
+#                                 stored it in the router first), never an argument; prints
+#                                 "studio password: set for <account>" once it is set and
+#                                 "signed out" when the reset is done. --studio-only: the same
+#                                 owner's sign-in reset again (Studio was found signed in to
+#                                 another Roblox account): the Studio account only; the lanes
+#                                 account, the lane stores and the game copies stay
 #   foundry-slot doctor [--project <id>] [--place-id <n>] [--roblox-user <id> [--account-only]]
 #                       [--sync mcp_push [--push]]
 #                                 check the slot, one "ok"/"FAIL" line per check, exit 1 on a
@@ -45,9 +53,9 @@
 # slot), a gate, slot-checkout, Blender or Studio MCP process on the machine (slot-proc), or a
 # process list that cannot be read (fail safe). The reseed's last busy check runs under the
 # slot lock ($ROOT/.slot.lock.d) the gate takes too.
-# FOUNDRY_SLOT_ROOT, FOUNDRY_DIR, FOUNDRY_PY, FOUNDRY_SLOT_PROC, FOUNDRY_SLOT_SECRETS and
-# FOUNDRY_MCP_RELAY_FILE move its folders, python, helpers and relay file (tests; the defaults
-# are slot.ps1's).
+# FOUNDRY_SLOT_ROOT, FOUNDRY_DIR, FOUNDRY_PY, FOUNDRY_SLOT_PROC, FOUNDRY_SLOT_SECRETS,
+# FOUNDRY_STUDIO_RESET, FOUNDRY_POWERSHELL and FOUNDRY_MCP_RELAY_FILE move its folders, python,
+# helpers and relay file (tests; the defaults are slot.ps1's).
 # Exit codes: 0 done, 1 failed (doctor: a FAIL), 2 bad arguments, 3 reseed: busy.
 set -uo pipefail
 
@@ -55,6 +63,7 @@ ROOT="${FOUNDRY_SLOT_ROOT:-C:/Foundry/studio-slot}"
 BUSY_PATTERN='foundry_coordinator[.]|slot-checkout|/blender/blender|robloxstudio-mcp|studio-mcp-official|foundry_client[.]mcp_relay +connect'
 CMD="" ; SLOT_ARG="" ; QUIET=0
 PROJECT_ARG="" ; GAME_ARG="" ; PLACE_ARG="" ; ROBLOX_ARG="" ; SIGNOUT=0 ; ACCOUNT_ONLY=0 ; PUSH_REAL=0
+STUDIO_ONLY=0
 SYNC_ARG=rojo
 
 usage() { sed -n '2,/^# Exit codes/p' "$0"; }
@@ -72,6 +81,7 @@ while [ $# -gt 0 ]; do
         --place-id) PLACE_ARG="${2:-}"; shift 2 ;;
         --roblox-user) ROBLOX_ARG="${2:-}"; shift 2 ;;
         --signout) SIGNOUT=1; shift ;;
+        --studio-only) STUDIO_ONLY=1; shift ;;
         --account-only) ACCOUNT_ONLY=1; shift ;;
         --sync) SYNC_ARG="${2:-}"; shift 2 ;;
         --push) PUSH_REAL=1; shift ;;
@@ -97,6 +107,19 @@ case "$SYNC_ARG" in rojo|mcp_push|manual) ;; *) bad "--sync takes rojo, mcp_push
 [ "$ACCOUNT_ONLY" = 0 ] || [ -n "$ROBLOX_ARG" ] || bad "--account-only needs --roblox-user <id>"
 [ "$PUSH_REAL" = 0 ] || [ "$SYNC_ARG" = mcp_push ] || bad "--push needs --sync mcp_push"
 [ "$CMD" != reseed ] || [ -n "$PROJECT_ARG" ] || bad "reseed needs --project <id>"
+[ "$SIGNOUT" = 0 ] || [ "$CMD" = reseed ] || bad "--signout is for reseed"
+[ "$STUDIO_ONLY" = 0 ] || [ "$SIGNOUT" = 1 ] || bad "--studio-only is for reseed --signout"
+NEWPW=""
+if [ "$SIGNOUT" = 1 ]; then
+    # v0.181.348 (D61): the Studio account's new password, the first line of standard input,
+    # read before anything else could read it (never an argument, never printed)
+    IFS= read -r -t 30 NEWPW || true
+    NEWPW="${NEWPW%$'\r'}"
+    case "$NEWPW" in
+        ''|*[!A-Za-z0-9-]*) NEWPW=""; bad "--signout needs the new password on standard input (16 to 64 letters, digits and -)" ;;
+    esac
+    [ "${#NEWPW}" -ge 16 ] && [ "${#NEWPW}" -le 64 ] || { NEWPW=""; bad "--signout needs the new password on standard input (16 to 64 letters, digits and -)"; }
+fi
 
 F="${FOUNDRY_DIR:-$ROOT/foundry}"
 PY="${FOUNDRY_PY:-C:/Foundry/venv/Scripts/python.exe}"
@@ -132,6 +155,9 @@ serves() { local p; p="$(envget SLOT_PROJECT)"; echo "${p:-$(envget FOUNDRY_PROJ
 # lanes and Rojo; run as the admin, this script never reads or writes that account's files
 LANES_USER="$(envget LANES_USER)"
 case "$LANES_USER" in *[!A-Za-z0-9_.-]*) die "slot.env's LANES_USER is not an account name" ;; esac
+# v0.181.348 (D61): the Studio account (install/slot.ps1 -StudioUser), reset by --signout
+STUDIO_USER="$(envget STUDIO_USER)"
+case "$STUDIO_USER" in *[!A-Za-z0-9_.-]*) die "slot.env's STUDIO_USER is not an account name" ;; esac
 me="$(id -un 2>/dev/null || whoami 2>/dev/null)"; me="${me##*\\}"
 is_lanes() { [ -n "$LANES_USER" ] && [ "${me,,}" = "${LANES_USER,,}" ]; }
 
@@ -193,25 +219,55 @@ take_lock() {                   # the slot lock the gate takes ($ROOT/.slot.lock
 }
 
 reseed() {                      # serve PROJECT_ARG (same owner): mirror, Rojo, slot.env, settings
-    local game why rc out
-    if [ "$SIGNOUT" = 1 ]; then
-        die "a Windows slot is not signed out by Foundry yet: a move to another user's project stays refused (sign Studio out of Roblox in the Studio account by hand)"
-    fi
+    local game why rc out reset ps
     game="${GAME_ARG:-$(game_name "$PROJECT_ARG")}"
     # v0.181.347 (D60): the lanes account's checkout reads the mark and re-points its Rojo
     [ -n "$LANES_USER" ] || die "$ROOT/slot.env names no lanes account (LANES_USER): run install\\slot.ps1 -LanesUser <account> on this slot (D60)"
     [ -d "$ROOT/state" ] || die "no $ROOT/state (the lanes account's folder): run install\\slot.ps1 -LanesUser <account> on this slot again"
+    if [ "$SIGNOUT" = 1 ]; then
+        reset="${FOUNDRY_STUDIO_RESET:-C:/Foundry/bin/studio-reset.ps1}"
+        [ -n "$STUDIO_USER" ] || die "$ROOT/slot.env names no Studio account (STUDIO_USER): run install\\slot.ps1 -StudioUser <account> on this slot again (v0.181.348 or newer)"
+        [ -f "$reset" ] || die "no $reset: run install\\slot.ps1 on this slot again (v0.181.348 or newer)"
+    fi
+    # what the pull needs, before anything changes (the Studio account's reset too; a slot
+    # installed before v0.181.346: its slot.env names no router until the installer runs again)
+    [ -n "$(envget FOUNDRY_URL)" ] || die "$ROOT/slot.env names no router (FOUNDRY_URL): run install\\slot.ps1 on this slot again (v0.181.346 or newer)"
+    [ -f "$SECRETS" ] || die "no $SECRETS: run install\\slot.ps1 on this slot again (v0.181.346 or newer)"
     take_lock "${FOUNDRY_SLOT_LOCK_WAIT:-300}" || { echo "busy: the slot lock is held"; exit 3; }
     if why=$(busy_reason); then echo "busy: $why"; exit 3; fi
+    if [ "$SIGNOUT" = 1 ]; then
+        # v0.181.348 (D61): the Studio account reset before anything else changes (printf is
+        # bash's own: the password is on no command line); a failure once it was disabled
+        # leaves it disabled
+        ps="${FOUNDRY_POWERSHELL:-C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe}"
+        local only=()
+        [ "$STUDIO_ONLY" = 1 ] && only=(-StudioOnly)
+        out=$(printf '%s\n' "$NEWPW" | "$ps" -NoProfile -NonInteractive -ExecutionPolicy Bypass \
+              -File "$reset" -Account "$STUDIO_USER" -LanesUser "$LANES_USER" -Root "${ROOT%/studio-slot}" "${only[@]}" 2>&1) && rc=0 || rc=$?
+        NEWPW=""
+        printf '%s\n' "$out" | tr -d '\r' | grep -E '^(studio-reset: |studio password: set for )' | cut -c1-300
+        if [ "$rc" != 0 ] || ! printf '%s' "$out" | grep -q '^studio-reset: signed out'; then
+            why="studio-reset rc $rc: $(printf '%s' "$out" | tr -d '\r' | grep -v '^studio password: ' | tail -1 | cut -c1-200)"
+            # the accounts it disabled and did not enable again
+            off=$(printf '%s' "$out" | tr -d '\r' | awk '
+                /^studio-reset: disabled / { d[$3] = 1; if (!(($3) in o)) { o[$3] = ++n; k[n] = $3 } }
+                /^studio-reset: enabled / { delete d[$3] }
+                END { s = ""; for (i = 1; i <= n; i++) if (k[i] in d) s = s (s ? " " : "") k[i]; print s }')
+            if [ -n "$off" ]; then
+                die "the Studio account $STUDIO_USER was not reset ($why); disabled until a reset completes: $off"
+            fi
+            if printf '%s' "$out" | grep -q 'an earlier reset still runs'; then
+                die "the Studio account $STUDIO_USER was not reset ($why); an earlier reset still runs and may have disabled it and $LANES_USER"
+            fi
+            die "the Studio account $STUDIO_USER was not reset ($why); it was not changed"
+        fi
+        printf 'reseed: %s signed out (its password reset, its Roblox sign-in removed)\n' "$STUDIO_USER"
+    fi
     if [ ! -d "$ROOT/$game.git" ]; then
         git init -q --bare -b master "$ROOT/$game.git" 2>/dev/null || git init -q --bare "$ROOT/$game.git" \
             || die "cannot make the game mirror $ROOT/$game.git"
         say "made the game mirror $ROOT/$game.git"
     fi
-    # what the pull needs, before anything changes (a slot installed before v0.181.346: its
-    # slot.env names no router until the installer runs again)
-    [ -n "$(envget FOUNDRY_URL)" ] || die "$ROOT/slot.env names no router (FOUNDRY_URL): run install\\slot.ps1 on this slot again (v0.181.346 or newer)"
-    [ -f "$SECRETS" ] || die "no $SECRETS: run install\\slot.ps1 on this slot again (v0.181.346 or newer)"
     # the mark first, on every run (a retry too): whatever fails below, the next slot-checkout
     # points Rojo at slot.env's game, restarts it and reopens Studio, and keeps the mark until
     # that worked (a game the slot served before has its copy already; Studio and Rojo are still

@@ -5846,7 +5846,13 @@ async function tabMachines() {
       <div class="row"><label for="mv-lanesuser" title="The non-admin Windows account the slot's lanes, Rojo and gate pipeline run as. Its installer sets it when it runs with -LanesUser.">Lanes account</label>
         <input id="mv-lanesuser" value="${esc(v.lanes_user || "")}" placeholder="none" maxlength="20" style="width:160px"></div>
       <p class="hint">Set by the slot's installer: the account given to <code>-LanesUser &lt;account&gt;</code> (D60). The coordinator reaches it over ssh at the slot's address;
-        the account it adds the slot with is for upkeep only. Empty, the slot gets no work. Change it by hand only after the installer set that account up.</p>` : `<h4>VNC</h4>
+        the account it adds the slot with is for upkeep only. Empty, the slot gets no work. Change it by hand only after the installer set that account up.</p>
+      <h4>Studio account</h4>
+      <div class="row"><button class="act" id="mv-studiopw" type="button" title="The Studio account's password, made when the slot last changed users (D61). Each showing is recorded.">Show the Studio password</button>
+        <span id="mv-studiopw-out" class="hint"></span></div>
+      <p class="hint">A Windows slot does not move to another user yet (D62: a fresh profile for its accounts comes first). Then Foundry resets its Studio account
+        on such a move: a new password (kept in the secret store, never pulled by the slot), Roblox's sign-in removed, the lanes and game copies closed to it;
+        the new owner sees the password on My account and signs in by Remote Desktop. Until then there is no password to show.</p>` : `<h4>VNC</h4>
       <div class="row"><label>VNC on the LAN</label><label class="sw"><input type="checkbox" id="mv-lan" ${v.lan ? "checked" : ""}>On</label>
         <label>port</label><input type="number" id="mv-port" min="1" max="65535" value="${esc(v.port)}" style="width:90px"></div>
       <p class="hint">On: open <code>http://&lt;slot IP&gt;:&lt;port&gt;/</code> from your LAN (it goes straight to the Studio desktop). Off: only
@@ -5859,6 +5865,16 @@ async function tabMachines() {
         <code>SLOT_VNC_PASSWORD</code> (file <code>slot_vnc_password.txt</code>) in the game's group on Access → Secrets; the slot uses it after its
         container restarts. VNC uses only its first 8 characters.</p>`}
       <div class="row"><button class="act primary" id="mv-save">Save</button></div>`);
+    if (win) $("#mv-studiopw", body).onclick = () => {
+      api(`machines/${encodeURIComponent(n)}/studio-password`, {method: "POST", body: {}})
+        .then(r => { const pend = r.pending ? `; a reset is under way or its end was not heard: the account may have ${r.pending_password || "a newer password"}` : "";
+          $("#mv-studiopw-out", body).textContent = r.set
+            ? `${r.account || "the Studio account"}: ${r.password || ""}${r.current_signin ? "" : " (from an earlier sign-in)"}${pend}`
+            : (r.pending ? `no confirmed password yet${pend}` : "none yet: it is made when the slot moves to another user");
+          const shown = $("#mv-studiopw-out", body).textContent;
+          setTimeout(() => { const el = $("#mv-studiopw-out", body); if (el && el.textContent === shown) el.textContent = "hidden again"; }, 120000); })
+        .catch(e => toast(e.message, true));
+    };
     $("#mv-save", body).onclick = () => {
       const size = $("#mv-size", body).value.trim();
       const hb = {...(win ? {studio_gate: $("#mv-studiogate", body).checked, lanes_user: $("#mv-lanesuser", body).value.trim()} : {vnc_lan: $("#mv-lan", body).checked, vnc_port: Number($("#mv-port", body).value || 6080),

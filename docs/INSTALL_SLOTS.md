@@ -186,8 +186,11 @@ projects, or inside one user's projects, changes nothing.
 
 - **Only Assign to moves a slot to another user** (admin only). The move is refused unless users
   are on, the new project has an admin's coordinator online on v0.181.324 or newer, the slot is a
-  Linux slot host, and the slot has no lanes. A Windows or local slot: sign Studio out by hand,
-  delete the slot and add it again.
+  Linux slot host, and the slot has no lanes. A Windows slot is refused for now (its Studio
+  account's reset is built, but its lanes account's profile is not reset yet: D62, a later release; "A Windows
+  slot given to another user" below): keep it with its user, or remove it, make its Studio and
+  lanes accounts again by hand, run the installer and add it for the new owner. A local slot:
+  sign Studio out by hand, delete the slot and add it again.
 - **The sign-out.** The new project's coordinator runs `foundry-slot reseed --signout`: it removes
   the Studio sign-in volume (the old user's Roblox session; Studio installs again on start). A slot
   host whose `foundry-slot` does not say it signed out stops the reseed: run `setup-host.sh
@@ -486,9 +489,9 @@ slot host (reseed, push, checkout, doctor), and runs the hourly account check th
 after every Studio start. A Windows slot installed before v0.181.346 uses the copy of
 `foundry-slot` in its Foundry checkout for its status, busy check and doctor; its reseed fails
 (no router address in its `slot.env`) until the installer runs again. A Windows slot without the
-Studio gate stays "manual" (nothing to reseed). Not yet: a Windows slot is not signed out by
-Foundry, so a move to another user stays refused (W3's second half builds it, D61); `foundry-slot update` and `spec-check` are refused there
-(W4). Its desktop is reached with Remote Desktop, signed in as the slot's
+Studio gate stays "manual" (nothing to reseed). A Windows slot with the Studio gate and a lanes
+account is signed out by Foundry when it moves to another user (v0.181.348, below);
+`foundry-slot update` and `spec-check` are refused there (W4). Its desktop is reached with Remote Desktop, signed in as the slot's
 Windows account; Access → Machines shows that address in place of a noVNC link.
 
 **The lanes account (v0.181.347, D60).** A third Windows account runs the lanes, Rojo and the
@@ -570,8 +573,97 @@ in Studio, signed in as the owner's Roblox account: by design, the gate and the 
 It cannot change what SYSTEM or the elevated admin run (`C:\Foundry\app`, `venv`, `bin`, `npm`,
 the slot's Foundry checkout, `slot.env`), nor the Studio account's files. Not checked by the
 installer: a hard link it made in `C:\Foundry\secrets` to a file it cannot write (current
-Windows refuses one without write access to the target; check it in the pilot). The next release
-(D61) resets the Studio account when the slot moves to another user.
+Windows refuses one without write access to the target; check it in the pilot). It cannot read
+the Studio account's password (below).
+
+**A Windows slot given to another user (v0.181.348, D61; held until D62).** Not yet: the router
+refuses a Windows slot's move to another user, naming its lanes account's profile, until D62 (a
+fresh profile for both accounts on each change of user, decided by Victor on 2026-12-17, built in
+its own release after W4). The reset below is built
+and tested for when it is allowed. Then a Windows slot that runs Studio gates and has its lanes
+account may move to another user's project (Assign to, admin only) when every coordinator of
+that project online is of v0.181.348 or newer. As on a Linux slot, a slot with
+lanes (or lane keys) is refused: its lanes account runs the new owner's gates and could read
+every project's lane store. The new project's coordinator:
+
+- makes a new random password (five groups of four letters and digits), stores it on the router
+  as pending (Access → Secrets must be unlocked: while it is locked nothing runs on the slot and
+  the reseed says so), and runs `foundry-slot reseed --signout` as the admin account with the
+  password on its standard input (never on a command line or in a file);
+- `foundry-slot` checks what the reseed needs (the router's address, `slot-secrets`), then runs
+  `C:\Foundry\bin\studio-reset.ps1` with Windows PowerShell (elevated, under the slot lock and
+  only when the slot is idle; one reset at a time: a later one waits up to 10 minutes for an
+  earlier one still running). It disables the Studio account and the
+  lanes account (so nothing of theirs runs, signs in or logs in over ssh while the elevated
+  script removes files), logs off their sessions (a session whose desktop is another account's
+  keeps running; only their processes there end) and ends every process of theirs (the lanes
+  account's client, Kilo, OpenCode and Rojo too). It sets the Studio account's password (never
+  expiring: the old Credential Manager entries, Roblox's sign-in among them, can no longer be
+  read), removes Roblox's sign-in and AutoSave files from its profile
+  (`AppData\Local\Roblox\LocalStorage`, `AppData\Local\Roblox\RobloxStudio\AutoSaves`,
+  `Documents\ROBLOX\AutoSaves`; a link on the way stops it, a link inside is removed as a link,
+  never followed), removes the old owner's lane stores (`C:\Foundry\lanes\*`), game copies
+  (`studio-slot\work\*`) and game mirrors (`studio-slot\<Game>.git`, not `foundry.git`; the
+  reseed makes the new game's again), closes the lane store and the game copies' folder to the
+  Studio account (it may not read them), and enables both accounts again, starting the lanes
+  account's client (an account an admin had disabled stays disabled). A file or folder there
+  closed to administrators is taken back first (`icacls /setowner /L`). What the reset disabled
+  is marked in `HKLM\SOFTWARE\Foundry\StudioReset`, so a retry enables it again. A failure
+  once an account was disabled leaves it disabled until a reset completes (the reseed names the
+  accounts; a refusal before that says the account was not changed), and the slot's project does
+  not change. A reset done and confirmed counts even when a later step of that reseed fails (it
+  is not done twice). A slot left half reset (its reseed dropped, both accounts disabled): as its
+  administrator, `Enable-LocalUser -SID <sid>` for each SID named in
+  `HKLM\SOFTWARE\Foundry\StudioReset`, then remove that key;
+- confirms the password on the router once the slot said it was set (a confirm sent again
+  gets the same answer). One the router never confirmed does not count: the next try resets
+  the account again with a new password. Until then the slot's Settings show admins the
+  pending password too (a reset whose end the coordinator never heard may have set it).
+- does the same again later when the account check finds Studio signed in to another Roblox
+  account than the owner's, for the Studio account only (`--studio-only`: the lanes account, its
+  lane stores and the game copies are the owner's and stay); one that fails or whose confirm is
+  lost is tried again by the next reseed. Once the slot set the new password the sign-in is
+  pending again, so the owner is told on the Inbox. The password is stored and confirmed only with an orchestration key the project allows
+  that is not a user's (an admin's coordinator), and only while a coordinator of the project
+  that resets Studio accounts is online.
+
+Then the owner signs in. The Inbox's **Sign-in** item says to connect with Remote Desktop to the
+slot's address as its Studio account, and to take the password from **My account → My slots →
+Studio password** (the item never holds the password). There the slot's new owner sees it, only
+for this sign-in (at most 6 a minute; each showing is an event, without the value). Admins see it
+in the slot's Settings on Access → Machines (**Show the Studio password**, each showing an
+event too; only with an admin's sign-in or an admin-scoped key, whatever the router's admin
+protection). A shown password leaves the page after two minutes. It is never in a log,
+an event, an Inbox item or a pull with the slot key or a lane key; on the slot it passes only on
+standard input, so the lanes account cannot read it. Removing the slot drops it. Signed in to
+Windows, the owner starts Studio and signs in to Roblox; the account check then passes as on a
+Linux slot. Until then the relay not answering after the reset counts as the sign-in, not as an
+error.
+
+The installer (v0.181.348) writes `STUDIO_USER` into `slot.env`, copies `studio-reset.ps1` to
+`C:\Foundry\bin`, closes the lane store, the game copies and the game mirrors to the Studio
+account at install time too, and warns when that account is not in Remote Desktop Users (add it:
+`net localgroup "Remote Desktop Users" <account> /add`). Run it again on a slot set up before:
+until then its `reseed --signout` fails, naming the installer.
+
+Not reset: anything else the old owner left in the Studio account's profile, such as its
+registry (older Studio versions kept the Roblox sign-in cookie under
+`HKCU\Software\Roblox\RobloxStudioBrowser`; the new password does not reach it), Studio plugins
+(`AppData\Local\Roblox\Plugins`), Roblox's logs, Startup items, Run keys, scheduled tasks of
+their own or files in Documents. They run or show when the new owner signs in. A fresh profile
+for each owner would close that, but it also takes away Studio's install and the Studio
+account's client settings, which live in that profile; it is not built. The same holds for the
+lanes account's profile (its `.gitconfig`, Rokit's tools, Kilo and OpenCode settings, Startup
+items, Run keys, its own scheduled tasks): the old owner's gate tools ran as that account, and
+what they left there runs in the new owner's gates. That is why the move stays refused until
+D62 (a fresh profile for both accounts) is built. The Rojo server the
+lanes account runs answers any account on the slot over 127.0.0.1 (Studio connects to it), and
+`studio-slot\state` stays readable by every account.
+
+Checks for the pilot: a Group Policy execution policy (AllSigned, RemoteSigned with this file
+marked as downloaded) wins over `-ExecutionPolicy Bypass` and stops the reset; PowerShell module
+logging is not needed for anything here (the password is built without a cmdlet parameter,
+but check the slot's PowerShell log once after a reset).
 
 ## Moving a slot from this PC to Proxmox (slot-1)
 

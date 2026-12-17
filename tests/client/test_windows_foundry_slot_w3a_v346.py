@@ -159,11 +159,12 @@ exit ${{FAKE_SECRETS_RC:-0}}
             f.unlink()
         return out
 
-    def run(*args, **extra):
+    def run(*args, _input="", **extra):
         e = {k: v for k, v in os.environ.items() if k not in ("SLOT_PROJECT", "FOUNDRY_PROJECT")}
+        # v0.181.348: standard input given (reseed --signout reads the new password from it)
         return subprocess.run([BASH, str(WIN_DIR / "foundry-slot"), *args], capture_output=True,
                               text=True, encoding="utf-8", errors="replace", timeout=180,
-                              env={**e, **env, **extra})
+                              env={**e, **env, **extra}, input=_input)
 
     def mcp(**cfg):
         relay.cfg.write_text(json.dumps({"place": 333, "http": "true", "uid": 42, **cfg}),
@@ -432,9 +433,11 @@ def test_a_reseed_changes_nothing_while_busy(slot):
     assert _env_file(root)["SLOT_PROJECT"] == "other" and (root / "state" / ".reseeded").exists()
     _write(root / "slot.env", before)
     (root / "state" / ".reseeded").unlink()
-    # a move to another user: refused, nothing changed
+    # a move to another user without its new Studio password on standard input (v0.181.348,
+    # D61; the reset itself: tests/client/test_windows_studio_reset_d61_v348.py): refused,
+    # nothing changed
     r = slot["run"]("reseed", "--project", "other", "--signout")
-    assert r.returncode == 1 and "not signed out by Foundry yet" in r.stderr
+    assert r.returncode == 2 and "needs the new password on standard input" in r.stderr
     assert (root / "slot.env").read_text(encoding="utf-8") == before
 
 

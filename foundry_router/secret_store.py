@@ -17,6 +17,14 @@ Master key (Victor 2026-10-31: a passphrase)
   unlocks it on the Secrets page. While it is locked, pulls answer 503 and the slots
   keep the files they pulled last.
 
+Studio passwords (v0.181.348, Roblox game factory plan D61)
+  A Windows slot's Studio account gets a fresh random password whenever the slot changes
+  users (foundry-slot reseed --signout). The coordinator makes it, stages it here, runs the
+  reset and confirms it once the slot set it (`studio_passwords`: one current and at most one
+  pending per machine, encrypted like the values, AAD `studio|machine|which|attempt|key_id`).
+  No pull ever serves one (no client key reads them, the slot key included); only Access ->
+  Machines (an admin) and My account (the slot's new owner) show the current one.
+
 Audit
   `secret_pulls` records every pull (time, client, address, user agent, project, slot,
   names served, outcome) and never a value. It is pruned after
@@ -131,6 +139,12 @@ class SecretStore:
                 project TEXT, slot TEXT, names TEXT, outcome TEXT NOT NULL, detail TEXT);
             CREATE INDEX IF NOT EXISTS secret_pulls_ts ON secret_pulls (ts);
             CREATE INDEX IF NOT EXISTS secret_pulls_client ON secret_pulls (client);
+            CREATE TABLE IF NOT EXISTS studio_passwords (
+                machine TEXT NOT NULL, which TEXT NOT NULL, attempt TEXT NOT NULL,
+                account TEXT NOT NULL DEFAULT '', owner TEXT NOT NULL DEFAULT '',
+                signin_id TEXT NOT NULL DEFAULT '', ciphertext BLOB NOT NULL,
+                nonce BLOB NOT NULL, key_id TEXT NOT NULL, set_at REAL NOT NULL,
+                PRIMARY KEY (machine, which));
         """)
         if new and os.name != "nt":
             try:
@@ -273,6 +287,22 @@ class SecretStore:
                     self.conn.execute("UPDATE secrets SET ciphertext=?, nonce=?, key_id=? "
                                       "WHERE grp=? AND name=?", (ct, nonce, new_id, r["grp"],
                                                                  r["name"]))
+                # v0.181.348 (D61): the Studio passwords too (one that cannot be opened, changed
+                # outside Foundry, is dropped: the slot's next move to another user sets one)
+                for r in self.conn.execute("SELECT * FROM studio_passwords").fetchall():
+                    try:
+                        plain = A(old_key).decrypt(r["nonce"], r["ciphertext"], self._spw_aad(
+                            r["machine"], r["which"], r["attempt"], r["key_id"]))
+                    except Exception:                            # noqa: BLE001
+                        self.conn.execute("DELETE FROM studio_passwords WHERE machine=? AND "
+                                          "which=?", (r["machine"], r["which"]))
+                        continue
+                    nonce = os.urandom(12)
+                    ct = A(new_key).encrypt(nonce, plain, self._spw_aad(
+                        r["machine"], r["which"], r["attempt"], new_id))
+                    self.conn.execute("UPDATE studio_passwords SET ciphertext=?, nonce=?, "
+                                      "key_id=? WHERE machine=? AND which=?",
+                                      (ct, nonce, new_id, r["machine"], r["which"]))
                 vn, ver = self._make_verifier(new_key, new_id)
                 self._set_meta("kdf", json.dumps(KDF))
                 self._set_meta("salt", salt.hex())
@@ -412,14 +442,128 @@ class SecretStore:
 
     def known_values(self) -> set[str]:
         """Every stored value while unlocked, so diagnostic text can scrub them
-        (configops.secret_values). Empty while locked."""
+        (configops.secret_values); the Studio passwords too (v0.181.348). Empty while locked."""
         if self._key is None:
             return set()
         try:
             groups = self.groups()
-            return {s["value"] for s in self.bundle(groups) if len(s["value"]) >= 6}
+            out = {s["value"] for s in self.bundle(groups) if len(s["value"]) >= 6}
+            with self._lock:
+                rows = self.conn.execute("SELECT * FROM studio_passwords").fetchall()
+            for r in rows:
+                try:
+                    out.add(self._spw_open(r))
+                except Exception:                                # noqa: BLE001
+                    pass
+            return out
         except SecretStoreError:
             return set()
+
+    # ------------------------------------------------------------------ Studio passwords
+
+    SPW_RE = re.compile(r"^[A-Za-z0-9-]{16,64}$")
+    ACCOUNT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,19}$")
+
+    @staticmethod
+    def _spw_aad(machine: str, which: str, attempt: str, key_id: str) -> bytes:
+        return f"studio|{machine}|{which}|{attempt}|{key_id}".encode()
+
+    def _spw_open(self, r) -> str:
+        key = self._need_key()
+        try:
+            return _aead()(key).decrypt(r["nonce"], r["ciphertext"], self._spw_aad(
+                r["machine"], r["which"], r["attempt"], r["key_id"])).decode("utf-8")
+        except Exception:                                        # noqa: BLE001
+            raise SecretStoreError("the stored Studio password cannot be opened (it was "
+                                   "changed outside Foundry): the slot's next move to another "
+                                   "user sets a new one", "corrupt", 500) from None
+
+    def _spw_put(self, machine: str, which: str, attempt: str, value: str, account: str,
+                 owner: str, signin_id: str) -> None:
+        key = self._need_key()
+        nonce = os.urandom(12)
+        ct = _aead()(key).encrypt(nonce, value.encode("utf-8"),
+                                  self._spw_aad(machine, which, attempt, self._key_id))
+        self.conn.execute("INSERT INTO studio_passwords (machine, which, attempt, account, owner, "
+                          "signin_id, ciphertext, nonce, key_id, set_at) VALUES "
+                          "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(machine, which) DO UPDATE "
+                          "SET attempt=excluded.attempt, account=excluded.account, "
+                          "owner=excluded.owner, signin_id=excluded.signin_id, "
+                          "ciphertext=excluded.ciphertext, nonce=excluded.nonce, "
+                          "key_id=excluded.key_id, set_at=excluded.set_at",
+                          (machine, which, attempt, account, owner, signin_id, ct, nonce,
+                           self._key_id, self.clock()))
+
+    def stage_studio_password(self, machine: str, attempt: str, value: str, owner: str,
+                              signin_id: str) -> None:
+        """A new password the coordinator is about to set on the slot (v0.181.348, D61): kept
+        as `pending` until the slot set it (a later attempt replaces it). Raises 503 while
+        locked: the reset does not run then."""
+        if not isinstance(value, str) or not self.SPW_RE.match(value):
+            raise SecretStoreError("password: 16 to 64 letters, digits and -", "invalid_value")
+        if not re.match(r"^[0-9a-f]{8,32}$", str(attempt or "")):
+            raise SecretStoreError("attempt: 8 to 32 hex digits", "invalid")
+        with self._lock:
+            self._spw_put(str(machine), "pending", attempt, value, "", str(owner or "")[:80],
+                          str(signin_id or "")[:40])
+
+    def confirm_studio_password(self, machine: str, attempt: str, account: str) -> str:
+        """The slot set the pending password of `attempt` for `account`: it becomes the
+        current one ("set"; "": no such pending attempt, nothing changes). Confirming the
+        current password's own attempt again is answered "again" (a confirm whose answer was
+        lost)."""
+        if not self.ACCOUNT_RE.match(str(account or "")):
+            raise SecretStoreError("account: a local account name", "invalid")
+        with self._lock:
+            r = self.conn.execute("SELECT * FROM studio_passwords WHERE machine=? AND "
+                                  "which='pending' AND attempt=?", (str(machine), str(attempt))
+                                  ).fetchone()
+            if not r:
+                done = self.conn.execute(
+                    "SELECT account FROM studio_passwords WHERE machine=? AND which='current' "
+                    "AND attempt=?", (str(machine), str(attempt))).fetchone()
+                return "again" if done and done["account"] == str(account) else ""
+            value = self._spw_open(r)
+            self.conn.execute("BEGIN")
+            try:
+                self._spw_put(str(machine), "current", r["attempt"], value, account, r["owner"],
+                              r["signin_id"])
+                self.conn.execute("DELETE FROM studio_passwords WHERE machine=? AND "
+                                  "which='pending'", (str(machine),))
+                self.conn.execute("COMMIT")
+            except Exception:
+                self.conn.execute("ROLLBACK")
+                raise
+        return "set"
+
+    def studio_password_meta(self, machine: str) -> Optional[dict]:
+        """The current password's facts, never its value (works while locked): {account,
+        owner, signin_id, set_at, pending} or None."""
+        with self._lock:
+            rows = {r["which"]: r for r in self.conn.execute(
+                "SELECT which, account, owner, signin_id, set_at FROM studio_passwords WHERE "
+                "machine=?", (str(machine),))}
+        cur = rows.get("current")
+        if not cur and "pending" not in rows:
+            return None
+        return {"set": cur is not None, "account": cur["account"] if cur else "",
+                "owner": cur["owner"] if cur else "", "signin_id": cur["signin_id"] if cur else "",
+                "set_at": cur["set_at"] if cur else None, "pending": "pending" in rows}
+
+    def studio_password(self, machine: str, which: str = "current") -> Optional[str]:
+        """The current (or, for an admin, the pending) password of the machine's Studio
+        account (None: none). Raises 503 while locked. Only the admin's Access -> Machines
+        and the new owner's My account call this; no pull does."""
+        if which not in ("current", "pending"):
+            raise SecretStoreError("which: current or pending", "invalid")
+        with self._lock:
+            r = self.conn.execute("SELECT * FROM studio_passwords WHERE machine=? AND "
+                                  "which=?", (str(machine), which)).fetchone()
+            return self._spw_open(r) if r else None
+
+    def drop_studio_password(self, machine: str) -> None:
+        with self._lock:
+            self.conn.execute("DELETE FROM studio_passwords WHERE machine=?", (str(machine),))
 
     # ------------------------------------------------------------------ audit
 
