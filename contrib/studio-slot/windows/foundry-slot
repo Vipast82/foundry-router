@@ -8,7 +8,11 @@
 # LANES_USER); push-check runs as that account, never as the admin, and the admin never touches
 # that account's files or its Foundry Client (its next checkout re-points its Rojo).
 #
-#   foundry-slot status           the slot's Foundry, the project it serves, Studio (since when,
+#   foundry-slot status           the slot's Foundry, the project it serves, the lanes account
+#                                 checked (v0.181.351: "lanes-account: <name> <verdict>", the
+#                                 verdict account-check.ps1's line: standard, admin: <group> or
+#                                 unknown: <reason>; the coordinator gives that account lane work
+#                                 only while it is standard), Studio (since when,
 #                                 its version: v0.181.349, read only from a Studio the Studio
 #                                 account (STUDIO_USER) runs, else "?"), the slot's scripts
 #                                 (bin/.release), busy or idle; text from processes is printed
@@ -43,8 +47,14 @@
 #                                 signed in as that Roblox user ("FAIL account: ..."); with
 #                                 --account-only only the relay, Studio, the MCP and the
 #                                 account. --sync mcp_push: Rojo stopped and a dry-run push from
-#                                 the slot's checkout works; --push: the real push instead (a
-#                                 slot with a lanes account: only push-check, as that account)
+#                                 the slot's checkout works; --push: the real push instead (only
+#                                 push-check, as the lanes account: the admin's doctor never runs
+#                                 the game copy's tools, and with no lanes account its push line
+#                                 fails, v0.181.351). Trust: the relay file is the Studio
+#                                 account's, so code running as that account could answer the
+#                                 probe itself (its port, the nonce in the Luau it is sent): the
+#                                 account check says what the Studio account's session reports,
+#                                 nothing more (B-16)
 #   foundry-slot push-check [--place-id <n>] [--roblox-user <id>] [--push]
 #                                 as the lanes account (v0.181.347, D60): the relay, the open
 #                                 place, Rojo stopped and the push from the slot's checkout
@@ -66,11 +76,14 @@
 # Busy means any of: a live gate marker or coordinator lease ($ROOT/slot-busy.*, as on a Linux
 # slot), a gate, slot-checkout, Blender or Studio MCP process on the machine (slot-proc), or a
 # process list that cannot be read (fail safe). The reseed's last busy check runs under the
-# slot lock ($ROOT/.slot.lock.d) the gate takes too.
+# slot lock ($ROOT/.slot.lock.d) the gate takes too; while this holds it, its folder is touched
+# every minute (v0.181.351: a lock untouched for 15 minutes counts as left by a holder that
+# died, and a reseed with --signout may take longer).
 # FOUNDRY_SLOT_ROOT, FOUNDRY_SLOT_BASE (default: the root's parent, C:/Foundry),
-# FOUNDRY_SLOT_BIN (default <base>/bin), FOUNDRY_DIR, FOUNDRY_PY, FOUNDRY_SLOT_PROC,
-# FOUNDRY_SLOT_SECRETS, FOUNDRY_STUDIO_RESET, FOUNDRY_POWERSHELL and FOUNDRY_MCP_RELAY_FILE move
-# its folders, python, helpers and relay file (tests; the defaults are slot.ps1's).
+# FOUNDRY_SLOT_BIN (default <base>/bin: account-check.ps1, .release), FOUNDRY_DIR, FOUNDRY_PY,
+# FOUNDRY_SLOT_PROC, FOUNDRY_SLOT_SECRETS, FOUNDRY_STUDIO_RESET, FOUNDRY_POWERSHELL and
+# FOUNDRY_MCP_RELAY_FILE move its folders, python, helpers and relay file, and
+# FOUNDRY_SLOT_LOCK_BEAT the lock's touch in seconds (tests; the defaults are slot.ps1's).
 # Exit codes: 0 done, 1 failed (doctor: a FAIL), 2 bad arguments, 3 reseed: busy,
 # 4 spec-check: below a minimum.
 set -uo pipefail
@@ -222,7 +235,20 @@ busy_reason() {                 # prints why the slot is busy and returns 0; ret
     esac
 }
 
-LOCK_DIR=""
+LOCK_DIR="" ; LOCK_BEAT=""
+lock_beat() {                   # in the background while this shell holds the lock (its key)
+    local parent=$$ beat="${FOUNDRY_SLOT_LOCK_BEAT:-60}" s=""
+    case "$beat" in ''|0|*[!0-9]*) beat=60 ;; esac
+    # ended (the holder's exit): its sleep goes with it, nothing is left running
+    trap '[ -z "$s" ] || kill "$s" 2>/dev/null; exit 0' TERM
+    while :; do
+        sleep "$beat" & s=$!
+        wait "$s"
+        kill -0 "$parent" 2>/dev/null || exit 0
+        [ "$(cat "$LOCK_DIR/owner" 2>/dev/null)" = "$1" ] || exit 0
+        touch -c "$LOCK_DIR" 2>/dev/null || true
+    done
+}
 take_lock() {                   # the slot lock the gate takes ($ROOT/.slot.lock.d, slots.py)
     local key n=0 t o x y
     key="$$.$RANDOM.$RANDOM"
@@ -230,7 +256,13 @@ take_lock() {                   # the slot lock the gate takes ($ROOT/.slot.lock
         if mkdir "$ROOT/.slot.lock.d" 2>/dev/null; then
             printf '%s' "$key" > "$ROOT/.slot.lock.d/owner"
             LOCK_DIR="$ROOT/.slot.lock.d"
-            trap '[ "$(cat "$LOCK_DIR/owner" 2>/dev/null)" = "'"$key"'" ] && rm -rf "$LOCK_DIR"' EXIT
+            # v0.181.351 (B-19): a lock folder untouched for 15 minutes counts as left by a
+            # holder that died (here and in slots.py), and a reseed with --signout may hold it
+            # longer (the reset alone may wait 10 minutes for an earlier one): touched every
+            # minute while held (no output of its own: the caller's ssh never waits for it)
+            lock_beat "$key" </dev/null >/dev/null 2>&1 &
+            LOCK_BEAT=$!
+            trap 'kill "$LOCK_BEAT" 2>/dev/null; [ "$(cat "$LOCK_DIR/owner" 2>/dev/null)" = "'"$key"'" ] && rm -rf "$LOCK_DIR"' EXIT
             return 0
         fi
         n=$((n + 1))
@@ -257,6 +289,9 @@ reseed() {                      # serve PROJECT_ARG (same owner): mirror, Rojo, 
     game="${GAME_ARG:-$(game_name "$PROJECT_ARG")}"
     # v0.181.347 (D60): the lanes account's checkout reads the mark and re-points its Rojo
     [ -n "$LANES_USER" ] || die "$ROOT/slot.env names no lanes account (LANES_USER): run install\\slot.ps1 -LanesUser <account> on this slot (D60)"
+    # v0.181.351 (review): never through a link (a junction the lanes account made of an emptied
+    # state folder would take this elevated reseed's mark into another folder)
+    [ ! -L "$ROOT/state" ] || die "$ROOT/state is a link (junction or symbolic link): remove it, then run install\\slot.ps1 on this slot again"
     [ -d "$ROOT/state" ] || die "no $ROOT/state (the lanes account's folder): run install\\slot.ps1 -LanesUser <account> on this slot again"
     if [ "$SIGNOUT" = 1 ]; then
         reset="${FOUNDRY_STUDIO_RESET:-C:/Foundry/bin/studio-reset.ps1}"
@@ -334,6 +369,8 @@ doctor() {                      # one ok/FAIL line per check; returns 1 on any F
     nonce=$(od -An -N6 -tx1 /dev/urandom 2>/dev/null | tr -dc '0-9a-f'); nonce="${nonce:-$$}"
     ok()   { echo "ok $*"; }
     fail() { echo "FAIL $*"; bad=1; }
+    # trust (B-16): the relay file, its port and so every answer below come from the Studio
+    # account's session; this admin never runs anything that answer names, it only reports it
     out=$(relay ping 2>&1) && rc=0 || rc=$?
     if [ "$rc" != 0 ]; then
         fail "relay: the Studio account's Foundry Client does not answer ($(printf '%s' "$out" | tail -1 | cut -c1-160 | oneline)): sign that account in, or run install/slot.ps1 -StudioUser <account>"
@@ -398,9 +435,10 @@ doctor() {                      # one ok/FAIL line per check; returns 1 on any F
         *) fail "http: the Studio MCP cannot read the place's HTTP setting (${http:-no answer})" ;;
     esac
     fi
-    if [ "$SYNC_ARG" = mcp_push ] && [ "$PUSH_ONLY" = 1 ] && [ -z "$LANES_USER" ]; then
-        # v0.181.347 (D60): push-check runs only as a lanes account slot.env names
-        fail "push: slot.env names no lanes account (LANES_USER): run install\\slot.ps1 -LanesUser <account> on this slot (D60)"
+    if [ "$SYNC_ARG" = mcp_push ] && [ -z "$LANES_USER" ]; then
+        # v0.181.347 (D60): push-check runs only as a lanes account slot.env names;
+        # v0.181.351 (B-13): the admin's doctor too never runs the game copy's tools itself
+        fail "push: slot.env names no lanes account (LANES_USER): push-check runs as it, never as the admin; run install\\slot.ps1 -LanesUser <account> on this slot (D60)"
     elif [ "$SYNC_ARG" = mcp_push ] && [ -n "$LANES_USER" ] && ! is_lanes; then
         # v0.181.347 (D60): the push runs the game copy's tools: only as the lanes account
         fail "push: not checked as ${me:-this account}: run foundry-slot push-check as the lanes account $LANES_USER"
@@ -481,6 +519,48 @@ studio_version() {              # Studio's file version (slot-proc version), "" 
     [ "$out" = "?" ] || printf '%s' "$out"
 }
 
+# v0.181.351: the lanes account checked, one line "lanes-account: <name> <verdict>". The verdict
+# is account-check.ps1's own line (C:/Foundry/bin: only administrators write it; it reads the
+# privileged local groups by their SIDs, and a group among their members makes it unknown):
+# "standard", "admin: <group>" or "unknown: <reason>", exit 0, 3 or 4. Anything else it answers
+# is unknown. The coordinator reads this line only (over the admin's ssh), never a setting the
+# slot reports, and gives that account lane work only while it says standard.
+lanes_account() {
+    local chk ps out rc n line v
+    if [ -z "$LANES_USER" ]; then echo "lanes-account: - unknown: no lanes account"; return 0; fi
+    if ! [[ "$LANES_USER" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,19}$ ]]; then
+        echo "lanes-account: $LANES_USER unknown: not a local account name"; return 0
+    fi
+    chk="$BIN/account-check.ps1"
+    if [ ! -f "$chk" ]; then
+        echo "lanes-account: $LANES_USER unknown: no account-check.ps1 (run install\\slot.ps1 again)"
+        return 0
+    fi
+    ps="${FOUNDRY_POWERSHELL:-C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe}"
+    out=$(cd "$BASE" 2>/dev/null || cd /; timeout 30 "$ps" -NoProfile -NonInteractive \
+          -ExecutionPolicy Bypass -File "$chk" -User "$LANES_USER" </dev/null 2>/dev/null) && rc=0 || rc=$?
+    # its lines without CRs and blank lines; exactly one is expected
+    out=$(printf '%s\n' "$out" | tr -d '\r' | grep -v '^[[:space:]]*$')
+    n=0; [ -z "$out" ] || n=$(printf '%s\n' "$out" | wc -l | tr -dc '0-9')
+    line=$(printf '%s\n' "$out" | head -1 | oneline | cut -c1-200)
+    v=""
+    if [ "$n" = 1 ]; then
+        case "$rc:$line" in
+            "0:standard") v="standard" ;;
+            "3:admin: "?*) v="$line" ;;
+            "4:unknown: "?*) v="$line" ;;
+        esac
+    fi
+    if [ -z "$v" ]; then
+        if [ "$rc" = 124 ]; then
+            v="unknown: account-check.ps1 did not answer in 30 s"
+        else
+            v="unknown: account-check.ps1 answered rc $rc with $n line(s)${line:+: $line}"
+        fi
+    fi
+    echo "lanes-account: $LANES_USER $(printf '%s' "$v" | cut -c1-200)"
+}
+
 case "$CMD" in
 spec-check)
     # v0.181.349 (W4): writes C:/Foundry, which only the admin account may (D60)
@@ -513,6 +593,7 @@ status)
     p="$(serves)"; g="$(envget SLOT_GAME)"
     echo "$SLOT (Windows): Foundry ${ver:-not found in $F}, serves ${p:-animaluprising} (${g:-$(game_name "$p")})"
     echo "caps: account push"
+    lanes_account                   # before the Studio, scripts and idle/busy lines
     out=$("$PROC" started 'RobloxStudioBeta[.]exe' 2>&1) && rc=0 || rc=$?
     case "$rc" in
         0) v="$(studio_version)"

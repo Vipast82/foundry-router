@@ -7,5 +7,8 @@
 # FOUNDRY_MCP_RELAY_FILE: the relay file (default C:/Foundry/studio-slot/relay/mcp-relay.json).
 F="${FOUNDRY_DIR:-C:/Foundry/studio-slot/foundry}"
 PY="${FOUNDRY_PY:-C:/Foundry/venv/Scripts/python.exe}"
-export PYTHONPATH="$F" PYTHONIOENCODING=utf-8
-exec "$PY" -m foundry_client.mcp_relay connect community
+# v0.181.351 (B-17): python never imports from the folder Kilo started this in (no current
+# folder on its path, -P, and it runs from the slot's folder; FOUNDRY_SLOT_ROOT moves it)
+export PYTHONPATH="$F" PYTHONIOENCODING=utf-8 PYTHONSAFEPATH=1
+cd "${FOUNDRY_SLOT_ROOT:-C:/Foundry/studio-slot}" 2>/dev/null || cd /
+exec "$PY" -P -m foundry_client.mcp_relay connect community

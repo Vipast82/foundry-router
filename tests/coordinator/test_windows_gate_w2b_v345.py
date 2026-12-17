@@ -22,6 +22,14 @@ WIN = {"os": "windows", "studio": "native", "host": "slotadmin@10.0.0.7", "studi
        "lanes_user": "slotlanes"}  # v0.181.347: and its lanes account (D60)
 
 
+@pytest.fixture(autouse=True)
+def _lanes_checked(monkeypatch):
+    """v0.181.351: the upkeep checked the slot's lanes account just now and read a standard
+    account (tests/coordinator/test_windows_hardening_v351.py tests the check itself)."""
+    from tests.coordinator.test_windows_hardening_v351 import standard_checks
+    standard_checks(monkeypatch)
+
+
 class _Prof:
     def __init__(self, slots, pid="crash"):
         self.raw, self.id = {"slots": slots}, pid
@@ -47,9 +55,11 @@ def test_a_windows_slot_gate_pushes_when_the_project_does():
     s = {**SL.configured(_Prof({"w": dict(WIN)}))["w"], "id": "w"}
     argv = SL.wrap_pipeline(s, ["pipeline"], "/w", "T1", "abc", sync="mcp_push")
     i = argv.index("--")
-    assert argv[i - 10:i] == ["--sync", "mcp_push", "--studio-id", "w", "--os", "windows",
-                              "--python", "C:/Foundry/venv/Scripts/python.exe",
-                              "--lanes-user", "slotlanes"]           # v0.181.347 (D60)
+    j = argv.index("--sync")
+    assert j < i and argv[j:j + 10] == ["--sync", "mcp_push", "--studio-id", "w", "--os", "windows",
+                                        "--python", "C:/Foundry/venv/Scripts/python.exe",
+                                        "--lanes-user", "slotlanes"]     # v0.181.347 (D60)
+    assert "--lanes-verdict" in argv[:i]                                   # v0.181.351
     # a Linux container slot: exactly as before
     lin = SL.wrap_pipeline({**SL.DEFAULTS, "container": "studio-slot", "id": "s1",
                             "repo": "/home/studio/work/AnimalUprising"}, ["pipeline"], "/w", "T1",
@@ -186,11 +196,14 @@ def test_the_installer_sets_up_the_studio_account():
     ps = (ROOT / "install" / "slot.ps1").read_text(encoding="utf-8")
     assert '[string]$StudioUser = ""' in ps
     for want in ('"studio-mcp-official", "robloxstudio-mcp", "slot-checkout", "studio-reopen"',
-                 "Get-LocalGroupMember -SID \"S-1-5-32-544\"",          # not an administrator
+                 # not an administrator (v0.181.351: account-check.ps1, every privileged group)
+                 "$verdict = Test-StandardAccount $Name",
                  "is the account running this installer",               # not this one
                  "has not signed in yet (no profile)",
                  # v0.181.347 (D60): the lanes account reads the relay file
-                 '"*$($studio.Sid):(OI)(CI)M" "*$($lanesAcct.Sid):(OI)(CI)RX"',
+                 # (v0.181.351: the Studio account writes below the relay folder, never on it)
+                 'Grant-AccountFolder $relayDir $studio.Sid "the Studio account"',
+                 '"*$($lanesAcct.Sid):(OI)(CI)RX"',
                  "mcp_relay_reader = $lanesAcct.Sid", 'title_match = "[SLOT-"', "api_port = 47812",
                  "-LogonType Interactive -RunLevel Limited", "-LogonType S4U -RunLevel Limited",
                  '"Foundry Studio client"', '"Foundry lanes client"',
@@ -200,7 +213,8 @@ def test_the_installer_sets_up_the_studio_account():
                  # v0.181.347 (D60): the lanes account writes its lanes (and its folders)
                  '& icacls $Root /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" '
                  '"*S-1-5-18:(OI)(CI)F" `',
-                 '& icacls $d /grant:r "*$($lanesAcct.Sid):(OI)(CI)M"',
+                 # v0.181.351: below its folders only (Grant-AccountFolder)
+                 'Grant-AccountFolder $d $lanesAcct.Sid',
                  'Unregister-ScheduledTask -TaskName "Foundry Studio client" -Confirm:$false',
                  '& icacls $Root /setowner "*S-1-5-32-544" /T /L /C /Q'):
         assert want in ps, want

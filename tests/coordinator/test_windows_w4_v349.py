@@ -53,6 +53,14 @@ LOW = {"slot": {"min_cores": 1, "rec_cores": 1, "min_ram_gb": 1, "rec_ram_gb": 1
                 "min_disk_gb": 1, "rec_disk_gb": 1}, "slot_host_extra": {}}
 
 
+@pytest.fixture(autouse=True)
+def _lanes_checked(monkeypatch):
+    """v0.181.351: the upkeep checked the slot's lanes account just now and read a standard
+    account (tests/coordinator/test_windows_hardening_v351.py tests the check itself)."""
+    from tests.coordinator.test_windows_hardening_v351 import standard_checks
+    standard_checks(monkeypatch)
+
+
 def _world(slots: dict):
     P = SimpleNamespace(id="crash", profile=SimpleNamespace(
         id="crash", raw={"slots": slots}, workspace="C:/w", branch="main"))
@@ -231,7 +239,8 @@ def test_an_idle_windows_slots_status_goes_into_its_fleet_row(monkeypatch):
     runs = _status_runs(seen)
     assert len(runs) == 1, seen                          # once in the round
     argv, timeout = runs[0]
-    assert "C:/Foundry/bin/foundry-slot" in argv[-1] and timeout == 60
+    # v0.181.351: 90 s (account-check.ps1 runs first)
+    assert "C:/Foundry/bin/foundry-slot" in argv[-1] and timeout == SK.STATUS_TIMEOUT_S == 90
     assert "slotadmin@10.0.0.7" in argv and "slotlanes@10.0.0.7" not in argv
     row = SK.view(c, P)["slot-w"]
     assert row["studio_version"] == "0.704.0.7040123"
@@ -364,12 +373,12 @@ def test_the_first_lines_count_and_a_busy_line_never_overrides_them(monkeypatch)
     studio and scripts lines come first and win."""
     text = ("slot-w (Windows): Foundry 0.181.349, serves crash (crash)\n"
             "studio: running since 2026-12-16T02:26:18Z, version 0.704.0.7040123\n"
-            "scripts: v0.181.349\n"
+            f"scripts: v{SK.WINDOWS_SCRIPTS_RELEASE}\n"
             "scripts: v0.1.0\n"
             "busy: a lane runs: bash -c 'echo scripts: v0.0.1'\n"
             "studio: running since x, version 9.9.9\n"
             "scripts: v0.0.2\n")
-    assert SK.parse_status(text) == {"studio_version": "0.704.0.7040123", "scripts": "0.181.349"}
+    assert SK.parse_status(text) == {"studio_version": "0.704.0.7040123", "scripts": SK.WINDOWS_SCRIPTS_RELEASE}
     # nothing before the busy line: nothing read from after it
     assert SK.parse_status("busy: x\nstudio: running since t, version 1.2.3\nscripts: v0.0.1\n"
                            ) == {}
@@ -386,7 +395,7 @@ def test_the_first_lines_count_and_a_busy_line_never_overrides_them(monkeypatch)
     _quiet(monkeypatch)
     _round(c, P)
     row = SK.view(c, P)["slot-w"]
-    assert row["scripts"] == "0.181.349" and row["studio_version"] == "0.704.0.7040123"
+    assert row["scripts"] == SK.WINDOWS_SCRIPTS_RELEASE and row["studio_version"] == "0.704.0.7040123"
     assert "scripts_behind" not in row
 
 
@@ -459,9 +468,9 @@ def test_the_windows_scripts_release_moves_when_the_scripts_change():
     assert SK.WINDOWS_SCRIPTS_RELEASE == WINDOWS_SCRIPTS_INPUTS_RELEASE
 
 
-# the inputs' hash at v0.181.349 (the test prints the new one when they change)
-WINDOWS_SCRIPTS_SHA256 = "beca5d10ad15123a5daa50182ba693c51e934ced2dd0d3ba94ee51482c03af5a"
-WINDOWS_SCRIPTS_INPUTS_RELEASE = "0.181.349"
+# the inputs' hash at v0.181.351 (the test prints the new one when they change)
+WINDOWS_SCRIPTS_SHA256 = "85161576b872f2d40b52998d1303c3ab047efad6a880b4fdd7fd670b514236c7"
+WINDOWS_SCRIPTS_INPUTS_RELEASE = "0.181.351"
 
 
 def test_the_board_keeps_a_busy_seats_sprint_line_under_its_upkeep():

@@ -21,7 +21,9 @@
 #      disabled stays so) and the lanes account's client is started again.
 # Removals never follow a link: a link is removed as a link, a link on the way into the
 # Studio account's profile stops the reset, and a file or folder closed to administrators is
-# taken back first (icacls /setowner /L). What this reset disabled is marked in
+# taken back first (icacls /setowner /L), unless it is a file with another name (a hard link,
+# v0.181.351: never taken back, its attributes never changed; the reset stops naming it if that
+# name does not go as it is). What this reset disabled is marked in
 # HKLM\SOFTWARE\Foundry\StudioReset (administrators only), so a retry enables it again. A
 # failure after step 1 stops there and leaves both accounts disabled (nobody signs in to a
 # half-reset account); the coordinator's next try runs it all again with a new password. A
@@ -46,6 +48,62 @@ $ErrorActionPreference = "Stop"
 function Say([string]$t) { [Console]::Out.WriteLine("studio-reset: $t") }
 function Fail([string]$t) { [Console]::Out.WriteLine("studio-reset: FAIL $t"); exit 1 }
 
+# v0.181.351 (B-08): how many names (hard links) a file has, read on a handle that asks only to
+# read its attributes (no sharing check) and never follows a link (FILE_FLAG_OPEN_REPARSE_POINT);
+# -1 when it cannot be read. This elevated reset never changes the owner, the ACL or the
+# attributes of a file with more than one name (or an unknown count): another of its names could
+# be a system file's, and what it changes is that file. Such a name is removed only when it goes
+# without that; else the reset stops, naming it.
+try {
+    if (-not ('FoundryResetLinks' -as [type])) {
+        Add-Type -TypeDefinition @'
+#pragma warning disable 169, 414, 649
+using System;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+public static class FoundryResetLinks {
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Info {
+        public uint Attributes;
+        public uint CreatedLow, CreatedHigh, AccessedLow, AccessedHigh, WrittenLow, WrittenHigh;
+        public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+    }
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle CreateFileW(string name, uint access, uint share,
+        IntPtr security, uint disposition, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetFileInformationByHandle(SafeFileHandle h, out Info info);
+    public static long Count(string path) {
+        path = path.Replace('/', '\\');
+        if (!path.StartsWith(@"\\?\")) { path = @"\\?\" + path; }
+        // FILE_READ_ATTRIBUTES, share all, OPEN_EXISTING, the link itself (never its target),
+        // a folder too
+        using (SafeFileHandle h = CreateFileW(path, 0x80, 7, IntPtr.Zero, 3,
+                                              0x00200000 | 0x02000000, IntPtr.Zero)) {
+            if (h.IsInvalid) { return -1; }
+            Info i;
+            if (!GetFileInformationByHandle(h, out i)) { return -1; }
+            return i.Links;
+        }
+    }
+}
+'@
+    }
+} catch { Fail "cannot read how many names a file has here ($($_.Exception.Message))" }
+function Get-LinkCount([string]$p) { try { return [FoundryResetLinks]::Count($p) } catch { return -1 } }
+function Test-OneName([string]$p) {
+    # a folder (or a link to one) has one name; a file: its count read, never through a link
+    try { $a = [IO.File]::GetAttributes($p) } catch { return $false }
+    if ($a -band [IO.FileAttributes]::Directory) { return $true }
+    return (Get-LinkCount $p) -eq 1
+}
+function Get-NamesText([string]$p) {
+    $n = Get-LinkCount $p
+    $s = if ($p.StartsWith("\\?\")) { $p.Substring(4) } else { $p }
+    if ($n -lt 0) { return "$s (how many names it has could not be read)" }
+    return "$s has $n names (hard links): its other names could be another file's"
+}
+
 # the new password: one line on standard input, never an argument
 $pw = [Console]::In.ReadLine()
 if (-not $pw -or $pw -notmatch '^[A-Za-z0-9-]{16,64}$') { Fail "no new password on standard input" }
@@ -66,11 +124,21 @@ if (-not $ld.Exists) {
     try { $null = New-Item -ItemType Directory -Path $lockDir -ErrorAction Stop }
     catch { Fail "cannot make the reset lock's folder $lockDir ($($_.Exception.Message))" }
 }
+$lockPath = Join-Path $lockDir "reset.lock"
+# what is in the folder takes on its new permissions with it (v0.181.351, B-08): only plain
+# files with one name (the lock file), never a link, a folder or a file with another name
+try { $inLock = @((New-Object IO.DirectoryInfo $lockDir).GetFileSystemInfos()) }
+catch { Fail "cannot read $lockDir ($($_.Exception.Message)): give it back to administrators by hand" }
+foreach ($c in $inLock) {
+    if (($c.Attributes -band ([IO.FileAttributes]::ReparsePoint -bor [IO.FileAttributes]::Directory)) -or
+        -not (Test-OneName $c.FullName)) {
+        Fail "$($c.FullName) is a link or a folder, has another name (a hard link) or cannot be read: remove it by hand"
+    }
+}
 $eap = $ErrorActionPreference; $ErrorActionPreference = "Continue"
 & icacls.exe $lockDir /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" /L /C /Q 2>&1 | Out-Null
 $aclRc = $LASTEXITCODE; $ErrorActionPreference = $eap; $global:LASTEXITCODE = 0
 if ($aclRc -ne 0) { Fail "could not close $lockDir to other accounts (icacls exited $aclRc)" }
-$lockPath = Join-Path $lockDir "reset.lock"
 $lockFile = $null
 $until = (Get-Date).AddMinutes(10)
 while (-not $lockFile) {
@@ -129,7 +197,9 @@ function Invoke-Native([string]$Exe, [string[]]$A) {
 function Open-ForAdmin([string]$p) {
     # taken back by administrators (the item itself, never a link's target: /L): owned by
     # them, its own entries (a deny one included: it wins over any grant) replaced by what it
-    # inherits, and a full grant to them
+    # inherits, and a full grant to them. Never a file with another name (B-08): the owner and
+    # ACL are the file's, whichever name they are changed through
+    if (-not (Test-OneName $p)) { throw "$(Get-NamesText $p): not taken back; remove it by hand" }
     $null = Invoke-Native "icacls.exe" @((Short $p), "/setowner", "*S-1-5-32-544", "/L", "/C", "/Q")
     $null = Invoke-Native "icacls.exe" @((Short $p), "/reset", "/L", "/C", "/Q")
     $null = Invoke-Native "icacls.exe" @((Short $p), "/grant", "*S-1-5-32-544:(F)", "/L", "/C", "/Q")
@@ -140,15 +210,18 @@ function Get-Children([IO.DirectoryInfo]$d) {
 }
 function Remove-One([IO.FileSystemInfo]$i) {
     # read-only cleared (a folder's too, never through a link); closed to administrators:
-    # taken back, then removed
+    # taken back, then removed. A file with another name (B-08): neither (its attributes, owner
+    # and ACL are the file's): that name goes only if it goes as it is, else the reset stops
+    $one = Test-OneName $i.FullName
     for ($n = 0; $n -lt 2; $n++) {
         try {
-            if (-not (Test-Link $i) -and ($i.Attributes -band [IO.FileAttributes]::ReadOnly)) {
+            if ($one -and -not (Test-Link $i) -and ($i.Attributes -band [IO.FileAttributes]::ReadOnly)) {
                 $i.Attributes = $i.Attributes -band (-bnot [IO.FileAttributes]::ReadOnly)
             }
             $i.Delete(); return
         } catch {
             if ($n) { throw }
+            if (-not $one) { throw "$(Get-NamesText $i.FullName): it cannot be removed as it is; remove it by hand ($($_.Exception.Message))" }
             Open-ForAdmin $i.FullName; $i.Refresh()
         }
     }
@@ -200,7 +273,9 @@ function Assert-NoLinks([string]$Path) {
         if (Test-Link $d) { Fail "$($d.FullName.Substring(4)) is a link: remove it, then let the coordinator try again" }
         foreach ($c in (Get-Children $d)) {
             if (Test-Link $c) { Fail "$($c.FullName.Substring(4)) is a link: remove it, then let the coordinator try again" }
-            if ($c -is [IO.DirectoryInfo]) { $stack.Push($c) }
+            if ($c -is [IO.DirectoryInfo]) { $stack.Push($c); continue }
+            # the deny below reaches every file by inheritance (B-08): one name each
+            if (-not (Test-OneName $c.FullName)) { Fail "$(Get-NamesText $c.FullName): remove it, then let the coordinator try again" }
         }
     }
 }
@@ -274,8 +349,9 @@ $sd = Join-Path $Root "studio-slot"
 $work = Join-Path $sd "work"
 if (-not $StudioOnly) {
     try {
-        Clear-Folder $lanes { $true }
-        Clear-Folder $work { $true }
+        # v0.181.351: the installer's .foundry-keep stays (the folder is never empty)
+        Clear-Folder $lanes { $_.Name -ine ".foundry-keep" }
+        Clear-Folder $work { $_.Name -ine ".foundry-keep" }
         Clear-Folder $sd { $_ -is [IO.DirectoryInfo] -and $_.Name -like "*.git" -and $_.Name -ine "foundry.git" }
     } catch { Fail "could not remove the old owner's lane stores, game copies and mirrors ($($_.Exception.Message))" }
 }

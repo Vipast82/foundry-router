@@ -309,9 +309,11 @@ def test_idle_and_status(slot):
     r = slot["run"]("status")
     assert r.returncode == 0 and r.stdout.splitlines() == [
         f"w (Windows): Foundry {__version__}, serves crash (Crash)", "caps: account push",
+        # v0.181.351: the lanes account checked (no account-check.ps1 in this slot's bin)
+        "lanes-account: slotlanes unknown: no account-check.ps1 (run install\\slot.ps1 again)",
         # v0.181.349: no STUDIO_USER here (version not asked); no bin/.release here
         "studio: running since 2026-12-16T02:26:18Z, version ?", "scripts: unknown", "idle"]
-    assert slot["run"]("status", FAKE_STUDIO="10").stdout.splitlines()[2] == "studio: not running"
+    assert slot["run"]("status", FAKE_STUDIO="10").stdout.splitlines()[3] == "studio: not running"
 
 
 # ------------------------------------------------------------------ reseed
@@ -481,7 +483,8 @@ def test_slot_secrets_reads_the_router_from_slot_env(tmp_path):
     assert set(got[2:]) >= {"FOUNDRY_URL=https://10.0.0.2:11436", "FOUNDRY_TLS_FINGERPRINT=ab:cd",
                             "FOUNDRY_PROJECT=crash", "SLOT_PROJECT=crash", "FOUNDRY_SLOT=w",
                             f"FOUNDRY_SLOT_KEY_FILE={_posix(root)}/slot-key.txt",
-                            "FOUNDRY_SECRETS_DIR=C:/Foundry/secrets",
+                            # v0.181.351: not the lanes account: the admin's own folder
+                            f"FOUNDRY_SECRETS_DIR={_posix(root)}/admin-secrets",
                             "FOUNDRY_SECRETS_ALLOW_DISK=1", "PYTHONSAFEPATH=1"}
 
 

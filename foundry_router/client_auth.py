@@ -171,6 +171,15 @@ def identify(cfg, headers: dict, agent_tokens: Optional[dict] = None) -> tuple[O
             if not c.enabled or not (c.key or getattr(c, "key_hash", None)):
                 continue
             if matches(k, c):
+                if _lanes_mark(c):
+                    # v0.181.351: a slot's lanes key reads secrets only, whatever scopes an
+                    # edit gave it (a key in a request body, e.g. a sign-in, gets no more)
+                    return ({"client_id": c.name, "scopes": [s for s in (c.scopes or [])
+                                                             if s == "secrets"],
+                             "personas": [], "lanes_key": True,
+                             "projects": list(getattr(c, "projects", None) or []),
+                             "secret_names": list(getattr(c, "secret_names", None) or []),
+                             "slots": list(getattr(c, "slots", None) or [])}, True)
                 return ({"client_id": c.name, "scopes": list(c.scopes or ["inference"]),
                          "personas": list(c.personas or []),
                          "queue_class": getattr(c, "queue_class", None),
@@ -182,6 +191,67 @@ def identify(cfg, headers: dict, agent_tokens: Optional[dict] = None) -> tuple[O
                 return ({"client_id": f"agent:{name}", "scopes": ["inference", "media"],
                          "personas": []}, True)
     return None, bool(keys)
+
+
+def _lanes_mark(c) -> bool:
+    """v0.181.351: a client marked as a Windows slot's lanes key (machines.py). The mark only,
+    never the name: an ordinary key named like one (<machine>-lanes) is an ordinary key."""
+    from .machines import is_lanes_key
+    return is_lanes_key(c)
+
+
+# the one route a lanes key reaches (and only to read)
+LANES_KEY_PATH = "/v1/foundry/secrets/bundle"
+
+
+def _lanes_key(scope, client: dict, path: str) -> tuple[str, dict]:
+    """v0.181.351 (item 2): (why a slot's lanes key is refused here, "" = it may go on; the
+    client as it then counts). A lanes key reaches only GET /v1/foundry/secrets/bundle, with
+    its slot key's CURRENT projects, slots and secret names, and only while that key is
+    enabled and has the same owner. Anything that cannot be checked refuses."""
+    from .machines import LANES_KEY_ONLY, lanes_key_slot_key
+    svc = getattr(getattr(scope.get("app"), "state", None), "services", None) \
+        if scope.get("app") is not None else None
+    if svc is None:
+        return LANES_KEY_ONLY, client
+    try:
+        it, machine, sk = lanes_key_slot_key(svc, str(client.get("client_id") or ""))
+    except Exception:                                            # noqa: BLE001
+        return LANES_KEY_ONLY + " (its slot could not be checked)", client
+    if not it:
+        # its mark went while this request ran (an edit on Clients & Keys): refused this once
+        return LANES_KEY_ONLY, client
+    method = (scope.get("method") or "GET").upper()
+    if path != LANES_KEY_PATH or method not in ("GET", "HEAD"):
+        return LANES_KEY_ONLY, client
+    if sk is None or not sk.enabled:
+        return (f"{LANES_KEY_ONLY}, and its slot {machine or '?'}'s key is revoked or gone: "
+                "a lanes key follows it"), client
+    me = next((c for c in svc.config_store.config.clients or []
+               if c.name == client.get("client_id")), None)
+    from .machines import _disable_lanes_key, lanes_key_bound
+    if me is None or not lanes_key_bound(me, sk):
+        # the slot key was rotated (Clients & Keys, My account) since this lanes key was made:
+        # it is revoked as Revoke does (disabled); the slot's installer, run again, makes a
+        # new one
+        try:
+            svc.config_store.save(lambda raw: _disable_lanes_key(raw, machine))
+            svc.machines.event(machine, "lanes_key_revoked", "",
+                               "its slot key was rotated")
+        except Exception:                                        # noqa: BLE001
+            pass                          # refused all the same
+        return (f"{LANES_KEY_ONLY}, and its slot {machine}'s key was rotated since it was "
+                "made: run install\\slot.ps1 on the slot again for a new one"), client
+    if str(getattr(me, "owner", "") or "") != str(getattr(sk, "owner", "") or ""):
+        return (f"{LANES_KEY_ONLY}, and its slot {machine}'s key changed owner: run "
+                "install\\slot.ps1 on the slot again for a new one"), client
+    # v0.181.351 (code review): the key's own scopes cut to secrets, never added: an admin who
+    # took secrets off it on Access -> Keys has switched it off
+    if "secrets" not in (client.get("scopes") or []):
+        return (f"{LANES_KEY_ONLY}, and it has no secrets scope (Access → Clients & Keys)"), client
+    return "", {**client, "scopes": ["secrets"], "personas": [],
+                "projects": list(sk.projects or []), "slots": list(sk.slots or []),
+                "secret_names": list(getattr(sk, "secret_names", None) or [])}
 
 
 def unknown_key_message(sent: str = "") -> str:
@@ -304,8 +374,15 @@ class ClientAuthMiddleware:
                 owner_off = key_refused(scope["app"].state.services, client["client_id"], users_on)
             except Exception:                                    # noqa: BLE001
                 owner_off = "this key's owner could not be checked"      # fail closed
+        lanes_why = ""
+        if client is not None and client.get("lanes_key"):
+            # v0.181.351: a Windows slot's lanes key only pulls (every other route, and every
+            # method but GET, refuses it here, whatever the route checks itself)
+            lanes_why, client = _lanes_key(scope, client, path)
         if owner_off:
             problem = _deny(403, owner_off, "key_owner_off")
+        elif lanes_why:
+            problem = _deny(403, lanes_why, "lanes_key")
         elif need and presented and client is None and getattr(cfg, "clients", None) \
                 and not lenient:
             # A key that matches nothing is refused — a typo must not silently

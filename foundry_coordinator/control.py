@@ -521,7 +521,11 @@ class ControlChannel:
                                                            # v0.181.349 (D49 W4): a Windows slot's
                                                            "studio_version", "scripts",
                                                            "scripts_behind", "status_at",
-                                                           "status_stale")
+                                                           "status_stale",
+                                                           # v0.181.351: its lanes account's
+                                                           # check, and why it takes no work
+                                                           "lanes_check", "lanes_account",
+                                                           "lanes_refused")
                      if (kept.get(sid) or {}).get(k) is not None}}
             for sid, s in sorted(conf.items())}
         try:

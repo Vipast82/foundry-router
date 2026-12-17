@@ -11,8 +11,10 @@
     1. tools: Git and Python 3.12 (winget, at install\pins.env's versions where winget takes
        one), Node 22 from nodejs.org at NODE_VERSION (SHA-256 checked); Kilo and OpenCode at the pins, checked against the npm registry's integrity
     2. enrollment: trades the one-time code from Access -> Machines -> Add a Studio slot
-       (OS: Windows) for this slot's key (a file only this user and SYSTEM can read; never
-       printed). Run again WITHOUT a code it repairs / upgrades with the key it has.
+       (OS: Windows) for this slot's key (a file only administrators and SYSTEM can read,
+       never readable by another account even for a moment; never printed). Run again WITHOUT
+       a code it repairs / upgrades with the key it has. Every value the router sends that goes
+       into a URL, a path or slot.env (its release, the project, the game) is checked first.
        Then (v0.181.349, D49 W4) this PC is checked against the router's recommended specs
        (cores, RAM, disk, 40 GB free for a new slot, GPU, OS: foundry_client.slot_specs, the
        Linux spec-check's twin), before ssh, the accounts and the lanes and Studio grants. The
@@ -25,20 +27,30 @@
        another account owns (or a link) stops the run, naming it.
     3. ssh: the OpenSSH server, allowing the workstation keys the router hands out, and the
        scheduled task "Foundry slot keys" that keeps them in step every 5 minutes
-       (install\slot-keys-win.py, the twin of the Linux foundry-slot-keys timer)
-    4. Foundry at the router's version in C:\Foundry\app (a venv in C:\Foundry\venv)
+       (install\slot-keys-win.py, the twin of the Linux foundry-slot-keys timer). v0.181.351:
+       only this account and the lanes account log in (AllowUsers), never with a password
+       (a managed block at the top of sshd_config, checked with sshd -t and, for each of the
+       two accounts, sshd -T -C). This account must be the one the router names as the slot's
+       admin (its ssh user on Access -> Machines), and -LanesUser the lanes account the router
+       keeps: both are checked right after the enrolment, before anything else changes
+    4. Foundry at the router's version in C:\Foundry\app (a venv in C:\Foundry\venv; pip at
+       exact versions, v0.181.351)
     5. the game copy the coordinator pushes to, and the lane store that borrows its objects
-    6. secrets: slot-secrets pulls this slot's values into C:\Foundry\secrets (ACL: the lanes
-       account, administrators and SYSTEM)
+    6. secrets: slot-secrets pulls this slot's values, with the slot key, into
+       C:\Foundry\studio-slot\admin-secrets (administrators and SYSTEM only, v0.181.351);
+       C:\Foundry\secrets is the lanes account's (its own pulls, with its lanes key)
     7. the lanes account's Foundry Client with [lane] on (127.0.0.1 only), started at boot; the
        Kilo and OpenCode server passwords and your client.toml edits are kept on a re-run
-    8. tells the router the slot is ready, then `foundry-client doctor --platform`
+    8. tells the router the slot is ready, asks it for the lanes account's own key (it only
+       pulls; C:\Foundry\studio-slot\lanes-key.txt, v0.181.351), then
+       `foundry-client doctor --platform`
 
   -StudioUser <account> (v0.181.345, D49 W2, D58/D59): the second, non-admin Windows account
   that runs Studio and holds the owner's Roblox sign-in (make it yourself, sign in to it once,
   install Roblox Studio there and sign in to Roblox). This installer then:
-    - gives it the relay folder C:\Foundry\studio-slot\relay (that account may write, the
-      lanes account may read, administrators and SYSTEM; nothing inherited);
+    - gives it the relay folder C:\Foundry\studio-slot\relay (that account may write below
+      it, never the folder itself; the lanes account may read, administrators and SYSTEM;
+      nothing inherited);
     - writes its Foundry Client settings (in its own profile): no lanes, no servers, the
       Studio MCP relay on, readable by the lanes account too (studio.mcp_relay_reader), and the
       Studio reopen a slot gate asks for (the place from the slot's router settings, no idle
@@ -64,14 +76,18 @@
   -LanesUser <account> (v0.181.347, D60; required): the third, non-admin Windows account that
   runs the lanes, Rojo and the gate's pipeline (the game copy's tools), so none of them runs as
   this (admin, upkeep) account. Make it yourself (a standard account, not the Studio account)
-  and sign in to it once. This installer then:
+  and sign in to it once. It and -StudioUser must be standard accounts: account-check.ps1
+  (v0.181.351) reads every privileged local group by SID, and the account's and its groups'
+  rights through the LSA, and only "standard" passes. This
+  installer then:
     - allows the workstation keys for that account in C:\ProgramData\ssh\foundry_lanes_keys
       (administrators and SYSTEM only), which sshd_config names for it alone (a Match block;
       the task "Foundry slot keys" keeps it in step), so the coordinator logs in as it for the
       lanes and the gate's checkout and pipeline; its own ~\.ssh is never read;
-    - lets it write only C:\Foundry\lanes, C:\Foundry\studio-slot\work (the game copies) and
-      C:\Foundry\studio-slot\state (the checkout's marks), add, replace and remove files (no
-      folder) in C:\Foundry\secrets, and read the slot key; trusts C:\Foundry's git folders in its
+    - lets it write only below C:\Foundry\lanes, C:\Foundry\studio-slot\work (the game copies)
+      and C:\Foundry\studio-slot\state (the checkout's marks), never those folders themselves,
+      add, replace and remove files (no folder) in C:\Foundry\secrets, and read its own lanes
+      key (v0.181.351: never the slot key); trusts C:\Foundry's git folders in its
       ~\.gitconfig (safe.directory C:/Foundry/*: Git 2.46 or newer); refuses a link under
       those folders;
     - installs Kilo and OpenCode in C:\Foundry\npm (every account reads them);
@@ -116,16 +132,79 @@ function Say([string]$t) { Write-Host "`n== $t" -ForegroundColor White }
 function Ok([string]$t) { Write-Host "   OK  $t" -ForegroundColor Green }
 function Warn([string]$t) { Write-Host "   !   $t" -ForegroundColor Yellow }
 function Die([string]$t) { Write-Host "`nX $t" -ForegroundColor Red; exit 1 }
+# v0.181.351: a value from the router shown in a message: printable ASCII only, cut to 80
+function Format-Shown([string]$t) { $s = $t -replace '[^\x20-\x7e]', '?'; if ($s.Length -gt 80) { $s = $s.Substring(0, 80) + "..." }; return $s }
 # every native command is checked: a failed git / pip / npm / icacls never passes unnoticed
 function Test-Exit([string]$What, [switch]$Soft) {
     if ($LASTEXITCODE -ne 0) {
         if ($Soft) { Warn "$What (exit $LASTEXITCODE)" } else { Die "$What failed (exit $LASTEXITCODE)" }
     }
 }
+function Get-LinkCount([string]$Path) {
+    # v0.181.351 (review): how many names (hard links) a file has, as studio-reset.ps1 reads it: on
+    # a handle that asks only to read its attributes and never follows a link
+    # (FILE_FLAG_OPEN_REPARSE_POINT); -1 when it cannot be read. An elevated icacls (an owner, a
+    # reset, an inherited entry) on one of a file's names changes the file itself, so on its
+    # other names too: another account could have linked a file of the system into its folder
+    try {
+        if (-not ('FoundrySlotLinks' -as [type])) {
+            Add-Type -TypeDefinition @'
+#pragma warning disable 169, 414, 649
+using System;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+public static class FoundrySlotLinks {
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Info {
+        public uint Attributes;
+        public uint CreatedLow, CreatedHigh, AccessedLow, AccessedHigh, WrittenLow, WrittenHigh;
+        public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+    }
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle CreateFileW(string name, uint access, uint share,
+        IntPtr security, uint disposition, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetFileInformationByHandle(SafeFileHandle h, out Info info);
+    public static long Count(string path) {
+        path = path.Replace('/', '\\');
+        if (!path.StartsWith(@"\\?\")) { path = @"\\?\" + path; }
+        // FILE_READ_ATTRIBUTES, share all, OPEN_EXISTING, the link itself (never its target),
+        // a folder too
+        using (SafeFileHandle h = CreateFileW(path, 0x80, 7, IntPtr.Zero, 3,
+                                              0x00200000 | 0x02000000, IntPtr.Zero)) {
+            if (h.IsInvalid) { return -1; }
+            Info i;
+            if (!GetFileInformationByHandle(h, out i)) { return -1; }
+            return i.Links;
+        }
+    }
+}
+'@
+        }
+        return [FoundrySlotLinks]::Count($Path)
+    } catch { return -1 }
+}
+function Assert-OneName([string]$Path, [string]$Who = "another account") {
+    # v0.181.351 (review): a file this installer changes the permissions of has one name and is
+    # no link; else the run stops, naming it (never an icacls on it)
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    if ([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint) {
+        Die "$Path is a link (junction or symbolic link): remove it, then run this again"
+    }
+    $n = Get-LinkCount $Path
+    if ($n -lt 0) { Die "${Path}: how many names (hard links) it has could not be read, so its permissions are not changed. Check it, then run this again" }
+    if ($n -ne 1) { Die "$Path has $n names (hard links) in a folder $Who may change: its permissions would change its other names' file too. Remove that name, then run this again" }
+}
 function Write-Private([string]$Path, [string]$Text, [string]$Also = "", [string]$AlsoRights = "R") {
-    # a file only this user (and SYSTEM) can read; the value never goes to the console.
+    # a file only administrators and SYSTEM can read; the value never goes to the console.
     # v0.181.347 (D60): -Also <SID>: and that account (the lanes account), with -AlsoRights;
-    # a link (junction or symbolic link) at the path is refused, never written through
+    # a link (junction or symbolic link) at the path is refused, never written through.
+    # v0.181.351 (A-L5): never readable by Users, not even for a moment: the file is made in a
+    # new folder of C:\Foundry that only administrators and SYSTEM may open (no other account
+    # writes in C:\Foundry), gets its own permissions there (owner administrators, nothing
+    # inherited, administrators and SYSTEM full, -Also), then moves into place (a move on one
+    # disk keeps them). A file already at the path is removed first; one made there meanwhile
+    # stops the run (the move never replaces it)
     $dir = Split-Path -Parent $Path
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     foreach ($x in $dir, $Path) {
@@ -133,16 +212,125 @@ function Write-Private([string]$Path, [string]$Text, [string]$Also = "", [string
             Die "$x is a link (junction or symbolic link): remove it, then run this again"
         }
     }
-    [IO.File]::WriteAllText($Path, $Text, $Utf8)
-    $grants = @("$($env:USERNAME):(R,W)", "SYSTEM:(F)")
-    if ($Also) { $grants += "*${Also}:($AlsoRights)" }
-    & icacls $Path /inheritance:r /grant:r @grants | Out-Null
-    Test-Exit "icacls $Path"
+    $stage = Join-Path $Root (".new-" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $stage -ErrorAction Stop | Out-Null
+    try {
+        & icacls $stage /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" /L | Out-Null
+        Test-Exit "icacls $stage"
+        $tmp = Join-Path $stage (Split-Path -Leaf $Path)
+        $fs = New-Object IO.FileStream($tmp, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+        try { $b = $Utf8.GetBytes($Text); $fs.Write($b, 0, $b.Length) } finally { $fs.Dispose() }
+        $grants = @("*S-1-5-32-544:(F)", "*S-1-5-18:(F)")
+        if ($Also) { $grants += "*${Also}:($AlsoRights)" }
+        & icacls $tmp /setowner "*S-1-5-32-544" /L | Out-Null
+        Test-Exit "icacls $tmp /setowner"
+        & icacls $tmp /inheritance:r /grant:r @grants /L | Out-Null
+        Test-Exit "icacls $tmp"
+        # v0.181.351 (code review): the folder too, again, right before the move (another
+        # account that may empty it, as the lanes account in secrets\lane, could have made it
+        # a junction since the check above)
+        foreach ($x in $dir, $Path) {
+            if ((Test-Path -LiteralPath $x) -and ([IO.File]::GetAttributes($x) -band [IO.FileAttributes]::ReparsePoint)) {
+                Die "$x is a link (junction or symbolic link): remove it, then run this again"
+            }
+        }
+        if (Test-Path -LiteralPath $Path) { Remove-Item -LiteralPath $Path -Force }
+        try { [IO.File]::Move($tmp, $Path) } catch { Die "$Path could not be put in place ($($_.Exception.Message)): run this again" }
+    } finally {
+        Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
 function Lock-Folder([string]$Path) {
     New-Item -ItemType Directory -Force -Path $Path | Out-Null
-    & icacls $Path /inheritance:r /grant:r "$($env:USERNAME):(OI)(CI)F" "SYSTEM:(OI)(CI)F" | Out-Null
+    & icacls $Path /inheritance:r /grant:r "$($env:USERNAME):(OI)(CI)F" "SYSTEM:(OI)(CI)F" /L | Out-Null
     Test-Exit "icacls $Path"
+}
+function Lock-AdminFolder([string]$Path) {
+    # v0.181.351 (A-L10): a folder only administrators and SYSTEM may open (owner
+    # administrators, nothing inherited; what is in it follows): the admin's own pulls of the
+    # slot's secrets, so the elevated slot-secrets.py never reads a manifest another account wrote
+    New-Item -ItemType Directory -Force -Path $Path | Out-Null
+    if ([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint) {
+        Die "$Path is a link (junction or symbolic link): remove it, then run this again"
+    }
+    & icacls $Path /setowner "*S-1-5-32-544" /T /L /C /Q | Out-Null
+    Test-Exit "icacls $Path /setowner"
+    & icacls $Path /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" /L | Out-Null
+    Test-Exit "icacls $Path"
+    if (Get-ChildItem -Force -LiteralPath $Path) {
+        & icacls (Join-Path $Path "*") /reset /T /L /C /Q | Out-Null
+        Test-Exit "icacls $Path\* /reset"
+    }
+}
+function Limit-FileAccess([string]$Path, [string[]]$Allowed) {
+    # v0.181.351: a file's own entries for any account not in $Allowed go (an earlier release
+    # let the lanes account read the slot key); nothing inherited stays either (/L: never a
+    # link's target). Returns the accounts (SIDs) that had an entry on it before, inherited or
+    # its own, so the caller can say the file was readable by them (review: the slot key)
+    if (-not (Test-Path -LiteralPath $Path)) { return @() }
+    # a link, or a file with another name, is refused (never an icacls on it)
+    Assert-OneName $Path
+    $before = @((Get-Acl -LiteralPath $Path).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) |
+                Where-Object { $_.AccessControlType -eq "Allow" } |
+                ForEach-Object { $_.IdentityReference.Value } | Where-Object { $Allowed -notcontains $_ } | Select-Object -Unique)
+    & icacls $Path /inheritance:r /L | Out-Null
+    Test-Exit "icacls $Path /inheritance:r"
+    $others = @((Get-Acl -LiteralPath $Path).GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]) |
+                ForEach-Object { $_.IdentityReference.Value } | Where-Object { $Allowed -notcontains $_ } | Select-Object -Unique)
+    foreach ($o in $others) {
+        & icacls $Path /remove "*$o" /L /C /Q | Out-Null
+        Test-Exit "icacls $Path /remove $o"
+    }
+    return $before
+}
+function Grant-AccountFolder([string]$Path, [string]$Sid, [string]$Who = "the lanes account") {
+    # v0.181.351 (A-H1, A-H2): an account other than administrators writes below this folder,
+    # never the folder itself: on it only list, read, add a file and add a folder (no DELETE, no
+    # WRITE_DAC, no attributes), so it can neither replace the folder nor make it a junction;
+    # below it Modify, by inheritance only. The link check right before, and /L on every icacls
+    # (a link is acted on, never its target). Two calls: a second /grant:r for the same account
+    # in one call would replace the first
+    Assert-NoReparse $Path $Who
+    & icacls $Path /grant:r "*${Sid}:(RD,X,RA,REA,RC,S,WD,AD)" /L | Out-Null
+    Test-Exit "icacls $Path"
+    & icacls $Path /grant "*${Sid}:(OI)(CI)(IO)M" /L | Out-Null
+    Test-Exit "icacls $Path (below)"
+}
+function Test-StandardAccount([string]$Name) {
+    # v0.181.351 (A-L8): account-check.ps1's one line for the account ("standard", "admin: <group>"
+    # or "unknown: <reason>"), run from this installer's copy ($AccountCheckPs1, kept equal to
+    # contrib\studio-slot\windows\account-check.ps1 by a test) with Windows PowerShell by its full
+    # path, in a private folder of this run; anything else counts as unknown
+    $ps51 = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+    if (-not (Test-Path -LiteralPath $ps51)) { return "unknown: no Windows PowerShell at $ps51" }
+    $dir = Join-Path $env:TEMP ("foundry-account-check-" + [guid]::NewGuid().ToString("N"))
+    Lock-Folder $dir
+    $line = ""
+    $lines = @()
+    $rc = -1
+    $old = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+    try {
+        $f = Join-Path $dir "account-check.ps1"
+        [IO.File]::WriteAllText($f, $AccountCheckPs1, $Utf8)
+        Push-Location $dir
+        try {
+            $out = @(& $ps51 -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $f -User $Name 2>$null)
+            $rc = $LASTEXITCODE
+        } finally { Pop-Location }
+        # exactly one line, as foundry-slot reads it (v0.181.351, review): a second line (a
+        # warning, anything printed besides the verdict) makes it unknown
+        $lines = @($out | ForEach-Object { ([string]$_ -replace '[\x00-\x1f\x7f]', ' ').Trim() } | Where-Object { $_ -ne "" })
+        if ($lines.Count -eq 1) { $line = $lines[0] } else { $line = ""; $rc = -1 }
+    } finally {
+        $ErrorActionPreference = $old
+        $global:LASTEXITCODE = 0
+        Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if ($lines.Count -ne 1) { return "unknown: account-check.ps1 answered $($lines.Count) lines, not one" }
+    if ($rc -eq 0 -and $line -eq "standard") { return "standard" }
+    if ($rc -eq 3 -and $line -match '^admin: .+') { return $line }
+    if ($rc -eq 4 -and $line -match '^unknown: .+') { return $line }
+    return "unknown: account-check.ps1 answered '$line' (exit $rc)"
 }
 function Get-StudioAccount([string]$Name, [string]$Opt = "-StudioUser") {
     # v0.181.345 (D59): an existing local account, not an administrator and not this one, that
@@ -157,19 +345,13 @@ function Get-StudioAccount([string]$Name, [string]$Opt = "-StudioUser") {
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
     $me = $id.User.Value
     if ($sid -eq $me) { Die "${Opt}: '$Name' is the account running this installer (the upkeep account); $what" }
-    # read the group's members by SID; a read that fails refuses (Get-LocalGroupMember fails on a
-    # group holding an orphaned SID: then the members' SIDs are read through ADSI)
-    $admins = $null
-    try { $admins = @(Get-LocalGroupMember -SID "S-1-5-32-544" -ErrorAction Stop | ForEach-Object { $_.SID.Value }) } catch {
-        try {
-            $gname = (New-Object Security.Principal.SecurityIdentifier "S-1-5-32-544").Translate([Security.Principal.NTAccount]).Value.Split("\")[-1]
-            $admins = @(([ADSI]"WinNT://./$gname,group").psbase.Invoke("Members") | ForEach-Object {
-                $b = $_.GetType().InvokeMember("objectSid", "GetProperty", $null, $_, $null)
-                (New-Object Security.Principal.SecurityIdentifier($b, 0)).Value })
-        } catch { $admins = $null }
-    }
-    if ($null -eq $admins) { Die "${Opt}: could not read the Administrators group to check '$Name' is not in it" }
-    if ($admins -contains $sid) { Die "${Opt}: '$Name' is an administrator; $what as a standard account. Take it out of Administrators first" }
+    # v0.181.351 (A-L8): account-check.ps1 (this file carries a copy; C:\Foundry\bin gets the
+    # release's) reads every privileged local group by SID (Administrators, Power Users, the
+    # operators groups, Backup Operators), and a group or an unresolved member in one counts as
+    # a doubt; only "standard" passes
+    $verdict = Test-StandardAccount $Name
+    if ($verdict -match '^admin: ') { Die "${Opt}: '$Name' is an administrator ($verdict); $what as a standard account. Take it out of that group, or take that right from it and its groups (Local Security Policy), first" }
+    if ($verdict -ne "standard") { Die "${Opt}: '$Name' could not be checked as a standard account ($verdict). Fix that, then run this again" }
     $prof = Get-CimInstance Win32_UserProfile | Where-Object { $_.SID -eq $sid } | Select-Object -First 1
     if (-not $prof -or -not $prof.LocalPath -or -not (Test-Path $prof.LocalPath)) {
         Die "${Opt}: '$Name' has not signed in yet (no profile). $($make.Substring(0,1).ToUpper() + $make.Substring(1)), then run this again"
@@ -211,12 +393,16 @@ function Stop-SignInClient([string]$Venv, [string]$Sid = "") {
     Warn "the Foundry Client still answers on 127.0.0.1:47811: stop it (tray -> Quit), then run Start-ScheduledTask 'Foundry lanes client'"
     return $true
 }
-function Assert-NoReparse([string]$Path) {
+function Assert-NoReparse([string]$Path, [string]$Who = "the lanes account") {
     # v0.181.347 (D60): no link (junction or symbolic link) anywhere under a folder the lanes
     # account may change, so this installer's icacls and writes there never follow one into
     # another account's files (walked here: never through a link; \\?\ paths, so a deep wally
     # Packages tree is read too). A folder that account made and shut administrators out of is
-    # theirs again first (never through a link: /L)
+    # theirs again first (never through a link: /L).
+    # v0.181.351 (review): and no file with more than one name (a hard link): /L does not help
+    # there, and an elevated recursive icacls (an owner, a reset, an inherited entry) would
+    # change the file behind every name. Such a file (or one whose names cannot be counted)
+    # stops the run, naming it; nothing is changed on it
     if (-not (Test-Path -LiteralPath $Path)) { return }
     $full = [IO.Path]::GetFullPath($Path)
     if (-not $full.StartsWith("\\?\")) { $full = "\\?\" + $full }
@@ -226,7 +412,7 @@ function Assert-NoReparse([string]$Path) {
         $d = $todo.Pop()
         $show = $d.FullName.Substring(4)
         if ($d.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-            Die "$show is a link (junction or symbolic link) in a folder the lanes account may change: remove it, then run this again"
+            Die "$show is a link (junction or symbolic link) in a folder $Who may change: remove it, then run this again"
         }
         try { $entries = $d.GetFileSystemInfos() } catch [System.UnauthorizedAccessException] {
             & icacls $show /setowner "*S-1-5-32-544" /L /C /Q | Out-Null
@@ -241,9 +427,16 @@ function Assert-NoReparse([string]$Path) {
         }
         foreach ($e in $entries) {
             if ($e.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-                Die "$($e.FullName.Substring(4)) is a link (junction or symbolic link) in a folder the lanes account may change: remove it, then run this again"
+                Die "$($e.FullName.Substring(4)) is a link (junction or symbolic link) in a folder $Who may change: remove it, then run this again"
             }
-            if ($e -is [IO.DirectoryInfo]) { $todo.Push($e) }
+            if ($e -is [IO.DirectoryInfo]) { $todo.Push($e); continue }
+            $n = Get-LinkCount $e.FullName
+            if ($n -lt 0) {
+                Die "$($e.FullName.Substring(4)): how many names (hard links) it has could not be read, in a folder $Who may change. Check it, then run this again"
+            }
+            if ($n -ne 1) {
+                Die "$($e.FullName.Substring(4)) has $n names (hard links) in a folder $Who may change: an icacls here would change its other names' file too. Remove that name, then run this again"
+            }
         }
     }
 }
@@ -304,16 +497,44 @@ function Lock-LanesFolder([string]$Path, [string]$Sid) {
     Assert-NoReparse $Path
     & icacls $Path /setowner "*S-1-5-32-544" /T /L /C /Q | Out-Null
     Test-Exit "icacls $Path /setowner"
+    # v0.181.351 (A-H2): the link check again right before the grants, and /L on each
+    Assert-NoReparse $Path
     # two calls: a second /grant:r for the same account in one call would replace the first
     & icacls $Path /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" `
-        "*${Sid}:(CI)(RD,X,RA,REA,RC,S,WD)" | Out-Null
+        "*${Sid}:(CI)(RD,X,RA,REA,RC,S,WD)" /L | Out-Null
     Test-Exit "icacls $Path"
-    & icacls $Path /grant "*${Sid}:(OI)(IO)M" | Out-Null
+    & icacls $Path /grant "*${Sid}:(OI)(IO)M" /L | Out-Null
     Test-Exit "icacls $Path (files)"
     if (Get-ChildItem -Force $Path) {
+        # v0.181.351 (review): the walk again right before the reset (no link, every file one
+        # name: a reset of a hard link resets the file behind its other name too)
+        Assert-NoReparse $Path
         & icacls (Join-Path $Path "*") /reset /T /L /C /Q | Out-Null
         Test-Exit "icacls $Path\* /reset"
     }
+}
+function Set-KeepFile([string]$Dir) {
+    # v0.181.351 (review): a file in a folder another account writes below, owned by
+    # administrators, inheriting nothing (administrators and SYSTEM full, Users read): that
+    # account cannot remove it (no DELETE on it, no delete-child on the folder), so the folder is
+    # never empty. An empty folder it may add files to could be made a junction to another
+    # folder, which an elevated write or icacls would then follow. One already there as it should
+    # be is kept (a rewrite removes it first, and the folder could be empty for that moment)
+    $f = Join-Path $Dir ".foundry-keep"
+    if (Test-Path -LiteralPath $f -PathType Leaf) {
+        $keep = $false
+        try {
+            $acl = Get-Acl -LiteralPath $f
+            $keep = ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -eq "S-1-5-32-544") -and
+                    $acl.AreAccessRulesProtected -and
+                    (@($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) |
+                       Where-Object { @("S-1-5-32-544", "S-1-5-18", "S-1-5-32-545") -notcontains $_.IdentityReference.Value }).Count -eq 0) -and
+                    -not ([IO.File]::GetAttributes($f) -band [IO.FileAttributes]::ReparsePoint) -and
+                    ((Get-LinkCount $f) -eq 1)
+        } catch { $keep = $false }
+        if ($keep) { return }
+    }
+    Write-Private $f "Foundry keeps this folder from being empty (install\slot.ps1, v0.181.351). Do not remove it.`n" "S-1-5-32-545" "R"
 }
 function Stop-SignInClientOf([string]$Venv, [string]$Sid) {
     # v0.181.347: another account's client (the Studio account's, on its own port) and the
@@ -483,12 +704,322 @@ $Pins = @{
     PYTHON_WINDOWS_VERSION = "3.12.10"
 }
 Read-Pins (Join-Path $PSScriptRoot "pins.env") $Pins
+# v0.181.351 (A-M5): pip itself and the Foundry Client's own dependencies at exact versions; the
+# release's requirements.txt lines with an exact version are read over these at install time
+# (step 4). tomli-w, psutil and msgpack are the slot image's (contrib/studio-slot/Dockerfile: a
+# test keeps them equal); the others are the ones this release was checked with
+$PipVersion = "26.2.1"
+$PipPins = [ordered]@{ "mcp" = "1.30.0"; "keyring" = "25.7.0"; "pystray" = "0.19.5"; "pillow" = "12.3.0";
+                       "tomli-w" = "1.2.0"; "msgpack" = "1.2.3"; "psutil" = "7.2.2" }
+
+# v0.181.351 (A-L8): a copy of contrib\studio-slot\windows\account-check.ps1 (a test keeps the two
+# the same), run before anything changes (Test-StandardAccount): the router's release, and so
+# its checkout, is not known yet then. C:\Foundry\bin gets the release's own file (step 5)
+$AccountCheckPs1 = @'
+# account-check.ps1 (v0.181.351): is a local Windows account a standard account? Read only: it
+# changes no account and no ACL, and prints no secret.
+#
+#   account-check.ps1 -User <name>
+#
+# Prints exactly one line and exits:
+#   standard                      0  a local, enabled account in none of the privileged groups,
+#                                    holding none of the rights below
+#   admin: <group>                3  the account itself is a member of <group>
+#   admin: right <name>           3  the account holds that right, itself or through a group it
+#                                    carries ("admin: right <name> through <group>")
+#   unknown: <reason>             4  it could not be ruled out: the account is missing, not
+#                                    local or disabled ("unknown: disabled"), a group or the
+#                                    rights could not be read, or a group holds a member that is
+#                                    a group (a local group, a well-known group such as Everyone,
+#                                    Authenticated Users, INTERACTIVE or Users, a domain group) or
+#                                    a member that cannot be resolved: "unknown: <group> holds
+#                                    <member>" (membership through it cannot be ruled out)
+# The privileged local groups, read by their well-known SID (their names differ by language):
+# Administrators S-1-5-32-544, Power Users -547, Account Operators -548, Server Operators -549,
+# Print Operators -550, Backup Operators -551, Hyper-V Administrators -578, Storage Replica
+# Administrators -582. A group this PC does not have (the operators groups exist only on a domain
+# controller) has no members. Members are read through ADSI, with Get-LocalGroupMember when ADSI
+# fails.
+# The rights (read through the LSA, LsaEnumerateAccountRights, for the account itself and for
+# every group it carries: Everyone, Authenticated Users, INTERACTIVE, BATCH, NETWORK and the other
+# groups a sign-in adds, and every local group holding one of those or the account): SeImpersonate,
+# SeBackup, SeRestore, SeDebug, SeTakeOwnership, SeLoadDriver, SeManageVolume, SeTcb,
+# SeCreateToken, SeAssignPrimaryToken and SeRelabel. Any of them makes the account as strong as an
+# administrator.
+# install\slot.ps1 refuses -LanesUser and -StudioUser unless this says "standard" (it carries a
+# copy of this file: tests keep the two the same); `foundry-slot status` prints its line for the
+# lanes account, and the coordinator gives a Windows slot lane work only while it says
+# "standard". Windows PowerShell 5.1 or PowerShell 7.
+param([string]$User = "")
+$ErrorActionPreference = "Stop"
+
+function Out-Verdict([string]$Line, [int]$Code) {
+    # one line, no control characters (names come from the system, but are printed as data)
+    $clean = ($Line -replace '[\x00-\x1f\x7f]', ' ')
+    if ($clean.Length -gt 300) { $clean = $clean.Substring(0, 300) }
+    [Console]::Out.WriteLine($clean)
+    exit $Code
+}
+
+function Get-SidName([string]$Sid) {
+    try { return (New-Object Security.Principal.SecurityIdentifier $Sid).Translate([Security.Principal.NTAccount]).Value } catch { return "" }
+}
+
+function Get-AdsiMembers([string]$GroupName) {
+    # each member as @{ Sid = "S-1-..." or ""; Class = "User" / "Group" / "" }
+    $out = @()
+    $g = [ADSI]"WinNT://./$GroupName,group"
+    foreach ($m in @($g.psbase.Invoke("Members"))) {
+        $sid = ""
+        $cls = ""
+        try {
+            $b = $m.GetType().InvokeMember("objectSid", "GetProperty", $null, $m, $null)
+            if ($b) { $sid = (New-Object Security.Principal.SecurityIdentifier($b, 0)).Value }
+        } catch { $sid = "" }
+        try { $cls = [string]$m.GetType().InvokeMember("Class", "GetProperty", $null, $m, $null) } catch { $cls = "" }
+        $out += @{ Sid = $sid; Class = $cls }
+    }
+    return $out
+}
+
+function Get-CmdletMembers([string]$GroupSid) {
+    $out = @()
+    foreach ($m in @(Get-LocalGroupMember -SID $GroupSid -ErrorAction Stop -WarningAction SilentlyContinue)) {
+        $sid = ""
+        if ($m.SID) { $sid = [string]$m.SID.Value }
+        $out += @{ Sid = $sid; Class = [string]$m.ObjectClass }
+    }
+    return $out
+}
+
+# a principal that is not a group and is never this local account: SYSTEM, LOCAL SERVICE,
+# NETWORK SERVICE, service and virtual accounts
+function Test-NotAGroup([string]$Sid) {
+    if (@("S-1-5-18", "S-1-5-19", "S-1-5-20") -contains $Sid) { return $true }
+    foreach ($p in "S-1-5-80-", "S-1-5-82-", "S-1-5-83-", "S-1-5-90-", "S-1-5-96-") {
+        if ($Sid.StartsWith($p)) { return $true }
+    }
+    return $false
+}
+
+# the rights that make an account as strong as an administrator
+$DangerRights = @("SeImpersonatePrivilege", "SeBackupPrivilege", "SeRestorePrivilege", "SeDebugPrivilege",
+                  "SeTakeOwnershipPrivilege", "SeLoadDriverPrivilege", "SeManageVolumePrivilege",
+                  "SeTcbPrivilege", "SeCreateTokenPrivilege", "SeAssignPrimaryTokenPrivilege",
+                  "SeRelabelPrivilege")
+# the groups a signed-in account carries (or a sign-in may add): Everyone, Authenticated Users,
+# INTERACTIVE, BATCH, NETWORK, REMOTE INTERACTIVE LOGON, LOCAL, CONSOLE LOGON, Local account,
+# This Organization, NTLM Authentication. Never SERVICE (S-1-5-6): only a service carries it
+$CarriedSids = @("S-1-1-0", "S-1-5-11", "S-1-5-4", "S-1-5-3", "S-1-5-2", "S-1-5-14", "S-1-2-0",
+                 "S-1-2-1", "S-1-5-113", "S-1-5-15", "S-1-5-64-10")
+
+function Initialize-Lsa {
+    # LsaEnumerateAccountRights through C# (Add-Type, once per process): the rights of one SID,
+    # null with a reason when they cannot be read
+    if ('FoundryAccountRights' -as [type]) { return }
+    # no compiler warning (Windows PowerShell treats one as an error, and any text would make a
+    # second line): the structs' fields are filled by the marshaller
+    Add-Type -TypeDefinition @"
+#pragma warning disable 169, 414, 649
+using System;
+using System.Runtime.InteropServices;
+public static class FoundryAccountRights {
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ObjectAttributes {
+        public int Length; public IntPtr RootDirectory; public IntPtr ObjectName; public uint Attributes;
+        public IntPtr SecurityDescriptor; public IntPtr SecurityQualityOfService;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct UnicodeString { public ushort Length; public ushort MaximumLength; public IntPtr Buffer; }
+    [DllImport("advapi32.dll")]
+    private static extern uint LsaOpenPolicy(IntPtr system, ref ObjectAttributes attributes, uint access, out IntPtr policy);
+    [DllImport("advapi32.dll")]
+    private static extern uint LsaEnumerateAccountRights(IntPtr policy, byte[] sid, out IntPtr rights, out uint count);
+    [DllImport("advapi32.dll")]
+    private static extern uint LsaFreeMemory(IntPtr buffer);
+    [DllImport("advapi32.dll")]
+    private static extern uint LsaClose(IntPtr policy);
+    [DllImport("advapi32.dll")]
+    private static extern uint LsaNtStatusToWinError(uint status);
+    public static string[] Rights(string sid, ref string error) {
+        System.Security.Principal.SecurityIdentifier s = new System.Security.Principal.SecurityIdentifier(sid);
+        byte[] b = new byte[s.BinaryLength];
+        s.GetBinaryForm(b, 0);
+        ObjectAttributes oa = new ObjectAttributes();
+        oa.Length = Marshal.SizeOf(typeof(ObjectAttributes));
+        IntPtr policy;
+        // POLICY_LOOKUP_NAMES
+        uint st = LsaOpenPolicy(IntPtr.Zero, ref oa, 0x00000800, out policy);
+        if (st != 0) { error = "LsaOpenPolicy: Windows error " + LsaNtStatusToWinError(st); return null; }
+        try {
+            IntPtr p;
+            uint n;
+            st = LsaEnumerateAccountRights(policy, b, out p, out n);
+            // STATUS_OBJECT_NAME_NOT_FOUND: the SID holds no right
+            if (st == 0xC0000034) { return new string[0]; }
+            if (st != 0) { error = "LsaEnumerateAccountRights: Windows error " + LsaNtStatusToWinError(st); return null; }
+            try {
+                string[] list = new string[n];
+                int size = Marshal.SizeOf(typeof(UnicodeString));
+                for (int i = 0; i < n; i++) {
+                    UnicodeString u = (UnicodeString)Marshal.PtrToStructure(new IntPtr(p.ToInt64() + (long)i * size), typeof(UnicodeString));
+                    list[i] = Marshal.PtrToStringUni(u.Buffer, u.Length / 2);
+                }
+                return list;
+            } finally { LsaFreeMemory(p); }
+        } finally { LsaClose(policy); }
+    }
+}
+"@
+}
+
+function Get-LocalGroupList {
+    # every local group of this PC as @{ Sid; Name }: ADSI, else Get-LocalGroup
+    $out = @()
+    try {
+        $pc = [ADSI]"WinNT://."
+        $children = $pc.psbase.Children
+        [void]$children.SchemaFilter.Add("group")
+        foreach ($g in $children) {
+            if ([string]$g.psbase.SchemaClassName -ne "group") { continue }
+            $b = $g.psbase.Properties["objectSid"].Value
+            if (-not $b) { throw "a local group without a SID" }
+            $out += @{ Sid = (New-Object Security.Principal.SecurityIdentifier($b, 0)).Value; Name = [string]$g.psbase.Name }
+        }
+        if ($out.Count -eq 0) { throw "no local group read" }
+        return $out
+    } catch {
+        $out = @()
+        foreach ($g in @(Get-LocalGroup -ErrorAction Stop)) { $out += @{ Sid = [string]$g.SID.Value; Name = [string]$g.Name } }
+        return $out
+    }
+}
+
+function Get-RightsVerdict([string]$Sid) {
+    # "" when the account holds none of $DangerRights; "admin: right <name>[ through <group>]";
+    # "unknown: <reason>" when a group or the rights could not be read
+    $base = @{}
+    $base[$Sid] = $true
+    foreach ($s in $CarriedSids) { $base[$s] = $true }
+    $check = New-Object System.Collections.Generic.List[string]
+    $check.Add($Sid)
+    foreach ($s in $CarriedSids) { $check.Add($s) }
+    $groups = $null
+    try { $groups = @(Get-LocalGroupList) } catch { return "unknown: the local groups could not be read" }
+    # a local group holds the account, or a group it carries (local groups hold no local group)
+    foreach ($g in $groups) {
+        $members = $null
+        try { $members = @(Get-AdsiMembers $g.Name) } catch {
+            try { $members = @(Get-CmdletMembers $g.Sid) } catch { $members = $null }
+        }
+        if ($null -eq $members) { return "unknown: the members of $($g.Name) could not be read" }
+        foreach ($m in $members) {
+            if ($m.Sid -and $base.ContainsKey([string]$m.Sid)) { if (-not $check.Contains($g.Sid)) { $check.Add($g.Sid) }; break }
+        }
+    }
+    try { Initialize-Lsa } catch { return "unknown: the account rights could not be read (" + $_.Exception.Message + ")" }
+    foreach ($s in $check) {
+        $why = ""
+        $rights = [FoundryAccountRights]::Rights($s, [ref]$why)
+        $who = Get-SidName $s
+        if (-not $who) { $who = $s }
+        if ($null -eq $rights) { return "unknown: the rights of $who could not be read ($why)" }
+        foreach ($r in $rights) {
+            if ($DangerRights -contains [string]$r) {
+                if ($s -eq $Sid) { return "admin: right $r" }
+                return "admin: right $r through $who"
+            }
+        }
+    }
+    return ""
+}
+
+function Invoke-AccountCheck {
+    try {
+        if ($User -notmatch '^[A-Za-z0-9][A-Za-z0-9_.-]{0,19}$') { Out-Verdict "unknown: '$User' is not a local account name" 4 }
+
+        # the account: local (this PC's own accounts), enabled; its SID
+        $sid = ""
+        $enabled = $null
+        try {
+            $u = Get-LocalUser -Name $User -ErrorAction Stop
+            $sid = [string]$u.SID.Value
+            $enabled = [bool]$u.Enabled
+        } catch {
+            try {
+                $a = [ADSI]"WinNT://./$User,user"
+                $b = $a.psbase.Properties["objectSid"].Value
+                if ($b) { $sid = (New-Object Security.Principal.SecurityIdentifier($b, 0)).Value }
+                $flags = [int]$a.psbase.Properties["userFlags"].Value
+                $enabled = -not ($flags -band 2)          # ADS_UF_ACCOUNTDISABLE
+            } catch { $sid = "" }
+        }
+        if (-not $sid) { Out-Verdict "unknown: there is no local account '$User'" 4 }
+        # a local account's SID is this PC's account domain plus its RID
+        $machine = ""
+        try {
+            $admin500 = @(Get-LocalUser -ErrorAction Stop | Where-Object { $_.SID.Value -match '-500$' } | Select-Object -First 1)
+            if ($admin500.Count -gt 0) { $machine = $admin500[0].SID.AccountDomainSid.Value }
+        } catch { $machine = "" }
+        if (-not $machine) {
+            try { $machine = (New-Object Security.Principal.SecurityIdentifier $sid).AccountDomainSid.Value } catch { $machine = "" }
+        }
+        if (-not $sid.StartsWith("S-1-5-21-") -or -not $machine -or -not $sid.StartsWith($machine + "-")) {
+            Out-Verdict "unknown: '$User' is not a local account of this PC" 4
+        }
+        if ($null -eq $enabled) { Out-Verdict "unknown: could not read whether '$User' is enabled" 4 }
+        if (-not $enabled) { Out-Verdict "unknown: disabled" 4 }
+
+        $groups = @("S-1-5-32-544", "S-1-5-32-547", "S-1-5-32-548", "S-1-5-32-549", "S-1-5-32-550", "S-1-5-32-551",
+                    "S-1-5-32-578", "S-1-5-32-582")
+        $doubt = ""
+        foreach ($gsid in $groups) {
+            $gfull = Get-SidName $gsid
+            if (-not $gfull) {
+                # this PC has no such group (the operators groups live on domain controllers);
+                # Administrators always exists: not reading it is a doubt
+                if ($gsid -eq "S-1-5-32-544") { Out-Verdict "unknown: the Administrators group (S-1-5-32-544) could not be read" 4 }
+                continue
+            }
+            $gname = $gfull.Split("\")[-1]
+            $members = $null
+            try { $members = @(Get-AdsiMembers $gname) } catch {
+                try { $members = @(Get-CmdletMembers $gsid) } catch { $members = $null }
+            }
+            if ($null -eq $members) { Out-Verdict "unknown: the members of $gname could not be read" 4 }
+            foreach ($m in $members) {
+                $msid = [string]$m.Sid
+                if ($msid -and $msid -eq $sid) { Out-Verdict "admin: $gname" 3 }
+                if ($doubt) { continue }
+                if (-not $msid) { $doubt = "$gname holds a member that cannot be resolved"; continue }
+                $mname = Get-SidName $msid
+                if (-not $mname) { $doubt = "$gname holds $msid (cannot be resolved)"; continue }
+                if (Test-NotAGroup $msid) { continue }
+                if ($msid.StartsWith("S-1-5-21-") -and ([string]$m.Class) -match '^User$') { continue }
+                # a group (local, well-known or a domain's), or a class that was not read
+                $doubt = "$gname holds $mname"
+            }
+        }
+        # the rights: one held (by the account or a group it carries) is admin, whatever doubt
+        # the groups left; a read that failed is unknown
+        $rv = Get-RightsVerdict $sid
+        if ($rv -like "admin: *") { Out-Verdict $rv 3 }
+        if ($doubt) { Out-Verdict "unknown: $doubt" 4 }
+        if ($rv) { Out-Verdict $rv 4 }
+        Out-Verdict "standard" 0
+    } catch {
+        Out-Verdict ("unknown: the check failed (" + $_.Exception.Message + ")") 4
+    }
+}
+
+Invoke-AccountCheck
+'@
 
 # the router calls (enroll, repair, ready, health) in Python, as the Linux installers make
 # them: an https router is pinned to -Fingerprint (PowerShell 5.1 cannot pin a self-signed
 # certificate). Values never printed.
 $Helper = @'
-import hashlib, http.client, json, os, socket, ssl, sys, urllib.parse
+import hashlib, http.client, json, os, re, socket, ssl, sys, urllib.parse
 def conn(router, fp):
     u = urllib.parse.urlsplit(router)
     if u.scheme != "https":
@@ -575,6 +1106,26 @@ elif cmd == "write-key":
     d = json.load(open(out, encoding="utf-8"))
     with open(sys.argv[2], "w", encoding="utf-8") as f:
         f.write(d["key"])
+elif cmd == "lanes-key":
+    # v0.181.351 (item 2): the lanes account's own key (secrets scope, pulls only), asked for
+    # with the slot key; the answer's key is written to sys.argv[2] (a file in this run's private
+    # folder) only when it looks like a client key. Never printed
+    key = open(os.environ["KEYFILE"], encoding="utf-8").read().strip()
+    try:
+        c, _ = conn(router, fp or "x" if router.startswith("https") else "")
+        st, d = call(c, "POST", "/v1/foundry/secrets/lanes-key", body={}, key=key)
+    except OSError as e:
+        sys.exit(f"cannot reach the router ({e})")
+    key = None
+    if st != 200:
+        sys.exit("the router gave no lanes key: " + why(st, d))
+    lk = d.get("key") if isinstance(d, dict) else None
+    if not isinstance(lk, str) or not re.fullmatch(r"[A-Za-z0-9_-]{20,200}", lk):
+        sys.exit("the router's lanes key is not a client key: nothing written")
+    fd = os.open(sys.argv[2], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(lk)
+    lk = None
 elif cmd == "ready":
     key = open(os.environ["KEYFILE"], encoding="utf-8").read().strip()
     try:
@@ -586,9 +1137,20 @@ elif cmd == "ready":
     except OSError as e:
         sys.exit(f"cannot reach the router ({e})")
     if st != 200:
+        # v0.181.351 (C-1): a lanes account other than the stored one: an admin changes it on
+        # Access -> Machines first (exit 9: the installer stops)
+        e = d.get("error") if isinstance(d, dict) else None
+        if st == 409 and isinstance(e, dict) and e.get("code") == "lanes_user_locked":
+            print(why(st, d), file=sys.stderr)
+            sys.exit(9)
         sys.exit(why(st, d))
     if d.get("note"):
         print(f"   !!  {d['note']}")
+    # v0.181.351 (C-3): a slot an admin switched off stays off through installer runs
+    if d.get("enabled") is False:
+        print("   !!  the router keeps this slot switched off"
+              + (f" (switched off by {d['switched_off_by']})" if d.get("switched_off_by") else ""))
+        sys.exit(10)
 '@
 
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
@@ -609,6 +1171,7 @@ if ($studio) {
     }
 }
 $studioStopped = $false
+$slotKeyReaders = @()      # v0.181.351: accounts an earlier release let read the slot key (step 5)
 # v0.181.343 (D49 W1): the coordinator reaches a Windows slot at C:\Foundry (slots.py
 # WINDOWS_HOST_ROOT, its slot.env and slot-proc); another root would leave it guarding the
 # wrong project and every busy check saying busy
@@ -617,6 +1180,7 @@ if ($Root.Replace('/', '\').TrimEnd('\') -ne "C:\Foundry") {
 }
 $slotDir = Join-Path $Root "studio-slot"
 $keyFile = Join-Path $slotDir "slot-key.txt"
+$lanesKeyFile = Join-Path $slotDir "lanes-key.txt"     # v0.181.351: the lanes account's own key (it only pulls)
 $slotJson = Join-Path $slotDir "slot.json"           # router, fingerprint, slot (no secret)
 $cfgDir = Join-Path $env:APPDATA "FoundryClient"
 $enrolled = (Test-Path $keyFile) -and -not $Reenrol
@@ -694,6 +1258,9 @@ try {
     # runs instead, before a code is asked for (a code works once)
     if (-not $Matched) {
         $rv = [string](Invoke-Helper @("health"))
+        # v0.181.351 (A-H3): a release number only, before it goes into a URL (a forged "x/../"
+        # would fetch another repository's script and run it here, elevated)
+        if ($rv -and $rv -notmatch '^\d+\.\d+\.\d+$') { Die "the router's release is not a release number (n.n.n): '$(Format-Shown $rv)'. Stopped, nothing fetched" }
         if ($rv) {
             $new = Join-Path $work "slot.ps1"
             try {
@@ -728,6 +1295,9 @@ try {
     New-Item -ItemType Directory -Force -Path $Root | Out-Null
     foreach ($d in (Join-Path $Root "lanes"), (Join-Path $Root "secrets"),
                    (Join-Path $slotDir "work"), (Join-Path $slotDir "state")) { Assert-NoReparse $d }
+    # v0.181.351 (review): the relay folder too (the Studio account writes below it), before the
+    # recursive /setowner below walks it
+    Assert-NoReparse (Join-Path $slotDir "relay") "the Studio account"
     # first the DACL, on the root only (no /T; a DACL change keeps every owner, so the walk below
     # still sees who made what): no inherited entry from C:\ (Authenticated Users: Modify), so
     # no other account makes anything in C:\Foundry between the owner check and the /setowner
@@ -855,9 +1425,53 @@ try {
     $project = [string](Invoke-Helper @("get", "project"))
     $version = [string](Invoke-Helper @("get", "router_version"))
     $pinned = [string](Invoke-Helper @("get", "tls_pinned"))
-    if ($slot -notmatch "^[A-Za-z0-9_-]+$") { Die "the router's slot id is not usable: '$slot'" }
+    if ($slot -notmatch "^[A-Za-z0-9_-]{1,64}$") { Die "the router's slot id is not usable: '$(Format-Shown $slot)'" }
     if (-not $Fingerprint) { $Fingerprint = $pinned }    # confirmed by you at the enrolment
     $game = Get-GameName $project
+    # v0.181.351 (A-H3, A-L4): every value from the router that goes into a URL, a path or
+    # slot.env is checked here, right after the enrolment and before any use: the release (a git
+    # tag, a clone's branch, the URL of the router's installer), the project and the game (the
+    # mirror, the lane store, slot.env)
+    if ($version -notmatch '^\d+\.\d+\.\d+$') { Die "the router's release is not a release number (n.n.n): '$(Format-Shown $version)'" }
+    if ($project -notmatch '^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$' -or $game -notmatch '^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$') {
+        Die "the router named an unexpected project or game ('$(Format-Shown $project)' / '$(Format-Shown $game)')"
+    }
+    if ($pinned -and $pinned -notmatch '^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){31}$') { Die "the router's certificate fingerprint is not a SHA-256: '$(Format-Shown $pinned)'" }
+    # v0.181.351 (review): who may log in, checked here, before anything past the enrolment
+    # changes (the spec check, sshd, the accounts, the folders). sshd (step 3) lets only the
+    # account running this installer and the lanes account log in; the coordinator logs in as the
+    # slot's admin account the router names (ssh_user: Access -> Machines, the slot's ssh user).
+    # Another account here would lock the coordinator out. A router older than v0.181.351 names
+    # none: stopped too. Names lower case (Windows OpenSSH's rule), checked and quoted in sshd_config
+    $meParts = $lanesAcct.MeName.Split("\")
+    $meUser = $meParts[-1].ToLowerInvariant()
+    $meDom = if ($meParts.Count -gt 1) { $meParts[0] } else { "" }
+    $sshAdmin = if (-not $meDom -or $meDom -ieq $env:COMPUTERNAME) { $meUser } else { "$($meDom.ToLowerInvariant())\$meUser" }
+    $sshLanes = $LanesUser.ToLowerInvariant()
+    if ($sshAdmin -notmatch '^([a-z0-9][a-z0-9_.-]{0,14}\\)?[a-z0-9][a-z0-9 _.-]{0,19}$') {
+        Die "this account's name '$(Format-Shown $sshAdmin)' cannot be written into sshd_config's AllowUsers (letters, digits, space, _ . - only): run the installer as an administrator account with such a name"
+    }
+    if ($sshLanes -notmatch '^[a-z0-9][a-z0-9_.-]{0,19}$') { Die "-LanesUser: '$LanesUser' cannot be written into sshd_config's AllowUsers" }
+    # v0.181.351 (check of the fixes): with a code, the enrolment already replaced the slot key
+    # and the router dropped the lanes key, so the lanes account pulls nothing until a full run
+    $stopLeft = "Nothing else changed (the enrolment and the lock of $Root stay; -Repair uses that enrolment)"
+    if ($keysChanged) { $stopLeft += ". With a code, the slot key is new and the lanes account's key no longer works: its pulls fail until this installer runs to the end" }
+    $routerAdmin = ([string](Invoke-Helper @("get", "ssh_user"))).Trim()
+    if (-not $routerAdmin) {
+        Die "the router's answer names no admin account for this slot (ssh_user): the router is older than v0.181.351. Upgrade the router, then run this again. $stopLeft"
+    }
+    if ($routerAdmin -notmatch '^[A-Za-z0-9][A-Za-z0-9_.-]{0,19}$') { Die "the router's admin account for this slot is not an account name: '$(Format-Shown $routerAdmin)'. $stopLeft" }
+    if ($routerAdmin.ToLowerInvariant() -ne $sshAdmin) {
+        Die "the coordinator logs in to this slot as '$routerAdmin' (the slot's ssh user on Access -> Machines), but this installer runs as '$(Format-Shown $lanesAcct.MeName)'. sshd will let only the account running the installer and the lanes account log in, so the coordinator would be locked out. Run the installer as $routerAdmin, or have an admin change the slot's admin account on Access -> Machines, then run this again. $stopLeft"
+    }
+    # v0.181.351 (review): the lanes account the router keeps for this slot (settings.lanes_user,
+    # set by the first ready; only an admin changes it, on Access -> Machines). Another one here
+    # would be refused by the ready at the end, after ssh, the grants and the clients had moved
+    # to it: stopped now instead, before step 3
+    $routerLanes = ([string](Invoke-Helper @("get", "settings.lanes_user"))).Trim()
+    if ($routerLanes -and $routerLanes.ToLowerInvariant() -ne $sshLanes) {
+        Die "the router keeps '$(Format-Shown $routerLanes)' as this slot's lanes account, not '$LanesUser'. To change it, an admin changes it on Access -> Machines (the slot's Settings) first; else run this again with -LanesUser $(Format-Shown $routerLanes). $stopLeft"
+    }
     # v0.181.347 (D60): the lanes account's keys (slot-keys-win.py keeps them), in ProgramData
     # where only administrators and SYSTEM write (sshd reads them there for that account alone);
     # never in its profile, where the account itself could add keys or plant a link
@@ -967,19 +1581,65 @@ try {
     & icacls $lanesAk /inheritance:r /grant:r "*S-1-5-32-544:F" "*S-1-5-18:F" | Out-Null
     Test-Exit "icacls $lanesAk"
     $sshdCfg = "C:\ProgramData\ssh\sshd_config"
+    $sshdExe = Join-Path $env:SystemRoot "System32\OpenSSH\sshd.exe"
+    # v0.181.351 (C-1, A-M3): only this (admin, upkeep) account and the lanes account log in over
+    # ssh, and never with a password: a managed block at the very top of sshd_config, before any
+    # Match (sshd keeps the first value it reads for a keyword, so nothing below overrides it).
+    # The Studio account and every other account can no longer ssh, whatever keys they keep in
+    # their own ~\.ssh. Names lower case (Windows OpenSSH's rule), quoted, and checked first
+    # (the two names, $sshAdmin and $sshLanes, were checked right after the enrolment)
     $cfgOld = if (Test-Path $sshdCfg) { [IO.File]::ReadAllText($sshdCfg) } else { "" }
-    $cfgNew = [regex]::Replace($cfgOld, "(?s)\r?\n?# foundry-lanes begin.*?# foundry-lanes end[^\n]*\n?", "").TrimEnd() +
+    $cfgBody = [regex]::Replace($cfgOld, "(?s)\r?\n?# foundry-lanes begin.*?# foundry-lanes end[^\n]*\n?", "")
+    $cfgBody = [regex]::Replace($cfgBody, "(?s)# foundry-global begin.*?# foundry-global end[^\n]*\n?", "")
+    $cfgNew = "# foundry-global begin (install/slot.ps1, v0.181.351: only the admin and the lanes account log in, never with a password; kept by Foundry)`r`n" +
+        "AllowUsers `"$sshAdmin`" `"$sshLanes`"`r`n" +
+        "PasswordAuthentication no`r`n" +
+        "ChallengeResponseAuthentication no`r`n" +
+        "# foundry-global end`r`n" +
+        $cfgBody.Trim() +
         "`r`n`r`n# foundry-lanes begin (install/slot.ps1, D60: the lanes account's keys; kept by Foundry)`r`n" +
-        "Match User $($LanesUser.ToLowerInvariant())`r`n" +
+        "Match User $sshLanes`r`n" +
         "    AuthorizedKeysFile __PROGRAMDATA__/ssh/foundry_lanes_keys`r`n# foundry-lanes end`r`n"
-    if ($cfgNew -ne $cfgOld) {
+    # v0.181.351 (review): ChallengeResponseAuthentication, not KbdInteractiveAuthentication: the
+    # latter is unknown to OpenSSH before 8.7 (sshd -t would refuse the file), and newer releases
+    # take the old name as its alias
+    $cfgSshChanged = ($cfgNew -ne $cfgOld)
+    $why = ""
+    if ($cfgSshChanged) {
         if ($cfgOld) { Copy-Item -Force $sshdCfg "$sshdCfg.foundry-bak" }
         [IO.File]::WriteAllText($sshdCfg, $cfgNew, $Utf8)
-        & (Join-Path $env:SystemRoot "System32\OpenSSH\sshd.exe") -t
-        if ($LASTEXITCODE -ne 0) {
-            if ($cfgOld) { [IO.File]::WriteAllText($sshdCfg, $cfgOld, $Utf8) } else { Remove-Item -Force $sshdCfg }
-            Die "sshd -t refused $sshdCfg with the lanes account's Match block (put back as it was; see sshd -t's line above: it may name another problem)"
+        & $sshdExe -t
+        if ($LASTEXITCODE -ne 0) { $why = "sshd -t refused it (see its line above: it may name another problem)" }
+    }
+    if (-not $why) {
+        # what sshd will use for each of the two accounts, on every run (also when this run left
+        # the file as it was): -C applies the Match blocks as for their logins, so one of yours
+        # that turns password login back on is seen. No password, no keyboard-interactive login,
+        # and no account allowed but these two (an AllowUsers line of yours below adds to the
+        # list: named here, never kept). -T itself failing stops the run too
+        foreach ($sshWho in @($sshAdmin, $sshLanes)) {
+            $eap = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+            $dump = @(); $dumpRc = -1
+            try { $dump = @(& $sshdExe -T -C "user=$sshWho,host=localhost,addr=127.0.0.1" 2>$null); $dumpRc = $LASTEXITCODE } catch { $dumpRc = -1 } finally { $ErrorActionPreference = $eap }
+            $dumpL = @($dump | ForEach-Object { ([string]$_).Trim().ToLowerInvariant() })
+            $allowed = @($dumpL | Where-Object { $_ -match '^allowusers ' } | ForEach-Object { $_.Substring(11).Trim().Trim('"') })
+            $extra = @($allowed | Where-Object { @($sshAdmin, $sshLanes) -notcontains $_ })
+            $kbd = @($dumpL | Where-Object { $_ -match '^(kbdinteractiveauthentication|challengeresponseauthentication) ' })
+            if ($dumpRc -ne 0) { $why = "sshd -T -C user=$sshWho did not run (exit $dumpRc)" }
+            elseif (@($dumpL | Where-Object { $_ -eq "passwordauthentication no" }).Count -ne 1) { $why = "sshd -T says $sshWho may log in with a password (a Match block or line of its own turns it on: remove it)" }
+            elseif ($kbd.Count -eq 0 -or @($kbd | Where-Object { $_ -notmatch ' no$' }).Count -gt 0) { $why = "sshd -T says $sshWho may log in with keyboard-interactive (a password prompt: a Match block or line of its own turns it on: remove it)" }
+            elseif ($allowed.Count -eq 0) { $why = "sshd -T names no AllowUsers for $sshWho" }
+            elseif ($extra.Count -gt 0) { $why = "it also allows $(($extra | ForEach-Object { Format-Shown $_ }) -join ', ') (an AllowUsers line of its own: remove it)" }
+            if ($why) { break }
         }
+    }
+    $global:LASTEXITCODE = 0
+    if ($why) {
+        if ($cfgSshChanged) {
+            if ($cfgOld) { [IO.File]::WriteAllText($sshdCfg, $cfgOld, $Utf8) } else { Remove-Item -Force $sshdCfg }
+            Die "$sshdCfg with Foundry's blocks (AllowUsers, no password; the lanes account's Match block): $why. Put back as it was"
+        }
+        Die "$sshdCfg (as this run found it, with Foundry's blocks): $why. Fix it, then run this again"
     }
     # The coordinator's slot commands are POSIX shell (cat, df, git over ssh): make Git for
     # Windows' bash the ssh shell, so a Windows slot answers them as a Linux slot does (C:/ paths
@@ -989,7 +1649,7 @@ try {
     New-Item -Path "HKLM:\SOFTWARE\OpenSSH" -Force | Out-Null
     New-ItemProperty -Path "HKLM:\SOFTWARE\OpenSSH" -Name DefaultShell -Value $bash -PropertyType String -Force | Out-Null
     Restart-Service sshd
-    Ok "$(@($keys).Count) workstation key(s) allowed (this account and $LanesUser); sshd running with bash as its shell"
+    Ok "$(@($keys).Count) workstation key(s) allowed (this account and $LanesUser, the only accounts that log in; no password); sshd running with bash as its shell"
 
     # ------------------------------------------------------------------------------ 4. Foundry
     Say "4/8 Foundry v$version"
@@ -1033,19 +1693,44 @@ try {
     }
     Read-Pins (Join-Path $app "install\pins.env") $Pins
     if (-not (Test-Path $py)) { & py -3.12 -m venv $venv; Test-Exit "python -m venv" }
-    & $py -m pip install -q --upgrade pip
-    Test-Exit "pip install --upgrade pip" -Soft
-    & $py -m pip install -q -e "$app[client]"
-    Test-Exit "pip install Foundry"
+    # v0.181.351 (A-M5): exact versions. pip itself at $PipVersion; Foundry's dependencies held
+    # by a constraints file made here: the release's requirements.txt lines with an exact
+    # version (extras dropped: pip takes none in a constraint) and this installer's pins for
+    # the client's own ($PipPins, which a requirements.txt line replaces). Their own
+    # dependencies are not pinned here (named in the release notes)
+    & $py -m pip install -q --disable-pip-version-check "pip==$PipVersion"
+    Test-Exit "pip install pip==$PipVersion" -Soft
+    $cons = Join-Path $work "constraints.txt"
+    $pinsPip = [ordered]@{}
+    foreach ($k in $PipPins.Keys) { $pinsPip[$k] = $PipPins[$k] }
+    $req = Join-Path $app "requirements.txt"
+    if (Test-Path -LiteralPath $req) {
+        foreach ($ln in [IO.File]::ReadAllLines($req)) {
+            if ($ln -match '^\s*([A-Za-z0-9][A-Za-z0-9_.-]*)(\[[^\]]*\])?\s*==\s*([0-9][0-9A-Za-z.+!-]*)\s*(#.*)?$') {
+                $pinsPip[$Matches[1].ToLowerInvariant().Replace("_", "-")] = $Matches[3]
+            }
+        }
+    }
+    [IO.File]::WriteAllLines($cons, [string[]]@($pinsPip.Keys | ForEach-Object { "$_==$($pinsPip[$_])" }), $Utf8)
+    & $py -m pip install -q --disable-pip-version-check -c $cons -e "$app[client]"
+    Test-Exit "pip install Foundry (exact versions: $cons)"
     if (-not $SkipTools) {
-        foreach ($p in @(@("@kilocode/cli", $Pins.KILO_VERSION, $Pins.KILO_INTEGRITY),
-                         @("@opencode/cli", $Pins.OPENCODE_VERSION, $Pins.OPENCODE_INTEGRITY))) {
+        # npm: the exact versions in install\pins.env, checked against the registry's integrity.
+        # --ignore-scripts where the package works without its install script: Kilo's postinstall
+        # does nothing on Windows (its bin\kilo finds @kilocode/cli-windows-x64 itself). OpenCode
+        # needs its postinstall (it copies the Windows binary over the 229-byte bin\opencode.exe
+        # placeholder): kept, at its exact version (named in the release notes)
+        foreach ($p in @(@("@kilocode/cli", $Pins.KILO_VERSION, $Pins.KILO_INTEGRITY, $true),
+                         @("@opencode/cli", $Pins.OPENCODE_VERSION, $Pins.OPENCODE_INTEGRITY, $false))) {
+            if ([string]$p[1] -notmatch '^\d+\.\d+\.\d+$') { Die "install\pins.env: $($p[0]) is not pinned to an exact version ($($p[1]))" }
             $got = (& npm view "$($p[0])@$($p[1])" dist.integrity) | Select-Object -First 1
             Test-Exit "npm view $($p[0])@$($p[1])"
             if ([string]$got -ne $p[2]) { Die "npm's $($p[0])@$($p[1]) does not have the pinned integrity (install\pins.env)" }
             # v0.181.347 (D60): in C:\Foundry\npm, which every account reads (npm -g alone puts
             # them in this account's profile, where the lanes account's client finds nothing)
-            & npm install -g --prefix (Join-Path $Root "npm") "$($p[0])@$($p[1])" | Out-Null
+            $npmArgs = @("install", "-g", "--save-exact", "--prefix", (Join-Path $Root "npm"))
+            if ($p[3]) { $npmArgs += "--ignore-scripts" }
+            & npm @npmArgs "$($p[0])@$($p[1])" | Out-Null
             Test-Exit "npm install $($p[0])@$($p[1])"
         }
     }
@@ -1077,6 +1762,9 @@ try {
     # never leaves C:\Foundry
     foreach ($d in (Join-Path $Root "lanes"), (Join-Path $Root "secrets"),
                    (Join-Path $slotDir "work"), (Join-Path $slotDir "state")) { Assert-NoReparse $d }
+    # v0.181.351 (review): the relay folder too (the Studio account writes below it), before the
+    # recursive /setowner below walks it
+    Assert-NoReparse (Join-Path $slotDir "relay") "the Studio account"
     & icacls $Root /setowner "*S-1-5-32-544" /T /L /C /Q | Out-Null
     Test-Exit "icacls $Root /setowner"
     & icacls $Root /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" `
@@ -1093,16 +1781,24 @@ try {
     }
     foreach ($d in $lanes, $workDir, $stateDir) {
         # an earlier release gave this account's client the lanes; the lanes account has them now
-        & icacls $d /remove:g "*$($lanesAcct.Me)" | Out-Null
+        Assert-NoReparse $d
+        & icacls $d /remove:g "*$($lanesAcct.Me)" /L | Out-Null
         Test-Exit "icacls $d /remove"
-        & icacls $d /grant:r "*$($lanesAcct.Sid):(OI)(CI)M" | Out-Null
-        Test-Exit "icacls $d"
+        # v0.181.351 (review): a file the lanes account cannot remove keeps the folder from being
+        # empty (an empty folder it adds files to could be made a junction)
+        Set-KeepFile $d
+        # v0.181.351 (A-H2): the lanes account writes below these folders, never the folders
+        # themselves (no DELETE, no WRITE_DAC on them: it can neither replace one nor make it a
+        # junction); slot-checkout still makes and replaces the game copies in work, the lane
+        # store and the lanes' worktrees go in lanes, the marks in state
+        Grant-AccountFolder $d $lanesAcct.Sid
     }
-    # the slot key: the lanes account reads it (slot-secrets before each checkout)
-    if (Test-Path $keyFile) {
-        & icacls $keyFile /grant "*$($lanesAcct.Sid):(R)" | Out-Null
-        Test-Exit "icacls $keyFile"
-    }
+    # v0.181.351 (item 2): the lanes account no longer reads the slot key (it could speak for the
+    # slot: /ready, host keys, the enrolment); an earlier release's grant goes, and any other
+    # account's entry on it too. Its own pulls use the lanes key (step 8: lanes-key.txt)
+    # v0.181.351 (review): an earlier release (v0.181.347 to .350) let the lanes account read it:
+    # the key itself is not changed here, so the end of the run says to make a new code
+    $slotKeyReaders = @(Limit-FileAccess $keyFile @("S-1-5-32-544", "S-1-5-18", $lanesAcct.Me))
     if ($studio) {
         # v0.181.348 (D61): the Studio account (signed in to by the slot's owner, who may be
         # another user than the projects whose lanes run here) never reads the lane store, the
@@ -1136,9 +1832,7 @@ try {
     # v0.181.343 (Windows slot parity D49 W1): the project this slot serves, for the
     # coordinator's ssh commands (an ssh shell has no container environment: slots.py guard_sh
     # reads slot.env), and slot-proc (the busy check and stop by command line) in C:\Foundry\bin
-    if ($project -notmatch '^[A-Za-z0-9_.-]{1,64}$' -or $game -notmatch '^[A-Za-z0-9_.-]{1,64}$') {
-        Die "the router named an unexpected project or game ($project / $game)"
-    }
+    # (the project and the game were checked right after the enrolment: v0.181.351, A-L4)
     # v0.181.346 (D49 W3): the router and its pinned certificate too (neither is a secret), for
     # slot-secrets before each gate and after a reseed (foundry-slot reseed changes the project)
     # v0.181.347 (D60): the lanes account (foundry-slot's push-check runs only as it)
@@ -1162,25 +1856,36 @@ try {
                    "foundry-slot", "slot-secrets", "studio-reset.ps1") {
         Copy-Item -Force (Join-Path $app "contrib\studio-slot\windows\$w") (Join-Path $bin $w)
     }
+    # v0.181.351 (A-L8): account-check.ps1 (foundry-slot status prints its line for the lanes
+    # account; the coordinator gives the slot lane work only while it says "standard")
+    Copy-Item -Force (Join-Path $app "contrib\studio-slot\windows\account-check.ps1") (Join-Path $bin "account-check.ps1")
     # v0.181.349 (D49 W4): the scripts' release, one line (foundry-slot status prints it as
     # "scripts: v<release>"; Fleet shows it, and when it is older than the coordinator)
     [IO.File]::WriteAllText((Join-Path $bin ".release"), "$version`n", $Utf8)
-    Ok "slot.env ($project) and $bin\slot-proc, studio-mcp-official, robloxstudio-mcp, slot-checkout, studio-reopen, foundry-slot, slot-secrets, studio-reset.ps1 (release $version in .release)"
+    Ok "slot.env ($project) and $bin\slot-proc, studio-mcp-official, robloxstudio-mcp, slot-checkout, studio-reopen, foundry-slot, slot-secrets, studio-reset.ps1, account-check.ps1 (release $version in .release)"
 
     # ------------------------------------------------------------------------------ 6. secrets
     Say "6/8 secrets"
     $sec = Join-Path $Root "secrets"
     # v0.181.347 (D60): the lanes account's client and slot-secrets read and write them
+    # (v0.181.351: the lanes account's own pulls, with its lanes key)
     Lock-LanesFolder $sec $lanesAcct.Sid
+    # v0.181.351 (A-L10): this account's pulls (here and foundry-slot's, elevated, with the slot
+    # key) go to C:\Foundry\studio-slot\admin-secrets, which only administrators and SYSTEM may
+    # open: the elevated slot-secrets.py never reads, or removes names from, a manifest the
+    # lanes account may rewrite (C:\Foundry\secrets\.slot-secrets.json)
+    $adminSec = Join-Path $slotDir "admin-secrets"
+    Lock-AdminFolder $adminSec
     $env:FOUNDRY_URL = $Router; $env:FOUNDRY_PROJECT = $project; $env:FOUNDRY_SLOT = $slot
     $env:SLOT_PROJECT = $project            # v0.181.306: the project this slot serves
     $env:FOUNDRY_TLS_FINGERPRINT = $pinned
-    $env:FOUNDRY_SLOT_KEY_FILE = $keyFile; $env:FOUNDRY_SECRETS_DIR = $sec
-    $env:FOUNDRY_SECRETS_ALLOW_DISK = "1"     # no tmpfs on Windows: a folder only this user can read
+    $env:FOUNDRY_SLOT_KEY_FILE = $keyFile; $env:FOUNDRY_SECRETS_DIR = $adminSec
+    $env:FOUNDRY_SECRETS_ALLOW_DISK = "1"     # no tmpfs on Windows: a folder only administrators can read
     & $py (Join-Path $app "contrib\studio-slot\slot-secrets.py")
     Test-Exit "slot-secrets (Lanes: on for $slot on Access -> Machines?)" -Soft
+    Remove-Item Env:FOUNDRY_SLOT_KEY_FILE, Env:FOUNDRY_SECRETS_DIR -ErrorAction SilentlyContinue
     foreach ($f in @("foundry_key_kilo.txt", "foundry_key_opencode.txt")) {
-        if (-not (Test-Path (Join-Path $sec $f))) { Warn "no $f yet: press Lanes: on for $slot, then run this again" }
+        if (-not (Test-Path (Join-Path $adminSec $f))) { Warn "no $f yet: press Lanes: on for $slot, then run this again" }
     }
 
     # ------------------------------------------------------------------------------ 7. client
@@ -1198,7 +1903,7 @@ try {
         if (-not $vals[$pw]) { $vals[$pw] = New-Password }
     }
     foreach ($p in @(@("FOUNDRY_KEY_KILO", "foundry_key_kilo.txt"), @("FOUNDRY_KEY_OPENCODE", "foundry_key_opencode.txt"))) {
-        $f = Join-Path $sec $p[1]
+        $f = Join-Path $adminSec $p[1]      # v0.181.351: this account's own pull (step 6)
         if (Test-Path $f) { $vals[$p[0]] = (Get-Content -Raw -Encoding UTF8 $f).Trim() }
     }
     Write-Private $store_file (@{ "foundry-client" = $vals } | ConvertTo-Json) $lanesAcct.Sid "M"
@@ -1272,10 +1977,20 @@ try {
         $relayDir = Join-Path $slotDir "relay"
         New-Item -ItemType Directory -Force -Path $relayDir | Out-Null
         # v0.181.347 (D60): the lanes account reads the relay file (the gate's checkout and the
-        # lanes' Studio MCP run as it); administrators too (the upkeep's doctor)
-        & icacls $relayDir /inheritance:r /grant:r "*$($studio.Sid):(OI)(CI)M" "*$($lanesAcct.Sid):(OI)(CI)RX" `
-            "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" | Out-Null
+        # lanes' Studio MCP run as it); administrators too (the upkeep's doctor).
+        # v0.181.351 (A-H1): the link check right before (the Studio account could have emptied
+        # the folder and made it a junction to C:\Foundry\bin), /L on each icacls, and the Studio
+        # account gets on the folder itself only list, read, add a file and add a folder (no
+        # DELETE, no WRITE_DAC): Modify below it by inheritance only. What its client's relay
+        # needs stays: a private folder of its own in it, the file made there and moved over
+        # mcp-relay.json (that file carries its own permissions: the Studio account's full control)
+        Assert-NoReparse $relayDir "the Studio account"
+        & icacls $relayDir /inheritance:r /grant:r "*$($lanesAcct.Sid):(OI)(CI)RX" `
+            "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" /L | Out-Null
         Test-Exit "icacls $relayDir"
+        # v0.181.351 (review): never empty (a file the Studio account cannot remove)
+        Set-KeepFile $relayDir
+        Grant-AccountFolder $relayDir $studio.Sid "the Studio account"
         $place = Read-SlotPlace
         $sw = @{
             client = @{ backend_url = $Router; relay_enabled = $false; update_check = $false;
@@ -1355,8 +2070,13 @@ try {
 
     # v0.181.347 (D60): a lanes account named before and changed now keeps nothing given here
     if ($oldLanesSid) {
-        foreach ($x in $lanes, $workDir, $stateDir, $sec, $keyFile, (Join-Path $slotDir "relay")) {
-            if (Test-Path $x) { & icacls $x /remove:g "*$oldLanesSid" /T /L /C /Q | Out-Null; $global:LASTEXITCODE = 0 }
+        foreach ($x in $lanes, $workDir, $stateDir, $sec, $keyFile, $lanesKeyFile, (Join-Path $slotDir "relay")) {
+            if (-not (Test-Path -LiteralPath $x)) { continue }
+            # v0.181.351 (review): the recursive /remove:g walks folders other accounts write in:
+            # no link and no file with another name there (else the run stops, naming it)
+            if (Test-Path -LiteralPath $x -PathType Container) { Assert-NoReparse $x "another account" } else { Assert-OneName $x }
+            # best effort: an entry already gone is not an error
+            & icacls $x /remove:g "*$oldLanesSid" /T /L /C /Q | Out-Null; if ($LASTEXITCODE) { $global:LASTEXITCODE = 0 }
         }
     }
     if ($prevLanes) {
@@ -1375,7 +2095,35 @@ try {
     Invoke-Helper @("ready") | ForEach-Object { if ($_) { Write-Host $_ } }
     $rc = $LASTEXITCODE
     Remove-Item Env:KEYFILE, Env:STUDIO_GATE, Env:LANES_USER -ErrorAction SilentlyContinue
-    if ($rc -eq 0) { Ok "the router switched $slot on" } else { Warn "could not report ready (exit $rc)" }
+    # v0.181.351: 9 = the lanes account is locked on the router (its message above): stop; 10 =
+    # ready, but an admin switched the slot off and it stays off (the note above)
+    if ($rc -eq 9) { Die "the router keeps this slot's lanes account: change it on Access -> Machines (an admin) first, then run this again" }
+    if ($rc -eq 0) { Ok "the router switched $slot on" }
+    elseif ($rc -eq 10) { Warn "$slot is ready but stays switched off (an admin switched it off): an admin switches it on again on the router" }
+    else { Warn "could not report ready (exit $rc)" }
+    $readyOk = ($rc -eq 0 -or $rc -eq 10)
+    # v0.181.351 (item 2): the lanes account's own key. It pulls only (the router refuses it
+    # everywhere but the secrets bundle: never /ready, host keys, the enrolment or the keys), so
+    # the lanes account never holds anything that speaks for the slot. Asked for with the slot
+    # key, after /ready (the router mints one only for a Windows slot with a lanes account);
+    # each run mints a new one (the router revokes the one before). Written as the slot key is:
+    # owner administrators, nothing inherited, administrators and SYSTEM full, the lanes account
+    # read, never readable by Users
+    $tmpLanesKey = Join-Path $work "lanes-key.txt"
+    $rc = -1
+    if ($readyOk) {
+        $env:KEYFILE = $keyFile
+        Invoke-Helper @("lanes-key", $tmpLanesKey) | ForEach-Object { if ($_) { Write-Host $_ } }
+        $rc = $LASTEXITCODE
+        Remove-Item Env:KEYFILE -ErrorAction SilentlyContinue
+    }
+    if ($rc -eq 0 -and (Test-Path -LiteralPath $tmpLanesKey)) {
+        Write-Private $lanesKeyFile ([IO.File]::ReadAllText($tmpLanesKey).Trim()) $lanesAcct.Sid "R"
+        Ok "a new lanes key for $LanesUser in $lanesKeyFile (it only pulls the slot's secrets)"
+    } else {
+        Warn "no new lanes key ($(if ($readyOk) { "exit $rc" } else { 'the router did not take ready' })): $LanesUser's pulls of the slot's secrets fail until it has one; run this again once the router answers"
+    }
+    Remove-Item -LiteralPath $tmpLanesKey -Force -ErrorAction SilentlyContinue
     Push-Location $app
     & $py -m foundry_client doctor --platform
     Test-Exit "doctor --platform" -Soft
@@ -1398,3 +2146,13 @@ try {
     Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 }
 Write-Host "`nLeft for you: install Roblox Studio and sign in once (in the Studio account); install Rokit in the lanes account $LanesUser (signed in as it: the gate's checkout runs its rokit and wally); on Access -> Machines, Lanes: on for $slot (the router set os = windows and studio = native when the slot was added as Windows)." -ForegroundColor White
+# v0.181.351 (review): a slot upgraded from v0.181.347 to .350 kept a slot key the lanes account
+# could read (this run removed that grant, not the key): a new code gives a new key, and the
+# router revokes the old one
+if ($slotKeyReaders.Count -gt 0) {
+    $byLanes = ($slotKeyReaders -contains $lanesAcct.Sid) -or ($oldLanesSid -and ($slotKeyReaders -contains $oldLanesSid))
+    $by = if ($byLanes) { "the lanes account" } else {
+        "another account (" + (($slotKeyReaders | ForEach-Object { $r = [string]$_; try { (New-Object Security.Principal.SecurityIdentifier $r).Translate([Security.Principal.NTAccount]).Value } catch { $r } }) -join ", ") + ")"
+    }
+    Write-Host "`n!  make a new code on Access -> Machines and run this again: the old slot key was readable by $by" -ForegroundColor Yellow
+}

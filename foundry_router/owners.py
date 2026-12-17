@@ -272,6 +272,14 @@ def _set_owner(svc, kind: str, name: str, owner: str, actor: str = "") -> dict:
             raise OwnerError(f"the owners could not be noted for training exports ({e}): "
                              "nothing changed; try again", "unavailable", 503)
 
+        # v0.181.351: a slot key's lanes key (machines.py) follows it: the same owner, and an
+        # owner change revokes it (whoever held it does not keep it; the slot's installer,
+        # run again, asks for a new one)
+        lanes = ""
+        if sm and sm.get("kind") == "slot":
+            from .machines import is_lanes_key, lanes_key_name
+            lanes = lanes_key_name(name)
+
         def mutate(raw):
             for c in raw.get("clients") or []:
                 if c.get("name") == name:
@@ -281,6 +289,14 @@ def _set_owner(svc, kind: str, name: str, owner: str, actor: str = "") -> dict:
                         c.pop("owner", None)
                     if moved:
                         retire_key_value(c)
+                elif lanes and c.get("name") == lanes and is_lanes_key(c):
+                    if owner:
+                        c["owner"] = owner
+                    else:
+                        c.pop("owner", None)
+                    if old != owner:
+                        retire_key_value(c)
+                        c["enabled"] = False
         svc.config_store.save(mutate)
         if moved:
             from .ui.setup_routes import end_key_sessions

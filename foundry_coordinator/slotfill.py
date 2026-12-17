@@ -58,6 +58,7 @@ def free_slots(c, P) -> list:
     from . import slots as SL
     from .tracks.manager import LIVE_STATES
     from . import slot_pool as SP
+    SL.bind_store(c.store)          # v0.181.351: the lanes checks kept in the store
     configured = SL.configured(P.profile)
     bound = {str((r.get("data") or {}).get("slot") or "")
              for r in c.store.tracks(P.id) if r["state"] in LIVE_STATES}

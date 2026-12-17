@@ -874,6 +874,7 @@ def tick(c, P, start=None) -> list:
         if tm is not None and tm.is_track(P):
             return out
         _signins_from_settings(c, P)
+        SL.bind_store(c.store)          # v0.181.351: the lanes checks kept in the store
         pending = reseeds(c.store, P.id)
         if not pending:
             return out
@@ -895,8 +896,10 @@ def tick(c, P, start=None) -> list:
             if state == "manual":
                 # v0.181.347 (D60): a slot left manual for want of a lanes account is looked at
                 # again once its settings name one; any other manual slot stays manual
+                # v0.181.351: or for want of a standard check of that account
                 s0 = configured.get(sid)
-                if not (s0 and "-LanesUser" in str(st.get("detail") or "")
+                why0 = str(st.get("detail") or "")
+                if not (s0 and ("-LanesUser" in why0 or ": its lanes account " in why0)
                         and (not SL.lanes_refusal({**s0, "id": sid})
                              or s0.get("studio_gate") is True)):
                     continue
@@ -941,7 +944,11 @@ def tick(c, P, start=None) -> list:
             if lanes_why and slot.get("studio_gate") is True:
                 # v0.181.347 (D60): waiting (not ready, tried again each tick) until the slot's
                 # installer reports its lanes account; then it is reseeded as usual
-                detail = lanes_why + ": waiting for its lanes account to reseed it"
+                # v0.181.351: or until the upkeep reads a standard account (slotkeep reads a
+                # waiting slot's status for it)
+                detail = lanes_why + (": the reseed waits for a standard lanes account"
+                                      if SL.lanes_host(slot) else
+                                      ": waiting for its lanes account to reseed it")
                 if state != "waiting" or st.get("detail") != detail:
                     set_reseed(c.store, P.id, sid, state="waiting", detail=detail)
                 continue

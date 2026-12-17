@@ -1,10 +1,10 @@
-# Windows slot runbook: from a bare PC to a pilot gate (v0.181.349)
+# Windows slot runbook: from a bare PC to a pilot gate (v0.181.351)
 
-> **Do not enrol a Windows slot yet (v0.181.350).** An audit found that the lanes account can read
+> **Do not enrol a Windows slot yet (v0.181.351).** An audit found that the lanes account could read
 > the slot key and so report another administrator as the lanes account: lane work would then run
-> elevated. Wait for the release that fixes it (the router and coordinator check the lanes account
-> themselves, and the lanes account no longer reads anything that speaks for the slot). A Linux
-> slot is not affected.
+> elevated. v0.181.351 carries the fixes (the coordinator checks the lanes account itself, and the
+> lanes account no longer reads anything that speaks for the slot). Wait until that release has
+> been reviewed and this note is lifted. A Linux slot is not affected.
 
 This is the owner's list, in order, for turning a Windows PC into a Studio slot. The reasons and
 the details are in [INSTALL_SLOTS.md](INSTALL_SLOTS.md#a-windows-slot-draft). `install\slot.ps1`
@@ -29,7 +29,12 @@ The slot needs three local accounts. Make them as an administrator, for example
 `net user <name> * /add` (it asks for the password).
 
 1. **The admin account.** An administrator. You run the installer as it, and the coordinator
-   logs in to it over ssh for upkeep only. It is the **ssh user** on Access -> Machines.
+   logs in to it over ssh for upkeep only. It is the **ssh user** on Access -> Machines. The
+   installer stops before it touches sshd when it runs as another account, naming both: sshd lets
+   only the account running the installer (and the lanes account) log in, so the coordinator
+   would be locked out. Run it as the ssh user, or have an admin change the slot's ssh user on
+   Access -> Machines. A router older than v0.181.351 does not name the ssh user, and the
+   installer stops too.
 2. **The Studio account.** A standard account (not an administrator). It runs Studio and holds
    the owner's Roblox sign-in. The installer takes it as `-StudioUser`.
 3. **The lanes account.** A standard account, not the Studio account. It runs the lanes, Rojo
@@ -37,6 +42,30 @@ The slot needs three local accounts. Make them as an administrator, for example
 
 Sign in to each account once, so Windows makes its profile. The installer refuses an account
 that has never signed in.
+
+The Studio and lanes accounts must be **standard** accounts. The installer checks each with
+`account-check.ps1`: an account in Administrators, Power Users, Backup Operators, Hyper-V
+Administrators, Storage Replica Administrators (or another privileged group) is refused, and so
+is a disabled one. So is an account that holds a right as strong as an administrator's (for
+example SeImpersonate, SeBackup, SeRestore, SeDebug or SeTakeOwnership), itself or through a
+group it is in: take that right away in Local Security Policy (User Rights Assignment). A
+privileged group that holds another group (for example Domain Admins on a PC joined to a domain,
+or Everyone) also stops it, naming the group: membership through it cannot be ruled out.
+
+**Use a local PC.** On a PC joined to Microsoft Entra ID or to a domain, Administrators holds
+groups (Entra roles, Domain Admins). A deleted account can also leave its SID in Administrators
+(an orphaned SID, shown as `S-1-5-21-...`). Each of these reads as `unknown`. The installer then
+refuses the account, and later the coordinator gives the slot no lane work. Use a PC that is not
+joined to Entra ID or a domain, and remove orphaned SIDs from Administrators.
+
+**ssh after the install.** Only the admin account and the lanes account log in over ssh, and only
+with Foundry's keys: there is no password ssh at all, for any account. The Studio account can no
+longer ssh. The installer writes this at the top of `C:\ProgramData\ssh\sshd_config`
+(`AllowUsers`, `PasswordAuthentication no`, `ChallengeResponseAuthentication no`). If you keep an
+`AllowUsers` line of your own there, remove it first: the installer stops when sshd would allow
+another account. On every run it asks sshd what it will use for the admin and the lanes account
+(`sshd -T -C user=<account>,...`). A `Match` block of your own that turns password or
+keyboard-interactive login back on for either stops the run, and so does `sshd -T` failing.
 
 ## 3. The Studio account
 
@@ -46,6 +75,8 @@ that has never signed in.
   desktop.
 - Never forward port 3389 beyond the LAN (no port forward on the internet router). From outside
   the LAN, use a VPN into it.
+- The Studio account never logs in over ssh (the installer allows only the admin and the lanes
+  account). Remote Desktop is its only way in.
 - Put the Studio account in Remote Desktop Users:
   `net localgroup "Remote Desktop Users" <studio account> /add`.
   The owner signs in to it by Remote Desktop.
@@ -69,7 +100,15 @@ Use it only on a PC in a room you control.
 
 - Signed in as it: install [Rokit](https://github.com/rojo-rbx/rokit). The gate's first
   checkout runs `rokit install` and `wally install` as this account.
-- Give it nothing else. It needs no administrator rights and no Remote Desktop.
+- Give it nothing else. It needs no administrator rights and no Remote Desktop. It must not be
+  in any privileged group (Administrators, Power Users, Backup Operators): the installer refuses
+  it, and the coordinator gives the slot no lane work while the slot reports it as one.
+- It gets its own key, which only pulls the slot's secrets (`C:\Foundry\studio-slot\lanes-key.txt`).
+  It cannot read the slot key.
+- `C:\Foundry\lanes`, `studio-slot\work`, `studio-slot\state` and `studio-slot\relay` each hold a
+  file `.foundry-keep`. Leave it there: it keeps the folder from ever being empty, so the account
+  cannot turn the folder into a junction. Neither the lanes account nor the Studio account can
+  remove it.
 
 ## 5. The PC's settings
 
@@ -102,6 +141,9 @@ Use it only on a PC in a room you control.
    `cd $env:TEMP` first: the admin account's own temp folder, where no other account writes.
    This is `install\slot.ps1` from the router's release. An https router also needs
    `-Fingerprint <SHA-256>`. Give the code when it asks.
+   On an http router (allowed, D63) a peer on your LAN can fake the answer of the slot's key
+   task and get admin ssh on the slot, and the slot key travels unencrypted. An https router
+   with a pinned fingerprint closes both.
 3. If the spec check stops it, read its LOW lines. Fix the PC, or, to go on all the same, run it
    again with the same options plus `-Repair -InstallAnyway` (give `-StudioUser` again: the
    installer does not keep it). The same holds when it says the spec check did not run. The
@@ -120,14 +162,34 @@ Use it only on a PC in a room you control.
    **Studio gates run here** is on.
 8. If the installer says writing an account's client settings did not run, give that account
    "Log on as a batch job" (Local Security Policy) and run it again.
+9. To change the lanes account later: an admin changes it on Access -> Machines first (the
+   slot's Settings), then run the installer with `-LanesUser <new account>`. The router refuses
+   a different lanes account from the installer alone. The installer reads the router's lanes
+   account right after the enrolment and stops there, before ssh or any folder changes.
+10. A slot an admin switched off stays off when the installer runs again: the installer says so,
+    and an admin switches it on again on the router.
+11. **A slot upgraded from v0.181.347 to .350.** Those releases let the lanes account read the
+    slot key. The installer removes that grant and, at its end, says: "make a new code on Access
+    -> Machines and run this again: the old slot key was readable by the lanes account". Do that:
+    a new code gives the slot a new key, and the router revokes the old one.
+12. The installer stops when a folder another account writes in holds a file with more than one
+    name (a hard link), naming it. Its permissions are never changed: they would change the file
+    behind its other names too. Remove that name, then run the installer again.
+13. After Windows is reinstalled on the PC, its ssh host keys are new and wait for an admin. On
+    the slot, run `ssh-keygen -lf C:\ProgramData\ssh\ssh_host_ed25519_key.pub` (and the same for
+    the other `ssh_host_*_key.pub` files). Compare the fingerprints with the pending ones on Access
+    -> Machines -> the slot's Settings, then accept them there. Until then the coordinator keeps
+    using the old keys, so it cannot reach the slot.
 
 ## 7. Smoke checklist
 
 Run `foundry-slot` as the admin account: in Git Bash run as administrator on the slot, as
 `C:/Foundry/bin/foundry-slot <verb>`. Tick each line before the pilot gate counts.
 
-1. **status**: `foundry-slot status` names the project, `studio: running since ..., version
-   ...` and `scripts: v<release>`. Access -> Fleet shows the same Studio version and scripts.
+1. **status**: `foundry-slot status` names the project, `lanes-account: <lanes account>
+   standard`, `studio: running since ..., version ...` and `scripts: v<release>`. Access -> Fleet
+   shows the same Studio version and scripts. A lanes account that is not `standard` gets no
+   lane work.
 2. **doctor**: `foundry-slot doctor --project <id> --place-id <n>` prints only ok lines. The
    relay line comes first; a FAIL there is a slot problem, not a sign-in.
 3. **spec-check**: `foundry-slot spec-check` prints no LOW line and writes
@@ -147,9 +209,22 @@ Run `foundry-slot` as the admin account: in Git Bash run as administrator on the
    test it by signing Studio in to another Roblox account: the check may then reset the Studio
    account's password (D61).
 
-Also check by hand once: `ssh <lanes account>@<slot>` with Foundry's key logs in as the lanes
-account, and the lanes account cannot make a hard link in `C:\Foundry\secrets` to a file it
-cannot write.
+Also check by hand once:
+
+- `ssh <lanes account>@<slot>` with Foundry's key logs in as the lanes account.
+- `ssh <studio account>@<slot>` is refused, even with a key in that account's own `~\.ssh`.
+- `ssh -o PubkeyAuthentication=no <admin account>@<slot>` is refused (no password ssh).
+- The inbox OpenSSH's version: in PowerShell run as administrator,
+  `& "$env:SystemRoot\System32\OpenSSH\sshd.exe" -V` (an older build prints it in its usage
+  text). Note it in the pilot report. The installer writes `ChallengeResponseAuthentication no`,
+  which every release reads (`KbdInteractiveAuthentication` is unknown before OpenSSH 8.7).
+- Signed in as the lanes account: it cannot read `C:\Foundry\studio-slot\slot-key.txt`, cannot
+  rename or remove `C:\Foundry\lanes`, `studio-slot\work` or `studio-slot\state` nor the
+  `.foundry-keep` file in each, and cannot make a hard link in `C:\Foundry\secrets` to a file it
+  cannot write. It can still make, change and remove its own files and folders below them (a
+  game copy in `work`, a lane in `lanes`, a mark in `state`).
+- Signed in as the Studio account: it cannot rename or remove `C:\Foundry\studio-slot\relay` nor
+  its `.foundry-keep`.
 
 When every line passes, the pilot gate is done. Lifting the installer's DRAFT note is an owner
 step after the pilot.

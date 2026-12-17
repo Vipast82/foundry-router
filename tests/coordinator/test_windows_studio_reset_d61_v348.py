@@ -20,6 +20,14 @@ from foundry_coordinator import slotkeep as SK
 from tests.coordinator.test_windows_reseed_w3a_v346 import WIN, _c, _slot
 
 
+@pytest.fixture(autouse=True)
+def _lanes_checked(monkeypatch):
+    """v0.181.351: the upkeep checked the slot's lanes account just now and read a standard
+    account (tests/coordinator/test_windows_hardening_v351.py tests the check itself)."""
+    from tests.coordinator.test_windows_hardening_v351 import standard_checks
+    standard_checks(monkeypatch)
+
+
 class Router:
     """The router client: records each call (the test reads the password from it)."""
 

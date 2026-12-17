@@ -21,6 +21,14 @@ WIN = {"os": "windows", "studio": "native", "host": "slotadmin@10.0.0.7", "studi
        "place_id": 333, "lanes_user": "slotlanes"}     # v0.181.347: its lanes account (D60)
 
 
+@pytest.fixture(autouse=True)
+def _lanes_checked(monkeypatch):
+    """v0.181.351: the upkeep checked the slot's lanes account just now and read a standard
+    account (tests/coordinator/test_windows_hardening_v351.py tests the check itself)."""
+    from tests.coordinator.test_windows_hardening_v351 import standard_checks
+    standard_checks(monkeypatch)
+
+
 class Store:
     def __init__(self):
         self._meta, self.events = {}, []

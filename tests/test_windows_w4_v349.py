@@ -189,7 +189,7 @@ def test_the_installer_checks_the_specs_after_its_tools_and_before_the_accounts(
     # after C:\Foundry's own lock (review: moved before it), before step 5 locks it again with
     # the lanes and Studio grants, and before the lanes account's keys
     assert ps.index("& icacls $Root /setowner") < at < ps.rindex("& icacls $Root /setowner")
-    assert at < ps.index("& icacls $lanesAk") and at < ps.index('/grant:r "*$($lanesAcct.Sid)')
+    assert at < ps.index("& icacls $lanesAk") and at < ps.index("Grant-AccountFolder $d $lanesAcct.Sid")
     block = ps[tools:ssh]
     assert "$InstallAnyway" in block and re.search(r"-eq\s+4\b", block)
     # red without the switch stops, naming the LOW lines and the switch
@@ -252,7 +252,7 @@ def test_the_installer_locks_c_foundry_before_it_writes_or_runs_anything_there()
         assert early < body.index(later), later
     assert body.index('Say "4/8 Foundry') < step5
     # the lanes and Studio grants stay in step 5, after it locks the root again
-    assert step5 < body.index('& icacls $d /grant:r "*$($lanesAcct.Sid):(OI)(CI)M"')
+    assert step5 < body.index("Grant-AccountFolder $d $lanesAcct.Sid")     # v0.181.351
     assert step5 < body.index('/deny "*$($studio.Sid):(OI)(CI)RX"')
     # an entry another account set on the root itself goes too (/grant:r keeps others')
     blk = body[early:body.index("2. enroll", early)]

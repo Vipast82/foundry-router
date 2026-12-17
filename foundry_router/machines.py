@@ -194,7 +194,19 @@ class Machines:
                     # coordinator confirmed (signed out, then the doctor saw the account)
                     "roblox_owner TEXT NOT NULL DEFAULT ''",
                     "signin_id TEXT NOT NULL DEFAULT ''",
-                    "signin_ok TEXT NOT NULL DEFAULT ''"):
+                    "signin_ok TEXT NOT NULL DEFAULT ''",
+                    # v0.181.351 (C-2): a Windows slot's ssh host keys that differ from the
+                    # accepted ones, kept until an admin accepts or discards them (never used)
+                    "host_keys_pending TEXT NOT NULL DEFAULT '[]'",
+                    "host_keys_pending_ts REAL NOT NULL DEFAULT 0",
+                    # v0.181.351 (C-3): who switched the slot off ('' = nobody but Foundry or
+                    # the slot itself), set by every deployed settings revision that turns
+                    # slots.<slot>.enabled off (note_slot_switches) and cleared when someone
+                    # switches it on again or Add re-adds it; a Windows slot's /ready keeps the
+                    # slot off while it is set
+                    "switched_off_by TEXT NOT NULL DEFAULT ''",
+                    "switched_off_ts REAL NOT NULL DEFAULT 0",
+                    "switched_off_rev INTEGER NOT NULL DEFAULT 0"):
             try:
                 db.execute("ALTER TABLE machines ADD COLUMN " + col)
             except Exception:                                    # noqa: BLE001 (already there)
@@ -319,6 +331,40 @@ class Machines:
             return False
         self.db.execute("UPDATE machines SET host_keys=? WHERE name=?", (json.dumps(keys), name))
         return True
+
+    def pending_host_keys(self, name: str) -> list:
+        """v0.181.351 (C-2): a Windows slot's reported host keys that wait for an admin."""
+        try:
+            v = json.loads((self.get(name) or {}).get("host_keys_pending") or "[]")
+        except ValueError:
+            v = []
+        return sorted(k for k in v if isinstance(k, str)) if isinstance(v, list) else []
+
+    def set_pending_host_keys(self, name: str, keys: list) -> bool:
+        """Keep `keys` as the slot's pending host keys ([] clears them); True when they
+        changed."""
+        keys = sorted(set(keys))
+        if keys == self.pending_host_keys(name):
+            return False
+        self.db.execute("UPDATE machines SET host_keys_pending=?, host_keys_pending_ts=? WHERE "
+                        "name=?", (json.dumps(keys), self.clock() if keys else 0, name))
+        return True
+
+    def switched_off(self, name: str) -> Optional[dict]:
+        """v0.181.351 (C-3): {actor, ts, rev} when someone but Foundry or the slot itself
+        switched the slot off (note_slot_switches), else None. Raises when it cannot be read
+        (a Windows slot's /ready then keeps the slot off)."""
+        r = self.db.query_one("SELECT switched_off_by, switched_off_ts, switched_off_rev FROM "
+                              "machines WHERE name=?", (name,))
+        if r is None or not str(r.get("switched_off_by") or ""):
+            return None
+        return {"actor": str(r["switched_off_by"])[:80],
+                "ts": float(r.get("switched_off_ts") or 0),
+                "rev": int(r.get("switched_off_rev") or 0) or None}
+
+    def clear_switched_off(self, name: str) -> None:
+        self.db.execute("UPDATE machines SET switched_off_by='', switched_off_ts=0, "
+                        "switched_off_rev=0 WHERE name=?", (name,))
 
     def host_info(self, name: str) -> dict:
         try:
@@ -450,6 +496,88 @@ def _addr() -> str:
 
 def _client(cfg, name: str):
     return next((c for c in cfg.clients if c.name == name), None)
+
+
+# v0.181.351 (D49 hardening, item 2): a Windows slot's LANES KEY. The lanes account (game
+# tools, hooks and AI agents run as it) never reads the slot key: the installer, as the admin
+# and with the slot key, asks POST /v1/foundry/secrets/lanes-key for a key of its own. It has
+# the secrets scope and the slot key's projects, slots and owner, and it only pulls: every
+# route but GET /v1/foundry/secrets/bundle refuses it (client_auth, centrally). It follows the
+# slot key: the slot key's projects and slots are its own at every pull, and it is revoked with
+# the slot key (Revoke, Delete, a new code, an owner change, a changed lanes account).
+LANES_KEY_SUFFIX = "-lanes"
+LANES_KEY_NOTE = "Windows slot lanes key"
+LANES_KEY_ONLY = "a lanes key only pulls"
+
+
+def lanes_key_name(machine: str) -> str:
+    return str(machine) + LANES_KEY_SUFFIX
+
+
+def is_lanes_key(c) -> bool:
+    """A client entry (config object or raw dict) marked as a lanes key."""
+    note = c.get("note") if isinstance(c, dict) else getattr(c, "note", "")
+    return LANES_KEY_NOTE in str(note or "")
+
+
+_BOUND_RE = re.compile(r"bound to slot key ([0-9a-f]{12})")
+
+
+def slot_key_tag(sk) -> str:
+    """12 hex characters naming the slot key's CURRENT value (from its stored hash, never the
+    key): a lanes key is bound to it, so a rotated slot key revokes the lanes key."""
+    h = getattr(sk, "key_hash", None) or (client_keys.hash_key(str(sk.key))
+                                          if getattr(sk, "key", None) else "")
+    return hashlib.sha256(str(h).encode()).hexdigest()[:12] if h else ""
+
+
+def lanes_key_bound(c, sk) -> bool:
+    """The lanes key was made for the slot key's current value (it was not rotated since)."""
+    note = c.get("note") if isinstance(c, dict) else getattr(c, "note", "")
+    found = _BOUND_RE.search(str(note or ""))
+    tag = slot_key_tag(sk) if sk is not None else ""
+    return bool(found and tag) and found.group(1) == tag
+
+
+def lanes_key_slot_key(svc, client_id: str):
+    """For a client that may be a lanes key: (is it one, the slot machine's name, the slot
+    key's config entry or None). A lanes key is recognised by its mark only (the note the
+    router writes when it makes one), never by its name alone: an ordinary key named
+    `<machine>-lanes` is an ordinary key. A marked key whose name names no enrolled slot gets
+    no slot key (the caller refuses it). Raises when the machines cannot be read (the caller
+    refuses)."""
+    cfg = svc.config_store.config
+    c = _client(cfg, client_id)
+    if c is None or not is_lanes_key(c):
+        return False, "", None
+    base = client_id[:-len(LANES_KEY_SUFFIX)] if client_id.endswith(LANES_KEY_SUFFIX) else ""
+    m = svc.machines.get(base) if base else None
+    if not (m and m.get("kind") == "slot"):
+        return True, base, None                   # marked, but its slot is gone
+    return True, m["name"], _client(cfg, m["name"])
+
+
+def _drop_lanes_key(raw: dict, machine: str) -> None:
+    """In a config mutate: remove the machine's lanes key (a key of that name not marked as a
+    lanes key is left alone)."""
+    n = lanes_key_name(machine)
+    raw["clients"] = [c for c in raw.get("clients") or []
+                      if not (c.get("name") == n and is_lanes_key(c))]
+
+
+def _disable_lanes_key(raw: dict, machine: str) -> None:
+    n = lanes_key_name(machine)
+    for c in raw.get("clients") or []:
+        if c.get("name") == n and is_lanes_key(c):
+            c["enabled"] = False
+
+
+def _lanes_key_state(cfg, machine: str) -> str:
+    c = _client(cfg, lanes_key_name(machine))
+    if c is None or not is_lanes_key(c):
+        return "none"
+    # a slot key rotated since it was made: revoked (disabled at its next use)
+    return "enabled" if c.enabled and lanes_key_bound(c, _client(cfg, machine)) else "disabled"
 
 
 def _tls(request: Request) -> dict:
@@ -608,6 +736,13 @@ def _view(svc, m: dict, act_seen: dict) -> dict:
             if m["kind"] == "slot" else None,
             "host_keys": [{"type": k.split()[0], "fingerprint": fingerprint(k)}
                           for k in svc.machines.host_keys(m["name"])],
+            # v0.181.351 (C-2): a Windows slot's changed host keys, waiting for an admin
+            # (fingerprints only); the coordinator keeps the accepted ones above
+            "host_keys_pending": [{"type": k.split()[0], "fingerprint": fingerprint(k)}
+                                  for k in svc.machines.pending_host_keys(m["name"])],
+            "host_keys_pending_ts": float(m.get("host_keys_pending_ts") or 0) or None,
+            # v0.181.351: a Windows slot's lanes key (none | enabled | disabled)
+            "lanes_key": _lanes_key_state(cfg, m["name"]) if m["kind"] == "slot" else None,
             "lanes": _lanes_view(svc, m) if m["kind"] == "slot" else None}
 
 
@@ -851,9 +986,22 @@ async def add_machine(request: Request):
     name = slot
     other = _client(cfg, name)
     known = svc.machines.get(name)
+    base = name[:-len(LANES_KEY_SUFFIX)] if name.endswith(LANES_KEY_SUFFIX) else ""
+    bm = svc.machines.get(base) if base and known is None else None
+    if bm is not None and bm.get("kind") == "slot":
+        # v0.181.351: a slot's key named <slot>-lanes would take that slot's lanes key name
+        raise MachineError(f"{name!r} is the name of slot {base}'s lanes key: give this slot "
+                           "another name", "name_taken", 409)
     if other is not None and known is None:
         raise MachineError(f"a client key named {name!r} already exists (not a machine): "
                            "rename or delete it on Clients & Keys first", "name_taken", 409)
+    lk = _client(cfg, lanes_key_name(name))
+    if lk is not None and (known is None or not is_lanes_key(lk)):
+        # v0.181.351: <slot>-lanes is the name of a slot's lanes key, which only pulls (a new
+        # slot has none yet: any key of that name is not its lanes key)
+        raise MachineError(f"a client key named {lanes_key_name(name)!r} already exists: a "
+                           "slot's lanes key takes that name; rename or delete it on Clients & "
+                           "Keys first", "name_taken", 409)
     # v0.181.343 (D49 W1): a Windows machine holds one slot (Studio runs natively, one desktop):
     # no second slot on its address, and no Windows slot on an address that holds slots. Nothing
     # awaits between this check and the add below, so two adds cannot both pass it.
@@ -887,6 +1035,9 @@ async def add_machine(request: Request):
     svc.machines.add(name, kind, project, slot, f"{user}@{ip}", str(b.get("note") or ""),
                      _actor())
     svc.machines.set_meta(name, os_name=os_name, ssh_user=ssh_user, projects=[project])
+    # v0.181.351 (C-3): switched off above until its installer reports ready, so not an
+    # admin's switch-off that /ready keeps (an earlier one is cleared: Add re-adds the slot)
+    svc.machines.clear_switched_off(name)
     code, exp = svc.machines.mint(name, cfg.machines.code_minutes)
     svc.machines.event(name, "added", _addr(), f"{project}/{slot} on {ip}, settings rev "
                                                f"{rev.get('rev')}")
@@ -1266,11 +1417,17 @@ LANES_USER_SINCE = (0, 181, 347)
 LANES_USER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,19}$")
 
 
+def _ssh_user(m: dict) -> str:
+    """The account the coordinator logs in to the machine as (for a Windows slot: its upkeep
+    admin, the account install/slot.ps1 must run as), "" when none is known."""
+    return str(m.get("ssh_user") or "").strip() or (
+        str(m.get("host") or "").split("@")[0] if "@" in str(m.get("host") or "") else "")
+
+
 def _is_admin_account(m: dict, lu: str) -> bool:
     """v0.181.347 (D60): `lu` names the account the coordinator logs in to the slot as (its
     upkeep admin), which is never its lanes account."""
-    admin = str(m.get("ssh_user") or "").strip() or (
-        str(m.get("host") or "").split("@")[0] if "@" in str(m.get("host") or "") else "")
+    admin = _ssh_user(m)
     return bool(lu) and bool(admin) and admin.lower() == lu.lower()
 
 
@@ -1340,14 +1497,23 @@ async def machine_host_settings(request: Request, name: str):
             drop = drop + ("vnc_password",)
     if not s and not drop:
         raise MachineError("one of " + ", ".join(HOST_KEYS))
+    from .secrets_api import slot_settings
+    was_lu = str(slot_settings(svc, m["project"], m["slot"]).get("lanes_user") or "")
     rev = svc.automation.put_slot(m["project"], m["slot"], s, _actor(),
                                   note=f"Access → Machines: {name} host settings", remove=drop)
     svc.machines.event(name, "vnc_changed" if set(s) <= {"vnc_lan", "vnc_port", "vnc_password"}
                        else "place_changed" if set(s) <= {"place_id", "universe_id"}
                        else "host_settings", _addr(),
                        ", ".join(f"{k}={v}" for k, v in s.items()))
-    from .secrets_api import slot_settings
     cur = slot_settings(svc, m["project"], m["slot"])
+    now_lu = str(cur.get("lanes_user") or "")
+    if was_lu.lower() != now_lu.lower() and _lanes_key_state(svc.config_store.config,
+                                                             name) != "none":
+        # v0.181.351: the old lanes account may hold the lanes key: it goes (the installer, run
+        # again with the new account, asks for a new one)
+        svc.config_store.save(lambda raw: _drop_lanes_key(raw, name))
+        svc.machines.event(name, "lanes_key_revoked", _addr(),
+                           f"the lanes account changed ({was_lu or '-'} -> {now_lu or '-'})")
     return {"ok": True, "settings_rev": rev.get("rev"), "vnc": _vnc_view(svc, m, cur),
             "host": _host_view(cur, svc.machines.host_info(name))}
 
@@ -1396,6 +1562,7 @@ async def revoke_machine(request: Request, name: str):
         if m["kind"] == "slot":                  # Distributed Foundry: its lane keys too
             from . import lane_keys
             lane_keys.disable(raw, m["slot"] or name)
+            _disable_lanes_key(raw, name)        # v0.181.351: and its lanes key
     svc.config_store.save(mutate)
     svc.machines.event(name, "revoked", _addr())
     return {"ok": True}
@@ -1441,6 +1608,8 @@ async def delete_machine(request: Request, name: str, remove_slot: bool = True):
 
     def mutate(raw):
         raw["clients"] = [c for c in raw.get("clients") or [] if c.get("name") not in names]
+        if m["kind"] == "slot":                  # v0.181.351: its lanes key goes with it
+            _drop_lanes_key(raw, name)
     svc.config_store.save(mutate)
     svc.machines.remove(name)
     try:                                         # v0.181.348 (D61): its Studio password goes
@@ -1535,6 +1704,9 @@ async def enroll(request: Request):
         if raw["clients"] is None:
             raw["clients"] = []
         raw["clients"] = [c for c in raw["clients"] if c.get("name") != name] + [entry]
+        # v0.181.351: a new slot key revokes the old lanes key (the installer asks for a new
+        # one after its ready)
+        _drop_lanes_key(raw, name)
     svc.config_store.save(mutate)
     svc.machines.enrolled(name, addr, hostname)
     svc.machines.event(name, "enrolled", addr, hostname)
@@ -1550,6 +1722,9 @@ async def enroll(request: Request):
     from .secrets_api import slot_settings
     body = {"machine": name, "kind": m["kind"], "project": m["project"], "slot": m["slot"],
             "key": key, "router_version": __version__, "os": m.get("os") or "linux",
+            # v0.181.351: the account the coordinator logs in as (a Windows slot's installer
+            # stops when it runs as another: its sshd AllowUsers would lock the coordinator out)
+            "ssh_user": _ssh_user(m),
             "settings": slot_settings(svc, m["project"], m["slot"]),
             "vnc": _vnc_view(svc, m, slot_settings(svc, m["project"], m["slot"])),
             "ssh_authorized_keys": authorized_keys(svc),
@@ -1564,7 +1739,12 @@ async def machine_ready(request: Request):
     installer also sends {"studio_gate": true|false} (it ran with -StudioUser or not); stored
     only while true, and only for coordinators that know it (else left off, said in "note").
     v0.181.347 (D60): and {"lanes_user": "<account>" | ""} (-LanesUser): stored while set, for
-    coordinators of this release or newer (else removed, said in "note"); absent = unchanged."""
+    coordinators of this release or newer (else removed, said in "note"); absent = unchanged.
+    v0.181.351 (C-1, C-3): a Windows slot's lanes account is stored only while none is: another
+    one (or "") is refused (409; an admin changes it on Access -> Machines), and the slot is
+    switched on unless someone but Foundry or the slot switched it off (the machine's marker,
+    note_slot_switches; kept, named in "note"). A Windows ready that changes nothing writes
+    no settings revision ("unchanged"). A Linux slot's ready is unchanged."""
     svc = _svc(request)
     try:
         b = await request.json()
@@ -1576,8 +1756,23 @@ async def machine_ready(request: Request):
     m = svc.machines.get(name)
     if not m or m["kind"] != "slot" or m["slot"] not in (c.get("slots") or []):
         return _err(MachineError("this key is not an enrolled slot", "forbidden", 403))
-    put, drop, note = {"enabled": True}, (), ""
-    if (m.get("os") or "linux") == "windows" and "studio_gate" in b:
+    win = (m.get("os") or "linux") == "windows"
+    from .secrets_api import slot_settings
+    cur: dict = {}
+    if win:
+        # v0.181.351 (code review): the lanes account's lock needs the stored settings; when
+        # they cannot be read, nothing is stored (never read as "no lanes account yet"). One
+        # read: slot_settings() would answer {} for a second read that fails
+        try:
+            dep = svc.automation.deployed(m["project"])
+        except Exception:                                        # noqa: BLE001
+            return _err(MachineError(f"{m['project']}'s settings cannot be read now: run the "
+                                     "installer again in a minute", "unavailable", 503))
+        slots = (((dep or {}).get("doc") or {}).get("settings") or {}).get("slots") or {}
+        got = slots.get(m["slot"]) if isinstance(slots, dict) else None
+        cur = dict(got) if isinstance(got, dict) else {}
+    put, drop, note = ({} if win else {"enabled": True}), (), ""
+    if win and "studio_gate" in b:
         if b.get("studio_gate") is True:
             old = _old_for_vnc(svc, m["project"], STUDIO_GATE_SINCE)
             if old:
@@ -1587,14 +1782,26 @@ async def machine_ready(request: Request):
                 put["studio_gate"] = True
         if "studio_gate" not in put:
             drop = ("studio_gate",)
-    if (m.get("os") or "linux") == "windows" and "lanes_user" in b:
+    stored_lu = str(cur.get("lanes_user") or "").strip()
+    if win and "lanes_user" in b:
         lu = str(b.get("lanes_user") or "").strip()
         if lu and not LANES_USER_RE.fullmatch(lu):
             return _err(MachineError("lanes_user: a local Windows account name"))
         if _is_admin_account(m, lu):
             return _err(MachineError("lanes_user: the lanes account must not be the "
                                      "administrator account the coordinator logs in as (D60)"))
-        if lu:
+        if stored_lu:
+            # v0.181.351 (C-1, C-3): the slot key (which code on the slot may hold) never
+            # changes or removes the lanes account once one is stored: an admin does, on
+            # Access -> Machines (POST /host)
+            if lu.lower() != stored_lu.lower():
+                svc.machines.event(name, "ready_refused", _addr(),
+                                   f"lanes account {lu or '(none)'} sent, {stored_lu} stored")
+                return _err(MachineError(
+                    "the lanes account is changed on Access → Machines by an admin (this "
+                    f"slot's is {stored_lu}; run the installer with -LanesUser {stored_lu}, or "
+                    "ask an admin to change it there first)", "lanes_user_locked", 409))
+        elif lu:
             old = _old_for_vnc(svc, m["project"], LANES_USER_SINCE)
             if old:
                 note = ((note + "; ") if note else "") + (
@@ -1603,21 +1810,96 @@ async def machine_ready(request: Request):
                     "installer again")
             else:
                 put["lanes_user"] = lu
-        if "lanes_user" not in put:
-            drop = drop + ("lanes_user",)
-    try:
-        rev = svc.automation.put_slot(m["project"], m["slot"], put, name,
-                                      note=f"slot {m['slot']} ready", remove=drop)
-    except Exception as e:                                       # noqa: BLE001
-        return _err(e)
+    kept_off = None
+    if win:
+        # v0.181.351 (C-3): a Windows slot is switched on unless someone but Foundry or the
+        # slot itself switched it off (the marker note_slot_switches keeps); a read of the
+        # marker that fails keeps it off too; either is named in the note
+        kept_off = _switched_off_by(svc, m, cur)
+        if kept_off is None:
+            put["enabled"] = True
+        else:
+            note = ((note + "; ") if note else "") + (
+                ("the slot stays switched off: who switched it off could not be read; run "
+                 "the installer again in a moment" if kept_off.get("unread") else
+                 f"the slot stays switched off: {kept_off['actor'] or 'an admin'} switched it "
+                 f"off at {time.strftime('%Y-%m-%d %H:%M', time.localtime(kept_off['ts']))}"
+                 + (f" (rev {kept_off['rev']})" if kept_off.get("rev") else "")
+                 + f"; an admin switches it on again in {m['project']}'s settings "
+                 f"(slots.{m['slot']}.enabled)"))
+    if win and all(cur.get(k) == v for k, v in put.items()) \
+            and not any(k in cur for k in drop) and cur:
+        # v0.181.351: a Windows ready that changes nothing writes no settings revision
+        try:
+            rev = {"rev": (svc.automation.deployed(m["project"]) or {}).get("rev"),
+                   "unchanged": True}
+        except Exception as e:                                   # noqa: BLE001
+            return _err(e)
+    else:
+        try:
+            rev = svc.automation.put_slot(m["project"], m["slot"], put, name,
+                                          note=f"slot {m['slot']} ready", remove=drop)
+        except Exception as e:                                   # noqa: BLE001
+            return _err(e)
     svc.machines.event(name, "ready", _addr(), "; ".join(x for x in (
         ("Studio gate on" if put.get("studio_gate") else
          "Studio gate off" if "studio_gate" in drop else ""),
         (f"lanes account {put['lanes_user']}" if put.get("lanes_user") else
-         "no lanes account" if "lanes_user" in drop else ""), note) if x))
+         "no lanes account" if win and "lanes_user" in b and not stored_lu else ""), note,
+        "nothing changed" if win and rev.get("unchanged") else "")
+        if x))
     return {"ok": True, "settings_rev": rev.get("rev"), **({"note": note} if note else {}),
+            **({"enabled": kept_off is None} if win else {}),
+            **({"switched_off_by": kept_off["actor"]} if kept_off else {}),
+            **({"unchanged": True} if win and rev.get("unchanged") else {}),
             **({"studio_gate": bool(put.get("studio_gate"))} if "studio_gate" in b else {}),
-            **({"lanes_user": str(put.get("lanes_user") or "")} if "lanes_user" in b else {})}
+            **({"lanes_user": str(put.get("lanes_user") or stored_lu or "")}
+               if "lanes_user" in b else {})}
+
+
+def _switched_off_by(svc, m: dict, cur: dict) -> Optional[dict]:
+    """v0.181.351 (C-3): who switched a Windows slot off, when someone but Foundry or the slot
+    itself did: the machine's marker {actor, ts, rev} (Machines.switched_off, set by every
+    deployed revision that turns slots.<slot>.enabled off: note_slot_switches). None (the slot
+    may be switched on) when it is on or nobody set the marker (Add switched it off for its
+    installer, or it was moved in switched off). A read that fails keeps it off. Reads one
+    machine row: no settings history is loaded. Settings that could not be read ({}) count as
+    off here, so the marker decides."""
+    if cur and cur.get("enabled") is not False:
+        return None
+    try:
+        return svc.machines.switched_off(m["name"])
+    except Exception:                                            # noqa: BLE001
+        return {"actor": "", "ts": 0.0, "rev": None, "unread": True}
+
+
+def note_slot_switches(db, project: str, before: Optional[dict], after: dict, actor: str,
+                       rev: Optional[int], ts: float) -> None:
+    """v0.181.351 (C-3): called for every deployed settings revision (automation_store
+    _append: the settings page's deploy and rollback, the operator chat's, and every put_slot
+    of Access -> Machines and the slot pool). A slot of the project turned off (on before,
+    off now) by anyone but the slot's own key (actor = the machine's name) marks its machine
+    as switched off by that actor; one turned on again by anyone but the slot itself clears
+    the mark. A Windows slot's /ready keeps the slot off while the mark is set."""
+    def slots(doc):
+        s = (((doc or {}).get("settings") or {}).get("slots") or {})
+        return s if isinstance(s, dict) else {}
+    old, new = slots(before), slots(after)
+    for sid, ns in new.items():
+        if not isinstance(ns, dict):
+            continue
+        os_ = old.get(sid)
+        was_on = isinstance(os_, dict) and os_.get("enabled") is not False
+        now_on = ns.get("enabled") is not False
+        if was_on and not now_on:
+            db.execute("UPDATE machines SET switched_off_by=?, switched_off_ts=?, "
+                       "switched_off_rev=? WHERE kind='slot' AND project=? AND slot=? AND "
+                       "name<>?", ((actor or "?")[:80], float(ts), int(rev or 0), project,
+                                   sid, actor or ""))
+        elif now_on and not was_on:
+            db.execute("UPDATE machines SET switched_off_by='', switched_off_ts=0, "
+                       "switched_off_rev=0 WHERE kind='slot' AND project=? AND slot=? AND "
+                       "name<>? AND switched_off_by<>''", (project, sid, actor or ""))
 
 
 # ----------------------------------------------------------------------------- ssh (v0.162.0)
@@ -1775,6 +2057,7 @@ async def slot_enrollment(request: Request):
     svc.machines.event(m["name"], "repair_read", _addr(), f"{m['project']}/{m['slot']}")
     return JSONResponse({"machine": m["name"], "kind": "slot", "project": m["project"],
                          "slot": m["slot"], "os": m.get("os") or "linux",
+                         "ssh_user": _ssh_user(m),            # v0.181.351, as at enrolment
                          "router_version": __version__, "settings": s,
                          "vnc": _vnc_view(svc, m, s), "ssh_authorized_keys": authorized_keys(svc),
                          "tls": _tls(request), "repair": True, "specs": _specs(svc)},
@@ -1833,10 +2116,31 @@ async def slot_host_keys(request: Request):
         keys = [" ".join(check_pubkey(k, "keys").split()[:2]) for k in raw]
     except MachineError as e:
         return _err(e)
-    if svc.machines.set_host_keys(m["name"], keys):
+    pending = False
+    if (m.get("os") or "linux") == "windows" and svc.machines.host_keys(m["name"]) \
+            and sorted(set(keys)) != sorted(svc.machines.host_keys(m["name"])):
+        # v0.181.351 (C-2): a Windows slot's first host keys are stored; a change is kept
+        # aside, never used, until an admin accepts it on Access -> Machines (code on the slot
+        # may hold the slot key, and with a place on the LAN could pose as the slot)
+        pending = True
+        if svc.machines.set_pending_host_keys(m["name"], keys):
+            fps = ", ".join(fingerprint(k) for k in sorted(set(keys)))
+            svc.machines.event(m["name"], "slot_host_keys_changed", _addr(), fps)
+            try:
+                svc.control.raise_alert(
+                    f"slot_host_keys:{m['name']}", "slot_host_keys_changed", "warning",
+                    f"{m['name']} reported new ssh host keys",
+                    f"{m['name']} reported ssh host keys that differ from the accepted ones "
+                    f"({fps}). The coordinator keeps using the accepted keys. Accept them on "
+                    "Access → Machines → Settings only if the slot was reinstalled; else "
+                    "something on the slot or the network may be posing as it.",
+                    {"project_id": m["project"]})
+            except Exception:                                    # noqa: BLE001
+                pass
+    elif svc.machines.set_host_keys(m["name"], keys):
         svc.machines.event(m["name"], "host_keys", _addr(),
                            ", ".join(fingerprint(k) for k in sorted(set(keys))))
-    g = b.get("gpu")                    # v0.162.4: {device, in_use, name} from the slot host
+    g = b.get("gpu")                  # v0.162.4: {device, in_use, name} from the slot host
     if isinstance(g, dict):
         gpu = {"device": bool(g.get("device")), "in_use": bool(g.get("in_use")),
                "name": re.sub(r"[^\w ()./+-]", "", str(g.get("name") or ""))[:80]}
@@ -1846,7 +2150,126 @@ async def slot_host_keys(request: Request):
             svc.machines.event(m["name"], "gpu", _addr(),
                                ("in use: " if gpu["in_use"] else "present, not used: "
                                 if gpu["device"] else "none") + gpu["name"])
-    return {"ok": True, "count": len(set(keys))}
+    return {"ok": True, "count": len(set(keys)),
+            **({"pending": True, "note": "these host keys differ from the accepted ones: they "
+                                         "wait for an admin on Access → Machines"}
+               if pending else {})}
+
+
+def _admin_caller(what: str) -> dict:
+    """v0.181.351: an admin's sign-in or admin-scoped key, whatever the router's admin
+    protection, and never the operator chat's in-process admin calls."""
+    cur = client_auth.current()
+    if "admin" not in (cur.get("scopes") or []) or cur.get("internal"):
+        raise MachineError(f"{what} needs an admin's sign-in or an admin-scoped key",
+                           "forbidden", 403)
+    return cur
+
+
+def _pending_body(svc, name: str, b: dict) -> tuple:
+    m = svc.machines.get(name)
+    if not m or m["kind"] != "slot":
+        raise MachineError(f"no slot {name!r}", "not_found", 404)
+    pend = svc.machines.pending_host_keys(name)
+    if not pend:
+        raise MachineError(f"{name} has no host keys waiting", "none_pending", 409)
+    want = sorted({fingerprint(k) for k in pend})
+    sent = b.get("fingerprints")
+    if not isinstance(sent, list) or sorted({str(x) for x in sent}) != want:
+        # the page sends what it showed: a set that changed since is never taken unseen
+        raise MachineError("fingerprints: the pending keys' fingerprints as shown (they may "
+                           "have changed: reload the page)", "changed", 409)
+    return m, pend, want
+
+
+@router.post(A + "/{name}/host-keys/accept")
+@_guard
+async def accept_host_keys(request: Request, name: str):
+    """{fingerprints: [...]}: an admin takes a Windows slot's pending ssh host keys as its own
+    (v0.181.351, C-2); the coordinator checks the slot against them from its next start."""
+    svc = _svc(request)
+    _admin_caller("accepting a slot's host keys")
+    m, pend, want = _pending_body(svc, name, await _body(request))
+    svc.machines.set_host_keys(name, pend)
+    svc.machines.set_pending_host_keys(name, [])
+    svc.machines.event(name, "host_keys_accepted", _addr(), f"{', '.join(want)} by {_actor()}")
+    try:
+        svc.control._resolve(f"slot_host_keys:{name}", f"accepted by {_actor()}")
+    except Exception:                                            # noqa: BLE001
+        pass
+    return {"ok": True, "host_keys": [{"type": k.split()[0], "fingerprint": fingerprint(k)}
+                                      for k in svc.machines.host_keys(name)]}
+
+
+@router.post(A + "/{name}/host-keys/discard")
+@_guard
+async def discard_host_keys(request: Request, name: str):
+    """{fingerprints: [...]}: an admin drops a Windows slot's pending ssh host keys (the
+    accepted ones stay)."""
+    svc = _svc(request)
+    _admin_caller("discarding a slot's host keys")
+    m, pend, want = _pending_body(svc, name, await _body(request))
+    svc.machines.set_pending_host_keys(name, [])
+    svc.machines.event(name, "host_keys_discarded", _addr(), f"{', '.join(want)} by {_actor()}")
+    try:
+        svc.control._resolve(f"slot_host_keys:{name}", f"discarded by {_actor()}")
+    except Exception:                                            # noqa: BLE001
+        pass
+    return {"ok": True}
+
+
+@router.post("/v1/foundry/secrets/lanes-key")
+async def slot_lanes_key(request: Request):
+    """v0.181.351: a Windows slot's installer (as the admin, with the slot key), after its
+    ready: make the slot's lanes key, or a new one (the old one stops working at once). The
+    answer holds the key once ({"key": ...}); the router keeps only its hash."""
+    svc = _svc(request)
+    cfg = _cfg(request)
+    try:
+        m = _slot_caller(svc)
+        if request.scope.get("scheme") != "https" and not cfg.secrets.allow_http:
+            raise MachineError("this router hands out keys only over HTTPS: use the HTTPS port "
+                               f"{cfg.secrets.https_port}", "https_only", 403)
+        if (m.get("os") or "linux") != "windows":
+            raise MachineError("only a Windows slot has a lanes key (a Linux slot's lanes run "
+                               "in its container)", "not_windows", 409)
+        from .secrets_api import slot_settings
+        lu = str(slot_settings(svc, m["project"], m["slot"]).get("lanes_user") or "").strip()
+        if not lu:
+            raise MachineError(f"{m['name']} has no lanes account: its installer reports it at "
+                               "ready first (-LanesUser)", "no_lanes_user", 409)
+        sk = _client(cfg, m["name"])
+        if sk is None or not sk.enabled:
+            raise MachineError("this key is not an enrolled slot", "forbidden", 403)
+        name = lanes_key_name(m["name"])
+        had = _client(cfg, name)
+        if had is not None and not is_lanes_key(had):
+            raise MachineError(f"a client key named {name!r} already exists and is not a lanes "
+                               "key: rename or delete it on Clients & Keys first", "name_taken",
+                               409)
+    except MachineError as e:
+        return _err(e)
+    key = client_keys.generate_key()
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    entry = {"name": name, "key_hash": client_keys.hash_key(key),
+             **({"owner": sk.owner} if getattr(sk, "owner", "") else {}),
+             "key_hint": client_keys.hint(key), "scopes": ["secrets"],
+             "projects": list(sk.projects or []), "slots": list(sk.slots or []),
+             "secret_names": list(getattr(sk, "secret_names", None) or []), "enabled": True,
+             "note": f"{LANES_KEY_NOTE} of {m['name']}: its lanes account {lu} (pulls only; "
+                     f"made {now[:10]}; bound to slot key {slot_key_tag(sk)})",
+             "created": now}
+
+    def mutate(raw):
+        raw.setdefault("clients", [])
+        if raw["clients"] is None:
+            raw["clients"] = []
+        raw["clients"] = [c for c in raw["clients"] if c.get("name") != name] + [entry]
+    svc.config_store.save(mutate)
+    svc.machines.event(m["name"], "lanes_key_rotated" if had is not None else "lanes_key_made",
+                       _addr(), f"{name} for {lu}")
+    return JSONResponse({"key": key, "name": name, "lanes_user": lu,
+                         "rotated": had is not None}, headers={"Cache-Control": "no-store"})
 
 
 @router.delete(A + "/workstations/{name}")

@@ -172,7 +172,7 @@ def test_the_coordinator_stages_and_confirms_the_password(app, client, users_on)
     body = {"project": "crashmageddon", "slot": "slot-2", "signin_id": sid, "attempt": "a1b2c3d4"}
     r = client.post(PW_PATH, headers=COORD, json={**body, "password": pw})
     assert r.status_code == 200 and r.json()["state"] == "pending", r.text
-    v = client.get("/admin/api/machines/slot-2/studio-password").json()
+    v = client.get("/admin/api/machines/slot-2/studio-password", headers=ADMIN).json()
     assert v["set"] is False and v["pending"] is True and "password" not in v
     # a reset whose end was never heard: an admin sees the pending one (it may be the real one)
     v = client.post("/admin/api/machines/slot-2/studio-password", headers=ADMIN, json={}).json()
@@ -193,10 +193,11 @@ def test_the_coordinator_stages_and_confirms_the_password(app, client, users_on)
     assert len([e for e in svc.machines.events(200) if "studio_password_set" in str(e)]) == n_set
     r = client.post(PW_PATH, headers=COORD, json={**body, "account": "other", "confirm": True})
     assert r.status_code == 409
-    v = client.get("/admin/api/machines/slot-2/studio-password").json()
+    v = client.get("/admin/api/machines/slot-2/studio-password", headers=ADMIN).json()
     assert v["set"] and v["account"] == "slotstudio" and v["owner"] == "son" and "password" not in v
     assert v["current_signin"] is True and v["pending"] is False
-    assert "password" not in client.get("/admin/api/machines/slot-2/studio-password?reveal=true").json()
+    assert "password" not in client.get("/admin/api/machines/slot-2/studio-password?reveal=true",
+                                        headers=ADMIN).json()
     v = client.post("/admin/api/machines/slot-2/studio-password", headers=ADMIN, json={}).json()
     assert v["password"] == pw and "pending_password" not in v
     ev = [e for e in svc.machines.events(50) if e.get("machine") == "slot-2"
@@ -278,6 +279,13 @@ def test_only_an_admins_coordinator_key_of_the_project_sets_it(app, client, user
         assert r.status_code in (401, 403), (h, r.status_code)
         r = client.get("/admin/api/machines/slot-2/studio-password", headers=h)
         assert "Abcd-Efgh" not in r.text                     # the facts never hold it
+        assert r.status_code in (401, 403), (h, r.status_code)    # v0.181.351 (C-8)
+    # v0.181.351 (C-8): the facts too need an admin's key or session, whatever /admin's
+    # protection (here /admin is open)
+    r = client.get("/admin/api/machines/slot-2/studio-password")
+    assert r.status_code == 403 and "admin" in r.json()["error"]["message"]
+    assert client.get("/admin/api/machines/slot-2/studio-password",
+                      headers=ADMIN).status_code == 200
 
 
 def test_a_confirmed_sign_in_found_on_another_account_is_reset_again(app, client, users_on):
@@ -454,7 +462,8 @@ def test_the_reset_script_reads_the_password_from_stdin_and_runs_in_order():
              "$sec.AppendChar($ch)",
              "Set-LocalUser -SID $sid -Password $sec -PasswordNeverExpires $true",
              '"studio password: set for $Account"', "Remove-InProfile $rel",
-             "Clear-Folder $lanes { $true }", "Clear-Folder $work { $true }",
+             "Clear-Folder $lanes { $_.Name -ine \".foundry-keep\" }",
+             "Clear-Folder $work { $_.Name -ine \".foundry-keep\" }",
              '$_.Name -ine "foundry.git"', '"/deny", "*${sid}:(OI)(CI)RX", "/L"',
              "if ($lanesOn) {", "Enable-LocalUser -SID $lsid",
              'Start-ScheduledTask -TaskName "Foundry lanes client"', "if ($studioOn) {",
@@ -527,7 +536,9 @@ NO_ACL = "\nfunction Open-ForAdmin([string]$p) { throw \"no ACL change in a test
 
 def _funcs():
     s = (WIN / "studio-reset.ps1").read_text(encoding="utf-8")
-    return s, s[s.index("function Test-Link"):s.index("# 1. no sign-in, no ssh")] + NO_ACL
+    # v0.181.351 (B-08): the link count the removal functions read is defined above the lock
+    links = s[s.index("# v0.181.351 (B-08): how many names"):s.index("# the new password: one line")]
+    return s, links + s[s.index("function Test-Link"):s.index("# 1. no sign-in, no ssh")] + NO_ACL
 
 
 def _junction(link, target):

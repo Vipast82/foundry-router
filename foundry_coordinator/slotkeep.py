@@ -77,8 +77,9 @@ _NO_WINDOW = _plat.NO_WINDOW
 # tests/coordinator/test_windows_w4_v349.py (test_the_windows_scripts_release_moves_when_the_
 # scripts_change) keeps their hash and fails when they change and this is not moved.
 # v0.181.349: D49 W4 (status's scripts line, spec-check, studio-reset.ps1, the installer's spec
-# step)
-WINDOWS_SCRIPTS_RELEASE = "0.181.349"
+# step). v0.181.351: Windows slot hardening (status's lanes-account line and account-check.ps1,
+# the lanes key, slot-secrets' folders, the installer's sshd block, folder rights and pins)
+WINDOWS_SCRIPTS_RELEASE = "0.181.351"
 REPAIR_HINT = ("run install\\slot.ps1 -Repair on it as its administrator when it is idle "
                "(with -StudioUser again if it runs Studio gates)")
 
@@ -144,8 +145,12 @@ def read_disk(slot: dict) -> dict:
 
 def read_foundry(slot: dict) -> dict:
     """The Foundry a slot runs: {"version", "head"} or {"error"}."""
-    if _remote(slot) and slot.get("foundry_host_dir"):
-        d = shlex.quote(str(slot["foundry_host_dir"]))
+    hd = slot.get("foundry_host_dir") or (
+        f"{SL.WINDOWS_HOST_ROOT}/foundry" if _remote(slot) and slot.get("os") == "windows" else "")
+    if _remote(slot) and hd:
+        # v0.181.351 (code review): a remote Windows slot's always as its admin (exec_argv
+        # would raise LanesRefused while its lanes account is refused)
+        d = shlex.quote(str(hd))
         script = (f"git -C {d} rev-parse --short=12 HEAD 2>/dev/null; "
                   f"sed -n 's/^__version__ *= *//p' {d}/foundry_coordinator/__init__.py")
         rc, out = _run(SL.host_argv(slot, ["sh", "-c", script]))
@@ -259,7 +264,8 @@ def _specs_cut(out: str) -> dict:
     return {"level": d["level"], "rows": rows, "ts": ts}
 
 
-STATUS_TIMEOUT_S = 60
+# v0.181.351: 90 (was 60): status runs account-check.ps1 on the lanes account (up to 30 s more)
+STATUS_TIMEOUT_S = 90
 
 
 def parse_status(text: str) -> dict:
@@ -269,7 +275,10 @@ def parse_status(text: str) -> dict:
     The first line of each kind counts, and nothing from the busy/idle line on (a busy line
     names a process's command line, which may hold any text): a line that is exactly "idle" or
     starts with "busy:", as foundry-slot status prints them (the first line names the slot,
-    whose id may start with either word)."""
+    whose id may start with either word).
+    v0.181.351: also "lanes_check": {"user", "verdict"} from the first "lanes-account: <name>
+    <verdict>" line (the slot's account-check.ps1 run on its lanes account, as the admin;
+    parse_lanes_check), under the same rules; absent when there is none."""
     out: dict = {}
     seen: set = set()
     for line in (text or "").splitlines():
@@ -277,18 +286,67 @@ def parse_status(text: str) -> dict:
         if line == "idle" or line.startswith("busy:"):
             break
         key = line.split(":", 1)[0] if ":" in line else ""
-        if key not in ("studio", "scripts") or key in seen:
+        if key not in ("studio", "scripts", "lanes-account") or key in seen:
             continue
         seen.add(key)
         if key == "studio":
             m = re.fullmatch(r"studio:.*\bversion\s+(\d+(?:\.\d+){1,4})", line)
             if m:
                 out["studio_version"] = m.group(1)[:40]
-        else:
+        elif key == "scripts":
             m = re.fullmatch(r"scripts:\s*v(\d+\.\d+\.\d+)", line)
             if m:
                 out["scripts"] = m.group(1)
+        else:
+            lc = parse_lanes_check(line)
+            if lc:
+                out["lanes_check"] = lc
     return out
+
+
+def parse_lanes_check(line: str) -> Optional[dict]:
+    """v0.181.351: "lanes-account: <name> <verdict>" -> {"user", "verdict"}, None when the line
+    is not one. <name> is a local account name or "-" (slot.env names none; anything else
+    reads as "?", which is nobody's); <verdict> is
+    account-check.ps1's line: "standard", "admin: <group>" or "unknown: <reason>" (anything else
+    reads as unknown). Only printable ASCII is kept, cut to length."""
+    m = re.fullmatch(r"lanes-account:[ \t]+(\S+)[ \t]+(.+)", (line or "").strip())
+    if not m:
+        return None
+    user = m.group(1)
+    if user != "-" and not SL.LANES_USER_RE.fullmatch(user):
+        user = "?"          # never matches a lanes_user: the check counts for nobody
+    v = re.sub(r"\s+", " ", re.sub(r"[^\x20-\x7e]", " ", m.group(2))).strip()
+    if v == "standard":
+        verdict = "standard"
+    elif re.match(r"admin:", v):
+        verdict = "admin: " + (v[6:].strip()[:80] or "?")
+    elif re.match(r"unknown:", v):
+        verdict = "unknown: " + (v[8:].strip()[:160] or "?")
+    else:
+        verdict = "unknown: unreadable verdict " + repr(v[:60])
+    return {"user": user, "verdict": verdict}
+
+
+# v0.181.351: a status that answered with no lanes-account line (scripts older than this release)
+NO_LANES_LINE = ("foundry-slot status printed no lanes-account line (the slot's scripts are "
+                 "older than v0.181.351): " + REPAIR_HINT)
+
+
+def lanes_check_from(slot: dict, sts: dict, at: Optional[float] = None) -> Optional[dict]:
+    """v0.181.351: the check of a remote Windows slot's lanes account from one read_status
+    answer ({"user", "verdict", "at", "host"}), None when the read failed (the last check is
+    kept) or for any other slot. "at" is wall-clock time (every process compares it so)."""
+    if slot.get("os") != "windows" or not _remote(slot) or not isinstance(sts, dict) \
+            or "error" in sts:
+        return None
+    lc = sts.get("lanes_check")
+    if not isinstance(lc, dict):
+        lc = {"user": str(slot.get("lanes_user") or "").strip() or "-",
+              "verdict": "unknown: " + NO_LANES_LINE}
+    return {"user": str(lc.get("user") or "-")[:20], "verdict": str(lc.get("verdict") or "")[:300],
+            "at": time.time() if at is None else float(at),
+            "host": str(slot.get("host") or "").strip()[:200]}
 
 
 def read_status(slot: dict) -> dict:
@@ -424,13 +482,29 @@ def _work(slot: dict, jobs: dict, box: dict) -> None:
     """The worker thread: commands only, results into `box`."""
     if jobs.get("status"):
         box["status"] = {"error": "not read"}   # v0.181.349: until read_status answers
+    if jobs.get("status_only"):
+        # v0.181.351: a slot waiting for its reseed (its lanes account not checked yet): only
+        # its status, as the admin, so the lanes check that the reseed waits for can come
+        box["status_only"] = True
+        try:
+            sts = read_status(slot)
+            box["lanes_check"] = lanes_check_from(slot, sts)
+            box["status"] = {k: v for k, v in sts.items() if k != "lanes_check"}
+        except Exception as e:                                   # noqa: BLE001
+            box["error"] = f"{type(e).__name__}: {e}"[:300]
+        finally:
+            box["done"] = time.time()
+        return
     try:
         if "busy" in jobs:
             box["lease"] = lease(slot, bool(jobs["busy"]), str(jobs.get("why") or ""),
                                  str(jobs.get("owner") or ""))
         box["disk"] = read_disk(slot)
         if jobs.get("status"):
-            box["status"] = read_status(slot)       # v0.181.349: an idle Windows slot's
+            sts = read_status(slot)                 # v0.181.349: an idle Windows slot's
+            # v0.181.351: its lanes account's check rides on the same read
+            box["lanes_check"] = lanes_check_from(slot, sts)
+            box["status"] = {k: v for k, v in sts.items() if k != "lanes_check"}
         if jobs.get("specs"):
             box["specs"] = read_specs(slot)
         box["foundry"] = fnd = read_foundry(slot)
@@ -478,11 +552,19 @@ def tick(c, P, start=None) -> list:
         state = c.__dict__.setdefault("_slotkeep", {}).setdefault(P.id, {})
         now = c.clock()
         from . import slot_pool as SP
+        SL.bind_store(c.store)          # v0.181.351: the lanes checks kept in the store
         pending = SP.reseeds(c.store, P.id)
         for sid in sorted(configured):
-            if (pending.get(sid) or {}).get("state") in SP.NOT_READY:
-                continue        # a slot being reseeded (slot_pool.py): its worker has the host
             slot = {**configured[sid], "id": sid}
+            # v0.181.351 (review): a refusal changed by the slot's settings or by time gets
+            # its notice too (a read's change gets it when collected)
+            out += _lanes_watch(c, P, sid, slot)
+            pstate = (pending.get(sid) or {}).get("state")
+            # v0.181.351: a slot waiting to be reseeded for want of its lanes account's check
+            # gets that check (its status only): the reseed waits for it
+            status_only = pstate == "waiting" and _check_due(c, slot, sid)
+            if pstate in SP.NOT_READY and not status_only:
+                continue        # a slot being reseeded (slot_pool.py): its worker has the host
             st = state.setdefault(sid, {"at": -1e18})
             if st.get("account") == "needs sign-in":
                 st.pop("account")       # the reseed passed since: signed in (Fleet stops saying it)
@@ -495,6 +577,15 @@ def tick(c, P, start=None) -> list:
             if now - st["at"] < CHECK_EVERY_S:
                 continue
             st["at"] = now
+            if status_only:
+                st["box"] = box = {}
+                only = {"status": True, "status_only": True}
+                if start is not None:
+                    start(_work, (slot, only, box))
+                else:
+                    threading.Thread(target=_work, args=(slot, only, box), daemon=True,
+                                     name=f"slotkeep-{sid}").start()
+                continue
             jobs: dict = {}
             hours = _hours(P)
             free = idle(c, P, sid) if _remote(slot) else False
@@ -513,6 +604,13 @@ def tick(c, P, start=None) -> list:
             if free and slot.get("os") == "windows" and _remote(slot):
                 # v0.181.349 (D49 W4): its Studio version and scripts' release for Fleet (its
                 # foundry-slot status, as the admin), each round while idle, gate or not
+                # v0.181.351: the lanes account's check rides on it
+                jobs["status"] = True
+            elif not free and _check_due(c, slot, sid):
+                # v0.181.351: a slot held by a track for days would never be idle, and its
+                # lanes check would run out (24 h) under the track: read while no lock holds it
+                # (no gate or reseed runs), when the check is missing, not standard, or older
+                # than half its life
                 jobs["status"] = True
             rid = SP._rid(SP.slot_cfg(P, sid).get("roblox_user"))
             # v0.181.346 (D49 W3): a Windows slot running Studio gates too (its foundry-slot)
@@ -542,9 +640,203 @@ def tick(c, P, start=None) -> list:
     return out
 
 
+def _check_due(c, slot: dict, sid: str) -> bool:
+    """v0.181.351: a remote Windows slot with a lanes account whose check should be read now
+    though the slot is not idle (a live track bound to it, or its reseed waiting for the check):
+    nothing holds its lock, and its check is missing, not standard, or older than half
+    LANES_CHECK_MAX_AGE_S."""
+    if slot.get("os") != "windows" or not _remote(slot) or not SL.lanes_host(slot):
+        return False
+    try:
+        if any(l["resource"] == SL.LOCK_PREFIX + sid for l in c.store.locks()):
+            return False
+    except Exception:                                            # noqa: BLE001
+        return False
+    if SL.lanes_check_refusal(slot):
+        return True
+    chk = slot.get("lanes_check") if "lanes_check" in slot else SL.lanes_check_of(sid)
+    return not chk or time.time() - float(chk.get("at") or 0) > SL.LANES_CHECK_MAX_AGE_S / 2
+
+
+def _lanes_collect(c, P, sid: str, box: dict) -> list:
+    """v0.181.351: keep a new check of the slot's lanes account (the coordinator's store, so
+    every process and the gate's `slots run` read it), and when the slot's refusal changes,
+    patch its tracks' and the main kilo.jsonc's Studio MCP blocks; an event when the verdict
+    or the account changes.
+    v0.181.351 (review): a status read that failed is kept as the slot's status failure (the
+    first since the last good read; a good read clears it), which the refusal names. The notice
+    `slot_lanes_account` comes whenever the slot's refusal changes to a non-empty text (an
+    administrator, an account the slot does not name, a check that cannot be read, ...), not
+    only on a new verdict."""
+    out: list = []
+    lc = box.get("lanes_check")
+    failed = "" if isinstance(lc, dict) else _status_error(box)
+    if not isinstance(lc, dict) and not failed:
+        return out          # not read (a failed read keeps the last one)
+    cfg = SL.configured(P.profile).get(sid)
+    slot = {**cfg, "id": sid} if cfg else None
+    if slot is None or slot.get("os") != "windows" or not _remote(slot):
+        return out
+    before = SL.lanes_check_of(sid)
+    why_before = SL.lanes_refusal(slot)
+    kept = None
+    if isinstance(lc, dict):
+        kept = SL.remember_lanes_check(sid, lc)
+        if not kept:
+            return out
+        SL.clear_status_failure(sid)
+        slot["lanes_check"] = kept
+    else:
+        SL.remember_status_failure(sid, failed, str(slot.get("host") or ""))
+    why = SL.lanes_refusal(slot)
+    if kept and (not before or (before.get("user"), before.get("verdict")) != (
+            kept["user"], kept["verdict"])):
+        text = (f"{sid}: its lanes account {kept['user']} is a standard account (checked over "
+                "the admin's ssh)" if kept["verdict"] == "standard" else
+                why or f"{sid}: its lanes account {kept['user']}: {kept['verdict']}")
+        d = {"slot": sid, "user": kept["user"], "verdict": kept["verdict"], "text": text[:400],
+             "digest": True}
+        c.store.event(P.id, "", "slot_lanes_check", detail=d)
+        out.append(d)
+    out += _lanes_watch(c, P, sid, slot, before=why_before)
+    return out
+
+
+LANES_WHY_META = "slot_lanes_why:{pid}:{sid}"   # v0.181.351 (review): the last refusal seen
+
+
+def _lanes_watch(c, P, sid: str, slot: Optional[dict], before: Optional[str] = None) -> list:
+    """v0.181.351 (review): the notice `slot_lanes_account` whenever a remote Windows slot's
+    lanes refusal changes to a non-empty text, whatever changed it: a new check, a status that
+    keeps failing, or the slot's settings (an admin changed the lanes account on Access →
+    Machines and nobody ran the installer again: the slot still names the old account). The
+    last text seen is kept in the coordinator's store, so a restart sends no notice again.
+    Only a plain "not checked yet" sends none (the upkeep checks a new slot within a round).
+    When the text changes, the slot's Studio MCP blocks follow (_lanes_refusal_changed).
+    `before`: the text before a change this call follows, when none was kept yet. The tick
+    calls it for every slot each round, and _lanes_collect after each read. Never raises."""
+    out: list = []
+    try:
+        if slot is None or slot.get("os") != "windows" or not _remote(slot):
+            return out
+        why = SL.lanes_refusal(slot)
+        cache = c.__dict__.setdefault("_lanes_why", {})
+        key = LANES_WHY_META.format(pid=P.id, sid=sid)
+        last = cache[key] if key in cache else c.store.meta(key)
+        if last == why:
+            cache[key] = why
+            return out
+        c.store.set_meta(key, why)
+        cache[key] = why
+        if last is None:
+            last = before
+            if last == why:
+                return out
+        plain = " is not checked yet (" in why and why.endswith(" when the slot is idle)")
+        if why and not plain:
+            n = {"kind": "slot_lanes_account", "alert_class": "watch", "slot": sid,
+                 "title": f"{sid}: its lanes account is not usable",
+                 "text": (why + ". The slot takes no lane work, gate or reseed until the "
+                          "upkeep reads a standard account.")[:600]}
+            c.store.event(P.id, "", "operator_notice", detail=n)
+            out.append(n)
+        if last is not None and last != why:
+            _lanes_refusal_changed(c, P, sid, why)
+    except Exception as e:                                       # noqa: BLE001
+        try:
+            c.log(f"{P.id}: {sid}: lanes account watch failed: {type(e).__name__}: {e}")
+        except Exception:                                        # noqa: BLE001
+            pass
+    return out
+
+
+def _lanes_restart_if_missing(c, P, sid: str) -> None:
+    from . import client_requests, lane_tunnel
+    if not getattr(c, "state_dir", ""):
+        return
+    if sid not in lane_tunnel.lane_slots(P.profile):
+        return                          # not a lanes slot (or lanes off): nothing to start
+    with lane_tunnel._BY_PROJECT_LOCK:
+        started = sid in (lane_tunnel._BY_PROJECT.get(str(P.id)) or {})
+    if started:
+        return                          # its tunnel and lanes are there: they reconnect
+    reason = (f"the lanes account of {sid} passed its check: its lanes start when the "
+              "coordinator starts again")
+    client_requests.request(c.state_dir, "restart_coordinator", P.id, reason,
+                            detail={"slot": sid, "why": "lanes check"},
+                            store=c.store, clock=c.clock)
+    c.store.event(P.id, "", "slot_lanes_restart", detail={"slot": sid, "text": reason})
+
+
+def _status_error(box: dict) -> str:
+    """v0.181.351 (review): why the worker's `foundry-slot status` read failed, '' when it was
+    not asked for or answered (a worker that failed before the read names its own error)."""
+    sts = box.get("status")
+    if not isinstance(sts, dict) or "error" not in sts:
+        return ""
+    err = str(sts.get("error") or "")
+    if err == "not read" and box.get("error"):
+        err = str(box["error"])
+    return SL._one_line(err, 160) or "no answer"
+
+
+def _lanes_refusal_changed(c, P, sid: str, why: Optional[str] = None) -> None:
+    """v0.181.351: the slot's Studio MCP blocks follow its lanes check as they follow its
+    settings (tracks.repatch_slot_mcp; for [studio] main_slot, the main kilo.jsonc and a Kilo
+    reload request, as a router revision does). Never raises.
+    v0.181.351 (code review): a lanes slot whose check now passes but whose lanes this process
+    never started (they are built when the coordinator starts, and a refused slot is left out)
+    gets a coordinator restart request (the Foundry Client restarts it at its safe point)."""
+    if why == "":
+        try:
+            _lanes_restart_if_missing(c, P, sid)
+        except Exception as e:                                   # noqa: BLE001
+            try:
+                c.log(f"{P.id}: {sid}: lanes restart not requested: {type(e).__name__}: {e}")
+            except Exception:                                    # noqa: BLE001
+                pass
+    try:
+        tm = getattr(c, "tracks", None)
+        if tm is not None:
+            tm.repatch_slot_mcp(P)
+    except Exception as e:                                       # noqa: BLE001
+        try:
+            c.log(f"{P.id}: {sid}: Studio MCP blocks not re-patched: {type(e).__name__}: {e}")
+        except Exception:                                        # noqa: BLE001
+            pass
+    try:
+        if SL.main_slot_id(P.profile) != sid or not getattr(c, "state_dir", ""):
+            return
+        res = SL.sync_main_kilo(P.profile, c.state_dir)
+        if res.get("changed"):
+            from . import client_requests
+            what = (f"switched off ({res['refused']})" if res.get("refused")
+                    else f"to slot {sid}")
+            c.store.event(P.id, "", "main_studio_mcp", detail={"rev": "lanes check", **res})
+            client_requests.request(
+                c.state_dir, client_requests.reload_kind(P.profile), P.id,
+                f"the lanes check of {sid}: the main Studio MCP servers point {what}",
+                detail={"rev": "lanes check", **res}, store=c.store, clock=c.clock)
+    except Exception as e:                                       # noqa: BLE001
+        try:
+            c.log(f"{P.id}: {sid}: main Studio MCP not synced: {type(e).__name__}: {e}")
+        except Exception:                                        # noqa: BLE001
+            pass
+
+
 def _collect(c, P, sid: str, st: dict, box: dict, now: float) -> list:
     out = []
     pid = P.id
+    out += _lanes_collect(c, P, sid, box)       # v0.181.351
+    if box.get("status_only"):
+        # v0.181.351: a waiting slot's status read alone (its disk and Foundry were not read)
+        sts = box.get("status")
+        if isinstance(sts, dict) and "error" not in sts:
+            st["status"], st["status_at"] = sts, now
+            st.pop("status_failed_at", None)
+        else:
+            st.setdefault("status_failed_at", now)
+        return out
     disk, fnd, push = box.get("disk") or {}, box.get("foundry") or {}, box.get("push")
     st["disk"], st["foundry"], st["read_ts"] = disk, fnd, now
     if "specs" in box:
@@ -650,8 +942,16 @@ def view(c, P) -> dict:
     out: dict = {}
     state = (c.__dict__.get("_slotkeep") or {}).get(P.id) or {}
     now = c.clock()
-    for sid, st in state.items():
-        row: dict = {}
+    try:
+        conf = SL.configured(P.profile)
+    except Exception:                                            # noqa: BLE001
+        conf = {}
+    # v0.181.351: every remote Windows slot shows its lanes check, read in this process or not
+    lanes = {sid: lanes_view({**s, "id": sid}) for sid, s in conf.items()
+             if s.get("os") == "windows" and _remote(s)}
+    for sid in sorted(set(state) | {k for k, v in lanes.items() if v}):
+        st = state.get(sid) or {}
+        row: dict = dict(lanes.get(sid) or {})
         disk, fnd = st.get("disk") or {}, st.get("foundry") or {}
         if disk.get("pct") is not None:
             row.update(disk_pct=disk["pct"], free_gb=disk.get("free_gb"))
@@ -704,8 +1004,47 @@ def view(c, P) -> dict:
     return out
 
 
+def lanes_view(slot: dict) -> dict:
+    """v0.181.351: a remote Windows slot's lanes check for the board, the heartbeat and Fleet:
+    {"lanes_check": {"user", "verdict", "at"}} when one was read, and, while the slot takes no
+    lane work, "lanes_account" (a few words: "admin (Administrators)", "not checked yet", ...)
+    and "lanes_refused" (lanes_refusal's text, which names the fix)."""
+    row: dict = {}
+    chk = slot.get("lanes_check") if "lanes_check" in slot else SL.lanes_check_of(
+        str(slot.get("id") or ""))
+    if isinstance(chk, dict):
+        row["lanes_check"] = {"user": str(chk.get("user") or "")[:20],
+                              "verdict": str(chk.get("verdict") or "")[:300],
+                              "at": chk.get("at")}
+    why = SL.lanes_refusal(slot)
+    if not why:
+        return row
+    row["lanes_refused"] = why[:400]
+    user = str(slot.get("lanes_user") or "").strip()
+    v = str((chk or {}).get("verdict") or "")
+    if not SL.lanes_host(slot):
+        row["lanes_account"] = ("the administrator's account" if user else "none")
+    elif " is not checked yet " in why:
+        row["lanes_account"] = "not checked yet"
+    elif " is not checked: its status cannot be read " in why:
+        # v0.181.351 (review): the admin's status reads keep failing (lanes_refused says since
+        # when and why)
+        row["lanes_account"] = "not checked (its status cannot be read)"
+    elif v.startswith("admin:"):
+        row["lanes_account"] = f"admin ({v[6:].strip()[:80]})"
+    elif v != "standard":
+        row["lanes_account"] = f"unknown ({(v[8:] if v.startswith('unknown:') else v).strip()[:120]})"
+    else:
+        row["lanes_account"] = "last checked " + time.strftime(
+            "%Y-%m-%d %H:%M", time.localtime(float(chk.get("at") or 0)))
+    return row
+
+
 def words(row: dict) -> str:
     bits = []
+    # v0.181.351: a lanes account that keeps lane work off the slot comes first
+    if row.get("lanes_account"):
+        bits.append(f"lanes account: {row['lanes_account']}")
     if row.get("disk_pct") is not None:
         bits.append(f"disk {row['disk_pct']}%")
     if row.get("foundry"):

@@ -213,6 +213,12 @@ def build(svc, now: Optional[float] = None) -> dict:
                                            .get("automation") or {}).get("remote_lanes") is True,
                           "enabled": settings.get("enabled") is not False}
             slots_by_id[(m.get("project"), sid)] = r
+            # v0.181.351 (router agent): a Windows slot with a lanes account and the state of
+            # its lanes key (none | enabled | disabled; the lanes account pulls with it)
+            lu = str(settings.get("lanes_user") or "").strip()
+            if os_ == "windows" and lu:
+                r["lanes_key"] = {"user": lu[:20],
+                                  "state": str(view.get("lanes_key") or "none")[:10]}
         else:
             r._keys |= set(M.ws_key_names(m["name"]))
             r.update(os=str(m.get("os") or ""),
@@ -350,6 +356,27 @@ def build(svc, now: Optional[float] = None) -> dict:
             if isinstance(info.get("status_at"), (int, float)) \
                     and not isinstance(info["status_at"], bool):
                 r["status_at"] = float(info["status_at"])
+            # v0.181.351: a Windows slot's lanes account as its coordinator checked it (over
+            # the admin's ssh), and why the slot takes no lane work while it is not a standard
+            # account checked in the last day (cut here; the page escapes it)
+            if info.get("os") == "windows":
+                lc = info.get("lanes_check")
+                if isinstance(lc, dict):
+                    at = lc.get("at")
+                    r["lanes_check"] = {
+                        "user": str(lc.get("user") or "")[:20],
+                        "verdict": str(lc.get("verdict") or "")[:300],
+                        "at": float(at) if isinstance(at, (int, float))
+                        and not isinstance(at, bool) else None}
+                for k, n in (("lanes_account", 160), ("lanes_refused", 400)):
+                    if isinstance(info.get(k), str) and info[k]:
+                        r[k] = info[k][:n]
+                # v0.181.351 (review): a checked standard account the slot takes lane work with
+                # shows too (the page's pill: "lanes account: standard"); the warning below
+                # stays for refusals only
+                if not r.get("lanes_refused") and not r.get("lanes_account") and \
+                        (r.get("lanes_check") or {}).get("verdict") == "standard":
+                    r["lanes_account"] = "standard"
         for sid, tv in tun.items():
             r = slots_by_id.get((pid, sid))
             if r is None or not isinstance(tv, dict):
@@ -397,6 +424,8 @@ def build(svc, now: Optional[float] = None) -> dict:
         {"kind": "git_server", "machine": g["name"],
          "text": f"Git server {g['name']}: " + "; ".join(g["problems"])}
         for g in gits if g["problems"]]
+    warns += _host_keys_warnings(svc, mrows)     # v0.181.351 (C-2, router agent)
+    warns += _lanes_key_warnings(rows)           # v0.181.351 (router agent)
     from . import git_repos                      # v0.181.333: mirrors (plan 12.2)
     try:
         mirs = git_repos.mirrors(svc)
@@ -417,6 +446,50 @@ def build(svc, now: Optional[float] = None) -> dict:
             "warnings": warns,
             "links": {"machines": MACHINES_LINK, "tracks": TRACKS_LINK,
                       "settings": SETTINGS_LINK}}
+
+
+def _host_keys_warnings(svc, mrows: list) -> list[dict]:
+    """v0.181.351 (C-2): a Windows slot whose reported ssh host keys differ from the accepted
+    ones (they wait for an admin; the coordinator keeps the accepted ones). Fingerprints only,
+    never the keys."""
+    from .machines import fingerprint
+    out = []
+    for m in mrows:
+        try:
+            keys = svc.machines.pending_host_keys(m["name"]) if m.get("kind") == "slot" else []
+        except Exception:                                        # noqa: BLE001
+            keys = []
+        if not keys:
+            continue
+        fps = [fingerprint(k)[:60] for k in keys][:8]
+        out.append({"kind": "slot_host_keys_pending", "machine": m["name"], "fingerprints": fps,
+                    "fix": "accept them on Access → Machines → Settings only if the slot was "
+                           "reinstalled; else discard them and check the slot",
+                    "text": f"{m['name']} reported new ssh host keys ({', '.join(fps)}): they "
+                            "wait for an admin (the coordinator keeps the accepted ones). Accept "
+                            "them on Access → Machines → Settings only if the slot was "
+                            "reinstalled; else something may be posing as the slot."})
+    return out
+
+
+LANES_KEY_FIX = "run install\\slot.ps1 on it again (as its administrator)"
+
+
+def _lanes_key_warnings(rows: list) -> list[dict]:
+    """v0.181.351: a Windows slot with a lanes account whose lanes key is missing or disabled
+    (its lanes account then pulls nothing). A revoked slot is left out (its row says so)."""
+    out = []
+    for r in rows:
+        lk = r.get("lanes_key") if r.get("kind") == "slot" else None
+        if not isinstance(lk, dict) or lk.get("state") == "enabled" \
+                or r.get("state") == "revoked":
+            continue
+        what = "is disabled" if lk.get("state") == "disabled" else "is missing"
+        out.append({"kind": "windows_lanes_key_missing", "machine": r["name"],
+                    "fix": LANES_KEY_FIX,
+                    "text": f"{r['name']}: the lanes key of its lanes account {lk.get('user')} "
+                            f"{what}, so lane work there pulls no secrets: {LANES_KEY_FIX}."})
+    return out
 
 
 def _ago(ts, now: float) -> str:
@@ -518,6 +591,12 @@ def _warnings(rows: list, projects: list, rv: str, now: Optional[float] = None) 
             out.append({"kind": "windows_scripts_old", "machine": r["name"],
                         "fix": r["scripts_behind"],
                         "text": f"{r['name']}: {r['scripts_behind']}."})
+        # v0.181.351: a Windows slot whose lanes account is not a standard account checked in
+        # the last day takes no lane work: its coordinator's text names why and the fix
+        if r["kind"] == "slot" and r.get("lanes_refused"):
+            out.append({"kind": "windows_lanes_account", "machine": r["name"],
+                        "fix": r["lanes_refused"],
+                        "text": f"{r['name']}: no lane work ({r['lanes_refused']})."})
         # a slot whose spec check is below the minimum: name the LOW rows
         sp = r.get("specs") if isinstance(r.get("specs"), dict) else {}
         if r["kind"] == "slot" and sp.get("level") == "red":

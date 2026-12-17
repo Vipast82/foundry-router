@@ -5571,7 +5571,10 @@ async function tabClients() {
     .catch(e => toast(e.message, true));
   document.querySelectorAll("[data-rotate]").forEach(b => b.onclick = () => {
     const n = b.dataset.rotate;
-    if (!confirm(`Make a new key for ${n}? The current key stops working immediately.`)) return;
+    // v0.181.351: a Windows slot's key revokes its lanes key when it is rotated
+    const slotKey = /^Studio slot /.test(((d.clients || []).find(x => x.name === n) || {}).note || "");
+    if (!confirm(`Make a new key for ${n}? The current key stops working immediately.`
+                 + (slotKey ? ` If it is a Windows slot's key, the slot's lanes key (${n}-lanes) stops working too: run the slot's installer again for a new one.` : ""))) return;
     api(`setup/clients/${encodeURIComponent(n)}/rotate`, {method: "POST"})
       .then(r => { render(); showKey(`New key for ${n}`, n, r.key, presetOf({name: n})); }).catch(e => toast(e.message, true));
   });
@@ -5683,7 +5686,8 @@ async function tabMachines() {
       <td class="nw">${state(m)}${m.code_pending ? `<div class="hint">code valid until ${when(m.code_expires)}</div>` : ""}${poolCell(m)}</td>
       <td class="nw"><code>${esc(m.host || "")}</code><div class="hint">${esc(s.container || "")}${m.enrolled_hostname ? " · " + esc(m.enrolled_hostname) : ""}</div>
         ${(m.host_keys || []).length ? `<div class="hint" title="ssh host key reported by the slot; the coordinator checks the slot against it">host key ${esc((m.host_keys.find(k => k.type === "ssh-ed25519") || m.host_keys[0]).fingerprint)}</div>`
-          : (m.kind === "slot" && m.enrolled_ts ? `<div class="hint" title="Installed before v0.162.0: reinstall it (New code) so it reports its ssh host key">host key not reported</div>` : "")}</td>
+          : (m.kind === "slot" && m.enrolled_ts ? `<div class="hint" title="Installed before v0.162.0: reinstall it (New code) so it reports its ssh host key">host key not reported</div>` : "")}
+        ${(m.host_keys_pending || []).length ? `<div class="pill warn" title="The slot reported ssh host keys that differ from the accepted ones. The coordinator keeps the accepted ones. Look in Settings.">new host keys wait for you (Settings)</div>` : ""}</td>
       <td class="nw">${m.kind === "workstation" ? (m.studio_slot ? `Studio: ${esc(m.studio_slot)}` : '<span class="hint">no Studio here</span>')
         + `<div class="hint" title="Its three keys (coordinator, Kilo, relay) on Access → Clients &amp; Keys">${Object.values(m.keys || {}).filter(k => k === "enabled").length}/3 keys</div>`
         : s.place_id ? `place ${esc(s.place_id)}` : '<span class="hint">no place</span>'}</td>
@@ -5837,6 +5841,7 @@ async function tabMachines() {
         when the slot's installer runs again.</p>
       ${win ? `<h4>Desktop</h4>
       <p class="hint">A Windows slot has no noVNC: open Remote Desktop to <code>${esc(v.rdp || "")}</code> and sign in as the slot's Windows account.</p>
+      <p class="hint">On an http router a peer on the LAN can fake the answer of the slot's key task and get admin ssh on it, and the slot key travels unencrypted. An https router with a pinned fingerprint closes both (D63).</p>
       <h4>Studio gate</h4>
       <div class="row"><label for="mv-studiogate" title="On: Studio gates run on this slot. Its installer turns this on when it runs with -StudioUser (a second, non-admin Windows account runs Studio).">Studio gates run here</label>
         <label class="sw"><input type="checkbox" id="mv-studiogate" ${v.studio_gate ? "checked" : ""}>On</label></div>
@@ -5846,7 +5851,19 @@ async function tabMachines() {
       <div class="row"><label for="mv-lanesuser" title="The non-admin Windows account the slot's lanes, Rojo and gate pipeline run as. Its installer sets it when it runs with -LanesUser.">Lanes account</label>
         <input id="mv-lanesuser" value="${esc(v.lanes_user || "")}" placeholder="none" maxlength="20" style="width:160px"></div>
       <p class="hint">Set by the slot's installer: the account given to <code>-LanesUser &lt;account&gt;</code> (D60). The coordinator reaches it over ssh at the slot's address;
-        the account it adds the slot with is for upkeep only. Empty, the slot gets no work. Change it by hand only after the installer set that account up.</p>
+        the account it adds the slot with is for upkeep only. Empty, the slot gets no work. Once set, a later installer run cannot change it: only you, here.
+        Change it by hand only after the installer set that account up; a change revokes the slot's lanes key, so run the installer again afterwards.</p>
+      <p class="hint">Lanes key: <b>${esc(m.lanes_key || "none")}</b>. The lanes account pulls the slot's secrets with a key of its own (it never reads the slot key);
+        that key only pulls. The installer makes it, and a new one each time it runs.</p>
+      <h4>Host keys</h4>
+      ${(m.host_keys_pending || []).length ? `<p class="hint"><span class="pill warn">waiting</span> The slot reported new ssh host keys:
+        ${(m.host_keys_pending || []).map(k => `<code>${esc(k.type)} ${esc(k.fingerprint)}</code>`).join(", ")}${m.host_keys_pending_ts ? ` (${when(m.host_keys_pending_ts)})` : ""}.
+        The coordinator keeps using the accepted ones${(m.host_keys || []).length ? `: ${(m.host_keys || []).map(k => `<code>${esc(k.type)} ${esc(k.fingerprint)}</code>`).join(", ")}` : ""}.
+        Accept them only if the slot was reinstalled (compare <code>ssh-keygen -lf</code> on the slot's <code>C:\\ProgramData\\ssh\\ssh_host_*_key.pub</code>); else discard them and check the slot.</p>
+      <div class="row"><button class="act" id="mv-hk-accept" type="button">Accept the new host keys</button>
+        <button class="act" id="mv-hk-discard" type="button">Discard them</button></div>`
+      : `<p class="hint">${(m.host_keys || []).length ? "Accepted: " + (m.host_keys || []).map(k => `<code>${esc(k.type)} ${esc(k.fingerprint)}</code>`).join(", ") : "None reported yet"}. A Windows slot's first host keys are kept;
+        a change waits here for you and is never used until you accept it.</p>`}
       <h4>Studio account</h4>
       <div class="row"><button class="act" id="mv-studiopw" type="button" title="The Studio account's password, made when the slot last changed users (D61). Each showing is recorded.">Show the Studio password</button>
         <span id="mv-studiopw-out" class="hint"></span></div>
@@ -5875,6 +5892,19 @@ async function tabMachines() {
           setTimeout(() => { const el = $("#mv-studiopw-out", body); if (el && el.textContent === shown) el.textContent = "hidden again"; }, 120000); })
         .catch(e => toast(e.message, true));
     };
+    // v0.181.351 (C-2): a Windows slot's changed host keys wait for an admin (the page sends the
+    // fingerprints it showed, so a set that changed since is never taken unseen)
+    const hkFps = (m.host_keys_pending || []).map(k => k.fingerprint);
+    const hkAct = (what, ask) => () => {
+      if (!confirm(ask)) return;
+      api(`machines/${encodeURIComponent(n)}/host-keys/${what}`, {method: "POST", body: {fingerprints: hkFps}})
+        .then(() => { toast(what === "accept" ? "Accepted: the coordinator checks the slot against them from its next start" : "Discarded: the accepted keys stay"); closeModal(); render(); })
+        .catch(e => toast(e.message, true));
+    };
+    if (win && hkFps.length) {
+      $("#mv-hk-accept", body).onclick = hkAct("accept", `Accept ${n}'s new ssh host keys? Do this only if the slot was reinstalled.`);
+      $("#mv-hk-discard", body).onclick = hkAct("discard", `Discard ${n}'s new ssh host keys? The accepted ones stay.`);
+    }
     $("#mv-save", body).onclick = () => {
       const size = $("#mv-size", body).value.trim();
       const hb = {...(win ? {studio_gate: $("#mv-studiogate", body).checked, lanes_user: $("#mv-lanesuser", body).value.trim()} : {vnc_lan: $("#mv-lan", body).checked, vnc_port: Number($("#mv-port", body).value || 6080),
@@ -6085,6 +6115,8 @@ function fleetRow(r, imageNeed) {
   // upkeep rounds without one the coordinator's status_stale says since when
   if (!ws && r.status_at) ver += `<div class="hint">status read ${esc(fleetAgo(r.status_at))}</div>`;
   if (!ws && r.status_stale) ver += `<div><span class="pill warn" title="The coordinator could not read the slot's foundry-slot status (as its administrator) for a while">${esc(r.status_stale)}</span></div>`;
+  // v0.181.351: the coordinator's own check of the slot's lanes account (standard, or why not)
+  if (!ws && r.lanes_account) ver += `<div><span class="pill ${r.lanes_refused ? "warn" : "ok"}" title="${esc(r.lanes_refused || "the coordinator checked it over the admin's ssh: a standard account")}">lanes account: ${esc(r.lanes_account)}</span></div>`;
   const ln = r.lanes;
   const lanes = ln ? [fleetTick(ln.keys, "lane keys", "Step 1: the slot's own model keys for its Kilo and OpenCode (Lanes button)"),
                       fleetTick(ln.setting, "lanes setting", `Step 2: slots.${r.slot}.lanes on in the project's automation settings`),

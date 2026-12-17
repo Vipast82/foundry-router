@@ -45,6 +45,10 @@ GET_DENY = [
     (re.compile(r"^/admin/api/training/(capture/download|datasets/[^/]+/[^/]+)"), "a file download"),
     (re.compile(r"^/admin/api/interventions/export"), "a file download"),
     (re.compile(r"^/admin/api/meridian/auth"), "Meridian sign-in details"),
+    # v0.181.351 (C-8): a Windows slot's Studio password facts (its account, owner, when it
+    # was set) need an admin's own sign-in or admin key, never the chat's in-process calls
+    (re.compile(r"^/admin/api/machines/[^/]+/studio-password"), "a slot's Studio password and "
+     "its facts are shown on Access -> Machines (the slot's Settings)"),
 ]
 # writes that create, show or set secrets, or that a typed tool does better
 WRITE_DENY = [

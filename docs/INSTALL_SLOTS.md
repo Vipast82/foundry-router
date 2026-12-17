@@ -1,10 +1,11 @@
 # Installing a Studio slot (Proxmox): one code, one command
 
-> **Do not enrol a Windows slot yet (v0.181.350).** An audit found that the lanes account can read
+> **Do not enrol a Windows slot yet (v0.181.351).** An audit found that the lanes account could read
 > the slot key and so report another administrator as the lanes account: lane work would then run
-> elevated. Wait for the release that fixes it (the router and coordinator check the lanes account
-> themselves, and the lanes account no longer reads anything that speaks for the slot). A Linux
-> slot is not affected.
+> elevated. v0.181.351 carries the fixes (the coordinator checks the lanes account itself, and the
+> lanes account no longer reads anything that speaks for the slot: see "Hardening (v0.181.351)"
+> below). Wait until that release has been reviewed and this note is lifted. A Linux slot is not
+> affected.
 
 Since v0.160.0. A **Studio slot** is a container that runs Roblox Studio, Rojo and Foundry's gate
 runner on another machine, so track sprints are gated there instead of on your PC. You add a slot
@@ -371,7 +372,7 @@ settings, the install command and a smoke checklist) are in
 
    ```powershell
    irm https://raw.githubusercontent.com/Vipast82/foundry-router/v<release>/install/slot.ps1 -OutFile slot.ps1
-   powershell -ExecutionPolicy Bypass -File slot.ps1 -Router http://<router>:11435
+   powershell -ExecutionPolicy Bypass -File slot.ps1 -Router http://<router>:11435 -StudioUser <studio account> -LanesUser <lanes account>
    ```
 
    An https router: `-Router https://<router>:11436 -Fingerprint <SHA-256>`.
@@ -407,8 +408,9 @@ account's session, starts them there and passes their input and output through 1
 client setting **Studio MCP relay**, `studio.mcp_relay`, off by default). At each start the
 client writes the port and a fresh token to its relay file, which the gate and the sessions read:
 `C:\Foundry\studio-slot\relay\mcp-relay.json`, readable only by the Studio account,
-administrators and SYSTEM (the client sets that on the file). The folder is to be writable only
-by the Studio account and administrators, so no one else can replace the file. The caller names only which server
+administrators and SYSTEM (the client sets that on the file). Only the Studio account and
+administrators write in the folder, so no one else can replace the file. Since v0.181.351 the
+Studio account writes only below it, never the folder itself (see "Hardening (v0.181.351)"). The caller names only which server
 (Studio's own `mcp.bat` of the Studio account, or the pinned `robloxstudio-mcp`); the client
 never runs a command it is sent. A gate on a Windows slot sets `FOUNDRY_MCP_OFFICIAL` and
 `FOUNDRY_MCP_COMMUNITY` to the relay connector, and the installer puts the wrappers
@@ -419,10 +421,11 @@ first: a standard (not administrator) local account. Sign in to it once, install
 there and sign in to Roblox with the owner's account. Name the slot's TEST place so its window
 title starts with `[SLOT-` (or change `studio.title_match` on that account's client page). Then
 run the installer again, as the admin account, with `-StudioUser <that account>`. It refuses an
-account that does not exist, is an administrator, is the admin account itself or has never signed
-in. It then:
+account that does not exist, is not a standard account (v0.181.351: `account-check.ps1`, below),
+is the admin account itself or has never signed in. It then:
 
-- makes `C:\Foundry\studio-slot\relay`: the Studio account may write there, the lanes account
+- makes `C:\Foundry\studio-slot\relay`: the Studio account may write below it (v0.181.351: on
+  the folder itself only list, read, add a file and add a folder), the lanes account
   (v0.181.345: the admin account) may read, administrators and SYSTEM have full control,
   nothing is inherited;
 - writes the Studio account's Foundry Client settings in its own profile: no lanes and no
@@ -515,8 +518,9 @@ administrator and not the Studio account. Sign in to it once and install
 and `wally install` as that account). Then run the installer as the admin account with
 `-LanesUser <that account>` (with `-StudioUser` too for a slot that runs Studio gates). The
 installer requires it; a later run without it takes the account named before (from
-`slot.json`). It refuses an account that does not exist, is an administrator, is the admin
-account or the Studio account, or has never signed in. It needs Git 2.46 or newer (`winget
+`slot.json`). It refuses an account that does not exist, is not a standard account
+(v0.181.351: `account-check.ps1`, below), is the admin account or the Studio account, or has
+never signed in. It needs Git 2.46 or newer (`winget
 upgrade --id Git.Git`). It then:
 
 - allows the workstation keys for that account in `C:\ProgramData\ssh\foundry_lanes_keys`
@@ -525,10 +529,11 @@ upgrade --id Git.Git`). It then:
   `# foundry-lanes end`; checked with `sshd -t`, and put back as it was on a refusal). sshd never
   reads that account's own `~\.ssh\authorized_keys`, so a lane's agent cannot add a key. The task
   **Foundry slot keys** keeps the file in step with `administrators_authorized_keys`;
-- lets that account write only `C:\Foundry\lanes` (the lane stores and worktrees),
+- lets that account write only below `C:\Foundry\lanes` (the lane stores and worktrees),
   `C:\Foundry\studio-slot\work` (the game copies) and `C:\Foundry\studio-slot\state` (the
-  checkout's marks, moved there from the slot folder). In `C:\Foundry\secrets` it reads, adds,
-  replaces and removes files (a replace needs that) but makes no folder. It reads the slot key and
+  checkout's marks, moved there from the slot folder), never those folders themselves
+  (v0.181.351). In `C:\Foundry\secrets` it reads, adds, replaces and removes files (a replace
+  needs that) but makes no folder. It reads its own lanes key (v0.181.351: never the slot key) and
   the Studio account's relay file (`studio.mcp_relay_reader` is set to its SID, on a slot set up
   before too; the Studio account's client starts again when it is signed in, else sign it out
   and in: Studio gates stay off until the relay file names the lanes account). Its
@@ -553,8 +558,9 @@ upgrade --id Git.Git`). It then:
   lanes account's client;
 - writes `LANES_USER` into `slot.env`, and tells the router (the slot setting
   `lanes_user`, shown as **Lanes account** in the slot's Settings on Access → Machines; it needs
-  coordinators of v0.181.347 or newer). A lanes account changed since the last run loses what
-  that run gave it here and its client stops; disable the old account (`net user <old>
+  coordinators of v0.181.347 or newer). Since v0.181.351 an admin changes the lanes account on
+  Access -> Machines first; then run the installer with the new one. A lanes account changed
+  since the last run loses what that run gave it here and its client stops; disable the old account (`net user <old>
   /active:no`): it may still log in with keys in its own `~\.ssh`. A re-run whose settings or key
   change restarts the lanes and Studio clients only while the slot is idle (else they take them
   at their next start, and the run says so).
@@ -577,15 +583,130 @@ it checks for a game that pushes its scripts runs as the lanes account (`foundry
 push-check`). The admin's doctor with `--sync mcp_push` fails its push line on a slot with a
 lanes account, naming `push-check`.
 
-What the lanes account can still reach: what the slot key reads (the lane keys, the slot's
-place), the game copies and lane stores of every game on this slot, its own profile, and the
-relay file's token, which drives the Studio MCP servers in the Studio account's session (Luau
+What the lanes account can still reach: what its lanes key pulls (the lane keys, the slot's
+place; v0.181.351: it no longer reads the slot key), the game copies and lane stores of every
+game on this slot, its own profile, and the relay file's token, which drives the Studio MCP servers in the Studio account's session (Luau
 in Studio, signed in as the owner's Roblox account: by design, the gate and the lanes need it).
 It cannot change what SYSTEM or the elevated admin run (`C:\Foundry\app`, `venv`, `bin`, `npm`,
 the slot's Foundry checkout, `slot.env`), nor the Studio account's files. Not checked by the
 installer: a hard link it made in `C:\Foundry\secrets` to a file it cannot write (current
 Windows refuses one without write access to the target; check it in the pilot). It cannot read
 the Studio account's password (below).
+
+**http and the LAN (D63).** A Windows slot works with an http router (Victor's decision D63). On http, a peer on the LAN can fake the answer of the slot's key task (it runs as SYSTEM every 5 minutes) and so get admin ssh on the slot, and the slot key travels unencrypted. An https router with a pinned fingerprint (`-Fingerprint <SHA-256>`) closes both.
+
+**Hardening (v0.181.351).** The audit before D62 found ways for the lanes account and the Studio
+account to reach what the elevated admin and SYSTEM run, or to speak for the slot. The installer
+now:
+
+- **ssh.** Writes a managed block at the very top of `sshd_config`, before any `Match` (between
+  `# foundry-global begin` and `# foundry-global end`): `AllowUsers "<admin>" "<lanes account>"`,
+  `PasswordAuthentication no` and `ChallengeResponseAuthentication no` (not
+  `KbdInteractiveAuthentication`, which OpenSSH before 8.7 does not know; newer releases read the
+  old name as its alias). Only the admin account and the lanes account log in over ssh, and only
+  with a key: the Studio account and every other account can no longer ssh, whatever keys they
+  keep in their own `~\.ssh`. The names are lower case, quoted and checked. `sshd -t` checks the
+  file. Then, on every run, `sshd -T -C user=<account>,host=localhost,addr=127.0.0.1` shows what
+  sshd will use for the admin and for the lanes account, with every `Match` block applied: no
+  password, no keyboard-interactive login, no other allowed account (an `AllowUsers` line of your
+  own adds to the list). Anything else, or `sshd -T` failing, stops the run; when this run changed
+  the file, it is put back as it was. The lanes account's `Match User` block stays.
+- **The admin account the coordinator uses.** The router's enrolment and repair answers name the
+  slot's admin account (`ssh_user`, the slot's ssh user on Access -> Machines). Right after the
+  enrolment, before the spec check and before sshd is touched, the installer compares it with the
+  account it runs as. Another account stops the run, naming both: `AllowUsers` would lock the
+  coordinator out. Run the installer as that account, or have an admin change the slot's admin
+  account on Access -> Machines. An answer without `ssh_user` (a router older than v0.181.351)
+  stops it too.
+- **Standard accounts only.** `-LanesUser` and `-StudioUser` pass only when
+  `account-check.ps1 -User <name>` says `standard`. It reads the privileged local groups by their
+  SID (Administrators, Power Users, Account Operators, Server Operators, Print Operators, Backup
+  Operators, Hyper-V Administrators, Storage Replica Administrators). It also reads, through the
+  LSA (`LsaEnumerateAccountRights`), the rights of the account and of every group it carries
+  (Everyone, Authenticated Users, INTERACTIVE, BATCH, NETWORK and the other groups a sign-in adds,
+  and each local group holding one of them): SeImpersonate, SeBackup, SeRestore, SeDebug,
+  SeTakeOwnership, SeLoadDriver, SeManageVolume, SeTcb, SeCreateToken, SeAssignPrimaryToken or
+  SeRelabel gives `admin: right <name>` (with `through <group>` when a group holds it). The
+  account must exist, be local and be enabled. It answers exactly one line: `standard` (exit 0),
+  `admin: <group>` or `admin: right <name>` (exit 3), or `unknown: <reason>` (exit 4); the
+  installer, like `foundry-slot status`, takes only an answer of one line. A group that holds
+  another group (Everyone, Authenticated Users, INTERACTIVE, Users, a domain group) or a member
+  that cannot be resolved gives `unknown`, because membership through it cannot be ruled out: on
+  a PC joined to a domain or to Entra ID, Domain Admins or an Entra role in Administrators does
+  that, and so does an orphaned SID left in Administrators. A group or the rights that cannot be
+  read give `unknown` too. The installer copies it into
+  `C:\Foundry\bin`; `foundry-slot status` prints its line for the lanes account
+  (`lanes-account: <name> <verdict>`), and the coordinator gives the slot lane work only while it
+  says `standard`.
+- **The lanes key.** The lanes account no longer reads `slot-key.txt` (an earlier release's grant
+  goes on the next run; the run then ends with "make a new code on Access -> Machines and run this
+  again: the old slot key was readable by the lanes account", since the key itself did not
+  change). After `/ready` the installer asks the router for the lanes account's own
+  key (`POST /v1/foundry/secrets/lanes-key`, with the slot key) and writes it to
+  `C:\Foundry\studio-slot\lanes-key.txt`. That key only pulls the slot's secrets: the router
+  refuses it everywhere else (`/ready`, host keys, the enrolment, the keys). Each run makes a new
+  one and the router revokes the old one. The lanes account's `slot-secrets` uses that file.
+- **Key files.** `slot-key.txt` and `lanes-key.txt` are owned by administrators, inherit nothing,
+  and give administrators and SYSTEM full control (the lanes key: the lanes account read). They are
+  made in a new folder only administrators and SYSTEM open and then moved into place, so no other
+  account can read them even for a moment. The lanes client's `client-secrets.json` is written the
+  same way.
+- **The admin's pulls.** The admin's pulls of the slot's secrets (the installer's, `foundry-slot`'s)
+  go to `C:\Foundry\studio-slot\admin-secrets`, which only administrators and SYSTEM may open.
+  The elevated `slot-secrets.py` never reads a manifest the lanes account may rewrite.
+  `C:\Foundry\secrets` is the lanes account's: its own pulls with its lanes key. `slot-secrets`
+  takes both folders from the slot's root (`<root>/admin-secrets` and `<root>/../secrets`).
+- **No rights on the folders themselves.** On `lanes`, `studio-slot\work`, `studio-slot\state` (the
+  lanes account) and `studio-slot\relay` (the Studio account) the account gets only list, read,
+  add a file and add a folder on the folder itself: no DELETE and no WRITE_DAC, so it cannot
+  replace the folder or make it a junction. Below it, Modify, by inheritance only. Each grant runs
+  right after a link check of that folder (the relay folder too), and every `icacls` there passes
+  `/L` (it acts on a link, never on its target).
+- **Never an empty folder.** Each of those four folders holds `.foundry-keep`, owned by
+  administrators and inheriting nothing (administrators and SYSTEM full, Users read). The account
+  has no DELETE on it and no delete-child on the folder, so the folder is never empty and cannot
+  be made a junction. The account still makes, replaces and removes its own files and folders
+  below (game copies, lane stores and worktrees, marks, the relay file). `foundry-slot reseed`
+  refuses a `state` folder that is a link.
+- **No hard links.** `/L` does not cover a hard link: an elevated `icacls` on one name changes the
+  file behind all its names. Before every recursive `icacls` on a folder another account writes
+  in (`lanes`, `secrets` and its `/reset`, `studio-slot\work`, `studio-slot\state`,
+  `studio-slot\relay`, inside the owner walks of `C:\Foundry` too, and the clean-up of an
+  earlier lanes account), and
+  before the slot key's own entries are trimmed, the installer reads each file's link count (on a
+  handle that never follows a link, as `studio-reset.ps1` does). A count other than 1, or one
+  that cannot be read, stops the run, naming the file; its permissions are not changed.
+- **Values from the router.** Its release must be `n.n.n` before it goes into a URL (the router's
+  own installer) or a git tag. The slot, the project, the game and the certificate fingerprint are
+  checked right after the enrolment, before any use.
+- **Exact versions.** pip itself is pinned, and Foundry's dependencies are installed with a
+  constraints file: the release's `requirements.txt` lines with an exact version, plus the
+  installer's own pins for the client's dependencies (keyring, pystray, pillow, tomli-w, msgpack,
+  psutil, mcp). Kilo and OpenCode are installed at their exact versions after the registry's
+  integrity check; Kilo with `--ignore-scripts` (its install script does nothing on Windows).
+- **The key sync.** The task "Foundry slot keys" writes the lanes account's keys only to
+  `C:\ProgramData\ssh\foundry_lanes_keys`; a `slot.json` naming another file is refused.
+- **What the router keeps (v0.181.351).** The slot's lanes account is set by its first `/ready`;
+  after that the slot key cannot change it (`/ready` answers 409 and the installer stops). To
+  change the lanes account, an admin changes it on Access -> Machines first (the slot's
+  Settings), then you run the installer with the new `-LanesUser`. A slot an admin switched off
+  stays off through installer runs (the installer says so). The installer reads the router's
+  lanes account (`settings.lanes_user` in the enrolment or repair answer) right after the
+  enrolment: another one than `-LanesUser` stops the run there, before ssh, the folders or the
+  clients change, naming the Access -> Machines fix. The slot's ssh host keys are the
+  first ones it reported: after Windows is reinstalled, its new keys wait for an admin. Accept
+  them on Access -> Machines -> the slot's Settings, after comparing the fingerprints shown there
+  with `ssh-keygen -lf C:\ProgramData\ssh\ssh_host_ed25519_key.pub` (and the other key types) on
+  the slot. The key sync logs the router's note meanwhile; the coordinator keeps using the
+  accepted keys.
+
+Known: OpenCode's npm package needs its install script (it copies the Windows binary over a
+placeholder), so that script still runs as the elevated admin, at OpenCode's exact version. The
+dependencies of the pinned pip and npm packages are not pinned (no lock file with hashes yet).
+An https router with `-Fingerprint` is still not required: with an http router a LAN peer can
+still answer the key sync (the audit's H3, Victor's decision). The link and link-count walks run
+right before each `icacls`, not inside it: a link the account makes in the moment between them is
+not seen (as for junctions since v0.181.347).
 
 **A Windows slot given to another user (v0.181.348, D61; held until D62).** Not yet: the router
 refuses a Windows slot's move to another user, naming its lanes account's profile, until D62 (a

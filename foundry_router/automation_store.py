@@ -135,6 +135,18 @@ class AutomationStore:
                             "note, source, rollback_of) VALUES (?,?,?,?,?,?,?,?,?)",
                             (project, rev, _j(doc), h, ts, (actor or "")[:80], (note or "")[:500],
                              source, rollback_of))
+            try:
+                # v0.181.351 (C-3): who switched a slot off (or on again), kept on its machine
+                # for a Windows slot's /ready; every deployed revision comes through here
+                from .machines import note_slot_switches
+                note_slot_switches(self.db, project, last["doc"] if last else None, doc,
+                                   actor, rev, ts)
+            except Exception as e:                               # noqa: BLE001
+                # a store on its own has no machines table; anything else is logged
+                if "no such table" not in str(e):
+                    import logging
+                    logging.getLogger(__name__).warning(
+                        "slot switch-off marker not kept for %s rev %s: %s", project, rev, e)
         return {"rev": rev, "hash": h, "ts": ts}
 
     # -- drafts --------------------------------------------------------------------

@@ -421,6 +421,8 @@ def _slot_keep_cmd(c, a) -> int:
                 for k in ("image", "image_pending"):
                     if k in f:
                         row[k] = f[k]
+                if slot.get("os") == "windows" and K._remote(slot):
+                    row.update(K.lanes_view(slot))      # v0.181.351: its lanes account's check
                 print(f"{sid}: {K.words(row) or 'no reading'}"
                       + (f" ({d.get('free_gb')} GB free)" if d.get("pct") is not None else "")
                       + "".join(f"; {k} not read: {v['error']}" for k, v in
@@ -658,6 +660,10 @@ def build(a, clients=None, foundry=None) -> Coordinator:
     profiles = load_profiles(_profile_paths(a), sd,
                              log=lambda m: print(time.strftime("%H:%M:%S"), m, flush=True))
     store = Store(os.path.join(sd, "coordinator.sqlite"))
+    # v0.181.351: the Windows slots' lanes checks the upkeep keeps in the store (slots.py reads
+    # them for every refusal, here and in a CLI command such as `tracks create --slot`)
+    from . import slots as _SL
+    _SL.bind_store(store)
     projects = [build_project(p, sd, client=(clients or {}).get(p.id),
                               foundry=(foundry or {}).get(p.id)) for p in profiles]
     return Coordinator(store, projects, sd, max_writers=int(a.max_writers) if a.max_writers else None,

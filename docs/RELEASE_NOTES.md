@@ -1,3 +1,151 @@
+## v0.181.351 - Windows slot hardening: the coordinator checks the lanes account itself, the lanes account gets a key that only pulls, and the installer's grants refuse links
+
+This release closes the first-release items of the audit done before D62 (RANKED.md, PRE 1-10). No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md until this release is reviewed. A Linux slot's commands, its /ready and its host keys do not change, and neither do AU's settings. There is no new setting. Nothing here has run on a real Windows slot yet (the pilot, owner steps).
+
+**The lanes account is checked by the coordinator, not reported by the slot** (contrib/studio-slot/windows/account-check.ps1 (new), foundry-slot, foundry_coordinator/slots.py, slotkeep.py, slot_pool.py, slotfill.py, cli.py, control.py).
+- `account-check.ps1 -User <name>` prints one line and exits 0, 3 or 4: `standard`, `admin: <group>` or `unknown: <reason>`.
+  - The account must exist, be local and be enabled.
+  - It reads the members of Administrators, Power Users, and the Account, Server, Print and Backup Operators groups by SID: through ADSI first, then Get-LocalGroupMember.
+  - The account among them is `admin`. A member that is a group (a local alias, a well-known group such as Users or Authenticated Users, or a domain group), or one that cannot be resolved, is `unknown`: membership through it cannot be ruled out.
+  - It changes nothing.
+- `foundry-slot status`, run as the admin, prints `lanes-account: <name> <verdict>` right after its caps line, before the studio, scripts and idle/busy lines.
+  - It runs the check with Windows PowerShell by its full path, -NoProfile, under a 30 s limit.
+  - It takes the answer only when exactly one line matches the exit code; anything else, or no check script, is `unknown`. No LANES_USER prints `lanes-account: - unknown: no lanes account`.
+  - Control characters become spaces.
+- The upkeep reads that line through its existing status call; there is no new ssh call. It keeps `{user, verdict, at, host}` in the coordinator's own store (meta `slot_lanes_checks`), never in project settings (a `lanes_check` there is dropped).
+  - A failed read keeps the last check. A status without the line (older scripts) reads as unknown and names the installer's -Repair.
+  - A slot waiting for its reseed is read on its own. A slot held by a track is read while nothing holds its lock, when its check is missing, not standard, or older than 12 hours.
+  - The status time limit is 90 s (was 60).
+- `SL.lanes_refusal` refuses a remote Windows slot unless its check is `standard`, for its current lanes account (any case), at its address, and younger than 24 hours. So does `SL.lanes_slot`. The refusal texts:
+  - "<sid>: its lanes account <u> is not checked yet (the upkeep checks it over the admin's ssh when the slot is idle)";
+  - "... is an administrator (<group>): make it a standard account";
+  - "... could not be checked: <reason>";
+  - "... last checked <t>; checked again when the slot is idle".
+- That reaches every place lane work goes to a Windows slot: tracks create --slot, set-slot, slot fill, lanes, the lane store's push and fetch, its secrets, the lane tunnel, the Studio MCP blocks, resync, and the reseed (which waits for a standard lanes account).
+- The gate's own `slots run` gets the check from the gate's command line (`--lanes-verdict`, `--lanes-checked-at`, `--lanes-checked-user`) and refuses before anything runs when it is missing or fails. The gate's command line and `slots run` must be of the same release.
+- When a slot's refusal changes, its tracks' Studio MCP blocks are patched again, and so is the main kilo.jsonc when `[studio] main_slot` names it.
+- A change of verdict or account is an event (`slot_lanes_check`). A check that is not standard is an operator notice (`slot_lanes_account`).
+- The board and the Lead's view lead the slot line with it ("lanes account: admin (Administrators)"). The heartbeat carries `lanes_check`, `lanes_account` and `lanes_refused`. Fleet shows a pill on a Windows row ("lanes account: standard" too) and warns `windows_lanes_account`, with the coordinator's text as the fix.
+- The notice `slot_lanes_account` comes whenever the refusal changes to a new text: a new verdict, an account the slot does not name (an admin changed it on Access → Machines and the installer did not run again), or status reads that keep failing. Not for a plain "not checked yet". The last text is kept in the coordinator's store, so a restart sends none again.
+- While the slot's status cannot be read as its admin, the refusal says since when and why.
+- The board's empty slot seat never offers sprints to a slot that takes no lane work; it names why.
+- The check that counts is the newer of the slot's copy (a lane tunnel keeps its settings from the coordinator's start; `slots run` has it on its command line) and the coordinator's own, so a tunnel reconnects after a day.
+- Lanes are built when the coordinator starts, and a refused slot is left out. When a lanes slot's check passes and this process never started its lanes, the coordinator asks the Foundry Client for a restart (`restart_coordinator`, at its safe point; event `slot_lanes_restart`).
+- A remote Windows slot's Foundry is always read as its admin.
+
+**sshd: only the admin and the lanes account, and only with keys** (install/slot.ps1, foundry_router/machines.py).
+- Right after the enrolment, before anything else changes, the installer checks two things:
+  - It runs as the slot's ssh user. The enrol and repair answers now carry `ssh_user`, the account the coordinator logs in as. Another account, or a router older than this release, stops the run, naming both and the fix.
+  - `-LanesUser` is the lanes account the router keeps (`settings.lanes_user`). Another stops the run, naming the Access → Machines fix.
+  - After an enrolment with a code, the stop also says that the slot key is new and the lanes account's key no longer works until the installer runs to the end.
+- A managed block at the top of `sshd_config`, before any Match: `AllowUsers "<admin>" "<lanes account>"`, `PasswordAuthentication no` and `ChallengeResponseAuthentication no` (also known to OpenSSH before 8.7).
+- `sshd -t` checks the file. Then, on every run, `sshd -T -C user=<account>,host=localhost,addr=127.0.0.1` for the admin and for the lanes account must show no password or keyboard-interactive login and no other allowed account. So a Match block of the owner's own is seen too.
+- `-T` failing stops the run. The old file is put back only when this run changed it.
+- The lanes account's own Match block stays. The Studio account and every other account can no longer ssh.
+
+**The lanes account reads nothing that speaks for the slot** (foundry_router/machines.py, client_auth.py, owners.py, slot_pool.py, the Machines and Keys pages; install/slot.ps1; contrib/studio-slot/windows/slot-secrets).
+- The lanes account loses its read on `slot-key.txt` (an earlier release's grant goes on the next run).
+- New route `POST /v1/foundry/secrets/lanes-key`, called by the installer as the admin with the slot key of a Windows slot that has a lanes account. It makes the slot's lanes key `<machine>-lanes`, or replaces it (the old one ends at once).
+  - The key has only the `secrets` scope and the slot key's projects, slots, secret names and owner. Only its hash is stored.
+  - It is answered once, with no-store, and needs HTTPS unless the router allows http.
+- A lanes key is known by its mark only. One whose secrets scope an admin took off on Access → Clients & Keys is refused. Add refuses a slot named `<slot>-lanes`, and a new slot whose `<name>-lanes` key name is taken.
+- A lanes key reaches only `GET /v1/foundry/secrets/bundle`; this is checked centrally in client_auth. Every other route and method answers 403 `lanes_key` ("a lanes key only pulls"). A lanes key sent in a request body gets nothing more either.
+- At every pull its projects, slots and secret names are the slot key's current ones. It is refused when the slot key is disabled, gone, owned by someone else, or rotated since the lanes key was made; a rotation also disables it, with an event `lanes_key_revoked`.
+- It follows the slot key: Revoke disables it, Delete and a new code remove it, Assign to narrows its projects, an owner change disables it, and an admin changing the lanes account removes it.
+- Access → Keys lists it by its note. A slot key's rotate confirmation says the slot's lanes key stops working too. The Machines view shows `lanes_key`.
+- The installer writes the lanes key to `C:\Foundry\studio-slot\lanes-key.txt`, with the lanes account on read. Both key files are written in an admin-only staging folder and moved into place, so Users never see them even for a moment.
+- slot-secrets picks the key and folder by who runs it (the lanes account's folder is the secrets folder beside the slot root):
+  - The lanes account uses lanes-key.txt and C:/Foundry/secrets; it never falls back to the slot key.
+  - Any other account (the admin's reseed) uses slot-key.txt and the new admin-only `C:\Foundry\studio-slot\admin-secrets`, which the installer makes. So the elevated slot-secrets.py never reads, or deletes names from, a manifest the lanes account can rewrite.
+  - A missing key file or admin folder stops the pull (exit 2, naming the installer). `--verify` reads the manifest of the same folder.
+  - The installer's own pull and its Kilo and OpenCode keys use admin-secrets.
+  - The Linux image's slot-secrets.py does not change.
+
+**The router no longer takes the lanes account, the slot's switch or its host keys from the slot key after install** (foundry_router/machines.py, fleet.py, index.html).
+- A Windows slot's /ready stores `lanes_user` only when none is stored. A different or empty value gets 409 `lanes_user_locked` ("the lanes account is changed on Access → Machines by an admin"), and nothing else that call sent is stored.
+- Who switched a slot off is kept on its machine (`switched_off_by`, `switched_off_ts`, `switched_off_rev`).
+  - Every deployed settings revision sets or clears it: the settings page's deploy and rollback, the operator chat's, Access → Machines and the slot pool, all through automation_store's append. A failure there is logged and never stops the deploy.
+  - A Windows /ready keeps the slot off while the mark is set, or when it cannot be read. The answer's `note`, `enabled` and `switched_off_by`, and the ready event, name who did it.
+  - Add clears its own switch-off.
+- A Windows /ready that changes nothing writes no settings revision (`unchanged: true`). One whose project settings cannot be read is refused (503) and stores nothing; the lock reads them once.
+- A move to another project (Assign to) clears the old project's switch-off mark.
+- `studio_gate` can still be reported.
+- A Windows slot's first host keys are stored. A change from the slot key is kept as pending and never used. It raises an event `slot_host_keys_changed` and an alert, both with fingerprints only, and the answer says `pending: true`.
+  - An admin settles it with `POST /admin/api/machines/{name}/host-keys/accept` or `/discard`, sending the fingerprints the page showed. The route needs an admin's sign-in or admin key whatever the router's admin protection, and refuses the operator chat's calls.
+  - The slot's Settings dialog shows both sets of fingerprints with Accept and Discard. Fleet warns `slot_host_keys_pending`. The coordinator keeps using the accepted keys.
+- C-8: GET of a slot's Studio password facts needs an admin's sign-in or admin key whatever the admin protection, as its POST does. The operator chat cannot read it (GET_DENY).
+- Fleet warns `windows_lanes_key_missing` for a Windows slot with a lanes account and no working lanes key ("run install\slot.ps1 on it again (as its administrator)").
+
+**The installer's grants refuse links and hard links** (install/slot.ps1).
+- Before every recursive icacls on a folder another account writes in, the link walk also counts every file's names: lanes, secrets and its /reset, work, state and relay, also inside the C:\Foundry-wide /setowner walks, and the clean-up after a changed lanes account. A file with more than one name, or one whose count cannot be read, stops the run, naming it. Otherwise a hard link the lanes account made to an admin file would get the folder's rights.
+- Each of lanes, work, state and relay holds `.foundry-keep`: owned by administrators, inheriting nothing, Users read only. The accounts get no delete-child there, so the folder is never empty and cannot be made a junction. studio-reset leaves the file in place, and foundry-slot reseed refuses a `state` folder that is a link.
+- Write-Private checks the folder and the file again right before its move (the lanes account may empty `secrets\lane` and make it a junction). studio-reset's C# block turns its compiler warnings off, as the others do (Windows PowerShell 5.1 makes one an error).
+- The relay folder: a link check right before its icacls, and `/L` on every icacls on it. The Studio account gets on the folder itself only list, read, add-file and add-folder rights (no DELETE, no WRITE_DAC), and Modify below it by inheritance only. So it can neither replace the folder nor turn it into a junction that a later run would grant on (A-H1).
+- The same for the lanes, work and state folders (`Grant-AccountFolder`), with a link check right before each grant. The secrets folder's lock passes `/L` and checks for links again just before its grants. A test checks that every icacls on a path another account can write passes `/L` (A-H2).
+- Values from the router are checked before use: the release (`^\d+\.\d+\.\d+$`) before it goes into the download URL, and the slot, project, game and fingerprint right after enrolment. Shown values are cut and printable only (A-H3 part, A-L4).
+- account-check.ps1 also reads Hyper-V Administrators and Storage Replica Administrators, and the account's own and its groups' rights through the LSA. Any of SeImpersonate, SeBackup, SeRestore, SeDebug, SeTakeOwnership, SeLoadDriver, SeManageVolume, SeTcb, SeCreateToken, SeAssignPrimaryToken or SeRelabel gives `admin: right <name>`.
+- The `-LanesUser` and `-StudioUser` checks use account-check.ps1 (an equal copy is embedded, kept equal by a test) and refuse anything but `standard`, naming the reason. account-check.ps1 is copied into C:\Foundry\bin (A-L8).
+- What the installer installs is pinned (A-M5):
+  - pip itself, at 26.2.1;
+  - the dependencies, through a constraints file (the `==` lines of requirements.txt, plus pins for mcp, keyring, pystray, pillow, tomli-w, msgpack and psutil);
+  - Kilo and OpenCode, at exact npm versions. Kilo installs with `--ignore-scripts`; OpenCode keeps its install script, which copies its Windows binary.
+- A 409 `lanes_user_locked` stops the run with the router's message. A ready answered `enabled: false` warns that the slot stays off, naming who switched it off. A pending host-key change is shown, not a failure.
+- `slot-keys-win.py` logs the pending note, and writes the lanes account's keys only to `C:/ProgramData/ssh/foundry_lanes_keys`.
+
+**The slot's scripts** (contrib/studio-slot/windows).
+- B-13: the admin's doctor never runs the game copy's push tools. With no LANES_USER its push line fails ("push-check runs as it, never as the admin").
+- B-17: the MCP wrappers (robloxstudio-mcp, studio-mcp-official) set PYTHONSAFEPATH, run python with -P, and change to a fixed folder first.
+- B-08: studio-reset.ps1 reads a file's link count on a handle that never follows a link. Its take-back (Open-ForAdmin), its removal and its deny walk never change the owner, ACL or attributes of a file with more than one name, nor of one whose count cannot be read. A name that can be removed as it is goes; otherwise the reset stops and names it. The reset's lock folder is checked before its icacls: a link, a folder or a file with another name in it stops the reset.
+- B-19: while foundry-slot holds the slot lock (a reseed with --signout may pass 15 minutes), it touches the lock folder every minute in the background. So the lock is never counted as stale under it. The background job writes nothing to the caller and ends with foundry-slot.
+- B-16: the doctor's usage says that the account check it prints can be answered by code running as the Studio account. This is a note only.
+- `WINDOWS_SCRIPTS_RELEASE` is 0.181.351, and the scripts' hash test was updated.
+
+**Victor's decisions D63-D65** (plan 17.1, 2026-12-17). D63: a Windows slot keeps working with an http router; INSTALL_SLOTS.md, the runbook and the Machines page's Windows hint say plainly that on http a peer on the LAN can fake the key task's answer and get admin ssh on the slot, and that the slot key travels unencrypted, and that an https router with a pinned fingerprint closes both. D64: lane sessions get an allow-list of Studio MCP tools (the next release). D65: Rojo answering any local account is accepted for the pilot; its fix is decided in D62.
+
+**Docs.** INSTALL_SLOTS.md has a new "Hardening (v0.181.351)" section and corrected lanes, Studio and relay text. The runbook names the new steps: standard accounts only, no ssh for the Studio account, no password ssh, the lanes-account line in status, and the new checks by hand.
+
+Tests through the entry points:
+- the router's lanes-key, /ready, host-key and C-8 routes with an app client (mint, rotate, a rotation of the slot key, each slot route refused and the bundle allowed, following a move, a revoke, a disable, an owner change, a new code, a delete and a changed account; the account and switch-off rules; first, pending, accept and discard host keys with the operator chat and wrong fingerprints; the Fleet warning; Linux unchanged);
+- foundry-slot under Git bash with stand-ins (the lanes-account line in and out of the check's contract, its place before the busy line, a CR or a second line faking nothing, a missing script, no lanes account);
+- slot-secrets' key and folder as and not as the lanes account;
+- the doctor's push refusal, and the wrappers' folder and flags;
+- the lock touch;
+- studio-reset.ps1 with -File on real hard links (pwsh and 5.1, native tools replaced);
+- the coordinator's parse, store, refusals on every lane path, the upkeep's reads, the reseed's wait, the re-patch, `slots run`'s check, the board, the heartbeat and Fleet, with the commands captured;
+- the installer's and docs' text, with both PowerShell parsers.
+
+The older Windows coordinator tests get a fixture reporting a fresh standard check, so their intent is unchanged.
+
+Owner steps (in the pilot, before enrolling a Windows slot):
+1. Wait for this release's reviews; the parent lifts the "do not enrol" line.
+2. Use a PC that is not joined to Entra ID or a domain, and remove orphaned SIDs from Administrators. Otherwise the lanes account reads as unknown and the slot gets no lane work.
+3. Note the inbox OpenSSH version (`sshd.exe -V`).
+4. On the Windows slot, make sure the lanes and Studio accounts are standard accounts: not in Administrators or any operators group, directly or through a group, and holding none of the rights named above.
+5. Remove any `AllowUsers` line of your own from `sshd_config`.
+6. Run `install\slot.ps1 -StudioUser <Studio account> -LanesUser <lanes account>` again as the admin account the slot was added with. Do not remove `.foundry-keep`.
+7. A slot set up with v0.181.347 to .350: make a new code on Access → Machines and run the installer again (its old slot key was readable by the lanes account).
+8. Check that Fleet shows "lanes account: standard" for the slot, and that `ssh <Studio account>@<slot>` and any password ssh are refused.
+9. To change the lanes account later, change it on Access → Machines first, then run the installer again.
+10. After reinstalling Windows on a slot, accept its new host keys on Access → Machines → Settings, after comparing them with `ssh-keygen -lf` on the slot.
+11. A slot an admin switched off stays off through installer runs until it is switched on again.
+
+Known:
+- An http router still lets a LAN peer answer the SYSTEM key sync, and the slot key travels in clear (A-H3 part 2: allowed by Victor, D63; written in the docs and on the Machines page).
+- The relay still gives lanes sessions every MCP tool (B-03: Victor chose an allow-list, D64; the next release).
+- Rojo still answers any local account (B-12: accepted for the pilot, D65; decided in D62).
+- OpenCode's npm install script still runs as the elevated admin, at its exact version. Dependencies of the pinned packages are not pinned (no lock file with hashes).
+- After a reseed, the lanes account's secrets update at its next checkout pull; it no longer shares the admin's pull.
+- Access → Keys lists a lanes key whose slot key was rotated as enabled until its first refused pull. It can pull nothing.
+- A slot whose lock is held, or whose ssh fails, for over 24 hours stops taking lane work.
+- An admin account with non-ASCII characters in its name stops the installer.
+- A Windows slot an admin switched off before this release has no switch-off mark (none is enrolled).
+- A link or hard link made in the moment between the walk and the icacls is not seen, as for junctions since v0.181.347.
+- What `sshd -T` prints on OpenSSH before 8.7 is a pilot check.
+- On a first run over an existing `C:\Foundry` that was open to other accounts, files outside lanes, secrets, work, state and relay are not link-counted before the owner walk (a hard link planted there before the first run would get Administrators as its owner).
+- The D62 items stay open: moves between users stay held.
+
+Independent review (two passes, a code review, a security review and a check of the fixes). First pass, correctness and Lead coverage: sshd's AllowUsers could lock out the coordinator's own admin account (the router's ssh_user), `KbdInteractiveAuthentication` is unknown before OpenSSH 8.7, no warning for a Windows slot without a lanes key, the notice only on a non-standard verdict (not on an account the slot does not name, or status reads that keep failing), a lanes key known by its name, an unbound board seat offering sprints to a refused slot, a run stopped by a 409 half done. Second pass, security and Windows permissions: the secrets folder's recursive reset could follow a hard link the lanes account made, an emptied folder could be made a junction, the switch-off record lost after 200 revisions and read on the event loop, an upgraded slot keeping a slot key the lanes account had read, `sshd -T` run without `-C` (a Match block of the owner's own not seen), account-check missing Hyper-V and Storage Replica Administrators and the LSA rights, a workstation named `<slot>-lanes`, the Studio password facts reachable by the operator chat. Code review: a lane tunnel's copy of the check refusing its reconnect after a day, lanes never started for a slot whose check passed after the coordinator started, the Foundry of a refused Windows slot read through its lanes account, studio-reset's C# block without the warning pragma, a lanes key given back the secrets scope an admin took off, the lanes account lock skipped when the settings read failed, `secrets\lane` made a junction before the elevated move, the switch-off mark following a slot to another project. Security review: nothing at or above its threshold (its highest candidate, 5 of 10: slot keys from v0.181.347 to .350 stay valid until a new code; the installer and the owner steps name it). Check of the fixes: the /ready lock still read the settings a second time (a failure there read as no lanes account), the stop after an enrolment with a code not saying the lanes account's key no longer works, the once-only restart request untested through the upkeep's round, the docs claiming the C:\Foundry-wide owner walks count links everywhere. All fixed, except the last, which is now worded as the code does it and named under Known. Victor's decisions D63 (http allowed, the risk written down), D64 (the relay allow-list, next release) and D65 (Rojo accepted for the pilot) are recorded in plan 17.1. Gate: tests/ without coordinator 5918 passed, 1 skipped, and test_version_parity::test_newest_release_notes_entry_is_this_version (failed: these notes were not yet in RELEASE_NOTES.md when part 1's snapshot was made; it passed on the final tree); tests/coordinator 1436 (half A, beside part 1) + 1697 (half B, on the final tree). The check of the fixes' changes (the /ready lock's single read, the installer's stop text, the INSTALL_SLOTS wording, their tests) and these notes came after part 1 and half A had started: the 41 test files that import or name a file changed since then, chosen by a script from the diff (C:/t/r351b_files.txt), were run again on the final tree beside half B, 874 passed (gate venv C:/t/gvenv, mcp 1.30.0). v0.181.351
+
 ## v0.181.350 - A client settings save starts only what it switches on; two load-sensitive tests fixed at their root
 
 No new setting. AU's settings do not change. The bench, the relay and the router are unchanged.

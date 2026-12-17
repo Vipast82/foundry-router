@@ -32,6 +32,14 @@ WIN = {"os": "windows", "studio": "native", "host": "slotadmin@10.0.0.7"}
 WIN_GATE = {**WIN, "studio_gate": True, "lanes_user": "slotlanes"}  # v0.181.347: and its lanes account (D60)
 
 
+@pytest.fixture(autouse=True)
+def _lanes_checked(monkeypatch):
+    """v0.181.351: the upkeep checked the slot's lanes account just now and read a standard
+    account (tests/coordinator/test_windows_hardening_v351.py tests the check itself)."""
+    from tests.coordinator.test_windows_hardening_v351 import standard_checks
+    standard_checks(monkeypatch)
+
+
 def _gnu_bash():
     for b in ([r"C:\Program Files\Git\usr\bin\bash.exe", r"C:\Program Files\Git\bin\bash.exe"]
               if os.name == "nt" else []) + [shutil.which("bash") or ""]:
@@ -352,7 +360,8 @@ def test_the_windows_installer_writes_the_marker_and_installs_slot_proc():
     assert '"FOUNDRY_SLOT=$slot`nSLOT_PROJECT=$project`nFOUNDRY_PROJECT=$project`nSLOT_GAME=$game`n"' in s
     assert 'Join-Path $slotDir "slot.env"' in s
     assert 'contrib\\studio-slot\\windows\\slot-proc") (Join-Path $bin "slot-proc")' in s
-    assert "^[A-Za-z0-9_.-]{1,64}$" in s
+    # v0.181.351 (A-L4): checked right after the enrolment, starting with a letter or digit
+    assert "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$" in s
     assert SL.WINDOWS_SLOT_ENV == "C:/Foundry/studio-slot/slot.env"
     assert SL.SLOT_PROC == "C:/Foundry/bin/slot-proc"
     assert SLOT_PROC_SRC.read_bytes().startswith(b"#!/bin/bash\n")

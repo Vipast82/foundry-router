@@ -221,11 +221,14 @@ def narrow_keys(svc, m: dict, to_project: str, actor: str) -> list[str]:
     except Exception:                                            # noqa: BLE001
         lanes = set()
     changed: list[str] = []
+    from .machines import is_lanes_key, lanes_key_name
+    lanes_key = lanes_key_name(m["name"])      # v0.181.351: a Windows slot's lanes key follows
 
     def mutate(raw):
         for c in raw.get("clients") or []:
             n = c.get("name")
-            mine = n == m["name"] or (n in lanes and list(c.get("slots") or []) == [slot])
+            mine = n == m["name"] or (n in lanes and list(c.get("slots") or []) == [slot]) \
+                or (n == lanes_key and is_lanes_key(c))
             if mine and list(c.get("projects") or []) != [to_project]:
                 c["projects"] = [to_project]
                 changed.append(str(n))
@@ -331,6 +334,8 @@ def _move_now(svc, m: dict, to_project: str, actor: str, mid: int, force: bool,
         svc.machines.db.execute("UPDATE machines SET project=? WHERE name=?",
                                 (to_project, m["name"]))
         svc.machines.set_meta(m["name"], projects=[to_project])
+        # v0.181.351 (code review): who switched it off in the old project does not follow it
+        svc.machines.clear_switched_off(m["name"])
     except Exception as e:                                       # noqa: BLE001
         notes.append(f"the machine row still names {a}: {e}")
     keys: list[str] = []
@@ -592,11 +597,13 @@ def _give_to_owner(svc, m: dict, owner: str, actor: str) -> list:
 def _close_keys(svc, m: dict) -> None:
     """The slot's own key turned off (a move to another user whose key could not follow)."""
     name = m["name"]
+    from .machines import _disable_lanes_key
 
     def mutate(raw):
         for c in raw.get("clients") or []:
             if c.get("name") == name:
                 c["enabled"] = False
+        _disable_lanes_key(raw, name)            # v0.181.351: its lanes key with it
     svc.config_store.save(mutate)
 
 
@@ -1348,11 +1355,14 @@ def _studio_password_admin(request: Request, name: str, reveal: bool, cur: dict)
     svc = request.app.state.services
     m = svc.machines.get(name)
     try:
-        if reveal and "admin" not in ((cur or {}).get("scopes") or []):
+        if "admin" not in ((cur or {}).get("scopes") or []):
             # whatever the router's admin protection: only an admin's session or admin key
-            # (never a slot key, a lane key or an open /admin) sees the password
-            raise SlotPoolError("the Studio password needs an admin's sign-in or an "
-                                "admin-scoped key", "forbidden", 403)
+            # (never a slot key, a lane key or an open /admin) sees the password, and since
+            # v0.181.351 (C-8) its facts too (the account, the owner, when it was set)
+            raise SlotPoolError(("the Studio password needs" if reveal else
+                                 "the Studio password's facts need")
+                                + " an admin's sign-in or an admin-scoped key",
+                                "forbidden", 403)
         if not m or m.get("kind") != "slot":
             raise SlotPoolError(f"no slot {name!r}", "not_found", 404)
         out = studio_password_view(svc, m, _actor(), reveal)

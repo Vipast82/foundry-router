@@ -23,9 +23,15 @@ def test_a_windows_slots_installer_reports_its_lanes_account_at_ready(app, clien
     r = client.post("/v1/foundry/secrets/ready", headers=h, json={"studio_gate": False})
     assert r.status_code == 200 and "lanes_user" not in r.json()
     assert _slot(app)["lanes_user"] == "slotlanes"
-    # an empty one removes it
+    # v0.181.351 (C-1, C-3): once stored, the slot key never removes or changes it (an admin
+    # does, on Access -> Machines); the same account again is fine
     r = client.post("/v1/foundry/secrets/ready", headers=h, json={"lanes_user": ""})
-    assert r.status_code == 200 and "lanes_user" not in _slot(app) and r.json()["lanes_user"] == ""
+    assert r.status_code == 409 and _slot(app)["lanes_user"] == "slotlanes"
+    r = client.post("/v1/foundry/secrets/ready", headers=h, json={"lanes_user": "SlotLanes"})
+    assert r.status_code == 200 and r.json()["lanes_user"] == "slotlanes"
+    assert client.post("/admin/api/machines/slot-2/host",
+                       json={"lanes_user": ""}).status_code == 200
+    assert "lanes_user" not in _slot(app)
     # not an account name (it goes into an ssh target): refused, nothing stored
     for bad in ("x@evil", "a b", "-oProxyCommand=x", "a" * 21, "../x"):
         r = client.post("/v1/foundry/secrets/ready", headers=h, json={"lanes_user": bad})
@@ -128,10 +134,11 @@ def test_the_installer_keeps_the_lanes_keys_where_only_administrators_write():
     # checked by sshd -t and put back on a refusal; never the account's own ~\.ssh
     assert '$lanesAk = "C:\\ProgramData\\ssh\\foundry_lanes_keys"' in ps
     assert '& icacls $lanesAk /inheritance:r /grant:r "*S-1-5-32-544:F" "*S-1-5-18:F" | Out-Null' in ps
-    assert '"Match User $($LanesUser.ToLowerInvariant())`r`n"' in ps
+    # v0.181.351: the name checked and lower case first ($sshLanes), the same Match block
+    assert '"Match User $sshLanes`r`n"' in ps and "$sshLanes = $LanesUser.ToLowerInvariant()" in ps
     assert '"    AuthorizedKeysFile __PROGRAMDATA__/ssh/foundry_lanes_keys`r`n# foundry-lanes end`r`n"' in ps
     assert ps.index("[IO.File]::WriteAllText($sshdCfg, $cfgNew, $Utf8)") < \
-        ps.index('& (Join-Path $env:SystemRoot "System32\\OpenSSH\\sshd.exe") -t') < \
+        ps.index("& $sshdExe -t") < \
         ps.index("if ($cfgOld) { [IO.File]::WriteAllText($sshdCfg, $cfgOld, $Utf8) }") < \
         ps.index("Restart-Service sshd")
     assert '".ssh"' not in ps and "lanesSsh" not in ps
@@ -142,8 +149,9 @@ def test_the_installer_never_follows_a_link_the_lanes_account_planted():
     lock = ps[ps.index("function Lock-LanesFolder"):ps.index("function Stop-SignInClientOf")]
     # no folder (so no junction) there: files read, added, replaced and removed; two calls (a
     # second /grant:r for the same account in one call replaced the first: review pass 2)
-    assert '"*${Sid}:(CI)(RD,X,RA,REA,RC,S,WD)" | Out-Null' in lock
-    assert '& icacls $Path /grant "*${Sid}:(OI)(IO)M" | Out-Null' in lock
+    # v0.181.351 (A-H2): /L on each, the link check again right before them
+    assert '"*${Sid}:(CI)(RD,X,RA,REA,RC,S,WD)" /L | Out-Null' in lock
+    assert '& icacls $Path /grant "*${Sid}:(OI)(IO)M" /L | Out-Null' in lock
     assert lock.index("(CI)(RD,X,RA,REA,RC,S,WD)") < lock.index("(OI)(IO)M")
     assert '/grant:r "*${Sid}:(OI)(IO)M"' not in lock
     assert "(OI)(CI)M" not in lock
@@ -156,7 +164,7 @@ def test_the_installer_never_follows_a_link_the_lanes_account_planted():
     walk = ps.rindex("{ Assert-NoReparse $d }", 0, root)
     assert ps[walk - 260:walk].count("Join-Path") == 4      # lanes, secrets, work, state
     wp = ps[ps.index("function Write-Private"):ps.index("function Lock-Folder")]
-    assert wp.index("ReparsePoint") < wp.index("WriteAllText")
+    assert wp.index("ReparsePoint") < wp.index("$fs.Write(")      # v0.181.351: a staged write
     # the lanes client replaces its secrets file (os.replace needs delete on it)
     assert 'Write-Private $store_file (@{ "foundry-client" = $vals } | ConvertTo-Json) $lanesAcct.Sid "M"' in ps
 

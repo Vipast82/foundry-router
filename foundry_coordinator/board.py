@@ -160,6 +160,20 @@ def seats(c, P) -> list:
         if r is not None:
             out.append(lane_seat(sid, "slot", r))
             continue
+        # v0.181.351 (review): a slot whose lanes are refused (a Windows slot whose lanes
+        # account is missing, an administrator, not checked or stale) takes no lane work: the
+        # seat says why, never that sprints are ready to start on it (nor the slot fill's next
+        # start: the fill passes it over)
+        try:
+            refused = SL.lanes_refusal({**configured[sid], "id": sid})
+        except Exception:                                        # noqa: BLE001
+            refused = ""
+        if refused:
+            out.append({"seat": sid, "kind": "slot", "idle": True,
+                        "why": "no lane is bound to it; it takes no lane work: "
+                               + _s(refused, 300),
+                        "could_run": [], "auto": "", "lanes_refused": _s(refused, 400)})
+            continue
         out.append({"seat": sid, "kind": "slot", "idle": True,
                     "why": "no lane is bound to it; " + (
                         "ready to start on a slot: " + ", ".join(candidates[:6]) if candidates

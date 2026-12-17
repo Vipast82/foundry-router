@@ -4,7 +4,8 @@ scheduled task "Foundry slot keys" that runs it every 5 minutes as SYSTEM).
 
 With the slot's own key (secrets scope) it
   * reports this host's ssh HOST public keys (POST /v1/foundry/secrets/host-keys), so the
-    coordinator checks this slot strictly;
+    coordinator checks this slot strictly (v0.181.351: on a Windows slot the router keeps the
+    first ones; a change waits for an admin, and its note is logged here, never an error);
   * fetches the workstation keys to allow (GET /v1/foundry/secrets/authorized-keys) and writes
     them into C:/ProgramData/ssh/administrators_authorized_keys as the lines ending in
     " foundry-managed" (an administrator's keys live there: Windows OpenSSH's rule). Lines
@@ -14,7 +15,9 @@ With the slot's own key (secrets scope) it
     C:/ProgramData/ssh/foundry_lanes_keys, made by slot.ps1 -LanesUser with the same ACL as
     administrators_authorized_keys and named for that account alone in sshd_config), so the
     coordinator logs in as that non-admin account for the lanes and the gate's pipeline. Only
-    an existing file is rewritten (never made here).
+    an existing file is rewritten (never made here). v0.181.351: only at its one place,
+    C:/ProgramData/ssh/foundry_lanes_keys (LANES_AK); slot.json naming any other path is
+    refused, so this task (SYSTEM) never writes keys into a file another account chose.
 
 Settings: <root>/studio-slot/slot.json (router, fingerprint; written by slot.ps1, no secret)
 and the key file <root>/studio-slot/slot-key.txt. Router unreachable: nothing changes (exit 0).
@@ -35,6 +38,7 @@ import urllib.parse
 
 MARK = " foundry-managed"
 AK = "C:/ProgramData/ssh/administrators_authorized_keys"
+LANES_AK = "C:/ProgramData/ssh/foundry_lanes_keys"      # v0.181.351: the only lanes keys file
 PUBKEY_RE = re.compile(r"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)|"
                        r"sk-ssh-ed25519@openssh\.com) [A-Za-z0-9+/=]{40,}( [^\r\n]{0,200})?$")
 
@@ -110,6 +114,18 @@ def write_keys(keys: list, path: str = AK, create: bool = True) -> bool:
     return True
 
 
+def lanes_keys_path(conf: dict) -> str:
+    """slot.json's lanes_keys when it is the one place install/slot.ps1 makes it (LANES_AK,
+    any case, / or \\), else "" (nothing written there)."""
+    p = str(conf.get("lanes_keys") or "")
+    if not p:
+        return ""
+    if p.replace("\\", "/").lower() != LANES_AK.lower():
+        log("slot.json names another lanes keys file than " + LANES_AK + ": not written")
+        return ""
+    return LANES_AK
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--root", default="C:/Foundry")
@@ -135,6 +151,10 @@ def main(argv=None) -> int:
             st, data = call(c, "POST", "/v1/foundry/secrets/host-keys", key, {"keys": hk})
             if st != 200:
                 log(f"host keys not taken: HTTP {st}")
+            elif isinstance(data, dict) and data.get("pending"):
+                # v0.181.351 (C-2): keys that differ from the accepted ones wait for an admin
+                # (Access -> Machines -> the slot's Settings); the coordinator keeps the old ones
+                log("host keys changed: " + str(data.get("note") or "they wait for an admin")[:300])
         st, data = call(c, "GET", "/v1/foundry/secrets/authorized-keys", key)
         c.close()
     except (OSError, ValueError) as e:
@@ -146,7 +166,7 @@ def main(argv=None) -> int:
         return 0
     keys = [str(k).strip() for k in data.get("keys") or [] if PUBKEY_RE.match(str(k).strip())]
     changed = write_keys(keys, a.authorized_keys)
-    lanes = str(conf.get("lanes_keys") or "")
+    lanes = lanes_keys_path(conf)
     if lanes:
         try:
             changed = write_keys(keys, lanes, create=False) or changed

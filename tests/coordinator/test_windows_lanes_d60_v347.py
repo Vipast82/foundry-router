@@ -21,6 +21,14 @@ WHY = ("slot slot-w is a Windows slot with no lanes account: its lanes and gates
        "its administrator (run install\\slot.ps1 -LanesUser <account> on it, D60)")
 
 
+@pytest.fixture(autouse=True)
+def _lanes_checked(monkeypatch):
+    """v0.181.351: the upkeep checked the slot's lanes account just now and read a standard
+    account (tests/coordinator/test_windows_hardening_v351.py tests the check itself)."""
+    from tests.coordinator.test_windows_hardening_v351 import standard_checks
+    standard_checks(monkeypatch)
+
+
 def _prof(slots, pid="crash"):
     return types.SimpleNamespace(raw={"slots": slots}, id=pid)
 

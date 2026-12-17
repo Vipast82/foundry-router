@@ -105,6 +105,22 @@ WINDOWS_SLOT_ENV = WINDOWS_HOST_ROOT + "/slot.env"  # the project marker slot.ps
 # v0.181.347 (D60): the non-admin Windows account a Windows slot's lanes and gate pipeline run
 # as (install/slot.ps1 -LanesUser): a local account name, as the installer checks it
 LANES_USER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,19}$")
+# v0.181.351: the lanes account is checked over the admin's ssh (foundry-slot status's
+# "lanes-account: <name> <verdict>" line, from C:/Foundry/bin/account-check.ps1, read by the
+# upkeep: slotkeep.parse_lanes_check). A remote Windows slot takes lane work only while the last
+# check of its current lanes account says "standard" and is younger than this. No value the
+# slot reports to the router decides it.
+LANES_CHECK_MAX_AGE_S = 24 * 3600
+LANES_CHECK_META = "slot_lanes_checks"      # the coordinator's store: {slot id: check}
+# {slot id: {"user", "verdict", "at", "host"}}: this process's copy of the checks, filled from the
+# coordinator's store (bind_store) and by the upkeep (remember_lanes_check)
+_LANES_CHECKS: dict = {}
+_LANES_STORE: list = [None]
+# v0.181.351 (review): a remote Windows slot whose `foundry-slot status` (run as its admin) keeps
+# failing: {slot id: {"since", "error", "host"}}, the first failure since the last good read,
+# kept in the coordinator's store beside the checks, so the refusal can say why no check comes
+STATUS_FAIL_META = "slot_status_failures"
+_STATUS_FAILS: dict = {}
 # v0.181.344 (D58): the relay connector the gate's MCP servers are reached through on a
 # Windows slot (foundry_client/mcp_relay.py, run from the slot's Foundry checkout)
 RELAY_MODULE = "foundry_client.mcp_relay"
@@ -186,6 +202,12 @@ def configured(profile) -> dict:
             s["foundry_host_dir"] = s.get("foundry_host_dir") or f"{HOST_ROOT}/foundry"
         if url:                     # both names, for readers of either
             s["game_push_url"] = s["au_push_url"] = url
+        if s.get("os") == "windows":
+            # v0.181.351: the coordinator's own last check of the lanes account (never a value
+            # from the project's settings, which the router writes from what a slot reports)
+            s["lanes_check"] = lanes_check_of(str(sid))
+        else:
+            s.pop("lanes_check", None)
         out[str(sid)] = s
     return out
 
@@ -235,16 +257,213 @@ def lanes_refusal(slot: Optional[dict]) -> str:
     """v0.181.347 (D60): why a Windows slot takes no work at all, '' when it can: its lanes and
     its gate's pipeline run as a non-admin lanes account (install/slot.ps1 -LanesUser, reported
     as lanes_user); without one they would run as the elevated admin. A Linux slot, or a
-    Windows slot on this PC (no host: nothing runs as a slot's admin), ''."""
-    if slot and slot.get("os") == "windows" and str(slot.get("host") or "").strip() and \
-            not lanes_host(slot):
+    Windows slot on this PC (no host: nothing runs as a slot's admin), ''.
+    v0.181.351: and only while the coordinator's last check of that account (over the admin's
+    ssh, lanes_check_refusal) says it is a standard account, from the last 24 hours."""
+    if slot and slot.get("os") == "windows" and str(slot.get("host") or "").strip():
         name = f"slot {slot['id']}" if slot.get("id") else "this slot"
-        if _is_admin_user(slot):
-            return (f"{name}'s lanes account is the administrator account the coordinator logs "
-                    "in as: its lanes and gates would run as its administrator (run "
-                    "install\\slot.ps1 -LanesUser <another account> on it, D60)")
-        return (f"{name} is a Windows slot with no lanes account: its lanes and gates would run "
-                "as its administrator (run install\\slot.ps1 -LanesUser <account> on it, D60)")
+        if not lanes_host(slot):
+            if _is_admin_user(slot):
+                return (f"{name}'s lanes account is the administrator account the coordinator "
+                        "logs in as: its lanes and gates would run as its administrator (run "
+                        "install\\slot.ps1 -LanesUser <another account> on it, D60)")
+            return (f"{name} is a Windows slot with no lanes account: its lanes and gates would "
+                    "run as its administrator (run install\\slot.ps1 -LanesUser <account> on "
+                    "it, D60)")
+        return lanes_check_refusal(slot)
+    return ""
+
+
+# ----------------------------------------------------------------------------- lanes checks
+
+def _addr(host: str) -> str:
+    """The address part of `user@address` (lower case): what a check is bound to."""
+    return str(host or "").strip().split("@")[-1].strip().lower()
+
+
+def _check_shape(check) -> Optional[dict]:
+    """A stored check as lanes_check_refusal reads it, or None when it is not one."""
+    if not isinstance(check, dict):
+        return None
+    user, verdict, at = check.get("user"), check.get("verdict"), check.get("at")
+    if not isinstance(user, str) or not isinstance(verdict, str) or \
+            not isinstance(at, (int, float)) or isinstance(at, bool) or \
+            not -1e12 < float(at) < 1e12:           # NaN and infinities too
+        return None
+    return {"user": user[:20], "verdict": verdict[:300], "at": float(at),
+            "host": str(check.get("host") or "")[:200]}
+
+
+def bind_store(store) -> None:
+    """v0.181.351: read the lanes checks kept in the coordinator's store (LANES_CHECK_META) into
+    this process's copy, once per store; remember_lanes_check then writes there too. The
+    coordinator (cli.build) and its upkeep, slot fill and reseed call it; a CLI command built
+    the same way reads what the running coordinator found. Never raises."""
+    if store is None or _LANES_STORE[0] is store:
+        return
+    _LANES_STORE[0] = store
+    try:
+        data = json.loads(store.meta(LANES_CHECK_META) or "{}")
+    except Exception:                                             # noqa: BLE001
+        data = {}
+    for sid, check in (data.items() if isinstance(data, dict) else []):
+        ok = _check_shape(check)
+        cur = _LANES_CHECKS.get(str(sid))
+        if ok and (cur is None or ok["at"] >= cur["at"]):
+            _LANES_CHECKS[str(sid)] = ok
+    try:                                # v0.181.351 (review): the status reads that keep failing
+        fails = json.loads(store.meta(STATUS_FAIL_META) or "{}")
+    except Exception:                                             # noqa: BLE001
+        return
+    for sid, f in (fails.items() if isinstance(fails, dict) else []):
+        ok = _fail_shape(f)
+        if ok and str(sid) not in _STATUS_FAILS:
+            _STATUS_FAILS[str(sid)] = ok
+
+
+def _fail_shape(f) -> Optional[dict]:
+    """A stored status failure as lanes_check_refusal reads it, or None when it is not one."""
+    if not isinstance(f, dict):
+        return None
+    since, error = f.get("since"), f.get("error")
+    if not isinstance(error, str) or not isinstance(since, (int, float)) or \
+            isinstance(since, bool) or not -1e12 < float(since) < 1e12:
+        return None
+    return {"since": float(since), "error": _one_line(error, 160),
+            "host": str(f.get("host") or "")[:200]}
+
+
+def _one_line(text: str, n: int) -> str:
+    """Printable ASCII on one line, cut to n: text from a slot (an ssh error) shown in a refusal."""
+    return re.sub(r"\s+", " ", re.sub(r"[^\x20-\x7e]", " ", str(text or ""))).strip()[:n]
+
+
+def _save_fail(sid: str) -> None:
+    """Write slot `sid`'s status failure (or its absence) to the bound store."""
+    store = _LANES_STORE[0]
+    if store is None:
+        return
+    try:
+        data = json.loads(store.meta(STATUS_FAIL_META) or "{}")
+        data = data if isinstance(data, dict) else {}
+        if str(sid) in _STATUS_FAILS:
+            data[str(sid)] = _STATUS_FAILS[str(sid)]
+        elif str(sid) in data:
+            del data[str(sid)]
+        else:
+            return
+        store.set_meta(STATUS_FAIL_META, json.dumps(data, sort_keys=True))
+    except Exception:                                             # noqa: BLE001
+        pass
+
+
+def remember_status_failure(sid: str, error: str, host: str,
+                            at: Optional[float] = None) -> Optional[dict]:
+    """v0.181.351 (review): the upkeep could not read slot `sid`'s `foundry-slot status` as its
+    admin. The first failure since the last good read is kept (its time and error, so the
+    refusal's text stays the same while the reads keep failing); a failure at another address
+    starts again. In this process and in the bound store. Returns what is kept."""
+    cur = _STATUS_FAILS.get(str(sid))
+    if cur is not None and _addr(cur["host"]) == _addr(host):
+        return dict(cur)
+    ok = _fail_shape({"since": time.time() if at is None else float(at),
+                      "error": error or "no answer", "host": host})
+    if ok is None:
+        return None
+    _STATUS_FAILS[str(sid)] = ok
+    _save_fail(sid)
+    return dict(ok)
+
+
+def clear_status_failure(sid: str) -> None:
+    """v0.181.351 (review): a good status read of slot `sid`: its failures are over (also one
+    another process of this coordinator wrote to the store)."""
+    _STATUS_FAILS.pop(str(sid), None)
+    _save_fail(sid)
+
+
+def status_failure_of(sid: str) -> Optional[dict]:
+    """The status failure of slot `sid` this process knows ({"since", "error", "host"}), or None."""
+    f = _STATUS_FAILS.get(str(sid))
+    return dict(f) if f else None
+
+
+def remember_lanes_check(sid: str, check: dict) -> Optional[dict]:
+    """v0.181.351: keep the upkeep's check of slot `sid`'s lanes account ({"user", "verdict",
+    "at", "host"}; "at" is wall-clock epoch seconds, as every process compares it) in this
+    process and in the bound store. Returns what was kept (None for a malformed check)."""
+    ok = _check_shape(check)
+    if ok is None:
+        return None
+    _LANES_CHECKS[str(sid)] = ok
+    store = _LANES_STORE[0]
+    if store is not None:
+        try:
+            data = json.loads(store.meta(LANES_CHECK_META) or "{}")
+            data = data if isinstance(data, dict) else {}
+            data[str(sid)] = ok
+            store.set_meta(LANES_CHECK_META, json.dumps(data, sort_keys=True))
+        except Exception:                                         # noqa: BLE001
+            pass
+    return ok
+
+
+def lanes_check_of(sid: str) -> Optional[dict]:
+    """The last check of slot `sid`'s lanes account this process knows, or None."""
+    c = _LANES_CHECKS.get(str(sid))
+    return dict(c) if c else None
+
+
+def _when(ts: float) -> str:
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
+
+
+def lanes_check_refusal(slot: dict, now: Optional[float] = None) -> str:
+    """v0.181.351: why a remote Windows slot with a lanes account takes no lane work yet, from
+    the coordinator's last check of that account ('' when it is a standard account checked in
+    the last LANES_CHECK_MAX_AGE_S). The check is the slot's "lanes_check" (configured() puts
+    the coordinator's there; `slots run` gets it on its command line), else this process's
+    copy for the slot's id. It counts only for the slot's current lanes account and address.
+    v0.181.351 (review): while the slot's status reads (as its admin) keep failing, a missing or
+    stale check says so, with since when and the first failure's error."""
+    name = str(slot.get("id") or "this slot")
+    user = str(slot.get("lanes_user") or "").strip()
+    # v0.181.351 (code review): the newer of the slot's copy (configured() at some point, a
+    # tunnel keeps its own; `slots run` has it from its command line) and this process's
+    check = _check_shape(slot.get("lanes_check"))
+    live = _check_shape(lanes_check_of(str(slot.get("id") or "")))
+    if live is not None and (check is None or live["at"] > check["at"]):
+        check = live
+    if check is not None and check["host"] and \
+            _addr(check["host"]) != _addr(str(slot.get("host") or "")):
+        check = None                    # another machine's check (the slot's address changed)
+    fail = _fail_shape(status_failure_of(str(slot.get("id") or "")))
+    if fail is not None and (_addr(fail["host"]) != _addr(str(slot.get("host") or ""))
+                             or (check is not None and fail["since"] < check["at"])):
+        fail = None                     # another address's, or older than the last good read
+    unread = (f"its status cannot be read as the admin since {_when(fail['since'])}: "
+              f"{fail['error'] or '?'}") if fail else ""
+    if check is None or check["user"].lower() != user.lower():
+        other = ""
+        if check is not None:           # the slot's own slot.env names another account
+            other = (" (the slot names no lanes account" if check["user"] in ("-", "?") else
+                     f" (the slot names {check['user']} as its lanes account") + \
+                f": run install\\slot.ps1 -LanesUser {user} on it)"
+        if unread:
+            return f"{name}: its lanes account {user} is not checked: {unread}" + other
+        return (f"{name}: its lanes account {user} is not checked yet (the upkeep checks it "
+                f"over the admin's ssh when the slot is idle)" + other)
+    verdict = check["verdict"]
+    if verdict.startswith("admin:"):
+        return (f"{name}: its lanes account {user} is an administrator "
+                f"({verdict[6:].strip() or '?'}): make it a standard account")
+    if verdict != "standard":
+        reason = verdict[8:].strip() if verdict.startswith("unknown:") else verdict
+        return f"{name}: its lanes account {user} could not be checked: {reason or '?'}"
+    now = time.time() if now is None else now
+    if now - check["at"] > LANES_CHECK_MAX_AGE_S:
+        return (f"{name}: its lanes account {user} was last checked {_when(check['at'])}; "
+                + (unread or "checked again when the slot is idle"))
     return ""
 
 
@@ -338,12 +557,12 @@ def lanes_slot(slot: dict) -> dict:
     """v0.181.347 (D60): the slot as its lanes account reaches it: a Windows slot with a lanes
     account gets that account as its host; a Windows slot reached over ssh without one raises
     LanesRefused (never its admin instead); any other slot is returned as it is."""
+    why = lanes_refusal(slot)          # v0.181.351: the account's check first, then its host
+    if why:
+        raise LanesRefused(why)
     lh = lanes_host(slot)
     if lh:
         return {**slot, "host": lh}
-    why = lanes_refusal(slot)
-    if why:
-        raise LanesRefused(why)
     return slot
 
 
@@ -407,7 +626,22 @@ def wrap_pipeline(slot: dict, pipeline_args: list, worktree: str, task: str, hea
            if slot.get("os") == "windows" else []) \
         + (["--lanes-user", str(slot["lanes_user"]).strip()]       # v0.181.347 (D60)
            if slot.get("os") == "windows" and lanes_host(slot) else []) \
+        + _lanes_check_args(slot) \
         + ["--"] + list(pipeline_args)
+
+
+def _lanes_check_args(slot: dict) -> list:
+    """v0.181.351: the coordinator's last check of a remote Windows slot's lanes account, for
+    the gate's own `slots run` process, which checks it again before anything runs (it has no
+    store). Nothing for any other slot, or without a check (`slots run` then refuses)."""
+    if slot.get("os") != "windows" or not lanes_host(slot):
+        return []
+    check = _check_shape(slot["lanes_check"] if "lanes_check" in slot
+                         else lanes_check_of(str(slot.get("id") or "")))
+    if check is None:
+        return []
+    return ["--lanes-verdict", check["verdict"], "--lanes-checked-at", repr(check["at"]),
+            "--lanes-checked-user", check["user"]]
 
 
 def push_capable(slot: dict, lane_worktree: str = "") -> bool:
@@ -953,6 +1187,16 @@ def run(a) -> int:
         # v0.181.347 (D60): the checkout and the pipeline run as the slot's lanes account; a
         # remote Windows slot without one is refused before anything runs on it
         slot["lanes_user"] = getattr(a, "lanes_user", "") or ""
+        # v0.181.351: and only while the coordinator's last check of that account (on this
+        # command line) says it is a standard account, from the last 24 hours
+        verdict = str(getattr(a, "lanes_verdict", "") or "")
+        try:
+            at = float(getattr(a, "lanes_checked_at", "") or "nan")
+        except ValueError:
+            at = float("nan")
+        slot["lanes_check"] = ({"user": str(getattr(a, "lanes_checked_user", "") or ""),
+                                "verdict": verdict, "at": at, "host": slot["host"]}
+                               if verdict and at == at else None)
         why = lanes_refusal(slot)
         if why:
             print(f"SLOT FAIL: {why}", flush=True)
@@ -1474,6 +1718,10 @@ def main(argv=None) -> int:
     # v0.181.343 (D49 W1): a Windows slot (commands on the host, its venv's python)
     r.add_argument("--os", default="linux", choices=["linux", "windows"])
     r.add_argument("--lanes-user", default="")          # v0.181.347 (D60): a Windows slot's
+    # v0.181.351: the coordinator's last check of that lanes account (verdict, when, whom)
+    r.add_argument("--lanes-verdict", default="")
+    r.add_argument("--lanes-checked-at", default="")
+    r.add_argument("--lanes-checked-user", default="")
     r.add_argument("--python", default="")
     r.add_argument("pipeline", nargs=argparse.REMAINDER)
     fe = sub.add_parser("fetch", help="copy files Studio wrote on a slot into this worktree")

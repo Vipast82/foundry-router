@@ -21,6 +21,14 @@ WIN = {"host": "victor@192.168.0.130", "os": "windows", "studio": "native", "lan
        "lanes_user": "slotlanes"}   # v0.181.347 (D60): what runs in the slot, as this account
 
 
+@pytest.fixture(autouse=True)
+def _lanes_checked(monkeypatch):
+    """v0.181.351: the upkeep checked the slot's lanes account just now and read a standard
+    account (tests/coordinator/test_windows_hardening_v351.py tests the check itself)."""
+    from tests.coordinator.test_windows_hardening_v351 import standard_checks
+    standard_checks(monkeypatch)
+
+
 def prof(slots):
     import types
     return types.SimpleNamespace(raw={"slots": slots})
