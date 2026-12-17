@@ -130,9 +130,10 @@ def test_the_exported_env_carries_the_gate_through_the_relay_for_real(tmp_path):
 def test_the_windows_installer_puts_the_wrappers_beside_slot_proc():
     with open(os.path.join(ROOT, "install", "slot.ps1"), encoding="utf-8") as f:
         ps1 = f.read()
-    # v0.181.345: slot-checkout and studio-reopen go there too
+    # v0.181.345: slot-checkout and studio-reopen go there too (v0.181.346: and foundry-slot
+    # and slot-secrets)
     assert 'foreach ($w in "studio-mcp-official", "robloxstudio-mcp", "slot-checkout", ' \
-        '"studio-reopen")' in ps1
+        '"studio-reopen",' in ps1
     for w, kind in (("studio-mcp-official", "official"), ("robloxstudio-mcp", "community")):
         with open(os.path.join(ROOT, "contrib", "studio-slot", "windows", w), encoding="utf-8",
                   newline="") as f:

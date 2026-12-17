@@ -1234,6 +1234,8 @@ work, in a sprint gap after the Lead check. The release that added each step is 
 | D57 | A generic session id resumed after a gap (gap audit item 37, 2026-12-16) | Keep excluding: no 24 h gap cut. A session that continues a left-out session stays out of training exports |
 | D58 | A probe on a spare Windows VM before W2 (2026-12-16) | Skipped. A Windows slot's Studio MCP runs through a relay in the Foundry Client (in the signed-in Studio session), not as a server started over ssh |
 | D59 | The Windows slot's accounts (2026-12-16) | A second, non-admin Windows account runs Studio and holds the owner's Roblox sign-in (the owner's desktop for signing in). The admin account that ssh logs in to is for upkeep only |
+| D60 | Who runs a Windows slot's lanes and its gate pipeline (2026-12-16, after v0.181.345 named the risk) | A third, non-admin Windows "lanes" account runs the lanes client and the gate's pipeline (the game copy's tools). The admin ssh account is for upkeep only. Built in W3's second half: the installer makes it part of the setup and the owner steps, and the docs that state the risk change with it |
+| D61 | How a Windows slot changes users (2026-12-16) | Reset on owner change. The elevated reseed logs the Studio account off, sets a fresh random password for it (the old Credential Manager entries become unreadable), removes Roblox's sign-in and AutoSave files from its profile, and locks the lane store and the other games' copies against that account. The password goes into the router's secret store; Access → Machines shows it only to the slot's new owner and admins; it is never logged or put in an Inbox item. Built in W3's second half |
 
 ### 17.2 Open questions
 

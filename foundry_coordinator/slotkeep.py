@@ -217,10 +217,24 @@ def read_specs(slot: dict) -> dict:
     return {"level": d["level"], "rows": rows, "ts": ts}
 
 
+STUDIO_PROC = "RobloxStudioBeta[.]exe"
+
+
 def read_image(slot: dict) -> dict:
     """The image a slot's container runs (B4, v0.181.300), from its host: {"image",
-    "image_created", "image_pending"?}, {} when it cannot be read (a Windows slot has none)."""
-    if slot.get("os") == "windows" or not slot.get("container"):
+    "image_created", "image_pending"?}, {} when it cannot be read (a Windows slot has none).
+    v0.181.346 (D49 W3): a remote Windows slot running Studio gates gives {"started"}: when its
+    Studio started (slot-proc started), so the account check runs after every Studio start as
+    it does after a container's."""
+    if slot.get("os") == "windows":
+        if not (_remote(slot) and slot.get("studio_gate") is True):
+            return {}
+        rc, out = _run(SL.host_argv(slot, [SL.SLOT_PROC, "started", STUDIO_PROC]), timeout=60)
+        t = (out or "").strip().splitlines()[:1]
+        if rc == 0 and t and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", t[0].strip()):
+            return {"started": t[0].strip()}
+        return {}
+    if not slot.get("container"):
         return {}
     if _remote(slot):
         rc, out = _run(SL.host_argv(slot, ["sh", "-c", image_script(slot)]))
@@ -402,13 +416,15 @@ def tick(c, P, start=None) -> list:
             if _remote(slot):
                 # the host's lease: its image switch waits while the coordinator uses the slot
                 # (v0.181.343, D49 W1: written on a Windows slot too, where the coordinator's
-                # busy check reads it; nothing on the Windows host reads it yet)
+                # busy check and, from v0.181.346, the slot's foundry-slot read it)
                 jobs["busy"] = not free
                 jobs["why"] = "" if free else f"{P.id} holds {sid} (a track or its lock)"
                 jobs["owner"] = owner_id(P.id)
             rid = SP._rid(SP.slot_cfg(P, sid).get("roblox_user"))
-            if free and rid and _remote(slot) and slot.get("container") \
-                    and slot.get("os") != "windows":
+            # v0.181.346 (D49 W3): a Windows slot running Studio gates too (its foundry-slot)
+            if free and rid and _remote(slot) and (
+                    slot.get("studio_gate") is True if slot.get("os") == "windows"
+                    else slot.get("container")):
                 jobs["account"] = rid
                 jobs["account_due"] = now - float(st.get("acct_at") or -1e18) >= ACCOUNT_EVERY_S
                 jobs["started"] = str(st.get("started") or "")
@@ -446,7 +462,10 @@ def _collect(c, P, sid: str, st: dict, box: dict, now: float) -> list:
         from . import slot_pool as SP
         fails = acct.get("fails") or []
         here = sid in SL.configured(P.profile) and not SP.released(c.store, pid, sid)
-        studio_down = bool(fails) and all(x.startswith(("studio:", "mcp:")) for x in fails)
+        # relay: (a Windows slot, v0.181.346) the Studio account's client does not answer: that
+        # account is not signed in to its desktop, or its client stopped
+        studio_down = bool(fails) and all(x.startswith(("studio:", "mcp:", "relay:"))
+                                          for x in fails)
         st["unread"] = int(st.get("unread") or 0) + 1 if studio_down else 0
         if studio_down and st["unread"] >= UNREAD_SIGNIN:
             # Studio has not answered on an idle slot for half an hour: most often signed

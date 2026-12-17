@@ -30,6 +30,13 @@ and passes its stdin and stdout through a loopback socket.
              (studio.py, forced: Studio is ended when it asks to save) and answers one line
              when the reopen has ended. The place comes from the slot's router settings
              (slot.env's STUDIO_OPEN and ROJO_NEVER_PLACE_IDS), else the client's own.
+  ping       python -m foundry_client.mcp_relay ping (v0.181.346, D49 W3): the client answers
+             with its release (a client older than this one answers "unknown request", which
+             still shows the relay runs). The Windows slot's foundry-slot doctor asks it.
+  luau       python -m foundry_client.mcp_relay luau --code C [--server community] (v0.181.346):
+             one Studio MCP session through the relay that runs execute_luau and prints the
+             answer's text (the doctor's place, HTTP and account check, as mcp-smoke.js does in
+             a Linux slot's container).
 
 The caller names only which server: the commands are fixed here (Studio's own mcp.bat of
 the client's account, and the pinned robloxstudio-mcp), never taken from the caller. When
@@ -69,7 +76,7 @@ MAX_SESSIONS = 8
 GRACE_S = 5.0                 # a server's time to exit after its end of input
 RETRY_S = 30.0
 # v0.181.345 (D49 W2): requests other than a server session (the slot's studio-reopen)
-OPS = ("reopen",)
+OPS = ("reopen", "ping")      # ping: v0.181.346 (the slot doctor's relay check)
 MAX_OPS = 2                   # requests running at once
 REOPEN_WAIT_S = 1500          # a Studio update (15 min), the close, the open and its settle
 STDERR_KEEP = 2000            # the tail of a server's stderr kept for the client's events
@@ -392,10 +399,14 @@ class RelayServer:
         if fn is None:
             return self._refuse(conn, f"unknown request {op!r}" + (
                 "" if self.ops else " (this client takes no requests)"))
+        # a ping answers at once and is never refused for running reopens (it only shows the
+        # relay runs); the others count towards MAX_OPS
+        counted = op != "ping"
         with self.lock:
-            full = self.ops_running >= MAX_OPS
-            if not full:
+            full = counted and self.ops_running >= MAX_OPS
+            if counted and not full:
                 self.ops_running += 1
+            if not full:
                 self.requests += 1
         if full:
             return self._refuse(conn, f"{MAX_OPS} requests are running; try again later")
@@ -422,8 +433,9 @@ class RelayServer:
             except OSError:
                 pass
         finally:
-            with self.lock:
-                self.ops_running -= 1
+            if counted:
+                with self.lock:
+                    self.ops_running -= 1
             try:
                 conn.close()
             except OSError:
@@ -594,11 +606,18 @@ def reopen_op(mgr, wait_s: float = REOPEN_WAIT_S, poll: float = 1.0) -> Callable
     return run
 
 
+def ping_op(hello: dict, gone: Callable[[], bool] = lambda: False) -> dict:
+    """v0.181.346 (D49 W3): the "ping" request: the client runs its relay (the slot doctor's
+    first check) and says its release."""
+    from . import __version__
+    return {"ok": True, "state": "done", "client": __version__}
+
+
 def _start(mgr, cfg: dict, note: Callable[[str], None]) -> bool:
     st = cfg.get("studio") or {}
     try:
         mgr.mcp_relay = RelayServer(relay_file(st), port=int(st.get("mcp_relay_port") or 0),
-                                    log=note, ops={"reopen": reopen_op(mgr)},
+                                    log=note, ops={"reopen": reopen_op(mgr), "ping": ping_op},
                                     reader=str(st.get("mcp_relay_reader") or "").strip()).start()
         mgr.mcp_relay_error = ""
         return True
@@ -821,6 +840,119 @@ def reopen(file: str = "", slot_env: str = "", task: str = "",
     return 1
 
 
+def ping(file: str = "", out: Callable[[str], None] = print,
+         err: Callable[[str], None] = None) -> int:
+    """v0.181.346: is the Studio account's client running its relay? Exit 0 it answered (a
+    client older than v0.181.346 answers "unknown request": it runs the relay all the same),
+    2 no relay to reach, refused or no answer."""
+    err = _err(err)
+    got = _ask(file, {"op": "ping"}, HANDSHAKE_S, err)
+    if isinstance(got, int):
+        return got
+    s, reply, _ = got
+    s.close()
+    if reply.get("ok") is True:
+        out(f"relay: the Studio account's client answers (Foundry {str(reply.get('client'))[:20]})")
+        return 0
+    why = str(reply.get("error") or "no reason given")[:300]
+    # v0.181.345 answers "unknown request"; v0.181.344 reads no op and asks for a server
+    if why.startswith(("unknown request", "unknown server")):
+        out("relay: the Studio account's client answers (older than v0.181.346)")
+        return 0
+    err(f"mcp-relay: refused: {why}")
+    return 2
+
+
+RPC_LINE_MAX = 8 * 1024 * 1024  # the luau probe's longest JSON-RPC line
+LUAU_WAIT_MS = 8000           # the Studio plugin polls its MCP server; time for it to attach
+
+
+def _rpc_lines(s: socket.socket, buf: bytes, deadline: float):
+    """JSON-RPC messages read from the relay socket, one per line, until the deadline."""
+    while True:
+        while b"\n" in buf:
+            line, buf = buf.split(b"\n", 1)
+            try:
+                msg = json.loads(line.decode("utf-8", "replace") or "null")
+            except ValueError:
+                continue
+            if isinstance(msg, dict):
+                yield msg
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return
+        s.settimeout(min(left, 5.0))
+        try:
+            chunk = s.recv(65536)
+        except socket.timeout:
+            continue
+        except OSError:
+            return
+        if not chunk:
+            return
+        buf += chunk
+        if len(buf) > RPC_LINE_MAX:             # one line past this is no answer we read
+            return
+
+
+def luau(code: str, server: str = "community", file: str = "", wait_ms: int = LUAU_WAIT_MS,
+         timeout: float = 180.0, out: Callable[[str], None] = print,
+         err: Callable[[str], None] = None, nap: Callable[[float], None] = time.sleep) -> int:
+    """v0.181.346 (D49 W3): run `code` in the slot's Studio through one relay session to a
+    Studio MCP server (initialize, then tools/call execute_luau) and print the answer's text.
+    Exit 0 Studio answered, 1 it did not (the line says why), 2 no relay to reach or refused."""
+    err = _err(err)
+    got = _ask(file, {"server": server}, HANDSHAKE_S, err)
+    if isinstance(got, int):
+        return got
+    s, reply, rest = got
+    if reply.get("ok") is not True:
+        err(f"mcp-relay: refused: {reply.get('error')}")
+        s.close()
+        return 2
+    deadline = time.monotonic() + max(1.0, float(timeout))
+    msgs = None
+
+    def send(obj: dict) -> None:
+        s.settimeout(10)
+        s.sendall((json.dumps(obj) + "\n").encode("utf-8"))
+
+    def answer(want: int):
+        for msg in msgs:
+            if msg.get("id") == want and ("result" in msg or "error" in msg):
+                return msg
+        return None
+    try:
+        msgs = _rpc_lines(s, rest, deadline)
+        send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "foundry-slot-doctor", "version": "1"}}})
+        if answer(1) is None:
+            out("luau: the Studio MCP server did not answer initialize")
+            return 1
+        send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        nap(max(0, int(wait_ms)) / 1000.0)
+        send({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+              "params": {"name": "execute_luau", "arguments": {"code": code}}})
+        msg = answer(2)
+    except OSError as e:
+        out(f"luau: the relay session ended ({e})")
+        return 1
+    finally:
+        s.close()
+    if msg is None:
+        out(f"luau: no answer from Studio within {int(timeout)} s")
+        return 1
+    if "error" in msg:
+        out(f"luau: error {json.dumps(msg['error'])[:300]}")
+        return 1
+    res = msg.get("result") if isinstance(msg.get("result"), dict) else {}
+    texts = [str(c.get("text") or "") for c in (res.get("content") or [])
+             if isinstance(c, dict) and c.get("type") == "text"]
+    out("\n".join(texts) if texts else json.dumps(res)[:2000])
+    return 1 if res.get("isError") else 0
+
+
 def main(argv=None) -> int:
     import argparse
     ap = argparse.ArgumentParser(prog="python -m foundry_client.mcp_relay")
@@ -834,9 +966,21 @@ def main(argv=None) -> int:
     ro.add_argument("--slot-env", default="", help="the slot's router settings (default: "
                                                    "~/.config/foundry-slot/slot.env)")
     ro.add_argument("--task", default="")
+    pg = sub.add_parser("ping", help="is the Studio account's client running its relay?")
+    pg.add_argument("--file", default="", help="the relay file (as for connect)")
+    lu = sub.add_parser("luau", help="run Luau in the slot's Studio through the relay")
+    lu.add_argument("--code", required=True)
+    lu.add_argument("--server", choices=KINDS, default="community")
+    lu.add_argument("--file", default="", help="the relay file (as for connect)")
+    lu.add_argument("--wait-ms", type=int, default=LUAU_WAIT_MS)
+    lu.add_argument("--timeout", type=float, default=180.0)
     a = ap.parse_args(argv)
     if a.cmd == "reopen":
         return reopen(a.file, a.slot_env, a.task)
+    if a.cmd == "ping":
+        return ping(a.file)
+    if a.cmd == "luau":
+        return luau(a.code, a.server, a.file, a.wait_ms, a.timeout)
     if _is_windows():
         import msvcrt
         msvcrt.setmode(0, os.O_BINARY)

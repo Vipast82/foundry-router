@@ -453,16 +453,49 @@ the first checkout's `rokit install` run with administrator rights (on a Linux s
 in the container as the studio user). And a lane's agent runs as that same admin account (not
 elevated): it shares the account's profile (`~/.rokit/bin`, which the gate puts first on PATH,
 and `~/.gitconfig`) and the lane store the coordinator pushes to as the elevated admin (its
-hooks). So, until W3 separates them, a lane's agent on a Windows slot can reach administrator
+hooks). So, until W3's second half moves lanes and the pipeline to a third, non-admin account (D60), a lane's agent on a Windows slot can reach administrator
 rights there, and no review of the game's commits catches that. Run lanes on a Windows slot
 only with agents you would trust with that machine. Check in the pilot that the lanes client
 started by the boot task (S4U: no stored Windows credentials) runs Kilo, OpenCode and git as it
 did from the sign-in entry, and that a relay connector left by an ended ssh session ends too
 (else it holds one of the client's 2 request places until its reopen ends).
-Not verified on a real Windows slot yet: this is the pilot (owner steps). Not yet: the slot's
-upkeep (foundry-slot's status, reseed, sign-out and account checks; W3), and slot-secrets is not
-run again at each gate (re-run the installer after a change of the slot's place). A Windows
-machine holds one slot. Its desktop is reached with Remote Desktop, signed in as the slot's
+Not verified on a real Windows slot yet: this is the pilot (owner steps). A Windows
+machine holds one slot.
+
+**Reseed and account checks on a Windows slot (v0.181.346, D49 W3, first half).** The installer
+also puts `foundry-slot` and `slot-secrets` in `C:\Foundry\bin`, and writes the router's address
+and its pinned certificate fingerprint (neither is a secret) into
+`C:\Foundry\studio-slot\slot.env`. `slot-checkout` runs `slot-secrets` before each move, as a
+Linux slot does: a changed place reaches the slot without running the installer again (the lanes'
+keys are still copied by the installer: run it again after a lane key changes). `foundry-slot` is the Linux one's twin, run by the coordinator over ssh:
+
+- `status`: the slot's Foundry, the project it serves, when Studio started, busy or idle.
+- `idle`: busy while a gate marker or a coordinator lease is live, or a gate, `slot-checkout`,
+  Blender or Studio MCP process runs on the machine (a lane's relay connector too), or the
+  process list cannot be read.
+- `reseed --project <id> [--game <Name>]` (Assign to between the same owner's projects): under
+  the slot lock and only when idle (else exit 3, nothing changed), it makes the game mirror,
+  marks the slot as moved, sets the project in `slot.env`, points the admin account's Rojo at
+  `work\<Name>` (`foundry-client set-rojo-project`) and stops it, and pulls the slot's settings
+  again. The pull must be a full answer for the new project and name a TEST place for the slot
+  (`slot-secrets --verify`): a router that does not answer, a locked secret store or a project
+  with no place for the slot fails the reseed. The next checkout checks the same, points Rojo at
+  the game's copy, restarts it (or leaves it stopped for a game that pushes its scripts) and
+  reopens Studio there; until all of that worked the slot stays
+  marked as moved and the checkout fails.
+- `doctor`: one ok/FAIL line per check, as on Linux, with the relay to the Studio account's
+  client first (`FAIL relay: ...` is a slot problem, not a sign-in); the place, HTTP and the
+  Roblox account are read through the relay (`mcp_relay luau`); `--sync mcp_push [--push]`
+  checks that Rojo is stopped and pushes (dry run, or for real when everything else passed).
+
+The coordinator reseeds a Windows slot that runs Studio gates (`studio_gate`) as it does a Linux
+slot host (reseed, push, checkout, doctor), and runs the hourly account check there too, again
+after every Studio start. A Windows slot installed before v0.181.346 uses the copy of
+`foundry-slot` in its Foundry checkout for its status, busy check and doctor; its reseed fails
+(no router address in its `slot.env`) until the installer runs again. A Windows slot without the
+Studio gate stays "manual" (nothing to reseed). Not yet: a Windows slot is not signed out by
+Foundry, so a move to another user stays refused (W3's second half builds it, D61); `foundry-slot update` and `spec-check` are refused there
+(W4). Its desktop is reached with Remote Desktop, signed in as the slot's
 Windows account; Access → Machines shows that address in place of a noVNC link.
 
 ## Moving a slot from this PC to Proxmox (slot-1)

@@ -491,11 +491,16 @@ def use(c) -> dict:
     return out
 
 
-def _host_error(rc: int, out: str) -> str:
+def _host_error(rc: int, out: str, slot: Optional[dict] = None) -> str:
     tail = (out or "").strip().splitlines()[-1:] or [""]
+    win = bool(slot and slot.get("os") == "windows")
     if rc == 127 or "command not found" in out or "No such file" in out:
-        return "the slot host has no foundry-slot: run setup-host.sh on it"
+        return ("the Windows slot has no foundry-slot: run install\\slot.ps1 on it (v0.181.346 "
+                "or newer)" if win else "the slot host has no foundry-slot: run setup-host.sh on it")
     if rc == 2 and ("unknown option" in out or "say what to do" in out):
+        if win:
+            return ("the Windows slot's foundry-slot is older than this coordinator: run "
+                    f"install\\slot.ps1 on it again ({tail[0][:200]})")
         return ("the slot host's foundry-slot is older than v0.181.308 (no reseed): run "
                 "setup-host.sh --repair on it, or update the slot image first")
     return f"rc {rc}: {tail[0][:300]}"
@@ -503,10 +508,25 @@ def _host_error(rc: int, out: str) -> str:
 
 def _foundry_slot(slot: dict, args: list, timeout: float) -> tuple:
     """Run foundry-slot on the slot host: the installed one, else (older than v0.181.308) the
-    copy in the slot's image checkout, which a slot image update brings to the release."""
+    copy in the slot's image checkout, which a slot image update brings to the release.
+    v0.181.346 (D49 W3): on a Windows slot install/slot.ps1's C:/Foundry/bin/foundry-slot, else
+    (installed before v0.181.346) the copy in the slot's Foundry checkout, which the coordinator
+    keeps at its own release."""
     from . import slotkeep as SK
-    rc, out = SK._run(SL.host_argv(slot, ["foundry-slot"] + args), timeout=timeout)
     root = SL.host_root(slot)
+    if slot.get("os") == "windows":
+        rc, out = SK._run(SL.host_argv(slot, [SL.FOUNDRY_SLOT_WIN] + args), timeout=timeout)
+        fdir = str(slot.get("foundry_host_dir") or "").rstrip("/")
+        # only bash's own "not found" for the installed script: foundry-slot's output may name
+        # a missing file itself (a relay file, a push's tail), and is never run twice
+        if rc == 127 and SL.FOUNDRY_SLOT_WIN in out and fdir and root:
+            alt = fdir + "/contrib/studio-slot/windows/foundry-slot"
+            rc2, out2 = SK._run(SL.host_argv(slot, ["bash", alt, "--root", root] + args),
+                                timeout=timeout)
+            if rc2 != 127:
+                return rc2, out2
+        return rc, out
+    rc, out = SK._run(SL.host_argv(slot, ["foundry-slot"] + args), timeout=timeout)
     if rc == 2 and "unknown option" in out and root:
         alt = root + "/image-src/contrib/studio-slot/proxmox/foundry-slot.sh"
         rc2, out2 = SK._run(SL.host_argv(slot, ["bash", alt, "--root", root] + args),
@@ -514,6 +534,13 @@ def _foundry_slot(slot: dict, args: list, timeout: float) -> tuple:
         if rc2 != 127 and "No such file" not in out2:
             return rc2, out2
     return rc, out
+
+
+def _num(v) -> float:
+    try:
+        return max(0.0, float(v))
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def _doctor_lines(out: str) -> list:
@@ -544,7 +571,7 @@ def _reseed_work(slot: dict, project: str, workspace: str, branch: str, box: dic
             box["busy"] = (out.strip().splitlines() or ["busy"])[-1][:300]
             return
         if rc != 0:
-            box["error"] = "foundry-slot reseed: " + _host_error(rc, out)
+            box["error"] = "foundry-slot reseed: " + _host_error(rc, out, slot)
             return
         if acct.get("signout"):
             if "signed out" not in out:
@@ -567,7 +594,9 @@ def _reseed_work(slot: dict, project: str, workspace: str, branch: str, box: dic
             box["doctor"] = lines[-12:]
             if rc != 0:
                 fails = [x[5:] for x in lines if x.startswith("FAIL ")]
-                if fails and not any(x.startswith("container:") for x in fails):
+                # the host's own first line (a Linux slot's container, a Windows slot's
+                # relay to the Studio account's client) failing is no sign-in matter
+                if fails and not any(x.startswith(("container:", "relay:")) for x in fails):
                     if any(x.startswith("account: Studio is signed in as") for x in fails):
                         # another account: never left on the slot for the owner to see
                         rc2, out2 = _foundry_slot(slot, ["reseed", "--slot", sid, "--project",
@@ -575,14 +604,14 @@ def _reseed_work(slot: dict, project: str, workspace: str, branch: str, box: dic
                                                   STEP_TIMEOUT_S["reseed"])
                         if rc2 != 0 or "signed out" not in out2:
                             box["error"] = ("the slot is signed in to another Roblox account and "
-                                            "could not be signed out: " + _host_error(rc2, out2))
+                                            "could not be signed out: " + _host_error(rc2, out2, slot))
                             return
                         box["signed_out"] = True
                         fails = fails + ["signed out again"]
                     box["signin"] = _signin_reason(fails, owner)
                 else:
                     box["error"] = "slot doctor: " + ("; ".join(fails) if fails
-                                                      else _host_error(rc, out))
+                                                      else _host_error(rc, out, slot))
                 return
         # the host's lease while the rest runs: its image switch must not recreate the
         # container under the checkout or the doctor (the reseed itself refuses a live lease,
@@ -597,12 +626,17 @@ def _reseed_work(slot: dict, project: str, workspace: str, branch: str, box: dic
         push = box.get("sync") == "mcp_push"
         # v0.181.337 (D44): the slot refuses when it serves another project (an older
         # slot-checkout reads --expect-project in this place too)
-        rc, out = SK._run(SL.exec_argv(slot, ["slot-checkout", "slot/_keep", "--expect-project",
+        # v0.181.346 (D49 W3): a Windows slot's own slot-checkout (C:/Foundry/bin), whose first
+        # checkout may take longer (its checkout_timeout_s)
+        rc, out = SK._run(SL.exec_argv(slot, [SL.checkout_cmd(slot), "slot/_keep",
+                                              "--expect-project",
                                               re.sub(r"[^A-Za-z0-9_.-]", "", project)[:64]]
                                        + (["--sync", "mcp_push"] if push else [])),
-                          timeout=STEP_TIMEOUT_S["checkout"])
+                          timeout=(max(STEP_TIMEOUT_S["checkout"],
+                                       _num(slot.get("checkout_timeout_s")) + 300)
+                                   if slot.get("os") == "windows" else STEP_TIMEOUT_S["checkout"]))
         if rc != 0 or "SLOT-CHECKOUT" not in out:
-            box["error"] = "slot-checkout: " + _host_error(rc, out)
+            box["error"] = "slot-checkout: " + _host_error(rc, out, slot)
             return
         # an image older than v0.181.329 serves Rojo whatever it is asked: its doctor checks Rojo
         push = push and "(sync mcp_push)" in out
@@ -617,8 +651,10 @@ def _reseed_work(slot: dict, project: str, workspace: str, branch: str, box: dic
             args += ["--place-id", place]
         if rid:
             args += ["--roblox-user", str(rid)]
-        # the push adds up to 600 s to the MCP check (up to 180 s)
-        rc, out = _foundry_slot(slot, args, STEP_TIMEOUT_S["doctor"] + (720 if push else 0))
+        # the push adds up to 600 s to the MCP check (up to 180 s); on a Windows slot each
+        # process check goes through PowerShell and the push's dry run follows a failed one
+        rc, out = _foundry_slot(slot, args, STEP_TIMEOUT_S["doctor"] + (720 if push else 0)
+                                + (300 if push and slot.get("os") == "windows" else 0))
         if push and rc == 2 and "unknown option: --push" in out:
             # a slot host older than v0.181.337: its dry-run push check (the gate pushes first)
             args = [x for x in args if x != "--push"]
@@ -636,7 +672,7 @@ def _reseed_work(slot: dict, project: str, workspace: str, branch: str, box: dic
                 box["signin"] = _signin_reason(fails, owner)
             else:
                 box["error"] = "slot doctor: " + ("; ".join(fails) if fails
-                                                  else _host_error(rc, out))
+                                                  else _host_error(rc, out, slot))
             return
         box["ok"] = True
     except Exception as e:                                       # noqa: BLE001
@@ -690,8 +726,14 @@ def tick(c, P, start=None) -> list:
                                detail="waiting for the slot (enabled) in the project's settings")
                 continue
             slot = {**slot, "id": sid}
-            if (not str(slot.get("host") or "").strip() or not slot.get("container")
-                    or slot.get("os") == "windows") and st.get("signin_id"):
+            host = str(slot.get("host") or "").strip()
+            win = slot.get("os") == "windows"
+            # v0.181.346 (D49 W3): a remote Windows slot running Studio gates (studio_gate, its
+            # installer ran with -StudioUser) is reseeded by its own foundry-slot, for the same
+            # owner; it is not signed out by Foundry yet (a move to another user stays refused)
+            reseeds_it = bool(host) and (slot.get("studio_gate") is True if win
+                                         else bool(slot.get("container")))
+            if (not reseeds_it or win) and st.get("signin_id"):
                 if state != "needs_signin":
                     set_reseed(c.store, P.id, sid, state="needs_signin", step="",
                                detail="this slot changed users and is not signed out by Foundry "
@@ -699,10 +741,14 @@ def tick(c, P, start=None) -> list:
                                       "Roblox on it by hand, then remove it and add it again for "
                                       "the new owner")
                 continue
-            if not str(slot.get("host") or "").strip() or not slot.get("container")                     or slot.get("os") == "windows":
+            if not reseeds_it:
                 set_reseed(c.store, P.id, sid, state="manual",
-                           detail="this slot is not reseeded by Foundry (Windows, or a container "
-                                  "on this PC): open the game's TEST place in its Studio yourself")
+                           detail=("this Windows slot runs no Studio gate (its installer ran "
+                                   "without -StudioUser): nothing to reseed" if win and host else
+                                   "this Windows slot names no host: it is not reseeded by "
+                                   "Foundry" if win else
+                                   "this slot is not reseeded by Foundry (Windows, or a container "
+                                   "on this PC): open the game's TEST place in its Studio yourself"))
                 out.append(c.store.event(P.id, "", "slot_reseeded", detail={
                     "slot": sid, "state": "manual"}))
                 continue

@@ -10,6 +10,10 @@
 #                            callers count that as busy, so a failure never reads as idle
 #   slot-proc kill <regex>   stop every matching process (and what it started); prints
 #                            "killed <n>"; exit 0, or 3 when the list failed
+#   slot-proc started <regex>  (v0.181.346) print when the newest matching process started
+#                            (UTC, 2026-12-16T09:30:00Z); exit 0, 10 when none matches, 3 when
+#                            the list failed (the coordinator's account check after a Studio
+#                            start reads it)
 #
 # The regex is .NET's (PowerShell -match, case-insensitive). Never matched: this command's own
 # process chain (walked up while each parent started before its child: a parent that exited
@@ -18,7 +22,7 @@
 set -u
 verb="${1:-}"
 pat="${2:-}"
-case "$verb" in busy|kill) ;; *) echo "usage: slot-proc busy|kill <regex>" >&2; exit 2 ;; esac
+case "$verb" in busy|kill|started) ;; *) echo "usage: slot-proc busy|kill|started <regex>" >&2; exit 2 ;; esac
 [ -n "$pat" ] || { echo "slot-proc: a regex is needed" >&2; exit 2; }
 command -v powershell.exe >/dev/null 2>&1 || { echo "slot-proc: no powershell.exe" >&2; exit 4; }
 # the regex and the verb go in the environment, never into the PowerShell text
@@ -49,6 +53,15 @@ try {
             if ($c.Length -gt 160) { $c = $c.Substring(0, 160) }
             Write-Output ("{0} {1}" -f $h.ProcessId, $c)
         }
+        exit 0
+    }
+    if ($env:SLOT_PROC_VERB -eq "started") {
+        # the newest: a Studio started again after an older one still running counts
+        $new = @($hits | Where-Object { $_.CreationDate } | Sort-Object CreationDate |
+                 Select-Object -Last 1)
+        if ($new.Count -eq 0) { exit 10 }
+        Write-Output ($new[0].CreationDate.ToUniversalTime().ToString("yyyy-MM-dd'T'HH':'mm':'ss'Z'",
+                      [Globalization.CultureInfo]::InvariantCulture))
         exit 0
     }
 } catch {

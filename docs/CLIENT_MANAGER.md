@@ -357,6 +357,24 @@ socket on 127.0.0.1 (D58).
 - **`foundry-client start <component>` / `stop <component>`** (v0.181.345): start or stop one
   component until the client restarts (a Windows slot's checkout stops Rojo for a game that
   pushes its scripts).
+- **The ping** (v0.181.346, D49 W3): `python -m foundry_client.mcp_relay ping` asks the client
+  whether it runs its relay; the answer names its release (a client older than v0.181.346
+  refuses the request, which counts as running). A ping is never refused for running reopens.
+  Exit 0 it answered, 2 no relay, refused or no answer. The Windows slot's `foundry-slot doctor`
+  asks it first.
+- **The Luau probe** (v0.181.346): `python -m foundry_client.mcp_relay luau --code C [--server
+  community|official] [--wait-ms N] [--timeout S]` opens one relay session to a Studio MCP
+  server, initializes it, waits N ms for Studio's plugin (default 8000), calls `execute_luau`
+  and prints the answer's text. Exit 0 Studio answered, 1 it did not or answered an error, 2 no
+  relay or refused. The doctor reads the open place, HTTP and the Roblox account with it.
+- **`foundry-client set-rojo-project <path>`** (v0.181.346): the folder (or project file) the
+  client's Rojo serves (`components.rojo.project`), through the running client (its settings
+  follow at once) or, only when nothing listens on its port, in the settings file (only that key;
+  the file's other settings are left as they are). A client that is slow or refuses the caller
+  is an error. Rojo serves it from its next (re)start. Through the running client it is a
+  settings save, which also starts every enabled component that is stopped (Rojo included; a
+  Windows slot's reseed and moved checkout stop Rojo again). A Windows slot's reseed to another
+  game points Rojo at that game's copy.
 
 ## Troubleshooting
 

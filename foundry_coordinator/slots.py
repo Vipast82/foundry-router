@@ -97,6 +97,7 @@ WINDOWS_DEFAULTS = {"foundry": f"{WINDOWS_HOST_ROOT}/foundry", "path_prefix": ""
                     "community_mcp": "C:/Foundry/bin/robloxstudio-mcp"}
 WINDOWS_BIN = "C:/Foundry/bin"
 SLOT_PROC = WINDOWS_BIN + "/slot-proc"          # busy / kill by command line (PowerShell)
+FOUNDRY_SLOT_WIN = WINDOWS_BIN + "/foundry-slot"  # v0.181.346 (D49 W3): status, reseed, doctor
 WINDOWS_SLOT_ENV = WINDOWS_HOST_ROOT + "/slot.env"  # the project marker slot.ps1 writes
 # v0.181.344 (D58): the relay connector the gate's MCP servers are reached through on a
 # Windows slot (foundry_client/mcp_relay.py, run from the slot's Foundry checkout)
@@ -432,6 +433,9 @@ BUSY_RC = 75
 # a gate, slot-checkout, a Blender job, a Studio MCP bridge of a Kilo session.
 BUSY_PATTERN = ("foundry_coordinator[.]|slot-checkout|/blender/blender|robloxstudio-mcp|"
                 "studio-mcp-official")
+# v0.181.346 (D49 W3): on a Windows slot a lane's Kilo starts the relay connector itself (no
+# wrapper in its command line), so it is matched too (the Windows foundry-slot uses the same)
+WINDOWS_BUSY_PATTERN = BUSY_PATTERN + "|foundry_client[.]mcp_relay +connect"
 
 
 def host_root(slot: dict) -> str:
@@ -509,7 +513,7 @@ def busy_guard(slot: dict) -> str:
     if slot.get("os") == "windows":
         # v0.181.343 (D49 W1): Studio and the gates run on the host itself: slot-proc reads
         # every process's command line (0 busy, 10 idle, else it cannot tell: busy)
-        out += (f"_pb=$({SLOT_PROC} busy {shlex.quote(BUSY_PATTERN)} 2>&1); _pr=$?; "
+        out += (f"_pb=$({SLOT_PROC} busy {shlex.quote(WINDOWS_BUSY_PATTERN)} 2>&1); _pr=$?; "
                 f"case \"$_pr\" in 0) echo \"BUSY: a gate, Blender job or Studio MCP runs on the "
                 f"slot: $(printf '%s' \"$_pb\" | head -1)\"; exit {BUSY_RC} ;; 10) ;; "
                 f"*) echo \"BUSY: cannot check the processes on the slot (slot-proc rc $_pr)\"; "

@@ -589,8 +589,11 @@ try {
     if ($project -notmatch '^[A-Za-z0-9_.-]{1,64}$' -or $game -notmatch '^[A-Za-z0-9_.-]{1,64}$') {
         Die "the router named an unexpected project or game ($project / $game)"
     }
+    # v0.181.346 (D49 W3): the router and its pinned certificate too (neither is a secret), for
+    # slot-secrets before each gate and after a reseed (foundry-slot reseed changes the project)
     [IO.File]::WriteAllText((Join-Path $slotDir "slot.env"),
-        "FOUNDRY_SLOT=$slot`nSLOT_PROJECT=$project`nFOUNDRY_PROJECT=$project`nSLOT_GAME=$game`n", $Utf8)
+        ("FOUNDRY_SLOT=$slot`nSLOT_PROJECT=$project`nFOUNDRY_PROJECT=$project`nSLOT_GAME=$game`n" +
+         "FOUNDRY_URL=$Router`nFOUNDRY_TLS_FINGERPRINT=$pinned`n"), $Utf8)
     $bin = Join-Path $Root "bin"
     New-Item -ItemType Directory -Force -Path $bin | Out-Null
     Copy-Item -Force (Join-Path $app "contrib\studio-slot\windows\slot-proc") (Join-Path $bin "slot-proc")
@@ -598,10 +601,13 @@ try {
     # reach Studio through the Foundry Client's relay (studio.mcp_relay)
     # v0.181.345 (D49 W2): slot-checkout and studio-reopen, the gate's (Studio through the
     # Studio account's client)
-    foreach ($w in "studio-mcp-official", "robloxstudio-mcp", "slot-checkout", "studio-reopen") {
+    # v0.181.346 (D49 W3): foundry-slot (status, idle, reseed, doctor: the coordinator's slot
+    # pool and upkeep) and slot-secrets (the slot's settings before each gate)
+    foreach ($w in "studio-mcp-official", "robloxstudio-mcp", "slot-checkout", "studio-reopen",
+                   "foundry-slot", "slot-secrets") {
         Copy-Item -Force (Join-Path $app "contrib\studio-slot\windows\$w") (Join-Path $bin $w)
     }
-    Ok "slot.env ($project) and $bin\slot-proc, studio-mcp-official, robloxstudio-mcp, slot-checkout, studio-reopen"
+    Ok "slot.env ($project) and $bin\slot-proc, studio-mcp-official, robloxstudio-mcp, slot-checkout, studio-reopen, foundry-slot, slot-secrets"
 
     # ------------------------------------------------------------------------------ 6. secrets
     Say "6/8 secrets"

@@ -249,7 +249,9 @@ def test_the_busy_guard_asks_slot_proc_and_counts_an_unknown_answer_as_busy(tmp_
     monkeypatch.setattr(SL, "SLOT_PROC", _fake_proc(tmp_path, 10))
     r = _sh(SL.busy_guard(slot) + "echo IDLE")
     assert r.stdout.strip() == "IDLE"
-    assert (tmp_path / "proc.log").read_text().split(" ", 1) == ["busy", SL.BUSY_PATTERN + "\n"]
+    # v0.181.346: a lane's relay connector too (it runs with no wrapper in its command line)
+    assert (tmp_path / "proc.log").read_text().split(" ", 1) == ["busy",
+                                                                SL.WINDOWS_BUSY_PATTERN + "\n"]
     monkeypatch.setattr(SL, "SLOT_PROC", _fake_proc(tmp_path, 0, "123 python -m x"))
     r = _sh(SL.busy_guard(slot) + "echo IDLE")
     assert r.returncode == SL.BUSY_RC and "runs on the slot: 123 python -m x" in r.stdout

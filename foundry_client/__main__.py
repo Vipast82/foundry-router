@@ -65,6 +65,66 @@ def _running(cfg) -> bool:
         return False
 
 
+def _set_rojo_project(cfg, project: str) -> int:
+    """`set-rojo-project <path>` (v0.181.346): components.rojo.project, through the running
+    client (its settings follow at once) or, when none runs, in the settings file. Rojo serves
+    it from its next (re)start."""
+    from . import config
+    project = str(project or "").strip()
+    if not project or "\n" in project or "\r" in project or not os.path.isabs(project):
+        print("set-rojo-project: give an absolute path")
+        return 2
+    body = {"settings": {"components": {"rojo": {"project": project}}}}
+    # the running client, else (only when nothing listens on its port) the settings file: a
+    # client that is slow, or refuses this caller's token, must not have its file changed under
+    # it (its next save would write its own settings back)
+    listening = True
+    try:
+        _api(cfg, "/api/settings", "PUT", body, timeout=60)
+    except urllib.error.HTTPError as e:
+        try:
+            why = json.loads(e.read() or b"{}").get("error") or str(e)
+        except ValueError:
+            why = str(e)
+        print(f"set-rojo-project: the client refused it: {why}"[:400])
+        return 1
+    except (urllib.error.URLError, OSError) as e:
+        if not isinstance(getattr(e, "reason", e), ConnectionRefusedError):
+            print(f"set-rojo-project: the client did not answer ({e})"[:400])
+            return 1
+        listening = False
+    if not listening:
+        # the one key, in the file as it is (its other settings are not checked or filled in
+        # with defaults here: the client checks them when it starts)
+        import tomllib
+        import tomli_w
+        problems = config.check_input(body["settings"])
+        if problems:
+            print("set-rojo-project: " + "; ".join(problems)[:400])
+            return 1
+        p = config.config_path()
+        try:
+            raw: dict = {}
+            if p.is_file():
+                with open(p, "rb") as f:
+                    raw = tomllib.load(f)
+            comps = raw.setdefault("components", {})
+            if not isinstance(comps, dict) or not isinstance(comps.setdefault("rojo", {}), dict):
+                print(f"set-rojo-project: {p} has no components.rojo table to change")
+                return 1
+            comps["rojo"]["project"] = project
+            p.parent.mkdir(parents=True, exist_ok=True)
+            tmp = p.with_name(p.name + ".rojo.tmp")
+            with open(tmp, "wb") as f:
+                tomli_w.dump(raw, f)
+            os.replace(tmp, p)
+        except (OSError, ValueError) as e:
+            print(f"set-rojo-project: not saved: {e}"[:400])
+            return 1
+    print(f"Rojo serves {project} (from its next restart)")
+    return 0
+
+
 def cmd_run(cfg, headless: bool, no_start: bool, setup: bool = False) -> int:
     from . import api, config
     from .manager import Manager
@@ -217,6 +277,11 @@ def main(argv=None) -> int:
                                 "started)")):
         y = sub.add_parser(verb, help=what)
         y.add_argument("component", choices=config.COMPONENTS)
+    # v0.181.346 (D49 W3): a Windows slot's reseed to another game points the client's Rojo at
+    # that game's copy (C:/Foundry/studio-slot/work/<Game>); the next restart of rojo serves it
+    rp = sub.add_parser("set-rojo-project",
+                        help="the folder (or project file) the client's Rojo serves")
+    rp.add_argument("project", help="an absolute path")
     ia = sub.add_parser("install-autostart",
                         help="start the client at sign-in (default) or at boot")
     g = ia.add_mutually_exclusive_group()
@@ -313,6 +378,8 @@ def main(argv=None) -> int:
             return 1
         print(f"{st['label']}: {st['state']} {st['detail']}")
         return 1 if st.get("state") == "error" else 0
+    if a.cmd == "set-rojo-project":
+        return _set_rojo_project(cfg, a.project)
     if a.cmd == "doctor":
         try:
             d = _api(cfg, "/api/doctor", timeout=60)
