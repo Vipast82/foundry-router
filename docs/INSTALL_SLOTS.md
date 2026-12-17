@@ -1,5 +1,11 @@
 # Installing a Studio slot (Proxmox): one code, one command
 
+> **Do not enrol a Windows slot yet (v0.181.350).** An audit found that the lanes account can read
+> the slot key and so report another administrator as the lanes account: lane work would then run
+> elevated. Wait for the release that fixes it (the router and coordinator check the lanes account
+> themselves, and the lanes account no longer reads anything that speaks for the slot). A Linux
+> slot is not affected.
+
 Since v0.160.0. A **Studio slot** is a container that runs Roblox Studio, Rojo and Foundry's gate
 runner on another machine, so track sprints are gated there instead of on your PC. You add a slot
 in the router, run one installer, and sign Studio in once. Nothing else is edited by hand.

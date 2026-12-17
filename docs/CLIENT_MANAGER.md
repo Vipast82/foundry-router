@@ -229,7 +229,11 @@ By hand instead of Setup:
 3. On the Secrets tab, enter the Kilo server password and the coordinator key. On Windows you can
    instead click **Import from the old PowerShell launcher files**, which reads the DPAPI files
    the old scripts saved.
-4. Save. The enabled components start in order: Kilo, then the coordinator, then the supervisor.
+4. Save. The components you switched on start in order: Kilo, then the coordinator, then the
+   supervisor (an enabled, stopped component one of them waits for starts with it). Since
+   v0.181.350 a save starts nothing that was enabled already: one stopped by hand, or after
+   `foundry-client run --no-start`, stays stopped, and the save's note names it (start it on
+   Status).
 
 ### Tray
 
@@ -374,8 +378,9 @@ socket on 127.0.0.1 (D58).
   follow at once) or, only when nothing listens on its port, in the settings file (only that key;
   the file's other settings are left as they are). A client that is slow or refuses the caller
   is an error. Rojo serves it from its next (re)start. Through the running client it is a
-  settings save, which also starts every enabled component that is stopped (Rojo included; a
-  Windows slot's moved checkout stops Rojo again). A Windows slot's reseed to another game
+  settings save. Since v0.181.350 a save starts only a component it switches on (enabled from
+  false to true); a stopped component that was enabled already stays stopped, also Rojo after
+  a reseed and Kilo or OpenCode stopped by hand. A Windows slot's reseed to another game
   points Rojo at that game's copy: v0.181.347 (D60) there Rojo is the lanes account's client's,
   and the next checkout (run as that account, the slot marked moved) points it at the new game;
   the reseed, run as the admin account, never reaches that client.

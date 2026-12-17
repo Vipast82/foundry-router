@@ -77,13 +77,18 @@ def _sync_threads(monkeypatch):
     monkeypatch.setattr(lc, "run_on_own_loop", lambda svc_, coro: asyncio.run(coro))
 
 
-def _wait_idle(mod, key="", timeout=10.0):
+def _wait_idle(mod, key, timeout=10.0):
+    """Until the run or profile in slot `key` stops running. Pass the slot the
+    call returned: a run takes its backend's slot (bench.slot_of: "strata" for
+    FLASH here), and the default slot "" may still say "done" or "idle" from
+    before while the work runs in its own."""
+    assert mod._slot(key).get("state") in ("running", "done"), mod._slot(key)
     t0 = time.time()
     while time.time() - t0 < timeout:
         if mod._slot(key).get("state") != "running":
             return
         time.sleep(0.02)
-    raise AssertionError("still running")
+    raise AssertionError(f"still running in slot {key!r}")
 
 
 # ---- what counts as "cannot be reached" -------------------------------------------
@@ -230,8 +235,9 @@ def test_a_profile_stops_at_the_suite_that_gave_up(tmp_path, monkeypatch, naps):
     sent.clear()
     _ask(monkeypatch, sent, lambda cid, n: False)
     _sync_threads(monkeypatch)
-    bp.resume(svc, pid)
-    _wait_idle(bp)
+    out = bp.resume(svc, pid)
+    assert out["slot"] == "strata"
+    _wait_idle(bp, out["slot"])
     assert sent == ["beta0", "beta1", "gamma0", "gamma1"]
     assert svc.db.query_one("SELECT status FROM bench_profiles WHERE id=?",
                             (pid,))["status"] == "done"
@@ -284,7 +290,7 @@ def test_retry_failed_calls_on_a_profile_sends_only_those(tmp_path, monkeypatch,
     _sync_threads(monkeypatch)
     out = bp.retry_failed(svc, pid)
     assert out["retried"] == 4 and out["retried_suites"] == ["alpha", "beta"]
-    _wait_idle(bp)
+    _wait_idle(bp, out["slot"])
     assert sorted(sent) == ["alpha1", "alpha2", "beta1", "beta2"]
     for rid in (ra, rb):
         r = svc.db.query_one("SELECT * FROM bench_runs WHERE id=?", (rid,))
@@ -320,7 +326,7 @@ def test_retry_failed_calls_on_a_run_alone(tmp_path, monkeypatch, naps):
     _sync_threads(monkeypatch)
     out = bench.retry_failed(svc, rid)
     assert out["retried"] == 2
-    _wait_idle(bench)
+    _wait_idle(bench, out["slot"])
     assert sent == ["alpha1", "alpha2"]
     r = svc.db.query_one("SELECT * FROM bench_runs WHERE id=?", (rid,))
     assert r["status"] == "done" and r["score"] == 100.0

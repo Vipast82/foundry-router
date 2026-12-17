@@ -258,48 +258,99 @@ def create_app(mgr: Manager, token: str, cfg_path: Optional[Path] = None,
         incoming = body.get("settings") or {}
         # 2026-10-28: a Settings page left open saved its stale copy over newer settings
         # (Blender switched back off). A page that names the revision it loaded must match.
-        if body.get("rev") and body["rev"] != _rev():
-            return JSONResponse({"error": "the settings changed since this page was opened; "
-                                          "reload the page and save again",
-                                 "stale": True}, status_code=409)
+        rev = body.get("rev")
+        if rev and rev != _rev():                  # a quick answer; checked again under the lock
+            return _stale()
         if isinstance(incoming, dict):
             config.migrate(incoming)               # an old page may still send a retired table
-        return await run_in_threadpool(_save_settings, incoming)
+        return await run_in_threadpool(_save_settings, incoming, rev)
 
-    def _save_settings(incoming: dict):
+    def _stale():
+        return JSONResponse({"error": "the settings changed since this page was opened; "
+                                      "reload the page and save again",
+                             "stale": True}, status_code=409)
+
+    def _save_settings(incoming: dict, rev: Optional[str] = None):
         if not isinstance(incoming, dict):
             return JSONResponse({"error": "settings must be a table (a JSON object)"},
                                 status_code=400)
-        # types and ranges of what was sent first (a bad value is named, nothing is saved),
-        # then the merged result as a whole
-        problems = config.check_input(incoming)
-        new = config.merge_settings(mgr.cfg, incoming) if not problems else None
-        problems = problems or config.validate(new)
-        if problems:
-            return JSONResponse({"error": "; ".join(problems), "problems": problems},
-                                status_code=400)
-        relay_was = (mgr.cfg.get("client") or {}).get("relay_enabled", True) is not False
+        started: list = []          # components this save started
+        left_stopped: list = []     # enabled components this save left stopped
         with lock:
+            # v0.181.350: the page's revision is checked again here: a save waiting for the
+            # lock (set-rojo-project) may commit between the quick check and this one.
+            if rev and rev != _rev():
+                return _stale()
+            # v0.181.350: the check, the merge and what was enabled before are read under the
+            # settings lock with the save, so two saves cannot undo each other.
+            # Types and ranges of what was sent first (a bad value is named, nothing is
+            # saved), then the merged result as a whole.
+            problems = config.check_input(incoming)
+            new = config.merge_settings(mgr.cfg, incoming) if not problems else None
+            problems = problems or config.validate(new)
+            if problems:
+                return JSONResponse({"error": "; ".join(problems), "problems": problems},
+                                    status_code=400)
+            relay_was = (mgr.cfg.get("client") or {}).get("relay_enabled", True) is not False
+            enabled_was = {n: bool(((mgr.cfg.get("components") or {}).get(n) or {})
+                                   .get("enabled")) for n in COMPONENTS}
             config.save(new, cfg_path)
             mgr.reload(new)
             # the router relay follows client.relay_enabled at once: off stops it, on (after
             # off) starts it when the client's run loop is there to own it
             from . import relay as _relay
             _relay.follow_setting(mgr, new, was_on=relay_was)
-            for n in COMPONENTS:                      # newly enabled components start
-                if new["components"][n]["enabled"] and not mgr.procs[n].want:
-                    mgr.procs[n].want = True
-                if not new["components"][n]["enabled"] and mgr.procs[n].want:
-                    mgr.stop(n)
+
+            def is_on(n):
+                return bool(((new.get("components") or {}).get(n) or {}).get("enabled"))
+            # only a component this save switches on starts, with the enabled components it
+            # waits for (`after`, also theirs): the manager waits only for a dependency it
+            # wants, so without them it would start alone. One enabled before and stopped (by
+            # hand, or by a reseed: Rojo) stays stopped on an unrelated save.
+            to_start: set = set()
+
+            def add(n):
+                if n in to_start or n not in mgr.procs:
+                    return
+                to_start.add(n)
+                for d in mgr.procs[n].spec.after:
+                    if is_on(d):
+                        add(d)
+            for n in COMPONENTS:
+                if is_on(n) and not enabled_was[n]:
+                    add(n)
+            for n in mgr.order():                     # dependencies first
+                if n not in COMPONENTS:
+                    continue
+                pr = mgr.procs[n]
+                if not is_on(n):
+                    if pr.want:
+                        mgr.stop(n)
+                elif not pr.want:
+                    if n in to_start:
+                        pr.want = True
+                        started.append(n)
+                    else:
+                        left_stopped.append(n)
         # v0.181.344 (D58): the Studio MCP relay follows studio.mcp_relay at once (outside the
         # settings lock: making its file private runs icacls; its own lock orders the starts)
         from . import mcp_relay as _mcp_relay
         relay = _mcp_relay.follow_setting(mgr)         # the settings as they are now (mgr.cfg)
         note = "saved; running components use the new settings after their next restart"
+        if started:
+            note += "; started " + _and(started)
+        if left_stopped:
+            one = len(left_stopped) == 1
+            note += (f"; {_and(left_stopped)} {'is' if one else 'are'} stopped: start "
+                     f"{'it' if one else 'them'} on Status")
         if relay == "failed":
             note += ("; the Studio MCP relay did not start: " + (getattr(mgr, "mcp_relay_error", "")
                      or "unknown") + " (tried again every 30 s while it is on)")
-        return {"ok": True, "note": note, "mcp_relay": _mcp_relay.status(mgr)}
+        return {"ok": True, "note": note, "started": started, "left_stopped": left_stopped,
+                "mcp_relay": _mcp_relay.status(mgr)}
+
+    def _and(names: list) -> str:
+        return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
 
     @app.get("/api/secrets")
     def get_secrets():

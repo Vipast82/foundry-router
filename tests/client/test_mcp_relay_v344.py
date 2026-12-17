@@ -22,9 +22,21 @@ from foundry_client import mcp_relay as R
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+# Every stand-in writes its pid to a temporary file in the same folder and renames it into
+# place, so the pid file is never seen empty (open(path, "w") empties it first and fills it
+# only at close: a stop() in between left it empty and int('') raised).
+WRITE_PID = r'''
+def write_pid(path):
+    tmp = path + ".%d.tmp" % os.getpid()
+    with open(tmp, "w") as f:
+        f.write(str(os.getpid()))
+    os.replace(tmp, path)
+'''
+
 FAKE = r'''
 import json, os, sys
-open(sys.argv[1], "w").write(str(os.getpid()))
+''' + WRITE_PID + r'''
+write_pid(sys.argv[1])
 for line in sys.stdin:
     m = json.loads(line)
     if "id" not in m:
@@ -62,6 +74,19 @@ def _server(tmp_path, fake, **kw):
 
 def _connector(file, kind="official"):
     return [sys.executable, "-m", "foundry_client.mcp_relay", "connect", kind, "--file", str(file)]
+
+
+def _wait_pid(pidfile, wait=15.0) -> bool:
+    """The stand-in server has written its pid (the file is there and not empty)."""
+    end = time.monotonic() + wait
+    while time.monotonic() < end:
+        try:
+            if pidfile.read_text().strip():
+                return True
+        except OSError:
+            pass
+        time.sleep(0.1)
+    return False
 
 
 def _gone(pidfile, wait=15.0) -> bool:
@@ -170,7 +195,7 @@ def test_a_wrong_token_is_refused_and_starts_nothing(tmp_path, fake):
         bad.write_text(json.dumps({"v": 1, "port": srv.port, "token": "x" * 43}), encoding="utf-8")
         p = subprocess.run(_connector(bad), input=b"", capture_output=True, timeout=60, cwd=ROOT)
         assert p.returncode == 2 and b"wrong token" in p.stderr
-        assert not (tmp_path / "official.pid").exists()
+        assert not list(tmp_path.glob("official.pid*"))     # nor its temporary name
         assert srv.status()["refused"] == 1 and srv.status()["served"] == 0
     finally:
         srv.stop()
@@ -196,7 +221,7 @@ def test_unknown_servers_old_protocols_and_bad_lines_are_refused(tmp_path, fake)
         s.sendall(b"x" * (R.HANDSHAKE_MAX + 10))
         assert b"too long" in s.recv(4096)
         s.close()
-        assert not list(tmp_path.glob("*.pid")) and srv.status()["served"] == 0
+        assert not list(tmp_path.glob("*.pid*")) and srv.status()["served"] == 0
     finally:
         srv.stop()
 
@@ -224,9 +249,7 @@ def test_stop_ends_sessions_and_removes_only_its_own_file(tmp_path, fake):
     srv = _server(tmp_path, fake)
     s, r = _hello(srv.port, v=1, token=srv.token, server="official")
     assert r["ok"]
-    end = time.monotonic() + 15
-    while not (tmp_path / "official.pid").exists() and time.monotonic() < end:
-        time.sleep(0.1)
+    assert _wait_pid(tmp_path / "official.pid", wait=15)
     srv.stop()
     assert _gone(tmp_path / "official.pid") and not srv.file.exists()
     s.close()
@@ -239,7 +262,8 @@ def test_stop_ends_sessions_and_removes_only_its_own_file(tmp_path, fake):
 
 QUIET = r'''
 import os, sys, time
-open(sys.argv[1], "w").write(str(os.getpid()))
+''' + WRITE_PID + r'''
+write_pid(sys.argv[1])
 sys.stdin.close()
 while True:
     time.sleep(1)
@@ -256,9 +280,7 @@ def test_a_server_that_ignores_the_callers_end_is_ended_after_a_grace(tmp_path, 
     try:
         s, ok = _hello(srv.port, v=1, token=srv.token, server="official")
         assert ok["ok"]
-        end = time.monotonic() + 15
-        while not (tmp_path / "q.pid").exists() and time.monotonic() < end:
-            time.sleep(0.1)
+        assert _wait_pid(tmp_path / "q.pid", wait=15)
         s.close()
         assert _gone(tmp_path / "q.pid")
         end = time.monotonic() + 15
@@ -319,8 +341,11 @@ def test_a_slow_first_line_is_cut_off_and_too_many_are_refused(tmp_path, fake, m
 GRANDCHILD = r'''
 import subprocess, sys
 # a child that keeps this server's output open, then the server exits at end of input
-subprocess.Popen([sys.executable, "-c", "import os, sys, time; open(sys.argv[1], 'w').write("
-                  "str(os.getpid())); time.sleep(300)", sys.argv[1]], stdin=subprocess.DEVNULL)
+# (it writes its pid as write_pid does: a temporary file renamed into place)
+subprocess.Popen([sys.executable, "-c", "import os, sys, time; p = sys.argv[1]; "
+                  "t = p + '.%d.tmp' % os.getpid(); f = open(t, 'w'); "
+                  "f.write(str(os.getpid())); f.close(); os.replace(t, p); time.sleep(300)",
+                  sys.argv[1]], stdin=subprocess.DEVNULL)
 sys.stdin.read()
 '''
 
@@ -335,9 +360,7 @@ def test_a_child_that_outlives_its_server_is_ended_too(tmp_path, monkeypatch):
     try:
         s, ok = _hello(srv.port, v=1, token=srv.token, server="official")
         assert ok["ok"]
-        end = time.monotonic() + 20
-        while not (tmp_path / "c.pid").exists() and time.monotonic() < end:
-            time.sleep(0.1)
+        assert _wait_pid(tmp_path / "c.pid", wait=20)
         s.close()
         assert _gone(tmp_path / "c.pid", wait=20)
         end = time.monotonic() + 15

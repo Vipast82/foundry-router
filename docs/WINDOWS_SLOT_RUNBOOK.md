@@ -1,5 +1,11 @@
 # Windows slot runbook: from a bare PC to a pilot gate (v0.181.349)
 
+> **Do not enrol a Windows slot yet (v0.181.350).** An audit found that the lanes account can read
+> the slot key and so report another administrator as the lanes account: lane work would then run
+> elevated. Wait for the release that fixes it (the router and coordinator check the lanes account
+> themselves, and the lanes account no longer reads anything that speaks for the slot). A Linux
+> slot is not affected.
+
 This is the owner's list, in order, for turning a Windows PC into a Studio slot. The reasons and
 the details are in [INSTALL_SLOTS.md](INSTALL_SLOTS.md#a-windows-slot-draft). `install\slot.ps1`
 is still a DRAFT: nothing here has run on a real Windows slot yet. This runbook is the pilot.
