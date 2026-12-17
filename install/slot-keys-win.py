@@ -10,6 +10,11 @@ With the slot's own key (secrets scope) it
     " foundry-managed" (an administrator's keys live there: Windows OpenSSH's rule). Lines
     without that mark stay, so a key added by hand is kept. The file keeps its ACL
     (Administrators and SYSTEM only): it is rewritten in place, never replaced.
+  * v0.181.347 (D60): the same keys into the lanes account's keys file (slot.json's lanes_keys,
+    C:/ProgramData/ssh/foundry_lanes_keys, made by slot.ps1 -LanesUser with the same ACL as
+    administrators_authorized_keys and named for that account alone in sshd_config), so the
+    coordinator logs in as that non-admin account for the lanes and the gate's pipeline. Only
+    an existing file is rewritten (never made here).
 
 Settings: <root>/studio-slot/slot.json (router, fingerprint; written by slot.ps1, no secret)
 and the key file <root>/studio-slot/slot-key.txt. Router unreachable: nothing changes (exit 0).
@@ -87,7 +92,9 @@ def merge(text: str, keys: list) -> str:
     return "\n".join(keep + [k + MARK for k in keys]) + "\n"
 
 
-def write_keys(keys: list, path: str = AK) -> bool:
+def write_keys(keys: list, path: str = AK, create: bool = True) -> bool:
+    if not create and not os.path.isfile(path):
+        return False
     try:
         with open(path, encoding="utf-8") as f:
             old = f.read()
@@ -139,6 +146,12 @@ def main(argv=None) -> int:
         return 0
     keys = [str(k).strip() for k in data.get("keys") or [] if PUBKEY_RE.match(str(k).strip())]
     changed = write_keys(keys, a.authorized_keys)
+    lanes = str(conf.get("lanes_keys") or "")
+    if lanes:
+        try:
+            changed = write_keys(keys, lanes, create=False) or changed
+        except OSError as e:
+            log(f"the lanes account's keys ({lanes}) not written: {type(e).__name__}")
     log(f"{len(hk)} host key(s) reported; {len(keys)} workstation key(s) allowed"
         + (" (updated)" if changed else ""))
     return 0

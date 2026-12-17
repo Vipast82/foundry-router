@@ -9,6 +9,7 @@ follow the Linux slot's foundry-slot, with the relay to the Studio account's cli
 check. The reseed serves another project of the same owner: the game mirror, Rojo's project,
 slot.env and the router's slot settings; a sign-out is refused (not built yet)."""
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -96,8 +97,11 @@ def relay(tmp_path):
 def slot(tmp_path, relay):
     root = tmp_path / "slot"
     root.mkdir()
+    # v0.181.347 (D60): the lanes account and its state folder
+    (root / "state").mkdir()
     _write(root / "slot.env", "FOUNDRY_SLOT=w\nSLOT_PROJECT=crash\nFOUNDRY_PROJECT=crash\n"
-                              "SLOT_GAME=Crash\nFOUNDRY_URL=http://10.0.0.2:11435\n")
+                              "SLOT_GAME=Crash\nFOUNDRY_URL=http://10.0.0.2:11435\n"
+                              "LANES_USER=slotlanes\n")
     src = tmp_path / "src"
     src.mkdir()
     subprocess.run(["git", "init", "-q", "-b", "main"], cwd=src, check=True)
@@ -113,7 +117,7 @@ def slot(tmp_path, relay):
 mod=""; prev=""
 for a in "$@"; do [ "$prev" = -m ] && mod="$a"; prev="$a"; done
 case "$mod" in
-    foundry_client) echo "$*" >> "{lg}/client.log"
+    foundry_client) echo "$*" >> "{lg}/client.log"; echo "${{APPDATA:-}}" >> "{lg}/appdata.log"
         case " $* " in *" restart "*) exit ${{FAKE_RESTART_RC:-0}} ;; esac
         exit ${{FAKE_CLIENT_RC:-0}} ;;
     foundry_coordinator.projects.roblox.studio_gate)
@@ -228,9 +232,21 @@ def test_the_doctor_stops_at_the_relay_and_at_studio(slot, tmp_path):
         "FAIL mcp: the Studio MCP did not answer through the relay (luau: error")
 
 
+def _as_lanes(root, user):
+    """slot.env naming `user` as the lanes account (v0.181.347, D60)."""
+    text = (root / "slot.env").read_text(encoding="utf-8")
+    _write(root / "slot.env", re.sub(r"(?m)^LANES_USER=.*$", f"LANES_USER={user}", text))
+
+
+def _me():
+    return subprocess.run([BASH, "-c", "id -un"], capture_output=True, text=True,
+                          timeout=30).stdout.strip().split("\\")[-1]
+
+
 @needs_bash
 def test_the_doctor_of_a_pushing_game_checks_rojo_and_pushes(slot):
     root, log = slot["root"], slot["log"]
+    _as_lanes(root, _me())          # v0.181.347 (D60): the push runs as the lanes account only
     args = ("doctor", "--project", "crash", "--place-id", "333", "--roblox-user", "42",
             "--sync", "mcp_push", "--push")
     r = slot["run"](*args, FAKE_ROJO="0")
@@ -313,19 +329,19 @@ def test_a_reseed_serves_another_project_of_the_same_owner(slot):
         == "true"
     assert _env_file(root) == {"FOUNDRY_SLOT": "w", "FOUNDRY_URL": "http://10.0.0.2:11435",
                                "FOUNDRY_PROJECT": "other", "SLOT_PROJECT": "other",
-                               "SLOT_GAME": "Other"}
-    # Rojo is pointed at the new game's copy and stopped (a settings save starts it); the
-    # router's settings were pulled after the change, and checked
-    assert log("client.log") == [f"-P -m foundry_client set-rojo-project {_posix(root)}/work/Other",
-                                 "-P -m foundry_client stop rojo"]
+                               "SLOT_GAME": "Other", "LANES_USER": "slotlanes"}
+    # v0.181.347 (D60): the admin's reseed never reaches the lanes account's client (the next
+    # checkout, as that account, points its Rojo at the new copy); the router's settings were
+    # pulled after the change, and checked
+    assert not log("client.log") and not log("appdata.log")
     assert log("secrets.log") == ["secrets other"] and log("verify.log") == ["verify other"]
     assert not (root / ".slot.lock.d").exists()          # the lock is given back
-    assert (root / ".reseeded").exists()               # the next checkout reopens Studio
+    assert (root / "state" / ".reseeded").exists()               # the next checkout reopens Studio
     # again: nothing changes but Rojo's project and the settings, which are always set
     r = slot["run"]("reseed", "--project", "other", "--game", "Other")
     assert r.returncode == 0 and "reseed: w already serves other (Other)" in r.stdout
-    assert len(log("client.log")) == 2 and log("secrets.log") == ["secrets other"]
-    assert (root / ".reseeded").exists() and log("verify.log") == ["verify other"]
+    assert not log("client.log") and log("secrets.log") == ["secrets other"]
+    assert (root / "state" / ".reseeded").exists() and log("verify.log") == ["verify other"]
 
 
 @needs_bash
@@ -334,16 +350,16 @@ def test_a_reseed_fails_when_the_new_settings_are_not_pulled_and_a_retry_pulls_t
     r = slot["run"]("reseed", "--project", "other", "--game", "Other", FAKE_SECRETS_RC="2")
     assert r.returncode == 1 and "the slot's settings were not pulled from the router " \
         "(slot-secrets rc 2" in r.stderr
-    assert _env_file(root)["SLOT_PROJECT"] == "other" and (root / ".reseeded").exists()
+    assert _env_file(root)["SLOT_PROJECT"] == "other" and (root / "state" / ".reseeded").exists()
     assert log("secrets.log") == ["secrets other"]
     r = slot["run"]("reseed", "--project", "other", "--game", "Other")
     assert r.returncode == 0 and "already serves other" in r.stdout
-    assert log("secrets.log") == ["secrets other"] and (root / ".reseeded").exists()
+    assert log("secrets.log") == ["secrets other"] and (root / "state" / ".reseeded").exists()
     # a pull that was no full answer for the project, or names no TEST place: fails
     r = slot["run"]("reseed", "--project", "other", "--game", "Other", FAKE_VERIFY_RC="5")
     assert r.returncode == 1 and r.stderr.strip().endswith(
         "slot-secrets: other names no TEST place for slot w")
-    assert (root / ".reseeded").exists()
+    assert (root / "state" / ".reseeded").exists()
     # no slot-secrets at all (and none in the Foundry checkout): the reseed fails, naming the fix
     r = slot["run"]("reseed", "--project", "other", "--game", "Other",
                     FOUNDRY_SLOT_SECRETS=_posix(root / "none"))
@@ -382,7 +398,7 @@ def test_a_reseed_back_to_a_game_the_slot_had_reopens_studio_at_the_next_checkou
         r = subprocess.run([BASH, str(WIN_DIR / "slot-checkout"), "slot/T1"], capture_output=True,
                            text=True, env={**e, **slot["env"], **env, **bad}, timeout=180)
         assert r.returncode == 5 and "the slot stays marked as moved" in r.stdout, r.stdout
-        assert (root / ".reseeded").exists() and not log("reopen.log")
+        assert (root / "state" / ".reseeded").exists() and not log("reopen.log")
         assert log("verify.log") == ["verify crash"]
     log("client.log")
     assert checkout().endswith(" OK (reseeded)")
@@ -391,13 +407,13 @@ def test_a_reseed_back_to_a_game_the_slot_had_reopens_studio_at_the_next_checkou
     calls = [x.split("-m ", 1)[1] for x in log("client.log")]
     assert calls == [f"foundry_client set-rojo-project {co}", "foundry_client stop rojo",
                      "foundry_client restart rojo --force --wait"]
-    assert not (root / ".reseeded").exists()
+    assert not (root / "state" / ".reseeded").exists()
     assert checkout().endswith(" OK (already there)") and not log("reopen.log")
     assert not log("verify.log")                         # only a moved slot is checked
 
 
 @needs_bash
-def test_a_reseed_changes_nothing_while_busy_or_when_rojo_cannot_follow(slot):
+def test_a_reseed_changes_nothing_while_busy(slot):
     root, log = slot["root"], slot["log"]
     before = (root / "slot.env").read_text(encoding="utf-8")
     _write(root / "slot-busy.lease.ws", f"until={int(time.time()) + 600}\nby=coordinator: T1\n")
@@ -409,14 +425,13 @@ def test_a_reseed_changes_nothing_while_busy_or_when_rojo_cannot_follow(slot):
     assert r.returncode == 3 and r.stdout.strip() == "busy: the slot lock is held"
     assert (root / ".slot.lock.d").exists()               # never taken from its holder
     (root / ".slot.lock.d").rmdir()
-    # Rojo cannot follow: the slot is marked as moved and serves the new project (the next
-    # checkout points Rojo at it, or a retry does); no pull yet
+    # v0.181.347 (D60): the reseed never asks the lanes account's client (its next checkout
+    # points Rojo at the new copy): a client that would fail changes nothing here
     r = slot["run"]("reseed", "--project", "other", FAKE_CLIENT_RC="1")
-    assert r.returncode == 1 and "did not take the new Rojo project" in r.stderr
-    assert _env_file(root)["SLOT_PROJECT"] == "other" and (root / ".reseeded").exists()
-    assert not log("secrets.log")
+    assert r.returncode == 0 and not log("client.log")
+    assert _env_file(root)["SLOT_PROJECT"] == "other" and (root / "state" / ".reseeded").exists()
     _write(root / "slot.env", before)
-    (root / ".reseeded").unlink()
+    (root / "state" / ".reseeded").unlink()
     # a move to another user: refused, nothing changed
     r = slot["run"]("reseed", "--project", "other", "--signout")
     assert r.returncode == 1 and "not signed out by Foundry yet" in r.stderr
@@ -651,9 +666,13 @@ def test_slot_secrets_verify_needs_a_full_answer_for_the_project_and_a_place(tmp
     sec.mkdir()
     _write(root / "slot.env", "FOUNDRY_SLOT=w\nSLOT_PROJECT=other\nFOUNDRY_PROJECT=other\n"
                               "FOUNDRY_URL=https://10.0.0.2:11436\n")
+    home = tmp_path / "home"
+    mine = home / ".config" / "foundry-slot" / ".last-pull.json"
+    mine.parent.mkdir(parents=True)
     env = {**{k: v for k, v in os.environ.items() if not k.startswith(("FOUNDRY_", "SLOT_"))},
            "FOUNDRY_SLOT_ROOT": _posix(root), "FOUNDRY_PY": _posix(sys.executable),
-           "FOUNDRY_SECRETS_DIR": _posix(sec), "FOUNDRY_SLOT_CFG": _posix(cfg)}
+           "FOUNDRY_SECRETS_DIR": _posix(sec), "FOUNDRY_SLOT_CFG": _posix(cfg),
+           "USERPROFILE": str(home), "HOME": _posix(home)}
 
     def verify():
         r = subprocess.run([BASH, str(WIN_DIR / "slot-secrets"), "--verify"], capture_output=True,
@@ -664,10 +683,17 @@ def test_slot_secrets_verify_needs_a_full_answer_for_the_project_and_a_place(tmp
         "project)" in why
     (sec / ".slot-secrets.json").write_text(json.dumps({"project": "crash", "files": []}),
                                             encoding="utf-8")
+    mine.write_text(json.dumps({"project": "crash", "slot": "w", "etag": ""}), encoding="utf-8")
     rc, why = verify()                                     # the last answer was the old project's
     assert rc == 5 and "the last full answer was for crash" in why
     (sec / ".slot-secrets.json").write_text(json.dumps({"project": "other", "files": []}),
                                             encoding="utf-8")
+    _write(cfg, "STUDIO_OPEN='roblox-studio:1+launchmode:edit+task:EditPlace+placeId:4'\n")
+    # v0.181.347 (D60): another account pulled the new project, this one did not (its own
+    # settings are still the old project's): not verified
+    rc, why = verify()
+    assert rc == 5 and "settings for other were not pulled" in why
+    mine.write_text(json.dumps({"project": "other", "slot": "w", "etag": ""}), encoding="utf-8")
     _write(cfg, "ROJO_NEVER_PLACE_IDS='1'\n")
     rc, why = verify()
     assert rc == 5 and "other names no TEST place for slot w" in why
@@ -680,9 +706,10 @@ def test_a_slot_installed_before_this_release_is_not_half_moved(slot):
     """Check of the fixes: with no router in slot.env (installed before v0.181.346) the reseed
     failed only after it had marked the slot and changed slot.env and Rojo."""
     root, log = slot["root"], slot["log"]
-    old = "FOUNDRY_SLOT=w\nSLOT_PROJECT=crash\nFOUNDRY_PROJECT=crash\nSLOT_GAME=Crash\n"
+    old = ("FOUNDRY_SLOT=w\nSLOT_PROJECT=crash\nFOUNDRY_PROJECT=crash\nSLOT_GAME=Crash\n"
+           "LANES_USER=slotlanes\n")
     _write(root / "slot.env", old)
     r = slot["run"]("reseed", "--project", "other", "--game", "Other")
     assert r.returncode == 1 and "names no router (FOUNDRY_URL): run install\\slot.ps1" in r.stderr
     assert (root / "slot.env").read_text(encoding="utf-8") == old
-    assert not (root / ".reseeded").exists() and not log("client.log") and not log("secrets.log")
+    assert not (root / "state" / ".reseeded").exists() and not log("client.log") and not log("secrets.log")

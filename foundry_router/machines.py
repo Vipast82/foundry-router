@@ -634,7 +634,9 @@ def _vnc_view(svc, m: dict, settings: dict) -> dict:
         return {"lan": True, "port": 3389, "password": False, "required": False, "url": "",
                 "windows": True, "rdp": ip,
                 # v0.181.345 (D49 W2): its installer ran with -StudioUser (Studio gates run)
-                "studio_gate": settings.get("studio_gate") is True}
+                "studio_gate": settings.get("studio_gate") is True,
+                # v0.181.347 (D60): the non-admin account its lanes and gate pipeline run as
+                "lanes_user": str(settings.get("lanes_user") or "")}
     lan = settings.get("vnc_lan", True) is not False
     port = int(settings.get("vnc_port") or 6080)
     password = False
@@ -728,16 +730,22 @@ def _project_ids(svc) -> list:
 
 
 def _slot_settings_from(b: dict, gate: bool = False) -> dict:
-    """The slot settings a body names. studio_gate (v0.181.345) only where `gate` (the slot's
-    Settings dialog, which checks the OS and the coordinators): never from the add routes."""
+    """The slot settings a body names. studio_gate (v0.181.345) and lanes_user (v0.181.347)
+    only where `gate` (the slot's Settings dialog, which checks the OS and the coordinators):
+    never from the add routes."""
     out = {}
     for k in ("container", "place_id", "universe_id", "rojo_never_place_ids", "enabled",
               "checkout_timeout_s", "vnc_lan", "vnc_port", "vnc_password", "cpu_limit",
-              "desktop_size", "gpu", "studio_gate"):
-        if k == "studio_gate" and not gate:
+              "desktop_size", "gpu", "studio_gate", "lanes_user"):
+        if k in ("studio_gate", "lanes_user") and not gate:
             continue
-        if k in b and b[k] is not None and (b[k] != "" or k == "desktop_size"):
+        if k in b and b[k] is not None and (b[k] != "" or k in ("desktop_size", "lanes_user")):
             out[k] = b[k]
+    if "lanes_user" in out:
+        out["lanes_user"] = str(out["lanes_user"]).strip()
+        if out["lanes_user"] and not LANES_USER_RE.fullmatch(out["lanes_user"]):
+            raise MachineError("lanes_user: a local Windows account name (letters, digits, "
+                               "_ . -; at most 20)")
     if "desktop_size" in out:
         out["desktop_size"] = str(out["desktop_size"]).strip().lower().replace(" ", "")
         if out["desktop_size"] and not re.fullmatch(r"\d{3,4}x\d{3,4}", out["desktop_size"]):
@@ -1250,9 +1258,20 @@ async def new_machine_code(request: Request, name: str):
 
 
 HOST_KEYS = ("vnc_lan", "vnc_port", "vnc_password", "cpu_limit", "desktop_size", "gpu",
-             "place_id", "universe_id", "studio_gate")
+             "place_id", "universe_id", "studio_gate", "lanes_user")
 # v0.181.345 (D49 W2): coordinators older than this refuse a slot with studio_gate (strict keys)
 STUDIO_GATE_SINCE = (0, 181, 345)
+# v0.181.347 (D60): and older than this one, a slot with lanes_user
+LANES_USER_SINCE = (0, 181, 347)
+LANES_USER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,19}$")
+
+
+def _is_admin_account(m: dict, lu: str) -> bool:
+    """v0.181.347 (D60): `lu` names the account the coordinator logs in to the slot as (its
+    upkeep admin), which is never its lanes account."""
+    admin = str(m.get("ssh_user") or "").strip() or (
+        str(m.get("host") or "").split("@")[0] if "@" in str(m.get("host") or "") else "")
+    return bool(lu) and bool(admin) and admin.lower() == lu.lower()
 
 
 @router.post(A + "/{name}/vnc")
@@ -1289,6 +1308,24 @@ async def machine_host_settings(request: Request, name: str):
         else:
             s.pop("studio_gate")
             drop = ("studio_gate",)
+    if "lanes_user" in s:
+        # v0.181.347 (D60): a Windows slot's non-admin lanes account; stored only while set,
+        # and only for coordinators that know it
+        if (m.get("os") or "linux") != "windows":
+            raise MachineError("lanes_user: only a Windows slot has it (a Linux slot's lanes "
+                               "run in its container)")
+        if s["lanes_user"] and _is_admin_account(m, s["lanes_user"]):
+            raise MachineError("lanes_user: the lanes account must not be the administrator "
+                               "account the coordinator logs in as (D60)")
+        if s["lanes_user"]:
+            old = _old_for_vnc(svc, m["project"], LANES_USER_SINCE)
+            if old:
+                raise MachineError(f"{m['project']}'s coordinator ({', '.join(old)}) is older than "
+                                   "v0.181.347 and would refuse the slot's settings: upgrade it "
+                                   "first", "old_coordinator", 409)
+        else:
+            s.pop("lanes_user")
+            drop = drop + ("lanes_user",)
     if "vnc_password" in s:
         # v0.181.325: stored only while on (a coordinator older than this release refuses a
         # slot with a key it does not know), and only for coordinators that know it
@@ -1317,7 +1354,7 @@ async def machine_host_settings(request: Request, name: str):
 
 def _old_for_vnc(svc, project: str, since: tuple = (0, 181, 325)) -> list:
     """Fresh coordinators of the project older than `since` (v0.181.325: they refuse
-    vnc_password; v0.181.345: studio_gate)."""
+    vnc_password; v0.181.345: studio_gate; v0.181.347: lanes_user)."""
     out = []
     for x in svc.control.sources([project]):
         if x.get("kind") != "coordinator" or not x.get("fresh"):
@@ -1521,7 +1558,9 @@ async def machine_ready(request: Request):
     """A slot's installer, once its container runs and pulled its secrets: switch the slot on
     (secrets-scope key; only the caller's own slot). v0.181.345 (D49 W2): a Windows slot's
     installer also sends {"studio_gate": true|false} (it ran with -StudioUser or not); stored
-    only while true, and only for coordinators that know it (else left off, said in "note")."""
+    only while true, and only for coordinators that know it (else left off, said in "note").
+    v0.181.347 (D60): and {"lanes_user": "<account>" | ""} (-LanesUser): stored while set, for
+    coordinators of this release or newer (else removed, said in "note"); absent = unchanged."""
     svc = _svc(request)
     try:
         b = await request.json()
@@ -1544,15 +1583,37 @@ async def machine_ready(request: Request):
                 put["studio_gate"] = True
         if "studio_gate" not in put:
             drop = ("studio_gate",)
+    if (m.get("os") or "linux") == "windows" and "lanes_user" in b:
+        lu = str(b.get("lanes_user") or "").strip()
+        if lu and not LANES_USER_RE.fullmatch(lu):
+            return _err(MachineError("lanes_user: a local Windows account name"))
+        if _is_admin_account(m, lu):
+            return _err(MachineError("lanes_user: the lanes account must not be the "
+                                     "administrator account the coordinator logs in as (D60)"))
+        if lu:
+            old = _old_for_vnc(svc, m["project"], LANES_USER_SINCE)
+            if old:
+                note = ((note + "; ") if note else "") + (
+                    f"the lanes account is not set: {m['project']}'s coordinator "
+                    f"({', '.join(old)}) is older than v0.181.347; upgrade it and run the "
+                    "installer again")
+            else:
+                put["lanes_user"] = lu
+        if "lanes_user" not in put:
+            drop = drop + ("lanes_user",)
     try:
         rev = svc.automation.put_slot(m["project"], m["slot"], put, name,
                                       note=f"slot {m['slot']} ready", remove=drop)
     except Exception as e:                                       # noqa: BLE001
         return _err(e)
-    svc.machines.event(name, "ready", _addr(), note or (
-        "Studio gate on" if put.get("studio_gate") else "Studio gate off" if drop else ""))
+    svc.machines.event(name, "ready", _addr(), "; ".join(x for x in (
+        ("Studio gate on" if put.get("studio_gate") else
+         "Studio gate off" if "studio_gate" in drop else ""),
+        (f"lanes account {put['lanes_user']}" if put.get("lanes_user") else
+         "no lanes account" if "lanes_user" in drop else ""), note) if x))
     return {"ok": True, "settings_rev": rev.get("rev"), **({"note": note} if note else {}),
-            **({"studio_gate": bool(put.get("studio_gate"))} if "studio_gate" in b else {})}
+            **({"studio_gate": bool(put.get("studio_gate"))} if "studio_gate" in b else {}),
+            **({"lanes_user": str(put.get("lanes_user") or "")} if "lanes_user" in b else {})}
 
 
 # ----------------------------------------------------------------------------- ssh (v0.162.0)

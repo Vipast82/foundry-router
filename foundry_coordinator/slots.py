@@ -82,6 +82,9 @@ DEFAULTS = {"container": "", "repo": "/home/studio/work/AnimalUprising", "foundr
             "agent_port": 47811, "kilo_port": 4096, "opencode_port": 4097,
             # b-5: a Windows slot runs Studio natively and holds lanes without Docker
             "os": "linux", "studio": "container",
+            # v0.181.347 (D60): a Windows slot's non-admin lanes account (its installer's
+            # -LanesUser, reported at ready); lanes_host is derived from it in configured()
+            "lanes_user": "",
             # v0.181.343 (D49 W1): the interpreter the slot's gate runs (a Windows slot: its
             # venv's, WINDOWS_DEFAULTS); derived, not a [slots] setting (SLOT_FIELDS)
             "python": "python3"}
@@ -99,6 +102,9 @@ WINDOWS_BIN = "C:/Foundry/bin"
 SLOT_PROC = WINDOWS_BIN + "/slot-proc"          # busy / kill by command line (PowerShell)
 FOUNDRY_SLOT_WIN = WINDOWS_BIN + "/foundry-slot"  # v0.181.346 (D49 W3): status, reseed, doctor
 WINDOWS_SLOT_ENV = WINDOWS_HOST_ROOT + "/slot.env"  # the project marker slot.ps1 writes
+# v0.181.347 (D60): the non-admin Windows account a Windows slot's lanes and gate pipeline run
+# as (install/slot.ps1 -LanesUser): a local account name, as the installer checks it
+LANES_USER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,19}$")
 # v0.181.344 (D58): the relay connector the gate's MCP servers are reached through on a
 # Windows slot (foundry_client/mcp_relay.py, run from the slot's Foundry checkout)
 RELAY_MODULE = "foundry_client.mcp_relay"
@@ -168,6 +174,10 @@ def configured(profile) -> dict:
             # b-5: install/slot.ps1's layout; scp-style URLs (the slot's ssh shell is Git for
             # Windows' bash, which takes C:/ paths; an ssh:// URL would make them /C:/...)
             url = url or f"{host}:{WINDOWS_HOST_ROOT}/{name}.git"
+            # v0.181.347 (D60): the lanes account at the same address, for what runs "in the
+            # slot" (exec_argv: the checkout, the gate's pipeline) and the lanes (their store,
+            # tunnel and secrets); the admin account in `host` keeps the upkeep
+            s["lanes_host"] = lanes_host(s)
             s["foundry_push_url"] = s.get("foundry_push_url") or f"{host}:{WINDOWS_HOST_ROOT}/foundry.git"
             s["foundry_host_dir"] = s.get("foundry_host_dir") or f"{WINDOWS_HOST_ROOT}/foundry"
         elif host:                  # remote: setup-host.sh's mirrors unless set explicitly
@@ -221,6 +231,29 @@ def slot_for(c, P) -> Optional[dict]:
     return {**s, "id": sid} if s else None
 
 
+def lanes_refusal(slot: Optional[dict]) -> str:
+    """v0.181.347 (D60): why a Windows slot takes no work at all, '' when it can: its lanes and
+    its gate's pipeline run as a non-admin lanes account (install/slot.ps1 -LanesUser, reported
+    as lanes_user); without one they would run as the elevated admin. A Linux slot, or a
+    Windows slot on this PC (no host: nothing runs as a slot's admin), ''."""
+    if slot and slot.get("os") == "windows" and str(slot.get("host") or "").strip() and \
+            not lanes_host(slot):
+        name = f"slot {slot['id']}" if slot.get("id") else "this slot"
+        if _is_admin_user(slot):
+            return (f"{name}'s lanes account is the administrator account the coordinator logs "
+                    "in as: its lanes and gates would run as its administrator (run "
+                    "install\\slot.ps1 -LanesUser <another account> on it, D60)")
+        return (f"{name} is a Windows slot with no lanes account: its lanes and gates would run "
+                "as its administrator (run install\\slot.ps1 -LanesUser <account> on it, D60)")
+    return ""
+
+
+class LanesRefused(OSError):
+    """v0.181.347 (D60): a command for a Windows slot's lanes account asked for on a slot that
+    has none (lanes_refusal says why). An OSError, so a caller that reports a failed ssh
+    reports this too: it is never run as the slot's administrator instead."""
+
+
 def studio_refusal(slot: Optional[dict]) -> str:
     """v0.181.343 (D49 W1): why a track's Studio work (its gate, its Studio MCP) cannot run on
     this slot, '' when it can. v0.181.345 (D49 W2): a Windows slot runs its Studio gate too
@@ -228,6 +261,9 @@ def studio_refusal(slot: Optional[dict]) -> str:
     reopen go through the Foundry Client in the Studio account's session, D58/D59) once its
     installer ran with -StudioUser: it reports studio_gate at ready (or the owner sets it on
     Access → Machines). Without it the slot holds lanes but gets no Studio work."""
+    why = lanes_refusal(slot)           # v0.181.347 (D60): no work at all without one
+    if why:
+        return why
     if slot and slot.get("os") == "windows" and slot.get("studio_gate") is not True:
         name = f"slot {slot['id']}" if slot.get("id") else "this slot"
         return (f"{name} is a Windows slot that runs no Studio gate: its installer ran without "
@@ -277,6 +313,40 @@ def git_ssh_env(slot: dict) -> dict:
     return {**os.environ, "GIT_SSH_COMMAND": shlex.join([exe.replace("\\", "/")] + cmd[1:])}
 
 
+def lanes_host(slot: dict) -> str:
+    """v0.181.347 (D60): `<lanes_user>@<the slot's address>` for a Windows slot reached over ssh
+    with a lanes account (lanes_user, a local account name); '' otherwise. Always derived from
+    lanes_user and host (a lanes_host key, as configured() writes for the page, is never read
+    back). The admin account itself (host's user) is no lanes account."""
+    if slot.get("os") != "windows":
+        return ""
+    host = str(slot.get("host") or "").strip()
+    lu = str(slot.get("lanes_user") or "").strip()
+    if not host or not LANES_USER_RE.fullmatch(lu) or _is_admin_user(slot):
+        return ""
+    return f"{lu}@{host.split('@')[-1]}"
+
+
+def _is_admin_user(slot: dict) -> bool:
+    """lanes_user names the account in host (the admin the upkeep logs in as)."""
+    host = str(slot.get("host") or "").strip()
+    lu = str(slot.get("lanes_user") or "").strip()
+    return bool(lu) and "@" in host and host.split("@")[0].strip().lower() == lu.lower()
+
+
+def lanes_slot(slot: dict) -> dict:
+    """v0.181.347 (D60): the slot as its lanes account reaches it: a Windows slot with a lanes
+    account gets that account as its host; a Windows slot reached over ssh without one raises
+    LanesRefused (never its admin instead); any other slot is returned as it is."""
+    lh = lanes_host(slot)
+    if lh:
+        return {**slot, "host": lh}
+    why = lanes_refusal(slot)
+    if why:
+        raise LanesRefused(why)
+    return slot
+
+
 def host_argv(slot: dict, args: list) -> list:
     """argv that runs `args` on the machine that runs the slot's docker: as-is on this PC, else
     `ssh <host> <args, shell-quoted>` (ssh hands the remote side one command string)."""
@@ -291,7 +361,9 @@ def exec_argv(slot: dict, args: list, interactive: bool = False) -> list:
     (no Docker, b-5) the command runs on the host itself, in its ssh shell (Git for Windows'
     bash, install/slot.ps1)."""
     if slot.get("os") == "windows" and not slot.get("container"):
-        return host_argv(slot, [str(a) for a in args])
+        # v0.181.347 (D60): as the slot's non-admin lanes account (the twin of a Linux slot's
+        # container user), never the elevated admin the upkeep logs in as
+        return host_argv(lanes_slot(slot), [str(a) for a in args])
     return host_argv(slot, ["docker", "exec"] + (["-i"] if interactive else [])
                      + [slot["container"]] + [str(a) for a in args])
 
@@ -333,6 +405,8 @@ def wrap_pipeline(slot: dict, pipeline_args: list, worktree: str, task: str, hea
            if sync == "mcp_push" and push_capable(slot, lane_worktree) else []) \
         + (["--os", "windows", "--python", str(slot.get("python") or WINDOWS_DEFAULTS["python"])]
            if slot.get("os") == "windows" else []) \
+        + (["--lanes-user", str(slot["lanes_user"]).strip()]       # v0.181.347 (D60)
+           if slot.get("os") == "windows" and lanes_host(slot) else []) \
         + ["--"] + list(pipeline_args)
 
 
@@ -876,6 +950,13 @@ def run(a) -> int:
             "foundry_host_dir": a.foundry_host_dir or ""}
     if getattr(a, "os", "linux") == "windows":     # v0.181.343: the commands run on the host
         slot.update(os="windows", python=a.python or WINDOWS_DEFAULTS["python"])
+        # v0.181.347 (D60): the checkout and the pipeline run as the slot's lanes account; a
+        # remote Windows slot without one is refused before anything runs on it
+        slot["lanes_user"] = getattr(a, "lanes_user", "") or ""
+        why = lanes_refusal(slot)
+        if why:
+            print(f"SLOT FAIL: {why}", flush=True)
+            return 3
     # v0.181.300: the slot host sees the gate (its image switch waits for it to end)
     mark = GateMark(slot, a.task, os.environ.get("FOUNDRY_SLOT_PROJECT", "")).start()
     try:
@@ -1282,9 +1363,21 @@ def lane_mcp_block(slot: dict, name: str, block: Optional[dict] = None) -> dict:
             "environment": env}
 
 
+# v0.181.347 (D60): a Studio MCP block for a slot that takes no work (a Windows slot with no
+# lanes account): switched off, never the slot's admin and never this PC's Studio; patched back
+# to the slot once it has its lanes account
+REFUSED_MCP_COMMAND = ["foundry-slot-refused"]
+
+
 def kilo_mcp_overrides(slot: dict) -> dict:
-    """{mcp name: server block} pointing the Studio MCP servers at the slot."""
+    """{mcp name: server block} pointing the Studio MCP servers at the slot (switched off, with
+    REFUSED_MCP_COMMAND, for a slot lanes_refusal refuses)."""
     out = {}
+    if lanes_refusal(slot):
+        for name in STUDIO_MCP:
+            out[name] = {"type": "local", "enabled": False, "timeout": 60000,
+                         "command": list(REFUSED_MCP_COMMAND)}
+        return out
     for name, key in STUDIO_MCP.items():
         out[name] = {"type": "local", "enabled": True, "timeout": 60000,
                      "command": exec_argv(slot, [slot[key]], interactive=True)}
@@ -1292,8 +1385,8 @@ def kilo_mcp_overrides(slot: dict) -> dict:
 
 
 def patch_kilo_config(path: str, slot: dict) -> list:
-    """Point the track kilo.jsonc's Studio MCP servers at the slot (only the ones it enables).
-    Returns the names changed."""
+    """Point the track kilo.jsonc's Studio MCP servers at the slot (only the ones it enables,
+    and v0.181.347 the ones switched off for a refused slot). Returns the names changed."""
     from foundry_automation import jsonc
     with open(path, encoding="utf-8") as f:
         text = f.read()
@@ -1302,7 +1395,10 @@ def patch_kilo_config(path: str, slot: dict) -> list:
     changed = []
     for name, block in kilo_mcp_overrides(slot).items():
         cur = (mcp or {}).get(name)
-        if isinstance(cur, dict) and cur.get("enabled") is True and cur.get("command") != block["command"]:
+        if isinstance(cur, dict) and (cur.get("enabled") is True
+                                      or cur.get("command") == REFUSED_MCP_COMMAND) \
+                and (cur.get("command") != block["command"]
+                     or cur.get("enabled") != block["enabled"]):
             text = jsonc.replace_value(text, ("mcp", name), block)
             changed.append(name)
     if changed:
@@ -1334,7 +1430,8 @@ def sync_main_kilo(profile, state_dir: str, path: str = "") -> dict:
             with open(backup, "w", encoding="utf-8") as f:
                 json.dump({n: mcp.get(n) for n in STUDIO_MCP if isinstance(mcp.get(n), dict)}, f,
                           indent=1)
-        return {"action": "slot", "changed": patch_kilo_config(path, {**s, "id": sid})}
+        return {"action": "slot", "changed": patch_kilo_config(path, {**s, "id": sid}),
+                "refused": lanes_refusal({**s, "id": sid})}
     if not os.path.exists(backup):
         return {"action": "none", "changed": []}
     with open(backup, encoding="utf-8") as f:
@@ -1376,6 +1473,7 @@ def main(argv=None) -> int:
     r.add_argument("--studio-id", dest="studio_id", default="")
     # v0.181.343 (D49 W1): a Windows slot (commands on the host, its venv's python)
     r.add_argument("--os", default="linux", choices=["linux", "windows"])
+    r.add_argument("--lanes-user", default="")          # v0.181.347 (D60): a Windows slot's
     r.add_argument("--python", default="")
     r.add_argument("pipeline", nargs=argparse.REMAINDER)
     fe = sub.add_parser("fetch", help="copy files Studio wrote on a slot into this worktree")

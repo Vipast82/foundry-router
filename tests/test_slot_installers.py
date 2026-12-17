@@ -201,9 +201,13 @@ def test_slot_ps1_repairs_keeps_passwords_and_resyncs_keys():
     assert 'Register-ScheduledTask -TaskName "Foundry slot keys"' in t
     assert "install\\slot-keys-win.py" in t and "-RepetitionInterval (New-TimeSpan -Minutes 5)" in t
     # client.toml is merged, not overwritten; a re-enrolment restarts a running client
-    assert "workstation settings --settings $wantFile" in t
+    # (v0.181.347, D60: by the lanes account itself, in a one-shot task run as it)
+    assert '"workstation", "settings", "--settings", $f, "--report-change"' in t
+    assert "Write-AccountSettings $lanesAcct $want" in t
     assert "[IO.File]::WriteAllText((Join-Path $cfgDir \"client.toml\")" not in t
-    assert "if ($running -and $keysChanged)" in t and "workstation restart" in t
+    # v0.181.347 (D60): the lanes account's client restarts (its boot task) on a new key
+    assert "$restart = $stoppedMine -or ($running -and ($keysChanged -or $cfgChanged))" in t
+    assert 'Start-ScheduledTask -TaskName "Foundry lanes client"' in t
     # the game mirror is the project's; DRAFT stays until the Linux pilot (Db5)
     assert '$mirror = Join-Path $slotDir "$game.git"' in t
     assert "DRAFT" in t and "Db5" in t

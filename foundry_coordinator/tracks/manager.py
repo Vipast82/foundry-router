@@ -137,6 +137,10 @@ class TrackManager:
             self.refresh_track_profiles(P)
         except Exception:                                         # noqa: BLE001
             pass
+        try:
+            self.repatch_slot_mcp(P)
+        except Exception:                                         # noqa: BLE001
+            pass
         key = f"max_agents:{P.id}"
         new_v = self._doc_max_agents(new_doc)
         if new_v is not None and new_v != self._doc_max_agents(prev_doc):
@@ -152,6 +156,38 @@ class TrackManager:
                 set_live(P, "max_agents", max(1, min(MAX_AGENTS_LIMIT, int(v))))
             except Exception:                                     # noqa: BLE001
                 pass
+
+    def repatch_slot_mcp(self, P) -> list:
+        """v0.181.347 (D60): a live track bound to a Windows slot has its kilo.jsonc's Studio
+        MCP blocks follow the slot's settings (its lanes account, or switched off while the slot
+        has none), and its Kilo reloads before its next session. A Linux slot's tracks are left
+        as they are. Returns the tracks changed."""
+        from .. import slots as SL
+        P = self.main_of(P)
+        cfgs = SL.configured(P.profile)
+        out = []
+        for row in self.store.tracks(P.id):
+            data = row.get("data") or {}
+            slot, kc = str(data.get("slot") or ""), str(data.get("kilo_config") or "")
+            cfg = cfgs.get(slot) if slot else None
+            # a remote lane's kilo.jsonc is on the slot, with the relay connector: not this one
+            if row.get("state") not in LIVE_STATES or not cfg or cfg.get("os") != "windows" \
+                    or data.get("remote_worktree") or data.get("host") \
+                    or not kc or not os.path.isfile(kc):
+                continue
+            try:
+                changed = SL.patch_kilo_config(kc, {**cfg, "id": slot})
+            except Exception as e:                                # noqa: BLE001
+                self.store.event(P.id, "", "track_kilo_config_failed", detail={
+                    "track": row["name"], "slot": slot, "error": f"{type(e).__name__}: {e}"[:300]})
+                continue
+            if changed:
+                self.store.merge_track_data(P.id, row["name"], kilo_reload=True)
+                self.store.event(P.id, "", "track_slot_mcp", detail={
+                    "track": row["name"], "slot": slot, "servers": changed,
+                    "refused": SL.lanes_refusal({**cfg, "id": slot})})
+                out.append(row["name"])
+        return out
 
     def max_agents(self) -> int:
         """The live cap: the --max-writers override when given, else the largest
@@ -607,6 +643,9 @@ class TrackManager:
         # Blender on a lane (its pool runs from this machine's worktree). v0.181.345 (D49 W2):
         # Studio on a Windows slot runs (its gate and MCP through the Studio account's client)
         # once its installer ran with -StudioUser (studio_gate)
+        why = _SL.lanes_refusal({**s, "id": slot})     # v0.181.347 (D60)
+        if why:
+            raise TrackError(why)
         bad = sorted({n for n in (needs or []) if n == "blender"
                       or (n == "studio" and _SL.studio_refusal(s))})
         if bad:

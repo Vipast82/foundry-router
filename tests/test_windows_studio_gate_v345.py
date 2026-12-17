@@ -89,13 +89,15 @@ def test_the_setting_is_in_the_schema_the_page_and_the_installer():
     page = (ROOT / "foundry_router" / "ui" / "static" / "index.html").read_text(encoding="utf-8")
     assert 'id="mv-studiogate"' in page and 'studio_gate: $("#mv-studiogate", body).checked' in page
     ps = (ROOT / "install" / "slot.ps1").read_text(encoding="utf-8")
-    assert 'body={"studio_gate": os.environ.get("STUDIO_GATE") == "1"}' in ps
+    assert 'body={"studio_gate": os.environ.get("STUDIO_GATE") == "1",' in ps   # v0.181.347: +lanes_user
     assert '$env:STUDIO_GATE = if ($studioReady) { "1" } else { "0" }' in ps
     # only with the Studio account set up, its place named and its relay file written
     assert ps.index("$studioReady = $false") < ps.index("$studioReady = $true") < \
         ps.index('$env:STUDIO_GATE = if')
-    assert 'if ($sw.studio.auto_reopen -and (Test-Path (Join-Path $relayDir "mcp-relay.json")))' \
-        " {\n            $studioReady = $true" in ps
+    # v0.181.347 (D60): and readable by the lanes account
+    assert '} elseif ($sw.studio.auto_reopen -and (Test-Path $relayFile)) {\n' \
+        "            $studioReady = $true" in ps
+    assert ps.index("-not (Test-Reader $relayFile $lanesAcct.Sid)") < ps.index("$studioReady = $true")
 
 
 def test_the_add_routes_never_take_the_studio_gate(app, client):

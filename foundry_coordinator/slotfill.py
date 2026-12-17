@@ -80,6 +80,8 @@ def _slot_for(c, P, slots: list, tid: str, plan: Optional[dict] = None) -> str:
     needs = set(raw) if isinstance(raw, (list, tuple, set)) else {"studio", "blender"}
     for slot in slots:
         s = {**(configured.get(slot) or {}), "id": slot}
+        if SL.lanes_refusal(s):                       # v0.181.347 (D60): no work at all
+            continue
         if "blender" in needs and SL.blender_refusal(s):
             continue
         if not SL.studio_refusal(s) or not needs & {"studio", "blender"}:
@@ -92,6 +94,8 @@ def _takes_a_track(c, P, slot: str, settings: dict) -> bool:
     installer ran without -StudioUser) takes no track bound to it, only a remote lane: left out
     otherwise, so the fill never tries it first and starves the rest."""
     from . import slots as SL
+    if SL.lanes_refusal({**settings, "id": slot}):   # v0.181.347 (D60): not even a lane
+        return False
     if not SL.studio_refusal({**settings, "id": slot}):
         return True
     try:

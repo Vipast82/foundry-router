@@ -6,7 +6,9 @@
 #   slot-checkout <ref> [--expect-project <id>] [--sync mcp_push|rojo]
 # - fetches origin, checks out <ref> detached (the slot never commits);
 # - rokit and wally install on the first checkout, wally again when wally.lock changes;
-# - Rojo (served by this account's Foundry Client, components.rojo) is restarted and Studio
+# - Rojo (served by this account's Foundry Client, components.rojo; v0.181.347, D60: the
+#   coordinator runs this as the slot's non-admin lanes account, whose client that is) is
+#   restarted and Studio
 #   reopened when the move adds files or touches default.project.json, as on a Linux slot;
 # - --sync mcp_push: the project pushes its scripts itself; the client's Rojo is stopped, Studio
 #   is not reopened, and the OK line ends "(sync mcp_push)".
@@ -50,7 +52,10 @@ if [ ! -f "$RELAY" ]; then
          "missing): run install/slot.ps1 -StudioUser <account> and sign that account in (D59)"
     exit 4
 fi
-FLAG="$ROOT/.foundry-sync"
+# v0.181.347 (D60): the marks live in state/, the one folder in the slot root the lanes account
+# may write (install/slot.ps1 -LanesUser); a slot without it keeps them in the root
+STATE="$ROOT"; [ ! -d "$ROOT/state" ] || STATE="$ROOT/state"
+FLAG="$STATE/.foundry-sync"
 TAIL=""; WAS_PUSH=0; TO_PUSH=0
 if [ "$SYNC" = mcp_push ]; then
     TAIL=" (sync mcp_push)"
@@ -59,7 +64,8 @@ elif [ -f "$FLAG" ]; then
     WAS_PUSH=1      # back to Rojo: the flag goes after the checkout (Rojo never serves the old tree)
 fi
 # python never imports from the game copy (a commit's foundry_client/ or json.py would run as
-# this admin account): no current folder on its path, and it runs from the slot's folder
+# this account, the lanes account since v0.181.347, with the slot's Foundry): no current folder
+# on its path, and it runs from the slot's folder
 export PYTHONSAFEPATH=1
 client() { (cd "$ROOT" && PYTHONPATH="$F" PYTHONIOENCODING=utf-8 "$PY" -m foundry_client "$@"); }
 rojo_restart() {                        # the client's Rojo serves the game copy (new files too)
@@ -73,7 +79,7 @@ reopen() { (cd "$ROOT" && FOUNDRY_TASK="${FOUNDRY_TASK:-checkout}" "$REOPEN" --w
 nap() { [ "${FOUNDRY_SLOT_NAP:-1}" = 0 ] || sleep "$1"; }   # FOUNDRY_SLOT_NAP=0: tests only
 # v0.181.346: foundry-slot reseed leaves this when the slot moved to another game: Rojo and Studio
 # are still on the old one, so this move restarts Rojo and reopens Studio whatever it changes
-RESEEDED="$ROOT/.reseeded"
+RESEEDED="$STATE/.reseeded"
 MOVED=0; [ ! -f "$RESEEDED" ] || MOVED=1
 ok() {                                  # ok <sha> <words>: Rojo stops for a pushing project
     [ "$MOVED" = 0 ] || rm -f "$RESEEDED"   # every OK below comes after a reopen when MOVED=1

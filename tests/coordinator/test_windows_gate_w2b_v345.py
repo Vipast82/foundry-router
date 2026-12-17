@@ -18,7 +18,8 @@ from foundry_coordinator import slots as SL
 
 ROOT = Path(__file__).resolve().parents[2]
 # a Windows slot whose installer ran with -StudioUser (it reported studio_gate at ready)
-WIN = {"os": "windows", "studio": "native", "host": "slotadmin@10.0.0.7", "studio_gate": True}
+WIN = {"os": "windows", "studio": "native", "host": "slotadmin@10.0.0.7", "studio_gate": True,
+       "lanes_user": "slotlanes"}  # v0.181.347: and its lanes account (D60)
 
 
 class _Prof:
@@ -46,8 +47,9 @@ def test_a_windows_slot_gate_pushes_when_the_project_does():
     s = {**SL.configured(_Prof({"w": dict(WIN)}))["w"], "id": "w"}
     argv = SL.wrap_pipeline(s, ["pipeline"], "/w", "T1", "abc", sync="mcp_push")
     i = argv.index("--")
-    assert argv[i - 8:i] == ["--sync", "mcp_push", "--studio-id", "w", "--os", "windows",
-                             "--python", "C:/Foundry/venv/Scripts/python.exe"]
+    assert argv[i - 10:i] == ["--sync", "mcp_push", "--studio-id", "w", "--os", "windows",
+                              "--python", "C:/Foundry/venv/Scripts/python.exe",
+                              "--lanes-user", "slotlanes"]           # v0.181.347 (D60)
     # a Linux container slot: exactly as before
     lin = SL.wrap_pipeline({**SL.DEFAULTS, "container": "studio-slot", "id": "s1",
                             "repo": "/home/studio/work/AnimalUprising"}, ["pipeline"], "/w", "T1",
@@ -187,20 +189,20 @@ def test_the_installer_sets_up_the_studio_account():
                  "Get-LocalGroupMember -SID \"S-1-5-32-544\"",          # not an administrator
                  "is the account running this installer",               # not this one
                  "has not signed in yet (no profile)",
-                 '"*$($studio.Sid):(OI)(CI)M" "*$($studio.Me):(OI)(CI)RX"',
-                 "mcp_relay_reader = $studio.Me", 'title_match = "[SLOT-"', "api_port = 47812",
+                 # v0.181.347 (D60): the lanes account reads the relay file
+                 '"*$($studio.Sid):(OI)(CI)M" "*$($lanesAcct.Sid):(OI)(CI)RX"',
+                 "mcp_relay_reader = $lanesAcct.Sid", 'title_match = "[SLOT-"', "api_port = 47812",
                  "-LogonType Interactive -RunLevel Limited", "-LogonType S4U -RunLevel Limited",
                  '"Foundry Studio client"', '"Foundry lanes client"',
                  "$want.components.rojo = @{ enabled = $true; project = $gameCopy; port = 34872 }",
                  "this slot holds lanes but runs no Studio gate",
-                 # C:\\Foundry: written only by administrators (elevated) and SYSTEM; this
-                 # account's own (non-elevated) client writes its lanes
+                 # C:\\Foundry: written only by administrators (elevated) and SYSTEM;
+                 # v0.181.347 (D60): the lanes account writes its lanes (and its folders)
                  '& icacls $Root /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" '
                  '"*S-1-5-18:(OI)(CI)F" `',
-                 '& icacls $lanes /grant:r "*$([Security.Principal.WindowsIdentity]::GetCurrent()'
-                 '.User.Value):(OI)(CI)M"',
-                 'Unregister-ScheduledTask -TaskName $t -Confirm:$false',
-                 '& icacls $Root /setowner "*S-1-5-32-544" /T /C /Q'):
+                 '& icacls $d /grant:r "*$($lanesAcct.Sid):(OI)(CI)M"',
+                 'Unregister-ScheduledTask -TaskName "Foundry Studio client" -Confirm:$false',
+                 '& icacls $Root /setowner "*S-1-5-32-544" /T /L /C /Q'):
         assert want in ps, want
     # the account is checked before anything changes
     assert ps.index("if ($StudioUser) { $studio = Get-StudioAccount $StudioUser }") < \
@@ -208,12 +210,12 @@ def test_the_installer_sets_up_the_studio_account():
     # C:\\Foundry is locked before any client is started from it
     lock = ps.index("& icacls $Root /inheritance:r")
     assert lock < ps.index('Start-ScheduledTask -TaskName "Foundry lanes client"')
-    assert lock < ps.index('Start-Process -FilePath (Join-Path $venv "Scripts\\pythonw.exe")')
-    # a run without -StudioUser after one with it stops the boot task's client and starts it
-    # from the sign-in entry
-    undo = ps.index('if (Get-ScheduledTask -TaskName "Foundry lanes client"')
-    assert undo < ps.index("Stop-SignInClient $venv", undo) < ps.index(
-        '"-m", "foundry_client", "run", "--headless"', undo)
+    # v0.181.347 (D60): no client of the admin account is started any more
+    assert 'Start-Process -FilePath (Join-Path $venv "Scripts\\pythonw.exe")' not in ps
+    # a run without -StudioUser after one with it removes only the Studio account's task (the
+    # lanes account's client stays)
+    undo = ps.index('if (Get-ScheduledTask -TaskName "Foundry Studio client"')
+    assert 'Unregister-ScheduledTask -TaskName "Foundry lanes client"' not in ps[undo:]
     if os.name == "nt":
         r = subprocess.run(["powershell", "-NoProfile", "-Command",
                             "$e=$null; [void][System.Management.Automation.Language.Parser]::"

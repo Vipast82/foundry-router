@@ -61,7 +61,7 @@ READY_WAIT_S = 10
 # the settings a tunnel is made from: two projects may share a slot's tunnel only when these
 # are the same (the tunnel manager is keyed by slot id)
 TUNNEL_KEYS = ("host", "ssh", "container", "os", "lanes_secrets", "agent_port", "kilo_port",
-               "opencode_port")
+               "opencode_port", "lanes_user")      # v0.181.347 (D60): whose account it reaches
 
 
 def lane_slots(profile) -> dict:
@@ -73,7 +73,10 @@ def lane_slots(profile) -> dict:
             return {}
     except Exception:                                             # noqa: BLE001
         return {}
-    return {sid: s for sid, s in SL.configured(profile).items() if s.get("lanes") is True}
+    # v0.181.347 (D60): a Windows slot with no lanes account gets no tunnel and no lane work
+    # (its lanes would run as its administrator)
+    return {sid: s for sid, s in SL.configured(profile).items()
+            if s.get("lanes") is True and not SL.lanes_refusal({**s, "id": sid})}
 
 
 def default_log_dir() -> str:
@@ -127,7 +130,7 @@ def tunnel_argv(slot: dict, local: dict) -> list:
         fwd += ["-L", f"127.0.0.1:{local[k]}:127.0.0.1:{remote[k]}"]
     return SL.ssh_cmd(slot) + ["-N", "-o", "ExitOnForwardFailure=yes",
                                "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
-                               *fwd, str(slot["host"])]
+                               *fwd, str(SL.lanes_slot(slot)["host"])]   # v0.181.347 (D60)
 
 
 def secrets_argv(slot: dict) -> list:
@@ -139,7 +142,8 @@ def secrets_argv(slot: dict) -> list:
     # there too; it has no container
     if slot.get("container") and slot.get("os") != "windows":
         return SL.exec_argv(slot, ["cat", path])
-    return SL.host_argv(slot, ["cat", path])
+    # v0.181.347 (D60): a Windows slot's lane secrets are read as its lanes account
+    return SL.host_argv(SL.lanes_slot(slot), ["cat", path])
 
 
 class Tunnel:

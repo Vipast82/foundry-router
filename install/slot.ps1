@@ -18,31 +18,51 @@
        (install\slot-keys-win.py, the twin of the Linux foundry-slot-keys timer)
     4. Foundry at the router's version in C:\Foundry\app (a venv in C:\Foundry\venv)
     5. the game copy the coordinator pushes to, and the lane store that borrows its objects
-    6. secrets: slot-secrets pulls this slot's values into C:\Foundry\secrets (ACL: this user)
-    7. the Foundry Client with [lane] on (127.0.0.1 only), started at sign-in; the Kilo and
-       OpenCode server passwords and your client.toml edits are kept on a re-run
+    6. secrets: slot-secrets pulls this slot's values into C:\Foundry\secrets (ACL: the lanes
+       account, administrators and SYSTEM)
+    7. the lanes account's Foundry Client with [lane] on (127.0.0.1 only), started at boot; the
+       Kilo and OpenCode server passwords and your client.toml edits are kept on a re-run
     8. tells the router the slot is ready, then `foundry-client doctor --platform`
 
   -StudioUser <account> (v0.181.345, D49 W2, D58/D59): the second, non-admin Windows account
   that runs Studio and holds the owner's Roblox sign-in (make it yourself, sign in to it once,
   install Roblox Studio there and sign in to Roblox). This installer then:
-    - gives it the relay folder C:\Foundry\studio-slot\relay (that account may write, this
-      account may read, administrators and SYSTEM; nothing inherited);
+    - gives it the relay folder C:\Foundry\studio-slot\relay (that account may write, the
+      lanes account may read, administrators and SYSTEM; nothing inherited);
     - writes its Foundry Client settings (in its own profile): no lanes, no servers, the
-      Studio MCP relay on, readable by this account too (studio.mcp_relay_reader), and the
+      Studio MCP relay on, readable by the lanes account too (studio.mcp_relay_reader), and the
       Studio reopen a slot gate asks for (the place from the slot's router settings, no idle
       wait, the TEST window title starting "[SLOT-");
     - starts that client when the account signs in (task "Foundry Studio client");
-    - starts THIS account's client (the lanes, and Rojo serving the game copy) at boot without
-      a sign-in (task "Foundry lanes client"; not elevated), in place of the sign-in entry (a
-      client running from the sign-in entry is stopped and started from the task);
+    - sets the lanes account's client up to serve the game copy with Rojo;
     - tells the router Studio gates run here (studio_gate) once the slot's place is set and
       that account's client has written its relay file (sign in to it, then run this again).
   Without it the slot holds lanes but runs no Studio gate (a run before with it is undone: its
-  tasks go, and this account's client runs from its sign-in entry again). Every run makes
-  C:\Foundry writable only by administrators (elevated) and SYSTEM, owned by administrators;
-  other accounts read, and this account's own client writes only C:\Foundry\lanes and its
-  secrets (C:\Foundry\secrets, the slot key).
+  task goes). Every run makes C:\Foundry writable only by administrators (elevated) and
+  SYSTEM, owned by administrators; other accounts read, and the lanes account writes only its
+  folders (below).
+
+  -LanesUser <account> (v0.181.347, D60; required): the third, non-admin Windows account that
+  runs the lanes, Rojo and the gate's pipeline (the game copy's tools), so none of them runs as
+  this (admin, upkeep) account. Make it yourself (a standard account, not the Studio account)
+  and sign in to it once. This installer then:
+    - allows the workstation keys for that account in C:\ProgramData\ssh\foundry_lanes_keys
+      (administrators and SYSTEM only), which sshd_config names for it alone (a Match block;
+      the task "Foundry slot keys" keeps it in step), so the coordinator logs in as it for the
+      lanes and the gate's checkout and pipeline; its own ~\.ssh is never read;
+    - lets it write only C:\Foundry\lanes, C:\Foundry\studio-slot\work (the game copies) and
+      C:\Foundry\studio-slot\state (the checkout's marks), add, replace and remove files (no
+      folder) in C:\Foundry\secrets, and read the slot key; trusts C:\Foundry's git folders in its
+      ~\.gitconfig (safe.directory C:/Foundry/*: Git 2.46 or newer); refuses a link under
+      those folders;
+    - installs Kilo and OpenCode in C:\Foundry\npm (every account reads them);
+    - writes its Foundry Client settings (in its profile) and starts that client at boot,
+      without a sign-in and without administrator rights (task "Foundry lanes client"); this
+      account runs no Foundry Client any more (its sign-in entry is removed);
+    - names it in slot.env (LANES_USER) and tells the router (lanes_user).
+  This installer (elevated) never reads or writes that account's profile, nor the Studio
+  account's: their client settings are written by a one-shot task run as that account.
+  The router gives a Windows slot with no lanes account no work at all.
 
   Re-running is safe: what exists is kept; a code re-enrolls (a fresh key, and the running
   client is restarted so it keeps no revoked key). -Reenrol asks for a code even when enrolled.
@@ -66,7 +86,8 @@ param(
     [switch]$SkipTools,
     [switch]$NoStart,
     [switch]$Matched,                  # set when the router's own copy of this script runs
-    [string]$StudioUser = ""           # v0.181.345 (D59): the non-admin account that runs Studio
+    [string]$StudioUser = "",          # v0.181.345 (D59): the non-admin account that runs Studio
+    [string]$LanesUser = ""            # v0.181.347 (D60): the non-admin account that runs the lanes
 )
 $ErrorActionPreference = "Stop"
 $Utf8 = New-Object System.Text.UTF8Encoding($false)      # no BOM: tomllib and git read these
@@ -81,12 +102,21 @@ function Test-Exit([string]$What, [switch]$Soft) {
         if ($Soft) { Warn "$What (exit $LASTEXITCODE)" } else { Die "$What failed (exit $LASTEXITCODE)" }
     }
 }
-function Write-Private([string]$Path, [string]$Text) {
-    # a file only this user (and SYSTEM) can read; the value never goes to the console
+function Write-Private([string]$Path, [string]$Text, [string]$Also = "", [string]$AlsoRights = "R") {
+    # a file only this user (and SYSTEM) can read; the value never goes to the console.
+    # v0.181.347 (D60): -Also <SID>: and that account (the lanes account), with -AlsoRights;
+    # a link (junction or symbolic link) at the path is refused, never written through
     $dir = Split-Path -Parent $Path
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    foreach ($x in $dir, $Path) {
+        if ((Test-Path $x) -and ([IO.File]::GetAttributes($x) -band [IO.FileAttributes]::ReparsePoint)) {
+            Die "$x is a link (junction or symbolic link): remove it, then run this again"
+        }
+    }
     [IO.File]::WriteAllText($Path, $Text, $Utf8)
-    & icacls $Path /inheritance:r /grant:r "$($env:USERNAME):(R,W)" "SYSTEM:(F)" | Out-Null
+    $grants = @("$($env:USERNAME):(R,W)", "SYSTEM:(F)")
+    if ($Also) { $grants += "*${Also}:($AlsoRights)" }
+    & icacls $Path /inheritance:r /grant:r @grants | Out-Null
     Test-Exit "icacls $Path"
 }
 function Lock-Folder([string]$Path) {
@@ -94,16 +124,19 @@ function Lock-Folder([string]$Path) {
     & icacls $Path /inheritance:r /grant:r "$($env:USERNAME):(OI)(CI)F" "SYSTEM:(OI)(CI)F" | Out-Null
     Test-Exit "icacls $Path"
 }
-function Get-StudioAccount([string]$Name) {
+function Get-StudioAccount([string]$Name, [string]$Opt = "-StudioUser") {
     # v0.181.345 (D59): an existing local account, not an administrator and not this one, that
-    # has signed in once (its profile holds Studio and the client's settings)
-    if ($Name -notmatch '^[A-Za-z0-9_.-]{1,20}$') { Die "-StudioUser: '$Name' is not a local account name" }
+    # has signed in once (its profile holds Studio and the client's settings). v0.181.347 (D60):
+    # the lanes account (-LanesUser) is checked the same way
+    $what = if ($Opt -eq "-LanesUser") { "the lanes run in a third account (D60)" } else { "Studio runs in a second account (D59)" }
+    $make = if ($Opt -eq "-LanesUser") { "sign in to it once" } else { "sign in to it once, install Roblox Studio there and sign in to Roblox" }
+    if ($Name -notmatch '^[A-Za-z0-9][A-Za-z0-9_.-]{0,19}$') { Die "${Opt}: '$Name' is not a local account name" }
     $u = Get-LocalUser -Name $Name -ErrorAction SilentlyContinue
-    if (-not $u) { Die "-StudioUser: there is no local account '$Name'. Make it (a standard account, not an administrator), sign in to it once, install Roblox Studio there and sign in to Roblox, then run this again" }
+    if (-not $u) { Die "${Opt}: there is no local account '$Name'. Make it (a standard account, not an administrator), $make, then run this again" }
     $sid = $u.SID.Value
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
     $me = $id.User.Value
-    if ($sid -eq $me) { Die "-StudioUser: '$Name' is the account running this installer (the upkeep account); Studio runs in a second account (D59)" }
+    if ($sid -eq $me) { Die "${Opt}: '$Name' is the account running this installer (the upkeep account); $what" }
     # read the group's members by SID; a read that fails refuses (Get-LocalGroupMember fails on a
     # group holding an orphaned SID: then the members' SIDs are read through ADSI)
     $admins = $null
@@ -115,11 +148,11 @@ function Get-StudioAccount([string]$Name) {
                 (New-Object Security.Principal.SecurityIdentifier($b, 0)).Value })
         } catch { $admins = $null }
     }
-    if ($null -eq $admins) { Die "-StudioUser: could not read the Administrators group to check '$Name' is not in it" }
-    if ($admins -contains $sid) { Die "-StudioUser: '$Name' is an administrator; Studio runs in a standard account (D59). Take it out of Administrators first" }
+    if ($null -eq $admins) { Die "${Opt}: could not read the Administrators group to check '$Name' is not in it" }
+    if ($admins -contains $sid) { Die "${Opt}: '$Name' is an administrator; $what as a standard account. Take it out of Administrators first" }
     $prof = Get-CimInstance Win32_UserProfile | Where-Object { $_.SID -eq $sid } | Select-Object -First 1
     if (-not $prof -or -not $prof.LocalPath -or -not (Test-Path $prof.LocalPath)) {
-        Die "-StudioUser: '$Name' has not signed in yet (no profile). Sign in to it once, install Roblox Studio and sign in to Roblox, then run this again"
+        Die "${Opt}: '$Name' has not signed in yet (no profile). $($make.Substring(0,1).ToUpper() + $make.Substring(1)), then run this again"
     }
     @{ Name = $Name; Sid = $sid; Me = $me; MeName = $id.Name; Profile = $prof.LocalPath; Full = "$env:COMPUTERNAME\$Name" }
 }
@@ -137,22 +170,166 @@ function Read-SlotPlace {
     }
     $out
 }
-function Stop-SignInClient([string]$Venv) {
+function Stop-SignInClient([string]$Venv, [string]$Sid = "") {
     # v0.181.345: the Foundry Client this account started at sign-in (its venv's python running
-    # `-m foundry_client run`), with the servers it started (taskkill /T); then its port is free
-    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    # `-m foundry_client run`), with the servers it started (taskkill /T); then its port is free.
+    # v0.181.347 (D60): -Sid: the one another account (the lanes account) runs
+    $me = if ($Sid) { $Sid } else { [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
     $procs = @(Get-CimInstance Win32_Process | Where-Object {
         $_.CommandLine -and $_.CommandLine -match "-m foundry_client run" -and $_.ExecutablePath -and
         $_.ExecutablePath.StartsWith($Venv, [StringComparison]::OrdinalIgnoreCase) -and
         (Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid).Sid -eq $me })
+    # none: nothing to wait for (another account's client may answer on the port)
+    if ($procs.Count -eq 0) { return $false }
     foreach ($p in $procs) { & (Join-Path $env:SystemRoot "System32\taskkill.exe") /PID $p.ProcessId /T /F | Out-Null }
     for ($i = 0; $i -lt 30; $i++) {
         try { $null = Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 "http://127.0.0.1:47811/api/status" -ErrorAction Stop } catch {
-            if (-not $_.Exception.Response) { return }
+            if (-not $_.Exception.Response) { return $true }
         }
         Start-Sleep -Seconds 1
     }
     Warn "the Foundry Client still answers on 127.0.0.1:47811: stop it (tray -> Quit), then run Start-ScheduledTask 'Foundry lanes client'"
+    return $true
+}
+function Assert-NoReparse([string]$Path) {
+    # v0.181.347 (D60): no link (junction or symbolic link) anywhere under a folder the lanes
+    # account may change, so this installer's icacls and writes there never follow one into
+    # another account's files (walked here: never through a link; \\?\ paths, so a deep wally
+    # Packages tree is read too). A folder that account made and shut administrators out of is
+    # theirs again first (never through a link: /L)
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    $full = [IO.Path]::GetFullPath($Path)
+    if (-not $full.StartsWith("\\?\")) { $full = "\\?\" + $full }
+    $todo = New-Object System.Collections.Generic.Stack[System.IO.DirectoryInfo]
+    $todo.Push((New-Object System.IO.DirectoryInfo $full))
+    while ($todo.Count -gt 0) {
+        $d = $todo.Pop()
+        $show = $d.FullName.Substring(4)
+        if ($d.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            Die "$show is a link (junction or symbolic link) in a folder the lanes account may change: remove it, then run this again"
+        }
+        try { $entries = $d.GetFileSystemInfos() } catch [System.UnauthorizedAccessException] {
+            & icacls $show /setowner "*S-1-5-32-544" /L /C /Q | Out-Null
+            Test-Exit "icacls $show /setowner" -Soft
+            & icacls $show /grant "*S-1-5-32-544:(OI)(CI)F" /L /C /Q | Out-Null
+            Test-Exit "icacls $show /grant" -Soft
+            try { $entries = $d.GetFileSystemInfos() } catch {
+                Die "$show cannot be read by administrators: take it back (icacls `"$show`" /setowner *S-1-5-32-544 /T /L), then run this again"
+            }
+        } catch {
+            Die "$show cannot be read ($($_.Exception.Message)): fix or remove it, then run this again"
+        }
+        foreach ($e in $entries) {
+            if ($e.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                Die "$($e.FullName.Substring(4)) is a link (junction or symbolic link) in a folder the lanes account may change: remove it, then run this again"
+            }
+            if ($e -is [IO.DirectoryInfo]) { $todo.Push($e) }
+        }
+    }
+}
+function Lock-LanesFolder([string]$Path, [string]$Sid) {
+    # v0.181.347 (D60): a folder whose files the lanes account may read, add, replace and remove
+    # (a replace needs that), but where it makes no folder (so no junction); administrators and
+    # SYSTEM own and change everything; nothing inherited; what is in it follows (an earlier
+    # release's files written only for this account included). /L: a link is never followed
+    New-Item -ItemType Directory -Force -Path $Path | Out-Null
+    Assert-NoReparse $Path
+    & icacls $Path /setowner "*S-1-5-32-544" /T /L /C /Q | Out-Null
+    Test-Exit "icacls $Path /setowner"
+    # two calls: a second /grant:r for the same account in one call would replace the first
+    & icacls $Path /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" `
+        "*${Sid}:(CI)(RD,X,RA,REA,RC,S,WD)" | Out-Null
+    Test-Exit "icacls $Path"
+    & icacls $Path /grant "*${Sid}:(OI)(IO)M" | Out-Null
+    Test-Exit "icacls $Path (files)"
+    if (Get-ChildItem -Force $Path) {
+        & icacls (Join-Path $Path "*") /reset /T /L /C /Q | Out-Null
+        Test-Exit "icacls $Path\* /reset"
+    }
+}
+function Stop-SignInClientOf([string]$Venv, [string]$Sid) {
+    # v0.181.347: another account's client (the Studio account's, on its own port) and the
+    # servers it started; $true when one ran
+    $procs = @(Get-CimInstance Win32_Process | Where-Object {
+        $_.CommandLine -and $_.CommandLine -match "-m foundry_client run" -and $_.ExecutablePath -and
+        $_.ExecutablePath.StartsWith($Venv, [StringComparison]::OrdinalIgnoreCase) -and
+        (Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid).Sid -eq $Sid })
+    foreach ($p in $procs) { & (Join-Path $env:SystemRoot "System32\taskkill.exe") /PID $p.ProcessId /T /F | Out-Null }
+    return ($procs.Count -gt 0)
+}
+function Test-Reader([string]$File, [string]$Sid) {
+    # v0.181.347 (D60): the account may read the file (an allow entry of its own on it)
+    try {
+        foreach ($r in (Get-Acl -LiteralPath $File).Access) {
+            $s = try { $r.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } catch { "" }
+            if ($s -eq $Sid -and $r.AccessControlType -eq "Allow" -and
+                ($r.FileSystemRights -band [Security.AccessControl.FileSystemRights]::ReadData)) { return $true }
+        }
+    } catch { }
+    return $false
+}
+function Invoke-AsAccount([hashtable]$Acct, [string[]]$PyArgs, [string]$Exe = "") {
+    # v0.181.347 (D60): the venv's python with $PyArgs, run as that account (a one-shot task,
+    # S4U, not elevated), so this elevated installer never reads or writes in a profile that
+    # account controls ($Exe in place of python when given). Its exit code; -1 when it did not
+    # run within 5 minutes; 2147483648 or more when Task Scheduler could not start it
+    $tn = "Foundry setup " + [guid]::NewGuid().ToString("N").Substring(0, 8)
+    $argText = ($PyArgs | ForEach-Object { if ($_ -match '[\s"]') { '"' + $_.Replace('"', '\"') + '"' } else { $_ } }) -join " "
+    if ($Exe) { $act = New-ScheduledTaskAction -Execute $Exe -Argument $argText -WorkingDirectory $app }
+    else { $act = New-ScheduledTaskAction -Execute $py -Argument ("-P " + $argText) -WorkingDirectory $app }
+    $prin = New-ScheduledTaskPrincipal -UserId $Acct.Full -LogonType S4U -RunLevel Limited
+    $set = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -AllowStartIfOnBatteries `
+        -DontStopIfGoingOnBatteries
+    Register-ScheduledTask -TaskName $tn -Action $act -Principal $prin -Settings $set -Force | Out-Null
+    try {
+        $t0 = (Get-Date).AddSeconds(-2)
+        Start-ScheduledTask -TaskName $tn | Out-Null
+        $deadline = (Get-Date).AddMinutes(5)
+        do {
+            Start-Sleep -Milliseconds 500
+            $state = [string](Get-ScheduledTask -TaskName $tn).State
+            $info = Get-ScheduledTaskInfo -TaskName $tn
+        } while ((Get-Date) -lt $deadline -and ($state -eq "Running" -or $state -eq "Queued" -or $info.LastRunTime -lt $t0))
+        # the result once it is final: a read between "running" and "done" gives 267009
+        # (0x41301, running) or 267011 (0x41303, not yet run)
+        for ($i = 0; $i -lt 20; $i++) {
+            $info = Get-ScheduledTaskInfo -TaskName $tn
+            $r = [int64]$info.LastTaskResult
+            if ($r -lt 0) { $r += 4294967296 }
+            if ($info.LastRunTime -ge $t0 -and $r -ne 267009 -and $r -ne 267011) { break }
+            Start-Sleep -Milliseconds 500
+        }
+        if ($info.LastRunTime -lt $t0 -or $r -eq 267009 -or $r -eq 267011) { return -1 }
+        return $r
+    } finally {
+        Unregister-ScheduledTask -TaskName $tn -Confirm:$false -ErrorAction SilentlyContinue
+    }
+}
+function Write-AccountSettings([hashtable]$Acct, [hashtable]$Settings, [string[]]$Force = @()) {
+    # v0.181.347 (D60): `foundry_client workstation settings` for that account's own client.toml,
+    # run as that account; the settings (no secret) in a file every account reads. $true when
+    # its client.toml changed
+    $dir = Join-Path $slotDir "setup"
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $f = Join-Path $dir "$($Acct.Name)-client-settings.json"
+    [IO.File]::WriteAllText($f, ($Settings | ConvertTo-Json -Depth 6), $Utf8)
+    $a = @("-m", "foundry_client", "workstation", "settings", "--settings", $f, "--report-change")
+    foreach ($k in $Force) { $a += @("--force", $k) }
+    $rc = Invoke-AsAccount $Acct $a
+    Remove-Item -Force $f -ErrorAction SilentlyContinue
+    if ($rc -eq -1 -or $rc -ge 2147483648) { Die "writing $($Acct.Name)'s client settings did not run$(if ($rc -ge 2147483648) { ' (0x{0:X8})' -f $rc }) (Task Scheduler needs 'Log on as a batch job' for $($Acct.Name): Local Security Policy)" }
+    if ($rc -ne 0 -and $rc -ne 10) { Die "writing $($Acct.Name)'s client settings failed (exit $rc; run 'python -m foundry_client workstation settings' as $($Acct.Name) to see why)" }
+    return ($rc -eq 10)
+}
+function Test-SlotIdle {
+    # v0.181.347: $true when foundry-slot says nothing uses the slot, $false when busy, $null
+    # when this slot has no foundry-slot (installed before v0.181.346)
+    $fs = (Join-Path $Root "bin\foundry-slot").Replace("\", "/")
+    if (-not (Test-Path $fs)) { return $null }
+    & $bash -lc "'$fs' idle" | Out-Null
+    $ok = ($LASTEXITCODE -eq 0)
+    $global:LASTEXITCODE = 0
+    return $ok
 }
 function New-Password {
     # 24 bytes from the OS's cryptographic generator (never Get-Random)
@@ -319,7 +496,9 @@ elif cmd == "ready":
     try:
         c, _ = conn(router, fp or "x" if router.startswith("https") else "")
         st, d = call(c, "POST", "/v1/foundry/secrets/ready",
-                     body={"studio_gate": os.environ.get("STUDIO_GATE") == "1"}, key=key)
+                     body={"studio_gate": os.environ.get("STUDIO_GATE") == "1",
+                           # v0.181.347 (D60): the non-admin account the lanes run as
+                           "lanes_user": os.environ.get("LANES_USER", "")}, key=key)
     except OSError as e:
         sys.exit(f"cannot reach the router ({e})")
     if st != 200:
@@ -335,6 +514,7 @@ if (-not $admin) { Die "run this as an administrator (it installs the OpenSSH se
 Write-Host "`nFoundry Studio slot installer (Windows, lanes)" -ForegroundColor White
 $studio = $null
 if ($StudioUser) { $studio = Get-StudioAccount $StudioUser }     # before anything changes
+$studioStopped = $false
 # v0.181.343 (D49 W1): the coordinator reaches a Windows slot at C:\Foundry (slots.py
 # WINDOWS_HOST_ROOT, its slot.env and slot-proc); another root would leave it guarding the
 # wrong project and every busy check saying busy
@@ -360,6 +540,22 @@ if (-not $Router) { Die "no router address (-Router http://<router>:11435)" }
 $Router = $Router.TrimEnd("/")
 if ($Router -notmatch "^https?://") { $Router = "http://$Router" }
 if ($Repair -and -not (Test-Path $keyFile)) { Die "-Repair: this machine has no slot key yet (run it with a code)" }
+# v0.181.347 (D60): the lanes account, required (a re-run takes the one named before); checked
+# before anything changes
+if (-not $LanesUser -and $known.lanes_user) { $LanesUser = [string]$known.lanes_user }
+if (-not $LanesUser) { Die "-LanesUser <account>: the non-admin Windows account the lanes and the gate's pipeline run as is required (D60). Make a standard account, sign in to it once, then run this again with -LanesUser <it>" }
+$lanesAcct = Get-StudioAccount $LanesUser "-LanesUser"
+if ($studio -and $studio.Sid -eq $lanesAcct.Sid) { Die "-LanesUser: '$LanesUser' is the Studio account; the lanes run in a third account (D60)" }
+# a lanes account named before and changed now loses what it was given here (below); slot.json
+# keeps its name (lanes_user_prev) until that is done, so a run stopped on the way does it later
+$prevLanes = ""
+if ($known.lanes_user_prev) { $prevLanes = [string]$known.lanes_user_prev }
+elseif ($known.lanes_user -and [string]$known.lanes_user -ne $LanesUser) { $prevLanes = [string]$known.lanes_user }
+if ($prevLanes -eq $LanesUser) { $prevLanes = "" }
+$oldLanesSid = ""
+if ($prevLanes) {
+    try { $oldLanesSid = (New-Object Security.Principal.NTAccount($env:COMPUTERNAME, $prevLanes)).Translate([Security.Principal.SecurityIdentifier]).Value } catch { $oldLanesSid = "" }
+}
 
 # ---------------------------------------------------------------------------------- 1. tools
 Say "1/8 tools"
@@ -471,8 +667,14 @@ try {
     if ($slot -notmatch "^[A-Za-z0-9_-]+$") { Die "the router's slot id is not usable: '$slot'" }
     if (-not $Fingerprint) { $Fingerprint = $pinned }    # confirmed by you at the enrolment
     $game = Get-GameName $project
-    [IO.File]::WriteAllText($slotJson, (@{ router = $Router; fingerprint = $pinned; slot = $slot;
-                                           project = $project } | ConvertTo-Json), $Utf8)
+    # v0.181.347 (D60): the lanes account's keys (slot-keys-win.py keeps them), in ProgramData
+    # where only administrators and SYSTEM write (sshd reads them there for that account alone);
+    # never in its profile, where the account itself could add keys or plant a link
+    $lanesAk = "C:\ProgramData\ssh\foundry_lanes_keys"
+    $sj = @{ router = $Router; fingerprint = $pinned; slot = $slot; project = $project;
+             lanes_user = $LanesUser; lanes_keys = $lanesAk }
+    if ($prevLanes) { $sj.lanes_user_prev = $prevLanes }
+    [IO.File]::WriteAllText($slotJson, ($sj | ConvertTo-Json), $Utf8)
     Ok "slot $slot for $project; key in $keyFile ($(if ($keysChanged) { 'new' } else { 'kept' }))"
 
     # ------------------------------------------------------------------------------ 3. ssh
@@ -493,6 +695,29 @@ try {
     [IO.File]::WriteAllLines($ak, [string[]]$new, $Utf8)
     & icacls $ak /inheritance:r /grant "Administrators:F" "SYSTEM:F" | Out-Null
     Test-Exit "icacls $ak"
+    # v0.181.347 (D60): the same keys for the lanes account, in C:\ProgramData\ssh\
+    # foundry_lanes_keys (administrators and SYSTEM only, as administrators_authorized_keys),
+    # which sshd_config names for that account alone (a Match block this installer keeps); the
+    # account's own ~\.ssh\authorized_keys is never read, so a lane's agent adds no key
+    $keepL = @($(if (Test-Path $lanesAk) { Get-Content $lanesAk } else { @() }) | Where-Object { $_ -and $_ -notmatch "foundry-managed" })
+    [IO.File]::WriteAllLines($lanesAk, [string[]]($keepL + @($keys | ForEach-Object { "$_ foundry-managed" })), $Utf8)
+    & icacls $lanesAk /inheritance:r /grant:r "*S-1-5-32-544:F" "*S-1-5-18:F" | Out-Null
+    Test-Exit "icacls $lanesAk"
+    $sshdCfg = "C:\ProgramData\ssh\sshd_config"
+    $cfgOld = if (Test-Path $sshdCfg) { [IO.File]::ReadAllText($sshdCfg) } else { "" }
+    $cfgNew = [regex]::Replace($cfgOld, "(?s)\r?\n?# foundry-lanes begin.*?# foundry-lanes end[^\n]*\n?", "").TrimEnd() +
+        "`r`n`r`n# foundry-lanes begin (install/slot.ps1, D60: the lanes account's keys; kept by Foundry)`r`n" +
+        "Match User $($LanesUser.ToLowerInvariant())`r`n" +
+        "    AuthorizedKeysFile __PROGRAMDATA__/ssh/foundry_lanes_keys`r`n# foundry-lanes end`r`n"
+    if ($cfgNew -ne $cfgOld) {
+        if ($cfgOld) { Copy-Item -Force $sshdCfg "$sshdCfg.foundry-bak" }
+        [IO.File]::WriteAllText($sshdCfg, $cfgNew, $Utf8)
+        & (Join-Path $env:SystemRoot "System32\OpenSSH\sshd.exe") -t
+        if ($LASTEXITCODE -ne 0) {
+            if ($cfgOld) { [IO.File]::WriteAllText($sshdCfg, $cfgOld, $Utf8) } else { Remove-Item -Force $sshdCfg }
+            Die "sshd -t refused $sshdCfg with the lanes account's Match block (put back as it was; see sshd -t's line above: it may name another problem)"
+        }
+    }
     # The coordinator's slot commands are POSIX shell (cat, df, git over ssh): make Git for
     # Windows' bash the ssh shell, so a Windows slot answers them as a Linux slot does (C:/ paths
     # work there, and git-upload-pack / git-receive-pack are on its PATH)
@@ -501,7 +726,7 @@ try {
     New-Item -Path "HKLM:\SOFTWARE\OpenSSH" -Force | Out-Null
     New-ItemProperty -Path "HKLM:\SOFTWARE\OpenSSH" -Name DefaultShell -Value $bash -PropertyType String -Force | Out-Null
     Restart-Service sshd
-    Ok "$(@($keys).Count) workstation key(s) allowed; sshd running with bash as its shell"
+    Ok "$(@($keys).Count) workstation key(s) allowed (this account and $LanesUser); sshd running with bash as its shell"
 
     # ------------------------------------------------------------------------------ 4. Foundry
     Say "4/8 Foundry v$version"
@@ -518,12 +743,26 @@ try {
         Test-Exit "git clone $Repo"
         & git -C $app -c advice.detachedHead=false checkout -q "v$version"
         Test-Exit "git checkout v$version"
-    } elseif ($running -and (Get-ExactTag $app) -ne "v$version") {
-        # the lane agent runs from this checkout: the client's own update moves it at a gap
-        & $py -m foundry_client workstation update --tag "v$version" | Out-Null
-        Test-Exit "the client's update to v$version" -Soft
-        Ok "the running client moves Foundry to v$version at the next gap"
     } else {
+        if ($running -and (Get-ExactTag $app) -ne "v$version") {
+            # v0.181.347: the running client (the lanes account's, or an earlier release's of this
+            # account) cannot write C:\Foundry\app (administrators only, v0.181.345): when the
+            # slot is idle it is stopped here, Foundry moves, and it starts again below
+            $fs = (Join-Path $Root "bin\foundry-slot").Replace("\", "/")
+            if (-not (Test-Path $fs)) {
+                Die "a Foundry Client runs here and this slot has no foundry-slot to check it is idle (installed before v0.181.346): when no gate or lane session runs, stop it (tray -> Quit, or Stop-ScheduledTask 'Foundry lanes client'), then run this again"
+            }
+            & $bash -lc "'$fs' idle" | Out-Null
+            if ($LASTEXITCODE -ne 0) { Die "the slot is busy (a gate, a lane's session or Studio's MCP runs; or foundry-slot idle failed): run this again when it is idle" }
+            $null = Stop-SignInClient $venv $lanesAcct.Sid
+            Stop-ScheduledTask -TaskName "Foundry lanes client" -ErrorAction SilentlyContinue
+            $null = Stop-SignInClient $venv
+            if ($oldLanesSid) { $null = Stop-SignInClient $venv $oldLanesSid }
+            # the Studio account's client runs from the same venv and app: it starts again below
+            if ($studio) { $studioStopped = Stop-SignInClientOf $venv $studio.Sid }
+            $running = $false
+            Ok "the running client stopped for the move to v$version (it starts again below)"
+        }
         & git -C $app fetch -q --tags $Repo
         Test-Exit "git fetch"
         & git -C $app -c advice.detachedHead=false checkout -q "v$version"
@@ -541,11 +780,13 @@ try {
             $got = (& npm view "$($p[0])@$($p[1])" dist.integrity) | Select-Object -First 1
             Test-Exit "npm view $($p[0])@$($p[1])"
             if ([string]$got -ne $p[2]) { Die "npm's $($p[0])@$($p[1]) does not have the pinned integrity (install\pins.env)" }
-            & npm install -g "$($p[0])@$($p[1])" | Out-Null
+            # v0.181.347 (D60): in C:\Foundry\npm, which every account reads (npm -g alone puts
+            # them in this account's profile, where the lanes account's client finds nothing)
+            & npm install -g --prefix (Join-Path $Root "npm") "$($p[0])@$($p[1])" | Out-Null
             Test-Exit "npm install $($p[0])@$($p[1])"
         }
     }
-    Ok "Foundry in $app; Kilo $($Pins.KILO_VERSION), OpenCode $($Pins.OPENCODE_VERSION)"
+    Ok "Foundry in $app; Kilo $($Pins.KILO_VERSION), OpenCode $($Pins.OPENCODE_VERSION) in $(Join-Path $Root 'npm')"
 
     # ------------------------------------------------------------------------------ 5. stores
     Say "5/8 the game copy and the lane store"
@@ -560,23 +801,56 @@ try {
     $lanes = Join-Path $Root "lanes"
     New-Item -ItemType Directory -Force -Path $lanes | Out-Null
     # v0.181.345: C:\Foundry is written only by administrators (elevated: the coordinator's ssh
-    # commands, this installer) and SYSTEM (it inherited C:\'s Authenticated Users: Modify).
-    # Everyone else reads, this account's own client too: it runs without administrator rights
-    # (and its lanes' agents with it) and writes only its lanes and its secrets. So the Studio
-    # account (D59) does not change what SYSTEM and the elevated admin run here (the venv, app,
-    # bin, the slot's Foundry checkout, slot.env). Folders locked on their own (secrets, the
-    # relay folder, the slot key) keep their permissions. Known risk until W3: a lane's agent
-    # runs as this account, so it shares this account's profile (~/.rokit, ~/.gitconfig) and
-    # the lane store with the elevated gate (docs/INSTALL_SLOTS.md).
+    # commands for upkeep, this installer) and SYSTEM (it inherited C:\'s Authenticated Users:
+    # Modify). Everyone else reads. So neither the Studio account (D59) nor the lanes account
+    # (D60) changes what SYSTEM and the elevated admin run here (the venv, app, bin, npm, the
+    # slot's Foundry checkout, slot.env). Folders locked on their own (secrets, the relay folder,
+    # the slot key) keep their permissions. v0.181.347 (D60): the lanes account, which runs the
+    # lanes, Rojo and the gate's checkout and pipeline, writes only C:\Foundry\lanes, the game
+    # copies (studio-slot\work), the checkout's marks (studio-slot\state) and the secrets.
     # Before any client starts: what an earlier client made here (its __pycache__) is owned by
     # administrators again, so no one else may change its permissions
-    & icacls $Root /setowner "*S-1-5-32-544" /T /C /Q | Out-Null
+    # v0.181.347 (D60): no link under the folders the lanes account changes, and /L, so the walk
+    # never leaves C:\Foundry
+    foreach ($d in (Join-Path $Root "lanes"), (Join-Path $Root "secrets"),
+                   (Join-Path $slotDir "work"), (Join-Path $slotDir "state")) { Assert-NoReparse $d }
+    & icacls $Root /setowner "*S-1-5-32-544" /T /L /C /Q | Out-Null
     Test-Exit "icacls $Root /setowner"
     & icacls $Root /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" `
         "*S-1-5-32-545:(OI)(CI)RX" | Out-Null
     Test-Exit "icacls $Root"
-    & icacls $lanes /grant:r "*$([Security.Principal.WindowsIdentity]::GetCurrent().User.Value):(OI)(CI)M" | Out-Null
-    Test-Exit "icacls $lanes"
+    $workDir = Join-Path $slotDir "work"
+    $stateDir = Join-Path $slotDir "state"
+    New-Item -ItemType Directory -Force -Path $workDir, $stateDir | Out-Null
+    # the checkout's marks moved into state\ (v0.181.347): an earlier release's go along
+    foreach ($m in ".foundry-sync", ".reseeded") {
+        $oldMark = Join-Path $slotDir $m
+        if ((Test-Path $oldMark) -and -not (Test-Path (Join-Path $stateDir $m))) { Move-Item -Force $oldMark $stateDir }
+        elseif (Test-Path $oldMark) { Remove-Item -Force $oldMark }
+    }
+    foreach ($d in $lanes, $workDir, $stateDir) {
+        # an earlier release gave this account's client the lanes; the lanes account has them now
+        & icacls $d /remove:g "*$($lanesAcct.Me)" | Out-Null
+        Test-Exit "icacls $d /remove"
+        & icacls $d /grant:r "*$($lanesAcct.Sid):(OI)(CI)M" | Out-Null
+        Test-Exit "icacls $d"
+    }
+    # the slot key: the lanes account reads it (slot-secrets before each checkout)
+    if (Test-Path $keyFile) {
+        & icacls $keyFile /grant "*$($lanesAcct.Sid):(R)" | Out-Null
+        Test-Exit "icacls $keyFile"
+    }
+    # git refuses folders another account owns: the lanes account trusts C:\Foundry's (the game
+    # mirrors, copies and lane stores, all owned by administrators)
+    $gv = [string](& git --version)
+    if ($gv -notmatch "(\d+)\.(\d+)\.(\d+)" -or [version]"$($Matches[1]).$($Matches[2]).$($Matches[3])" -lt [version]"2.46.0") {
+        Die "$gv is too old: the lanes account trusts C:/Foundry/* (safe.directory with /*, Git 2.46 or newer): winget upgrade --id Git.Git, then run this again"
+    }
+    # written by that account itself (its ~\.gitconfig is never read or written here): one line,
+    # however often this runs (--replace-all with a value pattern adds it when missing)
+    $gitExe = (Get-Command git -ErrorAction Stop).Source
+    $rc = Invoke-AsAccount $lanesAcct @("config", "--global", "--replace-all", "safe.directory", "C:/Foundry/*", "^C:/Foundry/\*$") $gitExe
+    if ($rc -ne 0) { Warn "$LanesUser's git did not trust C:/Foundry/* (exit ${rc}: a broken .gitconfig of $LanesUser, or Task Scheduler cannot run as it): its checkouts fail until it is fixed" }
     $store = Join-Path $lanes "$project.git"
     if (-not (Test-Path $store)) {
         & git clone -q --bare --shared $mirror $store
@@ -591,9 +865,11 @@ try {
     }
     # v0.181.346 (D49 W3): the router and its pinned certificate too (neither is a secret), for
     # slot-secrets before each gate and after a reseed (foundry-slot reseed changes the project)
+    # v0.181.347 (D60): the lanes account (foundry-slot's push-check runs only as it)
     [IO.File]::WriteAllText((Join-Path $slotDir "slot.env"),
         ("FOUNDRY_SLOT=$slot`nSLOT_PROJECT=$project`nFOUNDRY_PROJECT=$project`nSLOT_GAME=$game`n" +
-         "FOUNDRY_URL=$Router`nFOUNDRY_TLS_FINGERPRINT=$pinned`n"), $Utf8)
+         "FOUNDRY_URL=$Router`nFOUNDRY_TLS_FINGERPRINT=$pinned`n" +
+         "LANES_USER=$LanesUser`n"), $Utf8)
     $bin = Join-Path $Root "bin"
     New-Item -ItemType Directory -Force -Path $bin | Out-Null
     Copy-Item -Force (Join-Path $app "contrib\studio-slot\windows\slot-proc") (Join-Path $bin "slot-proc")
@@ -612,7 +888,8 @@ try {
     # ------------------------------------------------------------------------------ 6. secrets
     Say "6/8 secrets"
     $sec = Join-Path $Root "secrets"
-    Lock-Folder $sec
+    # v0.181.347 (D60): the lanes account's client and slot-secrets read and write them
+    Lock-LanesFolder $sec $lanesAcct.Sid
     $env:FOUNDRY_URL = $Router; $env:FOUNDRY_PROJECT = $project; $env:FOUNDRY_SLOT = $slot
     $env:SLOT_PROJECT = $project            # v0.181.306: the project this slot serves
     $env:FOUNDRY_TLS_FINGERPRINT = $pinned
@@ -627,7 +904,7 @@ try {
     # ------------------------------------------------------------------------------ 7. client
     Say "7/8 the Foundry Client (lanes on, 127.0.0.1 only)"
     $laneDir = Join-Path $sec "lane"
-    Lock-Folder $laneDir
+    New-Item -ItemType Directory -Force -Path $laneDir | Out-Null      # as $sec (inherited)
     $store_file = Join-Path $laneDir "client-secrets.json"
     $vals = @{}
     if (Test-Path $store_file) {
@@ -642,9 +919,8 @@ try {
         $f = Join-Path $sec $p[1]
         if (Test-Path $f) { $vals[$p[0]] = (Get-Content -Raw -Encoding UTF8 $f).Trim() }
     }
-    Write-Private $store_file (@{ "foundry-client" = $vals } | ConvertTo-Json)
+    Write-Private $store_file (@{ "foundry-client" = $vals } | ConvertTo-Json) $lanesAcct.Sid "M"
     $vals = $null
-    New-Item -ItemType Directory -Force -Path $cfgDir | Out-Null
     # client.toml: every value on a new file; a re-run fills only what is unset, so your edits stay
     $want = @{
         client = @{ backend_url = $Router; secret_store = "file"; secrets_file = $store_file;
@@ -652,8 +928,10 @@ try {
         workspace = @{ game = $lanes }
         lane = @{ enabled = $true; root = $lanes; secrets_file = (Join-Path $laneDir "lane.json"); listen = "127.0.0.1" }
         components = @{
-            kilo = @{ enabled = $true; port = 4096; secrets = @("KILO_SERVER_PASSWORD", "FOUNDRY_KEY_KILO") }
-            opencode = @{ enabled = $true; port = 4097; secrets = @("OPENCODE_SERVER_PASSWORD", "FOUNDRY_KEY_OPENCODE") }
+            kilo = @{ enabled = $true; port = 4096; secrets = @("KILO_SERVER_PASSWORD", "FOUNDRY_KEY_KILO");
+                      path = "C:/Foundry/npm/kilo.cmd" }
+            opencode = @{ enabled = $true; port = 4097; secrets = @("OPENCODE_SERVER_PASSWORD", "FOUNDRY_KEY_OPENCODE");
+                          path = "C:/Foundry/npm/opencode.cmd" }
             coordinator = @{ enabled = $false }
             supervisor = @{ enabled = $false }
         }
@@ -664,44 +942,44 @@ try {
         # slot's Studio connects to it on 127.0.0.1); slot-checkout restarts or stops it
         $want.components.rojo = @{ enabled = $true; project = $gameCopy; port = 34872 }
     }
-    $wantFile = Join-Path $work "client-settings.json"
-    [IO.File]::WriteAllText($wantFile, ($want | ConvertTo-Json -Depth 6), $Utf8)
+    # v0.181.347 (D60): the lanes account's client (its settings in its own profile, written by
+    # that account), started at boot without a sign-in and without administrator rights; this
+    # account runs none
+    $cfgChanged = Write-AccountSettings $lanesAcct $want
     Push-Location $app
-    & $py -m foundry_client workstation settings --settings $wantFile | Out-Null
-    Test-Exit "writing client.toml"
-    if ($studio) {
-        # D59: no one signs in to this account; its client starts at boot, not elevated
-        & $py -m foundry_client remove-autostart | Out-Null
-        Test-Exit "remove-autostart" -Soft
-        $act = New-ScheduledTaskAction -Execute (Join-Path $venv "Scripts\pythonw.exe") `
-            -Argument "-m foundry_client run --headless" -WorkingDirectory $app
-        $prin = New-ScheduledTaskPrincipal -UserId $studio.MeName -LogonType S4U -RunLevel Limited
-        $set = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries `
-            -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
-        Register-ScheduledTask -TaskName "Foundry lanes client" -Action $act -Trigger (New-ScheduledTaskTrigger -AtStartup) `
-            -Principal $prin -Settings $set -Force | Out-Null
-    } else {
-        & $py -m foundry_client install-autostart | Out-Null
-        Test-Exit "install-autostart" -Soft
-    }
+    # this account's own sign-in entry (an earlier release ran the lanes from it)
+    & $py -m foundry_client remove-autostart | Out-Null
+    Test-Exit "remove-autostart" -Soft
+    $act = New-ScheduledTaskAction -Execute (Join-Path $venv "Scripts\pythonw.exe") `
+        -Argument "-m foundry_client run --headless" -WorkingDirectory $app
+    $prin = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$LanesUser" -LogonType S4U -RunLevel Limited
+    $set = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries `
+        -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+    Register-ScheduledTask -TaskName "Foundry lanes client" -Action $act -Trigger (New-ScheduledTaskTrigger -AtStartup) `
+        -Principal $prin -Settings $set -Force | Out-Null
     Pop-Location
-    if ($running -and $studio) {
-        # D59: the client moves to the boot task (and reads Rojo's new settings): the one this
-        # account started at sign-in stops, with its servers, and the task starts it again
-        Stop-SignInClient $venv
-        if (-not $NoStart) { Start-ScheduledTask -TaskName "Foundry lanes client" }
-        Ok "the running client stopped$(if (-not $NoStart) { '; the boot task started it again' })"
-    } elseif ($running -and $keysChanged) {
-        # re-enrolled: the old key is revoked; the running client and its servers start again
-        & $py -m foundry_client workstation restart | Out-Null
-        Test-Exit "restarting the client" -Soft
-        Ok "the running client restarted"
-    } elseif (-not $running -and -not $NoStart) {
-        if ($studio) { Start-ScheduledTask -TaskName "Foundry lanes client" }
-        else { Start-Process -FilePath (Join-Path $venv "Scripts\pythonw.exe") -ArgumentList "-m", "foundry_client", "run", "--headless" -WorkingDirectory $app }
+    # an earlier release's client of this account stops, with its servers (its sign-in entry or
+    # its boot task); the lanes account's starts again when it was running and its settings or
+    # key changed (a code re-enrols: the old key is revoked), or is started when none runs
+    $stoppedMine = Stop-SignInClient $venv
+    # a lanes account changed: its predecessor's client stops (it holds the client's ports)
+    if ($oldLanesSid -and (Stop-SignInClient $venv $oldLanesSid)) { $stoppedMine = $true }
+    $restart = $stoppedMine -or ($running -and ($keysChanged -or $cfgChanged))
+    if ($restart -and -not $stoppedMine -and (Test-SlotIdle) -eq $false) {
+        # never under a gate or a lane's session: it takes the new settings or key at its next start
+        Warn "the lanes account's client keeps its old settings or key: the slot is busy; when it is idle, run this again (or Stop-ScheduledTask, then Start-ScheduledTask 'Foundry lanes client')"
+        $restart = $false
     }
-    if ($studio) { Ok "client settings $cfgDir\client.toml; starts at boot (task 'Foundry lanes client'); Rojo serves $gameCopy" }
-    else { Ok "client settings $cfgDir\client.toml; starts at sign-in" }
+    if ($restart) {
+        # its client and the servers it started first (taskkill /T), then its task
+        $null = Stop-SignInClient $venv $lanesAcct.Sid
+        Stop-ScheduledTask -TaskName "Foundry lanes client" -ErrorAction SilentlyContinue
+    }
+    if (-not $NoStart -and ($restart -or -not $running)) {
+        Start-ScheduledTask -TaskName "Foundry lanes client"
+        Ok "the lanes account's client started (task 'Foundry lanes client')"
+    }
+    Ok "$LanesUser's client settings written; it starts at boot (task 'Foundry lanes client')$(if ($studio) { "; Rojo serves $gameCopy" })"
 
     $studioReady = $false
     if ($studio) {
@@ -711,11 +989,12 @@ try {
         Say "7/8 the Studio account $($studio.Name) (D59)"
         $relayDir = Join-Path $slotDir "relay"
         New-Item -ItemType Directory -Force -Path $relayDir | Out-Null
-        & icacls $relayDir /inheritance:r /grant:r "*$($studio.Sid):(OI)(CI)M" "*$($studio.Me):(OI)(CI)RX" `
+        # v0.181.347 (D60): the lanes account reads the relay file (the gate's checkout and the
+        # lanes' Studio MCP run as it); administrators too (the upkeep's doctor)
+        & icacls $relayDir /inheritance:r /grant:r "*$($studio.Sid):(OI)(CI)M" "*$($lanesAcct.Sid):(OI)(CI)RX" `
             "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" | Out-Null
         Test-Exit "icacls $relayDir"
         $place = Read-SlotPlace
-        $studioCfg = Join-Path $studio.Profile "AppData\Roaming\FoundryClient\client.toml"
         $sw = @{
             client = @{ backend_url = $Router; relay_enabled = $false; update_check = $false;
                         api_port = 47812; secret_store = "file" }
@@ -724,7 +1003,7 @@ try {
                             coordinator = @{ enabled = $false }; supervisor = @{ enabled = $false };
                             rojo = @{ enabled = $false } }
             studio = @{ mcp_relay = $true; mcp_relay_file = "C:/Foundry/studio-slot/relay/mcp-relay.json";
-                        mcp_relay_reader = $studio.Me; idle_minutes = 0; max_per_hour = 20;
+                        mcp_relay_reader = $lanesAcct.Sid; idle_minutes = 0; max_per_hour = 20;
                         rojo_auto_sync = $true; title_match = "[SLOT-" }
         }
         if ($place.place -gt 0 -and $place.universe -gt 0) {
@@ -735,15 +1014,25 @@ try {
         } else {
             Warn "the slot's router settings name no place yet: the Studio reopen and Studio gates stay off (set the slot's place on Access -> Machines, then run this again)"
         }
-        $swFile = Join-Path $work "studio-client-settings.json"
-        [IO.File]::WriteAllText($swFile, ($sw | ConvertTo-Json -Depth 6), $Utf8)
-        $env:FOUNDRY_CLIENT_CONFIG = $studioCfg
-        Push-Location $app
-        & $py -m foundry_client workstation settings --settings $swFile | Out-Null
-        $rc = $LASTEXITCODE
-        Pop-Location
-        Remove-Item Env:FOUNDRY_CLIENT_CONFIG -ErrorAction SilentlyContinue
-        if ($rc -ne 0) { $studioReady = $false; Die "writing $studioCfg failed (exit $rc)" }
+        # v0.181.347 (D60): written by that account (never by this elevated installer in its
+        # profile); the relay's settings are this installer's, whatever an earlier release
+        # wrote (its reader was the admin account): --force sets them
+        $studioChanged = Write-AccountSettings $studio $sw @("studio.mcp_relay", "studio.mcp_relay_file", "studio.mcp_relay_reader")
+        $relayFile = Join-Path $relayDir "mcp-relay.json"
+        if ($studioChanged -and -not $studioStopped -and (Test-SlotIdle) -eq $false) {
+            Warn "$($studio.Name)'s client keeps its old settings: the slot is busy; they apply at its next start (run this again when the slot is idle, or sign $($studio.Name) out and in)"
+        } elseif ($studioChanged -or $studioStopped) {
+            # its running client reads them at its start: it starts again when the account is
+            # signed in (else at its next sign-in), and writes its relay file again
+            $tStop = Get-Date
+            if ($studioStopped -or (Stop-SignInClientOf $venv $studio.Sid)) {
+                Start-ScheduledTask -TaskName "Foundry Studio client" -ErrorAction SilentlyContinue
+                for ($i = 0; $i -lt 60; $i++) {
+                    if ((Test-Path $relayFile) -and (Get-Item $relayFile).LastWriteTime -gt $tStop) { break }
+                    Start-Sleep -Milliseconds 500
+                }
+            }
+        }
         $act = New-ScheduledTaskAction -Execute (Join-Path $venv "Scripts\pythonw.exe") `
             -Argument "-m foundry_client run --headless" -WorkingDirectory $app
         $prin = New-ScheduledTaskPrincipal -UserId $studio.Full -LogonType Interactive -RunLevel Limited
@@ -751,25 +1040,21 @@ try {
             -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
         Register-ScheduledTask -TaskName "Foundry Studio client" -Action $act `
             -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $studio.Full) -Principal $prin -Settings $set -Force | Out-Null
-        Ok "relay folder $relayDir; $($studio.Name)'s client settings $studioCfg; it starts when $($studio.Name) signs in (task 'Foundry Studio client')"
+        Ok "relay folder $relayDir; $($studio.Name)'s client settings written; it starts when $($studio.Name) signs in (task 'Foundry Studio client')"
         # Studio gates run here once that client has written its relay file (it signed in)
-        if ($sw.studio.auto_reopen -and (Test-Path (Join-Path $relayDir "mcp-relay.json"))) {
+        if ($sw.studio.auto_reopen -and (Test-Path $relayFile) -and -not (Test-Reader $relayFile $lanesAcct.Sid)) {
+            Warn "$relayFile does not let $LanesUser read it yet (its client started before this run): sign $($studio.Name) out and in again, then run this again; until then the slot gets no Studio work"
+        } elseif ($sw.studio.auto_reopen -and (Test-Path $relayFile)) {
             $studioReady = $true
         } elseif ($sw.studio.auto_reopen) {
             Warn "$($studio.Name)'s Foundry Client has not written its relay file yet: sign in to $($studio.Name) (its client starts), then run this again; until then the slot gets no Studio work"
         }
     } else {
-        # a run before with -StudioUser: its tasks go, and the client the boot task started
-        # stops and starts again from the sign-in entry (install-autostart above)
-        if (Get-ScheduledTask -TaskName "Foundry lanes client" -ErrorAction SilentlyContinue) {
-            foreach ($t in "Foundry Studio client", "Foundry lanes client") {
-                Unregister-ScheduledTask -TaskName $t -Confirm:$false -ErrorAction SilentlyContinue
-            }
-            Stop-SignInClient $venv
-            if (-not $NoStart) {
-                Start-Process -FilePath (Join-Path $venv "Scripts\pythonw.exe") -ArgumentList "-m", "foundry_client", "run", "--headless" -WorkingDirectory $app
-            }
-            Ok "the Studio account's tasks removed; this account's client runs from its sign-in entry again (its Rojo stays set up; turn it off on its page if you like)"
+        # a run before with -StudioUser: its task goes (the lanes account's client stays; its
+        # Rojo stays set up: turn it off on its page if you like)
+        if (Get-ScheduledTask -TaskName "Foundry Studio client" -ErrorAction SilentlyContinue) {
+            Unregister-ScheduledTask -TaskName "Foundry Studio client" -Confirm:$false -ErrorAction SilentlyContinue
+            Ok "the Studio account's task removed"
         }
         Warn "no -StudioUser: this slot holds lanes but runs no Studio gate (D59: run this again with -StudioUser <the non-admin account that runs Studio>)"
     }
@@ -786,14 +1071,28 @@ try {
         -Principal $principal -Force | Out-Null
     Ok "key refresh every 5 minutes (scheduled task 'Foundry slot keys')"
 
+    # v0.181.347 (D60): a lanes account named before and changed now keeps nothing given here
+    if ($oldLanesSid) {
+        foreach ($x in $lanes, $workDir, $stateDir, $sec, $keyFile, (Join-Path $slotDir "relay")) {
+            if (Test-Path $x) { & icacls $x /remove:g "*$oldLanesSid" /T /L /C /Q | Out-Null; $global:LASTEXITCODE = 0 }
+        }
+    }
+    if ($prevLanes) {
+        $sj.Remove("lanes_user_prev")
+        [IO.File]::WriteAllText($slotJson, ($sj | ConvertTo-Json), $Utf8)
+        Ok "the previous lanes account ($prevLanes) has no access here any more"
+        Warn "the previous lanes account ($prevLanes) may still log in over ssh with keys in its own ~\.ssh: disable it (net user $prevLanes /active:no) or remove it"
+    }
+
     # ------------------------------------------------------------------------------ 8. ready
     Say "8/8 ready"
     $env:KEYFILE = $keyFile
     # v0.181.345 (D49 W2): Studio gates run here only with the Studio account set up (7b)
     $env:STUDIO_GATE = if ($studioReady) { "1" } else { "0" }
+    $env:LANES_USER = $LanesUser            # v0.181.347 (D60)
     Invoke-Helper @("ready") | ForEach-Object { if ($_) { Write-Host $_ } }
     $rc = $LASTEXITCODE
-    Remove-Item Env:KEYFILE, Env:STUDIO_GATE -ErrorAction SilentlyContinue
+    Remove-Item Env:KEYFILE, Env:STUDIO_GATE, Env:LANES_USER -ErrorAction SilentlyContinue
     if ($rc -eq 0) { Ok "the router switched $slot on" } else { Warn "could not report ready (exit $rc)" }
     Push-Location $app
     & $py -m foundry_client doctor --platform
@@ -802,4 +1101,4 @@ try {
 } finally {
     Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 }
-Write-Host "`nLeft for you: install Roblox Studio and sign in once; on Access -> Machines, Lanes: on for $slot (the router set os = windows and studio = native when the slot was added as Windows)." -ForegroundColor White
+Write-Host "`nLeft for you: install Roblox Studio and sign in once (in the Studio account); install Rokit in the lanes account $LanesUser (signed in as it: the gate's checkout runs its rokit and wally); on Access -> Machines, Lanes: on for $slot (the router set os = windows and studio = native when the slot was added as Windows)." -ForegroundColor White

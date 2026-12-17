@@ -174,6 +174,15 @@ def settings_for(svc, m: dict, settings: dict, to_project: str) -> dict:
             pass
     if ids:
         out["rojo_never_place_ids"] = sorted(set(ids))
+    # v0.181.347 (D60): a coordinator older than this release refuses a slot with lanes_user (a
+    # key it does not know): the new project keeps it only when its coordinators know it
+    if out.get("lanes_user"):
+        from .machines import LANES_USER_SINCE, _old_for_vnc
+        try:
+            if _old_for_vnc(svc, to_project, LANES_USER_SINCE):
+                out.pop("lanes_user", None)
+        except Exception:                                        # noqa: BLE001
+            pass
     return out
 
 

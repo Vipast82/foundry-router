@@ -5841,7 +5841,12 @@ async function tabMachines() {
       <div class="row"><label for="mv-studiogate" title="On: Studio gates run on this slot. Its installer turns this on when it runs with -StudioUser (a second, non-admin Windows account runs Studio).">Studio gates run here</label>
         <label class="sw"><input type="checkbox" id="mv-studiogate" ${v.studio_gate ? "checked" : ""}>On</label></div>
       <p class="hint">Set by the slot's installer: on when it ran with <code>-StudioUser &lt;account&gt;</code>. Off, the slot holds lanes but gets no Studio work.
-        Turn it on by hand only when that account and its Foundry Client are set up.</p>` : `<h4>VNC</h4>
+        Turn it on by hand only when that account and its Foundry Client are set up.</p>
+      <h4>Lanes account</h4>
+      <div class="row"><label for="mv-lanesuser" title="The non-admin Windows account the slot's lanes, Rojo and gate pipeline run as. Its installer sets it when it runs with -LanesUser.">Lanes account</label>
+        <input id="mv-lanesuser" value="${esc(v.lanes_user || "")}" placeholder="none" maxlength="20" style="width:160px"></div>
+      <p class="hint">Set by the slot's installer: the account given to <code>-LanesUser &lt;account&gt;</code> (D60). The coordinator reaches it over ssh at the slot's address;
+        the account it adds the slot with is for upkeep only. Empty, the slot gets no work. Change it by hand only after the installer set that account up.</p>` : `<h4>VNC</h4>
       <div class="row"><label>VNC on the LAN</label><label class="sw"><input type="checkbox" id="mv-lan" ${v.lan ? "checked" : ""}>On</label>
         <label>port</label><input type="number" id="mv-port" min="1" max="65535" value="${esc(v.port)}" style="width:90px"></div>
       <p class="hint">On: open <code>http://&lt;slot IP&gt;:&lt;port&gt;/</code> from your LAN (it goes straight to the Studio desktop). Off: only
@@ -5856,7 +5861,7 @@ async function tabMachines() {
       <div class="row"><button class="act primary" id="mv-save">Save</button></div>`);
     $("#mv-save", body).onclick = () => {
       const size = $("#mv-size", body).value.trim();
-      const hb = {...(win ? {studio_gate: $("#mv-studiogate", body).checked} : {vnc_lan: $("#mv-lan", body).checked, vnc_port: Number($("#mv-port", body).value || 6080),
+      const hb = {...(win ? {studio_gate: $("#mv-studiogate", body).checked, lanes_user: $("#mv-lanesuser", body).value.trim()} : {vnc_lan: $("#mv-lan", body).checked, vnc_port: Number($("#mv-port", body).value || 6080),
                   ...($("#mv-vncpw", body).checked !== !!v.required ? {vnc_password: $("#mv-vncpw", body).checked} : {})}),
                   cpu_limit: Number($("#mv-cpu", body).value || 0), desktop_size: size === "2560x1440" ? "" : size,
                   gpu: $("#mv-gpu", body).checked};

@@ -409,18 +409,19 @@ run the installer again, as the admin account, with `-StudioUser <that account>`
 account that does not exist, is an administrator, is the admin account itself or has never signed
 in. It then:
 
-- makes `C:\Foundry\studio-slot\relay`: the Studio account may write there, the admin account
-  may read, administrators and SYSTEM have full control, nothing is inherited;
+- makes `C:\Foundry\studio-slot\relay`: the Studio account may write there, the lanes account
+  (v0.181.345: the admin account) may read, administrators and SYSTEM have full control,
+  nothing is inherited;
 - writes the Studio account's Foundry Client settings in its own profile: no lanes and no
-  servers, its page on port 47812, the relay on and readable by the admin account too
+  servers, its page on port 47812, the relay on and readable by the lanes account too
   (`studio.mcp_relay_reader`), and the Studio reopen for the gate (the place from the slot's
   router settings, no idle wait, at most 20 an hour). With no place set on Access → Machines yet,
   the reopen stays off: set the place, then run the installer again;
 - registers the task "Foundry Studio client", which starts that client when the Studio account
   signs in (keep that account signed in: Studio needs its desktop);
-- starts the admin account's own client (the lanes, and Rojo serving the game copy
-  `C:\Foundry\studio-slot\work\<game>` on port 34872) at boot with no sign-in and without
-  administrator rights (task "Foundry lanes client"), in place of its sign-in entry;
+- sets the lanes account's client (v0.181.345: the admin account's) up to serve the game copy
+  `C:\Foundry\studio-slot\work\<game>` with Rojo on port 34872; that client starts at boot
+  with no sign-in and without administrator rights (task "Foundry lanes client");
 - puts `slot-checkout` and `studio-reopen` in `C:\Foundry\bin`;
 - tells the router that Studio gates run here (the slot setting `studio_gate`, shown as
   **Studio gates run here** in the slot's Settings on Access → Machines), once the place is set
@@ -428,18 +429,17 @@ in. It then:
   after the first run, then run the installer again.
 
 Every run also makes `C:\Foundry` writable only by administrators (elevated) and SYSTEM, and
-owned by administrators; other accounts may read, and the admin account's own client (not
-elevated) and its lanes' agents write only `C:\Foundry\lanes` and its secrets
-(`C:\Foundry\secrets`, the slot key). So the Studio account does not change what SYSTEM and the
-elevated admin run there. A run without `-StudioUser` after one with it undoes it: its two tasks
-go, and the admin account's client runs from its sign-in entry again (its Rojo stays set up).
+owned by administrators; other accounts may read, and the lanes account writes only its folders
+(below). So neither the Studio account nor the lanes account changes what SYSTEM and the
+elevated admin run there. A run without `-StudioUser` after one with it undoes it: the task
+"Foundry Studio client" goes (the lanes account's client stays, its Rojo set up).
 
 Without `-StudioUser` the slot holds lanes but runs no Studio gate. With it, a track may be bound
 to the Windows slot, slot fill offers it any sprint except one that needs Blender or whose needs
 are unknown (Blender stays on Linux slots, outside D49; `tracks create --slot` and `set-slot`
 refuse it too), and a lane on it may need Studio. The gate runs `slot-checkout` there: it
 moves the game copy (checked out with `core.autocrlf` off and `core.eol` lf, as committed),
-restarts the admin
+restarts the lanes
 client's Rojo and reopens Studio when files are added or the project file changes, and for a game
 that pushes its scripts (`studio_sync = "mcp_push"`) stops Rojo and lets the gate push. Studio is
 reopened by the Studio account's client, asked through the relay: it closes Studio, ends it when
@@ -447,15 +447,8 @@ it asks to save (a slot's place comes from the game's commit), removes its auto-
 and opens the place. A slot whose relay file is missing fails the checkout at once, naming it.
 A Windows slot's checkout may take 35 minutes by default (`checkout_timeout_s` 2100: the reopen
 may wait out a Studio update). The slot's Foundry python never imports from the game copy.
-Known risk (until W3): the gate's pipeline runs as the admin account over ssh, which Windows
-makes elevated, so the game copy's own gate tools (`tools/gate.ps1`, rokit, wally, Lune) and
-the first checkout's `rokit install` run with administrator rights (on a Linux slot they run
-in the container as the studio user). And a lane's agent runs as that same admin account (not
-elevated): it shares the account's profile (`~/.rokit/bin`, which the gate puts first on PATH,
-and `~/.gitconfig`) and the lane store the coordinator pushes to as the elevated admin (its
-hooks). So, until W3's second half moves lanes and the pipeline to a third, non-admin account (D60), a lane's agent on a Windows slot can reach administrator
-rights there, and no review of the game's commits catches that. Run lanes on a Windows slot
-only with agents you would trust with that machine. Check in the pilot that the lanes client
+In v0.181.345 the gate's pipeline and the lanes ran as the admin account: v0.181.347 (D60,
+below) moves them to a third, non-admin lanes account. Check in the pilot that the lanes client
 started by the boot task (S4U: no stored Windows credentials) runs Kilo, OpenCode and git as it
 did from the sign-in entry, and that a relay connector left by an ended ssh session ends too
 (else it holds one of the client's 2 request places until its reopen ends).
@@ -475,9 +468,9 @@ keys are still copied by the installer: run it again after a lane key changes). 
   process list cannot be read.
 - `reseed --project <id> [--game <Name>]` (Assign to between the same owner's projects): under
   the slot lock and only when idle (else exit 3, nothing changed), it makes the game mirror,
-  marks the slot as moved, sets the project in `slot.env`, points the admin account's Rojo at
-  `work\<Name>` (`foundry-client set-rojo-project`) and stops it, and pulls the slot's settings
-  again. The pull must be a full answer for the new project and name a TEST place for the slot
+  marks the slot as moved, sets the project in `slot.env` and pulls the slot's settings again
+  (it never touches the lanes account's client: the next checkout, run as that account with the
+  slot marked moved, points its Rojo at `work\<Name>`). The pull must be a full answer for the new project and name a TEST place for the slot
   (`slot-secrets --verify`): a router that does not answer, a locked secret store or a project
   with no place for the slot fails the reseed. The next checkout checks the same, points Rojo at
   the game's copy, restarts it (or leaves it stopped for a game that pushes its scripts) and
@@ -497,6 +490,88 @@ Studio gate stays "manual" (nothing to reseed). Not yet: a Windows slot is not s
 Foundry, so a move to another user stays refused (W3's second half builds it, D61); `foundry-slot update` and `spec-check` are refused there
 (W4). Its desktop is reached with Remote Desktop, signed in as the slot's
 Windows account; Access → Machines shows that address in place of a noVNC link.
+
+**The lanes account (v0.181.347, D60).** A third Windows account runs the lanes, Rojo and the
+gate's checkout and pipeline (the game copy's own tools: `tools/gate.ps1`, rokit, wally, Lune),
+so none of them runs as the admin account that Windows makes elevated over ssh. The admin
+account is for upkeep only: `foundry-slot` (status, idle, reseed, doctor), the Foundry push, the
+slot lock and the gate markers. Make the account yourself: a standard local account, not an
+administrator and not the Studio account. Sign in to it once and install
+[Rokit](https://github.com/rojo-rbx/rokit) there (the gate's first checkout runs `rokit install`
+and `wally install` as that account). Then run the installer as the admin account with
+`-LanesUser <that account>` (with `-StudioUser` too for a slot that runs Studio gates). The
+installer requires it; a later run without it takes the account named before (from
+`slot.json`). It refuses an account that does not exist, is an administrator, is the admin
+account or the Studio account, or has never signed in. It needs Git 2.46 or newer (`winget
+upgrade --id Git.Git`). It then:
+
+- allows the workstation keys for that account in `C:\ProgramData\ssh\foundry_lanes_keys`
+  (administrators and SYSTEM only, as `administrators_authorized_keys`), and names that file for
+  that account alone in `sshd_config` (a `Match User` block between `# foundry-lanes begin` and
+  `# foundry-lanes end`; checked with `sshd -t`, and put back as it was on a refusal). sshd never
+  reads that account's own `~\.ssh\authorized_keys`, so a lane's agent cannot add a key. The task
+  **Foundry slot keys** keeps the file in step with `administrators_authorized_keys`;
+- lets that account write only `C:\Foundry\lanes` (the lane stores and worktrees),
+  `C:\Foundry\studio-slot\work` (the game copies) and `C:\Foundry\studio-slot\state` (the
+  checkout's marks, moved there from the slot folder). In `C:\Foundry\secrets` it reads, adds,
+  replaces and removes files (a replace needs that) but makes no folder. It reads the slot key and
+  the Studio account's relay file (`studio.mcp_relay_reader` is set to its SID, on a slot set up
+  before too; the Studio account's client starts again when it is signed in, else sign it out
+  and in: Studio gates stay off until the relay file names the lanes account). Its
+  `~\.gitconfig` trusts `C:/Foundry/*` (`safe.directory`, written by that account itself),
+  because administrators own those folders. The installer refuses a link (junction or symbolic link) anywhere under the folders
+  that account writes, and its recursive `icacls` calls never follow one (`/L`), so it never
+  changes another account's files through one;
+- installs Kilo and OpenCode in `C:\Foundry\npm` (every account reads it; npm's own global
+  folder is in the admin's profile) and points that account's client at them;
+- has that account write its own Foundry Client settings in its profile (a one-shot task run as
+  it: this elevated installer never reads or writes that account's profile, nor the Studio
+  account's, whose settings are written the same way) and starts that client at boot, without
+  a sign-in and without administrator rights (task **Foundry lanes client**).
+  The admin account runs no Foundry Client any more: its sign-in entry is removed and a client
+  it still runs is stopped. Your edits to the admin account's old `client.toml` do not carry over
+  (the Kilo and OpenCode server passwords do: they are in `C:\Foundry\secrets\lane`). Task
+  Scheduler needs "Log on as a batch job" for that account (a local policy can deny it). When a
+  run moves Foundry to a new release while a client runs, it stops that client first (only when
+  the slot is idle: `foundry-slot idle`; busy, the run stops there and leaves Foundry and the client as they were), moves
+  Foundry itself and starts the client again. `foundry_client doctor --platform` at the end runs
+  as the admin account, so its warnings about Kilo and OpenCode on the PATH do not apply to the
+  lanes account's client;
+- writes `LANES_USER` into `slot.env`, and tells the router (the slot setting
+  `lanes_user`, shown as **Lanes account** in the slot's Settings on Access → Machines; it needs
+  coordinators of v0.181.347 or newer). A lanes account changed since the last run loses what
+  that run gave it here and its client stops; disable the old account (`net user <old>
+  /active:no`): it may still log in with keys in its own `~\.ssh`. A re-run whose settings or key
+  change restarts the lanes and Studio clients only while the slot is idle (else they take them
+  at their next start, and the run says so).
+
+The coordinator then runs, as the lanes account at the slot's address, everything that ran "in
+the slot": the gate's `slot-checkout` and pipeline, stop-playtest, resync, the lane store's
+pushes and fetches, the lane tunnel and the lanes' secrets (the gate's own `slots run` process
+gets the account on its command line, `--lanes-user`). A Windows slot reached over ssh with no
+lanes account (or the admin account named as one) gets no work at all and nothing runs as its
+admin in its place: slot fill passes it over, `tracks create --slot`, `set-slot`, a lane, the
+lane store and the gate refuse it, naming `-LanesUser`, the lane tunnel leaves it out, and a
+bound track's Studio MCP servers are switched off (patched back once it has its lanes account).
+With the Studio gate on its reseed waits until the installer reports the account; without it
+the slot stays manual until then. The admin's reseed never touches the lanes account's client:
+the next checkout, as that account, points its Rojo at the new game. Each account's pull of
+the slot's settings keeps its own copy (the shared secrets folder's "unchanged" answer counts
+only for the account that made the last full pull). The reseed's doctor runs as the
+admin account (it reads Studio's process, which another standard account cannot), and the push
+it checks for a game that pushes its scripts runs as the lanes account (`foundry-slot
+push-check`). The admin's doctor with `--sync mcp_push` fails its push line on a slot with a
+lanes account, naming `push-check`.
+
+What the lanes account can still reach: what the slot key reads (the lane keys, the slot's
+place), the game copies and lane stores of every game on this slot, its own profile, and the
+relay file's token, which drives the Studio MCP servers in the Studio account's session (Luau
+in Studio, signed in as the owner's Roblox account: by design, the gate and the lanes need it).
+It cannot change what SYSTEM or the elevated admin run (`C:\Foundry\app`, `venv`, `bin`, `npm`,
+the slot's Foundry checkout, `slot.env`), nor the Studio account's files. Not checked by the
+installer: a hard link it made in `C:\Foundry\secrets` to a file it cannot write (current
+Windows refuses one without write access to the target; check it in the pilot). The next release
+(D61) resets the Studio account when the slot moves to another user.
 
 ## Moving a slot from this PC to Proxmox (slot-1)
 

@@ -638,15 +638,30 @@ def opencode_jsonc(project_toml_path: str, kilo_jsonc_path: str) -> dict:
         return {"opencode_written": False, "problems": [f"opencode.jsonc: {e}"]}
 
 
-def merge_settings(want: dict, cfg_path: Optional[Path] = None) -> dict:
+def merge_settings(want: dict, cfg_path: Optional[Path] = None, force: tuple = ()) -> dict:
     """client.toml with an installer's values: all of them on a new file; on an existing one
     only where nothing (or the default) is set, so an edit survives a re-run (install/slot.ps1;
-    the same rule as apply)."""
+    the same rule as apply). v0.181.347: `force` names dotted keys ("studio.mcp_relay_reader")
+    the installer owns: those take `want`'s value on an existing file too (a key `want` lacks
+    is left as it is)."""
     from . import config
     p = Path(cfg_path or config.config_path())
     fresh = not p.is_file()
     cfg = config.load(cfg_path)
     merged = config._merge(cfg, want) if fresh else _fill(cfg, want, config.DEFAULTS)  # noqa: SLF001
+    for key in force:
+        parts = [x for x in str(key).split(".") if x]
+        src = want
+        for k in parts[:-1]:
+            src = src.get(k) if isinstance(src, dict) else None
+        if not parts or not isinstance(src, dict) or parts[-1] not in src:
+            continue
+        dst = merged
+        for k in parts[:-1]:
+            if not isinstance(dst.get(k), dict):
+                dst[k] = {}
+            dst = dst[k]
+        dst[parts[-1]] = src[parts[-1]]
     return {"client_toml": str(config.save(merged, cfg_path)), "fresh": fresh}
 
 
@@ -848,6 +863,12 @@ def main(argv: list[str]) -> int:
     a5 = sub.add_parser("settings", help="merge an installer's client.toml values (a JSON file, "
                                          "no secrets) without undoing edits")
     a5.add_argument("--settings", required=True)
+    a5.add_argument("--force", action="append", default=[], metavar="KEY",
+                    help="a dotted key (studio.mcp_relay_reader) set from the file even where "
+                         "client.toml has a value (v0.181.347)")
+    a5.add_argument("--report-change", action="store_true",
+                    help="exit 10 when client.toml changed (made or edited), 0 when not "
+                         "(v0.181.347: install/slot.ps1 runs it as another account)")
     sc = sub.add_parser("spec-check", help="this machine against the router's recommended specs "
                                            "(installer step; v0.181.312)")
     sc.add_argument("--enrollment", default="", help="the enrollment answer (its specs and router)")
@@ -906,8 +927,19 @@ def main(argv: list[str]) -> int:
     if a.cmd == "settings":
         with open(a.settings, encoding="utf-8-sig") as f:      # PowerShell may write a BOM
             want = json.load(f)
-        print(json.dumps(merge_settings(want)))
-        return 0
+        from . import config
+        cp = Path(config.config_path())
+        try:
+            before = cp.read_bytes()
+        except OSError:
+            before = None
+        out = merge_settings(want, force=tuple(a.force))
+        try:
+            changed = cp.read_bytes() != before
+        except OSError:
+            changed = True
+        print(json.dumps({**out, "changed": changed}))
+        return 10 if a.report_change and changed else 0
     if a.cmd in ("update", "restart"):
         try:
             res = update(a.tag) if a.cmd == "update" else restart_with_new_keys()

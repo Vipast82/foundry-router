@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SLOT_PROC_SRC = ROOT / "contrib" / "studio-slot" / "windows" / "slot-proc"
 WIN = {"os": "windows", "studio": "native", "host": "slotadmin@10.0.0.7"}
 # v0.181.345: a Windows slot whose installer ran with -StudioUser (it reports studio_gate)
-WIN_GATE = {**WIN, "studio_gate": True}
+WIN_GATE = {**WIN, "studio_gate": True, "lanes_user": "slotlanes"}  # v0.181.347: and its lanes account (D60)
 
 
 def _gnu_bash():
@@ -87,13 +87,14 @@ def test_a_track_is_bound_to_a_windows_slot_since_w2(tmp_path):
     c, P, root = env(tmp_path)
     P.profile.raw.setdefault("slots", {}).update({
         "slot-1": {"container": "studio-slot", "host": "studio@10.0.0.5"},
-        "slot-w": dict(WIN), "slot-g": dict(WIN_GATE)})
+        # v0.181.347 (D60): both with a lanes account (without one the refusal names -LanesUser)
+        "slot-w": {**WIN, "lanes_user": "slotlanes"}, "slot-g": dict(WIN_GATE)})
     with pytest.raises(TrackError, match="ran without -StudioUser"):
         c.tracks.create(P, "code", ["T1"], actor="victor", slot="slot-w")
     row = c.tracks.create(P, "code", ["T1"], actor="victor", slot="slot-g")
     assert row["data"]["slot"] == "slot-g" and "studio" in (row["needs"] or [])
     assert SL.studio_refusal({**WIN_GATE, "id": "slot-g"}) == ""
-    assert SL.studio_refusal({**WIN, "id": "slot-w"}).startswith(
+    assert SL.studio_refusal({**WIN, "lanes_user": "slotlanes", "id": "slot-w"}).startswith(
         "slot slot-w is a Windows slot that runs no Studio gate")
     assert SL.studio_refusal({"container": "studio-slot"}) == ""
 

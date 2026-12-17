@@ -48,7 +48,9 @@ def store_path(slot: dict, project: str) -> str:
 def store_url(slot: dict, project: str) -> str:
     """The lane store as git sees it from here: ssh://<host><path>, or the path itself for a
     slot whose docker runs on this machine (and in tests)."""
-    host = str(slot.get("host") or "").strip()
+    # v0.181.347 (D60): a Windows slot's store is its lanes account's (its hooks run as that
+    # non-admin account, never as the elevated admin)
+    host = str(SL.lanes_slot(slot).get("host") or "").strip()
     path = store_path(slot, project)
     if host and slot.get("os") == "windows":
         return f"{host}:{path}"      # scp-style: C:/ paths reach the slot's bash as they are
@@ -66,7 +68,7 @@ def git_env(slot: dict) -> Optional[dict]:
     instead of at the timeout. None for a slot without a host (its store is a local path)."""
     if not str(slot.get("host") or "").strip():
         return None
-    env = dict(SL.git_ssh_env(slot))
+    env = dict(SL.git_ssh_env(SL.lanes_slot(slot)))
     cmd = env.get("GIT_SSH_COMMAND") or ""
     if cmd and "ServerAliveInterval" not in cmd:
         env["GIT_SSH_COMMAND"] = cmd + " " + " ".join(SSH_KEEPALIVE)
@@ -89,6 +91,9 @@ def _git(cwd: str, args: list, slot: dict, timeout: float) -> tuple:
 def push_base(workspace: str, slot: dict, project: str, lane: str, base: str) -> dict:
     if not _LANE_RE.match(lane or "") or not re.fullmatch(r"[0-9a-f]{40}", base or ""):
         return {"ok": False, "detail": f"bad lane {lane!r} or base {base!r}"}
+    why = SL.lanes_refusal(slot)        # v0.181.347 (D60): never as a Windows slot's admin
+    if why:
+        return {"ok": False, "detail": why}
     ref = f"refs/heads/slot/_base/{lane}"
     t0 = time.time()
     rc, out, err = _git(workspace, ["push", "-q", store_url(slot, project), f"{base}:{ref}"],
@@ -280,6 +285,9 @@ def fetch(workspace: str, slot: dict, sid: str, project: str, lane: str,
     branch = branch or f"track/{lane}"
     if not _LANE_RE.match(lane or "") or not re.fullmatch(r"[A-Za-z0-9._/-]{1,100}", branch):
         return {"ok": False, "detail": f"bad lane {lane!r} or branch {branch!r}"}
+    why = SL.lanes_refusal(slot)        # v0.181.347 (D60): never as a Windows slot's admin
+    if why:
+        return {"ok": False, "detail": why}
     lref = f"refs/lanes/{sid}/{lane}"
     inc = f"refs/lanes/{sid}/_incoming/{lane}"
     rc, out, err = _git(workspace, ["fetch", "-q", "--no-tags", store_url(slot, project),

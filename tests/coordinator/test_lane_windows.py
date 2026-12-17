@@ -17,7 +17,8 @@ from foundry_coordinator.adapters.laneclient import lane_root
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 WIN = {"host": "victor@192.168.0.130", "os": "windows", "studio": "native", "lanes": True,
-       "ssh": ["ssh", "-o", "BatchMode=yes"]}
+       "ssh": ["ssh", "-o", "BatchMode=yes"],
+       "lanes_user": "slotlanes"}   # v0.181.347 (D60): what runs in the slot, as this account
 
 
 def prof(slots):
@@ -36,7 +37,7 @@ def test_a_windows_slot_needs_no_container_and_gets_its_layout():
 
 def test_commands_run_on_the_windows_host_itself():
     argv = SL.exec_argv({**WIN, "id": "slot-w"}, ["df", "-P", "-k", "C:/Foundry"])
-    assert "docker" not in argv and argv[-2] == "victor@192.168.0.130"
+    assert "docker" not in argv and argv[-2] == "slotlanes@192.168.0.130"
     assert argv[-1] == "df -P -k C:/Foundry"
     linux = SL.exec_argv({"host": "studio@h", "container": "studio-slot",
                           "ssh": ["ssh"]}, ["df"])
@@ -47,13 +48,13 @@ def test_windows_lane_paths():
     assert lane_root(WIN) == "C:/Foundry/lanes"
     assert lane_root({**WIN, "lanes_root": "D:\\Lanes\\"}) == "D:/Lanes"
     assert lane_root({"lanes": True}) == "/srv/foundry-lanes"
-    assert F.store_url(WIN, "pilot") == "victor@192.168.0.130:C:/Foundry/lanes/pilot.git"
+    assert F.store_url(WIN, "pilot") == "slotlanes@192.168.0.130:C:/Foundry/lanes/pilot.git"
     assert F.worktree_path(WIN, "pilot", "l1") == "C:/Foundry/lanes/pilot/l1"
 
 
 def test_the_lane_secrets_are_read_on_the_windows_host():
     argv = T.secrets_argv(WIN)
-    assert argv[-2] == "victor@192.168.0.130"
+    assert argv[-2] == "slotlanes@192.168.0.130"
     assert argv[-1] == "cat C:/Foundry/secrets/lane/lane.json"
 
 

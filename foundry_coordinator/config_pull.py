@@ -356,7 +356,8 @@ class ConfigPuller:
             self.log(f"config: {pid}: main Studio MCP not synced: {type(e).__name__}: {e}")
             return None
         if out.get("changed"):
-            what = (f"to slot {slots.main_slot_id(P.profile)}" if out["action"] == "slot"
+            what = (f"switched off ({out['refused']})" if out.get("refused") else
+                    f"to slot {slots.main_slot_id(P.profile)}" if out["action"] == "slot"
                     else "back to this PC's Studio")
             self.log(f"config: {pid}: main kilo.jsonc Studio MCP {', '.join(out['changed'])} {what}")
             self.store.event(pid, "", "main_studio_mcp", detail={"rev": body.get("rev"), **out})

@@ -3,17 +3,21 @@
 # contrib/studio-slot/proxmox/foundry-slot.sh for a slot whose commands run in Git bash on the
 # machine itself (install/slot.ps1). The coordinator runs it over ssh as the admin (upkeep)
 # account; Studio runs in the Studio account's desktop session (D59) and is reached through the
-# Foundry Client there (its Studio MCP relay, foundry_client/mcp_relay.py).
+# Foundry Client there (its Studio MCP relay, foundry_client/mcp_relay.py). v0.181.347 (D60):
+# the lanes, Rojo and the gate's pipeline run as a third, non-admin lanes account (slot.env's
+# LANES_USER); push-check runs as that account, never as the admin, and the admin never touches
+# that account's files or its Foundry Client (its next checkout re-points its Rojo).
 #
 #   foundry-slot status           the slot's Foundry, the project it serves, Studio, busy or idle
 #   foundry-slot idle             exit 0 when nothing uses the slot, 1 (and why) when busy
 #   foundry-slot reseed --project <id> [--game <Name>]
 #                                 serve another project of the same owner (the router's Assign
-#                                 to): make its game mirror <root>/<Name>.git, point this
-#                                 account's Rojo at <root>/work/<Name>, set FOUNDRY_PROJECT,
+#                                 to): make its game mirror <root>/<Name>.git, mark the slot
+#                                 moved (state/.reseeded), set FOUNDRY_PROJECT,
 #                                 SLOT_PROJECT and SLOT_GAME in slot.env and pull the slot's
 #                                 settings again (slot-secrets: the new project's place, which
-#                                 must be pulled and set). The next checkout re-points Rojo,
+#                                 must be pulled and set). The next checkout (as the lanes
+#                                 account) points its Rojo at <root>/work/<Name>,
 #                                 restarts it and reopens Studio there. Busy: exit 3, nothing
 #                                 changed. --signout is refused: a Windows slot is not signed out
 #                                 by Foundry yet (a move to another user stays refused)
@@ -26,7 +30,12 @@
 #                                 signed in as that Roblox user ("FAIL account: ..."); with
 #                                 --account-only only the relay, Studio, the MCP and the
 #                                 account. --sync mcp_push: Rojo stopped and a dry-run push from
-#                                 the slot's checkout works; --push: the real push instead
+#                                 the slot's checkout works; --push: the real push instead (a
+#                                 slot with a lanes account: only push-check, as that account)
+#   foundry-slot push-check [--place-id <n>] [--roblox-user <id>] [--push]
+#                                 as the lanes account (v0.181.347, D60): the relay, the open
+#                                 place, Rojo stopped and the push from the slot's checkout
+#                                 (the game copy's tools never run as the admin)
 #   update, switch-if-idle, spec-check: refused (a Windows slot has no image; install/slot.ps1
 #                                 updates it)
 #
@@ -48,14 +57,14 @@ CMD="" ; SLOT_ARG="" ; QUIET=0
 PROJECT_ARG="" ; GAME_ARG="" ; PLACE_ARG="" ; ROBLOX_ARG="" ; SIGNOUT=0 ; ACCOUNT_ONLY=0 ; PUSH_REAL=0
 SYNC_ARG=rojo
 
-usage() { sed -n '2,42p' "$0"; }
+usage() { sed -n '2,/^# Exit codes/p' "$0"; }
 say()  { [ "$QUIET" = 1 ] || printf '%s\n' "$*"; }
 die()  { printf 'foundry-slot: %s\n' "$*" >&2; exit 1; }
 bad()  { printf 'foundry-slot: %s (see --help)\n' "$*" >&2; exit 2; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        status|idle|reseed|doctor) CMD="$1"; shift ;;
+        status|idle|reseed|doctor|push-check) CMD="$1"; shift ;;
         update|switch-if-idle|spec-check)
             die "$1: a Windows slot has no image (run install/slot.ps1 on it to update it)" ;;
         --project) PROJECT_ARG="${2:-}"; shift 2 ;;
@@ -73,7 +82,13 @@ while [ $# -gt 0 ]; do
         *) bad "unknown option: $1" ;;
     esac
 done
-[ -n "$CMD" ] || bad "say what to do: status, idle, reseed or doctor"
+[ -n "$CMD" ] || bad "say what to do: status, idle, reseed, doctor or push-check"
+PUSH_ONLY=0
+if [ "$CMD" = push-check ]; then
+    [ "$SYNC_ARG" = rojo ] || [ "$SYNC_ARG" = mcp_push ] || bad "push-check takes no --sync"
+    [ "$ACCOUNT_ONLY" = 0 ] || bad "push-check takes no --account-only"
+    CMD=doctor; PUSH_ONLY=1; SYNC_ARG=mcp_push
+fi
 case "$PROJECT_ARG" in .*|*[!a-z0-9_.-]*) bad "--project takes a project id (a-z, 0-9, _ . -)" ;; esac
 case "$GAME_ARG" in .*|*[!A-Za-z0-9_.-]*) bad "--game takes a folder name (letters, digits, _ . -)" ;; esac
 case "$PLACE_ARG" in *[!0-9]*) bad "--place-id takes a number" ;; esac
@@ -113,9 +128,15 @@ fi
 game_name() { case "${1,,}" in ''|animaluprising) echo AnimalUprising ;; *) echo "$1" ;; esac; }
 serves() { local p; p="$(envget SLOT_PROJECT)"; echo "${p:-$(envget FOUNDRY_PROJECT)}"; }
 
+# v0.181.347 (D60): the lanes account (install/slot.ps1 -LanesUser): its Foundry Client runs the
+# lanes and Rojo; run as the admin, this script never reads or writes that account's files
+LANES_USER="$(envget LANES_USER)"
+case "$LANES_USER" in *[!A-Za-z0-9_.-]*) die "slot.env's LANES_USER is not an account name" ;; esac
+me="$(id -un 2>/dev/null || whoami 2>/dev/null)"; me="${me##*\\}"
+is_lanes() { [ -n "$LANES_USER" ] && [ "${me,,}" = "${LANES_USER,,}" ]; }
+
 # python never imports from the folder it runs in (a game copy could hold a foundry_client/)
 relay()  { (cd "$ROOT" && PYTHONPATH="$F" PYTHONIOENCODING=utf-8 PYTHONSAFEPATH=1 "$PY" -P -m foundry_client.mcp_relay "$@"); }
-client() { (cd "$ROOT" && PYTHONPATH="$F" PYTHONIOENCODING=utf-8 PYTHONSAFEPATH=1 "$PY" -P -m foundry_client "$@"); }
 
 busy_reason() {                 # prints why the slot is busy and returns 0; returns 1 when idle
     local now f until by out rc
@@ -177,6 +198,9 @@ reseed() {                      # serve PROJECT_ARG (same owner): mirror, Rojo, 
         die "a Windows slot is not signed out by Foundry yet: a move to another user's project stays refused (sign Studio out of Roblox in the Studio account by hand)"
     fi
     game="${GAME_ARG:-$(game_name "$PROJECT_ARG")}"
+    # v0.181.347 (D60): the lanes account's checkout reads the mark and re-points its Rojo
+    [ -n "$LANES_USER" ] || die "$ROOT/slot.env names no lanes account (LANES_USER): run install\\slot.ps1 -LanesUser <account> on this slot (D60)"
+    [ -d "$ROOT/state" ] || die "no $ROOT/state (the lanes account's folder): run install\\slot.ps1 -LanesUser <account> on this slot again"
     take_lock "${FOUNDRY_SLOT_LOCK_WAIT:-300}" || { echo "busy: the slot lock is held"; exit 3; }
     if why=$(busy_reason); then echo "busy: $why"; exit 3; fi
     if [ ! -d "$ROOT/$game.git" ]; then
@@ -192,7 +216,9 @@ reseed() {                      # serve PROJECT_ARG (same owner): mirror, Rojo, 
     # points Rojo at slot.env's game, restarts it and reopens Studio, and keeps the mark until
     # that worked (a game the slot served before has its copy already; Studio and Rojo are still
     # on the old one)
-    : > "$ROOT/.reseeded" || die "cannot write $ROOT/.reseeded"
+    # (a new file: whatever the lanes account left at that name is removed, never written through)
+    rm -f "$ROOT/state/.reseeded" 2>/dev/null
+    ( set -C; : > "$ROOT/state/.reseeded" ) 2>/dev/null || die "cannot write $ROOT/state/.reseeded"
     if [ "$(envget FOUNDRY_PROJECT)" = "$PROJECT_ARG" ] && [ "$(envget SLOT_GAME)" = "$game" ] \
             && [ "$(serves)" = "$PROJECT_ARG" ]; then
         say "reseed: $SLOT already serves $PROJECT_ARG ($game)"
@@ -200,12 +226,8 @@ reseed() {                      # serve PROJECT_ARG (same owner): mirror, Rojo, 
         envset FOUNDRY_PROJECT "$PROJECT_ARG" SLOT_PROJECT "$PROJECT_ARG" SLOT_GAME "$game"
         say "reseed: $SLOT now serves $PROJECT_ARG ($game): the next checkout reopens Studio on its place"
     fi
-    # this account's Foundry Client serves the game copy with Rojo: the new game's. A settings
-    # save starts every enabled component, so Rojo is stopped again: it serves nothing until the
-    # next checkout restarts it on the new copy (or, for a game that pushes, leaves it stopped)
-    out=$(client set-rojo-project "$ROOT/work/$game" 2>&1) && rc=0 || rc=$?
-    [ "$rc" = 0 ] || die "this account's Foundry Client did not take the new Rojo project (rc $rc: $(printf '%s' "$out" | tail -1 | cut -c1-200))"
-    client stop rojo >/dev/null 2>&1 || say "reseed: Rojo did not stop (the next checkout restarts it)"
+    # v0.181.347 (D60): Rojo is the lanes account's client's: the next checkout (as that account,
+    # the mark set) points it at the new game's copy, restarts it and reopens Studio
     # the project's place, universe and never-sync places (the router's slot settings): without
     # them Studio would reopen on another place, so a pull that is not a full answer for the
     # project, or names no TEST place, fails the reseed (a retry pulls again)
@@ -229,7 +251,7 @@ doctor() {                      # one ok/FAIL line per check; returns 1 on any F
     fi
     ok "$(printf '%s' "$out" | grep '^relay: ' | tail -1 | cut -c1-200)"
     game="$(envget SLOT_GAME)"; game="${game:-$(game_name "$(serves)")}"
-    if [ "$ACCOUNT_ONLY" = 0 ]; then
+    if [ "$ACCOUNT_ONLY" = 0 ] && [ "$PUSH_ONLY" = 0 ]; then
     proj="$(serves)"
     if [ -n "$PROJECT_ARG" ] && [ "$proj" != "$PROJECT_ARG" ]; then
         fail "project: the slot serves '${proj:-none}', not $PROJECT_ARG (foundry-slot reseed)"
@@ -246,12 +268,16 @@ doctor() {                      # one ok/FAIL line per check; returns 1 on any F
         fail "mirror: no game mirror $ROOT/$game.git"
     fi
     fi
+    # a non-admin account cannot read another account's processes: push-check leaves Studio's
+    # own check to the admin's doctor (the probe below still needs Studio to answer)
+    if [ "$PUSH_ONLY" = 0 ]; then
     out=$("$PROC" busy 'RobloxStudioBeta[.]exe' 2>&1) && rc=0 || rc=$?
     case "$rc" in
         0) ok "studio: running" ;;
         10) fail "studio: Studio is not running in the Studio account's session (sign that account in; its client opens Studio)"; return 1 ;;
         *) fail "studio: cannot check the processes on the slot (slot-proc rc $rc)"; return 1 ;;
     esac
+    fi
     # the Studio MCP: the open place, its HTTP setting (game settings, Security) and the account
     lua='return "DOCTOR-'"$nonce"' place=" .. tostring(game.PlaceId) .. " http=" .. (function() local ok, v = pcall(function() return game:GetService("HttpService").HttpEnabled end) if ok then return tostring(v) end return "unreadable" end)() .. " uid=" .. (function() local ok, v = pcall(function() return game:GetService("StudioService"):GetUserId() end) if ok then return tostring(v) end return "x" end)()'
     out=$(timeout 200 bash -c 'cd "$1" && PYTHONPATH="$2" PYTHONIOENCODING=utf-8 PYTHONSAFEPATH=1 "$3" -P -m foundry_client.mcp_relay luau --code "$4" --wait-ms "${FOUNDRY_DOCTOR_WAIT_MS:-8000}" --timeout 180' \
@@ -266,17 +292,27 @@ doctor() {                      # one ok/FAIL line per check; returns 1 on any F
     http=$(printf '%s' "$line" | sed -n 's/.*http=\([a-z]*\).*/\1/p')
     ok "mcp: answers (place $place)"
     if [ "$ACCOUNT_ONLY" = 0 ]; then
-    if [ -n "$PLACE_ARG" ] && [ "$PLACE_ARG" != 0 ] && [ "$place" != "$PLACE_ARG" ]; then
+    if [ "$PUSH_ONLY" = 1 ]; then
+        :                                   # the admin's doctor checks the place and HTTP
+    elif [ -n "$PLACE_ARG" ] && [ "$PLACE_ARG" != 0 ] && [ "$place" != "$PLACE_ARG" ]; then
         fail "place: Studio has place ${place:-none} open, not $PLACE_ARG (the project's TEST place)"
     else
         ok "place: $place"
     fi
+    if [ "$PUSH_ONLY" = 0 ]; then
     case "$http" in
         true) ok "http: HTTP requests are on" ;;
         false) fail "http: HTTP requests are off in the place (Game Settings, Security)" ;;
         *) fail "http: the Studio MCP cannot read the place's HTTP setting (${http:-no answer})" ;;
     esac
-    if [ "$SYNC_ARG" = mcp_push ]; then
+    fi
+    if [ "$SYNC_ARG" = mcp_push ] && [ "$PUSH_ONLY" = 1 ] && [ -z "$LANES_USER" ]; then
+        # v0.181.347 (D60): push-check runs only as a lanes account slot.env names
+        fail "push: slot.env names no lanes account (LANES_USER): run install\\slot.ps1 -LanesUser <account> on this slot (D60)"
+    elif [ "$SYNC_ARG" = mcp_push ] && [ -n "$LANES_USER" ] && ! is_lanes; then
+        # v0.181.347 (D60): the push runs the game copy's tools: only as the lanes account
+        fail "push: not checked as ${me:-this account}: run foundry-slot push-check as the lanes account $LANES_USER"
+    elif [ "$SYNC_ARG" = mcp_push ]; then
         out=$("$PROC" busy 'rojo(\.exe)?"?\s+serve' 2>&1) && rc=0 || rc=$?
         case "$rc" in
             0) fail "sync: Rojo still serves on the slot, though the project pushes (slot-checkout --sync mcp_push stops it)" ;;
@@ -284,6 +320,9 @@ doctor() {                      # one ok/FAIL line per check; returns 1 on any F
             *) fail "sync: cannot check Rojo on the slot (slot-proc rc $rc)" ;;
         esac
         co="${GAME_CHECKOUT:-$ROOT/work/$game}"
+        # the lanes account writes only its own folders (state/, v0.181.347)
+        local plog="$ROOT/.push-check.txt"
+        [ ! -d "$ROOT/state" ] || plog="$ROOT/state/.push-check.txt"
         # --push: the real push (Studio then holds the checkout's scripts), only when every
         # check so far passed and, with --roblox-user, Studio is signed in as that user; a real
         # push that fails is followed by the dry run, which gives the verdict
@@ -306,9 +345,9 @@ doctor() {                      # one ok/FAIL line per check; returns 1 on any F
                   PATH="$HOME/.rokit/bin:$PATH" FOUNDRY_STUDIO_ID="$(printf '%s' "$SLOT" | tr -cd 'A-Za-z0-9_.-')" \
                   FOUNDRY_MCP_OFFICIAL="$(mcp official)" FOUNDRY_MCP_COMMUNITY="$(mcp community)" \
                   timeout "$t" "$PY" -P -m foundry_coordinator.projects.roblox.studio_gate \
-                  --repo . --sync mcp_push push $dry > "$ROOT/.push-check.txt" 2>&1; rc=$?
-                  if grep -q "^PUSH BUSY" "$ROOT/.push-check.txt"; then echo "PUSH-CHECK busy"; exit 0; fi
-                  tail -2 "$ROOT/.push-check.txt" | tr '\r\n' '  '; echo; echo "PUSH-CHECK rc=$rc")
+                  --repo . --sync mcp_push push $dry > "$plog" 2>&1; rc=$?
+                  if grep -q "^PUSH BUSY" "$plog"; then echo "PUSH-CHECK busy"; exit 0; fi
+                  tail -2 "$plog" | tr '\r\n' '  '; echo; echo "PUSH-CHECK rc=$rc")
         fi
         res="$(printf '%s' "$out" | grep -o 'PUSH-CHECK [a-z=0-9]*' | tail -1)"
         if [ "$real" = 1 ] && [ "$pass" = 1 ] && [ "$res" != "PUSH-CHECK rc=0" ] \
@@ -327,7 +366,7 @@ doctor() {                      # one ok/FAIL line per check; returns 1 on any F
         esac
     fi
     fi
-    if [ -n "$ROBLOX_ARG" ]; then           # the project owner's Roblox account (D23)
+    if [ -n "$ROBLOX_ARG" ] && [ "$PUSH_ONLY" = 0 ]; then   # the owner's Roblox account (D23)
         uid=$(printf '%s' "$line" | sed -n 's/.*uid=\([0-9x]*\).*/\1/p')
         case "$uid" in
             "$ROBLOX_ARG") ok "account: Studio is signed in as Roblox user $uid" ;;

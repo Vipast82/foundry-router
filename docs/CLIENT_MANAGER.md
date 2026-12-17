@@ -306,8 +306,9 @@ files there, so "restart Kilo" works from the Automation page even when the coor
 
 ## Studio MCP relay (`mcp_relay.py`, v0.181.344)
 
-On a Windows slot the coordinator's commands arrive over ssh as the admin account, with no
-desktop, while Studio runs in another account's desktop session (D59). So the client, which runs
+On a Windows slot the coordinator's commands arrive over ssh with no desktop (as the admin
+account for upkeep; v0.181.347, D60: as the non-admin lanes account for the gate and the lanes),
+while Studio runs in another account's desktop session (D59). So the client, which runs
 in Studio's session, starts Studio's MCP servers and passes their input and output through a
 socket on 127.0.0.1 (D58).
 
@@ -352,8 +353,9 @@ socket on 127.0.0.1 (D58).
   run at once; one whose caller has gone stops waiting (the reopen goes on). Only place ids are taken from the request; the client's own settings apply
   otherwise (auto_reopen must be on).
 - **The reader** (`studio.mcp_relay_reader`, v0.181.345): one more account, by SID, that may
-  read the relay file. A Windows slot's installer sets the admin (upkeep) account, whose lanes'
-  Kilo runs without administrator rights and starts the connector itself.
+  read the relay file. A Windows slot's installer sets the lanes account (v0.181.347, D60; the
+  admin account before), which runs the gate's checkout and the lanes' Kilo, which starts the
+  connector itself.
 - **`foundry-client start <component>` / `stop <component>`** (v0.181.345): start or stop one
   component until the client restarts (a Windows slot's checkout stops Rojo for a game that
   pushes its scripts).
@@ -373,8 +375,10 @@ socket on 127.0.0.1 (D58).
   the file's other settings are left as they are). A client that is slow or refuses the caller
   is an error. Rojo serves it from its next (re)start. Through the running client it is a
   settings save, which also starts every enabled component that is stopped (Rojo included; a
-  Windows slot's reseed and moved checkout stop Rojo again). A Windows slot's reseed to another
-  game points Rojo at that game's copy.
+  Windows slot's moved checkout stops Rojo again). A Windows slot's reseed to another game
+  points Rojo at that game's copy: v0.181.347 (D60) there Rojo is the lanes account's client's,
+  and the next checkout (run as that account, the slot marked moved) points it at the new game;
+  the reseed, run as the admin account, never reaches that client.
 
 ## Troubleshooting
 

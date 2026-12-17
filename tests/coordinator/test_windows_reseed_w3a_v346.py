@@ -18,7 +18,7 @@ from foundry_coordinator import slots as SL
 
 ROOT = Path(__file__).resolve().parents[2]
 WIN = {"os": "windows", "studio": "native", "host": "slotadmin@10.0.0.7", "studio_gate": True,
-       "place_id": 333}
+       "place_id": 333, "lanes_user": "slotlanes"}     # v0.181.347: its lanes account (D60)
 
 
 class Store:
@@ -249,20 +249,28 @@ def test_a_relay_that_never_answers_reads_as_studio_down_after_half_an_hour(monk
 
 
 def test_the_doctor_of_a_pushing_windows_slot_gets_more_time(monkeypatch):
+    """v0.181.347 (D60): the admin's doctor runs without the push, then push-check runs it as
+    the lanes account, with the push's time."""
     seen = []
     monkeypatch.setattr(SK, "_run", _runner([
         ("foundry-slot reseed", (0, "reseed: ok")),
         ("slot-checkout", (0, "SLOT-CHECKOUT abc OK (sync mcp_push)")),
         ("foundry-slot doctor", (0, "ok relay: answers")),
+        ("foundry-slot push-check", (0, "ok push: pushed")),
     ], seen))
     monkeypatch.setattr(SK, "keep_fresh", lambda slot, ws, br: {"ok": True, "detail": ""})
     monkeypatch.setattr(SK, "lease", lambda *a, **k: True)
     box = {"sync": "mcp_push"}
     SP._reseed_work(_slot(), "crash", "C:/w", "main", box)
     assert box.get("ok"), box
-    doc = next((a, t) for a, t in seen if "doctor" in " ".join(a))
-    assert doc[0][-1].endswith("--sync mcp_push --push --place-id 333")
-    assert doc[1] == SP.STEP_TIMEOUT_S["doctor"] + 720 + 300
+    doc = next((a, t) for a, t in seen if " doctor " in " ".join(a))
+    assert doc[0][-1].endswith("doctor --slot slot-w --project crash --place-id 333")
+    assert "slotadmin@10.0.0.7" in doc[0] and doc[1] == SP.STEP_TIMEOUT_S["doctor"]
+    chk = next((a, t) for a, t in seen if "push-check" in " ".join(a))
+    assert chk[0][-1].endswith("push-check --slot slot-w --push --place-id 333")
+    assert "slotlanes@10.0.0.7" in chk[0] and "slotadmin@10.0.0.7" not in chk[0]
+    assert chk[1] == SP.STEP_TIMEOUT_S["doctor"] + 720 + 300
+    assert "ok push: pushed" in box["doctor"]
 
 
 def test_a_local_container_slot_keeps_its_manual_text():

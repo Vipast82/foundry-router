@@ -510,10 +510,22 @@ def track_text(text: str, needs, role_rules: Optional[dict], workspace: str,
     want -= set(mcp_off)
     mcp = data.get("mcp") if isinstance(data.get("mcp"), dict) else None
     flags: dict = {}
+    from .slots import REFUSED_MCP_COMMAND
     for name in list(SM.CONTROLLED_MCP) + [m for m in mcp_off if m not in SM.CONTROLLED_MCP]:
         on = name in want
         cur = (mcp or {}).get(name)
-        if isinstance(cur, dict):
+        if isinstance(cur, dict) and cur.get("command") == REFUSED_MCP_COMMAND:
+            # v0.181.347 (D60): a block switched off for a Windows slot with no lanes account
+            # (copied from the main kilo.jsonc): one the needs want stays off, marked, until its
+            # slot has its lanes account (slots.patch_kilo_config); one they do not want loses
+            # the mark, so it is never switched on
+            if not on:
+                new = jsonc.replace_value(new, ("mcp", name), {
+                    "type": "local", "enabled": False, "command": ["foundry-studio-not-needed"]})
+            elif cur.get("enabled") is not False:
+                new = jsonc.replace_value(new, ("mcp", name, "enabled"), False)
+            flags[name] = False
+        elif isinstance(cur, dict):
             if cur.get("enabled") is not on:
                 new = jsonc.replace_value(new, ("mcp", name, "enabled"), on)
             flags[name] = on

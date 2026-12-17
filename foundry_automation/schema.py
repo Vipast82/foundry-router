@@ -720,6 +720,11 @@ SLOT_FIELDS = [
      "installer ran with -StudioUser (a second, non-admin account runs Studio and its Foundry "
      "Client). Off = the slot holds lanes but gets no Studio work. A Linux slot ignores it.",
      None, None),
+    # v0.181.347 (D60): set by a Windows slot's installer at ready, or on Access → Machines
+    ("lanes_user", "str", "", "Windows slots: the non-admin Windows account the slot's lanes "
+     "and its gate's pipeline run as (the installer's -LanesUser). The coordinator reaches it "
+     "over ssh at the slot's address; the account in host is for upkeep only. Empty = the slot "
+     "gets no work. A Linux slot ignores it.", None, None),
     # Distributed Foundry phase b (docs/plans/DISTRIBUTED_FOUNDRY_PHASE_B.md) ----------------
     ("lanes", "bool", False, "Lanes on this slot (Distributed Foundry, being built): the slot "
      "runs its own lane agent, Kilo and OpenCode, and the coordinator keeps one ssh tunnel to "
@@ -781,6 +786,11 @@ def slots_table(path: str, raw) -> dict:
             raise SettingsError(f"{path}: {where}.os: linux or windows", where + ".os")
         if "studio" in s and s["studio"] not in ("container", "native"):
             raise SettingsError(f"{path}: {where}.studio: container or native", where + ".studio")
+        if s.get("lanes_user") and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,19}",
+                                                    str(s["lanes_user"])):
+            # v0.181.347 (D60): a local Windows account name (it goes into an ssh target)
+            raise SettingsError(f"{path}: {where}.lanes_user: a local Windows account name "
+                                "(letters, digits, _ . -; at most 20)", where + ".lanes_user")
         if "vnc_port" in s and not (isinstance(s["vnc_port"], int) and 1 <= s["vnc_port"] <= 65535):
             raise SettingsError(f"{path}: {where}.vnc_port: a port number (1-65535)",
                                 where + ".vnc_port")

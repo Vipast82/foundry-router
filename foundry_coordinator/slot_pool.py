@@ -506,22 +506,24 @@ def _host_error(rc: int, out: str, slot: Optional[dict] = None) -> str:
     return f"rc {rc}: {tail[0][:300]}"
 
 
-def _foundry_slot(slot: dict, args: list, timeout: float) -> tuple:
+def _foundry_slot(slot: dict, args: list, timeout: float, lanes: bool = False) -> tuple:
     """Run foundry-slot on the slot host: the installed one, else (older than v0.181.308) the
     copy in the slot's image checkout, which a slot image update brings to the release.
     v0.181.346 (D49 W3): on a Windows slot install/slot.ps1's C:/Foundry/bin/foundry-slot, else
     (installed before v0.181.346) the copy in the slot's Foundry checkout, which the coordinator
-    keeps at its own release."""
+    keeps at its own release. v0.181.347 (D60): `lanes` runs it as a Windows slot's non-admin
+    lanes account (exec_argv), never as its admin."""
     from . import slotkeep as SK
     root = SL.host_root(slot)
     if slot.get("os") == "windows":
-        rc, out = SK._run(SL.host_argv(slot, [SL.FOUNDRY_SLOT_WIN] + args), timeout=timeout)
+        argv = SL.exec_argv if lanes else SL.host_argv
+        rc, out = SK._run(argv(slot, [SL.FOUNDRY_SLOT_WIN] + args), timeout=timeout)
         fdir = str(slot.get("foundry_host_dir") or "").rstrip("/")
         # only bash's own "not found" for the installed script: foundry-slot's output may name
         # a missing file itself (a relay file, a push's tail), and is never run twice
         if rc == 127 and SL.FOUNDRY_SLOT_WIN in out and fdir and root:
             alt = fdir + "/contrib/studio-slot/windows/foundry-slot"
-            rc2, out2 = SK._run(SL.host_argv(slot, ["bash", alt, "--root", root] + args),
+            rc2, out2 = SK._run(argv(slot, ["bash", alt, "--root", root] + args),
                                 timeout=timeout)
             if rc2 != 127:
                 return rc2, out2
@@ -642,7 +644,10 @@ def _reseed_work(slot: dict, project: str, workspace: str, branch: str, box: dic
         push = push and "(sync mcp_push)" in out
         box["step"] = "doctor"
         args = ["doctor", "--slot", sid, "--project", project]
-        if push:
+        # v0.181.347 (D60): on a Windows slot the push runs the game copy's tools, so it is
+        # checked by push-check as the lanes account, after the admin's doctor passed
+        win_push = push and slot.get("os") == "windows"
+        if push and not win_push:
             # v0.181.337 (gap audit): the real push, so the slot's Studio holds HEAD after a
             # reseed (the doctor's dry run alone left the saved place's scripts in it)
             args += ["--sync", "mcp_push", "--push"]
@@ -651,15 +656,27 @@ def _reseed_work(slot: dict, project: str, workspace: str, branch: str, box: dic
             args += ["--place-id", place]
         if rid:
             args += ["--roblox-user", str(rid)]
-        # the push adds up to 600 s to the MCP check (up to 180 s); on a Windows slot each
-        # process check goes through PowerShell and the push's dry run follows a failed one
-        rc, out = _foundry_slot(slot, args, STEP_TIMEOUT_S["doctor"] + (720 if push else 0)
-                                + (300 if push and slot.get("os") == "windows" else 0))
-        if push and rc == 2 and "unknown option: --push" in out:
+        # the push adds up to 600 s to the MCP check (up to 180 s); on a Windows slot (its own
+        # push-check, below) each process check goes through PowerShell and the push's dry run
+        # follows a failed one
+        rc, out = _foundry_slot(slot, args, STEP_TIMEOUT_S["doctor"]
+                                + (720 if push and not win_push else 0))
+        if win_push and rc == 0:
+            # the place and the owner as the doctor had them (the real push needs both checked)
+            pargs = ["push-check", "--slot", sid, "--push"] + args[5:]
+            prc, pout = _foundry_slot(slot, pargs, STEP_TIMEOUT_S["doctor"] + 720 + 300,
+                                      lanes=True)
+            out = out.rstrip("\n") + "\n" + (pout or "")
+            rc = prc if prc != 0 else rc
+            if prc == 2 and "unknown option: push-check" in (pout or ""):
+                # a foundry-slot older than this release: the push is never checked as the admin
+                rc, out = 1, out + "\nFAIL push: the slot's foundry-slot has no push-check " \
+                    "(run install\\slot.ps1 -LanesUser <account> on it again)"
+        if push and not win_push and rc == 2 and "unknown option: --push" in out:
             # a slot host older than v0.181.337: its dry-run push check (the gate pushes first)
             args = [x for x in args if x != "--push"]
             rc, out = _foundry_slot(slot, args, STEP_TIMEOUT_S["doctor"] + 360)
-        if push and rc == 2 and "unknown option" in out:
+        if push and not win_push and rc == 2 and "unknown option" in out:
             # a slot host whose foundry-slot predates --sync: the doctor without the push check
             rc, out = _foundry_slot(slot, [x for x in args if x not in ("--sync", "mcp_push",
                                                                         "--push")],
@@ -711,8 +728,16 @@ def tick(c, P, start=None) -> list:
                 out += _collect(c, P, sid, box)
                 continue
             state = st.get("state")
-            if state in ("ready", "manual"):
+            if state == "ready":
                 continue
+            if state == "manual":
+                # v0.181.347 (D60): a slot left manual for want of a lanes account is looked at
+                # again once its settings name one; any other manual slot stays manual
+                s0 = configured.get(sid)
+                if not (s0 and "-LanesUser" in str(st.get("detail") or "")
+                        and (not SL.lanes_refusal({**s0, "id": sid})
+                             or s0.get("studio_gate") is True)):
+                    continue
             if state == "busy" and now - float(st.get("ts") or 0) < RETRY_BUSY_S:
                 continue
             if state == "error" and now - float(st.get("ts") or 0) < RETRY_ERROR_S:
@@ -731,7 +756,9 @@ def tick(c, P, start=None) -> list:
             # v0.181.346 (D49 W3): a remote Windows slot running Studio gates (studio_gate, its
             # installer ran with -StudioUser) is reseeded by its own foundry-slot, for the same
             # owner; it is not signed out by Foundry yet (a move to another user stays refused)
-            reseeds_it = bool(host) and (slot.get("studio_gate") is True if win
+            # v0.181.347 (D60): and with its lanes account (the checkout runs as it)
+            reseeds_it = bool(host) and (slot.get("studio_gate") is True
+                                         and not SL.lanes_refusal(slot) if win
                                          else bool(slot.get("container")))
             if (not reseeds_it or win) and st.get("signin_id"):
                 if state != "needs_signin":
@@ -741,9 +768,18 @@ def tick(c, P, start=None) -> list:
                                       "Roblox on it by hand, then remove it and add it again for "
                                       "the new owner")
                 continue
+            lanes_why = SL.lanes_refusal(slot) if win and host else ""
+            if lanes_why and slot.get("studio_gate") is True:
+                # v0.181.347 (D60): waiting (not ready, tried again each tick) until the slot's
+                # installer reports its lanes account; then it is reseeded as usual
+                detail = lanes_why + ": waiting for its lanes account to reseed it"
+                if state != "waiting" or st.get("detail") != detail:
+                    set_reseed(c.store, P.id, sid, state="waiting", detail=detail)
+                continue
             if not reseeds_it:
                 set_reseed(c.store, P.id, sid, state="manual",
-                           detail=("this Windows slot runs no Studio gate (its installer ran "
+                           detail=(lanes_why + ": nothing to reseed" if lanes_why else
+                                   "this Windows slot runs no Studio gate (its installer ran "
                                    "without -StudioUser): nothing to reseed" if win and host else
                                    "this Windows slot names no host: it is not reseeded by "
                                    "Foundry" if win else
