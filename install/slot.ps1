@@ -1031,18 +1031,195 @@ function Exit-SlotLock {
 # unattended run stops, since it never runs an unchecked installer).
 $SumsFrom = [version]"0.181.300"
 $SlotSumsFrom = [version]"0.181.356"
+# D66 (v0.181.358): R2b pins the release key here. It is never taken from the environment.
+$ReleaseSigners = @()
+$SigsFrom = ""
+function Test-SumsSignature([string]$Release, [byte[]]$Sums, [switch]$Unattended, [switch]$Read) {
+    # D66 (v0.181.358, the same text in workstation.ps1 and slot.ps1). No key pinned: nothing
+    # fetched, nothing printed. Once a release key is pinned, a release from $SigsFrom on must sign
+    # its SHA256SUMS (SHA256SUMS.sig, checked with ssh-keygen -Y verify on the exact bytes read),
+    # and the signed text must name the release (@release  <n.n.n>, @file  SHA256SUMS). A bad
+    # signature or a missing line always stops. A release before $SigsFrom, no .sig, one that
+    # cannot be read, or no ssh-keygen that can verify stops too, unless FOUNDRY_ALLOW_UNVERIFIED=1
+    # by hand. Never under -Unattended: there a .sig not there yet or unreadable is exit 12 (the
+    # upgrade waits), the rest exit 1. -Read: SHA256SUMS was read (else only the release's age is
+    # checked here, and the older rules decide). $true: verified.
+    $keys = @($ReleaseSigners | Where-Object { ([string]$_).Trim() })
+    if ($keys.Count -eq 0) { return $false }      # a key pinned with no $SigsFrom checks every release
+    if ($Release -cnotmatch '^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}\z') {
+        Die "the release '$($Release -replace '[^\x20-\x7e]', '?')' is not a release number (n.n.n): stopped, nothing changed"
+    }
+    $byHand = (-not $Unattended -and $env:FOUNDRY_ALLOW_UNVERIFIED -eq "1")
+    $loud = "!!! FOUNDRY_ALLOW_UNVERIFIED=1 uses it anyway on GitHub's TLS alone"
+    if ($SigsFrom -and ([version]$Release) -lt ([version]$SigsFrom)) {
+        # pinned, and a release before the first signed one: not signed (a downgrade)
+        if ($byHand) {
+            Warn "!!! v$Release's SHA256SUMS is NOT VERIFIED: releases before v$SigsFrom are not signed, and"
+            Warn $loud
+            return $false
+        }
+        if ($Unattended) {
+            Die "v$Release is older than v${SigsFrom}, the first release signed by the release key: stopped, nothing changed (an unattended run never runs an unchecked installer: run install\slot.ps1 -Repair by hand)"
+        }
+        Die ("v$Release is older than v${SigsFrom}, the first release signed by the release key: stopped, " +
+             "nothing changed. Run unverified with FOUNDRY_ALLOW_UNVERIFIED=1")
+    }
+    if (-not $Read) { return $false }
+    $run = {
+        # a program with the exact bytes $In on its standard input: @(exit code, its output)
+        param([string]$Exe, [string]$ArgLine, [byte[]]$In)
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $Exe
+        $psi.Arguments = $ArgLine
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardInput = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $p = [Diagnostics.Process]::Start($psi)
+        $o = $p.StandardOutput.ReadToEndAsync()
+        $e = $p.StandardError.ReadToEndAsync()
+        try { if ($In) { $p.StandardInput.BaseStream.Write($In, 0, $In.Length) }; $p.StandardInput.Close() } catch { }
+        if (-not $p.WaitForExit(60000)) { try { $p.Kill() } catch { }; return @(-1, "timed out") }
+        $p.WaitForExit()
+        return @($p.ExitCode, ([string]$o.Result + [string]$e.Result))
+    }
+    $writeNew = {
+        # a new file only (CreateNew: never one that is already there)
+        param([string]$Path, [byte[]]$Bytes)
+        $f = [IO.File]::Open($Path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+        try { $f.Write($Bytes, 0, $Bytes.Length) } finally { $f.Dispose() }
+    }
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) ("foundry-sig-" + [guid]::NewGuid().ToString("N"))
+    try {
+        # a private folder, made with its rights: SYSTEM, Administrators and this account, nothing
+        # inherited
+        if (Test-Path -LiteralPath $tmp) { Die "the temporary folder $tmp is already there: stopped, nothing changed" }
+        $acl = New-Object System.Security.AccessControl.DirectorySecurity
+        $acl.SetAccessRuleProtection($true, $false)
+        foreach ($sid in @((New-Object System.Security.Principal.SecurityIdentifier "S-1-5-18"),
+                           (New-Object System.Security.Principal.SecurityIdentifier "S-1-5-32-544"),
+                           [System.Security.Principal.WindowsIdentity]::GetCurrent().User)) {
+            $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sid, "FullControl",
+                "ContainerInherit,ObjectInherit", "None", "Allow")))
+        }
+        if ([IO.Directory].GetMethod("CreateDirectory", [Type[]]@([string], [System.Security.AccessControl.DirectorySecurity]))) {
+            [void][IO.Directory]::CreateDirectory($tmp, $acl)
+        } else {
+            [void][System.IO.FileSystemAclExtensions]::Create((New-Object System.IO.DirectoryInfo $tmp), $acl)
+        }
+        $sig = Join-Path $tmp "SHA256SUMS.sig"
+        $why = ""
+        if ($null -eq $Sums) { $why = "unread" }
+        else {
+            try {
+                $r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 `
+                    "https://github.com/Vipast82/foundry-router/releases/download/v$Release/SHA256SUMS.sig"
+                $b = $r.Content
+                if ($b -isnot [byte[]]) {
+                    if ($r.RawContentStream) { $b = $r.RawContentStream.ToArray() } else { $b = $null }
+                }
+                if ($null -eq $b) { $why = "unread" } else { & $writeNew $sig ([byte[]]$b) }
+            } catch {
+                $code = 0
+                try { $code = [int]$_.Exception.Response.StatusCode } catch { $code = 0 }
+                if ($code -eq 404) { $why = "missing" } else { $why = "unread" }
+            }
+        }
+        if ($why) {
+            if ($why -eq "missing") { $what = "is not signed (no SHA256SUMS.sig)" }
+            else { $what = "has a signature (SHA256SUMS.sig) that could not be read" }
+            if ($byHand) {
+                Warn "!!! v$Release's SHA256SUMS is NOT VERIFIED: it $what, and"
+                Warn $loud
+                return $false
+            }
+            if ($Unattended) {
+                # not there yet or unreadable: the .sig may still be uploading, so the upgrade waits
+                Write-Host ("`nX v$Release's SHA256SUMS.sig could not be read yet (a release's files appear a few minutes " +
+                            "after its tag): the slot's upgrade tries again later, or run install\slot.ps1 -Repair by hand") -ForegroundColor Red
+                exit 12
+            }
+            Die ("v$Release's SHA256SUMS ${what}: stopped, nothing changed. Try again in a few minutes " +
+                 "(a release's files appear a few minutes after its tag), or run unverified with FOUNDRY_ALLOW_UNVERIFIED=1")
+        }
+        # ssh-keygen: never from PATH (this may run elevated). Windows' own OpenSSH client, then Git
+        # for Windows', then OpenSSH in Program Files: the first that knows -Y verify (OpenSSH 8.1
+        # on; Windows 10's inbox 7.7 does not)
+        $cands = @(([Environment]::SystemDirectory + "\OpenSSH\ssh-keygen.exe"))
+        if ($env:ProgramFiles) {
+            $cands += @(($env:ProgramFiles + "\Git\usr\bin\ssh-keygen.exe"), ($env:ProgramFiles + "\OpenSSH\ssh-keygen.exe"))
+        }
+        $kg = ""
+        foreach ($cand in $cands) {
+            if (-not (Test-Path -LiteralPath $cand -PathType Leaf)) { continue }
+            try {
+                $probe = & $run $cand "-Y verify" $null
+                if ([string]$probe[1] -match "verify" -and [string]$probe[1] -notmatch "unknown option|illegal option") { $kg = $cand; break }
+            } catch { }
+        }
+        if (-not $kg) {
+            $tool = ("no ssh-keygen with -Y verify was found (it needs OpenSSH 8.1 or newer: Windows 11 or a " +
+                     "recent Windows 10 has it in System32\OpenSSH; or Git for Windows)")
+            if ($byHand) {
+                Warn "!!! v$Release's SHA256SUMS is NOT VERIFIED: $tool, and"
+                Warn $loud
+                return $false
+            }
+            if ($Unattended) {
+                Die "cannot check v$Release's SHA256SUMS signature: ${tool}. Stopped, nothing changed: install one, then run install\slot.ps1 -Repair by hand"
+            }
+            Die "cannot check v$Release's SHA256SUMS signature: ${tool}. Stopped, nothing changed: install one, or run unverified with FOUNDRY_ALLOW_UNVERIFIED=1"
+        }
+        $lines = @()
+        foreach ($k in $keys) {
+            if (([string]$k).Trim() -match '^(ssh-ed25519) ([A-Za-z0-9+/]+={0,2})(\s.*)?$') {
+                $lines += 'foundry-release namespaces="foundry-release" ' + $Matches[1] + ' ' + $Matches[2]
+            } else { Die "a pinned release key is not an ssh-ed25519 public key: stopped, nothing changed" }
+        }
+        $allowed = Join-Path $tmp "allowed_signers"
+        & $writeNew $allowed ([Text.Encoding]::ASCII.GetBytes(($lines -join "`n") + "`n"))
+        $res = & $run $kg ('-Y verify -f "' + $allowed + '" -I foundry-release -n foundry-release -s "' + $sig + '"') $Sums
+        if ([int]$res[0] -ne 0) {
+            Die "v$Release's SHA256SUMS does not verify against its signature by the release key (SHA256SUMS.sig): stopped, nothing changed"
+        }
+        # the signed text must name this release and this file (a signed SHA256SUMS of another
+        # release, or another signed file, never passes)
+        $signed = @(([Text.Encoding]::ASCII.GetString($Sums) -split "`n") | ForEach-Object { $_.TrimEnd("`r") })
+        $rel = @($signed | Where-Object { $_.StartsWith("@release") })
+        $fil = @($signed | Where-Object { $_.StartsWith("@file") })
+        if ($rel.Count -ne 1 -or $rel[0] -cne "@release  $Release" -or $fil.Count -ne 1 -or $fil[0] -cne "@file  SHA256SUMS") {
+            Die "v$Release's SHA256SUMS is signed, but its signed lines do not name it (@release  $Release and @file  SHA256SUMS): stopped, nothing changed"
+        }
+        Ok "v$Release's SHA256SUMS is signed by the release key"
+        return $true
+    } finally {
+        Remove-Item -Recurse -Force -LiteralPath $tmp -ErrorAction SilentlyContinue
+    }
+}
 $script:SumsText = $null
 $script:SumsRead = $false
 function Get-ReleaseSums([string]$Release) {
     # read once per run (20 s); "" when it cannot be read ($script:SumsRead tells an empty file apart)
     if ($null -eq $script:SumsText) {
+        $raw = $null
         try {
-            $s = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 `
-                "https://github.com/Vipast82/foundry-router/releases/download/v$Release/SHA256SUMS").Content
-            if ($s -is [byte[]]) { $s = [Text.Encoding]::ASCII.GetString($s) }
+            $r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 `
+                "https://github.com/Vipast82/foundry-router/releases/download/v$Release/SHA256SUMS"
+            $s = $r.Content
+            # v0.181.358 (D66): the exact bytes are kept for the signature check (Windows
+            # PowerShell 5.1 gives the answer as text; its RawContentStream holds the bytes)
+            if ($s -is [byte[]]) { $raw = [byte[]]$s; $s = [Text.Encoding]::ASCII.GetString($s) }
+            elseif ($r.RawContentStream) { $raw = $r.RawContentStream.ToArray() }
             $script:SumsText = [string]$s
             $script:SumsRead = $true
         } catch { $script:SumsText = "" }
+        # v0.181.358 (D66): once a release key is pinned, the SHA256SUMS read must carry its good
+        # signature (and a release before the first signed one stops, read or not). Outside the
+        # try: a stop is a stop. The text parsed is then the verified bytes'
+        if (Test-SumsSignature $Release $raw -Unattended:$Unattended -Read:$script:SumsRead) {
+            $script:SumsText = [Text.Encoding]::ASCII.GetString($raw)
+        }
     }
     return $script:SumsText
 }
@@ -1055,7 +1232,11 @@ function Exit-SumsUnread([string]$Release) {
     exit 12
 }
 function Test-ReleaseAtLeast([string]$Release, [version]$Min) {
-    try { return ([version]$Release) -ge $Min } catch { return $false }
+    # v0.181.358: a value that is not a release number (n.n.n) stops; it is never read as older
+    if ($Release -cnotmatch '^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}\z') {
+        Die "the router's release is not a release number (n.n.n): '$(Format-Shown $Release)'. Stopped, nothing changed"
+    }
+    return ([version]$Release) -ge $Min
 }
 function Test-PublishedHash([string]$File, [string]$Release, [string]$Path, [version]$From, [string]$Pinned = "") {
     # v0.181.356 (sums): -Unattended takes no pin and no FOUNDRY_ALLOW_UNVERIFIED
@@ -1872,7 +2053,7 @@ try {
         if ($Unattended -and $LASTEXITCODE -eq 11) { Die "the router's certificate (no -Fingerprint, and slot.json names none) needs an answer: run install\slot.ps1 -Repair by hand" }
         # v0.181.351 (A-H3): a release number only, before it goes into a URL (a forged "x/../"
         # would fetch another repository's script and run it here, elevated)
-        if ($rv -and $rv -notmatch '^\d+\.\d+\.\d+$') { Die "the router's release is not a release number (n.n.n): '$(Format-Shown $rv)'. Stopped, nothing fetched" }
+        if ($rv -and $rv -cnotmatch '^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}\z') { Die "the router's release is not a release number (n.n.n): '$(Format-Shown $rv)'. Stopped, nothing fetched" }
         # v0.181.355 (fix F12): an unattended run (the slot's self-upgrade) only upgrades: the
         # router's release must be newer than this slot's scripts (bin\.release), else it stops
         # here, before the enrolment, Foundry or the clients change. A run by hand repairs as before

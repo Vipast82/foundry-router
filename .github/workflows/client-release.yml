@@ -17,6 +17,21 @@ jobs:
   # v0.181.356 (sums): also install/slot.ps1 (its router copy, checked before it runs),
   # install/create-workstation-lxc.sh and contrib/studio-slot/proxmox/create-slot-lxc.sh (so a
   # hand-downloaded create script can be checked); new lines go at the end, the order stays.
+  # v0.181.358 (phase 8 R2a, D66): also install/router.sh and
+  # contrib/studio-slot/proxmox/foundry-slot.sh, then the lines "@release  <release>",
+  # "@file  SHA256SUMS" and last "@commit  <the tag's commit>" (every parser matches 64 hex and
+  # a path, so it skips lines starting with @; a signature binds the file to its release and name).
+  # The Sign step (tags only) signs SHA256SUMS with the release key (packaging/sign-sums.sh; the
+  # secret FOUNDRY_RELEASE_SIGNING_KEY is given to that step only). With no secret it prints a
+  # notice and publishes no .sig. A failed signing is an ::error:: annotation but does not stop
+  # the job (continue-on-error), so SHA256SUMS is still published, without a .sig.
+  # The upload keeps the listed order (preserve_order: one file after the other), so
+  # SHA256SUMS.sig is uploaded before SHA256SUMS: a reader that finds SHA256SUMS also finds its
+  # signature.
+  # The assets job (tags only, after windows and linux) writes ASSETS.SHA256SUMS over the
+  # release's FoundryClientSetup-*.exe and FoundryClient-*.AppImage ("<sha256>  <file name>",
+  # sorted by name, then the @release, "@file  ASSETS.SHA256SUMS" and @commit lines), signs it
+  # the same way and publishes it (.sig first).
   sums:
     runs-on: ubuntu-latest
     steps:
@@ -28,14 +43,26 @@ jobs:
                    install/components.toml contrib/studio-slot/proxmox/setup-host.sh \
                    install/git-server.sh install/create-git-lxc.sh \
                    install/slot.ps1 install/create-workstation-lxc.sh \
-                   contrib/studio-slot/proxmox/create-slot-lxc.sh; do
+                   contrib/studio-slot/proxmox/create-slot-lxc.sh \
+                   install/router.sh contrib/studio-slot/proxmox/foundry-slot.sh; do
             git cat-file blob "HEAD:$f" | sha256sum | awk -v f="$f" '{print $1 "  " f}'
           done > dist/SHA256SUMS
+          printf '@release  %s\n' "${GITHUB_REF_NAME#v}" >> dist/SHA256SUMS
+          printf '@file  %s\n' SHA256SUMS >> dist/SHA256SUMS
+          printf '@commit  %s\n' "$(git rev-parse HEAD)" >> dist/SHA256SUMS
           cat dist/SHA256SUMS
+      - name: Sign
+        if: startsWith(github.ref, 'refs/tags/v')
+        continue-on-error: true
+        env:
+          FOUNDRY_RELEASE_SIGNING_KEY: ${{ secrets.FOUNDRY_RELEASE_SIGNING_KEY }}
+        run: bash packaging/sign-sums.sh dist/SHA256SUMS
       - uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/')
         with:
-          files: dist/SHA256SUMS
+          fail_on_unmatched_files: false
+          preserve_order: true
+          files: dist/SHA256SUMS.sig,dist/SHA256SUMS
 
   windows:
     runs-on: windows-latest
@@ -97,3 +124,39 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         with:
           files: dist/FoundryClient-*.AppImage
+
+  assets:
+    needs: [windows, linux]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: ASSETS.SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          in="$(mktemp -d)"
+          gh release download "$GITHUB_REF_NAME" -p 'FoundryClientSetup-*.exe' \
+            -p 'FoundryClient-*.AppImage' -D "$in"
+          ls "$in"/FoundryClientSetup-*.exe "$in"/FoundryClient-*.AppImage > /dev/null
+          # "<sha256>  <file name>", sorted by name (byte order)
+          ( cd "$in" && for f in *; do
+              sha256sum < "$f" | awk -v f="$f" '{print $1 "  " f}'
+            done ) | LC_ALL=C sort -k2 > dist/ASSETS.SHA256SUMS
+          printf '@release  %s\n' "${GITHUB_REF_NAME#v}" >> dist/ASSETS.SHA256SUMS
+          printf '@file  %s\n' ASSETS.SHA256SUMS >> dist/ASSETS.SHA256SUMS
+          printf '@commit  %s\n' "$(git rev-parse HEAD)" >> dist/ASSETS.SHA256SUMS
+          cat dist/ASSETS.SHA256SUMS
+      - name: Sign
+        if: startsWith(github.ref, 'refs/tags/v')
+        continue-on-error: true
+        env:
+          FOUNDRY_RELEASE_SIGNING_KEY: ${{ secrets.FOUNDRY_RELEASE_SIGNING_KEY }}
+        run: bash packaging/sign-sums.sh dist/ASSETS.SHA256SUMS
+      - uses: softprops/action-gh-release@v2
+        with:
+          fail_on_unmatched_files: false
+          preserve_order: true
+          files: dist/ASSETS.SHA256SUMS.sig,dist/ASSETS.SHA256SUMS

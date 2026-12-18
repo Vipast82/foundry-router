@@ -6123,7 +6123,7 @@ function fleetRow(r, imageNeed) {
     } else if (up.state === "ok" && up.at_ts && Date.now() / 1000 - up.at_ts < 86400) {
       ver += `<div><span class="pill ok" title="${esc("upgraded by its coordinator" + upTo + upAt)}">upgraded</span></div>`;
     } else if (up.state === "failed" && up.rc === 12 && !up.sums_failed && (r.scripts_behind || !r.scripts)) {
-      ver += `<div><span class="pill" title="${esc("the release's SHA256SUMS could not be read yet: nothing changed; its coordinator tries again in an hour" + upAt)}">upgrade waits</span></div>`;
+      ver += `<div><span class="pill" title="${esc("the release's SHA256SUMS or its signature could not be read yet: nothing changed; its coordinator tries again in an hour" + upAt)}">upgrade waits</span></div>`;
     } else if (up.state === "failed" && (r.scripts_behind || !r.scripts)) {
       ver += `<div><span class="pill bad" title="${esc("run install\\slot.ps1 -Repair by hand as the slot's administrator; the log is C:\\Foundry\\studio-slot\\upgrade.log" + (up.rc != null ? " (rc " + up.rc + upAt + ")" : upAt))}">upgrade failed: ${esc(up.last || "see upgrade.log")}</span></div>`;
     }
@@ -6412,13 +6412,33 @@ function relEffectText(eff) {
   const name = s => s.kind === "github" ? `GitHub (${s.repo})` : `Local (${s.repo}${s.git_url ? ", " + s.git_url : ""})`;
   return srcs.length ? srcs.map(name).join(", then ") : REL_MODES[(eff || {}).mode] || "?";
 }
+// R2a (v0.181.358): each source's SHA256SUMS.sig, as plain text (escaped where it is used)
+const REL_SIG_CLS = {valid: "ok", invalid: "bad", bad_format: "bad"};
+function relSigText(s) {
+  const k = String((s && s.sig_key) || "");
+  switch (s && s.sig) {
+    case "valid": return "signed by the release key" + (k ? ` (${k})` : "");
+    case "unpinned": return "signed by " + (k || "?") + " (no key pinned yet)";
+    case "invalid": return "signature does not verify";
+    case "bad_format": return "signature unreadable";
+    case "unreachable": return "could not be read";
+    case "none": return "not signed";
+    default: return String((s && s.sig) || "");
+  }
+}
+function relSigRow(s) {
+  if (!s.sig) return "";
+  const why = [s.sig_reason || "", s.sig === "invalid" && s.sig_key ? "key " + s.sig_key : ""].filter(x => x).join("; ");
+  const cls = Object.hasOwn(REL_SIG_CLS, s.sig) ? REL_SIG_CLS[s.sig] : "warn";
+  return `<tr class="rel-sig"><td class="nw">Signature</td><td colspan="4"><span class="pill ${cls}">${esc(relSigText(s))}</span> ${esc(why)}</td></tr>`;
+}
 function relCheckHtml(c, fp) {
-  if (!c) return `<div class="hint">No check yet. <b>Check sources</b> reads the saved sources' SHA256SUMS and latest release (nothing is changed).</div>`;
+  if (!c) return `<div class="hint">No check yet. <b>Check sources</b> reads the saved sources' SHA256SUMS, its signature and the latest release (nothing is changed).</div>`;
   const cls = {ok: "ok", pin_mismatch: "bad"};
   const rows = (c.sources || []).map(s => `<tr><td class="nw"><b>${esc(s.id)}</b> ${esc(s.repo)}</td>
     <td class="nw"><span class="pill ${cls[s.result] || "warn"}">${esc(REL_RESULTS[s.result] || s.result)}</span></td>
     <td class="nw">${esc(s.latest || "")}</td><td>${s.paths == null ? "" : esc(s.paths)}</td>
-    <td>${esc(s.detail || "")}</td></tr>`).join("");
+    <td>${esc(s.detail || "")}</td></tr>${relSigRow(s)}`).join("");
   // the pin only while the check saw the certificate the saved fingerprint names
   const want = String(fp ?? "").replace(/[^0-9a-fA-F]/g, "").toLowerCase();
   const pinOk = fp === undefined || (want && c.local_cert_sha256 === want);

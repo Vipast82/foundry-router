@@ -517,7 +517,9 @@ def test_the_release_workflows_own_sums_match_what_the_scripts_check(tmp_path, k
         r"C:\Program Files\Git\bin\bash.exe") else BASH
     wf = WF.read_text(encoding="utf-8")
     block = wf[wf.index("  sums:"):wf.index("  windows:")]
-    run = block[block.index("run: |\n") + len("run: |\n"):block.index("      - uses: softprops")]
+    # the run step ends at the next step (v0.181.358: the Sign step follows it)
+    start = block.index("run: |\n") + len("run: |\n")
+    run = block[start:block.index("\n      - ", start) + 1]
     run = "\n".join(l[10:] for l in run.splitlines())
     out = tmp_path / "dist"
     run = run.replace("dist/", _posix(out) + "/").replace("mkdir -p dist", f'mkdir -p "{_posix(out)}"')
@@ -525,9 +527,11 @@ def test_the_release_workflows_own_sums_match_what_the_scripts_check(tmp_path, k
                        encoding="utf-8", cwd=str(ROOT), timeout=120)
     assert r.returncode == 0, r.stderr
     sums = (out / "SHA256SUMS").read_text(encoding="utf-8")
-    paths = [l.split("  ", 1)[1] for l in sums.splitlines()]
-    assert paths[-3:] == ["install/slot.ps1", "install/create-workstation-lxc.sh",
-                          "contrib/studio-slot/proxmox/create-slot-lxc.sh"]
+    # v0.181.358 (R2a): two more paths after these, then the "@commit" line
+    paths = [l.split("  ", 1)[1] for l in sums.splitlines() if not l.startswith("@")]
+    assert paths[-5:-2] == ["install/slot.ps1", "install/create-workstation-lxc.sh",
+                            "contrib/studio-slot/proxmox/create-slot-lxc.sh"]
+    assert sums.splitlines()[-1].startswith("@commit  ")
     blob = subprocess.run(["git", "cat-file", "blob", f"HEAD:{repo}"], capture_output=True,
                           cwd=str(ROOT), check=True).stdout
     ok = _run(tmp_path, kind, raw=blob, sums=sums)
@@ -551,7 +555,9 @@ def test_the_sums_list_keeps_its_order_and_ends_with_the_three_new_paths():
         "install/components.toml", "contrib/studio-slot/proxmox/setup-host.sh",
         "install/git-server.sh", "install/create-git-lxc.sh",
         "install/slot.ps1", "install/create-workstation-lxc.sh",
-        "contrib/studio-slot/proxmox/create-slot-lxc.sh"]
+        "contrib/studio-slot/proxmox/create-slot-lxc.sh",
+        # v0.181.358 (R2a): two more at the end, the order kept
+        "install/router.sh", "contrib/studio-slot/proxmox/foundry-slot.sh"]
     wf = WF.read_text(encoding="utf-8")
     comment = wf[wf.index("# B11 (v0.181.300)"):wf.index("  sums:")]
     for p in ("install/slot.ps1", "install/create-workstation-lxc.sh",

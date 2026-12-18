@@ -7,7 +7,8 @@ v0.181.357; plan rev 6, D66-D68). The values and their rules are in release_sour
     POST /admin/api/config/releases    a subset of the six keys (+ confirm_github_repo): strict
                                        admin; local and both are refused (409 not_ready, D67);
                                        a new GitHub repository needs it typed again (D68)
-    POST /admin/api/releases/check     the D39 dry run against each source (strict admin)
+    POST /admin/api/releases/check     the D39 dry run against each source (strict admin);
+                                       from R2a (v0.181.358) also each SHA256SUMS.sig
     GET  /v1/foundry/release-source    what is in effect, open (nothing secret; no-store)
 
 In this release nothing outside the router reads a non-github source (release_source.
@@ -441,16 +442,35 @@ async def check_releases(request: Request):
 
 
 def note_check(svc, res: dict, request: Request = None) -> None:
-    """An event for every check; a warning alert when the local certificate differs from the pin
-    or the two sources' SHA256SUMS differ (a man in the middle, or a source out of step)."""
+    """An event for every check; a warning alert when the local certificate differs from the pin,
+    the two sources' SHA256SUMS differ (a man in the middle, or a source out of step), or a
+    source's SHA256SUMS.sig does not verify or is malformed (R2a, v0.181.358; an unreachable
+    .sig is shown but is no problem)."""
     from .machines import _actor
-    parts = [f"{s.get('id')}: {s.get('result')}" for s in res.get("sources") or []]
+    srcs = res.get("sources") or []
+    # a source's signature is named when there is one (R2a); "none" (no .sig) stays quiet
+    parts = [f"{s.get('id')}: {s.get('result')}"
+             + (f" (signature {s.get('sig')})" if s.get("sig") and s.get("sig") != "none" else "")
+             for s in srcs]
     bad = [f"the {s.get('id')} source's certificate differs from the saved fingerprint"
            + (f" ({s.get('detail')[:120]})" if s.get("detail") else "")
-           for s in res.get("sources") or [] if s.get("result") == "pin_mismatch"]
+           for s in srcs if s.get("result") == "pin_mismatch"]
     if res.get("sums_equal") is False:
         bad.append("the two sources' SHA256SUMS differ ("
                    + ", ".join((res.get("differing") or [])[:5]) + ")")
+    other = bool(bad)
+    # R2a: a signature that does not verify or is malformed is a problem (unpinned is normal
+    # until R2b pins the release key)
+    sig_bad = [f"the {s.get('id')} source's SHA256SUMS signature is {s.get('sig')} ("
+               + str(s.get("sig_reason") or "")[:120]
+               + (f"; key {str(s.get('sig_key'))[:60]}" if s.get("sig_key") else "") + ")"
+               for s in srcs if s.get("sig") in RS.SIG_PROBLEMS]
+    bad += sig_bad
+    hint = ("Compare the certificate with the git server's own record before trusting it. "
+            if other else "")
+    if sig_bad:
+        hint += ("A signature that does not verify or is malformed means SHA256SUMS or its .sig "
+                 "changed after signing: install nothing from that source until it is explained.")
     text = (f"release sources checked by {_actor()}{caller_from(request)} for "
             f"v{res.get('release')}: " + ", ".join(parts))
     try:
@@ -466,7 +486,7 @@ def note_check(svc, res: dict, request: Request = None) -> None:
                 "release_source", "warning",
                 ("release source check: " + "; ".join(bad))[:300],
                 "Check sources on Fleet → Setup → Releases found: " + "; ".join(bad) + ". "
-                "Compare the certificate with the git server's own record before trusting it.", {})
+                + hint.strip(), {})
         except Exception:                                        # noqa: BLE001
             pass
     else:

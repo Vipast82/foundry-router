@@ -16,7 +16,8 @@ publishing is built; `both` waits for the installer readers, R5).
     validate(values, git_servers) -> (normalized values, errors)
     parse_sums(text)        SHA256SUMS -> {path: lowercase hex}
     compare_sums(a, b)      (equal, differing paths)
-    check(cfg, release, fetch_github, fetch_pinned)   the D39 dry run (async)
+    check(cfg, release, fetch_github, fetch_pinned)   the D39 dry run (async); from R2a
+                            (v0.181.358) it also checks each source's SHA256SUMS.sig
 """
 
 from __future__ import annotations
@@ -103,6 +104,9 @@ class Source:
 
     def sums_url(self, release: str) -> str:
         return self.asset_url(release, "SHA256SUMS")
+
+    def sig_url(self, release: str) -> str:
+        return self.asset_url(release, "SHA256SUMS.sig")
 
     def latest_api(self) -> str:
         if self.kind == "github":
@@ -273,9 +277,52 @@ Fetch = Callable[[str], Awaitable[dict]]
 # "detail": str, "spki_sha256"?: str}. fetch_pinned(url, fingerprint) for the local source.
 
 
+SIG_STATES = ("none", "unreachable", "valid", "unpinned", "invalid", "bad_format")
+SIG_PROBLEMS = ("invalid", "bad_format")     # a warning event and alert, as differing sums
+
+
+SIGNED_FOR_OTHER = "signed for another release or file"
+
+
+def _at_lines(text: str) -> dict:
+    """{name: [values]} of the "@name  value" lines of a SHA256SUMS, exact (not lowercased)."""
+    out = {}
+    for ln in str(text or "").splitlines():
+        parts = ln.strip().split()
+        if len(parts) == 2 and parts[0].startswith("@"):
+            out.setdefault(parts[0], []).append(parts[1])
+    return out
+
+
+def _sig(sums: dict, sig: dict, release: str) -> dict:
+    """{sig, sig_key, sig_reason} of a source's SHA256SUMS.sig answer, checked over the bytes of
+    its SHA256SUMS answer: the text as UTF-8 (both fetchers decode UTF-8 and keep line ends, and
+    SHA256SUMS is ASCII, so these are the bytes served). In R2a no release key is pinned, so a
+    good signature reads `unpinned` (sshsig.verify). A good signature counts only when the signed
+    text names this release and file ("@release  <release>", "@file  SHA256SUMS", once each):
+    else it is `invalid` (a signed SHA256SUMS of another release or file served in its place)."""
+    from foundry_platform import sshsig
+    if sig.get("error"):
+        return {"sig": "unreachable", "sig_key": "",
+                "sig_reason": str(sig.get("detail") or "")[:300]}
+    st = int(sig.get("status") or 0)
+    if st == 404:
+        return {"sig": "none", "sig_key": "", "sig_reason": "no SHA256SUMS.sig in the release"}
+    if st != 200:
+        return {"sig": "unreachable", "sig_key": "", "sig_reason": f"HTTP {st}"}
+    text = str(sums.get("text") or "")
+    v = sshsig.verify(text.encode("utf-8"), str(sig.get("text") or ""))
+    if v["status"] in ("valid", "unpinned"):
+        at = _at_lines(text)
+        if at.get("@release") != [str(release)] or at.get("@file") != ["SHA256SUMS"]:
+            return {"sig": "invalid", "sig_key": v["key"], "sig_reason": SIGNED_FOR_OTHER}
+    return {"sig": v["status"], "sig_key": v["key"], "sig_reason": v["reason"][:300]}
+
+
 async def _one(fetch, src: Source, release: str) -> dict:
     """One source: its SHA256SUMS for `release` (ok, no_sums, no_release, unreachable,
-    pin_mismatch) and its latest release tag."""
+    pin_mismatch), when ok its SHA256SUMS.sig (`sig`: SIG_STATES, `sig_key`, `sig_reason`; R2a,
+    v0.181.358) and its latest release tag."""
     out = {"id": src.id, "kind": src.kind, "repo": src.repo, "release": release, "latest": ""}
 
     def bad(r) -> str:
@@ -291,6 +338,13 @@ async def _one(fetch, src: Source, release: str) -> dict:
         out["result"] = "ok"
         out["sums_text"] = str(r.get("text") or "")
         out["paths"] = len([k for k in parse_sums(r.get("text")) if not k.startswith("@")])
+        # R2a: its signature, over the exact bytes served (a pin mismatch ends the source's check)
+        s = await fetch(src.sig_url(release))
+        if s.get("error") == "pin_mismatch":
+            out["result"], out["detail"] = "pin_mismatch", str(s.get("detail") or "")[:300]
+            out.pop("sums_text", None)
+            return out
+        out.update(_sig(r, s, release))
     elif st in (200, 404):
         t = await fetch(src.tag_api(f"v{release}"))
         if t.get("error"):

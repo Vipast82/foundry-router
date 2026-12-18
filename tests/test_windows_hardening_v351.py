@@ -440,7 +440,8 @@ def test_the_admins_pulls_go_to_an_admin_only_folder():
 def test_router_values_are_checked_before_any_url_or_path():
     ps = _ps()
     # the release from /health before the GitHub URL
-    chk = ps.index("if ($rv -and $rv -notmatch '^\\d+\\.\\d+\\.\\d+$') { Die ")
+    # (v0.181.358: ASCII digits only, 1-9 each, nothing after: \z, not $)
+    chk = ps.index("if ($rv -and $rv -cnotmatch '^[0-9]{1,9}\\.[0-9]{1,9}\\.[0-9]{1,9}\\z') { Die ")
     assert chk < ps.index('"https://raw.githubusercontent.com/Vipast82/foundry-router/v$rv/install/slot.ps1"')
     # right after the enrolment: the release, the project, the game, the fingerprint
     ver = ps.index("if ($version -notmatch '^\\d+\\.\\d+\\.\\d+$') { Die ")

@@ -71,7 +71,9 @@ def _rel(s) -> Optional[tuple]:
 # coordinator when the project's slot_auto_upgrade is on), as the heartbeat's slots block
 # carries it: {state, at, rc, to, last}
 UPGRADE_STATES = ("started", "running", "ok", "failed")
-UPGRADE_SUMS_RC = 12    # v0.181.356: the release's SHA256SUMS not readable yet (nothing changed)
+# v0.181.356: the release's SHA256SUMS not readable yet (nothing changed); v0.181.358 (D66): or
+# its signature (SHA256SUMS.sig) not readable yet or not uploaded yet
+UPGRADE_SUMS_RC = 12
 UPGRADE_LOG = "C:\\Foundry\\studio-slot\\upgrade.log"
 UPGRADE_FIX = ("run install\\slot.ps1 -Repair by hand as the slot's administrator (the log is "
                + UPGRADE_LOG + ")")

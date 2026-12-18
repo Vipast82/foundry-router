@@ -458,7 +458,7 @@ def test_the_check_github_only_when_no_local_source(app, client, monkeypatch):
     assert s["result"] == "ok" and s["paths"] == 3 and s["latest"] == f"v{__version__}"
     assert d["release"] == __version__ and isinstance(d["ts"], float)
     assert "sums_equal" not in d and "local_cert_sha256" not in d
-    assert calls["github"] == [gs, gl]
+    assert calls["github"] == [gs, gs + ".sig", gl]      # v0.181.358 (R2a): SHA256SUMS.sig too
     stored = R.last_check(_svc(app))
     assert stored == d and client.get(GET).json()["check"] == d
     assert "1" * 64 not in _svc(app).db.kv_get(R.LAST_CHECK_KV)  # the sums text is never kept

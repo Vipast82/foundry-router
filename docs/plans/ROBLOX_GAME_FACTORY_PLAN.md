@@ -1021,6 +1021,13 @@ confirm applies from the release that makes the installers and the client follow
 (going back to the default needs none).
 A config restore or import never changes `releases:`, and a save needs admin protection (or users)
 on when it saves anything but the defaults.
+**R2a, v0.181.358** (Victor, 2026-12-18: "Two steps"): the release workflow signs `SHA256SUMS` and
+the new `ASSETS.SHA256SUMS` when the secret `FOUNDRY_RELEASE_SIGNING_KEY` exists, `SHA256SUMS` gains
+`install/router.sh`, `contrib/studio-slot/proxmox/foundry-slot.sh` and an `@commit` line, every
+installer carries the signature check with no key pinned (nothing changes), and Check sources shows
+whether a release is signed and by which key. The owner steps (making the key, the secret, handing
+over the public line) are in docs/RELEASE_SIGNING.md. **R2b** pins the public key and sets
+`SIGS_FROM` to its own release; releases before it keep installing.
 
 ### Test strategy
 

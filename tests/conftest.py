@@ -82,6 +82,165 @@ if os.environ.get("FOUNDRY_TEST_NETWORK") != "1":
 
     _socket.getaddrinfo = _test_getaddrinfo
 
+# v0.181.358: no test may reach GitHub or the internet by accident, also from a subprocess
+# (a test's missing stand-in once ran the real `gh`, which called api.github.com). Two parts:
+# - in this process, a lookup of a GitHub name is recorded (it still fails as above);
+# - every subprocess gets HTTP(S)_PROXY / ALL_PROXY pointing at a recording proxy on
+#   127.0.0.1 that refuses everything (403), and git's ssh forms of github.com are rewritten
+#   to https so they reach the proxy too. curl, git, gh, pwsh 7 and Python children follow it.
+# A test that recorded a public host fails, unless it is marked @pytest.mark.network_ok.
+# Not covered: a child started with its own proxy variables, Windows PowerShell 5.1 (it uses the
+# system proxy), and raw sockets in a child. ssh-keygen opens no network connection at all.
+import http.server as _hs
+import ipaddress as _ipa
+import threading as _th
+import subprocess as _sp2
+
+_NET_SEEN: list = []
+_NET_LOCK = _th.Lock()
+_GITHUB = ("github.com", "githubusercontent.com", "githubassets.com", "ghcr.io")
+_DUMMY_TLDS = {"invalid", "test", "example", "localhost", "local", "lan", "internal", "home",
+               "arpa", "corp"}
+
+
+def _is_github(host: str) -> bool:
+    h = (host or "").lower().rstrip(".")
+    return any(h == g or h.endswith("." + g) for g in _GITHUB)
+
+
+def _is_public(host: str) -> bool:
+    """A name or address that would leave this machine for the internet."""
+    h = (host or "").lower().strip("[]").rstrip(".")
+    if not h:
+        return False
+    try:
+        ip = _ipa.ip_address(h)
+        return not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_unspecified
+                    or ip.is_reserved or ip.is_multicast)
+    except ValueError:
+        pass
+    if "." not in h:
+        return False
+    if h.rsplit(".", 1)[1] in _DUMMY_TLDS:
+        return False
+    return h not in ("example.com", "example.org", "example.net") and \
+        not h.endswith((".example.com", ".example.org", ".example.net"))
+
+
+def _net_note(host: str, how: str) -> None:
+    with _NET_LOCK:
+        _NET_SEEN.append(f"{how} {host}")
+
+
+if os.environ.get("FOUNDRY_TEST_NETWORK") != "1":
+    _gai_before = _socket.getaddrinfo
+
+    def _guarded_getaddrinfo(host, port, *a, **kw):
+        h = host.decode() if isinstance(host, bytes) else (host or "")
+        if _is_github(h):
+            _net_note(h, "lookup")
+        return _gai_before(host, port, *a, **kw)
+
+    _socket.getaddrinfo = _guarded_getaddrinfo
+
+    class _RefusingProxy(_hs.BaseHTTPRequestHandler):
+        def _refuse(self):
+            target = self.path
+            if self.command == "CONNECT":
+                host = target.rsplit(":", 1)[0]
+            else:
+                import urllib.parse as _up
+                host = _up.urlsplit(target).hostname or self.headers.get("Host", "")
+            if _is_public(host) or _is_github(host):
+                _net_note(host, f"subprocess {self.command}")
+            body = b"no network in tests (tests/conftest.py)\n"
+            self.send_response(403)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
+        do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = do_HEAD = do_CONNECT = \
+            do_OPTIONS = _refuse
+
+        def log_message(self, *a):
+            pass
+
+    _PROXY_KEYS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy",
+                   "all_proxy")
+    _NO_PROXY = "localhost,127.0.0.1,::1,.localhost,testserver"
+    _GIT_REWRITE = ("'url.https://github.com/.insteadof'='git@github.com:' "
+                    "'url.https://github.com/.insteadof'='ssh://git@github.com/'")
+
+    def _drop_inherited(env: dict) -> dict:
+        """A pytest worker (xdist) is itself a child of the guarded controller: it inherits the
+        controller's proxy, which this process must not use, nor hand on to its children."""
+        url = env.pop("NETGUARD_TEST_PROXY", "")
+        if url:
+            for k in _PROXY_KEYS:
+                if env.get(k) == url:
+                    env.pop(k)
+            for k in ("NO_PROXY", "no_proxy"):
+                if env.get(k) == _NO_PROXY:
+                    env.pop(k)
+            have = env.get("GIT_CONFIG_PARAMETERS", "").replace(_GIT_REWRITE, "").strip()
+            if have:
+                env["GIT_CONFIG_PARAMETERS"] = have
+            else:
+                env.pop("GIT_CONFIG_PARAMETERS", None)
+        return env
+
+    _drop_inherited(os.environ)
+
+    _proxy = _hs.ThreadingHTTPServer(("127.0.0.1", 0), _RefusingProxy)
+    _proxy.daemon_threads = True
+    _th.Thread(target=_proxy.serve_forever, name="test-refusing-proxy", daemon=True).start()
+    _PROXY_URL = f"http://127.0.0.1:{_proxy.server_address[1]}"
+    _CHILD_NET_ENV = {k: _PROXY_URL for k in _PROXY_KEYS}
+    _CHILD_NET_ENV.update({k: _NO_PROXY for k in ("NO_PROXY", "no_proxy")})
+    _CHILD_NET_ENV["NETGUARD_TEST_PROXY"] = _PROXY_URL
+
+    def _child_env(env):
+        if env is not None:
+            env = _drop_inherited(dict(env))
+            if any(k in env for k in _PROXY_KEYS):
+                return env                  # the test set its own proxy: leave it alone
+        base = dict(os.environ if env is None else env)
+        base.update(_CHILD_NET_ENV)         # also over a proxy this machine itself sets
+        have = base.get("GIT_CONFIG_PARAMETERS", "")
+        if "insteadof'='git@github.com:" not in have:
+            base["GIT_CONFIG_PARAMETERS"] = f"{have} {_GIT_REWRITE}".strip()
+        return base
+
+    _popen_before = _sp2.Popen.__init__
+
+    def _net_popen_init(self, *a, **kw):
+        if len(a) > 9:                      # env passed by position (never in this repo)
+            return _popen_before(self, *a, **kw)
+        kw["env"] = _child_env(kw.get("env"))
+        _popen_before(self, *a, **kw)
+
+    _sp2.Popen.__init__ = _net_popen_init
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers", "network_ok: the test may reach a public host (tests/conftest.py's guard)")
+
+
+@pytest.fixture(autouse=True)
+def _no_network_by_accident(request):
+    with _NET_LOCK:
+        _NET_SEEN.clear()
+    yield
+    with _NET_LOCK:
+        seen = sorted(set(_NET_SEEN))
+        _NET_SEEN.clear()
+    if seen and request.node.get_closest_marker("network_ok") is None:
+        pytest.fail("this test reached for the network (mark it network_ok if that is meant): "
+                    + "; ".join(seen[:10]), pytrace=False)
+
 TEST_CONFIG = """
 server: {host: 127.0.0.1, port: 11435}
 agent_brain:

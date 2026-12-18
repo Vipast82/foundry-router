@@ -273,6 +273,83 @@ if [ -z "$ROUTER" ]; then ask ROUTER "Foundry router address (e.g. http://192.16
 [ -n "$ROUTER" ] || die "no router address (--router http://<router>:11435)"
 ROUTER="${ROUTER%/}"
 case "$ROUTER" in http://*|https://*) ;; *) ROUTER="http://$ROUTER" ;; esac
+# ---- release signature (phase 8, D66): R2b pins the release key here; never taken from the environment
+RELEASE_SIGNERS=''
+SIGS_FROM=''
+sums_sig_check() {              # sums_sig_check <release> <sums file>: is that exact file signed?
+    # Does nothing (no download, no output) while no key is pinned. With a key pinned: a release
+    # before SIGS_FROM is not signed, so it stops unless FOUNDRY_ALLOW_UNVERIFIED=1 (a loud
+    # warning); no sums file (SHA256SUMS not read) leaves it to the caller's own rules. A
+    # signature that does not verify, or one for another release or file (its @release and
+    # @file lines), always stops. No SHA256SUMS.sig, or no ssh-keygen with -Y verify, stops
+    # too, unless FOUNDRY_ALLOW_UNVERIFIED=1 (a loud warning).
+    local rv="$1" sums="$2" d u line i a b r="" f=""
+    [ -n "$RELEASE_SIGNERS" ] || return 0
+    if [ -n "$SIGS_FROM" ] && [[ "$rv" =~ ^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}$ ]]; then
+        IFS=. read -r -a a <<< "$rv"; IFS=. read -r -a b <<< "$SIGS_FROM"
+        for i in 0 1 2; do
+            [ "$((10#${a[$i]}))" -gt "$((10#${b[$i]:-0}))" ] && break
+            if [ "$((10#${a[$i]}))" -lt "$((10#${b[$i]:-0}))" ]; then
+                if [ "${FOUNDRY_ALLOW_UNVERIFIED:-}" = 1 ]; then
+                    warn "!!! v$rv is older than v$SIGS_FROM, the first signed release: its SHA256SUMS is NOT VERIFIED, and"
+                    warn "!!! FOUNDRY_ALLOW_UNVERIFIED=1 goes on anyway on GitHub's TLS alone"
+                    return 0
+                fi
+                die "v$rv is older than v$SIGS_FROM, the first signed release, so its SHA256SUMS is not signed: stopped, nothing changed. Use a router at v$SIGS_FROM or later, or run unverified with FOUNDRY_ALLOW_UNVERIFIED=1"
+            fi
+        done
+    fi
+    [ -f "$sums" ] || return 0
+    d=$(mktemp -d) || die "cannot make a temp folder to check v$rv's SHA256SUMS signature: stopped, nothing changed"
+    if ! curl -fsSL -m 20 --max-filesize 1048576 -o "$d/SHA256SUMS.sig" \
+            "https://github.com/Vipast82/foundry-router/releases/download/v$rv/SHA256SUMS.sig" 2>/dev/null \
+            || ! [ -s "$d/SHA256SUMS.sig" ]; then
+        rm -rf "$d"
+        if [ "${FOUNDRY_ALLOW_UNVERIFIED:-}" = 1 ]; then
+            warn "!!! v$rv's SHA256SUMS is NOT VERIFIED: its signature (SHA256SUMS.sig) could not be read, and"
+            warn "!!! FOUNDRY_ALLOW_UNVERIFIED=1 goes on anyway on GitHub's TLS alone"
+            return 0
+        fi
+        die "v$rv's SHA256SUMS is not signed, or its signature could not be read: stopped, nothing changed. Try again in a few minutes (a release's files appear a few minutes after its tag), or run unverified with FOUNDRY_ALLOW_UNVERIFIED=1"
+    fi
+    : > "$d/allowed"
+    while IFS= read -r line; do
+        line="${line%$'\r'}"
+        [ -n "$line" ] && printf 'foundry-release namespaces="foundry-release" %s\n' "$line" >> "$d/allowed"
+    done <<< "$RELEASE_SIGNERS"
+    u=""
+    if command -v ssh-keygen >/dev/null 2>&1; then u=$(ssh-keygen '-?' 2>&1 || true); fi
+    case "$u" in
+        *"-Y verify"*) ;;
+        *)
+            rm -rf "$d"
+            if [ "${FOUNDRY_ALLOW_UNVERIFIED:-}" = 1 ]; then
+                warn "!!! v$rv's SHA256SUMS is NOT VERIFIED: there is no ssh-keygen with -Y verify here, and"
+                warn "!!! FOUNDRY_ALLOW_UNVERIFIED=1 goes on anyway on GitHub's TLS alone"
+                return 0
+            fi
+            die "cannot check v$rv's SHA256SUMS signature: there is no ssh-keygen with -Y verify here (OpenSSH 8.1 or newer: apt install openssh-client): stopped, nothing changed. Or run unverified with FOUNDRY_ALLOW_UNVERIFIED=1" ;;
+    esac
+    if ! ssh-keygen -Y verify -f "$d/allowed" -I foundry-release -n foundry-release \
+            -s "$d/SHA256SUMS.sig" < "$sums" >/dev/null 2>&1; then
+        rm -rf "$d"
+        die "v$rv's SHA256SUMS is not signed by the release key (its signature does not verify): stopped, nothing changed"
+    fi
+    rm -rf "$d"
+    # the signed text names its release and file: a signed SHA256SUMS of another release (or
+    # another signed file) put in its place stops
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
+            @release*) if [ "$line" = "@release  $rv" ] && [ -z "$r" ]; then r=ok; else r=bad; fi ;;
+            @file*) if [ "$line" = "@file  SHA256SUMS" ] && [ -z "$f" ]; then f=ok; else f=bad; fi ;;
+        esac
+    done < "$sums"
+    if [ "$r" != ok ] || [ "$f" != ok ]; then
+        die "v$rv's SHA256SUMS is signed for another release or file (its lines must be '@release  $rv' and '@file  SHA256SUMS'): stopped, nothing changed"
+    fi
+    ok "v$rv's SHA256SUMS is signed by the release key"
+}
+# ---- end release signature
 # this installer must match the router's release (as setup-host.sh): fetch the router's own copy
 # and run that one, before the code is asked for (a code works once)
 # ---- SHA256SUMS (B11, v0.181.300; the same rule as setup-host.sh)
@@ -283,11 +360,14 @@ case "$ROUTER" in http://*|https://*) ;; *) ROUTER="http://$ROUTER" ;; esac
 # built) stops too, unless FOUNDRY_ALLOW_UNVERIFIED=1; an older release has none: warn and run.
 SUMS_FROM=0.181.300
 SUMS_TEXT="" ; SUMS_READ=""
-rel_ge() {                      # rel_ge A B: release A >= B (X.Y.Z)
-    local a b i
+rel_ge() {                      # rel_ge A B: release A >= B (X.Y.Z); an A that is not n.n.n stops
+    local a b i s
+    if ! [[ "$1" =~ ^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}$ ]]; then
+        s="${1:0:40}"
+        die "the release ${s//[![:print:]]/?} is not a release number (n.n.n): stopped, nothing changed"
+    fi
     IFS=. read -r -a a <<< "$1"; IFS=. read -r -a b <<< "$2"
     for i in 0 1 2; do
-        case "${a[$i]:-}" in ''|*[!0-9]*) return 1 ;; esac
         [ "${a[$i]}" -gt "${b[$i]}" ] && return 0
         [ "${a[$i]}" -lt "${b[$i]}" ] && return 1
     done
@@ -295,7 +375,19 @@ rel_ge() {                      # rel_ge A B: release A >= B (X.Y.Z)
 }
 sums_load() {                   # sums_load <release>: SUMS_TEXT, read once
     [ "$SUMS_READ" = "$1" ] && return 0
-    SUMS_TEXT=$(curl -fsSL -m 20 "https://github.com/Vipast82/foundry-router/releases/download/v$1/SHA256SUMS" 2>/dev/null || true)
+    if [ -n "$RELEASE_SIGNERS" ]; then
+        # a key is pinned: check the exact bytes downloaded, then read that file's text (a
+        # release before SIGS_FROM is checked even when it has no SHA256SUMS)
+        local sd; sd=$(mktemp -d) || die "cannot make a temp folder for v$1's SHA256SUMS: stopped, nothing changed"
+        SUMS_TEXT=""
+        curl -fsSL -m 20 --max-filesize 1048576 -o "$sd/SHA256SUMS" "https://github.com/Vipast82/foundry-router/releases/download/v$1/SHA256SUMS" 2>/dev/null \
+            || rm -f "$sd/SHA256SUMS"
+        ( sums_sig_check "$1" "$sd/SHA256SUMS" ) || { rm -rf "$sd"; exit 1; }
+        if [ -f "$sd/SHA256SUMS" ]; then SUMS_TEXT=$(< "$sd/SHA256SUMS"); fi
+        rm -rf "$sd"
+    else
+        SUMS_TEXT=$(curl -fsSL -m 20 "https://github.com/Vipast82/foundry-router/releases/download/v$1/SHA256SUMS" 2>/dev/null || true)
+    fi
     SUMS_READ="$1"
 }
 verify_file() {                 # verify_file <file> <release> <repo path> [<hex> pinned by hand]
@@ -340,6 +432,12 @@ verify_pins() {                 # verify_pins <file> <release>: before anything 
 # ---- end SHA256SUMS
 if [ -z "${FOUNDRY_SETUP_MATCHED:-}" ] && [ -z "${FOUNDRY_REPO:-}" ] && command -v curl >/dev/null 2>&1; then
     RV=$(curl -fsS -m 10 -k "$ROUTER/health" 2>/dev/null | sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' || true)
+    # v0.181.358: /health is read with -k (before any certificate check), and its answer goes into
+    # the download's URL: a release number only (an empty answer: no router, this copy goes on)
+    if [ -n "$RV" ] && ! [[ "$RV" =~ ^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}$ ]]; then
+        RV="${RV:0:40}"
+        die "the router's release is not a release number (n.n.n): ${RV//[![:print:]]/?}"
+    fi
     NEWDIR=$(mktemp -d /tmp/workstation.XXXXXX); NEW="$NEWDIR/workstation.sh"   # private (mode 700)
     if [ -n "$RV" ] && curl -fsSLo "$NEW" \
             "https://raw.githubusercontent.com/Vipast82/foundry-router/v$RV/install/workstation.sh" \

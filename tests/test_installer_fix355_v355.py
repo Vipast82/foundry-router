@@ -22,7 +22,7 @@ DOWNGRADE = ("the router's release v{rv} is not newer than this slot's v{cur}: n
 def test_the_check_sits_at_the_hand_off_before_anything_is_fetched():
     blk = _block("    if (-not $Matched) {", "    # ------------------------------------------------------------------------------ 2. enroll")
     at = blk.index("if ($Unattended) {")
-    assert blk.index("$rv -notmatch '^\\d+\\.\\d+\\.\\d+$'") < at < blk.index("Invoke-WebRequest")
+    assert blk.index("$rv -cnotmatch '^[0-9]{1,9}\\.[0-9]{1,9}\\.[0-9]{1,9}\\z'") < at < blk.index("Invoke-WebRequest")
     assert 'Join-Path $Root "bin\\.release"' in blk
     assert "([version]$rv.Trim()) -le ([version]$curRelease)" in blk
     assert ('Die "the router\'s release v$rv is not newer than this slot\'s v${curRelease}: nothing to upgrade '
@@ -257,4 +257,4 @@ def test_the_routers_copy_runs_outside_the_fetchs_try():
     # health's exit 11 is read right after it, before the release check
     h = blk.index('$rv = [string](Invoke-Helper @("health"))')
     assert h < blk.index('if ($Unattended -and $LASTEXITCODE -eq 11) { Die "' + CERT + '" }') \
-        < blk.index("$rv -notmatch '^\\d+\\.\\d+\\.\\d+$'")
+        < blk.index("$rv -cnotmatch '^[0-9]{1,9}\\.[0-9]{1,9}\\.[0-9]{1,9}\\z'")
