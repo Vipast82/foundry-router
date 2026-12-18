@@ -1081,6 +1081,19 @@ class MachineSpecsConfig(BaseModel):
         return out
 
 
+class ReleasesConfig(BaseModel):
+    """Fleet → Setup → Releases (release_source.py, phase 8 R1, v0.181.357): where Foundry-Router's
+    own code and releases come from. The model accepts every value a later release may save (so a
+    rollback still loads); release_source.validate checks shapes at save, and in this release the
+    effective source is always GitHub (release_source.READERS_READY is False)."""
+    release_source: Literal["github", "local", "both"] = "github"
+    release_order: Literal["github", "local"] = "github"
+    release_github_repo: str = "Vipast82/foundry-router"
+    release_local_url: str = ""
+    release_local_repo: str = ""
+    release_local_fingerprint: str = ""
+
+
 class SetupConfig(BaseModel):
     """The first-run wizard (/ui/setup). A config.yaml made from the example on a fresh
     install gets `completed: false`, so the web UI opens the wizard until it is finished
@@ -1761,6 +1774,7 @@ class AppConfig(BaseModel):
     git_servers: GitServersConfig = Field(default_factory=GitServersConfig)
     agent_leases: AgentLeasesConfig = Field(default_factory=AgentLeasesConfig)
     machine_specs: MachineSpecsConfig = Field(default_factory=MachineSpecsConfig)
+    releases: ReleasesConfig = Field(default_factory=ReleasesConfig)
     users_auth: UsersAuthConfig = Field(default_factory=UsersAuthConfig)
     setup: SetupConfig = Field(default_factory=SetupConfig)
     media: MediaConfig = Field(default_factory=MediaConfig)

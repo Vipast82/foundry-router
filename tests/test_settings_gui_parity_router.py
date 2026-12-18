@@ -135,6 +135,7 @@ class Owner:
     read: Optional[Callable[[dict], dict]] = None         # raw -> the object the fields land in
     pre: tuple = ()                            # requests sent first: ((method, path, body), ...)
     static_only: dict = field(default_factory=dict)       # leaf -> reason it is checked statically
+    admin_key: bool = False                    # v0.181.357: strict admin (an admin-scoped key sent)
 
 
 def _nest(values: dict) -> dict:
@@ -342,6 +343,14 @@ OWNERS = [
         Region(I, '$("#gs-save", m).onclick', window=700)]),
     Owner("machine_specs", ("POST", "/admin/api/config/machine_specs"), [
         Region(I, "const MS_KINDS = {", '$("#ms-defaults").onclick')]),
+    # v0.181.357 (R1) Fleet → Setup → Releases (releases.py, release_source.py): a changed GitHub
+    # repository needs the name typed again (D68); R1 saves only github as the source (D67)
+    Owner("releases", ("POST", "/admin/api/config/releases"), [
+        Region(I, "const REL_MODES = {", '$("#rel-check-btn").onclick')],
+        body=lambda v, c: {**v, "confirm_github_repo": v["release_github_repo"]},
+        static_only={"release_source": "R1 saves only github (local and both answer 409 "
+                                       "not_ready, D67), checked in the handler source"},
+        admin_key=True),
     # v0.181.315 Access → Users (users.py): turning users on needs an admin user with a
     # password and the HTTPS listener, so `enabled` is checked in the handler source
     Owner("users_auth", ("POST", "/admin/api/config/users_auth"), [
@@ -485,6 +494,11 @@ def _values(ctx: dict) -> dict:
         "audio.voices": {"alloy": "warm narrator"},
         "audio.job_servers": ["Other_Server"],
         "audio.fetch_hosts": ["files.example.com"],
+        # v0.181.357 (R1): shapes release_source.validate accepts
+        "releases.release_github_repo": "gui-parity/foundry-router",
+        "releases.release_local_url": "https://192.0.2.10:3000",
+        "releases.release_local_repo": "gui-parity/foundry-router",
+        "releases.release_local_fingerprint": "ab" * 32,
     }
 
 
@@ -649,7 +663,7 @@ POST_OWNERS = [o for o in OWNERS if not o.static]
 
 
 @pytest.mark.parametrize("o", POST_OWNERS, ids=lambda o: o.key)
-def test_handler_accepts_every_owned_field(o, client, tmp_path):
+def test_handler_accepts_every_owned_field(o, client, tmp_path, monkeypatch):
     """Every owned field changed in one request lands in config_store.raw."""
     import logging
     svc = client.app.state.services
@@ -667,9 +681,27 @@ def test_handler_accepts_every_owned_field(o, client, tmp_path):
         r = client.request(method, path, json=b)
         assert r.status_code == 200, f"{path}: {r.status_code} {r.text[:300]}"
     body = o.body(values, ctx) if o.body else _nest(values)
+    headers = {}
+    if o.admin_key:
+        # v0.181.357: a strict-admin handler (machines._admin_caller's rule) takes an admin's
+        # sign-in or an admin-scoped key, never the keyless default
+        from foundry_router.client_keys import hash_key
+        key = "fnd_guiparity_admin_key_123456"
+        svc.config_store.save(lambda raw: raw.__setitem__("clients", (raw.get("clients") or []) + [
+            {"name": "gui-parity-admin", "key_hash": hash_key(key), "scopes": ["admin"],
+             "enabled": True}]))
+        headers = {"Authorization": "Bearer " + key}
+    if o.key == "releases":
+        # v0.181.357 (fix round): another GitHub repository saves only once REPO_READY is on
+        # (a later release; 409 not_ready in R1), and non-default values only with admin
+        # protection on (409 protection_off): both set here so every owned field is sent
+        from foundry_router import release_source as RS
+        monkeypatch.setattr(RS, "REPO_READY", True)
+        svc.config_store.save(lambda raw: raw.setdefault("client_auth", {}).__setitem__(
+            "protect_admin", True))
     root_level = logging.getLogger().level
     try:
-        r = client.request(o.route[0], o.route[1], json=body)
+        r = client.request(o.route[0], o.route[1], json=body, headers=headers)
     finally:
         logging.getLogger().setLevel(root_level)
     assert r.status_code == 200, f"{o.route}: {r.status_code} {r.text[:500]}"
@@ -687,7 +719,10 @@ def test_handler_accepts_every_owned_field(o, client, tmp_path):
     for leaf, reason in o.static_only.items():
         src = _client_auth_src() if o.key == "client_auth" else (
             inspect.getsource(importlib.import_module("foundry_router.users"))
-            if o.key == "users_auth" else "")
+            if o.key == "users_auth" else
+            inspect.getsource(importlib.import_module("foundry_router.releases"))
+            + inspect.getsource(importlib.import_module("foundry_router.release_source"))
+            if o.key == "releases" else "")
         assert f'"{leaf}"' in src, f"{o.key}.{leaf} ({reason}) is not in the handler"
 
 

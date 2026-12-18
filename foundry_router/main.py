@@ -963,6 +963,9 @@ def create_app(config_path: Optional[Path] = None,
     # Fleet → Setup → Recommended specs (machine_specs.py; plan 9.4, v0.181.312)
     from .machine_specs import router as machine_specs_router
     app.include_router(machine_specs_router)
+    # Fleet → Setup → Releases and the open release source (releases.py; phase 8 R1, v0.181.357)
+    from .releases import router as releases_router
+    app.include_router(releases_router)
     # Access → Users, /ui/login and /auth/* (users.py; plan 10.1-10.2, v0.181.315)
     from .users import router as users_router
     app.include_router(users_router)

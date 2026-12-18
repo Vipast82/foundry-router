@@ -50,6 +50,9 @@ GET_DENY = [
     (re.compile(r"^/admin/api/machines/[^/]+/studio-password"), "a slot's Studio password and "
      "its facts are shown on Access -> Machines (the slot's Settings)"),
 ]
+# v0.181.357 (R1): the release source (releases.py) is set by an admin only, never the chat
+RELEASES_WHY = ("the release source decides what code every machine runs: an admin sets it "
+                "on Fleet → Setup → Releases")
 # writes that create, show or set secrets, or that a typed tool does better
 WRITE_DENY = [
     (re.compile(r"^/admin/api/setup/clients/?$"), "creating a client key shows the key; make it "
@@ -102,6 +105,9 @@ WRITE_DENY = [
      "Access -> Users"),
     (re.compile(r"^/admin/api/config/users_auth"), "signing in and the address allow-list are "
      "set on Access -> Users"),
+    # v0.181.357 (R1): where every machine's code comes from, and its check
+    (re.compile(r"^/admin/api/config/releases"), RELEASES_WHY),
+    (re.compile(r"^/admin/api/releases"), RELEASES_WHY),
     # a whole config version brings back old keys' scopes, sign-in and allow-list settings
     (re.compile(r"^/admin/api/config/versions/[^/]+/restore"), "restoring a whole config is "
      "done on the dashboard (Config history)"),
@@ -255,6 +261,8 @@ def plan_config(svc, changes: dict) -> tuple[dict, list, list]:
             raise ChatError(f"{path} is set on Access -> Git servers, never through the chat")
         if parts[0] == "users_auth":                   # v0.181.335: sign-in, the allow-list
             raise ChatError(f"{path} is set on Access -> Users, never through the chat")
+        if parts[0] == "releases":                     # v0.181.357 (R1): the release source
+            raise ChatError(f"{path}: {RELEASES_WHY}, never through the chat")
         if any(configops.is_secret_key(p) for p in parts):
             raise ChatError(f"{path} is a secret; secrets are set in config.yaml / the dashboard, "
                             "never through the chat")

@@ -8,7 +8,9 @@ chat's read tools always show what the doc says — nothing is hand-copied.
 Downloads are LINKS to the GitHub release that matches the running router
 version, never proxied: the repository is public, its releases carry the
 installers built by .github/workflows/client-release.yml, and linking keeps
-binaries (and GitHub auth) out of the router entirely. When the running
+binaries (and GitHub auth) out of the router entirely. v0.181.357 (R1): the
+repository and every link and API URL come from the release source
+(release_source.py, Fleet → Setup → Releases), read on each call. When the running
 version has no release (an untagged dev build) or the release has no assets
 yet (CI still building), the page says so honestly and offers the latest
 release as a labeled fallback. GitHub answers are cached (1 h, 10 min after
@@ -30,6 +32,8 @@ import re
 import time
 from pathlib import Path
 from typing import Awaitable, Callable, Optional
+
+from . import release_source as _rs
 
 REPO = "Vipast82/foundry-router"
 DOC = Path(__file__).resolve().parents[1] / "docs" / "CLIENT_MANAGER.md"
@@ -214,14 +218,15 @@ def _asset_os(name: str) -> Optional[str]:
     return None
 
 
-def _guessed_assets(repo: str, version: str) -> list[dict]:
+def _guessed_assets(src: _rs.Source, version: str) -> list[dict]:
     """The deterministic asset names client-release.yml produces, as unverified
-    links — shown when GitHub cannot be asked whether they exist."""
-    base = f"https://github.com/{repo}/releases/download/v{version}"
-    return [{"name": f"FoundryClientSetup-{version}.exe", "os": "windows", "size": None,
-             "url": f"{base}/FoundryClientSetup-{version}.exe", "unverified": True},
-            {"name": f"FoundryClient-{version}-x86_64.AppImage", "os": "linux", "size": None,
-             "url": f"{base}/FoundryClient-{version}-x86_64.AppImage", "unverified": True}]
+    links — shown when GitHub cannot be asked whether they exist. v0.181.357 (R1):
+    from the release source's asset URLs."""
+    win, lin = f"FoundryClientSetup-{version}.exe", f"FoundryClient-{version}-x86_64.AppImage"
+    return [{"name": win, "os": "windows", "size": None,
+             "url": src.asset_url(version, win), "unverified": True},
+            {"name": lin, "os": "linux", "size": None,
+             "url": src.asset_url(version, lin), "unverified": True}]
 
 
 def _assets(body: dict) -> list[dict]:
@@ -243,9 +248,13 @@ class ReleaseSource:
     not answer; best-guess links are given, marked unverified)."""
 
     def __init__(self, repo: str = REPO,
-                 fetch: Callable[[str], Awaitable[tuple[int, dict]]] = _fetch_github,
-                 clock: Callable[[], float] = time.time):
-        self.repo, self.fetch, self.clock = repo.strip("/"), fetch, clock
+                 fetch: Optional[Callable[[str], Awaitable[tuple[int, dict]]]] = None,
+                 clock: Callable[[], float] = time.time,
+                 source: Optional[_rs.Source] = None):
+        # v0.181.357 (R1): the links and API URLs come from a release source (release_source.py);
+        # `repo` alone means that repository on GitHub, as before
+        self.source = source or _rs.Source("github", "github", repo.strip("/"))
+        self.repo, self.fetch, self.clock = self.source.repo, fetch or _fetch_github, clock
         self._cache: dict[str, tuple[float, dict]] = {}
 
     async def release_info(self, version: str, refresh: bool = False) -> dict:
@@ -265,15 +274,14 @@ class ReleaseSource:
     async def _lookup(self, version: str) -> dict:
         tag = f"v{version}"
         base = {"tag": tag, "repo": self.repo,
-                "releases_url": f"https://github.com/{self.repo}/releases",
-                "html_url": f"https://github.com/{self.repo}/releases/tag/{tag}",
+                "releases_url": self.source.releases_page(),
+                "html_url": self.source.release_page(tag),
                 "assets": [], "latest": None, "note": ""}
         try:
-            code, body = await self.fetch(
-                f"https://api.github.com/repos/{self.repo}/releases/tags/{tag}")
+            code, body = await self.fetch(self.source.tag_api(tag))
         except Exception as e:                                   # noqa: BLE001
             return {**base, "state": "unreachable",
-                    "assets": _guessed_assets(self.repo, version),
+                    "assets": _guessed_assets(self.source, version),
                     "note": f"GitHub not reachable ({str(e)[:120]}); the links are "
                             "best-guess and unverified."}
         if code == 200:
@@ -292,14 +300,13 @@ class ReleaseSource:
                             "an untagged dev build. The latest released installers are "
                             "offered instead; their version will not match this router."}
         return {**base, "state": "unreachable",
-                "assets": _guessed_assets(self.repo, version),
+                "assets": _guessed_assets(self.source, version),
                 "note": f"GitHub answered HTTP {code}; the links are best-guess and "
                         "unverified."}
 
     async def _latest(self) -> Optional[dict]:
         try:
-            code, body = await self.fetch(
-                f"https://api.github.com/repos/{self.repo}/releases/latest")
+            code, body = await self.fetch(self.source.latest_api())
         except Exception:                                        # noqa: BLE001
             return None
         if code != 200 or not body.get("tag_name"):
@@ -308,7 +315,26 @@ class ReleaseSource:
                 "assets": _assets(body)}
 
 
-_SOURCE = ReleaseSource()
+_SOURCE = ReleaseSource()     # the default repository's (tests replace it)
+# v0.181.357 (R1): one ReleaseSource per repository, so a changed release_github_repo is never
+# served the old repository's cached answer
+_SOURCES: dict[str, ReleaseSource] = {}
+
+
+def source_for(cfg) -> ReleaseSource:
+    """The Client tab's release source, read from the config on each call (Fleet → Setup →
+    Releases): release_source.primary(cfg). A LAN (Forgejo) primary is not asked from here: it
+    needs the pinned fetch (phase 8 R4), so until then the tab asks that config's GitHub entry
+    (in R1 primary is always GitHub, READERS_READY being False)."""
+    src = _rs.primary(cfg)
+    if src.kind != "github":
+        src = _rs.github_source(cfg)
+    if src.kind == "github" and src.repo == REPO:
+        return _SOURCE                  # the default repository's object (tests replace it)
+    hit = _SOURCES.get(src.repo)
+    if hit is None or hit.source != src:
+        hit = _SOURCES[src.repo] = ReleaseSource(source=src)
+    return hit
 
 
 def version_match(client_version: Optional[str], router_version: str) -> str:
@@ -326,7 +352,7 @@ async def install_status(svc, router_version: str, refresh: bool = False,
     client_install_status tool show: the running router version, whether its
     installers are downloadable, and each heart-beating Foundry Client with
     its version compared against the router's."""
-    src = source or _SOURCE
+    src = source or source_for(svc.config_store.config)
     release = await src.release_info(router_version, refresh=refresh)
     clients = []
     for c in svc.control.client_sources():

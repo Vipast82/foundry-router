@@ -6344,10 +6344,12 @@ async function tabFleetSetup() {
           <div class="hint">What the machine is and which tools it has (Git, ssh, Node, Kilo, OpenCode, Lune…), also without a running client; the Foundry Client page has the same as Doctor → <b>Platform check</b>:</div>
           ${cmd("foundry-client doctor --platform")}`)}
       </ol></div>
-    <div class="card" id="ms-card"><h3>Recommended specs</h3><div class="hint">Loading…</div></div>`;
+    <div class="card" id="ms-card"><h3>Recommended specs</h3><div class="hint">Loading…</div></div>
+    <div class="card" id="rel-card"><h3>Releases</h3><div class="hint">Loading…</div></div>`;
   const root = $("#main");
   bindFleet(root); bindCopy(root);
   machineSpecsCard();
+  releasesCard();
   root.querySelectorAll("[data-fs-kind-save]").forEach(b => b.onclick = () => {
     const p = b.dataset.fsKindSave, sel = root.querySelector(`[data-fs-kind="${CSS.escape(p)}"]`);
     automationDraftEdit(p, s => { s.client = {...(s.client || {}), kind: sel.value}; })
@@ -6393,6 +6395,122 @@ async function machineSpecsCard() {
     if (!confirm("Put every recommended-spec value back to its default?")) return;
     try { await api("config/machine_specs", {method: "POST", body: {...df}}); toast("Defaults back"); machineSpecsCard(); }
     catch (e) { toast(e.message, true); }
+  };
+}
+
+// Fleet → Setup → Releases (release_source.py / releases.py, phase 8 R1, v0.181.357): where
+// Foundry-Router's own code and releases come from. In this release the effective source is always
+// GitHub; Local and Both are shown, disabled, with the router's reason (D67). A changed GitHub
+// repository needs the name typed again (D68, sent as confirm_github_repo). Every value escaped.
+const REL_MODES = {github: "GitHub", local: "Local", both: "Both"};
+const REL_RESULTS = {ok: "ok", no_sums: "no SHA256SUMS", no_release: "no such release",
+                     unreachable: "unreachable", pin_mismatch: "certificate differs from the pin"};
+// the confirm field shows while the repository typed differs from the saved one
+const relConfirmShown = (d, repo) => String(repo ?? "").trim() !== String(d.values.release_github_repo ?? "");
+function relEffectText(eff) {
+  const srcs = (eff && eff.sources) || [];
+  const name = s => s.kind === "github" ? `GitHub (${s.repo})` : `Local (${s.repo}${s.git_url ? ", " + s.git_url : ""})`;
+  return srcs.length ? srcs.map(name).join(", then ") : REL_MODES[(eff || {}).mode] || "?";
+}
+function relCheckHtml(c, fp) {
+  if (!c) return `<div class="hint">No check yet. <b>Check sources</b> reads the saved sources' SHA256SUMS and latest release (nothing is changed).</div>`;
+  const cls = {ok: "ok", pin_mismatch: "bad"};
+  const rows = (c.sources || []).map(s => `<tr><td class="nw"><b>${esc(s.id)}</b> ${esc(s.repo)}</td>
+    <td class="nw"><span class="pill ${cls[s.result] || "warn"}">${esc(REL_RESULTS[s.result] || s.result)}</span></td>
+    <td class="nw">${esc(s.latest || "")}</td><td>${s.paths == null ? "" : esc(s.paths)}</td>
+    <td>${esc(s.detail || "")}</td></tr>`).join("");
+  // the pin only while the check saw the certificate the saved fingerprint names
+  const want = String(fp ?? "").replace(/[^0-9a-fA-F]/g, "").toLowerCase();
+  const pinOk = fp === undefined || (want && c.local_cert_sha256 === want);
+  const spki = pinOk ? (c.spki_sha256 || ((c.sources || []).find(s => s.spki_sha256) || {}).spki_sha256 || "") : "";
+  const sums = c.sums_equal === true ? `<div class="row"><span class="pill ok">SHA256SUMS equal</span></div>`
+    : c.sums_equal === false ? `<div class="row"><span class="pill bad">SHA256SUMS differ</span> ${
+        (c.differing || []).length ? "paths: " + c.differing.map(p => `<code>${esc(p)}</code>`).join(", ") : "(no lines read)"}</div>` : "";
+  const latest = c.latest_equal === true ? `<div class="hint">Latest release tags equal.</div>`
+    : c.latest_equal === false ? `<div class="hint">Latest release tags differ.</div>` : "";
+  return `<div class="hint">Last check${c.ts ? " " + esc(_tsText(c.ts)) : ""}, for v${esc(c.release || "")}:</div>
+    <div class="tscroll"><table id="rel-check-table"><tr><th>source</th><th>result</th><th>latest tag</th><th>paths</th><th>detail</th></tr>${rows}</table></div>
+    ${sums}${latest}${spki ? `<div class="hint">Local server's public key pin (SPKI SHA-256): <code>${esc(spki)}</code></div>` : ""}`;
+}
+function relErrHtml(e) {
+  const b = (e && e.body) || {};
+  const errs = Array.isArray(b.errors) ? b.errors : (b.error && Array.isArray(b.error.errors) ? b.error.errors : []);
+  const list = errs.length ? errs : null;
+  return list ? `<ul style="margin:4px 0;padding-left:18px">${list.map(x => `<li>${esc(x)}</li>`).join("")}</ul>`
+    : esc((e && e.message) || String(e));
+}
+// only the keys that differ from the saved values, plus the typed confirm when the repo changed
+function relSaveBody(d, f) {
+  const b = {};
+  for (const [k, v] of Object.entries(f)) if (k !== "confirm" && v !== d.values[k]) b[k] = v;
+  if ("release_github_repo" in b) b.confirm_github_repo = f.confirm;
+  return b;
+}
+function relCardHtml(d) {
+  const v = d.values, df = d.defaults || {}, eff = d.effective || {}, nr = d.not_ready || {};
+  const allowed = d.save_allowed || ["github"], gs = d.git_servers || [];
+  // the route sends [{name, reads: "setting" | "github"}]
+  const rl = Array.isArray(d.readers) ? d.readers : [];
+  const rd = {reads: rl.filter(x => x.reads === "setting").map(x => x.name), github_only: rl.filter(x => x.reads !== "setting").map(x => x.name)};
+  // a mode the router does not save yet is shown disabled, its reason as the title
+  const opt = (val, cur) => allowed.includes(val)
+    ? `<option value="${esc(val)}" ${cur === val ? "selected" : ""}>${esc(REL_MODES[val])}</option>`
+    : `<option value="${esc(val)}" ${cur === val ? "selected" : ""} disabled title="${esc(nr[val] || "not in this release")}">${esc(REL_MODES[val])} (not in this release)</option>`;
+  const ord = (val, label) => `<option value="${esc(val)}" ${v.release_order === val ? "selected" : ""}>${esc(label)}</option>`;
+  const txt = (id, val, label, ph) => `<label for="${id}">${esc(label)}</label> <input type="text" id="${id}" value="${esc(val)}" spellcheck="false" autocomplete="off" placeholder="${esc(ph)}" style="min-width:260px">`;
+  const blocked = Object.keys(REL_MODES).filter(m => !allowed.includes(m));
+  const list = xs => (xs || []).length ? `<ul style="margin:2px 0 6px;padding-left:18px">${xs.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : `<div class="hint">none</div>`;
+  return `<h3>Releases</h3>
+    <div class="hint">Where Foundry-Router's code and releases come from for the install commands this router hands out and the Client tab's links and release check.
+      A change is logged and alerted. Once another GitHub repository can be saved, it is typed twice to confirm.</div>
+    ${d.r1_note ? `<div class="hint" id="rel-r1"><b>${esc(d.r1_note)}</b></div>` : ""}
+    <div class="row" id="rel-effect">In effect: ${esc(relEffectText(eff))}</div>
+    ${d.selected_note ? `<div class="hint" id="rel-note">${esc(d.selected_note)}</div>` : ""}
+    <div class="row"><label for="rel-source">Source</label> <select id="rel-source">${Object.keys(REL_MODES).map(m => opt(m, v.release_source)).join("")}</select>
+      <label for="rel-order">Order</label> <select id="rel-order" title="which source is tried first in Both">${ord("github", "GitHub first")}${ord("local", "Local first")}</select></div>
+    ${blocked.length ? `<div class="hint" id="rel-not-ready">${blocked.map(m => `<b>${esc(REL_MODES[m])}</b>: ${esc(nr[m] || "not in this release")}.`).join(" ")}</div>` : ""}
+    <div class="row">${txt("rel-repo", v.release_github_repo, "GitHub repository", df.release_github_repo || "owner/repo")}</div>
+    <div class="row" id="rel-confirm-row" style="display:none">${txt("rel-confirm", "", "Type the repository again to confirm", "the new owner/repo, exactly")}</div>
+    <div class="row">${txt("rel-url", v.release_local_url, "Local URL", "https://git.home.lan:3000")}
+      ${txt("rel-lrepo", v.release_local_repo, "Local repository", "owner/repo")}</div>
+    <div class="row">${txt("rel-fp", v.release_local_fingerprint, "Local certificate SHA-256", "64 hex, colons allowed")}
+      <label for="rel-fill">Fill from git server</label> <select id="rel-fill"><option value="">${gs.length ? "pick a git server…" : "no git server enrolled"}</option>${
+        gs.map((g, i) => `<option value="${i}">${esc(g.name)} (${esc(g.url)})</option>`).join("")}</select></div>
+    <div class="hint">The three local fields go together (all or none). The local source is checked over HTTPS against its certificate's SHA-256.</div>
+    <div class="row"><button class="act primary" id="rel-save" type="button">Save</button><button class="act" id="rel-check-btn" type="button">Check sources</button></div>
+    <div class="err" id="rel-err" style="display:none"></div>
+    <div id="rel-check">${relCheckHtml(d.check, v.release_local_fingerprint)}</div>
+    <div class="hint">Follows this setting once it can be saved:</div>${list(rd.reads)}
+    <div class="hint">Reads GitHub only, whatever is saved here:</div>${list(rd.github_only)}`;
+}
+async function releasesCard() {
+  const card = $("#rel-card"); if (!card) return;
+  let d; try { d = await api("releases"); } catch (e) { if (e.stale) return; card.innerHTML = `<h3>Releases</h3><div class="err">${esc(e.message)}</div>`; return; }
+  card.innerHTML = relCardHtml(d);
+  const val = id => $(id).value.trim();
+  const collect = () => ({release_source: $("#rel-source").value, release_order: $("#rel-order").value,
+    release_github_repo: val("#rel-repo"), release_local_url: val("#rel-url"),
+    release_local_repo: val("#rel-lrepo"), release_local_fingerprint: val("#rel-fp"), confirm: val("#rel-confirm")});
+  const err = e => { const box = $("#rel-err"); box.innerHTML = e ? relErrHtml(e) : ""; box.style.display = e ? "" : "none"; };
+  const sync = () => { $("#rel-confirm-row").style.display = relConfirmShown(d, $("#rel-repo").value) ? "" : "none"; };
+  $("#rel-repo").oninput = sync; sync();
+  $("#rel-fill").onchange = () => {
+    const g = (d.git_servers || [])[+$("#rel-fill").value];
+    if ($("#rel-fill").value === "" || !g) return;
+    $("#rel-url").value = g.url || ""; $("#rel-fp").value = g.tls_fingerprint || "";
+  };
+  $("#rel-save").onclick = async () => {
+    err(null);
+    const body = relSaveBody(d, collect());
+    if (!Object.keys(body).length) { toast("Nothing changed"); return; }
+    try { await api("config/releases", {method: "POST", body}); toast("Releases saved"); releasesCard(); }
+    catch (e) { err(e); toast(e.message, true); }
+  };
+  $("#rel-check-btn").onclick = async () => {
+    err(null); const b = $("#rel-check-btn"); b.disabled = true;
+    try { const c = await api("releases/check", {method: "POST"}); $("#rel-check").innerHTML = relCheckHtml(c, d.values.release_local_fingerprint); }
+    catch (e) { err(e); toast(e.message, true); }
+    finally { b.disabled = false; }
   };
 }
 

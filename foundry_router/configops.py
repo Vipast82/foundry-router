@@ -212,23 +212,44 @@ async def apply_raw(svc, new_raw: dict, source: str) -> dict:
     hist: Optional[ConfigHistory] = getattr(svc, "config_history", None)
     if hist:
         hist._source = source
+    # v0.181.357 (R1): a restore or an import never changes the release source (it decides what
+    # code every machine runs): the current releases: section is kept; change it on the card
+    kept = None
+    if (new_raw.get("releases") or None) != (before.get("releases") or None):
+        kept = ("releases: kept as it is (a restore or an import never changes the release "
+                "source; change it on Fleet → Setup → Releases)")
     try:
         def mutate(raw):
             raw.clear()
             raw.update(copy.deepcopy(new_raw))
+            if before.get("releases") is not None:
+                raw["releases"] = copy.deepcopy(before["releases"])
+            else:
+                raw.pop("releases", None)
         store.save(mutate)
     finally:
         if hist:
             hist._source = None
     secs = changed_sections(before, store.raw)
+    try:
+        # v0.181.357 (R1): kept above, so this logs only what changed some other way
+        from . import release_source as _rs
+        from .releases import note_change
+        note_change(svc, _rs.selected(old_cfg), _rs.selected(store.config), source)
+    except Exception:                                            # noqa: BLE001
+        log.exception("noting a release source change")
     applied, restart = await apply_live(svc, old_cfg, store.config, secs)
-    return {"sections": secs, "applied": applied, "restart_needed": restart}
+    out = {"sections": secs, "applied": applied, "restart_needed": restart}
+    if kept:
+        out["releases_kept"] = kept
+    return out
 
 
 # Sections every component reads live from config_store.config (no action needed).
 _LIVE = {"budgets", "media", "health", "subscription_usage", "clients", "client_auth",
          "persona_profiles", "data_retention", "config_version", "turn_assist",
-         "training_capture", "perf", "operator_chat", "helper_policy"}
+         "training_capture", "perf", "operator_chat", "helper_policy",
+         "releases"}               # v0.181.357 (R1): release_source.py reads it per call
 _RESTART = {"server", "mcp_servers", "agents", "mcp_aggregator", "logging", "registry",
             "tool_sync", "semantic_cache"}
 

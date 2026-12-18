@@ -635,9 +635,12 @@ def _install_commands(request: Request, m: dict, code: str) -> dict:
     from . import __version__
     host = (request.headers.get("host") or "").split(":")[0]
     url = f"http://{host}:{_cfg(request).server.port}" if host else ""
-    raw = (f"https://raw.githubusercontent.com/Vipast82/foundry-router/v{__version__}/"
-           "contrib/studio-slot/proxmox")
-    inst = f"https://raw.githubusercontent.com/Vipast82/foundry-router/v{__version__}/install"
+    # v0.181.357 (R1): every URL a machine is told to run comes from the release source (Fleet →
+    # Setup → Releases); with the default config the same bytes as before (no trailing slash)
+    from . import release_source
+    src = release_source.primary(_cfg(request))
+    raw = src.raw_url(__version__, "contrib/studio-slot/proxmox")
+    inst = src.raw_url(__version__, "install")
     windows = _windows_command(request, inst, "workstation.ps1" if m.get("kind") == "workstation"
                                else "slot.ps1", url)
     if m.get("kind") == "workstation":
@@ -690,7 +693,9 @@ def _slot_spec_args(request: Request) -> str:
 def _windows_command(request: Request, inst: str, script: str, url: str) -> str:
     """The PowerShell line for a Windows machine (an administrator's PowerShell): download the
     release's install/<script> and run it against this router. An https-only router gets its
-    https address and certificate fingerprint (-Fingerprint), as the Linux installers do."""
+    https address and certificate fingerprint (-Fingerprint), as the Linux installers do.
+    v0.181.357 (R1): `inst` is the release source's install folder (_install_commands); this
+    line names no other URL."""
     tls = _tls(request)
     router, fp = url, ""
     if tls["enabled"] and not tls["allow_http"] and url:
@@ -1219,7 +1224,16 @@ def _ws_answer(request: Request, svc, m: dict, project: str, keys: dict, addr: s
             "tls": _tls(request), "specs": _specs(svc),
             "asset_pipeline": _asset_pipeline(svc, project),
             "studio_sync": _studio_sync(svc, project),
-            "owner": _machine_user(svc, m)[0], "owner_admin": _machine_user(svc, m)[1]}
+            "owner": _machine_user(svc, m)[0], "owner_admin": _machine_user(svc, m)[1],
+            "release_sources": _release_sources(svc)}
+
+
+def _release_sources(svc) -> dict:
+    """v0.181.357 (R1): the release source list (GET /v1/foundry/release-source's answer) in the
+    enrollment and repair answers, so later installer readers have it on their https channel.
+    Nobody reads it in R1."""
+    from .releases import effective
+    return effective(svc)            # the open route's answer (with the SPKI pin once in use)
 
 
 def _key_owner_for(svc, m: dict) -> str:
@@ -1732,7 +1746,8 @@ async def enroll(request: Request):
             "settings": slot_settings(svc, m["project"], m["slot"]),
             "vnc": _vnc_view(svc, m, slot_settings(svc, m["project"], m["slot"])),
             "ssh_authorized_keys": authorized_keys(svc),
-            "tls": _tls(request), "specs": _specs(svc)}
+            "tls": _tls(request), "specs": _specs(svc),
+            "release_sources": _release_sources(svc)}               # v0.181.357 (R1)
     return JSONResponse(body, headers={"Cache-Control": "no-store"})
 
 
@@ -2064,7 +2079,8 @@ async def slot_enrollment(request: Request):
                          "ssh_user": _ssh_user(m),            # v0.181.351, as at enrolment
                          "router_version": __version__, "settings": s,
                          "vnc": _vnc_view(svc, m, s), "ssh_authorized_keys": authorized_keys(svc),
-                         "tls": _tls(request), "repair": True, "specs": _specs(svc)},
+                         "tls": _tls(request), "repair": True, "specs": _specs(svc),
+                         "release_sources": _release_sources(svc)},  # v0.181.357 (R1)
                         headers={"Cache-Control": "no-store"})
 
 

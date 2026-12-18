@@ -1009,6 +1009,19 @@ selected, so nothing changes until Victor picks another. `local` (Forgejo Action
 runner) is built only if he ever selects it. This phase comes after phase 5b and does not hold up any
 game.
 
+Built so far: v0.181.356 (the installers check the files they download against `SHA256SUMS`, before
+any signing) and **R1, v0.181.357** (the router side: Fleet → Setup → Releases, `releases:` in the
+router's config, `release_source.py`, the open `GET /v1/foundry/release-source`, Check sources, and
+the router's install commands and Client tab reading the source layer, the same bytes as before with
+the default config). In R1 only GitHub with the default repository can be saved or take effect:
+`local` and `both` answer 409 `not_ready` (D67), and so does another `release_github_repo` (the
+parent, 2026-12-18: the installers and the Foundry Client still name the default repository, so a
+machine would take its first script from one repository and the rest from the other). D68's typed
+confirm applies from the release that makes the installers and the client follow the repository
+(going back to the default needs none).
+A config restore or import never changes `releases:`, and a save needs admin protection (or users)
+on when it saves anything but the defaults.
+
 ### Test strategy
 
 - **Golden AU tests** (phase 1): AU outputs byte-identical before and after.

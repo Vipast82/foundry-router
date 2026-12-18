@@ -90,7 +90,9 @@ client_auth:
   `anonymous`, so existing clients keep running while you hand out keys. A key
   that matches no client (a typo, a disabled client) is always refused.
 - **`mode: required`**: inference and media need a valid key. Switch once every
-  client has one. The liveness endpoints (`/`, `/api/version`) stay open.
+  client has one. The liveness endpoints (`/`, `/api/version`, `/health`) and
+  `GET /v1/foundry/release-source` (which source Foundry-Router's code comes
+  from, v0.181.357) stay open.
 - **`personas:`** limits a client to those personas: `/v1/models` and
   `/api/tags` list only them, and any other persona or raw backend model name
   is refused with `model_not_allowed`.

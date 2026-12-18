@@ -452,6 +452,15 @@ def view(svc, row: dict, now: Optional[float] = None) -> dict:
             "created_ts": row.get("created_ts"), "created_by": row.get("created_by") or ""}
 
 
+def _github_source(cfg):
+    """v0.181.357 (R1): the release source's GitHub entry (release_github_repo). A LAN git
+    server never gets its own installer from itself (circular trust: it may be the local
+    release source), so its commands stay on GitHub whatever the mode (R5 keeps it so); with
+    the default config the same bytes as before."""
+    from . import release_source
+    return release_source.github_source(cfg)     # the GitHub entry, whatever the mode
+
+
 def install_commands(request: Request, name: str, code: str) -> dict:
     from . import __version__
     cfg = request.app.state.services.config_store.config
@@ -459,7 +468,7 @@ def install_commands(request: Request, name: str, code: str) -> dict:
     if ":" in host:
         host = f"[{host}]"
     url = f"https://{host}:{cfg.secrets.https_port}" if host else ""
-    inst = f"https://raw.githubusercontent.com/Vipast82/foundry-router/v{__version__}/install"
+    inst = _github_source(cfg).raw_url(__version__, "install")
     return {"router_url": url,
             "proxmox_host": f"curl -fsSLO {inst}/create-git-lxc.sh && bash create-git-lxc.sh",
             "inside_lxc": (f"apt-get update -qq && apt-get install -y -qq curl && "
@@ -911,8 +920,11 @@ async def enroll(request: Request):
     except Exception:                                            # noqa: BLE001
         pass
     from . import __version__
+    from .releases import effective
     return JSONResponse({"server": name, "report_token": report, "router_version": __version__,
-                         "backup_alert_hours": cfg.git_servers.backup_alert_hours},
+                         "backup_alert_hours": cfg.git_servers.backup_alert_hours,
+                         # v0.181.357 (R1): the open route's answer; nobody reads it in R1
+                         "release_sources": effective(request.app.state.services)},
                         headers={"Cache-Control": "no-store"})
 
 
