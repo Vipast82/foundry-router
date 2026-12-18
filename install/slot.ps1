@@ -90,6 +90,12 @@
       key (v0.181.351: never the slot key); trusts C:\Foundry's git folders in its
       ~\.gitconfig (safe.directory C:/Foundry/*: Git 2.46 or newer); refuses a link under
       those folders;
+    - v0.181.353 (D62): installs Rokit (pinned, its SHA-256 checked) in C:\Foundry\tools, with
+      the lanes account's Rokit home in C:\Foundry\studio-slot\rokit (outside its profile);
+      records what it writes for both accounts in C:\Foundry\studio-slot\account-setup (only
+      administrators), so a change of user writes it again in their fresh profiles
+      (account-setup.ps1, which also writes the safe.directory line and the Rokit variables
+      again as the lanes account);
     - installs Kilo and OpenCode in C:\Foundry\npm (every account reads them);
     - writes its Foundry Client settings (in its profile) and starts that client at boot,
       without a sign-in and without administrator rights (task "Foundry lanes client"); this
@@ -686,6 +692,63 @@ function Install-Node([string]$Version) {
                     [Environment]::GetEnvironmentVariable("Path", "User")
         Ok "Node $Version from nodejs.org (SHA-256 checked) in $dest"
     } finally { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue }
+}
+function Install-Rokit([string]$Version, [string]$Sha) {
+    # v0.181.353 (D62): rokit.exe from the rojo-rbx/rokit release in C:\Foundry\tools, which only
+    # administrators write (every account runs it). Its SHA-256 is pinned in install\pins.env
+    # (GitHub's digest). The lanes account's tools and shims go in its Rokit home
+    # (C:\Foundry\studio-slot\rokit, ROKIT_ROOT), which a change of user empties: nothing of it
+    # lives in a profile any more (before, the owner installed Rokit in the lanes account)
+    if ($Version -notmatch '^\d+\.\d+\.\d+$') { Die "install\pins.env: ROKIT_VERSION is not an exact version ($Version)" }
+    if ($Sha -notmatch '^[0-9a-fA-F]{64}$') { Die "install\pins.env: no ROKIT_WINDOWS_SHA256" }
+    $tools = Join-Path $Root "tools"
+    New-Item -ItemType Directory -Force -Path $tools | Out-Null
+    if ([IO.File]::GetAttributes($tools) -band [IO.FileAttributes]::ReparsePoint) {
+        Die "$tools is a link (junction or symbolic link): remove it, then run this again"
+    }
+    $exe = Join-Path $tools "rokit.exe"
+    $mark = Join-Path $tools ".rokit-version"
+    if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath $mark) -and
+        ((Get-Content -Raw -Encoding UTF8 $mark).Trim() -eq "$Version $($Sha.ToLower())")) { return }
+    $zip = "rokit-$Version-windows-x86_64.zip"
+    $tmp = Join-Path $env:TEMP ("foundry-rokit-" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Force $tmp | Out-Null
+    try {
+        $file = Join-Path $tmp $zip
+        Invoke-WebRequest -UseBasicParsing -OutFile $file "https://github.com/rojo-rbx/rokit/releases/download/v$Version/$zip"
+        $got = (Get-FileHash -Algorithm SHA256 $file).Hash.ToLower()
+        if ($got -ne $Sha.ToLower()) { Die "$zip has SHA-256 $got, not $($Sha.ToLower()): nothing installed" }
+        Expand-Archive -Path $file -DestinationPath (Join-Path $tmp "x") -Force
+        $found = Join-Path (Join-Path $tmp "x") "rokit.exe"
+        if (-not (Test-Path -LiteralPath $found)) { Die "$zip holds no rokit.exe: nothing installed" }
+        Copy-Item -Force -LiteralPath $found -Destination $exe
+        [IO.File]::WriteAllText($mark, "$Version $($Sha.ToLower())`n", $Utf8)
+        Ok "Rokit $Version from GitHub (SHA-256 checked) in $exe"
+    } finally { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue }
+}
+# v0.181.353 (D62, review): the same command as account-setup.ps1's (a test keeps them equal)
+function Get-RokitEnvCommand([string]$Root) {
+    # the fixed command the lanes account runs (only -Root goes into it, quoted): its user
+    # variable ROKIT_ROOT, and its user Path with the Rokit home's bin and <Root>\tools first
+    # (added when missing; its other entries kept in their order, without duplicates)
+    $r = $Root.Replace("'", "''")
+    return @"
+`$ErrorActionPreference = 'Stop'
+ try {
+    `$h = '$r\studio-slot\rokit'
+    `$want = @((`$h + '\bin'), '$r\tools')
+    [Environment]::SetEnvironmentVariable('ROKIT_ROOT', `$h, 'User')
+    `$cur = [Environment]::GetEnvironmentVariable('Path', 'User')
+    `$keep = @()
+    if (`$cur) {
+        foreach (`$p in `$cur.Split(';')) {
+            if (`$p -and (`$want -notcontains `$p.TrimEnd('\')) -and (`$keep -notcontains `$p)) { `$keep += `$p }
+        }
+    }
+    [Environment]::SetEnvironmentVariable('Path', ((`$want + `$keep) -join ';'), 'User')
+    exit 0
+} catch { exit 1 }
+"@
 }
 function Get-GameName([string]$Project) {
     # the game mirror's name (foundry_coordinator/slots.py game_repo_name)
@@ -1294,7 +1357,8 @@ try {
     }
     New-Item -ItemType Directory -Force -Path $Root | Out-Null
     foreach ($d in (Join-Path $Root "lanes"), (Join-Path $Root "secrets"),
-                   (Join-Path $slotDir "work"), (Join-Path $slotDir "state")) { Assert-NoReparse $d }
+                   (Join-Path $slotDir "work"), (Join-Path $slotDir "state"),
+                   (Join-Path $slotDir "rokit")) { Assert-NoReparse $d }
     # v0.181.351 (review): the relay folder too (the Studio account writes below it), before the
     # recursive /setowner below walks it
     Assert-NoReparse (Join-Path $slotDir "relay") "the Studio account"
@@ -1362,7 +1426,8 @@ try {
             $alsoIn = @{}
             if ($PSBoundParameters.ContainsKey("LanesUser")) {
                 foreach ($d in (Join-Path $Root "lanes"), (Join-Path $Root "secrets"),
-                               (Join-Path $slotDir "work"), (Join-Path $slotDir "state")) { $alsoIn[$d] = @($lanesAcct.Sid) }
+                               (Join-Path $slotDir "work"), (Join-Path $slotDir "state"),
+                               (Join-Path $slotDir "rokit")) { $alsoIn[$d] = @($lanesAcct.Sid) }
             }
             if ($studio) { $alsoIn[(Join-Path $slotDir "relay")] = @($studio.Sid) }
             $foreign = @(Get-ForeignOwned $Root $trusted $alsoIn)
@@ -1733,6 +1798,10 @@ try {
             & npm @npmArgs "$($p[0])@$($p[1])" | Out-Null
             Test-Exit "npm install $($p[0])@$($p[1])"
         }
+        # v0.181.353 (D62): Rokit outside any profile
+        Install-Rokit $Pins.ROKIT_VERSION $Pins.ROKIT_WINDOWS_SHA256
+    } elseif (-not (Test-Path -LiteralPath (Join-Path $Root "tools\rokit.exe"))) {
+        Warn "-SkipTools: no $Root\tools\rokit.exe yet, so the gate's checkout cannot install the game's tools: run this again without -SkipTools"
     }
     Ok "Foundry in $app; Kilo $($Pins.KILO_VERSION), OpenCode $($Pins.OPENCODE_VERSION) in $(Join-Path $Root 'npm')"
 
@@ -1761,7 +1830,8 @@ try {
     # v0.181.347 (D60): no link under the folders the lanes account changes, and /L, so the walk
     # never leaves C:\Foundry
     foreach ($d in (Join-Path $Root "lanes"), (Join-Path $Root "secrets"),
-                   (Join-Path $slotDir "work"), (Join-Path $slotDir "state")) { Assert-NoReparse $d }
+                   (Join-Path $slotDir "work"), (Join-Path $slotDir "state"),
+                   (Join-Path $slotDir "rokit")) { Assert-NoReparse $d }
     # v0.181.351 (review): the relay folder too (the Studio account writes below it), before the
     # recursive /setowner below walks it
     Assert-NoReparse (Join-Path $slotDir "relay") "the Studio account"
@@ -1772,14 +1842,16 @@ try {
     Test-Exit "icacls $Root"
     $workDir = Join-Path $slotDir "work"
     $stateDir = Join-Path $slotDir "state"
-    New-Item -ItemType Directory -Force -Path $workDir, $stateDir | Out-Null
+    # v0.181.353 (D62): the lanes account's Rokit home (ROKIT_ROOT; slot-checkout and push-check)
+    $rokitHome = Join-Path $slotDir "rokit"
+    New-Item -ItemType Directory -Force -Path $workDir, $stateDir, $rokitHome | Out-Null
     # the checkout's marks moved into state\ (v0.181.347): an earlier release's go along
     foreach ($m in ".foundry-sync", ".reseeded") {
         $oldMark = Join-Path $slotDir $m
         if ((Test-Path $oldMark) -and -not (Test-Path (Join-Path $stateDir $m))) { Move-Item -Force $oldMark $stateDir }
         elseif (Test-Path $oldMark) { Remove-Item -Force $oldMark }
     }
-    foreach ($d in $lanes, $workDir, $stateDir) {
+    foreach ($d in $lanes, $workDir, $stateDir, $rokitHome) {
         # an earlier release gave this account's client the lanes; the lanes account has them now
         Assert-NoReparse $d
         & icacls $d /remove:g "*$($lanesAcct.Me)" /L | Out-Null
@@ -1819,10 +1891,20 @@ try {
         Die "$gv is too old: the lanes account trusts C:/Foundry/* (safe.directory with /*, Git 2.46 or newer): winget upgrade --id Git.Git, then run this again"
     }
     # written by that account itself (its ~\.gitconfig is never read or written here): one line,
-    # however often this runs (--replace-all with a value pattern adds it when missing)
+    # however often this runs (--replace-all with a value pattern adds it when missing). Only
+    # that account: the admin keeps git's ownership check on the folders it writes in.
+    # v0.181.353 (D62): account-setup.ps1 writes it again in a fresh profile
     $gitExe = (Get-Command git -ErrorAction Stop).Source
     $rc = Invoke-AsAccount $lanesAcct @("config", "--global", "--replace-all", "safe.directory", "C:/Foundry/*", "^C:/Foundry/\*$") $gitExe
     if ($rc -ne 0) { Warn "$LanesUser's git did not trust C:/Foundry/* (exit ${rc}: a broken .gitconfig of $LanesUser, or Task Scheduler cannot run as it): its checkouts fail until it is fixed" }
+    # v0.181.353 (D62, review): that account's own ROKIT_ROOT and user Path (its client's Rojo,
+    # the lanes' toolchain jobs and the gate's commands over ssh find rokit and its tools in
+    # C:\Foundry; account-setup.ps1 writes them again in a fresh profile). Windows PowerShell by
+    # its full path, the command encoded (nothing read from a file another account writes)
+    $winPs = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+    $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes((Get-RokitEnvCommand $Root)))
+    $rc = Invoke-AsAccount $lanesAcct @("-NoProfile", "-NonInteractive", "-EncodedCommand", $enc) $winPs
+    if ($rc -ne 0) { Warn "$LanesUser's ROKIT_ROOT and Path were not set (exit ${rc}: Task Scheduler cannot run as it?): its Rojo, lane toolchain and gate commands cannot find rokit's tools until it is fixed" }
     $store = Join-Path $lanes "$project.git"
     if (-not (Test-Path $store)) {
         & git clone -q --bare --shared $mirror $store
@@ -1852,8 +1934,10 @@ try {
     # v0.181.346 (D49 W3): foundry-slot (status, idle, reseed, doctor: the coordinator's slot
     # pool and upkeep) and slot-secrets (the slot's settings before each gate)
     # v0.181.348 (D61): studio-reset.ps1 (foundry-slot reseed --signout runs it, elevated)
+    # v0.181.353 (D62): account-setup.ps1 (foundry-slot reseed runs it, elevated, after a
+    # change of user: both accounts' settings written again in their fresh profiles)
     foreach ($w in "studio-mcp-official", "robloxstudio-mcp", "slot-checkout", "studio-reopen",
-                   "foundry-slot", "slot-secrets", "studio-reset.ps1") {
+                   "foundry-slot", "slot-secrets", "studio-reset.ps1", "account-setup.ps1") {
         Copy-Item -Force (Join-Path $app "contrib\studio-slot\windows\$w") (Join-Path $bin $w)
     }
     # v0.181.351 (A-L8): account-check.ps1 (foundry-slot status prints its line for the lanes
@@ -1862,7 +1946,7 @@ try {
     # v0.181.349 (D49 W4): the scripts' release, one line (foundry-slot status prints it as
     # "scripts: v<release>"; Fleet shows it, and when it is older than the coordinator)
     [IO.File]::WriteAllText((Join-Path $bin ".release"), "$version`n", $Utf8)
-    Ok "slot.env ($project) and $bin\slot-proc, studio-mcp-official, robloxstudio-mcp, slot-checkout, studio-reopen, foundry-slot, slot-secrets, studio-reset.ps1, account-check.ps1 (release $version in .release)"
+    Ok "slot.env ($project) and $bin\slot-proc, studio-mcp-official, robloxstudio-mcp, slot-checkout, studio-reopen, foundry-slot, slot-secrets, studio-reset.ps1, account-setup.ps1, account-check.ps1 (release $version in .release)"
 
     # ------------------------------------------------------------------------------ 6. secrets
     Say "6/8 secrets"
@@ -1892,6 +1976,9 @@ try {
     Say "7/8 the Foundry Client (lanes on, 127.0.0.1 only)"
     $laneDir = Join-Path $sec "lane"
     New-Item -ItemType Directory -Force -Path $laneDir | Out-Null      # as $sec (inherited)
+    # v0.181.353 (review): never empty, so never a junction (as lanes, work, state and rokit)
+    Assert-NoReparse $laneDir
+    Set-KeepFile $laneDir
     $store_file = Join-Path $laneDir "client-secrets.json"
     $vals = @{}
     if (Test-Path $store_file) {
@@ -1933,6 +2020,17 @@ try {
     # that account), started at boot without a sign-in and without administrator rights; this
     # account runs none
     $cfgChanged = Write-AccountSettings $lanesAcct $want
+    # v0.181.353 (D62): what this run writes for both accounts, kept where only administrators
+    # read it (no secret in it), so a change of user writes it again in their fresh profiles
+    # (account-setup.ps1, run by foundry-slot reseed). The Studio account's file is written below
+    $setupDir = Join-Path $slotDir "account-setup"
+    Lock-AdminFolder $setupDir
+    Write-Private (Join-Path $setupDir "lanes.json") ($want | ConvertTo-Json -Depth 6)
+    Write-Private (Join-Path $setupDir "accounts.json") ([ordered]@{
+        lanes_user = $LanesUser; lanes_sid = $lanesAcct.Sid
+        studio_user = $(if ($studio) { $studio.Name } else { "" })
+        studio_sid = $(if ($studio) { $studio.Sid } else { "" })
+        venv = $venv; app = $app } | ConvertTo-Json)
     Push-Location $app
     # this account's own sign-in entry (an earlier release ran the lanes from it)
     & $py -m foundry_client remove-autostart | Out-Null
@@ -2003,6 +2101,9 @@ try {
                         mcp_relay_reader = $lanesAcct.Sid; idle_minutes = 0; max_per_hour = 20;
                         rojo_auto_sync = $true; title_match = "[SLOT-" }
         }
+        # v0.181.353 (D62): recorded without the place (account-setup takes the new owner's from
+        # the settings the reseed pulled)
+        Write-Private (Join-Path $setupDir "studio.json") ($sw | ConvertTo-Json -Depth 6)
         if ($place.place -gt 0 -and $place.universe -gt 0) {
             $sw.studio.auto_reopen = $true
             $sw.studio.place_id = $place.place
@@ -2047,6 +2148,8 @@ try {
             Warn "$($studio.Name)'s Foundry Client has not written its relay file yet: sign in to $($studio.Name) (its client starts), then run this again; until then the slot gets no Studio work"
         }
     } else {
+        # v0.181.353 (D62): no Studio account to set up again after a change of user
+        Remove-Item -LiteralPath (Join-Path $setupDir "studio.json") -Force -ErrorAction SilentlyContinue
         # a run before with -StudioUser: its task goes (the lanes account's client stays; its
         # Rojo stays set up: turn it off on its page if you like)
         if (Get-ScheduledTask -TaskName "Foundry Studio client" -ErrorAction SilentlyContinue) {
@@ -2070,7 +2173,7 @@ try {
 
     # v0.181.347 (D60): a lanes account named before and changed now keeps nothing given here
     if ($oldLanesSid) {
-        foreach ($x in $lanes, $workDir, $stateDir, $sec, $keyFile, $lanesKeyFile, (Join-Path $slotDir "relay")) {
+        foreach ($x in $lanes, $workDir, $stateDir, $rokitHome, $sec, $keyFile, $lanesKeyFile, (Join-Path $slotDir "relay")) {
             if (-not (Test-Path -LiteralPath $x)) { continue }
             # v0.181.351 (review): the recursive /remove:g walks folders other accounts write in:
             # no link and no file with another name there (else the run stops, naming it)
@@ -2145,7 +2248,7 @@ try {
 } finally {
     Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 }
-Write-Host "`nLeft for you: install Roblox Studio and sign in once (in the Studio account); install Rokit in the lanes account $LanesUser (signed in as it: the gate's checkout runs its rokit and wally); on Access -> Machines, Lanes: on for $slot (the router set os = windows and studio = native when the slot was added as Windows)." -ForegroundColor White
+Write-Host "`nLeft for you: install Roblox Studio and sign in once (in the Studio account); on Access -> Machines, Lanes: on for $slot (the router set os = windows and studio = native when the slot was added as Windows)." -ForegroundColor White
 # v0.181.351 (review): a slot upgraded from v0.181.347 to .350 kept a slot key the lanes account
 # could read (this run removed that grant, not the key): a new code gives a new key, and the
 # router revokes the old one

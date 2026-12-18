@@ -443,7 +443,7 @@ def test_the_operator_chat_never_reveals_a_studio_password():
 def test_the_installer_sets_the_studio_account_up_for_its_reset():
     ps = (ROOT / "install" / "slot.ps1").read_text(encoding="utf-8")
     assert "\"STUDIO_USER=$(if ($studio) { $studio.Name } else { '' })`n\"" in ps
-    assert '"foundry-slot", "slot-secrets", "studio-reset.ps1") {' in ps
+    assert '"foundry-slot", "slot-secrets", "studio-reset.ps1", "account-setup.ps1") {' in ps
     deny = ps[ps.index("if ($studio) {\n        # v0.181.348 (D61): the Studio account (signed"):]
     deny = deny[:deny.index('Ok "the lane store')]
     assert '/deny "*$($studio.Sid):(OI)(CI)RX"' in deny and "foundry.git" in deny
@@ -466,10 +466,13 @@ def test_the_reset_script_reads_the_password_from_stdin_and_runs_in_order():
              "Clear-Folder $work { $_.Name -ine \".foundry-keep\" }",
              '$_.Name -ine "foundry.git"', '"/deny", "*${sid}:(OI)(CI)RX", "/L"',
              "if ($lanesOn) {", "Enable-LocalUser -SID $lsid",
-             'Start-ScheduledTask -TaskName "Foundry lanes client"', "if ($studioOn) {",
+             # v0.181.353 (D62): account-setup.ps1 starts the lanes client, not the reset
+             "the lanes account's client starts after its settings are written again (account-setup)",
+             "if ($studioOn) {",
              "Enable-LocalUser -SID $sid", '"studio-reset: signed out"']
     at = [s.index(x) for x in order]
     assert at == sorted(at)
+    assert 'Start-ScheduledTask -TaskName "Foundry lanes client"' not in s
     # each account: marked (administrators only) before it is disabled, so a retry enables
     # it again; its sessions logged off, its processes ended; one reset at a time
     stop = s[s.index("function Stop-Account"):s.index("# 1. no sign-in, no ssh")]
@@ -665,6 +668,9 @@ def test_the_real_script_reads_stdin_and_changes_nothing_before_its_checks(tmp_p
     """The script itself with -File: no password on stdin is refused first; with one it gets
     only as far as a refusal here (not elevated: the administrator check; elevated: accounts
     that do not exist). Nothing on this PC changes either way."""
+    # v0.181.353 (D62, B-14): the root must hold a lanes and a studio-slot folder
+    (tmp_path / "lanes").mkdir()
+    (tmp_path / "studio-slot").mkdir()
     args = [shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
             str(WIN / "studio-reset.ps1"), "-Account", "nosuchacct348", "-LanesUser",
             "nosuchlanes348", "-Root", str(tmp_path)]

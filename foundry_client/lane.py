@@ -459,8 +459,13 @@ class LaneHost:
 
     @staticmethod
     def _tool_path() -> str:
-        """PATH with the game toolchain (rokit's bin: lune, wally, selene, stylua)."""
-        return os.pathsep.join([os.path.expanduser("~/.rokit/bin"), os.environ.get("PATH", "")])
+        """PATH with the game toolchain (rokit's bin: lune, wally, selene, stylua).
+        v0.181.353 (D62): with ROKIT_ROOT set (a Windows slot's lanes account: its Rokit home
+        outside the profile, C:\\Foundry\\studio-slot\\rokit) its bin comes first; without it,
+        the same PATH as before."""
+        rr = os.environ.get("ROKIT_ROOT", "")
+        return os.pathsep.join(([os.path.join(rr, "bin")] if rr else [])
+                               + [os.path.expanduser("~/.rokit/bin"), os.environ.get("PATH", "")])
 
     def _toolchain(self, project, lane, say, run, log) -> int:
         """The `toolchain` job, started by worktree-add when the worktree is made (its own job,

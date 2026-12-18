@@ -36,7 +36,14 @@
 #                                 "signed out" when the reset is done. --studio-only: the same
 #                                 owner's sign-in reset again (Studio was found signed in to
 #                                 another Roblox account): the Studio account only; the lanes
-#                                 account, the lane stores and the game copies stay
+#                                 account, the lane stores and the game copies stay.
+#                                 v0.181.353 (D62): a full reset gives both accounts fresh
+#                                 profiles; after the settings pull, on every reseed of a slot
+#                                 with STUDIO_USER and LANES_USER, account-setup.ps1 -IfDue sets
+#                                 them up again while the reset's mark is set (a retry too) and
+#                                 prints "reseed: <studio> and <lanes> set up again (fresh
+#                                 profiles)"; its last line must be "account-setup: done" or
+#                                 "account-setup: nothing due", else the reseed fails naming it
 #   foundry-slot doctor [--project <id>] [--place-id <n>] [--roblox-user <id> [--account-only]]
 #                       [--sync mcp_push [--push]]
 #                                 check the slot, one "ok"/"FAIL" line per check, exit 1 on a
@@ -81,7 +88,8 @@
 # died, and a reseed with --signout may take longer).
 # FOUNDRY_SLOT_ROOT, FOUNDRY_SLOT_BASE (default: the root's parent, C:/Foundry),
 # FOUNDRY_SLOT_BIN (default <base>/bin: account-check.ps1, .release), FOUNDRY_DIR, FOUNDRY_PY,
-# FOUNDRY_SLOT_PROC, FOUNDRY_SLOT_SECRETS, FOUNDRY_STUDIO_RESET, FOUNDRY_POWERSHELL and
+# FOUNDRY_SLOT_PROC, FOUNDRY_SLOT_SECRETS, FOUNDRY_STUDIO_RESET, FOUNDRY_ACCOUNT_SETUP
+# (v0.181.353), FOUNDRY_POWERSHELL and
 # FOUNDRY_MCP_RELAY_FILE move its folders, python, helpers and relay file, and
 # FOUNDRY_SLOT_LOCK_BEAT the lock's touch in seconds (tests; the defaults are slot.ps1's).
 # Exit codes: 0 done, 1 failed (doctor: a FAIL), 2 bad arguments, 3 reseed: busy,
@@ -285,8 +293,12 @@ take_lock() {                   # the slot lock the gate takes ($ROOT/.slot.lock
 }
 
 reseed() {                      # serve PROJECT_ARG (same owner): mirror, Rojo, slot.env, settings
-    local game why rc out reset ps
+    local game why rc out reset ps froot setup="" last
     game="${GAME_ARG:-$(game_name "$PROJECT_ARG")}"
+    # v0.181.353 (D62, B-14): the Foundry root the elevated scripts get (-Root): the slot root
+    # without a trailing slash, then without /studio-slot (C:/Foundry/studio-slot/ is C:/Foundry)
+    froot="${ROOT%/}"; froot="${froot%/studio-slot}"
+    ps="${FOUNDRY_POWERSHELL:-C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe}"
     # v0.181.347 (D60): the lanes account's checkout reads the mark and re-points its Rojo
     [ -n "$LANES_USER" ] || die "$ROOT/slot.env names no lanes account (LANES_USER): run install\\slot.ps1 -LanesUser <account> on this slot (D60)"
     # v0.181.351 (review): never through a link (a junction the lanes account made of an emptied
@@ -298,6 +310,14 @@ reseed() {                      # serve PROJECT_ARG (same owner): mirror, Rojo, 
         [ -n "$STUDIO_USER" ] || die "$ROOT/slot.env names no Studio account (STUDIO_USER): run install\\slot.ps1 -StudioUser <account> on this slot again (v0.181.348 or newer)"
         [ -f "$reset" ] || die "no $reset: run install\\slot.ps1 on this slot again (v0.181.348 or newer)"
     fi
+    # v0.181.353 (D62): a slot with a Studio account and a lanes account sets both up again
+    # after a change of user (account-setup.ps1 -IfDue: while studio-reset.ps1's SetupDue mark is
+    # set; else it does nothing). Its script comes with this one: a slot without it has older
+    # scripts than this foundry-slot, and is refused before anything changes
+    if [ -n "$STUDIO_USER" ] && [ -n "$LANES_USER" ]; then
+        setup="${FOUNDRY_ACCOUNT_SETUP:-C:/Foundry/bin/account-setup.ps1}"
+        [ -f "$setup" ] || die "no $setup (the slot's scripts are older than this foundry-slot): run install\\slot.ps1 on this slot again (v0.181.353 or newer)"
+    fi
     # what the pull needs, before anything changes (the Studio account's reset too; a slot
     # installed before v0.181.346: its slot.env names no router until the installer runs again)
     [ -n "$(envget FOUNDRY_URL)" ] || die "$ROOT/slot.env names no router (FOUNDRY_URL): run install\\slot.ps1 on this slot again (v0.181.346 or newer)"
@@ -308,11 +328,10 @@ reseed() {                      # serve PROJECT_ARG (same owner): mirror, Rojo, 
         # v0.181.348 (D61): the Studio account reset before anything else changes (printf is
         # bash's own: the password is on no command line); a failure once it was disabled
         # leaves it disabled
-        ps="${FOUNDRY_POWERSHELL:-C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe}"
         local only=()
         [ "$STUDIO_ONLY" = 1 ] && only=(-StudioOnly)
         out=$(printf '%s\n' "$NEWPW" | "$ps" -NoProfile -NonInteractive -ExecutionPolicy Bypass \
-              -File "$reset" -Account "$STUDIO_USER" -LanesUser "$LANES_USER" -Root "${ROOT%/studio-slot}" "${only[@]}" 2>&1) && rc=0 || rc=$?
+              -File "$reset" -Account "$STUDIO_USER" -LanesUser "$LANES_USER" -Root "$froot" "${only[@]}" 2>&1) && rc=0 || rc=$?
         NEWPW=""
         printf '%s\n' "$out" | tr -d '\r' | grep -E '^(studio-reset: |studio password: set for )' | cut -c1-300
         if [ "$rc" != 0 ] || ! printf '%s' "$out" | grep -q '^studio-reset: signed out'; then
@@ -361,6 +380,23 @@ reseed() {                      # serve PROJECT_ARG (same owner): mirror, Rojo, 
     [ "$rc" = 0 ] || die "the slot's settings were not pulled from the router (slot-secrets rc $rc: $(printf '%s' "$out" | tail -1 | cut -c1-200))"
     out=$(bash "$SECRETS" --verify 2>&1) && rc=0 || rc=$?
     [ "$rc" = 0 ] || die "$(printf '%s' "$out" | tail -1 | cut -c1-300)"
+    if [ -n "$setup" ]; then
+        # v0.181.353 (D62): after the pull (the Studio account's place is the new owner's):
+        # both accounts set up again in their fresh profiles while the reset's SetupDue mark is
+        # set, on every reseed (a retry after a failed setup too; -IfDue: nothing due, nothing
+        # done). Its own lines are passed through; its last line must say done or nothing due
+        out=$("$ps" -NoProfile -NonInteractive -ExecutionPolicy Bypass \
+              -File "$setup" -Root "$froot" -IfDue </dev/null 2>&1) && rc=0 || rc=$?
+        out=$(printf '%s\n' "$out" | tr -d '\r' | LC_ALL=C tr -d '\000-\011\013-\037\177' | grep -v '^[[:space:]]*$')
+        printf '%s\n' "$out" | grep -E '^account-setup: ' | cut -c1-300
+        last=$(printf '%s\n' "$out" | tail -1 | cut -c1-200)
+        if [ "$rc" != 0 ] || { [ "$last" != "account-setup: done" ] && [ "$last" != "account-setup: nothing due" ]; }; then
+            die "$STUDIO_USER and $LANES_USER were not set up again (account-setup rc $rc: ${last:-no output}); the next reseed tries again"
+        fi
+        if [ "$last" = "account-setup: done" ]; then
+            printf 'reseed: %s and %s set up again (fresh profiles)\n' "$STUDIO_USER" "$LANES_USER"
+        fi
+    fi
     say "reseed: ok project=$PROJECT_ARG game=$game"
 }
 
@@ -471,8 +507,11 @@ doctor() {                      # one ok/FAIL line per check; returns 1 on any F
         if [ ! -d "$co/.git" ]; then
             out="PUSH-CHECK none"
         else
+            # v0.181.353 (D62): Rokit outside the profile, as slot-checkout sets it (the pinned
+            # C:\Foundry\tools\rokit.exe and the lanes account's Rokit home); PATH is bash's
             out=$(cd "$co" && PYTHONPATH="$F" PYTHONIOENCODING=utf-8 PYTHONSAFEPATH=1 \
-                  PATH="$HOME/.rokit/bin:$PATH" FOUNDRY_STUDIO_ID="$(printf '%s' "$SLOT" | tr -cd 'A-Za-z0-9_.-')" \
+                  ROKIT_ROOT="C:/Foundry/studio-slot/rokit" \
+                  PATH="/c/Foundry/studio-slot/rokit/bin:/c/Foundry/tools:$PATH" FOUNDRY_STUDIO_ID="$(printf '%s' "$SLOT" | tr -cd 'A-Za-z0-9_.-')" \
                   FOUNDRY_MCP_OFFICIAL="$(mcp official)" FOUNDRY_MCP_COMMUNITY="$(mcp community)" \
                   timeout "$t" "$PY" -P -m foundry_coordinator.projects.roblox.studio_gate \
                   --repo . --sync mcp_push push $dry > "$plog" 2>&1; rc=$?

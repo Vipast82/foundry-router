@@ -638,17 +638,24 @@ def opencode_jsonc(project_toml_path: str, kilo_jsonc_path: str) -> dict:
         return {"opencode_written": False, "problems": [f"opencode.jsonc: {e}"]}
 
 
-def merge_settings(want: dict, cfg_path: Optional[Path] = None, force: tuple = ()) -> dict:
+def merge_settings(want: dict, cfg_path: Optional[Path] = None, force: tuple = (),
+                   force_all: bool = False) -> dict:
     """client.toml with an installer's values: all of them on a new file; on an existing one
     only where nothing (or the default) is set, so an edit survives a re-run (install/slot.ps1;
     the same rule as apply). v0.181.347: `force` names dotted keys ("studio.mcp_relay_reader")
     the installer owns: those take `want`'s value on an existing file too (a key `want` lacks
-    is left as it is)."""
+    is left as it is). v0.181.353 (D62): `force_all`: every key of `want` takes its value on an
+    existing file too (a list is replaced, not added to); keys `want` lacks are left as they
+    are (account-setup.ps1 after a change of user: the new owner's settings, whatever the old
+    owner's client.toml held)."""
     from . import config
     p = Path(cfg_path or config.config_path())
     fresh = not p.is_file()
     cfg = config.load(cfg_path)
-    merged = config._merge(cfg, want) if fresh else _fill(cfg, want, config.DEFAULTS)  # noqa: SLF001
+    if fresh or force_all:
+        merged = config._merge(cfg, want)  # noqa: SLF001
+    else:
+        merged = _fill(cfg, want, config.DEFAULTS)
     for key in force:
         parts = [x for x in str(key).split(".") if x]
         src = want
@@ -866,6 +873,9 @@ def main(argv: list[str]) -> int:
     a5.add_argument("--force", action="append", default=[], metavar="KEY",
                     help="a dotted key (studio.mcp_relay_reader) set from the file even where "
                          "client.toml has a value (v0.181.347)")
+    a5.add_argument("--force-all", action="store_true",
+                    help="every key of the file set from it even where client.toml has a value "
+                         "(v0.181.353, D62: account-setup.ps1 after a change of user)")
     a5.add_argument("--report-change", action="store_true",
                     help="exit 10 when client.toml changed (made or edited), 0 when not "
                          "(v0.181.347: install/slot.ps1 runs it as another account)")
@@ -933,7 +943,7 @@ def main(argv: list[str]) -> int:
             before = cp.read_bytes()
         except OSError:
             before = None
-        out = merge_settings(want, force=tuple(a.force))
+        out = merge_settings(want, force=tuple(a.force), force_all=a.force_all)
         try:
             changed = cp.read_bytes() != before
         except OSError:

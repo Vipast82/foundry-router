@@ -3480,7 +3480,7 @@ function ibItemHtml(it, now) {
     notes.push("The slot's Studio account is being reset first; the Remote Desktop address shows here once it is.");
   } else if (it.kind === "signin" && (it.signin || {}).rdp) {
     // v0.181.348 (D61): a Windows slot; its Studio account's password is on My account only
-    notes.push(`Open Remote Desktop to <code>${esc(it.signin.rdp)}</code> and sign in as the slot's Studio account (its password: My account → My slots → Studio password). Then open Studio and sign in to Roblox with your own account. The slot is not used until the doctor sees your account; it checks again every few minutes.`);
+    notes.push(`Open Remote Desktop to <code>${esc(it.signin.rdp)}</code> and sign in as the slot's Studio account (its password: My account → My slots → Studio password). The account has a fresh profile (v0.181.353, D62): install Roblox Studio in it first (roblox.com/create), then open Studio and sign in to Roblox with your own account. The slot is not used until the doctor sees your account; it checks again every few minutes.`);
   } else if (it.kind === "signin") {
     notes.push("Sign in to Roblox with your own account on the slot's desktop. The slot is not used until the doctor sees your account; it checks again every few minutes.");
     if (!(it.signin || {}).signed_out) notes.push("The slot is being signed out first; the desktop link shows here once it is.");

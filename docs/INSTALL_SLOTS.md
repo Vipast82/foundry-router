@@ -553,9 +553,12 @@ gate's checkout and pipeline (the game copy's own tools: `tools/gate.ps1`, rokit
 so none of them runs as the admin account that Windows makes elevated over ssh. The admin
 account is for upkeep only: `foundry-slot` (status, idle, reseed, doctor), the Foundry push, the
 slot lock and the gate markers. Make the account yourself: a standard local account, not an
-administrator and not the Studio account. Sign in to it once and install
-[Rokit](https://github.com/rojo-rbx/rokit) there (the gate's first checkout runs `rokit install`
-and `wally install` as that account). Then run the installer as the admin account with
+administrator and not the Studio account, and sign in to it once. (v0.181.353, D62: you no
+longer install Rokit in it. The installer puts a pinned `rokit.exe` in `C:\Foundry\tools`, and
+the account's Rokit home is `C:\Foundry\studio-slot\rokit`, outside its profile; the installer
+sets that account's own `ROKIT_ROOT` and user Path to it. The gate's checkout runs `rokit
+install` (on a game copy's first checkout, and whenever the Rokit home has no tools yet) and
+`wally install` as that account there.) Then run the installer as the admin account with
 `-LanesUser <that account>` (with `-StudioUser` too for a slot that runs Studio gates). The
 installer requires it; a later run without it takes the account named before (from
 `slot.json`). It refuses an account that does not exist, is not a standard account
@@ -748,11 +751,11 @@ still answer the key sync (the audit's H3, Victor's decision). The link and link
 right before each `icacls`, not inside it: a link the account makes in the moment between them is
 not seen (as for junctions since v0.181.347).
 
-**A Windows slot given to another user (v0.181.348, D61; held until D62).** Not yet: the router
-refuses a Windows slot's move to another user, naming its lanes account's profile, until D62 (a
-fresh profile for both accounts on each change of user, decided by Victor on 2026-12-17, built in
-its own release after W4). The reset below is built
-and tested for when it is allowed. Then a Windows slot that runs Studio gates and has its lanes
+**A Windows slot given to another user (v0.181.348, D61; v0.181.353, D62 part 1; held until D62
+part 2).** Not yet: the router refuses a Windows slot's move to another user until D62's second
+release (v0.181.354: the slot key made new on each move, the move gate checking the slot's
+scripts, and the rest of the audit's D62 items). The reset below, with D62's fresh profiles, is
+built and tested for when it is allowed. Then a Windows slot that runs Studio gates and has its lanes
 account may move to another user's project (Assign to, admin only) when every coordinator of
 that project online is of v0.181.348 or newer. As on a Linux slot, a slot with
 lanes (or lane keys) is refused: its lanes account runs the new owner's gates and could read
@@ -777,8 +780,9 @@ every project's lane store. The new project's coordinator:
   never followed), removes the old owner's lane stores (`C:\Foundry\lanes\*`), game copies
   (`studio-slot\work\*`) and game mirrors (`studio-slot\<Game>.git`, not `foundry.git`; the
   reseed makes the new game's again), closes the lane store and the game copies' folder to the
-  Studio account (it may not read them), and enables both accounts again, starting the lanes
-  account's client (an account an admin had disabled stays disabled). A file or folder there
+  Studio account (it may not read them), and enables both accounts again (an account an admin
+  had disabled stays disabled). Before v0.181.353 it then started the lanes account's client;
+  now that waits for account-setup (below). A file or folder there
   closed to administrators is taken back first (`icacls /setowner /L`). What the reset disabled
   is marked in `HKLM\SOFTWARE\Foundry\StudioReset`, so a retry enables it again. A failure
   once an account was disabled leaves it disabled until a reset completes (the reseed names the
@@ -787,6 +791,58 @@ every project's lane store. The new project's coordinator:
   is not done twice). A slot left half reset (its reseed dropped, both accounts disabled): as its
   administrator, `Enable-LocalUser -SID <sid>` for each SID named in
   `HKLM\SOFTWARE\Foundry\StudioReset`, then remove that key;
+- v0.181.353 (D62): on a change of user (never for `--studio-only`) the reset also gives both
+  accounts a **fresh profile**. It keeps both accounts and their SIDs (every permission, task and
+  ssh rule is bound to them). It then:
+  - sets a new random password for the lanes account too (never shown: it signs in by key and by
+    the boot task only);
+  - deletes both profiles once Windows has unloaded them (up to 60 s after the logoff), with its
+    own walk (a link inside goes as a link, never followed; a file with a second name loses only
+    that name, its attributes never changed), then lets Windows finish its own removal of the
+    profile (`Win32_UserProfile`; a failure there is a warning) and removes what is left of
+    their `ProfileList` entries. A `<SID>.bak` entry's folder (a profile Windows set aside) goes
+    the same way.
+    That takes their registry (Run keys, Environment, shell folders), Startup, Credential
+    Manager and DPAPI keys, Studio's install, plugins, logs and `mcp.bat`, npm caches,
+    `.gitconfig`, `.ssh`, shell profiles, Kilo and OpenCode stores and Git Credential Manager
+    tokens. A profile path that is not a real folder directly in the profiles folder stops it;
+  - removes the scheduled tasks either account runs as, except "Foundry lanes client" and
+    "Foundry Studio client" in the Task Scheduler's root folder, each kept only while it runs
+    as its own account the venv's python with the installer's arguments and folder (any other
+    task by those names goes too), and every BITS job either account owns (a BITS job's notify
+    command would run as it at its next logon; removed by a one-shot task as SYSTEM, since BITS
+    refuses an ssh logon);
+  - removes each account's Recycle Bin folder (`<drive>:\$Recycle.Bin\<SID>`) on every fixed
+    drive (a `$Recycle.Bin` that is a link is removed as a link);
+  - removes what either account owns in `C:\Users\Public`, `C:\ProgramData` and
+    `C:\Windows\Temp` (never through a link; an item it cannot read is skipped and counted);
+  - empties `C:\Foundry\secrets` (with `lane\`), `studio-slot\state`, the relay folder and the
+    Rokit home (their `.foundry-keep` stays). With the lane stores, game copies and mirrors, every
+    folder another account writes in is then empty, so no permission either set below them stays;
+  - turns auto-logon off when it names either account (its stored password goes);
+  - makes both profiles again (empty) and marks the setup as due (`SetupDue` in
+    `HKLM\SOFTWARE\Foundry\StudioReset`). It prints `studio-reset: profiles reset for <studio>
+    and <lanes>`. It no longer starts the lanes account's client: that waits for its settings.
+  After its settings pull, `foundry-slot reseed` runs `C:\Foundry\bin\account-setup.ps1` while
+  the setup is due (also on a later try, if a step failed before it): the installer's
+  per-account setup again, from what the installer recorded in `C:\Foundry\studio-slot\account-
+  setup` (only administrators read it). New Kilo and OpenCode server passwords and the Foundry
+  keys go in `secrets\lane\client-secrets.json`; both accounts' client settings are written
+  again by each account itself, every value the installer's (an edit the old owner made does not
+  stay); the Studio account's names the new owner's place, universe and never-sync places, from
+  the settings the reseed just pulled. As the lanes account it also writes again its
+  safe.directory line (its own `~\.gitconfig`: only that account trusts C:\Foundry's git
+  folders) and its `ROKIT_ROOT` and user Path (`C:\Foundry\studio-slot\rokit\bin` and
+  `C:\Foundry\tools` first), so its client's Rojo, the lanes' tools and the gate's commands find
+  Rokit's tools. It first checks that both accounts are enabled and that the two kept tasks run
+  the venv's python as their own account, with the installer's arguments, folder and logon type
+  (else it stops, naming the fix). Then the lanes
+  account's client starts. What it could not do (a lanes model key not there yet: press Lanes:
+  on, then run the installer's `-Repair`) is a `account-setup: warning:` line, which the
+  coordinator keeps in the reseed record and the heartbeat and sends to the Lead as a notice. The reseed prints
+  `reseed: <studio> and <lanes> set up again (fresh profiles)`, and the coordinator keeps that in
+  the reseed record (`profiles_reset`) and an event (`slot_profiles_reset`).
+  The new owner installs Roblox Studio in the Studio account (its profile is new), then signs in.
 - confirms the password on the router once the slot said it was set (a confirm sent again
   gets the same answer). One the router never confirmed does not count: the next try resets
   the account again with a new password. Until then the slot's Settings show admins the
@@ -800,8 +856,9 @@ every project's lane store. The new project's coordinator:
   that resets Studio accounts is online.
 
 Then the owner signs in. The Inbox's **Sign-in** item says to connect with Remote Desktop to the
-slot's address as its Studio account, and to take the password from **My account → My slots →
-Studio password** (the item never holds the password). There the slot's new owner sees it, only
+slot's address as its Studio account, to take the password from **My account → My slots →
+Studio password** (the item never holds the password), and (v0.181.353) to install Roblox
+Studio in that account first: its profile is new. There the slot's new owner sees it, only
 for this sign-in (at most 6 a minute; each showing is an event, without the value). Admins see it
 in the slot's Settings on Access → Machines (**Show the Studio password**, each showing an
 event too; only with an admin's sign-in or an admin-scoped key, whatever the router's admin
@@ -818,19 +875,14 @@ account at install time too, and warns when that account is not in Remote Deskto
 `net localgroup "Remote Desktop Users" <account> /add`). Run it again on a slot set up before:
 until then its `reseed --signout` fails, naming the installer.
 
-Not reset: anything else the old owner left in the Studio account's profile, such as its
-registry (older Studio versions kept the Roblox sign-in cookie under
-`HKCU\Software\Roblox\RobloxStudioBrowser`; the new password does not reach it), Studio plugins
-(`AppData\Local\Roblox\Plugins`), Roblox's logs, Startup items, Run keys, scheduled tasks of
-their own or files in Documents. They run or show when the new owner signs in. A fresh profile
-for each owner would close that, but it also takes away Studio's install and the Studio
-account's client settings, which live in that profile; it is not built. The same holds for the
-lanes account's profile (its `.gitconfig`, Rokit's tools, Kilo and OpenCode settings, Startup
-items, Run keys, its own scheduled tasks): the old owner's gate tools ran as that account, and
-what they left there runs in the new owner's gates. That is why the move stays refused until
-D62 (a fresh profile for both accounts) is built. The Rojo server the
-lanes account runs answers any account on the slot over 127.0.0.1 (Studio connects to it), and
-`studio-slot\state` stays readable by every account.
+Not reset (v0.181.353): files either account owns elsewhere than its profile, the three folders
+above and `C:\Foundry` (other folders of `C:\`, other drives), and a Documents folder redirected
+out of the profile (OneDrive backup): the accounts keep their SIDs, so they still own them. An
+auto-logon password stored as an LSA secret (Sysinternals Autologon) stays until auto-logon is set
+again. The rest of the audit's D62 items come in v0.181.354, which also lets the move happen:
+the slot key made new on each move, the move gate checking the slot's scripts, the reopen's place
+from the slot's own settings, folders other accounts may read, and the others. The Rojo server
+the lanes account runs answers any account on the slot over 127.0.0.1 (Studio connects to it).
 
 Checks for the pilot: a Group Policy execution policy (AllSigned, RemoteSigned with this file
 marked as downloaded) wins over `-ExecutionPolicy Bypass` and stops the reset; PowerShell module

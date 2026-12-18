@@ -162,7 +162,7 @@ def test_the_installer_never_follows_a_link_the_lanes_account_planted():
         [ln for ln in ps.splitlines() if re.search(r"icacls .*/T\b", ln) and "/L" not in ln]
     root = ps.index('& icacls $Root /setowner "*S-1-5-32-544" /T /L /C /Q')
     walk = ps.rindex("{ Assert-NoReparse $d }", 0, root)
-    assert ps[walk - 260:walk].count("Join-Path") == 4      # lanes, secrets, work, state
+    assert ps[walk - 300:walk].count("Join-Path") == 5      # lanes, secrets, work, state, rokit (v0.181.353)
     wp = ps[ps.index("function Write-Private"):ps.index("function Lock-Folder")]
     assert wp.index("ReparsePoint") < wp.index("$fs.Write(")      # v0.181.351: a staged write
     # the lanes client replaces its secrets file (os.replace needs delete on it)
@@ -314,7 +314,7 @@ def test_the_installer_cleans_up_after_a_changed_lanes_account():
     assert "net user $prevLanes /active:no" in ps
     i = ps.index("if ($oldLanesSid) {\n        foreach")
     assert i < ps.index('/remove:g "*$oldLanesSid" /T /L', i) < ps.index(" 8. ready", i)
-    assert "foreach ($x in $lanes, $workDir, $stateDir, $sec, $keyFile" in ps[i:i + 400]
+    assert "foreach ($x in $lanes, $workDir, $stateDir, $rokitHome, $sec, $keyFile" in ps[i:i + 400]
     # a slot installed before foundry-slot existed, with a client running: stop, never force
     up = ps[ps.index("if ($running -and (Get-ExactTag $app)"):ps.index('Read-Pins (Join-Path $app')]
     assert "has no foundry-slot to check it is idle" in up

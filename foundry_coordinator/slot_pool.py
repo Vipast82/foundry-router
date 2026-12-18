@@ -478,7 +478,8 @@ def status(store, projects) -> dict:
         r = reseeds(store, pid)
         if r:
             out[pid] = {k: {x: v.get(x) for x in ("state", "detail", "ts", "step", "doctor",
-                                                  "account", "owner", "signin_id", "signed_out")
+                                                  "account", "owner", "signin_id", "signed_out",
+                                                  "profiles_reset", "setup_warnings")
                             if v.get(x) is not None and (x in ("state", "detail", "ts", "step",
                                                                "doctor") or v.get(x))}
                         for k, v in r.items()}
@@ -696,6 +697,22 @@ def _reseed_work(slot: dict, project: str, workspace: str, branch: str, box: dic
                                            "--game", game]
                                     + (["--signout"] if acct.get("signout") else []),
                                     STEP_TIMEOUT_S["reseed"])
+        if win:
+            # v0.181.353 (D62): both accounts' profiles were made again and their settings
+            # written again (account-setup); kept in the reseed record, even when a later step
+            # fails (the reset is not run twice)
+            m = re.search(r"^reseed: ([A-Za-z0-9_.-]{1,20}) and ([A-Za-z0-9_.-]{1,20}) set up "
+                          r"again \(fresh profiles\)\s*$", out or "", re.M)
+            if m:
+                box["profiles_reset"] = {"studio": m.group(1), "lanes": m.group(2)}
+            # its warnings (no model key for the lanes' Kilo or OpenCode yet: Lanes: on, then
+            # the installer again) reach the reseed record, an event and the board
+            warn = [re.sub(r"[\x00-\x1f\x7f]+", " ", w).strip()[:200]
+                    for w in re.findall(r"^account-setup: warning: (.+)$", out or "", re.M)][:5]
+            if warn:
+                box["setup_warnings"] = warn
+            elif re.search(r"^account-setup: done\s*$", out or "", re.M):
+                box["setup_clean"] = True         # a setup without warnings clears the last
         if rc == 3:
             box["busy"] = (out.strip().splitlines() or ["busy"])[-1][:300]
             return
@@ -1063,6 +1080,30 @@ def _collect(c, P, sid: str, box: dict) -> list:
         rec = reseeds(c.store, P.id).get(sid) or {}
         set_reseed(c.store, P.id, sid, signout=False, signout_mode=None,
                    signed_out=str(rec.get("signin_id") or "") or None, signed_in=None)
+    if box.get("setup_warnings"):
+        # v0.181.353 (D62): what account-setup could not do: the reseed record, the heartbeat,
+        # an event and a notice to the Lead (once per set of warnings)
+        old = (reseeds(c.store, P.id).get(sid) or {}).get("setup_warnings")
+        set_reseed(c.store, P.id, sid, setup_warnings=list(box["setup_warnings"]))
+        c.store.event(P.id, "", "slot_setup_warning", detail={"slot": sid,
+                                                              "warnings": box["setup_warnings"]})
+        if old != box["setup_warnings"]:
+            c.store.event(P.id, "", "operator_notice", detail={
+                "kind": "slot_setup_warning", "alert_class": "watch", "slot": sid,
+                "title": f"{P.id}: slot {sid} was set up again with warnings",
+                "text": (f"Slot {sid}'s accounts got fresh profiles for {P.id}, and setting them "
+                         "up again warned: " + "; ".join(box["setup_warnings"])
+                         + ". Run install\\slot.ps1 -Repair on the slot as its administrator "
+                         "once that is fixed (for a missing model key: after Lanes: on).")[:900]})
+    elif box.get("setup_clean"):
+        set_reseed(c.store, P.id, sid, setup_warnings=None)
+    if box.get("profiles_reset"):
+        # v0.181.353 (D62): when both accounts got fresh profiles (kept in the reseed record and
+        # an event)
+        set_reseed(c.store, P.id, sid, profiles_reset={**box["profiles_reset"],
+                                                       "at": int(time.time())})
+        c.store.event(P.id, "", "slot_profiles_reset", detail={"slot": sid,
+                                                               **box["profiles_reset"]})
     if box.get("resignout"):
         # v0.181.348: a Windows slot's reset of the same sign-in again that failed or was not
         # confirmed: the next reseed resets the Studio account again (only it)

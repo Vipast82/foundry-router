@@ -229,8 +229,8 @@ def test_the_installer_locks_c_foundry_before_it_writes_or_runs_anything_there()
                  '"*S-1-5-18:(OI)(CI)F" `\n        "*S-1-5-32-545:(OI)(CI)RX" | Out-Null')
     owner = '& icacls $Root /setowner "*S-1-5-32-544" /T /L /C /Q | Out-Null'
     walk = ('foreach ($d in (Join-Path $Root "lanes"), (Join-Path $Root "secrets"),\n'
-            '                   (Join-Path $slotDir "work"), (Join-Path $slotDir "state")) '
-            '{ Assert-NoReparse $d }')
+            '                   (Join-Path $slotDir "work"), (Join-Path $slotDir "state"),\n'
+            '                   (Join-Path $slotDir "rokit")) { Assert-NoReparse $d }')
     assert body.count(early_lock) == 1 and body.count(root_lock) == 1
     assert body.count(owner) == 2 and body.count(walk) == 2
     early = body.index(early_lock)

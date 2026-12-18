@@ -5,7 +5,9 @@
 # (the slot's bare mirror the coordinator pushes slot/<task> to) and gets Studio onto it:
 #   slot-checkout <ref> [--expect-project <id>] [--sync mcp_push|rojo]
 # - fetches origin, checks out <ref> detached (the slot never commits);
-# - rokit and wally install on the first checkout, wally again when wally.lock changes;
+# - rokit and wally install on the first checkout, wally again when wally.lock changes; rokit
+#   again whenever the game copy has rokit.toml and the Rokit home has no tools yet
+#   (v0.181.353, D62: an upgraded slot's new home, or one a change of user emptied);
 # - Rojo (served by this account's Foundry Client, components.rojo; v0.181.347, D60: the
 #   coordinator runs this as the slot's non-admin lanes account, whose client that is) is
 #   restarted and Studio
@@ -19,7 +21,7 @@
 # FOUNDRY_SLOT_ROOT, FOUNDRY_DIR, FOUNDRY_PY, FOUNDRY_STUDIO_REOPEN, FOUNDRY_SLOT_SECRETS and
 # FOUNDRY_MCP_RELAY_FILE move its folders, python, studio-reopen, slot-secrets and relay file
 # (tests; the defaults are slot.ps1's);
-# FOUNDRY_SLOT_NAP=0 skips its waits for Rojo (tests).
+# FOUNDRY_SLOT_NAP=0 skips its waits for Rojo, FOUNDRY_ROKIT_ROOT moves the Rokit home (tests).
 set -euo pipefail
 ref="${1:?usage: slot-checkout <ref>}"
 SYNC=rojo
@@ -92,7 +94,32 @@ ok() {                                  # ok <sha> <words>: Rojo stops for a pus
 }
 SOURCE="${GAME_SOURCE:-$ROOT/$GAME_NAME.git}"
 CO="${GAME_CHECKOUT:-$ROOT/work/$GAME_NAME}"
-export PATH="$HOME/.rokit/bin:$PATH"
+# v0.181.353 (D62): Rokit lives outside the profile (a change of user gives the lanes account a
+# fresh one): the admin-owned, pinned C:\Foundry\tools\rokit.exe (install/slot.ps1) and this
+# account's Rokit home C:\Foundry\studio-slot\rokit (its tools and shims). ROKIT_ROOT is read by
+# rokit.exe, a Windows program (a drive path); PATH is bash's (colon-separated: /c/ paths)
+export ROKIT_ROOT="${FOUNDRY_ROKIT_ROOT:-C:/Foundry/studio-slot/rokit}"
+ROKIT_HOME="${ROKIT_ROOT//\\//}"                 # the same folder as bash names it (/c/...)
+case "$ROKIT_HOME" in [A-Za-z]:/*) ROKIT_HOME="/$(printf '%s' "${ROKIT_HOME:0:1}" | tr 'A-Z' 'a-z')${ROKIT_HOME:2}" ;; esac
+export PATH="$ROKIT_HOME/bin:/c/Foundry/tools:$PATH"
+# tools in the Rokit home: any entry in its bin but rokit's own
+rokit_has_tools() {
+    local f
+    for f in "$ROKIT_HOME"/bin/*; do
+        [ -e "$f" ] || [ -L "$f" ] || continue
+        case "${f##*/}" in rokit|rokit.exe) ;; *) return 0 ;; esac
+    done
+    return 1
+}
+# v0.181.353 (D62): the Rokit home has no tools yet (an upgraded slot's new home, or one a change
+# of user emptied): the game copy's tools are installed again, from the rokit.toml of the commit
+# just checked out (called after each checkout of the target)
+rokit_if_empty() {
+    if [ -f rokit.toml ] && ! rokit_has_tools; then
+        echo "slot-checkout: the Rokit home $ROKIT_ROOT has no tools yet: installing the game's toolchain"
+        rokit install --no-trust-check >/dev/null
+    fi
+}
 # v0.181.346 (D49 W3): the slot's router settings and keys before the move, as a Linux slot's
 # slot-checkout does (a rotated key; the place of a project the slot was reseeded to). Never
 # fails the move: slot-secrets keeps the last files when the router does not answer
@@ -169,6 +196,7 @@ proj=$(git diff --name-only "$old" "$target" -- default.project.json | wc -l)
 lock=$(git diff --name-only "$old" "$target" -- wally.lock wally.toml | wc -l)
 if [ "$WAS_PUSH" = 1 ]; then
     git -c advice.detachedHead=false checkout -q --force "$target"
+    rokit_if_empty
     git clean -q -fd -e Packages -e ServerPackages
     [ "$lock" -eq 0 ] || wally install >/dev/null
     echo "slot-checkout: the project serves Rojo again: starting it, reopening Studio"
@@ -179,6 +207,7 @@ if [ "$WAS_PUSH" = 1 ]; then
 fi
 if [ "$MOVED" = 1 ]; then
     git -c advice.detachedHead=false checkout -q --force "$target"
+    rokit_if_empty
     git clean -q -fd -e Packages -e ServerPackages
     [ "$lock" -eq 0 ] || wally install >/dev/null
     echo "slot-checkout: the slot was reseeded to $GAME_NAME: restarting Rojo + reopening Studio on its place"
@@ -192,9 +221,11 @@ if [ "$MOVED" = 1 ]; then
     ok "$target" " (reseeded)"
 fi
 if [ "$old" = "$target" ]; then
+    rokit_if_empty
     ok "$target" " (already there)"
 fi
 git -c advice.detachedHead=false checkout -q --force "$target"
+rokit_if_empty
 git clean -q -fd -e Packages -e ServerPackages
 [ "$lock" -eq 0 ] || wally install >/dev/null
 if [ "$SYNC" = mcp_push ] && [ "$TO_PUSH" = 0 ]; then

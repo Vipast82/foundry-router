@@ -80,7 +80,7 @@ _NO_WINDOW = _plat.NO_WINDOW
 # step). v0.181.351: Windows slot hardening (status's lanes-account line and account-check.ps1,
 # the lanes key, slot-secrets' folders, the installer's sshd block, folder rights and pins).
 # v0.181.352: D64 (the Studio MCP wrappers pass --profile lane to the relay connector)
-WINDOWS_SCRIPTS_RELEASE = "0.181.352"
+WINDOWS_SCRIPTS_RELEASE = "0.181.353"
 REPAIR_HINT = ("run install\\slot.ps1 -Repair on it as its administrator when it is idle "
                "(with -StudioUser again if it runs Studio gates)")
 

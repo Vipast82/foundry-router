@@ -431,8 +431,12 @@ def build(cfg: dict) -> dict[str, Spec]:
                 out[n].env = {**lib, **(out[n].env or {})}
 
     r = comps["rojo"]
-    rojo = find_binary(r.get("path", ""), ["rojo"], ["~/.rokit/bin/rojo.exe", "~/.rokit/bin/rojo",
-                                                     "~/.aftman/bin/rojo.exe", "~/.aftman/bin/rojo"])
+    # v0.181.353 (D62): with ROKIT_ROOT set (a Windows slot's lanes account: its Rokit home
+    # outside the profile) its bin is looked in before ~/.rokit/bin; without it, as before
+    rr = os.environ.get("ROKIT_ROOT", "")
+    rokit_home = [os.path.join(rr, "bin", "rojo.exe"), os.path.join(rr, "bin", "rojo")] if rr else []
+    rojo = find_binary(r.get("path", ""), ["rojo"], rokit_home + [
+        "~/.rokit/bin/rojo.exe", "~/.rokit/bin/rojo", "~/.aftman/bin/rojo.exe", "~/.aftman/bin/rojo"])
     rport = int(r.get("port") or 34872)
     project = expand(r.get("project") or "") or game
     if rport == 34872:

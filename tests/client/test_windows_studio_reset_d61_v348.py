@@ -21,7 +21,10 @@ def _studio(slot, tmp_path, mode="ok"):
     env = (root / "slot.env").read_text(encoding="utf-8")
     _write(root / "slot.env", env + "STUDIO_USER=slotstudio\n")
     lg = _posix(tmp_path / "logs")
+    # v0.181.353 (D62): the reseed then runs account-setup.ps1 -IfDue (nothing due here: its
+    # own tests are tests/client/test_account_setup_d62_v353.py)
     ps = _write(tmp_path / "fakeps", f'''#!/usr/bin/env bash
+case "$*" in *account-setup.ps1*) printf '%s\\n' "$*" >> "{lg}/setup_args.log"; echo "account-setup: nothing due"; exit 0 ;; esac
 printf '%s\\n' "$*" >> "{lg}/ps_args.log"
 IFS= read -r line; printf '%s\\n' "$line" > "{lg}/ps_stdin.txt"
 case "${{FAKE_RESET:-ok}}" in
@@ -40,7 +43,8 @@ echo "{SET}"
 echo "studio-reset: removed C:\\Users\\slotstudio\\AppData\\Local\\Roblox\\LocalStorage"
 echo "studio-reset: signed out"
 ''')
-    return {"FOUNDRY_POWERSHELL": _posix(ps), "FOUNDRY_STUDIO_RESET": _posix(WIN_DIR / "studio-reset.ps1")}
+    return {"FOUNDRY_POWERSHELL": _posix(ps), "FOUNDRY_STUDIO_RESET": _posix(WIN_DIR / "studio-reset.ps1"),
+            "FOUNDRY_ACCOUNT_SETUP": _posix(WIN_DIR / "account-setup.ps1")}
 
 
 def _read(p: Path):

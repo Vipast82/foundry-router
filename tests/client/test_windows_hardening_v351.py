@@ -355,14 +355,17 @@ def _ageing_reset(slot, tmp_path):
     _write(root / "slot.env", (root / "slot.env").read_text(encoding="utf-8") + "STUDIO_USER=slotstudio\n")
     lg = _posix(tmp_path / "logs")
     d = _posix(root / ".slot.lock.d")
+    # v0.181.353 (D62): the reseed then runs account-setup.ps1 -IfDue (nothing due here)
     ps = _write(tmp_path / "fakeps-age", f'''#!/usr/bin/env bash
+case "$*" in *account-setup.ps1*) echo "account-setup: nothing due"; exit 0 ;; esac
 IFS= read -r line
 touch -d '1 hour ago' "{d}"
 sleep 4
 echo $(( $(date +%s) - $(stat -c %Y "{d}") )) > "{lg}/age.txt"
 echo "studio-reset: signed out"
 ''')
-    return {"FOUNDRY_POWERSHELL": _posix(ps), "FOUNDRY_STUDIO_RESET": _posix(WIN_DIR / "studio-reset.ps1")}
+    return {"FOUNDRY_POWERSHELL": _posix(ps), "FOUNDRY_STUDIO_RESET": _posix(WIN_DIR / "studio-reset.ps1"),
+            "FOUNDRY_ACCOUNT_SETUP": _posix(WIN_DIR / "account-setup.ps1")}
 
 
 @needs_bash
@@ -412,7 +415,11 @@ NO_NATIVE = ("\n$global:native = @()\n"
 def _reset_funcs():
     s = (WIN_DIR / "studio-reset.ps1").read_text(encoding="utf-8")
     links = s[s.index("# v0.181.351 (B-08): how many names"):s.index("# the new password: one line")]
-    return s, HEAD + links + s[s.index("function Test-Link"):s.index("# 1. no sign-in, no ssh")] + NO_NATIVE
+    # v0.181.353 (D62): the removal of one name of a file with several (FoundryResetProfiles)
+    names = s[s.index("# v0.181.353 (D62): the system calls the fresh profiles need"):
+              s.index("function Test-Link")]
+    return s, HEAD + links + names + s[s.index("function Test-Link"):
+                                       s.index("# 1. no sign-in, no ssh")] + NO_NATIVE
 
 
 def _hardlink(a: Path, b: Path):
@@ -457,8 +464,10 @@ def test_the_link_count_is_read_without_following_a_link(tmp_path, shell):
 @needs_ps
 @pytest.mark.parametrize("shell", SHELLS)
 def test_a_file_with_another_name_is_never_taken_back(tmp_path, shell):
-    """Remove-One on a hard link whose delete fails (a handle open without delete sharing): it
-    stops naming it, never runs the take-back, and both names stay."""
+    """Remove-One on a hard link whose removal fails (a handle open without delete sharing):
+    the file itself is never taken back (its owner and ACL are the other name's too). v0.181.353
+    (D62, security B2): its folder (one name) is taken back once, then that name goes on its
+    own and the other name stays as it was."""
     _, funcs = _reset_funcs()
     a = tmp_path / "held.txt"
     a.write_text("keep", encoding="utf-8")
@@ -472,21 +481,22 @@ def test_a_file_with_another_name_is_never_taken_back(tmp_path, shell):
         f"try {{ Remove-One (New-Object IO.FileInfo (Long '{a}')); Say 'removed' }}\n"
         "catch { Say ('stopped: ' + $_.Exception.Message) }\n"
         "Say ('took back ' + $global:took.Count + ', native ' + $global:native.Count)\n"
+        "foreach ($t in $global:took) { Say ('took ' + $t) }\n"
         "$h.Close()\n", encoding="utf-8")
     p = _ps(shell, script)
     assert p.returncode == 0, p.stdout + p.stderr
-    assert "studio-reset: took back 0, native 0" in p.stdout, p.stdout
-    stopped = [x for x in p.stdout.splitlines() if x.startswith("studio-reset: stopped: ")]
-    assert len(stopped) == 1 and "held.txt has 2 names (hard links)" in stopped[0], p.stdout
-    assert "remove it by hand" in stopped[0]
-    assert a.read_text(encoding="utf-8") == "keep" and other.read_text(encoding="utf-8") == "keep"
+    assert "studio-reset: removed" in p.stdout and "studio-reset: took back 1, native 0" in p.stdout, p.stdout
+    took = [x[len("studio-reset: took "):] for x in p.stdout.splitlines()
+            if x.startswith("studio-reset: took ") and not x.startswith("studio-reset: took back")]
+    assert [t.replace("\\\\?\\", "").rstrip("\\").lower() for t in took] == [str(tmp_path).lower()], p.stdout
+    assert not a.exists() and other.read_text(encoding="utf-8") == "keep"
 
 
 @needs_ps
 @pytest.mark.parametrize("shell", SHELLS)
 def test_a_read_only_file_with_another_name_keeps_its_attributes(tmp_path, shell):
-    """Its attributes are the other name's too: never cleared; it cannot go as it is, so the
-    reset stops naming it."""
+    """Its attributes are the other name's too: never cleared. v0.181.353 (D62): that name goes
+    on its own (the read-only attribute ignored by the removal, not changed), nothing taken back."""
     _, funcs = _reset_funcs()
     a = tmp_path / "ro.txt"
     a.write_text("keep", encoding="utf-8")
@@ -503,11 +513,14 @@ def test_a_read_only_file_with_another_name_keeps_its_attributes(tmp_path, shell
             "Say ('took back ' + $global:took.Count)\n", encoding="utf-8")
         p = _ps(shell, script)
         assert p.returncode == 0, p.stdout + p.stderr
-        assert "studio-reset: took back 0" in p.stdout and "has 2 names (hard links)" in p.stdout
+        # v0.181.353 (D62): that name goes on its own (read-only ignored, never cleared)
+        assert "studio-reset: removed" in p.stdout and "studio-reset: took back 0" in p.stdout, p.stdout
         assert os.stat(other).st_file_attributes & stat.FILE_ATTRIBUTE_READONLY
-        assert a.exists() and other.read_text(encoding="utf-8") == "keep"
+        assert not a.exists() and other.read_text(encoding="utf-8") == "keep"
     finally:
-        os.chmod(a, stat.S_IWRITE | stat.S_IREAD)
+        for x in (a, other):               # the other name holds the read-only file now
+            if x.exists():
+                os.chmod(x, stat.S_IWRITE | stat.S_IREAD)
 
 
 @needs_ps
@@ -572,8 +585,12 @@ def test_the_reset_checks_names_before_every_owner_or_acl_change():
     take = s[s.index("function Open-ForAdmin"):s.index("function Get-Children")]
     assert take.index("Test-OneName $p") < take.index('"/setowner"')
     one = s[s.index("function Remove-One"):s.index("function Remove-Tree")]
-    assert one.index("$one = Test-OneName") < one.index("ReadOnly") < one.index("Open-ForAdmin")
+    assert one.index("$one = Test-OneName") < one.index("ReadOnly") < one.index("Open-ForAdmin $i.FullName")
     assert "if (-not $one) { throw" in one
+    # v0.181.353 (D62): a file with another name: only its folder is ever taken back
+    multi = one[one.index("if (-not $one -and $i -isnot [IO.DirectoryInfo]) {"):one.index("for ($n = 0;")]
+    assert "Open-ForAdmin $up" in multi and "Open-ForAdmin $i" not in multi
+    assert "$up = $i.Directory.FullName" in multi and "Attributes" not in multi
     # the lock folder: what is in it is checked before its permissions change
     lock = s[s.index("$lockPath = Join-Path"):s.index("$lockFile = $null")]
     assert lock.index("Test-OneName $c.FullName") < lock.index("icacls.exe $lockDir")

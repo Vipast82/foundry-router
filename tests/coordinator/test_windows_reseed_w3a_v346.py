@@ -238,7 +238,7 @@ def test_the_windows_busy_check_sees_a_lanes_relay_connector():
 
 def test_the_installer_puts_foundry_slot_and_slot_secrets_on_the_slot():
     ps = (ROOT / "install" / "slot.ps1").read_text(encoding="utf-8")
-    assert '"foundry-slot", "slot-secrets", "studio-reset.ps1") {' in ps      # v0.181.348
+    assert '"foundry-slot", "slot-secrets", "studio-reset.ps1", "account-setup.ps1") {' in ps      # v0.181.348
     assert '"FOUNDRY_URL=$Router`nFOUNDRY_TLS_FINGERPRINT=$pinned`n"' in ps
     # slot.env is written after the fingerprint is known
     assert ps.index("$pinned = [string](Invoke-Helper") < ps.index('"FOUNDRY_URL=$Router')

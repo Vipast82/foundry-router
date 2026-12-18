@@ -219,7 +219,7 @@ def test_the_lanes_key_is_asked_for_after_ready_and_written_like_the_slot_key():
             '$lanesAcct.Sid "R"') in ps
     assert '$lanesKeyFile = Join-Path $slotDir "lanes-key.txt"' in ps
     # a lanes account changed: the old one loses the lanes key file too
-    assert "foreach ($x in $lanes, $workDir, $stateDir, $sec, $keyFile, $lanesKeyFile," in ps
+    assert "foreach ($x in $lanes, $workDir, $stateDir, $rokitHome, $sec, $keyFile, $lanesKeyFile," in ps
     # the key is never printed
     for ln in ps.splitlines():
         if "Write-Host" in ln or ln.strip().startswith(("Ok ", "Warn ")):
@@ -374,7 +374,7 @@ def test_accounts_write_below_their_folders_never_the_folders_themselves():
     for r in ("DE", "WDAC", "WO", "WA", "WEA", "DC", "F", "M"):
         assert r not in on_folder.strip("()").split(","), r
     # lanes, work and state: the link check right before, /L, the lanes account below only
-    loop = ps[ps.index("foreach ($d in $lanes, $workDir, $stateDir) {"):]
+    loop = ps[ps.index("foreach ($d in $lanes, $workDir, $stateDir, $rokitHome) {"):]
     loop = loop[:loop.index("Limit-FileAccess $keyFile")]
     assert loop.index("Assert-NoReparse $d") < loop.index('/remove:g "*$($lanesAcct.Me)" /L') < \
         loop.index("Grant-AccountFolder $d $lanesAcct.Sid")
@@ -758,7 +758,7 @@ def test_the_folders_another_account_writes_below_are_never_empty():
         assert s in k, s
     # lanes, work and state: before the lanes account's grant; the relay folder: before the
     # Studio account's
-    loop = ps[ps.index("foreach ($d in $lanes, $workDir, $stateDir) {"):]
+    loop = ps[ps.index("foreach ($d in $lanes, $workDir, $stateDir, $rokitHome) {"):]
     loop = loop[:loop.index("Limit-FileAccess $keyFile")]
     assert loop.index("Assert-NoReparse $d") < loop.index("Set-KeepFile $d") < \
         loop.index("Grant-AccountFolder $d $lanesAcct.Sid")

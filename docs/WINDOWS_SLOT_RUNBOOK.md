@@ -98,8 +98,10 @@ Use it only on a PC in a room you control.
 
 ## 4. The lanes account
 
-- Signed in as it: install [Rokit](https://github.com/rojo-rbx/rokit). The gate's first
-  checkout runs `rokit install` and `wally install` as this account.
+- Sign in to it once (Windows makes its profile). You no longer install Rokit in it
+  (v0.181.353, D62): the installer puts a pinned `rokit.exe` in `C:\Foundry\tools`, and this
+  account's Rokit home is `C:\Foundry\studio-slot\rokit`. The gate's first checkout runs
+  `rokit install` and `wally install` as this account there.
 - Give it nothing else. It needs no administrator rights and no Remote Desktop. It must not be
   in any privileged group (Administrators, Power Users, Backup Operators): the installer refuses
   it, and the coordinator gives the slot no lane work while the slot reports it as one.
