@@ -312,7 +312,9 @@ def test_idle_and_status(slot):
         # v0.181.351: the lanes account checked (no account-check.ps1 in this slot's bin)
         "lanes-account: slotlanes unknown: no account-check.ps1 (run install\\slot.ps1 again)",
         # v0.181.349: no STUDIO_USER here (version not asked); no bin/.release here
-        "studio: running since 2026-12-16T02:26:18Z, version ?", "scripts: unknown", "idle"]
+        "studio: running since 2026-12-16T02:26:18Z, version ?", "scripts: unknown",
+        # v0.181.352 (D64): the relay's counts, from its ping
+        "relay-tools: not limited (client older than v0.181.352)", "idle"]
     assert slot["run"]("status", FAKE_STUDIO="10").stdout.splitlines()[3] == "studio: not running"
 
 
@@ -512,13 +514,16 @@ def test_ping_answers_with_the_clients_release_and_an_older_client_counts(relay,
     from foundry_router import __version__
     said, errs = [], []
     assert R.ping(str(relay.file), out=said.append, err=errs.append) == 0
-    assert said == [f"relay: the Studio account's client answers (Foundry {__version__})"]
+    # v0.181.352 (D64): this fixture's ping op carries no relay counts
+    assert said == [f"relay: the Studio account's client answers (Foundry {__version__})",
+                    "relay-tools: not limited (client older than v0.181.352)"]
     old = R.RelayServer(tmp_path / "old" / "r.json", locker=lambda p, *a: "", log=lambda s: None,
                         ops={"reopen": lambda h, g=None: {}}).start()
     try:
         said.clear()
         assert R.ping(str(old.file), out=said.append, err=errs.append) == 0
-        assert said == ["relay: the Studio account's client answers (older than v0.181.346)"]
+        assert said == ["relay: the Studio account's client answers (older than v0.181.346)",
+                        "relay-tools: not limited (client older than v0.181.352)"]
     finally:
         old.stop()
     # v0.181.344 reads no op and asks for a server
@@ -527,7 +532,8 @@ def test_ping_answers_with_the_clients_release_and_an_older_client_counts(relay,
     try:
         said.clear()
         assert R.ping(str(old.file), out=said.append, err=errs.append) == 0
-        assert said == ["relay: the Studio account's client answers (older than v0.181.346)"]
+        assert said == ["relay: the Studio account's client answers (older than v0.181.346)",
+                        "relay-tools: not limited (client older than v0.181.352)"]
     finally:
         old.stop()
     # two reopens running: a ping still answers and takes none of their places
@@ -654,15 +660,26 @@ def test_the_client_starts_its_relay_with_the_ping(monkeypatch):
 
     class Fake:
         def __init__(self, file, port=0, log=None, ops=None, reader=""):
-            got.update(ops or {})
+            self.ops = ops          # v0.181.352: the ping is added once the relay exists
 
         def start(self):
+            got.update(self.ops or {})
+            got["relay"] = self
             return self
+
+        def status(self):
+            return {"tools_limited": True, "tools_refused": 3, "refused_tools": ["upload_asset"]}
     monkeypatch.setattr(R, "RelayServer", Fake)
     mgr = type("M", (), {})()
     assert R._start(mgr, {"studio": {"mcp_relay_file": "x.json"}}, lambda s: None)
-    assert got["ping"] is R.ping_op and set(got) == {"reopen", "ping"}
-    assert R.ping_op({})["client"]
+    relay = got.pop("relay")
+    assert set(got) == {"reopen", "ping"} and got["ping"].func is R.ping_op
+    assert got["ping"].keywords == {"relay": relay}
+    # v0.181.352 (D64): the ping carries the relay's counts
+    assert got["ping"]({}) == {"ok": True, "state": "done", "client": R.ping_op({})["client"],
+                               "tools_limited": True, "tools_refused": 3,
+                               "refused_tools": ["upload_asset"]}
+    assert R.relay_tools_line(got["ping"]({})) == "relay-tools: limited, 3 refused (last: upload_asset)"
 
 
 @needs_bash

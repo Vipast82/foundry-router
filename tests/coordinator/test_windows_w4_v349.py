@@ -469,8 +469,8 @@ def test_the_windows_scripts_release_moves_when_the_scripts_change():
 
 
 # the inputs' hash at v0.181.351 (the test prints the new one when they change)
-WINDOWS_SCRIPTS_SHA256 = "85161576b872f2d40b52998d1303c3ab047efad6a880b4fdd7fd670b514236c7"
-WINDOWS_SCRIPTS_INPUTS_RELEASE = "0.181.351"
+WINDOWS_SCRIPTS_SHA256 = "69a5716600f2ecd118ab5d68b390c3d77f95d4f03dba12f1e77e548ff3024b23"
+WINDOWS_SCRIPTS_INPUTS_RELEASE = "0.181.352"
 
 
 def test_the_board_keeps_a_busy_seats_sprint_line_under_its_upkeep():

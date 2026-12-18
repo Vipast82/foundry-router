@@ -63,6 +63,8 @@ from typing import Optional
 LOCK_PREFIX = "slot:"
 OUTPUT_GLOBS = ("docs/progress/{task}_*", "docs/evidence/{task}", ".plan/tmp/gate/{task}")
 STUDIO_MCP = {"Roblox_Studio": "official_mcp", "robloxstudio-mcp": "community_mcp"}
+# v0.181.352 (D64): what an agent's Kilo passes to a Windows slot's Studio MCP wrapper
+WINDOWS_LANE_PROFILE = ("--profile", "lane")
 # Key auth only, never a prompt; a new slot host's key is accepted on first contact (LAN, trust on
 # first use: Victor 2026-10-31) and checked on every later connection; an unreachable host fails
 # in 15 s instead of hanging a gate.
@@ -1601,7 +1603,11 @@ def lane_mcp_block(slot: dict, name: str, block: Optional[dict] = None) -> dict:
     env = dict((block or {}).get("environment") or {}) if isinstance(
         (block or {}).get("environment"), dict) else {}
     env.update({"PYTHONPATH": str(slot.get("foundry") or WINDOWS_DEFAULTS["foundry"]),
-                "PYTHONIOENCODING": "utf-8"})
+                "PYTHONIOENCODING": "utf-8",
+                # v0.181.352 (D64): the lanes' tighter tool list (context only; the relay
+                # enforces one list for the whole lanes account). An environment variable, not
+                # --profile: a slot checkout older than v0.181.352 ignores it
+                "FOUNDRY_MCP_PROFILE": "lane"})
     return {"command": [str(slot.get("python") or WINDOWS_DEFAULTS["python"]), "-P", "-m",
                         RELAY_MODULE, "connect", RELAY_KIND[name]],
             "environment": env}
@@ -1622,9 +1628,12 @@ def kilo_mcp_overrides(slot: dict) -> dict:
             out[name] = {"type": "local", "enabled": False, "timeout": 60000,
                          "command": list(REFUSED_MCP_COMMAND)}
         return out
+    # v0.181.352 (D64): a Windows slot's relay lets through one tool list for the lanes account;
+    # an agent's session asks for the lanes' tighter one (fewer tool definitions in its context)
+    extra = list(WINDOWS_LANE_PROFILE) if slot.get("os") == "windows" and not slot.get("container") else []
     for name, key in STUDIO_MCP.items():
         out[name] = {"type": "local", "enabled": True, "timeout": 60000,
-                     "command": exec_argv(slot, [slot[key]], interactive=True)}
+                     "command": exec_argv(slot, [slot[key], *extra], interactive=True)}
     return out
 
 

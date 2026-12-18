@@ -140,6 +140,7 @@ def test_the_windows_installer_puts_the_wrappers_beside_slot_proc():
             text = f.read()
         assert "\r" not in text and text.startswith("#!/usr/bin/env bash\n")
         # v0.181.351 (B-17): -P, PYTHONSAFEPATH and run from the slot's folder
-        assert text.rstrip().endswith(f'exec "$PY" -P -m foundry_client.mcp_relay connect {kind}')
+        # v0.181.352 (D64): its arguments go to the connector (--profile lane)
+        assert text.rstrip().endswith(f'exec "$PY" -P -m foundry_client.mcp_relay connect {kind} "$@"')
     assert SL.WINDOWS_DEFAULTS["official_mcp"] == "C:/Foundry/bin/studio-mcp-official"
     assert SL.WINDOWS_DEFAULTS["community_mcp"] == "C:/Foundry/bin/robloxstudio-mcp"

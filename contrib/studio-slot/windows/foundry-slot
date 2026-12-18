@@ -604,6 +604,10 @@ status)
     # v0.181.349: the slot's scripts' release (install/slot.ps1 writes bin/.release)
     rel=$(head -1 "$BIN/.release" 2>/dev/null | tr -d '\r' | tr -cd '0-9.')
     if [ -n "$rel" ]; then echo "scripts: v$rel"; else echo "scripts: unknown"; fi
+    # v0.181.352 (D64): the Studio MCP calls the relay refused since the Studio account's client
+    # started (the coordinator's upkeep reads it; the Lead sees it on the board)
+    rt=$(relay ping 2>/dev/null | grep '^relay-tools: ' | head -1 | cut -c1-300 | oneline)
+    echo "${rt:-relay-tools: not read}"
     if why=$(busy_reason); then echo "busy: $why"; else echo "idle"; fi
     exit 0 ;;
 esac

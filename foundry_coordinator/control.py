@@ -522,6 +522,8 @@ class ControlChannel:
                                                            "studio_version", "scripts",
                                                            "scripts_behind", "status_at",
                                                            "status_stale",
+                                                           # v0.181.352 (D64)
+                                                           "relay_tools",
                                                            # v0.181.351: its lanes account's
                                                            # check, and why it takes no work
                                                            "lanes_check", "lanes_account",

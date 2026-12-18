@@ -6111,6 +6111,8 @@ function fleetRow(r, imageNeed) {
     ver += `<div><span class="pill ${r.scripts_behind ? "warn" : "ok"}" title="${esc(r.scripts_behind || "the release of the slot's scripts (its installer's)")}">${r.scripts ? "scripts v" + esc(r.scripts) : "scripts: no release mark"}</span></div>`
       + (r.scripts_behind ? `<div class="hint">${esc(r.scripts_behind)}</div>` : "");
   }
+  // v0.181.352 (D64): the Studio MCP calls its relay refused (the coordinator's words)
+  if (!ws && r.relay_tools) ver += `<div><span class="pill warn" title="${esc(r.relay_tools)}">${/lets every tool through/.test(r.relay_tools) ? "Studio tools not limited" : "Studio tools refused"}</span></div><div class="hint">${esc(r.relay_tools)}</div>`;
   // when that status was last read; a failed read keeps the last reading, and after three
   // upkeep rounds without one the coordinator's status_stale says since when
   if (!ws && r.status_at) ver += `<div class="hint">status read ${esc(fleetAgo(r.status_at))}</div>`;

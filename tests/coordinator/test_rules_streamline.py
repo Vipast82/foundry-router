@@ -605,6 +605,26 @@ def test_a_slot_sprint_is_told_how_to_bring_studio_files_back(repo, tmp_path, mo
     assert "FILES FROM STUDIO" not in plain
 
 
+def test_a_windows_slot_sprint_is_told_studio_saves_no_files(repo, tmp_path, monkeypatch):
+    """v0.181.352 (D64): a Windows slot's relay refuses export_rbxm and every tool that takes a
+    file path, so the prompt says so instead of naming the slot-fetch."""
+    monkeypatch.setenv("FOUNDRY_BLENDER_DIR", str(tmp_path / "dropins"))
+    a = repo["a"]
+    raw = a.p.raw
+    a.p.raw = {**raw, "studio": {"main_slot": "win-1"},
+               "slots": {"win-1": {"os": "windows", "studio": "native",
+                                   "host": "slotadmin@192.0.2.7", "lanes_user": "slotlanes"}}}
+    try:
+        build = a.implement_prompt(a.describe(T), {"attempt": 1, "run_id": "r1"})
+    finally:
+        a.p.raw = raw
+    assert "STUDIO TOOLS ON WINDOWS SLOT `win-1` (D64): its Studio MCP relay lets through only " \
+        "capture_screenshot, eval_client_runtime" in build
+    assert "do not retry it" in build and "report BLOCKED naming the tool" in build
+    assert "FILES FROM STUDIO: no tool there saves a file" in build
+    assert "-fetch" not in build and "SLOT-FETCH OK" not in build
+
+
 def test_a_slot_sprint_runs_its_own_in_studio_checks(repo, tmp_path, monkeypatch):
     """2026-11-09 VQ-10: the session left ASSET_CHECK 'owed to the coordinator'; the slot
     prompt now says in-Studio checks are the sprint's own."""

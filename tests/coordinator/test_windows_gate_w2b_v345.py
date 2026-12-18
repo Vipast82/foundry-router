@@ -156,7 +156,8 @@ def test_a_lanes_kilo_on_a_windows_slot_starts_the_relay_connector_itself():
     assert off == {"command": ["C:/Foundry/venv/Scripts/python.exe", "-P", "-m",
                                "foundry_client.mcp_relay", "connect", "official"],
                    "environment": {"X": "1", "PYTHONPATH": "C:/Foundry/studio-slot/foundry",
-                                   "PYTHONIOENCODING": "utf-8"}}
+                                   "PYTHONIOENCODING": "utf-8",
+                                   "FOUNDRY_MCP_PROFILE": "lane"}}       # v0.181.352 (D64)
     assert SL.lane_mcp_block(s, "robloxstudio-mcp")["command"][-1] == "community"
     lin = SL.configured(_Prof({"l": {"container": "c"}}))["l"]
     assert SL.lane_mcp_block(lin, "Roblox_Studio") == {
@@ -185,6 +186,7 @@ def test_a_lane_on_a_windows_slot_may_need_studio_and_reaches_it_through_the_rel
                                                "connect", "official"]
     assert got["robloxstudio-mcp"]["command"] == [py, "-P", "-m", "foundry_client.mcp_relay",
                                                   "connect", "community"]
+    assert got["robloxstudio-mcp"]["environment"]["FOUNDRY_MCP_PROFILE"] == "lane"
     assert got["robloxstudio-mcp"]["environment"]["K"] == "v"
     # Blender on a lane stays refused, on either OS
     from foundry_coordinator.tracks.manager import TrackError

@@ -11,4 +11,5 @@ PY="${FOUNDRY_PY:-C:/Foundry/venv/Scripts/python.exe}"
 # folder on its path, -P, and it runs from the slot's folder; FOUNDRY_SLOT_ROOT moves it)
 export PYTHONPATH="$F" PYTHONIOENCODING=utf-8 PYTHONSAFEPATH=1
 cd "${FOUNDRY_SLOT_ROOT:-C:/Foundry/studio-slot}" 2>/dev/null || cd /
-exec "$PY" -P -m foundry_client.mcp_relay connect official
+# v0.181.352 (D64): its arguments go to the connector (--profile lane: the lanes' tool list)
+exec "$PY" -P -m foundry_client.mcp_relay connect official "$@"

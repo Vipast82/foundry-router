@@ -416,6 +416,46 @@ never runs a command it is sent. A gate on a Windows slot sets `FOUNDRY_MCP_OFFI
 `FOUNDRY_MCP_COMMUNITY` to the relay connector, and the installer puts the wrappers
 `studio-mcp-official` and `robloxstudio-mcp` in `C:\Foundry\bin` for the sessions' Kilo.
 
+**Which Studio MCP tools the relay lets through (v0.181.352, D64).** The lanes account runs both
+the lanes' agents and the gate's pipeline (D60), so the relay cannot tell them apart. It lets
+through one list for every session (Victor: "One list for the account"), the gate's tools and
+the lanes': on the community server `execute_luau`, `solo_playtest`, `multiplayer_playtest`,
+`eval_server_runtime`, `eval_client_runtime`, `get_runtime_logs`, `capture_screenshot`,
+`get_connected_instances` and `get_request_status` (which Studio a call goes to, and the answer
+of a long call) and `set_device_simulator` (device sizes); on the official server
+`execute_luau`, `get_studio_state`, `get_console_output`, `list_roblox_studios` and
+`start_stop_play` (a fresh Server VM). Each tool's reason is written beside the list in
+`foundry_client/mcp_relay.py`. A call to any other tool is answered by the relay as an error and
+never reaches the server; a tool list shows only these, and the server's first answer offers only
+tools and names the list, so every agent's context holds fewer tool definitions. Only the
+methods a tool session needs pass (initialize, ping, the tool list and calls, logging and
+notifications); resource and prompt lists come back empty from the relay and anything else is
+refused. The relay passes what it parsed, never the raw line, and refuses duplicate keys, NaN and
+batches, so a server cannot read a message another way than the relay did. An argument that
+names a file must be a plain drive path inside the slot's game copy
+(`C:\Foundry\studio-slot\work\<game>`), checked as text before the disk is read; no listed tool
+takes one today (and the Studio account cannot read the game copy: D61's deny). An agent's Kilo
+asks for the lanes' tighter list (`--profile lane`: without the official server's `execute_luau`,
+which the community server's does). **The tighter list cuts context only; it is not a security
+line:** anything running as the lanes account can open a session without it.
+
+**What the list does not stop.** `execute_luau` and the runtime evals stay on the list (the gate's
+push and checks need them), and they run any Luau in the owner's signed-in Studio. That code can
+change the open place (a Team Create or cloud place saves to Roblox without `save_place`), insert
+assets with InsertService, make the HTTP requests a plugin may make, and, in a playtest's server,
+reach the universe's DataStores, MemoryStores and MessagingService when Studio access to API
+services is on. The list stops the MCP tools that do those things directly (Open Cloud, uploads,
+experience and monetization settings, saving the place, HTTP, Creator Store inserts, generation),
+script edits in Studio (Rojo would not keep them), rbxm import and export and recordings (they take
+file paths), and simulated input.
+
+**Refused calls reach the Lead.** `foundry-slot status` prints `relay-tools: limited, <n> refused
+(last: <tools>)` (from the relay's ping), or `not limited` for a Studio client older than this
+release. The upkeep reads it with the status it already reads. The board and the Lead's view name
+the count, an event `slot_relay_refused` comes when it grows, and Fleet shows it on the slot's row
+(a warning, `windows_relay_tools`, only when the relay limits nothing). A sprint on a Windows slot
+is told the list, that a refusal is a tooling stop, and to report BLOCKED rather than retry.
+
 **The Studio gate on a Windows slot (v0.181.345, D49 W2).** Make the Studio account yourself
 first: a standard (not administrator) local account. Sign in to it once, install Roblox Studio
 there and sign in to Roblox with the owner's account. Name the slot's TEST place so its window

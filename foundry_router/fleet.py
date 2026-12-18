@@ -347,8 +347,9 @@ def build(svc, now: Optional[float] = None) -> dict:
             # `foundry-slot status`, read by the upkeep), and scripts_behind when they are older
             # than the last release that changed the slot's scripts or its installer (or carry
             # no release mark); only when reported (a Linux row gets none of them)
+            # v0.181.352 (D64): relay_tools, the Studio MCP calls its relay refused
             for k, n in (("studio_version", 40), ("scripts", 20), ("scripts_behind", 200),
-                         ("status_stale", 80)):
+                         ("status_stale", 80), ("relay_tools", 300)):
                 if isinstance(info.get(k), str) and info[k]:
                     r[k] = info[k][:n]
             # when its status was last read (epoch; the page shows the age), and status_stale
@@ -591,6 +592,12 @@ def _warnings(rows: list, projects: list, rv: str, now: Optional[float] = None) 
             out.append({"kind": "windows_scripts_old", "machine": r["name"],
                         "fix": r["scripts_behind"],
                         "text": f"{r['name']}: {r['scripts_behind']}."})
+        # v0.181.352 (D64): a Windows slot whose Studio MCP relay lets every tool through (its
+        # Studio account's client older than v0.181.352); refused calls show on its row only
+        if r["kind"] == "slot" and "lets every tool through" in str(r.get("relay_tools") or ""):
+            out.append({"kind": "windows_relay_tools", "machine": r["name"],
+                        "fix": r["relay_tools"],
+                        "text": f"{r['name']}: {r['relay_tools']}."})
         # v0.181.351: a Windows slot whose lanes account is not a standard account checked in
         # the last day takes no lane work: its coordinator's text names why and the fix
         if r["kind"] == "slot" and r.get("lanes_refused"):

@@ -686,7 +686,8 @@ def test_the_status_read_waits_for_the_account_check():
 
 
 def test_the_windows_scripts_release_is_this_one():
-    assert SK.WINDOWS_SCRIPTS_RELEASE == "0.181.351"
+    # v0.181.352 moved it again (D64: the wrappers and status's relay-tools line)
+    assert not SK._older(SK.WINDOWS_SCRIPTS_RELEASE, "0.181.351")
 
 
 def test_slot_keep_status_shows_the_lanes_check(monkeypatch, capsys):

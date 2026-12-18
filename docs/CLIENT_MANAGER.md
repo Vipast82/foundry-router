@@ -331,7 +331,26 @@ socket on 127.0.0.1 (D58).
   and the relay does not start. Whoever can write the folder can still remove or replace the file, so
   on a slot the folder itself is to be writable only by the Studio account and administrators
   (the slot installer does that in the next release).
-- **The connector**: `python -m foundry_client.mcp_relay connect official|community [--file F]`
+- **The tools it lets through** (v0.181.352, D64): one list for every session (`TOOLS` in
+  `mcp_relay.py`, a code constant, each tool's reason written beside it): the gate's tools and the
+  lanes'. A `tools/call` of any other tool is answered by the relay as an error
+  (`isError`, "not allowed on this slot") and never reaches the server; a `tools/list` answer
+  shows only the listed tools, and the `initialize` answer offers only tools and logging and names
+  the list. Only `initialize`, `ping`, `tools/list`, `tools/call`, `logging/setLevel`,
+  notifications and answers to the server's own requests pass; `resources/list`,
+  `resources/templates/list` and `prompts/list` get empty lists from the relay; any other method
+  gets "method not allowed" (-32601). The session is read line by line (MCP over stdio); the
+  relay forwards what it parsed (never the raw line) and drops a line that is not strict JSON
+  (duplicate keys, NaN, nesting too deep), a batch, or an id that is not a string or a safe
+  integer. An argument naming a file must be a plain drive path inside the slot's game copy
+  (`C:/Foundry/studio-slot/work/<SLOT_GAME>`), checked as text first, then with no link on the way;
+  no listed tool takes one. A message over 16 MiB from the caller or 96 MiB from the server ends
+  the session (logged). At most 5 refusals a session are logged; all are counted:
+  `GET /api/status` (`mcp_relay.tools_refused`, `refused_tools`) and the relay's `ping`
+  (`foundry-slot status` prints them as `relay-tools: ...` for the coordinator).
+  `connect --profile lane` asks for the lanes' tighter list (context only, not a security line:
+  the gate and the lanes share the lanes account).
+- **The connector**: `python -m foundry_client.mcp_relay connect official|community [--file F] [--profile lane]`
   (the standard library and `foundry_platform` only). It sends one line naming the server and the token, then passes bytes
   both ways. It exits 2 when there is no relay file, the relay does not answer, or it is refused.
   `FOUNDRY_MCP_RELAY_FILE` names another file.

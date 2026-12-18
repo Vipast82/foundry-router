@@ -212,6 +212,10 @@ Run `foundry-slot` as the admin account: in Git Bash run as administrator on the
 Also check by hand once:
 
 - `ssh <lanes account>@<slot>` with Foundry's key logs in as the lanes account.
+- A lane session's Studio tools (v0.181.352, D64): its Kilo lists only the lanes' Studio MCP
+  tools (`execute_luau`, the playtest, runtime-eval, log, screenshot, device and state tools),
+  a call to any other Studio tool comes back "not allowed on this slot", and `foundry-slot
+  status` then prints `relay-tools: limited, <n> refused (last: <tool>)`.
 - `ssh <studio account>@<slot>` is refused, even with a key in that account's own `~\.ssh`.
 - `ssh -o PubkeyAuthentication=no <admin account>@<slot>` is refused (no password ssh).
 - The inbox OpenSSH's version: in PowerShell run as administrator,

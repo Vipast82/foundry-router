@@ -83,6 +83,75 @@ STDERR_KEEP = 2000            # the tail of a server's stderr kept for the clien
 # the slot layout's relay file (the connector's and the client's default on Windows)
 SLOT_FILE = "C:/Foundry/studio-slot/relay/mcp-relay.json"
 
+# v0.181.352 (D64, Victor 2026-12-17: "One list for the account"): the Studio MCP tools a relay
+# session may call. The lanes account runs both the lanes' agents and the gate's pipeline (D60),
+# so the relay cannot tell them apart: it enforces ONE list for every session, the gate's tools
+# and the lanes' (TOOLS). A tools/call naming any other tool is answered here as an error and
+# never reaches the server; a tools/list answer shows only the listed tools (fewer tool
+# definitions in every agent's context). A lane session (the agents' Kilo, `connect --profile
+# lane`) asks for the tighter LANE_TOOLS, without the official server's copies of community
+# tools: that cuts context only, it is NOT a security line (anything on the lanes account can
+# connect without the profile). Each tool's reason:
+#   execute_luau            Luau in the edit DataModel / a playtest's server (the gate's checks
+#                           and push, the slot doctor; lanes). Official copy: the gate only.
+#   solo_playtest           start / stop / status of a playtest (gate, lanes)
+#   multiplayer_playtest    the gate's multi-player rows; lanes' multi-player checks
+#   eval_server_runtime     Luau in a running playtest's server (gate, lanes)
+#   eval_client_runtime     Luau in a running playtest's client (gate, lanes)
+#   get_runtime_logs        a playtest's output (gate, lanes)
+#   capture_screenshot      the viewport (gate screenshots, lanes' visual checks)
+#   get_connected_instances which Studio a call goes to (robloxstudio-mcp routes by it)
+#   get_request_status      the answer of a long call that came back pending
+#   set_device_simulator    device sizes (the gate's device rows, lanes' UI checks)
+#   get_studio_state        edit / play state (official server; gate, lanes)
+#   get_console_output      Studio's output window (official server; gate, lanes)
+#   list_roblox_studios     which Studio a call goes to (the official server needs studio_id)
+#   start_stop_play         a fresh Server VM for a service check (AGENT_RULES.md; lanes)
+# Not listed, so refused: everything that reaches Roblox with the owner's sign-in or keys AS A
+# TOOL (open_cloud_invoke, upload_asset, upload_image, manage_experience, manage_monetization,
+# save_place, http_get, insert_asset, generate_*), script edits in Studio that Rojo would not
+# keep, rbxm import / export and recordings (they take file paths), user input simulation.
+# execute_luau and the runtime evals stay: Luau can still do in Studio what a plugin's Luau can.
+# A code constant, not a setting (as slot_pool.WINDOWS_USER_MOVES on the router).
+TOOLS = {
+    "community": ("execute_luau", "solo_playtest", "multiplayer_playtest", "eval_server_runtime",
+                  "eval_client_runtime", "get_runtime_logs", "capture_screenshot",
+                  "get_connected_instances", "get_request_status", "set_device_simulator"),
+    "official": ("execute_luau", "get_studio_state", "get_console_output", "list_roblox_studios",
+                 "start_stop_play"),
+}
+LANE_TOOLS = {
+    "community": TOOLS["community"],
+    # the community server's execute_luau does what the official copy does
+    "official": tuple(t for t in TOOLS["official"] if t != "execute_luau"),
+}
+PROFILES = {"lane": LANE_TOOLS}
+# the JSON-RPC methods a caller may send (and notifications/*, and answers to the server's own
+# requests); the listing methods for resources and prompts are answered here with empty lists
+# (the initialize answer offers neither); anything else is answered "method not allowed"
+METHODS = ("initialize", "ping", "tools/list", "tools/call", "logging/setLevel")
+EMPTY_LISTS = {"resources/list": {"resources": []},
+               "resources/templates/list": {"resourceTemplates": []},
+               "prompts/list": {"prompts": []}}
+MAX_ID = 2 ** 53                      # a JSON-RPC id: a string or an integer a JS number keeps
+# an argument naming a file or folder (also nested, e.g. import_rbxm's source.path, and every
+# string below such a key): only a drive path inside the slot's game copy
+# (C:/Foundry/studio-slot/work/<SLOT_GAME> from the slot's slot.env, which only administrators
+# write), checked as text before anything touches the disk, then with no link on the way. No
+# listed tool takes one today: this keeps a later change to the lists from opening the disk.
+# (The Studio account, which runs the servers, cannot read the game copies either: D61's deny,
+# so a path tool would also need a folder that account may write.)
+PATH_KEY_RE = r"(?i)(path|paths|file|files|filename|dir|directory|folder|url|uri)$"
+# ... except the keys that name places in Studio's DataModel (instance_paths, parent_path ...)
+DATAMODEL_KEY_RE = r"(?i)^(instance|parent|script|canonical|datamodel)_?paths?$"
+SLOT_ROOT = "C:/Foundry/studio-slot"
+MAX_UP_LINE = 64 * 1024 * 1024        # one JSON-RPC message from the caller (the gate's push)
+MAX_DOWN_LINE = 96 * 1024 * 1024      # one from the server (screenshots come base64)
+NOTES_PER_SESSION = 5                 # refusals noted in the client's log; all are counted
+# a refused name as it is counted and shown (the caller chooses it: only tool-shaped names reach
+# the coordinator's board and the Lead's view)
+NAME_RE = r"[a-z][a-z0-9_]{0,63}|method:[a-z][a-z/]{0,59}|batch"
+
 
 def _is_windows() -> bool:
     return _plat.is_windows()
@@ -238,14 +307,354 @@ def _read_line(conn: socket.socket, limit: int, deadline: float) -> tuple:
     return (buf, b"") if i < 0 else (buf[:i], buf[i + 1:])
 
 
+def allowed_tools(kind: str, profile: str = "", tools: Optional[dict] = None) -> frozenset:
+    """v0.181.352 (D64): the tools a session on `kind` may call: the account's list, narrowed to
+    the profile's for a profile ("lane"). Raises ValueError for an unknown profile."""
+    base = frozenset((tools if tools is not None else TOOLS).get(kind) or ())
+    if not profile:
+        return base
+    if profile not in PROFILES:
+        raise ValueError(f"unknown profile {profile!r} (known: {', '.join(sorted(PROFILES))})")
+    return base & frozenset(PROFILES[profile].get(kind) or ())
+
+
+def game_dir_from(slot_env: str) -> str:
+    """The slot's game copy, <slot root>/work/<SLOT_GAME>, from the slot's slot.env ('' when
+    it names none or a name that is not one)."""
+    import re
+    try:
+        text = Path(slot_env).read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return ""
+    game = ""
+    for line in text.splitlines():
+        m = re.match(r"\s*SLOT_GAME=['\"]?([^'\"]*)['\"]?\s*$", line)
+        if m:
+            game = m.group(1).strip()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", game):
+        return ""
+    return str(Path(slot_env).parent / "work" / game)
+
+
+def _path_args(obj, key: str = "", depth: int = 0, under: bool = False):
+    """(key, value) of every argument whose key names a file or folder, nested included; below
+    such a key every value counts (an object in a list of files too)."""
+    import re
+    if depth > 8:
+        yield key or "?", obj               # too deep to read: counted as a path
+        return
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            filey = under or (isinstance(k, str) and bool(re.search(PATH_KEY_RE, k))
+                              and not re.search(DATAMODEL_KEY_RE, k))
+            yield from _path_args(v, str(k), depth + 1, filey)
+    elif isinstance(obj, list):
+        for v in obj:
+            yield from _path_args(v, key, depth + 1, under)
+    elif under:
+        yield key or "?", obj
+
+
+def _drive_path(p) -> str:
+    """`p` as 'c:/a/b' when it is a plain absolute path on a drive ('' otherwise): no UNC or
+    device path, no stream (a ':' past the drive), no '.' or '..' part, no part ending in a dot
+    or a space, no '~' (a short name), no control character. Text only: the disk is not read."""
+    import re
+    if not isinstance(p, str) or not p or len(p) > 1024:
+        return ""
+    if not re.match(r"[A-Za-z]:[\\/]", p) or re.search(r"[\x00-\x1f~*?\"<>|]", p) \
+            or ":" in p[2:]:
+        return ""
+    parts = [x for x in re.split(r"[\\/]+", p[3:]) if x]
+    if any(x in (".", "..") or x[-1] in ". " for x in parts):
+        return ""
+    return (p[0].lower() + ":/" + "/".join(parts)).rstrip("/")
+
+
+def _not_a_link(path: str) -> bool:
+    """`path` exists as itself, not a link or junction (read without following it), or does not
+    exist; False when it cannot be read."""
+    import stat
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError):
+        return False
+    return not (stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & 0x400)
+
+
+def _inside(path, root: str) -> bool:
+    """`path` is a drive path inside `root`, as text first (the root's part ASCII, compared
+    without case); then the root and every part below it, read one at a time without following
+    any, is no link or junction (so the disk is never read through a link the lanes account
+    made, nor a share opened)."""
+    p, r = _drive_path(path), _drive_path(root)
+    if not p or not r or not p[:len(r)].isascii() \
+            or not p.lower().startswith(r.lower() + "/"):
+        return False
+    cur = r
+    if not _not_a_link(cur):
+        return False
+    for part in p[len(r) + 1:].split("/"):
+        cur = cur + "/" + part
+        if not _not_a_link(cur):
+            return False
+        if not os.path.lexists(cur):
+            return True                     # nothing below it exists yet
+    return True
+
+
+def call_refusal(name, args, allowed: frozenset, game_dir: Callable[[], str]) -> str:
+    """Why a tools/call is refused ('' = it may go to the server)."""
+    if not isinstance(name, str) or name not in allowed:
+        return (f"the Studio MCP tool {str(name)[:80]!r} is not allowed on this slot (D64: "
+                f"the relay lets through only {', '.join(sorted(allowed)) or 'no tool'})")
+    if args is None:
+        return ""
+    if not isinstance(args, dict):
+        return "the tool's arguments are not a JSON object"
+    paths = list(_path_args(args))
+    if paths:
+        root = game_dir() or ""
+        for k, v in paths:
+            if not _inside(v, root):
+                return (f"{name}: the argument {str(k)[:40]} names a file outside the slot's game "
+                        "copy (D64: file paths only inside it)")
+    return ""
+
+
+class _Refused(ValueError):
+    """A message the relay does not pass (its reason)."""
+
+
+def _strict_load(text: str):
+    """json.loads that refuses duplicate keys at any level and NaN / Infinity (the servers'
+    parsers may read either another way). Raises ValueError (also for nesting too deep)."""
+    def pairs(items):
+        d = {}
+        for k, v in items:
+            if k in d:
+                raise ValueError(f"duplicate key {k[:40]!r}")
+            d[k] = v
+        return d
+
+    def const(name):
+        raise ValueError(f"{name} is not JSON")
+
+    def num(x):
+        v = float(x)
+        if v != v or v in (float("inf"), float("-inf")):
+            raise ValueError(f"{x[:20]} is out of range")
+        return v
+    try:
+        return json.loads(text, object_pairs_hook=pairs, parse_constant=const, parse_float=num)
+    except RecursionError:
+        raise ValueError("nested too deep") from None
+
+
+def _dump(m) -> bytes:
+    return (json.dumps(m, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
+
+
+class _Filter:
+    """v0.181.352 (D64): one session's JSON-RPC lines, read both ways (MCP over stdio: one
+    message a line). Caller -> server: only the methods in METHODS (and notifications, and
+    answers to the server's requests), re-written from what was parsed, never the raw line; a
+    tools/call of a tool not allowed (or with a path outside the game copy) is answered here and
+    never forwarded; a batch (MCP has none since 2025-06-18) is refused whole; a line that is not
+    strict JSON is dropped. Server -> caller: the answer to a tools/list shows only the allowed
+    tools, and the initialize answer offers only tools and logging and names the list."""
+
+    def __init__(self, kind: str, allowed: frozenset, game_dir: Callable[[], str],
+                 note: Callable[[str], None], count: Callable[[str], None] = lambda n: None):
+        self.kind, self.allowed, self.game_dir = kind, allowed, game_dir
+        self._note, self.count = note, count
+        self.lists: set = set()             # ids of tools/list requests not answered yet
+        self.inits: set = set()             # ids of initialize requests not answered yet
+        self.lock = threading.Lock()
+        self.noted: set = set()
+
+    def note(self, what: str, key: str) -> None:
+        """At most NOTES_PER_SESSION notes a session, one per tool or kind of line."""
+        if key in self.noted or len(self.noted) >= NOTES_PER_SESSION:
+            return
+        self.noted.add(key)
+        self._note(f"Studio MCP relay: {what} on the {self.kind} server"
+                   + (" (further refusals in this session are counted, not logged)"
+                      if len(self.noted) == NOTES_PER_SESSION else ""))
+
+    @staticmethod
+    def _id(v) -> str:
+        if isinstance(v, float) and v.is_integer():
+            v = int(v)
+        return json.dumps(v, sort_keys=True)
+
+    @staticmethod
+    def _good_id(m: dict) -> bool:
+        if "id" not in m:
+            return True
+        v = m["id"]
+        return (isinstance(v, str) and len(v) <= 200) or \
+            (type(v) is int and -MAX_ID < v < MAX_ID)
+
+    def _error(self, mid, text: str) -> bytes:
+        return _dump({"jsonrpc": "2.0", "id": mid, "result": {
+            "content": [{"type": "text", "text": text}], "isError": True}})
+
+    def _refuse(self, name: str, mid, why: str, has_id: bool):
+        self.count(name)
+        self.note(f"refused {name[:80]!r}", "tool:" + name[:80])
+        return None, (self._error(mid, why) if has_id else None)
+
+    def up(self, line: bytes):
+        """(bytes to forward or None, bytes to answer the caller or None)."""
+        if not line.strip():
+            return None, None
+        try:
+            m = _strict_load(line.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError) as e:
+            self.count("")
+            self.note(f"dropped a line that is not strict JSON ({str(e)[:60]})", "json")
+            return None, None
+        if isinstance(m, list):
+            out = []
+            for x in m:
+                if isinstance(x, dict) and "id" in x and self._good_id(x):
+                    out.append(self._refuse("batch", x.get("id"),
+                                            "batches are not taken by this relay", True)[1])
+            if not out:
+                self.count("")
+            self.note("refused a batch", "batch")
+            return None, b"".join(out) or None
+        if not isinstance(m, dict) or not self._good_id(m):
+            self.count("")
+            self.note("dropped a message with no usable id", "id")
+            return None, None
+        has_id, mid = "id" in m, m.get("id")
+        method = m.get("method")
+        if method is None:
+            # an answer to one of the server's own requests (roots, sampling ...)
+            if has_id and ("result" in m or "error" in m):
+                return _dump(m), None
+            self.count("")
+            self.note("dropped a message with no method", "nomethod")
+            return None, None
+        if not isinstance(method, str):
+            self.count("")
+            return None, None
+        if method in EMPTY_LISTS:
+            return None, (_dump({"jsonrpc": "2.0", "id": mid, "result": EMPTY_LISTS[method]})
+                          if has_id else None)
+        if method.startswith("notifications/"):
+            return _dump(m), None
+        if method not in METHODS:
+            self.count("method:" + method[:60])
+            self.note(f"refused the method {method[:60]!r}", "method:" + method[:60])
+            return None, (_dump({"jsonrpc": "2.0", "id": mid, "error": {
+                "code": -32601, "message": f"method {method[:60]!r} is not allowed by the "
+                                           "Studio MCP relay on this slot (D64)"}})
+                          if has_id else None)
+        if method == "tools/call":
+            params = m.get("params") if isinstance(m.get("params"), dict) else {}
+            why = call_refusal(params.get("name"), params.get("arguments"), self.allowed,
+                               self.game_dir)
+            if why:
+                return self._refuse(str(params.get("name")), mid, why, has_id)
+        elif method in ("tools/list", "initialize") and has_id:
+            key = self._id(mid)
+            with self.lock:
+                dup = key in self.lists or key in self.inits
+                if not dup:
+                    (self.lists if method == "tools/list" else self.inits).add(key)
+            if dup:
+                self.count("")
+                return None, _dump({"jsonrpc": "2.0", "id": mid, "error": {
+                    "code": -32600, "message": "this id is still waiting for its answer"}})
+        return _dump(m), None
+
+    def down(self, line: bytes) -> bytes:
+        with self.lock:
+            if not self.lists and not self.inits:
+                return line
+        try:
+            m = json.loads(line.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            return line
+        if not isinstance(m, dict) or "id" not in m or "method" in m:
+            return line
+        key = self._id(m.get("id"))
+        with self.lock:
+            if key in self.lists:
+                self.lists.discard(key)
+                kind = "list"
+            elif key in self.inits:
+                self.inits.discard(key)
+                kind = "init"
+            else:
+                return line
+        res = m.get("result")
+        if not isinstance(res, dict):
+            return line
+        if kind == "list" and isinstance(res.get("tools"), list):
+            res["tools"] = [t for t in res["tools"]
+                            if isinstance(t, dict) and t.get("name") in self.allowed]
+        elif kind == "init":
+            caps = res.get("capabilities")
+            if isinstance(caps, dict):
+                res["capabilities"] = {k: v for k, v in caps.items() if k in ("tools", "logging")}
+            text = res.get("instructions") if isinstance(res.get("instructions"), str) else ""
+            res["instructions"] = (text + ("\n\n" if text else "") + "On this slot the Studio MCP "
+                                   "relay lets through only these tools: "
+                                   + ", ".join(sorted(self.allowed)) + ". Any other tool, "
+                                   "including one named above, is refused (D64): treat a "
+                                   "refusal as a tooling stop, do not retry it.")
+        return json.dumps(m).encode("utf-8") + b"\n"
+
+
+class _TooLong(ValueError):
+    pass
+
+
+def _lines(read: Callable[[], bytes], limit: int):
+    """Complete lines (with their newline) from a byte stream; a last line without one at the
+    end. Raises ValueError for a line longer than `limit`."""
+    buf = bytearray()
+    scanned = 0                             # bytes of buf already known to hold no newline
+    while True:
+        b = read()
+        if not b:
+            break
+        buf.extend(b)
+        while True:
+            i = buf.find(b"\n", scanned)
+            if i < 0:
+                scanned = len(buf)
+                break
+            yield bytes(buf[:i + 1])
+            del buf[:i + 1]
+            scanned = 0
+        if len(buf) > limit:
+            raise _TooLong(f"a message longer than {limit} bytes")
+    if buf:
+        yield bytes(buf)
+
+
 class RelayServer:
-    """The client's side. `commands` replaces the two servers' commands (tests only)."""
+    """The client's side. `commands` replaces the two servers' commands (tests only).
+    v0.181.352 (D64): `tools` the tool lists it enforces (TOOLS; None lets every tool through:
+    tests only), `game_dir` where file arguments may point (default: the slot's game copy)."""
 
     def __init__(self, file: Path, port: int = 0, commands: Optional[dict] = None,
                  log: Callable[[str], None] = print, max_sessions: int = MAX_SESSIONS,
                  locker: Optional[Callable[..., str]] = None,
-                 ops: Optional[dict] = None, reader: str = ""):
+                 ops: Optional[dict] = None, reader: str = "",
+                 tools: Optional[dict] = TOOLS, game_dir: Optional[Callable[[], str]] = None):
         self.file = Path(file)
+        self.tools = tools
+        self.game_dir = game_dir or (lambda: game_dir_from(os.path.join(SLOT_ROOT, "slot.env")))
+        self.tools_refused = 0
+        self.refused_tools: list = []       # the last refused tool names, newest last
         self.port_wanted = int(port or 0)
         self.commands = commands
         self.log = log
@@ -341,11 +750,28 @@ class RelayServer:
         except (OSError, ValueError, AttributeError):
             pass
 
+    def _count_refusal(self, name: str) -> None:
+        """v0.181.352 (D64): one refused or dropped message (name: the tool or method; '' for a
+        line that named none)."""
+        import re
+        with self.lock:
+            self.tools_refused += 1
+            if name and not re.fullmatch(NAME_RE, name):
+                name = "other"                  # a name the caller made up: counted, not shown
+            if name:
+                if name in self.refused_tools:
+                    self.refused_tools.remove(name)
+                self.refused_tools.append(name[:80])
+                del self.refused_tools[:-5]
+
     def status(self) -> dict:
         with self.lock:
             return {"on": not self._stop.is_set(), "port": self.port, "file": str(self.file),
                     "sessions": len(self.sessions), "served": self.served,
-                    "refused": self.refused, "requests": self.requests}
+                    "refused": self.refused, "requests": self.requests,
+                    "tools_refused": self.tools_refused,           # v0.181.352 (D64)
+                    "refused_tools": list(self.refused_tools),
+                    "tools_limited": self.tools is not None}
 
     # ---------------------------------------------------------------- sessions
     def _accept(self) -> None:
@@ -455,6 +881,16 @@ class RelayServer:
         kind = hello.get("server")
         if kind not in KINDS:
             return self._refuse(conn, f"unknown server {kind!r} (known: {', '.join(KINDS)})")
+        flt = None
+        if self.tools is not None:          # v0.181.352 (D64)
+            profile = hello.get("profile") or ""
+            try:
+                if not isinstance(profile, str):
+                    raise ValueError("the profile is not a name")
+                flt = _Filter(kind, allowed_tools(kind, profile, self.tools), self.game_dir,
+                              self.log, self._count_refusal)
+            except ValueError as e:
+                return self._refuse(conn, str(e)[:200])
         try:
             argv = (self.commands or {}).get(kind) or server_argv(kind)
         except ValueError as e:
@@ -507,18 +943,42 @@ class RelayServer:
                 tail.extend(b)
                 del tail[:-STDERR_KEEP]
 
+        send = threading.Lock()                         # both threads write to the caller
+
+        def to_caller(b: bytes) -> None:
+            with send:
+                conn.sendall(b)
+
         def up() -> None:                               # socket -> server stdin
             try:
-                if rest:
-                    p.stdin.write(rest)
-                    p.stdin.flush()
-                while True:
-                    b = conn.recv(65536)
-                    if not b:
-                        break
-                    p.stdin.write(b)
-                    p.stdin.flush()
-            except (OSError, ValueError):
+                if flt is None:
+                    if rest:
+                        p.stdin.write(rest)
+                        p.stdin.flush()
+                    while True:
+                        b = conn.recv(65536)
+                        if not b:
+                            break
+                        p.stdin.write(b)
+                        p.stdin.flush()
+                else:                                   # v0.181.352 (D64): line by line
+                    first = [rest]
+
+                    def read() -> bytes:
+                        if first[0]:
+                            b, first[0] = first[0], b""
+                            return b
+                        return conn.recv(65536)
+                    for line in _lines(read, MAX_UP_LINE):
+                        fwd, answer = flt.up(line)
+                        if answer:
+                            to_caller(answer)
+                        if fwd:
+                            p.stdin.write(fwd)
+                            p.stdin.flush()
+            except _TooLong as e:
+                self.log(f"Studio MCP relay: a {kind} session sent {e}: the session ended")
+            except Exception:                           # noqa: BLE001 - the session ends below
                 pass
             try:
                 p.stdin.close()
@@ -537,11 +997,17 @@ class RelayServer:
             conn.sendall((json.dumps({"ok": True, "server": kind}) + "\n").encode("utf-8"))
             threading.Thread(target=err, daemon=True).start()
             threading.Thread(target=up, daemon=True).start()
-            while True:                                 # server stdout -> socket
-                b = p.stdout.read1(65536)
-                if not b:
-                    break
-                conn.sendall(b)
+            if flt is None:
+                while True:                             # server stdout -> socket
+                    b = p.stdout.read1(65536)
+                    if not b:
+                        break
+                    to_caller(b)
+            else:                                       # v0.181.352 (D64): line by line
+                for line in _lines(lambda: p.stdout.read1(65536), MAX_DOWN_LINE):
+                    to_caller(flt.down(line))
+        except _TooLong as e:
+            self.log(f"Studio MCP relay: the {kind} server sent {e}: the session ended")
         except (OSError, ValueError):
             pass
         finally:
@@ -606,19 +1072,28 @@ def reopen_op(mgr, wait_s: float = REOPEN_WAIT_S, poll: float = 1.0) -> Callable
     return run
 
 
-def ping_op(hello: dict, gone: Callable[[], bool] = lambda: False) -> dict:
+def ping_op(hello: dict, gone: Callable[[], bool] = lambda: False, relay=None) -> dict:
     """v0.181.346 (D49 W3): the "ping" request: the client runs its relay (the slot doctor's
-    first check) and says its release."""
+    first check) and says its release. v0.181.352 (D64): with the relay's counts of refused
+    calls (`foundry-slot status` prints them, so the coordinator's upkeep and the Lead see
+    them)."""
     from . import __version__
-    return {"ok": True, "state": "done", "client": __version__}
+    out = {"ok": True, "state": "done", "client": __version__}
+    if relay is not None:
+        st = relay.status()
+        out.update({k: st.get(k) for k in ("tools_limited", "tools_refused", "refused_tools")})
+    return out
 
 
 def _start(mgr, cfg: dict, note: Callable[[str], None]) -> bool:
     st = cfg.get("studio") or {}
     try:
-        mgr.mcp_relay = RelayServer(relay_file(st), port=int(st.get("mcp_relay_port") or 0),
-                                    log=note, ops={"reopen": reopen_op(mgr), "ping": ping_op},
-                                    reader=str(st.get("mcp_relay_reader") or "").strip()).start()
+        import functools
+        ops = {"reopen": reopen_op(mgr)}
+        relay = RelayServer(relay_file(st), port=int(st.get("mcp_relay_port") or 0),
+                            log=note, ops=ops, reader=str(st.get("mcp_relay_reader") or "").strip())
+        ops["ping"] = functools.partial(ping_op, relay=relay)   # v0.181.352: with its counts
+        mgr.mcp_relay = relay.start()
         mgr.mcp_relay_error = ""
         return True
     except (OSError, ValueError) as e:
@@ -737,11 +1212,17 @@ def _ask(file: str, extra: dict, wait_s: float, err: Callable[[str], None]):
 
 
 def connect(kind: str, file: str = "", stdin_fd: int = 0, stdout_fd: int = 1,
-            err: Callable[[str], None] = None) -> int:
+            err: Callable[[str], None] = None, profile: str = "") -> int:
     """Pass this process's stdin and stdout through the client's relay to one Studio MCP
-    server. Exit codes: 0 the session ended, 2 refused or no relay to reach."""
+    server. Exit codes: 0 the session ended, 2 refused or no relay to reach.
+    v0.181.352 (D64): `profile` ("lane") asks for the tighter lane tool list (context only)."""
     err = _err(err)
-    got = _ask(file, {"server": kind}, HANDSHAKE_S, err)
+    # v0.181.352: a lane's Kilo on the slot asks with FOUNDRY_MCP_PROFILE (an older checkout
+    # ignores it; it would refuse an unknown flag)
+    if not profile and os.environ.get("FOUNDRY_MCP_PROFILE", "") in PROFILES:
+        profile = os.environ["FOUNDRY_MCP_PROFILE"]
+    got = _ask(file, {"server": kind, **({"profile": profile} if profile else {})},
+               HANDSHAKE_S, err)
     if isinstance(got, int):
         return got
     s, reply, rest = got
@@ -853,14 +1334,32 @@ def ping(file: str = "", out: Callable[[str], None] = print,
     s.close()
     if reply.get("ok") is True:
         out(f"relay: the Studio account's client answers (Foundry {str(reply.get('client'))[:20]})")
+        out(relay_tools_line(reply))
         return 0
     why = str(reply.get("error") or "no reason given")[:300]
     # v0.181.345 answers "unknown request"; v0.181.344 reads no op and asks for a server
     if why.startswith(("unknown request", "unknown server")):
         out("relay: the Studio account's client answers (older than v0.181.346)")
+        out(relay_tools_line({}))                       # v0.181.352: so no limit either
         return 0
     err(f"mcp-relay: refused: {why}")
     return 2
+
+
+def relay_tools_line(reply: dict) -> str:
+    """v0.181.352 (D64): `relay-tools: ...` from a ping's answer, as `foundry-slot status`
+    prints it for the coordinator (slotkeep.parse_status): "limited, <n> refused[ (last: a,
+    b)]", or "not limited (client older than v0.181.352)". Names: tool-shaped only (NAME_RE)."""
+    import re
+    if "tools_limited" not in reply:
+        return "relay-tools: not limited (client older than v0.181.352)"
+    if reply.get("tools_limited") is not True:
+        return "relay-tools: not limited (the relay lets every tool through)"
+    n = reply.get("tools_refused")
+    n = n if type(n) is int and n >= 0 else 0
+    names = [x for x in (reply.get("refused_tools") or [])
+             if isinstance(x, str) and (x == "other" or re.fullmatch(NAME_RE, x))][-5:]
+    return f"relay-tools: limited, {n} refused" + (f" (last: {', '.join(names)})" if names else "")
 
 
 RPC_LINE_MAX = 8 * 1024 * 1024  # the luau probe's longest JSON-RPC line
@@ -961,6 +1460,8 @@ def main(argv=None) -> int:
     c.add_argument("server", choices=KINDS)
     c.add_argument("--file", default="", help="the relay file (default: FOUNDRY_MCP_RELAY_FILE, "
                                               f"else {SLOT_FILE} on Windows)")
+    c.add_argument("--profile", default="", choices=["", *sorted(PROFILES)],
+                   help="v0.181.352 (D64): lane = the lanes' tighter tool list (context only)")
     ro = sub.add_parser("reopen", help="reopen Studio through the client (a slot's studio-reopen)")
     ro.add_argument("--file", default="", help="the relay file (as for connect)")
     ro.add_argument("--slot-env", default="", help="the slot's router settings (default: "
@@ -985,7 +1486,7 @@ def main(argv=None) -> int:
         import msvcrt
         msvcrt.setmode(0, os.O_BINARY)
         msvcrt.setmode(1, os.O_BINARY)
-    return connect(a.server, a.file)
+    return connect(a.server, a.file, profile=a.profile)
 
 
 if __name__ == "__main__":

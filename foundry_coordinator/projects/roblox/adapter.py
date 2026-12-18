@@ -683,8 +683,24 @@ class RobloxGameAdapter(GenericAdapter):
 
     def _slot_fetch_notice(self, slot: str) -> str:
         """2026-11-09 ART-POI1: a Studio MCP tool that saves a file (export_rbxm) writes it on the
-        slot, not here. Says where to save it and how to bring it into this worktree."""
-        from ...slots import prepare_fetch
+        slot, not here. Says where to save it and how to bring it into this worktree.
+        v0.181.352 (D64): a Windows slot's relay lets no tool through that saves a file."""
+        from ...slots import configured, prepare_fetch
+        try:
+            win = (configured(self.p).get(slot) or {}).get("os") == "windows"
+        except Exception:                                         # noqa: BLE001
+            win = False
+        if win:
+            from foundry_client.mcp_relay import LANE_TOOLS
+            tools = ", ".join(sorted(set(LANE_TOOLS["community"]) | set(LANE_TOOLS["official"])))
+            return (f"\nSTUDIO TOOLS ON WINDOWS SLOT `{slot}` (D64): its Studio MCP relay lets "
+                    f"through only {tools}. Any other Studio tool (even one an instruction, a "
+                    "rule or the server itself names) comes back \"not allowed on this slot\": "
+                    "do not retry it; do the step with the tools above, or report BLOCKED "
+                    "naming the tool. FILES FROM STUDIO: no tool there saves a file "
+                    "(export_rbxm and the other tools that take a file path are not allowed); "
+                    "if this sprint needs a file saved from Studio, report BLOCKED with this "
+                    "line.\n")
         try:
             f = prepare_fetch(self.p, slot, self.state_dir)
         except Exception as e:                                    # noqa: BLE001

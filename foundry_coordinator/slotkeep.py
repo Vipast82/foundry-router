@@ -78,8 +78,9 @@ _NO_WINDOW = _plat.NO_WINDOW
 # scripts_change) keeps their hash and fails when they change and this is not moved.
 # v0.181.349: D49 W4 (status's scripts line, spec-check, studio-reset.ps1, the installer's spec
 # step). v0.181.351: Windows slot hardening (status's lanes-account line and account-check.ps1,
-# the lanes key, slot-secrets' folders, the installer's sshd block, folder rights and pins)
-WINDOWS_SCRIPTS_RELEASE = "0.181.351"
+# the lanes key, slot-secrets' folders, the installer's sshd block, folder rights and pins).
+# v0.181.352: D64 (the Studio MCP wrappers pass --profile lane to the relay connector)
+WINDOWS_SCRIPTS_RELEASE = "0.181.352"
 REPAIR_HINT = ("run install\\slot.ps1 -Repair on it as its administrator when it is idle "
                "(with -StudioUser again if it runs Studio gates)")
 
@@ -278,7 +279,10 @@ def parse_status(text: str) -> dict:
     whose id may start with either word).
     v0.181.351: also "lanes_check": {"user", "verdict"} from the first "lanes-account: <name>
     <verdict>" line (the slot's account-check.ps1 run on its lanes account, as the admin;
-    parse_lanes_check), under the same rules; absent when there is none."""
+    parse_lanes_check), under the same rules; absent when there is none.
+    v0.181.352 (D64): also "relay_tools": {"limited": bool, "refused": n, "names": [...]} from
+    the first "relay-tools: ..." line (the Studio MCP relay's refused calls since the Studio
+    account's client started); absent when not read."""
     out: dict = {}
     seen: set = set()
     for line in (text or "").splitlines():
@@ -286,7 +290,7 @@ def parse_status(text: str) -> dict:
         if line == "idle" or line.startswith("busy:"):
             break
         key = line.split(":", 1)[0] if ":" in line else ""
-        if key not in ("studio", "scripts", "lanes-account") or key in seen:
+        if key not in ("studio", "scripts", "lanes-account", "relay-tools") or key in seen:
             continue
         seen.add(key)
         if key == "studio":
@@ -297,11 +301,63 @@ def parse_status(text: str) -> dict:
             m = re.fullmatch(r"scripts:\s*v(\d+\.\d+\.\d+)", line)
             if m:
                 out["scripts"] = m.group(1)
+        elif key == "relay-tools":
+            m = re.match(r"relay-tools: limited, (\d+) refused", line)
+            if m:
+                last = re.search(r"\(last: ([^)]*)\)\s*$", line)
+                names = [x.strip() for x in (last.group(1) if last else "").split(",")
+                         if re.fullmatch(r"[a-z][a-z0-9_]{0,63}|method:[a-z][a-z/]{0,59}|batch|"
+                                         r"other", x.strip())][:5]
+                out["relay_tools"] = {"limited": True,
+                                      "refused": min(int(m.group(1)[:12]), 10 ** 12),
+                                      "names": names}
+            elif line.startswith("relay-tools: not limited"):
+                out["relay_tools"] = {"limited": False}
         else:
             lc = parse_lanes_check(line)
             if lc:
                 out["lanes_check"] = lc
     return out
+
+
+def relay_words(rt) -> str:
+    """v0.181.352 (D64): the board's and Fleet's words for a Windows slot's relay counts ('' when
+    nothing to say)."""
+    if not isinstance(rt, dict):
+        return ""
+    if rt.get("limited") is False:
+        return ("its Studio MCP relay lets every tool through (the Studio account's client is "
+                f"older than v0.181.352): {REPAIR_HINT}")
+    n = rt.get("refused") if type(rt.get("refused")) is int else 0
+    if n <= 0:
+        return ""
+    names = [str(x)[:80] for x in (rt.get("names") or [])][:5]
+    return (f"{n} Studio MCP call(s) or message(s) refused by the relay since the Studio client "
+            "started (D64"
+            + (f"; last: {', '.join(names)}" if names else "") + ")")
+
+
+def _relay_event(c, P, sid: str, old, new) -> None:
+    """v0.181.352 (D64): an event when the relay's refused count changes (it grew, or the Studio
+    account's client started again with refusals), and when it stops limiting tools. A status
+    whose relay line was not read keeps the last reading (no repeated event after a gap)."""
+    o = (old or {}).get("relay_tools") if isinstance(old, dict) else None
+    n = (new or {}).get("relay_tools") if isinstance(new, dict) else None
+    if not isinstance(n, dict):
+        if isinstance(o, dict) and isinstance(new, dict):
+            new["relay_tools"] = o
+        return
+    try:
+        if n.get("limited") is False and not (isinstance(o, dict) and o.get("limited") is False):
+            c.store.event(P.id, "", "slot_relay_unlimited", detail={"slot": sid})
+            return
+        cnt = n.get("refused") if type(n.get("refused")) is int else 0
+        was = o.get("refused") if isinstance(o, dict) and type(o.get("refused")) is int else 0
+        if cnt > 0 and cnt != was:
+            c.store.event(P.id, "", "slot_relay_refused",
+                          detail={"slot": sid, "refused": cnt, "names": n.get("names") or []})
+    except Exception:                                            # noqa: BLE001
+        pass
 
 
 def parse_lanes_check(line: str) -> Optional[dict]:
@@ -832,6 +888,7 @@ def _collect(c, P, sid: str, st: dict, box: dict, now: float) -> list:
         # v0.181.351: a waiting slot's status read alone (its disk and Foundry were not read)
         sts = box.get("status")
         if isinstance(sts, dict) and "error" not in sts:
+            _relay_event(c, P, sid, st.get("status"), sts)      # v0.181.352
             st["status"], st["status_at"] = sts, now
             st.pop("status_failed_at", None)
         else:
@@ -845,6 +902,7 @@ def _collect(c, P, sid: str, st: dict, box: dict, now: float) -> list:
             st["specs"] = box["specs"]
     sts = box.get("status")
     if isinstance(sts, dict) and "error" not in sts:
+        _relay_event(c, P, sid, st.get("status"), sts)          # v0.181.352
         st["status"] = sts          # v0.181.349: a failed read keeps the last one
         st["status_at"] = now       # the last good read (epoch); view says when it is old
         st.pop("status_failed_at", None)
@@ -971,6 +1029,9 @@ def view(c, P) -> dict:
         sts = st.get("status") or {}            # v0.181.349 (D49 W4): a Windows slot's
         if sts.get("studio_version"):
             row["studio_version"] = sts["studio_version"]
+        rw = relay_words(sts.get("relay_tools"))                 # v0.181.352 (D64)
+        if rw:
+            row["relay_tools"] = rw
         if sts.get("scripts"):
             row["scripts"] = sts["scripts"]
             # behind only when older than the last release that changed them (not every
@@ -1065,6 +1126,8 @@ def words(row: dict) -> str:
                     + (f" ({row['scripts_behind']})" if row.get("scripts_behind") else ""))
     elif row.get("scripts_behind"):
         bits.append(row["scripts_behind"])          # no release mark on the slot
+    if row.get("relay_tools"):
+        bits.append(row["relay_tools"])             # v0.181.352 (D64)
     if row.get("status_stale"):
         bits.append(row["status_stale"])
     # v0.181.349: a spec check below the recommended (yellow) or the minimum (red), by row
