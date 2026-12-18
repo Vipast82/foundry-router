@@ -23,6 +23,7 @@ inside the state DB and JSON) to the new layout, recreates the branches and the 
 and turns MCP servers that only run on Windows off in kilo.jsonc (it lists them).
 """
 from __future__ import annotations
+import foundry_platform as _plat
 
 import getpass
 import io
@@ -163,8 +164,8 @@ def dirty(paths: list[str]) -> dict[str, list[str]]:
 
 def coordinator_running(state: str, clock: Callable[[], float] = time.time) -> bool:
     try:
-        with open(os.path.join(state, "coordinator.heartbeat"), encoding="utf-8") as f:
-            hb = json.load(f)
+        # v0.181.356: read with delete sharing, so the coordinator's write lands meanwhile
+        hb = json.loads(_plat.read_shared(os.path.join(state, "coordinator.heartbeat")))
         return clock() - float(hb.get("ts") or 0) < HEARTBEAT_FRESH_S
     except (OSError, ValueError, TypeError):
         return False

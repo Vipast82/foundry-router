@@ -199,6 +199,116 @@ def write_text(path: str, text: str) -> None:
     os.replace(tmp, path)
 
 
+# v0.181.356: files a reader may hold open while they are replaced (the coordinator's pid file
+# and heartbeat, which the Client's supervisor reads every poll, and the supervisor's stop file,
+# which the coordinator polls). On Windows a plain open() does not share delete, and os.replace
+# (MoveFileEx) fails while any reader holds the target: a reader polling in a tight loop could
+# keep a writer out past its retry (the gate of v0.181.355). So readers open with delete sharing
+# (read_shared) and writers rename with POSIX semantics (replace_file), which Windows 10 and later
+# apply while such a reader holds the old file (that reader keeps reading the old one).
+_GENERIC_READ = 0x80000000
+_DELETE = 0x00010000
+_SHARE_ALL = 0x1 | 0x2 | 0x4          # read, write, delete
+_OPEN_EXISTING = 3
+_ATTR_NORMAL = 0x80
+_FILE_RENAME_INFO_EX = 22             # FileRenameInfoEx
+_RENAME_REPLACE_POSIX = 0x1 | 0x2     # FILE_RENAME_FLAG_REPLACE_IF_EXISTS | POSIX_SEMANTICS
+# the volume or Windows cannot rename that way (FAT, a network share, before Windows 10 1607):
+# invalid function, not same device, not supported, invalid parameter
+# the errors replace_file raises as they are (not found, access denied, sharing violation);
+# any other (a volume, filter or SMB server without FileRenameInfoEx) falls back to os.replace
+_RENAME_RAISE = (2, 3, 5, 32)
+_K32 = []
+
+
+def _kernel32():
+    if not _K32:
+        import ctypes
+        from ctypes import wintypes
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.CreateFileW.restype = wintypes.HANDLE
+        k.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                  ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD,
+                                  wintypes.HANDLE]
+        k.SetFileInformationByHandle.restype = wintypes.BOOL
+        k.SetFileInformationByHandle.argtypes = [wintypes.HANDLE, ctypes.c_int,
+                                                 ctypes.c_void_p, wintypes.DWORD]
+        k.CloseHandle.restype = wintypes.BOOL
+        k.CloseHandle.argtypes = [wintypes.HANDLE]
+        _K32.append(k)
+    return _K32[0]
+
+
+def _open_handle(path: str, access: int):
+    """A Windows handle to `path` that shares read, write and delete (OSError when it fails)."""
+    import ctypes
+    k = _kernel32()
+    h = k.CreateFileW(str(path), access, _SHARE_ALL, None, _OPEN_EXISTING, _ATTR_NORMAL, None)
+    if h is None or h == ctypes.c_void_p(-1).value:
+        e = ctypes.WinError(ctypes.get_last_error())
+        e.filename = str(path)
+        raise e
+    return h
+
+
+def read_shared(path: str, encoding: str = "utf-8", limit: int = -1) -> str:
+    """A text file read so that a writer can replace it meanwhile (Windows: opened with delete
+    sharing; elsewhere a plain open). Universal newlines; `limit` characters at most (-1: all).
+    Raises OSError as open() does (FileNotFoundError when it is not there)."""
+    if not is_windows():
+        with open(path, encoding=encoding) as f:
+            return f.read(limit)
+    import msvcrt
+    h = _open_handle(path, _GENERIC_READ)
+    try:
+        fd = msvcrt.open_osfhandle(h, os.O_RDONLY)
+    except Exception:
+        _kernel32().CloseHandle(h)
+        raise
+    # open() closes the descriptor (and so the handle) itself when it refuses it
+    with open(fd, encoding=encoding) as f:
+        return f.read(limit)
+
+
+def replace_file(src: str, dst: str) -> None:
+    """os.replace(src, dst) that also lands while a reader holds `dst` with delete sharing
+    (read_shared): on Windows a rename with POSIX semantics, falling back to os.replace where
+    the volume or Windows does not support it. A reader that does not share delete still makes
+    it fail with PermissionError (callers retry: supervisor.replace_retry)."""
+    if not is_windows():
+        os.replace(src, dst)
+        return
+    import ctypes
+    from ctypes import wintypes
+    name = os.path.abspath(str(dst)).encode("utf-16-le")
+
+    class _RenameInfo(ctypes.Structure):
+        _fields_ = [("Flags", wintypes.DWORD), ("RootDirectory", wintypes.HANDLE),
+                    ("FileNameLength", wintypes.DWORD),
+                    ("FileName", ctypes.c_byte * (len(name) + 2))]
+    info = _RenameInfo()
+    info.Flags = _RENAME_REPLACE_POSIX
+    info.RootDirectory = None
+    info.FileNameLength = len(name)
+    ctypes.memmove(info.FileName, name, len(name))
+    k = _kernel32()
+    h = _open_handle(src, _DELETE)
+    try:
+        ok = k.SetFileInformationByHandle(h, _FILE_RENAME_INFO_EX, ctypes.byref(info),
+                                          ctypes.sizeof(info))
+        err = 0 if ok else ctypes.get_last_error()
+    finally:
+        k.CloseHandle(h)
+    if not err:
+        return
+    if err not in _RENAME_RAISE:
+        os.replace(src, dst)
+        return
+    e = ctypes.WinError(err)
+    e.filename, e.filename2 = str(src), str(dst)
+    raise e
+
+
 class LockTimeout(TimeoutError):
     pass
 

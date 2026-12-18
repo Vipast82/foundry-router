@@ -41,6 +41,32 @@ def _run_args(shell, tmp_path, text, args, env=None, name="t.ps1"):
                           env={**os.environ, **(env or {})})
 
 
+# v0.181.356 (sums): the downloads stand-in serves the release's SHA256SUMS from the file named by
+# SUMS (none named: it cannot be read), and Get-FileHash is the real one for the check's
+# -LiteralPath call (the hand-off's own "is it this file" call keeps its stand-in)
+SUMS_STUBS = (
+    "function Invoke-WebRequest { param([switch]$UseBasicParsing, [string]$OutFile, [int]$TimeoutSec, [Parameter(Position = 0)][string]$Uri)\n"
+    "    Rec \"fetch $Uri\"\n"
+    "    if ($env:FETCH_FAIL) { throw $env:FETCH_FAIL }\n"
+    "    if ($Uri -like '*/SHA256SUMS') { if (-not $env:SUMS) { throw '404 Not Found' }\n"
+    "        return [pscustomobject]@{ Content = [IO.File]::ReadAllText($env:SUMS) } }\n")
+HASH_STUB = ("function Get-FileHash { param([string]$Path, [string]$LiteralPath, [string]$Algorithm)\n"
+             "    if ($LiteralPath) { return Microsoft.PowerShell.Utility\\Get-FileHash -Algorithm $Algorithm -LiteralPath $LiteralPath }\n"
+             "    [pscustomobject]@{ Hash = $Path } }\n")
+
+
+def _served_sums(tmp_path, new: str, slot: bool = True) -> str:
+    """v0.181.356 (sums): a SHA256SUMS with the real lines of the copy the stand-in writes ($env:NEW
+    as UTF-8; without it, as a release before v0.181.356) and of the empty pins.env it writes
+    beside it; its path, for SUMS."""
+    import hashlib
+    f = tmp_path / "SHA256SUMS"
+    line = f"{hashlib.sha256(new.encode('utf-8')).hexdigest()}  install/slot.ps1\n" if slot else ""
+    f.write_text(f"{'a' * 64}  install/workstation.ps1\n" + line
+                 + f"{hashlib.sha256(b'').hexdigest()}  install/pins.env\n", encoding="utf-8", newline="")
+    return str(f)
+
+
 def _last(r):
     lines = [x for x in r.stdout.splitlines() if x.strip()]
     return lines[-1] if lines else ""
@@ -224,21 +250,25 @@ def test_the_routers_own_copy_gets_unattended_too(tmp_path, shell):
     new = ("param([string]$Router, [switch]$Repair, [switch]$Unattended, [switch]$Matched, [string]$LanesUser, [string]$Root)\n"
            "[IO.File]::WriteAllText($env:GOT, ((@($PSBoundParameters.Keys | Sort-Object) -join ',') + ' ' + $Router))\n"
            "exit 7\n")
-    stubs = ("function Invoke-Helper([string[]]$HelperArgs) { $global:LASTEXITCODE = 0; return '0.181.355' }\n"
-             "function Invoke-WebRequest { param([switch]$UseBasicParsing, [string]$OutFile, [string]$Uri)\n"
-             "    Rec \"fetch $Uri\"\n"
+    # v0.181.356 (sums): a router at v0.181.356, whose SHA256SUMS has the copy's line (an unattended
+    # run never runs a copy with no published sum)
+    stubs = ("function Invoke-Helper([string[]]$HelperArgs) { $global:LASTEXITCODE = 0; return '0.181.356' }\n"
+             + SUMS_STUBS +
              "    if ($Uri -like '*/install/slot.ps1') { [IO.File]::WriteAllText($OutFile, $env:NEW) } else { [IO.File]::WriteAllText($OutFile, '') } }\n"
-             "function Get-FileHash { param([string]$Path) [pscustomobject]@{ Hash = $Path } }\n"
+             + HASH_STUB +
              f"$work = '{tmp_path}'\n$Router = 'http://10.0.0.2:11435'\n")
-    text = _params() + "\n" + HEAD + _fn("Format-Shown") + stubs + blk + "[Console]::Out.WriteLine('NOT RUN')\n"
+    # v0.181.356 (sums): the hand-off checks the copy with these functions
+    sums = _block("# v0.181.356 (sums): the router's copy of this installer", "# The pins: install\\pins.env")
+    text = _params() + "\n" + HEAD + _fn("Format-Shown") + sums + stubs + blk + "[Console]::Out.WriteLine('NOT RUN')\n"
     got = tmp_path / "got.txt"
     # v0.181.355 (fix F12): a root whose scripts are older than the router's (no bin\.release here)
     r = _run_args(shell, tmp_path, text, ["-Repair", "-Unattended", "-LanesUser", "slotlanes", "-Root", str(tmp_path)],
-                  {"GOT": str(got), "NEW": new})
+                  {"GOT": str(got), "NEW": new, "SUMS": _served_sums(tmp_path, new), "FETCH_FAIL": ""})
     assert r.returncode == 7, r.stdout + r.stderr
+    assert "OK: v0.181.356's install/slot.ps1 matches its published SHA-256" in r.stdout
     assert "NOT RUN" not in r.stdout
     assert got.read_text(encoding="utf-8") == "LanesUser,Matched,Repair,Root,Router,Unattended http://10.0.0.2:11435"
-    assert "STUB fetch https://raw.githubusercontent.com/Vipast82/foundry-router/v0.181.355/install/slot.ps1" in r.stdout
+    assert "STUB fetch https://raw.githubusercontent.com/Vipast82/foundry-router/v0.181.356/install/slot.ps1" in r.stdout
 
 
 # ------------------------------------------------------------------ slot-upgrade.ps1 and the exit

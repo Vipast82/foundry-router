@@ -340,15 +340,22 @@ def write_pid_file(path: str, pid: Optional[int] = None, *, exclusive: bool = Fa
     return rec
 
 
+# v0.181.356: the rename every pid, heartbeat and stop file write goes through (tests patch it)
+_replace = _plat.replace_file
+
+
 def replace_retry(tmp: str, path: str, *, wait_s: float = 2.0, step_s: float = 0.02) -> None:
-    """os.replace(tmp, path), tried again while another process holds `path` open: on
+    """Replace `path` with `tmp`, tried again while another process holds `path` open: on
     Windows a reader's open handle (the supervisor reads the pid file every poll) makes a
     replace fail with PermissionError (v0.181.335: the coordinator died at start when its
-    pid-file write met the supervisor's read). The temp file is removed when it never lands."""
+    pid-file write met the supervisor's read). v0.181.356: the root cause: the readers here
+    open with delete sharing (foundry_platform.read_shared) and the rename uses POSIX
+    semantics (foundry_platform.replace_file), so it lands while they read; the retry stays
+    for other readers. The temp file is removed when it never lands."""
     end = time.monotonic() + wait_s
     while True:
         try:
-            os.replace(tmp, path)
+            _replace(tmp, path)
             return
         except OSError as e:
             if isinstance(e, PermissionError) and time.monotonic() < end:
@@ -365,8 +372,7 @@ def read_pid_file(path: str) -> Optional[dict]:
     """{pid, created, exe, legacy, mtime} from a pid file (JSON, or a legacy
     bare pid: created None, legacy True), or None."""
     try:
-        with open(path, encoding="utf-8") as fh:
-            text = fh.read().strip()
+        text = _plat.read_shared(path).strip()     # v0.181.356: a writer may replace it meanwhile
         mtime = os.path.getmtime(path)
     except OSError:
         return None
@@ -788,8 +794,7 @@ class Supervisor:
 
     def _hb(self) -> Optional[dict]:
         try:
-            with open(self.hb_path, encoding="utf-8") as fh:
-                hb = json.load(fh)
+            hb = json.loads(_plat.read_shared(self.hb_path))    # v0.181.356: shared read
         except (OSError, ValueError):
             return None
         return hb if isinstance(hb, dict) else None

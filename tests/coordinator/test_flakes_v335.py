@@ -14,7 +14,8 @@ from foundry_coordinator import supervisor as SV
 
 
 def _flaky_replace(monkeypatch, fails):
-    real = os.replace
+    # v0.181.356: the rename replace_retry goes through (foundry_platform.replace_file)
+    real = SV._replace
     calls = {"n": 0}
 
     def fake(src, dst):
@@ -22,7 +23,7 @@ def _flaky_replace(monkeypatch, fails):
         if calls["n"] <= fails:
             raise PermissionError(13, "held by a reader")
         return real(src, dst)
-    monkeypatch.setattr(SV.os, "replace", fake)
+    monkeypatch.setattr(SV, "_replace", fake)
     return calls
 
 

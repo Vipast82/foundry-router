@@ -174,7 +174,15 @@ bash create-workstation-lxc.sh
 ```
 
 It asks for the container id, IP, sizes, the router address and the code, then makes the LXC and
-runs the workstation installer inside it.
+runs the workstation installer inside it. From v0.181.356 on it checks the router's release
+number (a release number only) and the `workstation.sh` it downloads against the release's
+`SHA256SUMS` before it makes the container, by the rule below. It is in `SHA256SUMS` itself
+from v0.181.356 on: compare `sha256sum create-workstation-lxc.sh` with its line of
+`https://github.com/Vipast82/foundry-router/releases/download/v<router version>/SHA256SUMS`
+to check the copy you downloaded. A `workstation.sh` beside it is used, unchecked and with a
+warning, only when it is a root-owned file (not a link) in root-owned folders no other account
+can write (a sticky folder higher up is allowed); otherwise it is ignored and the release's copy is
+downloaded and checked.
 - **Sizes (D-L4):** 8 cores, 32 GB, 120 GB. With 16 GB, multiplayer playtests stay MANUAL.
 - **The iGPU:** it can pass the iGPU in. That helps Studio's view and Blender's viewport; Cycles
   stays on the CPU.

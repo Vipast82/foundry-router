@@ -8,6 +8,8 @@
 # Run as root in the Proxmox HOST shell (Datacenter → <node> → Shell):
 #   curl -fsSLO https://raw.githubusercontent.com/Vipast82/foundry-router/<release>/contrib/studio-slot/proxmox/create-slot-lxc.sh
 #   bash create-slot-lxc.sh
+# To check the copy first (v0.181.356): `sha256sum create-slot-lxc.sh` must equal its line
+# (contrib/studio-slot/proxmox/create-slot-lxc.sh) in https://github.com/Vipast82/foundry-router/releases/download/<release>/SHA256SUMS
 #
 # It asks (with defaults; Enter accepts): container id, name, IP, gateway, bridge, storage, disk,
 # memory, cores, the router address and the enrollment code. Nothing else to edit by hand.
@@ -34,6 +36,7 @@ done
 
 bold() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 ok()   { printf '   \033[32m✓\033[0m %s\n' "$*"; }
+warn() { printf '   \033[33m!\033[0m %s\n' "$*"; }
 die()  { printf '\n\033[31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
 ask()  { local v; read -r -p "$1 [$2]: " v; printf '%s' "${v:-$2}"; }
 [ "$(id -u)" = 0 ] || die "run this as root on the Proxmox host"
@@ -95,6 +98,12 @@ read -r -s -p "Enrollment code from Access → Machines (typing is hidden): " CO
 bold "checking the router"
 VERSION=$(curl -fsS -m 10 -k "$ROUTER/health" | python3 -c "import json,sys; print(json.load(sys.stdin)['version'])") \
     || die "cannot reach the router at $ROUTER from this host"
+# v0.181.356 (sums): /health is read with -k (before the certificate is confirmed), and its
+# answer goes into the download's URL: a release number only
+if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    VERSION="${VERSION:0:40}"
+    die "the router's release is not a release number (n.n.n): ${VERSION//[![:print:]]/?}"
+fi
 ok "router v$VERSION"
 FP=""
 if [[ "$ROUTER" == https://* ]]; then
@@ -103,12 +112,103 @@ if [[ "$ROUTER" == https://* ]]; then
     echo "   router certificate SHA-256: $FP"
     [ "$(ask "Same as Access → Secrets → Transport shows? y/n" "n")" = y ] || die "stopped: certificate not confirmed"
 fi
-SETUP=/tmp/foundry-setup-host.sh
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-if [ -f "$HERE/setup-host.sh" ]; then cp "$HERE/setup-host.sh" "$SETUP"
+# v0.181.356 (sums): the downloaded installer is checked against the release's SHA256SUMS
+# before the container is made, setup-host.sh's rule (B11): its line is matched by the full repo
+# path; FOUNDRY_SETUP_SHA256=<hex> pins it by hand; from v0.181.300 on every release publishes
+# SHA256SUMS, so none read (network, rate limit, a release still being built) stops, unless
+# FOUNDRY_ALLOW_UNVERIFIED=1; an older release has none: warn and run. A mismatch removes it and
+# stops. A copy beside this script is used only when beside_check (below) finds it safe.
+SUMS_FROM=0.181.300
+rel_ge() {                      # rel_ge A B: release A >= B (X.Y.Z)
+    local a b i
+    IFS=. read -r -a a <<< "$1"; IFS=. read -r -a b <<< "$2"
+    for i in 0 1 2; do
+        case "${a[$i]:-}" in ''|*[!0-9]*) return 1 ;; esac
+        [ "${a[$i]}" -gt "${b[$i]}" ] && return 0
+        [ "${a[$i]}" -lt "${b[$i]}" ] && return 1
+    done
+    return 0
+}
+verify_copy() {                 # verify_copy <file> <release> <repo path>
+    local want="${FOUNDRY_SETUP_SHA256:-}" got
+    if [ -z "$want" ]; then
+        want=$(curl -fsSL -m 20 "https://github.com/Vipast82/foundry-router/releases/download/v$2/SHA256SUMS" 2>/dev/null \
+               | awk -v p="$3" '{sub(/\r$/, "")} ($2 == p || $2 == "*" p) && length($1) == 64 && $1 !~ /[^0-9A-Fa-f]/ {print $1; exit}' \
+               || true)
+    fi
+    if [ -z "$want" ]; then
+        if rel_ge "$2" "$SUMS_FROM"; then
+            if [ "${FOUNDRY_ALLOW_UNVERIFIED:-}" = 1 ]; then
+                warn "!!! v$2's $3 is NOT VERIFIED: its SHA256SUMS could not be read, and"
+                warn "!!! FOUNDRY_ALLOW_UNVERIFIED=1 runs it anyway on GitHub's TLS alone"
+                return 0
+            fi
+            die "cannot read v$2's SHA256SUMS to check its $3: stopped, nothing changed. Try again in a few minutes (a release's files appear a few minutes after its tag), pin the installer's hash with FOUNDRY_SETUP_SHA256=<hex>, or run unverified with FOUNDRY_ALLOW_UNVERIFIED=1"
+        fi
+        warn "v$2 publishes no SHA-256 for $3 (releases before v$SUMS_FROM): running it on GitHub's TLS alone"
+        return 0
+    fi
+    command -v sha256sum >/dev/null 2>&1 || die "cannot check v$2's $3 against its SHA-256 (no sha256sum): stopped, nothing changed"
+    got=$(sha256sum < "$1" | cut -d' ' -f1)
+    if [ "${got,,}" != "${want,,}" ]; then
+        rm -f "$1"
+        die "v$2's $3 has SHA-256 $got, not the published $want: stopped, nothing changed"
+    fi
+    ok "v$2's $3 matches its published SHA-256"
+}
+# v0.181.356 (sums): a copy beside this script is used only when no other local account can
+# have put it there or changed it (security review): a regular file (not a link) owned by root,
+# in a folder owned by root, neither writable by group or others, and every folder above owned by
+# root and not writable by group or others unless sticky (/tmp's 1777). A copy in /tmp or in a
+# user's home fails that. Otherwise it is ignored (it says why) and the release's installer is
+# downloaded and checked as above. A stat that fails or answers oddly counts as not safe.
+beside_check() {                # beside_check <file>: prints "safe", else why the copy is not
+    local p="$1" st u m t kind lvl=0
+    if [ -L "$p" ]; then echo "$p is a link"; return 0; fi
+    while :; do
+        st=$(stat -c '%u %a %F' -- "$p" 2>/dev/null) || st=""
+        u=""; m=""; t=""
+        read -r u m t <<< "$st" || true
+        if ! [[ "$u" =~ ^[0-9]+$ && "$m" =~ ^[0-7]{1,4}$ ]]; then
+            echo "the owner and mode of $p cannot be read"; return 0
+        fi
+        if [ "$lvl" = 0 ]; then kind="regular file"; else kind="directory"; fi
+        if [ "$t" != "$kind" ] && ! { [ "$lvl" = 0 ] && [ "$t" = "regular empty file" ]; }; then
+            echo "$p is a ${t:-file of unknown type}, not a ${kind/directory/folder}"; return 0
+        fi
+        if [ "$u" != 0 ]; then echo "$p is owned by uid $u, not root"; return 0; fi
+        if (( 8#$m & 8#022 )) && { [ "$lvl" -lt 2 ] || ! (( 8#$m & 8#1000 )); }; then
+            echo "$p is writable by group or others (mode $m)"; return 0
+        fi
+        [ "$p" = / ] && break
+        p="${p%/*}"; [ -n "$p" ] || p=/
+        lvl=$((lvl + 1))
+    done
+    echo safe
+}
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/foundry-create.XXXXXX")   # private (mode 700)
+trap 'rm -rf "$WORK"' EXIT
+SETUP="$WORK/setup-host.sh"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+BESIDE="$HERE/setup-host.sh"
+USE_BESIDE=0
+if [ -e "$BESIDE" ] || [ -L "$BESIDE" ]; then
+    why=$(beside_check "$BESIDE" || true)
+    if [ "$why" = safe ]; then
+        USE_BESIDE=1
+    else
+        why="${why:-its check failed}"
+        warn "ignoring the copy beside this script: ${why//[![:print:]]/?}"
+        warn "(only a root-owned copy no other account can change is used); downloading v$VERSION's and checking it"
+    fi
+fi
+if [ "$USE_BESIDE" = 1 ]; then
+    cp "$BESIDE" "$SETUP"
+    warn "using the copy beside this script (${BESIDE//[![:print:]]/?}), not checked against SHA256SUMS"
 else
     curl -fsSLo "$SETUP" "https://raw.githubusercontent.com/Vipast82/foundry-router/v$VERSION/contrib/studio-slot/proxmox/setup-host.sh" \
         || die "cannot download setup-host.sh for v$VERSION"
+    verify_copy "$SETUP" "$VERSION" contrib/studio-slot/proxmox/setup-host.sh
 fi
 ok "slot installer for v$VERSION"
 

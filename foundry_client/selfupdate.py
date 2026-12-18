@@ -181,8 +181,8 @@ class Ops:
     def heartbeat(self) -> dict:
         p = os.path.join(expand(self.mgr.cfg["client"]["state_dir"]), "coordinator.heartbeat")
         try:
-            with open(p, encoding="utf-8") as fh:
-                d = json.load(fh)
+            # v0.181.356: read with delete sharing, so the coordinator's write lands meanwhile
+            d = json.loads(_plat.read_shared(p))
             return d if isinstance(d, dict) else {}
         except (OSError, ValueError):
             return {}

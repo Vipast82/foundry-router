@@ -209,3 +209,40 @@ def test_the_page_renders_each_state_from_the_api(app, client, tmp_path):
     assert "upgrade.log" in html["failed"] and "rc 1" in html["failed"]
     assert "upgrade failed" not in html["failed_fixed"]
     assert "upgrad" not in html["linux"]
+
+
+# ------------------------------------------------------------------------- v0.181.356 (sums)
+
+def test_a_sums_wait_is_no_warning_and_its_pill_says_it_waits(app, client):
+    """rc 12: the release's SHA256SUMS could not be read yet; nothing changed and the
+    coordinator tries again in an hour: no windows_slot_upgrade_failed warning, an "upgrade
+    waits" pill (not "upgrade failed")."""
+    svc = _slot(app, client)
+    _windows(svc)
+    _up(svc, {"state": "failed", "at": _iso(time.time()), "rc": 12,
+              "last": "install: FAIL the release's SHA256SUMS could not be read yet"},
+        scripts="0.181.354", scripts_behind=BEHIND)
+    assert _row(client)["upgrade"]["rc"] == 12
+    assert not _warn(client, "windows_slot_upgrade_failed")
+    body = _fleet_row_js()
+    i = body.index("up.rc === 12")
+    assert i < body.index("upgrade failed: ${esc(up.last")
+    assert ">upgrade waits<" in body
+
+
+def test_a_sums_wait_that_became_a_failure_warns_again(app, client):
+    """Check of the fixes F2: the coordinator marks 24 hours of rc 12 waits as failed
+    (sums_failed): Fleet warns and the page shows "upgrade failed", not "waits"."""
+    svc = _slot(app, client)
+    _windows(svc)
+    _up(svc, {"state": "failed", "at": _iso(time.time()), "rc": 12, "sums_failed": True,
+              "last": "install: FAIL SHA256SUMS could not be read yet"},
+        scripts="0.181.354", scripts_behind=BEHIND)
+    assert _row(client)["upgrade"]["sums_failed"] is True
+    assert len(_warn(client, "windows_slot_upgrade_failed")) == 1
+    assert "up.rc === 12 && !up.sums_failed" in _fleet_row_js()
+    # only a real true counts
+    _up(svc, {"state": "failed", "at": _iso(time.time()), "rc": 12, "sums_failed": "yes"},
+        scripts="0.181.354", scripts_behind=BEHIND)
+    assert "sums_failed" not in _row(client)["upgrade"]
+    assert not _warn(client, "windows_slot_upgrade_failed")

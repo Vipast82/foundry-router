@@ -10,8 +10,11 @@ from __future__ import annotations
 import pytest
 
 from tests.test_installer_d62b_v354 import HEAD, PS1, SHELLS, _block, _fn, _stubs, needs_ps
-from tests.test_installer_v355 import _last, _params, _run_args
+from tests.test_installer_v355 import HASH_STUB, SUMS_STUBS, _last, _params, _run_args, _served_sums
 
+# v0.181.356 (sums): newer, but a release before v0.181.356 publishes no SHA-256 for install/slot.ps1
+NOSUM = ("v{rv} publishes no SHA-256 for install/slot.ps1 (releases before v0.181.356): an unattended run "
+         "never runs an unchecked installer (run install\\slot.ps1 -Repair by hand)")
 DOWNGRADE = ("the router's release v{rv} is not newer than this slot's v{cur}: nothing to upgrade (run "
              "install\\slot.ps1 -Repair by hand to repair it)")
 
@@ -29,30 +32,39 @@ def test_the_check_sits_at_the_hand_off_before_anything_is_fetched():
         < PS1.index('Say "4/8 Foundry v$version"')
 
 
+def _sums():
+    # v0.181.356 (sums): Get-ReleaseSums, Test-PublishedHash, Test-PublishedPins (the stand-in serves
+    # SHA256SUMS from SUMS: tests.test_installer_v355.SUMS_STUBS)
+    return _block("# v0.181.356 (sums): the router's copy of this installer", "# The pins: install\\pins.env")
+
+
 def _text(tmp_path):
     blk = _block("    if (-not $Matched) {", "    # ------------------------------------------------------------------------------ 2. enroll")
     new = ("param([string]$Router, [switch]$Repair, [switch]$Unattended, [switch]$Matched, [string]$LanesUser, [string]$Root)\n"
            "[Console]::Out.WriteLine('ROUTERS COPY RAN')\n"
            "exit 7\n")
     stubs = ("function Invoke-Helper([string[]]$HelperArgs) { Rec ('helper ' + ($HelperArgs -join ' ')); $global:LASTEXITCODE = 0; return $env:RV }\n"
-             "function Invoke-WebRequest { param([switch]$UseBasicParsing, [string]$OutFile, [string]$Uri)\n"
-             "    Rec \"fetch $Uri\"\n"
+             + SUMS_STUBS +
              "    if ($Uri -like '*/install/slot.ps1') { [IO.File]::WriteAllText($OutFile, $env:NEW) } else { [IO.File]::WriteAllText($OutFile, '') } }\n"
-             "function Get-FileHash { param([string]$Path) [pscustomobject]@{ Hash = $Path } }\n"
+             + HASH_STUB +
              f"$work = '{tmp_path}'\n$Router = 'http://10.0.0.2:11435'\n")
-    return _params() + "\n" + HEAD + _fn("Format-Shown") + stubs + blk + "[Console]::Out.WriteLine('THIS ONE GOES ON')\n", new
+    # v0.181.356 (sums): the hand-off checks the copy with these functions
+    return _params() + "\n" + HEAD + _fn("Format-Shown") + _sums() + stubs + blk + "[Console]::Out.WriteLine('THIS ONE GOES ON')\n", new
 
 
 @needs_ps
 @pytest.mark.parametrize("shell", SHELLS)
 @pytest.mark.parametrize("cur,rv,stops", [
-    ("0.181.355", "0.181.355", True),          # the same release
-    ("0.181.356", "0.181.355", True),          # a downgrade
-    ("0.182.0", "0.181.999", True),            # compared as numbers, not as text
-    ("0.181.99", "0.181.100", False),          # newer (as numbers)
-    ("0.181.354", "0.181.355", False),
-    (None, "0.181.355", False),                # no release mark (a run that stopped part way)
-    ("garbage", "0.181.355", False),           # a mark that is no release number
+    ("0.181.355", "0.181.355", "downgrade"),   # the same release
+    ("0.181.356", "0.181.355", "downgrade"),   # a downgrade
+    ("0.182.0", "0.181.999", "downgrade"),     # compared as numbers, not as text
+    # v0.181.356 (sums): the runs that go on name a router from v0.181.356 on (its SHA256SUMS has the
+    # copy's line); an older router's copy has no published sum, so an unattended run stops there
+    ("0.181.999", "0.181.1000", None),         # newer (as numbers; as text 999 > 1000)
+    ("0.181.356", "0.181.357", None),
+    (None, "0.181.357", None),                 # no release mark (a run that stopped part way)
+    ("garbage", "0.181.357", None),            # a mark that is no release number
+    ("0.181.354", "0.181.355", "nosum"),       # newer, but before v0.181.356: no published sum
 ])
 def test_an_unattended_run_only_upgrades(tmp_path, shell, cur, rv, stops):
     root = tmp_path / "Foundry"
@@ -61,16 +73,25 @@ def test_an_unattended_run_only_upgrades(tmp_path, shell, cur, rv, stops):
         (root / "bin" / ".release").write_bytes(cur.encode() + b"\r\n")
     text, new = _text(tmp_path)
     args = ["-Repair", "-Unattended", "-LanesUser", "slotlanes", "-Root", str(root)]
-    r = _run_args(shell, tmp_path, text, args, {"RV": rv, "NEW": new})
-    if stops:
+    # the copy's line only from v0.181.356 on, as the releases publish it
+    published = tuple(int(x) for x in rv.split(".")) >= (0, 181, 356)
+    sums = {"SUMS": _served_sums(tmp_path, new, slot=published), "FETCH_FAIL": "", "FOUNDRY_ALLOW_UNVERIFIED": "",
+            "FOUNDRY_SETUP_SHA256": ""}
+    r = _run_args(shell, tmp_path, text, args, {"RV": rv, "NEW": new, **sums})
+    if stops == "downgrade":
         assert r.returncode == 1 and _last(r) == "DIE: " + DOWNGRADE.format(rv=rv, cur=cur), r.stdout + r.stderr
         assert not [x for x in _stubs(r.stdout) if x.startswith("fetch")]          # nothing fetched
         assert "ROUTERS COPY RAN" not in r.stdout and "THIS ONE GOES ON" not in r.stdout
+    elif stops == "nosum":
+        assert r.returncode == 1 and _last(r) == "DIE: " + NOSUM.format(rv=rv), r.stdout + r.stderr
+        assert "ROUTERS COPY RAN" not in r.stdout and "THIS ONE GOES ON" not in r.stdout
     else:
         assert r.returncode == 7 and "ROUTERS COPY RAN" in r.stdout, r.stdout + r.stderr
-    # by hand: unchanged (the router's copy runs, whatever the slot's release)
+        assert f"OK: v{rv}'s install/slot.ps1 matches its published SHA-256" in r.stdout
+    # by hand: unchanged (the router's copy runs, whatever the slot's release; v0.181.356 (sums):
+    # checked against the SHA256SUMS served, or warned for a release before v0.181.356)
     r = _run_args(shell, tmp_path, text, ["-Repair", "-LanesUser", "slotlanes", "-Root", str(root)],
-                  {"RV": rv, "NEW": new})
+                  {"RV": rv, "NEW": new, **sums})
     assert r.returncode == 7 and "ROUTERS COPY RAN" in r.stdout, r.stdout + r.stderr
 
 
@@ -116,13 +137,11 @@ def _text2(tmp_path, new=""):
     blk = _block("    if (-not $Matched) {", HAND)
     stubs = ("function Invoke-Helper([string[]]$HelperArgs) { Rec ('helper ' + ($HelperArgs -join ' ') + ' unattended=' + [string]$Unattended)\n"
              "    $global:LASTEXITCODE = [int]$env:HRC; return $env:RV }\n"
-             "function Invoke-WebRequest { param([switch]$UseBasicParsing, [string]$OutFile, [string]$Uri)\n"
-             "    Rec \"fetch $Uri\"\n"
-             "    if ($env:FETCH_FAIL) { throw $env:FETCH_FAIL }\n"
+             + SUMS_STUBS +
              "    if ($Uri -like '*/install/slot.ps1') { [IO.File]::WriteAllText($OutFile, $env:NEW) } else { [IO.File]::WriteAllText($OutFile, '') } }\n"
-             "function Get-FileHash { param([string]$Path) [pscustomobject]@{ Hash = $Path } }\n"
+             + HASH_STUB +
              f"$work = '{tmp_path}'\n$Router = 'https://10.0.0.2:11436'\n")
-    return _params() + "\n" + HEAD + _fn("Format-Shown") + stubs + blk + "[Console]::Out.WriteLine('THIS ONE GOES ON')\n"
+    return _params() + "\n" + HEAD + _fn("Format-Shown") + _sums() + stubs + blk + "[Console]::Out.WriteLine('THIS ONE GOES ON')\n"
 
 
 @needs_ps
@@ -192,13 +211,18 @@ def test_an_error_in_the_routers_copy_stops_the_run(tmp_path, shell, unattended,
     (root / "bin" / ".release").write_text("0.181.354\n", encoding="utf-8")
     text = _text2(tmp_path)
     args = ["-Repair", "-LanesUser", "slotlanes", "-Root", str(root)] + (["-Unattended"] if unattended else [])
-    r = _run_args(shell, tmp_path, text, args, {"RV": "0.181.355", "HRC": "0", "NEW": THROWS.format(body=body)})
+    # v0.181.356 (sums): a router at v0.181.356 whose SHA256SUMS has the copy's line (an unattended
+    # run never runs a copy with no published sum)
+    new = THROWS.format(body=body)
+    r = _run_args(shell, tmp_path, text, args, {"RV": "0.181.356", "HRC": "0", "NEW": new,
+                                                 "SUMS": _served_sums(tmp_path, new), "FETCH_FAIL": ""})
     assert r.returncode == 1, r.stdout + r.stderr
+    assert "OK: v0.181.356's install/slot.ps1 matches its published SHA-256" in r.stdout
     assert "ROUTERS COPY RAN" in r.stdout and "ROUTERS COPY ENDED" not in r.stdout
-    assert _last(r).startswith("DIE: the router's installer v0.181.355 stopped with an error: ") and why in _last(r), r.stdout
+    assert _last(r).startswith("DIE: the router's installer v0.181.356 stopped with an error: ") and why in _last(r), r.stdout
     assert "THIS ONE GOES ON" not in r.stdout and "carrying on with this one" not in r.stdout
     # its message on one line, printable only
-    assert len(_last(r)) <= len("DIE: the router's installer v0.181.355 stopped with an error: ") + 300
+    assert len(_last(r)) <= len("DIE: the router's installer v0.181.356 stopped with an error: ") + 300
 
 
 @needs_ps

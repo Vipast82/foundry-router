@@ -195,7 +195,8 @@ def find_binary(configured: str, names: list[str], extra: list[str] = ()) -> str
 def heartbeat_age(state_dir: str) -> Optional[float]:
     p = Path(expand(state_dir)) / "coordinator.heartbeat"
     try:
-        hb = json.loads(p.read_text(encoding="utf-8"))
+        # v0.181.356: read with delete sharing, so the coordinator's write lands meanwhile
+        hb = json.loads(_plat.read_shared(str(p)))
         return time.time() - float(hb.get("ts") or 0)
     except (OSError, ValueError):
         return None
@@ -542,7 +543,7 @@ def _heartbeat_busy(state_dir: str) -> str:
     """The long step the coordinator's keep-alive beat names ("verify au/GF-GATE1, 4 min")."""
     p = Path(expand(state_dir)) / "coordinator.heartbeat"
     try:
-        hb = json.loads(p.read_text(encoding="utf-8"))
+        hb = json.loads(_plat.read_shared(str(p)))
     except (OSError, ValueError):
         return ""
     if not isinstance(hb, dict):
@@ -559,7 +560,7 @@ def _heartbeat_raw_pid(state_dir: str) -> Optional[int]:
     """The pid written in the coordinator's heartbeat, alive or not."""
     p = Path(expand(state_dir)) / "coordinator.heartbeat"
     try:
-        return int(json.loads(p.read_text(encoding="utf-8")).get("pid") or 0) or None
+        return int(json.loads(_plat.read_shared(str(p))).get("pid") or 0) or None
     except (OSError, ValueError, TypeError, AttributeError):
         return None
 

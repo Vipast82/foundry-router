@@ -123,6 +123,13 @@
   this script gets it too. C:\Foundry\bin\slot-upgrade.ps1 runs it so (`foundry-slot upgrade`,
   the coordinator's upkeep with slot_auto_upgrade on: a one-shot task as this account). A run
   that goes to the end exits 0.
+
+  The router's copy (v0.181.356): when this script is not the router's release, that release's
+  install/slot.ps1 and install/pins.env are downloaded and checked against its SHA256SUMS before
+  the copy runs (a mismatch stops, nothing changed). From v0.181.356 on a release with no line
+  for it, or no SHA256SUMS read, stops too, unless FOUNDRY_SETUP_SHA256=<hex> pins the copy or
+  FOUNDRY_ALLOW_UNVERIFIED=1 runs it unverified (neither under -Unattended). An unattended run
+  whose SHA256SUMS cannot be read yet exits 12 (the slot's upgrade tries again later).
   Native Roblox Studio is installed and signed in by you (Roblox's own installer); phase b
   does not use Studio on a slot.
 
@@ -1013,6 +1020,115 @@ function Exit-SlotLock {
     }
 }
 
+# v0.181.356 (sums): the router's copy of this installer, and the pins.env that comes with it,
+# are checked against the release's published SHA256SUMS ("<sha256>  <repo path>", B11's rule,
+# as workstation.ps1) before the copy runs: a mismatch stops, nothing changed. A line matches by
+# its full repo path. install/slot.ps1 is in SHA256SUMS from v0.181.356 on ($SlotSumsFrom),
+# install/pins.env from v0.181.300 on ($SumsFrom): from there a missing line or no SHA256SUMS
+# read stops, unless FOUNDRY_SETUP_SHA256=<hex> pins the installer or FOUNDRY_ALLOW_UNVERIFIED=1
+# lets it through. Under -Unattended (the slot's self-upgrade) both are ignored: it never runs
+# a copy unverified. An older release has no line: warn and run, as before (by hand only: an
+# unattended run stops, since it never runs an unchecked installer).
+$SumsFrom = [version]"0.181.300"
+$SlotSumsFrom = [version]"0.181.356"
+$script:SumsText = $null
+$script:SumsRead = $false
+function Get-ReleaseSums([string]$Release) {
+    # read once per run (20 s); "" when it cannot be read ($script:SumsRead tells an empty file apart)
+    if ($null -eq $script:SumsText) {
+        try {
+            $s = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 `
+                "https://github.com/Vipast82/foundry-router/releases/download/v$Release/SHA256SUMS").Content
+            if ($s -is [byte[]]) { $s = [Text.Encoding]::ASCII.GetString($s) }
+            $script:SumsText = [string]$s
+            $script:SumsRead = $true
+        } catch { $script:SumsText = "" }
+    }
+    return $script:SumsText
+}
+function Exit-SumsUnread([string]$Release) {
+    # v0.181.356 (fix F2): an unattended run whose SHA256SUMS could not be read stops with exit 12
+    # (not 1: the slot's upgrade tries again later), Die's line, and no FOUNDRY_SETUP_SHA256 or
+    # FOUNDRY_ALLOW_UNVERIFIED (ignored there). As Die, exit runs the run's finally (the lock, $work)
+    Write-Host ("`nX v$Release's SHA256SUMS could not be read yet (a release's files appear a few minutes " +
+                "after its tag): the slot's upgrade tries again later, or run install\slot.ps1 -Repair by hand") -ForegroundColor Red
+    exit 12
+}
+function Test-ReleaseAtLeast([string]$Release, [version]$Min) {
+    try { return ([version]$Release) -ge $Min } catch { return $false }
+}
+function Test-PublishedHash([string]$File, [string]$Release, [string]$Path, [version]$From, [string]$Pinned = "") {
+    # v0.181.356 (sums): -Unattended takes no pin and no FOUNDRY_ALLOW_UNVERIFIED
+    $want = ""
+    if (-not $Unattended) { $want = ([string]$Pinned).Trim() }
+    if (-not $want) {
+        $name = [regex]::Escape($Path)
+        foreach ($ln in ((Get-ReleaseSums $Release) -split "`n")) {
+            if ($ln -cmatch "^([0-9a-fA-F]{64})\s+\*?$name\s*$") { $want = $Matches[1]; break }
+        }
+    }
+    if (-not $want) {
+        if (Test-ReleaseAtLeast $Release $From) {
+            if (-not $Unattended -and $env:FOUNDRY_ALLOW_UNVERIFIED -eq "1") {
+                if ($script:SumsRead) { $why = "its SHA256SUMS has no line for it" } else { $why = "its SHA256SUMS could not be read" }
+                Warn "!!! v$Release's $Path is NOT VERIFIED: $why, and"
+                Warn "!!! FOUNDRY_ALLOW_UNVERIFIED=1 uses it anyway on GitHub's TLS alone"
+                return
+            }
+            # v0.181.356 (fix F2): unattended and SHA256SUMS not read: exit 12 (a line missing from a
+            # SHA256SUMS that was read stays exit 1, below)
+            if ($Unattended -and -not $script:SumsRead) { Exit-SumsUnread $Release }
+            if ($script:SumsRead) {
+                # v0.181.356 (fix): read, with no line for this file: its own text, and under
+                # -Unattended no pin or FOUNDRY_ALLOW_UNVERIFIED named (it takes neither)
+                if ($Unattended) {
+                    Die "v$Release's SHA256SUMS has no line for ${Path}: stopped, nothing changed (an unattended run never runs an unchecked installer: run install\slot.ps1 -Repair by hand)"
+                }
+                if ($Path -ne "install/slot.ps1") {
+                    # pins.env takes no pin: only FOUNDRY_ALLOW_UNVERIFIED gets past it
+                    Die "v$Release's SHA256SUMS has no line for ${Path}: stopped, nothing changed. Run unverified with FOUNDRY_ALLOW_UNVERIFIED=1"
+                }
+                Die ("v$Release's SHA256SUMS has no line for ${Path}: stopped, nothing changed. " +
+                     "Pin the installer's hash with FOUNDRY_SETUP_SHA256=<hex>, or run unverified with " +
+                     "FOUNDRY_ALLOW_UNVERIFIED=1")
+            }
+            Die ("cannot read v$Release's SHA256SUMS to check its ${Path}: stopped, nothing changed. " +
+                 "Try again in a few minutes (a release's files appear a few minutes after its tag), " +
+                 "pin the installer's hash with FOUNDRY_SETUP_SHA256=<hex>, or run unverified with " +
+                 "FOUNDRY_ALLOW_UNVERIFIED=1")
+        }
+        if ($Unattended) {
+            Die "v$Release publishes no SHA-256 for $Path (releases before v$From): an unattended run never runs an unchecked installer (run install\slot.ps1 -Repair by hand)"
+        }
+        if (-not $script:SumsRead -and (Test-ReleaseAtLeast $Release $SumsFrom)) {
+            # v0.181.356 (fix F6): a release with a SHA256SUMS (v0.181.300 on) whose file was not read
+            Warn "v$Release's SHA256SUMS could not be read, and releases before v$From publish no SHA-256 for ${Path}: using it on GitHub's TLS alone"
+            return
+        }
+        Warn "v$Release publishes no SHA-256 for $Path (releases before v$From): using it on GitHub's TLS alone"
+        return
+    }
+    $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $File).Hash
+    if ($got.ToLower() -ne $want.ToLower()) {
+        Remove-Item -Force -LiteralPath $File -ErrorAction SilentlyContinue
+        Die "v$Release's $Path has SHA-256 $got, not the published ${want}: stopped, nothing changed"
+    }
+    Ok "v$Release's $Path matches its published SHA-256"
+}
+function Test-PublishedPins([string]$File, [string]$Release) {
+    # the router's copy reads the pins.env beside it, and its values pick winget versions and
+    # pinned SHA-256s: checked first
+    if (-not (Test-Path -LiteralPath $File)) { return }
+    if (-not (Get-ReleaseSums $Release) -and (Test-ReleaseAtLeast $Release $SumsFrom)) {
+        # no SHA256SUMS and the installer let through (FOUNDRY_SETUP_SHA256, FOUNDRY_ALLOW_UNVERIFIED
+        # or a release before v0.181.356): the copy reads its own pins
+        Remove-Item -Force -LiteralPath $File
+        Warn "v$Release's pins.env could not be checked: left out"
+        return
+    }
+    Test-PublishedHash $File $Release "install/pins.env" $SumsFrom
+}
+
 # The pins: install\pins.env is the one list (tests/test_junction_install.py keeps these equal
 # to it); a pins.env beside this script, then the release's own, is read over them.
 $Pins = @{
@@ -1780,13 +1896,20 @@ try {
                 Invoke-WebRequest -UseBasicParsing -OutFile $new `
                     "https://raw.githubusercontent.com/Vipast82/foundry-router/v$rv/install/slot.ps1"
                 try { Invoke-WebRequest -UseBasicParsing -OutFile (Join-Path $work "pins.env") `
-                    "https://raw.githubusercontent.com/Vipast82/foundry-router/v$rv/install/pins.env" } catch { }
+                    "https://raw.githubusercontent.com/Vipast82/foundry-router/v$rv/install/pins.env" } catch {
+                    # v0.181.356 (sums): no part of a failed download is left for the copy to read
+                    Remove-Item -Force -LiteralPath (Join-Path $work "pins.env") -ErrorAction SilentlyContinue }
                 if ((Get-FileHash $new).Hash -ne (Get-FileHash $PSCommandPath).Hash) { $runNew = $true }
             } catch { Warn "could not fetch the router's installer v$rv ($($_.Exception.Message)): carrying on with this one" }
             # v0.181.355 (fix round 2): the router's copy runs in its own try. An error that ends
             # it is this run's stop (exit 1, named), never a fall back to this older installer,
             # which would repair again and exit 0
             if ($runNew) {
+                # v0.181.356 (sums): the copy and its pins.env are checked against the release's
+                # SHA256SUMS here, outside the fetch's try (a stop is this run's, never "carrying
+                # on with this one"), before the copy runs; only a copy that differs from this file
+                Test-PublishedHash $new $rv "install/slot.ps1" $SlotSumsFrom ([string]$env:FOUNDRY_SETUP_SHA256)
+                Test-PublishedPins (Join-Path $work "pins.env") $rv
                 Write-Host "   this installer is not the router's (v$rv): running v$rv's installer"
                 $params = @{} + $PSBoundParameters
                 $params["Router"] = $Router

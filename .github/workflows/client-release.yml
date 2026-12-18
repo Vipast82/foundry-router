@@ -14,6 +14,9 @@ jobs:
   # contrib/studio-slot/proxmox/setup-host.sh, install/git-server.sh) and the files they take with them, one line each:
   # "<sha256>  <repo path>" over the committed bytes (what raw.githubusercontent.com serves).
   # The installers fail closed on a mismatch and warn when a release has no SHA256SUMS.
+  # v0.181.356 (sums): also install/slot.ps1 (its router copy, checked before it runs),
+  # install/create-workstation-lxc.sh and contrib/studio-slot/proxmox/create-slot-lxc.sh (so a
+  # hand-downloaded create script can be checked); new lines go at the end, the order stays.
   sums:
     runs-on: ubuntu-latest
     steps:
@@ -23,7 +26,9 @@ jobs:
           mkdir -p dist
           for f in install/workstation.sh install/workstation.ps1 install/pins.env \
                    install/components.toml contrib/studio-slot/proxmox/setup-host.sh \
-                   install/git-server.sh install/create-git-lxc.sh; do
+                   install/git-server.sh install/create-git-lxc.sh \
+                   install/slot.ps1 install/create-workstation-lxc.sh \
+                   contrib/studio-slot/proxmox/create-slot-lxc.sh; do
             git cat-file blob "HEAD:$f" | sha256sum | awk -v f="$f" '{print $1 "  " f}'
           done > dist/SHA256SUMS
           cat dist/SHA256SUMS

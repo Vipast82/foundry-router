@@ -6122,6 +6122,8 @@ function fleetRow(r, imageNeed) {
       ver += `<div><span class="pill" title="${esc("the coordinator runs install\\slot.ps1 -Repair on the slot (" + up.state + upAt + ")")}">upgrading</span></div>`;
     } else if (up.state === "ok" && up.at_ts && Date.now() / 1000 - up.at_ts < 86400) {
       ver += `<div><span class="pill ok" title="${esc("upgraded by its coordinator" + upTo + upAt)}">upgraded</span></div>`;
+    } else if (up.state === "failed" && up.rc === 12 && !up.sums_failed && (r.scripts_behind || !r.scripts)) {
+      ver += `<div><span class="pill" title="${esc("the release's SHA256SUMS could not be read yet: nothing changed; its coordinator tries again in an hour" + upAt)}">upgrade waits</span></div>`;
     } else if (up.state === "failed" && (r.scripts_behind || !r.scripts)) {
       ver += `<div><span class="pill bad" title="${esc("run install\\slot.ps1 -Repair by hand as the slot's administrator; the log is C:\\Foundry\\studio-slot\\upgrade.log" + (up.rc != null ? " (rc " + up.rc + upAt + ")" : upAt))}">upgrade failed: ${esc(up.last || "see upgrade.log")}</span></div>`;
     }

@@ -143,7 +143,10 @@ Use it only on a PC in a room you control.
    ```
 
    `cd $env:TEMP` first: the admin account's own temp folder, where no other account writes.
-   This is `install\slot.ps1` from the router's release. An https router also needs
+   This is `install\slot.ps1` from the router's release. From v0.181.356 on you can check it
+   before running it: `(Get-FileHash .\slot.ps1).Hash` must equal the `install/slot.ps1` line of
+   `https://github.com/Vipast82/foundry-router/releases/download/v<release>/SHA256SUMS`. The
+   installer checks the router's copy of itself the same way before it runs it. An https router also needs
    `-Fingerprint <SHA-256>`. Give the code when it asks.
    On an http router (allowed, D63) a peer on your LAN can fake the answer of the slot's key
    task and get admin ssh on the slot, and the slot key travels unencrypted. An https router
@@ -267,7 +270,9 @@ run this repair on its own, when its project's `slot_auto_upgrade` setting is on
 settings; off by default). The coordinator starts it when the slot is idle, and Fleet shows
 "upgrading", then "upgraded" or "upgrade failed". After a failure, run the steps above by hand and
 read `C:\Foundry\studio-slot\upgrade.log`. A slot older than v0.181.355 needs the steps above
-by hand once. INSTALL_SLOTS.md ("A Windows slot upgrades itself") has the details.
+by hand once, with a `slot.ps1` of v0.181.356 or later checked against its release's
+`SHA256SUMS` (INSTALL_SLOTS.md, "Check the `slot.ps1` you download by hand": the
+`Get-FileHash` line must print `True`). INSTALL_SLOTS.md ("A Windows slot upgrades itself") has the details.
 
 **A red spec check.** The installer checks the PC again on every run. On a slot already in
 service a result below the minimum is only a warning, and the run goes on. Then:

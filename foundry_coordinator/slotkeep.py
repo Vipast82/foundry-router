@@ -86,7 +86,7 @@ _NO_WINDOW = _plat.NO_WINDOW
 # step). v0.181.351: Windows slot hardening (status's lanes-account line and account-check.ps1,
 # the lanes key, slot-secrets' folders, the installer's sshd block, folder rights and pins).
 # v0.181.352: D64 (the Studio MCP wrappers pass --profile lane to the relay connector)
-WINDOWS_SCRIPTS_RELEASE = "0.181.355"
+WINDOWS_SCRIPTS_RELEASE = "0.181.356"
 REPAIR_HINT = ("run install\\slot.ps1 -Repair on it as its administrator when it is idle "
                "(with -StudioUser again if it runs Studio gates)")
 # v0.181.355 (slot upgrade): with [automation] slot_auto_upgrade on, an idle remote Windows slot
@@ -97,6 +97,9 @@ UPGRADE_TIMEOUT_S = 90         # check of the fixes: -Check (30 s), the lock, sl
 UPGRADE_AGAIN_S = 6 * 3600.0        # the same slot and target release again after a start
 UPGRADE_FAILED_AGAIN_S = 24 * 3600.0    # ... after a failed one
 UPGRADE_BUSY_AGAIN_S = 3600.0       # the slot answered busy: nothing started, try in an hour
+# v0.181.356: the installer's exit code when the release's SHA256SUMS could not be read yet (its
+# files appear minutes after the tag): nothing changed; tried again in an hour, no notice
+UPGRADE_SUMS_RC = 12
 # v0.181.355 (fix355): the slot itself reads a started or running record 2 hours old with no
 # task running as "failed <at>: stopped part way" (its task's limit is 3 hours), so the
 # coordinator trusts the slot's line. Its own rule is only for what the slot cannot say: this
@@ -1197,7 +1200,10 @@ def upgrade_refusal(c, P, sid: str, slot: dict, rec: Optional[dict] = None,
     m = _upgrade_meta(c, P.id, sid)
     if m.get("busy_at") is not None and now - float(m["busy_at"]) < UPGRADE_BUSY_AGAIN_S:
         return "it answered busy less than an hour ago"
-    if m.get("to") == target and m.get("at") is not None:
+    if m.get("sums_wait_at") is not None:
+        if now - float(m["sums_wait_at"]) < UPGRADE_BUSY_AGAIN_S:
+            return "the release's SHA256SUMS could not be read less than an hour ago"
+    elif m.get("to") == target and m.get("at") is not None:
         wait = UPGRADE_FAILED_AGAIN_S if m.get("failed") else UPGRADE_AGAIN_S
         if now - float(m["at"]) < wait:
             return (f"an upgrade to v{target} was started less than {int(wait // 3600)} hours "
@@ -1268,7 +1274,7 @@ def _upgrade_collect(c, P, sid: str, res: dict, now: float, target: str,
     before = sts.get("upgrade") if isinstance(sts.get("upgrade"), dict) else {}
     base = {"to": target, "at": now, "at_iso": _iso_now(), "pre_at": before.get("at"),
             "busy_at": None, "by_hand": manual, "lost": None, "done": False, "quiet": None,
-            "failed": False}
+            "failed": False, "sums_wait_at": None, "sums_failed": False}
     if state == "started":
         _set_upgrade_meta(c, P.id, sid, **base, state="started")
         d = {"slot": sid, "from": ver, "to": target, "digest": True, "by_hand": manual,
@@ -1364,19 +1370,43 @@ def _upgrade_seen(c, P, sid: str, st: dict) -> list:
     extra = {k: up[k] for k in ("at", "rc", "to", "last") if k in up}
     if state == "ok" and not _behind(ver, target):
         upd["failed"] = False
+        upd["sums_wait_since"] = None
+        upd["sums_failed"] = False
         _set_upgrade_meta(c, P.id, sid, **upd)
         d = {"slot": sid, "digest": True, **extra, "scripts": ver,
              "text": (f"{sid}: upgraded (install\\slot.ps1 -Repair as a task on the slot): "
                       f"its scripts are v{ver or '?'} now")}
         c.store.event(P.id, "", "slot_upgraded", detail=d)
         return [d]
+    # check of the fixes: the 24 hours count for one target release only (a repair by hand, the
+    # switch turned off or a newer release leave an old start behind)
+    since = m.get("sums_wait_since") if m.get("sums_wait_to") == target else None
+    if state == "failed" and up.get("rc") == UPGRADE_SUMS_RC and (
+            since is None or c.clock() - float(since) < UPGRADE_FAILED_AGAIN_S):
+        # v0.181.356: the installer stopped before anything changed because the release's
+        # SHA256SUMS could not be read yet: an event, no notice, tried again in an hour, whoever
+        # started it (check of the fixes). After 24 hours of that for this target (the release's
+        # files never published) it is a failure, told once
+        upd.update(failed=False, sums_wait_at=c.clock(), sums_wait_to=target,
+                   sums_wait_since=c.clock() if since is None else since)
+        _set_upgrade_meta(c, P.id, sid, **upd)
+        d = {"slot": sid, "digest": True, **extra,
+             "text": (f"{sid}: its upgrade waits: the release's SHA256SUMS could not be read yet "
+                      "(nothing changed); tried again in an hour")}
+        c.store.event(P.id, "", "slot_upgrade_sums_wait", detail=d)
+        return [d]
     upd["failed"] = True
+    upd["sums_wait_since"] = upd["sums_wait_at"] = None    # a failure waits its 24 hours
+    upd["sums_failed"] = up.get("rc") == UPGRADE_SUMS_RC    # the board and Fleet say failed
     _set_upgrade_meta(c, P.id, sid, **upd)
     if quiet == "start" and state == "failed" and up.get("rc") == -1:
         return []                       # the start's own failure record: told at the start
     if state == "ok":
         why = (f"it ended ok, but the slot's scripts are still v{ver or '?'}, older than "
                f"v{target} (is the router's release older than this coordinator's?)")
+    elif up.get("rc") == UPGRADE_SUMS_RC:
+        why = ("the release's SHA256SUMS could not be read for 24 hours (are the release's files "
+               "published?)")
     else:
         why = "the slot's record says it failed" + (f" (rc {up['rc']})" if "rc" in up else "")
     return [_upgrade_failed(c, P, sid, why, notice=not quiet,
@@ -1506,7 +1536,10 @@ def upgrade_view(c, P, sid: str) -> Optional[dict]:
     up = upgrade_state(c, P, sid)
     if not up:
         return None
-    return {k: up[k] for k in ("state", "at", "rc", "to", "last", "lost") if k in up}
+    out = {k: up[k] for k in ("state", "at", "rc", "to", "last", "lost") if k in up}
+    if up.get("rc") == UPGRADE_SUMS_RC and _upgrade_meta(c, P.id, sid).get("sums_failed"):
+        out["sums_failed"] = True       # check of the fixes: 24 hours of waits, now a failure
+    return out
 
 
 def _auto_hint() -> str:
@@ -1523,6 +1556,11 @@ def upgrade_words(up) -> str:
     s, at = up.get("state"), str(up.get("at") or "?")
     if s in ("started", "running"):
         return f"upgrading since {at} (install\\slot.ps1 -Repair as a task on the slot)"
+    if s == "failed" and up.get("rc") == UPGRADE_SUMS_RC and not up.get("sums_failed"):
+        # v0.181.356: stopped before anything changed (the release's SHA256SUMS not readable yet)
+        return (f"upgrade waits since {at}: the release's SHA256SUMS could not be read yet "
+                "(nothing changed); with slot_auto_upgrade on it is tried again in an hour, and "
+                "after 24 hours it counts as failed")
     if s == "failed" and up.get("lost"):
         return (f"upgrade failed: {up.get('last') or 'the slot has not answered since its upgrade started'}"
                 f": check it at the console; then {UPGRADE_FIX}")

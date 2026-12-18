@@ -71,6 +71,7 @@ def _rel(s) -> Optional[tuple]:
 # coordinator when the project's slot_auto_upgrade is on), as the heartbeat's slots block
 # carries it: {state, at, rc, to, last}
 UPGRADE_STATES = ("started", "running", "ok", "failed")
+UPGRADE_SUMS_RC = 12    # v0.181.356: the release's SHA256SUMS not readable yet (nothing changed)
 UPGRADE_LOG = "C:\\Foundry\\studio-slot\\upgrade.log"
 UPGRADE_FIX = ("run install\\slot.ps1 -Repair by hand as the slot's administrator (the log is "
                + UPGRADE_LOG + ")")
@@ -111,9 +112,12 @@ def _slot_upgrade(up) -> Optional[dict]:
         rc = int(rc.strip())
     if not isinstance(rc, int) or isinstance(rc, bool):
         rc = None
-    return {"state": up["state"], "at": at, "at_ts": at_ts, "rc": rc,
-            "to": _plain(_v(up.get("to")), 20) if isinstance(up.get("to"), str) else "",
-            "last": _plain(up.get("last"), 200) if isinstance(up.get("last"), str) else ""}
+    out = {"state": up["state"], "at": at, "at_ts": at_ts, "rc": rc,
+           "to": _plain(_v(up.get("to")), 20) if isinstance(up.get("to"), str) else "",
+           "last": _plain(up.get("last"), 200) if isinstance(up.get("last"), str) else ""}
+    if up.get("sums_failed") is True:
+        out["sums_failed"] = True       # v0.181.356: 24 hours of rc 12 waits, now a failure
+    return out
 
 
 def _project_settings(svc, project: str) -> dict:
@@ -655,6 +659,7 @@ def _warnings(rows: list, projects: list, rv: str, now: Optional[float] = None) 
         # as it was, and its row then reads as up to date)
         up = r.get("upgrade") if r["kind"] == "slot" else None
         if isinstance(up, dict) and up.get("state") == "failed" \
+                and (up.get("rc") != UPGRADE_SUMS_RC or up.get("sums_failed")) \
                 and (r.get("scripts_behind") or not r.get("scripts")):
             last = up.get("last") or ""
             out.append({"kind": "windows_slot_upgrade_failed", "machine": r["name"],

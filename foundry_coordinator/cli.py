@@ -70,6 +70,8 @@ import sys
 import threading
 import time
 
+import foundry_platform as _plat
+
 from . import states as S
 from .adapters import build_project
 from .engine import Coordinator
@@ -212,8 +214,7 @@ class _ProcessFiles:
                 os.remove(self.stop_path)
                 self.ignored.append("stale")
                 return
-            with open(self.stop_path, encoding="utf-8") as f:
-                raw = f.read(4096)
+            raw = _plat.read_shared(self.stop_path, limit=4096)   # v0.181.356: shared read
             try:
                 req = json.loads(raw)
             except ValueError:
@@ -251,8 +252,7 @@ class _ProcessFiles:
         if not os.path.exists(self.stop_path):
             return False
         try:
-            with open(self.stop_path, encoding="utf-8") as f:
-                raw = f.read(4096).strip()
+            raw = _plat.read_shared(self.stop_path, limit=4096).strip()   # v0.181.356
         except OSError:
             return False
         req = None

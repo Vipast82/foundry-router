@@ -58,6 +58,16 @@ when its container is ready, so no gate goes to a half-built slot.
     curl -fsSLO https://raw.githubusercontent.com/Vipast82/foundry-router/<release>/contrib/studio-slot/proxmox/create-slot-lxc.sh
     bash create-slot-lxc.sh
 
+From v0.181.356 on, `create-slot-lxc.sh` is in the release's `SHA256SUMS`. To check the copy you
+downloaded before running it, compare `sha256sum create-slot-lxc.sh` with its line:
+`curl -fsSL https://github.com/Vipast82/foundry-router/releases/download/<release>/SHA256SUMS | grep create-slot-lxc.sh`.
+The script itself checks the router's release number (a release number only, before it goes
+into a URL) and the `setup-host.sh` it downloads against the same `SHA256SUMS` before it makes
+the container, by the rule below (`FOUNDRY_SETUP_SHA256`, `FOUNDRY_ALLOW_UNVERIFIED`). A
+`setup-host.sh` beside the script is used, unchecked and with a warning, only when it is a
+root-owned file (not a link) in root-owned folders no other account can write (a sticky folder
+higher up is allowed); otherwise it is ignored and the release's copy is downloaded and checked.
+
 It asks the following; Enter accepts the default shown:
 
 | Question | Default |
@@ -965,6 +975,33 @@ marked as downloaded) wins over `-ExecutionPolicy Bypass` and stops the reset; P
 logging is not needed for anything here (the password is built without a cmdlet parameter,
 but check the slot's PowerShell log once after a reset).
 
+**The router's copy of the installer is checked (v0.181.356).** Before it asks for the code, the
+Windows installer fetches the router's own copy of itself and its `pins.env`, as before. It now
+checks both against the release's `SHA256SUMS` before that copy runs (it runs elevated, and its
+`pins.env` picks the tool versions and pinned hashes): a mismatch stops, nothing changed.
+`install/slot.ps1` is in `SHA256SUMS` from v0.181.356 on: for those releases a sum that cannot be
+read (network, rate limit, the few minutes after a tag) stops the installer too;
+`FOUNDRY_SETUP_SHA256=<hex>` pins the copy's hash by hand and `FOUNDRY_ALLOW_UNVERIFIED=1` runs it
+unchecked with a loud warning (the downloaded `pins.env` is then left out). The slot's own
+upgrade (`-Unattended`) never takes either: it stops. A router on a release before v0.181.356
+publishes no sum for `slot.ps1`: a run by hand says so and runs its copy on GitHub's TLS alone,
+as before (its `pins.env` is still checked); the slot's own upgrade stops there.
+
+**Check the `slot.ps1` you download by hand.** As the slot's administrator, in PowerShell run as
+administrator, with `<release>` the router's release (v0.181.356 or later):
+
+    cd $env:TEMP
+    Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/Vipast82/foundry-router/v<release>/install/slot.ps1 -OutFile slot.ps1
+    Invoke-WebRequest -UseBasicParsing https://github.com/Vipast82/foundry-router/releases/download/v<release>/SHA256SUMS -OutFile SHA256SUMS
+    (Get-FileHash -Algorithm SHA256 .\slot.ps1).Hash -eq (Select-String -Path .\SHA256SUMS -Pattern '^([0-9a-f]{64})  install/slot\.ps1$').Matches[0].Groups[1].Value
+
+The last line must print `True` (the SHA-256 of your copy equals the `install/slot.ps1` line of
+that release's `SHA256SUMS`); anything else (`False`, or an error because there is no such line)
+means do not run it. **The pilot's first repair by hand uses a `slot.ps1` of v0.181.356 or later,
+checked this way.** From then on every installer run (by hand or the slot's own upgrade) checks the
+router's copy before running it, so no slot ever runs an unchecked upgrade: a slot repaired with
+an older installer (v0.181.355 checks nothing) would run its next upgrade's copy unchecked once.
+
 **Upkeep, specs and the Studio version (v0.181.349, D49 W4).**
 
 - **spec-check.** `foundry-slot spec-check [--slots n] [--new] [--json]` runs on a Windows slot
@@ -1034,7 +1071,10 @@ but check the slot's PowerShell log once after a reset).
 **A Windows slot upgrades itself (v0.181.355).** A slot whose scripts are behind can run its own
 repair, so its owner no longer has to sign in and run `install\slot.ps1 -Repair` by hand. It is
 off until the project setting `slot_auto_upgrade` is on (Project settings; admin only; it ships
-off). A slot older than v0.181.355 has no `upgrade` verb: run `-Repair` by hand on it once.
+off). A slot older than v0.181.355 has no `upgrade` verb: run `-Repair` by hand on it once. That
+repair by hand uses a `slot.ps1` of v0.181.356 or later checked against its release's
+`SHA256SUMS` ("Check the `slot.ps1` you download by hand", above), so the slot's installer checks
+every later upgrade.
 
 - **What runs.** The whole repair, not only the scripts: the scripts in `C:\Foundry\bin` call code
   in `C:\Foundry\app`, which almost every release changes. The coordinator already logs in to the
@@ -1106,6 +1146,9 @@ off). A slot older than v0.181.355 has no `upgrade` verb: run `-Repair` by hand 
 | "will switch at the next idle" never happens | `foundry-slot status` says what keeps it busy; a Kilo server with its Studio MCP on the slot holds it: stop that session, or `foundry-slot update --switch-now` when no gate runs |
 | "publishes no SHA-256" warning | the router's release is older than v0.181.300 and has no `SHA256SUMS`: nothing to fix (the copy came over GitHub's TLS); pin one with `FOUNDRY_SETUP_SHA256=<hex>` if you have it |
 | "cannot read v... SHA256SUMS" (stopped) | a release from v0.181.300 on whose `SHA256SUMS` could not be read: try again in a few minutes (the release files appear a few minutes after the tag), pin the hash with `FOUNDRY_SETUP_SHA256=<hex>`, or run unverified with `FOUNDRY_ALLOW_UNVERIFIED=1` |
+| Windows: "publishes no SHA-256 for install/slot.ps1" | the router's release is older than v0.181.356 (the first to publish a sum for `slot.ps1`): a run by hand warns and goes on; the slot's own upgrade (`-Unattended`) stops there: run `install\slot.ps1 -Repair` by hand once |
+| Windows: "SHA256SUMS has no line for ..." (stopped) | the release's `SHA256SUMS` was read but does not name that file: by hand, pin the hash with `FOUNDRY_SETUP_SHA256=<hex>` or run unverified with `FOUNDRY_ALLOW_UNVERIFIED=1`; the slot's own upgrade never does either |
+| Windows: the upgrade "waits" (rc 12) | the slot's own upgrade could not read the release's `SHA256SUMS` yet (its files appear a few minutes after the tag): nothing changed, and with `slot_auto_upgrade` on the coordinator tries again in an hour (no notice to the Lead). After 24 hours of waits for the same release it counts as failed: one notice, Fleet's "upgrade failed" warning, and the 24-hour wait; check that the release's files are published |
 | a newer Docker is wanted | `setup-host.sh --upgrade-docker`: only when every slot on the host is idle (a repair never upgrades Docker) |
 | "the router refused this slot's key" on a repair | the slot was revoked or deleted: **New code**, then run the installer with it |
 | "no workstation ssh key" / "Permission denied (publickey)" | start the coordinator on your main PC (it registers its key), then wait up to 5 minutes or run `foundry-slot-keys` on the slot host |
