@@ -53,9 +53,23 @@ encrypted where no pull reaches it (no client key's pull serves it, the slot key
 nothing the lanes account reads holds it); Access → Machines (admins) and My account (the
 slot's new owner, for this sign-in) show it, each showing audited without the value; it is
 never logged or put in an Inbox item. A slot with lanes is refused as a Linux slot is (its
-lanes account runs the new owner's gates). Held: `WINDOWS_USER_MOVES` is off until D62 is built (a
-fresh profile for both accounts, a later release; the lanes account's profile is not reset), so a Windows slot's move to another user is refused
-before any of this; the tests turn it on.
+lanes account runs the new owner's gates).
+
+**Fresh profiles and a new slot key (v0.181.353-354, plan D62).** The reset gives both of the
+slot's accounts fresh profiles (studio-reset.ps1, account-setup.ps1), so `WINDOWS_USER_MOVES` is
+on since v0.181.354. A Windows slot's move to another user also needs (the move gate, C-11):
+every fresh coordinator of the new project declaring `profile_reset` too, the secret store
+unlocked, a project whose studio_sync is not manual, and a fresh heartbeat of an admin's
+coordinator of the slot's current project showing the slot's scripts at v0.181.354 or newer,
+not behind and its status read lately. At the move the slot key gets a new value (only its hash
+on the key: the old value stops at once, whoever held it), kept encrypted in the secret store
+as a delivery bound to (machine, sign-in) and never served by a pull; the slot's lanes key is
+turned off and its value retired. The coordinator's stage of that sign-in's Studio password is
+answered with it (`slot_key`), the reset writes it as the admin, and the coordinator's
+`slot_key_confirm` drops it. Only the key of a coordinator of that project (the one it
+heart-beats with, or a key limited to that project) stages or confirms, and a stage only while
+the slot's sign-in is pending or its coordinator reports it not ready (C-9). Windows is
+decided from the machine row (C-12).
 """
 from __future__ import annotations
 
@@ -67,13 +81,16 @@ from typing import Optional
 
 log = logging.getLogger(__name__)
 STUDIO_RESET_FEATURE = "studio_reset"   # v0.181.348 (D61): resets a Windows slot's Studio account
-# v0.181.348 (Victor, 2026-12-17: "A"): a Windows slot's move to another user stays refused
-# until D62 is built (a fresh profile for each owner, decided 2026-12-17, its own release after
-# W4: neither the lanes account's profile nor the Studio account's, beyond Roblox's files, is
-# reset by D61; the old owner's Run keys, Startup items or logon tasks there would run in the
-# new owner's gates or Remote Desktop session). Turn it on only once D62 resets both;
-# the D61 reset is built and tested behind this (a code constant, not a setting)
-WINDOWS_USER_MOVES = False
+# v0.181.348 (Victor, 2026-12-17: "A"): a Windows slot's move to another user stayed refused
+# until D62 was built (a fresh profile for each owner). v0.181.354 (D62 part 2): v0.181.353
+# gives both accounts fresh profiles, and this release the new slot key, the move gate and the
+# rest of the audit's D62 items, so it is on (a code constant, not a setting; off refuses every
+# Windows move to another user again)
+WINDOWS_USER_MOVES = True
+# v0.181.354 (D62, C-11): coordinators that give a Windows slot's accounts fresh profiles, and
+# the slot's scripts release that does it (from its coordinator's heartbeat)
+PROFILE_RESET_FEATURE = "profile_reset"
+PROFILE_RESET_SCRIPTS = "0.181.354"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS slot_moves (
@@ -85,6 +102,19 @@ CREATE TABLE IF NOT EXISTS slot_moves (
 """
 # v0.181.325: a user's own move (My account): the user it is for; it lands only in their project
 FOR_USER_COL = "ALTER TABLE slot_moves ADD COLUMN for_user TEXT NOT NULL DEFAULT ''"
+# v0.181.354 (D62, fix): a Windows move whose new slot key the slot can never get (the secret
+# store could not keep it, or the key was turned off instead): kept here (beside the machine
+# row, not in the secret store that failed), bound to the move's sign-in and the key's hash
+# then, so the coordinator's stage is told and the reset never starts; a later new code or
+# rotation (another hash) clears it
+KEY_MISSING_SCHEMA = """
+CREATE TABLE IF NOT EXISTS slot_key_missing (
+    machine TEXT PRIMARY KEY, signin_id TEXT NOT NULL, key_hash TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL, at REAL NOT NULL)
+"""
+# v0.181.354 (D62, fix): the move gate takes a scripts reading at most this old (a slot busy
+# longer is not read again until it is idle)
+SCRIPTS_STATUS_MAX_AGE_S = 3 * 3600
 OPEN = ("releasing",)
 STATES = ("releasing", "moved", "refused", "failed", "cancelled")
 # the game's own fields in a slot's settings: dropped on a move and derived again for the new
@@ -110,6 +140,9 @@ def ensure(db) -> None:
         if "for_user" not in cols:
             db.execute(FOR_USER_COL)
         db._slot_moves_for_user = True
+    if not getattr(db, "_slot_key_missing", False):
+        db.execute(KEY_MISSING_SCHEMA)
+        db._slot_key_missing = True
 
 
 def _now() -> float:
@@ -211,9 +244,13 @@ def settings_for(svc, m: dict, settings: dict, to_project: str) -> dict:
     return out
 
 
-def narrow_keys(svc, m: dict, to_project: str, actor: str) -> list[str]:
+def narrow_keys(svc, m: dict, to_project: str, actor: str, close_old: bool = False) -> list[str]:
     """Point the slot's own keys (its secrets key and its lane keys) at the new project only:
-    the slot can no longer read the old project's secrets. Returns the key names changed."""
+    the slot can no longer read the old project's secrets. Returns the key names changed.
+    v0.181.354 (fix R354-1): `close_old` (a Windows slot changing users): in the same save, its
+    lanes key is turned off with its value retired, and its slot key's value is retired (the
+    move gives it a new one next, _new_slot_key), so no value the old project's code holds
+    reads the new project's secrets, not even between two saves."""
     from . import lane_keys
     slot = str(m["slot"])
     try:
@@ -222,13 +259,19 @@ def narrow_keys(svc, m: dict, to_project: str, actor: str) -> list[str]:
         lanes = set()
     changed: list[str] = []
     from .machines import is_lanes_key, lanes_key_name
+    from .owners import retire_key_value
     lanes_key = lanes_key_name(m["name"])      # v0.181.351: a Windows slot's lanes key follows
 
     def mutate(raw):
         for c in raw.get("clients") or []:
             n = c.get("name")
+            is_lk = n == lanes_key and is_lanes_key(c)
             mine = n == m["name"] or (n in lanes and list(c.get("slots") or []) == [slot]) \
-                or (n == lanes_key and is_lanes_key(c))
+                or is_lk
+            if mine and close_old and (is_lk or n == m["name"]):
+                retire_key_value(c)
+                if is_lk:
+                    c["enabled"] = False
             if mine and list(c.get("projects") or []) != [to_project]:
                 c["projects"] = [to_project]
                 changed.append(str(n))
@@ -264,6 +307,7 @@ def _move_now(svc, m: dict, to_project: str, actor: str, mid: int, force: bool,
         gone = bool(for_user) and (to_owner != for_user or O.project_owner(svc, a) != for_user)
         need = needs_signin(svc, m, to_owner)
         why = signin_refusal(svc, m, to_project, to_owner) if need else ""
+        sync_why = sync_refusal(svc, m, to_project)       # v0.181.354: checked again here
     except Exception as e:                                       # noqa: BLE001
         # the owners could not be read: never move a slot that might keep another user's
         # Roblox sign-in
@@ -280,6 +324,11 @@ def _move_now(svc, m: dict, to_project: str, actor: str, mid: int, force: bool,
         if released:
             _give_back(svc, a, slot, to_project, actor)
         raise SlotPoolError(f"{to_project} or {a} is no longer {for_user}'s", "not_yours", 409)
+    if sync_why:
+        _set(svc.machines.db, mid, "failed", sync_why)
+        if released:
+            _give_back(svc, a, slot, to_project, actor)
+        raise SlotPoolError(sync_why, "studio_sync", 409)
     if why:
         _set(svc.machines.db, mid, "failed", why)
         if released:
@@ -338,9 +387,20 @@ def _move_now(svc, m: dict, to_project: str, actor: str, mid: int, force: bool,
         svc.machines.clear_switched_off(m["name"])
     except Exception as e:                                       # noqa: BLE001
         notes.append(f"the machine row still names {a}: {e}")
+    try:
+        # v0.181.354 (D62): a slot key held for an earlier move never reaches the slot now
+        if svc.secret_store.drop_slot_key(m["name"]):
+            svc.machines.event(m["name"], "slot_key_dropped", "", "the slot moved again")
+    except Exception:                                            # noqa: BLE001
+        log.exception("slot %s: held slot key not dropped", slot)
+    if need:
+        _clear_key_missing(svc, m["name"])            # v0.181.354 (fix): bound to that sign-in
     keys: list[str] = []
     try:
-        keys = narrow_keys(svc, m, to_project, actor)
+        # v0.181.354 (fix R354-1): a Windows slot changing users loses its lanes key and its
+        # old key value in the save that narrows them (never the new project with an old value)
+        keys = narrow_keys(svc, m, to_project, actor,
+                           close_old=need and str(m.get("os") or "") == "windows")
     except Exception as e:                                       # noqa: BLE001
         log.exception("slot %s: keys not narrowed", slot)
         notes.append(f"its keys were NOT narrowed to {to_project} (Access → Clients & Keys): {e}")
@@ -351,7 +411,8 @@ def _move_now(svc, m: dict, to_project: str, actor: str, mid: int, force: bool,
             except Exception:                                    # noqa: BLE001
                 log.exception("slot %s: key not turned off", slot)
     if need:
-        notes += _give_to_owner(svc, m, to_owner, actor)
+        notes += _give_to_owner(svc, m, to_owner, actor,
+                                signin_id=str(acct.get("signin_id") or ""))
     try:
         svc.machines.event(m["name"], "slot_moved", "", f"{a or '-'} -> {to_project} ({how})"
                            + (f"; signs in again for {to_owner}" if need else ""))
@@ -442,6 +503,10 @@ def sync(svc, m: dict) -> dict:
                                f"{m.get('roblox_owner') or '?'} on {m['project']}")
         except Exception:                                        # noqa: BLE001
             pass
+        # v0.181.354 (D62, fix): its reset and settings pull passed with the new slot key, so
+        # a held copy whose confirm was lost is not kept for ever
+        _drop_held_key(svc, m["name"], sid, "the slot's sign-in was confirmed (its reset and "
+                                            "settings pull passed)")
     elif not pending(m) and r.get("signed_out") != sid:
         # the coordinator lost its record (a fresh store, a slot given back): it signs the
         # slot out again, so the owner signs in again
@@ -477,7 +542,109 @@ def _signin_coordinators(svc, project: str, windows: bool = False) -> str:
         if old:
             return (f"{project}'s coordinator ({', '.join(old)}) is older than v0.181.348 and "
                     "cannot reset a Windows slot's Studio account: upgrade it first")
+        # v0.181.354 (D62, C-11): and gives both of its accounts fresh profiles (it reads the
+        # reset's lines, writes the new slot key and confirms it)
+        old = [str(x.get("source_id") or "?") for x in fresh
+               if PROFILE_RESET_FEATURE not in ((x.get("detail") or {}).get("features") or [])]
+        if old:
+            return (f"{project}'s coordinator ({', '.join(old)}) is older than v0.181.354 and "
+                    "cannot give a Windows slot's accounts fresh profiles or its new slot key: "
+                    "upgrade it first")
+        # v0.181.354 (fix R354-3): and can be handed the slot's new key at the stage (found
+        # before the move stops the old key, not after)
+        why = key_transport_refusal(svc, project, fresh)
+        if why:
+            return why
     return ""
+
+
+def _release(v) -> tuple:
+    try:
+        return tuple(int(x) for x in str(v or "").strip().split("."))
+    except ValueError:
+        return ()
+
+
+def windows_scripts_refusal(svc, project: str, slot: str) -> str:
+    """v0.181.354 (D62, C-11): why the slot's own scripts cannot give its accounts fresh
+    profiles ("" = they can), from the freshest heartbeat of an admin's coordinator of the
+    slot's current project that reports the slot (its upkeep reads `foundry-slot status` as
+    the slot's admin): scripts at PROFILE_RESET_SCRIPTS or newer, not behind, status read
+    lately (v0.181.354 fix: within SCRIPTS_STATUS_MAX_AGE_S)."""
+    fix = ("run install\\slot.ps1 -Repair on it as its administrator when it is idle (with "
+           "-StudioUser and -LanesUser again), wait for its coordinator's next upkeep round, "
+           "then Assign to again")
+    best = None
+    online = False
+    for x in svc.control.sources([project]):
+        if x.get("kind") != "coordinator" or not x.get("fresh") or \
+                (x.get("detail") or {}).get("user_key"):
+            continue
+        online = True
+        st = ((x.get("detail") or {}).get("tracks") or {}).get(project)
+        info = ((st or {}).get("slots") or {}).get(slot) if isinstance(st, dict) else None
+        if isinstance(info, dict) and (best is None or float(x.get("last_seen") or 0)
+                                       > float(best[0].get("last_seen") or 0)):
+            best = (x, info)
+    if not online:
+        # v0.181.354 (fix): nothing reads the slot's scripts while its current project has no
+        # admin's coordinator online (an upgrade does not help an offline one)
+        return (f"{slot} changes users, and {project}'s coordinator must be online to read the "
+                f"slot's scripts first: start {project}'s coordinator (an admin's), wait for its "
+                "next upkeep round with the slot idle, then Assign to again; or remove the slot "
+                "on Access → Machines, run install\\slot.ps1 on it and add it again for the new "
+                "owner")
+    if best is None:
+        return (f"{slot} changes users, and no coordinator of {project} online reports its "
+                "scripts yet (its upkeep reads them over the admin's ssh when the slot is "
+                "idle; a coordinator older than v0.181.349 never does): upgrade it, or wait for "
+                "its next upkeep round, then Assign to again")
+    info = best[1]
+    have = str(info.get("scripts") or "").strip()
+    if info.get("status_stale"):
+        return (f"{slot} changes users, and its status was not read lately "
+                f"({str(info['status_stale'])[:120]}): its scripts cannot be checked. Make sure "
+                f"its coordinator reaches it over ssh as its administrator, then Assign to again")
+    if not have or _release(have) < _release(PROFILE_RESET_SCRIPTS):
+        return (f"{slot} changes users, and its scripts ("
+                + (f"v{have[:20]}" if have else "no release mark")
+                + f") are older than v{PROFILE_RESET_SCRIPTS}, which gives both of its accounts "
+                f"fresh profiles and writes its new slot key: {fix}")
+    if info.get("scripts_behind"):
+        return (f"{slot} changes users, and its scripts are behind "
+                f"({str(info['scripts_behind'])[:200]}): {fix}")
+    if not isinstance(info.get("status_at"), (int, float)) or isinstance(info.get("status_at"),
+                                                                          bool):
+        return (f"{slot} changes users, and its coordinator has not read its status yet: wait "
+                "for its next upkeep round (the slot idle), then Assign to again")
+    # v0.181.354 (fix): a reading older than 3 hours does not count (a slot busy that long is
+    # not read again; its scripts may have changed since)
+    at = float(info["status_at"])
+    if not (at == at and abs(at) != float("inf")) or _now() - at > SCRIPTS_STATUS_MAX_AGE_S:
+        try:
+            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(at))
+        except (OverflowError, OSError, ValueError):
+            when = "?"
+        return (f"{slot} changes users, and its scripts were last read at {when}, more than "
+                f"{SCRIPTS_STATUS_MAX_AGE_S // 3600} hours ago (its coordinator reads them only "
+                "while the slot is idle): wait until the slot is idle and its coordinator reads "
+                "it again, then Assign to again")
+    return ""
+
+
+def sync_refusal(svc, m: dict, to_project: str) -> str:
+    """v0.181.354: why the slot cannot serve `to_project` ("" = it can): a Windows slot's
+    relay refuses the Studio script-edit tools (D64), so a project whose studio_sync is
+    manual cannot work on it."""
+    if str(m.get("os") or "") != "windows":
+        return ""
+    from foundry_automation.studio_sync import mode_of
+    if mode_of(str(_roblox(svc, to_project).get("studio_sync") or "")) != "manual":
+        return ""
+    return (f"{m['slot']} is a Windows slot, and {to_project}'s studio_sync is manual: the "
+            "Studio script-edit tools a manual copy needs are refused on a Windows slot "
+            f"(v0.181.352, D64). Set {to_project}'s [roblox] studio_sync to rojo or mcp_push "
+            "first (its settings, Roblox), then Assign to again")
 
 
 def windows_reset_refusal(old: dict, m: dict) -> str:
@@ -504,19 +671,32 @@ def signin_refusal(svc, m: dict, to_project: str, owner: str) -> str:
     from .secrets_api import slot_settings
     a, slot = str(m.get("project") or ""), str(m["slot"])
     old = slot_settings(svc, a, slot) if a else {}
-    win = (old.get("os") or m.get("os")) == "windows"
+    # v0.181.354 (C-12): the machine row's os (set at enrolment), never the project's settings
+    win = str(m.get("os") or "") == "windows"
     if win and not WINDOWS_USER_MOVES:
-        return (f"{slot} changes users, and a Windows slot does not yet: the reset of its Studio "
-                "account is built (D61), but its lanes and Studio accounts' profiles are not reset yet (D62, "
-                "a later release), so the old owner could leave something there that runs in "
-                "the new owner's gates or Remote Desktop session. Keep the slot with its user (Assign to among their "
-                "projects); or remove the slot on Access → Machines, make its Studio and lanes "
-                "accounts again by hand, run install\\slot.ps1 and add it for the new owner")
+        return (f"{slot} changes users, and a Windows slot's move to another user is switched "
+                "off in this router (slot_pool.WINDOWS_USER_MOVES). Keep the slot with its user "
+                "(Assign to among their projects); or remove the slot on Access → Machines, "
+                "make its Studio and lanes accounts again by hand, run install\\slot.ps1 and add "
+                "it for the new owner")
     if win and old:
         # v0.181.348 (D61): Foundry resets its Studio account (studio-reset.ps1); its lanes
         # are refused as on a Linux slot below (its lanes account, which runs the new owner's
         # gates, could read every project's lane store)
         why = windows_reset_refusal(old, m)
+        if why:
+            return why
+        # v0.181.354 (D62): its new slot key and its Studio password wait in the secret store
+        try:
+            st = svc.secret_store.state()
+        except Exception:                                        # noqa: BLE001
+            st = "unreadable"
+        if st != "unlocked":
+            return (f"{slot} changes users, and the secret store is {st}: unlock it on Access → "
+                    "Secrets first (the slot's new key and its Studio account's new password "
+                    "wait there until the slot takes them)")
+        # v0.181.354 (D62, C-11): the slot's own scripts give both accounts fresh profiles
+        why = windows_scripts_refusal(svc, a, slot)
         if why:
             return why
     elif win or (a and not old) or \
@@ -554,11 +734,12 @@ def _order_fields(sign: dict) -> dict:
             "roblox_user": sign["roblox_user"]}
 
 
-def _give_to_owner(svc, m: dict, owner: str, actor: str) -> list:
+def _give_to_owner(svc, m: dict, owner: str, actor: str, signin_id: str = "") -> list:
     """A slot that changed users: its own owner is cleared (it follows its new project), and
     its key belongs to the new owner when that is a user who is not an admin (the key then
     never reads the shared secret group), else to nobody (a key taken from a user gets a new
-    value, as Access → Users → Owners does). Returns notes on what failed or needs doing."""
+    value, as Access → Users → Owners does). v0.181.354 (D62): a Windows slot's key always
+    gets a new value (_new_slot_key). Returns notes on what failed or needs doing."""
     from . import owners as O
     notes = []
     try:
@@ -570,6 +751,7 @@ def _give_to_owner(svc, m: dict, owner: str, actor: str) -> list:
                 O._SLOT_MOVE.on = False
     except Exception as e:                                       # noqa: BLE001
         notes.append(f"its own owner is still {m.get('owner')}: {e}")
+    win = str(m.get("os") or "") == "windows"
     key = next((c for c in svc.config_store.config.clients or [] if c.name == m["name"]), None)
     if key is not None:
         want = owner if O.nonadmin_user(svc, owner) else ""
@@ -581,17 +763,208 @@ def _give_to_owner(svc, m: dict, owner: str, actor: str) -> list:
                     O.set_owner(svc, "client", m["name"], want, actor)
                 finally:
                     O._SLOT_MOVE.on = False
-                if had and O.nonadmin_user(svc, had):
+                if had and O.nonadmin_user(svc, had) and not win:
                     notes.append(f"its key had been {had}'s and got a new value: make a new code "
                                  "for the slot (Access → Machines) so it can read secrets again")
             except Exception as e:                               # noqa: BLE001
                 notes.append(f"its key's owner is still {had or 'nobody'}: {e}")
+                off = False
                 try:
                     _close_keys(svc, m)
                     notes.append("its key was turned off instead")
+                    off = True
                 except Exception:                                # noqa: BLE001
                     log.exception("slot %s: key not turned off", m["name"])
+                if win:
+                    # v0.181.354 (fix): no new value for the slot to take at its reset
+                    _mark_key_missing(svc, m, signin_id, (
+                        "its key could not follow the new owner and was turned off instead"
+                        if off else "its key could not follow the new owner and could NOT be "
+                        "turned off (revoke it on Access → Machines)"))
+                return notes
+    if win:
+        notes += _new_slot_key(svc, m, signin_id)
     return notes
+
+
+def _new_slot_key(svc, m: dict, signin_id: str) -> list:
+    """v0.181.354 (D62 part 2, C-4): a Windows slot that changed users gets a new slot key
+    value whoever owned it: only its hash on the key at once (the old value stops at once,
+    whatever copy the old owner's code kept), the value held encrypted in the secret store for
+    the move's sign-in (the coordinator's stage of its Studio password carries it to the
+    reset), never served by a pull. The slot's lanes key is turned off and its value retired
+    (account-setup makes it again with the new slot key). Returns notes."""
+    from .client_keys import generate_key, hash_key, hint
+    from .machines import is_lanes_key, lanes_key_name
+    from .owners import retire_key_value
+    name = m["name"]
+    notes: list = []
+    value = generate_key()
+    h = hash_key(value)
+    held = False
+    why_not = ""
+    try:
+        svc.secret_store.hold_slot_key(name, signin_id, value, h)
+        held = True
+    except Exception as e:                                       # noqa: BLE001
+        log.warning("slot %s: the new slot key could not be held: %s", name, e)
+        why_not = str(e)[:160]
+    found = []
+    lanes = lanes_key_name(name)
+    shown = hint(value) if held else "(make a new code for the slot)"
+
+    def mutate(raw):
+        for c in raw.get("clients") or []:
+            if c.get("name") == name:
+                c.pop("key", None)
+                c["key_hash"] = h
+                c["key_hint"] = shown
+                found.append(name)
+            elif c.get("name") == lanes and is_lanes_key(c):
+                retire_key_value(c)
+                c["enabled"] = False
+    try:
+        svc.config_store.save(mutate)
+    except Exception as e:                                       # noqa: BLE001
+        log.exception("slot %s: the new slot key was not saved", name)
+        try:
+            svc.secret_store.drop_slot_key(name)
+        except Exception:                                        # noqa: BLE001
+            pass
+        try:
+            _close_keys(svc, m)
+            _mark_key_missing(svc, m, signin_id, "its key could not get a new value and was "
+                              "turned off instead")
+            return [f"its key could not get a new value ({e}), so it was turned off: make a new "
+                    "code for the slot (Access → Machines) and run its installer again"]
+        except Exception:                                        # noqa: BLE001
+            _mark_key_missing(svc, m, signin_id, "its key could not get a new value and could "
+                              "NOT be turned off (revoke it on Access → Machines)")
+            return [f"its key could not get a new value ({e}) and could NOT be turned off: "
+                    "revoke it on Access → Machines now"]
+    value = ""
+    if not found:
+        try:
+            svc.secret_store.drop_slot_key(name)
+        except Exception:                                        # noqa: BLE001
+            pass
+        _mark_key_missing(svc, m, signin_id, "it has no slot key")
+        return ["it has no slot key: make a new code for the slot (Access → Machines) and run "
+                "its installer"]
+    try:
+        from .ui.setup_routes import end_key_sessions
+        end_key_sessions(svc, name)
+    except Exception:                                            # noqa: BLE001
+        pass
+    try:
+        svc.machines.event(name, "slot_key_renewed", "",
+                           "a new value for the move to another user" + (
+                               "; the slot takes it at its reset" if held else
+                               "; NOT held (the secret store): make a new code"))
+    except Exception:                                            # noqa: BLE001
+        pass
+    if not held:
+        _mark_key_missing(svc, m, signin_id, "the secret store could not keep its new key ("
+                          + (why_not[:60] or "?") + ")")
+        notes.append("its key got a new value, but the secret store could not keep it for the "
+                     "slot (locked?): make a new code for the slot (Access → Machines) and run "
+                     "its installer again")
+    return notes
+
+
+# v0.181.354 (D62, fix): the slot_key_missing event's fix (the stage answers the short reason)
+_KEY_FIX = (": its reset would leave it without a working key, so it does not start. Make a "
+            "new code for the slot on Access → Machines and run install\\slot.ps1 on it again "
+            "(as its administrator); then its reset goes ahead")
+
+
+def _key_fingerprint(svc, name: str) -> str:
+    """The slot key's hash as the router keeps it now ("" = no such key)."""
+    from .client_keys import hash_key
+    key = next((c for c in svc.config_store.config.clients or [] if c.name == name), None)
+    if key is None:
+        return ""
+    if getattr(key, "key", None):
+        return hash_key(str(key.key))
+    return str(getattr(key, "key_hash", "") or "")
+
+
+def _mark_key_missing(svc, m: dict, signin_id: str, reason: str) -> None:
+    """v0.181.354 (D62, fix): the move's sign-in has no new slot key the slot can take (the
+    secret store could not keep it, or the key was turned off instead). The stage of that
+    sign-in's Studio password says so (`slot_key_missing`) until a new code or rotation."""
+    name = m["name"]
+    try:
+        ensure(svc.machines.db)
+        svc.machines.db.execute(
+            "INSERT INTO slot_key_missing (machine, signin_id, key_hash, reason, at) VALUES "
+            "(?, ?, ?, ?, ?) ON CONFLICT(machine) DO UPDATE SET signin_id=excluded.signin_id, "
+            "key_hash=excluded.key_hash, reason=excluded.reason, at=excluded.at",
+            (name, str(signin_id or ""), _key_fingerprint(svc, name), str(reason)[:600], _now()))
+    except Exception:                                            # noqa: BLE001
+        log.exception("slot %s: the missing slot key was not recorded", name)
+        return
+    try:
+        svc.machines.event(name, "slot_key_missing", "", str(reason)[:200] + _KEY_FIX)
+    except Exception:                                            # noqa: BLE001
+        pass
+
+
+def _clear_key_missing(svc, name: str) -> None:
+    try:
+        ensure(svc.machines.db)
+        svc.machines.db.execute("DELETE FROM slot_key_missing WHERE machine=?", (name,))
+    except Exception:                                            # noqa: BLE001
+        log.exception("slot %s: the missing slot key record was not cleared", name)
+
+
+def key_missing(svc, m: dict, sid: str) -> str:
+    """v0.181.354 (D62, fix): why the slot cannot take a new slot key at the reset of sign-in
+    `sid` ("" = nothing recorded). A record of another sign-in, or one whose key changed since
+    (a new code or a rotation: the installer then gave the slot a working key), is cleared."""
+    name = m["name"]
+    ensure(svc.machines.db)
+    r = svc.machines.db.query_one("SELECT * FROM slot_key_missing WHERE machine=?", (name,))
+    if not r:
+        return ""
+    if str(r["signin_id"]) != str(sid):
+        _clear_key_missing(svc, name)
+        return ""
+    if _key_fingerprint(svc, name) not in ("", str(r["key_hash"])):
+        _clear_key_missing(svc, name)
+        try:
+            svc.machines.event(name, "slot_key_missing_cleared", "",
+                               "the slot key changed since the move (a new code or a rotation)")
+        except Exception:                                        # noqa: BLE001
+            pass
+        return ""
+    return str(r["reason"])
+
+
+def on_slot_key_lost(svc, name: str, sid: str, key_hash: str) -> None:
+    """v0.181.354 (D62, fix): the secret store's passphrase change dropped the slot key held
+    for sign-in `sid` (it could not be opened). Recorded as slot_key_missing (as at a move whose
+    key was not kept), so the stage of that sign-in says so and the reset never starts with no
+    key to give the slot. A held value the key no longer had (a new code or rotation since)
+    was dead anyway: only the drop's event then."""
+    try:
+        svc.machines.event(name, "slot_key_dropped", "",
+                           "the held key could not be read when the store's key changed")
+    except Exception:                                            # noqa: BLE001
+        pass
+    if _key_fingerprint(svc, name) not in ("", str(key_hash or "")):
+        return
+    _mark_key_missing(svc, {"name": name}, sid, "the held key could not be read when the "
+                      "store's key changed (it was changed outside Foundry)")
+
+
+def _drop_held_key(svc, name: str, sid: str, why: str) -> None:
+    """v0.181.354 (D62, fix): the held slot key of sign-in `sid` goes (event, no value)."""
+    try:
+        if svc.secret_store.drop_slot_key(name, sid):
+            svc.machines.event(name, "slot_key_dropped", "", why)
+    except Exception:                                            # noqa: BLE001
+        log.exception("slot %s: held slot key not dropped", name)
 
 
 def _close_keys(svc, m: dict) -> None:
@@ -782,6 +1155,9 @@ def assign(svc, name: str, to_project: str, actor: str, force: bool = False,
                             "unavailable", 503) from None
     if why:
         raise SlotPoolError(why, "signin", 409)
+    why = sync_refusal(svc, m, to_project)            # v0.181.354: a Windows slot, manual sync
+    if why:
+        raise SlotPoolError(why, "studio_sync", 409)
     if force:
         want = confirm_text(slot, a or "-", to_project)
         if str(confirm or "").strip() != want:
@@ -950,6 +1326,10 @@ def install(svc) -> None:
     """Hook the slot pool into the control center (called once at router start)."""
     ensure(svc.machines.db)
     svc.control.add_report_hook(lambda a, status, result: on_report(svc, a, status, result))
+    # v0.181.354 (D62, fix): a held slot key a passphrase change had to drop is recorded
+    store = getattr(svc, "secret_store", None)
+    if store is not None:
+        store.on_slot_key_lost = lambda machine, sid, kh: on_slot_key_lost(svc, machine, sid, kh)
 
 
 READY_KEYS = ("state", "detail", "ts", "step", "doctor")
@@ -1254,47 +1634,112 @@ def _studio_slot(svc, project: str, slot: str) -> dict:
     raise SlotPoolError(f"no slot {slot!r} of {project!r}", "not_found", 404)
 
 
-def studio_password_report(svc, cur: dict, b: dict) -> dict:
-    """The coordinator's {project, slot, signin_id, attempt, password} (stage) or {project,
-    slot, signin_id, attempt, account, confirm: true} (the slot set it). Only an orchestration
-    key the project allows that is not a user's (an admin's coordinator: the project's own
-    `[foundry] key`, or the one it heart-beats with), while a coordinator of the project that
-    declares studio_reset is online, for a Windows slot of the project whose current sign-in is
-    `signin_id` (pending, or confirmed and found signed in to another Roblox account: reset
-    again, and pending again here once the slot set the new password, so the owner is told)."""
+def _studio_caller(svc, cur: dict, project: str) -> None:
+    """v0.181.354 (C-9): only the key of an admin's coordinator of `project` stages or confirms
+    a Studio password or a slot key: the key a fresh coordinator of the project that declares
+    studio_reset heart-beats with, or an orchestration key limited to the project (its own
+    `[foundry] key`). Not any admin's key for every project, never a user's."""
     from .project_limits import allowed, owner_limited
-    from .secret_store import SecretStoreError
-    from .secrets_api import slot_settings
     try:
         limited = owner_limited(svc, cur)
     except Exception:                                            # noqa: BLE001
         limited = True                    # cannot tell whose key this is: refused
     if limited:
         raise SlotPoolError("a user's key never sets a slot's Studio password", "forbidden", 403)
-    project, slot = str(b.get("project") or ""), str(b.get("slot") or "")
     if not project or not allowed(svc, project, cur):
         raise SlotPoolError(f"this key may not act on project {project!r}", "forbidden", 403)
-    if not any(x.get("kind") == "coordinator" and x.get("fresh")
-               and not (x.get("detail") or {}).get("user_key")
-               and STUDIO_RESET_FEATURE in ((x.get("detail") or {}).get("features") or [])
-               for x in svc.control.sources([project])):
+    fresh = [x for x in svc.control.sources([project])
+             if x.get("kind") == "coordinator" and x.get("fresh")
+             and not (x.get("detail") or {}).get("user_key")
+             and STUDIO_RESET_FEATURE in ((x.get("detail") or {}).get("features") or [])]
+    if not fresh:
         raise SlotPoolError(f"no coordinator of {project} online resets Studio accounts "
                             "(v0.181.348 or newer)", "forbidden", 403)
+    cid = str((cur or {}).get("client_id") or "")
+    mine = bool(cid) and cid in {str(x.get("client_id") or "") for x in fresh}
+    if not mine and project not in [str(p) for p in ((cur or {}).get("projects") or [])]:
+        raise SlotPoolError(f"only the key of {project}'s coordinator (the one it heart-beats "
+                            f"with, or a key limited to {project}) sets a slot's Studio "
+                            "password", "forbidden", 403)
+
+
+def _reset_due(svc, m: dict, project: str, slot: str, sid: str) -> bool:
+    """v0.181.354 (C-9): a Studio password is staged only while the slot's reset is due: its
+    sign-in pending, or (a confirmed sign-in found on another Roblox account, reset again) an
+    admin's coordinator of the project reporting this sign-in's slot not ready."""
+    if pending(m):
+        return True
+    r = readiness(svc, project, slot, admin_only=True) or {}
+    return r.get("signin_id") == sid and str(r.get("state") or "") not in ("", "ready")
+
+
+def _held_slot_key(svc, m: dict, sid: str) -> str:
+    """v0.181.354 (D62, contract 1): the slot key held for the machine's sign-in `sid`, while
+    it is still the slot key's current value and the key is enabled ("" = none). A held value
+    the key no longer has (a new code, a rotation) is dropped, and (v0.181.354 fix) so is one
+    of a sign-in already confirmed or one the slot's sign-in moved on from."""
+    held = svc.secret_store.slot_key_held(m["name"])
+    if held and str(held.get("signin_id") or "") != sid:
+        _drop_held_key(svc, m["name"], str(held.get("signin_id") or ""),
+                       "the slot's sign-in moved on")
+        return ""
+    if held and str(m.get("signin_ok") or "") == sid:
+        _drop_held_key(svc, m["name"], sid, "the slot's sign-in was confirmed (its reset and "
+                                            "settings pull passed)")
+        return ""
+    d = svc.secret_store.slot_key_delivery(m["name"], sid)
+    if not d:
+        return ""
+    key = next((c for c in svc.config_store.config.clients or [] if c.name == m["name"]), None)
+    if key is None or str(getattr(key, "key_hash", "") or "") != str(d.get("key_hash") or "") \
+            or getattr(key, "key", None):
+        svc.secret_store.drop_slot_key(m["name"], sid)
+        svc.machines.event(m["name"], "slot_key_dropped", "",
+                           "the slot key changed since the move (a new code or a rotation)")
+        return ""
+    return str(d["value"]) if key.enabled else ""
+
+
+def studio_password_report(svc, cur: dict, b: dict, key_transport_ok: bool = True) -> dict:
+    """The coordinator's {project, slot, signin_id, attempt, password} (stage), {project,
+    slot, signin_id, attempt, account, confirm: true} (the slot set it) or {project, slot,
+    signin_id, attempt, slot_key_confirm: true} (the slot wrote its new slot key, v0.181.354).
+    Only the key of an admin's coordinator of the project (_studio_caller, C-9), while a
+    coordinator of the project that declares studio_reset is online, for a Windows slot (the
+    machine row's os, C-12) of the project whose current sign-in is `signin_id`; a stage only
+    while its reset is due (pending, or confirmed and found signed in to another Roblox
+    account: reset again, and pending again here once the slot set the new password, so the
+    owner is told). A stage is answered with the slot key held for that sign-in (`slot_key`,
+    contract 1) until it is confirmed. v0.181.354 (fix): `slot_key_missing` (why) when the
+    move's new key never reached the store or the key is off; `slot_key_withheld: "http"` in
+    place of the key when `key_transport_ok` is False (see _key_transport_ok)."""
+    from .secret_store import SecretStoreError
+    project, slot = str(b.get("project") or ""), str(b.get("slot") or "")
+    _studio_caller(svc, cur, project)
     m = _studio_slot(svc, project, slot)
-    st = slot_settings(svc, project, slot) or {}
-    if (st.get("os") or m.get("os")) != "windows":
+    if str(m.get("os") or "") != "windows":
         raise SlotPoolError(f"{slot} is not a Windows slot", "not_windows", 409)
     sid = str(b.get("signin_id") or "")
+    attempt = str(b.get("attempt") or "")
+    if b.get("slot_key_confirm") is True:
+        # v0.181.354 (D62, contract 1): the slot wrote its new key: the held value goes
+        if not sid or sid != str(m.get("signin_id") or ""):
+            raise SlotPoolError(f"{slot}'s sign-in is not {sid!r} any more", "stale", 409)
+        if not svc.secret_store.drop_slot_key(m["name"], sid):
+            raise SlotPoolError(f"no slot key is held for {slot}'s sign-in", "no_delivery", 409)
+        svc.machines.event(m["name"], "slot_key_delivered", "",
+                           f"for {m.get('roblox_owner') or '?'} (attempt {attempt[:32]})")
+        return {"ok": True, "state": "delivered"}
     if not sid or sid != str(m.get("signin_id") or "") or not str(m.get("roblox_owner") or ""):
         raise SlotPoolError(f"{slot} has no sign-in {sid!r}", "no_signin", 409)
-    attempt = str(b.get("attempt") or "")
     try:
         if b.get("confirm") is True:
             ok = svc.secret_store.confirm_studio_password(m["name"], attempt,
-                                                          str(b.get("account") or ""))
+                                                          str(b.get("account") or ""),
+                                                          signin_id=sid)
             if not ok:
-                raise SlotPoolError("no such staged password (a later attempt replaced it)",
-                                    "stale", 409)
+                raise SlotPoolError("no such staged password (a later attempt or sign-in "
+                                    "replaced it)", "stale", 409)
             if ok == "set":
                 svc.machines.event(m["name"], "studio_password_set", "",
                                    f"{b.get('account')} for {m.get('roblox_owner') or '?'}")
@@ -1308,34 +1753,130 @@ def studio_password_report(svc, cur: dict, b: dict) -> dict:
                                        f"{m.get('roblox_owner') or '?'}: the Studio account was "
                                        "reset again")
             return {"ok": True, "state": "current"}
+        if not _reset_due(svc, m, project, slot, sid):
+            raise SlotPoolError(f"{slot} has no reset due (its sign-in is confirmed and its "
+                                "coordinator reports it ready)", "not_due", 409)
         svc.secret_store.stage_studio_password(m["name"], attempt, b.get("password"),
                                                str(m.get("roblox_owner") or ""), sid)
+        out = {"ok": True, "state": "pending"}
+        # v0.181.354 (fix): a move whose new key the slot can never take says so (the
+        # coordinator then stops before its reset changes anything)
+        lost = key_missing(svc, m, sid)
+        key = "" if lost else _held_slot_key(svc, m, sid)
+        if not lost and not key:
+            held = svc.secret_store.slot_key_held(m["name"])
+            if held and str(held.get("signin_id") or "") == sid:
+                lost = "the slot key is turned off (revoked)"
+        if lost:
+            out["slot_key_missing"] = lost
+        elif key and not key_transport_ok:
+            # v0.181.354 (fix): never a key in clear on the LAN; the delivery waits
+            out["slot_key_withheld"] = "http"
+            svc.machines.event(m["name"], "slot_key_withheld", "",
+                               "the stage came over http: the slot key is sent only over "
+                               "https, with secrets.allow_http, or to a loopback caller")
+        elif key:
+            out["slot_key"] = key
+        key = ""
     except SecretStoreError as e:
         raise SlotPoolError(str(e), e.code, e.status) from None
-    return {"ok": True, "state": "pending"}
+    return out
 
 
-def studio_password_view(svc, m: dict, actor: str, reveal: bool) -> dict:
+def studio_password_view(svc, m: dict, actor: str, reveal: bool,
+                         pending_too: bool = True) -> dict:
     """The facts of the slot's current Studio password, and (reveal, an admin's POST) the
     value, and a pending one's (a reset whose end the coordinator never heard: it may be the
-    account's real password), each reveal an event naming who (never the value)."""
+    account's real password), each reveal an event naming who (never the value).
+    v0.181.354 (C-7): `pending_too` False (the owner's My account) opens the current one only."""
     from .secret_store import SecretStoreError
     meta = svc.secret_store.studio_password_meta(m["name"]) or {}
     out = {"set": bool(meta.get("set")), "account": meta.get("account") or "",
            "owner": meta.get("owner") or "", "set_at": meta.get("set_at"),
            "pending": bool(meta.get("pending")),
            "current_signin": str(meta.get("signin_id") or "") == str(m.get("signin_id") or "")}
-    if reveal and (out["set"] or out["pending"]):
+    if reveal and (out["set"] or (out["pending"] and pending_too)):
         try:
             if out["set"]:
                 out["password"] = svc.secret_store.studio_password(m["name"]) or ""
-            if out["pending"]:
+            if out["pending"] and pending_too:
                 out["pending_password"] = svc.secret_store.studio_password(
                     m["name"], "pending") or ""
         except SecretStoreError as e:
             raise SlotPoolError(str(e), e.code, e.status) from None
         svc.machines.event(m["name"], "studio_password_shown", "", f"to {actor}")
     return out
+
+
+def _key_transport_ok(request: Request) -> bool:
+    """v0.181.354 (D62, fix): may a slot key go out in this answer? As the lanes-key route
+    (machines.slot_lanes_key) hands out keys: over https, or with secrets.allow_http; and to a
+    loopback caller (the coordinator on the router's own PC: nothing on the LAN sees it). The
+    socket's own peer decides, never a forwarding header."""
+    t = transport_facts(request)
+    if t["scheme"] == "https":
+        return True
+    try:
+        if request.app.state.services.config_store.config.secrets.allow_http:
+            return True
+    except Exception:                                            # noqa: BLE001
+        return False
+    return t["loopback"]
+
+
+def transport_facts(request) -> dict:
+    """v0.181.354 (fix R354-3): {scheme: https|http, loopback: bool} of a request as the socket
+    shows it (the ASGI scheme and the socket's own peer, never a forwarding header): the rule
+    of _key_transport_ok, kept on a coordinator's source by its heartbeat route."""
+    import ipaddress
+    from .users import peer
+    https = request.scope.get("scheme") == "https"
+    try:
+        loop = ipaddress.ip_address(peer(request).split("%")[0]).is_loopback
+    except ValueError:
+        loop = False
+    return {"scheme": "https" if https else "http", "loopback": bool(loop)}
+
+
+def key_transport_refusal(svc, project: str, fresh: list) -> str:
+    """v0.181.354 (fix R354-3): why a Windows slot's move to another user into `project` would
+    leave the slot without a key ("" = it would not): the move gives the slot key a new value
+    at once (the old one stops), and the stage hands it only to a coordinator that called over
+    https, from loopback, or while secrets.allow_http is on (_key_transport_ok). So every
+    fresh coordinator of `project` (`fresh`, admins' keys) must have heart-beaten that way."""
+    try:
+        sec = svc.config_store.config.secrets
+        if sec.allow_http:
+            return ""
+    except Exception:                                            # noqa: BLE001
+        sec = None
+    http, unknown = [], []
+    for x in fresh:
+        t = (x.get("detail") or {}).get("transport")
+        sid = str(x.get("source_id") or "?")[:80]
+        if not isinstance(t, dict):
+            unknown.append(sid)
+        elif t.get("scheme") != "https" and t.get("loopback") is not True:
+            http.append(sid)
+    if not http and not unknown:
+        return ""
+    try:
+        where = (f"the router's HTTPS address (its HTTPS port {int(sec.https_port)})"
+                 if sec is not None and sec.https_enabled else
+                 "the router's HTTPS address (turn the HTTPS listener on first, Access → Secrets)")
+    except Exception:                                            # noqa: BLE001
+        where = "the router's HTTPS address"
+    who = "; ".join(
+        ([f"{', '.join(http)} reach{'es' if len(http) == 1 else ''} the router over plain http"]
+         if http else [])
+        + ([f"{', '.join(unknown)} " + ("has not said yet how it reaches the router (wait for "
+                                         "its next heartbeat)" if len(unknown) == 1 else
+                                         "have not said yet how they reach the router (wait "
+                                         "for their next heartbeats)")] if unknown else []))
+    return (f"{project}'s coordinator ({who}), and this router sends a slot key only over "
+            "https, to a loopback caller or with http allowed for secrets: the move would stop "
+            "the slot's old key and its new one could never reach the slot. Point that "
+            f"coordinator at {where}, or allow http on Access → Secrets, then Assign to again")
 
 
 @router.post("/v1/foundry/control/studio-password")
@@ -1345,7 +1886,7 @@ async def studio_password_route(request: Request):
     try:
         b = await _body(request)
         out = await run_in_threadpool(studio_password_report, request.app.state.services,
-                                      client_auth.current(), b)
+                                      client_auth.current(), b, _key_transport_ok(request))
     except SlotPoolError as e:
         return _err(e)
     return JSONResponse(out, headers={"Cache-Control": "no-store"})

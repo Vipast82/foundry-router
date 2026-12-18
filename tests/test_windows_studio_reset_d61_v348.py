@@ -27,7 +27,9 @@ from tests.test_my_slots_v325 import son  # noqa: F401
 ROOT = Path(__file__).resolve().parents[1]
 WIN = ROOT / "contrib" / "studio-slot" / "windows"
 PASS = "a long passphrase 348"
-RESET = SIGNIN + ("studio_reset",)
+# v0.181.354 (D62): a Windows move also needs profile_reset on the new project's coordinators
+RESET_ONLY = SIGNIN + ("studio_reset",)
+RESET = RESET_ONLY + ("profile_reset",)
 PW_PATH = "/v1/foundry/control/studio-password"
 COORD_KEY = "fnd_coord348_key_1234567"
 COORD = {"Authorization": "Bearer " + COORD_KEY}
@@ -40,13 +42,6 @@ ADMIN = {"Authorization": "Bearer fnd_admin348_key_1234567"}
 
 
 @pytest.fixture(autouse=True)
-def _windows_moves_on(monkeypatch):
-    # the D61 reset is tested behind the D62 hold (off in the release:
-    # test_a_windows_slot_never_changes_users_until_d62)
-    monkeypatch.setattr(SP, "WINDOWS_USER_MOVES", True)
-
-
-@pytest.fixture(autouse=True)
 def _fresh_limits():
     from foundry_router import rate_limit
     rate_limit.reset()
@@ -54,10 +49,20 @@ def _fresh_limits():
     rate_limit.reset()
 
 
-def _beat(svc, project, features, sid, version="0.181.348"):
+# v0.181.354 (D62, C-11): the slot's scripts as its coordinator's upkeep read them (status_at
+# is set to the heartbeat's time: a reading older than 3 hours is refused)
+SCRIPTS_OK = {"os": "windows", "scripts": "0.181.354"}
+
+
+def _beat(svc, project, features, sid, version="0.181.354", slot_pool=None):
+    import time
     svc.control.heartbeat({"source": {"id": sid, "kind": "coordinator", "version": version},
                            "contract": "foundry.cc.v1", "coordinator_version": version,
-                           "features": list(features), "projects": [project]},
+                           "features": list(features), "projects": [project],
+                           "tracks": {project: {"slots": {"slot-2": {
+                               **SCRIPTS_OK, "status_at": time.time()}}}},
+                           **({"slot_pool": {project: {"slot-2": {"ts": 1.0, **slot_pool}}}}
+                              if slot_pool else {})},
                           {"client_id": "coord", "projects": []})
 
 
@@ -78,15 +83,15 @@ def _moved(app, client):
     _users(client)
     _to_son(client)
     _windows(svc)
+    svc.secret_store.initialize(PASS)      # v0.181.354: a Windows move needs it unlocked
     _beat(svc, "crashmageddon", RESET, "coordinator:b")
+    _beat(svc, "animaluprising", RESET, "coordinator:ws")
     r = _assign(client)
     assert r.status_code == 200, r.text
-    _beat(svc, "animaluprising", RESET, "coordinator:ws")
     a = svc.control.claim("coordinator:ws", ["animaluprising"], [])[0]
     svc.control.report(a["action_id"], "coordinator:ws", "applied", "released", {})
     m = svc.machines.get("slot-2")
     assert m["project"] == "crashmageddon" and SP.pending(m) and m["roblox_owner"] == "son"
-    svc.secret_store.initialize(PASS)
     from foundry_router.client_keys import hash_key
 
     def add(raw):     # the coordinator's key (its heartbeat's client), and another one
@@ -114,7 +119,9 @@ def test_a_windows_slot_changes_users_only_when_foundry_can_reset_it(app, client
     _users(client)
     _to_son(client)
     _windows(svc, studio_gate=False)
+    svc.secret_store.initialize(PASS)
     _beat(svc, "crashmageddon", RESET, "coordinator:b")
+    _beat(svc, "animaluprising", RESET, "coordinator:ws")
     for cfg, want in (({"studio_gate": False}, "runs no Studio gate"),
                       ({"lanes_user": ""}, "has no lanes account"),
                       ({"host": ""}, "names no host")):
@@ -127,6 +134,10 @@ def test_a_windows_slot_changes_users_only_when_foundry_can_reset_it(app, client
     r = _assign(client)
     assert r.status_code == 409 and "older than v0.181.348" in r.json()["error"]["message"]
     assert "coordinator:c" in r.json()["error"]["message"]
+    # v0.181.354 (D62): and give its accounts fresh profiles
+    _beat(svc, "crashmageddon", RESET_ONLY, "coordinator:c")
+    r = _assign(client)
+    assert r.status_code == 409 and "older than v0.181.354" in r.json()["error"]["message"]
     _beat(svc, "crashmageddon", RESET, "coordinator:c")
     # its lanes are refused as on a Linux slot (its lanes account runs the new owner's gates)
     svc.automation.put_slot("animaluprising", "slot-2", {"lanes": True}, "test")
@@ -137,10 +148,11 @@ def test_a_windows_slot_changes_users_only_when_foundry_can_reset_it(app, client
     assert r.status_code == 200 and r.json()["state"] == "releasing", r.text
 
 
-def test_a_windows_slot_never_changes_users_until_d62(app, client, users_on, monkeypatch):
-    # Victor, 2026-12-17 ("A"): the lanes account's profile is not reset by D61
+def test_windows_user_moves_are_on_and_off_refuses_them(app, client, users_on, monkeypatch):
+    # v0.181.354 (D62 part 2): on as released; switched off, every Windows move to another
+    # user is refused before anything else
     src = (ROOT / "foundry_router" / "slot_pool.py").read_text(encoding="utf-8")
-    assert re.search(r"^WINDOWS_USER_MOVES = False$", src, re.M)          # as released
+    assert re.search(r"^WINDOWS_USER_MOVES = True$", src, re.M)           # as released
     monkeypatch.setattr(SP, "WINDOWS_USER_MOVES", False)
     svc = _slot(app, client)
     _users(client)
@@ -150,8 +162,8 @@ def test_a_windows_slot_never_changes_users_until_d62(app, client, users_on, mon
     r = _assign(client)
     assert r.status_code == 409, r.text
     msg = r.json()["error"]["message"]
-    assert "a Windows slot does not yet" in msg and "lanes and Studio accounts' profiles" in msg
-    assert "D62" in msg and svc.machines.get("slot-2")["project"] == "animaluprising"
+    assert "switched off in this router" in msg and "WINDOWS_USER_MOVES" in msg
+    assert svc.machines.get("slot-2")["project"] == "animaluprising"
 
 
 def test_a_linux_slot_with_lanes_still_does_not_change_users(app, client, users_on):
@@ -265,9 +277,20 @@ def test_only_an_admins_coordinator_key_of_the_project_sets_it(app, client, user
     monkeypatch.setattr(project_limits, "owner_limited", unreadable)
     assert client.post(PW_PATH, headers=COORD, json=body).status_code == 403
     monkeypatch.undo()
-    # an admin's orchestration key the project allows: its own [foundry] key may differ from
-    # the one its coordinator heart-beats with
-    assert client.post(PW_PATH, headers=OTHER, json=body).status_code == 200
+    # v0.181.354 (C-9): an admin's key for every project that is not the one a coordinator of
+    # the project heart-beats with is refused; a key limited to the project (its own [foundry]
+    # key may differ from the heart-beat one) and the heart-beat key are taken
+    r = client.post(PW_PATH, headers=OTHER, json=body)
+    assert r.status_code == 403 and "only the key of crashmageddon's coordinator" in r.text
+    from foundry_router.client_keys import hash_key
+
+    def own(raw):
+        raw["clients"] = (raw.get("clients") or []) + [{
+            "name": "crashkey", "key_hash": hash_key("fnd_crash354_key_1234567"),
+            "scopes": ["orchestration"], "projects": ["crashmageddon"], "enabled": True}]
+    svc.config_store.save(own)
+    assert client.post(PW_PATH, headers={"Authorization": "Bearer fnd_crash354_key_1234567"},
+                       json=body).status_code == 200
     assert client.post(PW_PATH, headers=COORD, json=body).status_code == 200
     # the password: never without an admin's key or session (here /admin is open: users are
     # off in this app, and the route itself refuses)
@@ -294,6 +317,14 @@ def test_a_confirmed_sign_in_found_on_another_account_is_reset_again(app, client
     assert not SP.pending(svc.machines.get("slot-2"))
     body = {"project": "crashmageddon", "slot": "slot-2", "signin_id": m["signin_id"],
             "attempt": "a1b2c3d4", "password": "Abcd-Efgh-2345-Jkmn-Pqrs"}
+    # v0.181.354 (C-9): no reset is due while its coordinator reports the slot ready
+    _beat(svc, "crashmageddon", RESET, "coordinator:b",
+          slot_pool={"state": "ready", "signin_id": m["signin_id"]})
+    r = client.post(PW_PATH, headers=COORD, json=body)
+    assert r.status_code == 409 and r.json()["error"]["code"] == "not_due", r.text
+    # its doctor found Studio on another Roblox account: the reseed resets it again
+    _beat(svc, "crashmageddon", RESET, "coordinator:b",
+          slot_pool={"state": "reseeding", "signin_id": m["signin_id"]})
     r = client.post(PW_PATH, headers=COORD, json=body)
     assert r.status_code == 200 and r.json()["state"] == "pending", r.text
     # only staged (the reset may still be refused, busy): the owner's sign-in stands
@@ -461,7 +492,7 @@ def test_the_reset_script_reads_the_password_from_stdin_and_runs_in_order():
     order = ["$studioOn = Stop-Account $u", "$lanesOn = Stop-Account $lu",
              "$sec.AppendChar($ch)",
              "Set-LocalUser -SID $sid -Password $sec -PasswordNeverExpires $true",
-             '"studio password: set for $Account"', "Remove-InProfile $rel",
+             '"studio password: set for $Account (attempt $attempt)"', "Remove-InProfile $rel",
              "Clear-Folder $lanes { $_.Name -ine \".foundry-keep\" }",
              "Clear-Folder $work { $_.Name -ine \".foundry-keep\" }",
              '$_.Name -ine "foundry.git"', '"/deny", "*${sid}:(OI)(CI)RX", "/L"',
@@ -676,8 +707,15 @@ def test_the_real_script_reads_stdin_and_changes_nothing_before_its_checks(tmp_p
             "nosuchlanes348", "-Root", str(tmp_path)]
     r = subprocess.run(args, input="", capture_output=True, text=True, timeout=120)
     assert r.returncode == 1 and "FAIL no new password on standard input" in r.stdout, r.stdout
-    r = subprocess.run(args, input="Abcd-Efgh-2345-Jkmn-Pqrs\n", capture_output=True, text=True,
-                       timeout=120)
+    # v0.181.354 (D62, C-5): the attempt id is the second line; none, or not 16 lowercase hex
+    # digits, is refused before anything else (the password is never printed)
+    for bad in ("", "ABCDEF0123456789", "0123456789abcde"):
+        r = subprocess.run(args, input=f"Abcd-Efgh-2345-Jkmn-Pqrs\n{bad}\n", capture_output=True,
+                           text=True, timeout=120)
+        assert r.returncode == 1 and "FAIL no attempt id on standard input's second line" in r.stdout, r.stdout
+        assert "Abcd-Efgh-2345-Jkmn-Pqrs" not in r.stdout + r.stderr
+    r = subprocess.run(args, input="Abcd-Efgh-2345-Jkmn-Pqrs\n0123456789abcdef\n", capture_output=True,
+                       text=True, timeout=120)
     assert r.returncode == 1, r.stdout + r.stderr
     assert ("FAIL run it as the slot's administrator, elevated" in r.stdout
             or "FAIL there is no local account nosuchacct348" in r.stdout), r.stdout

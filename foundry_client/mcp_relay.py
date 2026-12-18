@@ -28,8 +28,11 @@ and passes its stdin and stdout through a loopback socket.
              D49 W2): the slot's studio-reopen. One line {"v": 1, "token": ..., "op":
              "reopen", "place_id", "universe_id", "never", "task"}; the client reopens Studio
              (studio.py, forced: Studio is ended when it asks to save) and answers one line
-             when the reopen has ended. The place comes from the slot's router settings
-             (slot.env's STUDIO_OPEN and ROJO_NEVER_PLACE_IDS), else the client's own.
+             when the reopen has ended. v0.181.354 (D62, B-06): the place, universe and
+             never-open list are the Studio client's own settings (account-setup writes them
+             from the reseed's pull); the request still sends the place of the lanes
+             account's slot.env, and a place or universe other than the client's is refused
+             (counted with the refused calls). No place in the settings: refused.
   ping       python -m foundry_client.mcp_relay ping (v0.181.346, D49 W3): the client answers
              with its release (a client older than this one answers "unknown request", which
              still shows the relay runs). The Windows slot's foundry-slot doctor asks it.
@@ -70,8 +73,15 @@ KINDS = ("official", "community")
 COMMUNITY_PACKAGE = "@chrrxs/robloxstudio-mcp@3.6.0"
 NPX = r"C:\Program Files\nodejs\npx.cmd"
 HANDSHAKE_MAX = 4096          # bytes of the first line
-HANDSHAKE_S = 10.0            # the whole first line, not each read
-MAX_HANDSHAKES = 16           # connections still sending their first line
+# v0.181.354 (D62, B-15): any local account may connect before the token is checked, so a
+# first line has 2 s (was 10; the connector sends it at once) and 64 connections may be sending
+# theirs (was 16). A gate needs at most MAX_SESSIONS + MAX_OPS + a ping at once, each a line
+# within milliseconds; a waiting one costs a thread and a 4 KiB buffer. Holding all 64 now takes
+# 64 connections renewed every 2 s, not 16 every 10 s (narrowed, not closed: loopback has no
+# per-caller limit).
+HANDSHAKE_S = 2.0             # the whole first line, not each read (the relay's side)
+MAX_HANDSHAKES = 64           # connections still sending their first line
+ASK_S = 10.0                  # the connector's own connect and answer waits (unchanged)
 MAX_SESSIONS = 8
 GRACE_S = 5.0                 # a server's time to exit after its end of input
 RETRY_S = 30.0
@@ -668,7 +678,9 @@ class RelayServer:
         self.handshakes = 0
         self.served = 0
         self.refused = 0
-        self.ops = dict(ops or {})          # v0.181.345: {"reopen": callable(hello) -> reply}
+        # v0.181.345: {"reopen": callable(hello) -> reply}; v0.181.354: the table given is kept
+        # (not copied), so _start can add the requests that need this server
+        self.ops = ops if isinstance(ops, dict) else dict(ops or {})
         self.reader = str(reader or "")     # v0.181.345: one more account may read the file
         self.ops_running = 0
         self.requests = 0
@@ -682,7 +694,7 @@ class RelayServer:
             if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):     # Windows: no other process shares it
                 s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
             s.bind(("127.0.0.1", self.port_wanted))
-            s.listen(16)
+            s.listen(MAX_HANDSHAKES)
             port = s.getsockname()[1]
             token = _rnd.token_urlsafe(32)
             self._write_file(port, token)
@@ -1039,20 +1051,56 @@ def _note(mgr, log) -> Callable[[str], None]:
     return log or (lambda s: mgr._event("client", s) if hasattr(mgr, "_event") else None)
 
 
-def reopen_op(mgr, wait_s: float = REOPEN_WAIT_S, poll: float = 1.0) -> Callable[..., dict]:
+def reopen_place(own: dict, hello: dict) -> tuple:
+    """v0.181.354 (D62, B-06): why a reopen request is refused ('' = it may run) and whether the
+    refusal is counted with the relay's refused calls. The place, universe and never-open list
+    are the Studio account's own client settings (client.toml: account-setup.ps1 writes them
+    from the reseed's pull), never the caller's: a request may name the place (the slot's
+    studio-reopen sends the lanes account's slot.env), and then it must be the same one."""
+    pid, uid = own.get("place_id"), own.get("universe_id")
+    if not (type(pid) is int and pid > 0 and type(uid) is int and uid > 0):
+        return ("the Studio client's settings name no place: run the reseed "
+                "(account-setup writes the slot's place into them)"), False
+    for key, mine in (("place_id", pid), ("universe_id", uid)):
+        got = hello.get(key)
+        if got is None:
+            continue                    # not named: the client's own
+        if type(got) is not int or got != mine:
+            return (f"the request names {key} {str(got)[:24]!r}, not the place this slot's "
+                    f"Studio client is set to ({mine}): a reopen opens only the slot's own "
+                    "place (D62); the Studio client's settings are written by account-setup "
+                    "at a change of user, or by install\\slot.ps1 -Repair"), True
+    return "", False
+
+
+def reopen_op(mgr, wait_s: float = REOPEN_WAIT_S, poll: float = 1.0,
+              count: Optional[Callable[[str], None]] = None) -> Callable[..., dict]:
     """v0.181.345 (D49 W2): the "reopen" request. The client's own Studio reopen (studio.py),
     forced (a slot's Studio is ended when it asks to save, as the Linux slot's studio-reopen
-    kills it) and opened on the place the request names (studio.clean_overrides keeps only
-    place ids). The answer comes when the job has ended, or after wait_s with the job going on;
-    a caller that has gone stops the wait (its request slot is free again), not the job."""
+    kills it). v0.181.354 (D62, B-06): on the place of the client's own settings only
+    (reopen_place); a request naming another place is refused before anything runs and
+    counted (`count`, the relay's refused calls: the Lead sees it). The answer comes when the
+    job has ended, or after wait_s with the job going on; a caller that has gone stops the wait
+    (its request slot is free again), not the job."""
     def run(hello: dict, gone: Callable[[], bool] = lambda: False) -> dict:
         reopen = getattr(mgr, "studio", None)
         if reopen is None:
             return {"ok": False, "state": "failed", "error": "this client has no Studio reopen"}
-        ov = {"place_id": hello.get("place_id"), "universe_id": hello.get("universe_id"),
-              "never_place_ids": hello.get("never")}
+        # v0.181.354 (D62, B-06): the place as client.toml holds it now (account-setup rewrites
+        # the file at every reseed; the running client's settings in memory are not reloaded)
+        read = getattr(reopen, "reopen_settings", None)
+        if not callable(read):
+            read = getattr(reopen, "settings", None)
+        own = read() if callable(read) else {}
+        why, counted = reopen_place(own if isinstance(own, dict) else {}, hello)
+        if why:
+            if counted and count is not None:
+                count("reopen")
+            # no "state": the connector reads it as refused before any reopen (exit 2)
+            return {"ok": False, "error": why}
         task = str(hello.get("task") or "")[:80] or "a slot gate"
-        job = reopen.start(task=task, overrides=ov, force=True)
+        # no overrides: the job reads the client's own place and never-open list itself
+        job = reopen.start(task=task, overrides={}, force=True)
         jid = str(job.get("job") or "")
         t0 = time.monotonic()
         while job.get("state") == "running" and time.monotonic() - t0 < wait_s:
@@ -1089,10 +1137,14 @@ def _start(mgr, cfg: dict, note: Callable[[str], None]) -> bool:
     st = cfg.get("studio") or {}
     try:
         import functools
-        ops = {"reopen": reopen_op(mgr)}
+        ops: dict = {}
         relay = RelayServer(relay_file(st), port=int(st.get("mcp_relay_port") or 0),
                             log=note, ops=ops, reader=str(st.get("mcp_relay_reader") or "").strip())
-        ops["ping"] = functools.partial(ping_op, relay=relay)   # v0.181.352: with its counts
+        # both requests need the relay (its counts), so they are added once it exists; the
+        # server keeps this very table (v0.181.354: it kept a copy, so the ping added here in
+        # v0.181.352 never reached it and was answered "unknown request")
+        ops.update({"reopen": reopen_op(mgr, count=lambda name: relay._count_refusal(name)),
+                    "ping": functools.partial(ping_op, relay=relay)})
         mgr.mcp_relay = relay.start()
         mgr.mcp_relay_error = ""
         return True
@@ -1197,7 +1249,7 @@ def _ask(file: str, extra: dict, wait_s: float, err: Callable[[str], None]):
         return 2
     s = None
     try:
-        s = socket.create_connection(("127.0.0.1", port), timeout=HANDSHAKE_S)
+        s = socket.create_connection(("127.0.0.1", port), timeout=ASK_S)
         s.sendall((json.dumps({"v": PROTOCOL, "token": token, **extra}) + "\n").encode("utf-8"))
         line, rest = _read_line(s, HANDSHAKE_MAX, time.monotonic() + wait_s)
         reply = json.loads(line.decode("utf-8") or "{}")
@@ -1222,7 +1274,7 @@ def connect(kind: str, file: str = "", stdin_fd: int = 0, stdout_fd: int = 1,
     if not profile and os.environ.get("FOUNDRY_MCP_PROFILE", "") in PROFILES:
         profile = os.environ["FOUNDRY_MCP_PROFILE"]
     got = _ask(file, {"server": kind, **({"profile": profile} if profile else {})},
-               HANDSHAKE_S, err)
+               ASK_S, err)
     if isinstance(got, int):
         return got
     s, reply, rest = got
@@ -1327,7 +1379,7 @@ def ping(file: str = "", out: Callable[[str], None] = print,
     client older than v0.181.346 answers "unknown request": it runs the relay all the same),
     2 no relay to reach, refused or no answer."""
     err = _err(err)
-    got = _ask(file, {"op": "ping"}, HANDSHAKE_S, err)
+    got = _ask(file, {"op": "ping"}, ASK_S, err)
     if isinstance(got, int):
         return got
     s, reply, _ = got
@@ -1401,7 +1453,7 @@ def luau(code: str, server: str = "community", file: str = "", wait_ms: int = LU
     Studio MCP server (initialize, then tools/call execute_luau) and print the answer's text.
     Exit 0 Studio answered, 1 it did not (the line says why), 2 no relay to reach or refused."""
     err = _err(err)
-    got = _ask(file, {"server": server}, HANDSHAKE_S, err)
+    got = _ask(file, {"server": server}, ASK_S, err)
     if isinstance(got, int):
         return got
     s, reply, rest = got

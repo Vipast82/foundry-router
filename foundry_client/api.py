@@ -287,6 +287,11 @@ def create_app(mgr: Manager, token: str, cfg_path: Optional[Path] = None,
             # saved), then the merged result as a whole.
             problems = config.check_input(incoming)
             new = config.merge_settings(mgr.cfg, incoming) if not problems else None
+            if new is not None and hasattr(mgr, "place_from_disk"):
+                # v0.181.354 (D62, B-06 fix): the Studio place keys as client.toml holds them
+                # now (account-setup -PlaceOnly writes them behind the running client), unless
+                # this save changes them (names one with a value other than memory's)
+                mgr.place_from_disk(new, incoming, cfg_path)
             problems = problems or config.validate(new)
             if problems:
                 return JSONResponse({"error": "; ".join(problems), "problems": problems},

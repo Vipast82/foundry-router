@@ -41,6 +41,9 @@ class Spec:
     port: int = 0                  # the port it listens on (0 = none)
     owner_pid: Optional[Callable[[], Optional[int]]] = None   # who runs it, if not launched by us
     problem: str = ""              # why it can't start (missing binary, missing folder)
+    # v0.181.354 (D62, D65/B-12): who listens on its port, (verdict, detail): called with None
+    # before a start and with our process's pid after it (rojo_port_check; Rojo only)
+    port_guard: Optional[Callable[..., tuple]] = None
 
 
 def self_argv() -> list:
@@ -447,6 +450,7 @@ def build(cfg: dict) -> dict[str, Spec]:
                        cwd=project, env=r.get("env") or {}, secrets=r.get("secrets") or [],
                        health=lambda: rojo_health(rport), port=rport,
                        owner_pid=lambda: port_owner_pid(rport),
+                       port_guard=lambda own=None: rojo_port_check(rport, own),
                        problem="" if rojo else "rojo was not found; set its path in Settings")
 
     labels = {"blender": "Blender (blender-mcp add-on)", "acestep-music": "ACE-Step music",
@@ -678,6 +682,116 @@ def rojo_health(port: int) -> tuple:
     if code == 0:
         return False, f"port {port} is open but /api/rojo does not answer ({err})"
     return False, f"port {port} is open but /api/rojo returned HTTP {code or err}"
+
+
+_GONE = object()        # v0.181.354 (C354-3): _proc_words' answer for a process that has ended
+
+
+def _proc_words(ps, pid: int) -> tuple:
+    """(name, user or None) of a process; user None when this account cannot read its owner.
+    v0.181.354 (D62, C354-3): (_GONE, None) when the process has ended (psutil.NoSuchProcess,
+    also when it ends between the reads): a listener that just went is not another account's."""
+    nsp = getattr(ps, "NoSuchProcess", None)
+    gone = (lambda e: isinstance(nsp, type) and isinstance(e, nsp))
+    try:
+        proc = ps.Process(pid)
+    except Exception as e:                                       # noqa: BLE001 (gone, denied)
+        return (_GONE, None) if gone(e) else ("?", None)
+    try:
+        name = str(proc.name() or "?")
+    except Exception as e:                                       # noqa: BLE001
+        if gone(e):
+            return _GONE, None
+        name = "?"
+    try:
+        user = str(proc.username() or "") or None
+    except Exception as e:                                       # noqa: BLE001 (AccessDenied)
+        if gone(e):
+            return _GONE, None
+        user = None
+    return name, user
+
+
+def rojo_port_check(port: int, own_pid: Optional[int] = None, ps=None,
+                    sleep: Callable[[float], None] = time.sleep, _retry: bool = True) -> tuple:
+    """v0.181.354 (D62, D65/B-12): who listens on Rojo's port, on any address (127.0.0.1, ::1,
+    0.0.0.0: Studio's plugin asks for localhost). Rojo has no sign-in, so a process of another
+    account listening there would serve its own tree into the owner's Studio (and read what the
+    plugin sends). Returns (verdict, detail):
+    - ("free", "") nobody listens (yet);
+    - ("ours", "") every listener is own_pid or one of its children (a Rokit shim starts the
+      real rojo as its child);
+    - ("account", detail) a listener of this account that is not own_pid's (before a start,
+      own_pid None: a Rojo started outside the client, adopted as before);
+    - ("other", detail) a listener of another account, or one whose owner this account cannot
+      read (SYSTEM, an elevated process): never adopted, and ours is stopped beside it;
+    - ("unknown", detail) psutil is missing or the listeners could not be read: the caller
+      warns and goes on (a workstation or a Linux setup is never blocked by this check).
+    detail names the pid, the process name and its account.
+    v0.181.354 (C354-3): a listener whose process has ended by the time it is read (a Rojo that
+    just restarted) makes the whole check run once more after a short pause; on that second
+    read a listener whose process has ended is gone (left out). When every listener left on the
+    second read has ended, the verdict is "unknown" (warned, never a refusal)."""
+    if ps is None:
+        try:
+            import psutil as ps
+        except ImportError:
+            return "unknown", ("psutil is not installed, so who listens on Rojo's port "
+                               f"{port} is not checked")
+    try:
+        listen = getattr(ps, "CONN_LISTEN", "LISTEN")
+        pids = sorted({c.pid for c in ps.net_connections(kind="tcp")
+                       if c.status == listen and c.laddr and c.laddr.port == port},
+                      key=lambda x: (x is None, x or 0))
+    except Exception as e:                                       # noqa: BLE001 (AccessDenied)
+        return "unknown", f"the listeners on port {port} could not be read ({type(e).__name__})"
+    if not pids:
+        return "free", ""
+    if None in pids:
+        return "unknown", (f"a listener on port {port} belongs to a process this account "
+                           "cannot see")
+    ours = set()
+    if own_pid:
+        ours.add(int(own_pid))
+        try:
+            ours |= {c.pid for c in ps.Process(int(own_pid)).children(recursive=True)}
+        except Exception:                                        # noqa: BLE001 (it ended)
+            pass
+    try:
+        me = str(ps.Process().username() or "")
+    except Exception:                                            # noqa: BLE001
+        me = ""
+    if not me:
+        return "unknown", "this account's own name could not be read"
+    mine, ended, live = [], [], 0
+    for pid in pids:
+        if pid in ours:
+            live += 1
+            continue
+        name, user = _proc_words(ps, pid)
+        if name is _GONE:
+            if _retry:                                           # it may have just restarted
+                sleep(0.5)
+                return _ROJO_PORT_CHECK(port, own_pid, ps=ps, sleep=sleep, _retry=False)
+            ended.append(pid)
+            continue
+        live += 1
+        if user is None or user.lower() != me.lower():
+            who = (f"of the account {user}" if user else
+                   "of another account (its owner cannot be read by this account)")
+            return "other", f"pid {pid} ({name[:60]}) {who}"[:200]
+        mine.append(f"pid {pid} ({name[:60]}) of this account")
+    if not live:
+        return "unknown", (f"the listener(s) on port {port} (pid "
+                           f"{', '.join(str(p) for p in ended[:5])}) ended while they were "
+                           "read")[:200]
+    if mine:
+        return "account", ", ".join(mine)[:200]
+    return "ours", ""
+
+
+# the retry calls the real check, never a stand-in a test put in the module's name
+_ROJO_PORT_CHECK = rojo_port_check
 
 
 def _rojo_msgpack(port: int) -> dict:

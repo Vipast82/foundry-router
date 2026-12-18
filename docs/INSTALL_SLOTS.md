@@ -193,11 +193,9 @@ projects, or inside one user's projects, changes nothing.
 
 - **Only Assign to moves a slot to another user** (admin only). The move is refused unless users
   are on, the new project has an admin's coordinator online on v0.181.324 or newer, the slot is a
-  Linux slot host, and the slot has no lanes. A Windows slot is refused for now (its Studio
-  account's reset is built, but its lanes account's profile is not reset yet: D62, a later release; "A Windows
-  slot given to another user" below): keep it with its user, or remove it, make its Studio and
-  lanes accounts again by hand, run the installer and add it for the new owner. A local slot:
-  sign Studio out by hand, delete the slot and add it again.
+  Linux slot host, and the slot has no lanes. A Windows slot moves too since v0.181.354, with
+  both its accounts given fresh profiles ("A Windows slot given to another user" below). A local
+  slot: sign Studio out by hand, delete the slot and add it again.
 - **The sign-out.** The new project's coordinator runs `foundry-slot reseed --signout`: it removes
   the Studio sign-in volume (the old user's Roblox session; Studio installs again on start). A slot
   host whose `foundry-slot` does not say it signed out stops the reseed: run `setup-host.sh
@@ -448,6 +446,19 @@ services is on. The list stops the MCP tools that do those things directly (Open
 experience and monetization settings, saving the place, HTTP, Creator Store inserts, generation),
 script edits in Studio (Rojo would not keep them), rbxm import and export and recordings (they take
 file paths), and simulated input.
+
+**Accepted risk: what `execute_luau` can do (v0.181.354).** On a Windows slot, `execute_luau` and
+the runtime evals are open to anything that runs as the lanes account: the gate's pipeline, and
+the code the lanes' agents write and run. Luau run that way has the reach of a Studio plugin in the
+owner's signed-in Studio. It can change and save the open place (a Team Create or cloud place saves
+to Roblox), insert assets, make a plugin's HTTP requests, and reach the universe's DataStores,
+MemoryStores and MessagingService in a playtest when Studio access to API services is on. It cannot
+publish the place to players by itself, and the relay opens only the slot's own place (v0.181.354:
+the reopen takes its place from the Studio account's own settings). The gate cannot work without
+these tools, so this is accepted, not fixed: give a Windows slot only to a project whose owner
+accepts that the AI's code acts in Studio with their Roblox sign-in, keep Studio access to API
+services off in the slot's places unless a test needs it, and keep the place a TEST place
+(`STUDIO_OPEN`).
 
 **Refused calls reach the Lead.** `foundry-slot status` prints `relay-tools: limited, <n> refused
 (last: <tools>)` (from the relay's ping), or `not limited` for a Studio client older than this
@@ -751,20 +762,45 @@ still answer the key sync (the audit's H3, Victor's decision). The link and link
 right before each `icacls`, not inside it: a link the account makes in the moment between them is
 not seen (as for junctions since v0.181.347).
 
-**A Windows slot given to another user (v0.181.348, D61; v0.181.353, D62 part 1; held until D62
-part 2).** Not yet: the router refuses a Windows slot's move to another user until D62's second
-release (v0.181.354: the slot key made new on each move, the move gate checking the slot's
-scripts, and the rest of the audit's D62 items). The reset below, with D62's fresh profiles, is
-built and tested for when it is allowed. Then a Windows slot that runs Studio gates and has its lanes
-account may move to another user's project (Assign to, admin only) when every coordinator of
-that project online is of v0.181.348 or newer. As on a Linux slot, a slot with
-lanes (or lane keys) is refused: its lanes account runs the new owner's gates and could read
-every project's lane store. The new project's coordinator:
+**A Windows slot given to another user (v0.181.348, D61; v0.181.353 and v0.181.354, D62).**
+Since v0.181.354 the router lets a Windows slot move to another user's project (Assign to, admin
+only). The move is refused unless:
+
+- the slot runs Studio gates and has its lanes account, and has no lanes (or lane keys): as on a
+  Linux slot, its lanes account runs the new owner's gates and could read every project's lane
+  store;
+- every coordinator of the new project online is of v0.181.354 or newer (it declares
+  `profile_reset`);
+- a coordinator of the slot's current project read the slot's status in the last 3 hours and
+  saw its scripts at v0.181.354 or newer (run `install\slot.ps1 -Repair` on it, as its
+  administrator, when they are older; when that project has no coordinator online, start it,
+  or remove the slot, run the installer and add it again for the new owner);
+- unless `secrets.allow_http` is on, every coordinator of the new project online reached the
+  router over https or from the router's own PC (the router records how each heartbeat came,
+  from its connection, never from a header): the new slot key is handed out only that way;
+- Access → Secrets is unlocked (the slot's new key is kept there until the slot has it);
+- the new project's `studio_sync` is not `manual` (the relay refuses the script-edit tools on a
+  Windows slot, D64: set it to `rojo` or `mcp_push`; the coordinator refuses to bind such a
+  slot too, and the board says why).
+
+At the move the router gives the slot key a new value at once (the old one stops working,
+whoever held it) and turns the slot's lanes key off. It keeps the new value encrypted in its
+secret store, served by no pull, and hands it only to the new project's coordinator when it
+stages the Studio password for that sign-in. No new code is needed. Only the key a coordinator
+of the project heart-beats with (or an orchestration key that names the project) may stage or
+confirm, only while that sign-in's reset is due, and a confirm counts only for the sign-in it
+was staged for.
+
+The new project's coordinator:
 
 - makes a new random password (five groups of four letters and digits), stores it on the router
   as pending (Access → Secrets must be unlocked: while it is locked nothing runs on the slot and
-  the reseed says so), and runs `foundry-slot reseed --signout` as the admin account with the
-  password on its standard input (never on a command line or in a file);
+  the reseed says so), and runs `foundry-slot reseed --signout` as the admin account with three
+  lines on its standard input (never on a command line or in a file): the password, the
+  attempt's id, and the slot's new key (or `-`, always with `--studio-only`). The reset prints
+  `studio password: set for <account> (attempt <id>)`, and the coordinator counts only that line
+  with its own attempt's id (v0.181.354), and counts the slot signed out only when the reseed
+  ends with no error;
 - `foundry-slot` checks what the reseed needs (the router's address, `slot-secrets`), then runs
   `C:\Foundry\bin\studio-reset.ps1` with Windows PowerShell (elevated, under the slot lock and
   only when the slot is idle; one reset at a time: a later one waits up to 10 minutes for an
@@ -838,11 +874,31 @@ every project's lane store. The new project's coordinator:
   the venv's python as their own account, with the installer's arguments, folder and logon type
   (else it stops, naming the fix). Then the lanes
   account's client starts. What it could not do (a lanes model key not there yet: press Lanes:
-  on, then run the installer's `-Repair`) is a `account-setup: warning:` line, which the
-  coordinator keeps in the reseed record and the heartbeat and sends to the Lead as a notice. The reseed prints
+  on) is a `account-setup: warning:` line, which the
+  coordinator keeps in the reseed record and the heartbeat and sends to the Lead as a notice.
+  v0.181.354: once Lanes is on, the coordinator's upkeep runs `foundry-slot lane-keys` on the
+  idle slot (at most once an hour while the warnings stand; `slot-keep <project> lane-keys
+  --slot <id>` at once): the admin's settings pull, then `account-setup.ps1 -KeysOnly`, which
+  writes only the Foundry keys in `client-secrets.json` again and restarts the lanes client when
+  they changed. No installer run is needed. The reseed prints
   `reseed: <studio> and <lanes> set up again (fresh profiles)`, and the coordinator keeps that in
   the reseed record (`profiles_reset`) and an event (`slot_profiles_reset`).
   The new owner installs Roblox Studio in the Studio account (its profile is new), then signs in.
+- v0.181.354 (D62 part 2): when a new slot key came, `foundry-slot` writes it to
+  `C:\Foundry\studio-slot\slot-key.txt` (through a folder only administrators open) before
+  its settings pull and prints `reseed: slot key written`; the coordinator then confirms it and
+  the router drops its copy. account-setup makes the lanes key again with it
+  (`account-setup: lanes key made again`; the lanes account reads only `lanes-key.txt`). A full
+  reset also removes both accounts' per-user Store app registrations (a failure is a warning).
+  Every reseed of a slot with a Studio account writes the Studio account's place, universe and
+  never-sync places again from the pull (`account-setup.ps1 -PlaceOnly`), since the relay's
+  reopen opens only that place. A new game mirror the reseed makes is closed at once
+  (administrators and SYSTEM; the lanes account reads). The busy check before a full reset (and
+  the installer's idle check and `lane-keys`) counts only the admin's processes, so a process
+  the old owner's code left cannot hold the slot; every other busy check counts every
+  account's. The coordinator reads the slot's scripts release itself (`foundry-slot status`)
+  before a reset when it has not read it, and never resets a slot whose scripts are older
+  than v0.181.354.
 - confirms the password on the router once the slot said it was set (a confirm sent again
   gets the same answer). One the router never confirmed does not count: the next try resets
   the account again with a new password. Until then the slot's Settings show admins the
@@ -879,10 +935,30 @@ Not reset (v0.181.353): files either account owns elsewhere than its profile, th
 above and `C:\Foundry` (other folders of `C:\`, other drives), and a Documents folder redirected
 out of the profile (OneDrive backup): the accounts keep their SIDs, so they still own them. An
 auto-logon password stored as an LSA secret (Sysinternals Autologon) stays until auto-logon is set
-again. The rest of the audit's D62 items come in v0.181.354, which also lets the move happen:
-the slot key made new on each move, the move gate checking the slot's scripts, the reopen's place
-from the slot's own settings, folders other accounts may read, and the others. The Rojo server
-the lanes account runs answers any account on the slot over 127.0.0.1 (Studio connects to it).
+again. Per-user Store app registrations are removed since v0.181.354. The Rojo server the lanes
+account runs answers any account on the slot over 127.0.0.1 (Studio connects to it; D65,
+accepted). Since v0.181.354 the client checks that what listens on Rojo's port is its own rojo:
+another account's process there is never used, and a listener that is not its own after the
+start stops its Rojo (the component's status and `rojo.log` name the process).
+
+**What the installer changes in v0.181.354.** The lane store, the game copies, `state`, the Rokit
+home and the game mirrors inherit nothing from `C:\Foundry`: only administrators, SYSTEM and the
+lanes account reach them (it reads the mirrors only), and other accounts no longer read them. In
+`state` the lanes account only adds files (it can neither make folders nor delete or replace the
+folder). `slot.json` keeps the Studio account: a run naming another Studio account, or none, takes
+the old one's relay grants, client and task away. `slot.json` is read only after `C:\Foundry` is
+locked and its owners checked, and each value it holds is checked (a hand edit that breaks a
+value stops the run, naming it). The installer holds the slot lock from the release move to the
+client restarts (it waits up to 5 minutes for a gate or reseed to end). The https certificate
+question shows on the console. The installer keeps exactly the workstation keys the key sync keeps.
+
+**Pilot checks after a change of user (v0.181.354).** Both profiles are new (`C:\Users\<account>`
+made at the reset's time); the reseed record shows `profiles_reset`; `Get-BitsTransfer -AllUsers`
+lists no job of either account; `Get-AppxPackage -User <sid>` lists none of the old owner's apps;
+the lanes account's `echo $env:ROKIT_ROOT` (ssh and its client's log) names
+`C:\Foundry\studio-slot\rokit`; the old slot key is refused (Access → Keys shows it rotated) and
+the slot pulls with the new one; `lanes-key.txt` is new; a reopen of another place is refused
+(`relay-tools:` counts it as `reopen`); the new owner installs Roblox Studio and signs in.
 
 Checks for the pilot: a Group Policy execution policy (AllSigned, RemoteSigned with this file
 marked as downloaded) wins over `-ExecutionPolicy Bypass` and stops the reset; PowerShell module
@@ -944,7 +1020,9 @@ but check the slot's PowerShell log once after a reset).
 - **Studio version.** `foundry-slot status` prints `studio: running since <t>, version <v>`
   (`version ?` when it cannot be read), and `doctor` prints an information line
   `ok studio-version: <v>` (never a FAIL). Fleet shows it on the slot's row.
-- **Scripts line.** The installer writes its release into `C:\Foundry\bin\.release`.
+- **Scripts line.** The installer writes its release into `C:\Foundry\bin\.release` (since
+  v0.181.354 only at the end of a complete run: a run that stops part way leaves none, and
+  the slot reads `scripts: unknown`).
   `foundry-slot status` prints `scripts: v<release>` (or `scripts: unknown`). Fleet shows it.
   Fleet and the board say the scripts are behind when they are older than the last release that
   changed the Windows slot scripts (not every Foundry release; most leave them as they are), or

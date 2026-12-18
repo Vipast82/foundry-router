@@ -8,6 +8,8 @@ import os
 import re
 import shutil
 import sys
+import tempfile
+import time
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -395,10 +397,7 @@ def load(path: Path | None = None) -> dict:
         if migrate(raw):                       # drop retired tables quietly, keep one copy
             try:
                 shutil.copy2(p, p.with_name(p.name + ".before-migration"))
-                tmp = p.with_suffix(".toml.tmp")
-                with open(tmp, "wb") as f:
-                    tomli_w.dump(raw, f)
-                os.replace(tmp, p)
+                _write_toml(p, raw)            # v0.181.354 (C354-5): a temp name of its own
             except OSError:
                 pass                           # read-only file: the in-memory copy is clean anyway
     cfg = _merge(DEFAULTS, raw)
@@ -436,16 +435,47 @@ def _keep_legacy_opencode_port(raw: dict, cfg: dict) -> bool:
     return False
 
 
+def _write_toml(p: Path, data: dict) -> None:
+    """v0.181.354 (D62, C354-5): write client.toml through a temporary file of its own (a
+    unique name in the same folder), then rename it into place. Two saves at once (the
+    running client's and account-setup's `workstation settings`, or two threads) each write
+    their own file, so neither renames a file the other is still writing. The temporary file
+    is removed when anything fails. On Windows a rename onto a file another save is renaming,
+    or a reader holds open, fails for a moment: it is tried again for up to about 2 s."""
+    fd, tmp = tempfile.mkstemp(prefix=f".{p.name}.", suffix=".tmp", dir=str(p.parent))
+    try:
+        with os.fdopen(fd, "wb") as f:
+            tomli_w.dump(data, f)
+        if not _plat.is_windows():
+            # mkstemp makes the file 0600; keep the mode client.toml had (0644 for a new one)
+            try:
+                mode = p.stat().st_mode & 0o777
+            except OSError:
+                mode = 0o644
+            os.chmod(tmp, mode)
+        for i in range(40):
+            try:
+                os.replace(tmp, p)
+                break
+            except PermissionError:
+                if i == 39:
+                    raise
+                time.sleep(0.05)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def save(cfg: dict, path: Path | None = None) -> Path:
     errs = validate(cfg)
     if errs:
         raise ConfigError("; ".join(errs))
     p = Path(path or config_path())
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".toml.tmp")
-    with open(tmp, "wb") as f:
-        tomli_w.dump(cfg, f)
-    os.replace(tmp, p)
+    _write_toml(p, cfg)
     return p
 
 

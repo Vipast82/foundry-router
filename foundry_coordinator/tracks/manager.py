@@ -523,6 +523,10 @@ class TrackManager:
             if slot not in SL.configured(P.profile):
                 raise TrackError(f"no enabled Studio slot {slot!r} in [slots] "
                                  f"({', '.join(SL.configured(P.profile)) or 'none configured'})")
+            # v0.181.354 (D64): a Windows slot cannot serve a project that syncs Studio by hand
+            why = SL.sync_refusal({**SL.configured(P.profile)[slot], "id": slot}, P.profile)
+            if why:
+                raise TrackError(why)
             from .. import slot_pool as SP          # plan 8.2: released for another project
             why = SP.blocked(self.store, P.id, slot, P.profile)  # or not reseeded / signed in
             if why:
@@ -1009,6 +1013,10 @@ class TrackManager:
             if why:
                 raise TrackError(why)
         if not unbind:
+            # v0.181.354 (D64): a Windows slot cannot serve a project that syncs Studio by hand
+            why = SL.sync_refusal({**SL.configured(P.profile)[slot], "id": slot}, P.profile)
+            if why:
+                raise TrackError(why)
             from .. import slot_pool as SP          # plan 8.2: released for another project
             why = SP.blocked(self.store, P.id, slot, P.profile)  # or not reseeded / signed in
             if why:

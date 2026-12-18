@@ -384,7 +384,7 @@ _WRITING = {("unblock", None), ("extend-time", None), ("approve", None), ("rejec
 
 def _slot_keep_cmd(c, a) -> int:
     """slot-keep PROJECT status | push | save-dirty | sparse | repack | foundry | image
-    [--slot ID] [--yes] [--version X.Y.Z]: the slot upkeep of slotkeep.py by hand. `sparse`,
+    | lane-keys [--slot ID] [--yes] [--version X.Y.Z]: the slot upkeep of slotkeep.py by hand. `sparse`,
     `repack` and `image` change files on the slot and need --yes; `sparse` saves each
     checkout's dirty files to the workstation first. `foundry` and `image` (v0.181.300) run only
     on an idle slot: the deployed Foundry now, or the slot image of a release
@@ -423,6 +423,9 @@ def _slot_keep_cmd(c, a) -> int:
                         row[k] = f[k]
                 if slot.get("os") == "windows" and K._remote(slot):
                     row.update(K.lanes_view(slot))      # v0.181.351: its lanes account's check
+                unsynced = SL.sync_refusal(slot, P.profile)     # v0.181.354 (D64)
+                if unsynced:
+                    row["sync_refused"] = unsynced
                 print(f"{sid}: {K.words(row) or 'no reading'}"
                       + (f" ({d.get('free_gb')} GB free)" if d.get("pct") is not None else "")
                       + "".join(f"; {k} not read: {v['error']}" for k, v in
@@ -449,6 +452,31 @@ def _slot_keep_cmd(c, a) -> int:
                         print(f"{sid}: {co}: sparse without docs/evidence, now {K.sparse(slot, co)}")
             elif a.kcmd == "repack":
                 print(f"{sid}: bare copy repacked, now {K.repack(slot)}")
+            elif a.kcmd == "lane-keys":
+                # v0.181.354 (D62): what the upkeep does hourly, now: the lanes' model keys
+                # written again on an idle remote Windows slot (foundry-slot lane-keys, as its
+                # admin); account-setup's warnings in the reseed record follow its answer
+                if slot.get("os") != "windows" or not K._remote(slot):
+                    print(f"{sid}: lane-keys: only a remote Windows slot has them")
+                    rc = rc or 2
+                    continue
+                why = SL.lanes_refusal(slot)
+                if why or slot.get("lanes") is not True:
+                    print(f"{sid}: lane-keys: not run: " + (why or "its lanes are off (Lanes: on "
+                                                            "on Access → Machines first)"))
+                    rc = rc or 2
+                    continue
+                if not K.idle(c, P, sid):
+                    print(f"{sid}: busy (a track or a lock holds it): lane-keys not run; try "
+                          "again when it is idle")
+                    rc = rc or 1
+                    continue
+                res = K.run_lane_keys(slot)
+                K._lane_keys_collect(c, P, sid, res)
+                print(f"{sid}: " + ("lane keys written again" if res["done"] else
+                                    f"lane-keys failed (rc {res['rc']}: {res['tail'] or '?'})")
+                      + "".join(f"\n{sid}: warning: {w}" for w in res["warnings"]))
+                rc = rc or (0 if res["done"] else 1)
             elif a.kcmd in ("image", "foundry"):
                 # v0.181.300: only while the coordinator itself holds nothing on the slot; the
                 # slot host checks again (gate marker, lease, processes) before it changes a thing
@@ -1111,10 +1139,12 @@ def main(argv=None, clients=None, foundry=None) -> int:
                                          "checkouts, repack the bare copy")
     x.add_argument("project")
     x.add_argument("kcmd", choices=["status", "push", "save-dirty", "sparse", "repack", "foundry",
-                                    "image"],
+                                    "image", "lane-keys"],
                    help="foundry: send the deployed Foundry to an idle slot now; image: build the "
                         "slot image of this release on the slot (foundry-slot update) and switch "
-                        "to it when the slot is idle")
+                        "to it when the slot is idle; lane-keys: write the lanes' model keys "
+                        "again on an idle Windows slot (what the upkeep does hourly while "
+                        "account-setup's warnings stand)")
     x.add_argument("--slot", default="", help="one slot (default: every enabled slot)")
     x.add_argument("--yes", action="store_true",
                    help="sparse / repack / image: really change the slot")

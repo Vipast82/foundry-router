@@ -120,7 +120,10 @@ _PLAIN = {"busy": "the slot is being moved or changed: wait, then try again",
           "unavailable": "the router could not check the move now: try again in a moment",
           "old_coordinator": "the project's coordinator is too old to let a slot go: ask an admin",
           "not_found": "no such slot or project", "not_yours": "that project is no longer yours",
-          "signin": "the slot needs a Roblox sign-in first", "invalid": "the move was refused"}
+          "signin": "the slot needs a Roblox sign-in first", "invalid": "the move was refused",
+          # v0.181.354: a Windows slot never serves a project whose studio_sync is manual
+          "studio_sync": "that project's studio_sync is manual, which a Windows slot cannot "
+                         "run: ask an admin to set it to rojo or mcp_push"}
 
 
 def _plain(e) -> str:
@@ -205,7 +208,8 @@ async def my_studio_password(request: Request, name: str):
             raise AccountError("no Studio password of this slot is yours (it is made when the "
                                "slot moves to you)", "not_found", 404)
         try:
-            v = SP.studio_password_view(svc, m, f"user:{user}", True)
+            # v0.181.354 (C-7): the current password only (a pending one is never theirs)
+            v = SP.studio_password_view(svc, m, f"user:{user}", True, pending_too=False)
         except SP.SlotPoolError as e:
             raise AccountError("the router cannot show it now (its secret store is locked: "
                                "ask an admin)" if e.status == 503 else str(e), e.code, e.status)

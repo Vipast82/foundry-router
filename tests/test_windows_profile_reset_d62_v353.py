@@ -206,9 +206,12 @@ def test_the_reset_runs_its_steps_in_order():
     assert s.index("if ($Account -ieq $LanesUser)") < s.index("Assert-FoundryRoot $Root")
     main = s[s.index("# 1. no sign-in, no ssh"):]
     order = ["$studioOn = Stop-Account $u", "$lanesOn = Stop-Account $lu",
-             "Set-LocalUser -SID $sid -Password $sec", '"studio password: set for $Account"',
+             "Set-LocalUser -SID $sid -Password $sec",
+             '"studio password: set for $Account (attempt $attempt)"',
              "Set-LocalUser -SID $lsid -Password $lsec -PasswordNeverExpires $true",
              "Remove-InProfile $rel",
+             # v0.181.354 (D62): the Store app registrations, before the profiles
+             "@(@($Account, $sid), @($LanesUser, $lsid))", "Remove-AccountAppx $ax[0] $ax[1]",
              "Remove-Profile $Account $sid $adminSid", "Remove-Profile $LanesUser $lsid $adminSid",
              "Remove-AccountTasks @($Account, $LanesUser) @($sid, $lsid) $Root",
              "Remove-AccountBitsJobs @($Account, $LanesUser)",

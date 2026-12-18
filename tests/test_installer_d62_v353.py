@@ -46,7 +46,7 @@ def test_the_rokit_home_is_a_lanes_folder_outside_the_profile():
     assert PS1.count('(Join-Path $slotDir "rokit")) { Assert-NoReparse $d }') == 2
     assert '(Join-Path $slotDir "rokit")) { $alsoIn[$d] = @($lanesAcct.Sid) }' in PS1
     assert "foreach ($d in $lanes, $workDir, $stateDir, $rokitHome) {" in PS1
-    assert "foreach ($x in $lanes, $workDir, $stateDir, $rokitHome, $sec," in PS1
+    assert "foreach ($x in @($lanes, $workDir, $stateDir, $rokitHome, $sec," in PS1
 
 
 def test_safe_directory_stays_the_lanes_accounts_own():

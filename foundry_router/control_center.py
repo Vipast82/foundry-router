@@ -812,7 +812,10 @@ class ControlCenter:
 
     # ------------------------------------------------------------------ ingest
 
-    def heartbeat(self, payload: dict, client: dict) -> dict:
+    def heartbeat(self, payload: dict, client: dict, transport: Optional[dict] = None) -> dict:
+        """`transport` (v0.181.354, fix R354-3): {scheme, loopback} as the route saw the
+        socket (slot_pool.transport_facts), kept in the source's detail; never from the
+        payload."""
         src = payload.get("source") or {}
         sid = _s(src.get("id"), 120)
         kind = _s(src.get("kind"), 20)
@@ -922,6 +925,10 @@ class ControlCenter:
             for k in ("watch_log", "kilo", "coordinator_owner"):
                 detail.pop(k, None)        # router-wide blocks
             detail["user_key"] = True      # read by the views and the coordinator watchdog
+        if isinstance(transport, dict):
+            detail["transport"] = {
+                "scheme": "https" if transport.get("scheme") == "https" else "http",
+                "loopback": transport.get("loopback") is True}
         now = self.clock()
         server_version = _server_version()
         compat, why = compat_state(payload, server_version)

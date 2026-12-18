@@ -1616,6 +1616,10 @@ async def delete_machine(request: Request, name: str, remove_slot: bool = True):
         svc.secret_store.drop_studio_password(name)
     except Exception:                                            # noqa: BLE001
         svc.machines.event(name, "studio_password_kept", _addr(), "could not be dropped")
+    try:                                         # v0.181.354 (D62): and a slot key held for it
+        svc.secret_store.drop_slot_key(name)
+    except Exception:                                            # noqa: BLE001
+        svc.machines.event(name, "slot_key_kept", _addr(), "could not be dropped")
     svc.machines.event(name, "deleted", _addr())
     return {"ok": True}
 

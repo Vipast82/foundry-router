@@ -7,7 +7,13 @@
 #   slot-proc busy <regex>   exit 0 and print up to 3 matches ("<pid> <command line>") when a
 #                            process's command line matches; 10 when none does. Any other exit
 #                            (no PowerShell, the list failed, an error) means it cannot tell:
-#                            callers count that as busy, so a failure never reads as idle
+#                            callers count that as busy, so a failure never reads as idle.
+#                            v0.181.354 (D62, B-07a): with SLOT_PROC_MINE=1 (foundry-slot's busy
+#                            check) only processes owned by the account running this count (their
+#                            owner's SID read through Win32_Process.GetOwnerSid): another
+#                            account's process (the lanes or the Studio account's) never makes the
+#                            slot busy, and one whose owner cannot be read is not this account's
+#                            (this account always reads its own)
 #   slot-proc kill <regex>   stop every matching process (and what it started); prints
 #                            "killed <n>"; exit 0, or 3 when the list failed
 #   slot-proc started <regex>  (v0.181.346) print when the newest matching process started
@@ -66,6 +72,13 @@ try {
         -not $skip.ContainsKey([int]$_.ProcessId) -and $_.CommandLine -and
         $_.CommandLine -match $pat -and $_.CommandLine -notmatch "slot-proc" })
     if ($env:SLOT_PROC_VERB -eq "busy") {
+        if ($env:SLOT_PROC_MINE -eq "1" -and $hits.Count) {
+            $mine = [string][Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+            $hits = @($hits | Where-Object {
+                $o = $null
+                try { $o = Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid } catch { $o = $null }
+                $o -and $o.ReturnValue -eq 0 -and ([string]$o.Sid) -eq $mine })
+        }
         if ($hits.Count -eq 0) { exit 10 }
         foreach ($h in ($hits | Select-Object -First 3)) {
             # control characters as spaces: a bare CR in a command line would fake a line of

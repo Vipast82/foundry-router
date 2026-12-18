@@ -948,7 +948,10 @@ async def telemetry_heartbeat(request: Request):
                            "only", "forbidden", 403)
     if c.get("owner_limited") and (b.get("source") or {}).get("kind") == "client":
         raise ControlError("a user's key never reports as the Foundry Client", "forbidden", 403)
-    return _cc(request).heartbeat(b, c)
+    # v0.181.354 (fix R354-3): how this source reached the router (the socket's own scheme and
+    # peer, never a forwarding header): a Windows slot's move to another user reads it
+    from .slot_pool import transport_facts
+    return _cc(request).heartbeat(b, c, transport=transport_facts(request))
 
 
 @router.post("/v1/foundry/control/claim")

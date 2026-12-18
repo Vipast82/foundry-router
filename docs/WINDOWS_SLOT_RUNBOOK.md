@@ -10,9 +10,11 @@ This is the owner's list, in order, for turning a Windows PC into a Studio slot.
 the details are in [INSTALL_SLOTS.md](INSTALL_SLOTS.md#a-windows-slot-draft). `install\slot.ps1`
 is still a DRAFT: nothing here has run on a real Windows slot yet. This runbook is the pilot.
 
-Not yet: moving a Windows slot to another user. The router refuses it until D62 (a fresh
-profile for the Studio and lanes accounts on each change of user) is built. Assign to between
-projects of the same owner works.
+Moving a Windows slot to another user (v0.181.354, D62): Assign to does it once the slot's scripts
+and the new project's coordinators are v0.181.354 or newer; both accounts then get fresh profiles
+and the slot a new key (INSTALL_SLOTS.md, "A Windows slot given to another user"). After such a move
+the new owner installs Roblox Studio in the Studio account, then signs in. Run the pilot checks there
+after the first move.
 
 ## 1. The PC
 
@@ -218,6 +220,10 @@ Also check by hand once:
   tools (`execute_luau`, the playtest, runtime-eval, log, screenshot, device and state tools),
   a call to any other Studio tool comes back "not allowed on this slot", and `foundry-slot
   status` then prints `relay-tools: limited, <n> refused (last: <tool>)`.
+- The accepted risk (v0.181.354): `execute_luau` stays open to the lanes account, so the AI's
+  code acts in Studio with the owner's Roblox sign-in, as a plugin would (INSTALL_SLOTS.md,
+  "Accepted risk: what `execute_luau` can do"). Keep the slot's place a TEST place and Studio
+  access to API services off unless a test needs it.
 - `ssh <studio account>@<slot>` is refused, even with a key in that account's own `~\.ssh`.
 - `ssh -o PubkeyAuthentication=no <admin account>@<slot>` is refused (no password ssh).
 - The inbox OpenSSH's version: in PowerShell run as administrator,

@@ -110,7 +110,9 @@ def test_a_reopen_through_the_relay_ends_studio_and_opens_the_slots_place(tmp_pa
     ar.mkdir()
     (ar / "Game_AutoRecovery_0.rbxl").write_bytes(b"x")
     (ar / "keep.rbxl").write_bytes(b"y")
-    reopen = _reopener(tmp_path, be)
+    # v0.181.354 (D62, B-06): the place is the client's own settings; the request names the same
+    reopen = _reopener(tmp_path, be, st=_settings(place_id=9001, universe_id=9002,
+                                                  never_place_ids=[77]))
     srv = _server(tmp_path, ops={"reopen": R.reopen_op(Mgr(reopen), poll=0.01)})
     out = []
     try:
@@ -128,7 +130,7 @@ def test_a_reopen_through_the_relay_ends_studio_and_opens_the_slots_place(tmp_pa
                                  "+universeId:9002")]
     job = list(reopen.jobs.values())[-1]
     assert job["force"] is True and job["task"] == "T1"
-    assert job["overrides"] == {"place_id": 9001, "universe_id": 9002, "never_place_ids": [77, 88]}
+    assert "overrides" not in job          # v0.181.354: the job reads the client's own settings
     texts = " | ".join(s["text"] for s in job["steps"])
     assert "Studio asked 'Roblox Studio' (unsaved changes)" in texts and "Studio ended" in texts
     assert "removed 1 auto-recovery copy" in texts
@@ -228,20 +230,27 @@ def test_a_forced_reopen_never_answers_from_one_already_done(tmp_path):
 
 
 def test_a_request_never_opens_a_place_the_client_never_opens(tmp_path):
-    """The request's never list adds to the client's own (LIVE), never replaces it."""
+    """The request's never list adds to the client's own (LIVE), never replaces it.
+    v0.181.354 (D62, B-06): an override naming another place than the client's own is refused
+    by the job itself, whatever its never list says."""
     be = FakeStudio(asks=False)
     reopen = _reopener(tmp_path, be, st=_settings(never_place_ids=[777]))
-    job = reopen.start(task="g", wait=True, force=True,
-                       overrides={"place_id": 777, "universe_id": 9, "never_place_ids": []})
-    assert job["state"] == "failed" and "never_place_ids" in job["result"], job
+    for ov in ({"place_id": 777, "universe_id": 222, "never_place_ids": []},
+               {"place_id": 778, "universe_id": 222, "never_place_ids": [5]},
+               {"place_id": 111, "universe_id": 9}):
+        job = reopen.start(task="g", wait=True, force=True, overrides=ov)
+        assert job["state"] == "failed" and "not this client's own" in job["result"], job
     assert not [c for c in be.calls if c[0] == "launch"]
+    # the request's list adds: its own place listed there is refused
     job = reopen.start(task="g", wait=True, force=True,
-                       overrides={"place_id": 778, "universe_id": 9, "never_place_ids": [5]})
-    assert job["state"] == "done" and ("launch", ST.launch_uri(
-        {**_settings(), "place_id": 778, "universe_id": 9})) in be.calls
+                       overrides={"place_id": 111, "never_place_ids": [111]})
+    assert job["state"] == "failed" and "never_place_ids" in job["result"], job
+    job = reopen.start(task="g", wait=True, force=True,
+                       overrides={"place_id": 111, "universe_id": 222, "never_place_ids": [5]})
+    assert job["state"] == "done" and ("launch", ST.launch_uri(_settings())) in be.calls
     # a client whose own list is not a list fails closed (it never opens a place unchecked)
     bad = _reopener(tmp_path, FakeStudio(asks=False), st=_settings(never_place_ids="777"))
-    job = bad.start(task="g", wait=True, force=True, overrides={"place_id": 5, "universe_id": 9})
+    job = bad.start(task="g", wait=True, force=True)
     assert job["state"] == "failed" and "never_place_ids" in job["result"]
 
 
@@ -470,7 +479,8 @@ def _run(script_args, env, timeout=120, cwd=None):
 @needs_bash
 def test_studio_reopen_guards_restarts_rojo_and_asks_the_client(tmp_path):
     be = FakeStudio()
-    reopen = _reopener(tmp_path, be)
+    # v0.181.354 (D62, B-06): the Studio client's settings name the place the slot.env names
+    reopen = _reopener(tmp_path, be, st=_settings(place_id=5, universe_id=6))
     srv = _server(tmp_path, ops={"reopen": R.reopen_op(Mgr(reopen), poll=0.01)})
     root = tmp_path / "slot"
     root.mkdir()

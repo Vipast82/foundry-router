@@ -492,6 +492,27 @@ def studio_refusal(slot: Optional[dict]) -> str:
     return ""
 
 
+def sync_refusal(slot: Optional[dict], profile) -> str:
+    """v0.181.354 (D62, D64): why a project cannot bind this slot for the way it syncs Studio,
+    '' when it can. A project whose `[roblox] studio_sync` is manual has its implementer copy
+    the scripts into Studio with the Studio MCP's script-edit tools; a Windows slot's relay
+    refuses those tools (D64), so nothing could copy them there. One check for every binding
+    path: tracks create --slot, set-slot, slot fill and the slot pool's assigned. `profile` is
+    the project's (P.profile, or P)."""
+    if not slot or slot.get("os") != "windows":
+        return ""
+    from foundry_automation.studio_sync import mode_of
+    if mode_of(profile) != "manual":
+        return ""
+    name = f"slot {slot['id']}" if slot.get("id") else "this slot"
+    prof = getattr(profile, "profile", None) or profile
+    pid = str(getattr(prof, "id", "") or "") or "the project"
+    return (f"{name} is a Windows slot and {pid} syncs Studio by hand ([roblox] studio_sync = "
+            "manual): the slot's Studio MCP relay refuses the script-edit tools on a Windows "
+            "slot (D64), so nothing could copy the scripts into its Studio; set studio_sync to "
+            "rojo or mcp_push (Automation → Settings) to use it")
+
+
 def blender_refusal(slot: Optional[dict]) -> str:
     """v0.181.345: why a sprint needing Blender cannot run on this slot, '' when it can. A
     Windows slot runs no Blender pipeline (slot_blender needs a container; Blender is outside

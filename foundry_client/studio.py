@@ -105,6 +105,8 @@ DEFAULTS = {
     # v0.181.345: one more account that may read the relay file (an account SID)
     "mcp_relay_reader": "",
 }
+# v0.181.354 (D62, B-06): what a reopen reads from client.toml on disk (reopen_settings)
+PLACE_KEYS = ("place_id", "universe_id", "never_place_ids")
 
 # Rojo plugin settings (rojo-rbx/rojo v7.7.1 plugin/src/App/init.lua): autoReconnect
 # connects on place open when that place synced before (priorEndpoints[placeId]) and
@@ -181,7 +183,9 @@ def clear_autorecovery(dirs: Optional[list] = None) -> list[str]:
 def clean_overrides(o) -> dict:
     """v0.181.345: the place a slot's reopen opens, as the gate sent it (the slot's router
     settings): place_id / universe_id (whole numbers above 0) and never_place_ids (at most 50);
-    anything else is left out, so the client's own settings apply."""
+    anything else is left out, so the client's own settings apply. v0.181.354 (D62, B-06): a
+    place or universe other than the client's own is refused by the job (_reopen), and the
+    relay sends none (it checks the request against the client's settings itself)."""
     out = {}
     if not isinstance(o, dict):
         return out
@@ -349,8 +353,15 @@ class StudioReopen:
                  alert: Callable[[str, str], None] = lambda key, text: None,
                  clock: Callable[[], float] = time.time,
                  sleep: Callable[[float], None] = time.sleep,
-                 plugin_settings_dir: Optional[str] = None):
+                 plugin_settings_dir: Optional[str] = None,
+                 read_place: Optional[Callable[[], dict]] = None,
+                 log: Callable[[str], None] = lambda text: None):
         self.plugin_settings_dir = plugin_settings_dir
+        # v0.181.354 (D62, B-06): the [studio] table of client.toml as it is on disk now
+        # (account-setup rewrites the file at a reseed; the running client never reloads it)
+        self.read_place = read_place
+        self.log = log
+        self._place_note = ""
         self.autorecovery_dirs: Optional[list] = None    # None = autorecovery_dirs() (tests set it)
         self.get_settings = get_settings
         self.state_dir = state_dir
@@ -366,6 +377,32 @@ class StudioReopen:
     def settings(self) -> dict:
         st = dict(DEFAULTS)
         st.update(self.get_settings() or {})
+        return st
+
+    def reopen_settings(self) -> dict:
+        """v0.181.354 (D62, B-06): settings() with the place, universe and never-open list
+        read from client.toml on disk at each call (read_place): account-setup.ps1 -PlaceOnly
+        rewrites them at every reseed and the running client keeps its old copy in memory.
+        Only when the file cannot be read are the in-memory values used, and the client's log
+        says so (once per reason)."""
+        st = self.settings()
+        if self.read_place is None:
+            return st
+        try:
+            disk = self.read_place()
+            if not isinstance(disk, dict):
+                raise ValueError("its [studio] is not a table")
+        except Exception as e:                                    # noqa: BLE001
+            why = f"{type(e).__name__}: {e}"[:200]
+            text = (f"Studio reopen: the place in client.toml could not be read ({why}); the "
+                    "settings the client started with (or last saved) are used")
+            if text != self._place_note:
+                self._place_note = text
+                self.log(text)
+            return st
+        self._place_note = ""
+        for k in PLACE_KEYS:
+            st[k] = disk.get(k, DEFAULTS[k])
         return st
 
     def _history_path(self) -> Path:
@@ -520,7 +557,15 @@ class StudioReopen:
             self.alert("studio_reopen", f"Studio auto-reopen did not finish: {result}")
 
     def _reopen(self, job: dict) -> tuple[str, str]:
-        own = self.settings()
+        # v0.181.354 (D62, B-06): the place as client.toml holds it now, as the relay checked it
+        own = self.reopen_settings()
+        # v0.181.354 (D62, B-06): an override may name only the client's own place (the relay
+        # checks it first: mcp_relay.reopen_place); another is refused here too, never opened
+        for k in ("place_id", "universe_id"):
+            v = (job.get("overrides") or {}).get(k)
+            if v is not None and v != own.get(k):
+                return "failed", (f"the request names {k} {v}, not this client's own "
+                                  f"({own.get(k)}): a reopen opens only the client's place")
         st = {**own, **(job.get("overrides") or {})}
         # v0.181.345: a request adds to the client's never-open places (LIVE), never replaces
         # them: a place the client's own settings list is refused, whatever the request says

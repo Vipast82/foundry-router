@@ -185,8 +185,11 @@ def test_an_older_windows_slot_runs_the_foundry_checkouts_copy(monkeypatch):
     assert SP._foundry_slot(_slot(), ["idle"], 60)[0] == 127 and len(seen) == 1
     assert "older than this coordinator" in SP._host_error(
         2, "foundry-slot: unknown option: --x", {"os": "windows"})
-    assert "install\\slot.ps1" in SP._host_error(127, "No such file", {"os": "windows"})
-    assert "setup-host.sh" in SP._host_error(127, "No such file", {"os": "linux"})
+    # v0.181.354 (C-13): exit 127 with the shell's own "not found" naming foundry-slot
+    assert "install\\slot.ps1" in SP._host_error(
+        127, "bash: C:/Foundry/bin/foundry-slot: No such file or directory", {"os": "windows"})
+    assert "setup-host.sh" in SP._host_error(
+        127, "bash: line 1: foundry-slot: command not found", {"os": "linux"})
 
 
 # ------------------------------------------------------------------ the upkeep

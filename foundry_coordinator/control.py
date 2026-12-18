@@ -119,6 +119,13 @@ class ControlChannel:
         self.store = coordinator.store
         self.foundry = foundry or next((P.foundry for P in coordinator.projects.values()
                                         if P.foundry is not None), None)
+        # v0.181.354 (C-9): the router takes a Windows slot's Studio password stage and its
+        # confirms only from the key the coordinator heart-beats with: the slot pool posts them
+        # with this client (slot_pool.tick)
+        try:
+            coordinator.control_foundry = self.foundry
+        except Exception:                                         # noqa: BLE001
+            pass
         self.source_id = source_id or f"coordinator:{socket.gethostname()}"
         self.log = log
         self.clock = clock
@@ -308,7 +315,10 @@ class ControlChannel:
                              ["decision_answer"] if lead_on else [])
                 + ["project_pause", "tracks", TRACK_LANES_FEATURE, "queue", "prep_queue",
                    "build_rerun", "orders", SP.FEATURE, SP.SIGNIN_FEATURE, "studio_edits",
-                   KIT_FEATURE, SP.STUDIO_RESET_FEATURE]
+                   KIT_FEATURE, SP.STUDIO_RESET_FEATURE,
+                   # v0.181.354 (D62): a Windows slot's change of user resets both profiles
+                   # (the router moves a Windows slot to another user only with it)
+                   SP.PROFILE_RESET_FEATURE]
                 + (["lead_manager"] if lead_on else [])
                 + (["project_memory"] if mem_on else [])
                 + (["playbook"] if pb_on else []),
@@ -527,7 +537,10 @@ class ControlChannel:
                                                            # v0.181.351: its lanes account's
                                                            # check, and why it takes no work
                                                            "lanes_check", "lanes_account",
-                                                           "lanes_refused")
+                                                           "lanes_refused",
+                                                           # v0.181.354 (D64): studio_sync
+                                                           # manual on a Windows slot
+                                                           "sync_refused")
                      if (kept.get(sid) or {}).get(k) is not None}}
             for sid, s in sorted(conf.items())}
         try:

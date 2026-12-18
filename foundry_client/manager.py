@@ -4,6 +4,7 @@ coordinator, rotating logs. One thread; the API and tray only call its methods."
 from __future__ import annotations
 import foundry_platform as _plat
 
+import copy
 import json
 import os
 import subprocess
@@ -25,6 +26,10 @@ BACKOFF = (2, 5, 15, 30, 60, 120)
 NO_WINDOW = _plat.NO_WINDOW      # CREATE_NO_WINDOW
 START_GRACE = 90          # seconds a new process may take to become healthy
 STOP_WAIT = 10            # seconds to wait for a killed process to go away
+GUARD_EVERY = 60          # v0.181.354 (D65/B-12): seconds between port-owner checks of our Rojo
+# v0.181.354 (D62, B-06 fix): the [studio] keys account-setup.ps1 -PlaceOnly writes into
+# client.toml behind the running client; a save from memory takes them from the file first
+STUDIO_DISK_KEYS = ("auto_reopen", "place_id", "universe_id", "never_place_ids")
 
 
 class Proc:
@@ -47,6 +52,51 @@ class Proc:
         self.last_exit = ""           # how the last process we launched ended
         self.info: dict = {}          # what the health check learned (Rojo: sessionId ...)
         self.session_id = ""          # Rojo: last seen session id (change = plugin must reconnect)
+        # v0.181.354 (D62, D65/B-12): the port guard (Spec.port_guard): when our launched process
+        # was last found alone on its port (0 = not yet), and the last note made (said once)
+        self.guard_at = 0.0
+        self.guard_note = ""
+        # v0.181.354 (C354-3): the pid of a process adopted at start that the port guard checks
+        # (the listener found then); only that pid is ever stopped by the guard
+        self.guard_pid: Optional[int] = None
+        # v0.181.354 (fix F1): that process's create time (psutil), so a pid Windows gave to
+        # another process later is never ended in its place; None = not read
+        self.guard_ctime: Optional[float] = None
+
+
+def _psutil():
+    """psutil, or None when it is not installed (tests put a stand-in here)."""
+    try:
+        import psutil
+    except ImportError:
+        return None
+    return psutil
+
+
+def _create_time(pid: int) -> Optional[float]:
+    """v0.181.354 (fix F1): a process's create time, or None (ended, denied, no psutil)."""
+    ps = _psutil()
+    if ps is None:
+        return None
+    try:
+        t = ps.Process(int(pid)).create_time()
+    except Exception:                                             # noqa: BLE001
+        return None
+    return float(t) if isinstance(t, (int, float)) else None
+
+
+def _listens_on(pid: int, port: Optional[int]) -> Optional[bool]:
+    """v0.181.354 (fix F1): whether pid listens on the TCP port (any address); None when the
+    listeners cannot be read."""
+    ps = _psutil()
+    if ps is None or not port:
+        return None
+    try:
+        listen = getattr(ps, "CONN_LISTEN", "LISTEN")
+        return any(c.pid == pid and c.status == listen and c.laddr and c.laddr.port == port
+                   for c in ps.net_connections(kind="tcp"))
+    except Exception:                                             # noqa: BLE001
+        return None
 
 
 def _server_pid(procs: dict, name: str) -> Optional[int]:
@@ -74,8 +124,10 @@ def _norm(res) -> tuple[bool, str, dict]:
 class Manager:
     def __init__(self, cfg: dict, log_dir: Optional[str] = None,
                  popen: Callable = subprocess.Popen, clock: Callable[[], float] = time.time,
-                 run: Callable = subprocess.run):
+                 run: Callable = subprocess.run, cfg_path: Optional[Path] = None):
         self.cfg = cfg
+        self.cfg_path = cfg_path       # v0.181.354: None = config.config_path() at each read
+        self._place_note = ""          # v0.181.354: place_from_disk's last read failure (said once)
         self.popen = popen
         self.run = run                 # one-shot commands (kilo.jsonc generator)
         self.clock = clock
@@ -110,7 +162,70 @@ class Manager:
         from .studio import StudioReopen
         self.studio = StudioReopen(lambda: self.cfg.get("studio") or {},
                                    cfg["client"]["state_dir"],
-                                   alert=lambda key, text: self._alert(key, text))
+                                   alert=lambda key, text: self._alert(key, text),
+                                   read_place=self._studio_on_disk,
+                                   log=lambda text: self._event("client", text))
+
+    def _studio_on_disk(self) -> dict:
+        """v0.181.354 (D62, B-06): the [studio] table of client.toml as it is on disk now,
+        through the client's own loader (the file the client started from). account-setup.ps1
+        -PlaceOnly rewrites the place there at every reseed, as the Studio account, and the
+        running client never reloads it; a reopen reads it at each request. Raises when the
+        file is missing or cannot be read (the reopen then uses the in-memory settings)."""
+        from . import config as _config
+        p = Path(self.cfg_path or _config.config_path())
+        if not p.is_file():
+            raise FileNotFoundError(f"{p} is not there")
+        return _config.peek(p).get("studio")
+
+    def place_from_disk(self, new: dict, incoming: Optional[dict] = None,
+                        path: Optional[Path] = None) -> list:
+        """v0.181.354 (D62, B-06 fix): before a save of settings built from memory (`new`, a
+        copy about to be written), the [studio] place keys (STUDIO_DISK_KEYS) are taken from
+        client.toml as it is on disk now: account-setup.ps1 -PlaceOnly rewrites them there at
+        every reseed and the running client never reloads, so a save from memory would put the
+        old place back (and the reopen, which reads the file, would refuse the new one).
+        A key the save itself changes is kept: `incoming` (PUT /api/settings' document) names
+        it with a value other than the one in memory. The keys taken go into self.cfg too, so
+        memory and disk agree. A file that is missing or cannot be read changes nothing (the
+        client's log says why, once per reason). Returns the keys whose value came from disk."""
+        from . import config as _config
+        p = Path(path or self.cfg_path or _config.config_path())
+        try:
+            if not p.is_file():
+                return []
+            disk = _config.peek(p).get("studio")
+            if not isinstance(disk, dict):
+                raise ValueError("its [studio] is not a table")
+        except Exception as e:                                    # noqa: BLE001
+            text = (f"settings save: the Studio place in {p} could not be read "
+                    f"({type(e).__name__}: {e})"[:300] + "; the settings in memory are saved")
+            if text != self._place_note:
+                self._place_note = text
+                self._event("client", text)
+            return []
+        self._place_note = ""
+        st = new.get("studio")
+        if not isinstance(st, dict):
+            st = new["studio"] = {}
+        sent = (incoming or {}).get("studio") if isinstance(incoming, dict) else None
+        sent = sent if isinstance(sent, dict) else {}
+        with self.lock:
+            mem = self.cfg.get("studio") if isinstance(self.cfg.get("studio"), dict) else {}
+            keep = {k for k in STUDIO_DISK_KEYS if k in sent and sent[k] != mem.get(k)}
+            taken = []
+            for k in STUDIO_DISK_KEYS:
+                if k in keep or k not in disk:
+                    continue
+                if st.get(k) != disk[k]:
+                    taken.append(k)
+                st[k] = copy.deepcopy(disk[k])
+                if isinstance(self.cfg.get("studio"), dict):
+                    self.cfg["studio"][k] = copy.deepcopy(disk[k])
+        if taken:
+            self._event("client", "settings save: the Studio place keys " + ", ".join(taken)
+                        + f" were read again from {p} (written there by account-setup)")
+        return taken
 
     # ---------------------------------------------------------------- lifecycle
 
@@ -326,11 +441,20 @@ class Manager:
         if not running:
             if now < pr.next_try:
                 return
+            if pr.spec.port_guard is not None:
+                # v0.181.354 (D62, D65/B-12): a process of another account on the port is never
+                # adopted and ours is not started beside it (Rojo has no sign-in)
+                verdict, why = self._port_guard(n, pr, None)
+                if verdict == "other":
+                    pr.state, pr.detail = "error", why
+                    pr.next_try = now + 30
+                    return
             if pr.spec.health:                       # a fresh read: the old probe predates any kill
                 ok, why, info = self._probe(pr)
                 if ok:                               # started outside the client: adopt, don't duplicate
                     pr.adopted, pr.info = True, info
                     pr.state, pr.detail = "running", f"{why} (started outside the client)"
+                    self._adopted_guard(pr, now)
                     self._seen_info(n, pr, info)
                     return
                 if pr.spec.port and _components.port_open(pr.spec.port):
@@ -348,6 +472,7 @@ class Manager:
                     pr.adopted, pr.info = True, {"pid": pid}
                     pr.state, pr.detail = "running", (f"port {pr.spec.port} held by pid {pid} "
                                                       f"(started outside the client)")
+                    self._adopted_guard(pr, now)
                     return
             if any(self.procs[d].want and self.procs[d].state not in ("running",)
                    for d in pr.spec.after if d in self.procs):
@@ -356,6 +481,30 @@ class Manager:
             self._launch(pr)
             return
 
+        if (pr.spec.port_guard is not None and isinstance(pr.p, subprocess.Popen)
+                and pr.p.poll() is None and (not pr.guard_at or now - pr.guard_at >= GUARD_EVERY)):
+            # v0.181.354 (D62, D65/B-12): the process we launched must be the only one listening
+            # on its port (on any address), checked after its start and then every GUARD_EVERY s
+            verdict, why = self._port_guard(n, pr, pr.p.pid)
+            if verdict in ("other", "account"):
+                self._kill(pr, "stopped by the port check (see the note before)")
+                pr.state, pr.detail = "error", why
+                pr.next_try = now + 30
+                return
+            if verdict in ("ours", "unknown"):
+                pr.guard_at = now
+        elif (pr.spec.port_guard is not None and pr.adopted and pr.p is None
+                and (not pr.guard_at or now - pr.guard_at >= GUARD_EVERY)):
+            # v0.181.354 (D62, C354-3): a process adopted at start (a listener of this account
+            # found before our start, checked then) is checked again on the same cycle as one we
+            # started: another account's listener beside it stops it, as it stops ours
+            verdict, why = self._port_guard(n, pr, None, stopping=True)
+            if verdict == "other":
+                self._stop_adopted(pr, "stopped by the port check (see the note before)")
+                pr.state, pr.detail = "error", why
+                pr.next_try = now + 30
+                return
+            pr.guard_at = now
         if pr.spec.health:
             ok, why, info = probes.get(n) or self._probe(pr)
             if ok:
@@ -384,6 +533,98 @@ class Manager:
                                f"restarting ({pr.pending_restart})")
         elif pr.p is not None:
             pr.state, pr.detail = "running", f"pid {pr.p.pid}"
+
+    def _adopted_guard(self, pr: Proc, now: float) -> None:
+        """v0.181.354 (D62, C354-3): a process adopted with a port guard was checked just now
+        (before the adoption, in the start path): the next check is GUARD_EVERY s on, and the
+        pid that listened then is the one the guard may stop."""
+        if pr.spec.port_guard is None:
+            return
+        pr.guard_at = now
+        pid = None
+        if pr.spec.owner_pid:
+            try:
+                pid = pr.spec.owner_pid()
+            except Exception:                                     # noqa: BLE001
+                pid = None
+        pr.guard_pid = int(pid) if isinstance(pid, int) and pid > 0 else None
+        # v0.181.354 (fix F1): its create time, read with the pid
+        pr.guard_ctime = _create_time(pr.guard_pid) if pr.guard_pid else None
+
+    def _stop_adopted(self, pr: Proc, why: str) -> None:
+        """v0.181.354 (D62, C354-3): stop a process adopted at start that the port guard
+        refused. Only the pid found at the adoption (guard_pid) is ended: the port's owner now
+        may be the other account's process. Without that pid, nothing is ended and the note
+        says to end it by hand.
+        v0.181.354 (fix F1): and only while a process with that pid and the create time read at
+        the adoption still exists and still listens on the port: an adopted Rojo that ended may
+        have left its pid to another process (Windows reuses pids), which is never ended."""
+        pid, ctime, label = pr.guard_pid, pr.guard_ctime, pr.spec.label
+        pr.adopted, pr.guard_pid, pr.guard_ctime, pr.guard_at = False, None, None, 0.0
+        if pid is None or not pid_alive(pid):
+            if pid is None:
+                self._event(pr.spec.name, f"{label}: the process started outside the client "
+                                          "could not be found to stop it; end it by hand")
+            return
+        now_ctime = _create_time(pid)
+        if ctime is None or now_ctime is None or abs(now_ctime - ctime) > 0.01:
+            self._event(pr.spec.name, f"{label}: pid {pid} could not be confirmed as the process "
+                                      "started outside the client (it may have ended and its "
+                                      "pid gone to another process), so it was not stopped; "
+                                      "end that process by hand if it is still running")
+            return
+        if not _listens_on(pid, pr.spec.port):
+            self._event(pr.spec.name, f"{label}: the process started outside the client (pid "
+                                      f"{pid}) no longer listens on port {pr.spec.port} (or "
+                                      "its listeners could not be read), so it was not "
+                                      "stopped; end it by hand if it is still running")
+            return
+        self._kill_pid(pid, None, pr.spec.name != "coordinator")
+        deadline = time.monotonic() + STOP_WAIT
+        while pid_alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.25)
+        if pid_alive(pid):
+            self._event(pr.spec.name, f"{label}: could not stop the process that was started "
+                                      f"outside the client (pid {pid}); end it by hand")
+            return
+        self._event(pr.spec.name, why)
+
+    def _port_guard(self, n: str, pr: Proc, own: Optional[int], stopping: bool = False) -> tuple:
+        """v0.181.354 (D62, D65/B-12): run the component's port guard; (verdict, detail), the
+        detail in plain words. A refusal or a check that cannot tell is noted once (an event and
+        a line in the component's log), not at every try. stopping (C354-3): the check of a
+        running process adopted at start (a refusal stops it)."""
+        port = pr.spec.port
+        try:
+            verdict, why = pr.spec.port_guard(own)
+        except Exception as e:                                    # noqa: BLE001
+            verdict, why = "unknown", f"the port check failed ({type(e).__name__}: {e})"[:200]
+        if verdict == "other":
+            done = "stopped" if own or stopping else "not started"
+            text = (f"{pr.spec.label} {done}: port {port} is "
+                    f"also listened on by {why}, which is not this client's {pr.spec.label}; "
+                    f"end that process (or free the port) and the client starts it again")
+        elif verdict == "account" and own:
+            text = (f"{pr.spec.label} stopped: port {port} is also listened on by {why}, not by "
+                    f"the {pr.spec.label} this client started; the one already there is "
+                    f"adopted at the next try")
+        elif verdict == "unknown":
+            text = f"{pr.spec.label}: the owner of port {port} was not checked: {why}"
+        else:
+            pr.guard_note = ""               # cleared: a later refusal is noted again
+            return verdict, why
+        if text != pr.guard_note:
+            pr.guard_note = text
+            self._event(n, text)
+            self._log_line(n, text)
+        return verdict, text
+
+    def _log_line(self, n: str, text: str) -> None:
+        try:
+            with open(self.log_dir / f"{n}.log", "ab", buffering=0) as f:
+                f.write(f"=== {time.strftime('%Y-%m-%d %H:%M:%S')} {text}\n".encode("utf-8"))
+        except OSError:
+            pass
 
     def _seen_info(self, n: str, pr: Proc, info: dict) -> None:
         """Rojo gets a new session id every time it starts; Studio's plugin does not follow."""
@@ -425,6 +666,8 @@ class Manager:
         finally:
             logf.close()
         pr.adopted = False
+        pr.guard_at = 0.0                    # v0.181.354: the new process is checked again
+        pr.guard_pid, pr.guard_ctime = None, None
         pr.started_ts = self.clock()
         pr.state, pr.detail = "starting", f"pid {pr.p.pid}"
         self._event(s.name, "started")

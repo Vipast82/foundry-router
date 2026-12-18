@@ -47,6 +47,21 @@ the slot is not counted as signed out: the next try resets it again with a new p
 password is never logged, kept in the reseed record or put in an event. The owner then signs in
 by Remote Desktop as the Studio account (the Studio account's client not answering is the sign-in
 the owner still has to do, never an error).
+
+v0.181.354 (D62 part 2): on a change of user the router gives the slot key a new value and
+answers it once with the password's stage ("slot_key"). The full reset sends three lines on
+standard input: the password, the attempt id, the new slot key (or "-": none, and always with
+--studio-only). Once the slot printed "reseed: slot key written", the key confirm drops the
+router's copy (a lost confirm is kept as its attempt id only and sent first next time). The
+reset's password line counts only with this attempt's id. The reset counts as done (signed out
+for the sign-in: the next try is a plain reseed, whose account-setup -IfDue finishes the setup)
+once the router took that password's confirm and "reseed: <account> signed out" followed it,
+and "reseed: slot key written" too when a key was sent, whatever the exit (a later step that
+failed still fails the reseed, with its error). A slot whose scripts the upkeep last read as
+older than v0.181.354, or without a release mark, gets no reset at all (_win_signout: nothing is
+staged or run); scripts this coordinator never read (a slot just moved here), or last read as
+too old, are read by the reset itself first, and kept where the upkeep keeps its reads. The
+key, like the password, goes to no log, event, record or heartbeat.
 """
 from __future__ import annotations
 
@@ -64,6 +79,20 @@ log = logging.getLogger(__name__)
 FEATURE = "slot_pool"
 SIGNIN_FEATURE = "slot_signin"   # v0.181.324: signs a slot out from its settings
 STUDIO_RESET_FEATURE = "studio_reset"   # v0.181.348 (D61): resets a Windows slot's Studio account
+# v0.181.354 (D62): a Windows slot's change of user gives both accounts fresh profiles and the
+# slot a new key; the router moves a Windows slot to another user only when it is declared
+PROFILE_RESET_FEATURE = "profile_reset"
+# the new slot key's form, as the slot's foundry-slot reads it (line 3 of the reset's input)
+SLOT_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{20,200}$")
+# v0.181.354 (D62): account-setup's warning for a lanes model key not pulled yet (Read-AdminKeys:
+# "no foundry_key_kilo.txt in <admin-secrets> yet ..."): the only warnings lane-keys fixes
+# (the text after "account-setup: warning: "; tests also feed the short "... .txt yet")
+KEY_WARNING_RE = re.compile(r"^no foundry_key_[a-z0-9_]+\.txt\b")
+
+
+def key_warnings(warnings) -> list:
+    """v0.181.354 (D62): the missing-model-key warnings among account-setup's (in order)."""
+    return [w for w in (warnings or []) if isinstance(w, str) and KEY_WARNING_RE.match(w)]
 STUDIO_PW_PATH = "/v1/foundry/control/studio-password"
 # a Windows reset: logoff waits, the lock walk over the lane store, and up to 10 minutes'
 # wait for an earlier reset still running (studio-reset.ps1's lock)
@@ -215,7 +244,8 @@ def release(c, P, slot: str, actor: str, to_project: str = "") -> dict:
 
 
 ACCOUNT_KEYS = ("signin_id", "signout", "account", "roblox_user", "owner", "signed_out",
-                "seen", "signed_in", "pw_unconfirmed", "signout_mode")   # v0.181.348: Windows
+                "seen", "signed_in", "pw_unconfirmed", "signout_mode",   # v0.181.348: Windows
+                "key_unconfirmed")                                        # v0.181.354 (D62)
 SEEN_MAX = 20                     # sign-in ids remembered, so a stale settings copy never restarts one
 
 
@@ -369,6 +399,19 @@ def assigned(c, P, slot: str, actor: str, from_project: str = "", reseed: bool =
     slot = str(slot or "").strip()
     if not slot:
         raise SlotPoolError("slot is required")
+    # v0.181.354 (D64): a Windows slot (as the project's settings name it) never serves a
+    # project whose studio_sync is manual: Use anyway and a move with no sign-in are refused;
+    # a move to another user still signs the old owner out (the answer says it takes no track)
+    cfg0 = slot_cfg(P, slot)
+    unsynced = SL.sync_refusal({**cfg0, "id": slot}, P.profile) if cfg0 else ""
+    # a slot given back (the router's _give_back after a move that did not finish: no reseed,
+    # no retry, no Use anyway, no sign-in) is always taken: it was this project's already
+    given_back = not (reseed or retry or accept or signin)
+    if unsynced and not given_back and (
+            accept or (not (signin and str(signin.get("signin_id") or "").strip())
+                       and not (reseeds(c.store, P.id).get(slot) or {}).get("signout"))):
+        c.store.event(P.id, "", "slot_sync_refused", detail={"slot": slot, "why": unsynced[:400]})
+        raise SlotPoolError(unsynced[:500])
     sign = None
     if signin and str(signin.get("signin_id") or "").strip():
         sign = (str(signin["signin_id"])[:40], str(signin.get("owner") or "")[:80],
@@ -403,7 +446,8 @@ def assigned(c, P, slot: str, actor: str, from_project: str = "", reseed: bool =
         c.store.event(P.id, "", "slot_reseed_" + ("accepted" if accept else "retried"),
                       detail={"slot": slot, "actor": actor})
         return {"ok": True, "detail": f"{slot}: " + ("used as it is" if accept
-                                                     else "reseed and check again")}
+                                                     else "reseed and check again")
+                + (f"; it takes no track: {unsynced}"[:300] if unsynced else "")}
     forget(c.store, P.id, slot)
     if reseed:
         keep = {k: v for k, v in (reseeds(c.store, P.id).get(slot) or {}).items()
@@ -423,7 +467,8 @@ def assigned(c, P, slot: str, actor: str, from_project: str = "", reseed: bool =
         "slot": slot, "from": from_project, "actor": actor, "reseed": bool(reseed)})
     return {"ok": True, "detail": f"{slot} is now {P.id}'s"
                                   f"{(' (from ' + from_project + ')') if from_project else ''}"
-                                  f"{'; reseed next' if reseed else ''}"}
+                                  f"{'; reseed next' if reseed else ''}"
+                                  + (f"; it takes no track: {unsynced}"[:300] if unsynced else "")}
 
 
 # ---------------------------------------------------------------------------- reseed (v0.181.308)
@@ -479,7 +524,8 @@ def status(store, projects) -> dict:
         if r:
             out[pid] = {k: {x: v.get(x) for x in ("state", "detail", "ts", "step", "doctor",
                                                   "account", "owner", "signin_id", "signed_out",
-                                                  "profiles_reset", "setup_warnings")
+                                                  "profiles_reset", "setup_warnings",
+                                                  "place_warning")   # v0.181.354 (D62)
                             if v.get(x) is not None and (x in ("state", "detail", "ts", "step",
                                                                "doctor") or v.get(x))}
                         for k, v in r.items()}
@@ -511,10 +557,20 @@ def use(c) -> dict:
     return out
 
 
-def _host_error(rc: int, out: str, slot: Optional[dict] = None) -> str:
+def _host_error(rc: int, out: str, slot: Optional[dict] = None,
+                script: str = "foundry-slot") -> str:
+    """Why a slot command failed, in words. v0.181.354 (C-13): a missing script only for exit
+    127 with the shell's own "not found" naming `script` (the reseed's and checkout's output
+    carries text of the game's tools, which may name a missing file of their own)."""
     tail = (out or "").strip().splitlines()[-1:] or [""]
     win = bool(slot and slot.get("os") == "windows")
-    if rc == 127 or "command not found" in out or "No such file" in out:
+    base = str(script or "foundry-slot").rsplit("/", 1)[-1]
+    if rc == 127 and re.search(r"(^|[\s/:])" + re.escape(base)
+                               + r": (command not found|not found|No such file)", out or "", re.M):
+        if base != "foundry-slot":
+            return (f"the Windows slot has no {base}: run install\\slot.ps1 on it again" if win
+                    else f"the slot has no {base}: update its image (or run setup-host.sh "
+                         "--repair on its host)")
         return ("the Windows slot has no foundry-slot: run install\\slot.ps1 on it (v0.181.346 "
                 "or newer)" if win else "the slot host has no foundry-slot: run setup-host.sh on it")
     if rc == 2 and ("unknown option" in out or "say what to do" in out):
@@ -543,7 +599,9 @@ def _foundry_slot(slot: dict, args: list, timeout: float, lanes: bool = False,
         fdir = str(slot.get("foundry_host_dir") or "").rstrip("/")
         # only bash's own "not found" for the installed script: foundry-slot's output may name
         # a missing file itself (a relay file, a push's tail), and is never run twice
-        if rc == 127 and SL.FOUNDRY_SLOT_WIN in out and fdir and root:
+        # v0.181.354 (C-10): never with standard input (a reset's password and slot key): only
+        # the installed C:/Foundry/bin/foundry-slot decides where they go
+        if rc == 127 and stdin is None and SL.FOUNDRY_SLOT_WIN in out and fdir and root:
             alt = fdir + "/contrib/studio-slot/windows/foundry-slot"
             rc2, out2 = SK._run(argv(slot, ["bash", alt, "--root", root] + args),
                                 timeout=timeout, **kw)
@@ -592,13 +650,51 @@ def new_studio_password() -> str:
             return pw
 
 
+def _router_code(e) -> tuple:
+    """v0.181.354: (HTTP status, error code) of a router refusal ((0, "") when none is named):
+    FoundryError's "HTTP <status> <code>" text, or a FoundryDenied's code."""
+    m = re.search(r"\bHTTP (\d{3}) ([A-Za-z_]+)", str(e))
+    if m:
+        return int(m.group(1)), m.group(2)
+    return 0, str(getattr(e, "code", "") or "")
+
+
+def _key_done(e) -> bool:
+    """v0.181.354 (D62): a key confirm the router answered with nothing left to drop: 409
+    stale (another sign-in now) or 404/409 no_delivery (no key held: dropped already)."""
+    status, code = _router_code(e)
+    return code in ("stale", "no_delivery") and status in (0, 404, 409)
+
+
+def _key_confirm(slot: dict, project: str, box: dict, attempt: str) -> None:
+    """v0.181.354 (D62): tell the router the slot wrote its new key (it drops its copy). Raises
+    when the router did not take it (a stale or no_delivery answer counts as taken)."""
+    try:
+        box["router"]._req("POST", STUDIO_PW_PATH, {
+            "project": project, "slot": str(slot.get("id") or ""),
+            "signin_id": str(box.get("signin_id") or ""), "attempt": attempt,
+            "slot_key_confirm": True}, timeout=30)
+    except Exception as e:                                       # noqa: BLE001
+        if not _key_done(e):
+            raise
+
+
 def _confirm_lost(slot: dict, project: str, box: dict) -> None:
     """A reset that set its password but whose confirm was lost (box["pw_unconfirmed"]: its
     attempt id and account, never the password): confirmed now, at the start of any reseed of
     the Windows slot, so the router (and the owner's My account) holds the account's real
-    password whatever this try does."""
-    prev = box.get("pw_unconfirmed")
+    password whatever this try does.
+    v0.181.354 (D62): and a lost key confirm (box["key_unconfirmed"]: its attempt id only,
+    never the key) first."""
     client, sign = box.get("router"), str(box.get("signin_id") or "")
+    kprev = box.get("key_unconfirmed")
+    if client is not None and sign and isinstance(kprev, dict) and kprev.get("attempt"):
+        try:
+            _key_confirm(slot, project, box, str(kprev["attempt"]))
+            box["key_unconfirmed"] = None
+        except Exception:                                        # noqa: BLE001
+            pass                              # kept: the next try sends it again
+    prev = box.get("pw_unconfirmed")
     if client is None or not sign or not isinstance(prev, dict) or not prev.get("attempt") \
             or not prev.get("account"):
         return
@@ -614,18 +710,120 @@ def _confirm_lost(slot: dict, project: str, box: dict) -> None:
         # else kept: the next try sends it again (no new password is staged over it)
 
 
+# v0.181.354 (fix354): the first scripts release whose reset reads the attempt (line 2 of its
+# standard input) and names it in its password line; an older slot's reset sets a password the
+# coordinator can never confirm (and every retry changes it again)
+SIGNOUT_SCRIPTS = "0.181.354"
+
+
+def scripts_read(c, P, sid: str) -> Optional[str]:
+    """v0.181.354 (fix354): a Windows slot's scripts release as the upkeep last read it from
+    `foundry-slot status` (slotkeep keeps it in this process: c._slotkeep[project][slot]
+    ["status"]["scripts"], as the heartbeat's slots block gets it): "X.Y.Z", "" when read
+    without a release mark, None when never read since the coordinator started."""
+    st = ((getattr(c, "__dict__", {}).get("_slotkeep") or {}).get(P.id) or {}).get(sid)
+    if not isinstance(st, dict) or not isinstance(st.get("status"), dict):
+        return None
+    ver = str(st["status"].get("scripts") or "")
+    return ver if re.fullmatch(r"\d+\.\d+\.\d+", ver) else ""
+
+
+def _scripts_refusal(ver) -> str:
+    """v0.181.354 (fix354): why a slot whose scripts were read as `ver` (scripts_read's value,
+    kept in box["scripts_release"] by the tick) gets no Studio reset ("" = it may)."""
+    from . import slotkeep as SK
+    if ver is None:
+        # fix354 F3: _win_signout reads the scripts itself first (C354-1), so it never passes
+        # None; kept for any other caller, worded as that read's failure
+        return ("the slot's scripts release could not be read, so the Studio account was not "
+                "reset: the next try reads it again (foundry-slot status as its administrator)")
+    if not ver:
+        return (f"the slot's scripts carry no release mark (older than v{SIGNOUT_SCRIPTS}), so "
+                "the Studio account was not reset: run install\\slot.ps1 -Repair on it as its "
+                "administrator, then Check again")
+    if SK._older(str(ver), SIGNOUT_SCRIPTS):
+        return (f"the slot's scripts are v{ver}, older than v{SIGNOUT_SCRIPTS} (their reset's "
+                "answer names no attempt: its new password could never be confirmed), so the "
+                "Studio account was not reset: run install\\slot.ps1 -Repair on it as its "
+                "administrator, then Check again")
+    return ""
+
+
+def _read_scripts(slot: dict, box: dict) -> tuple:
+    """v0.181.354 (fix354, C354-1): the slot's scripts release read by the reset itself, with the
+    upkeep's own command, timeout and parser (slotkeep.read_status: `foundry-slot status` as the
+    admin). (release, "") with box["scripts_release"] and box["status_read"] (parse_status's
+    answer, without the lanes check) set, which the tick's collect keeps where the upkeep keeps
+    its reads; (None, why) when it could not be read (nothing kept: the next try reads again)."""
+    from . import slotkeep as SK
+    try:
+        sts = (SK.read_status(slot) if slot.get("os") == "windows" and SK._remote(slot)
+               else {"error": "the slot names no host"})
+    except Exception as e:                                       # noqa: BLE001
+        sts = {"error": f"{type(e).__name__}: {e}"}
+    if not isinstance(sts, dict) or "error" in sts:
+        err = SL._one_line(str((sts if isinstance(sts, dict) else {}).get("error")
+                               or "no answer"), 200)
+        return None, (f"the slot's scripts release could not be read (foundry-slot status as its "
+                      f"administrator: {err}), so the Studio account was not reset: the next try "
+                      "reads it again")
+    kept = {k: v for k, v in sts.items() if k != "lanes_check"}
+    box["status_read"] = kept
+    raw = str(kept.get("scripts") or "")
+    ver = raw if re.fullmatch(r"\d+\.\d+\.\d+", raw) else ""
+    box["scripts_release"] = ver
+    return ver, ""
+
+
+def keep_status(c, P, sid: str, sts: dict) -> None:
+    """v0.181.354 (fix354, C354-1): a `foundry-slot status` the reset read itself, kept where the
+    upkeep keeps its own reads (c._slotkeep[project][slot]["status"], as slotkeep's collect
+    does), so scripts_read, the board and the heartbeat see it. Never raises."""
+    from . import slotkeep as SK
+    try:
+        st = c.__dict__.setdefault("_slotkeep", {}).setdefault(P.id, {}).setdefault(
+            sid, {"at": -1e18})
+        SK._relay_event(c, P, sid, st.get("status"), sts)
+        clock = getattr(c, "clock", None)
+        st["status"] = sts
+        st["status_at"] = float(clock() if callable(clock) else time.time())
+        st.pop("status_failed_at", None)
+    except Exception as e:                                       # noqa: BLE001
+        log.warning("%s: slot %s: the reset's status read not kept: %s", P.id, sid, e)
+
+
 def _win_signout(slot: dict, project: str, game: str, box: dict,
                  studio_only: bool = False) -> tuple:
     """v0.181.348 (D61): reset a Windows slot's Studio account (see the module docstring).
     (rc, output) like foundry-slot's; box["pw_confirmed"] once the router took the new
     password. The password itself goes nowhere else. studio_only: a reset of the same owner's
     sign-in again (Studio found signed in to another Roblox account): the Studio account
-    only; the lanes account, its lane stores and the game copies are the owner's and stay."""
+    only; the lanes account, its lane stores and the game copies are the owner's and stay.
+    v0.181.354 (fix354): box["signout_done"] when the reset counts as done for the sign-in:
+    this attempt's password line confirmed by the router, then "reseed: <account> signed out",
+    then "reseed: slot key written" when a key was sent, whatever the exit code. Refused before
+    anything is staged or run when box["scripts_release"] (the upkeep's last read of the slot's
+    scripts, put there by the tick) is older than SIGNOUT_SCRIPTS or carries no release mark.
+    v0.181.354 (fix354, C354-1): never read (after a move the slot sits under the new project in
+    a reseed state the upkeep skips, so it never would be), or last read as refused: read here
+    first (_read_scripts), then the same rule; a failed read refuses, naming why, and the next
+    try reads again."""
     import secrets as _s
+    box.pop("signout_done", None)
     sid = str(slot.get("id") or "")
     client, sign = box.get("router"), str(box.get("signin_id") or "")
     if client is None or not sign:
         return 1, "no router client or sign-in for the Studio account's new password"
+    if box.get("scripts_release") is None or _scripts_refusal(box.get("scripts_release")):
+        # never read here, or last read as refused: read now (a refused slot sits in a reseed
+        # state the upkeep skips too, so after the owner's -Repair and Check again only this
+        # read sees the new scripts)
+        _ver, err = _read_scripts(slot, box)
+        if err:
+            return 1, err
+    why = _scripts_refusal(box.get("scripts_release"))
+    if why:
+        return 1, why
     _confirm_lost(slot, project, box)
     if box.get("pw_unconfirmed"):
         # the account may hold that earlier password: a new one staged over it, and this reset
@@ -636,22 +834,85 @@ def _win_signout(slot: dict, project: str, game: str, box: dict,
     body = {"project": project, "slot": sid, "signin_id": sign, "attempt": attempt}
     pw = new_studio_password()
     try:
-        client._req("POST", STUDIO_PW_PATH, {**body, "password": pw}, timeout=30)
+        ans = client._req("POST", STUDIO_PW_PATH, {**body, "password": pw}, timeout=30)
     except Exception as e:                                       # noqa: BLE001
+        # v0.181.354 (C-9): the router takes the stage only from this coordinator's heartbeat
+        # key (or a key naming the project), and only while a reset is due for the sign-in
+        code = _router_code(e)[1]
+        if code == "forbidden":
+            return 1, ("the router refused the Studio account's new password from this "
+                       "coordinator's key (403 forbidden: it takes it only from the key the "
+                       f"coordinator heart-beats with, or one whose projects name {project}), so "
+                       "the Studio account was not reset")
+        if code == "not_due":
+            return 1, ("the router has no Studio reset due for this sign-in (409 not_due), so "
+                       "the Studio account was not reset: Check again on Access → Machines if "
+                       "the move is still pending")
         return 1, (f"the router did not take the Studio account's new password, so it was not "
                    f"reset ({str(e)[:200]}): unlock Access → Secrets if it is locked")
+    # v0.181.354 (D62): the slot's new key, when the router holds one for this sign-in (a
+    # change of user); never with --studio-only (the same owner: the key stays)
+    ans = ans[0] if isinstance(ans, tuple) and ans else ans
+    key = "-"
+    if not studio_only and isinstance(ans, dict) and ans.get("slot_key") is not None:
+        key = ans.get("slot_key")
+        if not isinstance(key, str) or not SLOT_KEY_RE.fullmatch(key):
+            pw = key = ""
+            return 1, ("the router answered a slot key the slot would refuse (not 20 to 200 "
+                       "letters, digits, - or _), so the Studio account was not reset: the "
+                       "next try asks again")
+    if not studio_only and isinstance(ans, dict):
+        # v0.181.354 (D62): the router could not hold the slot's new key, or keeps it back on
+        # http: stop before the reset (nothing disabled or wiped), the old key works no more
+        lost = ans.get("slot_key_missing")
+        if lost:
+            pw = key = ""
+            why = re.sub(r"[\x00-\x1f\x7f]+", " ", str(lost)).strip()[:100] or "no reason given"
+            return 1, (f"the slot's new key was lost at the move ({why}): make a new code for "
+                       "the slot on Access → Machines and run install\\slot.ps1 on it again, "
+                       "then Check again")
+        if ans.get("slot_key_withheld"):
+            pw = key = ""
+            return 1, ("the router sends the slot's new key only over https: use the router's "
+                       "https address for this coordinator, or allow http on Access → Secrets, "
+                       "then Check again")
+    sent = key != "-"
     rc, out = _foundry_slot(slot, ["reseed", "--slot", sid, "--project", project, "--game", game,
                                    "--signout"] + (["--studio-only"] if studio_only else []),
                             STEP_TIMEOUT_S["reseed"] + WIN_RESET_EXTRA_S,
-                            stdin=(pw + "\n").encode("ascii"))
-    pw = ""
-    m = re.search(r"^studio password: set for ([A-Za-z0-9][A-Za-z0-9_.-]{0,19})\s*$", out or "",
-                  re.M)
+                            stdin=f"{pw}\n{attempt}\n{key}\n".encode("ascii"))
+    pw = key = ""
+    if sent and re.search(r"^reseed: slot key written\s*$", out or "", re.M):
+        # the slot holds its new key: the router drops its copy (3 tries; a lost confirm is
+        # kept as its attempt id and sent first by the next try)
+        for i in range(3):
+            if i:
+                time.sleep(5 * i)
+            try:
+                _key_confirm(slot, project, box, attempt)
+                box["key_unconfirmed"] = None
+                break
+            except Exception:                                    # noqa: BLE001
+                pass
+        else:
+            box["key_unconfirmed"] = {"attempt": attempt}
+    # v0.181.354 (C-5): the password line counts only with this reset's own attempt id
+    m = re.search(r"^studio password: set for ([A-Za-z0-9][A-Za-z0-9_.-]{0,19}) \(attempt "
+                  + re.escape(attempt) + r"\)\s*$", out or "", re.M)
     if not m:
         if rc != 0 and ("not signed out by Foundry yet" in (out or "")
                         or (studio_only and "unknown option: --studio-only" in (out or ""))):
             return rc, ("the slot's foundry-slot is older than v0.181.348 (it cannot reset the "
                         "Studio account): run install\\slot.ps1 on it again")
+        if re.search(r"^studio password: set for [A-Za-z0-9][A-Za-z0-9_.-]{0,19}\s*$",
+                     out or "", re.M):
+            # a reset older than v0.181.354 (its line names no attempt): not confirmed
+            return 1, ("the slot's foundry-slot is older than v0.181.354 (its reset's answer "
+                       "names no attempt): run install\\slot.ps1 -Repair on it, then Check "
+                       "again (the Studio account is reset again)")
+        if re.search(r"^studio password: set for \S+ \(attempt ", out or "", re.M):
+            return 1, ("the slot's reset answered for another attempt than this one: not "
+                       "confirmed; the next try resets the Studio account again")
         return rc, out
     err = ""
     for i in range(3):
@@ -662,6 +923,16 @@ def _win_signout(slot: dict, project: str, game: str, box: dict,
                         timeout=30)
             box["pw_confirmed"] = True
             box["pw_unconfirmed"] = None
+            # v0.181.354 (fix354): done for the sign-in, whatever the exit, once foundry-slot
+            # said after this attempt's line that the account was signed out (and wrote the
+            # slot's new key when one was sent); a later step that failed (account-setup, the
+            # lanes key, the place) is finished by the next plain reseed's account-setup
+            # -IfDue, never by a second reset. The attempt binding keeps a line from the
+            # lanes account's tools from passing for it (they cannot know the attempt).
+            rest = (out or "")[m.end():]
+            box["signout_done"] = bool(
+                re.search(r"^reseed: " + re.escape(m.group(1)) + r" signed out\b", rest, re.M)
+                and (not sent or re.search(r"^reseed: slot key written\s*$", rest, re.M)))
             return rc, out
         except Exception as e:                                   # noqa: BLE001
             err = str(e)[:200]
@@ -669,6 +940,41 @@ def _win_signout(slot: dict, project: str, game: str, box: dict,
     box["pw_unconfirmed"] = {"attempt": attempt, "account": m.group(1)}
     return 1, (f"the Studio account's password was set, but the router did not confirm it "
                f"({err}): the next try resets it again")
+
+
+RESET_WARNING_PREFIX = "studio-reset: "     # v0.181.354 (fix354, R354-4)
+
+
+def _one_warning(w: str) -> str:
+    return re.sub(r"[\x00-\x1f\x7f]+", " ", w).strip()[:200]
+
+
+def _setup_lines(box: dict, out: str, reset_only: bool = False,
+                 studio_only: bool = False) -> None:
+    """A Windows reseed's warnings for the reseed record (box["setup_warnings"]): account-setup's
+    "account-setup: warning: <text>" lines (v0.181.353; at most 5), and (v0.181.354, fix354,
+    R354-4) studio-reset's own "studio-reset: warning: <text>" lines, which foundry-slot
+    forwards (a Store app or a Windows profile entry that would not go, a task left; at most 5,
+    kept as "studio-reset: <text>"). They share setup_warnings and its notice rules: a later
+    clean setup ("account-setup: done" with no warning in that reseed) clears them, and
+    lane-keys never does (they are no missing model key). `reset_only`: a Studio-only reset's
+    output (no account-setup of its own), whose warnings join the ones already found.
+    fix354 F2: `studio_only` (implied by reset_only): `out` is a -StudioOnly reset's, which gives
+    no account a fresh profile. box["setup_studio_only"] is True while every warning found in
+    this reseed came from such a reset's own lines (no account-setup warning), so the Lead's
+    notice says the Studio account was reset again, not that the accounts got fresh profiles."""
+    studio_only = studio_only or reset_only
+    warn = [] if reset_only else [_one_warning(w) for w in re.findall(
+        r"^account-setup: warning: (.+)$", out or "", re.M)][:5]
+    reset = [(RESET_WARNING_PREFIX + w)[:200] for w in (_one_warning(x) for x in re.findall(
+        r"^studio-reset: warning: (.+)$", out or "", re.M)) if w][:5]
+    if warn or reset:
+        box["setup_studio_only"] = bool(studio_only and not warn and (
+            not box.get("setup_warnings") or box.get("setup_studio_only") is True))
+        box["setup_warnings"] = list(dict.fromkeys(
+            list(box.get("setup_warnings") or []) + warn + reset))[:10]
+    elif not reset_only and re.search(r"^account-setup: done\s*$", out or "", re.M):
+        box["setup_clean"] = True         # a setup without warnings clears the last
 
 
 def _reseed_work(slot: dict, project: str, workspace: str, branch: str, box: dict) -> None:
@@ -688,9 +994,11 @@ def _reseed_work(slot: dict, project: str, workspace: str, branch: str, box: dic
         if win and acct.get("signout"):
             rc, out = _win_signout(slot, project, game, box,
                                    studio_only=acct.get("signout_mode") == "studio")
-            if box.get("pw_confirmed") and re.search(r"^reseed: \S+ signed out", out or "", re.M):
+            if box.get("signout_done"):
                 # the account was reset and the router holds its password: signed out for this
-                # sign-in, even if a later step of this reseed fails (never reset twice)
+                # sign-in, whatever the exit (v0.181.354, fix354: a later step that failed
+                # still fails this reseed below; the next try is a plain reseed whose
+                # account-setup -IfDue finishes the setup, never a second reset)
                 box["signed_out"] = True
         else:
             rc, out = _foundry_slot(slot, ["reseed", "--slot", sid, "--project", project,
@@ -707,12 +1015,19 @@ def _reseed_work(slot: dict, project: str, workspace: str, branch: str, box: dic
                 box["profiles_reset"] = {"studio": m.group(1), "lanes": m.group(2)}
             # its warnings (no model key for the lanes' Kilo or OpenCode yet: Lanes: on, then
             # the installer again) reach the reseed record, an event and the board
-            warn = [re.sub(r"[\x00-\x1f\x7f]+", " ", w).strip()[:200]
-                    for w in re.findall(r"^account-setup: warning: (.+)$", out or "", re.M)][:5]
-            if warn:
-                box["setup_warnings"] = warn
-            elif re.search(r"^account-setup: done\s*$", out or "", re.M):
-                box["setup_clean"] = True         # a setup without warnings clears the last
+            # v0.181.354 (fix354, R354-4): the reset's own warnings too
+            # (fix354 F2: a -StudioOnly reset's are worded as such in the Lead's notice)
+            _setup_lines(box, out, studio_only=bool(
+                acct.get("signout") and acct.get("signout_mode") == "studio"))
+            # v0.181.354 (D62): the Studio account's place (-PlaceOnly, every reseed): its own
+            # warning, never one of setup_warnings (the upkeep's lane-keys cannot fix it); the
+            # latest is kept, and a place write without one clears it
+            pw_lines = re.findall(r"^account-setup: place warning: (.+)$", out or "", re.M)
+            if pw_lines:
+                box["place_warning"] = re.sub(r"[\x00-\x1f\x7f]+", " ",
+                                              pw_lines[-1]).strip()[:200] or "(no text)"
+            elif re.search(r"^account-setup: studio place written for \S+", out or "", re.M):
+                box["place_clean"] = True
         if rc == 3:
             box["busy"] = (out.strip().splitlines() or ["busy"])[-1][:300]
             return
@@ -720,7 +1035,7 @@ def _reseed_work(slot: dict, project: str, workspace: str, branch: str, box: dic
             box["error"] = "foundry-slot reseed: " + _host_error(rc, out, slot)
             return
         if acct.get("signout"):
-            if "signed out" not in out or (win and not box.get("pw_confirmed")):
+            if "signed out" not in out or (win and not box.get("signout_done")):
                 # an older foundry-slot took the order without --signout's meaning: never go on
                 # with the old user's sign-in on the slot
                 box["error"] = ("foundry-slot reseed did not sign the slot out (an older "
@@ -768,13 +1083,13 @@ def _reseed_work(slot: dict, project: str, workspace: str, branch: str, box: dic
                             # the same owner's sign-in again: the Studio account only (their
                             # lanes and game copies stay); a failure or a lost confirm is
                             # tried again by the next reseed (box["resignout"]); a reset done
-                            # and confirmed counts even when a later step failed
+                            # and confirmed counts whatever the exit (v0.181.354, fix354: a
+                            # later step that failed still fails this reseed below)
                             rc2, out2 = _win_signout(slot, project, game, box, studio_only=True)
-                            done = bool(box.get("pw_confirmed")) and bool(
-                                re.search(r"^reseed: \S+ signed out", out2 or "", re.M))
-                            if done:
+                            # v0.181.354 (fix354, R354-4): its reset's warnings reach the Lead
+                            _setup_lines(box, out2, reset_only=True)
+                            if box.get("signout_done"):
                                 box["signed_out"] = True
-                                rc2 = 0
                             else:
                                 box["resignout"] = "studio"
                         else:
@@ -782,8 +1097,15 @@ def _reseed_work(slot: dict, project: str, workspace: str, branch: str, box: dic
                                                              "--project", project, "--game",
                                                              game, "--signout"],
                                                       STEP_TIMEOUT_S["reseed"])
+                        if win and box.get("signout_done") and rc2 != 0:
+                            # v0.181.354 (fix354): reset (counted above), then a later step of
+                            # that reseed failed: its error, and the next try a plain reseed
+                            box["error"] = ("the slot's Studio account was reset (signed out of "
+                                            "the other Roblox account), then its reseed failed: "
+                                            + _host_error(rc2, out2, slot))
+                            return
                         if rc2 != 0 or "signed out" not in out2 or \
-                                (win and not box.get("pw_confirmed")):
+                                (win and not box.get("signout_done")):
                             box["error"] = ("the slot is signed in to another Roblox account and "
                                             "could not be signed out: " + _host_error(rc2, out2, slot))
                             return
@@ -817,7 +1139,8 @@ def _reseed_work(slot: dict, project: str, workspace: str, branch: str, box: dic
                                        _num(slot.get("checkout_timeout_s")) + 300)
                                    if slot.get("os") == "windows" else STEP_TIMEOUT_S["checkout"]))
         if rc != 0 or "SLOT-CHECKOUT" not in out:
-            box["error"] = "slot-checkout: " + _host_error(rc, out, slot)
+            box["error"] = "slot-checkout: " + _host_error(rc, out, slot,
+                                                           script=SL.checkout_cmd(slot))
             return
         # an image older than v0.181.329 serves Rojo whatever it is asked: its doctor checks Rojo
         push = push and "(sync mcp_push)" in out
@@ -882,6 +1205,94 @@ def _reseed_work(slot: dict, project: str, workspace: str, branch: str, box: dic
         box["done"] = time.time()
 
 
+def setup_notice(c, P, sid: str, warnings: list, lead: str) -> dict:
+    """v0.181.353 (D62): the operator notice for a new set of account-setup warnings (the
+    caller sends it only when the set changed). v0.181.354: the reseed's setup and the
+    upkeep's `foundry-slot lane-keys` (slotkeep) share it.
+    v0.181.354 (fix354, R354-4): studio-reset's own warnings ("studio-reset: ...") too."""
+    by_reset = any(str(w).startswith(RESET_WARNING_PREFIX) for w in warnings or [])
+    d = {"kind": "slot_setup_warning", "alert_class": "watch", "slot": sid,
+         "title": f"{P.id}: slot {sid} was set up again with warnings",
+         "text": (f"{lead}: " + "; ".join(warnings)
+                  + ". A missing model key for the lanes comes after Lanes: on: the upkeep then "
+                  "sets the lane keys again by itself (foundry-slot lane-keys, at most once an "
+                  "hour while the slot is idle)."
+                  + (" A studio-reset warning names what the reset could not remove of the old "
+                     "owner's accounts: remove it by hand on the slot as its administrator (the "
+                     "next clean setup clears the warning)." if by_reset else "")
+                  + " Anything else: run install\\slot.ps1 -Repair on the slot as its "
+                  "administrator once it is fixed.")[:900]}
+    c.store.event(P.id, "", "operator_notice", detail=d)
+    return d
+
+
+def place_notice(c, P, sid: str, warning: str) -> dict:
+    """v0.181.354 (D62): the operator notice for a new place warning of account-setup
+    -PlaceOnly (the caller sends it only when the text changed)."""
+    d = {"kind": "slot_place_warning", "alert_class": "watch", "slot": sid,
+         "title": f"{P.id}: slot {sid}'s Studio place could not be set",
+         "text": (f"Slot {sid}: the Studio account's place could not be set from {P.id}'s "
+                  f"settings ({warning}), so the Studio reopen will be refused. Fix: set the "
+                  "slot's place in the project's Roblox settings, then reseed the slot (Check "
+                  "again on Access → Machines).")[:900]}
+    c.store.event(P.id, "", "operator_notice", detail=d)
+    return d
+
+
+def _key_retry(c, P, sid: str, st: dict, boxes: dict, start=None) -> list:
+    """v0.181.354 (D62): a slot key confirm that was lost (the record's key_unconfirmed: its
+    attempt id only) is sent again from each tick while it is set, not only by the next
+    reseed: the router then drops its copy of the key. 409 stale and no_delivery count as
+    done. Runs in a worker (`start`, as the reseeds); its answer is read the next tick (or at
+    once when the worker already ended)."""
+    out: list = []
+    kprev = st.get("key_unconfirmed")
+    kbox = boxes.get(sid)
+    if kbox is not None:
+        if "done" not in kbox:
+            return out                                           # still sending
+        boxes.pop(sid, None)
+        return _key_retry_collect(c, P, sid, kbox)               # once per tick
+    if not isinstance(kprev, dict) or not kprev.get("attempt"):
+        return out
+    client = getattr(c, "control_foundry", None) or getattr(P, "foundry", None)
+    sign = str(st.get("signin_id") or "")
+    if client is None or not sign:
+        return out
+    kbox = {"router": client, "signin_id": sign, "attempt": str(kprev["attempt"])[:40]}
+    boxes[sid] = kbox
+    args = ({"id": sid}, P.id, kbox)
+    if start is not None:
+        start(_key_retry_work, args)
+    else:
+        threading.Thread(target=_key_retry_work, args=args, daemon=True,
+                         name=f"slotkey-{sid}").start()
+    if "done" in kbox:
+        boxes.pop(sid, None)
+        out += _key_retry_collect(c, P, sid, kbox)
+    return out
+
+
+def _key_retry_work(slot: dict, project: str, kbox: dict) -> None:
+    try:
+        _key_confirm(slot, project, kbox, kbox["attempt"])
+        kbox["ok"] = True
+    except Exception as e:                                       # noqa: BLE001
+        kbox["error"] = str(e)[:200]
+    finally:
+        kbox["done"] = time.time()
+
+
+def _key_retry_collect(c, P, sid: str, kbox: dict) -> list:
+    rec = reseeds(c.store, P.id).get(sid) or {}
+    cur = rec.get("key_unconfirmed")
+    if not kbox.get("ok") or not isinstance(cur, dict) or \
+            str(cur.get("attempt") or "") != kbox.get("attempt"):
+        return []                       # kept (tried again next tick), or replaced meanwhile
+    set_reseed(c.store, P.id, sid, key_unconfirmed=None)
+    return [c.store.event(P.id, "", "slot_key_confirmed", detail={"slot": sid})]
+
+
 def tick(c, P, start=None) -> list:
     """Collect finished reseeds and start the due ones. Returns the events written. Never
     raises. `start(target, args)` runs a worker (tests pass their own)."""
@@ -896,6 +1307,7 @@ def tick(c, P, start=None) -> list:
         if not pending:
             return out
         boxes = c.__dict__.setdefault("_slotpool", {}).setdefault(P.id, {})
+        kboxes = c.__dict__.setdefault("_slotkey", {}).setdefault(P.id, {})   # v0.181.354
         configured = SL.configured(P.profile)
         now = time.time()
         for sid in sorted(pending):
@@ -907,6 +1319,14 @@ def tick(c, P, start=None) -> list:
                 boxes.pop(sid, None)
                 out += _collect(c, P, sid, box)
                 continue
+            if st.get("key_unconfirmed") or sid in kboxes:
+                # v0.181.354 (D62): a lost slot key confirm, sent again each tick while set
+                # (never while a reseed of the slot runs: that one sends it first itself)
+                try:
+                    out += _key_retry(c, P, sid, st, kboxes, start)
+                except Exception as e:                           # noqa: BLE001
+                    log.warning("%s: slot %s: key confirm retry failed: %s", P.id, sid, e)
+                st = reseeds(c.store, P.id).get(sid) or st
             state = st.get("state")
             if state == "ready":
                 continue
@@ -999,8 +1419,14 @@ def tick(c, P, start=None) -> list:
             if win and st.get("signin_id"):
                 # v0.181.348 (D61): the router client the new Studio password is stored with
                 # (the first reset, and a later one when another Roblox account signed in)
-                box["router"] = getattr(P, "foundry", None)
+                # v0.181.354 (C-9): the router takes the stage and the confirms only from the
+                # key this coordinator heart-beats with (or one naming the project): the control
+                # channel's client when it runs, else the project's own
+                box["router"] = getattr(c, "control_foundry", None) or getattr(P, "foundry", None)
                 box["signin_id"] = str(st.get("signin_id") or "")
+                # v0.181.354 (fix354): the slot's scripts as the upkeep last read them; a reset
+                # is refused on scripts older than SIGNOUT_SCRIPTS or never read (_win_signout)
+                box["scripts_release"] = scripts_read(c, P, sid)
             if win and st.get("signin_id") and st.get("signed_out") == st.get("signin_id") \
                     and st.get("signed_in") != st.get("signin_id"):
                 # this sign-in's reset ran and the owner was not seen signed in since: the relay
@@ -1008,6 +1434,8 @@ def tick(c, P, start=None) -> list:
                 box["reset_done"] = True
             if win and isinstance(st.get("pw_unconfirmed"), dict):
                 box["pw_unconfirmed"] = st["pw_unconfirmed"]
+            if win and isinstance(st.get("key_unconfirmed"), dict):
+                box["key_unconfirmed"] = st["key_unconfirmed"]     # v0.181.354 (D62)
             # v0.181.329 (plan 11 R1): the slot follows the project's studio_sync (mcp_push:
             # the checkout stops the slot's Rojo, the doctor checks a dry-run push)
             from foundry_automation.studio_sync import mode_of
@@ -1069,11 +1497,18 @@ def _signins_from_settings(c, P) -> None:
 
 
 def _collect(c, P, sid: str, box: dict) -> list:
+    if isinstance(box.get("status_read"), dict):
+        # v0.181.354 (fix354, C354-1): the slot's status the reset read itself: kept for the
+        # upkeep's readers (scripts_read next time, the board), whatever became of the record
+        keep_status(c, P, sid, box["status_read"])
     if (reseeds(c.store, P.id).get(sid) or {}).get("state") != "reseeding":
         return []                     # released or dropped meanwhile
     if "pw_unconfirmed" in box:
         # v0.181.348: a Windows reset's attempt id whose confirm was lost (never a password)
         set_reseed(c.store, P.id, sid, pw_unconfirmed=box["pw_unconfirmed"] or None)
+    if "key_unconfirmed" in box:
+        # v0.181.354 (D62): a slot key confirm that was lost (its attempt id, never the key)
+        set_reseed(c.store, P.id, sid, key_unconfirmed=box["key_unconfirmed"] or None)
     if box.get("signed_out"):
         # the host removed the old sign-in: never again for this sign-in (the new owner may
         # have signed in by the next try); the router reads signed_out from the heartbeat
@@ -1083,20 +1518,40 @@ def _collect(c, P, sid: str, box: dict) -> list:
     if box.get("setup_warnings"):
         # v0.181.353 (D62): what account-setup could not do: the reseed record, the heartbeat,
         # an event and a notice to the Lead (once per set of warnings)
+        # v0.181.354 (fix354, R354-4): studio-reset's own warnings among them ("studio-reset: ")
+        # v0.181.354 (fix354, C354-6): a lane-keys run started before this reseed is stale now
+        # (lane_keys_req cleared: its answer only writes its event)
         old = (reseeds(c.store, P.id).get(sid) or {}).get("setup_warnings")
-        set_reseed(c.store, P.id, sid, setup_warnings=list(box["setup_warnings"]))
+        set_reseed(c.store, P.id, sid, setup_warnings=list(box["setup_warnings"]),
+                   lane_keys_req=None)
         c.store.event(P.id, "", "slot_setup_warning", detail={"slot": sid,
                                                               "warnings": box["setup_warnings"]})
         if old != box["setup_warnings"]:
-            c.store.event(P.id, "", "operator_notice", detail={
-                "kind": "slot_setup_warning", "alert_class": "watch", "slot": sid,
-                "title": f"{P.id}: slot {sid} was set up again with warnings",
-                "text": (f"Slot {sid}'s accounts got fresh profiles for {P.id}, and setting them "
-                         "up again warned: " + "; ".join(box["setup_warnings"])
-                         + ". Run install\\slot.ps1 -Repair on the slot as its administrator "
-                         "once that is fixed (for a missing model key: after Lanes: on).")[:900]})
+            by_reset = any(str(w).startswith(RESET_WARNING_PREFIX)
+                           for w in box["setup_warnings"])
+            if box.get("setup_studio_only") is True:
+                # fix354 F2: only a -StudioOnly reset warned (the same owner's sign-in again):
+                # no account got a fresh profile
+                lead = (f"Slot {sid}'s Studio account was reset again for {P.id} (same owner), "
+                        "and the reset warned")
+            else:
+                lead = (f"Slot {sid}'s accounts got fresh profiles for {P.id}, and "
+                        + ("the reset or setting them up again warned" if by_reset
+                           else "setting them up again warned"))
+            setup_notice(c, P, sid, box["setup_warnings"], lead)
     elif box.get("setup_clean"):
-        set_reseed(c.store, P.id, sid, setup_warnings=None)
+        set_reseed(c.store, P.id, sid, setup_warnings=None, lane_keys_req=None)
+    if box.get("place_warning"):
+        # v0.181.354 (D62): the Studio account's place could not be written: the reseed record
+        # and the heartbeat; an event and a notice to the Lead only when the text changed
+        oldp = (reseeds(c.store, P.id).get(sid) or {}).get("place_warning")
+        newp = str(box["place_warning"])[:200]
+        set_reseed(c.store, P.id, sid, place_warning=newp)
+        if oldp != newp:
+            c.store.event(P.id, "", "slot_place_warning", detail={"slot": sid, "warning": newp})
+            place_notice(c, P, sid, newp)
+    elif box.get("place_clean"):
+        set_reseed(c.store, P.id, sid, place_warning=None)
     if box.get("profiles_reset"):
         # v0.181.353 (D62): when both accounts got fresh profiles (kept in the reseed record and
         # an event)

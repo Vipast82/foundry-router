@@ -147,10 +147,32 @@ fi
 echo "secrets $(sed -n 's/^SLOT_PROJECT=//p' "{_posix(root)}/slot.env")" >> "{lg}/secrets.log"
 exit ${{FAKE_SECRETS_RC:-0}}
 ''')
+    # v0.181.354 (D62): a game mirror the reseed makes is closed by account-setup.ps1 -Mirror,
+    # a reseed --signout's new slot key written by -WriteSlotKey, and the Studio account's place
+    # by -PlaceOnly: this stand-in PowerShell answers those three (never the real script here: tests/client/test_slot_scripts_d62b_v354.py runs
+    # its functions); a test's own stand-in hands those two to it ($FAKE_PS_BASE)
+    baseps = _write(tmp_path / "fakeps-base", f'''#!/usr/bin/env bash
+case "$*" in
+    *" -Mirror "*) printf '%s\\n' "$*" >> "{lg}/mirror.log"
+        [ "${{FAKE_MIRROR:-ok}}" = ok ] || {{ echo "account-setup: FAIL icacls exited 5"; exit 1; }}
+        echo "account-setup: mirror closed ${{*##* -Mirror }} (administrators and SYSTEM; slotlanes reads)"; exit 0 ;;
+    *" -PlaceOnly"*) printf '%s\\n' "$*" >> "{lg}/place.log"
+        [ "${{FAKE_PLACE:-ok}}" = ok ] || {{ echo "account-setup: FAIL writing slotstudio's client settings failed (exit 1)"; exit 1; }}
+        echo "account-setup: studio place written for slotstudio (place 4242)"; exit 0 ;;
+    *" -WriteSlotKey"*) IFS= read -r k; printf '%s|%s\\n' "$*" "${{#k}}" >> "{lg}/slotkey.log"
+        printf '%s' "$k" > "{lg}/slotkey.txt"
+        [ "${{FAKE_SLOTKEY:-ok}}" = ok ] || {{ echo "account-setup: FAIL slot-key.txt could not be put in place"; exit 1; }}
+        echo "account-setup: slot key written"; exit 0 ;;
+esac
+echo "fakeps-base: not expected: $*" >&2; exit 99
+''')
+    setup_stub = _write(tmp_path / "account-setup-stub.ps1", "# stand-in: the fake PowerShell answers\n")
     env = {"FOUNDRY_SLOT_ROOT": _posix(root), "FOUNDRY_DIR": _posix(ROOT),
            "FOUNDRY_PY": _posix(fakepy), "FOUNDRY_SLOT_PROC": _posix(proc),
            "FOUNDRY_SLOT_SECRETS": _posix(secrets), "FOUNDRY_MCP_RELAY_FILE": str(relay.file),
-           "FOUNDRY_DOCTOR_WAIT_MS": "0", "HOME": _posix(tmp_path / "home")}
+           "FOUNDRY_DOCTOR_WAIT_MS": "0", "HOME": _posix(tmp_path / "home"),
+           "FOUNDRY_POWERSHELL": _posix(baseps), "FOUNDRY_ACCOUNT_SETUP": _posix(setup_stub),
+           "FAKE_PS_BASE": _posix(baseps)}
 
     def log(name):
         f = logs / name

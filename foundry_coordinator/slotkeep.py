@@ -67,6 +67,8 @@ FOUNDRY_RETRY_S = 3600.0    # an idle Foundry push that failed is tried again af
 ACCOUNT_EVERY_S = 3600.0    # v0.181.337: the idle account check (and at every container start)
 UNREAD_SIGNIN = 3           # rounds (CHECK_EVERY_S each) Studio does not answer: sign-in
 STATUS_STALE_ROUNDS = 3     # v0.181.349: a Windows slot's status not read for longer: say so
+LANE_KEYS_EVERY_S = 3600.0  # v0.181.354 (D62): `foundry-slot lane-keys` at most once an hour
+LANE_KEYS_TIMEOUT_S = 120
 _NO_WINDOW = _plat.NO_WINDOW
 # The release that last changed what a Windows slot gets from its installer: its scripts
 # (contrib/studio-slot/windows, which install\slot.ps1 copies to C:\Foundry\bin and marks with
@@ -80,7 +82,7 @@ _NO_WINDOW = _plat.NO_WINDOW
 # step). v0.181.351: Windows slot hardening (status's lanes-account line and account-check.ps1,
 # the lanes key, slot-secrets' folders, the installer's sshd block, folder rights and pins).
 # v0.181.352: D64 (the Studio MCP wrappers pass --profile lane to the relay connector)
-WINDOWS_SCRIPTS_RELEASE = "0.181.353"
+WINDOWS_SCRIPTS_RELEASE = "0.181.354"
 REPAIR_HINT = ("run install\\slot.ps1 -Repair on it as its administrator when it is idle "
                "(with -StudioUser again if it runs Studio gates)")
 
@@ -417,6 +419,22 @@ def read_status(slot: dict) -> dict:
     return parse_status(out)
 
 
+def run_lane_keys(slot: dict) -> dict:
+    """v0.181.354 (D62): a remote Windows slot's `C:/Foundry/bin/foundry-slot lane-keys`, run as
+    its admin (host_argv), which pulls the admin's settings and writes the lanes' model keys
+    into the lanes account's client-secrets again (account-setup.ps1 -KeysOnly). {"rc",
+    "done": its "account-setup: keys done" line came, "warnings": its warning lines (control
+    characters out, at most 5), "tail": its last line}. Nothing of a key is in its output."""
+    rc, out = _run(SL.host_argv(slot, [SL.FOUNDRY_SLOT_WIN, "lane-keys"]),
+                   timeout=LANE_KEYS_TIMEOUT_S)
+    warn = [re.sub(r"[\x00-\x1f\x7f]+", " ", w).strip()[:200]
+            for w in re.findall(r"^account-setup: warning: (.+)$", out or "", re.M)][:5]
+    tail = ((out or "").strip().splitlines() or [""])[-1]
+    return {"rc": rc, "done": rc == 0 and bool(re.search(r"^account-setup: keys done\s*$",
+                                                          out or "", re.M)),
+            "warnings": [w for w in warn if w], "tail": SL._one_line(tail, 200)}
+
+
 STUDIO_PROC = "RobloxStudioBeta[.]exe"
 
 
@@ -563,6 +581,10 @@ def _work(slot: dict, jobs: dict, box: dict) -> None:
             box["status"] = {k: v for k, v in sts.items() if k != "lanes_check"}
         if jobs.get("specs"):
             box["specs"] = read_specs(slot)
+        if jobs.get("lane_keys"):
+            # v0.181.354 (D62); fix354 (C354-6): with the run's id
+            box["lane_keys"] = {**run_lane_keys(slot),
+                                "req": str(jobs.get("lane_keys_req") or "")}
         box["foundry"] = fnd = read_foundry(slot)
         # B3 (v0.181.300): an idle slot whose Foundry is older than this coordinator's gets the
         # deployed Foundry now, the way a gate would send it (slots.push_foundry); the host
@@ -682,6 +704,19 @@ def tick(c, P, start=None) -> list:
                 jobs["foundry_to"] = mine
             if now - float(st.get("specs_at") or -1e18) >= ACCOUNT_EVERY_S:
                 jobs["specs"] = True          # v0.181.337: the host's spec check, hourly
+            if free and _lane_keys_due(slot, pending.get(sid) or {}) and \
+                    now - float(st.get("lane_keys_at") or -1e18) >= LANE_KEYS_EVERY_S:
+                # v0.181.354 (D62): account-setup warned (a lanes model key missing after a
+                # change of user): once Lanes is on and the lanes account checked, the upkeep
+                # sets the lane keys again itself, at most once an hour (a failure waits too)
+                jobs["lane_keys"] = True
+                st["lane_keys_at"] = now
+                # v0.181.354 (fix354, C354-6): the run's id, kept in the reseed record: its
+                # answer is applied only while the record still names it (a reseed's setup or
+                # a move since makes it stale)
+                import secrets as _s
+                jobs["lane_keys_req"] = _s.token_hex(8)
+                SP.set_reseed(c.store, P.id, sid, lane_keys_req=jobs["lane_keys_req"])
             st["box"] = box = {}
             if start is not None:
                 start(_work, (slot, jobs, box))
@@ -694,6 +729,70 @@ def tick(c, P, start=None) -> list:
         except Exception:                                        # noqa: BLE001
             pass
     return out
+
+
+def _lane_keys_due(slot: dict, rec: dict) -> bool:
+    """v0.181.354 (D62): a remote Windows slot whose reseed record holds account-setup's
+    missing-model-key warnings (other warnings are not lane-keys' to fix), with Lanes on and
+    its lanes account checked standard (lanes_refusal empty)."""
+    from . import slot_pool as SP
+    return (slot.get("os") == "windows" and _remote(slot)
+            and bool(SP.key_warnings(rec.get("setup_warnings")))
+            and slot.get("lanes") is True and not SL.lanes_refusal(slot))
+
+
+def _lane_keys_collect(c, P, sid: str, res: dict) -> list:
+    """v0.181.354 (D62): `foundry-slot lane-keys`'s answer. Only the missing-model-key warnings
+    are its: "keys done" replaces them in the reseed record's setup_warnings with the ones it
+    still printed (none: they go; the record's other warnings, such as git's trust, stay as
+    they are, and setup_warnings goes only when nothing is left). A notice when the set
+    changed and keys are still missing (as the reseed's setup sends). An event either way.
+    v0.181.354 (fix354, C354-6): an upkeep run's answer (res["req"], its id) is applied only
+    while the reseed record still names that id (lane_keys_req); one that finished after a
+    reseed's setup, a move or a later run (the record names another id, or none) only writes its
+    event (stale). An answer without an id (`slot-keep lane-keys` by hand, run and read at once)
+    is applied; any applied answer clears lane_keys_req, so an older run still out is stale."""
+    from . import slot_pool as SP
+    rec = SP.reseeds(c.store, P.id).get(sid) or {}
+    req = res.get("req")
+    if req is not None and (not req or str(rec.get("lane_keys_req") or "") != str(req)):
+        d = {"slot": sid, "ok": bool(res.get("done")), "warnings": list(res.get("warnings") or []),
+             "digest": True, "stale": True,
+             "text": (f"{sid}: a lane-keys answer came after the slot's reseed record changed (a "
+                      "reseed's setup, a move or a later run since): not applied")[:400]}
+        if not res.get("done"):
+            d["rc"] = res.get("rc")
+        c.store.event(P.id, "", "slot_lane_keys", detail=d)
+        return [d]
+    if rec.get("lane_keys_req"):
+        rec = SP.set_reseed(c.store, P.id, sid, lane_keys_req=None)
+    old = list(rec.get("setup_warnings") or [])
+    old_keys = SP.key_warnings(old)
+    if not old_keys:
+        return []                       # dropped or cleared meanwhile: nothing to change
+    others = [w for w in old if w not in old_keys]
+    got = list(res.get("warnings") or [])
+    keys = SP.key_warnings(got)
+    d = {"slot": sid, "ok": bool(res.get("done")), "warnings": got, "digest": True}
+    if res.get("done"):
+        new = others + keys
+        SP.set_reseed(c.store, P.id, sid, setup_warnings=new or None)
+        if not keys:
+            d["text"] = (f"{sid}: the lanes' model keys were set again; account-setup's "
+                         "key warnings cleared"
+                         + (f" (still standing: {'; '.join(others)})" if others else ""))[:600]
+        else:
+            d["text"] = (f"{sid}: the lane keys were set again, still missing: "
+                         + "; ".join(keys))[:600]
+            if sorted(new) != sorted(old):
+                SP.setup_notice(c, P, sid, new, f"Slot {sid}'s lane keys were set again for "
+                                                f"{P.id}, and it warned")
+    else:
+        d["rc"] = res.get("rc")
+        d["text"] = (f"{sid}: foundry-slot lane-keys failed (rc {res.get('rc')}: "
+                     f"{res.get('tail') or 'no output'}); tried again in an hour")[:400]
+    c.store.event(P.id, "", "slot_lane_keys", detail=d)
+    return [d]
 
 
 def _check_due(c, slot: dict, sid: str) -> bool:
@@ -896,6 +995,8 @@ def _collect(c, P, sid: str, st: dict, box: dict, now: float) -> list:
         return out
     disk, fnd, push = box.get("disk") or {}, box.get("foundry") or {}, box.get("push")
     st["disk"], st["foundry"], st["read_ts"] = disk, fnd, now
+    if isinstance(box.get("lane_keys"), dict):
+        out += _lane_keys_collect(c, P, sid, box["lane_keys"])     # v0.181.354 (D62)
     if "specs" in box:
         st["specs_at"] = now
         if box["specs"]:
@@ -1007,9 +1108,20 @@ def view(c, P) -> dict:
     # v0.181.351: every remote Windows slot shows its lanes check, read in this process or not
     lanes = {sid: lanes_view({**s, "id": sid}) for sid, s in conf.items()
              if s.get("os") == "windows" and _remote(s)}
-    for sid in sorted(set(state) | {k for k, v in lanes.items() if v}):
+    # v0.181.354 (D64): a Windows slot that takes no track of this project (studio_sync manual)
+    unsynced = {}
+    for sid, s in conf.items():
+        try:
+            why = SL.sync_refusal({**s, "id": sid}, P.profile)
+        except Exception:                                        # noqa: BLE001
+            why = ""
+        if why:
+            unsynced[sid] = why
+    for sid in sorted(set(state) | {k for k, v in lanes.items() if v} | set(unsynced)):
         st = state.get(sid) or {}
         row: dict = dict(lanes.get(sid) or {})
+        if unsynced.get(sid):
+            row["sync_refused"] = unsynced[sid][:400]
         disk, fnd = st.get("disk") or {}, st.get("foundry") or {}
         if disk.get("pct") is not None:
             row.update(disk_pct=disk["pct"], free_gb=disk.get("free_gb"))
@@ -1106,6 +1218,10 @@ def words(row: dict) -> str:
     # v0.181.351: a lanes account that keeps lane work off the slot comes first
     if row.get("lanes_account"):
         bits.append(f"lanes account: {row['lanes_account']}")
+    if row.get("sync_refused"):
+        # v0.181.354 (D64): the board and the Lead see why no track goes there
+        bits.append("takes no track: studio_sync is manual, and a Windows slot's relay refuses "
+                    "the script-edit tools (D64): set it to rojo or mcp_push")
     if row.get("disk_pct") is not None:
         bits.append(f"disk {row['disk_pct']}%")
     if row.get("foundry"):

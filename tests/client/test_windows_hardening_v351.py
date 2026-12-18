@@ -356,7 +356,9 @@ def _ageing_reset(slot, tmp_path):
     lg = _posix(tmp_path / "logs")
     d = _posix(root / ".slot.lock.d")
     # v0.181.353 (D62): the reseed then runs account-setup.ps1 -IfDue (nothing due here)
+    # v0.181.354 (D62): a new mirror's permissions go to the fixture's stand-in
     ps = _write(tmp_path / "fakeps-age", f'''#!/usr/bin/env bash
+case "$*" in *" -Mirror "*|*" -WriteSlotKey"*|*" -PlaceOnly"*) exec bash "$FAKE_PS_BASE" "$@" ;; esac
 case "$*" in *account-setup.ps1*) echo "account-setup: nothing due"; exit 0 ;; esac
 IFS= read -r line
 touch -d '1 hour ago' "{d}"
@@ -373,14 +375,14 @@ def test_the_slot_lock_is_touched_while_a_reseed_holds_it(slot, tmp_path):
     env = _ageing_reset(slot, tmp_path)
     age = tmp_path / "logs" / "age.txt"
     t0 = time.monotonic()
-    r = slot["run"]("reseed", "--project", "other", "--signout", _input="Abcd-Efgh-2345-Jkmn-Pqrs\n",
+    r = slot["run"]("reseed", "--project", "other", "--signout", _input="Abcd-Efgh-2345-Jkmn-Pqrs\n0123456789abcdef\n-\n",
                     FOUNDRY_SLOT_LOCK_BEAT="1", **env)
     assert r.returncode == 0, r.stdout + r.stderr
     assert int(age.read_text(encoding="utf-8")) <= 3        # touched while held
     assert not (slot["root"] / ".slot.lock.d").exists()     # given back
     # the touch is what kept it fresh: a beat longer than the hold leaves it an hour old
     age.unlink()
-    r = slot["run"]("reseed", "--project", "other", "--signout", _input="Abcd-Efgh-2345-Jkmn-Pqrs\n",
+    r = slot["run"]("reseed", "--project", "other", "--signout", _input="Abcd-Efgh-2345-Jkmn-Pqrs\n0123456789abcdef\n-\n",
                     FOUNDRY_SLOT_LOCK_BEAT="30", **env)
     assert r.returncode == 0, r.stdout + r.stderr
     assert int(age.read_text(encoding="utf-8")) >= 3000

@@ -312,9 +312,9 @@ def test_the_installer_cleans_up_after_a_changed_lanes_account():
     assert ps.index('/remove:g "*$oldLanesSid" /T /L') < ps.index('$sj.Remove("lanes_user_prev")')
     assert "if ($known.lanes_user_prev) { $prevLanes = [string]$known.lanes_user_prev }" in ps
     assert "net user $prevLanes /active:no" in ps
-    i = ps.index("if ($oldLanesSid) {\n        foreach")
+    i = ps.index("if ($oldLanesSid) {\n        $mirrorsNow")
     assert i < ps.index('/remove:g "*$oldLanesSid" /T /L', i) < ps.index(" 8. ready", i)
-    assert "foreach ($x in $lanes, $workDir, $stateDir, $rokitHome, $sec, $keyFile" in ps[i:i + 400]
+    assert "foreach ($x in @($lanes, $workDir, $stateDir, $rokitHome, $sec, $keyFile" in ps[i:i + 400]
     # a slot installed before foundry-slot existed, with a client running: stop, never force
     up = ps[ps.index("if ($running -and (Get-ExactTag $app)"):ps.index('Read-Pins (Join-Path $app')]
     assert "has no foundry-slot to check it is idle" in up

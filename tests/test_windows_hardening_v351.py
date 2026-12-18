@@ -219,7 +219,8 @@ def test_the_lanes_key_is_asked_for_after_ready_and_written_like_the_slot_key():
             '$lanesAcct.Sid "R"') in ps
     assert '$lanesKeyFile = Join-Path $slotDir "lanes-key.txt"' in ps
     # a lanes account changed: the old one loses the lanes key file too
-    assert "foreach ($x in $lanes, $workDir, $stateDir, $rokitHome, $sec, $keyFile, $lanesKeyFile," in ps
+    # v0.181.354 (D62): with the game mirrors
+    assert "foreach ($x in @($lanes, $workDir, $stateDir, $rokitHome, $sec, $keyFile, $lanesKeyFile," in ps
     # the key is never printed
     for ln in ps.splitlines():
         if "Write-Host" in ln or ln.strip().startswith(("Ok ", "Warn ")):
@@ -376,8 +377,11 @@ def test_accounts_write_below_their_folders_never_the_folders_themselves():
     # lanes, work and state: the link check right before, /L, the lanes account below only
     loop = ps[ps.index("foreach ($d in $lanes, $workDir, $stateDir, $rokitHome) {"):]
     loop = loop[:loop.index("Limit-FileAccess $keyFile")]
-    assert loop.index("Assert-NoReparse $d") < loop.index('/remove:g "*$($lanesAcct.Me)" /L') < \
-        loop.index("Grant-AccountFolder $d $lanesAcct.Sid")
+    # v0.181.354 (D62, A-M1): Close-AccountFolder walks the folder first, takes inheritance off
+    # and removes every other account's entry (this account's too) before the grant
+    assert loop.index("Close-AccountFolder $d @($lanesAcct.Sid)") < loop.index("Grant-AccountFolder $d $lanesAcct.Sid")
+    close = _fn(ps, "Close-AccountFolder")
+    assert close.index("Assert-NoReparse $Path $Who") < close.index("& icacls") and "/L" in close
     assert "(OI)(CI)M" not in loop
     # the relay folder: the link check (Studio account), /L, the Studio account below only
     rel = ps[ps.index('$relayDir = Join-Path $slotDir "relay"'):ps.index("$place = Read-SlotPlace")]
@@ -724,7 +728,7 @@ def test_every_recursive_icacls_on_another_account_s_folder_walks_it_first():
         assert 'Assert-NoReparse (Join-Path $slotDir "relay") "the Studio account"' in before
     assert ps.count('Assert-NoReparse (Join-Path $slotDir "relay") "the Studio account"') == 2
     # the clean-up of an earlier lanes account: a walk (folders) or one name (files) first
-    i = ps.index("if ($oldLanesSid) {\n        foreach")
+    i = ps.index("if ($oldLanesSid) {\n        $mirrorsNow")
     blk = ps[i:ps.index("if ($prevLanes) {", i)]
     assert blk.index('Assert-NoReparse $x "another account" } else { Assert-OneName $x }') < \
         blk.index('& icacls $x /remove:g "*$oldLanesSid" /T /L')
@@ -740,7 +744,9 @@ def test_every_recursive_icacls_on_another_account_s_folder_walks_it_first():
         '& icacls (Join-Path $Path "*") /reset /T /L /C /Q | Out-Null',             # Lock-LanesFolder
         '& icacls $Root /setowner "*S-1-5-32-544" /T /L /C /Q | Out-Null',          # early
         '& icacls $Root /setowner "*S-1-5-32-544" /T /L /C /Q | Out-Null',          # step 5
-        '& icacls $x /remove:g "*$oldLanesSid" /T /L /C /Q | Out-Null; if ($LASTEXITCODE) { $global:LASTEXITCODE = 0 }']), rec
+        # v0.181.354 (D62): a failure there stops the run (no exit code thrown away)
+        '& icacls $x /remove:g "*$oldLanesSid" /T /L /C /Q | Out-Null',
+        '& icacls $oldRelay /remove:g "*$oldStudioSid" /T /L /C /Q | Out-Null']), rec
 
 
 def test_the_folders_another_account_writes_below_are_never_empty():
@@ -760,7 +766,8 @@ def test_the_folders_another_account_writes_below_are_never_empty():
     # Studio account's
     loop = ps[ps.index("foreach ($d in $lanes, $workDir, $stateDir, $rokitHome) {"):]
     loop = loop[:loop.index("Limit-FileAccess $keyFile")]
-    assert loop.index("Assert-NoReparse $d") < loop.index("Set-KeepFile $d") < \
+    # v0.181.354 (D62): Close-AccountFolder holds the link walk
+    assert loop.index("Close-AccountFolder $d @($lanesAcct.Sid)") < loop.index("Set-KeepFile $d") < \
         loop.index("Grant-AccountFolder $d $lanesAcct.Sid")
     rel = ps[ps.index('$relayDir = Join-Path $slotDir "relay"'):ps.index("$place = Read-SlotPlace")]
     assert rel.index("& icacls $relayDir") < rel.index("Set-KeepFile $relayDir") < \

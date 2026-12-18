@@ -26,6 +26,9 @@ def _lanes_checked(monkeypatch):
     account (tests/coordinator/test_windows_hardening_v351.py tests the check itself)."""
     from tests.coordinator.test_windows_hardening_v351 import standard_checks
     standard_checks(monkeypatch)
+    # v0.181.354 (fix354): and read the slot's scripts as this release's (a reset is refused
+    # on older or unread scripts: tests/coordinator/test_d62b_v354.py tests that refusal)
+    monkeypatch.setattr(SP, "scripts_read", lambda c, P, sid: SK.WINDOWS_SCRIPTS_RELEASE)
 
 
 class Router:
@@ -45,18 +48,27 @@ class Router:
         return {"ok": True}, {}
 
 
+def _bound(ans, stdin):
+    """v0.181.354 (C-5): the slot's answer names the attempt the coordinator sent (line 2 of
+    the reset's standard input) where the answer says {attempt}."""
+    lines = (stdin or b"").decode("ascii").split("\n")
+    rc, out = ans
+    return rc, out.replace("{attempt}", lines[1] if len(lines) > 1 else "")
+
+
 def _runner(answers, seen):
     def run(argv, timeout=60, stdout=None, stdin=None):
         seen.append((list(argv), timeout, stdin))
         text = " ".join(str(a) for a in argv)
         for key, ans in answers:
             if key in text:
-                return ans
+                return _bound(ans, stdin)
         return 0, ""
     return run
 
 
-RESET_OK = ("studio-reset: disabled slotstudio\nstudio password: set for slotstudio\n"
+RESET_OK = ("studio-reset: disabled slotstudio\nstudio password: set for slotstudio (attempt "
+            "{attempt})\n"
             "studio-reset: signed out\nreseed: slotstudio signed out (its password reset, its "
             "Roblox sign-in removed)\nreseed: ok project=crash game=crash")
 RELAY_DOWN = (1, "FAIL relay: the Studio account's Foundry Client does not answer (no relay)")
@@ -71,7 +83,8 @@ def quick(monkeypatch):
 
 def _box(router, sid="abc123"):
     return {"acct": {"signout": True, "account": True, "roblox_user": 42, "owner": "son"},
-            "router": router, "signin_id": sid}
+            "router": router, "signin_id": sid,
+            "scripts_release": SK.WINDOWS_SCRIPTS_RELEASE}    # v0.181.354 (fix354): the tick's
 
 
 def test_the_password_is_staged_sent_on_stdin_and_confirmed(monkeypatch, quick):
@@ -93,7 +106,9 @@ def test_the_password_is_staged_sent_on_stdin_and_confirmed(monkeypatch, quick):
     argv, timeout, stdin = seen[0]
     assert argv[-1] == ("C:/Foundry/bin/foundry-slot reseed --slot slot-w --project crash --game "
                         "crash --signout") and argv[-2] == "slotadmin@10.0.0.7"
-    assert stdin == (pw + "\n").encode() and timeout == SP.STEP_TIMEOUT_S["reseed"] + 1500  # 10 min of it: an earlier reset
+    # v0.181.354: the password, the attempt it was staged with, and "-" (no new slot key)
+    assert stdin == f"{pw}\n{stage[2]['attempt']}\n-\n".encode()
+    assert timeout == SP.STEP_TIMEOUT_S["reseed"] + 1500  # 10 min of it: an earlier reset
     assert all(pw not in " ".join(map(str, a)) for a, _, _ in seen)
     assert all(s is None for _, _, s in seen[1:])        # nothing else gets it
     # signed out; the relay not answering after the reset is the owner's Remote Desktop sign-in
@@ -160,7 +175,8 @@ def test_a_reset_that_failed_before_the_password_confirms_nothing(monkeypatch, q
     # set but failed later: confirmed (the account has it now), still not signed out
     router2 = Router()
     monkeypatch.setattr(SK, "_run", _runner([("foundry-slot reseed", (
-        1, "studio password: set for slotstudio\nstudio-reset: FAIL icacls exited 5"))], seen))
+        1, "studio password: set for slotstudio (attempt {attempt})\nstudio-reset: FAIL "
+           "icacls exited 5"))], seen))
     box = _box(router2)
     SP._reseed_work(_slot(), "crash", "C:/w", "main", box)
     assert router2.calls[1][2]["confirm"] is True and "signed_out" not in box
@@ -189,7 +205,7 @@ def test_another_account_signed_in_is_reset_again(monkeypatch, quick):
         seen.append((list(argv), timeout, stdin))
         text = " ".join(map(str, argv))
         if "reseed" in text:
-            return 0, RESET_OK
+            return _bound((0, RESET_OK), stdin)
         return 1, "ok relay: answers\nok studio: running\nok mcp: answers\nFAIL account: Studio is signed in as Roblox user 99, not 42"
     monkeypatch.setattr(SK, "_run", run)
     started = []
@@ -320,7 +336,8 @@ def _again(monkeypatch, c, P, answer):
         seen.append((list(argv), timeout, stdin))
         text = " ".join(map(str, argv))
         if "--signout" in text:
-            return answer
+            from tests.coordinator.test_windows_studio_reset_d61_v348 import _bound
+            return _bound(answer, stdin)
         if "reseed" in text:
             return 0, "reseed: ok project=crash game=crash"
         return 1, ("ok relay: answers\nok studio: running\nok mcp: answers\nFAIL account: "
@@ -371,24 +388,46 @@ def test_a_reset_of_the_same_sign_in_whose_confirm_was_lost_is_confirmed_next(mo
                                   "confirm": True}
 
 
-def test_a_reset_done_and_confirmed_counts_when_a_later_step_fails(monkeypatch, quick):
+def test_a_reset_confirmed_whose_reseed_failed_later_is_signed_out_and_fails(monkeypatch, quick):
+    """v0.181.354 (fix354, v0.181.353's rule again): a reset whose attempt-bound password line
+    the router confirmed, followed by "reseed: <account> signed out", counts as done whatever
+    the exit (the next try is a plain reseed whose account-setup -IfDue finishes the setup,
+    never a second destructive reset); the reseed itself still fails with its error."""
     seen, router = [], Router()
     box = _box(router)
     monkeypatch.setattr(SK, "_run", _runner([("foundry-slot reseed", (1, RESET_OK + "\nfoundry-slot: the settings pull failed"))], seen))
     SP._reseed_work(_slot(), "crash", "w", "b", box)
-    assert box.get("error") and box["pw_confirmed"] and box["signed_out"] is True
+    assert box["pw_confirmed"] and box["signout_done"] is True and box["signed_out"] is True
+    assert box["error"] == "foundry-slot reseed: rc 1: foundry-slot: the settings pull failed"
+    # the record: signed out for this sign-in (no second reset), and the reseed failed
+    c, P = _c({**WIN, "signin_id": "abc123", "roblox_user": 42, "signin_owner": "son"})
+    SP.set_reseed(c.store, "crash", "slot-w", state="reseeding", signin_id="abc123",
+                  signout=True)
+    SP._collect(c, P, "slot-w", box)
+    rec = SP.reseeds(c.store, "crash")["slot-w"]
+    assert rec["state"] == "error" and rec["signed_out"] == "abc123" and not rec["signout"]
+    assert "settings pull failed" in rec["detail"]
 
 
-def test_a_reset_of_the_same_sign_in_done_and_confirmed_counts_when_a_later_step_fails(
+def test_a_reset_of_the_same_sign_in_whose_reseed_failed_later_is_not_reset_again(
         monkeypatch, quick):
+    """v0.181.354 (fix354): the same rule for the Studio-only reset: counted as done (no second
+    reset by the next try), and the reseed fails naming the later step's error."""
     c, P = _c({**WIN, "signin_id": "abc123", "roblox_user": 42, "signin_owner": "son"})
     P.foundry = Router()
     SP.set_reseed(c.store, "crash", "slot-w", state="needs_signin", signin_id="abc123",
                   owner="son", roblox_user=42, account=True, signed_out="abc123", tries=0)
     _again(monkeypatch, c, P, (1, RESET_OK + "\nfoundry-slot: the settings pull failed"))
     rec = SP.reseeds(c.store, "crash")["slot-w"]
-    assert not rec.get("signout") and not rec.get("signout_mode")      # never reset twice
-    assert rec["state"] == "needs_signin" and "signed out again" in rec["detail"]
+    assert not rec.get("signout") and not rec.get("signout_mode")
+    assert rec["state"] == "error" and rec["signed_out"] == "abc123"
+    assert "Studio account was reset" in rec["detail"] and "settings pull failed" in rec["detail"]
+    # a reset that stopped before its "signed out" line is still tried again (Studio only)
+    SP.set_reseed(c.store, "crash", "slot-w", state="needs_signin", signout=False, tries=0)
+    _again(monkeypatch, c, P, (1, "studio password: set for slotstudio (attempt {attempt})\n"
+                                  "studio-reset: FAIL icacls exited 5"))
+    rec = SP.reseeds(c.store, "crash")["slot-w"]
+    assert rec["signout"] is True and rec["signout_mode"] == "studio" and rec["state"] == "error"
 
 
 def test_no_new_password_over_one_whose_confirm_is_still_lost(monkeypatch, quick):

@@ -236,9 +236,9 @@ def test_the_installer_locks_c_foundry_before_it_writes_or_runs_anything_there()
     early = body.index(early_lock)
     step5 = body.index(root_lock)
     assert early < step5
-    # review (W4, second pass): the early one strips the DACL first (no /T), then the owners:
-    # the link walk, then the ACL, then the recursive owner
-    assert body.index(walk) < early < body.index(owner)
+    # review (W4, second pass): the early one strips the DACL first (no /T), then the owners;
+    # v0.181.354 (D62, A-L6): the owner check before the link walk, then the recursive owner
+    assert early < body.index("$foreign = @(Get-ForeignOwned") < body.index(walk) < body.index(owner)
     assert "/inheritance:r" not in body[early:body.index(owner)].replace(early_lock, "")
     # C:\Foundry itself must not be a link; it is made (or found) just before
     head = body.index("C:\\Foundry, locked first")
@@ -338,9 +338,11 @@ def test_the_owner_walk_runs_before_the_early_setowner_and_only_without_the_mark
     deep = blk.index('& icacls $Root /setowner "*S-1-5-32-544" /T /L /C /Q | Out-Null')
     other = blk.index("} else {", walk)
     shallow = blk.index('& icacls $Root /setowner "*S-1-5-32-544" /L /C /Q | Out-Null')
-    # the link check, the DACL (and other accounts' entries on the root), the root's owner and
-    # the mark, the root owner check (always), the walk (no mark), then the /setowner
-    assert links < acl < others < owner_read < mark < root_check < nomark < walk < deep < other < shallow
+    # the DACL (and other accounts' entries on the root), the root's owner and the mark, the
+    # root owner check (always), the walk (no mark), the link check (v0.181.354, A-L6: after the
+    # read-only owner check, as it takes back a folder that shuts administrators out), then the
+    # /setowner
+    assert acl < others < owner_read < mark < root_check < nomark < walk < links < deep < other < shallow
     assert blk.count("& icacls $Root /inheritance:r") == 1
     assert blk.count("& icacls $Root /setowner") == 2
     assert blk.count('/setowner "*S-1-5-32-544" /T') == 1
@@ -357,12 +359,12 @@ def test_the_owner_walk_runs_before_the_early_setowner_and_only_without_the_mark
     # the trusted owners: administrators, SYSTEM, TrustedInstaller (and this account)
     trusted = blk[blk.index("$trusted = @("):root_check]
     for sid in ("S-1-5-32-544", "S-1-5-18",
-                "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464", "$lanesAcct.Me"):
+                "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464", "$meSid"):
         assert sid in trusted, sid
     assert blk.count("$trusted = @(") == 1
     # the lanes and Studio accounts only in their own folders, only when this run names them
     also = blk[nomark:walk]
-    assert 'if ($PSBoundParameters.ContainsKey("LanesUser")) {' in also
+    assert 'if ($PSBoundParameters.ContainsKey("LanesUser") -and $lanesAcct) {' in also
     assert '$alsoIn[(Join-Path $slotDir "relay")] = @($studio.Sid)' in also
     assert "$oldLanesSid" not in blk[mark:walk] and "$known" not in blk[mark:walk]
     # a foreign owner stops the run, naming the items and what to do

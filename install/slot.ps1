@@ -34,7 +34,10 @@
        admin (its ssh user on Access -> Machines), and -LanesUser the lanes account the router
        keeps: both are checked right after the enrolment, before anything else changes
     4. Foundry at the router's version in C:\Foundry\app (a venv in C:\Foundry\venv; pip at
-       exact versions, v0.181.351)
+       exact versions, v0.181.351). v0.181.354 (D62): from here to the client restarts (7) the
+       run holds the slot lock foundry-slot reseed and the gate take, so neither starts meanwhile.
+       A lane session or a Studio MCP session that runs then is stopped by the restarts (the
+       idle check waits only for gates and reseeds): run it when the slot is idle
     5. the game copy the coordinator pushes to, and the lane store that borrows its objects
     6. secrets: slot-secrets pulls this slot's values, with the slot key, into
        C:\Foundry\studio-slot\admin-secrets (administrators and SYSTEM only, v0.181.351);
@@ -64,10 +67,14 @@
       account disabled, logged off, given a new password the router keeps, Roblox's sign-in
       and AutoSave files removed, enabled again) and locks the lane store, the game copies and
       the game mirrors against it (a deny read entry; the reset removes the old owner's mirrors
-      and locks the lane store and the game copies again; a mirror a reseed makes later serves
-      the slot's current owner and has no deny). The slot's
+      and locks the lane store and the game copies again). v0.181.354 (D62): those folders and
+      the game mirrors inherit nothing (only administrators, SYSTEM and the lanes account), so no
+      other account reads them whatever its name; the deny entries stay. The slot's
       owner signs in to it by Remote Desktop: it must be in Remote Desktop Users (a warning
       says so when it is not).
+    - v0.181.354 (D62): kept in slot.json (studio_user and its SID); a later run naming another
+      account, or none, takes the old one's grants on the relay folder, its client and its task
+      away (as for a changed lanes account).
   Without it the slot holds lanes but runs no Studio gate (a run before with it is undone: its
   task goes). Every run makes C:\Foundry writable only by administrators (elevated) and
   SYSTEM, owned by administrators; other accounts read, and the lanes account writes only its
@@ -89,7 +96,9 @@
       add, replace and remove files (no folder) in C:\Foundry\secrets, and read its own lanes
       key (v0.181.351: never the slot key); trusts C:\Foundry's git folders in its
       ~\.gitconfig (safe.directory C:/Foundry/*: Git 2.46 or newer); refuses a link under
-      those folders;
+      those folders. v0.181.354 (D62): lanes, work, state, the Rokit home and the game mirrors
+      inherit nothing from C:\Foundry: administrators and SYSTEM, that account (the mirrors:
+      read only) and nobody else; in state it adds files only (its marks, no folder);
     - v0.181.353 (D62): installs Rokit (pinned, its SHA-256 checked) in C:\Foundry\tools, with
       the lanes account's Rokit home in C:\Foundry\studio-slot\rokit (outside its profile);
       records what it writes for both accounts in C:\Foundry\studio-slot\account-setup (only
@@ -289,18 +298,50 @@ function Limit-FileAccess([string]$Path, [string[]]$Allowed) {
     }
     return $before
 }
-function Grant-AccountFolder([string]$Path, [string]$Sid, [string]$Who = "the lanes account") {
+function Grant-AccountFolder([string]$Path, [string]$Sid, [string]$Who = "the lanes account", [switch]$FilesOnly) {
     # v0.181.351 (A-H1, A-H2): an account other than administrators writes below this folder,
     # never the folder itself: on it only list, read, add a file and add a folder (no DELETE, no
     # WRITE_DAC, no attributes), so it can neither replace the folder nor make it a junction;
     # below it Modify, by inheritance only. The link check right before, and /L on every icacls
     # (a link is acted on, never its target). Two calls: a second /grant:r for the same account
-    # in one call would replace the first
+    # in one call would replace the first.
+    # v0.181.354 (D62, B-07c): -FilesOnly (studio-slot\state, the checkout's marks): on the folder
+    # itself only list, read and add a file (no folder either), Modify on the files below by
+    # inheritance only. The account writes its marks there, so add-file stays on the folder; it
+    # can neither delete it nor make it a junction (.foundry-keep keeps it from being empty)
     Assert-NoReparse $Path $Who
+    if ($FilesOnly) {
+        & icacls $Path /grant:r "*${Sid}:(RD,X,RA,REA,RC,S,WD)" /L | Out-Null
+        Test-Exit "icacls $Path"
+        & icacls $Path /grant "*${Sid}:(OI)(IO)M" /L | Out-Null
+        Test-Exit "icacls $Path (files below)"
+        return
+    }
     & icacls $Path /grant:r "*${Sid}:(RD,X,RA,REA,RC,S,WD,AD)" /L | Out-Null
     Test-Exit "icacls $Path"
     & icacls $Path /grant "*${Sid}:(OI)(CI)(IO)M" /L | Out-Null
     Test-Exit "icacls $Path (below)"
+}
+function Close-AccountFolder([string]$Path, [string[]]$Keep, [string]$Who = "the lanes account") {
+    # v0.181.354 (D62, A-M1): a folder that holds an owner's game source (the lane store and the
+    # lanes' worktrees, the game copies, the checkout's marks, the Rokit home, the game mirrors)
+    # inherits nothing from C:\Foundry: administrators and SYSTEM full, the accounts in $Keep
+    # (their own entries, set by the caller) and nobody else, so Users' read goes and every other
+    # account (a later owner's Studio account, any account but the lanes account) reads nothing
+    # there: deny by default, no longer a deny entry for one account. Another account's own allow
+    # entry on the folder goes too (deny entries stay: harmless). The link check right before
+    # (the inherited entries below change with it), /L on each icacls
+    Assert-NoReparse $Path $Who
+    & icacls $Path /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" /L | Out-Null
+    Test-Exit "icacls $Path /inheritance:r"
+    $allowed = @("S-1-5-32-544", "S-1-5-18") + @($Keep | Where-Object { $_ })
+    $others = @((Get-Acl -LiteralPath $Path).GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]) |
+                Where-Object { $_.AccessControlType -eq "Allow" } |
+                ForEach-Object { $_.IdentityReference.Value } | Where-Object { $allowed -notcontains $_ } | Select-Object -Unique)
+    foreach ($o in $others) {
+        & icacls $Path /remove:g "*$o" /L /C /Q | Out-Null
+        Test-Exit "icacls $Path /remove:g $o"
+    }
 }
 function Test-StandardAccount([string]$Name) {
     # v0.181.351 (A-L8): account-check.ps1's one line for the account ("standard", "admin: <group>"
@@ -618,7 +659,9 @@ function Write-AccountSettings([hashtable]$Acct, [hashtable]$Settings, [string[]
 }
 function Test-SlotIdle {
     # v0.181.347: $true when foundry-slot says nothing uses the slot, $false when busy, $null
-    # when this slot has no foundry-slot (installed before v0.181.346)
+    # when this slot has no foundry-slot (installed before v0.181.346). v0.181.354 (D62,
+    # B-07a): it sees gates and reseeds (their busy markers) and this account's own processes,
+    # never a lanes or Studio account's (a lane session, a Studio MCP session)
     $fs = (Join-Path $Root "bin\foundry-slot").Replace("\", "/")
     if (-not (Test-Path $fs)) { return $null }
     & $bash -lc "'$fs' idle" | Out-Null
@@ -755,6 +798,206 @@ function Get-GameName([string]$Project) {
     if (-not $Project -or $Project -ieq "animaluprising") { return "AnimalUprising" }
     return $Project
 }
+function Read-SlotJson([string]$Path) {
+    # v0.181.354 (D62, gap 5): what an earlier run kept in slot.json (no secret), read only after
+    # C:\Foundry's early lock and owner check, and every value taken from it checked before any
+    # use: the router (an http(s) address: a host or [IPv6] and a port, no path), its certificate
+    # fingerprint (SHA-256), the accounts named before (local account names) and their SIDs.
+    # A value of another form stops the run, naming it (never used); a missing one is "". Other
+    # keys (the slot, the project, the lanes keys file) are not taken here
+    $out = @{}
+    if (-not (Test-Path -LiteralPath $Path)) { return $out }
+    if ([IO.File]::GetAttributes($Path) -band ([IO.FileAttributes]::ReparsePoint -bor [IO.FileAttributes]::Directory)) {
+        Die "$Path is a link or a folder: remove it (-Router and -LanesUser name what it held), then run this again"
+    }
+    $j = $null
+    # (an object only: PowerShell 7 would give a list's one item as if it were the object)
+    try {
+        $raw = [IO.File]::ReadAllText($Path, $Utf8).Trim([char]0xFEFF, " ", "`t", "`r", "`n")
+        if ($raw.StartsWith("{")) { $j = $raw | ConvertFrom-Json }
+    } catch { $j = $null }
+    if ($j -isnot [System.Management.Automation.PSCustomObject]) {
+        Die "$Path cannot be read (not a JSON object): remove it (-Router and -LanesUser name what it held), then run this again"
+    }
+    # v0.181.354 (fix A354-6): each form ends in \z, never $ (.NET's $ also matches before a
+    # last newline, so "name`n" would pass)
+    $acct = '^[A-Za-z0-9][A-Za-z0-9_.-]{0,19}\z'
+    $sid = '^S-1-5-21-\d{1,10}-\d{1,10}-\d{1,10}-\d{1,10}\z'
+    $rules = [ordered]@{
+        router = '^https?://([A-Za-z0-9][A-Za-z0-9.-]{0,252}|\[[0-9A-Fa-f:.]{2,45}\])(:\d{1,5})?/?\z'
+        fingerprint = '^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){31}\z'
+        lanes_user = $acct; lanes_user_prev = $acct
+        studio_user = $acct; studio_user_prev = $acct
+        studio_sid = $sid; studio_sid_prev = $sid
+    }
+    foreach ($k in $rules.Keys) {
+        $p = $j.PSObject.Properties[$k]
+        if (-not $p -or $null -eq $p.Value -or ($p.Value -is [string] -and $p.Value -eq "")) { $out[$k] = ""; continue }
+        if ($p.Value -isnot [string] -or $p.Value -cnotmatch $rules[$k]) {
+            Die "${Path}: its $k is not of the expected form ('$(Format-Shown ([string]$p.Value))'): fix or remove it (-Router and -LanesUser name what it held), then run this again"
+        }
+        $out[$k] = [string]$p.Value
+    }
+    return $out
+}
+function Get-StudioChange([hashtable]$Known, $Studio) {
+    # v0.181.354 (D62, A-M2): the Studio account an earlier run set up here and this run no
+    # longer names (another account, the same name made again with a new SID, or none), as
+    # @{ Name; Sid }; both "" when there is none. A change a stopped run left pending
+    # (studio_user_prev, studio_sid_prev) comes first. A SID that is not recorded is looked up
+    # by name ("" when the account is gone: nothing of it can be named then)
+    $name = ""
+    $sid = ""
+    if ($Known.studio_user_prev -or $Known.studio_sid_prev) {
+        $name = [string]$Known.studio_user_prev
+        $sid = [string]$Known.studio_sid_prev
+    } elseif ($Known.studio_user -or $Known.studio_sid) {
+        $same = $false
+        if ($Studio) {
+            if ($Known.studio_sid) { $same = ($Known.studio_sid -eq $Studio.Sid) } else { $same = ($Known.studio_user -ieq $Studio.Name) }
+        }
+        if (-not $same) {
+            $name = [string]$Known.studio_user
+            $sid = [string]$Known.studio_sid
+        }
+    }
+    if (-not $sid -and $name) {
+        try { $sid = (New-Object Security.Principal.NTAccount($env:COMPUTERNAME, $name)).Translate([Security.Principal.SecurityIdentifier]).Value } catch { $sid = "" }
+    }
+    # named again (a change back before the clean-up ran): nothing to take away
+    if ($Studio -and $sid -and $sid -eq $Studio.Sid) { $name = ""; $sid = "" }
+    return @{ Name = $name; Sid = $sid }
+}
+function Get-LocalAccountName([string]$Sid) {
+    # v0.181.354 (D62, A-M2): the name of this PC's own account with that SID ("" when no
+    # account of this PC has it now: one removed, or a name made again has another SID)
+    if (-not $Sid) { return "" }
+    try { $n = (New-Object Security.Principal.SecurityIdentifier $Sid).Translate([Security.Principal.NTAccount]).Value } catch { return "" }
+    $p = $n.Split("\")
+    if ($p.Count -ne 2 -or $p[0] -ne $env:COMPUTERNAME -or -not $p[1]) { return "" }
+    return $p[1]
+}
+function Get-RouterFromClient {
+    # a slot installed before slot.json: this account's own client.toml names the router (in
+    # its profile, never in C:\Foundry); else asked for
+    $r = ""
+    $toml = Join-Path $cfgDir "client.toml"
+    if (Test-Path -LiteralPath $toml) {
+        $m = Select-String -LiteralPath $toml -Pattern '^backend_url\s*=\s*"([^"]+)"' | Select-Object -First 1
+        if ($m) { $r = $m.Matches[0].Groups[1].Value }
+    }
+    if (-not $r) { $r = Read-Host "Foundry router address (e.g. http://192.168.0.10:11435)" }
+    return [string]$r
+}
+function Read-SecretCode([string]$Prompt) {
+    # v0.181.354 (D62, A-L9): a code typed in without echo; the unmanaged copy (the BSTR) is
+    # zeroed and freed whatever happens
+    $s = Read-Host $Prompt -AsSecureString
+    $bstr = [IntPtr]::Zero
+    try {
+        $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($s)
+        return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
+    } finally {
+        if ($bstr -ne [IntPtr]::Zero) { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+        $s.Dispose()
+    }
+}
+function Select-PubKeys([string]$Json) {
+    # v0.181.354 (D62, A-L7): the workstation keys from the router's answer that the SYSTEM key
+    # sync would keep too: install\slot-keys-win.py's PUBKEY_PATTERN ($PubKeyPattern, kept equal
+    # by a test), case-sensitive, on the trimmed text. Anything else (a key with a line break in
+    # it, an object, a number) is dropped, so no line is ever written unmarked
+    $out = @()
+    if (-not $Json) { return $out }
+    # (foreach over what ConvertFrom-Json gives: Windows PowerShell 5.1 passes a JSON list as one
+    # object, which @() would wrap again)
+    $parsed = $Json | ConvertFrom-Json
+    foreach ($k in $parsed) {
+        if ($k -isnot [string]) { continue }
+        $t = $k.Trim()
+        if ([regex]::IsMatch($t, $PubKeyPattern)) { $out += $t }
+    }
+    return $out
+}
+function Start-SlotLockBeat([string]$Dir, [string]$Key, [int]$Seconds) {
+    # v0.181.354 (D62, A-L1): the lock folder touched every $Seconds while this run holds it (a
+    # background runspace; foundry-slot's lock_beat): one untouched for 15 minutes counts as
+    # left by a holder that died, and pip, npm and the owner walk may take longer. It stops by
+    # itself once the folder holds another token
+    $beat = [powershell]::Create()
+    [void]$beat.AddScript({
+        param($d, $k, $s)
+        while ($true) {
+            Start-Sleep -Seconds $s
+            try { if ([IO.File]::ReadAllText([IO.Path]::Combine($d, "owner")) -ne $k) { return } } catch { return }
+            try { [IO.Directory]::SetLastWriteTimeUtc($d, [DateTime]::UtcNow) } catch { }
+        }
+    }).AddArgument($Dir).AddArgument($Key).AddArgument($Seconds)
+    [void]$beat.BeginInvoke()
+    return $beat
+}
+function Enter-SlotLock([int]$Wait = 300, [int]$Beat = 60) {
+    # v0.181.354 (D62, A-L1): the slot lock foundry-slot reseed and the gate take
+    # (<slot root>\.slot.lock.d: an atomic mkdir holding an owner token, as slots.py's
+    # _mkdir_lock and foundry-slot's take_lock), held for the release move and the client
+    # restarts, so no gate and no reseed starts between the idle check and the restarts. A lock
+    # untouched for 15 minutes was left by a holder that died: renamed away (one rename wins),
+    # removed when it still holds the token read before and is still that old, else put back.
+    # $true when held (Exit-SlotLock lets it go); $false when another holder kept it $Wait
+    # seconds
+    if (-not ('FoundrySlotLock' -as [type])) {
+        Add-Type -TypeDefinition @'
+#pragma warning disable 169, 414, 649
+using System;
+using System.Runtime.InteropServices;
+public static class FoundrySlotLock {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CreateDirectoryW(string name, IntPtr security);
+    // one CreateDirectory: fails when the folder is there (never "made or found")
+    public static bool Make(string path) { return CreateDirectoryW(path, IntPtr.Zero); }
+}
+'@
+    }
+    $dir = Join-Path $slotDir ".slot.lock.d"
+    $key = "slot.ps1.$PID." + [guid]::NewGuid().ToString("N").Substring(0, 12)
+    for ($n = 0; ; $n++) {
+        if ([FoundrySlotLock]::Make($dir)) {
+            [IO.File]::WriteAllText((Join-Path $dir "owner"), $key, $Utf8)
+            $script:SlotLock = @{ Dir = $dir; Key = $key; Beat = (Start-SlotLockBeat $dir $key $Beat) }
+            return $true
+        }
+        if ($n -ge $Wait) { return $false }
+        if (-not (Test-Path -LiteralPath $dir -PathType Container)) { continue }
+        $age = ([DateTime]::UtcNow - [IO.Directory]::GetLastWriteTimeUtc($dir)).TotalSeconds
+        if ($age -gt 900) {
+            $o = ""
+            try { $o = [IO.File]::ReadAllText((Join-Path $dir "owner")) } catch { $o = "" }
+            $x = "$dir.stale.$key"
+            try { [IO.Directory]::Move($dir, $x) } catch { continue }
+            $o2 = ""
+            try { $o2 = [IO.File]::ReadAllText((Join-Path $x "owner")) } catch { $o2 = "" }
+            $age2 = ([DateTime]::UtcNow - [IO.Directory]::GetLastWriteTimeUtc($x)).TotalSeconds
+            if ($o2 -eq $o -and $age2 -gt 900) { Remove-Item -LiteralPath $x -Recurse -Force -ErrorAction SilentlyContinue }
+            else { try { [IO.Directory]::Move($x, $dir) } catch { } }
+            continue
+        }
+        Start-Sleep -Seconds 1
+    }
+}
+function Exit-SlotLock {
+    # v0.181.354 (D62, A-L1): the slot lock let go (only while it holds this run's token);
+    # nothing when this run holds none. Called again in the run's finally
+    $l = $script:SlotLock
+    if (-not $l) { return }
+    $script:SlotLock = $null
+    try { $l.Beat.Stop(); $l.Beat.Dispose() } catch { }
+    if (-not (Test-Path -LiteralPath $l.Dir)) { return }
+    try {
+        if ([IO.File]::ReadAllText((Join-Path $l.Dir "owner")) -eq $l.Key) { Remove-Item -LiteralPath $l.Dir -Recurse -Force }
+    } catch {
+        Warn "the slot lock $($l.Dir) was not let go ($($_.Exception.Message)): it counts as left after 15 minutes untouched"
+    }
+}
 
 # The pins: install\pins.env is the one list (tests/test_junction_install.py keeps these equal
 # to it); a pins.env beside this script, then the release's own, is read over them.
@@ -767,6 +1010,10 @@ $Pins = @{
     PYTHON_WINDOWS_VERSION = "3.12.10"
 }
 Read-Pins (Join-Path $PSScriptRoot "pins.env") $Pins
+# v0.181.354 (D62, A-L7): the one form of a workstation key, install\slot-keys-win.py's
+# PUBKEY_PATTERN (the SYSTEM key sync's; a test keeps the two equal): this installer runs
+# before C:\Foundry\app (and so that file) is there
+$PubKeyPattern = '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519@openssh\.com) [A-Za-z0-9+/=]{40,}( [^\r\n]{0,200})?$'
 # v0.181.351 (A-M5): pip itself and the Foundry Client's own dependencies at exact versions; the
 # release's requirements.txt lines with an exact version are read over these at install time
 # (step 4). tomli-w, psutil and msgpack are the slot image's (contrib/studio-slot/Dockerfile: a
@@ -1095,8 +1342,12 @@ def conn(router, fp):
     if fp and fp.replace(":", "").upper() != got.replace(":", ""):
         sys.exit(f"X the router's certificate is {got}, not the one expected: stopped")
     if not fp:
-        print(f"   router certificate SHA-256: {got}")
-        if input("   Same as Access -> Secrets -> Transport shows? [y/N] ").strip().lower() != "y":
+        # v0.181.354 (D62, A-L3): on the console (stderr), never on stdout, which the installer
+        # captures: the question and the fingerprint are seen before an answer is read
+        sys.stderr.write(f"   router certificate SHA-256: {got}\n"
+                         "   Same as Access -> Secrets -> Transport shows? [y/N] ")
+        sys.stderr.flush()
+        if sys.stdin.readline().strip().lower() != "y":
             sys.exit("X stopped: certificate not confirmed")
     return c, got
 def call(c, method, path, body=None, key=""):
@@ -1247,36 +1498,27 @@ $lanesKeyFile = Join-Path $slotDir "lanes-key.txt"     # v0.181.351: the lanes a
 $slotJson = Join-Path $slotDir "slot.json"           # router, fingerprint, slot (no secret)
 $cfgDir = Join-Path $env:APPDATA "FoundryClient"
 $enrolled = (Test-Path $keyFile) -and -not $Reenrol
-$known = @{}
-if (Test-Path $slotJson) { (Get-Content -Raw -Encoding UTF8 $slotJson | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $known[$_.Name] = $_.Value } }
-if (-not $Router -and $known.router) { $Router = [string]$known.router }
-if (-not $Router -and (Test-Path (Join-Path $cfgDir "client.toml"))) {
-    # a slot installed before slot.json: its client.toml names the router
-    $m = Select-String -Path (Join-Path $cfgDir "client.toml") -Pattern '^backend_url\s*=\s*"([^"]+)"' | Select-Object -First 1
-    if ($m) { $Router = $m.Matches[0].Groups[1].Value }
+# v0.181.354 (D62, gap 5): slot.json is read only after C:\Foundry's early lock and owner check
+# (below: any account could have written it into a C:\Foundry made before a run of this
+# installer went to the end); here only whether it is there. Without it, the router and the
+# lanes account come from this run's options (or this account's client.toml, or a question)
+$meId = [Security.Principal.WindowsIdentity]::GetCurrent()
+$meSid = $meId.User.Value
+$slotJsonFound = Test-Path -LiteralPath $slotJson
+if (-not $Router -and -not $slotJsonFound) { $Router = Get-RouterFromClient }
+if (-not $LanesUser -and -not $slotJsonFound) { Die "-LanesUser <account>: the non-admin Windows account the lanes and the gate's pipeline run as is required (D60). Make a standard account, sign in to it once, then run this again with -LanesUser <it>" }
+# v0.181.347 (D60): the lanes account, required (a re-run takes the one named before); one
+# named here is checked before anything changes (one from slot.json once it is read)
+$lanesAcct = $null
+if ($LanesUser) {
+    $lanesAcct = Get-StudioAccount $LanesUser "-LanesUser"
+    if ($studio -and $studio.Sid -eq $lanesAcct.Sid) { Die "-LanesUser: '$LanesUser' is the Studio account; the lanes run in a third account (D60)" }
 }
-if (-not $Fingerprint -and $known.fingerprint) { $Fingerprint = [string]$known.fingerprint }
-if (-not $Router) { $Router = Read-Host "Foundry router address (e.g. http://192.168.0.10:11435)" }
-if (-not $Router) { Die "no router address (-Router http://<router>:11435)" }
-$Router = $Router.TrimEnd("/")
-if ($Router -notmatch "^https?://") { $Router = "http://$Router" }
-if ($Repair -and -not (Test-Path $keyFile)) { Die "-Repair: this machine has no slot key yet (run it with a code)" }
-# v0.181.347 (D60): the lanes account, required (a re-run takes the one named before); checked
-# before anything changes
-if (-not $LanesUser -and $known.lanes_user) { $LanesUser = [string]$known.lanes_user }
-if (-not $LanesUser) { Die "-LanesUser <account>: the non-admin Windows account the lanes and the gate's pipeline run as is required (D60). Make a standard account, sign in to it once, then run this again with -LanesUser <it>" }
-$lanesAcct = Get-StudioAccount $LanesUser "-LanesUser"
-if ($studio -and $studio.Sid -eq $lanesAcct.Sid) { Die "-LanesUser: '$LanesUser' is the Studio account; the lanes run in a third account (D60)" }
-# a lanes account named before and changed now loses what it was given here (below); slot.json
-# keeps its name (lanes_user_prev) until that is done, so a run stopped on the way does it later
 $prevLanes = ""
-if ($known.lanes_user_prev) { $prevLanes = [string]$known.lanes_user_prev }
-elseif ($known.lanes_user -and [string]$known.lanes_user -ne $LanesUser) { $prevLanes = [string]$known.lanes_user }
-if ($prevLanes -eq $LanesUser) { $prevLanes = "" }
 $oldLanesSid = ""
-if ($prevLanes) {
-    try { $oldLanesSid = (New-Object Security.Principal.NTAccount($env:COMPUTERNAME, $prevLanes)).Translate([Security.Principal.SecurityIdentifier]).Value } catch { $oldLanesSid = "" }
-}
+$prevStudio = ""
+$oldStudioSid = ""
+$script:SlotLock = $null       # v0.181.354 (D62, A-L1): the slot lock while this run holds it
 
 # ---------------------------------------------------------------------------------- 1. tools
 Say "1/8 tools"
@@ -1317,51 +1559,22 @@ function Invoke-Helper([string[]]$HelperArgs) {
 }
 
 try {
-    # this installer must match the router's release (as setup-host.sh): the router's own copy
-    # runs instead, before a code is asked for (a code works once)
-    if (-not $Matched) {
-        $rv = [string](Invoke-Helper @("health"))
-        # v0.181.351 (A-H3): a release number only, before it goes into a URL (a forged "x/../"
-        # would fetch another repository's script and run it here, elevated)
-        if ($rv -and $rv -notmatch '^\d+\.\d+\.\d+$') { Die "the router's release is not a release number (n.n.n): '$(Format-Shown $rv)'. Stopped, nothing fetched" }
-        if ($rv) {
-            $new = Join-Path $work "slot.ps1"
-            try {
-                Invoke-WebRequest -UseBasicParsing -OutFile $new `
-                    "https://raw.githubusercontent.com/Vipast82/foundry-router/v$rv/install/slot.ps1"
-                try { Invoke-WebRequest -UseBasicParsing -OutFile (Join-Path $work "pins.env") `
-                    "https://raw.githubusercontent.com/Vipast82/foundry-router/v$rv/install/pins.env" } catch { }
-                if ((Get-FileHash $new).Hash -ne (Get-FileHash $PSCommandPath).Hash) {
-                    Write-Host "   this installer is not the router's (v$rv): running v$rv's installer"
-                    $params = @{} + $PSBoundParameters
-                    $params["Router"] = $Router
-                    $params["Matched"] = $true
-                    & $new @params
-                    exit $LASTEXITCODE
-                }
-            } catch { Warn "could not fetch the router's installer v$rv ($($_.Exception.Message)): carrying on with this one" }
-        }
-    }
-
     # ------------------------------------------------------------------- C:\Foundry, locked first
     # v0.181.349: C:\Foundry is locked as soon as it is made or found, before the enrolment
     # writes in it and before the spec check (2b) runs anything. Until step 5 it inherited C:\'s
     # Authenticated Users: Modify, so a run stopped on the way (2b stops a new slot below the
     # minimum) left it writable by every account. The same commands as step 5's for the root
     # (step 5 applies them again and adds the lanes and Studio grants below it)
-    # The order: the link checks, then the root's DACL (no other account writes in it from
-    # here), then the owners (root always; every item without the mark), then /setowner
+    # The order: the root's DACL (no other account writes in it from here), then the owners
+    # (root always; every item without the mark), then the link checks, then /setowner.
+    # v0.181.354 (D62, A-L6): the owner check (read only) before the link checks, which take back
+    # a folder that shuts administrators out (so the check still names who made it); and before
+    # slot.json is read and the router is asked for its release (gap 5)
     $rootFound = Test-Path -LiteralPath $Root
     if ($rootFound -and ([IO.File]::GetAttributes($Root) -band [IO.FileAttributes]::ReparsePoint)) {
         Die "$Root is a link (junction or symbolic link): remove it, then run this again"
     }
     New-Item -ItemType Directory -Force -Path $Root | Out-Null
-    foreach ($d in (Join-Path $Root "lanes"), (Join-Path $Root "secrets"),
-                   (Join-Path $slotDir "work"), (Join-Path $slotDir "state"),
-                   (Join-Path $slotDir "rokit")) { Assert-NoReparse $d }
-    # v0.181.351 (review): the relay folder too (the Studio account writes below it), before the
-    # recursive /setowner below walks it
-    Assert-NoReparse (Join-Path $slotDir "relay") "the Studio account"
     # first the DACL, on the root only (no /T; a DACL change keeps every owner, so the walk below
     # still sees who made what): no inherited entry from C:\ (Authenticated Users: Modify), so
     # no other account makes anything in C:\Foundry between the owner check and the /setowner
@@ -1402,7 +1615,7 @@ try {
     # the root's own owner, always (also when C:\Foundry is empty): administrators, SYSTEM,
     # TrustedInstaller or this account
     $trusted = @("S-1-5-32-544", "S-1-5-18",
-                 "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464", $lanesAcct.Me)
+                 "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464", $meSid)
     if ($trusted -notcontains $rootOwner) {
         $who = if ($rootOwner) { try { (New-Object Security.Principal.SecurityIdentifier $rootOwner).Translate([Security.Principal.NTAccount]).Value } catch { $rootOwner } } else { "an owner that cannot be read" }
         Die "$Root itself is owned by $who, so another account made it before a run of this installer went to the end here. Check it, remove $Root (or move it aside) and run this again (removing it removes the slot's enrolment too: then use a new code)"
@@ -1424,7 +1637,7 @@ try {
         try { $rootUsed = (@(Get-ChildItem -Force -LiteralPath $Root -ErrorAction Stop).Count -gt 0) } catch { $rootUsed = $true }
         if ($rootUsed) {
             $alsoIn = @{}
-            if ($PSBoundParameters.ContainsKey("LanesUser")) {
+            if ($PSBoundParameters.ContainsKey("LanesUser") -and $lanesAcct) {
                 foreach ($d in (Join-Path $Root "lanes"), (Join-Path $Root "secrets"),
                                (Join-Path $slotDir "work"), (Join-Path $slotDir "state"),
                                (Join-Path $slotDir "rokit")) { $alsoIn[$d] = @($lanesAcct.Sid) }
@@ -1435,6 +1648,16 @@ try {
                 Die "$Root holds items another account made before a run of this installer went to the end here: $($foreign -join '; '). Check them, remove $Root (or move it aside) and run this again (removing it removes the slot's enrolment too: then use a new code). Items of the lanes and Studio accounts in their own folders pass when -LanesUser and -StudioUser name them"
             }
         }
+    }
+    # the link checks (a folder there that shuts administrators out is taken back first): after
+    # the owner check (A-L6), before any recursive icacls
+    foreach ($d in (Join-Path $Root "lanes"), (Join-Path $Root "secrets"),
+                   (Join-Path $slotDir "work"), (Join-Path $slotDir "state"),
+                   (Join-Path $slotDir "rokit")) { Assert-NoReparse $d }
+    # v0.181.351 (review): the relay folder too (the Studio account writes below it), before the
+    # recursive /setowner below walks it
+    Assert-NoReparse (Join-Path $slotDir "relay") "the Studio account"
+    if (-not $lastComplete) {
         & icacls $Root /setowner "*S-1-5-32-544" /T /L /C /Q | Out-Null
         Test-Exit "icacls $Root /setowner"
     } else {
@@ -1445,21 +1668,88 @@ try {
     }
     Ok "$Root locked (administrators and SYSTEM write, other accounts read)"
 
+    # ------------------------------------------------------------------------ slot.json (gap 5)
+    # v0.181.354 (D62): what an earlier run kept (no secret), read now that only administrators
+    # write in C:\Foundry and its owners were checked; every value taken from it is checked
+    # first (Read-SlotJson). An option of this run wins over it
+    $known = Read-SlotJson $slotJson
+    if (-not $Router -and $known.router) { $Router = $known.router }
+    if (-not $Router) { $Router = Get-RouterFromClient }
+    if (-not $Fingerprint -and $known.fingerprint) { $Fingerprint = $known.fingerprint }
+    if (-not $Router) { Die "no router address (-Router http://<router>:11435)" }
+    $Router = $Router.TrimEnd("/")
+    if ($Router -notmatch "^https?://") { $Router = "http://$Router" }
+    if ($Repair -and -not (Test-Path $keyFile)) { Die "-Repair: this machine has no slot key yet (run it with a code)" }
+    if (-not $LanesUser -and $known.lanes_user) { $LanesUser = $known.lanes_user }
+    if (-not $LanesUser) { Die "-LanesUser <account>: the non-admin Windows account the lanes and the gate's pipeline run as is required (D60). Make a standard account, sign in to it once, then run this again with -LanesUser <it>" }
+    if (-not $lanesAcct) {
+        $lanesAcct = Get-StudioAccount $LanesUser "-LanesUser"
+        if ($studio -and $studio.Sid -eq $lanesAcct.Sid) { Die "-LanesUser: '$LanesUser' is the Studio account; the lanes run in a third account (D60)" }
+    }
+    # a lanes account named before and changed now loses what it was given here (below); slot.json
+    # keeps its name (lanes_user_prev) until that is done, so a run stopped on the way does it later
+    if ($known.lanes_user_prev) { $prevLanes = [string]$known.lanes_user_prev }
+    elseif ($known.lanes_user -and [string]$known.lanes_user -ne $LanesUser) { $prevLanes = [string]$known.lanes_user }
+    if ($prevLanes -eq $LanesUser) { $prevLanes = "" }
+    if ($prevLanes) {
+        try { $oldLanesSid = (New-Object Security.Principal.NTAccount($env:COMPUTERNAME, $prevLanes)).Translate([Security.Principal.SecurityIdentifier]).Value } catch { $oldLanesSid = "" }
+    }
+    # v0.181.354 (D62, A-M2): the same for the Studio account (slot.json keeps studio_user and
+    # its SID since this release): one named before and changed now (another account, the same
+    # name made again, or none: a run without -StudioUser undoes Studio here) loses its grants,
+    # its client and its task (below); studio_user_prev and studio_sid_prev stay in slot.json
+    # until that is done. A slot.json from before this release names no Studio account: nothing
+    # to take away then (named in the release notes)
+    $studioChange = Get-StudioChange $known $studio
+    $prevStudio = $studioChange.Name
+    $oldStudioSid = $studioChange.Sid
+    # an account never changes between the two roles in one run: what the old role was given
+    # (its grants, its client) is taken away at the end, from the new role too
+    if ($oldStudioSid -and $oldStudioSid -eq $lanesAcct.Sid) {
+        Die "-LanesUser: '$LanesUser' was this slot's Studio account until now. Run this first with the lanes account it had (and -StudioUser naming another account, or none), then again with -LanesUser $LanesUser"
+    }
+    if ($oldLanesSid -and $studio -and $oldLanesSid -eq $studio.Sid) {
+        Die "-StudioUser: '$StudioUser' was this slot's lanes account until now. Run this first with -LanesUser naming its new lanes account and without -StudioUser, then again with -StudioUser $StudioUser"
+    }
+
+    # this installer must match the router's release (as setup-host.sh): the router's own copy
+    # runs instead, before a code is asked for (a code works once)
+    if (-not $Matched) {
+        $rv = [string](Invoke-Helper @("health"))
+        # v0.181.351 (A-H3): a release number only, before it goes into a URL (a forged "x/../"
+        # would fetch another repository's script and run it here, elevated)
+        if ($rv -and $rv -notmatch '^\d+\.\d+\.\d+$') { Die "the router's release is not a release number (n.n.n): '$(Format-Shown $rv)'. Stopped, nothing fetched" }
+        if ($rv) {
+            $new = Join-Path $work "slot.ps1"
+            try {
+                Invoke-WebRequest -UseBasicParsing -OutFile $new `
+                    "https://raw.githubusercontent.com/Vipast82/foundry-router/v$rv/install/slot.ps1"
+                try { Invoke-WebRequest -UseBasicParsing -OutFile (Join-Path $work "pins.env") `
+                    "https://raw.githubusercontent.com/Vipast82/foundry-router/v$rv/install/pins.env" } catch { }
+                if ((Get-FileHash $new).Hash -ne (Get-FileHash $PSCommandPath).Hash) {
+                    Write-Host "   this installer is not the router's (v$rv): running v$rv's installer"
+                    $params = @{} + $PSBoundParameters
+                    $params["Router"] = $Router
+                    $params["Matched"] = $true
+                    & $new @params
+                    exit $LASTEXITCODE
+                }
+            } catch { Warn "could not fetch the router's installer v$rv ($($_.Exception.Message)): carrying on with this one" }
+        }
+    }
+
     # ------------------------------------------------------------------------------ 2. enroll
     $keysChanged = $false
     if ($Repair -or ($enrolled -and -not $CodeFile)) {
         $code = ""
         if (-not $Repair) {
-            $s = Read-Host "Enrollment code to re-enrol, or Enter to repair / upgrade this slot" -AsSecureString
-            $code = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
-                [Runtime.InteropServices.Marshal]::SecureStringToBSTR($s))
+            # v0.181.354 (D62, A-L9): Read-SecretCode zeroes the code's unmanaged copy
+            $code = Read-SecretCode "Enrollment code to re-enrol, or Enter to repair / upgrade this slot"
         }
     } elseif ($CodeFile) {
         $code = (Get-Content -Raw -Encoding UTF8 $CodeFile).Trim()
     } else {
-        $s = Read-Host "One-time code from Access -> Machines (FNDR-XXXX-XXXX-XXXX)" -AsSecureString
-        $code = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
-            [Runtime.InteropServices.Marshal]::SecureStringToBSTR($s))
+        $code = Read-SecretCode "One-time code from Access -> Machines (FNDR-XXXX-XXXX-XXXX)"
     }
     if ($code) {
         Say "2/8 enrollment"
@@ -1544,6 +1834,12 @@ try {
     $sj = @{ router = $Router; fingerprint = $pinned; slot = $slot; project = $project;
              lanes_user = $LanesUser; lanes_keys = $lanesAk }
     if ($prevLanes) { $sj.lanes_user_prev = $prevLanes }
+    # v0.181.354 (D62, A-M2): the Studio account and its SID (a later run that names another one,
+    # or none, takes this one's grants, client and task away); a pending change keeps the old one
+    # as studio_user_prev / studio_sid_prev until that is done
+    $sj.studio_user = $(if ($studio) { $studio.Name } else { "" })
+    $sj.studio_sid = $(if ($studio) { $studio.Sid } else { "" })
+    if ($oldStudioSid -or $prevStudio) { $sj.studio_user_prev = $prevStudio; $sj.studio_sid_prev = $oldStudioSid }
     [IO.File]::WriteAllText($slotJson, ($sj | ConvertTo-Json), $Utf8)
     Ok "slot $slot for $project; key in $keyFile ($(if ($keysChanged) { 'new' } else { 'kept' }))"
 
@@ -1629,8 +1925,9 @@ try {
     $ak = "C:\ProgramData\ssh\administrators_authorized_keys"
     $keysJson = [string](Invoke-Helper @("get", "ssh_authorized_keys"))
     if (-not $keysJson) { $keysJson = "[]" }
-    $keys = @()
-    foreach ($k in ($keysJson | ConvertFrom-Json)) { if ([string]$k -match "^(ssh-|ecdsa-|sk-)") { $keys += [string]$k } }
+    # v0.181.354 (D62, A-L7): the SYSTEM key sync's own form of a key (slot-keys-win.py), not a
+    # prefix: a key with a line break in it would write a line without the mark
+    $keys = @(Select-PubKeys $keysJson)
     $old = if (Test-Path $ak) { Get-Content $ak } else { @() }
     $keep = @($old | Where-Object { $_ -and $_ -notmatch "foundry-managed" })
     $new = $keep + @($keys | ForEach-Object { "$_ foundry-managed" })
@@ -1721,6 +2018,12 @@ try {
     $app = Join-Path $Root "app"
     $venv = Join-Path $Root "venv"
     $py = Join-Path $venv "Scripts\python.exe"
+    # v0.181.354 (D62, A-L1): the slot lock (the one foundry-slot reseed and the gate take) from
+    # here to the client restarts (7/8): no gate or reseed starts between the idle check below
+    # and the restarts. Let go after the Studio account's step, and in the run's finally
+    if (-not (Enter-SlotLock)) {
+        Die "the slot is busy: its slot lock ($slotDir\.slot.lock.d) was held for 5 minutes (a gate or a reseed runs): run this again (-Repair) when it is idle. Foundry was not moved"
+    }
     $running = $false
     try { $null = Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 "http://127.0.0.1:47811/api/status" -ErrorAction Stop; $running = $true } catch {
         # 401/403 still means a client answers on the port
@@ -1740,12 +2043,20 @@ try {
             if (-not (Test-Path $fs)) {
                 Die "a Foundry Client runs here and this slot has no foundry-slot to check it is idle (installed before v0.181.346): when no gate or lane session runs, stop it (tray -> Quit, or Stop-ScheduledTask 'Foundry lanes client'), then run this again"
             }
+            # v0.181.354 (D62, B-07a/A-L2): foundry-slot idle counts only this account's processes
+            # (a lanes or Studio account's process no longer blocks an upgrade): it sees gates and
+            # reseeds (their busy markers; the slot lock is held by this run already), never a
+            # lane session or a Studio MCP session, which the restart below stops
             & $bash -lc "'$fs' idle" | Out-Null
-            if ($LASTEXITCODE -ne 0) { Die "the slot is busy (a gate, a lane's session or Studio's MCP runs; or foundry-slot idle failed): run this again when it is idle" }
+            if ($LASTEXITCODE -ne 0) { Die "the slot is busy (a gate or a reseed runs: its busy marker, or a process of this account; or foundry-slot idle failed): run this again (-Repair) when it is idle. Foundry was not moved" }
+            Warn "the Foundry Clients restart now to move Foundry to v${version}: the idle check waits only for gates and reseeds (their busy markers and the slot lock), so a lane session or a Studio MCP session of this slot's owner that runs now is stopped by the restart (run this when the slot is idle)"
             $null = Stop-SignInClient $venv $lanesAcct.Sid
             Stop-ScheduledTask -TaskName "Foundry lanes client" -ErrorAction SilentlyContinue
             $null = Stop-SignInClient $venv
             if ($oldLanesSid) { $null = Stop-SignInClient $venv $oldLanesSid }
+            # v0.181.354 (D62, A-M2): a Studio account this run no longer names: its client stops
+            # for good (its task goes below)
+            if ($oldStudioSid) { $null = Stop-SignInClientOf $venv $oldStudioSid }
             # the Studio account's client runs from the same venv and app: it starts again below
             if ($studio) { $studioStopped = Stop-SignInClientOf $venv $studio.Sid }
             $running = $false
@@ -1852,18 +2163,43 @@ try {
         elseif (Test-Path $oldMark) { Remove-Item -Force $oldMark }
     }
     foreach ($d in $lanes, $workDir, $stateDir, $rokitHome) {
-        # an earlier release gave this account's client the lanes; the lanes account has them now
-        Assert-NoReparse $d
-        & icacls $d /remove:g "*$($lanesAcct.Me)" /L | Out-Null
-        Test-Exit "icacls $d /remove"
+        # v0.181.354 (D62, A-M1): nothing inherited from C:\Foundry (Users' read goes): only
+        # administrators, SYSTEM and the lanes account. Every other entry of its own on the folder
+        # goes too: this account's (an earlier release gave its client the lanes; the lanes
+        # account has them now) and an earlier lanes account's. The link walk first
+        Close-AccountFolder $d @($lanesAcct.Sid)
         # v0.181.351 (review): a file the lanes account cannot remove keeps the folder from being
         # empty (an empty folder it adds files to could be made a junction)
+        # (after the link walk and the close: the keep file is administrators', Users read)
         Set-KeepFile $d
         # v0.181.351 (A-H2): the lanes account writes below these folders, never the folders
         # themselves (no DELETE, no WRITE_DAC on them: it can neither replace one nor make it a
         # junction); slot-checkout still makes and replaces the game copies in work, the lane
-        # store and the lanes' worktrees go in lanes, the marks in state
-        Grant-AccountFolder $d $lanesAcct.Sid
+        # store and the lanes' worktrees go in lanes, the marks in state.
+        # v0.181.354 (D62, B-07c): state holds only the marks: files, no folder (-FilesOnly)
+        if ($d -eq $stateDir) { Grant-AccountFolder $d $lanesAcct.Sid -FilesOnly } else { Grant-AccountFolder $d $lanesAcct.Sid }
+    }
+    # v0.181.354 (D62, A-M1): the game mirrors (studio-slot\<game>.git, written by administrators
+    # only: the coordinator's pushes over the admin's ssh) inherit nothing either: administrators
+    # and SYSTEM full, the lanes account read (the game copies and the lane store borrow their
+    # objects), nobody else. Never a link (/L; administrators alone write in them, so no walk).
+    # foundry.git (Foundry's own code, public, its objects hard-linked into the slot's Foundry
+    # checkout, which every account reads) keeps C:\Foundry's
+    foreach ($m in @(Get-ChildItem -LiteralPath $slotDir -Directory -Filter "*.git" -Force |
+                     Where-Object { $_.Name -ine "foundry.git" })) {
+        if ($m.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            Die "$($m.FullName) is a link (junction or symbolic link): remove it, then run this again"
+        }
+        & icacls $m.FullName /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" `
+            "*$($lanesAcct.Sid):(OI)(CI)RX" /L | Out-Null
+        Test-Exit "icacls $($m.FullName)"
+        $mOther = @((Get-Acl -LiteralPath $m.FullName).GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]) |
+                    Where-Object { $_.AccessControlType -eq "Allow" } | ForEach-Object { $_.IdentityReference.Value } |
+                    Where-Object { @("S-1-5-32-544", "S-1-5-18", $lanesAcct.Sid) -notcontains $_ } | Select-Object -Unique)
+        foreach ($o in $mOther) {
+            & icacls $m.FullName /remove:g "*$o" /L /C /Q | Out-Null
+            Test-Exit "icacls $($m.FullName) /remove:g $o"
+        }
     }
     # v0.181.351 (item 2): the lanes account no longer reads the slot key (it could speak for the
     # slot: /ready, host keys, the enrolment); an earlier release's grant goes, and any other
@@ -1926,6 +2262,14 @@ try {
          "STUDIO_USER=$(if ($studio) { $studio.Name } else { '' })`n"), $Utf8)
     $bin = Join-Path $Root "bin"
     New-Item -ItemType Directory -Force -Path $bin | Out-Null
+    # v0.181.354 (fix A354-5): the scripts' release is written only at the very end of a
+    # complete run, beside the complete-run mark. The old one is removed here, before the
+    # scripts are replaced: a run that stops after this shows "scripts: unknown" (the
+    # coordinator flags it and the router's move gate refuses the slot until a run goes to the
+    # end), never this release for a half-done install nor an older one for scripts no longer
+    # there. A removal that fails stops the run. (.release: this run's $version, at the end)
+    $releaseFile = Join-Path $bin ".release"
+    if (Test-Path -LiteralPath $releaseFile) { Remove-Item -LiteralPath $releaseFile -Force -ErrorAction Stop }
     Copy-Item -Force (Join-Path $app "contrib\studio-slot\windows\slot-proc") (Join-Path $bin "slot-proc")
     # v0.181.344 (D58): the Studio MCP wrappers the coordinator's sessions start over ssh; they
     # reach Studio through the Foundry Client's relay (studio.mcp_relay)
@@ -1943,10 +2287,7 @@ try {
     # v0.181.351 (A-L8): account-check.ps1 (foundry-slot status prints its line for the lanes
     # account; the coordinator gives the slot lane work only while it says "standard")
     Copy-Item -Force (Join-Path $app "contrib\studio-slot\windows\account-check.ps1") (Join-Path $bin "account-check.ps1")
-    # v0.181.349 (D49 W4): the scripts' release, one line (foundry-slot status prints it as
-    # "scripts: v<release>"; Fleet shows it, and when it is older than the coordinator)
-    [IO.File]::WriteAllText((Join-Path $bin ".release"), "$version`n", $Utf8)
-    Ok "slot.env ($project) and $bin\slot-proc, studio-mcp-official, robloxstudio-mcp, slot-checkout, studio-reopen, foundry-slot, slot-secrets, studio-reset.ps1, account-setup.ps1, account-check.ps1 (release $version in .release)"
+    Ok "slot.env ($project) and $bin\slot-proc, studio-mcp-official, robloxstudio-mcp, slot-checkout, studio-reopen, foundry-slot, slot-secrets, studio-reset.ps1, account-setup.ps1, account-check.ps1 (their release goes in .release when this run ends)"
 
     # ------------------------------------------------------------------------------ 6. secrets
     Say "6/8 secrets"
@@ -2051,7 +2392,8 @@ try {
     if ($oldLanesSid -and (Stop-SignInClient $venv $oldLanesSid)) { $stoppedMine = $true }
     $restart = $stoppedMine -or ($running -and ($keysChanged -or $cfgChanged))
     if ($restart -and -not $stoppedMine -and (Test-SlotIdle) -eq $false) {
-        # never under a gate or a lane's session: it takes the new settings or key at its next start
+        # never under a gate or a reseed (since v0.181.354 a lane session does not make the slot
+        # busy): it takes the new settings or key at its next start
         Warn "the lanes account's client keeps its old settings or key: the slot is busy; when it is idle, run this again (or Stop-ScheduledTask, then Start-ScheduledTask 'Foundry lanes client')"
         $restart = $false
     }
@@ -2065,6 +2407,42 @@ try {
         Ok "the lanes account's client started (task 'Foundry lanes client')"
     }
     Ok "$LanesUser's client settings written; it starts at boot (task 'Foundry lanes client')$(if ($studio) { "; Rojo serves $gameCopy" })"
+
+    # v0.181.354 (D62, A-M2): a Studio account this run no longer names (another account, the
+    # same name made again, or none) keeps nothing given here: its client stops, its task
+    # ("Foundry Studio client", made again below for the account named now) stops and goes, and
+    # its grants go below the relay folder (/remove:g /T /L, after the link walk: it wrote there).
+    # A failure stops the run; slot.json keeps the old account (studio_user_prev) until it is done
+    if ($prevStudio -or $oldStudioSid) {
+        $was = if ($prevStudio) { $prevStudio } else { $oldStudioSid }
+        if ($oldStudioSid) { $null = Stop-SignInClientOf $venv $oldStudioSid }
+        if (Get-ScheduledTask -TaskName "Foundry Studio client" -ErrorAction SilentlyContinue) {
+            Stop-ScheduledTask -TaskName "Foundry Studio client" -ErrorAction SilentlyContinue
+            Unregister-ScheduledTask -TaskName "Foundry Studio client" -Confirm:$false -ErrorAction Stop
+        }
+        $oldRelay = Join-Path $slotDir "relay"
+        if ($oldStudioSid -and (Test-Path -LiteralPath $oldRelay)) {
+            Assert-NoReparse $oldRelay "the Studio account"
+            & icacls $oldRelay /remove:g "*$oldStudioSid" /T /L /C /Q | Out-Null
+            Test-Exit "icacls $oldRelay /remove:g (the previous Studio account $was)"
+        }
+        if ($oldStudioSid) {
+            Ok "the previous Studio account ($was) has no access to the relay folder any more; its client and task are gone"
+            # v0.181.354 (D62, A-M2): as for an earlier lanes account, the account itself is never
+            # changed here: it stays enabled, and it may hold the earlier owner's Roblox sign-in.
+            # Named by its SID's current name (never a name made again for another account)
+            $oldName = Get-LocalAccountName $oldStudioSid
+            if ($oldName) {
+                $q = if ($oldName -match '\s') { "`"$oldName`"" } else { $oldName }
+                Warn "the previous Studio account ($oldName) stays enabled and in Remote Desktop Users, and its profile may still hold the earlier owner's Roblox sign-in: disable it (net user $q /active:no) and take it out of Remote Desktop Users (net localgroup `"Remote Desktop Users`" $q /delete), or remove it"
+            }
+        } else {
+            Warn "the previous Studio account ($was) could not be found (removed?): its task is gone; nothing else of it is named here"
+        }
+        $sj.Remove("studio_user_prev")
+        $sj.Remove("studio_sid_prev")
+        [IO.File]::WriteAllText($slotJson, ($sj | ConvertTo-Json), $Utf8)
+    }
 
     $studioReady = $false
     if ($studio) {
@@ -2158,6 +2536,8 @@ try {
         }
         Warn "no -StudioUser: this slot holds lanes but runs no Studio gate (D59: run this again with -StudioUser <the non-admin account that runs Studio>)"
     }
+    # v0.181.354 (D62, A-L1): Foundry moved and the clients restarted: the slot lock goes
+    Exit-SlotLock
 
     # the workstation keys stay in step: a task every 5 minutes as SYSTEM (slot-keys-win.py)
     $taskPy = Join-Path $app "install\slot-keys-win.py"
@@ -2172,21 +2552,29 @@ try {
     Ok "key refresh every 5 minutes (scheduled task 'Foundry slot keys')"
 
     # v0.181.347 (D60): a lanes account named before and changed now keeps nothing given here
+    # v0.181.354 (D62, A-M1): the game mirrors too (it read them), and a failure stops the run
+    # (icacls answers 0 when the account has no entry there): the message below is then true.
+    # Users' read is gone from all of these (above), so its own entries were its only way in
     if ($oldLanesSid) {
-        foreach ($x in $lanes, $workDir, $stateDir, $rokitHome, $sec, $keyFile, $lanesKeyFile, (Join-Path $slotDir "relay")) {
+        $mirrorsNow = @(Get-ChildItem -LiteralPath $slotDir -Directory -Filter "*.git" -Force | Where-Object { $_.Name -ine "foundry.git" } | ForEach-Object { $_.FullName })
+        foreach ($x in @($lanes, $workDir, $stateDir, $rokitHome, $sec, $keyFile, $lanesKeyFile, (Join-Path $slotDir "relay")) + $mirrorsNow) {
             if (-not (Test-Path -LiteralPath $x)) { continue }
             # v0.181.351 (review): the recursive /remove:g walks folders other accounts write in:
             # no link and no file with another name there (else the run stops, naming it)
             if (Test-Path -LiteralPath $x -PathType Container) { Assert-NoReparse $x "another account" } else { Assert-OneName $x }
-            # best effort: an entry already gone is not an error
-            & icacls $x /remove:g "*$oldLanesSid" /T /L /C /Q | Out-Null; if ($LASTEXITCODE) { $global:LASTEXITCODE = 0 }
+            & icacls $x /remove:g "*$oldLanesSid" /T /L /C /Q | Out-Null
+            Test-Exit "icacls $x /remove:g (the previous lanes account $prevLanes)"
         }
     }
     if ($prevLanes) {
         $sj.Remove("lanes_user_prev")
         [IO.File]::WriteAllText($slotJson, ($sj | ConvertTo-Json), $Utf8)
-        Ok "the previous lanes account ($prevLanes) has no access here any more"
-        Warn "the previous lanes account ($prevLanes) may still log in over ssh with keys in its own ~\.ssh: disable it (net user $prevLanes /active:no) or remove it"
+        if ($oldLanesSid) {
+            Ok "the previous lanes account ($prevLanes) has no access to the lane store, the game copies and mirrors, the marks, the Rokit home, the secrets or the keys any more (it reads, as every account, only what C:\Foundry runs)"
+        } else {
+            Warn "the previous lanes account ($prevLanes) could not be found (removed?): nothing of it is named here any more"
+        }
+        Warn "the previous lanes account ($prevLanes) no longer logs in over ssh (only this account and $LanesUser do), but it can still sign in on this PC: disable it (net user $prevLanes /active:no) or remove it"
     }
 
     # ------------------------------------------------------------------------------ 8. ready
@@ -2231,6 +2619,12 @@ try {
     & $py -m foundry_client doctor --platform
     Test-Exit "doctor --platform" -Soft
     Pop-Location
+    # v0.181.349 (D49 W4): the scripts' release, one line (foundry-slot status prints it as
+    # "scripts: v<release>"; Fleet shows it, and when it is older than the coordinator).
+    # v0.181.354 (fix A354-5): written here, last, right before the complete-run mark (step 5
+    # removed the old one): only a run that went to the end names its release
+    [IO.File]::WriteAllText($releaseFile, "$version`n", $Utf8)
+    Ok "release $version in $releaseFile"
     # v0.181.349: this run went to the end (step 5 locked C:\Foundry again): a later run may
     # start C:\Foundry's own python before it moves Foundry (the spec check, 2b). Written only
     # here, in HKLM (administrators only), never in C:\Foundry. A failed write only warns: the
@@ -2247,6 +2641,8 @@ try {
     }
 } finally {
     Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+    # v0.181.354 (D62, A-L1): a stop between step 4 and the restarts lets the slot lock go too
+    Exit-SlotLock
 }
 Write-Host "`nLeft for you: install Roblox Studio and sign in once (in the Studio account); on Access -> Machines, Lanes: on for $slot (the router set os = windows and studio = native when the slot was added as Windows)." -ForegroundColor White
 # v0.181.351 (review): a slot upgraded from v0.181.347 to .350 kept a slot key the lanes account

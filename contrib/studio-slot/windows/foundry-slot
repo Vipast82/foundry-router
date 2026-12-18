@@ -43,7 +43,36 @@
 #                                 them up again while the reset's mark is set (a retry too) and
 #                                 prints "reseed: <studio> and <lanes> set up again (fresh
 #                                 profiles)"; its last line must be "account-setup: done" or
-#                                 "account-setup: nothing due", else the reseed fails naming it
+#                                 "account-setup: nothing due", else the reseed fails naming it.
+#                                 v0.181.354 (D62): then, on every such reseed, account-setup.ps1
+#                                 -PlaceOnly writes the Studio account's place, universe and
+#                                 never-sync places again from the pull (its last line must start
+#                                 "account-setup: studio place written for", else the reseed fails
+#                                 naming it); its warnings, "account-setup: place warning: ...",
+#                                 are passed on as they are (the coordinator keeps them apart
+#                                 from the setup's "account-setup: warning: ..." lines).
+#                                 v0.181.354 (D62 part 2): --signout reads three lines of
+#                                 standard input (30 s): the password, the coordinator's attempt
+#                                 id (16 lowercase hex digits) and the slot's new key or "-"
+#                                 (always "-" with --studio-only); the password and the attempt go
+#                                 to studio-reset.ps1 on its standard input, and only its line
+#                                 "studio password: set for <account> (attempt <attempt>)" with
+#                                 this attempt is passed on. A new key is written to
+#                                 <root>/slot-key.txt after the reset and before the settings pull
+#                                 (account-setup.ps1 -WriteSlotKey: an admin-only staging folder
+#                                 and a move; never printed, never on a command line), then
+#                                 "reseed: slot key written". A game mirror the reseed makes is
+#                                 closed to other accounts right after it is made (account-setup
+#                                 .ps1 -Mirror: administrators, SYSTEM, the lanes account reads);
+#                                 a failure removes it and fails the reseed
+#   foundry-slot lane-keys        (v0.181.354, D62) as the admin, under the slot lock and only
+#                                 when idle: the admin's settings pull, then account-setup.ps1
+#                                 -KeysOnly (the lanes account's Foundry keys written again from
+#                                 that pull; its client restarts only when they changed); its
+#                                 last line must be "account-setup: keys done", then
+#                                 "lane-keys: done". Busy, or the slot lock held: exit 3 at
+#                                 once (no wait for the lock: the coordinator's call waits 120 s).
+#                                 account-setup's warning lines are passed on as they are
 #   foundry-slot doctor [--project <id>] [--place-id <n>] [--roblox-user <id> [--account-only]]
 #                       [--sync mcp_push [--push]]
 #                                 check the slot, one "ok"/"FAIL" line per check, exit 1 on a
@@ -82,7 +111,14 @@
 # C:/Foundry/studio-slot), --quiet, and the verbs' own as above.
 # Busy means any of: a live gate marker or coordinator lease ($ROOT/slot-busy.*, as on a Linux
 # slot), a gate, slot-checkout, Blender or Studio MCP process on the machine (slot-proc), or a
-# process list that cannot be read (fail safe). The reseed's last busy check runs under the
+# process list that cannot be read (fail safe). v0.181.354 (D62, B-07a; fix A354-2): only for
+# `reseed --signout` without --studio-only (its reset ends both accounts' processes anyway),
+# `idle` (the installer's check before it moves the scripts) and `lane-keys` do only processes of
+# the account running this (the admin) count: there a lanes-account or Studio-account process
+# never makes the slot busy (its own gate markers and the slot lock still do), so the outgoing
+# owner cannot hold a move or an installer upgrade off. Every other busy check (a plain reseed,
+# --studio-only, status) counts every account's processes, so a running lane session or gate
+# keeps a same-owner reseed off. The reseed's last busy check runs under the
 # slot lock ($ROOT/.slot.lock.d) the gate takes too; while this holds it, its folder is touched
 # every minute (v0.181.351: a lock untouched for 15 minutes counts as left by a holder that
 # died, and a reseed with --signout may take longer).
@@ -92,7 +128,7 @@
 # (v0.181.353), FOUNDRY_POWERSHELL and
 # FOUNDRY_MCP_RELAY_FILE move its folders, python, helpers and relay file, and
 # FOUNDRY_SLOT_LOCK_BEAT the lock's touch in seconds (tests; the defaults are slot.ps1's).
-# Exit codes: 0 done, 1 failed (doctor: a FAIL), 2 bad arguments, 3 reseed: busy,
+# Exit codes: 0 done, 1 failed (doctor: a FAIL), 2 bad arguments, 3 reseed or lane-keys: busy,
 # 4 spec-check: below a minimum.
 set -uo pipefail
 
@@ -111,7 +147,7 @@ bad()  { printf 'foundry-slot: %s (see --help)\n' "$*" >&2; exit 2; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        status|idle|reseed|doctor|push-check|spec-check) CMD="$1"; shift ;;
+        status|idle|reseed|doctor|push-check|spec-check|lane-keys) CMD="$1"; shift ;;
         update|switch-if-idle)
             die "$1: a Windows slot has no image (run install/slot.ps1 on it to update it)" ;;
         --project) PROJECT_ARG="${2:-}"; shift 2 ;;
@@ -133,7 +169,7 @@ while [ $# -gt 0 ]; do
         *) bad "unknown option: $1" ;;
     esac
 done
-[ -n "$CMD" ] || bad "say what to do: status, idle, reseed, doctor, push-check or spec-check"
+[ -n "$CMD" ] || bad "say what to do: status, idle, reseed, doctor, push-check, spec-check or lane-keys"
 if [ "$CMD" != spec-check ] && { [ -n "$SPEC_SLOTS" ] || [ "$SPEC_NEW" = 1 ] || [ "$SPEC_JSON" = 1 ]; }; then
     bad "--slots, --new and --json are for spec-check"
 fi
@@ -154,16 +190,33 @@ case "$SYNC_ARG" in rojo|mcp_push|manual) ;; *) bad "--sync takes rojo, mcp_push
 [ "$CMD" != reseed ] || [ -n "$PROJECT_ARG" ] || bad "reseed needs --project <id>"
 [ "$SIGNOUT" = 0 ] || [ "$CMD" = reseed ] || bad "--signout is for reseed"
 [ "$STUDIO_ONLY" = 0 ] || [ "$SIGNOUT" = 1 ] || bad "--studio-only is for reseed --signout"
-NEWPW=""
+NEWPW="" ; ATTEMPT="" ; NEWKEY=""
 if [ "$SIGNOUT" = 1 ]; then
     # v0.181.348 (D61): the Studio account's new password, the first line of standard input,
-    # read before anything else could read it (never an argument, never printed)
-    IFS= read -r -t 30 NEWPW || true
+    # read before anything else could read it (never an argument, never printed).
+    # v0.181.354 (D62 part 2): then the coordinator's attempt id and the slot's new key (or
+    # "-"), all three within 30 s
+    in_by=$((SECONDS + 30))
+    in_left() { local l=$((in_by - SECONDS)); [ "$l" -ge 1 ] || l=1; echo "$l"; }
+    IFS= read -r -t "$(in_left)" NEWPW || true
     NEWPW="${NEWPW%$'\r'}"
     case "$NEWPW" in
         ''|*[!A-Za-z0-9-]*) NEWPW=""; bad "--signout needs the new password on standard input (16 to 64 letters, digits and -)" ;;
     esac
     [ "${#NEWPW}" -ge 16 ] && [ "${#NEWPW}" -le 64 ] || { NEWPW=""; bad "--signout needs the new password on standard input (16 to 64 letters, digits and -)"; }
+    IFS= read -r -t "$(in_left)" ATTEMPT || true
+    ATTEMPT="${ATTEMPT%$'\r'}"
+    if ! [[ "$ATTEMPT" =~ ^[0-9a-f]{16}$ ]]; then
+        NEWPW=""; bad "--signout needs the attempt id on standard input's second line (16 lowercase hex digits)"
+    fi
+    IFS= read -r -t "$(in_left)" NEWKEY || true
+    NEWKEY="${NEWKEY%$'\r'}"
+    if [ "$NEWKEY" != "-" ] && ! [[ "$NEWKEY" =~ ^[A-Za-z0-9_-]{20,200}$ ]]; then
+        NEWPW=""; NEWKEY=""; bad "--signout needs the slot's new key or - on standard input's third line"
+    fi
+    if [ "$STUDIO_ONLY" = 1 ] && [ "$NEWKEY" != "-" ]; then
+        NEWPW=""; NEWKEY=""; bad "--studio-only takes no new slot key (standard input's third line is -)"
+    fi
 fi
 
 F="${FOUNDRY_DIR:-$ROOT/foundry}"
@@ -220,7 +273,9 @@ oneline() { LC_ALL=C tr '\000-\037\177' ' ' | sed 's/ *$//'; }
 relay()  { (cd "$ROOT" && PYTHONPATH="$F" PYTHONIOENCODING=utf-8 PYTHONSAFEPATH=1 "$PY" -P -m foundry_client.mcp_relay "$@"); }
 
 busy_reason() {                 # prints why the slot is busy and returns 0; returns 1 when idle
-    local now f until by out rc
+    # $1 = mine: only the admin's own processes count (see the header; v0.181.354 fix A354-2)
+    local now f until by out rc mine=""
+    [ "${1:-}" = mine ] && mine=1
     now=$(date +%s)
     for f in "$ROOT"/slot-busy.*; do
         [ -f "$f" ] || continue
@@ -234,8 +289,12 @@ busy_reason() {                 # prints why the slot is busy and returns 0; ret
         # dead for 10 minutes past its own end (nobody renewed it): only age clears a marker
         [ "$until" -lt $((now - 600)) ] && rm -f "$f" 2>/dev/null || true
     done
-    # fail safe: anything but a clear "no match" is busy
-    out=$("$PROC" busy "$BUSY_PATTERN" 2>&1) && rc=0 || rc=$?
+    # fail safe: anything but a clear "no match" is busy. v0.181.354 (D62, B-07a): with mine,
+    # only this account's own processes (SLOT_PROC_MINE: slot-proc matches the processes it
+    # owns; the lanes and Studio accounts' never count; an older slot-proc ignores it and counts
+    # all). Without it every account's (fix A354-2: an empty SLOT_PROC_MINE, so a value from the
+    # caller's environment never narrows it)
+    out=$(SLOT_PROC_MINE="$mine" "$PROC" busy "$BUSY_PATTERN" 2>&1) && rc=0 || rc=$?
     case "$rc" in
         10) return 1 ;;
         0) echo "running on the slot: $(printf '%s' "$out" | head -1 | cut -c1-120 | oneline)"; return 0 ;;
@@ -258,7 +317,10 @@ lock_beat() {                   # in the background while this shell holds the l
     done
 }
 take_lock() {                   # the slot lock the gate takes ($ROOT/.slot.lock.d, slots.py)
-    local key n=0 t o x y
+    # $1: seconds to wait for a live holder (0: none). v0.181.354 (D62): only those waits count
+    # against it; a lock that vanished between the tries or was left by a holder that died is
+    # tried again at once (at most 20 times), so a wait of 0 still takes a dead holder's lock
+    local key n=0 m=0 t o x y
     key="$$.$RANDOM.$RANDOM"
     while :; do
         if mkdir "$ROOT/.slot.lock.d" 2>/dev/null; then
@@ -273,8 +335,8 @@ take_lock() {                   # the slot lock the gate takes ($ROOT/.slot.lock
             trap 'kill "$LOCK_BEAT" 2>/dev/null; [ "$(cat "$LOCK_DIR/owner" 2>/dev/null)" = "'"$key"'" ] && rm -rf "$LOCK_DIR"' EXIT
             return 0
         fi
-        n=$((n + 1))
-        [ "$n" -gt "$1" ] && return 1
+        m=$((m + 1))
+        [ "$m" -gt $(( $1 + 20 )) ] && return 1
         if ! t=$(stat -c %Y "$ROOT/.slot.lock.d" 2>/dev/null); then continue; fi
         if [ $(( $(date +%s) - t )) -gt 900 ]; then     # left by a holder that died
             o=$(cat "$ROOT/.slot.lock.d/owner" 2>/dev/null); x="$ROOT/.slot.lock.d.stale.$key"
@@ -288,13 +350,18 @@ take_lock() {                   # the slot lock the gate takes ($ROOT/.slot.lock
             fi
             continue
         fi
+        n=$((n + 1))
+        [ "$n" -gt "$1" ] && return 1
         sleep 1
     done
 }
 
 reseed() {                      # serve PROJECT_ARG (same owner): mirror, Rojo, slot.env, settings
-    local game why rc out reset ps froot setup="" last
+    local game why rc out reset ps froot setup="" last acl_ps="" want mirror
     game="${GAME_ARG:-$(game_name "$PROJECT_ARG")}"
+    # v0.181.354 (D62, fix): the game mirror from the root without a trailing slash (-Mirror
+    # takes only <root>\<Game>.git; --root C:/Foundry/studio-slot/ is the same root)
+    mirror="${ROOT%/}/$game.git"
     # v0.181.353 (D62, B-14): the Foundry root the elevated scripts get (-Root): the slot root
     # without a trailing slash, then without /studio-slot (C:/Foundry/studio-slot/ is C:/Foundry)
     froot="${ROOT%/}"; froot="${froot%/studio-slot}"
@@ -318,22 +385,39 @@ reseed() {                      # serve PROJECT_ARG (same owner): mirror, Rojo, 
         setup="${FOUNDRY_ACCOUNT_SETUP:-C:/Foundry/bin/account-setup.ps1}"
         [ -f "$setup" ] || die "no $setup (the slot's scripts are older than this foundry-slot): run install\\slot.ps1 on this slot again (v0.181.353 or newer)"
     fi
+    # v0.181.354 (D62, A-M1/B-10): a game mirror made here is closed to other accounts by
+    # account-setup.ps1 -Mirror (the installer copies it on every slot). v0.181.354 (fix): also
+    # when the mirror is there now: a full reset (--signout without --studio-only) removes every
+    # game mirror, so this reseed makes it again after the reset
+    acl_ps="${FOUNDRY_ACCOUNT_SETUP:-C:/Foundry/bin/account-setup.ps1}"
+    if [ ! -d "$mirror" ] || { [ "$SIGNOUT" = 1 ] && [ "$STUDIO_ONLY" = 0 ]; }; then
+        [ -f "$acl_ps" ] || die "no $acl_ps to close the new game mirror $mirror (the slot's scripts are older than this foundry-slot): run install\\slot.ps1 on this slot again (v0.181.354 or newer)"
+    fi
     # what the pull needs, before anything changes (the Studio account's reset too; a slot
     # installed before v0.181.346: its slot.env names no router until the installer runs again)
     [ -n "$(envget FOUNDRY_URL)" ] || die "$ROOT/slot.env names no router (FOUNDRY_URL): run install\\slot.ps1 on this slot again (v0.181.346 or newer)"
     [ -f "$SECRETS" ] || die "no $SECRETS: run install\\slot.ps1 on this slot again (v0.181.346 or newer)"
     take_lock "${FOUNDRY_SLOT_LOCK_WAIT:-300}" || { echo "busy: the slot lock is held"; exit 3; }
-    if why=$(busy_reason); then echo "busy: $why"; exit 3; fi
+    # v0.181.354 (fix A354-2): only a full reset (it ends both accounts' processes) looks past
+    # the other accounts' processes; a plain reseed or --studio-only waits for them
+    local bmode=""
+    [ "$SIGNOUT" = 1 ] && [ "$STUDIO_ONLY" = 0 ] && bmode=mine
+    if why=$(busy_reason $bmode); then echo "busy: $why"; exit 3; fi
     if [ "$SIGNOUT" = 1 ]; then
         # v0.181.348 (D61): the Studio account reset before anything else changes (printf is
         # bash's own: the password is on no command line); a failure once it was disabled
         # leaves it disabled
         local only=()
         [ "$STUDIO_ONLY" = 1 ] && only=(-StudioOnly)
-        out=$(printf '%s\n' "$NEWPW" | "$ps" -NoProfile -NonInteractive -ExecutionPolicy Bypass \
+        # v0.181.354 (D62, C-5): the password and the coordinator's attempt, one line each
+        out=$(printf '%s\n%s\n' "$NEWPW" "$ATTEMPT" | "$ps" -NoProfile -NonInteractive -ExecutionPolicy Bypass \
               -File "$reset" -Account "$STUDIO_USER" -LanesUser "$LANES_USER" -Root "$froot" "${only[@]}" 2>&1) && rc=0 || rc=$?
         NEWPW=""
-        printf '%s\n' "$out" | tr -d '\r' | grep -E '^(studio-reset: |studio password: set for )' | cut -c1-300
+        # its own lines, and the password line only as this attempt's (C-5)
+        want="studio password: set for $STUDIO_USER (attempt $ATTEMPT)"
+        printf '%s\n' "$out" | tr -d '\r' | awk -v want="$want" '
+            /^studio-reset: / { print substr($0, 1, 300); next }
+            $0 == want { print }'
         if [ "$rc" != 0 ] || ! printf '%s' "$out" | grep -q '^studio-reset: signed out'; then
             why="studio-reset rc $rc: $(printf '%s' "$out" | tr -d '\r' | grep -v '^studio password: ' | tail -1 | cut -c1-200)"
             # the accounts it disabled and did not enable again
@@ -350,11 +434,40 @@ reseed() {                      # serve PROJECT_ARG (same owner): mirror, Rojo, 
             die "the Studio account $STUDIO_USER was not reset ($why); it was not changed"
         fi
         printf 'reseed: %s signed out (its password reset, its Roblox sign-in removed)\n' "$STUDIO_USER"
+        if [ "$NEWKEY" != "-" ]; then
+            # v0.181.354 (D62, Contract 1): the slot's new key (the router gave the slot key a
+            # new value at the move: the old one no longer pulls), before the settings pull
+            # below uses it: account-setup.ps1 -WriteSlotKey reads it on standard input (bash's
+            # printf: on no command line) and writes it through an admin-only folder and a move
+            out=$(printf '%s\n' "$NEWKEY" | "$ps" -NoProfile -NonInteractive -ExecutionPolicy Bypass \
+                  -File "$setup" -Root "$froot" -WriteSlotKey 2>&1) && rc=0 || rc=$?
+            NEWKEY=""
+            out=$(printf '%s\n' "$out" | tr -d '\r' | grep -v '^[[:space:]]*$')
+            last=$(printf '%s\n' "$out" | tail -1 | cut -c1-200 | oneline)
+            if [ "$rc" != 0 ] || [ "$last" != "account-setup: slot key written" ]; then
+                die "the slot's new key was not written (account-setup rc $rc: ${last:-no output}); the next reseed tries again"
+            fi
+            echo "reseed: slot key written"
+        fi
     fi
-    if [ ! -d "$ROOT/$game.git" ]; then
-        git init -q --bare -b master "$ROOT/$game.git" 2>/dev/null || git init -q --bare "$ROOT/$game.git" \
-            || die "cannot make the game mirror $ROOT/$game.git"
-        say "made the game mirror $ROOT/$game.git"
+    if [ ! -d "$mirror" ]; then
+        # a mirror that went while this reseed ran (nothing made yet): never an empty -File
+        [ -f "$acl_ps" ] || die "no $acl_ps to close the new game mirror $mirror (the slot's scripts are older than this foundry-slot): run install\\slot.ps1 on this slot again (v0.181.354 or newer)"
+        git init -q --bare -b master "$mirror" 2>/dev/null || git init -q --bare "$mirror" \
+            || die "cannot make the game mirror $mirror"
+        # v0.181.354 (D62, A-M1/B-10): closed to other accounts right after it is made (nothing
+        # inherited; administrators, SYSTEM, the lanes account reads); a failure removes it, so
+        # the next reseed makes it again and closes it
+        out=$("$ps" -NoProfile -NonInteractive -ExecutionPolicy Bypass \
+              -File "$acl_ps" -Root "$froot" -Mirror "$mirror" </dev/null 2>&1) && rc=0 || rc=$?
+        out=$(printf '%s\n' "$out" | tr -d '\r' | grep -v '^[[:space:]]*$')
+        last=$(printf '%s\n' "$out" | tail -1 | cut -c1-300 | oneline)
+        case "$rc:$last" in
+            "0:account-setup: mirror closed "*) ;;
+            *) rm -rf "$mirror"
+               die "the new game mirror $mirror could not be closed to other accounts (account-setup rc $rc: ${last:-no output}); it was removed, the next reseed makes it again" ;;
+        esac
+        say "made the game mirror $mirror (closed to other accounts: administrators, SYSTEM; $LANES_USER reads)"
     fi
     # the mark first, on every run (a retry too): whatever fails below, the next slot-checkout
     # points Rojo at slot.env's game, restarts it and reopens Studio, and keeps the mark until
@@ -396,8 +509,54 @@ reseed() {                      # serve PROJECT_ARG (same owner): mirror, Rojo, 
         if [ "$last" = "account-setup: done" ]; then
             printf 'reseed: %s and %s set up again (fresh profiles)\n' "$STUDIO_USER" "$LANES_USER"
         fi
+        # v0.181.354 (D62): on every reseed, mark or not, the Studio account's place, universe
+        # and never-sync places again from the pull (account-setup.ps1 -PlaceOnly, as that
+        # account): the relay's reopen takes the place only from its client.toml, so a place
+        # change of the same owner would otherwise leave every reopen refused
+        out=$("$ps" -NoProfile -NonInteractive -ExecutionPolicy Bypass \
+              -File "$setup" -Root "$froot" -PlaceOnly </dev/null 2>&1) && rc=0 || rc=$?
+        out=$(printf '%s\n' "$out" | tr -d '\r' | LC_ALL=C tr -d '\000-\011\013-\037\177' | grep -v '^[[:space:]]*$')
+        printf '%s\n' "$out" | grep -E '^account-setup: ' | cut -c1-300
+        last=$(printf '%s\n' "$out" | tail -1 | cut -c1-200)
+        case "$rc:$last" in
+            "0:account-setup: studio place written for "*) ;;
+            *) die "$STUDIO_USER's Studio place was not written (account-setup rc $rc: ${last:-no output}); its Studio reopens stay on the place it had until the next reseed writes it" ;;
+        esac
     fi
     say "reseed: ok project=$PROJECT_ARG game=$game"
+}
+
+lane_keys() {                   # v0.181.354 (D62, Contract 4): the lane model keys again
+    local ps froot setup out rc last
+    # run as the admin (its pull, admin-secrets, and the elevated account-setup)
+    if is_lanes; then die "lane-keys runs as the admin account, not as the lanes account $LANES_USER"; fi
+    [ -n "$LANES_USER" ] || die "$ROOT/slot.env names no lanes account (LANES_USER): run install\\slot.ps1 -LanesUser <account> on this slot (D60)"
+    froot="${ROOT%/}"; froot="${froot%/studio-slot}"
+    ps="${FOUNDRY_POWERSHELL:-C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe}"
+    setup="${FOUNDRY_ACCOUNT_SETUP:-C:/Foundry/bin/account-setup.ps1}"
+    [ -f "$setup" ] || die "no $setup (the slot's scripts are older than this foundry-slot): run install\\slot.ps1 on this slot again (v0.181.354 or newer)"
+    [ -n "$(envget FOUNDRY_URL)" ] || die "$ROOT/slot.env names no router (FOUNDRY_URL): run install\\slot.ps1 on this slot again (v0.181.346 or newer)"
+    [ -f "$SECRETS" ] || die "no $SECRETS: run install\\slot.ps1 on this slot again (v0.181.346 or newer)"
+    # the lanes account's client restarts when its keys changed: never under a gate.
+    # v0.181.354 (D62, fix): a held lock is busy at once, no wait (the coordinator waits 120 s
+    # for this call: a wait here could run on after it gave up and tries again later)
+    take_lock 0 || { echo "busy: the slot lock is held"; exit 3; }
+    # v0.181.354 (fix A354-2): only the admin's own processes count (a gate of the other
+    # accounts holds the lock and its marker)
+    if why=$(busy_reason mine); then echo "busy: $why"; exit 3; fi
+    # the admin's own pull (slot-secrets as the admin: the slot key, admin-secrets)
+    export FOUNDRY_SLOT_ROOT="$ROOT"
+    out=$(bash "$SECRETS" 2>&1) && rc=0 || rc=$?
+    [ "$rc" = 0 ] || die "the slot's secrets were not pulled from the router (slot-secrets rc $rc: $(printf '%s' "$out" | tail -1 | cut -c1-200 | oneline))"
+    out=$("$ps" -NoProfile -NonInteractive -ExecutionPolicy Bypass \
+          -File "$setup" -Root "$froot" -KeysOnly </dev/null 2>&1) && rc=0 || rc=$?
+    out=$(printf '%s\n' "$out" | tr -d '\r' | LC_ALL=C tr -d '\000-\011\013-\037\177' | grep -v '^[[:space:]]*$')
+    printf '%s\n' "$out" | grep -E '^account-setup: ' | cut -c1-300
+    last=$(printf '%s\n' "$out" | tail -1 | cut -c1-200)
+    if [ "$rc" != 0 ] || [ "$last" != "account-setup: keys done" ]; then
+        die "the lanes account's keys were not written again (account-setup rc $rc: ${last:-no output})"
+    fi
+    echo "lane-keys: done"
 }
 
 doctor() {                      # one ok/FAIL line per check; returns 1 on any FAIL
@@ -621,11 +780,16 @@ spec-check)
 reseed)
     reseed
     exit 0 ;;
+lane-keys)
+    lane_keys
+    exit 0 ;;
 doctor)
     if doctor; then exit 0; fi
     exit 1 ;;
 idle)
-    if why=$(busy_reason); then echo "busy: $why"; exit 1; fi
+    # v0.181.354 (fix A354-2): the installer's check before it moves the scripts: only the
+    # admin's own processes (the outgoing owner's cannot hold an upgrade off)
+    if why=$(busy_reason mine); then echo "busy: $why"; exit 1; fi
     echo "idle"; exit 0 ;;
 status)
     ver=$(sed -n 's/^__version__ *= *//p' "$F/foundry_coordinator/__init__.py" 2>/dev/null | tr -d "\"'\r")

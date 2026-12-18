@@ -174,6 +174,16 @@ def seats(c, P) -> list:
                                + _s(refused, 300),
                         "could_run": [], "auto": "", "lanes_refused": _s(refused, 400)})
             continue
+        # v0.181.354 (D64): a Windows slot takes no track of a project that syncs by hand
+        try:
+            unsynced = SL.sync_refusal({**configured[sid], "id": sid}, P.profile)
+        except Exception:                                        # noqa: BLE001
+            unsynced = ""
+        if unsynced:
+            out.append({"seat": sid, "kind": "slot", "idle": True,
+                        "why": "no lane is bound to it; it takes no track: " + _s(unsynced, 300),
+                        "could_run": [], "auto": "", "sync_refused": _s(unsynced, 400)})
+            continue
         out.append({"seat": sid, "kind": "slot", "idle": True,
                     "why": "no lane is bound to it; " + (
                         "ready to start on a slot: " + ", ".join(candidates[:6]) if candidates

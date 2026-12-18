@@ -35,6 +35,37 @@
 #   4. the task "Foundry lanes client" is started (stopped first when it runs, so its client
 #      reads the new settings);
 #   5. the SetupDue mark is cleared, and "account-setup: done" is its last line.
+# v0.181.354 (D62 part 2): step 2 also makes the lanes key again (the router disabled the old one
+# at the move, and the slot key is new): `python -P -m foundry_client.slot_lanes_key` (the venv's
+# own foundry_client) asks the router with the slot key and writes the key into a folder only
+# administrators may open; it moves to <Root>\studio-slot\lanes-key.txt with the lanes account on
+# read (as the installer's), and "account-setup: lanes key made again" says so. Its failure is a
+# FAIL (the lanes account could not pull the slot's secrets).
+# The other modes (v0.181.354, each alone; no SetupDue needed unless said):
+#   -WriteSlotKey   the slot key, one line on standard input (never an argument, never
+#                   printed), written to <Root>\studio-slot\slot-key.txt (administrators and
+#                   SYSTEM only, through an admin-only staging folder and a move); its last line
+#                   is "account-setup: slot key written" (foundry-slot reseed --signout, before
+#                   its settings pull)
+#   -Mirror <dir>   a game mirror the reseed just made (<Root>\studio-slot\<Game>.git): no link
+#                   in it, owned by administrators, nothing inherited, administrators and SYSTEM
+#                   full, the lanes account (accounts.json's SID) read and list; nobody else.
+#                   Its last line is "account-setup: mirror closed <dir> (...)"
+#   -KeysOnly       (foundry-slot lane-keys, after the admin's pull; refused while SetupDue is
+#                   set) only the FOUNDRY_KEY* entries of secrets\lane\client-secrets.json are
+#                   written again from admin-secrets (the Kilo and OpenCode server passwords
+#                   kept; same staging and move); "Foundry lanes client" restarts only when the
+#                   file changed; "account-setup: warning: ..." for each key still missing, and
+#                   "account-setup: keys done" last
+#   -PlaceOnly      (foundry-slot reseed, after its settings pull and -IfDue, on every reseed of a
+#                   slot with a Studio account, mark or not) only the Studio account's place,
+#                   universe and never-sync places in its client.toml, from the pulled settings
+#                   (-SlotEnv), written as that account (`workstation settings --force-all` with
+#                   only those keys and auto_reopen; no place: auto_reopen off, place and
+#                   universe 0, an "account-setup: place warning: ..." line, kept apart from
+#                   the setup's "warning:" lines). The relay's reopen takes the place only from
+#                   that client.toml, so a same-owner place change reaches it here. Its last line is
+#                   "account-setup: studio place written for <account> (place <id>|no place)"
 # Any failure prints "account-setup: FAIL <why>" and exits 1; the mark stays, so the next
 # reseed runs it all again (new passwords too). No secret is ever printed.
 # No lock of its own: foundry-slot runs it under the slot lock (one reseed at a time).
@@ -44,7 +75,12 @@ param(
     # only while studio-reset.ps1's SetupDue mark is set (foundry-slot reseed passes it)
     [switch]$IfDue,
     # the admin's own pulled settings (slot-secrets writes them)
-    [string]$SlotEnv = (Join-Path $HOME ".config\foundry-slot\slot.env")
+    [string]$SlotEnv = (Join-Path $HOME ".config\foundry-slot\slot.env"),
+    # v0.181.354 (D62): the other modes (the header)
+    [switch]$KeysOnly,
+    [switch]$WriteSlotKey,
+    [string]$Mirror = "",
+    [switch]$PlaceOnly
 )
 $ErrorActionPreference = "Stop"
 function Say([string]$t) { [Console]::Out.WriteLine("account-setup: $t") }
@@ -349,8 +385,215 @@ function Start-LanesClient {
     catch { Fail "the task 'Foundry lanes client' did not start ($($_.Exception.Message))" }
 }
 
+# ------------------------------------------------------------------ v0.181.354 (D62 part 2)
+$nameRx = '^[A-Za-z0-9][A-Za-z0-9_.-]{0,19}$'
+$sidRx = '^S-1-5-21-\d+-\d+-\d+-\d+$'
+$KeyRx = '^[A-Za-z0-9_-]{20,200}$'
+function Read-InputLine {
+    # one line of standard input (the slot key: never an argument)
+    return [Console]::In.ReadLine()
+}
+function Read-AdminKeys($Into) {
+    # the Foundry keys from the admin's own pull (admin-secrets), a warning for each missing
+    foreach ($p in @(@("FOUNDRY_KEY_KILO", "foundry_key_kilo.txt"), @("FOUNDRY_KEY_OPENCODE", "foundry_key_opencode.txt"))) {
+        $f = Join-Path $adminSec $p[1]
+        if ((Test-Path -LiteralPath $f -PathType Leaf) -and -not (Test-Link $f)) {
+            $Into[$p[0]] = ([IO.File]::ReadAllText($f, $Utf8)).Trim()
+        } else {
+            Say "warning: no $($p[1]) in $adminSec yet (press Lanes: on for the slot on Access -> Machines): the lanes account's client has no $($p[0])"
+        }
+    }
+}
+function New-AdminStage {
+    # a new folder of the Foundry root only administrators and SYSTEM may open
+    $stage = Join-Path $Root (".new-" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $stage -ErrorAction Stop | Out-Null
+    Invoke-Icacls @($stage, "/inheritance:r", "/grant:r", "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F", "/L")
+    return $stage
+}
+function Invoke-LanesKeyHelper([string]$Out) {
+    # the venv's python with its own foundry_client (no PYTHONPATH, -P: nothing from the folder
+    # it runs in), started in the app folder (administrators write it); its exit code and output
+    # (it never prints a key)
+    $keep = @{}
+    foreach ($n in "PYTHONPATH", "PYTHONSAFEPATH", "PYTHONIOENCODING") { $keep[$n] = [Environment]::GetEnvironmentVariable($n, "Process") }
+    [Environment]::SetEnvironmentVariable("PYTHONPATH", $null, "Process")
+    [Environment]::SetEnvironmentVariable("PYTHONSAFEPATH", "1", "Process")
+    [Environment]::SetEnvironmentVariable("PYTHONIOENCODING", "utf-8", "Process")
+    $eap = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+    Push-Location -LiteralPath $app
+    try {
+        $o = @(& $py -P -m foundry_client.slot_lanes_key --out $Out --slot-root $slotDir 2>&1 | ForEach-Object { "$_" })
+        $rc = $LASTEXITCODE
+    } catch { $o = @($_.Exception.Message); $rc = 1 } finally {
+        Pop-Location
+        $ErrorActionPreference = $eap
+        foreach ($n in $keep.Keys) { [Environment]::SetEnvironmentVariable($n, $keep[$n], "Process") }
+    }
+    $global:LASTEXITCODE = 0
+    return @{ Rc = $rc; Text = ($o -join "`n") }
+}
+function Set-LanesKey([hashtable]$Acct) {
+    # Contract 1: the lanes key made again with the (new) slot key, moved to lanes-key.txt with
+    # the lanes account on read (install\slot.ps1's lanes-key step)
+    $stage = New-AdminStage
+    try {
+        $tmp = Join-Path $stage "lanes-key.txt"
+        $r = Invoke-LanesKeyHelper $tmp
+        $why = @(([string]$r.Text).Split("`n") | Where-Object { $_.Trim() } | Select-Object -Last 1)
+        $why = (([string]($why -join "")) -replace '[\x00-\x1f\x7f]', ' ').Trim()
+        if ($why.Length -gt 200) { $why = $why.Substring(0, 200) }
+        if ($r.Rc -ne 0 -or -not (Test-Path -LiteralPath $tmp -PathType Leaf)) {
+            Fail "the lanes key was not made again (slot_lanes_key exit $($r.Rc): $(if ($why) { $why } else { 'no output' })): $($Acct.Name) cannot pull the slot's secrets; the next reseed tries again"
+        }
+        $k = ([IO.File]::ReadAllText($tmp, $Utf8)).Trim()
+        if ($k -cnotmatch $KeyRx) { $k = $null; Fail "the router's lanes key is not a client key: nothing written" }
+        try { Write-Private (Join-Path $slotDir "lanes-key.txt") $k $Acct.Sid "R" } finally { $k = $null }
+    } finally {
+        Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Say "lanes key made again"
+}
+function Write-SlotKeyFromInput {
+    # -WriteSlotKey: the slot key from standard input to slot-key.txt (administrators and
+    # SYSTEM only), never printed
+    $k = Read-InputLine
+    if ($null -ne $k) { $k = ([string]$k).TrimEnd("`r", "`n") }
+    if (-not $k -or $k -cnotmatch $KeyRx) { $k = $null; Fail "no slot key on standard input (20 to 200 letters, digits, _ and -)" }
+    if (-not (Test-Path -LiteralPath $slotDir -PathType Container) -or (Test-Link $slotDir)) {
+        $k = $null; Fail "$slotDir is not the slot's folder (missing, or a link): run install\slot.ps1 on this slot again"
+    }
+    try { Write-Private (Join-Path $slotDir "slot-key.txt") $k } finally { $k = $null }
+    Say "slot key written"
+}
+function Read-LanesRecord {
+    # the lanes account from the installer's record (admin-only), still the same SID
+    if (-not (Test-Path -LiteralPath $specDir -PathType Container)) {
+        Fail "no $specDir (the installer's record of the accounts' setup): run install\slot.ps1 on this slot again (v0.181.353 or newer)"
+    }
+    Assert-AdminOnly $specDir
+    $a = (Read-SetupFile (Join-Path $specDir "accounts.json")).Doc
+    $n = [string]$a["lanes_user"]; $s = [string]$a["lanes_sid"]
+    if ($n -notmatch $nameRx -or $s -notmatch $sidRx) { Fail "accounts.json names no lanes account and SID: run install\slot.ps1 on this slot again" }
+    if ((Get-AccountSid $n) -ne $s) { Fail "the local account $n is not the lanes account the installer set up (its SID differs or it is gone): run install\slot.ps1 on this slot again" }
+    return @{ Name = $n; Sid = $s; Full = "$env:COMPUTERNAME\$n" }
+}
+function Assert-NoLinkTree([string]$Path) {
+    # no junction or symbolic link anywhere in the folder (each item read before it is entered)
+    $stack = New-Object System.Collections.Stack
+    $stack.Push((New-Object IO.DirectoryInfo $Path))
+    while ($stack.Count) {
+        $d = $stack.Pop()
+        if ($d.Attributes -band [IO.FileAttributes]::ReparsePoint) { Fail "$($d.FullName) is a link (junction or symbolic link): remove it, then let the coordinator try again" }
+        foreach ($c in @($d.GetFileSystemInfos())) {
+            if ($c.Attributes -band [IO.FileAttributes]::ReparsePoint) { Fail "$($c.FullName) is a link (junction or symbolic link): remove it, then let the coordinator try again" }
+            if ($c -is [IO.DirectoryInfo]) { $stack.Push($c) }
+        }
+    }
+}
+function Set-MirrorAcl([string]$Path, [hashtable]$Acct) {
+    # -Mirror (A-M1, B-10): a new game mirror, deny by default: administrators and SYSTEM full,
+    # the lanes account read and list (slot-checkout, as it, fetches from it), nobody else (no
+    # Users read, so the Studio account and any other account read nothing)
+    $p = $Path.Replace('/', '\').TrimEnd('\')
+    $leaf = ""; $parent = ""
+    try { $leaf = Split-Path -Leaf $p; $parent = Split-Path -Parent $p } catch { }
+    if ($parent -ine $slotDir -or $leaf -notmatch '^[A-Za-z0-9_][A-Za-z0-9_.-]*\.git$' -or $leaf -ieq "foundry.git") {
+        Fail "-Mirror takes a game mirror $slotDir\<Game>.git (not $p)"
+    }
+    if (-not (Test-Path -LiteralPath $p -PathType Container)) { Fail "there is no game mirror $p" }
+    Assert-NoLinkTree $p
+    Invoke-Icacls @($p, "/setowner", "*S-1-5-32-544", "/T", "/L", "/Q")
+    Invoke-Icacls @($p, "/inheritance:r", "/grant:r", "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F", "*$($Acct.Sid):(OI)(CI)RX", "/L", "/Q")
+    # what git init made in it inherits only those (its own entries replaced)
+    if (@(Get-ChildItem -LiteralPath $p -Force).Count) { Invoke-Icacls @("$p\*", "/reset", "/T", "/L", "/Q") }
+    Say "mirror closed $p (administrators and SYSTEM; $($Acct.Name) reads)"
+}
+function Read-LaneSecrets([string]$Path) {
+    # the current secrets\lane\client-secrets.json's entries ("NAME": "text" only), or $null when
+    # it is not there, too large or not that document: the lanes account may write it, so it is
+    # read with care (never through a link, at most 64 KB)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+    if (Test-Link $Path) { Fail "$Path is a link (junction or symbolic link): remove it, then let the coordinator try again" }
+    if ((Get-Item -LiteralPath $Path -Force).Length -gt 65536) { return $null }
+    try { $d = ConvertTo-Hash ([IO.File]::ReadAllText($Path, $Utf8) | ConvertFrom-Json) } catch { return $null }
+    if (-not ($d -is [System.Collections.IDictionary]) -or -not ($d["foundry-client"] -is [System.Collections.IDictionary])) { return $null }
+    $out = [ordered]@{}
+    foreach ($k in @($d["foundry-client"].Keys)) {
+        $v = $d["foundry-client"][$k]
+        if ([string]$k -cmatch '^[A-Z][A-Z0-9_]{0,63}$' -and $v -is [string]) { $out[[string]$k] = $v }
+    }
+    return $out
+}
+function Get-StudioPlaceDoc([string]$Who) {
+    # the Studio account's place keys from the admin's pulled settings (-SlotEnv): its place,
+    # universe and never-sync places with the reopen on; no place: the reopen off (and, for
+    # -PlaceOnly, place and universe 0, so no earlier place stays allowed), a warning
+    $place = Read-SlotPlace $SlotEnv
+    $st = [ordered]@{}
+    if ($place.place -gt 0 -and $place.universe -gt 0) {
+        $st["auto_reopen"] = $true
+        $st["place_id"] = $place.place
+        $st["universe_id"] = $place.universe
+        $st["never_place_ids"] = $place.never
+        $where = "place $($place.place)"
+    } else {
+        $st["auto_reopen"] = $false
+        $st["place_id"] = [int64]0
+        $st["universe_id"] = [int64]0
+        $st["never_place_ids"] = $place.never
+        $where = "no place"
+        # -PlaceOnly's warnings are "place warning:" (the coordinator keeps them apart from the
+        # setup's own "warning:" lines; v0.181.354)
+        Say "$(if ($PlaceOnly) { 'place warning' } else { 'warning' }): the slot's router settings ($SlotEnv) name no place yet: $Who's Studio reopen and Studio gates stay off (set the slot's place on Access -> Machines; the next reseed's checkout reopens Studio)"
+    }
+    return @{ Studio = $st; Where = $where }
+}
+function Set-StudioPlace([hashtable]$Acct) {
+    # -PlaceOnly (v0.181.354, D62): only those keys of the Studio account's client.toml
+    $d = Get-StudioPlaceDoc $Acct.Name
+    Write-AccountSettings $Acct (ConvertTo-Json -InputObject ([ordered]@{ studio = $d.Studio }) -Depth 5)
+    Say "studio place written for $($Acct.Name) ($($d.Where))"
+}
+function Update-LaneKeys([hashtable]$Acct) {
+    # -KeysOnly (Contract 4): the lane model keys again after Lanes: on, without the installer
+    $laneDir = Join-Path (Join-Path $Root "secrets") "lane"
+    foreach ($x in (Join-Path $Root "secrets"), $laneDir) {
+        if (Test-Link $x) { Fail "$x is a link (junction or symbolic link): remove it, then let the coordinator try again" }
+    }
+    $storeFile = Join-Path $laneDir "client-secrets.json"
+    $old = Read-LaneSecrets $storeFile
+    if ($null -eq $old) { Fail "$storeFile cannot be read (missing, too large or not the client's secrets): the accounts' setup has not run; run install\slot.ps1 -Repair on this slot" }
+    $vals = [ordered]@{}
+    foreach ($n in "KILO_SERVER_PASSWORD", "OPENCODE_SERVER_PASSWORD") {
+        $v = $old[$n]
+        if ($v -is [string] -and $v -cmatch '^[A-Za-z0-9_-]{20,128}$') { $vals[$n] = $v }
+        else {
+            $vals[$n] = New-Password
+            Say "warning: $n in $storeFile was missing or not a password: a new one is written (the lanes account's client restarts with it)"
+        }
+    }
+    Read-AdminKeys $vals
+    $same = ($old.Count -eq $vals.Count)
+    if ($same) { foreach ($k in $vals.Keys) { if (-not $old.Contains($k) -or ([string]$old[$k]) -cne ([string]$vals[$k])) { $same = $false } } }
+    if ($same) {
+        Say "the lanes account's Foundry keys are unchanged (its client keeps running)"
+    } else {
+        Write-Private $storeFile (ConvertTo-Json -InputObject ([ordered]@{ "foundry-client" = $vals })) $Acct.Sid "M"
+        Say "wrote $storeFile (the Foundry keys; the Kilo and OpenCode server passwords kept)"
+        Start-LanesClient
+        Say "restarted the lanes account's client (task 'Foundry lanes client')"
+    }
+    $vals = $null; $old = $null
+    Say "keys done"
+}
+
 # ------------------------------------------------------------------ the main flow
 if (-not (Test-Elevated)) { Fail "run it as the slot's administrator, elevated" }
+# v0.181.354 (D62): one mode at a time
+if (@(@([bool]$IfDue, [bool]$KeysOnly, [bool]$WriteSlotKey, [bool]$Mirror, [bool]$PlaceOnly) | Where-Object { $_ }).Count -gt 1) {
+    Fail "-IfDue, -KeysOnly, -WriteSlotKey, -Mirror and -PlaceOnly each go alone"
+}
 if ($IfDue -and -not (Test-SetupDue)) { Say "nothing due"; exit 0 }
 $Root = $Root.Replace('/', '\').TrimEnd('\')
 if ($Root -notmatch '^[A-Za-z]:\\[^:*?"<>|]*$' -or $Root -match '(^|\\)\.\.?(\\|$)') { Fail "-Root takes a plain drive path (not $Root)" }
@@ -358,6 +601,12 @@ $slotDir = Join-Path $Root "studio-slot"
 $specDir = Join-Path $slotDir "account-setup"
 $setupDir = Join-Path $slotDir "setup"
 $adminSec = Join-Path $slotDir "admin-secrets"
+# v0.181.354 (D62): the slot key (reseed --signout) and a new game mirror's permissions
+if ($WriteSlotKey) { Write-SlotKeyFromInput; exit 0 }
+if ($Mirror) { Set-MirrorAcl $Mirror (Read-LanesRecord); exit 0 }
+if ($KeysOnly -and (Test-SetupDue)) {
+    Fail "the accounts' setup is due (a change of user): the next reseed sets both accounts up again, with the keys"
+}
 
 # 1. the installer's record (admin-only)
 if (-not (Test-Path -LiteralPath $specDir -PathType Container)) {
@@ -367,8 +616,6 @@ Assert-AdminOnly $specDir
 $accounts = (Read-SetupFile (Join-Path $specDir "accounts.json")).Doc
 $lanesSpec = Read-SetupFile (Join-Path $specDir "lanes.json")
 $studioSpec = Read-SetupFile (Join-Path $specDir "studio.json") -Optional
-$nameRx = '^[A-Za-z0-9][A-Za-z0-9_.-]{0,19}$'
-$sidRx = '^S-1-5-21-\d+-\d+-\d+-\d+$'
 $lanesUser = [string]$accounts["lanes_user"]; $lanesSid = [string]$accounts["lanes_sid"]
 $studioUser = [string]$accounts["studio_user"]; $studioSid = [string]$accounts["studio_sid"]
 if ($lanesUser -notmatch $nameRx -or $lanesSid -notmatch $sidRx) { Fail "accounts.json names no lanes account and SID: run install\slot.ps1 on this slot again" }
@@ -394,15 +641,22 @@ if ($studioUser) {
 }
 # both enabled (a disabled account's tasks never run: named here, not as a Task Scheduler
 # right), and the two kept tasks still the installer's (before anything changes)
-foreach ($a in @($lanesAcct, $studioAcct)) {
+# (v0.181.354: -KeysOnly needs the lanes account and its task only, -PlaceOnly the Studio
+# account and its task only)
+if ($PlaceOnly -and -not $studioAcct) { Fail "accounts.json names no Studio account: there is no Studio place to write (run install\slot.ps1 -StudioUser <account> on this slot again)" }
+foreach ($a in @($(if (-not $PlaceOnly) { $lanesAcct }), $(if (-not $KeysOnly) { $studioAcct }))) {
     if (-not $a) { continue }
     $on = Get-AccountEnabled $a.Sid
     if ($null -eq $on) { Fail "there is no local account $($a.Name) ($($a.Sid)): run install\slot.ps1 on this slot again" }
     if (-not $on) { Fail "$($a.Name) is disabled (an administrator turned it off): enable it, then reseed again" }
 }
-Assert-KeptTask "Foundry lanes client" $lanesAcct "S4U"
-if ($studioAcct) { Assert-KeptTask "Foundry Studio client" $studioAcct "Interactive" }
+if (-not $PlaceOnly) { Assert-KeptTask "Foundry lanes client" $lanesAcct "S4U" }
+if ($studioAcct -and -not $KeysOnly) { Assert-KeptTask "Foundry Studio client" $studioAcct "Interactive" }
 Say "the installer's record of $lanesUser$(if ($studioUser) { " and $studioUser" }) read from $specDir"
+# v0.181.354 (D62, Contract 4): -KeysOnly writes the lane model keys again, and nothing else
+if ($KeysOnly) { Update-LaneKeys $lanesAcct; exit 0 }
+# v0.181.354 (D62): -PlaceOnly writes the Studio account's place keys again, and nothing else
+if ($PlaceOnly) { Set-StudioPlace $studioAcct; exit 0 }
 
 # 2. the lanes account's client secrets: new server passwords, the admin's pulled Foundry keys
 $sec = Join-Path $Root "secrets"
@@ -425,18 +679,13 @@ if (-not (Test-Path -LiteralPath $keep)) {
     Write-Private $keep "Foundry keeps this folder from being empty (install\slot.ps1, v0.181.351). Do not remove it.`n" "S-1-5-32-545" "R"
 }
 $vals = [ordered]@{ KILO_SERVER_PASSWORD = (New-Password); OPENCODE_SERVER_PASSWORD = (New-Password) }
-foreach ($p in @(@("FOUNDRY_KEY_KILO", "foundry_key_kilo.txt"), @("FOUNDRY_KEY_OPENCODE", "foundry_key_opencode.txt"))) {
-    $f = Join-Path $adminSec $p[1]
-    if ((Test-Path -LiteralPath $f -PathType Leaf) -and -not (Test-Link $f)) {
-        $vals[$p[0]] = ([IO.File]::ReadAllText($f, $Utf8)).Trim()
-    } else {
-        Say "warning: no $($p[1]) in $adminSec yet (press Lanes: on for the slot on Access -> Machines): the lanes account's client has no $($p[0])"
-    }
-}
+Read-AdminKeys $vals
 $storeFile = Join-Path $laneDir "client-secrets.json"
 Write-Private $storeFile (ConvertTo-Json -InputObject ([ordered]@{ "foundry-client" = $vals })) $lanesSid "M"
 $vals = $null
 Say "wrote $storeFile (new Kilo and OpenCode server passwords, the Foundry keys)"
+# v0.181.354 (D62, Contract 1): the lanes key again, with the slot key the reseed wrote
+Set-LanesKey $lanesAcct
 
 # the lanes account's Rokit (outside its profile) and its git's trust, written by that account
 Set-LanesRokitEnv $lanesAcct
@@ -457,18 +706,14 @@ if ($studioAcct) {
     $sw = $studioSpec.Doc
     if (-not ($sw -is [System.Collections.IDictionary])) { Fail "studio.json is not a settings document: run install\slot.ps1 on this slot again" }
     if (-not ($sw["studio"] -is [System.Collections.IDictionary])) { $sw["studio"] = [ordered]@{} }
-    $place = Read-SlotPlace $SlotEnv
-    if ($place.place -gt 0 -and $place.universe -gt 0) {
-        $sw["studio"]["auto_reopen"] = $true
-        $sw["studio"]["place_id"] = $place.place
-        $sw["studio"]["universe_id"] = $place.universe
-        $sw["studio"]["never_place_ids"] = $place.never
-        $where = "place $($place.place)"
-    } else {
-        $sw["studio"]["auto_reopen"] = $false
-        $where = "no place"
-        Say "warning: the slot's router settings ($SlotEnv) name no place yet: $studioUser's Studio reopen and Studio gates stay off (set the slot's place on Access -> Machines; the next reseed's checkout reopens Studio)"
+    # v0.181.354: the same keys -PlaceOnly writes (a fresh client.toml: no place keys when there
+    # is no place, as before)
+    $d = Get-StudioPlaceDoc $studioUser
+    foreach ($k in @($d.Studio.Keys)) {
+        if ($d.Where -eq "no place" -and $k -ne "auto_reopen") { continue }
+        $sw["studio"][$k] = $d.Studio[$k]
     }
+    $where = $d.Where
     Write-AccountSettings $studioAcct (ConvertTo-Json -InputObject $sw -Depth 10)
     Say "$studioUser's client settings written (as $studioUser; $where)"
 }

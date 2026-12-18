@@ -39,8 +39,11 @@ import urllib.parse
 MARK = " foundry-managed"
 AK = "C:/ProgramData/ssh/administrators_authorized_keys"
 LANES_AK = "C:/ProgramData/ssh/foundry_lanes_keys"      # v0.181.351: the only lanes keys file
-PUBKEY_RE = re.compile(r"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)|"
-                       r"sk-ssh-ed25519@openssh\.com) [A-Za-z0-9+/=]{40,}( [^\r\n]{0,200})?$")
+# v0.181.354 (D62, A-L7): the one form of a workstation key; install/slot.ps1 carries the same
+# text ($PubKeyPattern, kept equal by a test: it runs before this file is on the slot)
+PUBKEY_PATTERN = (r"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)|"
+                  r"sk-ssh-ed25519@openssh\.com) [A-Za-z0-9+/=]{40,}( [^\r\n]{0,200})?$")
+PUBKEY_RE = re.compile(PUBKEY_PATTERN)
 
 
 def log(msg: str) -> None:

@@ -83,6 +83,16 @@ function Invoke-AsAccount([hashtable]$Acct, [string[]]$PyArgs, [string]$Exe = ""
     return [int64]$AsRc[$Acct.Name]
 }
 function Start-LanesClient { Rec "start" }
+# v0.181.354 (D62): the lanes key helper (python -m foundry_client.slot_lanes_key) replaced: it
+# writes a test value (never a real key) to the file it is given, or fails with $LkRc
+if ($null -eq $LkRc) { $LkRc = 0 }
+if (-not $LkValue) { $LkValue = "fnd_testlanes354_value_0000001" }
+function Invoke-LanesKeyHelper([string]$Out) {
+    Rec ("lanes-key " + $Out)
+    if ($LkRc -ne 0) { return @{ Rc = $LkRc; Text = "slot_lanes_key: the router gave no lanes key: a test" } }
+    [IO.File]::WriteAllText($Out, $LkValue)
+    return @{ Rc = 0; Text = "slot_lanes_key: a new lanes key written (slot-2-lanes for slotlanes)" }
+}
 function Get-AccountEnabled([string]$Sid) { return ($Disabled -notcontains $Sid) }
 function Find-Git { return $GitExe }
 function Get-KeptTask([string]$Name) {
@@ -217,7 +227,8 @@ def test_account_setup_sets_both_accounts_up_again(tmp_path, shell):
     # Set-KeepFile writes it: owner administrators, nothing inherited, Users read
     root = str(lay["root"])
     ic = [x for x in log if x.startswith("icacls ")]
-    assert len(ic) == 6, log
+    # v0.181.354 (D62): then the lanes key's staging folder and its move (4 more)
+    assert len(ic) == 10, log
     keep = lay["root"] / "secrets" / "lane" / ".foundry-keep"
     for i, name, also in ((0, ".foundry-keep", "*S-1-5-32-545:(R)"),
                           (3, "client-secrets.json", f"*{LANES_SID}:(M)")):
@@ -235,7 +246,7 @@ def test_account_setup_sets_both_accounts_up_again(tmp_path, shell):
     # each account's client.toml written as it, every key forced; lanes first, then Studio,
     # then the lanes client started, then the mark cleared
     order = [x.split(" ")[0] for x in log if not x.startswith("icacls ")]
-    assert order == ["run", "run", "as", "as", "start", "clear"], log
+    assert order == ["lanes-key", "run", "run", "as", "as", "start", "clear"], log
     # first, as the lanes account: its Rokit environment (Windows PowerShell by its full path,
     # a fixed command from -Root), then its git's trust of C:/Foundry/* (git by its full path)
     runs = [x for x in log if x.startswith("run ")]
@@ -281,7 +292,8 @@ def test_account_setup_sets_both_accounts_up_again(tmp_path, shell):
     assert r.returncode == 0 and r.stdout.splitlines()[-1] == "account-setup: done"
     # the keep file is there now: kept, not written again (only the secrets staged)
     ic = [x for x in log if x.startswith("icacls ")]
-    assert len(ic) == 3 and all("client-secrets.json" in x for x in ic[1:]), log
+    assert len(ic) == 7 and all("client-secrets.json" in x for x in ic[1:3]), log
+    assert all("lanes-key.txt" in x for x in ic[5:]), log
     assert keep.exists()
     sec = _secrets(lay)
     assert sec["KILO_SERVER_PASSWORD"] != first["KILO_SERVER_PASSWORD"]
@@ -328,6 +340,9 @@ def test_no_place_in_the_pull_turns_the_reopen_off(tmp_path, shell):
     assert r.returncode == 0 and r.stdout.splitlines()[-1] == "account-setup: done", r.stdout
     assert any(x.startswith("account-setup: warning: the slot's router settings") and
                "name no place yet" in x for x in r.stdout.splitlines())
+    # v0.181.354 (fix): the full setup's own warning keeps its form (only -PlaceOnly's is
+    # "account-setup: place warning:")
+    assert "place warning" not in r.stdout
     st = json.loads((got / "slotstudio.json").read_text(encoding="utf-8-sig"))["studio"]
     assert st["auto_reopen"] is False and "place_id" not in st and "universe_id" not in st
     # no pulled settings at all: the same
@@ -432,7 +447,8 @@ def test_the_remade_lane_folder_gets_its_keep_file_first(tmp_path, shell):
     assert r.returncode == 0, r.stdout
     ic = [x for x in log if x.startswith("icacls ")]
     names = [x.split()[1].rsplit("\\", 1)[-1] for x in ic if "/setowner" in x]
-    assert names == [".foundry-keep", "client-secrets.json"], log
+    # v0.181.354 (D62): then the lanes key (in the slot folder)
+    assert names == [".foundry-keep", "client-secrets.json", "lanes-key.txt"], log
     assert sorted(p.name for p in lane.iterdir()) == [".foundry-keep", "client-secrets.json"]
     # an existing lane folder without one (an older layout): it gets one too
     (lane / ".foundry-keep").unlink()
@@ -666,7 +682,9 @@ def _setup_env(slot, tmp_path, studio=True):
     if studio:
         _write(root / "slot.env", (root / "slot.env").read_text(encoding="utf-8") + "STUDIO_USER=slotstudio\n")
     lg = _posix(tmp_path / "logs")
+    # v0.181.354 (D62): a new mirror's permissions and the slot key go to the fixture's stand-in
     ps = _write(tmp_path / "fakeps-setup", f'''#!/usr/bin/env bash
+case "$*" in *" -Mirror "*|*" -WriteSlotKey"*|*" -PlaceOnly"*) exec bash "$FAKE_PS_BASE" "$@" ;; esac
 printf '%s\\n' "$*" >> "{lg}/setup_args.log"
 echo setup >> "{lg}/secrets.log"
 case "${{FAKE_SETUP:-done}}" in
@@ -689,8 +707,10 @@ def test_the_reseed_sets_the_accounts_up_again_after_the_pull(slot, tmp_path):
     r = slot["run"]("reseed", "--project", "other", "--game", "Other", **env)
     assert r.returncode == 0, r.stdout + r.stderr
     out = r.stdout.splitlines()
-    assert out[-3:] == ["account-setup: done",
+    # v0.181.354 (D62): then the Studio account's place (account-setup.ps1 -PlaceOnly)
+    assert out[-4:] == ["account-setup: done",
                         "reseed: slotstudio and slotlanes set up again (fresh profiles)",
+                        "account-setup: studio place written for slotstudio (place 4242)",
                         "reseed: ok project=other game=Other"]
     # its lines passed through (CRs and control characters gone), the others not
     assert "account-setup: the record read" in out and not any("noise" in x for x in out)
@@ -702,8 +722,10 @@ def test_the_reseed_sets_the_accounts_up_again_after_the_pull(slot, tmp_path):
     assert log("secrets.log") == ["secrets other", "setup"]
     # nothing due: no "set up again" line
     r = slot["run"]("reseed", "--project", "other", "--game", "Other", FAKE_SETUP="none", **env)
-    assert r.returncode == 0 and r.stdout.splitlines()[-2:] == [
-        "account-setup: nothing due", "reseed: ok project=other game=Other"]
+    # v0.181.354 (D62): then the Studio account's place, on every reseed
+    assert r.returncode == 0 and r.stdout.splitlines()[-3:] == [
+        "account-setup: nothing due", "account-setup: studio place written for slotstudio (place 4242)",
+        "reseed: ok project=other game=Other"]
     assert len(log("setup_args.log")) == 1
 
 
@@ -733,9 +755,10 @@ def test_a_failed_setup_fails_the_reseed_and_a_retry_runs_it_again(slot, tmp_pat
 @needs_bash
 def test_the_setup_script_is_needed_and_run_only_with_both_accounts(slot, tmp_path):
     root, log = slot["root"], slot["log"]
-    # no STUDIO_USER (the fixture's slot.env): never run, even with no script at all
+    # no STUDIO_USER (the fixture's slot.env): never run, even with no script at all (a game
+    # whose mirror is there: v0.181.354, a new mirror needs the script for its permissions)
     env = _setup_env(slot, tmp_path, studio=False)
-    r = slot["run"]("reseed", "--project", "other", "--game", "Other",
+    r = slot["run"]("reseed", "--project", "other", "--game", "Crash",
                     **{**env, "FOUNDRY_ACCOUNT_SETUP": _posix(tmp_path / "none.ps1")})
     assert r.returncode == 0 and not log("setup_args.log"), r.stdout + r.stderr
     assert "account-setup" not in r.stdout
@@ -771,7 +794,8 @@ printf '%s\\n' "$*" >> "{lg}/reset_args.log"
 IFS= read -r line
 echo "studio password: set for slotstudio"; echo "studio-reset: signed out"
 ''')
-    r = slot["run"]("reseed", "--project", "other", "--signout", _input="Abcd-Efgh-2345-Jkmn-Pqrs\n",
+    r = slot["run"]("reseed", "--project", "other", "--signout",
+                    _input="Abcd-Efgh-2345-Jkmn-Pqrs\n0123456789abcdef\n-\n",
                     **{**env, "FOUNDRY_POWERSHELL": _posix(reset),
                        "FOUNDRY_STUDIO_RESET": _posix(WIN_DIR / "studio-reset.ps1"),
                        "FOUNDRY_SLOT_ROOT": _posix(new) + "/"})

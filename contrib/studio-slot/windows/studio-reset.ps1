@@ -10,7 +10,10 @@
 #      elevated script removes), their sessions logged off and every process of theirs ended;
 #   2. the Studio account's password is set to the new one (its old Credential Manager entries
 #      become unreadable) and set never to expire; "studio password: set for <account>" tells
-#      the coordinator so;
+#      the coordinator so; v0.181.354 (D62, C-5): the second line of standard input is the
+#      coordinator's attempt id (16 lowercase hex digits), and the line is exactly
+#      "studio password: set for <account> (attempt <attempt>)": the coordinator takes it only
+#      with its own attempt;
 #      v0.181.353 (D62): the lanes account gets a new random password too (never shown: it
 #      signs in by ssh key and its client runs as an S4U task, neither needs it);
 #   3. v0.181.353 (D62), fresh profiles: both accounts keep their names and SIDs (every grant,
@@ -40,6 +43,9 @@
 #      g. the mark SetupDue is set in HKLM\SOFTWARE\Foundry\StudioReset (account-setup.ps1,
 #         run by the reseed, writes the accounts' client settings again and clears it), and
 #         "studio-reset: profiles reset for <studio> and <lanes>" tells the reseed so.
+#      v0.181.354 (D62): before the profiles go, the per-user Store app registrations of both
+#      SIDs are removed (Get-AppxPackage -User <SID>, Remove-AppxPackage -User <SID>; system,
+#      framework and non-removable packages stay; a failure is a warning line);
 #      What stays: the two accounts and their SIDs, files they own anywhere else (other
 #      folders of C:, other drives) and the entries other folders hold for their SIDs.
 #      -StudioOnly touches no profile: only Roblox's sign-in and AutoSave files in the Studio
@@ -65,7 +71,9 @@
 # failure after step 1 stops there and leaves both accounts disabled (nobody signs in to a
 # half-reset account); the coordinator's next try runs it all again with a new password. A
 # failure before it changes nothing. One reset runs at a time (a lock file in
-# C:\Foundry\.studio-reset, which only administrators and SYSTEM may open anything in; a later one waits for an earlier one, so the
+# C:\Foundry\.studio-reset, which only administrators and SYSTEM may open anything in: v0.181.354
+# (D62, B-18) the folder and the file are given back to administrators first, their own entries
+# replaced, so no entry another account set there survives; a later one waits for an earlier one, so the
 # password staged last is the one set last). -StudioOnly: the same owner's sign-in reset again,
 # the Studio account only (no lanes account, lane store or game copy is touched). To give a
 # slot left half-reset back (both accounts disabled, the reseed dropped): as its administrator,
@@ -157,6 +165,10 @@ function Get-NamesText([string]$p) {
 # the new password: one line on standard input, never an argument
 $pw = [Console]::In.ReadLine()
 if (-not $pw -or $pw -notmatch '^[A-Za-z0-9-]{16,64}$') { Fail "no new password on standard input" }
+# v0.181.354 (D62, C-5): the coordinator's attempt id, the second line; the password line names
+# it, so a result is never taken for another attempt's
+$attempt = [Console]::In.ReadLine()
+if (-not $attempt -or $attempt -cnotmatch '^[0-9a-f]{16}$') { $pw = $null; Fail "no attempt id on standard input's second line (16 lowercase hex digits)" }
 
 $me = [Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not ([Security.Principal.WindowsPrincipal]$me).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -193,9 +205,27 @@ foreach ($c in $inLock) {
     }
 }
 $eap = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+# v0.181.354 (D62, B-18): the folder's owner and its own entries first (a folder made before the
+# installer closed C:\Foundry could hold another account's owner and explicit entries, which
+# /grant:r alone keeps): owned by administrators, its ACL reset, then nothing inherited and only
+# administrators and SYSTEM; the lock file's owner and ACL too (it then inherits only those)
+& icacls.exe $lockDir /setowner "*S-1-5-32-544" /L /C /Q 2>&1 | Out-Null
+$ownRc = $LASTEXITCODE
+& icacls.exe $lockDir /reset /L /C /Q 2>&1 | Out-Null
+$resetRc = $LASTEXITCODE
 & icacls.exe $lockDir /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" /L /C /Q 2>&1 | Out-Null
-$aclRc = $LASTEXITCODE; $ErrorActionPreference = $eap; $global:LASTEXITCODE = 0
+$aclRc = $LASTEXITCODE
+$fileRc = 0
+if ([IO.File]::Exists($lockPath)) {
+    & icacls.exe $lockPath /setowner "*S-1-5-32-544" /L /C /Q 2>&1 | Out-Null
+    $fileRc = $LASTEXITCODE
+    if ($fileRc -eq 0) { & icacls.exe $lockPath /reset /L /C /Q 2>&1 | Out-Null; $fileRc = $LASTEXITCODE }
+}
+$ErrorActionPreference = $eap; $global:LASTEXITCODE = 0
+if ($ownRc -ne 0) { Fail "could not give $lockDir back to administrators (icacls /setowner exited $ownRc)" }
+if ($resetRc -ne 0) { Fail "could not reset the permissions of $lockDir (icacls /reset exited $resetRc)" }
 if ($aclRc -ne 0) { Fail "could not close $lockDir to other accounts (icacls exited $aclRc)" }
+if ($fileRc -ne 0) { Fail "could not give $lockPath back to administrators (icacls exited $fileRc)" }
 $lockFile = $null
 $until = (Get-Date).AddMinutes(10)
 while (-not $lockFile) {
@@ -794,6 +824,34 @@ function New-FreshProfile([string]$Name, [string]$Sid) {
 }
 # end of New-FreshProfile
 
+# v0.181.354 (D62): the account's per-user Store app registrations (the Appx cmdlets, replaced
+# in the tests): listed by its SID, each removed for that SID only
+function Get-UserAppx([string]$Sid) { @(Get-AppxPackage -User $Sid -ErrorAction Stop) }
+function Remove-UserAppx([string]$FullName, [string]$Sid) { Remove-AppxPackage -Package $FullName -User $Sid -ErrorAction Stop }
+function Remove-AccountAppx([string]$Name, [string]$Sid) {
+    # every package registered for the account that can go: not a system app, not a framework
+    # (it goes with the last package using it), not one Windows marks non-removable. Each
+    # failure, and a list that cannot be read, is a warning line: the reset goes on (the fresh
+    # profile gets the machine's provisioned apps at its first sign-in)
+    if (-not (Test-LocalSid $Sid)) { Fail "'$Sid' is not a local account's SID" }
+    try { $pk = @(Get-UserAppx $Sid) }
+    catch { Say "warning: could not list $Name's Store apps ($($_.Exception.Message)): they stay registered for its SID"; return }
+    $n = 0; $bad = 0
+    foreach ($p in $pk) {
+        if (-not $p -or -not $p.PackageFullName) { continue }
+        if ([string]$p.SignatureKind -eq "System" -or $p.IsFramework -or $p.NonRemovable) { continue }
+        $fn = ([string]$p.PackageFullName) -replace '[\x00-\x1f\x7f]', ' '
+        try { Remove-UserAppx ([string]$p.PackageFullName) $Sid; $n++ }
+        catch {
+            $bad++
+            if ($bad -le 5) { Say "warning: could not remove the Store app $fn for $Name ($($_.Exception.Message))" }
+        }
+    }
+    if ($bad -gt 5) { Say "warning: $($bad - 5) more of $Name's Store apps could not be removed" }
+    Say "removed $n Store app registration(s) of $Name"
+}
+# end of Remove-AccountAppx
+
 # what this reset disabled (administrators only): a retry enables it again
 $markKey = "HKLM:\SOFTWARE\Foundry\StudioReset"
 function Test-Mark([string]$s) { $null -ne (Get-ItemProperty -LiteralPath $markKey -Name $s -ErrorAction SilentlyContinue) }
@@ -849,7 +907,8 @@ try {
     $sec.MakeReadOnly()
     Set-LocalUser -SID $sid -Password $sec -PasswordNeverExpires $true
 } catch { Fail "could not set $Account's password ($($_.Exception.Message))" } finally { $pw = $null; $sec = $null; $ch = $null }
-[Console]::Out.WriteLine("studio password: set for $Account")
+# v0.181.354 (D62, C-5): bound to the coordinator's attempt (foundry-slot forwards only this form)
+[Console]::Out.WriteLine("studio password: set for $Account (attempt $attempt)")
 # v0.181.353 (D62): the lanes account gets a new random password too, never shown (it signs in
 # by ssh key and its client runs as an S4U task): 24 random bytes, base64url, drawn again until
 # it holds an upper case letter, a lower case letter and a digit (Windows' complexity rule),
@@ -883,6 +942,12 @@ if ($StudioOnly) {
     } catch { Fail "could not remove Roblox's files from $Account's profile ($($_.Exception.Message))" }
 } else {
     $adminSid = $me.User.Value
+    # v0.181.354 (D62): the Store app registrations of both SIDs, while their profiles are still
+    # there (Windows keeps them apart from the profile folder)
+    foreach ($ax in @(@($Account, $sid), @($LanesUser, $lsid))) {
+        try { Remove-AccountAppx $ax[0] $ax[1] }
+        catch { Say "warning: could not remove $($ax[0])'s Store apps ($($_.Exception.Message))" }
+    }
     try {
         Remove-Profile $Account $sid $adminSid
         Remove-Profile $LanesUser $lsid $adminSid

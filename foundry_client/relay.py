@@ -221,6 +221,10 @@ class Relay:
         import copy
         new = copy.deepcopy(self.mgr.cfg)
         new["components"][comp]["enabled"] = on
+        if hasattr(self.mgr, "place_from_disk"):
+            # v0.181.354 (D62, B-06 fix): the Studio place keys as client.toml holds them now
+            # (account-setup -PlaceOnly writes them behind the running client), never memory's
+            self.mgr.place_from_disk(new)
         errs = config.validate(new)
         if errs and on:
             return False, "; ".join(errs)[:300]
