@@ -500,7 +500,8 @@ def set_reseed(store, project: str, slot: str, **state) -> dict:
 def blocked(store, project: str, slot: str, profile=None) -> str:
     """Why the project must not use the slot now ("" = it may): released for another project,
     or not reseeded for this one yet, or (v0.181.324, with the project's `profile`) its
-    settings name a sign-in not done yet."""
+    settings name a sign-in not done yet. v0.181.355 (fix355): or its upgrade runs
+    (slotkeep.upgrade_block_store)."""
     if profile is not None:
         cfg = ((getattr(profile, "raw", None) or {}).get("slots") or {}).get(slot)
         why = signin_block(store, project, slot, cfg if isinstance(cfg, dict) else None)
@@ -513,7 +514,10 @@ def blocked(store, project: str, slot: str, profile=None) -> str:
     if st.get("state") in NOT_READY:
         return (f"{slot} is not ready for {project} yet ({st.get('state')}: "
                 f"{str(st.get('detail') or '')[:200]})")
-    return ""
+    # v0.181.355 (fix355): nor while its upgrade runs (the slot's own installer -Repair), as the
+    # store keeps it (tracks create --slot, set-slot, the fill, the main Studio's gate)
+    from . import slotkeep as SK
+    return SK.upgrade_block_store(store, project, slot)
 
 
 def status(store, projects) -> dict:
@@ -785,9 +789,9 @@ def keep_status(c, P, sid: str, sts: dict) -> None:
             sid, {"at": -1e18})
         SK._relay_event(c, P, sid, st.get("status"), sts)
         clock = getattr(c, "clock", None)
-        st["status"] = sts
-        st["status_at"] = float(clock() if callable(clock) else time.time())
-        st.pop("status_failed_at", None)
+        # v0.181.355 (fix355, round 2): as the upkeep keeps its reads (an upgrade line that
+        # could not be read keeps the last reading of it)
+        SK._keep_read(st, sts, float(clock() if callable(clock) else time.time()))
     except Exception as e:                                       # noqa: BLE001
         log.warning("%s: slot %s: the reset's status read not kept: %s", P.id, sid, e)
 
@@ -1389,6 +1393,13 @@ def tick(c, P, start=None) -> list:
                 if state != "waiting" or st.get("detail") != detail:
                     set_reseed(c.store, P.id, sid, state="waiting", detail=detail)
                 continue
+            if reseeds_it and win:
+                # v0.181.355 (slot upgrade): never while the slot's upgrade runs (its installer
+                # holds the slot lock and restarts sshd); the record is left as it is and the
+                # reseed starts at a tick after the upgrade ends (the upkeep reads its status)
+                from . import slotkeep as SK
+                if SK.upgrading(c, P, sid):
+                    continue
             if not reseeds_it:
                 set_reseed(c.store, P.id, sid, state="manual",
                            detail=(lanes_why + ": nothing to reseed" if lanes_why else

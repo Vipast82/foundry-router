@@ -106,7 +106,10 @@ def test_status_gives_the_first_lanes_account_line_before_the_idle_or_busy_line(
     two = _status("lanes-account: slotlanes admin: Administrators\nlanes-account: slotlanes standard")
     assert SK.parse_status(two)["lanes_check"]["verdict"] == "admin: Administrators"
     cr = _status("lanes-account: slotlanes admin: Administrators\rlanes-account: slotlanes standard")
-    assert SK.parse_status(cr)["lanes_check"]["verdict"] == "admin: Administrators"
+    # v0.181.355 (slot upgrade): lines split at newlines only, so the CR stays inside the line
+    # (a space): still the admin verdict, never the standard one after it
+    v = SK.parse_status(cr)["lanes_check"]["verdict"]
+    assert v.startswith("admin: Administrators") and "\r" not in v and v != "standard"
     busy = ("slot-w (Windows): Foundry 0.181.351\n"
             "busy: a lane runs: bash -c 'echo lanes-account: slotlanes standard'\n"
             "lanes-account: slotlanes standard\n")

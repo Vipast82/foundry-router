@@ -16,7 +16,14 @@
 #                                 its version: v0.181.349, read only from a Studio the Studio
 #                                 account (STUDIO_USER) runs, else "?"), the slot's scripts
 #                                 (bin/.release), busy or idle; text from processes is printed
-#                                 on one line (control characters as spaces)
+#                                 on one line (control characters as spaces). v0.181.355 (slot
+#                                 upgrade): right after the scripts line, the last self-upgrade
+#                                 from <root>/upgrade.json (slot-upgrade.ps1 -Status): "upgrade:
+#                                 <state> <at>[ rc <n>][ to v<release>][: <last line>]" (started,
+#                                 running, ok, failed; a started or running one 2 hours old with
+#                                 no task running reads "failed <at>: stopped part way"),
+#                                 "upgrade: none", or "upgrade: unknown (<why>)" when it cannot
+#                                 be read
 #   foundry-slot idle             exit 0 when nothing uses the slot, 1 (and why) when busy
 #   foundry-slot reseed --project <id> [--game <Name>] [--signout]
 #                                 serve another project of the same owner (the router's Assign
@@ -105,6 +112,16 @@
 #                                 <base>/specs-result.json (foundry_client.slot_specs: the
 #                                 Foundry checkout's when it has it, else the venv's own). As the
 #                                 admin only. Exit 4 below a minimum, else 0
+#   foundry-slot upgrade          (v0.181.355, slot upgrade) as the admin: the slot upgrades
+#                                 itself to the router's release (install\slot.ps1 -Repair
+#                                 -Unattended) in the one-shot task "Foundry slot upgrade" that
+#                                 bin/slot-upgrade.ps1 registers (the admin, S4U, highest) and
+#                                 starts: "upgrade: started", exit 0. "upgrade: running since
+#                                 <iso>" (exit 0, nothing new started) while one runs; "upgrade:
+#                                 busy <reason>" (exit 3) when the slot lock is held or the slot
+#                                 is busy (only the admin's own processes count, as for idle);
+#                                 "upgrade: FAIL not the administrator" (exit 1) as the lanes
+#                                 account or unelevated; any other failure "upgrade: FAIL <why>"
 #   update, switch-if-idle: refused (a Windows slot has no image; install/slot.ps1 updates it)
 #
 # Options: --slot <id> (this slot's id, from slot.env), --root <dir> (default
@@ -122,13 +139,18 @@
 # slot lock ($ROOT/.slot.lock.d) the gate takes too; while this holds it, its folder is touched
 # every minute (v0.181.351: a lock untouched for 15 minutes counts as left by a holder that
 # died, and a reseed with --signout may take longer).
+# v0.181.355 (fix F3/F5): while the slot upgrades itself, its marker $ROOT/slot-busy.upgrade
+# (slot-upgrade.ps1 writes and renews it) makes every busy check say "upgrade runs (until
+# <time>)", except the installer's own idle check under that upgrade (FOUNDRY_SLOT_UPGRADE_MARK,
+# the marker's owner); every form of reseed refuses with "busy: upgrade runs" (exit 3) while
+# slot-upgrade.ps1 -Check says one runs.
 # FOUNDRY_SLOT_ROOT, FOUNDRY_SLOT_BASE (default: the root's parent, C:/Foundry),
 # FOUNDRY_SLOT_BIN (default <base>/bin: account-check.ps1, .release), FOUNDRY_DIR, FOUNDRY_PY,
 # FOUNDRY_SLOT_PROC, FOUNDRY_SLOT_SECRETS, FOUNDRY_STUDIO_RESET, FOUNDRY_ACCOUNT_SETUP
 # (v0.181.353), FOUNDRY_POWERSHELL and
 # FOUNDRY_MCP_RELAY_FILE move its folders, python, helpers and relay file, and
 # FOUNDRY_SLOT_LOCK_BEAT the lock's touch in seconds (tests; the defaults are slot.ps1's).
-# Exit codes: 0 done, 1 failed (doctor: a FAIL), 2 bad arguments, 3 reseed or lane-keys: busy,
+# Exit codes: 0 done, 1 failed (doctor: a FAIL), 2 bad arguments, 3 reseed, lane-keys or upgrade: busy,
 # 4 spec-check: below a minimum.
 set -uo pipefail
 
@@ -147,7 +169,7 @@ bad()  { printf 'foundry-slot: %s (see --help)\n' "$*" >&2; exit 2; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        status|idle|reseed|doctor|push-check|spec-check|lane-keys) CMD="$1"; shift ;;
+        status|idle|reseed|doctor|push-check|spec-check|lane-keys|upgrade) CMD="$1"; shift ;;
         update|switch-if-idle)
             die "$1: a Windows slot has no image (run install/slot.ps1 on it to update it)" ;;
         --project) PROJECT_ARG="${2:-}"; shift 2 ;;
@@ -169,7 +191,7 @@ while [ $# -gt 0 ]; do
         *) bad "unknown option: $1" ;;
     esac
 done
-[ -n "$CMD" ] || bad "say what to do: status, idle, reseed, doctor, push-check, spec-check or lane-keys"
+[ -n "$CMD" ] || bad "say what to do: status, idle, reseed, doctor, push-check, spec-check, lane-keys or upgrade"
 if [ "$CMD" != spec-check ] && { [ -n "$SPEC_SLOTS" ] || [ "$SPEC_NEW" = 1 ] || [ "$SPEC_JSON" = 1 ]; }; then
     bad "--slots, --new and --json are for spec-check"
 fi
@@ -279,6 +301,12 @@ busy_reason() {                 # prints why the slot is busy and returns 0; ret
     now=$(date +%s)
     for f in "$ROOT"/slot-busy.*; do
         [ -f "$f" ] || continue
+        # v0.181.355 (fix F3): the self-upgrade's own marker is not busy for the installer that
+        # upgrade runs (its idle check gets the marker's owner in FOUNDRY_SLOT_UPGRADE_MARK)
+        if [ "${f##*/}" = slot-busy.upgrade ] && [ -n "${FOUNDRY_SLOT_UPGRADE_MARK:-}" ] \
+           && [ "$(sed -n 's/^owner=//p' "$f" | tail -1 | tr -d '\r')" = "$FOUNDRY_SLOT_UPGRADE_MARK" ]; then
+            continue
+        fi
         until=$(sed -n 's/^until=//p' "$f" | tail -1 | tr -d '\r')
         case "$until" in ''|*[!0-9]*) until=0 ;; esac
         if [ "$until" -gt "$now" ]; then
@@ -397,6 +425,15 @@ reseed() {                      # serve PROJECT_ARG (same owner): mirror, Rojo, 
     # installed before v0.181.346: its slot.env names no router until the installer runs again)
     [ -n "$(envget FOUNDRY_URL)" ] || die "$ROOT/slot.env names no router (FOUNDRY_URL): run install\\slot.ps1 on this slot again (v0.181.346 or newer)"
     [ -f "$SECRETS" ] || die "no $SECRETS: run install\\slot.ps1 on this slot again (v0.181.346 or newer)"
+    # v0.181.355 (fix F3/F5): never while the slot upgrades itself (its task runs the installer,
+    # which moves these scripts and restarts the clients), whatever the form: slot-upgrade.ps1
+    # -Check says so before the lock is waited for. Only its "running since" refuses; any other
+    # answer leaves it to the upgrade's busy marker and the slot lock below (a slot without
+    # slot-upgrade.ps1 has no upgrade to wait for)
+    if [ -f "$BIN/slot-upgrade.ps1" ]; then
+        out=$(upgrade_ps -Check) || true
+        case "$(upgrade_last "$out")" in "upgrade: running since "*) echo "busy: upgrade runs"; exit 3 ;; esac
+    fi
     take_lock "${FOUNDRY_SLOT_LOCK_WAIT:-300}" || { echo "busy: the slot lock is held"; exit 3; }
     # v0.181.354 (fix A354-2): only a full reset (it ends both accounts' processes) looks past
     # the other accounts' processes; a plain reseed or --studio-only waits for them
@@ -557,6 +594,68 @@ lane_keys() {                   # v0.181.354 (D62, Contract 4): the lane model k
         die "the lanes account's keys were not written again (account-setup rc $rc: ${last:-no output})"
     fi
     echo "lane-keys: done"
+}
+
+# v0.181.355 (slot upgrade): bin/slot-upgrade.ps1 with Windows PowerShell by its full path
+# (-Check, -Start, -Status), from the slot's base folder, nothing on standard input; its output
+upgrade_ps() {
+    local froot ps
+    froot="${ROOT%/}"; froot="${froot%/studio-slot}"
+    ps="${FOUNDRY_POWERSHELL:-C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe}"
+    (cd "$BASE" 2>/dev/null || cd /; timeout 30 "$ps" -NoProfile -NonInteractive -ExecutionPolicy Bypass \
+        -File "$BIN/slot-upgrade.ps1" -Root "$froot" "$@" </dev/null 2>&1)
+}
+# v0.181.355 (fix round 2): its answer is its first "upgrade: " line (as upgrade_status reads
+# it; a warning PowerShell prints after it on stderr changes nothing), else its last non-empty
+# line (named in the FAIL text). A "upgrade: note: " line (-Start removed a task another account
+# made) is never the answer (check of the fixes): the run's log keeps it
+upgrade_last() {
+    printf '%s\n' "$1" | tr -d '\r' | awk '/^upgrade: / && !/^upgrade: note: / && f == "" { f = $0 } NF { l = $0 } END { if (f != "") print f; else print l }' \
+        | cut -c1-300 | oneline
+}
+
+upgrade() {                     # v0.181.355 (slot upgrade, contract U1)
+    local out rc last why
+    # the admin's (it registers an elevated task); the lanes account never
+    if is_lanes; then echo "upgrade: FAIL not the administrator"; exit 1; fi
+    if [ ! -f "$BIN/slot-upgrade.ps1" ]; then
+        echo "upgrade: FAIL no $BIN/slot-upgrade.ps1 (the slot's scripts are older than this foundry-slot): run install\\slot.ps1 -Repair on this slot by hand"
+        exit 1
+    fi
+    # elevated, and no upgrade running (its own answer when one runs: nothing new started)
+    out=$(upgrade_ps -Check) && rc=0 || rc=$?
+    last=$(upgrade_last "$out")
+    case "$rc:$last" in
+        "0:upgrade: running since "*) echo "$last"; exit 0 ;;
+        "0:upgrade: may start") ;;
+        "1:upgrade: FAIL "*) echo "$last"; exit 1 ;;
+        *) echo "upgrade: FAIL slot-upgrade.ps1 -Check answered rc $rc: ${last:-no output}"; exit 1 ;;
+    esac
+    # never under a gate or a reseed (the slot lock, no wait), never while the slot is busy:
+    # only the admin's own processes count, as for the installer's own idle check (the lock is
+    # let go when this ends; the installer takes it again for its move and restarts)
+    take_lock 0 || { echo "upgrade: busy the slot lock is held"; exit 3; }
+    if why=$(busy_reason mine); then echo "upgrade: busy $why"; exit 3; fi
+    out=$(upgrade_ps -Start) && rc=0 || rc=$?
+    last=$(upgrade_last "$out")
+    case "$rc:$last" in
+        "0:upgrade: started"|"0:upgrade: running since "*) echo "$last"; exit 0 ;;
+        "1:upgrade: FAIL "*) echo "$last"; exit 1 ;;
+        *) echo "upgrade: FAIL slot-upgrade.ps1 -Start answered rc $rc: ${last:-no output}"; exit 1 ;;
+    esac
+}
+
+upgrade_status() {              # v0.181.355 (slot upgrade): status's "upgrade:" line
+    local out line
+    if [ ! -e "$ROOT/upgrade.json" ]; then echo "upgrade: none"; return 0; fi
+    if [ ! -f "$BIN/slot-upgrade.ps1" ]; then
+        echo "upgrade: unknown (no slot-upgrade.ps1: run install\\slot.ps1 -Repair)"; return 0
+    fi
+    out=$(upgrade_ps -Status)
+    # (also NEL and the Unicode line and paragraph separators as spaces, as UTF-8 bytes)
+    line=$(printf '%s\n' "$out" | tr -d '\r' | grep -E '^upgrade: ' | head -1 \
+           | LC_ALL=C sed 's/\xe2\x80[\xa8\xa9]/ /g; s/\xc2\x85/ /g' | cut -c1-300 | oneline)
+    echo "${line:-upgrade: unknown (slot-upgrade.ps1 -Status gave no line)}"
 }
 
 doctor() {                      # one ok/FAIL line per check; returns 1 on any FAIL
@@ -783,6 +882,9 @@ reseed)
 lane-keys)
     lane_keys
     exit 0 ;;
+upgrade)
+    upgrade
+    exit 0 ;;
 doctor)
     if doctor; then exit 0; fi
     exit 1 ;;
@@ -807,6 +909,8 @@ status)
     # v0.181.349: the slot's scripts' release (install/slot.ps1 writes bin/.release)
     rel=$(head -1 "$BIN/.release" 2>/dev/null | tr -d '\r' | tr -cd '0-9.')
     if [ -n "$rel" ]; then echo "scripts: v$rel"; else echo "scripts: unknown"; fi
+    # v0.181.355 (slot upgrade): the last self-upgrade (the coordinator's upkeep reads it)
+    upgrade_status
     # v0.181.352 (D64): the Studio MCP calls the relay refused since the Studio account's client
     # started (the coordinator's upkeep reads it; the Lead sees it on the board)
     rt=$(relay ping 2>/dev/null | grep '^relay-tools: ' | head -1 | cut -c1-300 | oneline)

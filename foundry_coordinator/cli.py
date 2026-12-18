@@ -384,11 +384,13 @@ _WRITING = {("unblock", None), ("extend-time", None), ("approve", None), ("rejec
 
 def _slot_keep_cmd(c, a) -> int:
     """slot-keep PROJECT status | push | save-dirty | sparse | repack | foundry | image
-    | lane-keys [--slot ID] [--yes] [--version X.Y.Z]: the slot upkeep of slotkeep.py by hand. `sparse`,
+    | lane-keys | upgrade [--slot ID] [--yes] [--version X.Y.Z]: the slot upkeep of slotkeep.py by hand. `sparse`,
     `repack` and `image` change files on the slot and need --yes; `sparse` saves each
     checkout's dirty files to the workstation first. `foundry` and `image` (v0.181.300) run only
     on an idle slot: the deployed Foundry now, or the slot image of a release
-    (`ssh <slot> foundry-slot update`, which switches the container only while idle)."""
+    (`ssh <slot> foundry-slot update`, which switches the container only while idle).
+    `upgrade` (v0.181.355): a remote Windows slot's `foundry-slot upgrade` now, whatever
+    slot_auto_upgrade says (the idle checks still apply); prints the slot's answer."""
     from . import slotkeep as K
     from . import slots as SL
     P = c.projects.get(a.project)
@@ -477,6 +479,29 @@ def _slot_keep_cmd(c, a) -> int:
                                     f"lane-keys failed (rc {res['rc']}: {res['tail'] or '?'})")
                       + "".join(f"\n{sid}: warning: {w}" for w in res["warnings"]))
                 rc = rc or (0 if res["done"] else 1)
+            elif a.kcmd == "upgrade":
+                # v0.181.355 (slot upgrade): what the upkeep does with slot_auto_upgrade on,
+                # now: the slot's installer -Repair started as a task on it (foundry-slot
+                # upgrade, as its admin); its status shows the result
+                why = K.upgrade_refusal(c, P, sid, slot, manual=True)
+                if why:
+                    print(f"{sid}: upgrade: not run: {why}")
+                    rc = rc or (2 if slot.get("os") != "windows" or not K._remote(slot) else 1)
+                    continue
+                res = K.run_upgrade(slot)
+                clock = getattr(c, "clock", None)
+                K._upgrade_collect(c, P, sid, res, float(clock() if callable(clock)
+                                                         else time.time()),
+                                   K.WINDOWS_SCRIPTS_RELEASE, manual=True)
+                print(f"{sid}: {res.get('line') or 'no answer'}"
+                      + ("" if res["state"] in ("started", "running") else
+                         f" (rc {res['rc']})"))
+                if res["state"] == "started":
+                    print(f"{sid}: the slot runs install\\slot.ps1 -Repair as a task now; the "
+                          "upkeep reads its result (the board and Fleet show it; its log: "
+                          f"{K.UPGRADE_LOG})")
+                rc = rc or (0 if res["state"] in ("started", "running") else
+                            3 if res["state"] == "busy" else 1)
             elif a.kcmd in ("image", "foundry"):
                 # v0.181.300: only while the coordinator itself holds nothing on the slot; the
                 # slot host checks again (gate marker, lease, processes) before it changes a thing
@@ -1139,12 +1164,14 @@ def main(argv=None, clients=None, foundry=None) -> int:
                                          "checkouts, repack the bare copy")
     x.add_argument("project")
     x.add_argument("kcmd", choices=["status", "push", "save-dirty", "sparse", "repack", "foundry",
-                                    "image", "lane-keys"],
+                                    "image", "lane-keys", "upgrade"],
                    help="foundry: send the deployed Foundry to an idle slot now; image: build the "
                         "slot image of this release on the slot (foundry-slot update) and switch "
                         "to it when the slot is idle; lane-keys: write the lanes' model keys "
                         "again on an idle Windows slot (what the upkeep does hourly while "
-                        "account-setup's warnings stand)")
+                        "account-setup's warnings stand); upgrade: start an idle Windows "
+                        "slot's installer -Repair on it now (what the upkeep does with "
+                        "slot_auto_upgrade on)")
     x.add_argument("--slot", default="", help="one slot (default: every enabled slot)")
     x.add_argument("--yes", action="store_true",
                    help="sparse / repack / image: really change the slot")

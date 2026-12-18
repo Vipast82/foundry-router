@@ -184,6 +184,18 @@ def seats(c, P) -> list:
                         "why": "no lane is bound to it; it takes no track: " + _s(unsynced, 300),
                         "could_run": [], "auto": "", "sync_refused": _s(unsynced, 400)})
             continue
+        # v0.181.355 (fix355): a slot whose upgrade runs takes nothing until it ends (the fill
+        # passes it over, and tracks create --slot and set-slot refuse it)
+        try:
+            from . import slotkeep as _SK
+            upgrading = _SK.upgrade_block(c, P, sid)
+        except Exception:                                        # noqa: BLE001
+            upgrading = ""
+        if upgrading:
+            out.append({"seat": sid, "kind": "slot", "idle": True,
+                        "why": "no lane is bound to it; nothing starts on it: " + _s(upgrading, 300),
+                        "could_run": [], "auto": "", "upgrading": _s(upgrading, 400)})
+            continue
         out.append({"seat": sid, "kind": "slot", "idle": True,
                     "why": "no lane is bound to it; " + (
                         "ready to start on a slot: " + ", ".join(candidates[:6]) if candidates
@@ -201,6 +213,9 @@ def seats(c, P) -> list:
                 seat["upkeep"] = slotkeep.words(kept[seat["seat"]])
                 if kept[seat["seat"]].get("behind"):
                     seat["behind"] = kept[seat["seat"]]["behind"]
+                if kept[seat["seat"]].get("upgrade"):
+                    # v0.181.355 (slot upgrade): the Lead's view gets the slot's upgrade too
+                    seat["upgrade"] = kept[seat["seat"]]["upgrade"]
     except Exception:                                            # noqa: BLE001
         pass
     try:

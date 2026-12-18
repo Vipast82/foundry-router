@@ -527,6 +527,10 @@ class TrackManager:
             why = SL.sync_refusal({**SL.configured(P.profile)[slot], "id": slot}, P.profile)
             if why:
                 raise TrackError(why)
+            from .. import slotkeep as SK           # v0.181.355 (fix355): its upgrade runs
+            why = SK.upgrade_block(self.c, P, slot)
+            if why:
+                raise TrackError(f"{why}: give the track another slot")
             from .. import slot_pool as SP          # plan 8.2: released for another project
             why = SP.blocked(self.store, P.id, slot, P.profile)  # or not reseeded / signed in
             if why:
@@ -1017,6 +1021,10 @@ class TrackManager:
             why = SL.sync_refusal({**SL.configured(P.profile)[slot], "id": slot}, P.profile)
             if why:
                 raise TrackError(why)
+            from .. import slotkeep as SK           # v0.181.355 (fix355): its upgrade runs
+            why = SK.upgrade_block(self.c, P, slot)
+            if why:
+                raise TrackError(f"{why}: bind the track to another slot")
             from .. import slot_pool as SP          # plan 8.2: released for another project
             why = SP.blocked(self.store, P.id, slot, P.profile)  # or not reseeded / signed in
             if why:

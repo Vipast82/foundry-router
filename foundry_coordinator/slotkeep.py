@@ -29,6 +29,10 @@ What a watch session did by hand around the Studio slots, done by the coordinato
                          second project that sees the slot free never touches another's);
                          each gate run marks the host itself (slots.GateMark), and stale
                          markers only run out by age.
+  upgrade                v0.181.355: with `slot_auto_upgrade` on, an idle remote Windows slot
+                         whose scripts are behind runs `foundry-slot upgrade` (its installer's
+                         -Repair as a task on the slot), at most once in 6 hours per slot and
+                         release (24 after a failure); the status line shows the result.
 
 None of it runs on the tick thread: a slot behind ssh can take 15 s to refuse and a push an
 hour. `tick` starts one worker thread per slot at a time, which only runs commands and keeps
@@ -82,9 +86,31 @@ _NO_WINDOW = _plat.NO_WINDOW
 # step). v0.181.351: Windows slot hardening (status's lanes-account line and account-check.ps1,
 # the lanes key, slot-secrets' folders, the installer's sshd block, folder rights and pins).
 # v0.181.352: D64 (the Studio MCP wrappers pass --profile lane to the relay connector)
-WINDOWS_SCRIPTS_RELEASE = "0.181.354"
+WINDOWS_SCRIPTS_RELEASE = "0.181.355"
 REPAIR_HINT = ("run install\\slot.ps1 -Repair on it as its administrator when it is idle "
                "(with -StudioUser again if it runs Studio gates)")
+# v0.181.355 (slot upgrade): with [automation] slot_auto_upgrade on, an idle remote Windows slot
+# whose scripts are behind WINDOWS_SCRIPTS_RELEASE runs `foundry-slot upgrade` (as its admin),
+# which starts its installer's -Repair as a one-shot task on the slot (D355 contract U4)
+UPGRADE_SINCE = "0.181.355"         # the first scripts with `foundry-slot upgrade` (older: by hand)
+UPGRADE_TIMEOUT_S = 90         # check of the fixes: -Check (30 s), the lock, slot-proc, -Start (30 s)
+UPGRADE_AGAIN_S = 6 * 3600.0        # the same slot and target release again after a start
+UPGRADE_FAILED_AGAIN_S = 24 * 3600.0    # ... after a failed one
+UPGRADE_BUSY_AGAIN_S = 3600.0       # the slot answered busy: nothing started, try in an hour
+# v0.181.355 (fix355): the slot itself reads a started or running record 2 hours old with no
+# task running as "failed <at>: stopped part way" (its task's limit is 3 hours), so the
+# coordinator trusts the slot's line. Its own rule is only for what the slot cannot say: this
+# project's start with no good status read since, or a slot that stopped answering while its
+# upgrade ran, 3 h 30 min after the start (the slot not back: sshd, the network)
+UPGRADE_LOST_S = 3.5 * 3600.0
+UPGRADE_FOREIGN_S = 24 * 3600.0     # a finished record this project did not start: told this long
+UPGRADE_SKEW_S = 300.0              # the slot's clock may be this far behind the coordinator's
+UPGRADE_SHOW_OK_S = 24 * 3600.0     # the board names a finished upgrade this long
+UPGRADE_STATES = ("started", "running", "ok", "failed")
+UNKNOWN_KEEP = 8                    # fix355 (round 2): unreadable upgrade lines told, kept
+UPGRADE_LOG = "C:\\Foundry\\studio-slot\\upgrade.log"
+UPGRADE_FIX = ("run install\\slot.ps1 -Repair by hand on it as its administrator (with "
+               f"-StudioUser again if it runs Studio gates); the log is {UPGRADE_LOG}")
 
 
 def _run(argv: list, timeout: float = CMD_TIMEOUT_S, stdout=None,
@@ -284,18 +310,32 @@ def parse_status(text: str) -> dict:
     parse_lanes_check), under the same rules; absent when there is none.
     v0.181.352 (D64): also "relay_tools": {"limited": bool, "refused": n, "names": [...]} from
     the first "relay-tools: ..." line (the Studio MCP relay's refused calls since the Studio
-    account's client started); absent when not read."""
+    account's client started); absent when not read.
+    v0.181.355 (slot upgrade): also "upgrade" (parse_upgrade) from the first "upgrade: ..."
+    line; fix355 (round 2): a first upgrade line that does not parse is "upgrade_unknown":
+    {"state": "unknown", "line"} instead (the collect keeps the last reading). Lines are split
+    at newlines only (not at the other characters str.splitlines takes, such as U+2028 or
+    \\x0b), so text inside a line (the upgrade's last log line) never makes a line of its own."""
     out: dict = {}
     seen: set = set()
-    for line in (text or "").splitlines():
+    for line in (text or "").split("\n"):
         line = line.strip()
         if line == "idle" or line.startswith("busy:"):
             break
         key = line.split(":", 1)[0] if ":" in line else ""
-        if key not in ("studio", "scripts", "lanes-account", "relay-tools") or key in seen:
+        if key not in ("studio", "scripts", "lanes-account", "relay-tools", "upgrade") \
+                or key in seen:
             continue
         seen.add(key)
-        if key == "studio":
+        if key == "upgrade":
+            up = parse_upgrade(line)
+            if up:
+                out["upgrade"] = up
+            else:
+                # v0.181.355 (fix355, round 2): a line that does not parse, or the slot's own
+                # "upgrade: unknown (<why>)": kept apart, never in place of the last reading
+                out["upgrade_unknown"] = {"state": "unknown", "line": _printable(line, 200)}
+        elif key == "studio":
             m = re.fullmatch(r"studio:.*\bversion\s+(\d+(?:\.\d+){1,4})", line)
             if m:
                 out["studio_version"] = m.group(1)[:40]
@@ -320,6 +360,58 @@ def parse_status(text: str) -> dict:
             if lc:
                 out["lanes_check"] = lc
     return out
+
+
+def _printable(text: str, n: int) -> str:
+    """v0.181.355 (slot upgrade): one line of printable text (any control or line-breaking
+    character a space), spaces folded, cut to n."""
+    t = re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\ufeff]", " ", str(text or ""))
+    return re.sub(r"\s+", " ", t).strip()[:n]
+
+
+_UP_AT = r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:?\d\d)?"
+
+
+def parse_upgrade(line: str) -> Optional[dict]:
+    """v0.181.355 (slot upgrade, D355 U1): foundry-slot status's upgrade line, read from the
+    slot's upgrade.json: "upgrade: <state> <at>[ rc <n>][ to v<release>][: <last line>]" ->
+    {"state", "at", "rc"?, "to"?, "last"?}; "upgrade: none" -> {"state": "none"}; None for
+    anything else (another state, a time that is not one). The last line is cut to 200.
+    fix355 (round 2): rc up to 10 digits, as Fleet reads it (a Windows crash code such as
+    -1073741819 has 10)."""
+    s = _printable(line, 400)
+    if s == "upgrade: none":
+        return {"state": "none"}
+    m = re.fullmatch(r"upgrade: (started|running|ok|failed) (" + _UP_AT + r")"
+                     r"(?: rc (-?\d{1,10}))?(?: to v(\d+\.\d+\.\d+))?(?:: (.*))?", s)
+    if not m:
+        return None
+    out: dict = {"state": m.group(1), "at": m.group(2)}
+    if m.group(3) is not None:
+        out["rc"] = int(m.group(3))
+    if m.group(4):
+        out["to"] = m.group(4)
+    last = (m.group(5) or "").strip()[:200]
+    if last:
+        out["last"] = last
+    return out
+
+
+def _iso_epoch(at) -> Optional[float]:
+    """v0.181.355 (slot upgrade): an upgrade.json time ("2026-12-18T10:00:00Z", UTC) as epoch;
+    None when it is not one."""
+    import calendar
+    m = re.match(r"(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d):(\d\d)", str(at or ""))
+    if not m:
+        return None
+    try:
+        return float(calendar.timegm(tuple(int(x) for x in m.groups()) + (0, 0, 0)))
+    except (ValueError, OverflowError):
+        return None
+
+
+def _iso_now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
 def relay_words(rt) -> str:
@@ -433,6 +525,39 @@ def run_lane_keys(slot: dict) -> dict:
     return {"rc": rc, "done": rc == 0 and bool(re.search(r"^account-setup: keys done\s*$",
                                                           out or "", re.M)),
             "warnings": [w for w in warn if w], "tail": SL._one_line(tail, 200)}
+
+
+def run_upgrade(slot: dict) -> dict:
+    """v0.181.355 (slot upgrade, D355 U1): a remote Windows slot's `C:/Foundry/bin/foundry-slot
+    upgrade`, run as its admin (host_argv), which starts the installer's -Repair as a task on
+    the slot and returns at once. {"rc", "state", "line", ...}: state "started" ("upgrade:
+    started", exit 0), "running" with "since" ("upgrade: running since <iso>", exit 0: nothing
+    new started), "busy" with "reason" ("upgrade: busy <reason>", exit 3) or "failed" with
+    "reason" (a FAIL line, another exit or no upgrade line: scripts without the verb, ssh).
+    "line" is the slot's first upgrade line (printable, cut), else its last line."""
+    rc, out = _run(SL.host_argv(slot, [SL.FOUNDRY_SLOT_WIN, "upgrade"]),
+                   timeout=UPGRADE_TIMEOUT_S)
+    lines = [_printable(x, 300) for x in (out or "").split("\n")]
+    first = next((x for x in lines if x.startswith("upgrade: ")
+                  and not x.startswith("upgrade: note: ")), "")
+    tail = next((x for x in reversed(lines) if x), "")
+    res: dict = {"rc": rc, "line": first or tail}
+    m = re.fullmatch(r"upgrade: running since (" + _UP_AT + r")", first)
+    if rc == 0 and first == "upgrade: started":
+        res["state"] = "started"
+    elif rc == 0 and m:
+        res.update(state="running", since=m.group(1))
+    elif rc == 3 and first.startswith("upgrade: busy"):
+        res.update(state="busy", reason=first[len("upgrade: busy"):].strip()[:200] or "busy")
+    else:
+        res.update(state="failed",
+                   reason=(first[len("upgrade: "):] if first else tail)[:200]
+                   or f"exit {rc}, no output")
+        if not first and rc in (-1, 255):
+            # check of the fixes: no answer (timed out, ssh dropped): the slot may have started
+            # it; the next good status read says (never a "did not start" notice from here)
+            res["unanswered"] = True
+    return res
 
 
 STUDIO_PROC = "RobloxStudioBeta[.]exe"
@@ -581,6 +706,14 @@ def _work(slot: dict, jobs: dict, box: dict) -> None:
             box["status"] = {k: v for k, v in sts.items() if k != "lanes_check"}
         if jobs.get("specs"):
             box["specs"] = read_specs(slot)
+        if jobs.get("upgrade"):
+            # v0.181.355 (slot upgrade): only when this round's own status read still shows the
+            # scripts behind and no upgrade running there (one by hand since the tick decided)
+            why = _upgrade_skip(box.get("status"), str(jobs["upgrade"]))
+            if why:
+                box["upgrade_skipped"] = why
+            else:
+                box["upgrade"] = run_upgrade(slot)
         if jobs.get("lane_keys"):
             # v0.181.354 (D62); fix354 (C354-6): with the run's id
             box["lane_keys"] = {**run_lane_keys(slot),
@@ -636,11 +769,17 @@ def tick(c, P, start=None) -> list:
             slot = {**configured[sid], "id": sid}
             # v0.181.351 (review): a refusal changed by the slot's settings or by time gets
             # its notice too (a read's change gets it when collected)
-            out += _lanes_watch(c, P, sid, slot)
+            # v0.181.355 (fix355): not while its upgrade runs (the check is kept as it was)
+            if not (slot.get("os") == "windows" and upgrading(c, P, sid)):
+                out += _lanes_watch(c, P, sid, slot)
             pstate = (pending.get(sid) or {}).get("state")
             # v0.181.351: a slot waiting to be reseeded for want of its lanes account's check
             # gets that check (its status only): the reseed waits for it
             status_only = pstate == "waiting" and _check_due(c, slot, sid)
+            if pstate in SP.NOT_READY and not status_only and upgrading(c, P, sid):
+                # v0.181.355 (slot upgrade): a slot whose upgrade runs keeps its status read
+                # (its reseed waits for the upgrade's end, which only that read shows)
+                status_only = True
             if pstate in SP.NOT_READY and not status_only:
                 continue        # a slot being reseeded (slot_pool.py): its worker has the host
             st = state.setdefault(sid, {"at": -1e18})
@@ -652,6 +791,9 @@ def tick(c, P, start=None) -> list:
                     continue                                     # still working
                 out += _collect(c, P, sid, st, box, now)
                 st.pop("box", None)
+                if slot.get("os") == "windows" and _remote(slot):
+                    # v0.181.355 (fix355): a slot that stopped answering while its upgrade ran
+                    out += _upgrade_lost(c, P, sid, st, now)
             if now - st["at"] < CHECK_EVERY_S:
                 continue
             st["at"] = now
@@ -666,7 +808,16 @@ def tick(c, P, start=None) -> list:
                 continue
             jobs: dict = {}
             hours = _hours(P)
-            free = idle(c, P, sid) if _remote(slot) else False
+            lease_free = free = idle(c, P, sid) if _remote(slot) else False
+            # v0.181.355 (slot upgrade): an upgrade running on the slot, or one due now (it
+            # runs alone this round): nothing else changes the slot (push, Foundry, account,
+            # lane-keys); its status is read every round while it runs
+            win_remote = slot.get("os") == "windows" and _remote(slot)
+            up_now = win_remote and upgrading(c, P, sid)
+            up_due = (not up_now and free and win_remote
+                      and not upgrade_refusal(c, P, sid, slot, pending.get(sid) or {}, now))
+            if up_now or up_due:
+                free = False
             if hours > 0 and _remote(slot) and SL.game_push_url(slot) and free:
                 last = float(c.store.meta(f"slot_fresh:{P.id}:{sid}") or 0)
                 if now - last >= hours * 3600:
@@ -676,10 +827,12 @@ def tick(c, P, start=None) -> list:
                 # the host's lease: its image switch waits while the coordinator uses the slot
                 # (v0.181.343, D49 W1: written on a Windows slot too, where the coordinator's
                 # busy check and, from v0.181.346, the slot's foundry-slot read it)
-                jobs["busy"] = not free
-                jobs["why"] = "" if free else f"{P.id} holds {sid} (a track or its lock)"
+                jobs["busy"] = not lease_free
+                jobs["why"] = "" if lease_free else f"{P.id} holds {sid} (a track or its lock)"
                 jobs["owner"] = owner_id(P.id)
-            if free and slot.get("os") == "windows" and _remote(slot):
+            if up_due:
+                jobs["upgrade"] = WINDOWS_SCRIPTS_RELEASE        # v0.181.355: its target
+            if (free or up_now or up_due) and win_remote:
                 # v0.181.349 (D49 W4): its Studio version and scripts' release for Fleet (its
                 # foundry-slot status, as the admin), each round while idle, gate or not
                 # v0.181.351: the lanes account's check rides on it
@@ -702,8 +855,11 @@ def tick(c, P, start=None) -> list:
                     and now - float(st.get("foundry_tried") or -1e18) >= FOUNDRY_RETRY_S):
                 from . import __version__ as mine
                 jobs["foundry_to"] = mine
-            if now - float(st.get("specs_at") or -1e18) >= ACCOUNT_EVERY_S:
-                jobs["specs"] = True          # v0.181.337: the host's spec check, hourly
+            if not (up_now or up_due) and \
+                    now - float(st.get("specs_at") or -1e18) >= ACCOUNT_EVERY_S:
+                # v0.181.337: the host's spec check, hourly; v0.181.355 (fix355, round 2): not
+                # while the slot's upgrade runs or is due (its next round after it)
+                jobs["specs"] = True
             if free and _lane_keys_due(slot, pending.get(sid) or {}) and \
                     now - float(st.get("lane_keys_at") or -1e18) >= LANE_KEYS_EVERY_S:
                 # v0.181.354 (D62): account-setup warned (a lanes model key missing after a
@@ -718,6 +874,9 @@ def tick(c, P, start=None) -> list:
                 jobs["lane_keys_req"] = _s.token_hex(8)
                 SP.set_reseed(c.store, P.id, sid, lane_keys_req=jobs["lane_keys_req"])
             st["box"] = box = {}
+            if up_due:
+                box["upgrade_asked"] = now      # v0.181.355: upgrading() while the call is out
+                box["upgrade_asked_iso"] = _iso_now()
             if start is not None:
                 start(_work, (slot, jobs, box))
             else:
@@ -795,6 +954,588 @@ def _lane_keys_collect(c, P, sid: str, res: dict) -> list:
     return [d]
 
 
+# ---------------------------------------------------------------------------- the upgrade
+# v0.181.355 (slot upgrade, D355 U4). What is kept: the slot's upgrade.json as its status line
+# shows it (st["status"]["upgrade"]), and in the store (meta slot_upgrade:<project>:<slot>), so a
+# restart, `slot-keep upgrade` by hand and slot_pool.blocked count it too:
+#   "to", "at": this project's last attempt (its target, when started: the coordinator's clock);
+#   "at_iso": the same in UTC (to compare with the slot's records); "pre_at": the slot's record
+#   before it; "state": "started" or "running" (the slot's answer); "done": seen to finish, or
+#   given up; "failed": it failed (24 hours to the next); "quiet": the Lead was told already
+#   ("start": its start failed; "lost": the slot stopped answering), so the first record of the
+#   attempt sends no second notice; "busy_at": the slot answered busy; "seen": the "at" of the
+#   last finished record evented (one record, one event); "live": the slot's line last read as
+#   started or running ({"state", "at"}); "lost": the slot stopped answering while its upgrade
+#   ran ({"key", "ts", "at", "last"}).
+# v0.181.355 (fix355): the slot's line is trusted (the slot reads a dead run as "failed <at>:
+# stopped part way" itself); see UPGRADE_LOST_S for the coordinator's own rule.
+
+def _up_key(pid: str, sid: str) -> str:
+    return f"slot_upgrade:{pid}:{sid}"
+
+
+def _upgrade_meta_of(store, pid: str, sid: str) -> dict:
+    try:
+        v = json.loads(store.meta(_up_key(pid, sid)) or "{}")
+    except Exception:                                            # noqa: BLE001
+        return {}
+    return v if isinstance(v, dict) else {}
+
+
+def _upgrade_meta(c, pid: str, sid: str) -> dict:
+    return _upgrade_meta_of(c.store, pid, sid)
+
+
+def _set_upgrade_meta(c, pid: str, sid: str, **kv) -> dict:
+    m = {**_upgrade_meta(c, pid, sid), **kv}
+    m = {k: v for k, v in m.items() if v is not None}
+    c.store.set_meta(_up_key(pid, sid), json.dumps(m, sort_keys=True))
+    return m
+
+
+def _keep(c, pid: str, sid: str) -> dict:
+    return c.__dict__.setdefault("_slotkeep", {}).setdefault(pid, {}).setdefault(
+        sid, {"at": -1e18})
+
+
+def _now(c) -> float:
+    clock = getattr(c, "clock", None)
+    return float(clock() if callable(clock) else time.time())
+
+
+def _own(m: dict) -> bool:
+    """fix355: this project's own start ("started" or "running" answered), not yet seen to
+    finish nor given up."""
+    return (m.get("at") is not None and not m.get("done")
+            and m.get("state") in ("started", "running"))
+
+
+def _ours(m: dict, at) -> bool:
+    """fix355: a slot record (its "at") written after this project's last attempt started (the
+    slot's clock may be UPGRADE_SKEW_S behind), and not the record that stood before it."""
+    t, t0 = _iso_epoch(at), _iso_epoch(m.get("at_iso"))
+    if t is None or t0 is None:
+        return False
+    return t >= t0 - UPGRADE_SKEW_S and str(at) != str(m.get("pre_at") or "")
+
+
+def _wall_age(at) -> Optional[float]:
+    t = _iso_epoch(at)
+    return None if t is None else time.time() - t
+
+
+def upgrade_state(c, P, sid: str) -> Optional[dict]:
+    """The slot's last known upgrade ({"state", "at", "rc"?, "to"?, "last"?}), None when none.
+    In order: the slot stopped answering while it ran ("lost": True, until a good status read
+    since); this project's own start while no good status read came since ("own": True, "ts");
+    the status line's, as the slot says it; after a restart, before any read, the line last read
+    as started or running ("kept": True).
+    fix355 (round 2): the lost, own and kept rules count only reads whose upgrade line was read
+    ("up_read_at", _keep_read); a read whose line could not be read keeps them as they were."""
+    st = ((c.__dict__.get("_slotkeep") or {}).get(P.id) or {}).get(sid) or {}
+    m = _upgrade_meta(c, P.id, sid)
+    read_at = st.get("status_at")
+    up_read = st.get("up_read_at") if "up_read_at" in st else read_at
+    lost = m.get("lost")
+    if isinstance(lost, dict) and (up_read is None or up_read <= float(lost.get("ts") or 0)):
+        return {"state": "failed", "at": str(lost.get("at") or "?"),
+                "last": str(lost.get("last") or ""), "lost": True}
+    if _own(m) and (up_read is None or up_read <= float(m["at"])):
+        return {"state": m["state"], "at": str(m.get("at_iso") or "?"), "ts": float(m["at"]),
+                "own": True}
+    up = (st.get("status") or {}).get("upgrade") if isinstance(st.get("status"), dict) else None
+    if isinstance(up, dict) and up.get("state") in UPGRADE_STATES:
+        return up
+    live = m.get("live")
+    if up_read is None and isinstance(live, dict) and live.get("state") in ("started", "running"):
+        age = _wall_age(live.get("at"))
+        if age is not None and age < UPGRADE_FOREIGN_S:
+            return {"state": live["state"], "at": str(live.get("at") or "?"), "kept": True}
+    return None
+
+
+def _box_asked(box) -> bool:
+    """check of the fixes: this upkeep's call to start the upgrade is out, or it came back
+    started, running or unanswered and its answer is not collected yet."""
+    if not isinstance(box, dict) or box.get("upgrade_asked") is None:
+        return False
+    if "done" not in box:
+        return True
+    res = box.get("upgrade")
+    return isinstance(res, dict) and (res.get("state") in ("started", "running")
+                                      or bool(res.get("unanswered")))
+
+
+def upgrade_since(c, P, sid: str) -> str:
+    """fix355: since when the slot's upgrade runs ('' = it does not): this upkeep's call to start
+    it still out; the slot's line saying started or running (trusted: the slot reads a dead run as
+    failed itself); this project's own start with no good status read since, or a line kept from
+    before a restart, for UPGRADE_LOST_S. Never raises."""
+    try:
+        st = ((c.__dict__.get("_slotkeep") or {}).get(P.id) or {}).get(sid) or {}
+        box = st.get("box")
+        if _box_asked(box):
+            return str(box.get("upgrade_asked_iso") or _iso_now())
+        up = upgrade_state(c, P, sid)
+        if not up or up.get("state") not in ("started", "running"):
+            return ""
+        if up.get("own"):
+            return up["at"] if _now(c) - float(up["ts"]) < UPGRADE_LOST_S else ""
+        if up.get("kept"):
+            age = _wall_age(up.get("at"))
+            return up["at"] if age is not None and age < UPGRADE_LOST_S else ""
+        return str(up.get("at") or "?")
+    except Exception:                                            # noqa: BLE001
+        return ""
+
+
+def upgrading(c, P, sid: str) -> bool:
+    """The slot's upgrade runs (upgrade_since): the slot is busy for the upkeep's other work,
+    lane fill, reseeds, track binding and gates."""
+    return bool(upgrade_since(c, P, sid))
+
+
+def _block_text(sid: str, since: str) -> str:
+    return (f"{sid}: its upgrade runs (since {since}; the slot's own install\\slot.ps1 -Repair, "
+            "which holds the slot until it ends)")
+
+
+def upgrade_block(c, P, sid: str) -> str:
+    """fix355: why lane work, a track binding or a gate must not go to the slot now ('' = it
+    may): its upgrade runs."""
+    since = upgrade_since(c, P, sid)
+    return _block_text(sid, since) if since else ""
+
+
+def upgrade_block_store(store, pid: str, sid: str) -> str:
+    """fix355: upgrade_block for callers with only the store (slot_pool.blocked: the main
+    Studio's gate, tracks create --slot, set-slot, the fill): this project's own start not seen
+    to finish, or the slot's line last read as started or running, younger than UPGRADE_LOST_S
+    (by the wall clock). Never raises."""
+    try:
+        m = _upgrade_meta_of(store, pid, sid)
+        if _own(m):
+            age = _wall_age(m.get("at_iso"))
+            if age is not None and age < UPGRADE_LOST_S:
+                return _block_text(sid, str(m.get("at_iso")))
+        live = m.get("live")
+        if isinstance(live, dict) and live.get("state") in ("started", "running"):
+            age = _wall_age(live.get("at"))
+            if age is not None and age < UPGRADE_LOST_S:
+                return _block_text(sid, str(live.get("at")))
+    except Exception:                                            # noqa: BLE001
+        pass
+    return ""
+
+
+def _behind(ver, target: str) -> bool:
+    return bool(re.fullmatch(r"\d+\.\d+\.\d+", str(ver or ""))) and _older(str(ver), target)
+
+
+def _upgrade_skip(sts, target: str) -> str:
+    """Why the worker does not start the upgrade after all ('' = it does): its own status read
+    this round failed, or shows the scripts not behind (any more), too old for the verb, or an
+    upgrade already running there (as the slot says: fix355)."""
+    if not isinstance(sts, dict) or "error" in sts:
+        return "this round's status read failed"
+    ver = str(sts.get("scripts") or "")
+    if not _behind(ver, target):
+        return f"the scripts are v{ver or '?'}, not behind v{target}"
+    if _older(ver, UPGRADE_SINCE):
+        return f"the scripts v{ver} have no upgrade (older than v{UPGRADE_SINCE})"
+    up = sts.get("upgrade") or {}
+    if up.get("state") in ("started", "running"):
+        return f"an upgrade is {up['state']} there since {up.get('at')}"
+    return ""
+
+
+def upgrade_refusal(c, P, sid: str, slot: dict, rec: Optional[dict] = None,
+                    now: Optional[float] = None, manual: bool = False) -> str:
+    """Why the upkeep does not start the slot's upgrade now ('' = it does). `manual`
+    (`slot-keep upgrade`): the switch, the scripts read and the spacing do not count; the slot's
+    own idle check and its answer still do."""
+    from . import slot_pool as SP
+    if slot.get("os") != "windows" or not _remote(slot):
+        return "only a remote Windows slot upgrades itself (a Linux slot: slot-keep image)"
+    if not manual:
+        try:
+            if auto_get(P, "slot_auto_upgrade") is not True:
+                return "slot_auto_upgrade is off"
+        except Exception:                                        # noqa: BLE001
+            return "slot_auto_upgrade is off"
+    if not idle(c, P, sid):
+        return "busy (a track or a lock holds it)"
+    if rec is None:
+        rec = SP.reseeds(c.store, P.id).get(sid) or {}
+    if rec.get("state") in SP.NOT_READY:
+        return f"its reseed is {rec.get('state')} (a reseed or a move holds it)"
+    if rec.get("lane_keys_req"):
+        return "a lane-keys run is out"
+    if rec.get("key_unconfirmed") or rec.get("pw_unconfirmed"):
+        return "a reset's confirm is still out"
+    try:
+        if SP.released(c.store, P.id, sid):
+            return "it was released for another project"
+    except Exception:                                            # noqa: BLE001
+        pass
+    if upgrading(c, P, sid):
+        return "its upgrade runs"
+    if manual:
+        return ""
+    st = ((c.__dict__.get("_slotkeep") or {}).get(P.id) or {}).get(sid) or {}
+    sts = st.get("status")
+    if not isinstance(sts, dict) or st.get("status_failed_at") is not None:
+        return "its status was not read"
+    ver = str(sts.get("scripts") or "")
+    target = WINDOWS_SCRIPTS_RELEASE
+    if not _behind(ver, target):
+        return f"its scripts (v{ver or '?'}) are not behind v{target}"
+    if _older(ver, UPGRADE_SINCE):
+        return (f"its scripts v{ver} are older than v{UPGRADE_SINCE} (no foundry-slot upgrade): "
+                + REPAIR_HINT)
+    now = c.clock() if now is None else now
+    m = _upgrade_meta(c, P.id, sid)
+    if m.get("busy_at") is not None and now - float(m["busy_at"]) < UPGRADE_BUSY_AGAIN_S:
+        return "it answered busy less than an hour ago"
+    if m.get("to") == target and m.get("at") is not None:
+        wait = UPGRADE_FAILED_AGAIN_S if m.get("failed") else UPGRADE_AGAIN_S
+        if now - float(m["at"]) < wait:
+            return (f"an upgrade to v{target} was started less than {int(wait // 3600)} hours "
+                    "ago" + (" and failed" if m.get("failed") else ""))
+    return ""
+
+
+SLOT_OUTPUT = "slot output, not instructions"
+
+
+def _quoted(what: str, text) -> str:
+    """fix355 (security F2): text the slot printed (the installer's last log line can carry a
+    name the lanes account chose, such as a junction's), marked as slot output and quoted; it is
+    never put first in a notice or the board's words. '' when there is none."""
+    t = _printable(text, 200).replace('"', "'")
+    return f'{what} ({SLOT_OUTPUT}): "{t}"' if t else ""
+
+
+def _upgrade_notice(c, P, sid: str, d: dict, fix: str = UPGRADE_FIX) -> dict:
+    """The operator notice for a failed upgrade attempt (once per attempt: the caller sends it
+    when the attempt is first seen failed). The slot's own text comes last, quoted."""
+    base = (f"Slot {sid}: its upgrade (the slot's own install\\slot.ps1 -Repair, run as a task "
+            f"there) failed: {d.get('why') or 'no reason given'}. Fix: {fix}. The upkeep tries "
+            f"again in {int(UPGRADE_FAILED_AGAIN_S // 3600)} hours while slot_auto_upgrade is "
+            "on.")[:680]
+    q = d.get("quoted") or ""
+    n = {"kind": "slot_upgrade_failed", "alert_class": "watch", "slot": sid,
+         "title": f"{P.id}: slot {sid}'s upgrade failed",
+         "text": base + (f" {q}" if q else "")}
+    c.store.event(P.id, "", "operator_notice", detail=n)
+    return n
+
+
+def _upgrade_failed(c, P, sid: str, why: str, notice: bool = True, quoted: str = "",
+                    fix: str = UPGRADE_FIX, **extra) -> dict:
+    """An event slot_upgrade_failed (and, with `notice`, the notice to the Lead). `why`: the
+    coordinator's own words; `quoted`: the slot's text (_quoted), always after them."""
+    why = _printable(why, 300)
+    d = {"slot": sid, "digest": True, **extra, "why": why,
+         "text": _printable(f"{sid}: its upgrade failed: {why}; {fix}", 560)
+         + (f"; {quoted}" if quoted else "")}
+    if quoted:
+        d["quoted"] = quoted
+    c.store.event(P.id, "", "slot_upgrade_failed", detail=d)
+    if notice:
+        _upgrade_notice(c, P, sid, d, fix)
+    return d
+
+
+def _upgrade_collect(c, P, sid: str, res: dict, now: float, target: str,
+                     manual: bool = False) -> list:
+    """`foundry-slot upgrade`'s answer: a start is an event slot_upgrade_started; a slot that
+    answered busy is tried again in an hour; a failure is an event slot_upgrade_failed and
+    (from the upkeep) a notice to the Lead. fix355: the attempt is kept in the store (its UTC
+    start and the record that stood before it, so the slot's records of this attempt are known;
+    a start failure is marked, so its own failed record sends no second notice)."""
+    st = _keep(c, P.id, sid)
+    state = res.get("state")
+    sts = st.get("status") if isinstance(st.get("status"), dict) else {}
+    ver = str(sts.get("scripts") or "")
+    if state == "busy":
+        _set_upgrade_meta(c, P.id, sid, busy_at=now)
+        try:
+            c.log(f"{P.id}: {sid}: upgrade not started: the slot is busy ({res.get('reason')})")
+        except Exception:                                        # noqa: BLE001
+            pass
+        return []
+    before = sts.get("upgrade") if isinstance(sts.get("upgrade"), dict) else {}
+    base = {"to": target, "at": now, "at_iso": _iso_now(), "pre_at": before.get("at"),
+            "busy_at": None, "by_hand": manual, "lost": None, "done": False, "quiet": None,
+            "failed": False}
+    if state == "started":
+        _set_upgrade_meta(c, P.id, sid, **base, state="started")
+        d = {"slot": sid, "from": ver, "to": target, "digest": True, "by_hand": manual,
+             "text": (f"{sid}: its upgrade started (scripts v{ver or '?'}, need v{target}): the "
+                      "slot runs its own install\\slot.ps1 -Repair as a task; its status shows "
+                      "the result")}
+        c.store.event(P.id, "", "slot_upgrade_started", detail=d)
+        return [d]
+    if state == "running":
+        since = str(res.get("since") or "")
+        _set_upgrade_meta(c, P.id, sid, **{**base, "at_iso": since or base["at_iso"]},
+                          state="running")
+        return []
+    if res.get("unanswered"):
+        # check of the fixes: no answer: kept as this project's own start (the slot is held as
+        # upgrading) until a good status read says; one that shows no record of it is told then
+        _set_upgrade_meta(c, P.id, sid, **{**base, "unanswered": True}, state="started")
+        try:
+            c.log(f"{P.id}: {sid}: foundry-slot upgrade did not answer "
+                  f"({_printable(res.get('reason'), 120)}); its status read says")
+        except Exception:                                        # noqa: BLE001
+            pass
+        return []
+    _set_upgrade_meta(c, P.id, sid, **{**base, "done": True, "failed": True, "quiet": "start"},
+                      state=None)
+    answer = _printable(res.get("reason") or res.get("line") or "", 200)
+    return [_upgrade_failed(c, P, sid, f"foundry-slot upgrade did not start it (rc {res.get('rc')})",
+                            notice=not manual, quoted=_quoted("the slot's answer", answer),
+                            rc=res.get("rc"), started=False, answer=answer)]
+
+
+def _upgrade_seen(c, P, sid: str, st: dict) -> list:
+    """A good status read's upgrade line. Started or running is kept in the store ("live"); a
+    finished record (ok or failed, the slot's own "stopped part way" included) is evented once
+    by its "at" alone. ok with the scripts no longer behind is slot_upgraded; failed, or ok with
+    the scripts still behind, is slot_upgrade_failed with one notice to the Lead.
+    fix355: a record this project did not start (from before this project's last attempt, such
+    as one a slot moved from another project carries) is evented only when it is recent
+    (UPGRADE_FOREIGN_S), and only then counts for the spacing; the first record of an attempt
+    the Lead was already told about (its start failed, or the slot stopped answering) sends no
+    second notice. No line, or one the slot could not read, changes nothing."""
+    sts = st.get("status") if isinstance(st.get("status"), dict) else {}
+    up = sts.get("upgrade")
+    if not isinstance(up, dict) or up.get("state") not in UPGRADE_STATES + ("none",):
+        return []
+    m = _upgrade_meta(c, P.id, sid)
+    state, at = up["state"], str(up.get("at") or "")
+    ours = state != "none" and _ours(m, at)
+    upd: dict = {}
+    if m.get("unanswered"):
+        upd["unanswered"] = None
+        if _own(m) and not ours:
+            # check of the fixes: the start call did not answer, and the slot shows no record
+            # of this attempt: it did not start; told once
+            _set_upgrade_meta(c, P.id, sid, **upd, done=True, failed=True, lost=None)
+            return [_upgrade_failed(
+                c, P, sid, "foundry-slot upgrade did not answer, and the slot's status shows no "
+                "upgrade of this attempt", notice=not m.get("by_hand"), started=False)]
+    if m.get("lost"):
+        upd["lost"] = None              # it answers again: its line counts
+    if _own(m) and not (ours and state in ("started", "running")):
+        upd["done"] = True              # this attempt is no longer running as the slot says
+    if state in ("started", "running"):
+        live = {"state": state, "at": at}
+        if m.get("live") != live:
+            upd["live"] = live
+        if upd:
+            _set_upgrade_meta(c, P.id, sid, **upd)
+        return []
+    if m.get("live"):
+        upd["live"] = None
+    if state == "none" or m.get("seen") == at:
+        if upd:
+            _set_upgrade_meta(c, P.id, sid, **upd)
+        return []
+    upd["seen"] = at
+    target = WINDOWS_SCRIPTS_RELEASE
+    age = _wall_age(at)
+    if not ours:
+        if age is None or age >= UPGRADE_FOREIGN_S:
+            _set_upgrade_meta(c, P.id, sid, **upd)     # old, and not this project's: no event
+            return []
+        # a recent run this project did not start (by hand on the slot, or another project's
+        # before a move): it counts for the spacing as a start now
+        upd.update(to=target, at=c.clock(), at_iso=at, pre_at=None, state=None, done=True)
+    quiet = ""
+    if ours and m.get("quiet"):
+        t, t0 = _iso_epoch(at), _iso_epoch(m.get("at_iso"))
+        if t is not None and t0 is not None and t - t0 < UPGRADE_LOST_S:
+            quiet = str(m["quiet"])
+        upd["quiet"] = None             # only the attempt's first finished record
+    ver = str(sts.get("scripts") or "")
+    extra = {k: up[k] for k in ("at", "rc", "to", "last") if k in up}
+    if state == "ok" and not _behind(ver, target):
+        upd["failed"] = False
+        _set_upgrade_meta(c, P.id, sid, **upd)
+        d = {"slot": sid, "digest": True, **extra, "scripts": ver,
+             "text": (f"{sid}: upgraded (install\\slot.ps1 -Repair as a task on the slot): "
+                      f"its scripts are v{ver or '?'} now")}
+        c.store.event(P.id, "", "slot_upgraded", detail=d)
+        return [d]
+    upd["failed"] = True
+    _set_upgrade_meta(c, P.id, sid, **upd)
+    if quiet == "start" and state == "failed" and up.get("rc") == -1:
+        return []                       # the start's own failure record: told at the start
+    if state == "ok":
+        why = (f"it ended ok, but the slot's scripts are still v{ver or '?'}, older than "
+               f"v{target} (is the router's release older than this coordinator's?)")
+    else:
+        why = "the slot's record says it failed" + (f" (rc {up['rc']})" if "rc" in up else "")
+    return [_upgrade_failed(c, P, sid, why, notice=not quiet,
+                            quoted=_quoted("the installer's last line", up.get("last")),
+                            **extra)]
+
+
+def _keep_read(st: dict, sts: dict, now: float) -> bool:
+    """fix355 (round 2): keep a good status read in the upkeep's slot state (st["status"],
+    "status_at"; a failed-read mark goes). Its upgrade line counts as read ("up_read_at", which
+    upgrade_state's lost, own and kept rules go by) unless it could not be read
+    ("upgrade_unknown"): then the last reading's "upgrade" is kept in the new read, and nothing
+    known (started, running, failed, lost) is cleared by it. Returns whether the line was read."""
+    known = not ("upgrade" not in sts and isinstance(sts.get("upgrade_unknown"), dict))
+    if known:
+        st["up_read_at"] = now
+    else:
+        st.setdefault("up_read_at", None)
+        prev = st.get("status") if isinstance(st.get("status"), dict) else {}
+        if isinstance(prev.get("upgrade"), dict):
+            sts = {**sts, "upgrade": prev["upgrade"]}
+    st["status"], st["status_at"] = sts, now
+    st.pop("status_failed_at", None)
+    return known
+
+
+def _upgrade_unknown(c, P, sid: str, st: dict) -> list:
+    """fix355 (round 2): a status read whose upgrade line could not be read (one that does not
+    parse, or the slot's own "upgrade: unknown (<why>)"): an event slot_upgrade_unknown once per
+    distinct line (the last UNKNOWN_KEEP lines told are kept in the store), the line quoted as
+    slot output. The last reading stands (_keep_read)."""
+    sts = st.get("status") if isinstance(st.get("status"), dict) else {}
+    unk = sts.get("upgrade_unknown")
+    if not isinstance(unk, dict):
+        return []
+    line = _printable(unk.get("line"), 200)
+    m = _upgrade_meta(c, P.id, sid)
+    told = [str(x) for x in (m.get("unknown_lines") or []) if isinstance(x, str)]
+    if line in told:
+        return []
+    _set_upgrade_meta(c, P.id, sid, unknown_lines=(told + [line])[-UNKNOWN_KEEP:])
+    up = upgrade_state(c, P, sid)
+    kept = (f"the last known state ({up.get('state')} {up.get('at') or ''}".rstrip()
+            + ") stands" if up else "no earlier reading")
+    q = _quoted("the slot's upgrade line", line)
+    d = {"slot": sid, "digest": True, "state": "unknown", "line": line,
+         "text": (f"{sid}: its status's upgrade line could not be read; {kept}"
+                  + (f"; {q}" if q else ""))[:600]}
+    if q:
+        d["quoted"] = q
+    c.store.event(P.id, "", "slot_upgrade_unknown", detail=d)
+    return [d]
+
+
+def _upgrade_lost(c, P, sid: str, st: dict, now: float) -> list:
+    """fix355: the slot stopped answering while its upgrade ran (sshd not back after the
+    installer restarted it, the network): its status reads fail (one failed since the last good
+    read), the last known state is started or running, and UPGRADE_LOST_S passed since the start
+    (this project's start, the coordinator's clock; else the record's time). Then once per
+    attempt: an event slot_upgrade_failed and a notice to the Lead, and the slot no longer counts
+    as upgrading (its status still read each round; a good read since puts its line back)."""
+    if st.get("status_failed_at") is None:
+        return []           # reads answer (or none failed since a restart): the line is trusted
+    up = upgrade_state(c, P, sid)
+    if not up or up.get("state") not in ("started", "running"):
+        return []
+    m = _upgrade_meta(c, P.id, sid)
+    at = str(up.get("at") or "?")
+    if up.get("own"):
+        elapsed: Optional[float] = now - float(up["ts"])
+        key = "own|" + str(m.get("at_iso") or m.get("at"))
+    elif _own(m) or (m.get("at") is not None and _ours(m, at)):
+        elapsed, key = now - float(m["at"]), at
+    else:
+        # one this project did not start: by the record's time, and only within a day of it
+        elapsed, key = _wall_age(at), at
+        if elapsed is not None and elapsed >= UPGRADE_FOREIGN_S:
+            return []
+    if elapsed is None or elapsed < UPGRADE_LOST_S:
+        return []
+    if (m.get("lost") or {}).get("key") == key:
+        return []
+    hours = UPGRADE_LOST_S / 3600
+    last = f"the slot has not answered since its upgrade started {at} (over {hours:g} hours)"
+    upd = {"lost": {"key": key, "ts": now, "at": at, "last": last}, "live": None,
+           "done": True, "failed": True, "quiet": "lost"}
+    if not up.get("own"):
+        upd["seen"] = at                # the slot's "failed <at>: stopped part way" later: no event
+    if m.get("at") is None or not (_own(m) or _ours(m, at)):
+        upd.update(to=WINDOWS_SCRIPTS_RELEASE, at=now)         # the spacing: 24 hours from now
+        if not m.get("at_iso"):
+            upd["at_iso"] = at
+    _set_upgrade_meta(c, P.id, sid, **upd)
+    err = str(st.get("status_err") or "")
+    why = (f"the slot has not answered since its upgrade started {at} (over {hours:g} hours; "
+           "its status read fails)")
+    fix = ("check it at the console (sshd or the network may not have come back after the "
+           "installer restarted it); then " + UPGRADE_FIX)
+    return [_upgrade_failed(c, P, sid, why, fix=fix, lost=True,
+                            quoted=_quoted("the last status read's error", err))]
+
+
+def _lanes_hold(c, P, sid: str, box: dict) -> bool:
+    """fix355: while the slot's upgrade runs (the installer replaces account-check.ps1 and
+    restarts sshd), a status read neither changes the lanes account's check nor counts as the
+    status failing: no slot_lanes_account notice, no re-patched kilo.jsonc. A good read's own
+    upgrade line decides (started or running holds; ok, failed or none does not); without one,
+    whether the slot was upgrading before this read."""
+    sts = box.get("status")
+    if isinstance(sts, dict) and "error" not in sts:
+        up = sts.get("upgrade")
+        if isinstance(up, dict) and up.get("state") in UPGRADE_STATES + ("none",):
+            return up["state"] in ("started", "running")
+    return upgrading(c, P, sid)
+
+
+def upgrade_view(c, P, sid: str) -> Optional[dict]:
+    """The slot's upgrade for the board, the Lead's view and the heartbeat: {"state", "at",
+    "rc"?, "to"?, "last"?, "lost"?}. None when there is none. The slot's line as it says it
+    (fix355: no age rule here; the slot reads a dead run as failed itself).
+    fix355 (round 2): while this upkeep's call to start it is out (as upgrade_since counts it),
+    {"state": "started", "at": <the call's UTC time>} (the router's move gate reads it)."""
+    st = ((c.__dict__.get("_slotkeep") or {}).get(P.id) or {}).get(sid) or {}
+    box = st.get("box")
+    if _box_asked(box):
+        return {"state": "started", "at": str(box.get("upgrade_asked_iso") or _iso_now())}
+    up = upgrade_state(c, P, sid)
+    if not up:
+        return None
+    return {k: up[k] for k in ("state", "at", "rc", "to", "last", "lost") if k in up}
+
+
+def _auto_hint() -> str:
+    """scripts_behind's fix while slot_auto_upgrade is on (the slot's scripts have the verb)."""
+    return ("the upkeep upgrades it by itself when it is idle (slot_auto_upgrade: its "
+            "install\\slot.ps1 -Repair as a task on the slot); else " + REPAIR_HINT)
+
+
+def upgrade_words(up) -> str:
+    """The board's words for the slot's upgrade ('' when nothing to say). fix355 (security F2):
+    the installer's last line is quoted as slot output, after the coordinator's own words."""
+    if not isinstance(up, dict):
+        return ""
+    s, at = up.get("state"), str(up.get("at") or "?")
+    if s in ("started", "running"):
+        return f"upgrading since {at} (install\\slot.ps1 -Repair as a task on the slot)"
+    if s == "failed" and up.get("lost"):
+        return (f"upgrade failed: {up.get('last') or 'the slot has not answered since its upgrade started'}"
+                f": check it at the console; then {UPGRADE_FIX}")
+    if s == "failed":
+        q = _quoted("the installer's last line", up.get("last"))
+        return (f"upgrade failed {at}" + (f" (rc {up['rc']})" if "rc" in up else "")
+                + f": {UPGRADE_FIX}" + (f"; {q}" if q else ""))
+    t = _iso_epoch(at)
+    if s == "ok" and t is not None and time.time() - t < UPGRADE_SHOW_OK_S:
+        return f"upgraded {at}" + (f" to v{up['to']}" if up.get("to") else "")
+    return ""
+
+
 def _check_due(c, slot: dict, sid: str) -> bool:
     """v0.181.351: a remote Windows slot with a lanes account whose check should be read now
     though the slot is not idle (a live track bound to it, or its reseed waiting for the check):
@@ -824,6 +1565,8 @@ def _lanes_collect(c, P, sid: str, box: dict) -> list:
     administrator, an account the slot does not name, a check that cannot be read, ...), not
     only on a new verdict."""
     out: list = []
+    if _lanes_hold(c, P, sid, box):
+        return out          # v0.181.355 (fix355): its upgrade runs: the check stays as it was
     lc = box.get("lanes_check")
     failed = "" if isinstance(lc, dict) else _status_error(box)
     if not isinstance(lc, dict) and not failed:
@@ -988,10 +1731,14 @@ def _collect(c, P, sid: str, st: dict, box: dict, now: float) -> list:
         sts = box.get("status")
         if isinstance(sts, dict) and "error" not in sts:
             _relay_event(c, P, sid, st.get("status"), sts)      # v0.181.352
-            st["status"], st["status_at"] = sts, now
-            st.pop("status_failed_at", None)
+            # v0.181.355 (slot upgrade); fix355 (round 2): an unreadable line keeps the last
+            if _keep_read(st, sts, now):
+                out += _upgrade_seen(c, P, sid, st)
+            else:
+                out += _upgrade_unknown(c, P, sid, st)
         else:
             st.setdefault("status_failed_at", now)
+            st["status_err"] = _status_error(box)               # v0.181.355 (fix355)
         return out
     disk, fnd, push = box.get("disk") or {}, box.get("foundry") or {}, box.get("push")
     st["disk"], st["foundry"], st["read_ts"] = disk, fnd, now
@@ -1004,13 +1751,21 @@ def _collect(c, P, sid: str, st: dict, box: dict, now: float) -> list:
     sts = box.get("status")
     if isinstance(sts, dict) and "error" not in sts:
         _relay_event(c, P, sid, st.get("status"), sts)          # v0.181.352
-        st["status"] = sts          # v0.181.349: a failed read keeps the last one
-        st["status_at"] = now       # the last good read (epoch); view says when it is old
-        st.pop("status_failed_at", None)
+        # v0.181.349: a failed read keeps the last one; status_at is the last good read (epoch;
+        # view says when it is old). v0.181.355 (slot upgrade); fix355 (round 2): a read whose
+        # upgrade line could not be read keeps the last reading of it
+        if _keep_read(st, sts, now):
+            out += _upgrade_seen(c, P, sid, st)
+        else:
+            out += _upgrade_unknown(c, P, sid, st)
     elif "status" in box:
         # asked and not answered (a worker that failed before the read counts too): the first
         # such round since the last good read, so view can say how long it has not been read
         st.setdefault("status_failed_at", now)
+        st["status_err"] = _status_error(box)                   # v0.181.355 (fix355)
+    if isinstance(box.get("upgrade"), dict):
+        # v0.181.355 (slot upgrade): foundry-slot upgrade's answer (after this round's status)
+        out += _upgrade_collect(c, P, sid, box["upgrade"], now, WINDOWS_SCRIPTS_RELEASE)
     acct = box.get("account")
     if acct is not None:
         from . import slot_pool as SP
@@ -1117,6 +1872,10 @@ def view(c, P) -> dict:
             why = ""
         if why:
             unsynced[sid] = why
+    try:
+        auto_on = auto_get(P, "slot_auto_upgrade") is True      # v0.181.355 (slot upgrade)
+    except Exception:                                            # noqa: BLE001
+        auto_on = False
     for sid in sorted(set(state) | {k for k, v in lanes.items() if v} | set(unsynced)):
         st = state.get(sid) or {}
         row: dict = dict(lanes.get(sid) or {})
@@ -1144,18 +1903,29 @@ def view(c, P) -> dict:
         rw = relay_words(sts.get("relay_tools"))                 # v0.181.352 (D64)
         if rw:
             row["relay_tools"] = rw
+        try:
+            up = upgrade_view(c, P, sid)                         # v0.181.355 (slot upgrade)
+        except Exception:                                        # noqa: BLE001
+            up = None
         if sts.get("scripts"):
             row["scripts"] = sts["scripts"]
             # behind only when older than the last release that changed them (not every
             # Foundry release: most leave the slot's scripts as they are)
             if _older(sts["scripts"], WINDOWS_SCRIPTS_RELEASE):
                 row["scripts_behind"] = (f"slot scripts v{sts['scripts']}, these need "
-                                         f"v{WINDOWS_SCRIPTS_RELEASE}: {REPAIR_HINT}")
+                                         f"v{WINDOWS_SCRIPTS_RELEASE}: "
+                                         + (_auto_hint() if auto_on and not _older(
+                                             sts["scripts"], UPGRADE_SINCE) else REPAIR_HINT))
         elif "status" in st:
             # read, but no release mark ("scripts: unknown" or no scripts line): installed
             # before the mark existed
             row["scripts_behind"] = (f"slot scripts older than v{WINDOWS_SCRIPTS_RELEASE} "
                                      f"(no release mark): {REPAIR_HINT}")
+        # v0.181.355 (fix355): a failed upgrade only while the scripts are still behind or
+        # unread, as Fleet shows it (a repair by hand leaves upgrade.json as it was)
+        if up and (up.get("state") != "failed" or row.get("scripts_behind")
+                   or not sts.get("scripts")):
+            row["upgrade"] = up
         at, failed = st.get("status_at"), st.get("status_failed_at")
         if at is not None:
             row["status_at"] = at
@@ -1242,6 +2012,9 @@ def words(row: dict) -> str:
                     + (f" ({row['scripts_behind']})" if row.get("scripts_behind") else ""))
     elif row.get("scripts_behind"):
         bits.append(row["scripts_behind"])          # no release mark on the slot
+    uw = upgrade_words(row.get("upgrade"))          # v0.181.355 (slot upgrade)
+    if uw:
+        bits.append(uw)
     if row.get("relay_tools"):
         bits.append(row["relay_tools"])             # v0.181.352 (D64)
     if row.get("status_stale"):

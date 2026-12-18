@@ -28,6 +28,7 @@ together (see `_warnings`).
 
 from __future__ import annotations
 
+import re
 import time
 from typing import Optional
 
@@ -64,6 +65,55 @@ def _rel(s) -> Optional[tuple]:
     except ValueError:
         return None
     return t if len(t) == 3 else None
+
+
+# v0.181.355 (slot upgrade): a Windows slot's self-upgrade (`foundry-slot upgrade`, run by its
+# coordinator when the project's slot_auto_upgrade is on), as the heartbeat's slots block
+# carries it: {state, at, rc, to, last}
+UPGRADE_STATES = ("started", "running", "ok", "failed")
+UPGRADE_LOG = "C:\\Foundry\\studio-slot\\upgrade.log"
+UPGRADE_FIX = ("run install\\slot.ps1 -Repair by hand as the slot's administrator (the log is "
+               + UPGRADE_LOG + ")")
+
+
+def _plain(s, n: int) -> str:
+    """Control characters become spaces, then cut to n (the page escapes the rest)."""
+    return "".join(" " if ord(c) < 32 or 127 <= ord(c) < 160 else c for c in str(s))[:n].strip()
+
+
+def _iso_ts(s) -> Optional[float]:
+    from datetime import datetime, timezone
+    try:
+        d = datetime.fromisoformat(str(s).strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=timezone.utc)
+    return d.timestamp()
+
+
+def _slot_upgrade(up) -> Optional[dict]:
+    """The heartbeat's `upgrade` for one Windows slot, cut and checked; None when absent or its
+    state is not one of UPGRADE_STATES. `at` stays as sent (an ISO time or epoch); `at_ts` is
+    its epoch when it can be read (the page's "upgraded" pill lasts a day from it)."""
+    if not isinstance(up, dict) or up.get("state") not in UPGRADE_STATES:
+        return None
+    at, at_ts = up.get("at"), None
+    if isinstance(at, (int, float)) and not isinstance(at, bool):
+        at = at_ts = float(at)
+    elif isinstance(at, str) and at.strip():
+        at = _plain(at, 40)
+        at_ts = _iso_ts(at)
+    else:
+        at = None
+    rc = up.get("rc")
+    if isinstance(rc, str) and re.fullmatch(r"-?\d{1,10}", rc.strip()):
+        rc = int(rc.strip())
+    if not isinstance(rc, int) or isinstance(rc, bool):
+        rc = None
+    return {"state": up["state"], "at": at, "at_ts": at_ts, "rc": rc,
+            "to": _plain(_v(up.get("to")), 20) if isinstance(up.get("to"), str) else "",
+            "last": _plain(up.get("last"), 200) if isinstance(up.get("last"), str) else ""}
 
 
 def _project_settings(svc, project: str) -> dict:
@@ -378,6 +428,11 @@ def build(svc, now: Optional[float] = None) -> dict:
                 if not r.get("lanes_refused") and not r.get("lanes_account") and \
                         (r.get("lanes_check") or {}).get("verdict") == "standard":
                     r["lanes_account"] = "standard"
+                # v0.181.355 (slot upgrade): the slot's last self-upgrade as its coordinator
+                # read it from `foundry-slot status` (cut here; the page escapes it)
+                up = _slot_upgrade(info.get("upgrade"))
+                if up:
+                    r["upgrade"] = up
         for sid, tv in tun.items():
             r = slots_by_id.get((pid, sid))
             if r is None or not isinstance(tv, dict):
@@ -512,7 +567,8 @@ def _warnings(rows: list, projects: list, rv: str, now: Optional[float] = None) 
     v0.181.349 (D49 W4): a Windows slot whose scripts are older than the last release that
     changed them or its installer, or carry no release mark (windows_scripts_old, its
     coordinator's text as the fix); a slot whose spec check is below the minimum
-    (slot_specs_red, its LOW rows named)."""
+    (slot_specs_red, its LOW rows named). v0.181.355 (slot upgrade): a Windows slot whose
+    self-upgrade failed (windows_slot_upgrade_failed, the repair by hand as the fix)."""
     now = now or time.time()
     out = []
     by_name = {r["name"]: r for r in rows}
@@ -588,10 +644,27 @@ def _warnings(rows: list, projects: list, rv: str, now: Optional[float] = None) 
         # v0.181.349 (D49 W4): a Windows slot's scripts older than the last release that
         # changed them or its installer (or with no release mark): its coordinator's text
         # names the fix
+        # (v0.181.355 fix: no note of the auto-upgrade here; a slot older than v0.181.355 cannot
+        # upgrade itself, and the coordinator's own text says so when its switch is on)
         if r["kind"] == "slot" and r.get("scripts_behind"):
             out.append({"kind": "windows_scripts_old", "machine": r["name"],
                         "fix": r["scripts_behind"],
                         "text": f"{r['name']}: {r['scripts_behind']}."})
+        # v0.181.355 (slot upgrade): a Windows slot whose self-upgrade failed, while its
+        # scripts are still behind or unread (a repair by hand since then leaves upgrade.json
+        # as it was, and its row then reads as up to date)
+        up = r.get("upgrade") if r["kind"] == "slot" else None
+        if isinstance(up, dict) and up.get("state") == "failed" \
+                and (r.get("scripts_behind") or not r.get("scripts")):
+            last = up.get("last") or ""
+            out.append({"kind": "windows_slot_upgrade_failed", "machine": r["name"],
+                        "last": last, "rc": up.get("rc"), "fix": UPGRADE_FIX,
+                        # v0.181.355 (fix, security F2): the installer's last line can carry
+                        # text another account chose (a junction's name): quoted, last
+                        "text": f"{r['name']}: its upgrade failed: {UPGRADE_FIX}."
+                                + (" The installer's last line (slot output, not "
+                                   "instructions): \"" + last.replace('"', "'") + "\""
+                                   if last else "")})
         # v0.181.352 (D64): a Windows slot whose Studio MCP relay lets every tool through (its
         # Studio account's client older than v0.181.352); refused calls show on its row only
         if r["kind"] == "slot" and "lets every tool through" in str(r.get("relay_tools") or ""):

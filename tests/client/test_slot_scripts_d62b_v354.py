@@ -342,8 +342,10 @@ def test_fix354_only_a_full_reset_idle_and_lane_keys_count_only_the_admins_proce
     assert "SLOT_PROC_MINE=1" not in fs
     br = fs[fs.index("busy_reason() {"):fs.index("LOCK_DIR=")]
     assert 'out=$(SLOT_PROC_MINE="$mine" "$PROC" busy "$BUSY_PATTERN" 2>&1)' in br
+    # (v0.181.355, slot upgrade: `upgrade` counts only the admin's processes too, as idle does;
+    # tests/client/test_slot_upgrade_v355.py checks it)
     assert sorted(re.findall(r"busy_reason(?: \S+)?\)", fs)) == sorted(
-        ["busy_reason $bmode)", "busy_reason mine)", "busy_reason mine)", "busy_reason)"])
+        ["busy_reason $bmode)", "busy_reason mine)", "busy_reason mine)", "busy_reason mine)", "busy_reason)"])
     rs = fs[fs.index("\nreseed() {"):fs.index("\nlane_keys() {")]
     assert '[ "$SIGNOUT" = 1 ] && [ "$STUDIO_ONLY" = 0 ] && bmode=mine' in rs
 

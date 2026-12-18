@@ -116,6 +116,13 @@
 
   Re-running is safe: what exists is kept; a code re-enrolls (a fresh key, and the running
   client is restarted so it keeps no revoked key). -Reenrol asks for a code even when enrolled.
+
+  -Unattended (v0.181.355, slot upgrade; only with -Repair): nothing is asked. Every question
+  (the router's address, a code, the router's certificate, any Read-Host) stops the run instead,
+  saying it needs an answer and to run install\slot.ps1 -Repair by hand. The router's own copy of
+  this script gets it too. C:\Foundry\bin\slot-upgrade.ps1 runs it so (`foundry-slot upgrade`,
+  the coordinator's upkeep with slot_auto_upgrade on: a one-shot task as this account). A run
+  that goes to the end exits 0.
   Native Roblox Studio is installed and signed in by you (Roblox's own installer); phase b
   does not use Studio on a slot.
 
@@ -138,7 +145,8 @@ param(
     [switch]$Matched,                  # set when the router's own copy of this script runs
     [string]$StudioUser = "",          # v0.181.345 (D59): the non-admin account that runs Studio
     [string]$LanesUser = "",           # v0.181.347 (D60): the non-admin account that runs the lanes
-    [switch]$InstallAnyway             # v0.181.349 (D49 W4): go on below the recommended specs
+    [switch]$InstallAnyway,            # v0.181.349 (D49 W4): go on below the recommended specs
+    [switch]$Unattended                # v0.181.355 (slot upgrade): every question stops the run (only with -Repair)
 )
 $ErrorActionPreference = "Stop"
 $Utf8 = New-Object System.Text.UTF8Encoding($false)      # no BOM: tomllib and git read these
@@ -886,12 +894,18 @@ function Get-RouterFromClient {
         $m = Select-String -LiteralPath $toml -Pattern '^backend_url\s*=\s*"([^"]+)"' | Select-Object -First 1
         if ($m) { $r = $m.Matches[0].Groups[1].Value }
     }
-    if (-not $r) { $r = Read-Host "Foundry router address (e.g. http://192.168.0.10:11435)" }
+    if (-not $r) {
+        # v0.181.355 (slot upgrade): nothing is asked in an unattended run
+        if ($Unattended) { Die "the router's address (no -Router, and neither slot.json nor client.toml names it) needs an answer: run install\slot.ps1 -Repair by hand" }
+        $r = Read-Host "Foundry router address (e.g. http://192.168.0.10:11435)"
+    }
     return [string]$r
 }
 function Read-SecretCode([string]$Prompt) {
     # v0.181.354 (D62, A-L9): a code typed in without echo; the unmanaged copy (the BSTR) is
-    # zeroed and freed whatever happens
+    # zeroed and freed whatever happens. v0.181.355 (slot upgrade): nothing is asked in an
+    # unattended run
+    if ($Unattended) { Die "the question '$Prompt' needs an answer: run install\slot.ps1 -Repair by hand" }
     $s = Read-Host $Prompt -AsSecureString
     $bstr = [IntPtr]::Zero
     try {
@@ -1341,6 +1355,11 @@ def conn(router, fp):
     got = ":".join(got[i:i + 2] for i in range(0, len(got), 2))
     if fp and fp.replace(":", "").upper() != got.replace(":", ""):
         sys.exit(f"X the router's certificate is {got}, not the one expected: stopped")
+    if not fp and os.environ.get("UNATTENDED") == "1":
+        # v0.181.355 (slot upgrade): nothing is asked in an unattended run (exit 11: the
+        # installer stops, saying the certificate needs an answer)
+        sys.stderr.write(f"X the router's certificate (SHA-256 {got}) needs an answer\n")
+        sys.exit(11)
     if not fp:
         # v0.181.354 (D62, A-L3): on the console (stderr), never on stdout, which the installer
         # captures: the question and the fingerprint are seen before an answer is read
@@ -1367,10 +1386,21 @@ cmd = sys.argv[1]
 router, fp, out = os.environ.get("ROUTER", ""), os.environ.get("FINGERPRINT", ""), os.environ.get("OUT", "")
 if cmd == "health":
     try:
-        c, _ = conn(router, fp or "x" if router.startswith("https") else "")
+        hfp = fp or "x" if router.startswith("https") else ""
+        if not fp and router.startswith("https") and os.environ.get("UNATTENDED") == "1":
+            # v0.181.355 (fix round 2): an unattended run with no fingerprint meets the
+            # certificate question here (exit 11, named by the installer), not "no release"
+            hfp = ""
+        c, _ = conn(router, hfp)
         st, d = call(c, "GET", "/health")
         print(d.get("version") or "")
-    except (OSError, SystemExit):
+    except SystemExit as e:
+        # v0.181.355 (fix round 2): the certificate question in an unattended run stays exit 11
+        # (the installer names it); any other stop reads as no release, as before
+        if e.code == 11:
+            raise
+        print("")
+    except OSError:
         print("")
 elif cmd in ("enroll", "repair"):
     try:
@@ -1470,6 +1500,9 @@ elif cmd == "ready":
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
          ).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $admin) { Die "run this as an administrator (it installs the OpenSSH server)" }
+# v0.181.355 (slot upgrade): an unattended run only repairs with this slot's enrolment (a run
+# that enrols asks for its code)
+if ($Unattended -and -not $Repair) { Die "-Unattended is only for -Repair (a run without it may ask for a code): run install\slot.ps1 -Repair -Unattended" }
 
 Write-Host "`nFoundry Studio slot installer (Windows, lanes)" -ForegroundColor White
 $studio = $null
@@ -1551,9 +1584,11 @@ $api = Join-Path $work "api.py"
 $answer = Join-Path $work "enroll.json"
 function Invoke-Helper([string[]]$HelperArgs) {
     $env:ROUTER = $Router; $env:FINGERPRINT = $Fingerprint; $env:OUT = $answer
+    # v0.181.355 (slot upgrade): the certificate question stops an unattended run (exit 11)
+    $env:UNATTENDED = $(if ($Unattended) { "1" } else { "" })
     $out = & py -3.12 $api @HelperArgs
     $code = $LASTEXITCODE
-    Remove-Item Env:ROUTER, Env:FINGERPRINT, Env:OUT -ErrorAction SilentlyContinue
+    Remove-Item Env:ROUTER, Env:FINGERPRINT, Env:OUT, Env:UNATTENDED -ErrorAction SilentlyContinue
     $global:LASTEXITCODE = $code
     return $out
 }
@@ -1716,25 +1751,57 @@ try {
     # runs instead, before a code is asked for (a code works once)
     if (-not $Matched) {
         $rv = [string](Invoke-Helper @("health"))
+        # v0.181.355 (fix round 2): 11 = an unattended run met the certificate question (no
+        # -Fingerprint, and slot.json names none): named, never "the release could not be read"
+        if ($Unattended -and $LASTEXITCODE -eq 11) { Die "the router's certificate (no -Fingerprint, and slot.json names none) needs an answer: run install\slot.ps1 -Repair by hand" }
         # v0.181.351 (A-H3): a release number only, before it goes into a URL (a forged "x/../"
         # would fetch another repository's script and run it here, elevated)
         if ($rv -and $rv -notmatch '^\d+\.\d+\.\d+$') { Die "the router's release is not a release number (n.n.n): '$(Format-Shown $rv)'. Stopped, nothing fetched" }
+        # v0.181.355 (fix F12): an unattended run (the slot's self-upgrade) only upgrades: the
+        # router's release must be newer than this slot's scripts (bin\.release), else it stops
+        # here, before the enrolment, Foundry or the clients change. A run by hand repairs as before
+        if ($Unattended) {
+            if (-not $rv) { Die "the router's release could not be read: nothing to upgrade (run install\slot.ps1 -Repair by hand to repair it)" }
+            $curRelease = ""
+            $curFile = Join-Path $Root "bin\.release"
+            try {
+                if (Test-Path -LiteralPath $curFile -PathType Leaf) {
+                    $curRelease = ([string](@([IO.File]::ReadAllLines($curFile, $Utf8)) | Select-Object -First 1)).Trim()
+                }
+            } catch { $curRelease = "" }
+            if ($curRelease -cmatch '^\d+\.\d+\.\d+$' -and ([version]$rv.Trim()) -le ([version]$curRelease)) {
+                Die "the router's release v$rv is not newer than this slot's v${curRelease}: nothing to upgrade (run install\slot.ps1 -Repair by hand to repair it)"
+            }
+        }
         if ($rv) {
             $new = Join-Path $work "slot.ps1"
+            $runNew = $false
             try {
                 Invoke-WebRequest -UseBasicParsing -OutFile $new `
                     "https://raw.githubusercontent.com/Vipast82/foundry-router/v$rv/install/slot.ps1"
                 try { Invoke-WebRequest -UseBasicParsing -OutFile (Join-Path $work "pins.env") `
                     "https://raw.githubusercontent.com/Vipast82/foundry-router/v$rv/install/pins.env" } catch { }
-                if ((Get-FileHash $new).Hash -ne (Get-FileHash $PSCommandPath).Hash) {
-                    Write-Host "   this installer is not the router's (v$rv): running v$rv's installer"
-                    $params = @{} + $PSBoundParameters
-                    $params["Router"] = $Router
-                    $params["Matched"] = $true
-                    & $new @params
-                    exit $LASTEXITCODE
-                }
+                if ((Get-FileHash $new).Hash -ne (Get-FileHash $PSCommandPath).Hash) { $runNew = $true }
             } catch { Warn "could not fetch the router's installer v$rv ($($_.Exception.Message)): carrying on with this one" }
+            # v0.181.355 (fix round 2): the router's copy runs in its own try. An error that ends
+            # it is this run's stop (exit 1, named), never a fall back to this older installer,
+            # which would repair again and exit 0
+            if ($runNew) {
+                Write-Host "   this installer is not the router's (v$rv): running v$rv's installer"
+                $params = @{} + $PSBoundParameters
+                $params["Router"] = $Router
+                $params["Matched"] = $true
+                $newRc = 1
+                try {
+                    & $new @params
+                    $newRc = $LASTEXITCODE
+                } catch {
+                    $why = ([string]$_.Exception.Message -replace '[^\x20-\x7e]', ' ').Trim()
+                    if ($why.Length -gt 300) { $why = $why.Substring(0, 300) }
+                    Die "the router's installer v$rv stopped with an error: $why"
+                }
+                exit $newRc
+            }
         }
     }
 
@@ -1758,6 +1825,7 @@ try {
         $rc = $LASTEXITCODE
         Remove-Item Env:CODE -ErrorAction SilentlyContinue
         $code = $null
+        if ($rc -eq 11) { Die "the router's certificate (no -Fingerprint) needs an answer: run install\slot.ps1 -Repair by hand" }
         if ($rc -ne 0) { Die "enrollment refused (a code works once; make a New code)" }
         New-Item -ItemType Directory -Force -Path $slotDir | Out-Null
         $tmpKey = Join-Path $work "key.txt"
@@ -1772,6 +1840,8 @@ try {
         Invoke-Helper @("repair")
         $rc = $LASTEXITCODE
         Remove-Item Env:KEYFILE -ErrorAction SilentlyContinue
+        # v0.181.355 (slot upgrade): 11 = an unattended run met the certificate question
+        if ($rc -eq 11) { Die "the router's certificate (no -Fingerprint, and slot.json names none) needs an answer: run install\slot.ps1 -Repair by hand" }
         if ($rc -ne 0) { Die "could not read this slot's enrolment from the router" }
     } else {
         Die "no enrollment code"
@@ -2046,7 +2116,9 @@ try {
             # v0.181.354 (D62, B-07a/A-L2): foundry-slot idle counts only this account's processes
             # (a lanes or Studio account's process no longer blocks an upgrade): it sees gates and
             # reseeds (their busy markers; the slot lock is held by this run already), never a
-            # lane session or a Studio MCP session, which the restart below stops
+            # lane session or a Studio MCP session, which the restart below stops. v0.181.355 (fix
+            # F3): under the slot's self-upgrade, its own busy marker is skipped (slot-upgrade.ps1
+            # gives this run FOUNDRY_SLOT_UPGRADE_MARK, the marker's owner; bash inherits it)
             & $bash -lc "'$fs' idle" | Out-Null
             if ($LASTEXITCODE -ne 0) { Die "the slot is busy (a gate or a reseed runs: its busy marker, or a process of this account; or foundry-slot idle failed): run this again (-Repair) when it is idle. Foundry was not moved" }
             Warn "the Foundry Clients restart now to move Foundry to v${version}: the idle check waits only for gates and reseeds (their busy markers and the slot lock), so a lane session or a Studio MCP session of this slot's owner that runs now is stopped by the restart (run this when the slot is idle)"
@@ -2287,7 +2359,11 @@ try {
     # v0.181.351 (A-L8): account-check.ps1 (foundry-slot status prints its line for the lanes
     # account; the coordinator gives the slot lane work only while it says "standard")
     Copy-Item -Force (Join-Path $app "contrib\studio-slot\windows\account-check.ps1") (Join-Path $bin "account-check.ps1")
-    Ok "slot.env ($project) and $bin\slot-proc, studio-mcp-official, robloxstudio-mcp, slot-checkout, studio-reopen, foundry-slot, slot-secrets, studio-reset.ps1, account-setup.ps1, account-check.ps1 (their release goes in .release when this run ends)"
+    # v0.181.355 (slot upgrade): slot-upgrade.ps1 (foundry-slot upgrade registers the one-shot
+    # task that runs it: this installer's -Repair -Unattended; foundry-slot status reads its
+    # record)
+    Copy-Item -Force (Join-Path $app "contrib\studio-slot\windows\slot-upgrade.ps1") (Join-Path $bin "slot-upgrade.ps1")
+    Ok "slot.env ($project) and $bin\slot-proc, studio-mcp-official, robloxstudio-mcp, slot-checkout, studio-reopen, foundry-slot, slot-secrets, studio-reset.ps1, account-setup.ps1, account-check.ps1, slot-upgrade.ps1 (their release goes in .release when this run ends)"
 
     # ------------------------------------------------------------------------------ 6. secrets
     Say "6/8 secrets"
@@ -2655,3 +2731,6 @@ if ($slotKeyReaders.Count -gt 0) {
     }
     Write-Host "`n!  make a new code on Access -> Machines and run this again: the old slot key was readable by $by" -ForegroundColor Yellow
 }
+# v0.181.355 (slot upgrade): a run that went to the end exits 0 (slot-upgrade.ps1 reads its exit
+# code; a native tool's code left over, such as the doctor's, is not this run's)
+exit 0

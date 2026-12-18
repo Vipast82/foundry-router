@@ -329,6 +329,9 @@ AUTOMATION_DEFAULTS: dict = {
     # slotkeep.py: the slots' copies, disks and versions
     "slot_keep_fresh_hours": 4,
     "slot_disk_alert_pct": 80,
+    # v0.181.355 (slot upgrade): an idle Windows slot whose scripts are behind runs its
+    # installer's -Repair itself (foundry-slot upgrade); ships off
+    "slot_auto_upgrade": False,
     # slotfill.py: a free slot starts ready work by itself (both switches ship off)
     "slot_auto_fill": False,
     "slot_auto_fill_minutes": 5,
@@ -1184,6 +1187,15 @@ _AUTO_DESC = {
                              "lane added. 0 = never.",
     "slot_disk_alert_pct": "Alert (once a day per slot) when a Studio slot's disk is this "
                            "full. Read every ten minutes in the background. 0 = no alert.",
+    "slot_auto_upgrade": "A remote Windows slot whose scripts are older than this "
+                         "coordinator needs upgrades itself while it is idle: the upkeep runs "
+                         "`foundry-slot upgrade` as its administrator, which runs the slot's "
+                         "own install\\slot.ps1 -Repair as a task there (the router's release). "
+                         "At most once in 6 hours per slot and release (24 hours after a failed "
+                         "one); a failure is a notice to the Lead. Never while a track, a lock, "
+                         "a reseed or lane-keys holds the slot. Only slots whose scripts are "
+                         "v0.181.355 or newer can. Off = the board and Fleet only say to run "
+                         "install\\slot.ps1 -Repair by hand.",
     "slot_auto_fill": "A free Studio slot starts work by itself: the next approved sprint "
                       "that never started and whose dependencies are complete, or a "
                       "started sprint that waits READY behind the main checkout, on a lane "

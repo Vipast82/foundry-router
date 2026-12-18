@@ -335,6 +335,8 @@ def test_idle_and_status(slot):
         "lanes-account: slotlanes unknown: no account-check.ps1 (run install\\slot.ps1 again)",
         # v0.181.349: no STUDIO_USER here (version not asked); no bin/.release here
         "studio: running since 2026-12-16T02:26:18Z, version ?", "scripts: unknown",
+        # v0.181.355 (slot upgrade): no upgrade.json here
+        "upgrade: none",
         # v0.181.352 (D64): the relay's counts, from its ping
         "relay-tools: not limited (client older than v0.181.352)", "idle"]
     assert slot["run"]("status", FAKE_STUDIO="10").stdout.splitlines()[3] == "studio: not running"

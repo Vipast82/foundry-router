@@ -80,8 +80,8 @@ def reason(c, P, tid: str, windows: bool | None = None) -> str:
         if busy:
             return (f"needs a Studio: {P.id}'s main Studio is slot {sid} ([studio] main_slot), "
                     f"which cannot be used now (reseeding, its reseed failed and is retried, "
-                    f"released for another project, or waiting for a sign-in: Access → "
-                    f"Machines). The sprint starts once the slot is ready")
+                    f"released for another project, waiting for a sign-in (Access → "
+                    f"Machines), or its upgrade runs). The sprint starts once the slot is ready")
         return ""
     if not windows:
         return (f"needs a Studio: this Linux workstation has no Studio, and {P.id} has no "

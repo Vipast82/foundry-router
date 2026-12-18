@@ -64,7 +64,10 @@ def free_slots(c, P) -> list:
              for r in c.store.tracks(P.id) if r["state"] in LIVE_STATES}
     # a slot released for another project (Access → Machines → Assign to), or one not yet
     # reseeded for this one, is not free here
+    # v0.181.355 (slot upgrade): nor one whose upgrade runs (its installer's -Repair)
+    from . import slotkeep as SK
     return [s for s in sorted(configured) if s not in bound and not SP.blocked(c.store, P.id, s, P.profile)
+            and not SK.upgrading(c, P, s)
             and _takes_a_track(c, P, s, configured[s])]
 
 

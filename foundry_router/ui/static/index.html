@@ -6111,6 +6111,21 @@ function fleetRow(r, imageNeed) {
     ver += `<div><span class="pill ${r.scripts_behind ? "warn" : "ok"}" title="${esc(r.scripts_behind || "the release of the slot's scripts (its installer's)")}">${r.scripts ? "scripts v" + esc(r.scripts) : "scripts: no release mark"}</span></div>`
       + (r.scripts_behind ? `<div class="hint">${esc(r.scripts_behind)}</div>` : "");
   }
+  // v0.181.355 (slot upgrade): the slot's self-upgrade (foundry-slot upgrade, run by its
+  // coordinator when slot_auto_upgrade is on): running, done in the last day, or failed while
+  // its scripts are still behind or unread (a repair by hand since then clears it)
+  const up = !ws && r.upgrade && typeof r.upgrade === "object" ? r.upgrade : null;
+  if (up) {
+    const upAt = up.at_ts ? " · " + fleetAgo(up.at_ts) : "";
+    const upTo = up.to ? " to v" + up.to : "";
+    if (up.state === "started" || up.state === "running") {
+      ver += `<div><span class="pill" title="${esc("the coordinator runs install\\slot.ps1 -Repair on the slot (" + up.state + upAt + ")")}">upgrading</span></div>`;
+    } else if (up.state === "ok" && up.at_ts && Date.now() / 1000 - up.at_ts < 86400) {
+      ver += `<div><span class="pill ok" title="${esc("upgraded by its coordinator" + upTo + upAt)}">upgraded</span></div>`;
+    } else if (up.state === "failed" && (r.scripts_behind || !r.scripts)) {
+      ver += `<div><span class="pill bad" title="${esc("run install\\slot.ps1 -Repair by hand as the slot's administrator; the log is C:\\Foundry\\studio-slot\\upgrade.log" + (up.rc != null ? " (rc " + up.rc + upAt + ")" : upAt))}">upgrade failed: ${esc(up.last || "see upgrade.log")}</span></div>`;
+    }
+  }
   // v0.181.352 (D64): the Studio MCP calls its relay refused (the coordinator's words)
   if (!ws && r.relay_tools) ver += `<div><span class="pill warn" title="${esc(r.relay_tools)}">${/lets every tool through/.test(r.relay_tools) ? "Studio tools not limited" : "Studio tools refused"}</span></div><div class="hint">${esc(r.relay_tools)}</div>`;
   // when that status was last read; a failed read keeps the last reading, and after three

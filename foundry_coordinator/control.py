@@ -534,6 +534,9 @@ class ControlChannel:
                                                            "status_stale",
                                                            # v0.181.352 (D64)
                                                            "relay_tools",
+                                                           # v0.181.355 (slot upgrade): its
+                                                           # upgrade {state, at, rc, to, last}
+                                                           "upgrade",
                                                            # v0.181.351: its lanes account's
                                                            # check, and why it takes no work
                                                            "lanes_check", "lanes_account",

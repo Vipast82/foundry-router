@@ -262,6 +262,13 @@ slot's row.
    again when the slot is idle.
 3. Check Fleet: the slot's scripts line shows the new release and the behind note is gone.
 
+**The slot can do this itself (v0.181.355).** A slot whose scripts are at v0.181.355 or newer can
+run this repair on its own, when its project's `slot_auto_upgrade` setting is on (Project
+settings; off by default). The coordinator starts it when the slot is idle, and Fleet shows
+"upgrading", then "upgraded" or "upgrade failed". After a failure, run the steps above by hand and
+read `C:\Foundry\studio-slot\upgrade.log`. A slot older than v0.181.355 needs the steps above
+by hand once. INSTALL_SLOTS.md ("A Windows slot upgrades itself") has the details.
+
 **A red spec check.** The installer checks the PC again on every run. On a slot already in
 service a result below the minimum is only a warning, and the run goes on. Then:
 

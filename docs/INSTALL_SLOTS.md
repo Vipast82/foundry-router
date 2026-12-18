@@ -1031,6 +1031,55 @@ but check the slot's PowerShell log once after a reset).
 - **slot-keep image.** Refused on a Windows slot, which has no image. Its tools' pins move when
   `install\slot.ps1` runs again on it, as its administrator.
 
+**A Windows slot upgrades itself (v0.181.355).** A slot whose scripts are behind can run its own
+repair, so its owner no longer has to sign in and run `install\slot.ps1 -Repair` by hand. It is
+off until the project setting `slot_auto_upgrade` is on (Project settings; admin only; it ships
+off). A slot older than v0.181.355 has no `upgrade` verb: run `-Repair` by hand on it once.
+
+- **What runs.** The whole repair, not only the scripts: the scripts in `C:\Foundry\bin` call code
+  in `C:\Foundry\app`, which almost every release changes. The coordinator already logs in to the
+  slot as its administrator, so the repair adds no right. The installer runs the router's own copy
+  of itself, so the slot ends at the router's release.
+- **When.** With the setting on, the coordinator's upkeep starts it on an idle remote Windows slot
+  whose scripts are at v0.181.355 or newer but behind. Never while a track, a lock, a reseed, a
+  move, a sign-in confirm or lane-keys holds the slot. At most once in 6 hours per slot and
+  release, 24 hours after a failure, an hour after a busy answer. `slot-keep <project> upgrade
+  --slot <id>` starts one by hand, whatever the setting.
+- **`foundry-slot upgrade`** (as the administrator, elevated; refused as the lanes account). It
+  answers one line: `upgrade: started` (exit 0), `upgrade: running since <time>` (exit 0, nothing
+  new), `upgrade: busy <reason>` (exit 3) or `upgrade: FAIL <why>` (exit 1). It writes
+  `C:\Foundry\studio-slot\upgrade.json`, the busy marker `studio-slot\slot-busy.upgrade`, and a
+  one-shot scheduled task "Foundry slot upgrade" that runs as the administrator (S4U, highest,
+  a 3-hour limit). A task is used because the installer restarts sshd and the clients, which
+  would end the ssh session that started it.
+- **The task** (`C:\Foundry\bin\slot-upgrade.ps1`) reads `studio-slot\slot.json` and runs
+  `C:\Foundry\app\install\slot.ps1 -Repair -Unattended` with the lanes and Studio accounts kept
+  there, with no profile and an empty standard input. It renews the busy marker each minute, then
+  writes the result: `ok` only when the installer exited 0 and wrote a new `bin\.release`, else
+  `failed` with the installer's last line. The last run's output is in
+  `C:\Foundry\studio-slot\upgrade.log`. Both files are administrators-only. A task by that name
+  that the administrator did not make is never counted as the upgrade and is removed at the next
+  start.
+- **`-Unattended`** (only with `-Repair`). Every question stops the run with a line naming the
+  repair by hand, instead of waiting for an answer; the certificate question too. The run also
+  stops before it changes anything when the router's release cannot be read, or is not newer
+  than the slot's `bin\.release` (it only upgrades).
+- **While it runs.** Every busy check, gate and reseed on the slot sees the marker ("upgrade
+  runs"), and every `foundry-slot reseed` refuses (`busy: upgrade runs`, exit 3). The coordinator
+  treats the slot as busy for the fill, reseeds, `tracks create --slot`, `set-slot` and the main
+  Studio's gate, and keeps its lanes-account check. The router refuses a move of the slot to
+  another user ("its upgrade runs").
+- **The status line.** `foundry-slot status` prints `upgrade: <state> <time>[ rc <n>][ to
+  v<release>][: <last line>]` (started, running, ok, failed) or `upgrade: none`, after its
+  `scripts:` line. A start whose task never ran reads as failed after 5 minutes; a run with no
+  task after 2 hours reads `failed <time>: stopped part way`.
+- **What reaches you.** Fleet shows "upgrading", "upgraded" or "upgrade failed" on the slot's
+  row. A failed upgrade is a Fleet warning and one notice to the Lead per attempt, while the
+  scripts are still behind; it names the fix (`install\slot.ps1 -Repair` by hand as the slot's
+  administrator, and the log). The installer's last line is shown last and quoted as slot output:
+  another account can choose the name of a link the installer stops on. A slot that stops
+  answering after its upgrade started is told once, after 3 hours 30 minutes.
+
 ## Moving a slot from this PC to Proxmox (slot-1)
 
 1. Access → Machines → Add a Studio slot: `slot-1`, the LXC's IP, the **same** place

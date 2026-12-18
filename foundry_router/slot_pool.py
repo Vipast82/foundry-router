@@ -115,6 +115,10 @@ CREATE TABLE IF NOT EXISTS slot_key_missing (
 # v0.181.354 (D62, fix): the move gate takes a scripts reading at most this old (a slot busy
 # longer is not read again until it is idle)
 SCRIPTS_STATUS_MAX_AGE_S = 3 * 3600
+# v0.181.355 (fix, security F3): a slot whose self-upgrade is in these states holds a move to
+# another user (the installer replaces its scripts and restarts its clients and sshd). A run that
+# stopped part way reads as failed in the slot's own status (slot-upgrade.ps1), so it does not hold
+UPGRADE_RUNNING = ("started", "running")
 OPEN = ("releasing",)
 STATES = ("releasing", "moved", "refused", "failed", "cancelled")
 # the game's own fields in a slot's settings: dropped on a move and derived again for the new
@@ -565,6 +569,31 @@ def _release(v) -> tuple:
         return ()
 
 
+def _upgrade_at(at) -> str:
+    """An `upgrade` block's `at` as text (an ISO UTC time as sent, cut and printable; an epoch
+    written as ISO UTC; "?" when neither)."""
+    if isinstance(at, (int, float)) and not isinstance(at, bool):
+        try:
+            return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(float(at)))
+        except (OverflowError, OSError, ValueError):
+            return "?"
+    if not isinstance(at, str):
+        return "?"
+    return "".join(" " if ord(c) < 32 or 127 <= ord(c) < 160 else c for c in at)[:40].strip() \
+        or "?"
+
+
+def upgrade_refusal(slot: str, info: dict) -> str:
+    """v0.181.355 (fix, security F3): why the slot cannot change users while its self-upgrade
+    runs ("" = it can), from its coordinator's heartbeat (`upgrade` = {state, at, ...}). Only
+    started and running refuse; ok, failed or no block do not."""
+    up = info.get("upgrade") if isinstance(info, dict) else None
+    if not isinstance(up, dict) or up.get("state") not in UPGRADE_RUNNING:
+        return ""
+    return f"{slot}: its upgrade runs (since {_upgrade_at(up.get('at'))}): move it when the " \
+           "upgrade has ended"
+
+
 def windows_scripts_refusal(svc, project: str, slot: str) -> str:
     """v0.181.354 (D62, C-11): why the slot's own scripts cannot give its accounts fresh
     profiles ("" = they can), from the freshest heartbeat of an admin's coordinator of the
@@ -600,6 +629,11 @@ def windows_scripts_refusal(svc, project: str, slot: str) -> str:
                 "idle; a coordinator older than v0.181.349 never does): upgrade it, or wait for "
                 "its next upkeep round, then Assign to again")
     info = best[1]
+    # v0.181.355 (fix, security F3): never while the slot's self-upgrade runs (its installer
+    # replaces the scripts the reset runs and restarts sshd and both clients)
+    why = upgrade_refusal(slot, info)
+    if why:
+        return why
     have = str(info.get("scripts") or "").strip()
     if info.get("status_stale"):
         return (f"{slot} changes users, and its status was not read lately "
