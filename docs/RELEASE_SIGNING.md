@@ -12,8 +12,8 @@ This happens in two steps (Victor's choice, plan 17.1 D66):
    `FOUNDRY_RELEASE_SIGNING_KEY` exists, and publishes no signature while it does not. The
    installers that read `SHA256SUMS` (workstation.sh and .ps1, slot.ps1, setup-host.sh, git-server.sh
    and the three create scripts) have the code that checks the signature, but no key is pinned in
-   it, so nothing is checked and nothing changes. (router.sh, the Foundry Client's self-update and
-   the Setup wizard read no `SHA256SUMS` yet: R4 and R5.) The signed file also names its release
+   it, so nothing is checked and nothing changes. (The Foundry Client's update and Setup wizard have
+   the check since v0.181.361, with no key pinned either; router.sh: R5.) The signed file also names its release
    and itself (`@release`, `@file` lines), so a signed `SHA256SUMS` cannot be passed off as another
    release's. Fleet → Setup → Releases → Check sources shows whether a release is
    signed and by which key.
@@ -108,5 +108,5 @@ machines no longer pin it: replace it at once.
 
 - `.github/workflows/client-release.yml`: the `sums` and `assets` jobs.
 - `packaging/sign-sums.sh`: signs one file with the key from the secret; prints the key's fingerprint.
-- `foundry_platform/sshsig.py`: the Python check (the router's Check sources; the client from R4 on).
+- `foundry_platform/sshsig.py`: the Python check (the router's Check sources and release copy, the Foundry Client's update and Setup).
 - The installers' `RELEASE_SIGNERS` / `$ReleaseSigners` and `SIGS_FROM` / `$SigsFrom` constants.

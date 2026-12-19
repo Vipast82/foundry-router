@@ -1038,6 +1038,12 @@ every hour with `release_copy_auto` (off). It copies and never rebuilds: every f
 against GitHub's size and `ASSETS.SHA256SUMS`, both sums files against their signatures, and
 `SHA256SUMS` goes last, so a LAN release that has it is complete. git-server.sh sizes `[attachment]
 MAX_SIZE` to the release's largest file. Nothing reads the LAN copy until R4 and R5.
+**R4, v0.181.361**: the Foundry Client's release check, Update now and Setup read the router's list
+(`GET /v1/foundry/release-source`; not the relay-key route of the draft, the open one R1 built). A LAN
+copy counts only from a list read over pinned https (`client.router_https`, `router_fingerprint`);
+every source that answers must name the same commit; another certificate stops; the LAN copy alone
+needs a signature by a pinned key. With GitHub only nothing changes. Still GitHub only in effect:
+`both` can be saved after R5 (R5a: the read-only account, D69; R5b: the installers).
 
 ### Test strategy
 
@@ -1272,6 +1278,7 @@ work, in a sprint gap after the Lead check. The release that added each step is 
 | D66 | Release signing for phase 8 (2026-12-18, PHASE8_DESIGN_DRAFT decision 1) | **SSH signature, key in GitHub** (Victor: "SSH key in GitHub (Recommended)"). CI signs `SHA256SUMS` with `ssh-keygen -Y sign -n foundry-release`; the private key is a GitHub Actions secret; installers and the client check with the pinned public key (`ssh-keygen -Y verify`, Python Ed25519 in the client). Making the key and storing the secret are owner steps: no session makes, reads or stores it. Releases made before the key exists still install (unsigned is not a lock-out); when unsigned releases stop being accepted is stated in the signing release's notes |
 | D67 | Saving `release_source = local` before local publishing exists (2026-12-18, decision 2) | **Keep `local` refused** (Victor: "Keep 'local' refused (Recommended)"): a save answers 409 `not_ready` until Forgejo Actions with a Windows runner is built (not planned) |
 | D68 | Changing `release_github_repo` from its default (2026-12-18, decision 3) | **Typed confirm** (Victor: "Typed confirm (Recommended)"): the save needs the new repo name typed again; admin only, never the operator chat |
+| D69 | How machines read the LAN release copy, with Forgejo's `REQUIRE_SIGNIN_VIEW = true` (2026-12-18) | **A read-only account** (Victor: "Read-only account (Recommended)"). `REQUIRE_SIGNIN_VIEW` stays on. The router makes a Forgejo user for releases only: restricted, not an admin, no repositories or organisations of its own, a random password nobody keeps (Forgejo's `prohibit_login` would also block git with a token), read access to the release mirror only, and a token with the `read:repository` scope only. That token is handed out with the release source; it opens only a copy of the public GitHub repository. The router's admin token is never handed out. The router checks against the real server that the token is refused on another repository, the user list and any write, and hands out nothing when one of them is allowed. The token is rotated from the UI and never shown in a log, an event or a URL. No owner steps. Readers: the Foundry Client since v0.181.361 (the credential an optional field); the account itself and the installers in R5 |
 
 ### 17.2 Decided after 17.1
 

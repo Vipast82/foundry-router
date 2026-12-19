@@ -17,9 +17,10 @@ from typing import Callable, Optional
 from . import __version__, secrets
 from . import components as _components
 from .components import (Spec, build, kilo_config_path, project_ids, safe_point, stack_argv)
-from .config import COMPONENTS, expand, validate
+from .config import COMPONENTS, config_path, expand, validate
 from .link import RouterLink
 from .probe import pid_alive
+from .release_source import SourceList
 from .update import UpdateCheck
 
 BACKOFF = (2, 5, 15, 30, 60, 120)
@@ -141,8 +142,14 @@ class Manager:
         self.events: list[dict] = []
         self.alerts: dict[str, dict] = {}       # things the operator must act on or know
         self.link = RouterLink(lambda: self.cfg["client"]["backend_url"], clock)
+        # v0.181.361 (phase 8 R4): the router says where releases come from (GitHub by default)
+        self.release_sources = SourceList(lambda: self.cfg,
+                                          lambda: str(Path(self.cfg_path or config_path()).parent),
+                                          clock=clock, event=lambda t: self._event("update", t))
         self.update = UpdateCheck(lambda: self.cfg["client"].get("update_repo") or
-                                  "Vipast82/foundry-router", clock)
+                                  "Vipast82/foundry-router", clock, sources=self.release_sources,
+                                  tell=lambda t: self._alert("release_check", t) if t else
+                                  self._clear_alert("release_check"))
         from .selfupdate import Updater
         self.updater = Updater(self)
         from .client_requests import RequestQueue
@@ -278,7 +285,7 @@ class Manager:
             self.stop_evt.wait(interval)
 
     def net_loop(self) -> None:
-        """Router link every 30 s; GitHub release check at start and every
+        """Router link every 30 s; the release check at start and every
         client.update_check_minutes (v0.181.257: was a fixed 6 h), then an automatic update
         when client.auto_update is on. Own thread: both can block for several seconds."""
         next_update = self.clock() + 20

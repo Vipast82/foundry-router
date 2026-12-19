@@ -157,7 +157,9 @@ def capi(tmp_path, monkeypatch):
 
 
 # a valid value other than the default, for the controls the generic rule cannot pick
-_OTHER = {"client.backend_url": "http://127.0.0.1:1", "client.router_key": "OTHER_KEY",
+_OTHER = {"client.router_https": "https://r.lan:11436",     # v0.181.361: checked, only together
+          "client.router_fingerprint": ":".join(["AB"] * 32),
+          "client.backend_url": "http://127.0.0.1:1", "client.router_key": "OTHER_KEY",
           "client.secret_store": "file", "lane.listen": "0.0.0.0",
           "components.kilo.hostname": "::1", "components.opencode.hostname": "::1",
           "studio.title_match": "[TEST]", "workspace.projects": {"p2": {"game": "g",
@@ -228,6 +230,9 @@ def test_the_settings_answer_carries_the_defaults(capi):
     ("workspace.projects", "[1]", "workspace.projects must be a table"),
     ("client.router_key", "has space", "client.router_key must be a keyring entry name"),
     ("client.state_dir", "  ", "client.state_dir must not be empty"),
+    ("client.router_https", "http://r.lan:11435", "client.router_https must be https://"),
+    ("client.router_https", "https://r.lan:11436", "go together: set both, or neither"),
+    ("client.router_fingerprint", "ab:cd", "client.router_fingerprint must be the certificate's"),
     ("client.secret_store", "vault", "client.secret_store must be auto, keyring or file"),
     ("studio.place_id", "abc", "studio.place_id must be a whole number"),
     ("studio.never_place_ids", ["live"], "studio.never_place_ids must be a list of place ids"),

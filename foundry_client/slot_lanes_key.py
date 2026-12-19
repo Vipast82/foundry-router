@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import hmac
 import http.client
 import json
 import os
@@ -88,8 +89,9 @@ def router_of(slot_root: str) -> tuple[str, str]:
 
 
 class PinnedHTTPS(http.client.HTTPSConnection):
-    """HTTPS to a self-signed router: no CA check, the certificate's SHA-256 must match (as
-    contrib/studio-slot/slot-secrets.py)."""
+    """HTTPS to a self-signed server: no CA check, the certificate's SHA-256 must match (as
+    contrib/studio-slot/slot-secrets.py). release_source.py reads the LAN git server with it
+    (v0.181.361) and raises its own error through `mismatch`."""
 
     def __init__(self, host, port, fingerprint: str, timeout: float):
         ctx = ssl.create_default_context()
@@ -101,9 +103,13 @@ class PinnedHTTPS(http.client.HTTPSConnection):
     def connect(self):
         super().connect()
         der = self.sock.getpeercert(binary_form=True) or b""
-        if hashlib.sha256(der).hexdigest() != self.want:
+        got = hashlib.sha256(der).hexdigest()
+        if not hmac.compare_digest(got.encode(), self.want.encode()):
             self.sock.close()
-            raise ssl.SSLError("the router's certificate does not match FOUNDRY_TLS_FINGERPRINT")
+            raise self.mismatch(got)
+
+    def mismatch(self, got: str) -> Exception:
+        return ssl.SSLError("the router's certificate does not match FOUNDRY_TLS_FINGERPRINT")
 
 
 def _conn(url: str, fingerprint: str, timeout: float):

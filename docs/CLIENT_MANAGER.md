@@ -111,12 +111,35 @@ port before MCP servers and probes are ready (`/health` reports `warming_up`).
 **Updates.** The client looks at the GitHub releases of `client.update_repo` at start and every
 `client.update_check_minutes` (default 60; before v0.181.257 a fixed 6 hours).
 
+**Where releases come from (v0.181.361, `release_source.py`).** The client asks the router
+(`GET /v1/foundry/release-source`, no key) at each check, at Update now and in Setup. While the
+answer is GitHub's default repository, which is all a router can save today, nothing changes. From
+the release that lets the router name a copy on the LAN's git server:
+
+- A LAN copy, or another GitHub repository, counts only when the list came over a channel the
+  client can trust. Set **Router https address** and **certificate SHA-256** (Settings, Updates:
+  `client.router_https`, `client.router_fingerprint`; the router shows the fingerprint under
+  Access, Secrets, Transport). Setup fills both when you enrol with the router's https address. From plain http such a
+  list is ignored and the Updates card says so (also from a router on this same PC).
+- The sources are asked in order. One that does not answer is a note, and the next one is used.
+  With the LAN copy first, GitHub's newest release still counts when the two name different ones.
+  When both answer, the tag must be the same commit on both, else nothing is changed and an alert
+  names the two commits. A git server that shows another certificate than the pinned one stops
+  the update; it never counts as "did not answer". An automatic update stopped by
+  another certificate, by different commits (both an alert at once) or by a source that did not
+  answer (an alert after a day) is tried again after 6 hours. A bad signature, or a tag that is
+  not on main, is an alert at once and is not tried again by itself. Update now always tries.
+- The LAN copy alone is enough only for a release signed with a key this client knows.
+- The last trusted list is kept in `release-sources.json` in the client's settings folder for when
+  the router is down. `client.update_repo`, changed by hand in client.toml, wins over the list.
+
 **Updating the stack (v0.181.257, `selfupdate.py`).** The status page's Updates card has
 **Update now**, and `client.auto_update` (Settings, Updates; off by default) starts the same
 update when the check finds a release newer than the deploy checkout (`workspace.deploy`)
 holds. One update:
 
-1. **Checks** the release, changing nothing: it fetches the tags; the tag must be on
+1. **Checks** the release, changing nothing: it fetches the tags (from every release source, see
+   above); the tag must be on
    `origin/main` and name its own release in `foundry_router/__init__.py`; it must be newer
    than what the checkout holds; there must be no modified tracked files; and the checkout
    must hold no file the release would throw away. A file is a local change when its content

@@ -150,7 +150,9 @@ def test_the_admin_view_shows_values_defaults_and_effect(app, client):
     assert d["git_servers"] == []
     reads = {x["reads"] for x in d["readers"]}
     assert reads == {"setting", "github"}
-    assert any("update check" in x["name"] and x["reads"] == "github" for x in d["readers"])
+    # from v0.181.361 the Foundry Client reads the list too; the installers do not yet
+    assert any("update check" in x["name"] and x["reads"] == "setting" for x in d["readers"])
+    assert any("installers" in x["name"] and x["reads"] == "github" for x in d["readers"])
     assert any("git servers" in x["name"] and x["reads"] == "setting" for x in d["readers"])
 
 

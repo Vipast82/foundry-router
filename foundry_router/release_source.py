@@ -41,10 +41,10 @@ SAVE_ALLOWED = ("github",)     # R5: ("github", "both"); "local" only with local
 NOT_READY = {
     "local": ("needs local publishing (Forgejo Actions and a Windows runner), which is not built: "
               "selecting it is a request to build it (D67)"),
-    "both": ("needs the installer and client readers (phase 8 R4 and R5) and signed releases (R2): "
-             "not in this release"),
+    "both": ("needs the installer readers (phase 8 R5) and signed releases (R2b): not in this "
+             "release (the Foundry Client can read both since v0.181.361)"),
 }
-NOT_READY_REPO = ("another GitHub repository needs the installers and the Foundry Client to follow "
+NOT_READY_REPO = ("another GitHub repository needs the installers to follow "
                   "it (a later phase 8 release); until then every machine's code comes from "
                   + DEFAULT_GITHUB_REPO + ", so the router refuses a repository the installers "
                   "would not follow (half from one repository, half from the other)")

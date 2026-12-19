@@ -30,12 +30,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import threading
 import time
 import uuid
 from pathlib import Path
 from typing import Callable, Optional
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
@@ -44,6 +46,8 @@ from fastapi.responses import JSONResponse
 import foundry_platform as _plat
 
 from . import config
+from . import release_git as RG
+from . import release_source as RS
 from .provision import elevate as EL
 from .provision.engine import ACTIONS, Context, default_selection, project_from
 from .provision.manifest import GROUP_LABELS, load_manifest
@@ -53,7 +57,7 @@ JOB_FILE = "setup-job.json"
 ENROLMENT_FILE = "enrolment.json"            # the enrolment answer WITHOUT keys
 MAX_EVENTS = 3000
 STACK = ("kilo", "opencode", "coordinator", "supervisor")
-DEFAULT_REPO = "Vipast82/foundry-router"
+DEFAULT_REPO = RS.DEFAULT_REPO
 SPECS_FRESH_S = 3600                         # a spec check older than this runs again at Install
 
 
@@ -277,13 +281,24 @@ class SetupService:
         _strip_secrets(keep)
         _write_private(self.dir() / ENROLMENT_FILE, keep)
         cfg = self._cfg()
+        pin = fingerprint.replace(":", "").strip().lower()
+        pinned = RS.host_ok(router) and bool(re.fullmatch(r"[0-9a-f]{64}", pin))
+        was = cfg["client"].get("router_https") or ""
+        if pinned:                               # v0.181.361: where the release sources are read
+            cfg["client"].update(router_https=router, router_fingerprint=pin)
+        elif was and urlsplit(was).hostname != urlsplit(router).hostname:
+            cfg["client"].update(router_https="", router_fingerprint="")    # another router's
         if keep["fresh"]:
             # nothing starts before the release, the venv and the game are in place: the
             # last setup step switches the stack on
             for n in STACK:
                 cfg["components"][n]["enabled"] = False
+        if keep["fresh"] or (cfg["client"].get("router_https") or "") != was or pinned:
             config.save(cfg, self.cfg_path)
         self.mgr.reload(cfg)
+        sl = getattr(self.mgr, "release_sources", None)
+        if pinned and sl:
+            sl.seed(data.get("release_sources"))
         self._rows = None
         m = self.manifest()
         return {"ok": True, "machine": data.get("machine"), "project": data.get("project"),
@@ -551,8 +566,15 @@ class SetupService:
             job.step("foundry:app", label, "failed", "Git is not installed (tick Git and run "
                                                      "Setup again)")
             return False
-        repo = os.environ.get("FOUNDRY_REPO") or \
-            f"https://github.com/{self.mgr.cfg['client'].get('update_repo') or DEFAULT_REPO}.git"
+        repo = os.environ.get("FOUNDRY_REPO")
+        if not repo:
+            own = RS.override_of(self.mgr.cfg)
+            sl = getattr(self.mgr, "release_sources", None)
+            sources = [own] if own else sl.refresh() if sl else [RS.github()]
+            # (a pinned release key: GitHub alone is checked the same way, before it is in place)
+            if len(sources) > 1 or sources[0].local or RG.key_pinned():
+                return self._app_from_sources(job, r, git, sources, tag, L["app"])
+            repo = sources[0].git_url()
         if not r.exists(os.path.join(L["app"], ".git")):
             res = r.run([git, "-c", "advice.detachedHead=false", "clone", "-q", "--branch", tag,
                          "--", repo, L["app"]], timeout=1800)
@@ -567,11 +589,7 @@ class SetupService:
             job.step("foundry:app", label, "ok", f"already at {tag}")
             return True
         if self._coordinator_running():
-            job.step("foundry:app", label, "warning",
-                     f"the coordinator runs from this checkout ({cur.out.strip() or 'another '
-                     'version'}): it stays as it is; Status -> Update now moves it to {tag} at a "
-                     "gap in the work")
-            return True
+            return self._app_stays(job, cur, tag)
         for argv, what in (([git, "-C", L["app"], "fetch", "-q", "-f", repo,
                              f"+refs/tags/{tag}:refs/tags/{tag}"], "git fetch"),
                            ([git, "-C", L["app"], "-c", "advice.detachedHead=false", "checkout",
@@ -581,6 +599,82 @@ class SetupService:
                 job.step("foundry:app", label, "failed", f"{what} {tag} failed: {_tail(res.out)}")
                 return False
         job.step("foundry:app", label, "ok", f"moved to {tag}")
+        return True
+
+    def _app_from_sources(self, job: Job, r, git: str, sources: list, tag: str,
+                          app: str) -> bool:
+        """The release checkout with a LAN copy among the sources, or a pinned release key
+        (v0.181.361): read from all of them, compared and checked (release_git.py) before any
+        file of it is used."""
+        label = "Foundry release"
+
+        def failed(text: str, untouched: bool = True) -> bool:
+            job.step("foundry:app", label, "failed",
+                     text + ("; nothing was changed" if untouched else ""))
+            return False
+
+        def git_in(where: str) -> Callable:
+            def run(args: list, env: Optional[dict], timeout: float) -> tuple:
+                res = r.run([git, "-C", where, *args], env=env, timeout=timeout)
+                return res.code, res.out
+            return run
+
+        new = not r.exists(os.path.join(app, ".git"))
+        if new:
+            if os.path.isdir(app) and os.listdir(app):
+                return failed(f"{app} is not empty and not a Foundry checkout")
+            # made beside its place and moved there once checked: a stop in between never
+            # leaves an unchecked checkout where the next run would find it
+            work = app + ".new-checkout"
+            RG.remove_tree(work)
+            if os.path.lexists(work):
+                return failed(f"{work} is in the way and cannot be removed: delete it, then run "
+                              "Setup again")
+            res = r.run([git, "init", "-q", "--", work], timeout=60)
+            if not res.ok:
+                return failed(f"git init failed: {_tail(res.out)}")
+        else:
+            work = app
+            cur = r.run([git, "-C", app, "describe", "--tags", "--exact-match"], timeout=60)
+            if cur.ok and cur.out.strip() == tag:
+                job.step("foundry:app", label, "ok", f"already at {tag}")
+                return True
+            if self._coordinator_running():
+                return self._app_stays(job, cur, tag)
+        run, untouched = git_in(work), True
+
+        def must(*args: str) -> None:
+            code, out = run(list(args), None, 600)
+            if code:
+                raise RG.ReleaseError(f"git {args[0]} failed: {_tail(out)}")
+        try:
+            rel = RG.fetch(run, sources, tag, timeout=1800)
+            RG.signed(sources, rel.answered, tag, rel.commit)
+            for n in rel.notes:
+                job.step("foundry:app", label, "warning", n)
+            if new:
+                # GitHub stays the checkout's origin: later fetches never need the LAN copy
+                gh = next((s for s in sources if not s.local), RS.github())
+                must("remote", "add", "origin", gh.git_url())
+                must("update-ref", "refs/remotes/origin/main", rel.main)
+            untouched = new
+            must("checkout", "-q", "--force", "--detach", rel.commit)
+            must("update-ref", f"refs/tags/{tag}", rel.obj)
+            if new:
+                _move_into_place(work, app)
+        except (RG.ReleaseError, RS.PinMismatch, OSError) as e:
+            if new:
+                RG.remove_tree(work)
+            return failed(str(e), untouched)
+        job.step("foundry:app", label, "ok", (f"{tag} in {app}" if new else f"moved to {tag}")
+                 + f", read from {rel.read_from()}")
+        return True
+
+    def _app_stays(self, job: Job, cur, tag: str) -> bool:
+        at = cur.out.strip() or "another version"
+        job.step("foundry:app", "Foundry release", "warning",
+                 f"the coordinator runs from this checkout ({at}): it stays as it is; Status -> "
+                 f"Update now moves it to {tag} at a gap in the work")
         return True
 
     def _coordinator_running(self) -> bool:
@@ -778,7 +872,29 @@ def _strip_secrets(keep: dict) -> dict:
     studio = keep.get("studio")
     keep["studio"] = {k: v for k, v in (studio if isinstance(studio, dict) else {}).items()
                       if k == "slot"}
+    rs = keep.get("release_sources")             # v0.181.361: not the LAN copy's read account
+    if isinstance(rs, dict) and isinstance(rs.get("sources"), list):
+        keep["release_sources"] = {**rs, "sources": [
+            {k: v for k, v in s.items() if k not in ("read_user", "read_token")}
+            for s in rs["sources"] if isinstance(s, dict)]}
     return keep
+
+
+def _move_into_place(src: str, dst: str) -> None:
+    """Rename the checked checkout to its folder (empty or not there). A virus scanner can hold
+    a new file for a moment on Windows: a few tries."""
+    for left in range(9, -1, -1):
+        try:
+            if os.path.isdir(dst):
+                os.rmdir(dst)
+            os.rename(src, dst)
+            return
+        except PermissionError as e:
+            if not left:
+                raise OSError(f"the checked release cannot be moved to {dst} (a program or a "
+                              f"terminal uses that folder: close it and run Setup again): {e}") \
+                    from None
+            time.sleep(0.5)
 
 
 def _tail(text: str, n: int = 3) -> str:

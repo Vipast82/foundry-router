@@ -42,8 +42,15 @@ DEFAULTS: dict[str, Any] = {
         "open_settings_on_start": False,
         "unhealthy_restart_seconds": 300,               # a component unhealthy this long is restarted (0 = never)
         "safe_restart_max_wait_minutes": 60,            # a pending safe-point restart warns after this
-        "update_check": True,                           # look for a newer release on GitHub
+        "update_check": True,                           # look for a newer release
+        # v0.181.361: a repository other than this default wins over the router's release
+        # source list (release_source.py)
         "update_repo": "Vipast82/foundry-router",
+        # v0.181.361: the router's https address and its certificate's SHA-256. With both set the
+        # release source list is read there, and only then may it name a LAN copy (backend_url is
+        # usually plain http). Setup fills them when it enrols over https
+        "router_https": "",
+        "router_fingerprint": "",
         # v0.181.257 (selfupdate.py): how often the release check runs, whether a newer
         # release is installed on its own (pause new sessions, wait for a gap, move the deploy
         # checkout, restart the coordinator and the client), and how long the gap may take
@@ -252,6 +259,16 @@ def validate(cfg: dict) -> list[str]:
     for k in ("relay_enabled", "update_check", "auto_update"):
         if not isinstance(c.get(k), bool):
             errs.append(f"client.{k} must be true or false")
+    rh, rf = str(c.get("router_https") or ""), str(c.get("router_fingerprint") or "")
+    from .release_source import host_ok
+    if rh and not host_ok(rh.strip().rstrip("/")):
+        errs.append("client.router_https must be https://<host>:<port>, or empty")
+    if rf and not re.fullmatch(r"[0-9A-Fa-f]{2}(:?[0-9A-Fa-f]{2}){31}", rf.strip()):
+        errs.append("client.router_fingerprint must be the certificate's SHA-256 (64 hex digits, "
+                    "with or without colons), or empty")
+    if bool(rh) != bool(rf):
+        errs.append("client.router_https and client.router_fingerprint go together: set both, or "
+                    "neither")
     if c.get("secret_store", "auto") not in ("auto", "keyring", "file"):
         errs.append("client.secret_store must be auto, keyring or file")
     lane = cfg.get("lane") if isinstance(cfg.get("lane"), dict) else {}

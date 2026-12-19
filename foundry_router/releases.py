@@ -61,14 +61,15 @@ READERS = [
     {"name": "the Client tab's links and release check", "reads": "setting"},
     {"name": f"the installers (workstation, slot and git server scripts) and what they download: "
              f"GitHub {DEFAULT_REPO}, written in the scripts", "reads": "github"},
-    {"name": "the Foundry Client's update check (its own client.update_repo setting)",
-     "reads": "github"},
-    {"name": "the Foundry Client's Setup wizard", "reads": "github"},
+    # R4 (v0.181.361): the client reads GET /v1/foundry/release-source (release_source.py there)
+    {"name": "the Foundry Client's update check and Update now, from client v0.181.361 on (a "
+             "client.update_repo of its own wins)", "reads": "setting"},
+    {"name": "the Foundry Client's Setup wizard, from v0.181.361 on", "reads": "setting"},
     {"name": "the deploy's git fetch", "reads": "github"},
 ]
 R1_NOTE = (f"In this release nothing a machine runs changes: the source in effect is GitHub "
            f"{DEFAULT_REPO}, whatever is saved here. Local, Both and another GitHub repository "
-           "are refused until the installers and the Foundry Client follow them.")
+           "are refused until the installers follow them too.")
 
 
 def _svc(request: Request):

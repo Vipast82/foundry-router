@@ -88,7 +88,9 @@ class Runner:
         if self.os == "windows":
             full_env["PATH"] = os.pathsep.join(
                 x for x in (_reg_path("machine"), _reg_path("user"), full_env.get("PATH", "")) if x)
-        full_env.update(env or {})
+        full_env.update({k: v for k, v in (env or {}).items() if v is not None})
+        for k in [k for k, v in (env or {}).items() if v is None]:
+            full_env.pop(k, None)                 # v0.181.361: None takes the name out
         try:
             r = subprocess.run([exe, *[str(a) for a in argv[1:]]], cwd=cwd or None, env=full_env,
                                capture_output=True, text=True, encoding="utf-8", errors="replace",

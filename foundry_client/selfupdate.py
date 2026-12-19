@@ -9,7 +9,9 @@ v0.181.253 after the router moved to .256.
 One update is a job journaled to <state_dir>/client-update.json, so it survives the client's
 own restart (and a crash) and carries on from the phase it reached:
 
-  checking                fetch the tags; the tag must exist, be on origin/main, and name
+  checking                fetch the tags (v0.181.361: from every release source the router
+                          names, and all that answer must name the same commit, see
+                          release_git.py); the tag must exist, be on origin/main, and name
                           its own release in foundry_router/__init__.py; it must be newer
                           than what the deploy checkout holds; no modified tracked files; and
                           no local change the checkout would throw away. A file is a local
@@ -61,7 +63,7 @@ import uuid
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import __version__, selfrestart
+from . import __version__, release_git as RG, release_source as RS, selfrestart
 from .components import console_python, manager_python, safe_point
 from .config import expand
 
@@ -77,6 +79,9 @@ CANCELLABLE = ("checking", "making_gap")
 HISTORY = 10
 NO_WINDOW = _plat.NO_WINDOW
 TAG_RE = re.compile(r"^v?\d+(\.\d+){1,3}$")
+SOURCE_ALERT = "release_source"               # a release source problem the owner must look at
+SOURCE_WAIT_S = 6 * 3600                      # an automatic update after one: not at every check
+SOURCE_TOLD_S = 24 * 3600                     # this long without a usable answer: an alert
 
 
 class UpdateFailed(RuntimeError):
@@ -92,8 +97,9 @@ def parse_version(v: str) -> tuple:
     return tuple(int(n) for n in nums[:4]) or (0,)
 
 
-def git(repo: str, *args: str, check: bool = True, timeout: float = 120) -> subprocess.CompletedProcess:
-    r = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True,
+def git(repo: str, *args: str, check: bool = True, timeout: float = 120,
+        env: Optional[dict] = None) -> subprocess.CompletedProcess:
+    r = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, env=env,
                        encoding="utf-8", errors="replace", timeout=timeout,
                        stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
     if check and r.returncode:
@@ -315,7 +321,11 @@ class Updater:
         self._note(d, text)
         if status in ("failed", "rolled_back") and job.get("auto") and not job.get("retry_auto"):
             d["auto_failed"] = (d.get("auto_failed") or [])[-20:] + [job["tag"]]
-        d["history"] = ([job] + list(d.get("history") or []))[:HISTORY]
+        hist = list(d.get("history") or [])
+        if job.get("source_retry") and hist and hist[0].get("source_retry") and \
+                hist[0].get("tag") == job["tag"]:
+            hist.pop(0)                           # the same release tried again: one row, the newest
+        d["history"] = ([job] + hist)[:HISTORY]
         d["job"] = None
         self.save(d)
         return job
@@ -422,6 +432,9 @@ class Updater:
             tag = latest if latest.startswith("v") else "v" + latest
             if tag in (d.get("auto_failed") or []):
                 return None
+            w = d.get("source_wait") or {}
+            if w.get("tag") == tag and self.clock() < (w.get("next") or 0):
+                return None
         have = self.installed()
         if not have or parse_version(latest) <= parse_version(have):
             return None
@@ -475,9 +488,16 @@ class Updater:
             self._note(d, f"{phase.replace('_', ' ')} done", PHASES[nxt])
 
     # checking --------------------------------------------------------------------
-    def _checking(self, d: dict) -> None:
+    def _release_sha(self, d: dict) -> str:
+        """The release's commit, its tag in the deploy checkout. GitHub only (the router's
+        default): the checkout's own origin, as always. Else every release source (v0.181.361):
+        the same commit on all that answer, else nothing is changed."""
         job, dep = d["job"], self.deploy()
         tag = job["tag"]
+        sl = getattr(self.mgr, "release_sources", None)
+        sources = sl.refresh() if sl else [RS.github()]
+        if not RS.plain(sources):
+            return self._from_sources(d, sources)
         git(dep, "fetch", "--quiet", "origin", "--tags", "+refs/heads/main:refs/remotes/origin/main",
             timeout=300)
         r = git(dep, "rev-parse", "--verify", "--quiet", f"refs/tags/{tag}^{{commit}}", check=False)
@@ -487,6 +507,71 @@ class Updater:
         if git(dep, "merge-base", "--is-ancestor", sha, "refs/remotes/origin/main",
                check=False).returncode:
             raise UpdateFailed(f"{tag} is not on main")
+        self._checked(d, RG.signed, sources, sources, tag, sha)
+        self._sources_ok(d)
+        return sha
+
+    def _checked(self, d: dict, fn: Callable, *args):
+        """A release_git step; what stops it fails the job. What can be put right without a new
+        release (no answer, another certificate, sources that differ) keeps the release out of
+        auto_failed: an automatic update tries it again after SOURCE_WAIT_S. All but a source
+        that did not answer is an alert at once; that is one after a day."""
+        try:
+            return fn(*args)
+        except (RS.PinMismatch, RG.ReleaseError) as e:
+            job, now = d["job"], self.clock()
+            quiet = isinstance(e, RG.ReleaseError) and e.retry
+            if quiet or isinstance(e, RS.PinMismatch) or e.differs:
+                # since: the first try that failed, whatever its release; a good check ends it
+                since = (d.get("source_wait") or {}).get("since") or now
+                d["source_wait"] = {"tag": job["tag"], "since": since, "next": now + SOURCE_WAIT_S}
+                job["retry_auto"] = job["source_retry"] = True
+                quiet = quiet and now - since < SOURCE_TOLD_S
+            alert = getattr(self.mgr, "_alert", None)
+            if alert and not quiet:
+                alert(SOURCE_ALERT, f"{job['tag']} was not installed: {e}. Put it right, then "
+                                    "press Update now")
+            raise UpdateFailed(str(e)) from None
+
+    def _sources_ok(self, d: dict, every: bool = True) -> None:
+        """The release can be used: the wait of an earlier try goes, and its alert too when
+        every source answered and agreed."""
+        d.pop("source_wait", None)
+        clear = getattr(self.mgr, "_clear_alert", None)
+        if clear and every:
+            clear(SOURCE_ALERT)
+
+    def _from_sources(self, d: dict, sources: list) -> str:
+        job, dep = d["job"], self.deploy()
+        tag = job["tag"]
+
+        def run(args: list, env: Optional[dict], timeout: float) -> tuple:
+            try:
+                r = git(dep, *args, check=False, timeout=timeout, env=RG.merged_env(env))
+            except subprocess.TimeoutExpired:
+                return 124, f"git did not finish within {int(timeout)} s"
+            return r.returncode, r.stdout if r.returncode == 0 else r.stderr or r.stdout
+        rel = self._checked(d, RG.fetch, run, sources, tag)
+        for n in rel.notes:
+            self._note(d, n)
+        self._checked(d, RG.signed, sources, rel.answered, tag, rel.commit)
+        self._sources_ok(d, every=len(rel.answered) == len(sources))
+        have = git(dep, "rev-parse", "--verify", "--quiet", f"refs/tags/{tag}", check=False)
+        if have.returncode:                       # new here: made only when still absent
+            git(dep, "update-ref", f"refs/tags/{tag}", rel.obj, "0" * len(rel.obj))
+        else:
+            at = git(dep, "rev-parse", "--verify", "--quiet", f"refs/tags/{tag}^{{commit}}",
+                     check=False).stdout.strip()
+            if at != rel.commit:
+                raise UpdateFailed(f"the deploy checkout already has a tag {tag} at "
+                                   f"{at or 'no commit'}, but the release is {rel.commit}")
+        self._note(d, f"read {tag} from {rel.read_from()}")
+        return rel.commit
+
+    def _checking(self, d: dict) -> None:
+        job, dep = d["job"], self.deploy()
+        tag = job["tag"]
+        sha = self._release_sha(d)
         rel = release_at(dep, sha)
         if rel != job["release"]:
             raise UpdateFailed(f"{tag} names release {rel or 'none'} in foundry_router/__init__.py")
