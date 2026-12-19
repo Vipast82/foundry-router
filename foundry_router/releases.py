@@ -9,6 +9,10 @@ v0.181.357; plan rev 6, D66-D68). The values and their rules are in release_sour
                                        a new GitHub repository needs it typed again (D68)
     POST /admin/api/releases/check     the D39 dry run against each source (strict admin);
                                        from R2a (v0.181.358) also each SHA256SUMS.sig
+    POST /admin/api/releases/copy      R3 (v0.181.359): copy the router's own release and
+                                       GitHub's newest to the local source's git server
+                                       (strict admin; release_copy.py). The save route also
+                                       takes release_copy_auto (a bool): the hourly copy
     GET  /v1/foundry/release-source    what is in effect, open (nothing secret; no-store)
 
 In this release nothing outside the router reads a non-github source (release_source.
@@ -36,7 +40,9 @@ log = logging.getLogger(__name__)
 router = APIRouter()
 
 CONFIRM_KEY = "confirm_github_repo"
-ALLOWED = RS.KEYS + (CONFIRM_KEY,)
+AUTO_KEY = "release_copy_auto"              # R3 (v0.181.359): a bool, not a source setting
+SAVE_KEYS = RS.KEYS + (AUTO_KEY,)
+ALLOWED = SAVE_KEYS + (CONFIRM_KEY,)
 EVENT = "release_source_changed"
 LAST_CHECK_KV = "releases_last_check"      # the router's kv table: the last check (no sums text)
 FETCH_TIMEOUT = 15.0
@@ -76,6 +82,18 @@ def _err(msg: str, code: str, status: int, **extra) -> JSONResponse:
 def defaults() -> dict:
     from .config import ReleasesConfig
     return ReleasesConfig().model_dump()
+
+
+def values_of(cfg) -> dict:
+    """The six source values and release_copy_auto, as saved (the card's values)."""
+    from .release_copy import auto_on
+    return {**RS.selected(cfg), AUTO_KEY: auto_on(cfg)}
+
+
+def _shown(v) -> str:
+    if isinstance(v, bool):
+        return "on" if v else "off"
+    return str(v or "") or "(empty)"
 
 
 def _git_servers(svc) -> list:
@@ -137,20 +155,26 @@ def selected_note(cfg) -> str:
 
 def note_change(svc, old: dict, new: dict, via: str, request: Request = None) -> dict:
     """An event and a warning alert when any of the six values changed; nothing on a no-op.
-    `old`/`new`: the six values (release_source.selected). Returns the changed keys' new values."""
+    `old`/`new`: the six values (release_source.selected), with release_copy_auto when both
+    carry it (R3: the save route; a restore or an import compares the six). A save that changes
+    only release_copy_auto (it decides no machine's code source) is the event alone, no alert.
+    Returns the changed keys' new values."""
     from .machines import _actor
-    changed = {k: new.get(k) for k in RS.KEYS if old.get(k) != new.get(k)}
+    keys = RS.KEYS + ((AUTO_KEY,) if AUTO_KEY in old and AUTO_KEY in new else ())
+    changed = {k: new.get(k) for k in keys if old.get(k) != new.get(k)}
     if not changed:
         return {}
     actor = _actor() + caller_from(request)
     was = {k: old.get(k) for k in changed}
-    text = ", ".join(f"{k}: {was[k] or '(empty)'} -> {changed[k] or '(empty)'}" for k in changed)
+    text = ", ".join(f"{k}: {_shown(was[k])} -> {_shown(changed[k])}" for k in changed)
     try:
         svc.db.log_event("info", EVENT, f"release source changed by {actor} ({via}): {text}",
                          json.dumps({"event": EVENT, "old": was, "new": changed,
                                      "actor": actor, "via": via}))
     except Exception:                                            # noqa: BLE001
         log.exception("release_source_changed event")
+    if set(changed) == {AUTO_KEY}:
+        return changed
     try:
         svc.control.raise_alert(
             f"{EVENT}:{time.time_ns()}", "release_source", "warning",
@@ -355,10 +379,12 @@ def fetchers():
 async def get_releases(request: Request):
     svc = _svc(request)
     cfg = svc.config_store.config
-    return {"values": RS.selected(cfg), "defaults": defaults(), "effective": effective(svc),
+    from . import release_copy
+    return {"values": values_of(cfg), "defaults": defaults(), "effective": effective(svc),
             "selected_note": selected_note(cfg), "readers": READERS, "r1_note": R1_NOTE,
             "git_servers": _git_servers(svc), "save_allowed": list(RS.SAVE_ALLOWED),
-            "not_ready": dict(RS.NOT_READY), "check": last_check(svc)}
+            "not_ready": dict(RS.NOT_READY), "check": last_check(svc),
+            "copy": release_copy.view(svc)}
 
 
 @router.post("/admin/api/config/releases")
@@ -376,9 +402,14 @@ async def set_releases(request: Request):
     unknown = sorted(str(k) for k in body if k not in ALLOWED)
     if unknown:
         return _err(f"unknown setting: {', '.join(unknown)}", "invalid", 400)
-    bad = sorted(k for k, v in body.items() if not isinstance(v, str))
+    # release_copy_auto (R3) is a bool, exactly that key; every other value is a string
+    bad = sorted(k for k, v in body.items() if k != AUTO_KEY and not isinstance(v, str))
     if bad:
         return _err(f"{', '.join(bad)}: a string", "invalid", 400)
+    if AUTO_KEY in body and not isinstance(body[AUTO_KEY], bool):
+        return _err(f"{AUTO_KEY}: true or false", "invalid", 400)
+    old_all = values_of(svc.config_store.config)
+    auto = body.get(AUTO_KEY, old_all[AUTO_KEY])
     old = RS.selected(svc.config_store.config)
     merged = {**old, **{k: v for k, v in body.items() if k in RS.KEYS}}
     values, errors = RS.validate(merged, _git_servers(svc))
@@ -395,26 +426,29 @@ async def set_releases(request: Request):
             and body.get(CONFIRM_KEY) != values["release_github_repo"]:   # D68: away from
         # the default (going back to it, as from a hand edit, needs no confirm)
         return _err(CONFIRM_TEXT, "confirm_required", 400)
-    if not _protected(svc.config_store.config) and any(values[k] != d0
-                                                       for k, d0 in defaults().items()):
+    d = defaults()
+    if not _protected(svc.config_store.config) and (
+            any(values[k] != d[k] for k in RS.KEYS) or auto != d[AUTO_KEY]):
         return _err("turn on admin protection (Access → Clients) or users first: with it off "
                     "anyone on the network could get an admin key, and the release source "
                     "decides what code every machine runs", "protection_off", 409)
-    d = defaults()
     keep = {k: values[k] for k in RS.KEYS if values[k] != d[k]}
+    if auto:
+        keep[AUTO_KEY] = True              # config.yaml keeps it only when on
 
     def mutate(raw):
         cur = raw.get("releases")
         # keys a later release wrote stay (a roll-forward finds them)
-        other = {k: v for k, v in cur.items() if k not in RS.KEYS} if isinstance(cur, dict) else {}
+        other = {k: v for k, v in cur.items() if k not in SAVE_KEYS} if isinstance(cur, dict) \
+            else {}
         if keep or other:
             raw["releases"] = {**other, **keep}
         else:
             raw.pop("releases", None)      # the defaults: config.yaml keeps no releases table
     svc.config_store.save(mutate)
-    note_change(svc, old, RS.selected(svc.config_store.config), "Fleet → Setup → Releases",
+    note_change(svc, old_all, values_of(svc.config_store.config), "Fleet → Setup → Releases",
                 request)
-    return {"ok": True, "values": RS.selected(svc.config_store.config), "effective": effective(svc)}
+    return {"ok": True, "values": values_of(svc.config_store.config), "effective": effective(svc)}
 
 
 @router.post("/admin/api/releases/check")
@@ -500,6 +534,28 @@ def note_check(svc, res: dict, request: Request = None) -> None:
                                                         "found no problem")
         except Exception:                                        # noqa: BLE001
             log.exception("resolving release check alerts")
+
+
+@router.post("/admin/api/releases/copy")
+async def copy_releases(request: Request):
+    """R3 (v0.181.359): copy the router's own release and GitHub's newest to the local source's
+    git server (release_copy.py). A body is ignored. 202 started, 409 running, or the reason
+    the copy cannot run (409 or 503)."""
+    import asyncio
+
+    from . import release_copy
+    from .machines import _actor
+    svc = _svc(request)
+    refused = _strict_admin("copying releases to the git server")
+    if refused is not None:
+        return refused
+    out = await asyncio.to_thread(release_copy.start, svc, None, _actor())
+    if out.get("started"):
+        return JSONResponse({"started": True}, status_code=202)
+    extra = {k: out.get(k) for k in ("since", "tag", "step")} if out.get("code") == "running" \
+        else {}
+    return _err(out.get("text") or "the copy cannot run", out.get("code") or "invalid",
+                int(out.get("status") or 409), **extra)
 
 
 @router.get("/v1/foundry/release-source")

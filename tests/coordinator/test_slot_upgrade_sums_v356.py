@@ -11,6 +11,13 @@ from tests.coordinator.test_slot_upgrade_v355 import (  # noqa: F401  (_checked 
     _checked, _ev, _iso, _next, _notes, _round, _w)
 
 
+# v0.181.359: each new record in the loops below is written at "now + n" seconds (n counts the
+# starts), so every record's time is later than the one before, whatever the machine's speed.
+# With "now - n" a loop step that took a second of real time could write the time an earlier
+# record already had, and the coordinator (which tells records apart by their time) read the
+# new wait as the old record: the counts came up short on a loaded machine (.359's gate).
+
+
 def _sums_wait(c, P, s):
     _round(c, P)
     _next(c, P)                                  # started; the next round reads its status
@@ -75,7 +82,7 @@ def test_sums_waits_for_24_hours_become_one_failure_told_to_the_lead(monkeypatch
         _round(c, P)                             # a start, if due
         if len(s.upgrades()) > n:
             n = len(s.upgrades())
-            s.up = (f"upgrade: failed {_iso(n)} rc 12: install: FAIL v0.181.360's SHA256SUMS "
+            s.up = (f"upgrade: failed {_iso(-n)} rc 12: install: FAIL v0.181.360's SHA256SUMS "
                     "could not be read yet")
             _next(c, P)
         if _ev(c, "slot_upgrade_failed"):
@@ -137,7 +144,7 @@ def test_after_24_hours_the_board_and_the_view_say_failed(monkeypatch):
         _round(c, P)
         if len(s.upgrades()) > n:
             n = len(s.upgrades())
-            s.up = (f"upgrade: failed {_iso(n)} rc 12: install: FAIL SHA256SUMS could not be "
+            s.up = (f"upgrade: failed {_iso(-n)} rc 12: install: FAIL SHA256SUMS could not be "
                     "read yet")
             _next(c, P)
         if _ev(c, "slot_upgrade_failed"):

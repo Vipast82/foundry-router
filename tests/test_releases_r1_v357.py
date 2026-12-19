@@ -141,7 +141,9 @@ def test_the_open_route_needs_no_key_and_says_github(app, client):
 
 def test_the_admin_view_shows_values_defaults_and_effect(app, client):
     d = client.get(GET).json()
-    assert d["values"] == d["defaults"] == RS.selected(_svc(app).config_store.config)
+    # v0.181.359 (R3): the values and defaults also carry release_copy_auto (not a source key)
+    assert d["values"] == d["defaults"] == {**RS.selected(_svc(app).config_store.config),
+                                            "release_copy_auto": False}
     assert d["effective"] == _default_answer() and d["selected_note"] == ""
     assert d["save_allowed"] == ["github"] and set(d["not_ready"]) == {"local", "both"}
     assert d["not_ready"]["local"] == RS.NOT_READY["local"] and d["check"] is None
@@ -242,7 +244,8 @@ def test_github_saves_only_changes_and_the_defaults_remove_the_table(app, client
     r = client.post(CFG, headers=ADMIN, json=defaults)
     assert r.status_code == 200, r.text
     assert "releases" not in svc.config_store.raw
-    assert RS.selected(svc.config_store.config) == defaults
+    # v0.181.359 (R3): the defaults also carry release_copy_auto (not a source key)
+    assert {**RS.selected(svc.config_store.config), "release_copy_auto": False} == defaults
     assert "releases:" not in svc.config_store.path.read_text(encoding="utf-8")
 
 

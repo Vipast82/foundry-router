@@ -642,6 +642,20 @@ class Services:
             except Exception:
                 log.exception("git mirror checks failed")
             try:
+                # v0.181.359 (phase 8 R3): with release_copy_auto on, copy GitHub's newest
+                # release and the router's own to the local source's git server (its own
+                # thread). Off or not ready it copies nothing, reads nothing from the network
+                # and clears the behind alert; each run keeps its outcome for the card.
+                from . import release_copy
+                await asyncio.wait_for(asyncio.to_thread(release_copy.auto, self),
+                                       timeout=release_copy.AUTO_BOUND)
+            except asyncio.TimeoutError:
+                # the check goes on in its thread; the loop's other duties do not wait for it
+                log.warning("release copy check still runs after %.0f s",
+                            release_copy.AUTO_BOUND)
+            except Exception:
+                log.exception("release copy check failed")
+            try:
                 # v0.181.282: give the pages the prunes freed back to the disk, and warn
                 # on a low disk (storage.py)
                 from . import storage

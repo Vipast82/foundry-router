@@ -13,7 +13,9 @@
 #       status report. Run it again to repair or to enrol again with a new code.
 #   git-server.sh update [--forgejo-version <X.Y.Z>]
 #       A backup first, then the newest Forgejo release (or the version given), and this
-#       script from the router's release.
+#       script from the router's release. From v0.181.359 it also raises Forgejo's [attachment]
+#       MAX_SIZE when the router's release has larger files (that key only; Forgejo restarts
+#       only when it changed).
 #   git-server.sh backup
 #       forgejo dump to the NAS folder, copied in one step (<file>.part, then renamed), keeping
 #       14 daily and 8 weekly copies. Run every night by foundry-git-backup.timer.
@@ -28,7 +30,7 @@
 # router's report token.
 set -euo pipefail
 
-VERSION="0.181.358"                          # this script's Foundry release
+VERSION="0.181.359"                          # this script's Foundry release
 STATE=/etc/foundry-git                       # git.env (settings), router.env (0600)
 WORK=/var/lib/forgejo                        # Forgejo's WORK_PATH
 CONF=/etc/forgejo/app.ini
@@ -619,6 +621,92 @@ WantedBy=timers.target
 EOF
     systemctl daemon-reload
 }
+# ---- Forgejo's attachment limit (v0.181.359, phase 8 R3): the router copies each release's
+# files (the Foundry Client's installers) to this server as release assets, which Forgejo's
+# [attachment] MAX_SIZE (MB, default 2048) limits. [repository.upload] is for files uploaded into
+# a repository in the web UI, not release assets, and Forgejo serves HTTPS itself (no proxy).
+ATTACH_DEFAULT_MB=2048
+attach_need() {                              # attach_need <release>: "<MB needed> <largest asset MB>"
+    # the largest asset of that GitHub release, twice over, in steps of 256 MB, never below
+    # Forgejo's default; an unreadable release needs the default
+    local rel="$1" big=""
+    if [[ "$rel" =~ ^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}$ ]]; then
+        big=$(curl -fsSL -m 20 --max-filesize 1048576 -H 'Accept: application/vnd.github+json' \
+                "https://api.github.com/repos/Vipast82/foundry-router/releases/tags/v$rel" 2>/dev/null \
+              | python3 -c '
+import json, sys
+try:
+    a = json.load(sys.stdin).get("assets") or []
+    print(max([int(x.get("size") or 0) for x in a if isinstance(x, dict)] or [0]))
+except Exception:
+    print(0)' 2>/dev/null || true)
+    fi
+    [[ "$big" =~ ^[0-9]{1,15}$ ]] || big=0
+    local mb=$(( (big * 2 + 1048575) / 1048576 ))
+    mb=$(( (mb + 255) / 256 * 256 ))
+    [ "$mb" -ge "$ATTACH_DEFAULT_MB" ] || mb=$ATTACH_DEFAULT_MB
+    printf '%s %s\n' "$mb" "$(( (big + 1048575) / 1048576 ))"
+}
+attach_current() {                           # attach_current [<app.ini>]: [attachment] MAX_SIZE as written ('' when none)
+    local f="${1:-$CONF}"
+    [ -f "$f" ] || return 0
+    awk -v q="'" '/^[[:space:]]*\[/ { s = ($0 ~ /^[[:space:]]*\[attachment\][[:space:]]*$/) }
+         s && /^[[:space:]]*MAX_SIZE[[:space:]]*=/ { sub(/^[^=]*=[[:space:]]*/, ""); sub(/[;#].*$/, "")
+                                                    sub(/[[:space:]]+$/, ""); gsub("^[\"`" q "]|[\"`" q "]$", "")
+                                                    print; exit }' "$f"
+}
+set_attach_max() {                           # set_attach_max <MB>: [attachment] MAX_SIZE only, in place
+    # every other line stays byte for byte: the key's line is replaced, or the key is added at the
+    # end of [attachment], or the section is added at the end; owner and mode kept, one move
+    local mb="$1" t
+    t=$(mktemp "$CONF.XXXXXX") || { warn "cannot write next to $CONF: the attachment limit is not changed"; return 1; }
+    awk -v mb="$mb" '
+        /^[[:space:]]*\[/ {
+            if (s && !done) { print "MAX_SIZE = " mb; done = 1 }
+            s = ($0 ~ /^[[:space:]]*\[attachment\][[:space:]]*$/); if (s) seen = 1
+            print; next }
+        s && !done && /^[[:space:]]*MAX_SIZE[[:space:]]*=/ { print "MAX_SIZE = " mb; done = 1; next }
+        s && done && /^[[:space:]]*MAX_SIZE[[:space:]]*=/ { next }
+        { print }
+        END {
+            if (s && !done) { print "MAX_SIZE = " mb }
+            else if (!seen) { print ""; print "[attachment]"; print "MAX_SIZE = " mb } }' "$CONF" > "$t" \
+        || { rm -f "$t"; warn "cannot write next to $CONF: the attachment limit is not changed"; return 1; }
+    chown --reference="$CONF" "$t" 2>/dev/null || chown root:"$GIT_USER" "$t" 2>/dev/null || true
+    chmod --reference="$CONF" "$t" 2>/dev/null || chmod 640 "$t" 2>/dev/null || true
+    if ! mv -f "$t" "$CONF"; then
+        rm -f "$t"; warn "cannot replace $CONF: the attachment limit is not changed"; return 1
+    fi
+}
+ATTACH_TO=""                                 # attach_plan's answer: the MB to write ('' = nothing to change)
+attach_plan() {                              # attach_plan <release>: decide only (prints what it found); 0 = a change is due
+    local need big cur eff
+    ATTACH_TO=""
+    read -r need big <<< "$(attach_need "$1")"
+    cur="$(attach_current)"
+    if [ -z "$cur" ]; then
+        eff=$ATTACH_DEFAULT_MB
+    elif [[ "$cur" =~ ^[0-9]{1,9}$ ]]; then
+        eff=$cur
+    else
+        warn "app.ini's [attachment] MAX_SIZE ($(printf '%s' "$cur" | tr -cd '[:print:]' | cut -c1-40)) is not a number of MB: it is replaced"
+        eff=0
+    fi
+    if [ "$eff" -ge "$need" ]; then
+        ok "attachment limit: $eff MB is enough (the release's largest file is $big MB)"
+        return 1
+    fi
+    ATTACH_TO="$need"
+    ATTACH_FROM="${cur:-$ATTACH_DEFAULT_MB (default)}"
+    ATTACH_BIG="$big"
+    return 0
+}
+attach_apply() {                             # attach_apply: write attach_plan's value; 0 = written
+    [ -n "$ATTACH_TO" ] || return 1
+    set_attach_max "$ATTACH_TO" || return 1
+    ok "attachment limit: MAX_SIZE $ATTACH_FROM → $ATTACH_TO MB (the release's largest file is $ATTACH_BIG MB)"
+    return 0
+}
 write_app_ini() {                            # write_app_ini <ip> <http port> <ssh port>
     local ip="$1" hp="$2" sp="$3" sk="" it="" jw="" lj="" md="$MIRROR_DOMAINS"
     if [ -f "$CONF" ]; then
@@ -638,6 +726,12 @@ write_app_ini() {                            # write_app_ini <ip> <http port> <s
         warn "app.ini's ALLOWED_DOMAINS ($md) is not a plain list: using $DEFAULT_MIRROR_DOMAINS (git-server.sh install --mirror-domains sets another)"
         md="$DEFAULT_MIRROR_DOMAINS"
     fi
+    # v0.181.359: the attachment limit this release's files need, never below a value the
+    # old app.ini had (an owner may have raised it)
+    local am cam
+    read -r am cam <<< "$(attach_need "$VERSION")"
+    cam="$(attach_current)"
+    if [[ "$cam" =~ ^[0-9]{1,9}$ ]] && [ "$cam" -gt "$am" ]; then am=$cam; fi
     local t; t=$(mktemp /etc/forgejo/app.ini.XXXXXX)
     cat > "$t" <<EOF
 APP_NAME = Foundry git
@@ -684,6 +778,9 @@ ENABLE_NOTIFY_MAIL = false
 [repository]
 DEFAULT_PRIVATE = private
 ROOT = $WORK/data/forgejo-repositories
+
+[attachment]
+MAX_SIZE = $am
 
 [mirror]
 ENABLED = true
@@ -847,8 +944,18 @@ do_update() {
     say "== a backup before the update"
     do_backup
     case "$v" in [0-9]*.[0-9]*.[0-9]*) ;; *) die "codeberg.org named an odd Forgejo version ($v): give --forgejo-version" ;; esac
+    # v0.181.359: the attachment limit the router's release needs (its copy job uploads the
+    # release's files here); only that key changes, and Forgejo restarts only when it did
+    local arel=""
+    if [ -f "$STATE/router.env" ]; then
+        write_api
+        arel=$(OUT="$STATE/router.env" python3 "$API" version 2>/dev/null || true)
+    fi
+    [[ "$arel" =~ ^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}$ ]] || arel="$VERSION"
+    attach_plan "$arel" || true
     if [ "$v" != "$cur" ]; then
         fetch_forgejo "$v"                   # Forgejo keeps running while it downloads
+        attach_apply || true                 # the restart below picks it up
         systemctl stop forgejo
         cp -f "$BIN" "$BIN.old"
         mv -f "$BIN.new" "$BIN"
@@ -866,6 +973,13 @@ do_update() {
         ok "Forgejo $cur → $v (the old binary is at $BIN.old)"
     else
         ok "Forgejo $v is the newest"
+        if attach_apply; then
+            if systemctl restart forgejo && wait_up "$(envget "$STATE/git.env" FJ_URL)"; then
+                ok "Forgejo restarted with the new attachment limit"
+            else
+                warn "Forgejo did not answer after the restart for the attachment limit (journalctl -u forgejo)"
+            fi
+        fi
     fi
     if [ -z "${FOUNDRY_REPO:-}" ] && [ -f "$STATE/router.env" ]; then
         local rv new

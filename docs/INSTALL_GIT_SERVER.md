@@ -153,9 +153,22 @@ fingerprints, admin, Forgejo and installer versions, disk, repos, last backup an
 |---|---|
 | `git-server.sh status` | what runs, the address, the last backup and the router |
 | `git-server.sh backup` | a backup now |
-| `git-server.sh update [--forgejo-version X.Y.Z]` | a backup first, then the newest Forgejo (the old binary is kept and put back if the new one does not start), and this script from the router's release when it matches `SHA256SUMS` |
+| `git-server.sh update [--forgejo-version X.Y.Z]` | a backup first, then the newest Forgejo (the old binary is kept and put back if the new one does not start), and this script from the router's release when it matches `SHA256SUMS`. From v0.181.359 it also raises Forgejo's `[attachment] MAX_SIZE` when the router's release has larger files (see below) |
 | `git-server.sh restore --from <dump.zip> --yes-replace-everything` | stops Forgejo, moves today's data aside (never deleted) and puts the dump back with its keys. On a new LXC the certificate is new: make a new code and run `install` again |
 | `git-server.sh report` | sends the status to the router now (the timer does it every 5 minutes) |
+
+### Forgejo's attachment limit (v0.181.359)
+
+The router's release copy job (Fleet → Setup → Releases → Copy to the git server) uploads each
+Foundry-Router release's files, the Foundry Client's installers among them, as release assets.
+Forgejo's `[attachment] MAX_SIZE` (MB, Forgejo's default 2048) limits them.
+- `install` writes `MAX_SIZE` into app.ini: twice the largest file of the release, in steps of
+  256 MB, never below 2048 and never below a number the old app.ini had.
+- `update` (run by hand: no timer runs it) changes only that key, and only when the router's release
+  needs more. It never lowers it. Forgejo restarts only when the value changed. A server whose
+  `git-server.sh` is older than v0.181.359 needs `update` twice: the first run updates the script.
+- `[repository.upload]` is for files uploaded into a repository in the web UI, not release
+  assets, so it is left alone. Forgejo serves HTTPS itself: there is no proxy to configure.
 
 ## 6. Repos made by Foundry
 

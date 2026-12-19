@@ -105,7 +105,8 @@ WRITE_DENY = [
      "Access -> Users"),
     (re.compile(r"^/admin/api/config/users_auth"), "signing in and the address allow-list are "
      "set on Access -> Users"),
-    # v0.181.357 (R1): where every machine's code comes from, and its check
+    # v0.181.357 (R1): where every machine's code comes from, and its check; v0.181.359 (R3):
+    # the release copy (POST /admin/api/releases/copy) is refused by the second line too
     (re.compile(r"^/admin/api/config/releases"), RELEASES_WHY),
     (re.compile(r"^/admin/api/releases"), RELEASES_WHY),
     # a whole config version brings back old keys' scopes, sign-in and allow-list settings

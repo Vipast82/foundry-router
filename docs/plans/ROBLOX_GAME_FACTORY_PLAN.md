@@ -1027,7 +1027,17 @@ the new `ASSETS.SHA256SUMS` when the secret `FOUNDRY_RELEASE_SIGNING_KEY` exists
 installer carries the signature check with no key pinned (nothing changes), and Check sources shows
 whether a release is signed and by which key. The owner steps (making the key, the secret, handing
 over the public line) are in docs/RELEASE_SIGNING.md. **R2b** pins the public key and sets
-`SIGS_FROM` to its own release; releases before it keep installing.
+`SIGS_FROM` to its own release; releases before it keep installing. The parent's calls for R2b
+(2026-12-18): the Sign step loses continue-on-error (a failed signing fails the release job), and a
+release before `SIGS_FROM` counts as unsigned (it stops unless `FOUNDRY_ALLOW_UNVERIFIED=1` by hand,
+never under `-Unattended`).
+**R3, v0.181.359** (D38; Victor, 2026-12-18: the installer raises Forgejo's attachment limit): the
+router copies a GitHub release (its code as a pull mirror, its release and files) to the LAN git
+server the local fields name, once that server is enrolled: "Copy now" on the Releases card, or
+every hour with `release_copy_auto` (off). It copies and never rebuilds: every file is checked
+against GitHub's size and `ASSETS.SHA256SUMS`, both sums files against their signatures, and
+`SHA256SUMS` goes last, so a LAN release that has it is complete. git-server.sh sizes `[attachment]
+MAX_SIZE` to the release's largest file. Nothing reads the LAN copy until R4 and R5.
 
 ### Test strategy
 

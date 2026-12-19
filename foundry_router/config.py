@@ -1092,6 +1092,9 @@ class ReleasesConfig(BaseModel):
     release_local_url: str = ""
     release_local_repo: str = ""
     release_local_fingerprint: str = ""
+    # v0.181.359 (R3, release_copy.py): copy GitHub's newest release and the router's own to the
+    # local source's git server every hour. Not a source setting: nothing reads the LAN copy yet.
+    release_copy_auto: bool = False
 
 
 class SetupConfig(BaseModel):

@@ -6459,10 +6459,15 @@ function relErrHtml(e) {
   return list ? `<ul style="margin:4px 0;padding-left:18px">${list.map(x => `<li>${esc(x)}</li>`).join("")}</ul>`
     : esc((e && e.message) || String(e));
 }
-// only the keys that differ from the saved values, plus the typed confirm when the repo changed
+// only the keys that differ from the saved values, plus the typed confirm when the repo changed;
+// release_copy_auto (R3) is a bool (a missing value reads as off)
 function relSaveBody(d, f) {
   const b = {};
-  for (const [k, v] of Object.entries(f)) if (k !== "confirm" && v !== d.values[k]) b[k] = v;
+  for (const [k, v] of Object.entries(f)) {
+    if (k === "confirm") continue;
+    if (k === "release_copy_auto") { if (!!v !== !!d.values[k]) b[k] = !!v; continue; }
+    if (v !== d.values[k]) b[k] = v;
+  }
   if ("release_github_repo" in b) b.confirm_github_repo = f.confirm;
   return b;
 }
@@ -6500,6 +6505,10 @@ function relCardHtml(d) {
     <div class="row"><button class="act primary" id="rel-save" type="button">Save</button><button class="act" id="rel-check-btn" type="button">Check sources</button></div>
     <div class="err" id="rel-err" style="display:none"></div>
     <div id="rel-check">${relCheckHtml(d.check, v.release_local_fingerprint)}</div>
+    <h4 style="margin:10px 0 4px">Copy to the git server</h4>
+    <div class="hint">Copies the router's own release and GitHub's newest release, with their files, to the local source's git server. It copies and never rebuilds. Nothing reads the copy yet, so nothing a machine runs changes.</div>
+    <div id="rel-copy">${relCopyHtml(d.copy)}</div>
+    <div class="row"><label><input type="checkbox" id="rel-copy-auto" ${v.release_copy_auto ? "checked" : ""}> Copy automatically every hour</label> <span class="hint">(saved with Save)</span></div>
     <div class="hint">Follows this setting once it can be saved:</div>${list(rd.reads)}
     <div class="hint">Reads GitHub only, whatever is saved here:</div>${list(rd.github_only)}`;
 }
@@ -6510,7 +6519,8 @@ async function releasesCard() {
   const val = id => $(id).value.trim();
   const collect = () => ({release_source: $("#rel-source").value, release_order: $("#rel-order").value,
     release_github_repo: val("#rel-repo"), release_local_url: val("#rel-url"),
-    release_local_repo: val("#rel-lrepo"), release_local_fingerprint: val("#rel-fp"), confirm: val("#rel-confirm")});
+    release_local_repo: val("#rel-lrepo"), release_local_fingerprint: val("#rel-fp"), confirm: val("#rel-confirm"),
+    release_copy_auto: !!($("#rel-copy-auto") || {}).checked});
   const err = e => { const box = $("#rel-err"); box.innerHTML = e ? relErrHtml(e) : ""; box.style.display = e ? "" : "none"; };
   const sync = () => { $("#rel-confirm-row").style.display = relConfirmShown(d, $("#rel-repo").value) ? "" : "none"; };
   $("#rel-repo").oninput = sync; sync();
@@ -6532,6 +6542,49 @@ async function releasesCard() {
     catch (e) { err(e); toast(e.message, true); }
     finally { b.disabled = false; }
   };
+  // R3: Copy now starts the copy on the router; Refresh reads its state again (the block only,
+  // so unsaved edits above stay)
+  const copyBlock = async () => {
+    try { const d2 = await api("releases"); d.copy = d2.copy; $("#rel-copy").innerHTML = relCopyHtml(d.copy); bindCopy(); }
+    catch (e) { err(e); }
+  };
+  const bindCopy = () => {
+    if (!$("#rel-copy-refresh") || !$("#rel-copy-btn")) return;      // an older router: no block
+    $("#rel-copy-refresh").onclick = copyBlock;
+    $("#rel-copy-btn").onclick = async () => {
+      err(null); const b = $("#rel-copy-btn"); b.disabled = true;
+      try { await api("releases/copy", {method: "POST"}); toast("Copy started"); }
+      catch (e) { err(e); toast(e.message, true); }
+      await copyBlock();
+    };
+  };
+  bindCopy();
+}
+
+// R3 (v0.181.359, release_copy.py): copy GitHub's releases to the local source's git server.
+// cp is GET /admin/api/releases' `copy`: {ready, code, text, auto, state, last}. Copy now is
+// disabled, with the reason, while the copy cannot run or one runs. Every value escaped.
+function relCopyHtml(cp) {
+  if (!cp) return `<div class="hint" id="rel-copy-ready">This router does not say whether it can copy releases.</div>`;
+  const st = cp.state || {}, run = st.state === "running";
+  const why = !cp.ready ? String(cp.text || "not ready") : run ? "a copy runs: wait for it to end" : "";
+  const head = cp.ready ? `<div class="hint" id="rel-copy-ready">Ready: ${esc(cp.text || "")}.</div>`
+    : `<div class="hint" id="rel-copy-ready"><b>Not ready:</b> ${esc(cp.text || "")}.</div>`;
+  const where = (st.tag ? ", " + esc(st.tag) : "") + (st.step ? ": " + esc(st.step) : "") + (st.by ? " (by " + esc(st.by) + ")" : "");
+  const runLine = run ? `<div class="row" id="rel-copy-run"><span class="pill warn">running</span> since ${esc(_tsText(st.since))}${where}</div>`
+    : st.state === "failed" ? `<div class="row" id="rel-copy-run"><span class="pill bad">failed</span> ${esc(st.why || "")}${where}</div>` : "";
+  const btn = `<button class="act" id="rel-copy-btn" type="button"${why ? ` disabled title="${esc(why)}"` : ""}>Copy now</button>
+    <button class="act" id="rel-copy-refresh" type="button">Refresh</button>`;
+  const rows = (cp.last || []).map(r => `<tr><td class="nw"><b>${esc(r.tag)}</b></td>
+    <td class="nw"><span class="pill ${r.result === "ok" ? "ok" : r.result === "failed" ? "bad" : "warn"}">${esc(r.result || "")}</span></td>
+    <td class="nw">${esc(_tsText(r.at))}</td><td class="nw">${esc(r.by || "")}</td>
+    <td class="nw">${esc(r.copied ?? "")} / ${esc(r.skipped ?? "")}</td><td class="nw">${esc(r.sig || "")}</td>
+    <td>${r.step ? esc(r.step) + ": " : ""}${esc(r.why || "")}${r.said ? " (the server said: " + esc(r.said) + ")" : ""}</td></tr>`).join("");
+  const table = rows ? `<div class="tscroll"><table id="rel-copy-table"><tr><th>tag</th><th>result</th><th>when</th><th>by</th><th>copied / skipped</th><th>signature</th><th>why</th></tr>${rows}</table></div>`
+    : `<div class="hint">No copy yet.</div>`;
+  const al = cp.auto_last || {};
+  const autoLine = al.at ? `<div class="hint" id="rel-copy-auto-last">Last hourly check: ${esc(_tsText(al.at))}: ${esc(al.outcome || "")}</div>` : "";
+  return `${head}${runLine}<div class="row">${btn}</div>${autoLine}${table}`;
 }
 
 // Access → Secrets (secret_store.py / secrets_api.py): the central, write-only
