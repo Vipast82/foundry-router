@@ -64,13 +64,36 @@ config.yaml changes are also a version in Config history) and is audited.
 | "make Foundry-Chat use only local and Claude" | `set_persona_routes`: `local` / `Claude` / `ChatGPT` (`GPT`) keep the persona's current routes of that family; also model ids, `model@backend`, a backend name. The card shows the concrete `model@backend`. A strict persona tied to a backend that can't serve a new route is refused; `backend=""` unties it. | persona |
 | "128K context", "turn off its MCP tools", "high effort" | `set_persona_fields` (same rules as the Personas tab: `persona_rules.py`; MCP grants by `mcp_add` / `mcp_remove`) | persona |
 | "make a research persona like Foundry-Chat" | `create_persona` (`copy_from` or template `strict-chat` / `flexible-chat`; starts disabled); the result names client keys whose persona allow-list must add it: `grant_persona_to_client`, one card each | persona |
+| "give all my personas all the MCP tools" | `grant_mcp_tools` (v0.181.360): one card for several or all enabled chat personas. "All" servers are loaded on demand (`mcp_tool_mode: finder`), so a persona's prompt does not carry every tool's definition; servers a persona shuts out (`"!name"`) stay out, and the card says so | persona |
 | "run its evals" | `run_persona_evals` (every persona write reminds you) | persona |
 | "turn off the GPT backend" | `set_backend_enabled`; the card lists every persona left with no usable route (strict: refused; flexible: falls back to the pool) | backend |
 | "raise the tool round limit to 12" | `get_router_config` / `set_router_config` (`section.key`, named list items by name); validated before the card, which says what applies live and what needs a restart. Secrets refused. | router_config |
-| anything else | `list_admin_endpoints` (generated from the app), `admin_get` (any GET, secrets scrubbed), `admin_call` (any other admin write). Not from the chat: client-key create/rotate, Meridian sign-in, MCP tokens, import, raw backend list, router restart. Deletes and clears always need the card, even on auto. | read / admin |
+| anything else | `list_admin_endpoints` (generated from the app), `admin_get` (any GET, secrets scrubbed), `admin_call` (any other admin write). Users, client keys, secrets, machines, MCP connections, git servers, addresses a stored key is sent to and a router restart need **Full admin** (below). Deletes and clears always need the card, even on auto. | read / admin |
 | "research the new models" | `research_status`, `research_models` | read / admin |
 | "how is performance?" | `performance_report` (requests and errors per persona, speed per model, backend health, tool failures, round-cap hits, the perf advisor, brain metrics when recorded) | read |
 | the chat's own model | `get_chat_backend` / `set_chat_backend`, or **Settings… → Chat model** | router_config |
+
+### Full admin (v0.181.360)
+
+**Turn on Full admin** (in the chat's header; only an admin's sign-in has it) lets that one chat
+make every change the dashboard can, for 60 minutes (**Settings… → Full admin**,
+`operator_chat.full_admin_minutes`, 5 to 720). It ends by itself, when you turn it off, or at
+once when your key loses the admin scope. A red bar shows the time left.
+
+- Every admin change is a card, whatever the run-without-a-card switches say, and it runs as you:
+  the same checks as on the page (your own address, the last admin, the release repository).
+- Passwords, keys and tokens are typed **on the card**, never in a message. The model writes a
+  field name; the router puts in what you typed. It is not in the chat, the audit or the log.
+- What such a call answers (a new key, an enrollment code) is shown to you once, on the page. The
+  model gets the status, the answer's field names and which config sections changed. An error that
+  could quote what you typed is also shown only to you.
+- A route that saves a whole section (backends, code checks, A2A, an MCP server, an agent) keeps
+  every field the request leaves out; the card lists what changes, old → new.
+- Still on their own pages: import, backup and restore, the logo (files), and a slot's Studio
+  password.
+
+Without Full admin the chat refuses these, and says so. A sign-in limited to projects gets none of
+the router-wide tools.
 
 **The chat's own model** (`operator_chat.routes` in config.yaml): an ordered list
 of `{backend, model}`; each call is pinned to that backend and passes the budget

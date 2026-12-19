@@ -1689,6 +1689,8 @@ class OperatorChatConfig(BaseModel):
     # check needed more reads than that). Set in Automation -> Chat -> Settings.
     max_tool_calls: int = Field(default=30, ge=1, le=200)
     max_model_calls: int = Field(default=10, ge=1, le=50)
+    # v0.181.360: how long Full admin stays on in a chat after an admin turns it on
+    full_admin_minutes: int = Field(default=60, ge=5, le=720)
 
 
 # the classes that may push an alert (alerts.py); everything else is digest-only

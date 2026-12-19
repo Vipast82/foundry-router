@@ -81,6 +81,10 @@ INTERNAL_TOKEN = secrets.token_urlsafe(32)
 # admin scope, never sent off the process, a fresh value per start.
 INTERNAL_ADMIN_HEADER = "x-foundry-internal-admin"
 INTERNAL_ADMIN_TOKEN = secrets.token_urlsafe(32)
+# v0.181.360: the admin a Full admin chat acts for (chat_router_tools.admin_request). Read only
+# beside a valid INTERNAL_ADMIN_TOKEN, so only code in this process can name one: the call is
+# then that admin's own (strict-admin routes answer it, the event log names them).
+INTERNAL_ACTOR_HEADER = "x-foundry-internal-actor"
 # The Foundry Client's relay (foundry_client/relay.py) heart-beats, claims its
 # stack actions and reports them with an operator-scoped key. These routes
 # admit that scope; control_api.py then limits such a key to source kind
@@ -164,6 +168,10 @@ def identify(cfg, headers: dict, agent_tokens: Optional[dict] = None) -> tuple[O
                  "personas": [], "internal": True}, True)
     admin = headers.get(INTERNAL_ADMIN_HEADER)
     if admin and hmac.compare_digest(admin.encode(), INTERNAL_ADMIN_TOKEN.encode()):
+        actor = headers.get(INTERNAL_ACTOR_HEADER)
+        if actor:
+            return ({"client_id": actor, "scopes": ["admin"], "personas": [],
+                     "full_admin_chat": True}, True)
         return ({"client_id": "foundry:operator-chat", "scopes": ["admin"],
                  "personas": [], "internal": True}, True)
     from .client_keys import matches

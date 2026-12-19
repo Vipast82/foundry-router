@@ -1,3 +1,34 @@
+## v0.181.360 - Full admin in the operator chat: one chat that can make any change on the router, each on a card, with keys typed on the card; and the ordinary chat can no longer raise its own rights
+
+Asked: "an admin-level chat that can make all / any changes on Foundry-Router - it basically has full admin privileges .. so for instance I can tell it I want certain personas to have access to all the MCP tools, and it will set it up for me."
+
+**All the MCP tools for the personas you name** (`grant_mcp_tools`, any operator chat). "Give all my personas access to all the MCP tools" is one card for every enabled chat persona. All servers are granted as `"*"` and loaded on demand (`mcp_tool_mode: finder`), and `mcp_tools_in_direct` is turned on where it was off. A server a persona shuts out stays out, and a persona whose clients bring their own tools (Kilo, Cline) is named; a strict persona with a dead route no longer blocks a card that does not touch its routes.
+
+**Full admin** (Automation → Chat → "Turn on Full admin"; docs/AUTOMATION_GUI.md). Only an admin's sign-in, not limited to projects, for 60 minutes (`operator_chat.full_admin_minutes`, 5 to 720, Settings… → Full admin). That chat then reaches users and sign-in, client keys, secrets, machines, MCP connections, git servers, agents, code checks, the release source and a restart.
+- Always a card, whatever the run-without-a-card switches say. It runs as that admin, from their own address, so the routes' own checks hold. A card made under Full admin does not run once it is off, and is not used up.
+- Passwords, keys and typed confirmations are entered on the card. The model writes `{{secret:label}}` or `{{typed:label}}` and never sees the value; a secret the model writes itself is refused, and so is a secret in a field the router does not keep secret.
+- The answer (a new key, a code) goes to the page once (`Cache-Control: no-store`). The model, the stored chat, the audit and the event log get the status, the answer's field names and the config sections that changed. Rotating the key you are signed in with keeps the new key on screen above the sign-in page.
+- Routes that save a whole section (backends, code checks, A2A, an MCP server, an agent) keep what the request leaves out, and the card shows old → new.
+- Still on their own pages: import, backup, the logo, a slot's Studio password.
+
+**Security: what an operator's chat could do, closed.** The chat's config and admin tools run with admin rights. A sign-in with only the operator scope could use them to give its own key the admin scope, turn admin protection off, make the router run a command (code checks), mint a machine's enrollment code, take over a key's owner, send a stored key to an address of its choice (backend, brain, semantic cache, LiteLLM, Meridian, MCP, agent, inspect-service, alert-webhook and archive addresses, and `${VAR}` in any setting), send chat attachments or all model traffic elsewhere, open the MCP sandbox's network, or offer every MCP tool to the network without a token. It needed an operator sign-in. If anyone but you has one, look at Automation → Chat → Audit and at the scopes in Access → Clients & Keys.
+- These now need Full admin. For config.yaml the rule is read from the config's own schema, so a new section with a key in it is covered from the day it is added.
+- So an ordinary operator chat is refused some changes it could make before: the addresses above, a whole section that holds keys, MCP servers, agents, A2A, Foundry-MCP, machines, owners, provider keys, the alert webhook. Their other settings stay open to it.
+- A sign-in limited to projects gets none of the router-wide tools, and cannot change the router-wide settings document.
+- A card shows the whole request of every admin and config call, not the first 120 to 400 characters.
+- When an address changes and the key stored for it stays, the card says the key is sent to the new address.
+- A refused config value is never quoted back: the validator's message named the value, and for `${VAR}` that is the secret itself.
+- `headers` values are masked wherever the config is shown, exported without secrets or diffed.
+- Meridian's `quota_path` is always a path on Meridian's own address.
+
+`list_admin_endpoints` names the areas first and shows a route's fields when the filter is narrow; eight routes got the description it reads.
+
+Reviews: one for correctness (13 findings) and one for security (8), then a second security pass over the fixes (5 more, one of them high: a validation error could quote a host secret to the model); all fixed, each with a test through the chat, and the reviewer's probes run again with nothing leaking. The page was checked in a browser on a local demo router with a stand-in model: the persona card, the switch, the typed token, the key shown once, rotating the signed-in key, and phone width.
+
+Known: not yet tried with a real model or on the live router. `{{typed:...}}` in a number or on/off setting is refused when the card is planned. A config value a custom validator refuses is reported as "is not a valid value", without the validator's own words.
+
+Gate: tests/ without coordinator 7004 passed, 3 skipped, 1 failed: test_the_installer_version_matches_the_release, because install/git-server.sh still said 0.181.359. That line was raised, and the 17 test files that read the git server's code or scripts or test this chat ran again on the final tree: 873 passed, 2 skipped. tests/coordinator half A 1600 passed, half B 1704 passed. Nothing changed after that but these notes. Gate venv C:/t/gvenv. v0.181.360
+
 ## v0.181.359 - The release copy job (phase 8 R3): the router copies Foundry-Router's GitHub releases to the LAN git server, and the git server's installer sizes Forgejo's attachment limit; nothing reads the LAN copy yet, so nothing a machine runs changes
 
 Phase 8's R3 (plan rev 6; D38; Victor's answer on 2026-12-18 that the installer raises Forgejo's attachment limit). The router can now copy a GitHub release, its code and its files, to the LAN git server the Releases card's local fields name. It copies and never rebuilds. Nothing reads the LAN copy yet (R4, R5): the installers, the Foundry Client and the deploy still read GitHub. This router has no local fields saved, so nothing runs here until the owner saves them and enrols the git server. The new switch `release_copy_auto` ships off. No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md. AU's settings do not change.

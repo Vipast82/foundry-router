@@ -60,6 +60,10 @@ def redact(obj: Any) -> Any:
         for k, v in obj.items():
             if is_secret_key(k) and isinstance(v, str) and v and not _ENV_REF_RE.match(v):
                 out[k] = REDACTED
+            elif str(k).lower() == "headers" and isinstance(v, dict):
+                # v0.181.360: an MCP server's headers carry its key under any name
+                out[k] = {h: REDACTED if isinstance(x, str) and x and not _ENV_REF_RE.match(x)
+                          else x for h, x in v.items()}
             else:
                 out[k] = redact(v)
         return out
@@ -104,6 +108,11 @@ def secret_values(svc) -> set[str]:
             for k, v in o.items():
                 if is_secret_key(k) and isinstance(v, str) and len(v) >= 6:
                     vals.add(v)
+                elif str(k).lower() == "headers" and isinstance(v, dict):    # v0.181.360
+                    for x in v.values():
+                        x = x.split(" ", 1)[-1] if isinstance(x, str) else ""   # "Bearer <key>"
+                        if len(x) >= 12:          # shorter is "application/json", not a key
+                            vals.add(x)
                 else:
                     walk(v)
         elif isinstance(o, list):

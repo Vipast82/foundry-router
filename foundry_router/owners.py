@@ -616,6 +616,7 @@ async def owners_view(request: Request):
 
 @router.post("/admin/api/owners")
 async def owners_set(request: Request):
+    """{kind, name, owner}: say which user owns a key, machine or project (owner "" = nobody)."""
     from starlette.concurrency import run_in_threadpool
     try:
         actor = _actor(request)

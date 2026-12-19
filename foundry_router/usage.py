@@ -653,7 +653,8 @@ class MeridianUsage:
                         return q, None
                 return None, (body.get("error")
                               or f"companion usage HTTP {body.get('status')}")
-        url = base_url.rstrip("/") + self.cfg.quota_path
+        # v0.181.360: always a path ("@host/x" here would send the key to another host)
+        url = base_url.rstrip("/") + "/" + str(self.cfg.quota_path or "").lstrip("/")
         headers = {}
         if api_key:
             # Same auth every other Meridian call already sends.

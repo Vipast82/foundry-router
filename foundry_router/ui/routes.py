@@ -1144,6 +1144,8 @@ async def cost_compare(request: Request):
 
 @router.post("/admin/api/mcp-aggregator")
 async def set_mcp_aggregator(request: Request):
+    """Foundry-MCP, only the fields given: {enabled?, token?, token_header?, base_path?,
+    advertise_url?, profiles?, persona_endpoints?, user_hidden_servers?}. Needs a restart."""
     svc = _svc(request)
     body = await request.json()
     allowed = {"enabled", "token", "token_header", "base_path", "advertise_url",
@@ -3323,6 +3325,8 @@ async def set_mcp_token(request: Request):
 
 @router.post("/admin/api/mcp_servers")
 async def upsert_mcp(request: Request):
+    """{name, url, transport?, enabled?, headers?: {name: value}, timeout_seconds?, ...}: add
+    or edit an MCP server and sync its tools. Its token: POST /admin/api/mcp_servers/token."""
     svc = _svc(request)
     body = await request.json()
     if not body.get("name") or not body.get("url"):

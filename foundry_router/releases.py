@@ -389,6 +389,9 @@ async def get_releases(request: Request):
 
 @router.post("/admin/api/config/releases")
 async def set_releases(request: Request):
+    """Where every machine's code comes from, only the fields given: {release_source?,
+    release_github_repo?, confirm_github_repo? (the new repository typed again),
+    release_local_url?, release_local_repo?, release_local_fingerprint?}."""
     svc = _svc(request)
     refused = _strict_admin("changing the release source")
     if refused is not None:

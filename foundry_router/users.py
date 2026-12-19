@@ -1017,6 +1017,8 @@ async def users_view(request: Request):
 
 @router.post("/admin/api/users")
 async def users_save(request: Request):
+    """{name, role?: admin|user, enabled?, password?, personas?: [names]|null, roblox_user_id?,
+    training_include?}: add a user or change the fields given."""
     from starlette.concurrency import run_in_threadpool as run_sync
     try:
         actor = _admin(request)
@@ -1137,6 +1139,9 @@ SETTINGS = {"enabled": bool, "allow_http_login": bool, "session_hours": (int, fl
 
 @router.post("/admin/api/config/users_auth")
 async def save_settings(request: Request):
+    """Sign-in and the address allow-list, only the fields given: {enabled?, allowlist?:
+    [ranges], session_hours?, host_check?, host_names?, ...} (GET /admin/api/users shows
+    them under settings)."""
     from starlette.concurrency import run_in_threadpool
 
     from .config import UsersAuthConfig

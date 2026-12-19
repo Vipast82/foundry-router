@@ -570,6 +570,7 @@ async def list_servers(request: Request):
 
 @router.post(A)
 async def add_server(request: Request):
+    """{name, note?}: add a LAN git server; answers its one-time enrollment code."""
     svc = _svc(request)
     try:
         b = await _body(request)
@@ -735,6 +736,8 @@ SETTINGS = {"backup_alert_hours": int, "offline_alert_hours": int,
 
 @router.post("/admin/api/config/git_servers")
 async def set_settings(request: Request):
+    """Git server and mirror settings, only the fields given: {mirror_hosts?: [hosts], ...}
+    (GET /admin/api/git-servers shows them)."""
     from .config import GitServersConfig
     svc = _svc(request)
     try:

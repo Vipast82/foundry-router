@@ -8,6 +8,8 @@ name and project allow-list; nothing here is reachable with a bare client key.
 
 from __future__ import annotations
 
+from typing import Optional
+
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
@@ -16,6 +18,26 @@ from .control_api import _body, _not_for_users, _op
 from .control_center import ControlError
 
 router = APIRouter()
+
+
+def _admin_of(request: Request, s: dict) -> Optional[dict]:
+    """v0.181.360: who a Full admin chat acts for, or None when this session is not a real
+    admin's: the admin scope, not a user's, not limited to projects. A key session's scopes
+    are read from the key as it is now, not from when it signed in."""
+    if "admin" not in (s.get("scopes") or []) or s.get("role") == "user" or s.get("projects"):
+        return None
+    cid = str(s.get("client_id") or "")
+    if not s.get("user_session"):
+        c = next((c for c in request.app.state.services.config_store.config.clients or []
+                  if c.name == cid), None)
+        if c is None or not c.enabled or "admin" not in (c.scopes or []) \
+                or getattr(c, "projects", None):
+            return None
+    peer = request.client
+    return {"client_id": cid, "base": str(request.base_url).rstrip("/"),
+            "peer": (peer.host, peer.port) if peer else ("", 0)}
+
+
 P = "/control/api/chat"
 
 
@@ -55,7 +77,20 @@ async def create_thread(request: Request):
 @_guard
 async def thread(request: Request, thread_id: str):
     s = _op(request)
-    return _eng(request).thread(thread_id, s["actor"])
+    eng = _eng(request)
+    return {**eng.thread(thread_id, s["actor"]),
+            "full_admin": eng.full_admin_view(thread_id, s["actor"], _admin_of(request, s))}
+
+
+@router.post(P + "/threads/{thread_id}/full-admin")
+@_guard
+async def full_admin(request: Request, thread_id: str):
+    """{"on": true|false}: Full admin for this chat, for an admin only, for a limited time."""
+    s = _op(request, mutate=True)
+    b = await _body(request)
+    if not isinstance(b.get("on"), bool):
+        raise ChatError("on must be true or false")
+    return _eng(request).set_full_admin(thread_id, s["actor"], _admin_of(request, s), b["on"])
 
 
 @router.post(P + "/threads/{thread_id}/rename")
@@ -86,33 +121,41 @@ async def turn(request: Request, thread_id: str):
     if not eng.svc.control.rate_ok(s["actor"]):
         raise ControlError("too many chat turns; wait a minute", "rate_limited", 429)
     return await eng.turn(thread_id, str(b.get("text") or ""), s["actor"], s["projects"],
-                          s["scopes"])
+                          s["scopes"], admin=_admin_of(request, s))
 
 
 @router.post(P + "/confirms/{confirm_id}")
 @_guard
 async def decide(request: Request, confirm_id: str):
-    """{"decision": "confirm"|"decline", "picked": [call ids]}"""
+    """{"decision": "confirm"|"decline", "picked": [call ids], "fills": {call id: {label:
+    what the admin typed}}}. `reveals` in the answer is shown once and kept nowhere."""
     s = _op(request, mutate=True)
     _not_for_users(s, "chat (it comes with agents given to each user)")
     b = await _body(request)
     picked = b.get("picked")
     if picked is not None and not isinstance(picked, list):
         raise ChatError("picked must be a list of call ids")
-    return await _eng(request).decide(confirm_id, s["actor"], s["projects"],
-                                      [str(x) for x in picked] if picked is not None else None,
-                                      str(b.get("decision") or "confirm"), s["scopes"])
+    fills = b.get("fills")
+    if fills is not None and not isinstance(fills, dict):
+        raise ChatError("fills must be {call id: {label: text}}")
+    out = await _eng(request).decide(confirm_id, s["actor"], s["projects"],
+                                     [str(x) for x in picked] if picked is not None else None,
+                                     str(b.get("decision") or "confirm"), s["scopes"],
+                                     admin=_admin_of(request, s), fills=fills)
+    return JSONResponse(out, headers={"Cache-Control": "no-store"})
 
 
 @router.get(P + "/settings")
 @_guard
 async def get_settings(request: Request):
-    _op(request)
+    s = _op(request)
     eng = _eng(request)
     tools, models = eng.limits()
     return {"auto_classes": eng.auto_classes(), "classes": [
         {"id": c, "label": CLASS_LABEL[c]} for c in CONFIRM_CLASSES], "catalog": eng.catalog(),
-        "max_tool_calls": tools, "max_model_calls": models}
+        "max_tool_calls": tools, "max_model_calls": models,
+        "full_admin_minutes": eng.admin_minutes(),
+        "full_admin_available": _admin_of(request, s) is not None}
 
 
 @router.put(P + "/settings")
@@ -124,11 +167,16 @@ async def put_settings(request: Request):
                            "restricted to projects", "forbidden", 403)
     b = await _body(request)
     eng = _eng(request)
-    lim = {k: b[k] for k in ("max_tool_calls", "max_model_calls") if b.get(k) is not None}
+    lim = {k: b[k] for k in ("max_tool_calls", "max_model_calls", "full_admin_minutes")
+           if b.get(k) is not None}
+    if lim.get("full_admin_minutes") == eng.admin_minutes():
+        lim.pop("full_admin_minutes")                  # the drawer sends it back unchanged
+    if "full_admin_minutes" in lim and _admin_of(request, s) is None:
+        raise ControlError("how long Full admin lasts is set by an admin", "admin_only", 403)
     if lim:
-        hi = {"max_tool_calls": 200, "max_model_calls": 50}
+        hi = {"max_tool_calls": 200, "max_model_calls": 50, "full_admin_minutes": 720}
         try:
-            lim = {k: max(1, min(hi[k], int(v))) for k, v in lim.items()}
+            lim = {k: max(5 if k == "full_admin_minutes" else 1, min(hi[k], int(v))) for k, v in lim.items()}
         except (TypeError, ValueError):
             raise ControlError("limits must be whole numbers", "bad_request", 400) from None
 
@@ -138,6 +186,7 @@ async def put_settings(request: Request):
     out = {"auto_classes": eng.set_auto_classes(b.get("auto_classes") or {}, s["actor"])
            if b.get("auto_classes") is not None else eng.auto_classes()}
     out["max_tool_calls"], out["max_model_calls"] = eng.limits()
+    out["full_admin_minutes"] = eng.admin_minutes()
     return out
 
 

@@ -279,6 +279,7 @@
   .diff .p { font:600 12px var(--code-font); overflow-wrap:anywhere; }
   .diff .b { color:var(--bad); overflow-wrap:anywhere; } .diff .a { color:var(--ok); overflow-wrap:anywhere; }
   /* login + toasts */
+  .modal.over { z-index:85; }      /* a key shown once stays above the sign-in screen */
   #login { position:fixed; inset:0; background:var(--bg); z-index:80; display:none; align-items:center; justify-content:center; padding:16px; }
   #login.show { display:flex; }
   #login .box { background:var(--panel); border:1px solid var(--line-2); border-radius:6px; padding:18px; width:min(460px, 100%); }
@@ -314,6 +315,13 @@
   .ask .opts { display:flex; gap:6px; flex-wrap:wrap; margin-top:6px; }
   .changed { margin:6px 0; font-size:12.5px; } .changed ul { margin:3px 0 0; padding-left:18px; }
   .confirm { margin:8px 0 2px; padding:10px 12px; border:1px solid var(--line); border-left:4px solid var(--warn); border-radius:6px; background:var(--panel); }
+  .confirm.admin { border-left-color:var(--bad); }
+  .confirm .fills { display:grid; gap:6px; margin:6px 0 0 24px; max-width:520px; }
+  .confirm .fills label { display:grid; gap:2px; font-size:12.5px; }
+  .confirm .fills input { width:100%; }
+  .confirm pre.full { margin:6px 0 0 24px; max-height:34vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; }
+  .full-admin { margin:6px 0; display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  .full-admin[hidden] { display:none; }
   .confirm.done { border-left-color:var(--line-2); opacity:.9; }
   .ccalls { list-style:none; margin:6px 0 0; padding:0; display:grid; gap:6px; }
   .ccalls li { border:1px solid var(--line); border-radius:5px; padding:6px 8px; background:var(--bg); }
@@ -2575,6 +2583,7 @@ const CHAT_EXAMPLES = [
   "Start Animal Uprising from the next sprint that isn't done",
   "Set the Claude cutoff to 85 and the GPT cutoff to 90",
   "Restart Kilo at the next safe point",
+  "Give all my personas access to all the MCP tools",
 ];
 const CLS_PILL = {read: "", draft: "info", preview: "info", ask: "", deploy: "warn", cutoffs: "warn", persona: "warn",
   sprint: "warn", decision: "warn", restart: "bad", tracks: "warn", memory: "warn", backend: "warn",
@@ -2589,7 +2598,8 @@ const CH = {
   create: title => api("chat/threads", {method: "POST", body: {title: title || ""}}),
   thread: id => api("chat/threads/" + encodeURIComponent(id)),
   send: (id, text) => api(`chat/threads/${encodeURIComponent(id)}/turns`, {method: "POST", body: {text}}),
-  decide: (cid, decision, picked) => api("chat/confirms/" + encodeURIComponent(cid), {method: "POST", body: {decision, picked}}),
+  decide: (cid, decision, picked, fills) => api("chat/confirms/" + encodeURIComponent(cid), {method: "POST", body: {decision, picked, fills: fills || {}}}),
+  fullAdmin: (id, on) => api(`chat/threads/${encodeURIComponent(id)}/full-admin`, {method: "POST", body: {on}}),
   del: id => api(`chat/threads/${encodeURIComponent(id)}/delete`, {method: "POST", body: {}}),
   rename: (id, title) => api(`chat/threads/${encodeURIComponent(id)}/rename`, {method: "POST", body: {title}}),
   settings: () => api("chat/settings"),
@@ -2611,6 +2621,7 @@ async function renderAsk() {
       </aside>
       <section class="chat-main">
         <div class="chat-head row" id="chat-head" style="margin:0"></div>
+        <div class="banner bad full-admin" id="chat-full" role="status" hidden></div>
         <div class="chat-msgs" id="chat-msgs" aria-live="polite"></div>
         <form id="chat-form" class="chat-form"><label for="chat-text" class="sr-only">Message</label>
           <textarea id="chat-text" rows="2" maxlength="4000" placeholder="Say what you want: start a sprint, change a setting, restart Kilo, answer a decision…" style="font-family:inherit;font-size:14px"></textarea>
@@ -2637,7 +2648,7 @@ function renderThreadList() {
 async function renderThread() {
   const box = $("#chat-msgs"), head = $("#chat-head"); if (!box) return;
   $("#chat-ex").innerHTML = CHAT_EXAMPLES.map(x => `<button class="act" type="button" data-ex="${esc(x)}" style="font-size:12px">${esc(x)}</button>`).join("");
-  if (!S.chat.thread) { head.innerHTML = ""; box.innerHTML = `<div class="chat-empty"><h2 style="margin-top:0">Operator chat</h2>
+  if (!S.chat.thread) { head.innerHTML = ""; $("#chat-full").hidden = true; box.innerHTML = `<div class="chat-empty"><h2 style="margin-top:0">Operator chat</h2>
     <p class="hint">Say what you want in plain language. The chat reads the sprints, settings, usage and stack, then makes typed calls the router checks.
     Reads, drafts and previews run at once. Deploys, cutoff changes, persona and backend changes, router settings, admin actions, sprint starts, decisions and restarts come back as a card you confirm.</p></div>`; return; }
   try { S.chat.view = await CH.thread(S.chat.thread); } catch (e) { box.innerHTML = `<p class="hint">${esc(e.message)}</p>`; return; }
@@ -2645,13 +2656,47 @@ async function renderThread() {
   head.innerHTML = `<b class="chat-title" title="${esc(v.title || "Chat")}">${esc(v.title || "Chat")}</b><span class="hint" style="margin:0;white-space:nowrap">${esc(when(v.created_ts))}</span>
     <button class="ic" type="button" data-act="ch-rename" title="Rename">✎</button>
     <button class="act" type="button" data-act="ch-audit" title="Every turn, call and confirmation of this chat, as the router logged them">Audit</button>
+    ${(v.full_admin || {}).available && !v.full_admin.on ? `<button class="act" type="button" data-act="ch-full-on" title="Let this chat also change users, client keys, secrets, sign-in, machines, MCP connections, code checks, the release source and restart the router, for ${esc(String(v.full_admin.minutes))} minutes. Every such change is a card you confirm.">Turn on Full admin</button>` : ""}
     <button class="act" type="button" data-act="ch-refresh" title="Reload (action results arrive as the coordinator or client reports them)">Refresh</button>
     <button class="ic danger" type="button" data-act="ch-del" title="Delete this chat">✕</button>`;
+  renderFullAdmin();
   const cards = Object.fromEntries((v.confirms || []).map(c => [c.confirm_id, c]));
   box.innerHTML = (v.turns || []).map(t => turnHtml(t, cards)).join("") || `<p class="hint">Say something below.</p>`;
   if (S.chat.busy) box.insertAdjacentHTML("beforeend", `<div class="msg me"><div class="bub">${esc(S.chat.busy)}</div></div><div class="msg ai"><div class="bub hint" style="margin:0">Thinking… (reads run now; changes come back as a card)</div></div>`);
   box.scrollTop = box.scrollHeight;
   fillActionPills();
+}
+function renderFullAdmin() {
+  const el = $("#chat-full"), f = (S.chat.view || {}).full_admin || {}; if (!el) return;
+  clearTimeout(S.chat.fullTimer);
+  const left = f.on ? f.until * 1000 - Date.now() : 0;
+  el.hidden = left <= 0;
+  if (left <= 0) { el.innerHTML = ""; if (f.on) { f.on = false; renderThread(); } return; }
+  const mins = Math.ceil(left / 60000);
+  el.innerHTML = `<span><b>Full admin is on</b> for ${mins} more minute${mins === 1 ? "" : "s"}. This chat can change anything on the router; admin changes always wait for your card. Type passwords and keys on the card, never in a message.</span><span class="grow"></span><button class="act" type="button" data-act="ch-full-off">Turn off Full admin</button>`;
+  S.chat.fullTimer = setTimeout(renderFullAdmin, Math.min(left, 30000));
+}
+// resolves when the dialog is closed: rotating the key you are signed in with ends this
+// session, and the sign-in screen would cover the only copy of the new one
+function showReveals(rs) {
+  openModal(`<h3 id="modal-h">The router's answer</h3>
+    <p class="hint">Shown once, only here: it is not saved in the chat and the model does not see it. Copy a new key or code now.</p>
+    <div style="max-height:60vh;overflow:auto">${rs.map((r, i) => `<h4 style="margin:10px 0 4px" class="mono">${esc(r.title)}</h4>
+      <pre id="reveal-${i}" style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(typeof r.answer === "string" ? r.answer : JSON.stringify(r.answer, null, 2))}</pre>
+      <button class="act" type="button" data-copy-reveal="${i}">Copy answer</button>`).join("")}</div>`);
+  for (const b of $$("[data-copy-reveal]")) b.onclick = async () => {
+    const pre = $("#reveal-" + b.dataset.copyReveal);
+    try { await navigator.clipboard.writeText(pre.textContent); toast("Copied"); }
+    catch (e) { getSelection().selectAllChildren(pre); toast("Press Ctrl+C to copy the selected text"); }
+  };
+  $("#modal").classList.add("over");
+  return new Promise(done => { const m = $("#modal"), ob = new MutationObserver(() => { if (m.hidden) { ob.disconnect(); m.classList.remove("over"); done(); } });
+    ob.observe(m, {attributes: true, attributeFilter: ["hidden"]}); });
+}
+function fillsHtml(c) {
+  if (!(c.needs || []).length) return "";
+  return `<div class="fills">${c.needs.map(f => `<label>${esc(f.label)}${f.secret ? " (goes straight to the router)" : ""}
+    <input type="${f.secret ? "password" : "text"}" autocomplete="${f.secret ? "new-password" : "off"}" spellcheck="false" data-fill="${esc(f.label)}" data-fill-call="${esc(c.id)}"></label>`).join("")}</div>`;
 }
 function toolChip(c, r) {
   const ok = r ? (r.ok ? "ok" : "bad") : "";
@@ -2698,7 +2743,8 @@ function previewHtml(c) {
   if (p.config) parts.push(`<table class="q" style="margin:4px 0"><tbody>${p.config.map(f => `<tr><td class="mono">${esc(f.path)}</td><td>${esc(short(f.before))} → <b>${esc(short(f.after))}</b></td></tr>`).join("")}</tbody></table>`
     + ((p.restart_needed || []).length ? `<div class="banner warn" style="margin:4px 0"><b>Restart needed</b> for: ${esc(p.restart_needed.join(", "))}</div>` : `<div class="hint">applies live</div>`));
   if (p.orphans) parts.push(p.orphans.length ? `<div class="banner warn" style="margin:4px 0"><b>Personas left without a usable route:</b><ul style="margin:2px 0 0 16px">${p.orphans.map(o => `<li>${esc(o)}</li>`).join("")}</ul></div>` : `<div class="hint">no persona loses its last route</div>`);
-  if (p.request) parts.push(`<div class="hint mono">${esc(p.request)}${p.body !== undefined && p.body !== null ? " " + esc(short(p.body)) : ""}</div>`);
+  if (p.rows) parts.push(p.rows.length ? `<table class="q" style="margin:4px 0"><tbody>${p.rows.map(f => `<tr><td class="mono">${esc(f.path)}</td><td>${esc(short(f.before))} → <b>${esc(short(f.after))}</b></td></tr>`).join("")}</tbody></table>` : `<div class="hint">Nothing differs from what is stored.</div>`);
+  if (p.request && c.tool !== "admin_call") parts.push(`<div class="hint mono">${esc(p.request)}${p.body !== undefined && p.body !== null ? " " + esc(short(p.body)) : ""}</div>`);
   if (p.models) parts.push(list("models:", p.models));
   if (p.clients_to_allow && p.clients_to_allow.length) parts.push(`<div class="hint">client keys that must allow it: ${esc(p.clients_to_allow.join(", "))}</div>`);
   if (p.after) parts.push(list("now:", p.now) + list("after:", p.after));
@@ -2710,9 +2756,10 @@ function confirmHtml(card, t) {
   const live = card.status === "pending";
   const res = Object.fromEntries((card.results || []).map(r => [r.id, r]));
   const calls = card.calls || (t.calls || []).filter(c => c.mode === "confirm");
-  return `<section class="confirm${live ? "" : " done"}" data-cid="${esc(card.confirm_id)}" aria-label="Confirm card">
-    <div class="row" style="margin:0"><b>${live ? "Needs your confirmation" : `Card ${esc(card.status)}`}</b>${card.decided_by ? `<span class="hint" style="margin:0">by ${esc(card.decided_by)} · ${esc(when(card.decided_ts))}</span>` : ""}</div>
-    <ul class="ccalls">${calls.map(c => `<li><label class="sw" style="align-items:flex-start"><input type="checkbox" data-call="${esc(c.id)}" ${live ? "checked" : "disabled"}><span><span class="pill ${CLS_PILL[c.class] || ""}">${esc(c.class)}</span> ${esc(c.summary || c.tool)}${res[c.id] ? ` <span class="pill ${res[c.id].ok ? "ok" : "bad"}">${res[c.id].ok ? "done" : "failed"}</span>` : card.picked && !card.picked.includes(c.id) && !live ? ` <span class="pill">skipped</span>` : ""}</span></label>${previewHtml(c)}${res[c.id] && !res[c.id].ok ? `<div class="hint" style="color:var(--bad)">${esc(res[c.id].error || "")}</div>` : ""}</li>`).join("")}</ul>
+  const adm = calls.some(c => c.admin_only);
+  return `<section class="confirm${live ? "" : " done"}${adm ? " admin" : ""}" data-cid="${esc(card.confirm_id)}" aria-label="Confirm card">
+    <div class="row" style="margin:0"><b>${live ? (adm ? "Admin change: needs your confirmation" : "Needs your confirmation") : `Card ${esc(card.status)}`}</b>${card.decided_by ? `<span class="hint" style="margin:0">by ${esc(card.decided_by)} · ${esc(when(card.decided_ts))}</span>` : ""}</div>
+    <ul class="ccalls">${calls.map(c => `<li><label class="sw" style="align-items:flex-start"><input type="checkbox" data-call="${esc(c.id)}" ${live ? "checked" : "disabled"}><span><span class="pill ${CLS_PILL[c.class] || ""}">${esc(c.class)}</span> ${esc(c.summary || c.tool)}${res[c.id] ? ` <span class="pill ${res[c.id].ok ? "ok" : "bad"}">${res[c.id].ok ? "done" : "failed"}</span>` : card.picked && !card.picked.includes(c.id) && !live ? ` <span class="pill">skipped</span>` : ""}</span></label>${c.admin_only || c.tool === "admin_call" || c.tool === "set_router_config" ? `<pre class="full">${esc(JSON.stringify(c.args, null, 1))}</pre>` : ""}${previewHtml(c)}${live ? fillsHtml(c) : ""}${res[c.id] && !res[c.id].ok ? `<div class="hint" style="color:var(--bad)">${esc(res[c.id].error || "")}</div>` : ""}</li>`).join("")}</ul>
     ${live ? `<div class="row" style="margin:6px 0 0"><span class="hint" style="margin:0">Untick what should not run. Each call is checked again when it runs.</span><span class="grow"></span><button class="act" type="button" data-act="ch-decline">Decline</button><button class="act primary" type="button" data-act="ch-confirm">Run checked</button></div>` : ""}
   </section>`;
 }
@@ -2762,11 +2809,24 @@ async function chatClick(e) {
       const sec = b.closest(".confirm"), cid = sec.dataset.cid;
       const picked = $$("[data-call]", sec).filter(c => c.checked).map(c => c.dataset.call);
       if (a === "ch-confirm" && !picked.length) return toast("Nothing is checked", true);
+      const fills = {};
+      for (const f of a === "ch-confirm" ? $$("[data-fill]", sec).filter(x => picked.includes(x.dataset.fillCall)) : []) {
+        if (!f.value.trim()) { f.focus(); return toast(`Fill in "${f.dataset.fill}" first`, true); }
+        (fills[f.dataset.fillCall] = fills[f.dataset.fillCall] || {})[f.dataset.fill] = f.value;
+      }
       for (const x of $$("button", sec)) x.disabled = true;
-      const out = await CH.decide(cid, a === "ch-confirm" ? "confirm" : "decline", picked);
+      let out;
+      try { out = await CH.decide(cid, a === "ch-confirm" ? "confirm" : "decline", picked, fills); }
+      catch (err) { for (const x of $$("button", sec)) x.disabled = false; throw err; }
       const bad = (out.results || []).filter(r => !r.ok);
       toast(a === "ch-decline" ? "Declined; nothing ran." : bad.length ? `${bad.length} call${bad.length === 1 ? "" : "s"} failed; see the card.` : "Done.", !!bad.length);
+      if ((out.reveals || []).length) await showReveals(out.reveals);
       S.chat.threads = null; S.queue = null; await renderAsk();
+    }
+    else if (a === "ch-full-on" || a === "ch-full-off") {
+      await CH.fullAdmin(S.chat.thread, a === "ch-full-on");
+      toast(a === "ch-full-on" ? "Full admin is on for this chat." : "Full admin is off.");
+      await renderThread();
     }
   } catch (err) { toast(err.message, true); }
 }
@@ -2792,6 +2852,7 @@ async function openAutoDrawer() {
     <fieldset><legend>Limits for one turn</legend>
       <label title="Tool calls (reads, drafts, changes) the chat may make while answering one message; calls over it are refused and listed. Was a fixed 8.">tool calls <input type="number" min="1" max="200" id="ch-max-tools" value="${esc(String(s.max_tool_calls || 30))}" style="width:70px"></label>
       <label title="Model rounds for one message (each round can make several tool calls). Was a fixed 4.">model rounds <input type="number" min="1" max="50" id="ch-max-models" value="${esc(String(s.max_model_calls || 10))}" style="width:60px"></label></fieldset>
+    ${s.full_admin_available ? `<fieldset><legend>Full admin</legend><label title="How long Full admin stays on in a chat after you turn it on (5 to 720 minutes).">minutes it stays on <input type="number" min="5" max="720" id="ch-full-min" value="${esc(String(s.full_admin_minutes || 60))}" style="width:70px"></label></fieldset>` : ""}
     <div class="row"><span class="grow"></span><span class="hint" id="auto-msg" style="margin:0"></span><button class="act primary" type="button" data-save-auto>Save</button></div>
     <h4 style="margin:14px 0 4px">Chat model</h4>
     <p class="hint">The backend and model that answer this chat, in order: the first that answers wins. It never goes through a persona, so persona edits can't break the chat. Empty = the built-in chain (Claude Sonnet, GPT-6.1 Sol, local Qwen).</p>
@@ -2804,6 +2865,7 @@ async function openAutoDrawer() {
     const auto = Object.fromEntries($$("[data-cls]", d).map(c => [c.dataset.cls, c.checked]));
     const lim = {max_tool_calls: parseInt($("#ch-max-tools", d).value, 10) || 30,
                  max_model_calls: parseInt($("#ch-max-models", d).value, 10) || 10};
+    if ($("#ch-full-min", d)) lim.full_admin_minutes = parseInt($("#ch-full-min", d).value, 10) || 60;
     try { await CH.saveSettings(auto, lim); $("#auto-msg").textContent = "Saved"; toast("Chat settings saved"); }
     catch (e) { toast(e.message, true); }
   };
