@@ -34,8 +34,10 @@ OPEN = {
     "/ui/login": "the sign-in page",
     "/ui/account": "the My account shell (data from /auth/me)",
     "/ui/newgame": "the New Roblox game shell (data from /control/api/newgame)",
-    # v0.181.357 (R1): what the router's release source is (URLs only, the same for everyone)
-    "/v1/foundry/release-source": "the release source in effect (no secrets; releases.py)",
+    # v0.181.357 (R1): what the router's release source is (URLs, the same for everyone; the read
+    # account only over TLS with a key)
+    "/v1/foundry/release-source": "the release source in effect (the read account only over TLS "
+                                  "with a key; releases.py)",
     "/ui/kit.css": "a static file", "/ui/kit.js": "a static file", "/ui/forge.css": "a static file",
 }
 

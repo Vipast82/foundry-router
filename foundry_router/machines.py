@@ -1225,15 +1225,17 @@ def _ws_answer(request: Request, svc, m: dict, project: str, keys: dict, addr: s
             "asset_pipeline": _asset_pipeline(svc, project),
             "studio_sync": _studio_sync(svc, project),
             "owner": _machine_user(svc, m)[0], "owner_admin": _machine_user(svc, m)[1],
-            "release_sources": _release_sources(svc)}
+            "release_sources": _release_sources(svc, request)}
 
 
-def _release_sources(svc) -> dict:
+def _release_sources(svc, request: Request) -> dict:
     """v0.181.357 (R1): the release source list (GET /v1/foundry/release-source's answer) in the
     enrollment and repair answers, so later installer readers have it on their https channel.
-    Nobody reads it in R1."""
+    Nobody reads it in R1. The read-only account's token is in it over the router's own TLS: the
+    code or the machine's own key let the caller in (v0.181.362, R5a)."""
     from .releases import effective
-    return effective(svc)            # the open route's answer (with the SPKI pin once in use)
+    # the open route's answer (with the SPKI pin once in use)
+    return effective(svc, request, known=True)
 
 
 def _key_owner_for(svc, m: dict) -> str:
@@ -1747,7 +1749,7 @@ async def enroll(request: Request):
             "vnc": _vnc_view(svc, m, slot_settings(svc, m["project"], m["slot"])),
             "ssh_authorized_keys": authorized_keys(svc),
             "tls": _tls(request), "specs": _specs(svc),
-            "release_sources": _release_sources(svc)}               # v0.181.357 (R1)
+            "release_sources": _release_sources(svc, request)}               # v0.181.357 (R1)
     return JSONResponse(body, headers={"Cache-Control": "no-store"})
 
 
@@ -2080,7 +2082,7 @@ async def slot_enrollment(request: Request):
                          "router_version": __version__, "settings": s,
                          "vnc": _vnc_view(svc, m, s), "ssh_authorized_keys": authorized_keys(svc),
                          "tls": _tls(request), "repair": True, "specs": _specs(svc),
-                         "release_sources": _release_sources(svc)},  # v0.181.357 (R1)
+                         "release_sources": _release_sources(svc, request)},  # v0.181.357 (R1)
                         headers={"Cache-Control": "no-store"})
 
 

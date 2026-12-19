@@ -13,7 +13,14 @@ v0.181.357; plan rev 6, D66-D68). The values and their rules are in release_sour
                                        GitHub's newest to the local source's git server
                                        (strict admin; release_copy.py). The save route also
                                        takes release_copy_auto (a bool): the hourly copy
-    GET  /v1/foundry/release-source    what is in effect, open (nothing secret; no-store)
+    POST /admin/api/releases/read-account           R5a (v0.181.362, release_read.py): make the
+                                       read-only release account on that git server, or a new
+                                       token for it (strict admin; no token in an answer)
+    POST /admin/api/releases/read-account/check     run its checks again (strict admin)
+    POST /admin/api/releases/read-account/remove    delete its token, there and here (strict
+                                       admin)
+    GET  /v1/foundry/release-source    what is in effect, open (no-store; the read account only
+                                       over TLS with a key)
 
 In this release nothing outside the router reads a non-github source (release_source.
 READERS_READY is False): the router's install commands and the Client tab name the GitHub
@@ -129,11 +136,15 @@ def _spki(svc, cfg) -> str:
     return ""
 
 
-def effective(svc) -> dict:
-    """describe() for the router's own release (the open route and the enrollment answers)."""
-    from . import __version__
+def effective(svc, request: Request = None, known: bool = False) -> dict:
+    """describe() for the router's own release (the open route and the enrollment answers).
+    `request`: the one answered; the read-only account's token is in it only over the router's
+    own TLS and for a caller with a Foundry key, or `known` (an enrollment or repair answer: its
+    code or the machine's key let it in). Without `request` (the admin view) it never is
+    (release_read.handout)."""
+    from . import __version__, release_read
     cfg = svc.config_store.config
-    return RS.describe(cfg, __version__, _spki(svc, cfg))
+    return RS.describe(cfg, __version__, _spki(svc, cfg), release_read.handout(svc, request, known))
 
 
 def selected_note(cfg) -> str:
@@ -380,12 +391,12 @@ def fetchers():
 async def get_releases(request: Request):
     svc = _svc(request)
     cfg = svc.config_store.config
-    from . import release_copy
+    from . import release_copy, release_read
     return {"values": values_of(cfg), "defaults": defaults(), "effective": effective(svc),
             "selected_note": selected_note(cfg), "readers": READERS, "r1_note": R1_NOTE,
             "git_servers": _git_servers(svc), "save_allowed": list(RS.SAVE_ALLOWED),
             "not_ready": dict(RS.NOT_READY), "check": last_check(svc),
-            "copy": release_copy.view(svc)}
+            "copy": release_copy.view(svc), "read_account": release_read.view(svc)}
 
 
 @router.post("/admin/api/config/releases")
@@ -562,7 +573,58 @@ async def copy_releases(request: Request):
                 int(out.get("status") or 409), **extra)
 
 
+async def _read_account(request: Request, what: str, step) -> JSONResponse:
+    """One step of release_read.py for a strict admin. A body is ignored."""
+    import asyncio
+
+    from . import release_read
+    from .git_servers import GitServerError
+    from .machines import _actor
+    svc = _svc(request)
+    refused = _strict_admin(what)
+    if refused is not None:
+        return refused
+    try:
+        out = await asyncio.to_thread(step, svc, _actor(), caller_from(request))
+    except GitServerError as e:
+        extra = {"checks": e.checks} if getattr(e, "checks", None) else {}
+        return _err(str(e), e.code, e.status, **extra,
+                    read_account=await asyncio.to_thread(release_read.view, svc))
+    except Exception as e:                                       # noqa: BLE001
+        # the type alone: an unknown error's text could hold what a call sent
+        log.error("%s: %s", what, type(e).__name__)
+        return _err(f"{what} failed ({type(e).__name__})", "failed", 500)
+    return JSONResponse({**out, "read_account": await asyncio.to_thread(release_read.view, svc)})
+
+
+@router.post("/admin/api/releases/read-account")
+async def make_read_account(request: Request):
+    """R5a (v0.181.362): make the read-only release account on the local source's git server, or
+    a new token for it. The token is stored only after every check passed (release_read.py)."""
+    from . import release_read
+    return await _read_account(request, "making the read-only release account",
+                               release_read.make)
+
+
+@router.post("/admin/api/releases/read-account/check")
+async def check_read_account(request: Request):
+    """R5a: run the read-only release account's checks again with its stored token."""
+    from . import release_read
+    return await _read_account(request, "checking the read-only release account",
+                               release_read.check)
+
+
+@router.post("/admin/api/releases/read-account/remove")
+async def remove_read_account(request: Request):
+    """R5a: delete the read-only release account's token on the git server and here. The Forgejo
+    user stays."""
+    from . import release_read
+    return await _read_account(request, "removing the read-only release account",
+                               release_read.remove)
+
+
 @router.get("/v1/foundry/release-source")
 async def release_source_open(request: Request):
-    """Open (no key): what is in effect, contract foundry.release-source.v1."""
-    return JSONResponse(effective(_svc(request)), headers={"Cache-Control": "no-store"})
+    """Open (no key): what is in effect, contract foundry.release-source.v1. The read-only
+    account's token only for a caller with a key over TLS (release_read.handout)."""
+    return JSONResponse(effective(_svc(request), request), headers={"Cache-Control": "no-store"})

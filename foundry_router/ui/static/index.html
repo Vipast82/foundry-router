@@ -6509,6 +6509,11 @@ function relCardHtml(d) {
     <div class="hint">Copies the router's own release and GitHub's newest release, with their files, to the local source's git server. It copies and never rebuilds. Nothing reads the copy yet, so nothing a machine runs changes.</div>
     <div id="rel-copy">${relCopyHtml(d.copy)}</div>
     <div class="row"><label><input type="checkbox" id="rel-copy-auto" ${v.release_copy_auto ? "checked" : ""}> Copy automatically every hour</label> <span class="hint">(saved with Save)</span></div>
+    <h4 style="margin:10px 0 4px">Read-only account</h4>
+    <div class="hint">A user on the git server that can read the release copy. Nothing hands it out yet.
+      Once it is handed out, only a machine or app with a key of this router gets its token, over https. Whoever has it can read the copy of the public repository, and the two things below.</div>
+    <div id="rel-read">${relReadHtml(d.read_account)}</div>
+    <div class="hint" id="rel-read-sees">Besides the release copy, this account can see two things: the topic labels of every repository on that git server, and the user names shown on the release copy (who may write to it, and whether a name exists). Do not put anything private in a topic label or a user name.</div>
     <div class="hint">Follows this setting once it can be saved:</div>${list(rd.reads)}
     <div class="hint">Reads GitHub only, whatever is saved here:</div>${list(rd.github_only)}`;
 }
@@ -6559,6 +6564,55 @@ async function releasesCard() {
     };
   };
   bindCopy();
+  // R5a: each button runs one step on the router (some seconds), then the block alone is read again
+  const bindRead = () => {
+    const step = (id, path, done, ask) => {
+      const b = $(id); if (!b) return;                               // an older router: no block
+      b.onclick = async () => {
+        if (ask && !confirm(ask)) return;
+        err(null);
+        for (const x of ["#rel-read-make", "#rel-read-check", "#rel-read-remove"]) if ($(x)) $(x).disabled = true;
+        b.textContent = "Working…";
+        try {
+          const r = await api(path, {method: "POST"});
+          toast(r.warning || (r.ok ? done(r) : "Checked: " + (r.note || "see the state")), !!r.warning || !r.ok);
+          if (r.warning) err(new Error(r.warning));
+        } catch (e) { err(e); toast(e.message, true); }
+        try { const d2 = await api("releases"); d.read_account = d2.read_account; $("#rel-read").innerHTML = relReadHtml(d.read_account); bindRead(); }
+        catch (e) { err(e); }
+      };
+    };
+    step("#rel-read-make", "releases/read-account", r => (r.read_account || {}).state === "not_checked"
+      ? "Token made, not checked yet: copy the release, then Check" : "Token made and checked");
+    step("#rel-read-check", "releases/read-account/check", () => "Every check passed");
+    step("#rel-read-remove", "releases/read-account/remove", () => "Account removed",
+      "Delete the read-only account's token on the git server and here? The Forgejo user stays.");
+  };
+  bindRead();
+}
+
+// R5a (v0.181.362, release_read.py): the account on the git server that reads the release mirror
+// and nothing else. ra is GET /admin/api/releases' `read_account` (never the token). A button is
+// disabled, with the reason, while the router cannot do its step. Every value escaped.
+const REL_READ = {ok: ["ok", "ok"], none: ["", "none"], refused: ["bad", "failed"], not_checked: ["warn", "not checked yet"],
+                  other_source: ["warn", "not used"], locked: ["warn", "locked"], no_token: ["bad", "no token"], stale: ["warn", "not checked for 72 hours"]};
+const REL_READ_AGAIN = {daily: " The router checks again once a day.", hourly: " The router checks again each hour until it passes."};
+function relReadHtml(ra) {
+  if (!ra) return `<div class="hint" id="rel-read-state">This router does not say whether it has a read-only account.</div>`;
+  const [cls, label] = Object.hasOwn(REL_READ, ra.state) ? REL_READ[ra.state] : ["warn", String(ra.state || "?")];
+  const no = !ra.ready ? String(ra.ready_why || "not ready") : "";
+  const noCheck = !ra.has_token ? (ra.state === "refused" ? "there is no token: press Make" : "there is no account yet")
+    : ra.state === "no_token" ? "the token is not in the secret store any more: press New token"
+    : no || (ra.state === "other_source" ? "made for another git server or repository: press New token" : "");
+  const noRemove = ra.state === "none" ? "there is no account" : ra.locked ? "the secret store is locked: unlock it on Access → Secrets" : "";
+  const btn = (id, text, why) => `<button class="act" id="${id}" type="button"${why ? ` disabled title="${esc(why)}"` : ""}>${text}</button>`;
+  const made = ra.has_token ? `<div class="hint" id="rel-read-made">User <code>${esc(ra.user || "")}</code> on ${esc(ra.server || "")} for ${esc(ra.repo || "")}, token <code>${esc(ra.token_name || "")}</code>, made ${esc(_tsText(ra.made_at))}${ra.by ? " by " + esc(ra.by) : ""}.</div>` : "";
+  const when = ra.checked_at ? `<div class="hint" id="rel-read-when">Checked ${esc(_tsText(ra.checked_at))}.${Object.hasOwn(REL_READ_AGAIN, ra.recheck) ? REL_READ_AGAIN[ra.recheck] : ""}</div>` : "";
+  const rows = (ra.checks || []).map(k => `<tr><td>${esc(k.name)}</td><td class="nw"><span class="pill ${k.ok === true ? "ok" : k.ok === false ? "bad" : "warn"}">${k.ok === true ? "pass" : k.ok === false ? "fail" : "not checked yet"}</span></td><td class="nw">HTTP ${esc(k.status)}</td></tr>`).join("");
+  return `<div class="row" id="rel-read-state"><span class="pill ${cls}">${esc(label)}</span> ${esc(ra.text || "")}</div>
+    ${no ? `<div class="hint"><b>Not ready:</b> ${esc(no)}.</div>` : ""}${made}${when}
+    <div class="row">${btn("rel-read-make", ra.has_token ? "New token" : "Make", no)}${btn("rel-read-check", "Check", noCheck)}${btn("rel-read-remove", "Remove", noRemove)}</div>
+    ${rows ? `<details><summary>Checks</summary><div class="tscroll"><table id="rel-read-table"><tr><th>check</th><th>result</th><th>answer</th></tr>${rows}</table></div></details>` : ""}`;
 }
 
 // R3 (v0.181.359, release_copy.py): copy GitHub's releases to the local source's git server.

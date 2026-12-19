@@ -927,7 +927,8 @@ async def enroll(request: Request):
     return JSONResponse({"server": name, "report_token": report, "router_version": __version__,
                          "backup_alert_hours": cfg.git_servers.backup_alert_hours,
                          # v0.181.357 (R1): the open route's answer; nobody reads it in R1
-                         "release_sources": effective(request.app.state.services)},
+                         "release_sources": effective(request.app.state.services, request,
+                                                      known=True)},
                         headers={"Cache-Control": "no-store"})
 
 

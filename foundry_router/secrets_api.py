@@ -348,11 +348,23 @@ async def change_passphrase(request: Request):
     return st
 
 
+def _not_router_made(group, name) -> None:
+    """v0.181.362: the read-only release account's token is made and checked by the router. A
+    value set by hand would go to the machines as that token. Group and name as the store reads
+    them (it strips them; another case is refused there). Clear and Delete stay allowed."""
+    from .git_servers import ROUTER_GROUP
+    from .release_read import SECRET
+    if str(group or "").strip() == ROUTER_GROUP and str(name or "").strip() == SECRET:
+        raise SecretStoreError("the router makes this token: Fleet → Setup → Releases → "
+                               "Read-only account", "router_made", 409)
+
+
 @router.post(A + "/define")
 @_guard
 async def define(request: Request):
     """{group, name, file?, description?}: add an entry (no value) or edit its file/description."""
     b = await _body(request)
+    _not_router_made(b.get("group"), b.get("name"))
     return _store(request).define(str(b.get("group") or ""), str(b.get("name") or ""),
                                   str(b.get("file") or ""), str(b.get("description") or ""))
 
@@ -363,6 +375,7 @@ async def set_value(request: Request, group: str, name: str):
     """{value, file?, description?}: set or rotate. The value is in the body, never the URL,
     and is never echoed back."""
     _need_transport(request)
+    _not_router_made(group, name)
     b = await _body(request)
     store = _store(request)
     if b.get("file") or b.get("description"):

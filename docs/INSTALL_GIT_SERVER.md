@@ -244,6 +244,44 @@ Settings on Access → Git servers → Alerts:
 | `mirror_lag_hours` | 24 | a mirror this far behind, failing, gone, or never synced raises its alert |
 | `mirror_hosts` | `github.com`, `codeberg.org`, `gitlab.com` | where a mirror's other end may be |
 
+## 7b. The read-only release account (v0.181.362)
+
+The git server asks for a sign-in to view anything, and that stays so. Machines that read releases from
+the LAN copy need an account for it. Fleet → Setup → Releases → Read-only account makes one
+(`foundry-release-read`) with one press. Nothing hands it out yet: that comes with the installers'
+release.
+
+**Needs:** Forgejo 16 or newer, the local source saved on the Releases card, the git server enrolled, the
+secret store unlocked, and the release copy there (Copy now).
+
+**What it can do:** read the release copy, which is a copy of the public GitHub repository. Its token
+has the `read:repository` scope only and is limited to that one repository. The account is restricted, is
+no admin, and may make no repositories or organisations. Nobody keeps its password.
+
+**What it can see besides the release copy:**
+
+- the topic labels of every repository on that git server, private ones too (the labels, not the
+  repositories' names);
+- the user names the release copy itself shows (who may write to it), and whether a user name exists.
+
+Do not put anything private in a topic label or a user name. The router's admin token is never handed
+out.
+
+**What the router checks:** with the new token, against the real server, before the token is stored, and
+once a day after: it can read the release copy and download from it; it is refused on two other
+repositories (`foundry-read-check-private` and `-public`, made for this under the git server's admin: keep
+them), on the user search and user list, and on every write. When something is open that must not be, the
+token is deleted, nothing is handed out, and an alert says what. When a check fails another way or cannot
+be decided, the token is kept but not handed out, and tried again each hour. With no finished check for
+72 hours it is not handed out either.
+
+**Who gets the token, once it is handed out:** only a machine or app with a Foundry key of this router (or
+a machine being enrolled with its one-time code), and only over the router's own https. Whoever has the
+token can read the release copy, list the topic labels and test user names, as above.
+
+**Changing it:** New token makes a new one and deletes the old one. Remove deletes the token; the Forgejo
+user stays (delete it in Forgejo if you want it gone).
+
 ## 8. Old admin tokens (D53)
 
 Each enrolment, and each enrolment that failed, leaves a `foundry-router-<date>` token in Forgejo.

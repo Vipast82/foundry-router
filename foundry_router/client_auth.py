@@ -67,7 +67,8 @@ CORRELATION_HEADERS = {"x-foundry-session": "session_id", "x-foundry-task": "tas
 SESSION_FALLBACK_HEADERS = ("x-opencode-session-id", "x-session-id", "x-opencode-session",
                             "x-session-affinity")
 _OPEN_PATHS = ("/", "/api/version", "/health",          # liveness probes stay open
-               # v0.181.357 (R1): the release source in effect (URLs only; releases.py)
+               # v0.181.357 (R1): the release source in effect (URLs; the read account only
+               # over TLS with a key; releases.py, release_read.handout)
                "/v1/foundry/release-source")
 # Signed media links (see scope_for) — open by design, token-checked by the route.
 PUBLIC_MEDIA_PREFIX = "/media/a/"

@@ -408,11 +408,13 @@ class _Ctx:
         self.said = ""                       # the git server's own text of the last refusal
         self.tried: set = set()              # the tags this run copies (or tried to)
         self.deadline = time.monotonic() + MAX_RUN
+        self.hide: set = set()               # release_read's own token: never shown either
 
     def clean(self, text: str) -> str:
         t = str(text or "")
-        if self.token and len(self.token) >= 6:
-            t = t.replace(self.token, "[secret]")
+        for s in sorted({self.token, *self.hide}, key=len, reverse=True):
+            if len(s) >= 6:
+                t = t.replace(s, "[secret]")
         return t
 
     def api(self, method: str, path: str, body: Optional[dict] = None,
@@ -1140,9 +1142,11 @@ def start(svc, tags: Optional[list] = None, by: str = "") -> dict:
     _stale(svc)
     if not _LOCK.acquire(timeout=START_WAIT):    # a moment for a stale check that holds it
         st = _kv(svc, STATE_KV, {})
+        if st.get("state") == "idle":            # an account step holds it: no copy to name
+            st = {}
         return {"code": "running", "status": 409, "since": st.get("since"),
                 "tag": st.get("tag") or "", "step": st.get("step") or "",
-                "text": "a release copy runs: wait for it to end"}
+                "text": "a release copy or a read-only account step runs: wait for it to end"}
     started = marked = False
     prev = None
     try:
@@ -1199,8 +1203,15 @@ def auto(svc, now: Optional[float] = None) -> str:
     """The hourly check. With release_copy_auto on: for GitHub's newest release and the router's
     own, a copy of each tag the LAN lacks a complete copy of (a tag that failed less than 6 hours
     ago waits; one GitHub is still building does not); the behind alert. Off, or a router that is
-    not ready, copies nothing and clears the behind alert. Its outcome is kept for the card."""
+    not ready, copies nothing and clears the behind alert. Its outcome is kept for the card.
+    First the read-only release account's own re-check (release_read.hourly), when there is one
+    and whatever release_copy_auto says."""
     now = now or time.time()
+    try:
+        from . import release_read                               # v0.181.362 (R5a)
+        release_read.hourly(svc, now)
+    except Exception as e:                                       # noqa: BLE001
+        log.error("release read account check: %s", type(e).__name__)
     code, outcome = _auto(svc, now)
     _auto_last(svc, outcome, now)
     return code
@@ -1212,7 +1223,7 @@ def _auto(svc, now: float) -> tuple:
         _clear_behind(svc, "the hourly copy is off")
         return "off", "off: the hourly copy is off"
     if running():
-        return "running", "a copy was running"
+        return "running", "a copy or a read-only account step was running"
     try:
         ctx = _prepare(svc)
     except CopyError as e:

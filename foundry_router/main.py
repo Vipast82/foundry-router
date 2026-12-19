@@ -644,8 +644,10 @@ class Services:
             try:
                 # v0.181.359 (phase 8 R3): with release_copy_auto on, copy GitHub's newest
                 # release and the router's own to the local source's git server (its own
-                # thread). Off or not ready it copies nothing, reads nothing from the network
-                # and clears the behind alert; each run keeps its outcome for the card.
+                # thread). Off or not ready it copies nothing, reads nothing from GitHub and
+                # clears the behind alert; each run keeps its outcome for the card. First,
+                # whatever release_copy_auto says, the read-only release account's own re-check
+                # (v0.181.362, release_read.hourly): it asks the git server when one is due.
                 from . import release_copy
                 await asyncio.wait_for(asyncio.to_thread(release_copy.auto, self),
                                        timeout=release_copy.AUTO_BOUND)

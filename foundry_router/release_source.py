@@ -193,14 +193,18 @@ def primary(cfg) -> Source:
     return sources(cfg)[0]
 
 
-def describe(cfg, release: str, spki: str = "") -> dict:
+def describe(cfg, release: str, spki: str = "", read: Optional[dict] = None) -> dict:
     """The open GET /v1/foundry/release-source answer (and the enrollment answers'
-    `release_sources`): concrete URLs for `release`, so shell readers only append a path."""
+    `release_sources`): concrete URLs for `release`, so shell readers only append a path.
+    `read` (R5a, release_read.handout): what the local source's entry gains, read_user and
+    read_token for a caller with a key over the router's own TLS, else read_account
+    ("https_only" or "key_needed")."""
     m = mode(cfg)
     return {"contract": CONTRACT, "release": release,
             "selected": selected(cfg)["release_source"], "mode": m,
             "compare_sums": m == "both",
-            "sources": [s.as_dict(release) for s in sources(cfg, spki)]}
+            "sources": [{**s.as_dict(release), **((read or {}) if s.id == "local" else {})}
+                        for s in sources(cfg, spki)]}
 
 
 def validate(values: dict, git_servers: list) -> tuple:
