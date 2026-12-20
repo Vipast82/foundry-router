@@ -292,6 +292,8 @@ def create_app(mgr: Manager, token: str, cfg_path: Optional[Path] = None,
                 # now (account-setup -PlaceOnly writes them behind the running client), unless
                 # this save changes them (names one with a value other than memory's)
                 mgr.place_from_disk(new, incoming, cfg_path)
+            if new is not None and hasattr(mgr, "router_from_disk"):
+                mgr.router_from_disk(new, incoming, cfg_path)
             problems = problems or config.validate(new)
             if problems:
                 return JSONResponse({"error": "; ".join(problems), "problems": problems},

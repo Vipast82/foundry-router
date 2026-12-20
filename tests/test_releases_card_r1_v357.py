@@ -47,7 +47,7 @@ def test_the_card_uses_the_three_routes_and_names_every_control():
               ">Save<", "In effect: ", "GitHub repository", "Local URL", "Local repository",
               "Local certificate SHA-256", "confirm_github_repo", "d.not_ready", "d.save_allowed",
               "selected_note", "Reads GitHub only, whatever is saved here:",
-              "Follows this setting once it can be saved:", "d.r1_note", 'id="rel-r1"'):
+              "Follows this setting:", "d.r1_note", 'id="rel-r1"'):
         assert t in js, t
     for k in RS.KEYS:
         assert f"{k}:" in js, k                  # the save call names every key
@@ -106,6 +106,10 @@ def _run(tmp_path, script: str) -> dict:
     return json.loads(p.stdout)
 
 
+# v0.181.363: this router saves both; the page still shows any mode a router refuses
+BOTH_WHY = "needs something this router does not have"
+
+
 def _answer(**over) -> dict:
     """A GET /admin/api/releases answer in the contract's shape, the effective part from the
     layer itself, with hostile strings where an admin or a git server chooses the text."""
@@ -121,9 +125,9 @@ def _answer(**over) -> dict:
         "git_servers": [{"name": "<script>alert(1)</script>", "url": "https://git.lan:3000",
                          "tls_fingerprint": "AB:" * 31 + "AB"},
                         {"name": "gs2", "url": 'https://x"><u>', "tls_fingerprint": "cd" * 32}],
-        "save_allowed": list(RS.SAVE_ALLOWED),
+        "save_allowed": ["github"],
         "not_ready": {"local": RS.NOT_READY["local"] + ' "><svg onload=alert(1)>',
-                      "both": RS.NOT_READY["both"]},
+                      "both": BOTH_WHY},
         "check": None,
     }
     d.update(over)
@@ -165,10 +169,10 @@ def test_the_card_renders_escaped_with_local_and_both_disabled(tmp_path):
     assert "disabled" in loc and "disabled" in both
     assert 'title="' + RS.NOT_READY["local"].replace('"', "&quot;") in loc
     assert "&quot;&gt;&lt;svg onload=alert(1)&gt;" in loc
-    assert f'title="{RS.NOT_READY["both"]}"' in both
+    assert f'title="{BOTH_WHY}"' in both
     assert "Local (not in this release)" in html and "Both (not in this release)" in html
     note = re.search(r'<div class="hint" id="rel-not-ready">(.*?)</div>', html).group(1)
-    assert RS.NOT_READY["both"] in note and "<b>Local</b>" in note
+    assert BOTH_WHY in note and "<b>Local</b>" in note
     # the confirm field starts hidden; it shows only for another repository
     assert '<div class="row" id="rel-confirm-row" style="display:none">' in html
     assert out["confirm_same"] is False and out["confirm_spaces"] is False

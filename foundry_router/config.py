@@ -1084,8 +1084,8 @@ class MachineSpecsConfig(BaseModel):
 class ReleasesConfig(BaseModel):
     """Fleet → Setup → Releases (release_source.py, phase 8 R1, v0.181.357): where Foundry-Router's
     own code and releases come from. The model accepts every value a later release may save (so a
-    rollback still loads); release_source.validate checks shapes at save, and in this release the
-    effective source is always GitHub (release_source.READERS_READY is False)."""
+    rollback still loads); release_source.validate checks shapes at save, and a mode this release
+    cannot save never takes effect (release_source.mode)."""
     release_source: Literal["github", "local", "both"] = "github"
     release_order: Literal["github", "local"] = "github"
     release_github_repo: str = "Vipast82/foundry-router"
@@ -1093,7 +1093,7 @@ class ReleasesConfig(BaseModel):
     release_local_repo: str = ""
     release_local_fingerprint: str = ""
     # v0.181.359 (R3, release_copy.py): copy GitHub's newest release and the router's own to the
-    # local source's git server every hour. Not a source setting: nothing reads the LAN copy yet.
+    # local source's git server every hour. Not a source setting.
     release_copy_auto: bool = False
 
 

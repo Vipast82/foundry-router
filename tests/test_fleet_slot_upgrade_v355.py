@@ -228,7 +228,7 @@ def test_a_sums_wait_is_no_warning_and_its_pill_says_it_waits(app, client):
     i = body.index("up.rc === 12")
     assert i < body.index("upgrade failed: ${esc(up.last")
     assert ">upgrade waits<" in body
-    assert "the release's SHA256SUMS or its signature could not be read yet" in body   # v0.181.358
+    assert "the release's code, SHA256SUMS or signature could not be read yet" in body   # v0.181.358
 
 
 def test_a_sums_wait_that_became_a_failure_warns_again(app, client):

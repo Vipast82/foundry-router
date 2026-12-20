@@ -28,6 +28,8 @@ NO_WINDOW = _plat.NO_WINDOW      # CREATE_NO_WINDOW
 START_GRACE = 90          # seconds a new process may take to become healthy
 STOP_WAIT = 10            # seconds to wait for a killed process to go away
 GUARD_EVERY = 60          # v0.181.354 (D65/B-12): seconds between port-owner checks of our Rojo
+# v0.181.363: the router's pinned https address: an installer's repair writes it behind the client
+ROUTER_DISK_KEYS = ("router_https", "router_fingerprint")
 # v0.181.354 (D62, B-06 fix): the [studio] keys account-setup.ps1 -PlaceOnly writes into
 # client.toml behind the running client; a save from memory takes them from the file first
 STUDIO_DISK_KEYS = ("auto_reopen", "place_id", "universe_id", "never_place_ids")
@@ -143,9 +145,10 @@ class Manager:
         self.alerts: dict[str, dict] = {}       # things the operator must act on or know
         self.link = RouterLink(lambda: self.cfg["client"]["backend_url"], clock)
         # v0.181.361 (phase 8 R4): the router says where releases come from (GitHub by default)
-        self.release_sources = SourceList(lambda: self.cfg,
+        self.release_sources = SourceList(self._cfg_with_router,
                                           lambda: str(Path(self.cfg_path or config_path()).parent),
-                                          clock=clock, event=lambda t: self._event("update", t))
+                                          clock=clock, event=lambda t: self._event("update", t),
+                                          key_fn=self._router_key)
         self.update = UpdateCheck(lambda: self.cfg["client"].get("update_repo") or
                                   "Vipast82/foundry-router", clock, sources=self.release_sources,
                                   tell=lambda t: self._alert("release_check", t) if t else
@@ -974,6 +977,40 @@ class Manager:
             cur = {"mcp": rows, "services": reg, "ts": now}
             self._mcp_cache = cur
             return cur
+
+    def router_from_disk(self, new: Optional[dict] = None, incoming: Optional[dict] = None,
+                         path: Optional[Path] = None) -> None:
+        """v0.181.363: ROUTER_DISK_KEYS as client.toml holds them now, into memory and into `new`
+        (settings about to be saved), so a repair's new pin needs no restart and no save from
+        memory undoes it. Both keys or neither; not when the save itself (`incoming`) changes one.
+        A file that is missing or cannot be read changes nothing."""
+        from . import config as _config
+        try:
+            p = Path(path or self.cfg_path or _config.config_path())
+            if not p.is_file():                     # peek() answers the defaults for none
+                return
+            disk = _config.peek(p).get("client")
+            got = {k: disk[k] for k in ROUTER_DISK_KEYS}
+        except Exception:                                        # noqa: BLE001
+            return
+        sent = (incoming or {}).get("client") if isinstance(incoming, dict) else None
+        with self.lock:
+            mem = self.cfg.get("client")
+            if not isinstance(mem, dict) or isinstance(sent, dict) and any(
+                    k in sent and sent[k] != mem.get(k) for k in ROUTER_DISK_KEYS):
+                return
+            mem.update(got)
+            if new is not None and isinstance(new.get("client"), dict):
+                new["client"].update(got)
+
+    def _cfg_with_router(self) -> dict:
+        self.router_from_disk()
+        return self.cfg
+
+    def _router_key(self) -> str:
+        """The key this client sends the router (relay.router_key), for the release sources."""
+        from .relay import router_key
+        return router_key(self.cfg)
 
     def observation(self) -> dict:
         """What the relay sends the router: the status without anything local-only."""

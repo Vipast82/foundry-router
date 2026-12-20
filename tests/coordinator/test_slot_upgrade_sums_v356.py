@@ -32,12 +32,12 @@ def test_a_sums_wait_is_an_event_no_notice_and_the_board_says_it_waits(monkeypat
     _sums_wait(c, P, s)
     ev = _ev(c, "slot_upgrade_sums_wait")
     assert len(ev) == 1 and ev[0]["rc"] == 12 and ev[0]["slot"] == "slot-w"
-    assert "SHA256SUMS or its signature could not be read yet" in ev[0]["text"]
+    assert "code, SHA256SUMS or signature could not be read yet" in ev[0]["text"]
     assert "tried again in an hour" in ev[0]["text"]
     assert not _ev(c, "slot_upgrade_failed") and not _notes(c)
     words = SK.words(SK.view(c, P)["slot-w"])
     assert "upgrade waits since" in words and "upgrade failed" not in words
-    assert "SHA256SUMS or its signature could not be read yet" in words      # v0.181.358 (D66)
+    assert "code, SHA256SUMS or signature could not be read yet" in words      # v0.181.358 (D66)
     # read again: no second event
     _next(c, P)
     assert len(_ev(c, "slot_upgrade_sums_wait")) == 1
@@ -48,7 +48,7 @@ def test_a_sums_wait_starts_again_after_an_hour_not_24_hours(monkeypatch):
     _sums_wait(c, P, s)
     t0 = c.now
     assert len(s.upgrades()) == 1
-    assert "SHA256SUMS or its signature could not be read less than an hour ago" in SK.upgrade_refusal(
+    assert "code, SHA256SUMS or signature could not be read less than an hour ago" in SK.upgrade_refusal(
         c, P, "slot-w", P.profile.raw["slots"]["slot-w"], now=c.now)
     c.now = t0 + SK.UPGRADE_BUSY_AGAIN_S + 1
     _round(c, P)
@@ -88,7 +88,7 @@ def test_sums_waits_for_24_hours_become_one_failure_told_to_the_lead(monkeypatch
         if _ev(c, "slot_upgrade_failed"):
             break
     ev = _ev(c, "slot_upgrade_failed")
-    assert len(ev) == 1 and "SHA256SUMS or its signature could not be read for 24 hours" in ev[0]["why"]
+    assert len(ev) == 1 and "code, SHA256SUMS or signature could not be read for 24 hours" in ev[0]["why"]
     assert len(_notes(c)) == 1
     assert 20 <= len(_ev(c, "slot_upgrade_sums_wait")) <= 26
     # now a failure: no start for 24 hours

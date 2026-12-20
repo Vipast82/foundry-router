@@ -113,6 +113,7 @@ def client_settings(enr: dict, L: dict, secret_store: str = "auto",
               "router_key": "FOUNDRY_CLIENT_KEY"}
     if "client" in moved:
         client["api_port"] = moved["client"]
+    client.update(https_router(enr))
     return {
         "client": client,
         "workspace": {"game": L["game"], "profiles": L["profiles"], "deploy": L["app"],
@@ -120,6 +121,33 @@ def client_settings(enr: dict, L: dict, secret_store: str = "auto",
                       "projects": {project: project_entry(L)}},
         "components": comps,
     }
+
+
+def https_router(enr: dict) -> dict:
+    """v0.181.363 (R5b): the router's https address and its certificate's SHA-256, when this answer
+    was read over https with that certificate pinned (`tls_pinned`, written by the installers):
+    where the client reads the release sources (release_source.py). Else {}."""
+    from .release_source import host_ok
+    url = str(enr.get("router") or "").rstrip("/")
+    pin = str(enr.get("tls_pinned") or "").replace(":", "").strip().lower()
+    if not host_ok(url) or not re.fullmatch(r"[0-9a-f]{64}", pin):
+        return {}
+    return {"router_https": url, "router_fingerprint": pin}
+
+
+def follow_router(cfg: dict, enr: dict) -> None:
+    """The two values in step with the router that answered now (as Setup does): the pinned https
+    address it was read at; none when this machine was enrolled (all keys new) over http with another
+    router than the one they name. A repair or another project over http leaves them: the same router often has two
+    names (its http address is an IP, its https one a host name)."""
+    import urllib.parse
+    got, cl = https_router(enr), cfg["client"]
+    host = urllib.parse.urlsplit(str(enr.get("router") or "")).hostname
+    was = urllib.parse.urlsplit(str(cl.get("router_https") or "")).hostname
+    if got:
+        cl.update(got)
+    elif enr.get("keys") and not enr.get("keys_kept") and was and host and was != host:
+        cl.update(router_https="", router_fingerprint="")
 
 
 def wanted_ports(enr: dict) -> dict:
@@ -500,6 +528,7 @@ def apply(enr: dict, root: str = DEFAULT_ROOT, secret_store: str = "auto",
         picked = _ports.pick_all(wanted_ports(enr), _ports.busy_for_us)
     want = client_settings(enr, L, secret_store, picked)
     merged = merged_settings(cfg, want, fresh)
+    follow_router(merged, enr)
     saved = config.save(merged, cfg_path)
     if owner:
         (Path(saved).parent / OWNER_FILE).write_text(owner + "\n", encoding="utf-8")
@@ -511,7 +540,8 @@ def apply(enr: dict, root: str = DEFAULT_ROOT, secret_store: str = "auto",
     for path in media:                  # foundry-media.json: what older kilo.jsonc files name
         with open(path, "w", encoding="utf-8") as f:
             json.dump(media_config(enr, L), f, indent=2)
-    return {"client_toml": str(saved), "secret_store": secrets.store_in_use(),
+    return {"router_https": merged["client"].get("router_https") or "",
+            "client_toml": str(saved), "secret_store": secrets.store_in_use(),
             "secrets_stored": stored, "keys_changed": bool(keys),
             "keys_kept": list(enr.get("keys_kept") or []), "layout": L,
             "project": enr["project"], "default_project": default,
@@ -690,6 +720,21 @@ def enrolled(cfg_path: Optional[Path] = None) -> dict:
             "backend_url": cfg["client"].get("backend_url") or ""}
 
 
+def pinned_router(cfg_path: Optional[Path] = None) -> dict:
+    """{router_https, router_fingerprint} from client.toml when that address answers with that
+    certificate now, else {}: a repair with no address given reads its answer there (v0.181.363)."""
+    from . import config
+    cl = config.load(cfg_path)["client"]
+    got = https_router({"router": cl.get("router_https"), "tls_pinned": cl.get("router_fingerprint")})
+    if not got:
+        return {}
+    try:
+        _connect(got["router_https"], got["router_fingerprint"], timeout=5).close()
+    except (OSError, RuntimeError, ValueError):
+        return {}
+    return got
+
+
 def _connect(router: str, fingerprint: str = "", timeout: float = 30):
     """An http(s) connection to the router; https is pinned to the certificate fingerprint
     (a self-signed router certificate), as the installers' own enrolment does."""
@@ -750,6 +795,8 @@ def fetch(out: str, router: str = "", fingerprint: str = "", project: str = "",
                                                        else str(e)) or f"HTTP {r.status}"))
     u = urllib.parse.urlsplit(router)
     data["router"] = router
+    # the certificate this answer was read over (_connect checked it), "" over http
+    data["tls_pinned"] = fingerprint if u.scheme == "https" else ""
     if not data.get("router_http") and u.scheme == "http":
         data["router_http"] = router
     data["keys"] = {}
@@ -918,7 +965,7 @@ def main(argv: list[str]) -> int:
     if a.cmd == "fetch":
         if a.check:                      # no value: enrolled?, its projects, the router address
             st = enrolled()
-            print(json.dumps(st))
+            print(json.dumps({**st, **(pinned_router() if st["enrolled"] else {})}))
             return 0 if st["enrolled"] else 3
         if not a.out:
             print("error: --out FILE", file=sys.stderr)

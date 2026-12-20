@@ -1,6 +1,6 @@
 """The release copy job (phase 8 R3, v0.181.359; D38): the router copies Foundry-Router's GitHub
 releases to the LAN git server the Releases card's local fields name. It copies and never
-rebuilds. Nothing reads the LAN copy yet (R4, R5), so nothing a machine runs changes.
+rebuilds. Machines read the LAN copy only while Both is in effect (release_source.py).
 
     ready(svc)            (ok, code, text): the three local fields saved and valid, the URL an
                           enrolled git server's with the same fingerprint, its admin token readable

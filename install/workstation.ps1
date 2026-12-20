@@ -173,25 +173,6 @@ function Test-SumsSignature([string]$Release, [byte[]]$Sums, [switch]$Unattended
              "nothing changed. Run unverified with FOUNDRY_ALLOW_UNVERIFIED=1")
     }
     if (-not $Read) { return $false }
-    $run = {
-        # a program with the exact bytes $In on its standard input: @(exit code, its output)
-        param([string]$Exe, [string]$ArgLine, [byte[]]$In)
-        $psi = New-Object System.Diagnostics.ProcessStartInfo
-        $psi.FileName = $Exe
-        $psi.Arguments = $ArgLine
-        $psi.UseShellExecute = $false
-        $psi.CreateNoWindow = $true
-        $psi.RedirectStandardInput = $true
-        $psi.RedirectStandardOutput = $true
-        $psi.RedirectStandardError = $true
-        $p = [Diagnostics.Process]::Start($psi)
-        $o = $p.StandardOutput.ReadToEndAsync()
-        $e = $p.StandardError.ReadToEndAsync()
-        try { if ($In) { $p.StandardInput.BaseStream.Write($In, 0, $In.Length) }; $p.StandardInput.Close() } catch { }
-        if (-not $p.WaitForExit(60000)) { try { $p.Kill() } catch { }; return @(-1, "timed out") }
-        $p.WaitForExit()
-        return @($p.ExitCode, ([string]$o.Result + [string]$e.Result))
-    }
     $writeNew = {
         # a new file only (CreateNew: never one that is already there)
         param([string]$Path, [byte[]]$Bytes)
@@ -251,21 +232,7 @@ function Test-SumsSignature([string]$Release, [byte[]]$Sums, [switch]$Unattended
             Die ("v$Release's SHA256SUMS ${what}: stopped, nothing changed. Try again in a few minutes " +
                  "(a release's files appear a few minutes after its tag), or run unverified with FOUNDRY_ALLOW_UNVERIFIED=1")
         }
-        # ssh-keygen: never from PATH (this may run elevated). Windows' own OpenSSH client, then Git
-        # for Windows', then OpenSSH in Program Files: the first that knows -Y verify (OpenSSH 8.1
-        # on; Windows 10's inbox 7.7 does not)
-        $cands = @(([Environment]::SystemDirectory + "\OpenSSH\ssh-keygen.exe"))
-        if ($env:ProgramFiles) {
-            $cands += @(($env:ProgramFiles + "\Git\usr\bin\ssh-keygen.exe"), ($env:ProgramFiles + "\OpenSSH\ssh-keygen.exe"))
-        }
-        $kg = ""
-        foreach ($cand in $cands) {
-            if (-not (Test-Path -LiteralPath $cand -PathType Leaf)) { continue }
-            try {
-                $probe = & $run $cand "-Y verify" $null
-                if ([string]$probe[1] -match "verify" -and [string]$probe[1] -notmatch "unknown option|illegal option") { $kg = $cand; break }
-            } catch { }
-        }
+        $kg = Find-SshKeygen
         if (-not $kg) {
             $tool = ("no ssh-keygen with -Y verify was found (it needs OpenSSH 8.1 or newer: Windows 11 or a " +
                      "recent Windows 10 has it in System32\OpenSSH; or Git for Windows)")
@@ -287,7 +254,7 @@ function Test-SumsSignature([string]$Release, [byte[]]$Sums, [switch]$Unattended
         }
         $allowed = Join-Path $tmp "allowed_signers"
         & $writeNew $allowed ([Text.Encoding]::ASCII.GetBytes(($lines -join "`n") + "`n"))
-        $res = & $run $kg ('-Y verify -f "' + $allowed + '" -I foundry-release -n foundry-release -s "' + $sig + '"') $Sums
+        $res = Invoke-Fed $kg ('-Y verify -f "' + $allowed + '" -I foundry-release -n foundry-release -s "' + $sig + '"') $Sums
         if ([int]$res[0] -ne 0) {
             Die "v$Release's SHA256SUMS does not verify against its signature by the release key (SHA256SUMS.sig): stopped, nothing changed"
         }
@@ -304,6 +271,114 @@ function Test-SumsSignature([string]$Release, [byte[]]$Sums, [switch]$Unattended
     } finally {
         Remove-Item -Recurse -Force -LiteralPath $tmp -ErrorAction SilentlyContinue
     }
+}
+function Invoke-Fed([string]$Exe, [string]$ArgLine, [byte[]]$In, [hashtable]$Vars, [string]$Dir, [int]$TimeoutMs = 60000) {
+    # a program with the exact bytes $In on its standard input, $Vars in its environment alone,
+    # started in $Dir: @(exit code, its output and errors, its output, its errors)
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $Exe
+    $psi.Arguments = $ArgLine
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = $psi.StandardErrorEncoding = New-Object System.Text.UTF8Encoding($false)
+    if ($Dir) { $psi.WorkingDirectory = $Dir }
+    if ($Vars) { foreach ($k in $Vars.Keys) { $psi.EnvironmentVariables[[string]$k] = [string]$Vars[$k] } }
+    # in a UTF-8 console (chcp 65001) PowerShell 5.1 would write a byte-order mark before $In
+    $was = $null
+    try {
+        if ([Console]::InputEncoding.GetPreamble().Length) {
+            $was = [Console]::InputEncoding
+            [Console]::InputEncoding = New-Object System.Text.UTF8Encoding($false)
+        }
+    } catch { }
+    try { $p = [Diagnostics.Process]::Start($psi) }
+    finally { if ($was) { try { [Console]::InputEncoding = $was } catch { } } }
+    $o = $p.StandardOutput.ReadToEndAsync()
+    $e = $p.StandardError.ReadToEndAsync()
+    try { if ($In) { $p.StandardInput.BaseStream.Write($In, 0, $In.Length) }; $p.StandardInput.Close() } catch { }
+    if (-not $p.WaitForExit($TimeoutMs)) { try { $p.Kill() } catch { }; return @(-1, "timed out", "", "timed out") }
+    $p.WaitForExit()
+    return @($p.ExitCode, ([string]$o.Result + [string]$e.Result), [string]$o.Result, [string]$e.Result)
+}
+function Find-SshKeygen {
+    # ssh-keygen: never from PATH (this may run elevated). Windows' own OpenSSH client, then Git
+    # for Windows', then OpenSSH in Program Files: the first that knows -Y verify (OpenSSH 8.1
+    # on; Windows 10's inbox 7.7 does not); "" when none does
+    $cands = @(([Environment]::SystemDirectory + "\OpenSSH\ssh-keygen.exe"))
+    if ($env:ProgramFiles) {
+        $cands += @(($env:ProgramFiles + "\Git\usr\bin\ssh-keygen.exe"), ($env:ProgramFiles + "\OpenSSH\ssh-keygen.exe"))
+    }
+    foreach ($cand in $cands) {
+        if (-not (Test-Path -LiteralPath $cand -PathType Leaf)) { continue }
+        try {
+            $probe = Invoke-Fed $cand "-Y verify" $null
+            if ([string]$probe[1] -match "verify" -and [string]$probe[1] -notmatch "unknown option|illegal option") { return $cand }
+        } catch { }
+    }
+    return ""
+}
+function Read-ReleaseSources([string]$Release, [string]$List, [bool]$Trusted, [string]$Left = "", [switch]$Unattended) {
+    # v0.181.363 (phase 8 R5b, the same text in workstation.ps1 and slot.ps1): Foundry at
+    # v$Release from the router's release sources ($List: release_sources of its answer, JSON),
+    # read and checked by install\release-fetch.py ($ReleaseFetch) into this run's private
+    # folder ($work). Returns that repository's file:// address for git, or "" when there is
+    # nothing to do (GitHub's default repository only: nothing was requested, $Repo is used as
+    # before). $Trusted: the answer was read over https with the router's certificate pinned or
+    # confirmed in this run. Anything else stops the run here: exit 1, or 12 under -Unattended
+    # when trying again later may help (the slot's upgrade waits, as for an unread SHA256SUMS).
+    # $Left: what this run changed before, said on a stop. The list may hold a read token: it
+    # goes to the program's standard input only, never into an argument, a file or a message
+    if ($Release -cnotmatch '^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}\z') {
+        Die "the router's release is not a release number (n.n.n): '$(Format-Shown $Release)'. Stopped, nothing fetched"
+    }
+    $launcher = Get-Command py -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $launcher) { Die "py (Python 3.12) was not found: stopped, nothing fetched" }
+    $file = Join-Path $work "release-fetch.py"
+    $dest = Join-Path $work "release.git"
+    [IO.File]::WriteAllText($file, $ReleaseFetch + "`n", (New-Object System.Text.UTF8Encoding($false)))
+    # this call's environment only: the release keys of this script (never the caller's), the
+    # ssh-keygen found by its full path, and its temporary files inside $work too
+    $keys = @($ReleaseSigners | Where-Object { ([string]$_).Trim() })
+    $vars = @{ RELEASE_SIGNERS = ($keys -join "`n"); SIGS_FROM = $SigsFrom; SSH_KEYGEN = ""
+               TMPDIR = $work; TEMP = $work; TMP = $work }
+    if ($keys.Count -gt 0) {
+        $vars.SSH_KEYGEN = Find-SshKeygen
+        # none found: a name that is not there, so the check stops and PATH is never searched
+        if (-not $vars.SSH_KEYGEN) { $vars.SSH_KEYGEN = Join-Path $work "no-ssh-keygen.exe" }
+    }
+    if ($Unattended) { $vars.FOUNDRY_ALLOW_UNVERIFIED = "" }      # never unverified there
+    if (-not $List) { $List = "{}" }
+    $read = $(if ($Trusted) { "yes" } else { "no" })
+    $r = Invoke-Fed $launcher.Path ('-3.12 "' + $file + '" ' + $Release + ' "' + $dest + '" ' + $read) `
+        ([Text.Encoding]::UTF8.GetBytes($List)) $vars $work -1
+    $rc = [int]$r[0]
+    # its lines as this script's own ("!", a check mark), printable ASCII only
+    foreach ($ln in ([string]$r[2] -split "`r?`n")) {
+        if (-not $ln.Trim()) { continue }
+        $mark = $ln.TrimStart()[0]
+        $t = $ln.TrimStart().Substring(1).Trim() -replace '[^\x20-\x7e]', '?'
+        if ($mark -eq '!') { Warn $t } elseif ([int]$mark -eq 0x2713) { Ok $t }
+        else { Warn ($ln.Trim() -replace '[^\x20-\x7e]', '?') }
+    }
+    if ($rc -eq 10) { return "" }
+    if ($rc -eq 0 -and (Test-Path -LiteralPath (Join-Path $dest "HEAD"))) {
+        # git decodes %XX in an address; with file:///C:/ it finds no folder with a ' in its name
+        return "file://" + $dest.Replace("\", "/").Replace("%", "%25")
+    }
+    $errs = @(([string]$r[3] -split "`r?`n") | Where-Object { $_.Trim() })
+    $why = $(if ($errs.Count) { $errs[-1].Trim() } else { "" })
+    if ($why -and [int]$why[0] -eq 0x2717) { $why = $why.Substring(1).Trim() }
+    else { $why = "Foundry v$Release could not be read from the router's release sources (exit $rc) $why".Trim() + ": stopped, nothing changed" }
+    $why = $why -replace '[^\x20-\x7e]', '?'
+    if ($Left) { Warn $Left }
+    if ($rc -eq 12 -and $Unattended) {
+        Write-Host "`nX $why" -ForegroundColor Red
+        exit 12
+    }
+    Die $why
 }
 $script:SumsText = $null
 function Get-ReleaseSums([string]$Release) {
@@ -417,7 +492,7 @@ import hashlib, http.client, json, os, socket, ssl, sys, urllib.parse
 def conn(router, fp):
     u = urllib.parse.urlsplit(router)
     if u.scheme != "https":
-        return http.client.HTTPConnection(u.hostname, u.port or 80, timeout=30)
+        return http.client.HTTPConnection(u.hostname, u.port or 80, timeout=30), ""
     ctx = ssl.create_default_context(); ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE
     c = http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=30, context=ctx)
     c.connect()
@@ -429,7 +504,7 @@ def conn(router, fp):
         print(f"   router certificate SHA-256: {got}")
         if input("   Same as Access -> Secrets -> Transport shows? [y/N] ").strip().lower() != "y":
             sys.exit("X stopped: certificate not confirmed")
-    return c
+    return c, got
 def _owner_fields():
     # D28 (v0.181.323): whose Foundry client this PC already runs, so the router refuses
     # another user's code before it is spent (the same file foundry_client writes)
@@ -452,14 +527,14 @@ cmd = sys.argv[1]
 router, fp, out = os.environ.get("ROUTER", ""), os.environ.get("FINGERPRINT", ""), os.environ.get("OUT", "")
 if cmd == "health":
     try:
-        c = conn(router, (fp or "x") if router.startswith("https") else "")
+        c, _ = conn(router, (fp or "x") if router.startswith("https") else "")
         c.request("GET", "/health"); d = json.loads(c.getresponse().read() or b"{}")
         print(d.get("version") or "")
     except (OSError, ValueError, SystemExit):
         print("")
 elif cmd == "enroll":
     try:
-        c = conn(router, fp)
+        c, pinned = conn(router, fp)
         c.request("POST", "/v1/foundry/enroll",
                   json.dumps({"code": os.environ["CODE"], "hostname": socket.gethostname(),
                               **_owner_fields()}),
@@ -477,7 +552,8 @@ elif cmd == "enroll":
                  + ((e.get("message") if isinstance(e, dict) else str(e)) or f"HTTP {r.status}"))
     if d.get("kind") != "workstation":
         sys.exit("X that code is not for a workstation (Add a workstation)")
-    d["router"] = router
+    # v0.181.363 (R5b, as slot.ps1): the certificate pinned or confirmed in this run, "" over http
+    d["router"], d["tls_pinned"] = router, pinned
     if not d.get("router_http") and router.startswith("http://"):
         d["router_http"] = router
     with open(out, "w", encoding="utf-8") as f:
@@ -485,6 +561,16 @@ elif cmd == "enroll":
     kept = d.get("keys_kept") or []
     print(f"   OK  {'project added' if kept else 'enrolled'}: {d['machine']} for {d['project']}; "
           f"router v{d['router_version']}")
+elif cmd == "pinned":
+    # v0.181.363 (R5b): tls_pinned of an answer read by `workstation fetch`, which an older
+    # client does not write. fetch reads https only with the certificate pinned; over http
+    # nothing is pinned, whatever the answer says
+    d = json.load(open(out, encoding="utf-8"))
+    h = (fp or str(d.get("tls_pinned") or "")).replace(":", "").upper()
+    ok = router.startswith("https://") and len(h) == 64 and set(h) <= set("0123456789ABCDEF")
+    d["tls_pinned"] = ":".join(h[i:i + 2] for i in range(0, 64, 2)) if ok else ""
+    with open(out, "w", encoding="utf-8") as f:
+        json.dump(d, f)
 elif cmd == "get":
     d = json.load(open(out, encoding="utf-8"))
     for k in sys.argv[2].split("."):
@@ -492,11 +578,370 @@ elif cmd == "get":
     print(json.dumps(d) if isinstance(d, (list, dict)) else ("" if d is None else d))
 '@
 
+# v0.181.363 (phase 8 R5b): install\release-fetch.py, the same text in every installer (a test
+# keeps them equal): Foundry at the router's release from its release sources, checked
+$ReleaseFetch = @'
+# ---- release fetch (phase 8 R5b): the same text in every installer (install/release-fetch.py)
+"""Foundry at one release from the router's release sources, read and checked, in a bare
+repository the installer then clones from. Standard library and git only.
+
+    python release-fetch.py <release> <new folder> <trusted: yes|no>   (the list on stdin)
+
+The list is the `release_sources` of an enrolment or repair answer, or GET
+/v1/foundry/release-source. Trusted = read over https with the router's certificate pinned; else
+only GitHub's default repository in it counts. Exit codes:
+  0   the folder holds refs/tags/v<release> and refs/heads/main
+  10  nothing to do: GitHub's default repository only, as without a list (nothing was requested)
+  12  stopped: no source, or no signature, could be read now. Try again later
+  1   stopped: another certificate, different commits, a signature that does not fit
+Environment: RELEASE_SIGNERS and SIGS_FROM (the installer's own constants), SSH_KEYGEN (its path
+on Windows), FOUNDRY_ALLOW_UNVERIFIED=1 (GitHub only; never opens the LAN copy).
+The read-only account's token goes to git through the environment and to the LAN server in a
+header: never into an argument, a file or a message."""
+import base64, hashlib, http.client, json, os, re, shutil, ssl, subprocess, sys, tempfile, time
+import urllib.error, urllib.parse, urllib.request
+
+REPO, CAP = "Vipast82/foundry-router", 1 << 20
+GITHUB = "https://github.com"
+REPO_RE = r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}"
+HOST_RE = r"https://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?)(:\d{1,5})?"
+
+
+class Away(Exception):
+    """No usable answer from this source: the next one is tried."""
+
+
+def stop(text, code=1):
+    sys.stderr.write("\n\u2717 " + text + ": stopped, nothing changed\n")
+    sys.exit(code)
+
+
+def line(text, n=300):
+    return re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+", " ", str(text or "")).strip()[:n]
+
+
+def note(text):
+    print("   ! " + text, flush=True)
+
+
+def ver(v):
+    return tuple(int(x) for x in v.split("."))
+
+
+class Source:
+    def __init__(self, repo, host="", cert="", user="", token=""):
+        self.repo, self.host, self.cert, self.user, self.token = repo, host, cert, user, token
+        self.id = "local" if host else "github"
+        self.name = f"the LAN copy ({host})" if host else "GitHub"
+        self.web = f"{host or GITHUB}/{repo}"
+        self.auth = "Basic " + base64.b64encode(f"{user}:{token}".encode()).decode() \
+            if user and token else ""
+
+    def clean(self, text):
+        t = str(text or "")
+        if self.auth:
+            t = t.replace(self.auth[6:], "[secret]").replace(self.token, "[secret]")
+        return line(t)
+
+    def connect(self):
+        """A connection to the LAN server: its certificate is the pinned one, or the run stops."""
+        ctx = ssl.create_default_context()
+        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+        u = urllib.parse.urlsplit(self.host)
+        c = http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=20, context=ctx)
+        try:
+            c.connect()
+        except (OSError, http.client.HTTPException) as e:
+            raise Away(line(e) or type(e).__name__)
+        der = c.sock.getpeercert(binary_form=True) or b""
+        got = hashlib.sha256(der).hexdigest()
+        if got != self.cert:
+            c.close()
+            stop(f"{self.name} showed a certificate (SHA-256 {got}) that is not the pinned one "
+                 f"({self.cert})")
+        return c, der
+
+    def read(self, url):
+        """The body of one of this source's own files (404 = Away)."""
+        end = time.monotonic() + 60
+        try:
+            if not self.host:
+                with urllib.request.urlopen(url, timeout=20) as r:
+                    return drain(r, end)
+            for _ in range(5):
+                c, _der = self.connect()
+                try:
+                    c.request("GET", url[len(self.host):], headers={
+                        "User-Agent": "foundry-installer",
+                        **({"Authorization": self.auth} if self.auth else {})})
+                    r = c.getresponse()
+                    loc = r.getheader("Location")
+                    if r.status == 200:
+                        return drain(r, end)
+                    if r.status in (401, 403):
+                        raise Away("it asks for a sign-in")
+                    if r.status not in (301, 302, 303, 307, 308) or not loc:
+                        raise Away(f"HTTP {r.status}")
+                    url = urllib.parse.urljoin(url, loc)
+                    if url.split("?")[0].rstrip("/").endswith("/user/login"):
+                        raise Away("it asks for a sign-in")     # its page is no SHA256SUMS
+                finally:
+                    c.close()
+                if not url.startswith(self.host + "/"):
+                    raise Away("a redirect to another server")
+            raise Away("too many redirects")
+        except urllib.error.HTTPError as e:
+            raise Away(f"HTTP {e.code}")
+        except (OSError, http.client.HTTPException, ValueError) as e:
+            raise Away(self.clean(e) or type(e).__name__)
+
+
+def drain(r, end):
+    buf = b""
+    while True:
+        if time.monotonic() > end:
+            raise Away("no answer within the time allowed")
+        part = r.read1(65536)
+        if not part:
+            if getattr(r, "length", None):
+                raise Away("the answer was cut off")
+            return buf
+        buf += part
+        if len(buf) > CAP:
+            raise Away("the answer is too large")
+
+
+def sources(doc, trusted):
+    """The list's usable entries, in its order (GitHub's default repository when none is)."""
+    rows = doc.get("sources") if isinstance(doc, dict) else None
+    out = []
+    for e in rows if isinstance(rows, list) else []:
+        e = e if isinstance(e, dict) else {}
+        repo, cert, url = (str(e.get(k) or "") for k in ("repo", "cert_sha256", "git_url"))
+        if not re.fullmatch(REPO_RE, repo) or ".." in repo or repo.endswith((".git", "/.")):
+            continue
+        if e.get("id") == "github" and (repo == REPO or trusted):
+            src = Source(repo)
+        elif e.get("id") == "local":
+            host = url[:-len(repo) - 5] if url.endswith(f"/{repo}.git") else ""
+            if not re.fullmatch(HOST_RE, host) or not re.fullmatch(r"[0-9a-fA-F]{64}", cert):
+                note("the LAN copy in the router's list has no usable address or certificate")
+                continue
+            if not trusted:
+                note("the router names a LAN copy, but its answer did not come over https with its "
+                     "certificate pinned: only GitHub is used (give the router's https address)")
+                continue
+            user, token = str(e.get("read_user") or ""), str(e.get("read_token") or "")
+            if not (re.fullmatch(r"[A-Za-z0-9._-]{1,40}", user)
+                    and re.fullmatch(r"[A-Za-z0-9]{20,128}", token)):
+                user = token = ""
+            src = Source(repo, host, cert.lower(), user, token)
+        else:
+            continue
+        if all(src.id != s.id for s in out):
+            out.append(src)
+    return out or [Source(REPO)]
+
+
+def git(dest, *args, env=None, timeout=900):
+    """(exit code, output) of one git command in the folder."""
+    full = {k: v for k, v in os.environ.items() if not k.upper().startswith(
+        ("GIT_SSL_", "GIT_TRACE", "GIT_CURL_", "GIT_CONFIG", "GIT_DIR", "GIT_WORK_TREE",
+         "GIT_INDEX_FILE", "GIT_OBJECT", "GIT_ALTERNATE"))}
+    full.update({"GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "GCM_INTERACTIVE": "never",
+                 "LC_ALL": "C", "GIT_HTTP_LOW_SPEED_LIMIT": "1000",
+                 "GIT_HTTP_LOW_SPEED_TIME": "60", **(env or {})})
+    # its output goes to a file: after a timeout a child of git may hold a pipe open for good
+    with tempfile.TemporaryFile() as out:
+        try:
+            # --git-dir: -C would be refused where safe.bareRepository is explicit
+            p = subprocess.run(["git", "--git-dir", dest, *args], env=full, timeout=timeout,
+                               stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
+        except subprocess.TimeoutExpired:
+            return 124, "git did not finish in time"
+        except OSError as e:
+            stop(f"git cannot be started ({line(e)})")
+        out.seek(0)
+        return p.returncode, out.read(CAP).decode("utf-8", "replace")
+
+
+def lan_env(src, tmp):
+    """git's settings for the LAN copy: the pinned certificate is its only authority. Bound to
+    the repository's own address, so this machine's git settings cannot weaken them."""
+    c, der = src.connect()
+    c.close()
+    ca, none = os.path.join(tmp, "ca.pem"), os.path.join(tmp, "none")
+    os.makedirs(none, exist_ok=True)
+    with open(ca, "w", encoding="ascii", newline="\n") as f:
+        f.write(ssl.DER_cert_to_PEM_cert(der))
+    at = f"http.{src.web}.git."
+    kv = [("credential.helper", ""), (at + "sslCAInfo", ca.replace("\\", "/")),
+          (at + "sslCAPath", none.replace("\\", "/")), (at + "sslVerify", "true"),
+          (at + "followRedirects", "false"), (at + "proxy", ""), (at + "extraHeader", "")]
+    if src.auth:
+        kv.append((at + "extraHeader", "Authorization: " + src.auth))
+    if os.name == "nt":
+        kv.append((at + "sslBackend", "openssl"))           # schannel ignores sslCAInfo
+    env = {"GIT_CONFIG_COUNT": str(len(kv))}
+    for i, (k, v) in enumerate(kv):
+        env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"] = k, v
+    return env
+
+
+def fetch(src, dest, tag, tmp):
+    """The commit and the tag object of `tag` at this source, read into its own refs."""
+    env = None
+    if src.host:
+        m = re.search(r"version (\d+)\.(\d+)", git(dest, "version")[1])
+        if not m or (int(m[1]), int(m[2])) < (2, 31):
+            raise Away("this machine's git is older than 2.31, which the LAN copy needs")
+        env = lan_env(src, tmp)
+    ns = f"refs/foundry/src/{src.id}"
+    code, out = git(dest, "fetch", "--quiet", "--no-tags", src.web + ".git",
+                    f"+refs/tags/{tag}:{ns}/tag", f"+refs/heads/main:{ns}/main", env=env)
+    if code:
+        if src.host:
+            # only what can mean another certificate (not "has expired": that is the pinned one)
+            if re.search(r"self[- ]signed certificate|unable to get (?:local )?issuer|"
+                         r"unable to verify the first certificate", out, re.I):
+                stop(f"git was shown another certificate by {src.name} than the pinned one")
+            src.connect()[0].close()                        # changed meanwhile: this stops
+        raise Away(f"it has no tag {tag}" if "find remote ref refs/tags/" in out
+                   else src.clean(out) or f"git fetch exit {code}")
+    got = []
+    for ref in (f"{ns}/tag^{{commit}}", f"{ns}/tag"):
+        code, oid = git(dest, "rev-parse", "--verify", "--quiet", ref)
+        if code or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", oid.strip()):
+            stop(f"the tag {tag} of {src.name} is not a commit")
+        got.append(oid.strip())
+    if git(dest, "merge-base", "--is-ancestor", got[0], f"{ns}/main")[0]:
+        stop(f"{tag} is not on main of {src.name}")
+    return got
+
+
+def signed(src, release, commit, signers, tmp):
+    """The release key's signature over this source's SHA256SUMS names the release, the file and
+    the commit."""
+    files = []
+    for name in ("SHA256SUMS", "SHA256SUMS.sig"):
+        files.append(src.read(f"{src.web}/releases/download/v{release}/{name}"))
+    allowed, sig = os.path.join(tmp, "allowed"), os.path.join(tmp, "sig")
+    with open(allowed, "w", encoding="ascii", newline="\n") as f:
+        for key in signers:
+            f.write(f'foundry-release namespaces="foundry-release" {key}\n')
+    with open(sig, "wb") as f:
+        f.write(files[1])
+    # on Windows never from PATH: the installer names the one it found
+    keygen = os.environ.get("SSH_KEYGEN") or ("" if os.name == "nt" else "ssh-keygen")
+    try:
+        if not keygen:
+            raise OSError("no ssh-keygen")
+        p = subprocess.run([keygen, "-Y", "verify", "-f", allowed, "-I", "foundry-release",
+                            "-n", "foundry-release", "-s", sig], input=files[0], timeout=60,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        if p.returncode and re.search(rb"(unknown|illegal|invalid) option", p.stderr):
+            raise OSError("too old for -Y verify")
+    except (OSError, subprocess.TimeoutExpired):
+        stop(f"cannot check v{release}'s signature: no ssh-keygen with -Y verify here")
+    if p.returncode:
+        stop(f"v{release}'s SHA256SUMS from {src.name} is not signed by the release key")
+    at = {}
+    for ln in files[0].decode("utf-8", "replace").splitlines():
+        parts = ln.split()
+        if len(parts) == 2 and parts[0][0] == "@":
+            at.setdefault(parts[0], []).append(parts[1])
+    if at.get("@release") != [release] or at.get("@file") != ["SHA256SUMS"]:
+        stop(f"v{release}'s SHA256SUMS from {src.name} is signed for another release or file")
+    if at.get("@commit") != [commit]:
+        stop(f"v{release}'s signed SHA256SUMS from {src.name} names another commit than its tag "
+             f"({commit})")
+
+
+def main():
+    release, dest, trusted = sys.argv[1], sys.argv[2], sys.argv[3] == "yes"
+    if not re.fullmatch(r"[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}", release):
+        stop("the release is not a release number (n.n.n)")
+    signers = [k.strip() for k in os.environ.get("RELEASE_SIGNERS", "").splitlines() if k.strip()]
+    since = os.environ.get("SIGS_FROM", "").strip()
+    allow = os.environ.get("FOUNDRY_ALLOW_UNVERIFIED") == "1"
+    try:
+        doc = json.loads(sys.stdin.buffer.read(CAP) or b"{}")
+    except (ValueError, RecursionError):
+        doc = {}
+    srcs = sources(doc, trusted)
+    if len(srcs) == 1 and not srcs[0].host and srcs[0].repo == REPO and (not signers or allow):
+        sys.exit(10)
+    old = bool(signers and since and ver(release) < ver(since))
+    if old and not allow:
+        stop(f"v{release} is older than v{since}, the first signed release. Use a router at "
+             f"v{since} or later, or run unverified with FOUNDRY_ALLOW_UNVERIFIED=1")
+    tag, tmp = f"v{release}", tempfile.mkdtemp(prefix="foundry-rel-")
+    try:
+        os.mkdir(dest, 0o755)
+        if git(dest, "init", "--quiet", "--bare")[0]:
+            stop("git could not make a folder for the release")
+        got = []
+        for src in srcs:
+            try:
+                got.append((src, *fetch(src, dest, tag, tmp)))
+            except Away as e:
+                note(f"{src.name} did not give {tag}: {e}")
+        if not got:
+            stop(f"cannot download Foundry {tag} from any source", 12)
+        if len({g[1] for g in got}) > 1:
+            stop(f"the release sources name different commits for {tag}: "
+                 + ", ".join(f"{g[0].name} {g[1]}" for g in got))
+        commit, why, checked = got[0][1], [], False
+        for src, *_ in got if signers and not old else []:
+            try:
+                signed(src, release, commit, signers, tmp)
+                checked = True
+                break
+            except Away as e:
+                why.append(f"{src.name}: {e}")
+        if not checked:
+            if all(g[0].host for g in got):
+                stop(f"only {got[0][0].name} answered, and it counts alone only with a signature "
+                     "by the release key" + (f" ({'; '.join(why)})" if why else
+                     f". v{release} is older than the first signed release" if old else
+                     ", which this installer does not know yet"), 12)
+            if why and not allow:
+                stop(f"the signed SHA256SUMS of {tag} could not be read ({'; '.join(why)})", 12)
+            if why or old:
+                note(f"!!! {tag} is NOT VERIFIED by a signature: FOUNDRY_ALLOW_UNVERIFIED=1 goes "
+                     "on anyway")
+        # only what was compared: main is the tag's commit, and the tag object is GitHub's (it
+        # holds a name of its own) or none. The LAN server's own main never leaves this folder
+        obj = next((g[2] for g in got if not g[0].host), commit)
+        for args in (("update-ref", f"refs/tags/{tag}", obj),
+                     ("update-ref", "refs/heads/main", commit),
+                     ("symbolic-ref", "HEAD", "refs/heads/main")):
+            if git(dest, *args)[0]:
+                stop("git could not write the release's refs")
+        for src in srcs:
+            for name in ("tag", "main"):
+                git(dest, "update-ref", "-d", f"refs/foundry/src/{src.id}/{name}")
+        print(f"   \u2713 Foundry {tag} read from " + " and ".join(g[0].name for g in got)
+              + (", signed by the release key" if checked else "")
+              + (": the same commit" if len(got) > 1 else ""), flush=True)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+for _s in (sys.stdout, sys.stderr):
+    _s.reconfigure(encoding="utf-8", errors="replace")
+main()
+# ---- end release fetch
+'@
+
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
          ).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 $app = Join-Path $Root "app"
 $venv = Join-Path $Root "venv"
 $py = Join-Path $venv "Scripts\python.exe"
+# v0.181.363 (R5b): Foundry from -Repo, or with FOUNDRY_REPO set: the router's list is not read
+$repoGiven = $PSBoundParameters.ContainsKey("Repo") -or [bool]$env:FOUNDRY_REPO
+$origin = $Repo                        # a fresh checkout's origin, wherever it was read from
 
 # ------------------------------------------------------------------------------- -Uninstall
 if (-not $Uninstall -and ($State -or $Game)) { Die "-State and -Game go with -Uninstall only" }
@@ -579,11 +1024,16 @@ if (Test-Path $py) {
     $global:LASTEXITCODE = 0
 }
 if ($Repair -and -not $enrolled) { Die "-Repair: this machine is not enrolled yet (run it with a code)" }
+# the pinned https address it knows (only when that answered just now), else as before
+if (-not $Router -and -not $Fingerprint -and $enrolled -and $enrolled.router_https) {
+    $Router = [string]$enrolled.router_https; $Fingerprint = [string]$enrolled.router_fingerprint
+}
 if (-not $Router -and $enrolled) { $Router = [string]$enrolled.backend_url }
 if (-not $Router) { $Router = Read-Host "Foundry router address (e.g. http://192.168.0.10:11435)" }
 if (-not $Router) { Die "no router address (-Router http://<router>:11435)" }
 $Router = $Router.TrimEnd("/")
 if ($Router -notmatch "^https?://") { $Router = "http://$Router" }
+if ($Fingerprint -and $Router -notlike "https://*") { Warn "-Fingerprint counts only with the router's https address (-Router https://<router>:11436): not used" }
 
 # ------------------------------------------------------------------------------ 1. bootstrap
 Say "1/5 Git and Python"
@@ -633,6 +1083,7 @@ function Invoke-Helper([string[]]$HelperArgs) {
 try {
     # this installer must match the router's release (as workstation.sh): the router's own copy
     # runs instead, before a code is asked for (a code works once)
+    # (this copy and its SHA256SUMS always come from GitHub: the router is not trusted yet)
     if (-not $Matched -and -not $env:FOUNDRY_REPO) {
         $rv = [string](Invoke-Helper @("health"))
         # v0.181.358 (as slot.ps1's A-H3): a release number only, before it goes into a URL (over
@@ -655,6 +1106,7 @@ try {
                 Write-Host "   this installer is not the router's (v$rv): running v$rv's installer"
                 $params = @{} + $PSBoundParameters
                 $params["Router"] = $Router
+                if ($Fingerprint) { $params["Fingerprint"] = $Fingerprint }
                 $params["Matched"] = $true
                 & $new @params
                 exit $LASTEXITCODE
@@ -664,6 +1116,7 @@ try {
 
     # ------------------------------------------------------------------------------ 2. enroll
     $code = ""
+    $left = ""
     if ($CodeFile) {
         $code = (Get-Content -Raw -Encoding UTF8 $CodeFile).Trim()
     } elseif (-not $Repair) {
@@ -681,6 +1134,7 @@ try {
         Remove-Item Env:CODE -ErrorAction SilentlyContinue
         $code = $null
         if ($rc -ne 0) { Die "enrollment refused (a code works once; make a New code)" }
+        $left = "the code is used now: make a New code (Access -> Machines) before you run this again"
     } elseif ($enrolled) {
         Say "2/5 repairing / upgrading with this machine's enrolment (no code)"
         $fargs = @("-m", "foundry_client", "workstation", "fetch", "--out", $enrollFile, "--router", $Router)
@@ -688,6 +1142,8 @@ try {
         if ($Project) { $fargs += @("--project", $Project) }
         & $py @fargs | Out-Null
         Test-Exit "reading this machine's enrolment from the router (revoked? run again with a New code)"
+        Invoke-Helper @("pinned")
+        Test-Exit "reading the router's answer"
         Ok "enrolment read again"
     } else {
         Die "no enrollment code"
@@ -697,12 +1153,25 @@ try {
 
     # ------------------------------------------------------------------------------ 3. Foundry
     Say "3/5 Foundry v$version, the game, the settings"
-    New-Item -ItemType Directory -Force -Path $Root | Out-Null
     $running = Test-Client
     $updating = $false
+    # v0.181.363 (R5b): only when Foundry is really cloned or fetched here, the router's
+    # release sources are read first (a stop changes nothing); $Repo is then the checked
+    # repository in $work, and the commands stay the same
+    function Select-ReleaseRepo {
+        if ($repoGiven) { return $Repo }
+        $list = [string](Invoke-Helper @("get", "release_sources"))
+        Test-Exit "reading the router's release sources"
+        $from = Read-ReleaseSources $version $list ([bool][string](Invoke-Helper @("get", "tls_pinned"))) $left
+        if ($from) { return $from }
+        return $Repo
+    }
     if (-not (Test-Path (Join-Path $app ".git"))) {
+        $Repo = Select-ReleaseRepo
+        New-Item -ItemType Directory -Force -Path $Root | Out-Null
         & git -c advice.detachedHead=false clone -q --branch "v$version" -- $Repo $app
         Test-Exit "git clone $Repo (v$version)"
+        if ($Repo -ne $origin) { & git -C $app remote set-url origin $origin; Test-Exit "git remote set-url origin" }
     } elseif ((Get-ExactTag $app) -eq "v$version") {
         Ok "Foundry is at v$version already"
     } elseif ($running) {
@@ -712,6 +1181,7 @@ try {
         if ($LASTEXITCODE -eq 0) { $updating = $true; Ok "the running client moves Foundry to v$version at the next gap (Client page -> Update)" }
         else { Warn "the client's update to v$version did not start: the checkout stays where it is while the coordinator runs (quit the client and run this again)"; $global:LASTEXITCODE = 0 }
     } else {
+        $Repo = Select-ReleaseRepo
         & git -C $app fetch -q -f $Repo "+refs/tags/v$($version):refs/tags/v$($version)"
         Test-Exit "git fetch v$version"
         & git -C $app -c advice.detachedHead=false checkout -q --force "v$version"
@@ -744,6 +1214,10 @@ try {
     Test-Exit "storing the keys and settings"
     $summary = ($raw -join "`n") | ConvertFrom-Json
     Ok "keys $(if ($summary.keys_changed) { 'stored' } else { 'kept' }) ($($summary.secret_store) store); projects here: $(@($summary.projects) -join ', ') (default: $($summary.default_project))"
+    if ($updating -and $en.tls_pinned -and -not $summary.PSObject.Properties["router_https"] -and
+            @($en.release_sources.sources | Where-Object { $_.id -eq "local" }).Count) {
+        Warn "the client here is older than v0.181.363 and cannot keep the router's https address: run this installer once more after it has updated, or Update now never reads the LAN copy"
+    }
     $game = $summary.layout.game
     if (-not (Test-Path (Join-Path $game ".git"))) {
         if ($summary.repo.kind -eq "none" -and -not $en.keys.FOUNDRY_COORDINATOR_KEY) {
@@ -753,6 +1227,7 @@ try {
             if ($Fingerprint) { $fargs += @("--fingerprint", $Fingerprint) }
             & $py @fargs | Out-Null
             if ($LASTEXITCODE -eq 0) {
+                Invoke-Helper @("pinned")
                 $raw = & $py -m foundry_client workstation apply --enrollment $enrollFile --root $Root --secret-store $SecretStore
                 if ($LASTEXITCODE -eq 0) { $summary = ($raw -join "`n") | ConvertFrom-Json }
             }

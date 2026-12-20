@@ -3,15 +3,13 @@
 Pure functions over the router's config (`releases:`, config.ReleasesConfig). Nothing here does
 I/O except `check`, whose two fetchers are passed in (tests inject them).
 
-In this release (R1) nothing outside the router reads a non-github source: `READERS_READY` is
-False, so the *effective* source is always GitHub with `release_github_repo`, whatever the config
-says (a config written by a later release and rolled back still reads as github). The save
-refuses `local` and `both` with 409 `not_ready` (D67: `local` stays refused until local
-publishing is built; `both` waits for the installer readers, R5).
+From R5b (v0.181.363) `both` can be saved and takes effect: the Foundry Client and the installers
+read the list. `local` stays refused with 409 `not_ready` until local publishing is built (D67). A
+saved mode no save of this release accepts never takes effect (GitHub instead).
 
     selected(cfg)           the six values as saved
-    sources(cfg)            the effective sources, in order (github only while not READERS_READY)
-    primary(cfg)            sources(cfg)[0]
+    sources(cfg)            the effective sources, in order
+    github_source(cfg)      the GitHub entry: what every command the router shows names
     describe(cfg, release)  the open GET /v1/foundry/release-source answer
     validate(values, git_servers) -> (normalized values, errors)
     parse_sums(text)        SHA256SUMS -> {path: lowercase hex}
@@ -33,16 +31,14 @@ ORDERS = ("github", "local")
 KEYS = ("release_source", "release_order", "release_github_repo", "release_local_url",
         "release_local_repo", "release_local_fingerprint")
 LOCAL_KEYS = ("release_local_url", "release_local_repo", "release_local_fingerprint")
-READERS_READY = False          # R5 flips it; while False the effective mode is github
-REPO_READY = False             # the release that makes the installers and the client follow
-                               # release_github_repo flips it; until then the effective repo is
-                               # the default and saving another one is 409 not_ready
-SAVE_ALLOWED = ("github",)     # R5: ("github", "both"); "local" only with local publishing (D67)
+READERS_READY = True           # R5b (v0.181.363); while False the effective mode is github
+REPO_READY = False             # a release whose installers follow release_github_repo from their
+                               # first script on flips it; until then the effective repo is the
+                               # default and saving another one is 409 not_ready
+SAVE_ALLOWED = ("github", "both")      # "local" only with local publishing (D67)
 NOT_READY = {
     "local": ("needs local publishing (Forgejo Actions and a Windows runner), which is not built: "
               "selecting it is a request to build it (D67)"),
-    "both": ("needs the installer readers (phase 8 R5) and signed releases (R2b): not in this "
-             "release (the Foundry Client can read both since v0.181.361)"),
 }
 NOT_READY_REPO = ("another GitHub repository needs the installers to follow "
                   "it (a later phase 8 release); until then every machine's code comes from "
@@ -164,7 +160,7 @@ def _local(v: dict, spki: str = "") -> Optional[Source]:
 
 
 def mode(cfg) -> str:
-    """The effective mode: github while not READERS_READY (whatever is saved)."""
+    """The effective mode: the saved one when this release can save it, else github."""
     v = selected(cfg)
     if not READERS_READY or v["release_source"] not in SAVE_ALLOWED:
         return "github"           # a mode no save of this release accepts never takes effect
@@ -185,12 +181,9 @@ def sources(cfg, spki: str = "") -> list:
 
 
 def github_source(cfg) -> Source:
-    """The GitHub entry whatever the mode (a LAN git server's own installer, the Client tab)."""
+    """The GitHub entry whatever the mode: the commands the router shows and the Client tab. The LAN
+    copy needs a sign-in, and an account never goes into a command someone copies."""
     return _github(selected(cfg))
-
-
-def primary(cfg) -> Source:
-    return sources(cfg)[0]
 
 
 def describe(cfg, release: str, spki: str = "", read: Optional[dict] = None) -> dict:

@@ -6034,12 +6034,14 @@ function bindCopy(root) {
 function installHtml(r, os) {
   const i = r.install || {}, kind = (r.machine || {}).kind;
   const when = ts => ts ? esc(_tsText(ts)) : "";
+  // v0.181.363: with Both in effect the address is the https one, and this is its certificate
+  const fp = i.router_fingerprint ? ` Its certificate's SHA-256, to compare: <code>${esc(i.router_fingerprint)}</code>.` : "";
   const pre = c => `<pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(c)}</pre><div class="row">${copyBtn(c)}</div>`;
   let cmds;
   if (os === "windows" && i.windows) {
     const list = typeof i.windows === "string" ? [["", i.windows]] : Object.entries(i.windows);
     cmds = `<h4>On the Windows machine</h4>
-      <p class="hint">In PowerShell, run as administrator. It asks for the router address (<code>${esc(i.router_url || "")}</code>) and this code.</p>
+      <p class="hint">In PowerShell, run as administrator. It asks for the router address (<code>${esc(i.router_url || "")}</code>) and this code.${fp}</p>
       ${list.map(([k, c]) => (k ? `<p class="hint">${esc(k.replace(/_/g, " "))}:</p>` : "") + pre(String(c))).join("")}`;
   } else if (os === "windows") {
     cmds = `<h4>On the Windows machine</h4>
@@ -6048,7 +6050,7 @@ function installHtml(r, os) {
       (in PowerShell, as administrator), and give it the router address (<code>${esc(i.router_url || "")}</code>) and this code.</p>`;
   } else {
     cmds = `<h4>Easiest: create the LXC and install in one go</h4>
-      <p class="hint">In the Proxmox <b>host</b> shell (Datacenter → node → Shell). It asks for the IP, sizes, the router address (<code>${esc(i.router_url || "")}</code>) and this code.</p>
+      <p class="hint">In the Proxmox <b>host</b> shell (Datacenter → node → Shell). It asks for the IP, sizes, the router address (<code>${esc(i.router_url || "")}</code>) and this code.${fp}</p>
       ${pre(i.proxmox_host || "")}
       <h4>Or: an LXC / Debian 13 machine you made yourself</h4>
       <p class="hint">As root inside it (needs nesting + keyctl on Proxmox).</p>
@@ -6123,7 +6125,7 @@ function fleetRow(r, imageNeed) {
     } else if (up.state === "ok" && up.at_ts && Date.now() / 1000 - up.at_ts < 86400) {
       ver += `<div><span class="pill ok" title="${esc("upgraded by its coordinator" + upTo + upAt)}">upgraded</span></div>`;
     } else if (up.state === "failed" && up.rc === 12 && !up.sums_failed && (r.scripts_behind || !r.scripts)) {
-      ver += `<div><span class="pill" title="${esc("the release's SHA256SUMS or its signature could not be read yet: nothing changed; its coordinator tries again in an hour" + upAt)}">upgrade waits</span></div>`;
+      ver += `<div><span class="pill" title="${esc("the release's code, SHA256SUMS or signature could not be read yet: nothing changed; its coordinator tries again in an hour" + upAt)}">upgrade waits</span></div>`;
     } else if (up.state === "failed" && (r.scripts_behind || !r.scripts)) {
       ver += `<div><span class="pill bad" title="${esc("run install\\slot.ps1 -Repair by hand as the slot's administrator; the log is C:\\Foundry\\studio-slot\\upgrade.log" + (up.rc != null ? " (rc " + up.rc + upAt + ")" : upAt))}">upgrade failed: ${esc(up.last || "see upgrade.log")}</span></div>`;
     }
@@ -6399,8 +6401,8 @@ async function machineSpecsCard() {
 }
 
 // Fleet → Setup → Releases (release_source.py / releases.py, phase 8 R1, v0.181.357): where
-// Foundry-Router's own code and releases come from. In this release the effective source is always
-// GitHub; Local and Both are shown, disabled, with the router's reason (D67). A changed GitHub
+// Foundry-Router's own code and releases come from. Local is shown, disabled, with the router's
+// reason (D67); Both is saved once the router checked both sources (R5b). A changed GitHub
 // repository needs the name typed again (D68, sent as confirm_github_repo). Every value escaped.
 const REL_MODES = {github: "GitHub", local: "Local", both: "Both"};
 const REL_RESULTS = {ok: "ok", no_sums: "no SHA256SUMS", no_release: "no such release",
@@ -6486,7 +6488,7 @@ function relCardHtml(d) {
   const blocked = Object.keys(REL_MODES).filter(m => !allowed.includes(m));
   const list = xs => (xs || []).length ? `<ul style="margin:2px 0 6px;padding-left:18px">${xs.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : `<div class="hint">none</div>`;
   return `<h3>Releases</h3>
-    <div class="hint">Where Foundry-Router's code and releases come from for the install commands this router hands out and the Client tab's links and release check.
+    <div class="hint">Where the installers and the Foundry Client get Foundry-Router's code and releases.
       A change is logged and alerted. Once another GitHub repository can be saved, it is typed twice to confirm.</div>
     ${d.r1_note ? `<div class="hint" id="rel-r1"><b>${esc(d.r1_note)}</b></div>` : ""}
     <div class="row" id="rel-effect">In effect: ${esc(relEffectText(eff))}</div>
@@ -6501,20 +6503,20 @@ function relCardHtml(d) {
     <div class="row">${txt("rel-fp", v.release_local_fingerprint, "Local certificate SHA-256", "64 hex, colons allowed")}
       <label for="rel-fill">Fill from git server</label> <select id="rel-fill"><option value="">${gs.length ? "pick a git server…" : "no git server enrolled"}</option>${
         gs.map((g, i) => `<option value="${i}">${esc(g.name)} (${esc(g.url)})</option>`).join("")}</select></div>
-    <div class="hint">The three local fields go together (all or none). The local source is checked over HTTPS against its certificate's SHA-256.</div>
+    <div class="hint">The three local fields go together (all or none). The local source is read over HTTPS against its certificate's SHA-256.
+      To use it: save the three fields with GitHub as the source, press Copy now, make the read-only account, press Check sources, then save Both. A machine uses it only when it reached this router over https.</div>
     <div class="row"><button class="act primary" id="rel-save" type="button">Save</button><button class="act" id="rel-check-btn" type="button">Check sources</button></div>
     <div class="err" id="rel-err" style="display:none"></div>
     <div id="rel-check">${relCheckHtml(d.check, v.release_local_fingerprint)}</div>
     <h4 style="margin:10px 0 4px">Copy to the git server</h4>
-    <div class="hint">Copies the router's own release and GitHub's newest release, with their files, to the local source's git server. It copies and never rebuilds. Nothing reads the copy yet, so nothing a machine runs changes.</div>
+    <div class="hint">Copies the router's own release and GitHub's newest release, with their files, to the local source's git server. It copies and never rebuilds. Machines read the copy only while Both is in effect; turn on the hourly copy then, so it does not fall behind.</div>
     <div id="rel-copy">${relCopyHtml(d.copy)}</div>
     <div class="row"><label><input type="checkbox" id="rel-copy-auto" ${v.release_copy_auto ? "checked" : ""}> Copy automatically every hour</label> <span class="hint">(saved with Save)</span></div>
     <h4 style="margin:10px 0 4px">Read-only account</h4>
-    <div class="hint">A user on the git server that can read the release copy. Nothing hands it out yet.
-      Once it is handed out, only a machine or app with a key of this router gets its token, over https. Whoever has it can read the copy of the public repository, and the two things below.</div>
+    <div class="hint">A user on the git server that can read the release copy. While Both is in effect, only a machine or app with a key of this router gets its token, over https. Keys for models only (what Kilo, OpenCode and a slot's agents use), slot lanes keys and agent tokens do not get it. Whoever has it can read the copy of the public repository, and the two things below.</div>
     <div id="rel-read">${relReadHtml(d.read_account)}</div>
     <div class="hint" id="rel-read-sees">Besides the release copy, this account can see two things: the topic labels of every repository on that git server, and the user names shown on the release copy (who may write to it, and whether a name exists). Do not put anything private in a topic label or a user name.</div>
-    <div class="hint">Follows this setting once it can be saved:</div>${list(rd.reads)}
+    <div class="hint">Follows this setting:</div>${list(rd.reads)}
     <div class="hint">Reads GitHub only, whatever is saved here:</div>${list(rd.github_only)}`;
 }
 async function releasesCard() {

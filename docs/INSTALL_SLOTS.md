@@ -68,6 +68,11 @@ the container, by the rule below (`FOUNDRY_SETUP_SHA256`, `FOUNDRY_ALLOW_UNVERIF
 root-owned file (not a link) in root-owned folders no other account can write (a sticky folder
 higher up is allowed); otherwise it is ignored and the release's copy is downloaded and checked.
 
+Foundry's own code comes from GitHub. From v0.181.363 on, when the router's release source is **Both**
+([INSTALL_GIT_SERVER.md](INSTALL_GIT_SERVER.md) 7c) and the slot reaches the router over https with its
+fingerprint, the slot installers and `foundry-slot update` read GitHub and the LAN copy, and stop when the
+two differ.
+
 It asks the following; Enter accepts the default shown:
 
 | Question | Default |

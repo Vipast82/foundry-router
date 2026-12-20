@@ -851,17 +851,23 @@ entry):
 | `release_local_url`, `release_local_repo` | the LAN Forgejo and its repo (for example `foundry/foundry-router`) |
 | `release_local_fingerprint` | the Forgejo certificate fingerprint clients pin |
 
-**Who reads it.** Everything that names GitHub today (12.1) reads the setting instead:
-- the install commands the router shows (`machines.py:457-459`);
-- the installers' own defaults and self-replacement (`workstation.ps1`, `workstation.sh`, `slot.ps1`,
-  `router.sh`, `setup-host.sh`, `foundry-slot.sh`), which take the source from the router at
-  enrollment and keep `FOUNDRY_REPO` as an override;
-- the `SHA256SUMS` download;
-- the client update check (`foundry_client/update.py`), whose `update_repo` becomes a source list
-  sent by the router;
-- the Setup wizard's clone URL (`setup_api.py:505`);
-- the live deploy's tag fetch (a second remote in `both`; the tag must point at the same commit on
-  both, or the deploy stops).
+**Who reads it** (corrected with R5b, v0.181.363):
+- the code the workstation and slot installers clone (`workstation.ps1`, `workstation.sh`, `slot.ps1`,
+  `setup-host.sh`, `foundry-slot.sh`): they take the source from the router's enrollment answer and keep
+  `FOUNDRY_REPO` as an override;
+- the client update check and Update now (`foundry_client/update.py`, `selfupdate.py`), whose
+  `update_repo` became a source list sent by the router;
+- the Setup wizard's clone URL (`setup_api.py`).
+
+**What stays on GitHub, and why:**
+- the router's own installer (`router.sh`) and the live deploy's tag fetch. The router is what names the
+  LAN server, its certificate and its account. Reading its own code through them would let a mistake
+  there, or that server, change the router itself. The price: while GitHub is down the router cannot be
+  updated;
+- the install commands the router shows, and each installer's first script with its `SHA256SUMS`. The
+  git server asks for a sign-in (D69), and an account never goes into a command someone copies. So a new
+  machine cannot be installed from nothing while GitHub is down;
+- the git server's own installer and updates (it is never installed from itself).
 
 Forgejo serves the same shapes as GitHub:
 - `/releases/download/v<ver>/SHA256SUMS`;
@@ -882,8 +888,9 @@ So one small source layer covers both.
 
 **Trying one, then the other (`both`).** Installers and the client try `release_order`'s first
 source. If it cannot be reached, they try the second and log a warning. When both can be reached,
-the installer also compares the two `SHA256SUMS` and stops on a difference (D39, decided). Installs and updates
-keep working when the internet is down.
+the installer also compares the two (the tag's commit) and stops on a difference (D39, decided). While
+GitHub is down the LAN copy alone counts only for a release signed by a pinned key (R2b); then an
+enrolled machine can still update.
 
 **Trust.** Today the files and their `SHA256SUMS` both come from GitHub. Signing releases (for
 example with minisign, the public key shipped in the installer) makes the source not matter. It is
@@ -1047,8 +1054,13 @@ needs a signature by a pinned key. With GitHub only nothing changes. Still GitHu
 **R5a, v0.181.362** (D69): the router makes the read-only release account on the LAN git server
 (Forgejo 16 or newer), tries its token against that server before it stores it and every day after,
 and can hand it out with the release source over its own TLS only, to callers with a Foundry key or an
-enrolment code. Nothing is handed out until R5b
-puts the local source in effect.
+enrolment code.
+**R5b, v0.181.363**: `both` can be saved and takes effect, after a clean Check sources of the running
+release (which signs in with the read-only account). The workstation and slot installers and
+`foundry-slot update` read the list the router gave them over pinned https, through one shared block
+(`install/release-fetch.py`), by the same rules as the client. Still GitHub only: the commands the router
+shows and each installer's first script (the LAN copy needs a sign-in, and no account goes into a
+command), the git server's installer, `router.sh` and the deploy's git fetch.
 
 ### Test strategy
 
@@ -1283,7 +1295,7 @@ work, in a sprint gap after the Lead check. The release that added each step is 
 | D66 | Release signing for phase 8 (2026-12-18, PHASE8_DESIGN_DRAFT decision 1) | **SSH signature, key in GitHub** (Victor: "SSH key in GitHub (Recommended)"). CI signs `SHA256SUMS` with `ssh-keygen -Y sign -n foundry-release`; the private key is a GitHub Actions secret; installers and the client check with the pinned public key (`ssh-keygen -Y verify`, Python Ed25519 in the client). Making the key and storing the secret are owner steps: no session makes, reads or stores it. Releases made before the key exists still install (unsigned is not a lock-out); when unsigned releases stop being accepted is stated in the signing release's notes |
 | D67 | Saving `release_source = local` before local publishing exists (2026-12-18, decision 2) | **Keep `local` refused** (Victor: "Keep 'local' refused (Recommended)"): a save answers 409 `not_ready` until Forgejo Actions with a Windows runner is built (not planned) |
 | D68 | Changing `release_github_repo` from its default (2026-12-18, decision 3) | **Typed confirm** (Victor: "Typed confirm (Recommended)"): the save needs the new repo name typed again; admin only, never the operator chat |
-| D69 | How machines read the LAN release copy, with Forgejo's `REQUIRE_SIGNIN_VIEW = true` (2026-12-18) | **A read-only account** (Victor: "Read-only account (Recommended)"). `REQUIRE_SIGNIN_VIEW` stays on. The router makes a Forgejo user for releases only: restricted, not an admin, no repositories or organisations of its own, a random password nobody keeps (Forgejo's `prohibit_login` would also block git with a token), read access to the release mirror only, and a token with the `read:repository` scope only. That token is handed out with the release source; it opens only a copy of the public GitHub repository. The router's admin token is never handed out. The router checks against the real server that the token is refused on another repository, the user list and any write, and hands out nothing when one of them is allowed. The token is rotated from the UI and never shown in a log, an event or a URL. **What it can still see** (Victor, 2026-12-19: accept both, no guard): the topic labels of every repository on that git server, and the user names readable through the release copy (who may write to it, and whether a name exists); the Releases card and INSTALL_GIT_SERVER.md say so. The user search and the admin user list stay refused. The token is limited to the one repository (Forgejo 16 and newer, which the account needs anyway). Anything else a real server shows: the router hands out nothing. No owner steps. Readers: the Foundry Client since v0.181.361 (the credential an optional field); the account itself and the installers in R5 |
+| D69 | How machines read the LAN release copy, with Forgejo's `REQUIRE_SIGNIN_VIEW = true` (2026-12-18) | **A read-only account** (Victor: "Read-only account (Recommended)"). `REQUIRE_SIGNIN_VIEW` stays on. The router makes a Forgejo user for releases only: restricted, not an admin, no repositories or organisations of its own, a random password nobody keeps (Forgejo's `prohibit_login` would also block git with a token), read access to the release mirror only, and a token with the `read:repository` scope only. That token is handed out with the release source; it opens only a copy of the public GitHub repository. The router's admin token is never handed out. The router checks against the real server that the token is refused on another repository, the user list and any write, and hands out nothing when one of them is allowed. The token is rotated from the UI and never shown in a log, an event or a URL. **What it can still see** (Victor, 2026-12-19: accept both, no guard): the topic labels of every repository on that git server, and the user names readable through the release copy (who may write to it, and whether a name exists); the Releases card and INSTALL_GIT_SERVER.md say so. The user search and the admin user list stay refused. The token is limited to the one repository (Forgejo 16 and newer, which the account needs anyway). Anything else a real server shows: the router hands out nothing. No owner steps. Readers: the Foundry Client since v0.181.361 (the credential an optional field); the account itself in v0.181.362, the installers in v0.181.363 |
 
 ### 17.2 Decided after 17.1
 

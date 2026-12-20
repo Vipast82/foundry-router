@@ -87,7 +87,8 @@ _NO_WINDOW = _plat.NO_WINDOW
 # the lanes key, slot-secrets' folders, the installer's sshd block, folder rights and pins).
 # v0.181.352: D64 (the Studio MCP wrappers pass --profile lane to the relay connector)
 # v0.181.358: D66 R2a (the installer's SHA256SUMS signature check, off until a key is pinned)
-WINDOWS_SCRIPTS_RELEASE = "0.181.358"
+# v0.181.363: R5b (the installer reads the code from the release sources in effect)
+WINDOWS_SCRIPTS_RELEASE = "0.181.363"
 REPAIR_HINT = ("run install\\slot.ps1 -Repair on it as its administrator when it is idle "
                "(with -StudioUser again if it runs Studio gates)")
 # v0.181.355 (slot upgrade): with [automation] slot_auto_upgrade on, an idle remote Windows slot
@@ -114,6 +115,13 @@ UPGRADE_SHOW_OK_S = 24 * 3600.0     # the board names a finished upgrade this lo
 UPGRADE_STATES = ("started", "running", "ok", "failed")
 UNKNOWN_KEEP = 8                    # fix355 (round 2): unreadable upgrade lines told, kept
 UPGRADE_LOG = "C:\\Foundry\\studio-slot\\upgrade.log"
+# v0.181.363 (R5b): install/release-fetch.py's stops over the release sources themselves
+# (each names the LAN copy with its address)
+SOURCES_DIFFER = re.compile(r"release sources name different commits|the LAN copy \(https://")
+SOURCES_FIX = ("the LAN copy differs from GitHub or failed a check, so a repair by hand stops the same way: on the "
+               "router, Fleet -> Setup -> Releases, press Check sources and look at the LAN git "
+               "server (its certificate, the mirror); with GitHub as the source the LAN copy is not "
+               f"read; the slot's log is {UPGRADE_LOG}")
 UPGRADE_FIX = ("run install\\slot.ps1 -Repair by hand on it as its administrator (with "
                f"-StudioUser again if it runs Studio gates); the log is {UPGRADE_LOG}")
 
@@ -1204,7 +1212,7 @@ def upgrade_refusal(c, P, sid: str, slot: dict, rec: Optional[dict] = None,
         return "it answered busy less than an hour ago"
     if m.get("sums_wait_at") is not None:
         if now - float(m["sums_wait_at"]) < UPGRADE_BUSY_AGAIN_S:
-            return ("the release's SHA256SUMS or its signature could not be read less than an "
+            return ("the release's code, SHA256SUMS or signature could not be read less than an "
                     "hour ago")
     elif m.get("to") == target and m.get("at") is not None:
         wait = UPGRADE_FAILED_AGAIN_S if m.get("failed") else UPGRADE_AGAIN_S
@@ -1394,7 +1402,7 @@ def _upgrade_seen(c, P, sid: str, st: dict) -> list:
                    sums_wait_since=c.clock() if since is None else since)
         _set_upgrade_meta(c, P.id, sid, **upd)
         d = {"slot": sid, "digest": True, **extra,
-             "text": (f"{sid}: its upgrade waits: the release's SHA256SUMS or its signature "
+             "text": (f"{sid}: its upgrade waits: the release's code, SHA256SUMS or signature "
                       "could not be read yet (nothing changed); tried again in an hour")}
         c.store.event(P.id, "", "slot_upgrade_sums_wait", detail=d)
         return [d]
@@ -1408,10 +1416,12 @@ def _upgrade_seen(c, P, sid: str, st: dict) -> list:
         why = (f"it ended ok, but the slot's scripts are still v{ver or '?'}, older than "
                f"v{target} (is the router's release older than this coordinator's?)")
     elif up.get("rc") == UPGRADE_SUMS_RC:
-        why = ("the release's SHA256SUMS or its signature could not be read for 24 hours (are "
-               "the release's files published?)")
+        why = ("the release's code, SHA256SUMS or signature could not be read for 24 hours (are "
+               "the release's files published, and does GitHub answer?)")
     else:
         why = "the slot's record says it failed" + (f" (rc {up['rc']})" if "rc" in up else "")
+    if state != "ok" and up.get("rc") != UPGRADE_SUMS_RC and SOURCES_DIFFER.search(str(up.get("last") or "")):
+        extra["fix"] = SOURCES_FIX           # -Repair by hand would stop the same way
     return [_upgrade_failed(c, P, sid, why, notice=not quiet,
                             quoted=_quoted("the installer's last line", up.get("last")),
                             **extra)]
@@ -1561,7 +1571,7 @@ def upgrade_words(up) -> str:
         return f"upgrading since {at} (install\\slot.ps1 -Repair as a task on the slot)"
     if s == "failed" and up.get("rc") == UPGRADE_SUMS_RC and not up.get("sums_failed"):
         # v0.181.356: stopped before anything changed (the release's SHA256SUMS not readable yet)
-        return (f"upgrade waits since {at}: the release's SHA256SUMS or its signature could not "
+        return (f"upgrade waits since {at}: the release's code, SHA256SUMS or signature could not "
                 "be read yet (nothing changed); with slot_auto_upgrade on it is tried again in an hour, and "
                 "after 24 hours it counts as failed")
     if s == "failed" and up.get("lost"):

@@ -344,34 +344,12 @@ def readers_ready(app, monkeypatch):
     return set_mode
 
 
-def test_both_with_order_local_puts_the_forgejo_raw_urls_in_the_install_commands(
-        app, client, readers_ready, recorder):
+def test_both_with_order_local_keeps_the_commands_on_github(app, client, readers_ready, recorder):
+    """v0.181.363 (R5b): the LAN copy needs a sign-in, so no shown command names it."""
     from foundry_router import release_source as RS
     readers_ready("both", "local")
     got = _all_install_strings(app, client)
-    assert got["ws"] == {
-        "router_url": "http://testserver:11435",
-        "proxmox_host": f"curl -fsSLO {FJ}/install/create-workstation-lxc.sh && "
-                        "bash create-workstation-lxc.sh",
-        "inside_lxc": "apt-get update -qq && apt-get install -y -qq curl && "
-                      f"curl -fsSLO {FJ}/install/workstation.sh && bash workstation.sh "
-                      "--router http://testserver:11435",
-        "windows": f"irm {FJ}/install/workstation.ps1 -OutFile workstation.ps1; "
-                   "powershell -ExecutionPolicy Bypass -File workstation.ps1 "
-                   "-Router http://testserver:11435"}
-    want_slot = {
-        "router_url": "http://testserver:11435",
-        "proxmox_host": f"curl -fsSLO {FJ}/contrib/studio-slot/proxmox/create-slot-lxc.sh && "
-                        "bash create-slot-lxc.sh",
-        "inside_lxc": "apt-get update -qq && apt-get install -y -qq curl && "
-                      f"curl -fsSLO {FJ}/contrib/studio-slot/proxmox/setup-host.sh && "
-                      "bash setup-host.sh --router http://testserver:11435",
-        "windows": f"irm {FJ}/install/slot.ps1 -OutFile slot.ps1; "
-                   "powershell -ExecutionPolicy Bypass -File slot.ps1 "
-                   "-Router http://testserver:11435"}
-    assert got["slot"] == want_slot and got["winslot"] == want_slot
-    # a LAN git server never gets its own installer from itself: GitHub whatever the mode
-    assert got["git"] == GIT
+    assert got == {"ws": WS, "slot": SLOT, "winslot": SLOT, "git": GIT}
     d = RS.describe(_svc(app).config_store.config, V)
     assert d["mode"] == "both" and d["compare_sums"] is True
     assert [s["id"] for s in d["sources"]] == ["local", "github"]
@@ -396,12 +374,11 @@ def test_both_with_order_github_keeps_todays_strings(app, client, readers_ready)
 def test_local_only_keeps_the_git_server_on_github(app, client, readers_ready):
     readers_ready("local", "github")
     got = _all_install_strings(app, client)
-    assert got["git"] == GIT
-    assert got["ws"]["inside_lxc"].count(f"{FJ}/install/workstation.sh") == 1
+    assert got == {"ws": WS, "slot": SLOT, "winslot": SLOT, "git": GIT}
 
 
-def test_without_readers_ready_a_saved_both_is_github(app, client, monkeypatch):
-    """R1 as shipped: a config a later release wrote (both, local first) still reads as GitHub."""
+def test_a_saved_both_without_a_listener_keeps_the_commands(app, client, monkeypatch):
+    """As the test above, without the fixture."""
     rel = _svc(app).config_store.config.releases
     for k, v in (("release_source", "both"), ("release_order", "local"),
                  ("release_local_url", LOCAL_URL), ("release_local_repo", LOCAL_REPO),

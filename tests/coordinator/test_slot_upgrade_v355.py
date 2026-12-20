@@ -205,6 +205,27 @@ def test_six_hours_between_starts_for_the_same_target(monkeypatch):
     assert len(s.upgrades()) == 3
 
 
+@pytest.mark.parametrize("last,differ", [
+    ("the release sources name different commits for v0.181.400: GitHub a, the LAN copy b", True),
+    ("the LAN copy (https://git.lan) showed a certificate (SHA-256 ab) that is not the pinned one", True),
+    ("git was shown another certificate by the LAN copy (https://git.lan) than the pinned one", True),
+    ("v0.181.400 is not on main of the LAN copy (https://git.lan:3000)", True),
+    ("v0.181.400's SHA256SUMS from the LAN copy (https://git.lan) is signed for another release", True),
+    ("v0.181.400 is not on main of GitHub", False),
+    ("install: FAIL the settings pull", False)])
+def test_a_stop_over_the_release_sources_does_not_say_run_repair(monkeypatch, last, differ):
+    """v0.181.363: a repair by hand would stop the same way; the sources are the thing to look at."""
+    c, P, s = _w(monkeypatch)
+    _round(c, P)
+    _next(c, P)
+    s.up = f"upgrade: failed {_iso(30)} rc 1 to v0.181.355: {last}"
+    _next(c, P)
+    text = _notes(c)[0]["text"]
+    assert last[:60] in text and SK.UPGRADE_LOG in text
+    assert ("press Check sources" in text) is differ
+    assert ("install\\slot.ps1 -Repair by hand" in text) is not differ
+
+
 def test_a_failed_upgrade_waits_24_hours_and_tells_the_lead_once(monkeypatch):
     c, P, s = _w(monkeypatch)
     _round(c, P)

@@ -136,6 +136,10 @@ def fetch(run: Run, sources: list, tag: str, timeout: float = 300) -> Release:
         if run(["merge-base", "--is-ancestor", rel.commit, rel.main], None, 120)[0]:
             raise ReleaseError(f"{tag} is not on main of {src.label}")
     first = got[0][1]
+    # only what was compared goes on: GitHub's own main and tag object (it holds a name of its
+    # own), or with the LAN copy alone the commit itself for both (v0.181.363)
+    gh = next((rel for s, rel in got if not s.local), None)
+    first.obj, first.main = (gh.obj, gh.main) if gh else (first.commit, first.commit)
     first.answered, first.notes = [s for s, _ in got], notes
     return first
 

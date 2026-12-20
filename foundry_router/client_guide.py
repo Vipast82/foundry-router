@@ -323,12 +323,8 @@ _SOURCES: dict[str, ReleaseSource] = {}
 
 def source_for(cfg) -> ReleaseSource:
     """The Client tab's release source, read from the config on each call (Fleet → Setup →
-    Releases): release_source.primary(cfg). A LAN (Forgejo) primary is not asked from here: it
-    needs the pinned fetch (phase 8 R4), so until then the tab asks that config's GitHub entry
-    (in R1 primary is always GitHub, READERS_READY being False)."""
-    src = _rs.primary(cfg)
-    if src.kind != "github":
-        src = _rs.github_source(cfg)
+    Releases): the GitHub entry, whatever the mode (the LAN copy's links need a sign-in)."""
+    src = _rs.github_source(cfg)
     if src.kind == "github" and src.repo == REPO:
         return _SOURCE                  # the default repository's object (tests replace it)
     hit = _SOURCES.get(src.repo)

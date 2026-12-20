@@ -112,14 +112,16 @@ port before MCP servers and probes are ready (`/health` reports `warming_up`).
 `client.update_check_minutes` (default 60; before v0.181.257 a fixed 6 hours).
 
 **Where releases come from (v0.181.361, `release_source.py`).** The client asks the router
-(`GET /v1/foundry/release-source`, no key) at each check, at Update now and in Setup. While the
-answer is GitHub's default repository, which is all a router can save today, nothing changes. From
-the release that lets the router name a copy on the LAN's git server:
+(`GET /v1/foundry/release-source`) at each check, at Update now and in Setup. While the answer is
+GitHub's default repository, nothing changes. When the router names a copy on the LAN's git server too
+(Both, v0.181.363, [INSTALL_GIT_SERVER.md](INSTALL_GIT_SERVER.md) 7c):
 
 - A LAN copy, or another GitHub repository, counts only when the list came over a channel the
   client can trust. Set **Router https address** and **certificate SHA-256** (Settings, Updates:
   `client.router_https`, `client.router_fingerprint`; the router shows the fingerprint under
-  Access, Secrets, Transport). Setup fills both when you enrol with the router's https address. From plain http such a
+  Access, Secrets, Transport). Setup and the workstation installers fill both when you enrol with the router's https
+  address. Over that pinned address the client's router key goes with the request: the router gives
+  the LAN copy's read-only account only to a caller with a key. From plain http such a
   list is ignored and the Updates card says so (also from a router on this same PC).
 - The sources are asked in order. One that does not answer is a note, and the next one is used.
   With the LAN copy first, GitHub's newest release still counts when the two name different ones.

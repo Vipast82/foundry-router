@@ -926,9 +926,9 @@ async def enroll(request: Request):
     from .releases import effective
     return JSONResponse({"server": name, "report_token": report, "router_version": __version__,
                          "backup_alert_hours": cfg.git_servers.backup_alert_hours,
-                         # v0.181.357 (R1): the open route's answer; nobody reads it in R1
-                         "release_sources": effective(request.app.state.services, request,
-                                                      known=True)},
+                         # v0.181.357 (R1): the open route's answer. git-server.sh reads GitHub
+                         # only, so a git server gets no read account (v0.181.363)
+                         "release_sources": effective(request.app.state.services, request)},
                         headers={"Cache-Control": "no-store"})
 
 

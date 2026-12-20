@@ -678,7 +678,8 @@ def test_test_release_at_least_never_reads_a_non_version_as_older(tmp_path, shel
 
 def _shared(text: str) -> str:
     a = text.index("# D66 (v0.181.358): R2b pins the release key here.")
-    return text[a:text.index("\n}\n", text.index("function Test-SumsSignature(", a)) + 3]
+    # v0.181.363 (R5b): with the two functions taken out of it (Invoke-Fed, Find-SshKeygen)
+    return text[a:text.index("\n}\n", text.index("function Find-SshKeygen {", a)) + 3]
 
 
 def test_the_constants_and_the_function_are_the_same_text_in_both_scripts():

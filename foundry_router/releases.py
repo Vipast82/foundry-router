@@ -5,7 +5,8 @@ v0.181.357; plan rev 6, D66-D68). The values and their rules are in release_sour
                                        the enrolled git servers (to fill the local source from)
                                        and the last check (admin)
     POST /admin/api/config/releases    a subset of the six keys (+ confirm_github_repo): strict
-                                       admin; local and both are refused (409 not_ready, D67);
+                                       admin; local is refused (409 not_ready, D67); both needs
+                                       the https listener and a clean Check sources (both_why);
                                        a new GitHub repository needs it typed again (D68)
     POST /admin/api/releases/check     the D39 dry run against each source (strict admin);
                                        from R2a (v0.181.358) also each SHA256SUMS.sig
@@ -22,9 +23,8 @@ v0.181.357; plan rev 6, D66-D68). The values and their rules are in release_sour
     GET  /v1/foundry/release-source    what is in effect, open (no-store; the read account only
                                        over TLS with a key)
 
-In this release nothing outside the router reads a non-github source (release_source.
-READERS_READY is False): the router's install commands and the Client tab name the GitHub
-repository saved here.
+The commands the router shows and the Client tab always name GitHub; with Both, the Foundry Client
+and the installers read the two sources (READERS).
 """
 
 from __future__ import annotations
@@ -57,26 +57,90 @@ MAX_BODY = 2_000_000                        # a SHA256SUMS or a release's API an
 CONFIRM_TEXT = ("type the repository name again (confirm_github_repo) to change the GitHub "
                 "repository the router's install commands and the Client tab name")
 DEFAULT_REPO = RS.DEFAULT_GITHUB_REPO
-# what reads the setting in this release, and what still reads GitHub only (honest card text)
-# "setting": follows the setting once it can be saved (in R1 only GitHub with the default repository
-# is saved or in effect); "github": GitHub DEFAULT_REPO whatever is saved here.
+# what reads the setting in this release, and what reads GitHub only (honest card text)
+# "setting": follows the setting; "github": GitHub DEFAULT_REPO whatever is saved here.
 READERS = [
-    {"name": "the router's install commands for workstations and slots (Access → Machines)",
+    # R5b (v0.181.363): install/release-fetch.py, the same block in each installer
+    {"name": "the workstation and slot installers (Linux and Windows): the Foundry code they "
+             "install, upgrade or repair with, once the router answered them over https",
      "reads": "setting"},
-    {"name": "the router's install commands for git servers (Access → Git servers; always a "
-             "GitHub repository, never the local source)", "reads": "setting"},
-    {"name": "the Client tab's links and release check", "reads": "setting"},
-    {"name": f"the installers (workstation, slot and git server scripts) and what they download: "
-             f"GitHub {DEFAULT_REPO}, written in the scripts", "reads": "github"},
+    {"name": "foundry-slot update on a Linux slot host (the image's code), when it was set up "
+             "over the router's https address", "reads": "setting"},
     # R4 (v0.181.361): the client reads GET /v1/foundry/release-source (release_source.py there)
     {"name": "the Foundry Client's update check and Update now, from client v0.181.361 on (a "
              "client.update_repo of its own wins)", "reads": "setting"},
     {"name": "the Foundry Client's Setup wizard, from v0.181.361 on", "reads": "setting"},
-    {"name": "the deploy's git fetch", "reads": "github"},
+    {"name": "the install commands the router shows, the Client tab's links, and each installer's "
+             "own first script with its SHA256SUMS (the LAN copy needs a sign-in, and no account "
+             "goes into a command)", "reads": "github"},
+    {"name": "the git server's installer and its own updates (it is not installed from itself)",
+     "reads": "github"},
+    {"name": "the router's own installer (router.sh) and the deploy's git fetch", "reads": "github"},
 ]
-R1_NOTE = (f"In this release nothing a machine runs changes: the source in effect is GitHub "
-           f"{DEFAULT_REPO}, whatever is saved here. Local, Both and another GitHub repository "
-           "are refused until the installers follow them too.")
+
+
+def tls_running(request) -> bool:
+    """The router's https listener has bound its port (its setting takes effect at a restart)."""
+    return bool(getattr(request.app.state, "tls", None))
+
+
+def note_of(cfg, running: bool = True) -> str:
+    """What the source in effect means for the machines (the card's bold line)."""
+    from foundry_platform import sshsig
+    down = ("While GitHub is down, an enrolled machine can update from the LAN copy when the "
+            "release is signed by the release key. The router itself cannot be updated then, and a "
+            "new machine cannot get its first script: those come from GitHub only."
+            if sshsig.RELEASE_SIGNERS else
+            "Both does not help yet while GitHub is down: no release key is pinned, so the LAN copy "
+            "alone is refused. The router itself is updated from GitHub only.")
+    if RS.mode(cfg) == "github":
+        return (f"In effect: GitHub {DEFAULT_REPO} only. The local source is not used until Both "
+                f"is saved. {down}")
+    if not running:
+        return ("Both is saved, but the router's https listener is not running, so no machine reads "
+                "the LAN copy: they use GitHub, or the last list they read. Turn it on (Access → "
+                "Secrets → Transport) and restart the router.")
+    return ("Both is in effect: machines read the two sources and stop when they name different "
+            "commits for a release. When the LAN copy does not answer, or asks for an account the "
+            f"machine did not get, GitHub is used. {down}")
+
+
+CHECK_MAX_AGE_S = 24 * 3600.0        # a Check sources older than this does not open Both
+
+
+def both_why(svc, values: dict, running: bool) -> str:
+    """Why `both` cannot be saved with these values ("" = it can): machines would stop at a source
+    that does not answer as it should, so the router must have seen it work first."""
+    from . import __version__
+    cfg, c = svc.config_store.config, last_check(svc) or {}
+    if not cfg.secrets.https_enabled:
+        return ("turn on the router's https listener first (Access → Secrets → Transport): the "
+                "LAN copy counts only in an answer read over https")
+    if not running:
+        return ("the router's https listener is not running yet: restart the router (Access → "
+                "Secrets → Transport says when it runs)")
+    again = (": save the local fields with GitHub as the source, press Check sources, then choose "
+             "Both")
+    if c.get("local_cert_sha256") != values["release_local_fingerprint"] \
+            or c.get("local_url") != values["release_local_url"] \
+            or c.get("local_repo") != values["release_local_repo"]:
+        return "these local fields were not checked yet" + again
+    if c.get("release") != __version__:
+        return (f"the last check was for v{c.get('release')}, and the router is v{__version__}"
+                + again)
+    if not 0 <= time.time() - float(c.get("ts") or 0) < CHECK_MAX_AGE_S:
+        return "the last check is older than a day" + again
+    bad = [f"{s.get('id')}: {s.get('result')}" + (f" ({s['detail'][:160]})" if s.get("detail")
+                                                  else "")
+           for s in c.get("sources") or [] if s.get("result") != "ok"]
+    if bad:
+        return "the last check did not read both sources (" + "; ".join(bad) + ")" + again
+    if c.get("sums_equal") is not True:
+        return "the last check found two different SHA256SUMS" + again
+    bad = [f"{s.get('id')}: {s.get('sig')}" for s in c.get("sources") or []
+           if s.get("sig") in RS.SIG_PROBLEMS]
+    return "the last check found a signature that does not verify (" + "; ".join(bad) + ")" \
+        + again if bad else ""
 
 
 def _svc(request: Request):
@@ -303,8 +367,9 @@ def _pinned_class():
     return _Pinned
 
 
-def pinned_get(url: str, fingerprint: str, timeout: float = FETCH_TIMEOUT) -> dict:
-    """GET over HTTPS with the certificate pinned; redirects only to the same host and port.
+def pinned_get(url: str, fingerprint: str, timeout: float = FETCH_TIMEOUT, auth: str = "") -> dict:
+    """GET over HTTPS with the certificate pinned; redirects only to the same host and port. `auth`:
+    an Authorization header's value, sent only after the certificate was the pinned one.
     {"status", "text", "spki_sha256"} or {"error": "unreachable" | "pin_mismatch", "detail"}."""
     from .git_servers import norm_fp
     cls = _pinned_class()
@@ -327,7 +392,8 @@ def pinned_get(url: str, fingerprint: str, timeout: float = FETCH_TIMEOUT) -> di
         c = cls(u.hostname, port, norm_fp(fingerprint), min(timeout, left))
         try:
             c.request("GET", (u.path or "/") + (f"?{u.query}" if u.query else ""),
-                      headers={"Accept": "*/*", "User-Agent": "foundry-router"})
+                      headers={"Accept": "*/*", "User-Agent": "foundry-router",
+                               **({"Authorization": auth} if auth else {})})
             r = c.getresponse()
             loc = r.getheader("Location")
             if r.status in (301, 302, 303, 307, 308) and loc:
@@ -380,8 +446,8 @@ def fetchers():
     replace this."""
     import asyncio
 
-    async def fetch_pinned(url, fingerprint):
-        return await asyncio.to_thread(pinned_get, url, fingerprint)
+    async def fetch_pinned(url, fingerprint, auth=""):
+        return await asyncio.to_thread(pinned_get, url, fingerprint, FETCH_TIMEOUT, auth)
     return github_get, fetch_pinned
 
 
@@ -393,7 +459,7 @@ async def get_releases(request: Request):
     cfg = svc.config_store.config
     from . import release_copy, release_read
     return {"values": values_of(cfg), "defaults": defaults(), "effective": effective(svc),
-            "selected_note": selected_note(cfg), "readers": READERS, "r1_note": R1_NOTE,
+            "selected_note": selected_note(cfg), "readers": READERS, "r1_note": note_of(cfg, tls_running(request)),
             "git_servers": _git_servers(svc), "save_allowed": list(RS.SAVE_ALLOWED),
             "not_ready": dict(RS.NOT_READY), "check": last_check(svc),
             "copy": release_copy.view(svc), "read_account": release_read.view(svc)}
@@ -447,6 +513,11 @@ async def set_releases(request: Request):
         return _err("turn on admin protection (Access → Clients) or users first: with it off "
                     "anyone on the network could get an admin key, and the release source "
                     "decides what code every machine runs", "protection_off", 409)
+    if values["release_source"] == "both" and (
+            old["release_source"] != "both" or any(values[k] != old[k] for k in RS.LOCAL_KEYS)):
+        why = both_why(svc, values, tls_running(request))
+        if why:
+            return _err(f"release_source both: {why}", "not_ready", 409, mode="both")
     keep = {k: values[k] for k in RS.KEYS if values[k] != d[k]}
     if auto:
         keep[AUTO_KEY] = True              # config.yaml keeps it only when on
@@ -477,10 +548,29 @@ async def check_releases(request: Request):
         return refused
     cfg = svc.config_store.config
     fetch_github, fetch_pinned = fetchers()
-    res = await RS.check(cfg, __version__, fetch_github, fetch_pinned)
+    # v0.181.363 (R5b): a git server that asks for a sign-in is read with the read-only account,
+    # when that was made for exactly this source and passed its checks
+    from . import release_read
+    auth, hide = release_read.own_auth(svc)
+
+    async def local(url, fingerprint):
+        if not auth:
+            return await fetch_pinned(url, fingerprint)
+        r = await fetch_pinned(url, fingerprint, auth)
+        for k in ("text", "detail"):
+            for x in hide if isinstance(r.get(k), str) else ():
+                r[k] = r[k].replace(x, "[secret]")
+        return r
+    res = await RS.check(cfg, __version__, fetch_github, local)
     v = RS.selected(cfg)
+    for s in res["sources"]:
+        if s.get("id") == "local" and not auth and s.get("result") != "ok" \
+                and s.get("detail", "").startswith(("HTTP 401", "HTTP 403")):
+            s["detail"] += (" (the git server asks for a sign-in: make the read-only account below, "
+                            "or press its Check when there is one)")
     if all(v.get(k) for k in RS.LOCAL_KEYS):
         res["local_cert_sha256"] = RS.norm_fp(v["release_local_fingerprint"])
+        res["local_url"], res["local_repo"] = v["release_local_url"], v["release_local_repo"]
     res["ts"] = time.time()
     try:
         svc.db.kv_set(LAST_CHECK_KV, json.dumps(res))

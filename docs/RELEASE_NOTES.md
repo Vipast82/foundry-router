@@ -1,3 +1,65 @@
+## v0.181.363 - Both can be switched on (phase 8 R5b): the workstation and slot installers and the Foundry Client read releases from GitHub and from the copy on the LAN git server, and stop when the two differ. The source stays GitHub until you change it, so nothing a machine runs changes by itself.
+
+Phase 8's R5b (plan rev 6; Victor's D67 and D69 in plan 17.1). AU's settings do not change. No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md.
+
+**What Both does, and does not do yet.**
+- Every machine that reads the two sources stops when they name different commits for a release. So a changed release on one side is noticed.
+- Nothing helps yet while GitHub is down. The LAN copy alone counts only with a signature by the release key, and no key is pinned (R2b). The card says so.
+- Once a key is pinned: while GitHub is down, a machine that is enrolled already can update from the LAN copy. The router itself cannot be updated then, and a new machine cannot get its first script. Both come from GitHub only. Plan 12.4 said otherwise and is corrected, with the reason.
+- When the LAN copy does not answer, or the account is missing, GitHub is used, with a note.
+
+**The router** (releases.py, release_source.py, machines.py; Fleet → Setup → Releases).
+- The card saves **Both** when the https listener is running and a Check sources of the last 24 hours was clean, for the running release and for exactly these local fields. Else it is refused with the reason (409). `local` alone stays refused (D67).
+- Check sources signs in to the git server with the read-only account, when that account was made for this source and passed its checks. The sign-in goes out only after the certificate matched.
+- The commands the router shows always name GitHub: the LAN copy needs a sign-in, and no account goes into a command. While Both is in effect and the listener runs, they name the router's https address, and the card shows its certificate's SHA-256.
+
+**Who gets the read-only account.** A caller with an enabled Foundry key that may do more than use models, or a workstation or slot being enrolled, over the router's own https, and only while Both is in effect. A key for models only (`inference`, `media`: what Kilo, OpenCode and a slot's agents use) does not get it. Slot lanes keys, agents' tokens and the operator chat do not either, and a git server being enrolled does not any more (it reads GitHub only). This corrects v0.181.362's Known, which said any enabled key gets it. Whoever has it can read the copy of the public repository and the two things Victor accepted: the topic labels of every repository on that git server, and the user names shown on the release copy.
+
+**The installers** (new install/release-fetch.py: one block of Python, the same text in workstation.sh, workstation.ps1, slot.ps1, setup-host.sh and foundry-slot.sh; a test keeps them equal).
+- With GitHub's default repository only in the router's list, the block makes no request, and the git commands and texts are v0.181.362's (golden tests).
+- A LAN copy counts only in an answer read over https with the router's certificate pinned. Over http it is left out with a note.
+- With a LAN copy in the list, the release is read from every source into a temp folder, with the LAN server's certificate as git's only certificate authority. All that answer must name the same commit, and the release must be on main. The installer then clones or fetches from that folder. GitHub stays the checkout's `origin`.
+- Another certificate or different commits stop the run before any checkout moves (exit 1). No source that can be used is "try later" (exit 12): a Windows slot's own upgrade waits an hour, and after 24 hours the Lead is told once.
+- `FOUNDRY_ALLOW_UNVERIFIED=1` never makes the LAN copy alone enough.
+- `foundry-slot update` on a Linux slot host asks the router for the list with the slot's key, when slot.env has the router's https address and fingerprint. Another router certificate there is a loud note and GitHub only, so an update works as before.
+- A workstation repair with no router address uses the pinned https address the machine knows, while it answers. A fingerprint given with an http address is said to count for nothing.
+- An address or repository given by hand (`FOUNDRY_REPO`, `-Repo`) wins, and the list is not read.
+
+**The Foundry Client.**
+- It sends its router key with the request for the list, only to the pinned https address and only after the certificate matched.
+- An enrolment or repair over pinned https fills in `client.router_https` and `client.router_fingerprint`. A running client uses them without a restart, and a save on the Settings page does not undo them. The same holds when the router switches a component. A new enrolment with another router over http clears them; a repair or another project does not.
+- Only GitHub's main and tag, or the compared commit, go into the checkout, never the LAN server's own.
+
+**The Lead** (slotkeep.py). A slot upgrade that stopped because the sources differ, or because the LAN server's certificate changed, now says to look at Check sources and the LAN git server. Before, it said to run `slot.ps1 -Repair`, which would stop the same way. `WINDOWS_SCRIPTS_RELEASE` is 0.181.363 (slot.ps1 changed).
+
+**Also.** The ps1 installers' signature check would have refused a good signature from Windows PowerShell 5.1 in a UTF-8 console, because PowerShell adds three bytes there. That is fixed before any key is pinned.
+
+**Stays on GitHub:** each installer's own first script and its SHA256SUMS, the git server's installer and updates, `router.sh`, and the deploy's git fetch.
+
+**Docs.** INSTALL_GIT_SERVER.md (7b, and 7c: the order for Both), CLIENT_MANAGER.md, CLIENTS.md, INSTALL_WORKSTATION.md, INSTALL_SLOTS.md, RELEASE_SIGNING.md, plan phase 8 (R5b built), 12.4 and 17.1.
+
+Tests through the entry points: the block as a program against two stand-in servers (GitHub, and a LAN git server over TLS with a certificate made by the test) with real git: GitHub only (no request), both orders, different commits, a tag missing on one side, the LAN copy alone with and without a signature, a signature for another release, file or commit, another certificate, a redirect, a sign-in page, an old git, an old ssh-keygen, an answer cut off or too large, a LAN server whose main and tag object are its own, the token in no argument, file or message; the five installers with that block: golden commands and texts against v0.181.362, new installs, repairs and updates from the checked folder, every stop changing nothing, the list only trusted over pinned https, a repository given by hand, a repair that uses the stored https address; both PowerShells, also in a UTF-8 console; the client's list request with and without a key, the stored address written, kept, cleared and read by a running client; Both refused for each reason and saved, through the route; Check sources with the account; who gets the account and who does not; the commands and cards with Both, through node; the Lead's texts
+
+Owner steps: none now. To use it later, in this order (INSTALL_GIT_SERVER.md 7c): the git server at Forgejo 16 or newer; the https listener on and the router restarted; the three local fields saved with GitHub as the source; Copy now; Read-only account → Make; Check sources; then save Both, with "Copy automatically every hour" on.
+
+Known:
+- Nothing here has run against a real Forgejo, on real Linux, or as a whole installer on a real machine. The tests use stand-in servers over TLS, real git, and Git bash and both PowerShells on Windows. A Linux git built with GnuTLS words a wrong certificate differently. The block then checks the certificate itself.
+- A machine enrolled over http has no pinned https address. Its client and its repairs use GitHub only until it is repaired once with the router's https address and fingerprint.
+- The first enrolment uses the code before the sources are read. When the sources stop it then, a new code is needed (the installer says so).
+- With a key pinned and a LAN copy in the list, `FOUNDRY_ALLOW_UNVERIFIED=1` does not help a machine that has no ssh-keygen with `-Y verify`.
+- A workstation that loses power between the clone and the next command keeps the temp folder as its checkout's `origin`. Its git log files name that deleted folder too.
+- A checkout cloned from the checked folder holds only that release's tag, and a main at that release. The next update fetches what it needs.
+- workstation.ps1 now stops when the router's release is not a number like 0.181.363.
+- R2b must pin the key in foundry-slot.sh too.
+- Someone on the LAN who can block the LAN git server, or the router's https address, takes the comparison away: GitHub alone is used, with a note. That is no weaker than before this release.
+- A key with any scope beyond `inference` and `media` gets the read-only account.
+- `foundry-slot update` without `--version` still reads the release number from the router's `/health` without checking the certificate. A false router can name an older genuine release. Every signed check stays.
+- A repair with no address falls back to the http address when the https one does not answer, and then uses GitHub only.
+
+Independent review (two passes, fixes, a code review, a security review and a check of the fixes). First pass, correctness and Lead coverage: `foundry-slot update` stopping where v0.181.362 went on when the router's certificate was made again, a repair clearing the stored https address, a running client not seeing a new one, repairs and the Proxmox commands using http while Both was in effect, Both saved while the https listener was not running or after an old check, the Lead told to run a repair that would stop the same way. Second pass, security: the LAN server's own main and tag object reaching the checkout, a sign-in page read as SHA256SUMS, a git that kept a pipe open, a file written by root in a user's folder, a key whose owner is no admin any more. Code review (high): the three bytes PowerShell 5.1 adds, a warning that could be skipped, a misplaced comment. Security review: no findings at or above its threshold; its notes are under Known. Check of the fixes: a repair with the stored address failing when the installer hands over to the router's own copy without the fingerprint, a missing client.toml blanking the address, the router switching a component writing the old address back, another project added over http clearing it, the advice after a stopped re-enrolment, other stops over the LAN copy still advising a repair. All fixed, except the items under Known.
+
+Gate: tests/ without coordinator 7824 passed, 3 skipped; tests/coordinator 1613 (half A) + 1698 (half B) passed, both beside part 1, all on one snapshot of the final tree on v0.181.362 (nothing changed after it but this line, so no rerun was needed). Before the gate, the Linux installers' tests with the changed client, router and coordinator files passed 426 with 3 failures (mistakes in new tests, fixed in the tests); those files and the shared block's then passed 152, and the PowerShell installers' 151; gate venv C:/t/gvenv, mcp 1.30.0. v0.181.363
+
 ## v0.181.362 - The read-only release account (phase 8 R5a): the router can make an account on the LAN git server that reads the release copy and nothing it must not, checks it every day, and can hand its token only to callers with a Foundry key over https; nothing hands it out yet, so nothing a machine runs changes
 
 Phase 8's R5a (plan rev 6; Victor's D69 in plan 17.1). The LAN git server asks for a sign-in to view anything, and that stays so. Machines that read the release copy need an account for it. The router can now make one. It is off until you press Make, and nothing hands its token out until R5b puts the local source in effect. No installer, client, slot or workstation file changes. AU's settings do not change. No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md.

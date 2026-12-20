@@ -13,7 +13,9 @@ This happens in two steps (Victor's choice, plan 17.1 D66):
    installers that read `SHA256SUMS` (workstation.sh and .ps1, slot.ps1, setup-host.sh, git-server.sh
    and the three create scripts) have the code that checks the signature, but no key is pinned in
    it, so nothing is checked and nothing changes. (The Foundry Client's update and Setup wizard have
-   the check since v0.181.361, with no key pinned either; router.sh: R5.) The signed file also names its release
+   the check since v0.181.361, with no key pinned either. The block that reads Foundry's code from GitHub
+   and the LAN copy has it too since v0.181.363, so foundry-slot.sh is one more place to pin the key.
+   router.sh does not check signatures.) The signed file also names its release
    and itself (`@release`, `@file` lines), so a signed `SHA256SUMS` cannot be passed off as another
    release's. Fleet → Setup → Releases → Check sources shows whether a release is
    signed and by which key.
@@ -109,4 +111,7 @@ machines no longer pin it: replace it at once.
 - `.github/workflows/client-release.yml`: the `sums` and `assets` jobs.
 - `packaging/sign-sums.sh`: signs one file with the key from the secret; prints the key's fingerprint.
 - `foundry_platform/sshsig.py`: the Python check (the router's Check sources and release copy, the Foundry Client's update and Setup).
-- The installers' `RELEASE_SIGNERS` / `$ReleaseSigners` and `SIGS_FROM` / `$SigsFrom` constants.
+- The installers' `RELEASE_SIGNERS` / `$ReleaseSigners` and `SIGS_FROM` / `$SigsFrom` constants
+  (foundry-slot.sh too, from v0.181.363).
+- `install/release-fetch.py`: reads a release from GitHub and the LAN copy and checks it; the same text
+  is in each installer.

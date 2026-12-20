@@ -378,9 +378,9 @@ def test_the_routers_own_answer_is_what_the_client_reads(monkeypatch):
 
     def read() -> tuple:
         return RS.parse(json.loads(json.dumps(router.describe(cfg, "0.1.2"))), True)
-    assert read() == ([RS.github()], [])         # what is in effect in this release
-    monkeypatch.setattr(router, "READERS_READY", True)
-    monkeypatch.setattr(router, "SAVE_ALLOWED", router.MODES)
+    with monkeypatch.context() as m:             # a router before v0.181.363
+        m.setattr(router, "SAVE_ALLOWED", ("github",))
+        assert read() == ([RS.github()], [])
     got, notes = read()
     assert notes == [] and [x.id for x in got] == ["local", "github"]
     assert got[0].host == "https://git.lan:3000" and got[0].cert_sha256 == "ab" * 32

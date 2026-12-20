@@ -248,8 +248,8 @@ Settings on Access → Git servers → Alerts:
 
 The git server asks for a sign-in to view anything, and that stays so. Machines that read releases from
 the LAN copy need an account for it. Fleet → Setup → Releases → Read-only account makes one
-(`foundry-release-read`) with one press. Nothing hands it out yet: that comes with the installers'
-release.
+(`foundry-release-read`) with one press. The router gives its token to machines only while the source
+**Both** is in effect (v0.181.363, see 7c).
 
 **Needs:** Forgejo 16 or newer, the local source saved on the Releases card, the git server enrolled, the
 secret store unlocked, and the release copy there (Copy now).
@@ -275,12 +275,40 @@ token is deleted, nothing is handed out, and an alert says what. When a check fa
 be decided, the token is kept but not handed out, and tried again each hour. With no finished check for
 72 hours it is not handed out either.
 
-**Who gets the token, once it is handed out:** only a machine or app with a Foundry key of this router (or
-a machine being enrolled with its one-time code), and only over the router's own https. Whoever has the
+**Who gets the token, while Both is in effect:** only a machine or app with a Foundry key of this router (or
+a workstation or slot being enrolled with its one-time code), and only over the router's own https. Keys for models
+only (scopes `inference` and `media`: what Kilo, OpenCode and a slot's agents use), slot lanes keys, agent
+tokens and the operator chat never get it. Whoever has the
 token can read the release copy, list the topic labels and test user names, as above.
 
 **Changing it:** New token makes a new one and deletes the old one. Remove deletes the token; the Forgejo
 user stays (delete it in Forgejo if you want it gone).
+
+## 7c. Use the LAN copy (v0.181.363)
+
+On Fleet → Setup → Releases, in this order:
+
+1. Access → Secrets → Transport: the router's https listener is on and running (turning it on needs a
+   router restart).
+2. Save the three local fields, with **GitHub** still the source.
+3. Press **Copy now**, and turn on **Copy automatically every hour**.
+4. Make the read-only account (7b).
+5. Press **Check sources**. Both sources must answer `ok` with equal SHA256SUMS.
+6. Choose **Both** and save. The router refuses it, with the reason, until step 5 was clean in the last
+   24 hours, for the release it runs and for exactly these fields.
+
+Then the Foundry Client and the workstation and slot installers read both sources, when they reached the
+router over https with its certificate's fingerprint. They stop, and change nothing, when the two name
+different commits for a release. When the LAN copy does not answer, or asks for an account the machine
+did not get, GitHub is used.
+
+**While GitHub is down.** The LAN copy alone counts only for a release signed by the pinned release key.
+No key is pinned yet, so Both does not help yet: an install or update stops, as it does today. Once a key
+is pinned, an enrolled machine can update from the LAN copy while GitHub is down. The router itself cannot
+be updated then, and a new machine cannot get its first script.
+
+**These stay on GitHub:** `router.sh` and the router's own deploy, the commands the router shows, each
+installer's own first script and its SHA256SUMS, and the git server's installer and its updates.
 
 ## 8. Old admin tokens (D53)
 

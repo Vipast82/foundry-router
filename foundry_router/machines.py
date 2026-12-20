@@ -638,29 +638,39 @@ def _install_commands(request: Request, m: dict, code: str) -> dict:
     # v0.181.357 (R1): every URL a machine is told to run comes from the release source (Fleet →
     # Setup → Releases); with the default config the same bytes as before (no trailing slash)
     from . import release_source
-    src = release_source.primary(_cfg(request))
+    from .releases import tls_running
+    # v0.181.363 (R5b): the first script always from GitHub (the LAN copy needs a sign-in, and no
+    # account goes into a command); what it downloads after the enrolment follows the setting
+    cfg = _cfg(request)
+    src = release_source.github_source(cfg)
     raw = src.raw_url(__version__, "contrib/studio-slot/proxmox")
     inst = src.raw_url(__version__, "install")
     windows = _windows_command(request, inst, "workstation.ps1" if m.get("kind") == "workstation"
                                else "slot.ps1", url)
+    args = f" --router {url}" if url else ""
+    tls = _tls(request)
+    fp = ""
+    if url and release_source.mode(cfg) != "github" and tls_running(request):
+        # the LAN copy counts only in an answer read over https with this certificate pinned
+        url, fp = f"https://{host}:{tls['port']}", tls["fingerprint"]
+        args = f" --router {url} --fingerprint {fp}"
+    more = {"router_fingerprint": fp} if fp else {}
     if m.get("kind") == "workstation":
         return {
-            "router_url": url,
+            "router_url": url, **more,
             "proxmox_host": f"curl -fsSLO {inst}/create-workstation-lxc.sh && "
                             "bash create-workstation-lxc.sh",
             "inside_lxc": (f"apt-get update -qq && apt-get install -y -qq curl && "
-                           f"curl -fsSLO {inst}/workstation.sh && bash workstation.sh"
-                           + (f" --router {url}" if url else "")),
+                           f"curl -fsSLO {inst}/workstation.sh && bash workstation.sh" + args),
             "windows": windows,
             "code": code,
         }
     return {
-        "router_url": url,
+        "router_url": url, **more,
         "proxmox_host": f"curl -fsSLO {raw}/create-slot-lxc.sh && bash create-slot-lxc.sh"
                         + _slot_spec_args(request),
         "inside_lxc": (f"apt-get update -qq && apt-get install -y -qq curl && "
-                       f"curl -fsSLO {raw}/setup-host.sh && bash setup-host.sh"
-                       + (f" --router {url}" if url else "")),
+                       f"curl -fsSLO {raw}/setup-host.sh && bash setup-host.sh" + args),
         "windows": windows,
         "code": code,
     }
@@ -693,12 +703,16 @@ def _slot_spec_args(request: Request) -> str:
 def _windows_command(request: Request, inst: str, script: str, url: str) -> str:
     """The PowerShell line for a Windows machine (an administrator's PowerShell): download the
     release's install/<script> and run it against this router. An https-only router gets its
-    https address and certificate fingerprint (-Fingerprint), as the Linux installers do.
+    https address and certificate fingerprint (-Fingerprint), as the Linux installers do; so
+    does any router with its https listener on while the release source is not GitHub only (R5b).
     v0.181.357 (R1): `inst` is the release source's install folder (_install_commands); this
     line names no other URL."""
     tls = _tls(request)
     router, fp = url, ""
-    if tls["enabled"] and not tls["allow_http"] and url:
+    from . import release_source
+    from .releases import tls_running
+    pin = tls_running(request) and release_source.mode(_cfg(request)) != "github"
+    if tls["enabled"] and (pin or not tls["allow_http"]) and url:
         host = url.split("://", 1)[-1].rsplit(":", 1)[0]
         router, fp = f"https://{host}:{tls['port']}", tls["fingerprint"]
     run = f"powershell -ExecutionPolicy Bypass -File {script}"
@@ -1230,8 +1244,7 @@ def _ws_answer(request: Request, svc, m: dict, project: str, keys: dict, addr: s
 
 def _release_sources(svc, request: Request) -> dict:
     """v0.181.357 (R1): the release source list (GET /v1/foundry/release-source's answer) in the
-    enrollment and repair answers, so later installer readers have it on their https channel.
-    Nobody reads it in R1. The read-only account's token is in it over the router's own TLS: the
+    enrollment and repair answers: the installers read it (v0.181.363, R5b). The read-only account's token is in it over the router's own TLS: the
     code or the machine's own key let the caller in (v0.181.362, R5a)."""
     from .releases import effective
     # the open route's answer (with the SPKI pin once in use)

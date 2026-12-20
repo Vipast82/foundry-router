@@ -1519,16 +1519,16 @@ def _local_entry(e, scheme, key=ADMIN, **headers):
     return next(s for s in r.json()["sources"] if s["id"] == "local")
 
 
-def test_nothing_is_handed_out_in_this_release(ra):
+def test_nothing_is_handed_out_while_the_source_is_github(ra):
     e = ra
     before = e["c"].get("https://testserver" + OPEN).content
-    _made(e)
+    _made(e)                                   # an account alone switches nothing
+    for key in ({}, ADMIN):
+        r = e["c"].get("https://testserver" + OPEN, headers=key)
+        assert json.loads(r.content)["sources"] == json.loads(before)["sources"]
+        assert "read_" not in r.text and r.json()["mode"] == "github"
     _both(e)
-    r = e["c"].get("https://testserver" + OPEN)
-    assert json.loads(r.content)["sources"] == json.loads(before)["sources"]
-    assert "read_" not in r.text and r.json()["mode"] == "github"
-    assert RS.READERS_READY is False and RS.REPO_READY is False
-    assert RS.SAVE_ALLOWED == ("github",)
+    assert _local_entry(e, "https")["read_token"] == _stored(e)
 
 
 def test_the_hand_out_over_the_routers_own_tls_only(ra, monkeypatch):
@@ -1581,12 +1581,17 @@ def test_only_a_caller_with_a_key_gets_it(ra, monkeypatch):
             {"name": "off", "key_hash": hash_key("fnd_off_key_1234567890123"),
              "scopes": ["admin"], "enabled": False},
             {"name": "sons", "key_hash": hash_key("fnd_son_key_1234567890123"),
-             "scopes": ["inference"], "owner": "son"},
+             "scopes": ["secrets"], "owner": "son"},
+            # a slot machine's own key; and a model key (Kilo, OpenCode, a slot's agents)
+            {"name": "slot-x", "key_hash": hash_key("fnd_sec_key_1234567890123"),
+             "scopes": ["secrets"]},
+            {"name": "ws-kilo", "key_hash": hash_key("fnd_med_key_1234567890123"),
+             "scopes": ["inference", "media"]},
             {"name": "plain", "key_hash": hash_key("fnd_inf_key_1234567890123"),
              "scopes": ["inference"]},
             # a key of that name makes no keyless caller known
             {"name": "anonymous", "key_hash": hash_key("fnd_ano_key_1234567890123"),
-             "scopes": ["inference"]},
+             "scopes": ["secrets"]},
             {"name": "agent:hermes", "key_hash": hash_key("fnd_age_key_1234567890123"),
              "scopes": ["inference"]},
             {"name": "slot-x-lanes", "key_hash": hash_key("fnd_lan_key_1234567890123"),
@@ -1594,13 +1599,15 @@ def test_only_a_caller_with_a_key_gets_it(ra, monkeypatch):
     svc.config_store.save(add)
     monkeypatch.setattr(request_context, "_agent_tokens", {"agt_token_12345678901234": "hermes"})
     chat_as = {**CHAT, client_auth.INTERNAL_ACTOR_HEADER: "adm359"}
-    for key in (ADMIN, OP, _bearer("fnd_inf_key_1234567890123"),
-                {"x-foundry-key": "fnd_inf_key_1234567890123"}):
+    for key in (ADMIN, OP, _bearer("fnd_sec_key_1234567890123"),
+                {"x-foundry-key": "fnd_sec_key_1234567890123"}):
         assert _local_entry(e, "https", key)["read_token"] == _stored(e), key
         assert _local_entry(e, "http", key)["read_account"] == "https_only"
     refused = {"no key": {}, "a wrong key": _bearer("fnd_wrong_key_123456789012"),
                "disabled": _bearer("fnd_off_key_1234567890123"),
                "owner off": _bearer("fnd_son_key_1234567890123"),
+               "model key": _bearer("fnd_inf_key_1234567890123"),
+               "kilo key": _bearer("fnd_med_key_1234567890123"),
                "agent": _bearer("agt_token_12345678901234"), "chat": CHAT, "full admin": chat_as}
     for what, key in refused.items():
         got = _local_entry(e, "https", key)                  # 200 all the same
@@ -1611,7 +1618,8 @@ def test_only_a_caller_with_a_key_gets_it(ra, monkeypatch):
     r = e["c"].get("https://testserver" + OPEN, headers=_bearer("fnd_lan_key_1234567890123"))
     assert r.status_code == 403 and _stored(e) not in r.text
     # an owner that cannot be checked is no owner that may
-    plain = _bearer("fnd_inf_key_1234567890123")
+    plain = _bearer("fnd_sec_key_1234567890123")
+    assert "read_token" in _local_entry(e, "https", plain)
 
     def boom(*a, **kw):
         raise RuntimeError("no table")
@@ -1621,17 +1629,20 @@ def test_only_a_caller_with_a_key_gets_it(ra, monkeypatch):
 
 @pytest.mark.parametrize("who", [
     {"client_id": "plain", "lanes_key": True}, {"client_id": "anonymous"}, {"client_id": ""},
-    {"client_id": "agent:hermes"}, {"client_id": "gone"}])
+    {"client_id": "agent:hermes"}, {"client_id": "gone"},
+    # its owner is no admin any more: the middleware took the scope, the saved key still has it
+    {"client_id": "plain", "scopes": ["inference"]}, {"client_id": "plain", "scopes": []}])
 def test_the_key_rule_itself(app, client, monkeypatch, who):
     """The callers the middleware would stop first, or could name like a key."""
     def add(raw):
         raw["clients"] = [{"name": n, "key_hash": hash_key(f"fnd_{i}_key_12345678901234"),
-                           "scopes": ["inference"]}
+                           "scopes": ["operator"]}
                           for i, n in enumerate(("plain", "anonymous", "agent:hermes"))]
     _svc(app).config_store.save(add)
-    monkeypatch.setattr(client_auth, "current", lambda: {"client_id": "plain"})
+    monkeypatch.setattr(client_auth, "current",
+                        lambda: {"client_id": "plain", "scopes": ["operator"]})
     assert RR._has_key(_svc(app)) is True
-    monkeypatch.setattr(client_auth, "current", lambda: who)
+    monkeypatch.setattr(client_auth, "current", lambda: {"scopes": ["operator"], **who})
     assert RR._has_key(_svc(app)) is False
 
 
@@ -1661,6 +1672,24 @@ def test_an_enrollment_answer_needs_its_code_and_tls(ra, monkeypatch):
         got = local(c.get("https://testserver/v1/foundry/secrets/enrollment",
                           headers=_bearer(r.json()["key"])))
         assert got["read_token"] == _stored(e)
+
+
+def test_a_git_server_being_enrolled_gets_no_account(ra, monkeypatch):
+    """git-server.sh reads GitHub only (v0.181.363)."""
+    from tests.test_git_servers_v332 import _body
+    e, c = ra, ra["c"]
+    _made(e)
+    _local_in_effect(monkeypatch)
+    _both(e)
+    r = c.post("/admin/api/git-servers", headers=ADMIN, json={"name": "git-two", "note": ""})
+    assert r.status_code == 200, r.text
+    monkeypatch.setattr(GS, "probe", lambda *a: {"forgejo": "16.0.0", "admin": "victor"})
+    c.headers.pop("Authorization", None)
+    r = c.post("https://testserver" + GS.ENROLL_PATH, json=_body(r.json()["code"]))
+    assert r.status_code == 200, r.text
+    got = next(x for x in r.json()["release_sources"]["sources"] if x["id"] == "local")
+    assert got["read_account"] == "key_needed"
+    assert not {"read_user", "read_token"} & set(got)
 
 
 # ------------------------------------------------------------------------- who may

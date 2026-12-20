@@ -286,7 +286,8 @@ class SetupService:
         was = cfg["client"].get("router_https") or ""
         if pinned:                               # v0.181.361: where the release sources are read
             cfg["client"].update(router_https=router, router_fingerprint=pin)
-        elif was and urlsplit(was).hostname != urlsplit(router).hostname:
+        elif was and res.get("keys_changed") and not res.get("keys_kept") \
+                and urlsplit(was).hostname != urlsplit(router).hostname:
             cfg["client"].update(router_https="", router_fingerprint="")    # another router's
         if keep["fresh"]:
             # nothing starts before the release, the venv and the game are in place: the

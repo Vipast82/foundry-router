@@ -2,7 +2,7 @@
 
 - config.releases (ReleasesConfig): only values that differ from the defaults are kept; saving
   the defaults removes the `releases:` table; a later release's config (both, local fields)
-  still loads, with GitHub in effect (release_source.READERS_READY is False).
+  loads, and a saved `both` is in effect from v0.181.363 on (R5b; its save: the r5b tests).
 - GET /admin/api/releases, POST /admin/api/config/releases (strict admin; validation; D67
   not_ready; another repository 409 not_ready until REPO_READY (monkeypatched where a test
   needs it); D68 typed confirm; non-default values only with admin protection on; the event
@@ -115,7 +115,9 @@ def test_the_model_defaults_and_a_later_releases_config_loads():
                                 "release_local_repo": "", "release_local_fingerprint": ""}
     later = AppConfig.model_validate({"releases": {"release_source": "both",
                                                    "release_order": "local", **LOCAL}})
-    assert RS.mode(later) == "github" and [s.id for s in RS.sources(later)] == ["github"]
+    assert RS.mode(later) == "both" and [s.id for s in RS.sources(later)] == ["local", "github"]
+    local = AppConfig.model_validate({"releases": {"release_source": "local", **LOCAL}})
+    assert RS.mode(local) == "github" and [s.id for s in RS.sources(local)] == ["github"]
 
 
 # ------------------------------------------------------------------------- item 2: open route
@@ -145,15 +147,16 @@ def test_the_admin_view_shows_values_defaults_and_effect(app, client):
     assert d["values"] == d["defaults"] == {**RS.selected(_svc(app).config_store.config),
                                             "release_copy_auto": False}
     assert d["effective"] == _default_answer() and d["selected_note"] == ""
-    assert d["save_allowed"] == ["github"] and set(d["not_ready"]) == {"local", "both"}
+    assert d["save_allowed"] == ["github", "both"] and set(d["not_ready"]) == {"local"}
     assert d["not_ready"]["local"] == RS.NOT_READY["local"] and d["check"] is None
     assert d["git_servers"] == []
     reads = {x["reads"] for x in d["readers"]}
     assert reads == {"setting", "github"}
-    # from v0.181.361 the Foundry Client reads the list too; the installers do not yet
+    # from v0.181.361 the Foundry Client reads the list too, from v0.181.363 the installers
     assert any("update check" in x["name"] and x["reads"] == "setting" for x in d["readers"])
-    assert any("installers" in x["name"] and x["reads"] == "github" for x in d["readers"])
-    assert any("git servers" in x["name"] and x["reads"] == "setting" for x in d["readers"])
+    assert any("installers" in x["name"] and x["reads"] == "setting" for x in d["readers"])
+    for x in ("git server's installer", "router.sh", "install commands the router shows"):
+        assert any(x in y["name"] and y["reads"] == "github" for y in d["readers"]), x
 
 
 # ------------------------------------------------------------------------- item 3: validation
@@ -201,8 +204,8 @@ def test_unknown_keys_and_non_strings_are_400(app, client, body, word):
     assert r.status_code == 400 and r.json()["code"] == "invalid"
 
 
-@pytest.mark.parametrize("mode_", ["local", "both"])
-def test_local_and_both_are_409_not_ready_d67(app, client, mode_):
+@pytest.mark.parametrize("mode_", ["local"])        # both: test_releases_r5b_v363.py
+def test_local_is_409_not_ready_d67(app, client, mode_):
     _keys(app)
     # validation wins: without the three local fields it is a 400 naming them
     r = client.post(CFG, headers=ADMIN, json={"release_source": mode_})
@@ -273,7 +276,7 @@ def test_a_new_github_repo_needs_the_typed_confirm_d68(app, client, monkeypatch)
     assert svc.config_store.raw["releases"] == {"release_github_repo": new}
     assert r.json()["effective"] == _default_answer(repo=new)
     assert client.get(OPEN).json() == _default_answer(repo=new)
-    assert RS.primary(svc.config_store.config).raw_url(__version__, "install") == \
+    assert RS.github_source(svc.config_store.config).raw_url(__version__, "install") == \
         f"https://raw.githubusercontent.com/{new}/v{__version__}/install"
     ev = _events(app)
     assert len(ev) == 1 and ev[0]["level"] == "info"
@@ -375,23 +378,23 @@ def test_a_local_url_of_an_enrolled_git_server_needs_its_fingerprint(app, client
 
 # ------------------------------------------------------------------------- item 6: rollback
 
-def test_a_rolled_back_config_with_both_loads_with_github_in_effect(tmp_path):
+def test_a_rolled_back_config_with_local_loads_with_github_in_effect(tmp_path):
     from tests.conftest import TEST_CONFIG
     from foundry_router.main import create_app
     p = tmp_path / "config.yaml"
-    p.write_text(TEST_CONFIG + "\nreleases:\n  release_source: both\n  release_order: local\n"
+    p.write_text(TEST_CONFIG + "\nreleases:\n  release_source: local\n  release_order: local\n"
                  "  release_local_url: https://git.lan:3000\n  release_local_repo: victor/foundry\n"
                  f"  release_local_fingerprint: {FP_A}\n", encoding="utf-8")
     app = create_app(config_path=p, database_path=tmp_path / "t.sqlite")
     with TestClient(app) as c:
         _keys(app)
         _protect(app)
-        assert c.get(OPEN).json() == {**_default_answer(), "selected": "both"}
+        assert c.get(OPEN).json() == {**_default_answer(), "selected": "local"}
         d = c.get(GET, headers=ADMIN).json()
-        assert d["values"]["release_source"] == "both"
-        assert d["selected_note"] == "selected both, in effect github in this release"
+        assert d["values"]["release_source"] == "local"
+        assert d["selected_note"] == "selected local, in effect github in this release"
         assert d["effective"]["mode"] == "github" and len(d["effective"]["sources"]) == 1
-        # any save while both is saved is refused until the source is set to github
+        # any save while local is saved is refused until the source is set to github
         r = c.post(CFG, headers=ADMIN, json={"release_order": "github"})
         assert r.status_code == 409 and r.json()["code"] == "not_ready"
         r = c.post(CFG, headers=ADMIN, json={"release_source": "github"})
@@ -658,15 +661,12 @@ def test_the_check_through_the_real_pinned_fetcher(app, client, monkeypatch, tls
 
 
 def test_the_spki_reaches_the_open_answer_once_readers_are_ready(app, client, monkeypatch):
-    # R5's shape, monkeypatched: both in local order lists the local source with its pin, and
+    # both in local order lists the local source with its pin, and
     # only while the last check saw the certificate the saved fingerprint names
     _keys(app)
-    monkeypatch.setattr(RS, "READERS_READY", True)
-    monkeypatch.setattr(RS, "SAVE_ALLOWED", ("github", "both"))
     _protect(app)
-    r = client.post(CFG, headers=ADMIN, json={"release_source": "both", "release_order": "local",
-                                              **LOCAL})
-    assert r.status_code == 200, r.text
+    _svc(app).config_store.save(lambda raw: raw.__setitem__("releases", {
+        "release_source": "both", "release_order": "local", **LOCAL}))
     ls, lt, ll = _local_urls()
     gs, gt, gl = _github_urls()
     _inject(monkeypatch, {gs: {"status": 200, "text": SUMS_A}},
@@ -679,7 +679,8 @@ def test_the_spki_reaches_the_open_answer_once_readers_are_ready(app, client, mo
     assert o["sources"][0]["raw_base"] == \
         f"https://git.lan:3000/victor/foundry/raw/tag/v{__version__}/"
     # a new fingerprint: the old check's pin is not this certificate's
-    client.post(CFG, headers=ADMIN, json={"release_local_fingerprint": FP_B})
+    _svc(app).config_store.save(
+        lambda raw: raw["releases"].__setitem__("release_local_fingerprint", FP_B))
     assert client.get(OPEN).json()["sources"][0]["spki_sha256"] == ""
 
 

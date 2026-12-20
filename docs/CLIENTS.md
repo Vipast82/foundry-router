@@ -92,7 +92,10 @@ client_auth:
 - **`mode: required`**: inference and media need a valid key. Switch once every
   client has one. The liveness endpoints (`/`, `/api/version`, `/health`) and
   `GET /v1/foundry/release-source` (which source Foundry-Router's code comes
-  from, v0.181.357) stay open.
+  from, v0.181.357) stay open. The last one gives the LAN copy's read-only account
+  only to a caller with an enabled key that may do more than use models (not
+  `inference` and `media` alone), over the router's own https
+  (v0.181.363, [INSTALL_GIT_SERVER.md](INSTALL_GIT_SERVER.md) 7b).
 - **`personas:`** limits a client to those personas: `/v1/models` and
   `/api/tags` list only them, and any other persona or raw backend model name
   is refused with `model_not_allowed`.

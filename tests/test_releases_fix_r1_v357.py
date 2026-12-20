@@ -149,7 +149,7 @@ def test_protection_off_refuses_non_defaults_and_saves_the_defaults(app, client)
 # ------------------------------------------------------------------------- mode
 
 def test_mode_ignores_a_saved_mode_the_save_does_not_allow(app, client, monkeypatch):
-    monkeypatch.setattr(RS, "READERS_READY", True)
+    monkeypatch.setattr(RS, "SAVE_ALLOWED", ("github",))
     local = {**LOCAL, "release_local_fingerprint": FP_A}
     for saved in ("local", "both"):
         _set_releases(app, {"release_source": saved, "release_order": "local", **local})
@@ -515,8 +515,8 @@ def test_spki_of_garbage_is_empty():
 
 def test_the_admin_view_carries_r1_note_and_readers(app, client):
     d = client.get(GET).json()
-    assert d["r1_note"] == R.R1_NOTE
-    assert f"GitHub {REPO}, whatever is saved here" in d["r1_note"]
+    assert d["r1_note"] == R.note_of(_svc(app).config_store.config)
+    assert d["r1_note"].startswith(f"In effect: GitHub {REPO} only.")
     assert {x["reads"] for x in d["readers"]} == {"setting", "github"}
 
 
@@ -586,15 +586,17 @@ def _add_slot_again(client):
 
 @pytest.mark.skipif(not NODE, reason="node not installed")
 def test_the_card_shows_r1_note_and_the_new_headings(tmp_path):
-    d = _answer(r1_note=R.R1_NOTE + " <b>x</b>")
+    from foundry_router.config import AppConfig
+    text = R.note_of(AppConfig())
+    d = _answer(r1_note=text + " <b>x</b>")
     out = _run(tmp_path, f"""
       const d = {json.dumps(d)}, d2 = {json.dumps(_answer())};
       process.stdout.write(JSON.stringify({{html: relCardHtml(d), plain: relCardHtml(d2)}}));""")
     html = out["html"]
-    note = R.R1_NOTE.replace("'", "&#39;").replace('"', "&quot;")
+    note = text.replace("'", "&#39;").replace('"', "&quot;")
     assert f'<div class="hint" id="rel-r1"><b>{note} &lt;b&gt;x&lt;/b&gt;</b></div>' in html
     assert 'id="rel-r1"' not in out["plain"]
-    i = html.index("Follows this setting once it can be saved:")
+    i = html.index("Follows this setting:")
     j = html.index("Reads GitHub only, whatever is saved here:")
     assert i < j
     assert "&lt;i&gt;install&lt;/i&gt;" in html[i:j]

@@ -211,6 +211,14 @@ limit, a release still being built), the installer stops. Two ways past it:
 An older release has no `SHA256SUMS`: a warning, and it runs (`setup-host.sh` follows the same
 rule).
 
+Foundry's own code comes from GitHub. From v0.181.363 on, when the router's release source is **Both**
+(Fleet → Setup → Releases, [INSTALL_GIT_SERVER.md](INSTALL_GIT_SERVER.md) 7c), it is read from GitHub and
+from the copy on the LAN git server, and the installer stops when the two differ. This needs the router's
+https address with its fingerprint: `--router https://<router>:11436 --fingerprint <SHA-256>`. A machine
+enrolled over http uses GitHub only, until it is repaired once with that address. A repair with no
+address uses the https address the machine knows, while that answers. When the client that runs here is
+older than v0.181.363, run the installer once more after it has updated (it says so).
+
 `--tools-only` (image builds) installs git, Python and the tools and stops; it takes the
 provisioner from `--source DIR`, the checkout the script is in, or `/opt/foundry-install/src`.
 
@@ -361,6 +369,7 @@ powershell -ExecutionPolicy Bypass -File workstation.ps1 -Router http://<router>
   checked against the release's `SHA256SUMS` first, the same rule as on Linux: a mismatch stops.
   From v0.181.300, an unreadable `SHA256SUMS` stops too, unless `FOUNDRY_SETUP_SHA256` or
   `FOUNDRY_ALLOW_UNVERIFIED=1` is set.
+- Foundry's own code: from GitHub, or from both sources when the router says so, as on Linux.
 - `-Import FILE` brings over an export; `-AtBoot` starts the client at boot (Task Scheduler; Windows
   asks for the account's password itself) instead of at sign-in.
 - It ends with `apply-kilo-config` (once the client answers) and `doctor`. Run again without a

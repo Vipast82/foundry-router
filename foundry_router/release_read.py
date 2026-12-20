@@ -1,6 +1,6 @@
 """The read-only release account on the LAN git server (phase 8 R5a, v0.181.362; D69): a Forgejo
-user that can read the release mirror and nothing else, whose token a later release hands to the
-machines on the LAN. Nothing hands it out yet (release_source.READERS_READY is False).
+user that can read the release mirror and nothing else, whose token the router gives to the
+machines that read the LAN copy, while that source is in effect (Both, from v0.181.363).
 
     make(svc, by, frm)     make the account, or a new token for it (rotate)
     check(svc, by, frm)    run the checks again with the stored token
@@ -23,7 +23,7 @@ finished check for 72 hours: not handed out either, and one alert names the caus
 Accepted by the owner (2026-12-19), so no check: the account can see the topic labels of every
 repository on that server, and the user names shown on the release copy.
 
-Who gets it: a caller with a Foundry key, or an enrollment answer, over the router's own TLS.
+Who gets it: a caller with a Foundry key (not a model key), or an enrollment answer, over the router's own TLS.
 
 The token is in the secret store (git_servers.ROUTER_GROUP, which no client key reads; nobody sets
 it by hand, secrets_api.py). The account's state is in kv `release_read`, without the token. kv
@@ -1179,15 +1179,23 @@ def _chat() -> bool:
     return bool(cur.get("internal") or cur.get("full_admin_chat"))
 
 
+MODEL_SCOPES = {"inference", "media"}
+
+
 def _has_key(svc) -> bool:
-    """The caller came with an enabled Foundry key, of any scope. An open path's key is named by
-    the middleware, but its owner is not checked there, so it is here. Not a key: an agent's
-    caller token; a slot's lanes key reads its own bundle only."""
+    """The caller came with an enabled Foundry key that may do more than use models (a machine's,
+    a Foundry Client's, a coordinator's, an admin's). A model key (inference and media only: what
+    Kilo, OpenCode and a slot's agents hold) needs no release. An open path's key is named by the
+    middleware, but its owner is not checked there, so it is here. Not a key: an agent's caller
+    token; a slot's lanes key reads its own bundle only."""
     cur = client_auth.current()
     cid = str(cur.get("client_id") or "")
+    if not set(cur.get("scopes") or []) - MODEL_SCOPES:      # what the owner still may (admin)
+        return False
     if cur.get("lanes_key") or cid in ("", "anonymous") or cid.startswith("agent:"):
         return False
-    if not any(c.name == cid and c.enabled for c in svc.config_store.config.clients or []):
+    if not any(c.name == cid and c.enabled and set(c.scopes or []) - MODEL_SCOPES
+               for c in svc.config_store.config.clients or []):
         return False
     try:
         from .owners import key_refused
@@ -1196,10 +1204,26 @@ def _has_key(svc) -> bool:
         return False                               # an owner that cannot be read: refused
 
 
+def own_auth(svc) -> tuple:
+    """(Authorization header, [texts to hide]) for the router's own Check sources, or ("", []): only
+    when the account was made for the saved local source and passed its last checks."""
+    try:
+        st, lo = state(svc), _local(svc)
+        if st.get("ok") is not True or not _bound(st, lo) or not _has_token(svc, st):
+            return "", []
+        tok = _stored(svc)
+    except Exception:                                            # noqa: BLE001
+        return "", []
+    if not tok:
+        return "", []
+    pair = base64.b64encode(f"{USER}:{tok}".encode()).decode()
+    return "Basic " + pair, [pair, tok]
+
+
 def handout(svc, request, known: bool = False) -> dict:
     """What the local source's entry gains: the account and its token for a caller with a Foundry
     key over the router's own TLS; {"read_account": "https_only"} over http, else
-    {"read_account": "key_needed"} with no key. `known`: the route let the caller in itself (an
+    {"read_account": "key_needed"} with no key or a model key. `known`: the route let the caller in itself (an
     enrollment code, or the machine's own key). {} when the local source is not in effect, the
     account is not usable for it (or no check was finished for 72 hours), or there is no request
     (the admin view)."""

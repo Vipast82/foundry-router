@@ -4,7 +4,9 @@ The router says it (GET /v1/foundry/release-source, contract foundry.release-sou
 a copy on the LAN's git server (Forgejo), or both. While the list is GitHub's default repository
 only, the client's requests and git commands are the ones it always made (`plain`).
 
-    SourceList.refresh()   read the router's list (an open route, no key sent)
+    SourceList.refresh()   read the router's list (an open route). Over the pinned https address
+                           this client's router key goes with it (v0.181.363): the router gives
+                           the LAN copy's read account only to a caller with a key. Never else
     SourceList.sources()   what to use now: client.update_repo when it is not the default, else
                            the read or saved list, else GitHub
     SourceList.note        "" or why part of the list is not used
@@ -243,15 +245,17 @@ class _PinnedRouter(PinnedHTTPS):
                            f"{got}) that is not the one in client.router_fingerprint")
 
 
-def read_list(url: str, fingerprint: str = "") -> tuple:
+def read_list(url: str, fingerprint: str = "", key: str = "") -> tuple:
     """(status, document or None, error) of the router's list. No redirect is followed (an https
     router must not send us to plain http); status 0 = no answer. With a fingerprint the router's
-    certificate must be that one, else PinMismatch."""
+    certificate must be that one, else PinMismatch; only then `key` is sent, after that check."""
     if fingerprint:
         u = urllib.parse.urlsplit(url)
         c = _PinnedRouter(u.hostname, u.port or 443, fingerprint, LIST_TIMEOUT)
         try:
-            c.request("GET", u.path, headers={"User-Agent": UA, "Accept": "application/json"})
+            c.request("GET", u.path, headers={"User-Agent": UA, "Accept": "application/json",
+                                              **({"Authorization": "Bearer " + key} if key
+                                                 else {})})
             r = c.getresponse()
             if r.status != 200:
                 return r.status, None, f"HTTP {r.status}"
@@ -420,9 +424,10 @@ def git_env(src: Source):
 class SourceList:
     def __init__(self, cfg_fn: Callable[[], dict], dir_fn: Callable[[], str],
                  get: Callable = read_list, clock: Callable[[], float] = time.time,
-                 event: Optional[Callable[[str], None]] = None):
+                 event: Optional[Callable[[str], None]] = None,
+                 key_fn: Optional[Callable[[], str]] = None):
         self.cfg_fn, self.dir_fn, self.get, self.clock = cfg_fn, dir_fn, get, clock
-        self.event = event
+        self.event, self.key_fn = event, key_fn
         self.lock = threading.RLock()
         self._read: tuple = ("", [])             # (router, its list) of the last refresh
         self.note = ""
@@ -447,7 +452,11 @@ class SourceList:
         router, pin = self._router()
         why = ""
         try:
-            status, doc, err = self.get(router + ROUTE, *([pin] if pin else []))
+            key = self._key() if pin else ""
+            status, doc, err = self.get(router + ROUTE, *([pin] if pin else []),
+                                        *([key] if key else []))
+            if key and status == 401:            # a key this router does not know: as without one
+                status, doc, err = self.get(router + ROUTE, pin)
             if pin and status not in (200, 404):
                 why = f"the router's https address {router} did not answer ({err})"
         except PinMismatch as e:
@@ -468,6 +477,14 @@ class SourceList:
             elif status in (200, 404):
                 self._say(notes)
         return self.sources()
+
+    def _key(self) -> str:
+        """This client's router key, when it can go into a header; "" without one."""
+        try:
+            key = str(self.key_fn() or "") if self.key_fn else ""
+        except Exception:                                        # noqa: BLE001  a locked keyring
+            return ""
+        return key if re.fullmatch(r"[\x21-\x7e]{1,500}", key) else ""
 
     def seed(self, doc) -> None:
         """The enrolment answer's list, read over the pinned https address this client now has:
