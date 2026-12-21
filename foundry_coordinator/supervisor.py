@@ -279,6 +279,14 @@ def pid_alive(pid: int) -> bool:
             stat = fh.read()
         return stat[stat.rindex(b")") + 2:stat.rindex(b")") + 3] not in (b"Z", b"X")
     except (OSError, ValueError):
+        # init reaped it between kill(0) and this read, or no /proc here: ask again
+        # (v0.181.366: before, a read that failed counted as running)
+        try:
+            os.kill(int(pid), 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
         return True
 
 

@@ -81,6 +81,7 @@ from foundry_client.workstation import _connect
 p = argparse.ArgumentParser()
 for o in ("--out", "--router", "--fingerprint", "--project"):
     p.add_argument(o, default="")
+p.add_argument("--repo-key", action="store_true")
 a = p.parse_args()
 try:
     c = _connect(a.router, a.fingerprint)
@@ -195,6 +196,9 @@ class Host(World):
                 "TEMP": str(d / "t"), "TMP": str(d / "t"), "TMPDIR": posix(d / "t"),
                 "LC_ALL": "C", "PYTHONIOENCODING": "utf-8", "GIT_CONFIG_NOSYSTEM": "1",
                 "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""), "FOUNDRY_SETUP_MATCHED": "1",
+                # v0.181.366: the --router these tests give is the operator's (as an installer
+                # of v0.181.366 or later says when it hands over)
+                "FOUNDRY_ROUTER_FROM": "given",
                 "FOUNDRY_SLOT_BASE": posix(self.root),
                 # never the caller's: the scripts' own constants count
                 "RELEASE_SIGNERS": "ssh-ed25519 FROMENV", "SIGS_FROM": "0.0.1",
@@ -325,23 +329,44 @@ def wipe(p: Path) -> None:
         shutil.rmtree(p, onerror=again)
 
 
-WS_NEW = ["as=foundry git [-c] [advice.detachedHead=false] [clone] [-q] [--branch] [v0.181.400] "
-          f"[--] [{GITHUB}] [<root>/app]",
-          "as=foundry git [-C] [<root>/app] [describe] [--tags]",
-          "as=foundry git [-C] [<root>/game/game1] [rev-parse] [--abbrev-ref] [HEAD]"]
-WS_REPAIR = ["as=foundry git [-C] [<root>/app] [describe] [--tags] [--exact-match]",
-             f"as=foundry git [-C] [<root>/app] [fetch] [-q] [-f] [{GITHUB}] "
-             "[+refs/tags/v0.181.400:refs/tags/v0.181.400]",
-             "as=foundry git [-C] [<root>/app] [-c] [advice.detachedHead=false] [checkout] [-q] "
-             "[--force] [v0.181.400]"] + WS_NEW[1:]
+WS_NEW_362 = ["as=foundry git [-c] [advice.detachedHead=false] [clone] [-q] [--branch] [v0.181.400] "
+              f"[--] [{GITHUB}] [<root>/app]",
+              "as=foundry git [-C] [<root>/app] [describe] [--tags]",
+              "as=foundry git [-C] [<root>/game/game1] [rev-parse] [--abbrev-ref] [HEAD]"]
+WS_REPAIR_362 = ["as=foundry git [-C] [<root>/app] [describe] [--tags] [--exact-match]",
+                 f"as=foundry git [-C] [<root>/app] [fetch] [-q] [-f] [{GITHUB}] "
+                 "[+refs/tags/v0.181.400:refs/tags/v0.181.400]",
+                 "as=foundry git [-C] [<root>/app] [-c] [advice.detachedHead=false] [checkout] [-q] "
+                 "[--force] [v0.181.400]"] + WS_NEW_362[1:]
+# v0.181.366: after the checkout, root reads the release's SHA256SUMS for its own copy (here none
+# is published, so root makes none and skips what it would run from it)
+ROOT_SUMS = ("as=root curl [-fsSL] [-m] [20] "
+             "[https://github.com/Vipast82/foundry-router/releases/download/v0.181.400/SHA256SUMS]")
+WS_NEW = WS_NEW_362[:2] + [ROOT_SUMS] + WS_NEW_362[2:]
+WS_REPAIR = WS_REPAIR_362[:4] + [ROOT_SUMS] + WS_REPAIR_362[4:]
 
 
-def same_text(old: tuple, new: tuple, untrusted: bool) -> None:
-    """(stdout, stderr) as v0.181.362's, but for one note when a LAN copy is named over http."""
+ROOT_366 = {"root has no copy of v0.181.400": 2, "root's record of this machine's router": 1,
+            "NOT DONE: root had no checked copy of v0.181.400": 1}
+
+
+def same_text(old: tuple, new: tuple, untrusted: bool, ws: bool = False) -> None:
+    """(stdout, stderr) as v0.181.362's, but for one note when a LAN copy is named over http, and
+    workstation.sh's lines of v0.181.366 (ROOT_366): root has no copy of the release of its own
+    (no signed SHA256SUMS is published here), so what root runs is skipped, never taken from the
+    checkout; and root keeps its own record of the router it was given."""
     lines = new[0].splitlines(keepends=True)
     notes = [ln for ln in lines if "only GitHub is used" in ln]
     assert len(notes) == untrusted
-    assert "".join(ln for ln in lines if ln not in notes) == old[0] and new[1] == old[1]
+    root = [ln for ln in lines if any(m in ln for m in ROOT_366)]
+    assert {m: sum(m in ln for ln in root) for m in ROOT_366} == (ROOT_366 if ws else dict.fromkeys(ROOT_366, 0)), root
+    rest = "".join(ln for ln in lines if ln not in notes and ln not in root)
+    if rest != old[0] or new[1] != old[1]:
+        import difflib
+        raise AssertionError("".join(difflib.unified_diff(old[0].splitlines(True), rest.splitlines(True),
+                                                          "v0.181.362", "now"))
+                             + "\nstderr:\n" + "".join(difflib.unified_diff(
+                                 old[1].splitlines(True), new[1].splitlines(True))))
 
 
 @pytest.mark.parametrize("sources", ["none", "default", "untrusted"])
@@ -357,13 +382,16 @@ def test_ws_golden_commands_and_text_with_the_default_list(host, repair, sources
         if repair:
             ws_installed(host)
         r = ws(host, *(["--repair"] if repair else []), at=at).ok()
-        assert r.cmds() == (WS_REPAIR if repair else WS_NEW)
+        if at:
+            assert r.cmds() == (WS_REPAIR_362 if repair else WS_NEW_362)
+        else:
+            assert r.cmds() == (WS_REPAIR if repair else WS_NEW)
         assert git(host.root / "app", "rev-parse", "HEAD") == host.commit
         assert git(host.root / "app", "remote", "get-url", "origin") == GITHUB
         assert r.lan == []
         got.append((r.plain(r.out), r.plain(r.err)))
     assert r.block() == [("foundry", REL, "no")]
-    same_text(got[0], got[1], sources == "untrusted")
+    same_text(got[0], got[1], sources == "untrusted", ws=True)
 
 
 @pytest.mark.parametrize("order", [("github", "local"), ("local", "github")])
@@ -371,9 +399,9 @@ def test_ws_a_new_install_clones_from_the_checked_folder(host, order):
     host.answer("workstation", host.doc(*order))
     r = ws(host, tls=True).ok()
     assert r.block() == [("foundry", REL, "yes")] and r.lan and r.gh
-    assert r.cmds("git") == [WS_NEW[0].replace(GITHUB, "<work>/release.git"),
+    assert r.cmds("git") == [WS_NEW_362[0].replace(GITHUB, "<work>/release.git"),
                              f"as=foundry git [-C] [<root>/app] [remote] [set-url] [origin] [{GITHUB}]",
-                             *WS_NEW[1:]]
+                             *WS_NEW_362[1:]]
     app = host.root / "app"
     assert git(app, "rev-parse", "HEAD") == host.commit
     assert git(app, "describe", "--tags", "--exact-match") == f"v{REL}"
@@ -391,7 +419,7 @@ def test_ws_a_repair_fetches_from_the_checked_folder(host, new_client):
     host.answer("workstation", host.doc("github", "local"))
     r = ws(host, "--repair", tls=True, NEW_CLIENT=new_client).ok()
     assert r.block() == [("foundry", REL, "yes")]
-    assert r.cmds("git") == [ln.replace(GITHUB, "<work>/release.git") for ln in WS_REPAIR]
+    assert r.cmds("git") == [ln.replace(GITHUB, "<work>/release.git") for ln in WS_REPAIR_362]
     assert git(app, "rev-parse", "HEAD") == host.commit
     assert git(app, "remote", "get-url", "origin") == GITHUB
     applied = json.loads((host.stub / "applied.json").read_text())
@@ -604,13 +632,17 @@ def test_a_release_that_is_not_signed_stops_before_the_code_is_used(host, keys, 
     for change in ({"SIG": None}, {"SIG": None, "SUMS": None}):  # by hand, loudly
         used, r = go(env={"FOUNDRY_ALLOW_UNVERIFIED": "1"}, **change)
         assert used and r.rc == 0, r.text                        # the release's own check follows
-        assert ("NOT VERIFIED" in r.out) is ("SUMS" not in change), r.text
+        assert ("NOT VERIFIED" in r.out.replace("root's own copy of v0.181.400 is NOT VERIFIED", "")) \
+            is ("SUMS" not in change), r.text
+        # v0.181.366: root's own copy says so too when no SHA256SUMS names its commit
+        assert ("root's own copy of v0.181.400 is NOT VERIFIED" in r.out) is (script == "ws" and "SUMS" in change), r.text
     used, r = go()
     assert used and r.rc == 0, r.text + r.log
     # no release from the router: the enrolment itself says why; no key in the script: nothing is read
     assert go(health=None)[0]
     used, r = go(signers="", SIG=None, SUMS=None)
-    assert used and r.rc == 0 and "SHA256SUMS" not in r.log, r.text
+    # (v0.181.366: workstation.sh still reads SHA256SUMS for root's own copy, after the enrolment)
+    assert used and r.rc == 0 and ("SHA256SUMS" if script == "sh" else "SHA256SUMS.sig") not in r.log, r.text
 
 
 # ----------------------------------------------------------------------------- setup-host.sh

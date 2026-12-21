@@ -267,6 +267,35 @@ provisioner from `--source DIR`, the checkout the script is in, or `/opt/foundry
 6. **The service:** it installs the Foundry Client as a systemd service, which starts at boot with
    no sign-in. It then writes Kilo's role rules into `kilo.jsonc` and runs `doctor`.
 
+**What root runs** (v0.181.366). The checkout (`/srv/foundry/app`), its Python
+(`/srv/foundry/venv`) and the installer's work folder belong to the `foundry` user, and the coding
+agents run as that user. So the installer, as root, never runs a file from them, and writes in
+that user's folders only as that user (no link there is followed as root).
+- Root clones its own copy of the release into `/usr/local/lib/foundry-workstation/src` (root's
+  only) and checks that its commit is the one the release's signed `SHA256SUMS` names. The
+  machine-wide tools, their uninstall, the Studio slot installer and the `foundry-workstation`
+  command come from that copy, on the system `python3`. The game's own tools are still installed
+  as the `foundry` user.
+- On a new install that copy is made before the code is used: when it cannot be made or checked,
+  the installer stops and the code still works. On a repair or an update it is a warning, the
+  steps from it are skipped, and the run ends with a `NOT DONE` line: run the installer again with
+  `--repair` later (or `foundry-workstation repair`, once that is installed). The copy comes from
+  GitHub only, so with **Both** in effect and GitHub down those steps are skipped.
+- Root keeps its own record of the router this machine was enrolled with
+  (`/usr/local/lib/foundry-workstation/router.env`). A repair, an update and a code for another
+  project use it, not the address in the `foundry` user's `client.toml`. A machine installed
+  before v0.181.366 has no record yet: a repair still runs with the client's address, but sends
+  no code there and runs no Studio slot installer for it. Run the installer once with
+  `--router` (and `--fingerprint` for https) to make the record.
+- On a machine that has its `/srv/foundry` folder already, the installer does not hand over to
+  a release before v0.181.366, and it never takes root's copy from one (their scripts run that
+  user's files as root). A router that runs an older release stops it there: update the router
+  first. A new machine still takes the router's older release, as before.
+- `foundry-workstation status`, run as root, does not run the `foundry` user's Python when that
+  user is gone.
+- When the Studio slot installer did not run, the warning names its download line. Run that
+  copy as root, not the one in `/srv/foundry/app`.
+
 Useful afterwards (as root):
 
 ```bash

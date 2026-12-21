@@ -118,7 +118,8 @@ It asks for the code (and the router address, without `--router`).
    skips it), writes `/srv/studio-slot/slot.env` (place, router, CPUs, memory, the image tag),
    installs `foundry-slot` and its switch timer, then builds `foundry/studio-slot:v<release>` and
    starts the container. This takes **20-40 min the first time**:
-   `tail -f /srv/studio-slot/build.log`.
+   `tail -f /srv/studio-slot/build.log`. The files `foundry-slot` writes there (this log, its
+   locks and markers) are made the `studio` user's first, when root made them (v0.181.366).
 6. Waits until the container has pulled its secrets, then switches the slot on in the router.
 
 Before it asks for the code, the installer fetches the router's own copy of itself and runs that

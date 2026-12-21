@@ -52,6 +52,9 @@ case "$VERB" in
             if [ "$(id -u)" = 0 ] && id "$USER_NAME" >/dev/null 2>&1; then
                 local h; h="$(getent passwd "$USER_NAME" | cut -d: -f6)"
                 (cd "$ROOT" && runuser -u "$USER_NAME" -- env HOME="$h" "$@")
+            elif [ "$(id -u)" = 0 ]; then
+                # v0.181.366: the venv is that user's; root never runs it
+                echo "no $USER_NAME user: root does not run $ROOT/venv" >&2; return 1
             else
                 (cd "$ROOT" && "$@")
             fi

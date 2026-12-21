@@ -14,6 +14,7 @@ on:
       - "foundry_client/**"
       - "foundry_coordinator/**"
       - "tests/platform_layer/**"
+      - "tests/proc_alive.py"
       - "tests/client/test_doctor_platform.py"
       - "tests/client/test_lane_agent.py"
       - "tests/coordinator/test_remote_workspace.py"

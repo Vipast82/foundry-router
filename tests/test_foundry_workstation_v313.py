@@ -51,8 +51,10 @@ def test_the_installers_put_the_command_on_the_path_and_take_it_away():
     assert wps.rstrip().endswith("exit 0                  # a soft warning above (doctor) is not the installer failing")
     wsh = (ROOT / "install" / "workstation.sh").read_text(encoding="utf-8")
     assert "mv -f /usr/local/bin/foundry-workstation.new /usr/local/bin/foundry-workstation" in wsh
-    # root runs root-owned copies, never the foundry user's checkout
-    assert 'install -m 644 -o root -g root "$ROOT/app/install/workstation.sh" "$FW_LIB/workstation.sh"' in wsh
+    # root runs root-owned copies, never the foundry user's checkout: since v0.181.366 copied from
+    # root's own clone of the signed commit (ROOT_SRC), not from $ROOT/app, which that user can write
+    assert 'install -m 644 -o root -g root "$ROOT_SRC/install/workstation.sh" "$FW_LIB/workstation.sh"' in wsh
+    assert '"$ROOT/app/install/' not in wsh
     assert 'FOUNDRY_WS_ROOT=%s exec bash %s' in wsh
     assert 'grep -qs "written by install/workstation.sh" /usr/local/bin/foundry-workstation' in wsh
     fsh = SH.read_text(encoding="utf-8")

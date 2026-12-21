@@ -388,6 +388,22 @@ compose_dir() {
     echo "$d"
 }
 
+# build.log (v0.181.366): log_start before a step that writes to it, log_tail when the step fails.
+# So a failure shows that step's own lines, never an older build's, and a log that cannot be
+# written is named as the reason instead of the build.
+LOG_AT=0
+log_start() {                   # log_start new|add <step>   (new: emptied first)
+    local f="$ROOT/build.log" err=""
+    # root's, from an install as root: the folder is studio's, so studio can put a new one there
+    if [ -e "$f" ] && [ ! -w "$f" ]; then rm -f -- "$f" 2>/dev/null || true; fi
+    # the system's own reason (a full or read-only disk, a folder at that name)
+    if [ "$1" = new ]; then err=$({ : > "$f"; } 2>&1); else err=$({ : >> "$f"; } 2>&1); fi || {
+        [ -w "$ROOT" ] || err="$err ($ROOT is not $(id -un)'s to write: run setup-host.sh --repair as root)"
+        die "cannot write the log $f, so $2 did not run: ${err##*"$f": }"; }
+    LOG_AT=$(stat -c %s -- "$f" 2>/dev/null || echo 0)
+}
+log_tail() { tail -c "+$((LOG_AT + 1))" "$ROOT/build.log" 2>/dev/null | tail -20 >&2 || true; }
+
 switch() {                      # recreate the container on the built image (compose decides)
     local d tag keep why
     d="$(compose_dir)"
@@ -404,11 +420,12 @@ switch() {                      # recreate the container on the built image (com
         exit 3
     fi
     ln -sf "$ROOT/slot.env" "$d/.env"
+    log_start add "docker compose up"
     say "switching $CONTAINER to $IMAGE:$(envget SLOT_IMAGE_TAG) (Studio restarts; it stays signed in)"
     printf 'since=%s\n' "$(date +%s)" > "$ROOT/slot-switching"
     if ! (cd "$d" && docker compose up -d) >>"$ROOT/build.log" 2>&1; then
         rm -f "$ROOT/slot-switching"
-        tail -20 "$ROOT/build.log" >&2
+        log_tail
         die "docker compose up failed (log: $ROOT/build.log)"
     fi
     rm -f "$ROOT/switch-pending" "$ROOT/slot-switching"
@@ -494,8 +511,9 @@ reseed() {                      # serve PROJECT_ARG: its mirror, slot.env, the c
                 say "reseed: no Studio sign-in volume on this host"
             fi
         fi
+        log_start add "docker compose down"
         if ! (cd "$d" && docker compose down) >>"$ROOT/build.log" 2>&1; then
-            tail -20 "$ROOT/build.log" >&2
+            log_tail
             die "docker compose down failed (log: $ROOT/build.log)"
         fi
         if [ -n "$vol" ]; then
@@ -516,6 +534,7 @@ reseed() {                      # serve PROJECT_ARG: its mirror, slot.env, the c
         say "reseed: $SLOT already serves $PROJECT_ARG ($game)"
         return 0
     fi
+    log_start add "docker compose up"
     envset FOUNDRY_PROJECT "$PROJECT_ARG"
     envset SLOT_GAME "$game"
     ln -sf "$ROOT/slot.env" "$d/.env"
@@ -523,7 +542,7 @@ reseed() {                      # serve PROJECT_ARG: its mirror, slot.env, the c
     printf 'since=%s\n' "$(date +%s)" > "$ROOT/slot-switching"
     if ! (cd "$d" && docker compose up -d) >>"$ROOT/build.log" 2>&1; then
         rm -f "$ROOT/slot-switching"
-        tail -20 "$ROOT/build.log" >&2
+        log_tail
         die "docker compose up failed (log: $ROOT/build.log)"
     fi
     rm -f "$ROOT/slot-switching"
@@ -1152,9 +1171,10 @@ if [ "$REBUILD" = 0 ] && [ "$(label_of "$IMAGE:$TAG")" = "$VERSION" ]; then
     say "$IMAGE:$TAG is already built"
 else
     say "building $IMAGE:$TAG (minutes when only Foundry's files changed, 20-40 the first time; log: $ROOT/build.log)"
+    log_start new "docker build"
     if ! docker build -t "$IMAGE:$TAG" --build-arg "FOUNDRY_RELEASE=$VERSION" \
             "$SRC/contrib/studio-slot" >"$ROOT/build.log" 2>&1; then
-        tail -20 "$ROOT/build.log" >&2
+        log_tail
         die "the build failed (full log: $ROOT/build.log)"
     fi
     say "built $IMAGE:$TAG"

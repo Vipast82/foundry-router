@@ -29,6 +29,10 @@
 #      luau-lsp, rokit and the game's rokit.toml tools, Blender 4.5 LTS; every download is
 #      checked against its pinned SHA-256 / npm integrity (machine-wide steps as root, the
 #      game's tools as the `foundry` user);
+#      What root runs (the machine-wide tools, the Studio slot installer, foundry-workstation)
+#      comes from root's own copy of the release in /usr/local/lib/foundry-workstation/src,
+#      checked against the signed SHA256SUMS; never from <root>/app or <root>/venv, which the
+#      `foundry` user can change (v0.181.366);
 #   4. with --import FILE, brings over the work exported from the old workstation (W4);
 #   5. with a Studio here, runs the Studio slot installer for it (20-40 min the first time);
 #   6. installs the Foundry Client as a systemd service (starts at boot, no sign-in needed),
@@ -70,6 +74,9 @@
 set -euo pipefail
 
 REPO="${FOUNDRY_REPO:-https://github.com/Vipast82/foundry-router.git}"   # a fork or a test copy
+ROOT_FROM="$REPO" ; ROOT_SRC_OK=""     # root's own copy of the release comes from here (v0.181.366)
+case "$ROOT_FROM" in /*|*://*|*@*:*) ;; *) [ ! -d "$ROOT_FROM" ] || ROOT_FROM="$(cd "$ROOT_FROM" && pwd)" ;; esac
+ROUTER_FROM=""                         # given (option or typed) | record (root's) | user (the foundry user's settings)
 ROOT=/srv/foundry ; ROUTER="" ; CODE="" ; FINGERPRINT="" ; CODE_STDIN=0 ; IMPORT=""
 STORE=file ; STUDIO=1 ; TOOLS=1 ; START=1 ; IMPORT_ONLY=0 ; MODE=auto ; WANT_PROJECT=""
 USER_NAME=foundry
@@ -100,7 +107,7 @@ while [ $# -gt 0 ]; do
         --keep-state|--delete-state) UN_STATE="${1#--}"; shift ;;
         --keep-game|--delete-game) UN_GAME="${1#--}"; shift ;;
         --yes) YES=1; shift ;;
-        -h|--help) sed -n '2,69p' "$0"; exit 0 ;;
+        -h|--help) awk 'NR > 1 && /^set -euo pipefail/ {exit} NR > 1' "$0"; exit 0 ;;
         *) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
     esac
 done
@@ -130,13 +137,30 @@ ask() {   # ask VAR "question" default
 [ -z "$IMPORT" ] || [ -f "$IMPORT" ] || die "--import: no file $IMPORT"
 [ -z "$IMPORT" ] || IMPORT="$(cd "$(dirname "$IMPORT")" && pwd)/$(basename "$IMPORT")"
 FPY="$ROOT/venv/bin/python"
+# v0.181.366: root never runs, imports or installs a file the foundry user can change. The
+# checkout (<root>/app), its venv and this run's work folder belong to that user (and to the
+# agents it runs), so root takes what it runs from ROOT_SRC: its own copy of the release, cloned
+# by root and checked against the commit in the release's signed SHA256SUMS (root_src below).
+# Root's Python is the system python3, never the venv's, from / (so -c and - put no folder of
+# that user's on sys.path) and without a user site (rpy).
+ROOT_SRC=/usr/local/lib/foundry-workstation/src
+# the first release whose installer keeps root off that user's files: root runs no older one
+ROOT_SAFE_FROM=0.181.366
+# the router this machine was enrolled with, as root used it (the foundry user's client.toml can
+# name another one: a repair, an update and a code for another project use this one)
+ROUTER_REC=/usr/local/lib/foundry-workstation/router.env
+rpy() { (cd / && python3 -s "$@"); }
+src_py() {   # src_py <args>: `foundry_client <args>` from ROOT_SRC, on the system Python
+    rpy -c 'import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module("foundry_client", run_name="__main__", alter_sys=True)' "$ROOT_SRC" "$@"
+}
 as_user() { runuser -u "$USER_NAME" -- env HOME="$HOME_DIR" "$@"; }
 uctl() { runuser -u "$USER_NAME" -- env HOME="$HOME_DIR" XDG_RUNTIME_DIR="/run/user/$UID_N" \
          DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$UID_N/bus" "$@"; }
 client_active() { uctl systemctl --user is-active --quiet foundry-client.service 2>/dev/null; }
 provision_src() {   # where `foundry-client provision` comes from before the release is cloned
+    # (root runs it: never <root>/app, which the foundry user can change; v0.181.366)
     local d
-    for d in "$SOURCE" "$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)" /opt/foundry-install/src "$ROOT/app"; do
+    for d in "$SOURCE" "$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)" /opt/foundry-install/src "$ROOT_SRC"; do
         if [ -n "$d" ] && [ -f "$d/foundry_client/provision/cli.py" ] && [ -f "$d/install/components.toml" ] \
                 && [ -f "$d/foundry_platform/__init__.py" ]; then
             echo "$d"; return 0
@@ -193,8 +217,14 @@ if [ "$MODE" = uninstall ]; then
             if [ "$TOOLS" = 1 ]; then
                 (cd "$ROOT" && as_user "$FPY" -m foundry_client provision --uninstall --user-only --no-elevate \
                     --components "$COMPONENTS") || warn "removing the per-user tools did not finish"
-                (cd "$ROOT" && "$FPY" -m foundry_client provision --uninstall --machine-only \
-                    --components "$COMPONENTS") || warn "removing the tools did not finish"
+                if [ -f "$ROOT_SRC/foundry_client/provision/cli.py" ]; then
+                    (src_py provision --uninstall --machine-only \
+                        --components "$COMPONENTS") || warn "removing the tools did not finish"
+                else
+                    # an install before v0.181.366 has no root-owned copy; the checkout's code is
+                    # not run as root
+                    warn "the machine-wide tools stay (no root-owned copy of Foundry in $ROOT_SRC): remove them yourself"
+                fi
             fi
         else
             warn "no $FPY: the tools stay (remove them yourself)"
@@ -232,7 +262,7 @@ if [ "$IMPORT_ONLY" = 1 ]; then
     HOME_DIR=$(getent passwd "$USER_NAME" | cut -d: -f6); UID_N=$(id -u "$USER_NAME")
     WORK=$(mktemp -d /tmp/foundry-ws.XXXXXX); chown "$USER_NAME" "$WORK"; chmod 700 "$WORK"
     trap 'rm -rf "$WORK"' EXIT
-    cp "$IMPORT" "$WORK/import.fwx"; chown "$USER_NAME" "$WORK/import.fwx"
+    as_user tee "$WORK/import.fwx" >/dev/null < "$IMPORT"
     if [ "$HAVE_TTY" = 1 ]; then read -r -s -p "The export's passphrase (typing is hidden): " PASS < "$TTY"; echo
     else read -r PASS || true; fi
     bold "stopping the Foundry Client"
@@ -253,6 +283,24 @@ echo
 echo "Foundry workstation installer"
 echo "-----------------------------"
 REPAIR=0 ; ENROLLED_TXT="" ; IN_SERVICE=0
+if [ -n "$ROUTER" ]; then
+    ROUTER_FROM=given
+    if [ -n "${FOUNDRY_SETUP_MATCHED:-}" ]; then
+        # handed over by another installer: from v0.181.366 on it says where the address came
+        # from; an older one may have read it from the foundry user's settings (decided below)
+        case "${FOUNDRY_ROUTER_FROM:-}" in given|record|user) ROUTER_FROM="$FOUNDRY_ROUTER_FROM" ;; *) ROUTER_FROM=handed ;; esac
+    fi
+fi
+REC_ROUTER="" ; REC_FP=""
+if [ -f "$ROUTER_REC" ] && [ ! -L "$ROUTER_REC" ]; then
+    REC_ROUTER=$(sed -n 's/^ROUTER=//p' "$ROUTER_REC" | head -n 1)
+    REC_FP=$(sed -n 's/^FINGERPRINT=//p' "$ROUTER_REC" | head -n 1)
+    re='^https?://([A-Za-z0-9._%-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]{1,5})?/?$'
+    if ! [[ "$REC_ROUTER" =~ $re ]] || ! [[ "$REC_FP" =~ ^[0-9A-Fa-f:]*$ ]]; then
+        warn "$ROUTER_REC is not readable as a router address: not used"
+        REC_ROUTER="" ; REC_FP=""
+    fi
+fi
 if [ "$TOOLS_ONLY" = 0 ]; then          # --tools-only (an image build) needs no router or code
 # an enrolment already here (client.toml and its coordinator key): repair / upgrade needs no code
 if id "$USER_NAME" >/dev/null 2>&1 && [ -x "$FPY" ]; then
@@ -262,19 +310,33 @@ if id "$USER_NAME" >/dev/null 2>&1 && [ -x "$FPY" ]; then
         if [ "$MODE" = enrol ]; then
             ENROLLED_TXT=""
         else
-            # the pinned https address it knows (only when that answered just now), else as before
-            if [ -z "$ROUTER" ] && [ -z "$FINGERPRINT" ]; then
-                ROUTER=$(echo "$ENROLLED_TXT" | "$FPY" -c 'import json,sys; print(json.load(sys.stdin).get("router_https",""))')
-                [ -z "$ROUTER" ] || FINGERPRINT=$(echo "$ENROLLED_TXT" | "$FPY" -c 'import json,sys; print(json.load(sys.stdin).get("router_fingerprint",""))')
+            # root's own record of the router (v0.181.366), only on a machine enrolled already
+            if [ -z "$ROUTER" ] && [ -z "$FINGERPRINT" ] && [ -n "$REC_ROUTER" ]; then
+                ROUTER="$REC_ROUTER" ; FINGERPRINT="$REC_FP" ; ROUTER_FROM=record
             fi
-            [ -n "$ROUTER" ] || ROUTER=$(echo "$ENROLLED_TXT" | "$FPY" -c 'import json,sys; print(json.load(sys.stdin).get("backend_url",""))')
+            # no record of root's (an install before v0.181.366): the pinned https address it
+            # knows (only when that answered just now), else as before. The foundry user can
+            # change these, so root sends no code there and runs no Studio slot installer for it
+            if [ -z "$ROUTER" ] && [ -z "$FINGERPRINT" ]; then
+                ROUTER=$(echo "$ENROLLED_TXT" | rpy -c 'import json,sys; print(json.load(sys.stdin).get("router_https",""))')
+                [ -z "$ROUTER" ] || FINGERPRINT=$(echo "$ENROLLED_TXT" | rpy -c 'import json,sys; print(json.load(sys.stdin).get("router_fingerprint",""))')
+            fi
+            [ -n "$ROUTER" ] || ROUTER=$(echo "$ENROLLED_TXT" | rpy -c 'import json,sys; print(json.load(sys.stdin).get("backend_url",""))')
+            [ -z "$ROUTER" ] || [ -n "$ROUTER_FROM" ] || ROUTER_FROM=user
         fi
     else
         ENROLLED_TXT=""
     fi
 fi
 [ "$MODE" != repair ] || [ -n "$ENROLLED_TXT" ] || die "--repair: this machine is not enrolled yet (run it with a code)"
-if [ -z "$ROUTER" ]; then ask ROUTER "Foundry router address (e.g. http://192.168.0.10:11435)" ""; fi
+if [ "$ROUTER_FROM" = handed ]; then
+    # an installer before v0.181.366 handed over: on a machine in service its address may be the
+    # foundry user's; root's own record, or a machine with no such user yet, count as given
+    if [ -n "$REC_ROUTER" ] && [ "${ROUTER%/}" = "${REC_ROUTER%/}" ]; then ROUTER_FROM=record
+    elif [ "$IN_SERVICE" = 1 ] && [ "$MODE" != enrol ]; then ROUTER_FROM=user   # --reenrol reads no settings
+    else ROUTER_FROM=given; fi
+fi
+if [ -z "$ROUTER" ]; then ask ROUTER "Foundry router address (e.g. http://192.168.0.10:11435)" ""; ROUTER_FROM=given; fi
 [ -n "$ROUTER" ] || die "no router address (--router http://<router>:11435)"
 ROUTER="${ROUTER%/}"
 case "$ROUTER" in http://*|https://*) ;; *) ROUTER="http://$ROUTER" ;; esac
@@ -362,7 +424,8 @@ sums_sig_check() {              # sums_sig_check <release> <sums file>: is that 
 # release's own check comes after the enrolment (its answer names the sources), so a release that is
 # still being built or that nobody signed would cost the code. Nothing to do with no key pinned, with
 # FOUNDRY_REPO, or with no release from the router (the enrolment then says why).
-signed_first() {
+FIRST_RV=""
+signed_first() {                # sets FIRST_RV: the router's release, signed (v0.181.366)
     local rv d rc=0
     [ -n "$RELEASE_SIGNERS" ] && [ -z "${FOUNDRY_REPO:-}" ] || return 0
     rv=$(curl -fsS -m 10 -k "$ROUTER/health" 2>/dev/null | sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' || true)
@@ -377,6 +440,7 @@ signed_first() {
     fi
     rm -rf "$d"
     [ "$rc" = 0 ] || die "stopped before the enrolment: the code is not used, run this again with it later"
+    FIRST_RV="$rv"
 }
 # this installer must match the router's release (as setup-host.sh): fetch the router's own copy
 # and run that one, before the code is asked for (a code works once)
@@ -458,6 +522,63 @@ verify_pins() {                 # verify_pins <file> <release>: before anything 
     fi
     verify_file "$1" "$2" install/pins.env || { rm -f "$1"; return 1; }
 }
+root_src() {                    # root_src <release>: ROOT_SRC holds v<release>, else 1 (a warning)
+    # Root clones it itself (GitHub, or FOUNDRY_REPO given by hand), never from the foundry user's
+    # checkout or a folder that user made, and checks its commit against the @commit line of the
+    # release's SHA256SUMS, whose signature sums_load checked. Kept while it is that commit.
+    local rv="$1" want="" have="" new sums=""
+    # the release number comes from the enrolment file, which the foundry user's own code writes
+    # on a repair: a release number only (the signed SHA256SUMS then names that release's commit)
+    if ! [[ "$rv" =~ ^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}$ ]]; then
+        rv="${rv:0:40}"
+        warn "the release ${rv//[![:print:]]/?} is not a release number (n.n.n): root has no copy of it to run"
+        return 1
+    fi
+    [ "$ROOT_SRC_OK" = "$rv" ] && return 0
+    if ! rel_ge "$rv" "$ROOT_SAFE_FROM"; then
+        warn "v$rv is older than v$ROOT_SAFE_FROM (its scripts run the $USER_NAME user's files as root): root has no copy of v$rv to run"
+        return 1
+    fi
+    if [ -z "${FOUNDRY_REPO:-}" ]; then
+        # in a subshell: sums_load ends the shell when a signature does not verify. Here that is
+        # a warning: root then runs nothing of this release (the run may be past the enrolment)
+        if ! sums=$(die() { warn "${*%%: stopped*}"; exit 1; }; sums_load "$rv" >&2 && printf '%s\n' "$SUMS_TEXT"); then
+            warn "v$rv's SHA256SUMS did not pass its signature check (above): root has no copy of v$rv to run"
+            return 1
+        fi
+        want=$(printf '%s\n' "$sums" | awk '$1 == "@commit" && $2 ~ /^[0-9a-f]+$/ && (length($2) == 40 || length($2) == 64) {print $2; exit}')
+        if [ -z "$want" ]; then
+            if [ "${FOUNDRY_ALLOW_UNVERIFIED:-}" != 1 ]; then
+                warn "v$rv's signed SHA256SUMS (its commit) could not be read: root has no copy of v$rv to run"
+                return 1
+            fi
+            warn "!!! root's own copy of v$rv is NOT VERIFIED: its SHA256SUMS names no commit, and"
+            warn "!!! FOUNDRY_ALLOW_UNVERIFIED=1 uses it anyway on GitHub's TLS alone"
+        fi
+        if [ -n "$want" ] && [ -d "$ROOT_SRC/.git" ]; then
+            have=$(git -C "$ROOT_SRC" rev-parse HEAD 2>/dev/null || true)
+        fi
+    fi
+    if [ -z "$have" ] || [ "$have" != "$want" ]; then
+        new="$ROOT_SRC.new"
+        rm -rf -- "$new"
+        install -d -m 755 -o root -g root "${ROOT_SRC%/*}" || { warn "cannot make ${ROOT_SRC%/*}"; return 1; }
+        if ! (cd / && git -c advice.detachedHead=false clone -q --no-local --depth 1 --branch "v$rv" -- "$ROOT_FROM" "$new" >/dev/null 2>&1); then
+            rm -rf -- "$new"
+            warn "cannot download v$rv for root's own copy: root has no copy of v$rv to run"
+            return 1
+        fi
+        have=$(git -C "$new" rev-parse HEAD 2>/dev/null || true)
+        if [ -n "$want" ] && [ "$have" != "$want" ]; then
+            rm -rf -- "$new"
+            warn "v$rv downloaded for root is commit ${have:-?}, not the signed $want: root has no copy of v$rv to run"
+            return 1
+        fi
+        rm -rf -- "$ROOT_SRC" && mv -- "$new" "$ROOT_SRC" || { warn "cannot put root's copy in $ROOT_SRC"; return 1; }
+    fi
+    ok "root's own copy of v$rv in $ROOT_SRC${want:+ (the commit its SHA256SUMS names)}"
+    ROOT_SRC_OK="$rv"
+}
 # ---- end SHA256SUMS
 if [ -z "${FOUNDRY_SETUP_MATCHED:-}" ] && [ -z "${FOUNDRY_REPO:-}" ] && command -v curl >/dev/null 2>&1; then
     RV=$(curl -fsS -m 10 -k "$ROUTER/health" 2>/dev/null | sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' || true)
@@ -466,6 +587,13 @@ if [ -z "${FOUNDRY_SETUP_MATCHED:-}" ] && [ -z "${FOUNDRY_REPO:-}" ] && command 
     if [ -n "$RV" ] && ! [[ "$RV" =~ ^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}$ ]]; then
         RV="${RV:0:40}"
         die "the router's release is not a release number (n.n.n): ${RV//[![:print:]]/?}"
+    fi
+    if [ -n "$RV" ] && ! rel_ge "$RV" "$ROOT_SAFE_FROM" \
+            && { [ -e "$ROOT" ] || [ -L "$ROOT" ] || [ "$IN_SERVICE" = 1 ] || [ "$ROUTER_FROM" = user ]; }; then
+        # v0.181.366: an installer before this one runs the foundry user's checkout and venv as
+        # root. A new machine has no such files yet. Here $ROOT is there: that user can empty it,
+        # but not remove it (its parent is root's), so its contents decide nothing
+        die "the router runs v$RV, older than v$ROOT_SAFE_FROM, whose installer runs the $USER_NAME user's files in $ROOT as root: update the router first. Stopped, nothing changed"
     fi
     NEWDIR=$(mktemp -d /tmp/workstation.XXXXXX); NEW="$NEWDIR/workstation.sh"   # private (mode 700)
     if [ -n "$RV" ] && curl -fsSLo "$NEW" \
@@ -481,7 +609,7 @@ if [ -z "${FOUNDRY_SETUP_MATCHED:-}" ] && [ -z "${FOUNDRY_REPO:-}" ] && command 
         else
             rm -f "$NEWDIR/pins.env"
         fi
-        FOUNDRY_SETUP_MATCHED=1 exec bash "$NEW" "${ORIG_ARGS[@]}" --router "$ROUTER" \
+        FOUNDRY_SETUP_MATCHED=1 FOUNDRY_ROUTER_FROM="$ROUTER_FROM" exec bash "$NEW" "${ORIG_ARGS[@]}" --router "$ROUTER" \
             ${FINGERPRINT:+--fingerprint "$FINGERPRINT"}
     fi
     rm -rf "$NEWDIR"
@@ -492,7 +620,7 @@ elif [ "$CODE_STDIN" = 1 ]; then
     read -r CODE || true                   # a last line without a newline still counts
 elif [ "$HAVE_TTY" = 1 ]; then
     if [ -n "$ENROLLED_TXT" ]; then
-        echo "   this machine is enrolled ($(echo "$ENROLLED_TXT" | "$FPY" -c 'import json,sys; print(", ".join(json.load(sys.stdin)["projects"]) or "?")'))"
+        echo "   this machine is enrolled ($(echo "$ENROLLED_TXT" | rpy -c 'import json,sys; print(", ".join(json.load(sys.stdin)["projects"]) or "?")'))"
         read -r -s -p "Enrollment code (another project, or New code to re-enrol), or Enter to repair / upgrade: " CODE < "$TTY"; echo
     else
         read -r -s -p "Enrollment code from Access → Machines (typing is hidden): " CODE < "$TTY"; echo
@@ -501,6 +629,9 @@ fi
 if [ "$REPAIR" = 0 ] && [ -z "$CODE" ]; then
     [ -n "$ENROLLED_TXT" ] || die "no enrollment code"
     REPAIR=1
+fi
+if [ -n "$CODE" ] && [ "$ROUTER_FROM" = user ]; then
+    die "the router address comes from the $USER_NAME user's settings ($ROUTER), which root does not send a code to: run this again with --router <address> (and --fingerprint for https). Stopped, the code is not used"
 fi
 fi
 
@@ -515,7 +646,9 @@ if ! id "$USER_NAME" >/dev/null 2>&1; then
 fi
 HOME_DIR=$(getent passwd "$USER_NAME" | cut -d: -f6)
 UID_N=$(id -u "$USER_NAME")
-install -d -m 755 -o "$USER_NAME" -g "$USER_NAME" "$ROOT" "$ROOT/game" "$ROOT/state" "$ROOT/config"
+[ ! -L "$ROOT" ] || die "$ROOT is a link: give the folder itself with --root"
+install -d -m 755 -o "$USER_NAME" -g "$USER_NAME" "$ROOT"
+as_user mkdir -p "$ROOT/game" "$ROOT/state" "$ROOT/config"
 ok "user $USER_NAME (uid $UID_N); everything under $ROOT"
 if [ "$TOOLS_ONLY" = 1 ]; then
     if [ "$TOOLS" = 1 ]; then
@@ -529,10 +662,23 @@ if [ "$TOOLS_ONLY" = 1 ]; then
 fi
 
 WORK=$(mktemp -d /tmp/foundry-ws.XXXXXX); chown "$USER_NAME" "$WORK"; chmod 700 "$WORK"
-ENROLL="$WORK/enroll.json"
+# v0.181.366: what root runs or reads lives in a folder only root can write. WORK is the foundry
+# user's: root reads it only through that user (as_user cat) and writes it only as that user
+# (as_user tee), so a link that user puts there is never followed by root
+RWORK=$(mktemp -d /tmp/foundry-ws-root.XXXXXX)
+ENROLL="$RWORK/enroll.json"            # root's copy (py, the machine-wide tools)
+UENROLL="$WORK/enroll.json"            # the foundry user's (its own commands)
+take_enroll() { as_user cat "$UENROLL" > "$ENROLL.new" && mv -f "$ENROLL.new" "$ENROLL"; }   # after a `workstation fetch`
+give_enroll() {                        # after root's enrolment: the user's copy, no Studio code
+    rpy -c 'import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+if isinstance(d.get("studio"), dict):
+    d["studio"].pop("code", None)
+json.dump(d, sys.stdout)' "$ENROLL" | as_user tee "$UENROLL" >/dev/null
+}
 # the enrollment answer holds the keys until they are stored: never left behind
-trap 'rm -rf "$WORK"' EXIT
-API="$WORK/api.py"
+trap 'rm -rf "$WORK" "$RWORK"' EXIT
+API="$RWORK/api.py"
 cat > "$API" <<'PY'
 import hashlib, http.client, json, os, socket, ssl, sys, urllib.parse
 def _owner_fields():
@@ -541,15 +687,20 @@ def _owner_fields():
     p = os.environ.get("FOUNDRY_CLIENT_CONFIG") or os.path.join(
         os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config"),
         "foundry-client", "client.toml")
+    def text(path):      # root reads the foundry user's files: a link or a non-file counts as none
+        import stat
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        with os.fdopen(fd, encoding="utf-8", errors="replace") as f:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError("not a file")
+            return f.read(1 << 16)
     try:
-        with open(os.path.join(os.path.dirname(p), "machine-owner"), encoding="utf-8") as f:
-            had = f.read().strip()[:40]
+        had = text(os.path.join(os.path.dirname(p), "machine-owner")).strip()[:40]
     except OSError:
         had = ""
     try:                 # enrolled = a [workspace] project in client.toml (written at enrolment;
-        with open(p, encoding="utf-8") as f:    # the client's first run writes none)
-            enrolled = any(l.split("=")[0].strip() == "project"
-                           and l.split("=", 1)[1].strip().strip('"\'') for l in f if "=" in l)
+        enrolled = any(l.split("=")[0].strip() == "project"    # the client's first run writes none)
+                       and l.split("=", 1)[1].strip().strip('"\'') for l in text(p).splitlines() if "=" in l)
     except OSError:
         enrolled = False
     return {"machine_owner": had, "has_client": enrolled}
@@ -618,28 +769,35 @@ elif cmd == "get":
         d = d.get(k) if isinstance(d, dict) else None
     print(" ".join(str(x) for x in d) if isinstance(d, list) else ("" if d is None else d))
 PY
-py() { OUT="$ENROLL" python3 "$API" "$@"; }
-pinned() { as_user OUT="$ENROLL" python3 "$API" pinned "$ROUTER" "$FINGERPRINT"; }   # after a `workstation fetch`
+py() { OUT="$ENROLL" rpy "$API" "$@"; }
+# the foundry user's own copy, for what runs as that user (written as that user)
+as_user tee "$WORK/api.py" >/dev/null < "$API"
+pinned() { as_user OUT="$UENROLL" python3 "$WORK/api.py" pinned "$ROUTER" "$FINGERPRINT"; }   # after a `workstation fetch`
 if [ "$REPAIR" = 1 ]; then
     bold "2/6 repairing / upgrading with this machine's enrolment (no code)"
-    chown "$USER_NAME" "$WORK"
-    (cd "$ROOT" && as_user "$FPY" -m foundry_client workstation fetch --out "$ENROLL" --router "$ROUTER" \
+    (cd "$ROOT" && as_user "$FPY" -m foundry_client workstation fetch --out "$UENROLL" --router "$ROUTER" \
         ${FINGERPRINT:+--fingerprint "$FINGERPRINT"} ${WANT_PROJECT:+--project "$WANT_PROJECT"} >/dev/null) \
         || die "could not read this machine's enrolment from the router (revoked? run this again with a New code)"
     pinned
+    take_enroll
     ok "enrolment read again: $(py get machine) for $(py get project); router v$(py get router_version)"
 else
     bold "2/6 enrolling with the router"
     signed_first
+    # v0.181.366: root's own copy of the router's release, before the code is used: without it the
+    # machine-wide tools, the Studio slot installer and foundry-workstation could not be installed
+    if [ -n "$FIRST_RV" ] && ! root_src "$FIRST_RV"; then
+        die "root has no checked copy of v$FIRST_RV (above), which the machine-wide tools come from: stopped before the enrolment, the code is not used, run this again with it later"
+    fi
     umask 077
     # FOUNDRY_CLIENT_CONFIG: the workstation user's client.toml (D28 reads whose client it is;
     # this runs as root)
     FOUNDRY_CLIENT_CONFIG="${FOUNDRY_CLIENT_CONFIG:-$HOME_DIR/.config/foundry-client/client.toml}" \
-        CODE="$CODE" ROUTER="$ROUTER" FINGERPRINT="$FINGERPRINT" OUT="$ENROLL" python3 "$API" enroll
+        CODE="$CODE" ROUTER="$ROUTER" FINGERPRINT="$FINGERPRINT" OUT="$ENROLL" rpy "$API" enroll
     umask 022
 fi
 CODE=""
-chown "$USER_NAME" "$ENROLL"
+[ "$REPAIR" = 1 ] || give_enroll
 NAME="$(py get machine)"; PROJECT="$(py get project)"; VERSION="$(py get router_version)"
 CLONE="$(py get game.clone_url)"; BRANCH="$(py get game.branch)"; STUDIO_SLOT="$(py get studio.slot)"
 CLIENTS="$(py get coding_clients)"
@@ -1050,12 +1208,15 @@ if [ -z "$UPDATING" ]; then
     as_user "$ROOT/venv/bin/pip" install -q -e "$ROOT/app[client]" >/dev/null || die "pip install of Foundry failed"
 fi
 ok "Foundry $(as_user git -C "$ROOT/app" describe --tags) in $ROOT/app (Python in $ROOT/venv)"
+# v0.181.366: what root runs below (the machine-wide tools, the Studio slot installer, the
+# foundry-workstation command) comes from root's own copy of v$VERSION
+HAVE_RSRC=0; if root_src "$VERSION"; then HAVE_RSRC=1; fi
 if [ -z "$UPDATING" ]; then
     # v0.181.312: this machine against the router's recommended specs (Fleet → Setup). Below the
     # minimum asks first on a new install, on the terminal (--install-anyway answers yes); a
     # machine already in service (repair, update, another project, a re-enrolment) only warns
     bold "recommended specs"
-    SPEC_ARGS=(--enrollment "$ENROLL" --root "$ROOT" --router "$ROUTER")
+    SPEC_ARGS=(--enrollment "$UENROLL" --root "$ROOT" --router "$ROUTER")
     [ "$INSTALL_ANYWAY" = 1 ] && SPEC_ARGS+=(--install-anyway)
     [ "$IN_SERVICE" = 1 ] && SPEC_ARGS+=(--warn-only)
     [ "$HAVE_TTY" = 1 ] || SPEC_ARGS+=(--no-ask)
@@ -1064,9 +1225,9 @@ if [ -z "$UPDATING" ]; then
     [ "$SRC_RC" != 3 ] || die "below the recommended minimum. The code is used now: make a New code (Access → Machines) and run it again with --install-anyway to install anyway"
 fi
 # keys -> the secret store, client.toml, the repo key (values never printed)
-SUMMARY=$(cd "$ROOT" && as_user "$FPY" -m foundry_client workstation apply --enrollment "$ENROLL" --root "$ROOT" \
+SUMMARY=$(cd "$ROOT" && as_user "$FPY" -m foundry_client workstation apply --enrollment "$UENROLL" --root "$ROOT" \
           --secret-store "$STORE") || die "could not store the keys and settings"
-sj() { echo "$SUMMARY" | "$FPY" -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
+sj() { echo "$SUMMARY" | rpy -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
 ok "keys $(sj '"stored" if d["keys_changed"] else "kept"') ($(sj 'd["secret_store"] + " store: " + (", ".join(d["secrets_stored"]) or "nothing new")'))"
 ok "projects here: $(sj '", ".join(d["projects"])') (default: $(sj 'd["default_project"]'))"
 KEYS_CHANGED=$(sj '1 if d["keys_changed"] else 0')
@@ -1083,10 +1244,10 @@ REPO_WHY=$(sj 'd["repo"].get("problem","")')
 if [ ! -d "$GAME/.git" ]; then
     if [ "$REPAIR" = 1 ] && [ "$REPO_KIND" = none ]; then
         # the game folder is gone: its repo key once more (the router hands it only on request)
-        (cd "$ROOT" && as_user "$FPY" -m foundry_client workstation fetch --out "$ENROLL" --router "$ROUTER" \
+        (cd "$ROOT" && as_user "$FPY" -m foundry_client workstation fetch --out "$UENROLL" --router "$ROUTER" \
             ${FINGERPRINT:+--fingerprint "$FINGERPRINT"} --project "$PROJECT" --repo-key >/dev/null) \
-            && pinned \
-            && SUMMARY=$(cd "$ROOT" && as_user "$FPY" -m foundry_client workstation apply --enrollment "$ENROLL" \
+            && pinned && take_enroll \
+            && SUMMARY=$(cd "$ROOT" && as_user "$FPY" -m foundry_client workstation apply --enrollment "$UENROLL" \
                          --root "$ROOT" --secret-store "$STORE") \
             && REPO_KIND=$(sj 'd["repo"]["kind"]') && REPO_PATH=$(sj 'd["repo"]["path"]') || true
     fi
@@ -1118,20 +1279,26 @@ if [ ! -d "$GAME/.git" ]; then
     if [ -n "$PUSH_URL" ]; then as_user git -C "$GAME" config remote.origin.pushurl "$PUSH_URL"; fi
 fi
 ok "game $PROJECT in $GAME ($(as_user git -C "$GAME" rev-parse --abbrev-ref HEAD))"
-PROFILE=$(cd "$ROOT" && as_user "$FPY" -m foundry_client workstation profile --enrollment "$ENROLL" --root "$ROOT") \
+PROFILE=$(cd "$ROOT" && as_user "$FPY" -m foundry_client workstation profile --enrollment "$UENROLL" --root "$ROOT") \
     || die "could not write project.toml / kilo.jsonc"
-ok "project.toml and kilo.jsonc ($(echo "$PROFILE" | "$FPY" -c 'import json,sys; w=json.load(sys.stdin)["written"]; print("written: " + ", ".join(w) if w else "kept as they were")'))"
-echo "$PROFILE" | "$FPY" -c 'import json,sys; [print("   ! " + p) for p in json.load(sys.stdin).get("problems") or []]'
+ok "project.toml and kilo.jsonc ($(echo "$PROFILE" | rpy -c 'import json,sys; w=json.load(sys.stdin)["written"]; print("written: " + ", ".join(w) if w else "kept as they were")'))"
+echo "$PROFILE" | rpy -c 'import json,sys; [print("   ! " + p) for p in json.load(sys.stdin).get("problems") or []]'
 case " $CLIENTS " in *" opencode "*) ok "coding client: OpenCode (components.opencode on; opencode.jsonc)" ;; esac
 if [ "$TOOLS" = 1 ]; then
     # the release's install/components.toml: machine-wide steps as root (apt, /usr/local,
     # /opt), then the per-user ones (the game's rokit.toml tools, Studio plugins) as $USER_NAME
     bold "the tools (install/components.toml)"
-    (cd "$ROOT" && "$FPY" -m foundry_client provision --apply --machine-only --components "$COMPONENTS" \
-        --enrollment "$ENROLL" --game "$GAME") \
-        || warn "some tools did not install (see the FAIL lines above): run this again, or foundry-client provision --apply"
+    if [ "$HAVE_RSRC" = 1 ]; then
+        # from / and without the game: the game's own tools are the foundry user's (below), and
+        # a folder that user owns gives root no settings (a project's .npmrc, a rokit.toml)
+        (src_py provision --apply --machine-only --components "$COMPONENTS" \
+            --enrollment "$ENROLL") \
+            || warn "some tools did not install (see the FAIL lines above): run this installer again with --repair"
+    else
+        warn "the machine-wide tools were not installed or checked (root has no copy of v$VERSION): run this installer again with --repair later"
+    fi
     (cd "$ROOT" && as_user "$FPY" -m foundry_client provision --apply --user-only --no-elevate \
-        --components "$COMPONENTS" --enrollment "$ENROLL" --game "$GAME") \
+        --components "$COMPONENTS" --enrollment "$UENROLL" --game "$GAME") \
         || warn "some of the game's tools did not install: run 'foundry-client provision --apply' as $USER_NAME"
 else
     warn "--skip-tools: no tools installed or checked"
@@ -1139,16 +1306,16 @@ fi
 
 bold "4/6 the work from the old workstation"
 if [ -n "$IMPORT" ]; then
-    cp "$IMPORT" "$WORK/import.fwx"; chown "$USER_NAME" "$WORK/import.fwx"
+    as_user tee "$WORK/import.fwx" >/dev/null < "$IMPORT"
     if [ "$HAVE_TTY" = 1 ]; then
         read -r -s -p "The export's passphrase (typing is hidden): " PASS < "$TTY"; echo
     else
         read -r PASS || true
     fi
     printf '%s\n' "$PASS" | as_user "$FPY" -m foundry_client workstation import "$WORK/import.fwx" \
-        --root "$ROOT" --passphrase-stdin > "$WORK/import.json" || die "the import failed"
+        --root "$ROOT" --passphrase-stdin > "$RWORK/import.json" || die "the import failed"
     PASS=""
-    "$FPY" - "$WORK/import.json" <<'PY'
+    rpy - "$RWORK/import.json" <<'PY'
 import json, sys
 r = json.load(open(sys.argv[1]))
 print(f"   ✓ {r['state_files']} state files, {len(r['branches'])} branches, "
@@ -1163,11 +1330,16 @@ else
 fi
 
 bold "5/6 a Studio for main sprints"
-if [ -n "$STUDIO_SLOT" ] && [ "$STUDIO" = 1 ]; then
+SLOT_DL="curl -fsSLO https://raw.githubusercontent.com/Vipast82/foundry-router/v$VERSION/contrib/studio-slot/proxmox/setup-host.sh"
+if [ -n "$STUDIO_SLOT" ] && [ "$STUDIO" = 1 ] && [ "$HAVE_RSRC" = 0 ]; then
+    warn "the Studio slot installer did not run (root has no copy of v$VERSION): get it with $SLOT_DL and run it with a New code for $STUDIO_SLOT (docs/INSTALL_SLOTS.md)"
+elif [ -n "$STUDIO_SLOT" ] && [ "$STUDIO" = 1 ] && [ "$ROUTER_FROM" = user ]; then
+    warn "the Studio slot installer did not run: the router address comes from the $USER_NAME user's settings. Run this again with --router, or get it with $SLOT_DL"
+elif [ -n "$STUDIO_SLOT" ] && [ "$STUDIO" = 1 ]; then
     SCODE="$(py get studio.code)"
-    printf '%s\n' "$SCODE" | FOUNDRY_SETUP_MATCHED=1 bash "$ROOT/app/contrib/studio-slot/proxmox/setup-host.sh" \
+    printf '%s\n' "$SCODE" | FOUNDRY_SETUP_MATCHED=1 bash "$ROOT_SRC/contrib/studio-slot/proxmox/setup-host.sh" \
         --router "$ROUTER" --code-stdin ${FINGERPRINT:+--fingerprint "$FINGERPRINT"} \
-        || warn "the Studio slot installer stopped: run it again with a New code for $STUDIO_SLOT"
+        || warn "the Studio slot installer stopped: get it with $SLOT_DL and run it with a New code for $STUDIO_SLOT"
     SCODE=""
     echo "   For main sprints to use it: Automation → Settings → studio.main_slot = $STUDIO_SLOT"
 elif [ -n "$STUDIO_SLOT" ]; then
@@ -1179,21 +1351,38 @@ else
 fi
 
 bold "6/6 the Foundry Client service"
-rm -f "$ENROLL"
+rm -f "$ENROLL" "$UENROLL"
+if [ "$ROUTER_FROM" = given ] || [ "$ROUTER_FROM" = record ]; then
+    if install -d -m 755 -o root -g root "${ROUTER_REC%/*}" \
+            && printf 'ROUTER=%s\nFINGERPRINT=%s\n' "${ROUTER//[$'\n\r']/}" "${FINGERPRINT//[$'\n\r']/}" > "$ROUTER_REC.new" \
+            && chmod 644 "$ROUTER_REC.new" && mv -f "$ROUTER_REC.new" "$ROUTER_REC"; then
+        [ "$ROUTER_FROM" = record ] || ok "root's record of this machine's router: $ROUTER_REC"
+    else
+        warn "could not write $ROUTER_REC: a repair needs --router"
+    fi
+else
+    warn "root keeps no record of this machine's router (the address came from the $USER_NAME user's settings): run this again with --router once"
+fi
+if [ "$HAVE_RSRC" = 0 ]; then
+    warn "NOT DONE: root had no checked copy of v$VERSION, so the machine-wide tools, the Studio slot installer and foundry-workstation were skipped (above). Run this installer again with --repair"
+fi
 # v0.181.313: one command for update / repair / status / uninstall from now on. Root runs it,
-# so it runs root-owned copies of this release's scripts, never the foundry user's checkout.
+# so it runs root-owned copies of this release's scripts, never the foundry user's checkout
+# (v0.181.366: copied from root's own copy of the release, not from that checkout).
 FW_LIB=/usr/local/lib/foundry-workstation
-if [ -f "$ROOT/app/install/foundry-workstation.sh" ] && case "$ROOT" in *"'"*) false ;; *) true ;; esac; then
+if [ "$HAVE_RSRC" = 0 ]; then
+    warn "foundry-workstation not written or updated (root has no copy of v$VERSION)"
+elif [ -f "$ROOT_SRC/install/foundry-workstation.sh" ] && case "$ROOT" in *"'"*) false ;; *) true ;; esac; then
     if install -d -m 755 -o root -g root "$FW_LIB" \
-        && install -m 644 -o root -g root "$ROOT/app/install/foundry-workstation.sh" "$FW_LIB/foundry-workstation.sh" \
-        && install -m 644 -o root -g root "$ROOT/app/install/workstation.sh" "$FW_LIB/workstation.sh" \
+        && install -m 644 -o root -g root "$ROOT_SRC/install/foundry-workstation.sh" "$FW_LIB/foundry-workstation.sh" \
+        && install -m 644 -o root -g root "$ROOT_SRC/install/workstation.sh" "$FW_LIB/workstation.sh" \
         && printf '#!/bin/sh\n# written by install/workstation.sh (v0.181.313)\nFOUNDRY_WS_ROOT=%s exec bash %s "$@"\n' \
             "'$ROOT'" "$FW_LIB/foundry-workstation.sh" > /usr/local/bin/foundry-workstation.new \
         && chmod 755 /usr/local/bin/foundry-workstation.new \
         && mv -f /usr/local/bin/foundry-workstation.new /usr/local/bin/foundry-workstation; then
         ok "foundry-workstation update | repair | status | uninstall (from now on)"
     else
-        warn "could not write /usr/local/bin/foundry-workstation (run install/foundry-workstation.sh from $ROOT/app)"
+        warn "could not write /usr/local/bin/foundry-workstation"
     fi
 fi
 if [ "$START" = 0 ]; then

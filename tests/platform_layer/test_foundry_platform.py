@@ -14,6 +14,7 @@ import textwrap
 import pytest
 
 import foundry_platform as P
+from tests.proc_alive import alive as _alive
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
@@ -186,32 +187,26 @@ def test_kill_tree_ends_a_process_and_its_children(tmp_path):
     while not (marker.exists() and marker.read_text().strip()) and time.time() - t0 < 30:
         time.sleep(0.1)
     child = int(marker.read_text())
-    fp.kill_tree(proc, timeout=5)
-    assert proc.poll() is not None
-    t0 = time.time()
-    while _alive(child) and time.time() - t0 < 15:
-        time.sleep(0.2)
-    assert not _alive(child)
-    fp.kill_tree(proc)                                   # an ended process: nothing happens
-    fp.kill_tree(None)
-
-
-def _alive(pid: int) -> bool:
-    import os
-    import subprocess
-    if os.name == "nt":
-        r = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True,
-                           text=True)
-        return str(pid) in r.stdout
+    passed = False
     try:
-        os.kill(pid, 0)
-    except OSError:
-        return False
-    try:
-        with open(f"/proc/{pid}/stat", encoding="utf-8") as f:
-            return f.read().split()[2] != "Z"
-    except OSError:
-        return True
+        assert proc.poll() is None and _alive(child)     # both run before the kill
+        fp.kill_tree(proc, timeout=5)
+        assert proc.poll() is not None
+        t0 = time.time()
+        while _alive(child) and time.time() - t0 < 15:
+            time.sleep(0.2)
+        assert not _alive(child)
+        fp.kill_tree(proc)                               # an ended process: nothing happens
+        fp.kill_tree(None)
+        passed = True
+    finally:                                             # a failed run leaves nothing behind
+        if proc.poll() is None:
+            proc.kill()
+        if not passed and _alive(child):                 # (after a pass its pid may be reused)
+            try:
+                os.kill(child, 9)
+            except OSError:
+                pass
 
 
 def test_group_kw_makes_a_process_group_on_posix(monkeypatch):

@@ -115,6 +115,24 @@ as_studio() {
     h="$(getent passwd "$USER_NAME" | cut -d: -f6)"
     runuser -u "$USER_NAME" -- env HOME="${h:-/home/$USER_NAME}" USER="$USER_NAME" LOGNAME="$USER_NAME" "$@"
 }
+# v0.181.366: foundry-slot (as studio) writes these files of a slot's folder in place. One that
+# root made (the first installs opened build.log as root; --upgrade-docker made the slot lock) stops
+# it, so they become studio's. That user can put a link at any of these names: only a plain
+# file with one name is changed, and chown -h never follows a link.
+own_slot_files() {              # own_slot_files <slot folder>
+    local d="$1" f o
+    for f in "$d/build.log" "$d/.update.lock" "$d/.slot.lock" "$d/.busy.out" "$d/switch-pending" \
+             "$d/slot-switching" "$d/compose-dir" "$d"/slot-busy.*; do
+        [ -f "$f" ] && [ ! -L "$f" ] || continue
+        o="$(stat -c '%h %U' -- "$f" 2>/dev/null || true)"
+        [ "${o#* }" != "$USER_NAME" ] || continue
+        if [ "${o%% *}" = 1 ] && chown -h -- "$USER_NAME:$USER_NAME" "$f"; then
+            ok "$f belongs to $USER_NAME now (it was ${o#* }'s)"
+        else
+            warn "$f is not $USER_NAME's and stays so: foundry-slot may not be able to write it"
+        fi
+    done
+}
 [ "$(id -u)" = 0 ] || die "run this as root (the Proxmox console of the LXC)"
 
 # the game mirror's name: AnimalUprising for that project (every slot so far), else the
@@ -157,7 +175,9 @@ if [ "$MODE" = upgrade-docker ]; then
     command -v flock >/dev/null 2>&1 || die "--upgrade-docker needs flock (util-linux)"
     [ "${#ENROLLED[@]}" -gt 0 ] || die "--upgrade-docker: no enrolled slot on this host"
     for d in "${ENROLLED[@]}"; do
-        exec {LFD}>>"$d/.slot.lock"
+        own_slot_files "$d"
+        as_studio touch "$d/.slot.lock" || die "$USER_NAME cannot write $d/.slot.lock (nothing upgraded)"
+        exec {LFD}<"$d/.slot.lock"      # read only: root makes no file in that user's folder
         flock -w 300 "$LFD" || die "slot $(envget "$d" FOUNDRY_SLOT) is switching its image: try again later (nothing upgraded)"
         if ! why=$(foundry-slot idle --root "$d" 2>&1); then
             die "slot $(envget "$d" FOUNDRY_SLOT) is in use ($why): Docker's restart would stop it. Nothing upgraded; try again when it is idle"
@@ -1285,6 +1305,7 @@ ln -sf "$ROOT/slot.env" "$COMPOSE_DIR/.env"
 ok "$ROOT/slot.env: $CPUS of $NPROC CPUs, ${MEM_G} GB, desktop $SIZE, place ${PLACE:-none}"
 ok "Studio draws with $GPU_TXT"
 ok "lanes: $LANES_TXT"
+own_slot_files "$ROOT"
 # foundry-slot (image builds and idle-safe switches, also as studio and over ssh) and its timer,
 # which switches the container to a built image at the slot's next idle
 install -m 755 "$IMG_SRC/contrib/studio-slot/proxmox/foundry-slot.sh" /usr/local/bin/foundry-slot
@@ -1331,7 +1352,7 @@ case "$SW" in
     0) ;;
     3) warn "the slot is busy: it keeps running its current image and switches to v$VERSION's at its next idle"
        warn "(foundry-slot status shows it; foundry-slot update --switch-now switches now and restarts Studio)" ;;
-    *) die "the image was not built or not started (log: $ROOT/build.log)" ;;
+    *) die "the image was not built or not started: foundry-slot says why above (the build's log: $ROOT/build.log)" ;;
 esac
 if [ "$KEYS_CHANGED" = 1 ] && [ "$WAS_RUNNING" = 1 ]; then
     # re-enrolled: the old key is revoked; the running slot starts again with the new one

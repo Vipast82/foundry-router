@@ -125,7 +125,8 @@ def test_winget_pins_a_version_where_it_takes_one():
 def test_workstation_sh_repairs_without_a_code_and_restarts_after_new_keys():
     ws = text(ROOT / "install" / "workstation.sh")
     assert "--repair) MODE=repair" in ws and "--reenrol|--reenroll) MODE=enrol" in ws
-    assert "workstation fetch --check" in ws and 'workstation fetch --out "$ENROLL"' in ws
+    # (v0.181.366: the foundry user fetches into its own copy, UENROLL; root reads it through that user)
+    assert "workstation fetch --check" in ws and 'workstation fetch --out "$UENROLL"' in ws
     assert 'if [ "$WAS_ACTIVE" = 1 ] && [ "$KEYS_CHANGED" = 1 ]; then' in ws
     assert "systemctl --user restart foundry-client.service" in ws
     # a running coordinator's checkout moves the client's own way, never by a forced checkout
