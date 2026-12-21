@@ -59,6 +59,15 @@ def refused_request(detail: str) -> bool:
     m = re.search(r"\bhttp (\d{3})\b", low)
     return bool(m) and int(m.group(1)) in _REQUEST_STATUSES
 
+
+def rate_limited(detail: str) -> bool:
+    """HTTP 429: the backend answered and asked to wait. The call fails over, and it does not
+    count toward taking the backend out of rotation (v0.181.368)."""
+    import re
+    m = re.search(r"\bhttp (\d{3})\b", str(detail or "").lower())
+    return bool(m) and int(m.group(1)) == 429
+
+
 # how often a queued streaming call reports its place in the queue
 QUEUE_REPORT_SECONDS = 5.0
 
@@ -82,6 +91,16 @@ class BackendState:
     live_failures: int = 0             # consecutive failed GENERATIONS
     failing_live: bool = False         # taken out of rotation by those
     listing_ok: Optional[bool] = None  # the last model-list check
+
+
+def usable(s) -> bool:
+    """In rotation, or due its trial call: what a route asks instead of `healthy` (v0.181.368).
+    A backend taken out for failing generations whose cooldown is over is due one: the next call
+    that would use it is the trial. Until this release every route asked for healthy backends
+    only, so the trial never came, and a paid backend (no automatic probes) stayed out until
+    someone reset it."""
+    return bool(s.healthy or (getattr(s, "failing_live", False)
+                              and time.monotonic() >= getattr(s, "cooldown_until", 0.0)))
 
 
 class QueueTimeout(Exception):
@@ -470,6 +489,12 @@ class InternalPool(BackendPool):
             except Exception:
                 log.exception("pool state listener failed")
 
+    def _claim_trial(self, s: BackendState) -> None:
+        """One trial at a time: a call on a backend that is out holds the others off for another
+        cooldown. Its success puts the backend back at once (_live_ok)."""
+        if s.failing_live:
+            s.cooldown_until = time.monotonic() + self.cfg.cooldown_seconds
+
     # -- resolution --------------------------------------------------------------------
 
     def _candidates(self, model: str, every: bool = False) -> list[BackendState]:
@@ -503,11 +528,12 @@ class InternalPool(BackendPool):
         return out
 
     def available_models(self, lanes: bool = False) -> dict[str, list[str]]:
-        """Healthy backends' models. Lane backends (lanes.py) are left out unless
-        `lanes` is set: nothing routes to a lane by ranking, only by name or divert."""
+        """The models of backends in use, a backend that is due its trial call last. Lane
+        backends (lanes.py) are left out unless `lanes` is set: nothing routes to a lane by
+        ranking, only by name or divert."""
         out: dict[str, list[str]] = {}
-        for s in sorted(self.backends.values(), key=lambda s: -s.config.priority):
-            if not s.healthy:
+        for s in sorted(self.backends.values(), key=lambda s: (not s.healthy, -s.config.priority)):
+            if not usable(s):
                 continue
             if not lanes and getattr(s.config, "lane", False):
                 continue
@@ -697,6 +723,7 @@ class InternalPool(BackendPool):
         if not candidates:
             raise AllBackendsFailed(f"no backend serves model {model!r}")
         errors = []
+        due = {s.config.name for s in candidates if s.failing_live}      # their trial call
         est = _estimate(messages) if self.ledger else 0
         call_id = self._inflight_enter(model, candidates[0].config.name)
         try:
@@ -726,7 +753,15 @@ class InternalPool(BackendPool):
                     self._release(s)
                     self._settle(eid, "released", detail="cancelled while queued")
                     raise
+                if s.config.name in due and not usable(s):
+                    # another call became the trial while this one waited its turn
+                    self._release(s)
+                    detail = f"{s.config.name}: out of rotation, its trial call is running"
+                    errors.append(detail)
+                    self._settle(eid, "released", detail=detail)
+                    continue
                 s.busy += 1
+                self._claim_trial(s)
                 settled = False
                 cap = getattr(self, "capture", None)
                 ctok = cap.begin_call(s.config.name) if cap is not None else None
@@ -763,6 +798,12 @@ class InternalPool(BackendPool):
                         # it answered: refused this request, not down (v0.181.291)
                         self.db.log_event("info", "backend_pool",
                                           f"{s.config.name} refused a call for {model} "
+                                          "(not counted as a backend failure), trying next",
+                                          detail)
+                        continue
+                    if rate_limited(detail):
+                        self.db.log_event("info", "backend_pool",
+                                          f"{s.config.name} is rate limited for {model} "
                                           "(not counted as a backend failure), trying next",
                                           detail)
                         continue
@@ -935,6 +976,7 @@ class InternalPool(BackendPool):
         if not candidates:
             raise AllBackendsFailed(f"no backend serves model {model!r}")
         s = candidates[0]
+        due = s.failing_live                         # this would be its trial call
         from .. import request_context
         from ..budget import ended_final
         t_wait = time.monotonic()
@@ -989,6 +1031,12 @@ class InternalPool(BackendPool):
             self._release(s)
             self._settle(eid, "released", detail="cancelled while queued")
             raise
+        if due and not usable(s):
+            # another call became the trial while this one waited its turn
+            self._release(s)
+            detail = f"{s.config.name}: out of rotation, its trial call is running"
+            self._settle(eid, "released", detail=detail)
+            raise AllBackendsFailed(detail)
         request_context.slot_wait_note((time.monotonic() - t_wait) * 1000.0)
         usage = {"pt": 0, "ct": 0, "status": "error", "detail": "stream did not complete"}
         tools_seen: list = []
@@ -999,6 +1047,7 @@ class InternalPool(BackendPool):
             cacc = stream_accumulator()
         call_id = self._inflight_enter(model, s.config.name)
         s.busy += 1
+        self._claim_trial(s)
         calls = getattr(self, "_calls", None) or {}
         try:
             if reported:
@@ -1031,7 +1080,9 @@ class InternalPool(BackendPool):
                          status="released" if isinstance(
                 e, (httpx.ConnectError, httpx.ConnectTimeout)) else "error")
             # a refusal of this request is not the backend failing (v0.181.291)
-            if not refused_request(detail) and self._record_failure(s, detail, live=True):
+            # and neither is a rate limit (v0.181.368)
+            if not refused_request(detail) and not rate_limited(detail) \
+                    and self._record_failure(s, detail, live=True):
                 self._notify()
             raise AllBackendsFailed(f"stream from {s.config.name} failed: {detail}") from e
         finally:

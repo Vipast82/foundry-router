@@ -14,7 +14,7 @@ Code: `install/create-git-lxc.sh`, `install/git-server.sh`, `foundry_router/git_
 - **The release is pushed.** Both installers download `git-server.sh` from the GitHub tag of the
   router's version (`raw.githubusercontent.com/.../v<router version>/install/`) and check it
   against that release's `SHA256SUMS`. A release that is deployed but not pushed (or whose release
-  files are not up yet) cannot be installed: push it first, then wait a few minutes.
+  files are not up yet) cannot be installed: push it first, then wait about half an hour.
 - **The router's HTTPS listener is on** (Access → Secrets → Transport). The git server enrols
   over HTTPS only, and the router takes the admin token only over HTTPS.
 - **The secret store is unlocked** (Access → Secrets). With it locked the enrolment is refused,
@@ -326,8 +326,8 @@ in Forgejo the same way.
 
 | Message | Fix |
 |---|---|
-| "...is not signed, or its signature could not be read" | the release files are not up yet (wait a few minutes), or the release's signing failed: docs/RELEASE_SIGNING.md, "When the signing fails" |
-| "cannot download git-server.sh for v..." or "cannot read v...'s SHA256SUMS" | the release is not pushed, or its files are not up yet: push it, wait a few minutes, run again |
+| "...is not signed, or its signature could not be read" | the release files are not up yet (they come about half an hour after the tag), or the release's signing failed: docs/RELEASE_SIGNING.md, "When the signing fails" |
+| "cannot download git-server.sh for v..." or "cannot read v...'s SHA256SUMS" | the release is not pushed, or its files are not up yet: push it, wait half an hour, run again |
 | "the git server enrols over HTTPS only" | use the router's HTTPS address (Access → Secrets → Transport) |
 | "the router's certificate is not the one pinned" | the fingerprint does not match the router: check Access → Secrets → Transport |
 | "the router refused the enrolment: ...secret store is locked" | unlock it on Access → Secrets and run again (the code still works) |

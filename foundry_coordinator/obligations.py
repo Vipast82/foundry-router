@@ -71,7 +71,7 @@ OPERATOR_CHANNEL = "control"
 DECISION_KINDS = ("budget_extension", "reset", "obligation_phase", "obligation_conflict",
                   "recovery_escalation", "no_progress", "review_access", "scope_change",
                   "approval", "expectation_change", "quarantine_check", "policy", "flaky_check",
-                  "implementer_blocked")
+                  "implementer_blocked", "commit_owner")
 BUDGET_KINDS = ("budget_extension", "reset")
 
 # Ledger counters (raw usage, only ever charged upward).
@@ -190,7 +190,7 @@ class DecisionConflict(ValueError):
 # GF-NAME1). A different question (qhash) is never a contradiction here:
 #   accumulate: each approves its own subject (one test file); all stay active
 #   newest_wins: each describes the situation now; the newer answer supersedes
-ACCUMULATING_KINDS = frozenset({"lead_test_change"})
+ACCUMULATING_KINDS = frozenset({"lead_test_change", "commit_owner"})
 NEWEST_WINS_KINDS = frozenset({"implementer_blocked"})
 
 
@@ -1114,6 +1114,9 @@ class Obligations:
             # as in the engine's resolve_decision
             if d["kind"] in OPERATOR_ONLY_KINDS or d["kind"] == "lead_escalation":
                 raise DecisionRefused(f"the lead manager cannot answer {d['kind']}")
+            if (d.get("evidence") or {}).get("lead_session"):
+                raise DecisionRefused("the question is about a commit made while the lead's own "
+                                      "session had the checkout; the owner answers it")
             ok = False
             if str(actor or "").startswith(LEAD_ACTOR_PREFIX) and callable(self.lead_validator):
                 try:

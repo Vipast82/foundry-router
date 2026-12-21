@@ -1,3 +1,74 @@
+## v0.181.368 - Urgent faults from the review of v0.181.366: a router that could freeze, a user's action that could run a command on the workstation, and gates that could pass work nobody had checked
+
+List U of the review of 2026-12-21, first of four. AU's settings, personas and routes do not change. No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md.
+
+**The router froze on a second final status** (control_center.py, db.py). When an action that was already done got another final status (a coordinator that reported twice, say), the router read the action inside its own open transaction. That read waited for a lock the same thread held, and every later request waited behind it until a restart.
+- The status is written first and read after. The first final status stays.
+- The database lock now knows which thread holds it. A nested use raises an error in that request instead of freezing the router. A test looks through all router code for such a use.
+- docker-compose.yml has a health check: `docker ps` shows "unhealthy" when the router does not answer. Docker itself does not restart a container for that.
+
+**What a user who is not an admin may send** (control_center.py). For their own project a user could queue a repo change of the kind "script", whose command the coordinator runs on its machine. The project check only said which project.
+- There is now a table with every action, and for a user every field. A new action starts closed.
+- A user may still queue a pasted patch or a branch, with the after-actions resume, release a hold and apply the Kilo settings. Not a script, not a patch by its path on that machine, no `run:`, `copy:`, `move_aside:`, `reload_kilo` or client restart.
+- Such a patch or branch may change files in `src/`, `assets/`, `art/`, `docs/` and `tests/` only. Not the hooks, the tools, the Lune tests, a script, a Rojo project file or a link: the coordinator runs or follows those on its own machine, the hooks at the entry's own commit. Luau files may not use `getfenv`, `setfenv`, `loadstring` or a Lune library. The coordinator checks this itself before it commits, and it refuses a script entry the router let through.
+- A user's repo change needs a running coordinator of v0.181.368 or later (409 `no_prep_limited_feature`): an older one does not look at the files, and is not handed one that waits either.
+- A user's repo change that fails is set aside. The others in the queue still land.
+- The control center's settings are every project's, so a login or key limited to projects cannot change them. Another project's standing order is no longer cancelled before it is refused, and a used `idempotency_key` of another project no longer shows that project's action.
+- "Claude agents at most" and "Agents at most" are for admins now: every project on that coordinator shares them. So are the stack buttons and the playbook.
+- The same holds for an operator key that is limited to projects. A refusal is 403 `admin_only` with the reason. Admins, and keys without a project list, are not affected.
+
+**The merge gate gets every file** (tracks/merge.py). The gate's file list was cut at 400 names, and was empty when git gave an error or the coordinator stopped right after the fast-forward. A track whose code came after the cut, or whose list was empty, passed as "no code files".
+- The list comes whole from git, over every step the track took into main. Each step is on record before main moves.
+- When git cannot say, that is a fault of the tools: the merge tries again, and it never passes.
+- A fast-lane gate whose file list git cannot give does not start. The merge's Studio batch names the files Studio loads first when there are more than 200.
+- A fast-forward that did not happen (main moved first) is taken off the record again.
+- A list too long for a command line, or a name with a comma or a leading `@`, goes in a file (`--files @PATH`). The gate's own git calls take long lists in parts. The page still shows the first 400 names, and the true number.
+- **For AU:** FIN-3a, FIN-3b and FIN-6s merged with a cut or empty list. They need one merge gate run on AU's master when Foundry is on again. Not run here.
+
+**A suite's PASS is carried only when nothing it uses changed** (projects/roblox/studio_gate.py). A regression suite that passed is not run again while its files are the same. Only the modules a suite names itself counted. A module it uses through another one could change, and the old PASS stood.
+- The gate now follows `require` from the suite through the game's code: also by path (`"./X"`, `"@game/..."`), through the project's own helper functions and wrappers, `pcall(require, ...)`, a registry's `get("X")`, and folders that are loaded child by child.
+- Code that makes a module's name while it runs may use every module it can reach: its own side of the game and the shared folders.
+- A changed server or client module that no suite is known to use runs the suites of that side again, and the suites that name no code. A shared one, code that cannot be read, or a changed package: nothing is carried.
+- File names that are not plain ASCII are read as they are. A renamed module counts under its old name too.
+- Which suites a gate runs did not change, only which old results count. Measured on AU's code (714 suites, read only): a changed module now runs 529 suites again on average (before 491), a client screen about 280, a shared module almost all.
+
+**Whose commit it is** (bookkeeping.py, engine.py, fast_lane.py, scope.py, commits.py). A commit with another sprint's id in its subject, a Claude trailer, or the text of a queued repo change did not count as the sprint's own work. A session writes its own commit messages, so it could put a file past its scope check, its review and its gate.
+- The coordinator records the commit, and the checkout, at each session's start and end. A commit from before the sprint's first session is judged by its text, as before.
+- For a commit made during a session, only the coordinator's own records count: a commit it made or landed itself, a track that landed on main, or another sprint's session in the same checkout that holds the commit.
+- A session with commits it took back again, or with dates it set itself, is followed by the commits, not by their dates. A session on another track speaks only for what it committed there. A Lead session that may write counts as the sprint's.
+- Between two sessions on main, your chat's commits still count by their text. Another sprint's id needs that sprint's own session there. On a track only the records count.
+- A file that a merge commit itself changed is seen too, also when it puts old code back, and in a merge of more than two branches. A clean merge has none.
+- `git replace` and grafts can no longer show another commit in a commit's place: the coordinator, its gates and the slots' lanes ignore them. A file with a name like `@@<commit>` is read as a file.
+- **What you may notice:** a commit you or your Claude chat make on main while a sprint's session runs there is not believed on its text alone. When it is the only reason the scope check fails, no session is sent to undo it. The sprint asks "Is this its work?": the Lead first, then your Inbox. A commit that a Lead session which may write could have made goes to your Inbox only. A merge you made with an edit in it is asked about in the same way. Answer with one of the two options, or yes or no; other words are asked again. Your answer is kept for that commit, and the check runs again without a new session. A fast-lane sprint and the closing step ask the same question. Without an answer the sprint is parked and the queue goes on. A project without the lifecycle switch gets a plain finding that says not to undo it. Commit between sessions, or queue a repo change, and nothing is asked.
+
+**A paid backend comes back by itself** (pool/internal.py). After three failed answers a paid backend was taken out until its next trial call, but every route asked only for healthy backends, so that call never came. It stayed out until someone reset it.
+- When the cooldown is over, the next request may use it. One call at a time is the trial, also when several wait at that moment. A good answer puts it back.
+- "Too many requests" (HTTP 429) is a limit, not a fault. It still goes to the next model, but never takes a backend out.
+- A backend that only failed its health check is still called when nobody else has the model, as before.
+
+**The coordinator's store** (store.py). "database is locked" at the start of a write kept the store's lock for good, so every other part of the coordinator waited. The lock is given back now, also after a failed commit.
+
+**A release is signed after its tests** (client-release.yml, tests-linux.yml; RELEASE_SIGNING.md). Before, a tag was signed and published at once. Now the whole suite runs on Linux for the tag's own commit first, and nothing is signed or published when it fails: no checksums, no Windows or Linux app.
+- A release's files appear about half an hour after its tag, not a few minutes. An update before that says "not signed yet" and tries later, as before.
+- After a test that fails by chance: open the run under Actions and choose **Re-run failed jobs**.
+
+Tests through the entry points: an action reported final twice, and every nested use of the router's database; every action and field a user may and may not send, over the control API, from a login and from a key limited to projects; the coordinator landing a user's patch and branch with real git and a real hook, for each kind of file it refuses, and the queue going on past a refused one; a track merge with 452 files, with git failing, and with a stop right after the fast-forward; the gate reading a long list from a file; carried suites on a small game for each way to reach a module, a deleted and a renamed one; a session that commits under another name, in a merge of two and of three branches, with its own dates, after taking a commit back, on another track, and the Lead's; the owner's question with each option, yes, no and other words, in the normal path and the fast lane; a paid backend coming back through the chat route, two trials at once, a rate limit in a plain and a streamed answer; a failed begin and a failed commit of the store; the release job's order.
+
+Owner steps: none. To have the health check, use the new docker-compose.yml.
+
+Known:
+- Boot code that loads every module of the game (GateRunner's own `ServiceLoader` steps) is not followed: every suite would depend on everything. A changed module no suite uses carries nothing, so that is covered from the other side.
+- A user's own sprints still run their sessions on that coordinator's machine, under Foundry's rules for agents. The limits here are for what the user sends directly.
+- The word check on a user's Luau file also finds those words in a comment. An admin can land it.
+- A repo change queued by a user before the update has no such mark. Look at the queue before you update when a user may have used it.
+- A session that is prompted again keeps its first start. A commit you make on main during its review is asked about too.
+- A session of an older coordinator has no recorded end. For it the commits' own times decide, for sprints that are under way during the update.
+- The installers still say "a few minutes after its tag".
+
+Independent review (two passes, fixes, a code review and a check of the fixes). First pass, correctness and Lead coverage: a claim checked against the last session only, merges and rewritten commits nobody owned, a question that came back for ever or never, a carry that missed files loaded another way, a refused entry of a user holding up everyone's. Second pass, security: more ways for a session to name someone else, a replaced commit, hooks and Rojo projects in a user's change, what leaves the Lune sandbox, the settings page of a limited key, a release signed before its tests. Code review (high): an unanswered question of a parked sprint, a rate limit counted as a failure; one item under Known. Check of the fixes: the Lead answering for its own commit, an owner's merge that sent a sprint into repair sessions, `.jsonc` Rojo projects, a user's good entry set aside with an admin's failed one, a session started with nothing to do, two tests that could not fail, other sprints' lines judged as the sprint's in a merge. All fixed, except the items under Known.
+
+Gate, on snapshots of the final tree as the fixes went in; after each fix only what it touched ran again. tests/ without coordinator: 3879 passed, 4 skipped, 6 failed (the loop watch and the database-lock tests; fixed, and the 27 files that use them then passed 321) and 4132 passed, 3 skipped, 3 failed (three stale tests; fixed, their files then passed 68). tests/coordinator: 1756 + 4 skipped (half A) with one failure, AU's golden test: two deny rules this release had added changed AU's outputs. They were taken out again, AU's outputs are byte-identical and the golden file was not recorded again. Half B: 1771 + 1 skipped, 9 failed (stale tests; fixed). The 32 test files that name a file changed after those runs: 560 passed, 1 failed (fixed). Linux (Ubuntu 24.04, Python 3.12, in Docker with 4 CPUs, as tests-linux.yml runs it): the whole suite, 10975 passed, 385 skipped, 1 failed, in 27 min 39 s. That failure was a test's own stand-in for `git diff`, which read `--no-renames` (new in this release) as the commit; it failed on Windows too. Fixed in the test only; its file and the other four of half B's failures then passed 128. Nothing changed after that but this line; gate venv C:/t/gvenv, mcp 1.30.0.
+
 ## v0.181.367 - The Studio gate uses only the game's TEST place, and a new Roblox game starts with AU's automation, the kit's skills and all three parts of its 3D assets
 
 Section A of the plan audit of 2026-12-21 (docs/FACTORY_GAP_AUDIT_366.md in the main checkout; Victor: "Yes, fix them all"). AU's settings do not change and its gate behaves as before. No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md.

@@ -92,7 +92,61 @@ def ensure(store) -> None:
         return
     with store._lock:
         store.conn.executescript(SCHEMA)
+        # v0.181.368: 1 = queued by someone who is not an admin (see limited_problem)
+        if not any(r[1] == "limited" for r in store.conn.execute("PRAGMA table_info(prep_queue)")):
+            store.conn.execute("ALTER TABLE prep_queue ADD COLUMN limited INTEGER DEFAULT 0")
     store._prep_queue_ready = True
+
+
+# v0.181.368: an entry of a user who is not an admin changes the game's own files and nothing
+# else. The coordinator runs the rest of a checkout on its own machine with its own rights (the
+# hooks at the entry's own commit, the tools, the Lune tests), or takes its settings from it.
+LIMITED_ROOTS = ("src/", "assets/", "art/", "docs/", "tests/")
+LIMITED_NOT = ("tests/lune/*", "tests/lib/*", "*.ps1", "*.psm1", "*.bat", "*.cmd", "*.sh", "*.py",
+               "*.pyc", "*.pth", "*.exe", "*.dll", "*/.gitattributes",
+               "*.project.json", "*.project.jsonc")       # Rojo mounts what one names, also from outside the game
+# the Lune tests load the game's own code on the coordinator's machine: these leave the sandbox
+LIMITED_CODE = re.compile(r"\b(getfenv|setfenv|loadstring)\b|@lune/")
+
+
+def limited_problem(kind: str, *, command: str = "", patch_text: str = "",
+                    after_actions=()) -> str:
+    """Why an entry of a user who is not an admin is refused ("" = it is not). The router checks
+    the same (control_center.user_action_problem); this is the machine it would run on."""
+    if kind not in ("patch", "branch") or command:
+        return "an entry that runs a command is for admins"
+    if kind == "patch" and not patch_text:
+        return "a patch file on the coordinator's machine is for admins: paste the patch"
+    bad = [a for a in after_actions or () if a != "kilo_config_apply"
+           and not str(a).startswith(("resume:", "release_hold:"))]
+    return f"the after-action {str(bad[0]).partition(':')[0]!r} is for admins" if bad else ""
+
+
+def _limited_files(ws: str) -> str:
+    """Why what is staged may not land for a user who is not an admin ("" = it may)."""
+    import fnmatch
+    from .scope import never_grant
+    r = _git(ws, "diff", "--cached", "--raw", "-z", "--no-renames")
+    if r.returncode != 0:
+        return "what it changes could not be read"
+    parts = (r.stdout or "").split("\0")
+    for meta, name in zip(parts[0::2], parts[1::2]):
+        modes = meta.lstrip(":").split()[:2]
+        low = name.lower()
+        if "120000" in modes or "160000" in modes:
+            return f"{name}: a link or a submodule"
+        if not name.startswith(LIMITED_ROOTS) or never_grant(name) or any(
+                fnmatch.fnmatchcase(low, p) for p in LIMITED_NOT):
+            return (f"{name}: outside the game's own files, or run on the coordinator's machine "
+                    f"(a user changes {', '.join(LIMITED_ROOTS)} only)")
+        if low.endswith((".lua", ".luau")) and modes[1:] != ["000000"]:
+            blob = _git(ws, "show", f":{name}")
+            if blob.returncode != 0:
+                return f"{name}: could not be read"
+            word = LIMITED_CODE.search(blob.stdout or "")
+            if word:
+                return f"{name}: uses {word.group(0)}, which only an admin's change may"
+    return ""
 
 
 def _uj(v, default):
@@ -256,7 +310,7 @@ def _kit_requeue(c, P, e: dict, note: str) -> str:
 def add(c, project_id: str, kind: str, message: str, *, source: str = "", body: str = "",
         condition: Optional[dict] = None, after_actions=None, hold_tasks=None,
         hold_minutes: int = 0, paths=None, command: str = "", patch_text: str = "",
-        position: int = 0, actor: str = "operator") -> dict:
+        position: int = 0, actor: str = "operator", limited: bool = False) -> dict:
     """Queue one change. A pasted patch (`patch_text`) is saved under the state dir and
     becomes the entry's source. Returns the entry."""
     store = c.store
@@ -267,6 +321,11 @@ def add(c, project_id: str, kind: str, message: str, *, source: str = "", body: 
     kind = str(kind or "").strip().lower()
     if kind not in KINDS:
         raise PrepError(f"kind must be one of {', '.join(KINDS)}")
+    if limited:
+        why = limited_problem(kind, command=str(command or "").strip(), patch_text=patch_text,
+                              after_actions=after_actions)
+        if why:
+            raise PrepError(why)
     message = " ".join(str(message or "").split())
     if not message:
         raise PrepError("a commit message is required")
@@ -313,12 +372,12 @@ def add(c, project_id: str, kind: str, message: str, *, source: str = "", body: 
     active = [e["id"] for e in entries(store, project_id)]
     store.x("INSERT INTO prep_queue (id, project_id, ord, kind, source, message, body, condition, "
             "after_actions, hold_tasks, hold_minutes, paths, command, status, sha, log, batch_id, "
-            "created_by, created_ts, updated_ts, landed_ts) VALUES "
-            "(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "created_by, created_ts, updated_ts, landed_ts, limited) VALUES "
+            "(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (eid, project_id, len(active) + 1, kind, source, message, body, json.dumps(cond),
              json.dumps(after), json.dumps(holds), minutes, json.dumps(paths), command,
              "pending", "", json.dumps([{"ts": now, "msg": f"added by {actor}"}]), "",
-             str(actor)[:120], now, now, None))
+             str(actor)[:120], now, now, None, int(bool(limited))))
     if position and 1 <= int(position) <= len(active):
         active.insert(int(position) - 1, eid)
         _renumber(store, project_id, active)
@@ -592,6 +651,8 @@ def next_batch(c, P) -> tuple[list[dict], str]:
     for e in entries(c.store, P.id):
         if e["status"] in DONE:
             continue
+        if e["status"] == "failed" and e.get("limited"):
+            continue                 # v0.181.368: a user's failed entry holds up nobody else's
         if e["status"] == "failed":
             why = f"{e['id']} failed: fix it, then retry (run now) or remove it"
             break
@@ -613,6 +674,9 @@ def _commit(c, P, e: dict, cfg: dict) -> tuple[str, str]:
               .stdout.splitlines() if p.strip()]
     if not staged:
         return "", "empty"
+    why = _limited_files(ws) if e.get("limited") else ""
+    if why:                                      # before the commit: its hooks are in the tree
+        return None, f"for admins: {why}"
     msg = e["message"] + ("\n\n" + e["body"] if e["body"] else "") + "\n"
     fd, mf = tempfile.mkstemp(prefix="foundry-prep-msg-", suffix=".txt")
     try:
@@ -903,7 +967,11 @@ def land(c, P, batch: list[dict], cfg: Optional[dict] = None) -> dict:
                 if sha is None:
                     rb = _rollback(ws, start)
                     for d, _, _ in done:
-                        _set(store, d["id"], status="failed", batch_id=bid)
+                        # a user's failed entry is set aside (next_batch); the others land then.
+                        # a user's good one waits for the admin's failed one to be dealt with
+                        _set(store, d["id"], batch_id=bid,
+                             status="pending" if e.get("limited") or d.get("limited")
+                             else "failed")
                         _log(store, d["id"], f"batch {bid} rolled back ({rb}) because "
                                              f"{e['id']} was refused", c.clock)
                     _set(store, e["id"], status="failed", batch_id=bid)

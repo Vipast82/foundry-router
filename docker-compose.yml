@@ -33,6 +33,14 @@ services:
       - MERIDIAN_API_KEY=${MERIDIAN_API_KEY:-}
       - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
       - LITELLM_KEY=${LITELLM_KEY:-}
+    # v0.181.368: "docker ps" shows the router as unhealthy when it no longer answers. Docker
+    # does not restart an unhealthy container by itself: docker restart foundry-router
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:11435/health', timeout=8).read()"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
     # The container needs LAN access to your Ollama instances and Meridian;
     # default bridge networking is fine as long as those are reachable by IP
     # or resolvable hostname from inside the container.

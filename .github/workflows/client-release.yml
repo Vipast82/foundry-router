@@ -37,7 +37,17 @@ jobs:
   # v0.181.365 (R2b): windows and linux pass on the SHA-256 of what they built, and the assets job
   # signs only when the release's files are exactly those. The actions are named by commit: a moved
   # tag of theirs would run beside the signing key.
+  # v0.181.368: the tests job runs the whole suite on Linux, on this tag's commit, and gets no
+  # secret. Every other job needs it: a release whose tests fail is not signed and gets no
+  # files, so no machine takes it. A test that fails by chance: Re-run failed jobs runs it and the
+  # jobs that wait for it.
+  tests:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/tests-linux.yml
+
   sums:
+    needs: [tests]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
@@ -69,6 +79,7 @@ jobs:
           files: dist/SHA256SUMS.sig,dist/SHA256SUMS
 
   windows:
+    needs: [tests]
     runs-on: windows-latest
     outputs:
       sum: ${{ steps.sum.outputs.line }}
@@ -114,6 +125,7 @@ jobs:
           files: dist/FoundryClientSetup-*.exe
 
   linux:
+    needs: [tests]
     runs-on: ubuntu-22.04
     outputs:
       sum: ${{ steps.sum.outputs.line }}
@@ -152,7 +164,7 @@ jobs:
           files: dist/FoundryClient-*.AppImage
 
   assets:
-    needs: [windows, linux]
+    needs: [tests, windows, linux]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:

@@ -769,6 +769,325 @@ def affected_selection(files: list, index: dict, *, suite_text: Optional[Callabl
     return ",".join(e["id"] for e in entries if e.get("id") in ids)
 
 
+# ---- what a suite's result depends on (v0.181.368) -----------------------------------------
+# A suite's PASS carries to a later commit only when nothing it runs changed. Its own text
+# names the services it calls, not the helpers those use, so the changed files are looked up in
+# the graph of the modules: the ones the suite names, and what they require, to the end. Code
+# that requires modules it does not name (over a folder's children) counts as requiring every
+# module of its side of the game. The boot loaders the GateRunner itself names are the one
+# exception: every suite runs in a game they booted, and names what it takes from them.
+
+_LUA_TOKEN = re.compile(r"--\[(=*)\[.*?\]\1\]|--[^\n]*|\[(=*)\[.*?\]\2\]|`(?:\\.|[^`\\])*`"
+                        r"|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'", re.S)
+_CHILD = r"(?:WaitForChild|FindFirstChild)\(\s*"
+_NAMED = re.compile(_CHILD + r"[\"'](\w+)[\"'][^()]*\)$|\.\s*(\w+)$|\[\s*[\"'](\w+)[\"']\s*\]$")
+_BY_VALUE = re.compile(_CHILD + r"(\w+)\s*[,)]|\[\s*(\w+)\s*\]$")
+# `require` reached another way than by its own name, or code made from text
+_OTHER_REQUIRE = re.compile(r"[.:]\s*require\b|\[\s*[\"']require[\"']\s*\]|\b(?:getfenv|loadstring)\b")
+
+
+def module_name(path: str) -> str:
+    """The Instance name of a source file: `init.lua` is its folder."""
+    stem = os.path.basename(path).split(".")[0]
+    return os.path.basename(os.path.dirname(path)) if stem == "init" else stem
+
+
+def _require_args(text: str) -> list:
+    """The argument of every require in `text` (without comments), `pcall(require, x)`
+    included; "" for a `require` handed on as a value."""
+    out = []
+    # what a string holds is no code: the same text with every string blanked, for the search
+    bare = _LUA_TOKEN.sub(lambda m: "\1" * len(m.group(0)), text)
+    for m in re.finditer(r"(?<![\w.:])(?:require\b|\w+[Rr]equire\b|require\w+)\s*(\(|,|)", bare):
+        if m.group(0)[:7] != "require" or m.group(0)[7:8].isalnum():
+            if m.group(1) != "(" or re.search(r"\bfunction\s+$", bare[:m.start()][-20:]):
+                continue                          # a wrapper of it (SafeRequire): its calls
+        if not m.group(1):
+            if bare[m.end():m.end() + 1] != "\1":
+                out.append("")
+            continue                              # require"@lune/fs": no module of the game
+        i, depth = m.end(), 1
+        while i < len(bare):
+            depth += {"(": 1, ")": -1}.get(bare[i], 0)
+            if not depth or (depth == 1 and bare[i] == ","):
+                break
+            i += 1
+        out.append(text[m.end():i].strip())
+    return out
+
+
+def _named_in(text: str) -> set:
+    """The names `text` could mean a module by: a string that is a name or a path
+    ("Server.Services.WaveService", "./Rng", "@game/Shared/Util/Rng"), `.Name`, and the same
+    inside a string of code. Not every word: "Lobby" in a sentence is not the module Lobby."""
+    out = set(re.findall(r"\.\s*([A-Z]\w*)", _LUA_TOKEN.sub(" ", text)))
+    for m in _LUA_TOKEN.finditer(text):
+        tok = m.group(0)
+        if tok.startswith("--"):
+            continue
+        body = tok[1:-1] if tok[0] in "\"'`" else re.sub(r"^\[=*\[|\]=*\]$", "", tok)
+        if re.fullmatch(r"[\w./@]+", body):
+            parts = [x for x in re.split(r"[./@]+", body) if x]
+            out |= set(parts[-2:] if parts[-1:] == ["init"] else parts[-1:])
+        elif len(body) < len(text) and (tok[0] == "`" or "require" in body
+                                        or "WaitForChild" in body or "GetService" in body):
+            out |= _named_in(body.replace('\\"', '"').replace("\\'", "'"))
+    return out
+
+
+def _mentions(text: str, by_name: dict) -> set:
+    """The modules the game's own code names outside a plain require: by a string, or as a child
+    of the folder it lies in (`Util.Rng`, `services.WaveService`, `U.Rng` with U set to
+    Shared.Util). A field that only shares a module's name (`theme.Colors`) is not one."""
+    bare = _LUA_TOKEN.sub(" ", text)
+    out = {f for w in _named_in("\n".join(m.group(0) for m in _LUA_TOKEN.finditer(text)
+                                          if not m.group(0).startswith("--")) + "\n")
+           for f in by_name.get(w, ())}
+    alias: dict = {}
+    for var, x in re.findall(r"\blocal\s+(\w+)\s*(?::[^=\n]+)?=(?!=)\s*([^\n]+)", text):
+        n = _NAMED.search(x.strip().rstrip(";").strip())
+        name = next((g for g in n.groups() if g), "") if n else ""
+        if name:
+            alias.setdefault(var, set()).add(name.lower())
+    for m in re.finditer(r"(?=(?<!\w)(\w+)\s*\.\s*([A-Z]\w*))", bare):
+        folders = {m.group(1).lower()} | alias.get(m.group(1), set())
+        out |= {f for f in by_name.get(m.group(2), ()) if _folder(f).lower() in folders}
+    return out
+
+
+def _folder(path: str) -> str:
+    """The name of what a source file's instance is a child of."""
+    at = os.path.dirname(path)
+    return os.path.basename(os.path.dirname(at) if os.path.basename(path).startswith("init.") else at)
+
+
+def _known_value(text: str, expr: str, var: str) -> bool:
+    """Can `var`, the module name in `expr` that is worked out at run time, only be a name that
+    `text` itself writes: a string it is set to, or the parameter of a local function that is
+    called with strings (`svc("LootService")`)? The nearest one before `expr` says."""
+    v = re.escape(var)
+    where = re.compile(r"(?P<set>(?<![\w.])" + v + r"\s*(?::[^=\n]+)?=(?!=)\s*(?P<to>[^\n]+))"
+                       r"|(?P<loop>\bfor\b[^\n]*?\b" + v + r"\b[^\n]*?\bin\b)"
+                       r"|(?P<local>\blocal\s+)?\bfunction\s*(?P<name>[\w.:]*)\s*\([^)]*(?<![\w.])"
+                       + v + r"\b[^)]*\)")
+    at = text.find(expr)
+    if at < 0:
+        return False
+    while at >= 0:
+        near = None
+        for near in where.finditer(text, 0, at):
+            pass
+        if near is None or near.group("loop"):
+            return False
+        if near.group("set"):
+            if not re.match(r"[\"'][\w.]+[\"']\s*;?\s*$", near.group("to")):
+                return False
+        else:
+            if not near.group("local") or not near.group("name"):
+                return False
+            calls = re.findall(r"(?<![\w.:])" + re.escape(near.group("name"))
+                               + r"\b\s*([(,]\s*[\"']?|[\"'])?", text)     # pcall(svc, "X") too
+            # its own line is one of them; every other use must be a call with a string
+            if sum(1 for c in calls if c[-1:] not in ("\"", "'")) > 1:
+                return False
+        at = text.find(expr, at + 1)
+    return True
+
+
+def _strings(v) -> list:
+    if isinstance(v, str):
+        return [v]
+    return [x for y in (v.values() if isinstance(v, dict) else v if isinstance(v, list) else ())
+            for x in _strings(y)]
+
+
+def _module_edges(path: str, text: str, by_name: dict) -> tuple:
+    """(the module files `path` requires, True when it requires modules it does not name)."""
+    # whatever loads it (a registry, a safe require, a helper), a module it names is one it may use
+    out: set = _mentions(text, by_name) if path.startswith("src/") else \
+        {f for w in _named_in(text) for f in by_name.get(w, ())}
+    named: Optional[set] = None
+    unnamed = bool(_OTHER_REQUIRE.search(text))
+    for arg in _require_args(text):
+        if re.fullmatch(r"[\"'][^\"']*[\"']", arg):
+            continue                              # a string: _named_in has the module it names
+        m = re.fullmatch(r"script((?:\s*\.\s*Parent)*)", arg)
+        if m:
+            at = os.path.dirname(path) if os.path.basename(path).startswith("init.") else path
+            for _ in range(m.group(1).count("Parent")):
+                at = os.path.dirname(at)
+            out |= {f for f in by_name.get(os.path.basename(at), ()) if os.path.dirname(f) == at}
+            continue
+        exprs, loop = [arg], not arg
+        if re.fullmatch(r"\w+", arg):
+            exprs = [x.strip().rstrip(";").strip() for x in re.findall(
+                r"(?<![\w.])" + re.escape(arg) + r"\s*(?::[^=\n]+)?=(?!=)\s*([^\n]+)", text)]
+            loop = bool(re.search(r"\bfor\b[^\n]*?\b" + re.escape(arg) + r"\b[^\n]*?\bin\b", text))
+        unnamed |= loop                           # a folder's children, one after the other
+        for x in exprs or [""]:
+            n = _NAMED.search(x)
+            name = next((g for g in n.groups() if g), "") if n else ""
+            if name and name != "Parent" and (name in by_name or name[:1].isupper()):
+                out |= set(by_name.get(name, ()))        # none: a package, not the game's code
+                continue
+            v = _BY_VALUE.search(x)
+            if (name or v) and path.startswith("src/"):
+                # a field of some table, or a name worked out. (A check writes its names itself:
+                # it is a script of its own, and what calls a tests/lib helper names the module)
+                unnamed |= name != "Parent" and not (
+                    v and _known_value(text, x, v.group(1) or v.group(2)))
+            # from a helper, a table or a parameter (`svc("LootService")`): every module the
+            # text names
+            if named is None:
+                named = {f for w in set(re.findall(r"\w+", text)) for f in by_name.get(w, ())
+                         if f != path}
+            out |= named
+            unnamed |= not named
+    out.discard(path)
+    return out, unnamed
+
+
+def _tree_texts(repo: str, rev: str, paths: tuple) -> Optional[dict]:
+    """{path: text} of every Luau file of `paths` at `rev`, comments removed (other files: ""),
+    or None when git cannot say."""
+    try:
+        ls = subprocess.run(["git", "-C", repo, "ls-tree", "-r", "-z", rev, "--", *paths],
+                            capture_output=True, timeout=60, **_NO_WINDOW)
+        if ls.returncode:
+            return None
+        rows = []
+        for row in ls.stdout.split(b"\0"):
+            meta, _, name = row.partition(b"\t")
+            if name and meta.split()[1] == b"blob":
+                rows.append((name.decode("utf-8", "replace"), meta.split()[2]))
+        code = [(n, sha) for n, sha in rows if n.endswith((".lua", ".luau"))]
+        out = {n: "" for n, _ in rows}
+        got = subprocess.run(["git", "-C", repo, "cat-file", "--batch"], capture_output=True,
+                             input=b"".join(sha + b"\n" for _, sha in code), timeout=120,
+                             **_NO_WINDOW)
+        if got.returncode:
+            return None
+        buf, i = got.stdout, 0
+        for name, _ in code:
+            j = buf.index(b"\n", i)
+            size = int(buf[i:j].split()[2])
+            text = buf[j + 1:j + 1 + size].decode("utf-8", "replace")
+            out[name] = _LUA_TOKEN.sub(lambda m: " " if m.group(0).startswith("--")
+                                       else m.group(0), text)
+            i = j + 1 + size + 1
+        return out
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return None
+
+
+def _side(f: str) -> str:
+    """The part of the game a src/ file runs in ("" = both, or not known)."""
+    return next((x for x in ("src/server/", "src/client/") if f.startswith(x)), "")
+
+
+def suite_inputs(repo: str, rev: str, index: dict, changed: list = ()) -> Optional[tuple]:
+    """({suite id: the src/ and tests/ files its result depends on} at `rev`, the files some
+    suite reaches by name), or None when the code cannot be read. `changed`: paths that may be
+    gone at `rev` (a deleted module is still what a suite that names it depends on)."""
+    texts = _tree_texts(repo, rev, ("src", "tests"))
+    if texts is None:
+        return None
+    for f in changed:
+        texts.setdefault(f, "")
+    runner = set(re.findall(r"\w+", texts.get("tests/GateRunner.lua") or ""))
+    for f in Gate.CARRY_INVALIDATORS:
+        texts.pop(f, None)                        # a change there carries nothing anyway
+    src: dict = {}
+    every: dict = {}
+    for f in texts:
+        every.setdefault(module_name(f), []).append(f)
+        if f.startswith("src/"):
+            src.setdefault(module_name(f), []).append(f)
+
+    def names(text: str) -> set:
+        found = {text.split(".")[-1]} if re.fullmatch(r"[\w.]+", text) else _named_in(text)
+        return {f for w in found for f in src.get(w, ())}
+
+    def can_use(f: str) -> set:
+        """The src/ files that code in `f` can get at: its own side and the shared
+        folders. The other side is not there where it runs, unless it names the container."""
+        here = _side(f)
+        skip = [x for x, words in (("src/server/", ("ServerScriptService", "ServerStorage")),
+                                   ("src/client/", ("StarterPlayer", "PlayerScripts",
+                                                    "StarterGui", "PlayerGui")))
+                if x != here and not any(w in texts[f] for w in words)]
+        return {g for g in texts if g.startswith("src/") and not g.startswith(tuple(skip) or "-")}
+    edges: dict = {}
+
+    def needs(f: str) -> tuple:
+        if f not in edges:
+            got, unnamed = _module_edges(f, texts[f], src if f.startswith("src/") else every)
+            if f.startswith("tests/"):
+                got |= names(texts[f])            # a suite reaches the game by name
+            more: set = set()
+            near = can_use(f) if unnamed or f.startswith("src/") else set()
+            if f.startswith("src/"):
+                got &= near
+            if unnamed and not (f.startswith("src/") and module_name(f) in runner):
+                more = near
+            edges[f] = (got, more)
+        return edges[f]
+
+    def reach(todo: list, unnamed: bool) -> set:
+        seen: set = set()
+        while todo:
+            f = todo.pop()
+            if f not in seen:
+                seen.add(f)
+                if f in texts:
+                    got, more = needs(f)
+                    todo.extend((got | more if unnamed else got) - seen)
+        return seen
+    out: dict = {}
+    known: set = set()
+    for e in index.get("entries") or []:
+        if not isinstance(e, dict) or not e.get("id"):
+            continue
+        leafs = {str(p).split(".")[-1] for p in (e.get("mounts") or {}).values()}
+        listed = set(e.get("files") or [])
+        # its own steps in the index name modules too
+        steps = _strings({k: v for k, v in e.items() if k not in ("id", "file", "mounts", "files")})
+        todo = [f for s in steps for f in names(s)] + [
+            f for f in texts if f == f"tests/{e.get('file') or ''}.lua" or f in listed
+            or (f.startswith("tests/") and module_name(f) in leafs)]
+        todo += listed
+        known |= reach(list(todo), False)
+        out[e["id"]] = reach(todo, True)
+    return out, known
+
+
+def carry_hits(code: list, index: dict, reader: Callable,
+               inputs: Optional[tuple]) -> Optional[set]:
+    """The suites whose stored PASS says nothing any more after the change of `code`, or None
+    = nothing carries: the code could not be read (`inputs`: suite_inputs), or no suite names a
+    changed file that both sides of the game use. The game boots a file no suite names all the
+    same, so one of the server or of the client counts for every suite that uses its side, and
+    for the suites that name no code at all."""
+    if not code:
+        return set()
+    if inputs is None:
+        return None
+    hit = affected_selection(code, index, suite_text=reader)
+    out = set((index.get("subsets") or {}).get("ui") or []) if hit == "ui" else \
+        {x for x in hit.split(",") if x}
+    for f in code:
+        if f.startswith("src/") and f not in inputs[1]:
+            side = _side(f)
+            if not side:
+                return None
+            for sid, files in inputs[0].items():
+                src = {_side(g) for g in files if g.startswith("src/")}
+                if side in src or not src:
+                    out.add(sid)
+        out |= {sid for sid, files in inputs[0].items() if f in files}
+    return out
+
+
 def merge_regression(repo: str, files: list, rev: str = "HEAD") -> str:
     """The regression a track's merge Studio batch runs for its suite-less sprints: the rows
     the merged files map to directly (their tests/<file>.lua, `files`, mount leaf or module
@@ -954,18 +1273,35 @@ def rojo_mounts(project: dict) -> list:
 ROJO_SYNCED = (".lua", ".luau", ".json", ".txt", ".csv", ".toml", ".rbxm", ".rbxmx")
 
 
+MAX_ARGS = 16000                  # characters of file names on one command line (Windows: 32767)
+
+
+def in_batches(files: list, limit: int = MAX_ARGS) -> list:
+    """`files` in lists that fit on a command line each (v0.181.368)."""
+    out: list = []
+    size = limit
+    for f in files:
+        if size + len(f) + 8 > limit:
+            out.append([])
+            size = 0
+        out[-1].append(f)
+        size += len(f) + 8
+    return out
+
+
 def _absent_at(repo: str, rev: str, files: list) -> list:
     """The files that do not exist at `rev` (deleted by the sprint). [] when git cannot say."""
-    if not files:
-        return []
-    try:
-        r = subprocess.run(["git", "-C", repo, "ls-tree", "-r", "--name-only", rev, "--", *files],
-                           capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.SubprocessError):
-        return []
-    if r.returncode != 0:
-        return []
-    have = set(r.stdout.splitlines())
+    have: set = set()
+    for some in in_batches(files):
+        try:
+            r = subprocess.run(["git", "-C", repo, "ls-tree", "-r", "-z", "--name-only", rev, "--",
+                                *some], capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            return []
+        if r.returncode != 0:
+            return []
+        have |= set(r.stdout.split("\0"))
     return [f for f in files if f not in have]
 
 
@@ -3333,8 +3669,11 @@ class Gate:
         else:
             self.add(check("host.head", "FAIL", "git rev-parse failed: " + head[:200]))
         if files:
-            rc, st = self.run_cmd(["git", "status", "--porcelain", "--"] + files, self.repo, 60)
-            dirty = [ln for ln in st.splitlines() if ln.strip()]
+            rc, dirty = 0, []
+            for some in in_batches(files):
+                r, st = self.run_cmd(["git", "status", "--porcelain", "--"] + some, self.repo, 60)
+                rc = rc or r
+                dirty += [ln for ln in st.splitlines() if ln.strip()]
             self.add(check("host.clean_tree", "PASS" if rc == 0 and not dirty else "FAIL",
                            "files under test committed" if rc == 0 and not dirty else
                            "not committed (R-C): " + "; ".join(dirty)[:300]))
@@ -3400,22 +3739,30 @@ class Gate:
             return rc, o
 
         n1 = n2 = None
+        expected: dict = {}
         # hash_fnv.ps1 writes Join-Path (Get-Location) $Json, so -Json must be relative to
         # the repo (the cwd here); an absolute path became "C:\repo\C:\..." (live run 2026-10-20)
         if files:
-            _, o1 = run("-Paths " + ",".join(q(f) for f in files) + f" -Json {q(rel(self.repo, jp))}")
-            n1 = next((m.group(1) for m in map(HASH_RE.match, o1.splitlines()) if m), None)
+            n1 = 0
+            for some in in_batches(files):       # one map a batch, put together below
+                with contextlib.suppress(OSError):
+                    os.remove(jp)
+                _, o1 = run("-Paths " + ",".join(q(f) for f in some)
+                            + f" -Json {q(rel(self.repo, jp))}")
+                n = next((m.group(1) for m in map(HASH_RE.match, o1.splitlines()) if m), None)
+                got: dict = {}
+                with contextlib.suppress(OSError, ValueError):
+                    with open(jp, encoding="utf-8-sig") as f:
+                        got = (json.load(f) or {}).get("files") or {}
+                n1 = None if n is None or n1 is None else n1 + int(n)
+                expected.update(got)
         _, o2 = run(f"-All -Json {q(rel(self.repo, jf))}")
         n2 = next((m.group(1) for m in map(HASH_RE.match, o2.splitlines()) if m), None)
         ok = n2 is not None and (n1 is not None or not files)
         self.add(check("host.hash_expect", "PASS" if ok else "FAIL",
                        f"files={n1} full={n2}" if ok else "hash_fnv.ps1 did not report PASS for both maps",
                        artifacts=[rel(self.repo, jp), rel(self.repo, jf)]))
-        try:
-            with open(jp, encoding="utf-8-sig") as f:
-                return (json.load(f) or {}).get("files") or {}
-        except (OSError, ValueError):
-            return {}
+        return expected if n1 is not None else {}
 
     def live_verify(self, expect: dict, cid: str = "host.live_hash",
                     running: Optional[set] = None):
@@ -4175,7 +4522,10 @@ class Gate:
     CARRY_INVALIDATORS = ("tests/RegressionIndex.lua", "tests/GateRunner.lua", "default.project.json")
     # what _changed_since lists: the only paths its callers read (src/, tests/, the harness
     # files above, docs/progress/<ID>_gate.json)
-    CHANGED_PATHS = ("src", "tests", "default.project.json", "docs/progress")
+    CHANGED_PATHS = ("src", "tests", "default.project.json", "docs/progress", "Packages",
+                     "ServerPackages", "wally.lock", "wally.toml")
+    # v0.181.368: also the packages the game's code requires
+    CARRY_FOLDERS = ("tests/lib/", "Packages/", "ServerPackages/", "wally.")
 
     # B2 (2026-10-21): the gate directory is a content-addressed result store. Every earlier
     # verdict of this sprint (sprint runs and the automatic baseline) is a set of check
@@ -4226,10 +4576,13 @@ class Gate:
                     # 2026-11-18 POL-7: a whole-tree diff over ~1,200 commits of evidence frames
                     # took ~6 s; with 134 stored verdicts the gate sat in "starting" past the
                     # 20-minute no-progress stop three times. Limited to CHANGED_PATHS: 0.1 s.
-                    rc, txt = self.run_cmd(["git", "diff", "--name-only", prev, head, "--"]
+                    # --no-renames: a renamed module is gone under its old name too
+                    rc, txt = self.run_cmd(["git", "diff", "--name-only", "--no-renames", prev,
+                                            head, "--"]
                                            + list(self.CHANGED_PATHS), self.repo, 60)
                     if rc == 0:
-                        res = [f.strip() for f in txt.splitlines() if f.strip()]
+                        from ...adapters.git import unquote
+                        res = [unquote(f.strip()) for f in txt.split("\n") if f.strip()]
         memo[prev] = res
         return res
 
@@ -4237,16 +4590,15 @@ class Gate:
         """Files this sprint's own commits ("<ID>: ...") changed on HEAD's history."""
         if "__own__" in memo:
             return memo["__own__"]
+        from ...adapters.git import unquote
         out: set = set()
-        rc, txt = self.run_cmd(["git", "log", "-n", "400", "--format=@@C@@%s", "--name-only",
-                                self.head or "HEAD"], self.repo, 60)
+        rc, txt = self.run_cmd(["git", "log", "-n", "400", "--format=%x1e%s", "--name-only",
+                                "--no-renames", self.head or "HEAD"], self.repo, 60)
         if rc == 0:
-            cur = False
-            for ln in (txt or "").splitlines():
-                if ln.startswith("@@C@@"):
-                    cur = ln[5:].startswith(f"{self.sprint}:")
-                elif cur and ln.strip():
-                    out.add(ln.strip().replace("\\", "/"))
+            for part in (txt or "").split("\x1e")[1:]:
+                subj, *names = part.split("\n")
+                if subj.startswith(f"{self.sprint}:"):
+                    out |= {unquote(n.strip()).replace("\\", "/") for n in names if n.strip()}
         memo["__own__"] = out
         return out
 
@@ -4381,6 +4733,12 @@ class Gate:
         memo: dict = {}
         wanted = {e.get("id") for e in (select_entries(self.index or {}, selection) or [])}
         reader = suite_reader(self.repo, head)
+        inputs: Optional[tuple] = None
+        gone: set = set()                # every code file any stored verdict is behind by
+        for i, v in enumerate(verdicts, 1):
+            self.beat(f"carry {i}/{len(verdicts)}")
+            gone |= {f for f in self._changed_since(v, head, memo) or []
+                     if f.startswith(("src/", "tests/"))}
         for i, v in enumerate(verdicts, 1):
             self.beat(f"carry {i}/{len(verdicts)}")
             changed = self._changed_since(v, head, memo)
@@ -4388,16 +4746,16 @@ class Gate:
                 continue
             if out["from"] is None:
                 out.update({"from": v, "changed": changed})
-            if any(f in self.CARRY_INVALIDATORS or f.startswith("tests/lib/") or f == plan_file
+            if any(f in self.CARRY_INVALIDATORS or f.startswith(self.CARRY_FOLDERS) or f == plan_file
                    for f in changed):
                 continue                     # the harness itself changed since: nothing carries
             code = [f for f in changed if f.startswith(("src/", "tests/"))]
-            hit = affected_selection(code, self.index or {}, suite_text=reader) if code else ""
-            if hit == "ui":
-                hit_ids = set((self.index or {}).get("subsets", {}).get("ui") or [])
-            else:
-                hit_ids = {x for x in hit.split(",") if x}
-            for c in v.get("checks") or []:
+            if code and inputs is None:
+                # the graph at HEAD, once; a module that is gone since is one of its names too
+                inputs = suite_inputs(self.repo, head, self.index or {}, sorted(gone | set(code)))
+                self.beat(f"carry {i}/{len(verdicts)}")
+            hit_ids = carry_hits(code, self.index or {}, reader, inputs)
+            for c in (v.get("checks") or []) if hit_ids is not None else []:
                 cid = str(c.get("id", "")) if isinstance(c, dict) else ""
                 sid = cid[len("regression."):]
                 if cid.startswith("regression.") and c.get("result") == "PASS" \
@@ -5084,7 +5442,7 @@ def _run_gate(a, mode, sprint, run_id, out, official, community, run_cmd) -> int
     try:
         if mode == "sprint":
             plan, problem = load_plan(g.repo, sprint)
-            files = [f.strip() for f in (a.files or "").split(",") if f.strip()]
+            files = files_arg(a.files)
             files += [f for f in (plan or {}).get("files") or [] if isinstance(f, str) and f not in files]
             if plan_rel(sprint) not in files:
                 files.append(plan_rel(sprint))       # the plan itself must be committed (clean tree)
@@ -5459,6 +5817,16 @@ def split_ids(v) -> list:
     if isinstance(v, (list, tuple)):
         v = ",".join(str(x) for x in v)
     return [x for x in re.split(r"[,\s]+", str(v or "")) if x]
+
+
+def files_arg(v) -> list:
+    """`--files a,b`, or `--files @PATH`: a file with one path per line, for a list that is too
+    long for a command line (v0.181.368)."""
+    v = str(v or "").strip()
+    if v.startswith("@"):
+        with open(v[1:], encoding="utf-8") as fh:
+            return [ln.rstrip("\n") for ln in fh if ln.strip()]
+    return [f.strip() for f in v.split(",") if f.strip()]
 
 
 def is_manual(e: dict) -> bool:
@@ -7038,7 +7406,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--background", action="store_true")
     s = sub.add_parser("sprint")
     s.add_argument("--sprint", required=True)
-    s.add_argument("--files", default="")
+    s.add_argument("--files", default="", help="files under test: a,b or @FILE (one per line)")
     s.add_argument("--selection", default=None)
     s.add_argument("--tier", choices=["A", "B", "C"], default="B")
     s.add_argument("--base", default="HEAD~1", help="base rev for the comment-only Remotes.lua check")

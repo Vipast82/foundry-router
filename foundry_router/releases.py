@@ -619,10 +619,10 @@ def note_check(svc, res: dict, request: Request = None) -> None:
         hint += ("A signature that does not verify or is malformed means SHA256SUMS or its .sig "
                  "changed after signing: install nothing from that source until it is explained. ")
     if no_sums or no_page or any(s.get("sig") == "missing" for s in srcs):
-        hint += ("Every installer refuses a release without a signed SHA256SUMS. Its files appear a "
-                 "few minutes after the tag; after that, look at the release workflow's sums job on "
-                 "GitHub (docs/RELEASE_SIGNING.md, When the signing fails). For the LAN copy press "
-                 "Copy now when GitHub has them.")
+        hint += ("Every installer refuses a release without a signed SHA256SUMS. Its files appear "
+                 "about half an hour after the tag (the tests run first); after that, look at the "
+                 "release workflow's tests and sums jobs on GitHub (docs/RELEASE_SIGNING.md, When "
+                 "the signing fails). For the LAN copy press Copy now when GitHub has them.")
     text = (f"release sources checked by {_actor()}{caller_from(request)} for "
             f"v{res.get('release')}: " + ", ".join(parts))
     try:

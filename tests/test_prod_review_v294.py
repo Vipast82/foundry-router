@@ -394,7 +394,7 @@ async def test_rc3_cancel_during_recheck_releases_the_slot():
     from foundry_router.pool.internal import InternalPool
     pool = InternalPool.__new__(InternalPool)
     pool.ledger = None
-    s = SimpleNamespace(config=SimpleNamespace(name="b"), busy=0)
+    s = SimpleNamespace(config=SimpleNamespace(name="b"), busy=0, failing_live=False)
     released, settled = [], []
     pool._candidates = lambda model: [s]
     pool._inflight_enter = lambda *a: 1

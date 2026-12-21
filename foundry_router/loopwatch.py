@@ -49,6 +49,8 @@ def _where(stack: list) -> str:
     library call is named by the Foundry function that made it."""
     for f in reversed(stack):
         path = f.filename.replace("\\", "/")
+        if path.endswith("/db.py") and f.name in ("acquire", "__enter__"):
+            continue                    # the database lock's own frame: the caller is meant
         if any("/" + p + "/" in path for p in OUR_FILES) and "/loopwatch.py" not in path:
             return f"{f.name} ({path.rsplit('/', 1)[-1]}:{f.lineno})"
     if stack:

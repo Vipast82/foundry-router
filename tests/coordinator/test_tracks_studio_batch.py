@@ -407,3 +407,18 @@ def test_a_track_with_no_studio_run_owed_merges_without_a_gate_line(env, tmp_pat
         assert events(c, "track_studio_batch_no_rows")
     else:
         assert gate["waived_no_studio_run"] == [] and gate["result"] == "FAIL"
+
+
+def test_the_batch_names_what_studio_loads_first(env, monkeypatch):
+    """v0.181.368: past 200 files the first names in the list went along, pictures as well."""
+    from foundry_coordinator.tracks import merge as M
+    files = [f"art/ev/c{i:04d}.png" for i in range(300)] + ["src/server/Main.lua"]
+    monkeypatch.setattr(M.MergeManager, "_merged_files", lambda self, P, row: list(files))
+    seen = []
+    monkeypatch.setattr(M.MergeManager, "_batch_regression", lambda self, P, f: seen.append(f) or "full")
+    c, P, *_ = env([{"result": "PASS"}])
+    from foundry_coordinator.studio_calls import StudioCalls
+    monkeypatch.setattr(StudioCalls, "default_request", lambda *a, **k: None)
+    plan = c.tracks.merger._batch_plan(P, {"name": "blender", "sprints": list(SPRINTS)})
+    names = plan[-1]["req"]["files"]
+    assert len(names) == 200 and names[0] == "src/server/Main.lua" and len(seen[0]) == 301

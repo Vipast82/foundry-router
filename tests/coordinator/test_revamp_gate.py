@@ -229,8 +229,10 @@ def _store_gate(tmp_path, verdicts, changed_from, head="h" * 40, trees=None):
         if "merge-base" in argv:
             return (0, "") if changed_from.get(argv[-2]) is not None else (1, "")
         if "diff" in argv:
-            # the commit follows --name-only (58387c0 appends a pathspec after `--`)
-            prev = argv[argv.index("--name-only") + 1] if "--name-only" in argv else argv[-2]
+            # the first commit after the options (58387c0 appends a pathspec after `--`,
+            # v0.181.368 adds --no-renames)
+            prev = [a for a in argv[2:argv.index("--")] if not a.startswith("-")][0] \
+                if "--" in argv else argv[-2]
             return 0, "\n".join(changed_from.get(prev) or [])
         return 1, ""
     g = G.Gate.__new__(G.Gate)
@@ -261,6 +263,9 @@ def test_each_suite_carries_from_the_newest_verdict_that_still_covers_it(tmp_pat
     hold S45's and S49's passes. Nothing they cover changed: none re-runs."""
     from foundry_coordinator.projects.animaluprising import studio_gate as G
     monkeypatch.setattr(G, "suite_reader", lambda repo, rev: (lambda f: ""))
+    # each suite uses its own file only (the real graph: test_suite_carry_v368.py)
+    monkeypatch.setattr(G, "suite_inputs", lambda *a: (
+        {s: {f"tests/{s}_check.lua"} for s in ("S45", "S46", "S49")}, set()))
     base, old, new = "b" * 40, "o" * 40, "n" * 40
 
     def vs():
@@ -927,9 +932,18 @@ def test_scope_never_blames_a_sprint_for_another_sprints_commits():
         commits=lambda b, h: [("a1", "AS-P5: own work"), ("b2", "UI-SKIN2: captures"),
                               ("c3", "AS-V01: docs (coordinator)")],
         commit_files=lambda b, h: [("a1", ["src/x.lua"]), ("b2", ["docs/evidence/UI-SKIN2/h.jpg"]),
-                                   ("c3", ["docs/progress/AS-V01_PLAN.md"])])
-    P = SimpleNamespace(ws=ws)
-    assert agent_files(P, {"task_id": "AS-P5", "data": {}}, "base", "head") == {"src/x.lua"}
+                                   ("c3", ["docs/progress/AS-V01_PLAN.md"])],
+        run=lambda *a, **k: "")
+    P = SimpleNamespace(ws=ws, id="g", profile=SimpleNamespace())
+    # the coordinator's own list says whose the two are (the rule: test_commit_owner_v368.py)
+    store = SimpleNamespace(sessions=lambda *a: [], task=lambda *a: None, q=lambda *a: [],
+                            tasks=lambda *a: [{"task_id": "UI-SKIN2",
+                                               "data": {"coord_commits": ["b2", "c3"]}}])
+    t = {"task_id": "AS-P5", "data": {}}
+    assert agent_files(P, t, "base", "head", store=store) == {"src/x.lua"}
+    # no record speaks for them: they count as the sprint's
+    store.tasks = lambda *a: []
+    assert len(agent_files(P, t, "base", "head", store=store) or {1, 2, 3}) == 3
 
 
 def test_a_double_prefixed_commit_belongs_to_its_inner_sprint():
@@ -955,6 +969,14 @@ def test_a_digit_less_sprint_id_owns_its_commits():
         assert sprint_owner(housekeeping) == "", housekeeping
 
 
+def _on_record(e, tid):
+    """HEAD is on the coordinator's own list of `tid`'s commits (v0.181.368)."""
+    if e.c.store.task("game", tid) is None:
+        e.c.store.approve("game", tid, [], "victor")
+    known = (e.c.store.task("game", tid)["data"].get(BK.KEY) or [])
+    e.c.store.merge_data("game", tid, **{BK.KEY: [*known, git(e.repo, "rev-parse", "HEAD")]})
+
+
 def test_review_packet_leaves_out_files_only_other_sprints_changed(env):
     """2026-10-29 GF-FIX1: its review range held 25 commits of other sprints and the
     packet went over budget. Files only other sprints' commits changed are left out."""
@@ -968,6 +990,8 @@ def test_review_packet_leaves_out_files_only_other_sprints_changed(env):
         (e.repo / name).write_text(msg)
         git(e.repo, "add", name)
         git(e.repo, "commit", "-q", "-m", msg)
+        if msg.startswith("UI-SKIN2"):
+            _on_record(e, "UI-SKIN2")
     (e.repo / "both.txt").write_text("mine too")
     git(e.repo, "commit", "-q", "-am", "T1: my part of both")
     commits, files, left = e.c._review_own_changes(P, "T1", base, P.ws.head())
@@ -991,6 +1015,7 @@ def test_review_patch_of_a_shared_file_holds_only_this_sprints_commits(env):
     git(e.repo, "commit", "-q", "-m", "T1: index base row")
     idx.write_text("a\n" * 5 + "THEIRS-ROW\n" * 40)
     git(e.repo, "commit", "-q", "-am", "UI-SKIN2: forty rows of theirs")
+    _on_record(e, "UI-SKIN2")
     idx.write_text("a\n" * 5 + "THEIRS-ROW\n" * 40 + "MINE-ROW\n")
     git(e.repo, "commit", "-q", "-am", "T1: my row")
     head = P.ws.head()
@@ -1026,10 +1051,13 @@ def test_scope_never_blames_a_sprint_for_a_prep_queue_landing():
         commits=lambda b, h: [("a1", "MV2-0: docs"), ("b2", entry + " (MV2-0's spec fix)"),
                               ("c3", "prep: something no entry names")],
         commit_files=lambda b, h: [("a1", ["docs/x.md"]), ("b2", ["tools/guard/done_check.py"]),
-                                   ("c3", ["tools/other.py"])])
-    P = SimpleNamespace(ws=ws)
+                                   ("c3", ["tools/other.py"])],
+        run=lambda *a, **k: "")
+    P = SimpleNamespace(ws=ws, id="g", profile=SimpleNamespace())
     t = {"task_id": "MV2-0", "data": {}}
-    assert agent_files(P, t, "b", "h", (entry,)) == {"docs/x.md", "tools/other.py"}
+    # no session of the sprint made it (the rule: test_commit_owner_v368.py)
+    store = SimpleNamespace(sessions=lambda *a: [], tasks=lambda *a: [], q=lambda *a: [])
+    assert agent_files(P, t, "b", "h", (entry,), store) == {"docs/x.md", "tools/other.py"}
     # without the entry list (review/gate callers) every file counts as the sprint's
     assert agent_files(P, t, "b", "h") is None
 

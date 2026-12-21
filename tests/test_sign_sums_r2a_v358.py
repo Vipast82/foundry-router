@@ -8,7 +8,7 @@ fails without printing the key when it does not load, and removes a stale .sig f
 The workflow (.github/workflows/client-release.yml): the sums list keeps its ten paths in order
 and ends with install/router.sh and contrib/studio-slot/proxmox/foundry-slot.sh, then the
 `@commit` line; the secret is given only to the two Sign steps; each upload lists the .sig before
-its sums file; the assets job needs windows and linux, runs only on tags and writes
+its sums file; the assets job needs the tests, windows and linux, runs only on tags and writes
 ASSETS.SHA256SUMS (run here with a stand-in `gh`).
 """
 import hashlib
@@ -273,12 +273,56 @@ def test_the_sums_step_writes_lines_every_parser_reads_and_the_commit_last(tmp_p
     assert parsed["install/router.sh"] == hashlib.sha256(blob).hexdigest()
 
 
+def _tests_wf() -> dict:
+    return yaml.safe_load((WF.parent / "tests-linux.yml").read_text(encoding="utf-8"))
+
+
+def _waits_for(jobs: dict, name: str) -> set:
+    """The jobs `name` needs, through every step of the chain."""
+    seen, todo = set(), [name]
+    while todo:
+        need = jobs[todo.pop()].get("needs") or []
+        for n in [need] if isinstance(need, str) else need:
+            if n not in seen:
+                seen.add(n)
+                todo.append(n)
+    return seen
+
+
+def test_nothing_is_signed_before_the_whole_suite_passed_on_the_tags_commit():
+    """v0.181.368: a tag was signed and published with no test having run on GitHub."""
+    jobs = _wf()["jobs"]
+    signing = [n for n, j in jobs.items() if "sign-sums.sh" in yaml.safe_dump(j)]
+    assert sorted(signing) == ["assets", "sums"]
+    for name in signing:
+        assert "tests" in _waits_for(jobs, name), name
+        # GitHub skips a job whose need failed only when its own `if` has no status function
+        cond = str(jobs[name].get("if") or "")
+        assert not re.search(r"\b(always|failure|cancelled)\s*\(", cond), (name, cond)
+    t = jobs["tests"]
+    assert t["uses"] == "./.github/workflows/tests-linux.yml"
+    # no secret reaches the tests, no write right, and no way to pass while they fail
+    assert t["permissions"] == {"contents": "read"}
+    assert "secrets" not in t and "if" not in t and "continue-on-error" not in t
+    wf = _tests_wf()
+    on = wf.get("on") or wf.get(True)                       # YAML 1.1 reads `on` as true
+    assert "workflow_call" in on and "schedule" in on
+    (job,) = wf["jobs"].values()
+    assert "continue-on-error" not in job and "if" not in job
+    run = [s for s in job["steps"] if "pytest" in str(s.get("run"))]
+    assert len(run) == 1 and run[0]["run"].split()[-1] == "tests"      # all of tests/
+    assert "continue-on-error" not in run[0] and "if" not in run[0]
+    # what it checks out is the tag's own commit: no `ref` of its own
+    out = [s for s in job["steps"] if "actions/checkout" in str(s.get("uses"))]
+    assert len(out) == 1 and "ref" not in (out[0].get("with") or {})
+
+
 def test_the_secret_reaches_only_the_two_sign_steps():
     wf = _wf()
     assert "env" not in wf and all("env" not in j for j in wf["jobs"].values())
     signs = []
     for name, job in wf["jobs"].items():
-        for step in job["steps"]:
+        for step in job.get("steps") or []:
             if "secrets." in yaml.safe_dump(step):
                 assert step.get("name") == "Sign", (name, step)
                 # tags only (no secret on a workflow_dispatch from a branch); R2b: a failed signing
@@ -314,7 +358,7 @@ def test_each_upload_lists_the_sig_first_after_the_sign_step():
 
 def test_the_assets_job_needs_both_builds_and_runs_on_tags():
     a = _wf()["jobs"]["assets"]
-    assert a["needs"] == ["windows", "linux"]
+    assert a["needs"] == ["tests", "windows", "linux"]
     assert a["if"] == "startsWith(github.ref, 'refs/tags/')"
     assert a["runs-on"] == "ubuntu-latest"
     assert a["steps"][0]["uses"].startswith("actions/checkout@")
@@ -405,7 +449,8 @@ def test_the_build_jobs_pass_on_the_sha_256_of_what_they_built(tmp_path, job, na
 
 def test_every_action_is_named_by_its_commit():
     """v0.181.365 (R2b): a moved tag of someone else's action would run beside the signing key."""
-    uses = [s["uses"] for j in _wf()["jobs"].values() for s in j["steps"] if "uses" in s]
-    assert len(uses) >= 10
+    jobs = list(_wf()["jobs"].values()) + list(_tests_wf()["jobs"].values())
+    uses = [s["uses"] for j in jobs for s in j.get("steps") or [] if "uses" in s]
+    assert len(uses) >= 12
     for u in uses:
         assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", u), u

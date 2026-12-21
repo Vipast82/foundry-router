@@ -125,8 +125,8 @@ It asks for the code (and the router address, without `--router`).
 Before it asks for the code, the installer fetches the router's own copy of itself and runs that
 one, checked first against the release's `SHA256SUMS` (a mismatch stops it before anything
 changes; `FOUNDRY_SETUP_SHA256=<hex>` pins a hash by hand). Every release from v0.181.300 on
-publishes `SHA256SUMS`, so for those a sum that cannot be read (network, rate limit, the few
-minutes after a tag before the release files are up) **stops** the installer too;
+publishes `SHA256SUMS`, so for those a sum that cannot be read (network, rate limit, the half
+hour after a tag before the release files are up) **stops** the installer too;
 `FOUNDRY_ALLOW_UNVERIFIED=1` runs it anyway with a loud warning. From v0.181.365 on `SHA256SUMS` must
 also be signed by the release key, also for Foundry's own code when the installer's hash is pinned by hand.
 It is checked before the enrolment code is used, so after a stop there the same code still works. An
@@ -994,7 +994,7 @@ Windows installer fetches the router's own copy of itself and its `pins.env`, as
 checks both against the release's `SHA256SUMS` before that copy runs (it runs elevated, and its
 `pins.env` picks the tool versions and pinned hashes): a mismatch stops, nothing changed.
 `install/slot.ps1` is in `SHA256SUMS` from v0.181.356 on: for those releases a sum that cannot be
-read (network, rate limit, the few minutes after a tag) stops the installer too;
+read (network, rate limit, the half hour after a tag) stops the installer too;
 `FOUNDRY_SETUP_SHA256=<hex>` pins the copy's hash by hand and `FOUNDRY_ALLOW_UNVERIFIED=1` runs it
 unchecked with a loud warning (the downloaded `pins.env` is then left out). The slot's own
 upgrade (`-Unattended`) never takes either: it stops. A router on a release before v0.181.356
@@ -1159,10 +1159,10 @@ every later upgrade.
 | "only N GB free on ...'s disk" | free space (`slot-keep <project> save-dirty`, then `sparse --yes` and `repack --yes` from the workstation), give the LXC a bigger disk (Proxmox → the LXC → Resources → Root Disk → Resize), or `--min-free-gb <n>` |
 | "will switch at the next idle" never happens | `foundry-slot status` says what keeps it busy; a Kilo server with its Studio MCP on the slot holds it: stop that session, or `foundry-slot update --switch-now` when no gate runs |
 | "publishes no SHA-256" warning (installers before v0.181.365) | the router's release is older than v0.181.300 and has no `SHA256SUMS`: nothing to fix (the copy came over GitHub's TLS); pin one with `FOUNDRY_SETUP_SHA256=<hex>` if you have it |
-| "cannot read v... SHA256SUMS" (stopped) | a release from v0.181.300 on whose `SHA256SUMS` could not be read: try again in a few minutes (the release files appear a few minutes after the tag), pin the hash with `FOUNDRY_SETUP_SHA256=<hex>` (Foundry's own code still needs the signed file from v0.181.365 on), or run unverified with `FOUNDRY_ALLOW_UNVERIFIED=1`. "the code is not used": the same code still works |
+| "cannot read v... SHA256SUMS" (stopped) | a release from v0.181.300 on whose `SHA256SUMS` could not be read: try again in a few minutes (the release files appear about half an hour after the tag), pin the hash with `FOUNDRY_SETUP_SHA256=<hex>` (Foundry's own code still needs the signed file from v0.181.365 on), or run unverified with `FOUNDRY_ALLOW_UNVERIFIED=1`. "the code is not used": the same code still works |
 | Windows: "publishes no SHA-256 for install/slot.ps1" | the router's release is older than v0.181.356 (the first to publish a sum for `slot.ps1`): a run by hand warns and goes on; the slot's own upgrade (`-Unattended`) stops there: run `install\slot.ps1 -Repair` by hand once |
 | Windows: "SHA256SUMS has no line for ..." (stopped) | the release's `SHA256SUMS` was read but does not name that file: by hand, pin the hash with `FOUNDRY_SETUP_SHA256=<hex>` or run unverified with `FOUNDRY_ALLOW_UNVERIFIED=1`; the slot's own upgrade never does either |
-| Windows: the upgrade "waits" (rc 12) | the slot's own upgrade could not read the release's `SHA256SUMS` or its signature (`SHA256SUMS.sig`, from v0.181.365 on) yet (its files appear a few minutes after the tag): nothing changed, and with `slot_auto_upgrade` on the coordinator tries again in an hour (no notice to the Lead). After 24 hours of waits for the same release it counts as failed: one notice, Fleet's "upgrade failed" warning, and the 24-hour wait; check that the release's files are published (docs/RELEASE_SIGNING.md, "When the signing fails") |
+| Windows: the upgrade "waits" (rc 12) | the slot's own upgrade could not read the release's `SHA256SUMS` or its signature (`SHA256SUMS.sig`, from v0.181.365 on) yet (its files appear about half an hour after the tag): nothing changed, and with `slot_auto_upgrade` on the coordinator tries again in an hour (no notice to the Lead). After 24 hours of waits for the same release it counts as failed: one notice, Fleet's "upgrade failed" warning, and the 24-hour wait; check that the release's files are published (docs/RELEASE_SIGNING.md, "When the signing fails") |
 | "...is not signed by the release key" or "does not verify against its signature" (stopped) | do not go on: the release's `SHA256SUMS` changed after it was signed, or another server answered. Press Fleet → Setup → Releases → **Check sources** and look at the release on GitHub |
 | "...is older than v0.181.365, the first..." (stopped) | this installer is newer than the router's release: upgrade the router, or use the installer of the router's own release (RELEASE_SIGNING.md, "Going back") |
 | a newer Docker is wanted | `setup-host.sh --upgrade-docker`: only when every slot on the host is idle (a repair never upgrades Docker) |

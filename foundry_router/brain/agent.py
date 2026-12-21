@@ -549,8 +549,9 @@ class AgentRunner:
         # usage pressure into tier choice (§4.7) — the guardrail check at
         # dispatch remains the hard stop.
         meridian_note = "no Claude/subscription backend configured"
+        from ..pool.internal import usable
         for s in getattr(self.pool, "backends_of_type", lambda t: [])("anthropic-compatible"):
-            if s.healthy:
+            if usable(s):
                 snap = await self.meridian_usage.snapshot(s.config.url, s.config.api_key)
                 meridian_note = (snap["note"] if snap["available"]
                                  else f"EXHAUSTED — do not route to Claude ({snap['note']})")

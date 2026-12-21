@@ -18,4 +18,12 @@ Stdlib only (Python 3.11+), so it runs on the workstation next to the
 repository, Kilo and Roblox Studio without installing anything.
 """
 
-__version__ = "0.181.367"
+import os as _os
+
+__version__ = "0.181.368"
+
+# every git this process and its children run (the gate runner, the merge steps) sees the real
+# commits, never one shown in place of another: adapters/git.py REAL_OBJECTS
+_os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"
+_os.environ["GIT_GRAFT_FILE"] = _os.path.join(
+    _os.path.dirname(_os.path.abspath(__file__)), "adapters", "no-grafts")

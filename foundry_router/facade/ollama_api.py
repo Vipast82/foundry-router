@@ -1157,11 +1157,12 @@ def strict_candidates(svc, persona, ignore_closed: bool = False) -> list[str]:
     if pinned_backend and pinned_backend in closed:
         return []
     if pinned_backend:
+        from ..pool.internal import usable
         # Exact backend identity: only what THAT backend serves, and only
         # while it's usable — never the same model id from another backend.
         s = (getattr(svc.pool, "backends", None) or {}).get(pinned_backend)
         if s is None or not getattr(s.config, "enabled", True) or \
-                (s.ever_checked and not s.healthy):
+                (s.ever_checked and not usable(s)):
             return []
         avail = set(s.models) | set(s.config.models or [])
     else:

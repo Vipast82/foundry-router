@@ -175,7 +175,7 @@ def test_check_sources_without_the_sums_file_is_a_problem_too(app, client, monke
     assert ev["level"] == "warning" and "has no SHA256SUMS for v" in ev["d"]["problems"][0]
     a, = _check_alerts(app)
     a = json.dumps(dict(a), default=str)
-    assert "release workflow's sums job" in a and "changed after signing" not in a
+    assert "release workflow's tests and sums jobs" in a and "changed after signing" not in a
 
 
 def test_check_sources_without_a_release_page_on_github_is_a_problem_too(app, client, monkeypatch):
@@ -188,7 +188,7 @@ def test_check_sources_without_a_release_page_on_github_is_a_problem_too(app, cl
     ev = _checked(app)[-1]
     assert ev["level"] == "warning" and "the github source has no release v" in ev["d"]["problems"][0]
     a, = _check_alerts(app)
-    assert "release workflow's sums job" in json.dumps(dict(a), default=str)
+    assert "release workflow's tests and sums jobs" in json.dumps(dict(a), default=str)
 
 
 def test_a_release_the_lan_copy_does_not_have_yet_is_no_problem(app):

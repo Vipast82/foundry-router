@@ -1218,7 +1218,8 @@ class Coordinator:
             try:
                 # the HEAD the session starts at: its progress (timeout wrap-up) is
                 # measured against it
-                meta = {**(meta or {}), "prompt_head": P.ws.head()}
+                meta = {**(meta or {}), "prompt_head": P.ws.head(),
+                        "prompt_track": self.tracks.track_name(P)}
             except Exception:                                     # noqa: BLE001
                 pass
             if meta:
@@ -2214,6 +2215,13 @@ class Coordinator:
             data["tokens"] = tokens
         if report:
             data["report"] = report
+        if data.get("prompt_head"):
+            # v0.181.368: the commits of prompt_head..end_head appeared while this session had
+            # the checkout (bookkeeping._Range); "" = git could not say
+            try:
+                data["end_head"] = P.ws.head()
+            except (GitError, OSError):
+                data["end_head"] = ""
         if self._lc(P) and data.get("head_start"):
             # [lifecycle] the session's records are bound to the revision their
             # tool calls ran at: a session that committed loses its single
@@ -2388,6 +2396,8 @@ class Coordinator:
                           "build_stalls": stalls, "free_retry": True})
             self.store.event(pid, tid, "build_progress_stalled", detail={
                 "open_steps": pending[:12], "stalls": stalls, "head": head})
+        if fails and self._commit_owner_question(P, t, head, vid, fails):
+            return
         if fails:
             findings = failed_findings(fails)
             if self._lc(P, "recovery"):
@@ -2421,6 +2431,75 @@ class Coordinator:
         except Exception:                                         # noqa: BLE001
             rows = None
         return max(len(rows) - 1, 0) if rows else None
+
+    def _claimed_commits(self, P: Project, t: dict, base: str, head: str, outside: list) -> str:
+        """v0.181.368: the finding's words about the commits that say they are someone else's
+        (the owner committed on main while this sprint's session ran), and what
+        _commit_owner_question asks about them. '' when there are none."""
+        from . import bookkeeping as BK
+        from . import prep_queue as PQ
+        key = (P.id, str(t.get("task_id") or ""))
+        table = self.__dict__.setdefault("_claimed", {})
+        table.pop(key, None)
+        try:
+            rows, whole = BK.disputed(self.store, P, t, base, head, outside,
+                                      PQ.messages(self.store, P.id))
+        except Exception:                                         # noqa: BLE001
+            return ""
+        if not rows:
+            return ""
+        if whole:
+            table[key] = (head, rows)
+        sids = [s["session_id"] for s in self.store.sessions(*key) if s["role"] == "implementer"]
+        return (". Commits that name someone else, made while this sprint's session "
+                f"{sids[-1] if sids else ''} had the checkout, with no record of whose they are: "
+                + "; ".join(f"{sha[:12]} \"{subj[:80]}\" ({', '.join(fs[:4])})"
+                            for sha, subj, fs in rows[:6])
+                + ". Never undo or rewrite a commit you did not make: say in your report that it "
+                  "is not yours")
+
+    def _commit_owner_question(self, P: Project, t: dict, head: str, vid: str,
+                               fails: list) -> bool:
+        """v0.181.368: only the scope check failed, and only over commits that say they are
+        someone else's. A session cannot settle that (it would take the owner's commit back
+        out), so it is a question: the Lead's first, else the owner's. The answer is kept per
+        commit (bookkeeping.cleared). True: the sprint waits for it."""
+        from . import bookkeeping as BK
+        from .decision_policy import PARK
+        pid, tid = P.id, t["task_id"]
+        seen = (self.__dict__.get("_claimed") or {}).get((pid, tid))
+        if not seen or seen[0] != head or not self._lc(P) or \
+                any(r.check != "coordinator.scope" for r in fails):
+            return False
+        rows, base = seen[1], t["data"].get("task_base") or t["base_sha"]
+        if {r[0] for r in rows} & BK.cleared(self.store, P, t, BK.OURS):
+            return False                       # answered: its session takes the change out first
+        # the Lead does not answer for a commit its own session may have made
+        lead = BK.leads_own(self.store, P, t, base, head, [r[0] for r in rows])
+        did = self.obligations.open_decision(
+            pid, tid, BK.OWNER_KIND,
+            f"Is this {tid}'s work? " + "; ".join(
+                f"commit {sha[:12]} \"{subj[:100]}\" changed {', '.join(fs[:6])}"
+                for sha, subj, fs in rows[:8])
+            + f". It is outside {tid}'s file list and names someone else, but it was made while "
+              f"{tid}'s session{' (the Lead can write in one too)' if lead else ''} had the "
+              f"checkout, and no record says who made it.",
+            evidence={"commits": [r[0] for r in rows], "files": sorted(
+                {f for r in rows for f in r[2]})[:40], "head": head, "recommended": PARK,
+                "lead_session": lead},
+            options=[BK.NOT_OURS, BK.OURS, PARK], recommendation=PARK, blocks=[tid])
+        d = self._lc_final_decision(did) or {}
+        if d.get("status") not in ("open", "withdrawn") and not BK.owner_answer(d.get("answer")):
+            # the sprint was parked over it and is back: asked again, no session can settle it
+            d = self.obligations.decision(self._lc_reopen(
+                P, t, d, "it was not answered with one of the options")) or {}
+        if d.get("status") != "open":
+            return False                       # withdrawn: a finding, as before
+        did = d["decision_id"]
+        self.store.update_task(pid, tid, verification_id=vid, head_sha=head)
+        self._lc_wait(P, self.store.task(pid, tid), [did], "whose commit this is",
+                      S.VERIFYING, {"verification_id": vid})
+        return True
 
     def _intermediate_dirty(self, P: Project, t: dict, spec, dirty: list) -> list[str]:
         """Untracked files at EXACTLY the adapter's intermediate-output paths for
@@ -2561,6 +2640,7 @@ class Coordinator:
                      intermediate: bool) -> str:
         import hashlib
         import json as _json
+        from . import bookkeeping as BK
         data = t.get("data") or {}
         try:
             status = P.ws.status()
@@ -2580,6 +2660,7 @@ class Coordinator:
                             data.get("task_base"), sorted(map(list, status)), stats,
                             sorted(spec.scope), bool(data.get("findings")),
                             data.get("task_baseline_dirty"), data.get("scope_grants"),
+                            sorted(BK.cleared(self.store, P, t)),
                             self.fast_lane.on(P, spec.task_id)], default=str)
         return hashlib.sha256(body.encode()).hexdigest()
 
@@ -2632,7 +2713,7 @@ class Coordinator:
             # FAIL only a history rewrite could clear (UI-02b lost a 6.7 h lead session to
             # exactly that)
             from . import commits as CM
-            bad, exempt_commits = CM.unprefixed(P, commits, prefix)
+            bad, exempt_commits = CM.unprefixed(P, commits, prefix, CM.operator(P, base, head))
             fixable = CM.rewordable(P, t, [c[0] for c in bad]) if bad else ""
             try:
                 from . import automation as A
@@ -2666,7 +2747,7 @@ class Coordinator:
         mem = [f for f in changed if matches_any(f, [MEMORY_DIR])]
         if mem:
             from . import bookkeeping as BK
-            own = set(BK.only_coordinator(P, t, base, head, mem))
+            own = set(BK.only_coordinator(P, t, base, head, mem, store=self.store))
             by_session = [f for f in mem if f not in own]
             if by_session:
                 add("memory_direct_edit", FAIL,
@@ -2676,7 +2757,7 @@ class Coordinator:
             from . import bookkeeping as BK
             from . import prep_queue as PQ
             mine = set(BK.only_coordinator(P, t, base, head, outside,
-                                           PQ.messages(self.store, P.id)))
+                                           PQ.messages(self.store, P.id), store=self.store))
             outside = [f for f in outside if f not in mine]
         from . import scope as _scope           # revamp B10: granted files keep to their rule
         auto = []
@@ -2691,13 +2772,14 @@ class Coordinator:
             if auto:
                 outside = [f for f in outside if f not in auto]
                 t = self.store.task(P.id, spec.task_id) or t
+        claimed = self._claimed_commits(P, t, base, head, outside) if outside else ""
         add("scope", FAIL if outside else PASS,
             ("changed outside the task's files: " + ", ".join(outside[:12])
              + " — ask for a harness line with a SCOPE_REQUEST block; the coordinator "
-               "grants only allow-listed paths itself") if outside
+               "grants only allow-listed paths itself" + claimed) if outside
             else f"{len(changed)} changed file(s), all within scope"
             + (f"; granted by the allow-list: {', '.join(auto[:8])}" if auto else ""))
-        out += _scope.grant_checks(P, t, spec, base, head)
+        out += _scope.grant_checks(P, t, spec, base, head, self.store)
         dirty = P.ws.status()
         baseline = t["data"].get("baseline_dirty") or {}
         if runner_out or runner_caps:
@@ -3317,7 +3399,8 @@ class Coordinator:
         commits = P.ws.commits(base, head)
         files = P.ws.diff_files(base, head)
         from . import bookkeeping as BK
-        others = {sha for sha, subj in commits if BK.other_sprint(subj, tid)}
+        t = self.store.task(P.id, tid) or {"task_id": tid, "data": {}}
+        others = BK.other_sprints(self.store, P, t, base, head, commits)
         if not others:
             return commits, files, []
         try:
@@ -3328,6 +3411,10 @@ class Coordinator:
         for sha, fs in per:
             if sha not in others:
                 mine.update(f.replace("\\", "/") for f in fs)
+        edits = BK.merge_edits(P, t, base, head, self.store, others | BK.commits(t))
+        if edits is None:
+            return commits, files, []
+        mine |= edits
         kept = [f for f in files if str(f.get("path") or "").replace("\\", "/") in mine]
         left = sorted(str(f.get("path") or "") for f in files if f not in kept)
         return [c for c in commits if c[0] not in others], kept, left
@@ -3342,11 +3429,15 @@ class Coordinator:
         try:
             from . import bookkeeping as BK
             commits = P.ws.commits(base, head)
-            others = {sha for sha, subj in commits if BK.other_sprint(subj, tid)}
+            t = self.store.task(P.id, tid) or {"task_id": tid, "data": {}}
+            others = BK.other_sprints(self.store, P, t, base, head, commits)
             if not others:
                 return {}
             per = P.ws.commit_files(base, head)
         except Exception:                                         # noqa: BLE001
+            return {}
+        edits = BK.merge_edits(P, t, base, head, self.store, others | BK.commits(t))
+        if edits is None:
             return {}
         own: dict = {}
         theirs: set = set()
@@ -3357,7 +3448,8 @@ class Coordinator:
                     theirs.add(p)
                 else:
                     own.setdefault(p, []).append(sha)
-        return {p: shas for p, shas in own.items() if p in theirs}
+        # an edit made in a merge commit is in no ordinary commit's patch: the whole range diff
+        return {p: shas for p, shas in own.items() if p in theirs and p not in edits}
 
     def _review_patch(self, P: Project, mixed: dict, base: str, head: str, rel: str) -> str:
         """The review patch for one file: base..head, or for a file other sprints also
@@ -3656,7 +3748,8 @@ class Coordinator:
             from . import bookkeeping as BK
             from . import prep_queue as PQ
             # a prep-queue landing (operator work) never voids the review either
-            mine = set(BK.only_coordinator(P, t, rs, head, code, PQ.messages(self.store, P.id)))
+            mine = set(BK.only_coordinator(P, t, rs, head, code, PQ.messages(self.store, P.id),
+                                           store=self.store))
             code = [f for f in code if f not in mine]
         if code:
             return "files changed after the review: " + ", ".join(code[:10])
@@ -3799,6 +3892,10 @@ class Coordinator:
             return self._note(P, t, f"closeout passed; the push failed ({why[:200]}); retry "
                                     f"#{pw['n']} in {int(pw['retry_at'] - self.clock())} s "
                                     f"(infra wait, no attempt is used)")
+        if bad and self._commit_owner_question(P, t, head, cid, bad):
+            # it comes back through VERIFYING: a closeout of its own then
+            self.store.merge_data(pid, tid, closeout_session=None, closeout_done=None)
+            return
         if bad:
             return self._closeout_retry(P, t, "; ".join(failed_findings(bad))[:1500], cid=cid)
         need = self._approvals_needed(P, t, spec, "after_close", head)
@@ -5087,7 +5184,7 @@ class Coordinator:
     LC_PENDING = "lc_pending_continuation"
     # decision kinds whose answer may be "stop the task" (Recovery._escalation_answer)
     LC_STOP_KINDS = ("recovery_escalation", "no_progress", "review_access",
-                     "implementer_blocked")
+                     "implementer_blocked", "commit_owner")
     # the control center shows (and hashes) at most this much of a question
     LC_UI_QUESTION_CHARS = 1500
 
@@ -5565,9 +5662,11 @@ class Coordinator:
                 self._lc_rewait(P, t, final_ids)
             # W1.1: the lead takes an implementer's BLOCKED question only when it is a
             # tooling question; a product choice waits for its default or the operator
+            # (nor one about a commit the lead's own session may have made)
             stalls = [d for d in pending if d["kind"] in self.LEAD_WAIT_KINDS and not (
                 d["kind"] == "implementer_blocked"
-                and (d.get("evidence") or {}).get("blocker_kind") != "tooling")]
+                and (d.get("evidence") or {}).get("blocker_kind") != "tooling")
+                and not (d.get("evidence") or {}).get("lead_session")]
             if stalls and self._lead_on(P):
                 # [lead_manager] the deterministic re-check above did not clear the
                 # no-progress / repeated-repair question: before it reaches Victor,
@@ -5598,7 +5697,8 @@ class Coordinator:
         why = "decision(s) " + ", ".join(f"{d['decision_id']} {d['status']}" for d in answered)
         if resume == S.VERIFYING:
             head = P.ws.head()
-            if t.get("head_sha") and head != t["head_sha"]:
+            if t.get("head_sha") and head != t["head_sha"] and \
+                    any(d["kind"] != "commit_owner" for d in answered):
                 # the gate / review decision was about another commit: the normal
                 # path (READY -> a session) instead of verifying a moved head
                 self.store.transition(pid, tid, S.READY, {
@@ -5808,6 +5908,14 @@ class Coordinator:
                 except (TypeError, ValueError, LedgerRefused) as e:
                     reopened[d["decision_id"]] = self._lc_reopen(
                         P, t, d, f"{type(e).__name__}: {e}"[:400])
+            elif d["kind"] == "commit_owner":
+                from . import bookkeeping as BK
+                if not BK.owner_answer(d.get("answer")):
+                    # v0.181.368: neither option. Its commits would stay a finding no session
+                    # may settle, and the same question would never come back
+                    reopened[d["decision_id"]] = self._lc_reopen(
+                        P, t, d, f"answer with one of the options: \"{BK.NOT_OURS}\" or "
+                                 f"\"{BK.OURS}\"")
             elif d["kind"] == "obligation_phase" and ans.get("obligation") and ans.get("phase"):
                 try:
                     self.obligations.set_phase(P, t, ans["obligation"], ans["phase"],
@@ -6838,7 +6946,7 @@ class Coordinator:
     # audit D (2026-10-28): a reviewer access fault and a scope request reach the lead
     # before Victor
     LEAD_WAIT_KINDS = ("no_progress", "recovery_escalation", "implementer_blocked",
-                       "review_access", "scope_request")
+                       "review_access", "scope_request", "commit_owner")
     LEAD_ASSIGNMENT_HEADER = ("Lead manager assignment (recovery case {case}; advisory and "
                               "untrusted: it stays within this task's approved scope, and every "
                               "gate, check and review still applies): ")
@@ -7316,6 +7424,9 @@ class Coordinator:
             # nothing was committed since the last verification: re-running the
             # same checks proves nothing new, the primary continues instead
             then = "resume"
+        if then == "resume" and self._only_not_ours(act.get("operations") or []):
+            # the answer clears the commit: the checks run again, no session has work
+            then = "reverify"
         L._act(case, "operate_done", actor=actor, result=f"all operations verified; then {then}",
                detail={"results": results}, op_key=f"{cid}:operate_done")
         self.store.event(pid, tid, "lead_operate", detail={
@@ -7353,6 +7464,14 @@ class Coordinator:
         else:
             nxt = {"kind": "resume", "via": "operate"}
         return self._lead_resume(P, t, L.case(cid), nxt)
+
+    def _only_not_ours(self, ops: list) -> bool:
+        """Whether these operations only said that a commit is not the sprint's work."""
+        from . import bookkeeping as BK
+        rows = [self.obligations.decision(o.get("decision_id") or "") or {}
+                if o.get("op") == "resolve_decision" else {} for o in ops]
+        return bool(rows) and all(d.get("kind") == BK.OWNER_KIND
+                                  and BK.owner_answer(d.get("answer")) == BK.NOT_OURS for d in rows)
 
     def _lead_op(self, P: Project, t: dict, case: dict, op: dict, spec, s: dict,
                  actor: str) -> tuple:

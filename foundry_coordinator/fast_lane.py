@@ -63,6 +63,7 @@ from .profile import FAST_LANE_DEFAULTS, matches_any
 KEY = "fast_lane"                    # task data key
 GATE_DIR = ".plan/tmp/gate"          # <workspace>/.plan/tmp/gate/<SPRINT>/ (git-ignored)
 SLOP_S = 5.0                         # clock slop when matching a verdict to its run
+MAX_FILES_ARG = 16000                # characters of --files on a command line (Windows: 32767)
 ROUTER_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 RUBRIC = """Rubric (all must hold; plan section 6.5):
@@ -285,6 +286,8 @@ class FastLane:
         bad = [r for r in generic if r.required and r.result != PASS]
         if bad:
             vid = self.store.save_verification(P.id, tid, head, "verify", generic)
+            if self.c._commit_owner_question(P, t, head, vid, bad):
+                return None                     # it waits for whose commit this is
             lines = failed_findings(bad)
             key = f"fast-lane:checks:{head[:12]}:" + hashlib.sha1(
                 "\n".join(lines).encode()).hexdigest()[:10]
@@ -316,7 +319,32 @@ class FastLane:
         return cmd
 
     def _command(self, P, tid: str, files: list[str], run_id: str) -> list[str]:
-        return self._runner(P, run_id) + ["sprint", "--sprint", tid, "--files", ",".join(files)]
+        return self._runner(P, run_id) + ["sprint", "--sprint", tid, "--files",
+                                          self._files_arg(files, run_id)]
+
+    def _files_arg(self, files: list[str], run_id: str) -> str:
+        """The gate runner's --files: the names, or @PATH of a file with one name a line when
+        they do not fit on a command line (Windows: 32767 characters) or a name could be read as
+        something else there (v0.181.368). OSError when the file cannot be written."""
+        plain = ",".join(files)
+        if len(plain) <= MAX_FILES_ARG and not any(
+                "," in f or "\n" in f or f.startswith("@") or f != f.strip() for f in files):
+            return plain
+        if any("\n" in f or "\r" in f for f in files):
+            raise OSError("a file name with a line break is under test")
+        folder = os.path.join(self.c.state_dir, "gate_files")
+        os.makedirs(folder, exist_ok=True)
+        for name in os.listdir(folder):              # a run of last week is over
+            old = os.path.join(folder, name)
+            try:
+                if time.time() - os.path.getmtime(old) > 7 * 86400:
+                    os.remove(old)
+            except OSError:
+                pass
+        path = os.path.join(folder, re.sub(r"[^\w.-]", "_", run_id) + ".txt")
+        with open(path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write("\n".join(files) + "\n")
+        return "@" + path
 
     def _spawn(self, cmd: list, log: str, run_id: str):
         """Start the runner detached (its own process group, no console window): it
@@ -438,8 +466,10 @@ class FastLane:
         try:
             files = [f for f in P.ws.changed_files(base, head)
                      if not f.replace("\\", "/").startswith("docs/")]
-        except Exception:                                         # noqa: BLE001
-            files = []
+        except Exception as e:                                    # noqa: BLE001
+            # v0.181.368: an empty list is not "nothing changed"
+            return self._error(P, t, head, [], "the studio gate could not be started: git gave "
+                                               f"no list of the changed files: {e}")
         # a nonce only this run knows: the verdict must carry it (H4), so no other
         # runner's file - same head, same sprint - can ever be taken for ours
         run_id = f"{tid}-{head[:12]}-{secrets.token_hex(8)}"
@@ -516,7 +546,7 @@ class FastLane:
             # the gate it followed
             from . import bookkeeping as BK
             t = self.store.task(P.id, spec.task_id) or {}
-            mine = set(BK.only_coordinator(P, t, gate_head, head, rest))
+            mine = set(BK.only_coordinator(P, t, gate_head, head, rest, store=self.store))
             rest = [f for f in rest if f not in mine]
         return not rest
 

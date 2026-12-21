@@ -355,7 +355,7 @@ def auto_grant_changed(c, P, t: dict, spec, path: str) -> dict:
     return g
 
 
-def grant_checks(P, t: dict, spec, base: str, head: str) -> list:
+def grant_checks(P, t: dict, spec, base: str, head: str, store=None) -> list:
     """coordinator.scope_grant results: each granted file with constraints
     changed only the way its rule allows (base..head)."""
     from .adapters.base import FAIL, PASS, VerificationResult
@@ -366,10 +366,10 @@ def grant_checks(P, t: dict, spec, base: str, head: str) -> list:
             continue
         path = g["path"]
         try:
-            ranges = _own_ranges(P, t, path, base, head)
+            ranges = _own_ranges(P, t, path, base, head, store)
             problems = []
-            for a, b in ranges:
-                problems += check_change(P.ws, path, a, b, cons, list(spec.scope))
+            for a, b, *other in ranges:
+                problems += check_change(P.ws, path, a, b, cons, list(spec.scope), *other)
         except Exception as e:                                   # noqa: BLE001
             problems = [f"could not read the change: {e}"]
         out.append(VerificationResult(
@@ -381,15 +381,15 @@ def grant_checks(P, t: dict, spec, base: str, head: str) -> list:
     return out
 
 
-def _own_ranges(P, t: dict, path: str, base: str, head: str) -> list:
+def _own_ranges(P, t: dict, path: str, base: str, head: str, store=None) -> list:
     """The diff ranges a grant is judged on: base..head, unless another sprint (a track
     merge, a prep landing) also changed `path` in that range; then only this sprint's own
-    commits that touched it, each as (commit^, commit). 2026-10-30 AS-P7: the pt and mv2-2
+    commits that touched it, each as (commit^, commit), and its own merges that changed it in the
+    merge itself, each as (first side, merge, second side). 2026-10-30 AS-P7: the pt and mv2-2
     merges added their check mounts to default.project.json after AS-P7's base, and its
     rojo_mapping grant failed on their lines ("tests/PT_1_check.lua is not a file the plan
     lists"), sending a finished sprint back until its session budget ran out."""
     from . import bookkeeping as BK
-    tid = str(t.get("task_id") or "")
     try:
         subj = dict(P.ws.commits(base, head))
         per = P.ws.commit_files(base, head)
@@ -398,10 +398,21 @@ def _own_ranges(P, t: dict, path: str, base: str, head: str) -> list:
     norm = path.replace("\\", "/")
     touching = [sha for sha, files in per
                 if norm in {f.replace("\\", "/") for f in files}]
-    foreign = [sha for sha in touching if BK.other_sprint(subj.get(sha, ""), tid)]
+    foreign = set(BK.other_sprints(store, P, t, base, head,
+                                   [(sha, subj.get(sha, "")) for sha in touching]) or ())
+    foreign |= BK.cleared(store, P, t) & set(touching)
     if not foreign:
         return [(base, head)]
-    return [(f"{sha}^", sha) for sha in touching if sha not in foreign]
+    # a merge of this sprint's own that changed the file itself is in no commit's own list
+    # (v0.181.368): what differs from both its sides is judged
+    edits = BK._merge_edits(P, t, base, head, store, foreign | BK.commits(t))
+    if edits is None:
+        return [(base, head)]
+    merges = [sha for sha, files in edits.items() if norm in files]
+    if any(P.ws.run("rev-parse", "--verify", "-q", f"{sha}^3", check=False) for sha in merges):
+        return [(base, head)]
+    return ([(f"{sha}^", sha) for sha in touching if sha not in foreign]
+            + [(f"{sha}^1", sha, f"{sha}^2") for sha in merges])
 
 
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
@@ -458,9 +469,16 @@ _JSON_CLASS = re.compile(r'^\s*"\$className"\s*:\s*"[^"]+"\s*,?\s*$')
 
 
 def check_change(ws, path: str, base: str, head: str, cons: dict,
-                 plan_scope: list[str]) -> list[str]:
-    """Problems with the change of a granted file against its constraints."""
+                 plan_scope: list[str], other: str = "") -> list[str]:
+    """Problems with the change of a granted file against its constraints. `other`: the second
+    side of a merge; only what differs from both sides is the merge's own."""
     lines = changed_lines(ws, path, base, head)
+    if other:
+        second = changed_lines(ws, path, other, head)
+        added = {(n, text) for sign, n, text in second if sign == "+"}
+        gone = {text for sign, _, text in second if sign == "-"}
+        lines = [(sign, n, text) for sign, n, text in lines
+                 if ((n, text) in added if sign == "+" else text in gone)]
     if not lines:
         return []
     problems = []

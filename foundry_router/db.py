@@ -354,14 +354,49 @@ DELETE_FAST_SECONDS = 0.03
 DELETE_SLOW_SECONDS = 0.2
 
 
+class OwnedLock:
+    """A lock that raises when the thread that holds it takes it again (v0.181.368). A plain Lock
+    waits for itself there, for ever, and everything that uses the database waits behind it; an
+    RLock would let a read run inside a half-done write. The error names the nested call."""
+
+    def __init__(self, name: str = "database"):
+        self._lock = threading.Lock()
+        self._owner: Optional[int] = None
+        self._name = name
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        me = threading.get_ident()
+        if self._owner == me:
+            raise RuntimeError(f"the {self._name} lock is already held by this thread: a "
+                               "database call was made inside a transaction")
+        got = self._lock.acquire(blocking, timeout)
+        if got:
+            self._owner = me
+        return got
+
+    def release(self) -> None:
+        self._owner = None
+        self._lock.release()
+
+    def locked(self) -> bool:
+        return self._lock.locked()
+
+    def __enter__(self) -> "OwnedLock":
+        self.acquire()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.release()
+
+
 class Database:
     def __init__(self, path: Path | str):
         self.path = str(path)
-        self._lock = threading.Lock()
+        self._lock = OwnedLock()
         # v0.181.125: calls that held this lock, or waited for it, for over a second
         self.slow_calls: deque = deque(maxlen=40)
         self._ro: Optional[sqlite3.Connection] = None
-        self._ro_lock = threading.Lock()
+        self._ro_lock = OwnedLock("read-only database")
         self._conn = sqlite3.connect(self.path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         # v0.181.282: a new database gives pruned pages back in steps (storage.py); an

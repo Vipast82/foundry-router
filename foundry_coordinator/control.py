@@ -89,7 +89,8 @@ TRACK_LANES_FEATURE = "track_lanes"
 QUEUE_KINDS = ("queue_approve", "queue_reorder", "queue_deps", "queue_requeue")
 # Repo changes (self-driving part 3, prep_queue.py): project-scoped edits of the prep
 # queue. Payloads: prep_add {kind, message, source?, patch_text?, body?, after_task?,
-# after_state?, after_actions?, hold_tasks?, hold_minutes?, paths?, command?, position?};
+# after_state?, after_actions?, hold_tasks?, hold_minutes?, paths?, command?, position?,
+# limited? (the router's own word: a user who is not an admin sent it)};
 # prep_remove {id}; prep_reorder {id, position}; prep_run_now {}. The queue itself
 # reaches the router as the heartbeat's `prep_queue` block.
 PREP_KINDS = ("prep_add", "prep_remove", "prep_reorder", "prep_run_now")
@@ -109,6 +110,8 @@ EDITS_KINDS = ("studio_edits_answer",)
 # as a Repo change (it lands at a safe point through the game's hooks; nothing is pushed)
 KIT_KINDS = ("kit_status", "kit_upgrade")
 KIT_FEATURE = "kit"
+# v0.181.368: checks a repo change of a user who is not an admin (prep_queue.limited_problem)
+PREP_LIMITED_FEATURE = "prep_limited"
 
 
 class ControlChannel:
@@ -315,7 +318,7 @@ class ControlChannel:
                              ["decision_answer"] if lead_on else [])
                 + ["project_pause", "tracks", TRACK_LANES_FEATURE, "queue", "prep_queue",
                    "build_rerun", "orders", SP.FEATURE, SP.SIGNIN_FEATURE, "studio_edits",
-                   KIT_FEATURE, SP.STUDIO_RESET_FEATURE,
+                   KIT_FEATURE, PREP_LIMITED_FEATURE, SP.STUDIO_RESET_FEATURE,
                    # v0.181.354 (D62): a Windows slot's change of user resets both profiles
                    # (the router moves a Windows slot to another user only with it)
                    SP.PROFILE_RESET_FEATURE]
@@ -871,10 +874,11 @@ class ControlChannel:
                                     f"{O.describe(o)}", {"order_id": o["order_id"],
                                                          "order": O.describe(o)})
             if kind == "order_cancel":
+                old = O.get(self.store, str(p.get("order_id") or ""))
+                if old and old["project_id"] != pid:       # before it is cancelled, not after
+                    return self._report(a, "rejected", "that order belongs to another project")
                 o = O.cancel(self.c, str(p.get("order_id") or ""), by=actor,
                              why=str(p.get("why") or ""))
-                if o["project_id"] != pid:
-                    return self._report(a, "rejected", "that order belongs to another project")
                 return self._report(a, "applied", f"{o['order_id']} {o['status']}: {o['result']}",
                                     {"order_id": o["order_id"], "status": o["status"]})
             if kind == "extend_time":
@@ -914,7 +918,8 @@ class ControlChannel:
                            hold_minutes=int(p.get("hold_minutes") or 0),
                            paths=list(p.get("paths") or []), command=str(p.get("command") or ""),
                            patch_text=str(p.get("patch_text") or ""),
-                           position=int(p.get("position") or 0), actor=actor)
+                           position=int(p.get("position") or 0), actor=actor,
+                           limited=p.get("limited") is True)
                 return self._report(a, "applied", f"queued {e['id']} at position {e['ord']}",
                                     {"id": e["id"], "order": e["ord"]})
             if kind == "prep_remove":

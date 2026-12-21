@@ -717,3 +717,45 @@ def test_red_gate_never_carries_to_a_newer_commit():
     assert fl._carries(P, None, "a" * 40, "b" * 40, green) is True
     assert fl._carries(P, None, "a" * 40, "b" * 40, red) is False
     assert fl._carries(P, None, "a" * 40, "a" * 40, red) is True       # same commit: same run
+
+
+def test_a_gate_whose_file_list_git_cannot_give_does_not_start(env, monkeypatch):
+    """v0.181.368: it started with no files named, as if nothing had changed."""
+    from foundry_coordinator import fast_lane as FL
+    from foundry_coordinator.adapters.git import GitError
+    e = env([GREEN])
+    real = FL.FastLane._start
+
+    def start(self, P, *a, **k):
+        def bad(*x, **y):
+            raise GitError("git timed out")
+        with monkeypatch.context() as m:
+            m.setattr(type(P.ws), "changed_files", bad)
+            return real(self, P, *a, **k)
+    monkeypatch.setattr(FL.FastLane, "_start", start)
+    e.c.approve("game", "T1", [], "victor")
+    t = drive(e, lambda t: t["state"] in (S.COMPLETE, S.BLOCKED))
+    assert t["state"] == S.BLOCKED and not events(e, "fast_lane_gate_started")
+    assert "no list of the changed files" in json.dumps(e.c.store.q(
+        "SELECT detail FROM verifications WHERE check_name='fast_lane.gate'"))
+
+
+def test_whose_commit_it_is_is_asked_before_the_session_is_told(env, monkeypatch):
+    """v0.181.368: a fast-lane sprint's failed checks went to its session, which would take the
+    owner's commit back out."""
+    e = env([GREEN])
+    asked = []
+
+    def ask(P, t, head, vid, bad):
+        asked.append([r.check for r in bad])
+        return True
+    monkeypatch.setattr(e.c, "_commit_owner_question", ask)
+    P = e.c.projects["game"]
+    spec = P.adapter.describe("T1")
+    e.c.approve("game", "T1", [], "victor")
+    e.c.tick()
+    from foundry_coordinator.adapters.base import FAIL, VerificationResult
+    monkeypatch.setattr(e.c.fast_lane, "_continue", lambda *a, **k: pytest.fail("told"))
+    row = VerificationResult("coordinator.scope", FAIL, True, "x", "", "h")
+    assert e.c.fast_lane.verifying(P, task(e), spec, P.ws.head(), [row]) is None
+    assert asked == [["coordinator.scope"]]

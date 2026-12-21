@@ -57,6 +57,14 @@ Environments) that holds the secret and asks you to approve each release, and a 
 Rules) for who may push `v*` tags. Neither is set up, and the workflow names no environment today: ask a
 session for that change first.
 
+## The tests come first
+
+From v0.181.368 on, the **tests** job runs the whole test suite on Linux, on the tag's own commit, before
+anything is signed. **sums** and **assets** wait for it. So `SHA256SUMS` appears about half an hour after
+the tag, and a release whose tests fail is never signed: no installer or Foundry Client takes it. Read the
+job's log. A real fault needs a new release. A test that failed by chance: **Re-run failed jobs** runs the
+tests again, then the jobs that wait for them.
+
 ## When the signing fails
 
 From v0.181.365 on, the release job stops when the secret is missing, when the key does not load, when

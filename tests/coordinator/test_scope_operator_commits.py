@@ -20,19 +20,23 @@ def _ws(operator):
                                    ("b2", ["docs/design/brief.md"]),
                                    ("c3", ["docs/progress/MAP-5_PLAN.md"]),
                                    ("d4", ["docs/other.md"])],
-        operator_commits=lambda b, h: operator)
+        operator_commits=lambda b, h: operator, run=lambda *a, **k: "")
+
+
+# no session of the sprint made any of them (whose session did: test_commit_owner_v368.py)
+STORE = SimpleNamespace(sessions=lambda *a: [], tasks=lambda *a: [], q=lambda *a: [])
 
 
 def test_operator_chat_commits_are_not_the_sprints_change():
-    P = SimpleNamespace(ws=_ws({"b2", "c3"}))
-    assert agent_files(P, {"task_id": "PT-3", "data": {}}, "b", "h") == {
+    P = SimpleNamespace(id="g", profile=SimpleNamespace(), ws=_ws({"b2", "c3"}))
+    assert agent_files(P, {"task_id": "PT-3", "data": {}}, "b", "h", store=STORE) == {
         "docs/progress/PT_REPORTS/r6.md", "docs/other.md"}
 
 
 def test_an_operator_commit_with_the_sprints_own_prefix_still_counts():
-    P = SimpleNamespace(ws=_ws({"a1", "b2"}))
+    P = SimpleNamespace(id="g", profile=SimpleNamespace(), ws=_ws({"a1", "b2"}))
     assert "docs/progress/PT_REPORTS/r6.md" in agent_files(
-        P, {"task_id": "PT-3", "data": {}}, "b", "h")
+        P, {"task_id": "PT-3", "data": {}}, "b", "h", store=STORE)
 
 
 def test_a_workspace_without_the_method_behaves_as_before():

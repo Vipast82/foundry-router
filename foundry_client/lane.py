@@ -240,7 +240,11 @@ class LaneHost:
         row = self.lanes().get(self.key(project, lane)) or {}
         argv = check_git_argv(argv, branch=str(row.get("branch") or ""))
         extra = {k: str(v) for k, v in (env or {}).items() if env_allowed(k)}
-        e = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never", **extra}
+        # the real commits, never one a session showed in place of another (git replace, grafts)
+        e = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never",
+             "GIT_NO_REPLACE_OBJECTS": "1",
+             "GIT_GRAFT_FILE": os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                            "no-grafts"), **extra}
         t = max(1.0, min(float(timeout or 300), 3600.0))
         try:
             r = subprocess.run(["git", "-C", wt, *argv], capture_output=True, text=True,

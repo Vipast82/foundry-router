@@ -44,8 +44,10 @@ from typing import Optional
 
 from .. import states as S
 from ..adapters.base import FAIL, PASS, UNKNOWN
+from ..adapters.git import GitError
 from ..adapters.project import failed_findings
 from .manager import TrackError, _git
+
 
 DECISION_DEFAULT = "stop this track"
 
@@ -365,6 +367,11 @@ class MergeManager:
         elif stage == "rebase":
             self._rebase(P, row)
         elif stage == "ff":
+            at = float(data.get("gate_retry_at") or 0)
+            if at and self.clock() < at:
+                self._wait(P, row, f"merge retry {data.get('gate_retries')}/"
+                                   f"{GATE_TOOLING_RETRIES} after a tooling fault")
+                return
             self._ff(P, row)
         elif stage == "gate":
             at = float(data.get("gate_retry_at") or 0)
@@ -709,31 +716,46 @@ class MergeManager:
             self._wait(P, row, f"main checkout is on {cur}, not {base}")
             return
         pre = P.ws.head()
+        tip = _git(main, "rev-parse", f"refs/heads/{row['branch']}", check=False).stdout.strip()
+        # v0.181.368: every step of this track into main as [main before, branch head], on record
+        # before main moves: a coordinator that stops between the two, a merge asked for again
+        # and one with a repair on top all find every file the track brought (_merged_files)
+        data = row.get("data") or {}
+        spans = [list(x) for x in data.get("ff_spans") or []]
+        if not spans and data.get("merge_base") and data.get("merge_head") not in (
+                None, "", data.get("merge_base")):
+            spans = [[data["merge_base"], data["merge_head"]]]       # a merge from before this
+        if tip and tip != pre and [pre, tip] not in spans and P.ws.is_ancestor(pre, tip):
+            spans.append([pre, tip])
+        if spans != data.get("ff_spans"):
+            self._set(P, row, ff_spans=spans)
+            row = self.store.track(P.id, row["name"]) or row
         r = _git(main, "merge", "--ff-only", f"refs/heads/{row['branch']}", check=False)
         if r.returncode != 0:
-            # master moved under us (a main sprint committed): rebase again
-            self._set(P, row, merge_stage="wait")
+            # master moved under us (a main sprint committed): rebase again. This step did not
+            # happen, so it is not on record (its commits are rewritten by the rebase)
+            self._set(P, row, merge_stage="wait",
+                      ff_spans=[x for x in spans if x != [pre, tip] or x in (
+                          data.get("ff_spans") or [])])
             self.store.event(P.id, "", "track_ff_retry", detail={
                 "track": row["name"], "error": (r.stderr or r.stdout)[-300:]})
             return
         post = P.ws.head()
         try:
-            files = P.ws.changed_files(pre, post)
-            shas = [sha for sha, _ in P.ws.commits(pre, post)]
-        except Exception:                                         # noqa: BLE001
-            files, shas = [], []
-        self._exempt_for_main(P, shas)
-        prev = row.get("data") or {}
-        if not shas and prev.get("merged_files"):
             # 2026-10-29 mv2-1: a merge re-requested after a red Studio batch found its commits
-            # already on master (fast-forwarded the first time), saw 0 files, and the gate
-            # passed "no code files" without re-running the batch. A retry checks the files
-            # the first merge brought in.
-            files = list(prev.get("merged_files") or [])
-            shas = list(prev.get("merged_commits") or [])
-            pre = prev.get("merge_base") or pre
+            # already on master, saw 0 files and passed "no code files": all steps count
+            files = sorted({f for a, b in spans for f in P.ws.changed_files(a, b)})
+            shas = [sha for a, b in reversed(spans) for sha, _ in P.ws.commits(a, b)]
+        except Exception as e:                                    # noqa: BLE001
+            self._tooling_fault(P, row, "the merged commits could not be read: "
+                                        f"{type(e).__name__}: {e}"[:300], stage="ff")
+            return
+        self._exempt_for_main(P, shas)
+        if spans and pre == post:
+            pre = spans[0][0]                    # nothing new landed: the step that did
+        # merged_files is for the page and is cut; _merged_files reads the whole list
         self._set(P, row, merge_stage="gate", merge_base=pre, merge_head=post,
-                  merged_files=files[:400], merged_commits=shas[:200])
+                  merged_files=files[:400], merged_total=len(files), merged_commits=shas[:200])
         self.store.event(P.id, "", "track_fast_forwarded", detail={
             "track": row["name"], "from": pre[:12], "to": post[:12], "files": len(files),
             "commits": len(shas)})
@@ -752,6 +774,34 @@ class MergeManager:
             self.store.merge_data(P.id, t["task_id"], **{BK.KEY: kept[-BK.MAX_KEPT:]})
 
     # ------------------------------------------------------------------ the gate
+
+    def _merged_files(self, P, row: dict) -> list[str]:
+        """Every file this merge brought into main, from git, never from the cut list on the
+        track's record. Raises when git cannot say: an unknown list is a fault to try again,
+        not a merge without code (v0.181.368)."""
+        data = row.get("data") or {}
+        head = str(data.get("merge_head") or "") or P.ws.head()
+        base = str(data.get("merge_base") or "")
+        spans = list(data.get("ff_spans") or [])
+        if not spans and base and base != head:
+            spans = [[base, head]]
+        if not spans:
+            # main already held the branch and nothing recorded where it was before: from each
+            # sprint's own base (too many files is safe, too few is not)
+            for s in row.get("sprints") or []:
+                t = self.store.task(P.id, s) or {}
+                b = (t.get("data") or {}).get("task_base") or t.get("base_sha")
+                if b and P.ws.is_ancestor(b, head):
+                    spans.append([b, head])
+        if not spans:
+            raise GitError(f"what track {row['name']} merged is not on record")
+        # a gate that waits asks on every tick, and commits do not change
+        key = (P.id, row["name"])
+        seen = self.__dict__.setdefault("_files_of", {})
+        if (seen.get(key) or (None,))[0] != spans:
+            seen[key] = (spans, sorted({f.replace("\\", "/") for a, b in spans
+                                        for f in P.ws.changed_files(a, b)}))
+        return list(seen[key][1])
 
     def _spec(self, P, row: dict):
         last = row["sprints"][-1]
@@ -773,8 +823,6 @@ class MergeManager:
         data = row.get("data") or {}
         head = data.get("merge_head") or P.ws.head()
         base = data.get("merge_base") or head
-        files = [f for f in (data.get("merged_files") or [])
-                 if not f.replace("\\", "/").startswith("docs/")]
         try:
             spec = self._spec(P, row)
         except Exception as e:                                    # noqa: BLE001
@@ -785,6 +833,12 @@ class MergeManager:
             self.store.event(P.id, "", "track_gate_carried", detail={"track": row["name"],
                                                                      "head": head[:12]})
             self._finish(P, self.store.track(P.id, row["name"]))
+            return
+        try:
+            files = [f for f in self._merged_files(P, row) if not f.startswith("docs/")]
+        except Exception as e:                                    # noqa: BLE001
+            self._tooling_fault(P, row, "the list of merged files could not be read: "
+                                        f"{type(e).__name__}: {e}"[:300])
             return
         if not files:
             self._set(P, row, merge_stage="done", gate={"result": PASS, "note": "no code files"})
@@ -797,11 +851,11 @@ class MergeManager:
                 return
             run_id = f"{row['name']}-{head[:12]}-{secrets.token_hex(6)}"
             fl = self.c.fast_lane
-            cmd = fl._command(P, spec.task_id, files, run_id)
             from ..adapters.base import evidence_dir
-            log = os.path.join(evidence_dir(self.c.state_dir, P.id, f"track-{row['name']}", head),
-                               "merge_gate.log")
+            edir = evidence_dir(self.c.state_dir, P.id, f"track-{row['name']}", head)
+            log = os.path.join(edir, "merge_gate.log")
             try:
+                cmd = fl._command(P, spec.task_id, files, run_id)
                 proc = fl._spawn(cmd, log, run_id)
             except OSError as e:
                 self.tm.resources.release_studio(P, row["name"], "gate could not start")
@@ -956,9 +1010,13 @@ class MergeManager:
         sc = getattr(self.c, "studio_calls", None)
         if not callable(fn) or sc is None:
             return []
-        from ..studio_calls import DEFAULT_FILES, PATH_RE, code_tier
-        files = [f.replace("\\", "/") for f in (row.get("data") or {}).get("merged_files") or []]
-        files = [f for f in files if not f.startswith("docs/") and PATH_RE.fullmatch(f)][:200]
+        from ..studio_calls import DEFAULT_FILES, PATH_RE, _studio_rank, code_tier
+        try:
+            files = [f for f in self._merged_files(P, row) if not f.startswith("docs/")]
+        except Exception:                                         # noqa: BLE001
+            files = None                 # unknown: the full regression below
+        code, files = files, sorted((f for f in files or [] if PATH_RE.fullmatch(f)),
+                                    key=_studio_rank)[:200]     # what Studio loads first
         plan, bare = [], []
         for sid in row["sprints"]:
             try:
@@ -982,7 +1040,7 @@ class MergeManager:
         if bare:
             last = row["sprints"][-1]
             tier = code_tier(sc._tier(P, last))
-            reg = self._batch_regression(P, files)
+            reg = "full" if code is None else self._batch_regression(P, code)
             if reg:
                 plan.append({"key": "regression", "sprint": last, "tier": tier, "covers": bare,
                              "req": {"suites": [], "regression": reg, "tier": tier,

@@ -1353,6 +1353,9 @@ def test_carry_keeps_passed_suites_whose_files_did_not_change(tmp_path, monkeypa
     """2026-10-21: every sprint gate re-ran every suite and story, even those that passed and
     depend on nothing that changed. Passed suites with untouched files now carry."""
     monkeypatch.setattr(G, "suite_reader", lambda repo, rev: (lambda f: ""))
+    # the modules a suite uses (the real graph: test_suite_carry_v368.py)
+    hero = "src/client/UI/v3/Screens/HeroSelect.lua"
+    monkeypatch.setattr(G, "suite_inputs", lambda *a: ({"S46": {hero}}, {hero}))
     passed = [_rc("regression.S45", "PASS", "SUITE S45 pass=12 fail=0 expect=12 VERDICT PASS"),
               _rc("regression.S46", "PASS", "SUITE S46 pass=23 fail=0 expect=23 VERDICT PASS"),
               _rc("story.Hud.normal@1920x1080", "PASS", "ok")]
@@ -1385,7 +1388,9 @@ def test_changed_since_diffs_only_the_paths_carry_reads(tmp_path):
     g.run_cmd = lambda argv, cwd, timeout: (seen.append(argv), real(argv, cwd, timeout))[1]
     assert g._changed_since({"head": "a" * 40}, "b" * 40, {}) == ["src/a.lua"]
     diff = next(a for a in seen if "diff" in a)
-    assert diff[diff.index("--") + 1:] == ["src", "tests", "default.project.json", "docs/progress"]
+    assert diff[diff.index("--") + 1:] == list(G.Gate.CHANGED_PATHS)
+    assert {"src", "tests", "default.project.json", "docs/progress", "Packages",
+            "wally.lock"} <= set(G.Gate.CHANGED_PATHS)
 
 
 def _prepared(g, sprint="POL-7"):

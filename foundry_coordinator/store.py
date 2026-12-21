@@ -736,17 +736,29 @@ class _Tx:
 
     def __enter__(self):
         self.s._lock.acquire()
-        depth = getattr(self.s, "_depth", 0)
-        if depth == 0:
-            self.s.conn.execute("BEGIN IMMEDIATE")
-        self.s._depth = depth + 1
+        try:
+            depth = getattr(self.s, "_depth", 0)
+            if depth == 0:
+                self.s.conn.execute("BEGIN IMMEDIATE")
+            self.s._depth = depth + 1
+        except BaseException:
+            # v0.181.368: "database is locked": __exit__ never runs, so the lock is given back
+            self.s._lock.release()
+            raise
         return self.s
 
     def __exit__(self, exc_type, exc, tb):
         self.s._depth -= 1
         try:
             if self.s._depth == 0:
-                self.s.conn.execute("ROLLBACK" if exc_type else "COMMIT")
+                try:
+                    self.s.conn.execute("ROLLBACK" if exc_type else "COMMIT")
+                except BaseException:
+                    # v0.181.368: a failed COMMIT leaves the transaction open; the next user of
+                    # this connection would write into it
+                    if self.s.conn.in_transaction:
+                        self.s.conn.execute("ROLLBACK")
+                    raise
         finally:
             self.s._lock.release()
         return False

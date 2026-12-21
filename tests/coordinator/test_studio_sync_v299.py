@@ -803,7 +803,8 @@ def test_fast_lane_runner_gets_the_mode_and_rojo_is_unchanged():
     assert "--sync" not in base and base[-2:] == ["--run-id", "r1"]
     assert FastLane._runner(None, P("mcp_push"), "r1")[-2:] == ["--sync", "mcp_push"]
     assert FastLane._runner(None, P("manual"), "r1")[-2:] == ["--sync", "manual"]
-    cmd = FastLane._command(SimpleNamespace(_runner=lambda P_, r: FastLane._runner(None, P_, r)),
+    cmd = FastLane._command(SimpleNamespace(_runner=lambda P_, r: FastLane._runner(None, P_, r),
+                                            _files_arg=lambda files, r: ",".join(files)),
                             P("mcp_push"), "UI-1", ["a.lua"], "r1")
     assert cmd.index("--sync") < cmd.index("sprint")             # a top-level runner flag
 

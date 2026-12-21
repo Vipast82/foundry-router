@@ -1904,7 +1904,10 @@ class LeadManager:
                 for d in (O.all_decisions(P.id, tid) if O is not None else [])[-8:]:
                     out.append(f"- {d['decision_id']} [{d['kind']}] {d['status']}: "
                                f"{_cut(d['question'], 400)}"
-                               + (f" -> {_cut(d['answer'], 200)}" if d.get("answer") else ""))
+                               + (f" -> {_cut(d['answer'], 200)}" if d.get("answer") else
+                                  " [options: " + " | ".join(
+                                      _cut(x, 120) for x in d["options"][:4]) + "]"
+                                  if isinstance(d.get("options"), list) and d["options"] else ""))
             except Exception:                                    # noqa: BLE001
                 pass
             out.append("transitions (newest last):")
@@ -2210,7 +2213,8 @@ class LeadManager:
                                        kind, int(t.get("attempt") or 0),
                                        getattr(client, "name", "kilo"), persona,
                                        {"case": case["case_id"], "op": key,
-                                        "parent": t.get("session_id") or ""})
+                                        "parent": t.get("session_id") or "",
+                                        **self._checkout_mark(P, kind)})
             except Exception:                                    # noqa: BLE001
                 pass
             if kind == "lead_call":
@@ -2757,6 +2761,16 @@ class LeadManager:
             return P
         return (getattr(self.c, "projects", None) or {}).get(case.get("project_id"))
 
+    def _checkout_mark(self, P, kind: str) -> dict:
+        """v0.181.368: where a Lead session that may write starts, as for an implementer's
+        (bookkeeping._Range): its commits are the sprint's too."""
+        if kind != "lead_call" or not self.settings(P).get("write_access"):
+            return {}
+        try:
+            return {"prompt_head": P.ws.head(), "prompt_track": self.c.tracks.track_name(P)}
+        except Exception:                                        # noqa: BLE001
+            return {}
+
     def _end_session(self, P, key: str, outcome: str) -> None:
         """End the lead / repair session journaled under `key`, once: the
         store's session row (status ended, outcome, ended_ts) and Foundry's
@@ -2777,7 +2791,16 @@ class LeadManager:
         try:
             row = self.store.session(sid)
             if row is not None and not row.get("ended_ts"):
-                self.store.update_session(sid, status="ended", outcome=outcome, ended_ts=now)
+                data = dict(row.get("data") or {})
+                more = {}
+                if data.get("prompt_head"):
+                    try:
+                        data["end_head"] = P.ws.head()
+                    except Exception:                            # noqa: BLE001
+                        data["end_head"] = ""
+                    more = {"data": data}
+                self.store.update_session(sid, status="ended", outcome=outcome, ended_ts=now,
+                                          **more)
         except Exception:                                        # noqa: BLE001
             pass
         F = getattr(P, "foundry", None) if P is not None else None

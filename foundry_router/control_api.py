@@ -623,7 +623,8 @@ async def action(request: Request, action_id: str):
 async def create_action(request: Request):
     s = _op(request, mutate=True)
     b = await _body(request)
-    return _cc(request).create_action(s["actor"], s["projects"], b, scopes=s["scopes"])
+    return _cc(request).create_action(s["actor"], s["projects"], b, scopes=s["scopes"],
+                                      role=str(s.get("role") or ""))
 
 
 @router.post("/control/api/actions/{action_id}/cancel")
@@ -650,6 +651,9 @@ async def put_settings(request: Request):
     if not {"admin", "operator"} & set(s["scopes"]):
         raise ControlError("operator scope required", "forbidden", 403)
     _not_for_users(s, "changing the control center's settings")
+    if s["projects"] and "admin" not in s["scopes"]:
+        raise ControlError("the control center's settings are every project's; this session is "
+                           "restricted to projects", "forbidden", 403)
     return {"settings": _cc(request).update_settings(await _body(request), s["actor"])}
 
 

@@ -226,6 +226,66 @@ ACTION_KINDS = ("answer_question", "reply_permission", "approve_review", "reject
                 "build_rerun",
                 "order_add", "order_cancel", "extend_time",
                 "studio_edits_answer", "kit_status", "kit_upgrade")
+# v0.181.368: what a caller who is not an admin may send for their own project: {kind: fields},
+# None = every field the kind has. Being the project's owner says which project, not what an
+# action may hold: what runs a command, reads a path of the coordinator's machine, or changes
+# what every project there shares (D17: the settings only an admin changes) stays with admins.
+# A kind that is not here is refused, so a new one starts closed (tests/test_user_actions_v368.py).
+USER_ACTIONS: dict = {
+    **{k: None for k in (
+        "answer_question", "reply_permission", "approve_review", "reject_review", "pause",
+        "resume", "cancel", "unblock", "instruction", "withdraw_instruction", "lanes",
+        "decision_answer", "project_pause", "project_resume", "lead_case_pause",
+        "lead_case_takeover", "lead_case_instruct", "lead_case_resume", "assistant_plan",
+        "assistant_run", "tracks_analyze", "tracks_propose", "track_start", "track_stop",
+        "track_merge", "track_status", "track_bring_home", "track_set_slot", "memory_add",
+        "memory_edit", "queue_approve", "queue_reorder", "queue_deps", "queue_requeue",
+        "prep_remove", "prep_reorder", "prep_run_now", "build_rerun", "order_cancel",
+        "extend_time", "studio_edits_answer", "kit_status", "kit_upgrade")},
+    "prep_add": frozenset(("kind", "message", "body", "source", "patch_text", "after_task",
+                           "after_state", "after_actions", "hold_tasks", "hold_minutes",
+                           "paths", "position")),
+    "order_add": frozenset(("kind", "minutes", "reset", "task", "note", "gap_minutes",
+                            "per_day")),
+}
+ADMIN_ACTIONS = ("client_restart", "client_reload_kilo_config", "client_service_enable",
+                 "playbook_add", "playbook_edit", "set_max_agents")
+USER_PREP_KINDS = ("patch", "branch")
+USER_AFTER_ACTIONS = ("kilo_config_apply",)
+USER_AFTER_PREFIX = ("resume:", "release_hold:")
+USER_ORDER_KINDS = ("keep_going", "pause_all")
+
+
+def is_limited(role: str, projects, scopes) -> bool:
+    """Whether a caller gets USER_ACTIONS only: a user who is not an admin, or an operator key
+    that is limited to projects. Foundry's own callers pass scopes None."""
+    return role == "user" or (bool(projects) and scopes is not None and
+                              "admin" not in (scopes or []))
+
+
+def user_action_problem(kind: str, payload: dict) -> str:
+    """Why a limited caller may not send this (validated) payload; "" when they may."""
+    if kind not in USER_ACTIONS:
+        return f"{kind} is for admins"
+    fields = USER_ACTIONS[kind]
+    extra = sorted(set(payload) - fields) if fields is not None else []
+    if extra:
+        return f"{', '.join(extra)}: for admins"
+    if kind == "prep_add":
+        if payload.get("kind") not in USER_PREP_KINDS:
+            return "a script entry runs a command on the coordinator's machine: for admins"
+        if payload["kind"] == "patch" and payload.get("source"):
+            return ("a patch file path is read on the coordinator's machine: for admins; paste "
+                    "the patch instead")
+        bad = [a for a in payload.get("after_actions") or []
+               if a not in USER_AFTER_ACTIONS and not a.startswith(USER_AFTER_PREFIX)]
+        if bad:
+            return f"the after-action {bad[0].partition(':')[0]!r} is for admins"
+    if kind == "order_add" and payload.get("kind") not in USER_ORDER_KINDS:
+        return f"the standing order {payload.get('kind')!r} is for admins"
+    return ""
+
+
 # Standing orders (foundry_coordinator/orders.py; payloads in its control.py
 # ORDER_KINDS) and the owner's own grant of minutes to one sprint: project-scoped,
 # operator sessions, handed only to a coordinator that declares the `orders` feature.
@@ -241,6 +301,7 @@ EDITS_FEATURE = "studio_edits"
 # project-scoped operator actions, the owner's or an admin's, for a coordinator with `kit`
 KIT_ACTIONS = ("kit_status", "kit_upgrade")
 KIT_FEATURE = "kit"
+PREP_LIMITED_FEATURE = "prep_limited"
 ORDER_KINDS = ("keep_going", "pause_all", "claude_agents")
 ORDER_ID_RE = re.compile(r"^so-[0-9a-f]{10}$")
 ORDER_RESET_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
@@ -3181,16 +3242,23 @@ class ControlCenter:
     # ------------------------------------------------------------------ actions
 
     def create_action(self, actor: str, projects: list, body: dict,
-                      scopes: Optional[list] = None) -> dict:
+                      scopes: Optional[list] = None, role: str = "") -> dict:
         """Accept a typed operator action after checking it against what Foundry
         currently knows. The coordinator checks it again when it applies it."""
         kind = body.get("kind")
         if kind not in ACTION_KINDS:
             raise ControlError(f"kind must be one of {', '.join(ACTION_KINDS)}")
+        limited = is_limited(role, projects, scopes)
+        if limited and kind not in USER_ACTIONS:
+            raise ControlError(f"{kind} is for admins", "admin_only", 403)
         idem = _s(body.get("idempotency_key"), 80)
         if len(idem) < 8:
             raise ControlError("idempotency_key (8+ chars) is required")
-        existing = self.db.query_one("SELECT action_id FROM cc_actions WHERE idem_key=?", (idem,))
+        existing = self.db.query_one("SELECT action_id, project_id FROM cc_actions WHERE "
+                                     "idem_key=?", (idem,))
+        if existing and projects and existing["project_id"] not in projects:
+            raise ControlError("that idempotency_key was used before; send another one",
+                               "forbidden", 403)
         if existing:
             return {**self.action_view(existing["action_id"]), "duplicate": True}
         pid, tid = _s(body.get("project_id"), 120), _s(body.get("task_id"), 120)
@@ -3226,9 +3294,11 @@ class ControlCenter:
                                "the kit from here; update it, or run kit status / kit upgrade "
                                "on its machine", "no_kit_feature", 409)
         if kind in PREP_ACTIONS or kind in KIT_ACTIONS:
-            return self._create_prep_action(actor, projects, body, scopes, kind, idem, pid)
+            return self._create_prep_action(actor, projects, body, scopes, kind, idem, pid,
+                                            limited)
         if kind in ORDER_ACTIONS:
-            return self._create_order_action(actor, projects, body, scopes, kind, idem, pid)
+            return self._create_order_action(actor, projects, body, scopes, kind, idem, pid,
+                                             limited)
         if kind in EDITS_ACTIONS:
             return self._create_edits_action(actor, projects, body, scopes, kind, idem, pid)
         if not pid or not tid:
@@ -3769,7 +3839,7 @@ class ControlCenter:
         return out
 
     def _create_prep_action(self, actor: str, projects: list, body: dict, scopes, kind: str,
-                            idem: str, pid: str) -> dict:
+                            idem: str, pid: str, limited: bool = False) -> dict:
         if scopes is not None and not {"operator", "admin"} & set(scopes or []):
             raise ControlError("repo changes need an operator session", "forbidden", 403)
         if not pid:
@@ -3777,6 +3847,16 @@ class ControlCenter:
         if projects and pid not in projects:
             raise ControlError("this operator may not act on that project", "forbidden", 403)
         payload = self._prep_payload(kind, body)
+        why = user_action_problem(kind, payload) if limited else ""
+        if why:
+            raise ControlError(why, "admin_only", 403)
+        if limited and kind == "prep_add":
+            if not self.coordinator_online(pid, PREP_LIMITED_FEATURE):
+                # an older one would land it without looking at its files
+                raise ControlError(f"{pid}'s coordinator is not running, or is older than "
+                                   "v0.181.368 and cannot check a user's repo change; start or "
+                                   "update it", "no_prep_limited_feature", 409)
+            payload["limited"] = True        # the coordinator refuses the same, and the files too
         if not self.rate_ok(actor):
             raise ControlError("too many control actions; wait a minute", "rate_limited", 429)
         st = self.settings()
@@ -3883,7 +3963,7 @@ class ControlCenter:
         return p, f"standing order: {what}"
 
     def _create_order_action(self, actor: str, projects: list, body: dict, scopes, kind: str,
-                             idem: str, pid: str) -> dict:
+                             idem: str, pid: str, limited: bool = False) -> dict:
         if scopes is not None and not {"operator", "admin"} & set(scopes or []):
             raise ControlError("standing orders need an operator session", "forbidden", 403)
         if not pid:
@@ -3891,6 +3971,9 @@ class ControlCenter:
         if projects and pid not in projects:
             raise ControlError("this operator may not act on that project", "forbidden", 403)
         payload, summary = self._order_payload(kind, body)
+        why = user_action_problem(kind, payload) if limited else ""
+        if why:
+            raise ControlError(why, "admin_only", 403)
         if not self.rate_ok(actor):
             raise ControlError("too many control actions; wait a minute", "rate_limited", 429)
         st = self.settings()
@@ -4759,13 +4842,19 @@ class ControlCenter:
     def _set_action(self, action_id: str, status: str, actor: str, detail: str,
                     result: Optional[dict] = None, claimed_by: str = "") -> Optional[dict]:
         now = self.clock()
+        if not self._write_action(action_id, status, actor, detail, result, claimed_by, now):
+            return self.action_view(action_id)       # no such action (None), or final is final
+        self._notify()
+        return self.action_view(action_id)
+
+    def _write_action(self, action_id: str, status: str, actor: str, detail: str,
+                      result: Optional[dict], claimed_by: str, now: float) -> bool:
+        """The write of _set_action; nothing here may read through self.db (it holds its lock)."""
         with self._tx() as c:
             a = self._rows(c, "SELECT status, project_id, session_id, kind, task_id FROM "
                               "cc_actions WHERE action_id=?", (action_id,))
-            if not a:
-                return None
-            if a[0]["status"] in FINAL_ACTION and a[0]["status"] != status:
-                return self.action_view(action_id)               # final is final
+            if not a or (a[0]["status"] in FINAL_ACTION and a[0]["status"] != status):
+                return False
             seq = self._feed(c, "action", a[0]["project_id"], a[0]["session_id"], action_id)
             c.execute("UPDATE cc_actions SET status=?, status_detail=?, updated_ts=?, seq=?, "
                       "result=COALESCE(?, result), claimed_by=COALESCE(NULLIF(?,''), claimed_by), "
@@ -4777,8 +4866,7 @@ class ControlCenter:
             if a[0]["kind"] == "unblock" or a[0]["kind"] in LEAD_ACTIONS:
                 self._feed(c, "task", a[0]["project_id"], "",
                            f"{a[0]['project_id']}/{a[0]['task_id']}")
-        self._notify()
-        return self.action_view(action_id)
+        return True
 
     def cancel_action(self, action_id: str, actor: str, projects: list) -> dict:
         a = self.db.query_one("SELECT * FROM cc_actions WHERE action_id=?", (action_id,))
@@ -4857,6 +4945,17 @@ class ControlCenter:
                                  f"ORDER BY created_ts LIMIT ?",
                               (*projects, now, source_id, now - 60, now, *skip, limit))
             for r in rows:
+                if r["kind"] == "prep_add" and PREP_LIMITED_FEATURE not in feats and \
+                        _uj(r["payload"], {}).get("limited"):
+                    # taken back to an older version since: it would not look at the files
+                    why = (f"waiting: {source_id} does not declare the {PREP_LIMITED_FEATURE} "
+                           "feature (upgrade the coordinator); not handed out")
+                    if r["status_detail"] != why:
+                        c.execute("UPDATE cc_actions SET status_detail=?, updated_ts=? WHERE "
+                                  "action_id=?", (why, now, r["action_id"]))
+                        self._feed(c, "action", r["project_id"], r["session_id"], r["action_id"])
+                        noted = True
+                    continue
                 if r["status"] == "accepted":
                     c.execute("UPDATE cc_actions SET status='claimed', claimed_by=?, claimed_ts=?, "
                               "updated_ts=?, status_detail=? WHERE action_id=?",
