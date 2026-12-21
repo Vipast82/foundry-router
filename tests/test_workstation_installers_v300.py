@@ -14,13 +14,17 @@ import subprocess
 import pytest
 from tests.stand_in import stand_in
 
+from tests.release_key import unpinned
+from tests.stand_in import stand_in
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 WS = ROOT / "install" / "workstation.sh"
 PS = ROOT / "install" / "workstation.ps1"
 
 
 def text(p: pathlib.Path) -> str:
-    return p.read_text(encoding="utf-8")
+    # with no release key (v0.181.365 pins one: tests/test_release_key_r2b_v364.py)
+    return unpinned(p.read_text(encoding="utf-8"))
 
 
 def _gnu_bash() -> str:

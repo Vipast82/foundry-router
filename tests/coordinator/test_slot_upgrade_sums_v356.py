@@ -90,6 +90,9 @@ def test_sums_waits_for_24_hours_become_one_failure_told_to_the_lead(monkeypatch
     ev = _ev(c, "slot_upgrade_failed")
     assert len(ev) == 1 and "code, SHA256SUMS or signature could not be read for 24 hours" in ev[0]["why"]
     assert len(_notes(c)) == 1
+    # v0.181.365 (R2b): a repair by hand stops the same way: the release's own files are missing
+    for text in (_notes(c)[0]["text"], SK.words(SK.view(c, P)["slot-w"])):
+        assert SK.SUMS_FIX in text and "sums job" in text and SK.UPGRADE_FIX not in text
     assert 20 <= len(_ev(c, "slot_upgrade_sums_wait")) <= 26
     # now a failure: no start for 24 hours
     starts = len(s.upgrades())

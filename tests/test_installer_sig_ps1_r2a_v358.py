@@ -19,18 +19,23 @@ way. The keys are throwaway Ed25519 keys made by the real ssh-keygen in the test
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 import tests.test_installer_sums_v356 as S356
-from tests.test_installer_d62b_v354 import HEAD, PS1, SHELLS, _stubs, needs_ps
+from tests.test_installer_d62b_v354 import HEAD, SHELLS, _stubs, needs_ps
+from tests.test_installer_d62b_v354 import PS1 as SLOT_PS1
 from tests.test_installer_v355 import _last, _run_args
+from tests.release_key import unpinned
 
 ROOT = Path(__file__).resolve().parents[1]
-WS = (ROOT / "install" / "workstation.ps1").read_text(encoding="utf-8")
+PS1 = unpinned(SLOT_PS1)      # the check is pinned in copies (the shipped key: test_release_key_r2b_v364.py)
+WS = unpinned((ROOT / "install" / "workstation.ps1").read_text(encoding="utf-8"))
 CONSTS = '$ReleaseSigners = @()\n$SigsFrom = ""\n'
 SYSDIR = "[Environment]::SystemDirectory"
 _WIN_KG = Path(r"C:\Windows\System32\OpenSSH\ssh-keygen.exe")
@@ -674,10 +679,97 @@ def test_test_release_at_least_never_reads_a_non_version_as_older(tmp_path, shel
                                                   f"'{shown}'. Stopped, nothing changed"), r.stdout + r.stderr
 
 
+# ------------------------------------------------------------------ before the code (v0.181.365, R2b)
+
+def _enrol_text(script: str, work: Path, given: str = "") -> str:
+    t = PS1 if script == "slot" else WS
+    a = t.index("        if (@($ReleaseSigners | Where-Object")
+    body = t[a:t.index("        $rc = $LASTEXITCODE", a)]
+    pre = (S356._fn("Format-Shown") + S356._sums_block()) if script == "slot" else (_ws_fn("Format-Shown") + _ws_block())
+    return (HEAD + pre + STUBS
+            + "function Invoke-Helper([string[]]$HelperArgs) { Rec ('helper ' + $HelperArgs[0] + ' code=' + $env:CODE); "
+              "$global:LASTEXITCODE = 0; if ($HelperArgs[0] -eq 'release') { return $env:RV } }\n"
+            + f"$work = '{work}'\n$repoGiven = '{given}'\n$code = 'FNDR-1'\n" + body
+            + "[Console]::Out.WriteLine('ENROLLED')\n")
+
+
+@pytest.mark.parametrize("script", ["slot", "ws"])
+def test_the_release_is_read_before_the_code_whatever_certificate_the_router_shows(tmp_path, script):
+    """An https router with no -Fingerprint: `health` says nothing then (the certificate is asked about
+    at the enrolment), so the check before the code has its own read, as the shell installers'."""
+    from tests.client.test_release_source_r4_v361 import Web, cert
+    t = PS1 if script == "slot" else WS
+    a = t.index("$Helper = @'\n") + len("$Helper = @'\n")
+    api = tmp_path / "api.py"
+    api.write_text(t[a:t.index("\n'@", a)] + "\n", encoding="utf-8")
+    (tmp_path / "web").mkdir()
+    web = Web(tmp_path / "web", cert(tmp_path, "router")[0])
+    try:
+        def ask(cmd, url):
+            r = subprocess.run([sys.executable, str(api), cmd], capture_output=True, text=True, timeout=60,
+                               stdin=subprocess.DEVNULL, env={**os.environ, "ROUTER": url, "FINGERPRINT": "",
+                                                              "OUT": str(tmp_path / "out"), "UNATTENDED": ""})
+            assert r.returncode == 0 and not r.stderr, r.stderr
+            return r.stdout.strip()
+        web.files["/health"] = (200, b'{"version": "0.181.400"}')
+        assert ask("release", web.url) == "0.181.400" and ask("health", web.url) == ""
+        for body in (b"not json", b"[]", b"{}"):
+            web.files["/health"] = (200, body)
+            assert ask("release", web.url) == ""
+    finally:
+        web.stop()
+    assert ask("release", web.url) == ""                         # nobody answers
+    assert [p for p, _ in web.seen] and {p for p, _ in web.seen} == {"/health"}
+    assert 'Invoke-Helper @("release")' in t
+
+
+@needs_ps
+@needs_kg
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("script", ["slot", "ws"])
+def test_a_release_that_is_not_signed_stops_before_the_code_is_used(tmp_path, shell, script):
+    """The code works once, and the release's own check comes after the enrolment."""
+    k, work = Keys(tmp_path), tmp_path / "work"
+    work.mkdir()
+    sums, sig, tt = tmp_path / "SHA256SUMS", tmp_path / "SHA256SUMS.sig", tmp_path / "tt"
+    tt.mkdir()
+    data = _signed(WS_BODY)
+    sums.write_bytes(data)
+    k.sign(data, sig)
+    base = {"RV": RV, "SUMS": str(sums), "SIG": str(sig), "SUMS_FAIL": "", "SUMS_AS": "", "SIG_404": "",
+            "SIG_FAIL": "", "FOUNDRY_ALLOW_UNVERIFIED": "", "TMP": str(tt), "TEMP": str(tt)}
+    bare = _enrol_text(script, work)
+    text = _pin(bare, [k.pub])
+
+    def go(t=text, **env):
+        r = _run_args(shell, tmp_path, t, [], {**base, **env})
+        helped = [x for x in _stubs(r.stdout) if x.startswith("helper ")]
+        enrolled = "helper enroll code=FNDR-1" in helped
+        assert enrolled == (_last(r) == "ENROLLED") == (r.returncode == 0), r.stdout + r.stderr
+        return enrolled, r
+    assert go()[0]
+    on, r = go(SIG_404="1")
+    assert not on and "is not signed" in _last(r)
+    on, r = go(SUMS_FAIL="404")                  # still being built
+    assert not on and _last(r) == (f"DIE: cannot read v{RV}'s SHA256SUMS (a release's files appear a few minutes "
+                                   "after its tag): stopped, nothing changed, the code is not used")
+    on, r = go(_pin(bare, [k.other_pub]))
+    assert not on and _last(r) == "DIE: " + BAD.format(rv=RV)
+    assert not go(_pin(bare, [k.other_pub]), FOUNDRY_ALLOW_UNVERIFIED="1")[0]
+    for env in (dict(SIG_404="1"), dict(SUMS_FAIL="404")):                       # by hand, loudly
+        on, r = go(FOUNDRY_ALLOW_UNVERIFIED="1", **env)
+        assert on, r.stdout
+    # no release from the router (the enrolment says why), a fork by hand, no key: nothing is read
+    for t, rv in ((text, ""), (_pin(_enrol_text(script, work, "me/fork"), [k.pub]), RV), (bare, RV)):
+        on, r = go(t, RV=rv, SUMS_FAIL="404")
+        assert on and not [x for x in _stubs(r.stdout) if x.startswith("fetch ")], r.stdout
+    assert not _left(tt)
+
+
 # ------------------------------------------------------------------ the text
 
 def _shared(text: str) -> str:
-    a = text.index("# D66 (v0.181.358): R2b pins the release key here.")
+    a = text.index("# D66: the release key, and the first release that must be signed (v0.181.365).")
     # v0.181.363 (R5b): with the two functions taken out of it (Invoke-Fed, Find-SshKeygen)
     return text[a:text.index("\n}\n", text.index("function Find-SshKeygen {", a)) + 3]
 
@@ -685,8 +777,8 @@ def _shared(text: str) -> str:
 def test_the_constants_and_the_function_are_the_same_text_in_both_scripts():
     assert _shared(PS1) == _shared(WS)
     blk = _shared(PS1)
-    assert blk.startswith("# D66 (v0.181.358): R2b pins the release key here. It is never taken from the "
-                          "environment.\n" + CONSTS + "function Test-SumsSignature(")
+    assert blk.startswith("# D66: the release key, and the first release that must be signed (v0.181.365). "
+                          "It is never taken from the environment.\n" + CONSTS + "function Test-SumsSignature(")
     for t in (PS1, WS):
         assert t.count(CONSTS) == 1 and t.count("$ReleaseSigners =") == 1 and t.count("$SigsFrom =") == 1
         assert t.count("\nfunction Test-SumsSignature(") == 1

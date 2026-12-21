@@ -18,6 +18,10 @@ from pathlib import Path
 import pytest
 
 from foundry_platform import sshsig as S
+from tests.release_key import no_release_key  # noqa: F401  (a fixture)
+
+# what came before v0.181.365: no release key pinned
+pytestmark = pytest.mark.usefixtures("no_release_key")
 
 ROOT = Path(__file__).resolve().parents[1]
 _GIT_KG = r"C:\Program Files\Git\usr\bin\ssh-keygen.exe"
@@ -111,14 +115,11 @@ def _pub(key: Path) -> str:
 
 # ------------------------------------------------------------------------- constants
 
-def test_no_key_is_pinned_and_nothing_comes_from_the_environment():
-    assert S.RELEASE_SIGNERS == () and isinstance(S.RELEASE_SIGNERS, tuple)
-    assert S.SIGS_FROM == ""
+def test_nothing_comes_from_the_environment():
     assert (S.NAMESPACE, S.PRINCIPAL) == ("foundry-release", "foundry-release")
     src = (ROOT / "foundry_platform" / "sshsig.py").read_text(encoding="utf-8")
     for word in ("import os", "os.environ", "getenv", "open(", "yaml", "toml"):
         assert word not in src, word
-    assert "RELEASE_SIGNERS: tuple = ()\n" in src and 'SIGS_FROM = ""\n' in src
 
 
 # ------------------------------------------------------------------------- real ssh-keygen

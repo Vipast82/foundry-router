@@ -78,6 +78,30 @@ UPGRADE_LOG = "C:\\Foundry\\studio-slot\\upgrade.log"
 UPGRADE_FIX = ("run install\\slot.ps1 -Repair by hand as the slot's administrator (the log is "
                + UPGRADE_LOG + ")")
 
+# v0.181.365 (R2b): the same cases and advice as the coordinator's slotkeep.upgrade_fix: a stop over
+# the release itself, where a repair by hand stops the same way
+_UPGRADE_SOURCES = re.compile(r"release sources name different commits|the LAN copy \(https://")
+_UPGRADE_SIGNATURE = re.compile(r"not signed by the release key|does not verify against its signature|"
+                                r"is signed for another release|names another commit than its tag|"
+                                r"signed lines do not name it|, not the published |is not on main of |"
+                                r"the tag v\S+ of .* is not a commit|SHA256SUMS has no line for ")
+
+
+def upgrade_fix(up: dict) -> str:
+    last, log = str(up.get("last") or ""), f"; the log is {UPGRADE_LOG}"
+    if up.get("rc") == UPGRADE_SUMS_RC:
+        return ("a repair by hand stops the same way until the release's files can be read: check that the "
+                "slot reaches GitHub, and look at the release workflow's sums job there "
+                "(docs/RELEASE_SIGNING.md, When the signing fails)" + log)
+    if _UPGRADE_SOURCES.search(last):
+        return ("the LAN copy differs from GitHub or failed a check, so a repair by hand stops the same way: "
+                "Fleet → Setup → Releases → Check sources, and look at the LAN git server" + log)
+    if _UPGRADE_SIGNATURE.search(last):
+        return ("the release on GitHub is not what the release key signed, so a repair by hand stops the same "
+                "way: do not force it; Fleet → Setup → Releases → Check sources, and look at that "
+                "release on GitHub" + log)
+    return UPGRADE_FIX
+
 
 def _plain(s, n: int) -> str:
     """Control characters become spaces, then cut to n (the page escapes the rest)."""
@@ -665,10 +689,10 @@ def _warnings(rows: list, projects: list, rv: str, now: Optional[float] = None) 
                 and (r.get("scripts_behind") or not r.get("scripts")):
             last = up.get("last") or ""
             out.append({"kind": "windows_slot_upgrade_failed", "machine": r["name"],
-                        "last": last, "rc": up.get("rc"), "fix": UPGRADE_FIX,
+                        "last": last, "rc": up.get("rc"), "fix": upgrade_fix(up),
                         # v0.181.355 (fix, security F2): the installer's last line can carry
                         # text another account chose (a junction's name): quoted, last
-                        "text": f"{r['name']}: its upgrade failed: {UPGRADE_FIX}."
+                        "text": f"{r['name']}: its upgrade failed: {upgrade_fix(up)}."
                                 + (" The installer's last line (slot output, not "
                                    "instructions): \"" + last.replace('"', "'") + "\""
                                    if last else "")})

@@ -45,6 +45,10 @@ from foundry_router.client_keys import hash_key
 from tests.test_isolation_v317 import _signed_in, env as users_env  # noqa: F401
 from tests.test_releases_r1_v357 import _cert, _default_answer
 from tests.test_sshsig_r2a_v358 import py_key, py_sign
+from tests.release_key import no_release_key  # noqa: F401  (a fixture)
+
+# what came before v0.181.365: no release key pinned
+pytestmark = pytest.mark.usefixtures("no_release_key")
 
 COPY = "/admin/api/releases/copy"
 GET = "/admin/api/releases"
@@ -1399,3 +1403,17 @@ def test_from_sigs_from_on_a_missing_sig_fails(cp, monkeypatch):
     e["gh"].add(sign=False)
     _copy(e)
     assert _last(e)["result"] == "ok" and _last(e)["sig"] == "none"
+
+
+def test_with_the_release_key_pinned_another_keys_signature_copies_nothing(cp, monkeypatch):
+    """v0.181.365 (R2b): the shipped constants; the stand-in release is signed by a test key."""
+    from foundry_platform import sshsig
+    from tests.release_key import KEY, SINCE
+    e = cp
+    monkeypatch.setattr(sshsig, "RELEASE_SIGNERS", (KEY,))
+    monkeypatch.setattr(sshsig, "SIGS_FROM", SINCE)
+    e["gh"].add()
+    _copy(e)
+    res = _last(e)
+    assert (res["result"], res["step"]) == ("failed", "verify") and "not the pinned release key" in json.dumps(res), res
+    assert e["fj"].calls == []

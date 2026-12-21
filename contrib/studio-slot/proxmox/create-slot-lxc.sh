@@ -132,9 +132,9 @@ rel_ge() {                      # rel_ge A B: release A >= B (X.Y.Z); an A that 
     done
     return 0
 }
-# ---- release signature (phase 8, D66): R2b pins the release key here; never taken from the environment
-RELEASE_SIGNERS=''
-SIGS_FROM=''
+# ---- release signature (phase 8, D66): the release key (v0.181.365); never taken from the environment
+RELEASE_SIGNERS='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIERk8LVDH+fvBkYNt88uG1WJ9ZsQt5TZmqnfEM69L84V foundry-release'
+SIGS_FROM='0.181.365'
 sums_sig_check() {              # sums_sig_check <release> <sums file>: is that exact file signed?
     # Does nothing (no download, no output) while no key is pinned. With a key pinned: a release
     # before SIGS_FROM is not signed, so it stops unless FOUNDRY_ALLOW_UNVERIFIED=1 (a loud
@@ -341,7 +341,8 @@ bold "running the slot installer inside it"
 pct push "$CTID" "$SETUP" /root/setup-host.sh
 args=(--router "$ROUTER" --code-stdin "${ANYWAY[@]}")
 [ -n "$FP" ] && args+=(--fingerprint "$FP")
-printf '%s\n' "$CODE" | pct exec "$CTID" -- bash /root/setup-host.sh "${args[@]}"
+printf '%s\n' "$CODE" | pct exec "$CTID" -- \
+    ${FOUNDRY_ALLOW_UNVERIFIED:+env FOUNDRY_ALLOW_UNVERIFIED="$FOUNDRY_ALLOW_UNVERIFIED"} bash /root/setup-host.sh "${args[@]}"
 CODE=""
 echo
 echo "Container $CTID ($NAME) runs the slot. Proxmox: it starts at boot (onboot=1)."

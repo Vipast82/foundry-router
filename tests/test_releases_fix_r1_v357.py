@@ -39,6 +39,10 @@ from tests.test_releases_r1_v357 import (ADMIN, CFG, CHECK, FP_A, FP_B, GET, LAT
                                          REPO, SUMS_A, SUMS_B, _alerts, _events, _github_urls,
                                          _inject, _keys, _local_urls, _protect, _save_local)
 from tests.test_releases_r1_v357 import tls_server  # noqa: F401  (the fixture)
+from tests.release_key import no_release_key  # noqa: F401  (a fixture)
+
+# what came before v0.181.365: no release key pinned
+pytestmark = pytest.mark.usefixtures("no_release_key")
 
 FORK = "someone/fork"
 CHECKED = "release_source_checked"

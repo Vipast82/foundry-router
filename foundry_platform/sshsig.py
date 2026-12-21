@@ -8,7 +8,7 @@ R2a, v0.181.358; D66). Pure Python with `cryptography`; Ed25519 keys only.
                               "key": fingerprint or "", "reason": text}
 
 `valid` only when the signature verifies and its key is one of the signers. `unpinned` when it
-verifies against its own key but no signer is pinned (R2a ships none). With signers pinned, a
+verifies against its own key but no signer is pinned. With signers pinned, a
 signature by any other key is `invalid`. A signature that does not verify is `invalid`; one that
 cannot be read is `bad_format`.
 
@@ -27,12 +27,15 @@ import hashlib
 import struct
 from dataclasses import dataclass
 
-# R2b pins the release key here (the one line of foundry-release.pub, "ssh-ed25519 <base64>"),
-# and SIGS_FROM names the first release whose SHA256SUMS must be signed. The same values are
-# written in the installers. Never read from the environment or a config file: a trusted key
+# The release key (the one line of foundry-release.pub, fingerprint
+# SHA256:6GTb/cn34UxK4vUR2AA9KkI7zl3iX7FFm5kNkR5V1eo), pinned in v0.181.365 (phase 8 R2b), and the
+# first release whose SHA256SUMS must be signed. The same values are written in the installers,
+# and packaging/sign-sums.sh signs only with a key named here. Never read from the environment or a config file: a trusted key
 # list must come only from the code itself.
-RELEASE_SIGNERS: tuple = ()
-SIGS_FROM = ""
+RELEASE_SIGNERS: tuple = (
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIERk8LVDH+fvBkYNt88uG1WJ9ZsQt5TZmqnfEM69L84V"
+    " foundry-release",)
+SIGS_FROM = "0.181.365"
 
 NAMESPACE = "foundry-release"
 PRINCIPAL = "foundry-release"

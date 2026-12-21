@@ -153,7 +153,7 @@ fingerprints, admin, Forgejo and installer versions, disk, repos, last backup an
 |---|---|
 | `git-server.sh status` | what runs, the address, the last backup and the router |
 | `git-server.sh backup` | a backup now |
-| `git-server.sh update [--forgejo-version X.Y.Z]` | a backup first, then the newest Forgejo (the old binary is kept and put back if the new one does not start), and this script from the router's release when it matches `SHA256SUMS`. From v0.181.359 it also raises Forgejo's `[attachment] MAX_SIZE` when the router's release has larger files (see below) |
+| `git-server.sh update [--forgejo-version X.Y.Z]` | a backup first, then the newest Forgejo (the old binary is kept and put back if the new one does not start), and this script from the router's release when it matches the signed `SHA256SUMS`. From v0.181.359 it also raises Forgejo's `[attachment] MAX_SIZE` when the router's release has larger files (see below) |
 | `git-server.sh restore --from <dump.zip> --yes-replace-everything` | stops Forgejo, moves today's data aside (never deleted) and puts the dump back with its keys. On a new LXC the certificate is new: make a new code and run `install` again |
 | `git-server.sh report` | sends the status to the router now (the timer does it every 5 minutes) |
 
@@ -302,10 +302,11 @@ router over https with its certificate's fingerprint. They stop, and change noth
 different commits for a release. When the LAN copy does not answer, or asks for an account the machine
 did not get, GitHub is used.
 
-**While GitHub is down.** The LAN copy alone counts only for a release signed by the pinned release key.
-No key is pinned yet, so Both does not help yet: an install or update stops, as it does today. Once a key
-is pinned, an enrolled machine can update from the LAN copy while GitHub is down. The router itself cannot
-be updated then, and a new machine cannot get its first script.
+**While GitHub is down.** The LAN copy alone counts only for a release signed by the release key
+(v0.181.365 and later, docs/RELEASE_SIGNING.md). So with Both, an enrolled machine that runs v0.181.365 or
+later can update from the LAN copy then. A Linux slot host needs one `setup-host.sh --repair` first: that puts
+v0.181.365's `foundry-slot` in place (docs/RELEASE_SIGNING.md). The router itself cannot be updated, and a new machine cannot get
+its first script.
 
 **These stay on GitHub:** `router.sh` and the router's own deploy, the commands the router shows, each
 installer's own first script and its SHA256SUMS, and the git server's installer and its updates.
@@ -325,6 +326,7 @@ in Forgejo the same way.
 
 | Message | Fix |
 |---|---|
+| "...is not signed, or its signature could not be read" | the release files are not up yet (wait a few minutes), or the release's signing failed: docs/RELEASE_SIGNING.md, "When the signing fails" |
 | "cannot download git-server.sh for v..." or "cannot read v...'s SHA256SUMS" | the release is not pushed, or its files are not up yet: push it, wait a few minutes, run again |
 | "the git server enrols over HTTPS only" | use the router's HTTPS address (Access → Secrets → Transport) |
 | "the router's certificate is not the one pinned" | the fingerprint does not match the router: check Access → Secrets → Transport |

@@ -24,6 +24,10 @@ from tests.test_releases_r1_v357 import (ADMIN, CHECK, FP_A, GET, LATEST, _githu
                                          _keys, _local_urls, _protect, _save_local)
 from tests.test_releases_r1_v357 import tls_server  # noqa: F401  (the fixture)
 from tests.test_sshsig_r2a_v358 import py_key, py_sign
+from tests.release_key import no_release_key  # noqa: F401  (a fixture)
+
+# what came before v0.181.365: no release key pinned
+pytestmark = pytest.mark.usefixtures("no_release_key")
 
 COMMIT = "c0ffee" + "0" * 34
 SUMS = (f"{'1' * 64}  install/slot.ps1\n{'2' * 64}  install/pins.env\n"
@@ -75,8 +79,9 @@ def test_the_sig_url_sits_beside_sha256sums():
                                   "v1.2.3/SHA256SUMS.sig")
     lo = RS.Source("local", "forgejo", "o/r", host="https://git.lan:3000")
     assert lo.sig_url("1.2.3") == "https://git.lan:3000/o/r/releases/download/v1.2.3/SHA256SUMS.sig"
-    assert RS.SIG_STATES == ("none", "unreachable", "valid", "unpinned", "invalid", "bad_format")
-    assert RS.SIG_PROBLEMS == ("invalid", "bad_format")
+    assert RS.SIG_STATES == ("none", "missing", "unreachable", "valid", "unpinned", "invalid",
+                             "bad_format")
+    assert RS.SIG_PROBLEMS == ("missing", "invalid", "bad_format")
 
 
 def test_a_good_signature_reads_unpinned_with_its_key_and_is_no_problem(app, client, monkeypatch):

@@ -11,6 +11,10 @@ import pytest
 
 from foundry_client import components as C
 from foundry_client import config, relay, selfupdate as U
+from tests.release_key import no_release_key  # noqa: F401  (a fixture)
+
+# what came before v0.181.365: no release key pinned
+pytestmark = pytest.mark.usefixtures("no_release_key")
 
 
 def _layout(tmp_path, venv=True, version="0.181.300"):

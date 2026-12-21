@@ -190,11 +190,16 @@ def _signed_sums(answered: list, release: str) -> tuple:
 
 
 def signed(sources: list, answered: list, tag: str, commit: str) -> None:
-    """The release key's signature binds `tag` to `commit`, or ReleaseError. While no key is
-    pinned nothing is read and GitHub counts as before; the LAN copy alone is never enough
-    without a signature."""
+    """The release key's signature binds `tag` to `commit`, or ReleaseError. A release older than
+    sshsig.SIGS_FROM stops (R2b). While no key is pinned nothing is read and GitHub counts as
+    before; the LAN copy alone is never enough without a signature."""
     release = tag.lstrip("v")
-    if not key_pinned() or not _must_be_signed(release):
+    if key_pinned() and not _must_be_signed(release):
+        # as every installer: nothing says such a release is genuine, and it checks nothing itself
+        raise ReleaseError(f"{tag} is older than v{sshsig.SIGS_FROM}, the first signed release: "
+                           f"stopped. Update the router to v{sshsig.SIGS_FROM} or later first. To go "
+                           "back to an older release by hand: docs/RELEASE_SIGNING.md, \"Going back\"")
+    if not key_pinned():
         if all(s.local for s in answered):
             why = "GitHub did not answer, and " if any(not s.local for s in sources) else ""
             raise ReleaseError(f"{why}the LAN copy of {tag} has no signature this client can "

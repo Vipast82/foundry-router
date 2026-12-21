@@ -28,6 +28,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from tests.release_key import unpinned
 from tests.stand_in import stand_in as _write
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -106,7 +107,8 @@ def _posix(p) -> str:
 
 
 def _text(rel: str) -> str:
-    return (ROOT / rel).read_bytes().decode("utf-8")
+    """With no release key (v0.181.365 pins one: tests/test_release_key_r2b_v364.py)."""
+    return unpinned((ROOT / rel).read_bytes().decode("utf-8"))
 
 
 # --------------------------------------------------------------------------- stand-ins
@@ -115,7 +117,7 @@ TOOLS = ("awk", "sed", "cut", "sha256sum", "mktemp", "rm", "cp", "cmp", "cat", "
          "tail", "head", "sort", "grep", "seq", "tr", "nproc", "mkdir", "chmod", "ls")
 
 CURL = r'''#!/usr/bin/bash
-{ printf 'curl'; printf ' [%s]' "$@"; echo; } >> "$STUB_LOG"
+_l="curl"; for _a in "$@"; do _l="$_l [$_a]"; done; printf '%s\n' "$_l" >> "$STUB_LOG"
 out=""; url=""
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -141,7 +143,7 @@ esac
 '''
 
 PCT = r'''#!/usr/bin/bash
-{ printf 'pct'; printf ' [%s]' "$@"; echo; } >> "$STUB_LOG"
+_l="pct"; for _a in "$@"; do _l="$_l [$_a]"; done; printf '%s\n' "$_l" >> "$STUB_LOG"
 case "$1" in
     status) exit 2 ;;
     push) /usr/bin/cp "$3" "$STUB_DIR/pushed" ;;
@@ -151,7 +153,7 @@ exit 0
 '''
 
 PVEAM = r'''#!/usr/bin/bash
-{ printf 'pveam'; printf ' [%s]' "$@"; echo; } >> "$STUB_LOG"
+_l="pveam"; for _a in "$@"; do _l="$_l [$_a]"; done; printf '%s\n' "$_l" >> "$STUB_LOG"
 case "$1" in
     available|list) echo "system          debian-13-standard_13.1-2_amd64.tar.zst" ;;
 esac
@@ -159,7 +161,7 @@ exit 0
 '''
 
 PVESM = r'''#!/usr/bin/bash
-{ printf 'pvesm'; printf ' [%s]' "$@"; echo; } >> "$STUB_LOG"
+_l="pvesm"; for _a in "$@"; do _l="$_l [$_a]"; done; printf '%s\n' "$_l" >> "$STUB_LOG"
 echo "Name Type Status Total Used Available %"
 echo "local dir active 100 1 99 1%"
 '''
@@ -182,7 +184,7 @@ echo "$STUB_VERSION"
 ''' % _posix(sys.executable)
 
 INSTALL = r'''#!/usr/bin/bash
-{ printf 'install'; printf ' [%s]' "$@"; echo; } >> "$STUB_LOG"
+_l="install"; for _a in "$@"; do _l="$_l [$_a]"; done; printf '%s\n' "$_l" >> "$STUB_LOG"
 /usr/bin/cp "$3" "$STUB_DIR/installed"
 '''
 
@@ -411,11 +413,11 @@ def _plain_sums_call(r: Run, rv: str = REL):
         assert c == f"curl [-fsSL] [-m] [20] [{SUMS_URL.format(rv=rv)}]", c
 
 
-# --------------------------------------------------------------------------- shipped constants
+# --------------------------------------------------------------------------- no key pinned
 
 @needs_bash
 @pytest.mark.parametrize("kind", KINDS)
-def test_with_the_shipped_constants_no_signature_is_fetched(tmp_path, keys, kind):
+def test_with_no_key_pinned_no_signature_is_fetched(tmp_path, keys, kind):
     """No key pinned: SHA256SUMS is read with the same curl call as before, no SHA256SUMS.sig is
     fetched (even when one is published), ssh-keygen never runs, nothing is said about it. A
     RELEASE_SIGNERS or SIGS_FROM in the environment changes nothing."""
@@ -435,7 +437,7 @@ def test_with_the_shipped_constants_no_signature_is_fetched(tmp_path, keys, kind
 @needs_bash
 @pytest.mark.parametrize("kind", KINDS)
 @pytest.mark.parametrize("ending", ["\n", "", "\r\n"])
-def test_a_commit_line_last_still_matches_with_the_shipped_constants(tmp_path, keys, kind, ending):
+def test_a_commit_line_last_still_matches_with_no_key_pinned(tmp_path, keys, kind, ending):
     """SHA256SUMS gets a last line `@commit  <40 hex>` (with or without a newline, or CRLF):
     every parser still finds its file's line."""
     sums = sums_for(kind, commit="@commit  " + "a1b2c3d4e5" * 4 + ending)
@@ -661,7 +663,7 @@ def test_the_constants_and_the_function_are_the_same_in_every_script():
     for k, b in blocks.items():
         assert b == first, f"{SCRIPTS[k]}'s release signature block differs from install/workstation.sh's"
     lines = first.splitlines()
-    assert lines[0].startswith(BLOCK_START) and "R2b pins the release key here" in lines[0]
+    assert lines[0].startswith(BLOCK_START) and "the release key (v0.181.365)" in lines[0]
     assert "never taken from the environment" in lines[0]
     assert lines[1] == "RELEASE_SIGNERS=''" and lines[2] == "SIGS_FROM=''"
     assert lines[3].startswith("sums_sig_check() {")

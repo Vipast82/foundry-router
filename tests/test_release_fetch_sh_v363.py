@@ -21,6 +21,8 @@ from pathlib import Path
 import pytest
 
 from tests.client.test_release_source_r4_v361 import BASIC, GH_REPO, LAN_REPO, TOKEN, Web, cert
+from tests.release_key import unpinned
+from tests.stand_in import stand_in
 from tests.test_installer_sig_sh_r2a_v358 import BASH, SSHKG, Keys
 from tests.test_release_fetch_v363 import OLD, REL, World, git, make_work, publish, sums
 from tests.stand_in import stand_in
@@ -36,7 +38,7 @@ pytestmark = pytest.mark.skipif(not BASH or not shutil.which("git"), reason="no 
 TOOLS = ("awk sed cut mktemp rm cp cat dirname basename tail head sort grep tr mkdir ls touch ln "
          "date env readlink stat mv cmp uname tee").split()
 LOGGED = r'''#!/usr/bin/bash
-{ printf 'as=%s %s' "${STUB_AS:-root}" "${0##*/}"; printf ' [%s]' "$@"; echo; } >> "$STUB_LOG"
+_l="as=${STUB_AS:-root} ${0##*/}"; for _a in "$@"; do _l="$_l [$_a]"; done; printf '%s\n' "$_l" >> "$STUB_LOG"
 '''
 STUBS = {
     "curl": "exit 22", "apt-get": "", "chown": "", "usermod": "", "useradd": "", "loginctl": "",
@@ -63,7 +65,7 @@ PATH="$REAL_GIT_DIR:/usr/bin" exec "$REAL_PY" "$@"''',
 }
 # the workstation's own Python: foundry_client's commands, answered by the test
 FPY = r'''#!/usr/bin/bash
-{ printf 'as=%s fpy' "${STUB_AS:-root}"; printf ' [%s]' "$@"; echo; } >> "$STUB_LOG"
+_l="as=${STUB_AS:-root} fpy"; for _a in "$@"; do _l="$_l [$_a]"; done; printf '%s\n' "$_l" >> "$STUB_LOG"
 [ "$1" = -c ] && exec "$REAL_PY" "$@"
 case "$*" in
     *"workstation fetch --check"*) [ -f "$STUB_DIR/enrolled" ] || exit 3; exec /usr/bin/cat "$STUB_DIR/enrolled" ;;
@@ -105,7 +107,7 @@ def posix(p) -> str:
 
 def text_of(path: str, at: str = "") -> str:
     if not at:
-        return (ROOT / path).read_bytes().decode("utf-8")
+        return unpinned((ROOT / path).read_bytes().decode("utf-8"))
     r = subprocess.run(["git", "-C", str(ROOT), "show", f"{at}:{path}"], capture_output=True)
     if r.returncode:
         pytest.skip(f"no {at} in this clone")
@@ -557,6 +559,58 @@ def test_the_scripts_own_signers_reach_the_block(host, keys, script):
     r = run(signers=f"{keys.other}\n{keys.release}", since=REL)
     assert r.rc == (3 if script == "fs" else 0), r.text
     assert "signed by the release key" in r.out and r.lan
+
+
+WEB = '''out=""; url=""
+while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift ;; -m|--max-filesize) shift ;; -*) ;; *) url="$1" ;; esac; shift; done
+case "$url" in */health) f=health ;; */SHA256SUMS) f=SUMS ;; */SHA256SUMS.sig) f=SIG ;; *) exit 22 ;; esac
+[ -f "$STUB_DIR/$f" ] || exit 22
+if [ -n "$out" ]; then exec /usr/bin/cp "$STUB_DIR/$f" "$out"; fi
+exec /usr/bin/cat "$STUB_DIR/$f"
+'''
+
+
+@pytest.mark.parametrize("script", ["ws", "sh"])
+def test_a_release_that_is_not_signed_stops_before_the_code_is_used(host, keys, script):
+    """v0.181.365 (R2b): the code works once, and the release's own check comes after the
+    enrolment. A release that is still being built, or that nobody signed, must not cost it."""
+    host.put(host.bin / "curl", LOGGED + WEB)
+    host.put(host.bin / "ssh-keygen", f'#!/usr/bin/bash\nexec "{posix(SSHKG)}" "$@"\n')
+    host.put(host.bin / "sha256sum", '#!/usr/bin/bash\nexec /usr/bin/sha256sum "$@"\n')
+    host.answer("workstation" if script == "ws" else "slot", host.doc("github"))
+    body = ("\n".join(sums(host.commit)) + "\n").encode()
+    files = {"health": json.dumps({"version": REL}).encode(), "SUMS": body, "SIG": keys.sign(body)}
+    host.sign(host.gh, keys, sums(host.commit))                  # for the release's own check after it
+
+    def go(signers: str = keys.release, env=None, **change):
+        for k, v in {**files, **change}.items():
+            (host.stub / k).unlink(missing_ok=True)
+            if v is not None:
+                (host.stub / k).write_bytes(v)
+        n = len(host.http.seen)
+        r = (ws if script == "ws" else sh)(host, signers=signers, since=REL, **(env or {}))
+        used = [p for p, _ in host.http.seen[n:] if p == "/v1/foundry/enroll"]
+        if not used:
+            assert r.rc == 1 and "the code is not used, run this again with it later" in r.err, r.text
+        return bool(used), r
+    for change, says in (({"SIG": None}, "is not signed, or its signature could not be read"),
+                         ({"SIG": None, "SUMS": None}, "cannot read v"),
+                         ({"SIG": keys.sign(body, "other")}, "is not signed by the release key"),
+                         ({"SUMS": body + b"x"}, "is not signed by the release key")):
+        used, r = go(**change)
+        assert not used and says in r.text, r.text
+    used, r = go(env={"FOUNDRY_ALLOW_UNVERIFIED": "1"}, SIG=keys.sign(body, "other"))
+    assert not used                                              # a wrong signature: never
+    for change in ({"SIG": None}, {"SIG": None, "SUMS": None}):  # by hand, loudly
+        used, r = go(env={"FOUNDRY_ALLOW_UNVERIFIED": "1"}, **change)
+        assert used and r.rc == 0, r.text                        # the release's own check follows
+        assert ("NOT VERIFIED" in r.out) is ("SUMS" not in change), r.text
+    used, r = go()
+    assert used and r.rc == 0, r.text + r.log
+    # no release from the router: the enrolment itself says why; no key in the script: nothing is read
+    assert go(health=None)[0]
+    used, r = go(signers="", SIG=None, SUMS=None)
+    assert used and r.rc == 0 and "SHA256SUMS" not in r.log, r.text
 
 
 # ----------------------------------------------------------------------------- setup-host.sh

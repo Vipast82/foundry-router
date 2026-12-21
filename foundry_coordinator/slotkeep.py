@@ -88,7 +88,8 @@ _NO_WINDOW = _plat.NO_WINDOW
 # v0.181.352: D64 (the Studio MCP wrappers pass --profile lane to the relay connector)
 # v0.181.358: D66 R2a (the installer's SHA256SUMS signature check, off until a key is pinned)
 # v0.181.363: R5b (the installer reads the code from the release sources in effect)
-WINDOWS_SCRIPTS_RELEASE = "0.181.363"
+# v0.181.365: D66 R2b (the release key is pinned in the installer)
+WINDOWS_SCRIPTS_RELEASE = "0.181.365"
 REPAIR_HINT = ("run install\\slot.ps1 -Repair on it as its administrator when it is idle "
                "(with -StudioUser again if it runs Studio gates)")
 # v0.181.355 (slot upgrade): with [automation] slot_auto_upgrade on, an idle remote Windows slot
@@ -122,8 +123,32 @@ SOURCES_FIX = ("the LAN copy differs from GitHub or failed a check, so a repair 
                "router, Fleet -> Setup -> Releases, press Check sources and look at the LAN git "
                "server (its certificate, the mirror); with GitHub as the source the LAN copy is not "
                f"read; the slot's log is {UPGRADE_LOG}")
+# v0.181.365 (R2b): the stops over the release key's signature, and over files or a tag that are not
+# what was signed (slot.ps1's and release-fetch.py's texts)
+SIGNATURE_BAD = re.compile(r"not signed by the release key|does not verify against its signature|"
+                           r"is signed for another release|names another commit than its tag|"
+                           r"signed lines do not name it|, not the published |is not on main of |"
+                           r"the tag v\S+ of .* is not a commit|SHA256SUMS has no line for ")
+SIGNATURE_FIX = ("the release on GitHub is not what the release key signed, so a repair by hand stops the same way: "
+                 "do not force it; on the router, Fleet -> Setup -> Releases, press Check sources, "
+                 "and look at that release on GitHub (docs/RELEASE_SIGNING.md); the slot's log is "
+                 f"{UPGRADE_LOG}")
+SUMS_FIX = ("a repair by hand stops the same way until then: check that the slot reaches GitHub, and look at "
+            "the release workflow's sums job there (docs/RELEASE_SIGNING.md, When the signing fails); once the files are there the "
+            f"upgrade is tried again a day after this, or repair it by hand; the slot's log is {UPGRADE_LOG}")
 UPGRADE_FIX = ("run install\\slot.ps1 -Repair by hand on it as its administrator (with "
                f"-StudioUser again if it runs Studio gates); the log is {UPGRADE_LOG}")
+
+
+def upgrade_fix(up: dict) -> str:
+    """What to do about a failed upgrade (its record: rc, last): -Repair by hand, unless the
+    installer stopped over the release itself, where a repair stops the same way."""
+    if up.get("rc") == UPGRADE_SUMS_RC:
+        return SUMS_FIX
+    last = str(up.get("last") or "")
+    if SOURCES_DIFFER.search(last):
+        return SOURCES_FIX
+    return SIGNATURE_FIX if SIGNATURE_BAD.search(last) else UPGRADE_FIX
 
 
 def _run(argv: list, timeout: float = CMD_TIMEOUT_S, stdout=None,
@@ -1420,8 +1445,8 @@ def _upgrade_seen(c, P, sid: str, st: dict) -> list:
                "the release's files published, and does GitHub answer?)")
     else:
         why = "the slot's record says it failed" + (f" (rc {up['rc']})" if "rc" in up else "")
-    if state != "ok" and up.get("rc") != UPGRADE_SUMS_RC and SOURCES_DIFFER.search(str(up.get("last") or "")):
-        extra["fix"] = SOURCES_FIX           # -Repair by hand would stop the same way
+    if state != "ok":
+        extra["fix"] = upgrade_fix(up)
     return [_upgrade_failed(c, P, sid, why, notice=not quiet,
                             quoted=_quoted("the installer's last line", up.get("last")),
                             **extra)]
@@ -1580,7 +1605,7 @@ def upgrade_words(up) -> str:
     if s == "failed":
         q = _quoted("the installer's last line", up.get("last"))
         return (f"upgrade failed {at}" + (f" (rc {up['rc']})" if "rc" in up else "")
-                + f": {UPGRADE_FIX}" + (f"; {q}" if q else ""))
+                + f": {upgrade_fix(up)}" + (f"; {q}" if q else ""))
     t = _iso_epoch(at)
     if s == "ok" and t is not None and time.time() - t < UPGRADE_SHOW_OK_S:
         return f"upgraded {at}" + (f" to v{up['to']}" if up.get("to") else "")

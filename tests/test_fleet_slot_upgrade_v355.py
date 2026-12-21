@@ -122,6 +122,43 @@ def test_no_warning_unless_it_failed(app, client, state):
     assert not _warn(client, "windows_slot_upgrade_failed")
 
 
+@pytest.mark.parametrize("last,rc,words,by_hand", [
+    ("v0.181.400's SHA256SUMS does not verify against its signature by the release key (SHA256SUMS.sig)", 1,
+     "do not force it", False),
+    ("v0.181.400's SHA256SUMS is signed, but its signed lines do not name it (@release  0.181.400 and @file  SHA256SUMS)", 1,
+     "do not force it", False),
+    ("v0.181.400's SHA256SUMS from GitHub is not signed by the release key", 1,
+     "do not force it", False),
+    ("v0.181.400's SHA256SUMS from GitHub is signed for another release or file", 1,
+     "do not force it", False),
+    ("v0.181.400's signed SHA256SUMS from GitHub names another commit than its tag", 1,
+     "do not force it", False),
+    ("v0.181.400 is not on main of GitHub", 1,
+     "do not force it", False),
+    ("the tag v0.181.400 of GitHub is not a commit", 1,
+     "do not force it", False),
+    ("v0.181.400's SHA256SUMS has no line for install/slot.ps1", 1,
+     "do not force it", False),
+    ("v0.181.400's install/slot.ps1 has SHA-256 aa, not the published bb", 1,
+     "do not force it", False),
+    ("the release sources name different commits for v0.181.400: GitHub a, the LAN copy b", 1,
+     "look at the LAN git server", False),
+    ("v0.181.400's SHA256SUMS could not be read yet", 12, "release workflow's sums job", False),
+    ("install: FAIL the settings pull", 1, FIX, True)])
+def test_a_stop_over_the_release_itself_is_not_told_to_repair(app, client, last, rc, words, by_hand):
+    """v0.181.365 (R2b): as the coordinator's notice (slotkeep.upgrade_fix)."""
+    from foundry_coordinator import slotkeep as SK
+    svc = _slot(app, client)
+    _windows(svc)
+    # sums_failed: rc 12 counts as failed only after 24 hours of waits (v0.181.356)
+    up = {"state": "failed", "at": _iso(time.time()), "rc": rc, "last": last, "sums_failed": rc == 12}
+    _up(svc, up, scripts="0.181.354", scripts_behind=BEHIND)
+    w, = _warn(client, "windows_slot_upgrade_failed")
+    assert words in w["fix"] and w["fix"] in w["text"] and "upgrade.log" in w["text"]
+    assert (w["fix"] == FIX) is by_hand
+    assert (SK.upgrade_fix(up) == SK.UPGRADE_FIX) is by_hand           # both sides the same cases
+
+
 def test_a_failed_upgrade_repaired_by_hand_since_warns_no_more(app, client):
     """upgrade.json keeps `failed` after a repair by hand; the row's scripts then read as up to
     date, so Fleet no longer warns."""

@@ -8,6 +8,10 @@ import pytest
 from foundry_client import release_source as RS
 from foundry_client import workstation as W
 from tests.client.test_release_source_r4_v361 import Web, cert
+from tests.release_key import no_release_key  # noqa: F401  (a fixture)
+
+# what came before v0.181.365: no release key pinned
+pytestmark = pytest.mark.usefixtures("no_release_key")
 
 KEY = "fnd_client_key_363"
 DOC = {"contract": RS.CONTRACT, "sources": [

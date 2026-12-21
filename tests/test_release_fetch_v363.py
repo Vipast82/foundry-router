@@ -486,7 +486,13 @@ def test_a_pinned_key_binds_github_too(world, keys):
     d = world.doc("github")
     world.run(d, signers=keys.release).stopped(12, "could not be read")
     world.run(b"", signers=keys.release).stopped(12, "could not be read")       # no list either
-    world.run(d, signers=keys.release, FOUNDRY_ALLOW_UNVERIFIED="1").nothing()
+    r = world.run(d, signers=keys.release, FOUNDRY_ALLOW_UNVERIFIED="1")        # by hand, loudly
+    r.got()
+    assert "NOT VERIFIED" in r.out
+    # v0.181.365: one that is there is read all the same, and a wrong one stops
+    world.sign(world.gh, keys, sums(world.commit), key="other")
+    for env in ({}, {"FOUNDRY_ALLOW_UNVERIFIED": "1"}):
+        world.run(d, signers=keys.release, **env).stopped(1, "signed by the release key")
     world.sign(world.gh, keys, sums(world.commit))
     r = world.run(d, signers=keys.release, since=REL)
     r.got()
@@ -534,3 +540,10 @@ def test_no_ssh_keygen_stops(world, keys):
     r = world.run(world.doc("github", "local"), signers=keys.release,
                   SSH_KEYGEN=str(world.tmp / "none"))
     r.stopped(1, "no ssh-keygen with -Y verify")
+    # v0.181.365: by hand it goes on, loudly, with GitHub's commit; never with the LAN copy alone
+    none = {"SSH_KEYGEN": str(world.tmp / "none"), "FOUNDRY_ALLOW_UNVERIFIED": "1"}
+    r = world.run(world.doc("github", "local"), signers=keys.release, **none)
+    r.got()
+    assert "NOT VERIFIED" in r.out and "no ssh-keygen with -Y verify" in r.text
+    world.gh.fail = 503
+    world.run(world.doc("github", "local"), signers=keys.release, **none).stopped(12)

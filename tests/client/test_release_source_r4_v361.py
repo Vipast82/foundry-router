@@ -35,7 +35,11 @@ from foundry_platform import sshsig
 from .test_selfupdate_v257 import (FakeOps, commit, env, g, paused, release,  # noqa: F401
                                    repos, updater)
 from .test_setup_wizard import ENROL, env as wizard  # noqa: F401
+from tests.release_key import no_release_key  # noqa: F401  (a fixture)
 from tests.stand_in import stand_in
+
+# what came before v0.181.365: no release key pinned
+pytestmark = pytest.mark.usefixtures("no_release_key")
 
 USER, TOKEN = "foundry-read", "Zq9" + "a1B2c3D4e5" * 4
 BASIC = "Basic " + base64.b64encode(f"{USER}:{TOKEN}".encode()).decode()
@@ -1131,6 +1135,7 @@ def sums(sha, rel="0.1.2", file="SHA256SUMS", extra="") -> bytes:
 def key(monkeypatch):
     k = Key()
     monkeypatch.setattr(sshsig, "RELEASE_SIGNERS", (k.line,))
+    monkeypatch.setattr(sshsig, "SIGS_FROM", "")                 # every release (R2b ships one)
     return k
 
 
@@ -1196,14 +1201,18 @@ def test_a_signature_not_there_yet_fails_and_is_tried_again(env, lan, key):  # n
 
 
 def test_a_release_before_the_first_signed_one(env, lan, key, monkeypatch):  # noqa: F811
-    """GitHub: as before, nothing read. The LAN copy alone: refused."""
+    """v0.181.365 (R2b): it stops, whichever source answered, and nothing more is read."""
     cfg, origin, deploy = env
     monkeypatch.setattr(sshsig, "SIGS_FROM", "0.1.3")
-    assert job_of(env, lan)[0]["phase"] == "verifying_client"
+    head = g(deploy, "rev-parse", "HEAD")
+    job = job_of(env, lan)[0]
+    assert job["status"] == "failed" and "older than v0.1.3, the first signed release" in job["error"]
+    assert "Update the router to v0.1.3 or later first" in job["error"]
+    assert g(deploy, "rev-parse", "HEAD") == head
     assert not [p for p, _ in lan.gh.seen + lan.lan.seen if "SHA256SUMS" in p]
     sha = g(origin, "rev-parse", "v0.1.2")
     put(lan, lan.lan, sums(sha), key.sign(sums(sha)))
-    with pytest.raises(RG.ReleaseError, match="no signature this client can check"):
+    with pytest.raises(RG.ReleaseError, match="older than v0.1.3, the first signed release"):
         RG.signed(RS.parse(lan.doc(), True)[0], [lan_source(lan)], "v0.1.2", sha)
 
 

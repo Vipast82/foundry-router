@@ -139,7 +139,7 @@ def both_why(svc, values: dict, running: bool) -> str:
         return "the last check found two different SHA256SUMS" + again
     bad = [f"{s.get('id')}: {s.get('sig')}" for s in c.get("sources") or []
            if s.get("sig") in RS.SIG_PROBLEMS]
-    return "the last check found a signature that does not verify (" + "; ".join(bad) + ")" \
+    return "the last check found a signature that is missing or does not verify (" + "; ".join(bad) + ")" \
         + again if bad else ""
 
 
@@ -583,8 +583,8 @@ async def check_releases(request: Request):
 def note_check(svc, res: dict, request: Request = None) -> None:
     """An event for every check; a warning alert when the local certificate differs from the pin,
     the two sources' SHA256SUMS differ (a man in the middle, or a source out of step), or a
-    source's SHA256SUMS.sig does not verify or is malformed (R2a, v0.181.358; an unreachable
-    .sig is shown but is no problem)."""
+    source's SHA256SUMS.sig does not verify or is malformed, or a release that must be signed has
+    no SHA256SUMS, no .sig or no release page on GitHub (R2a, R2b; an unreachable .sig is shown but is no problem)."""
     from .machines import _actor
     srcs = res.get("sources") or []
     # a source's signature is named when there is one (R2a); "none" (no .sig) stays quiet
@@ -598,18 +598,31 @@ def note_check(svc, res: dict, request: Request = None) -> None:
         bad.append("the two sources' SHA256SUMS differ ("
                    + ", ".join((res.get("differing") or [])[:5]) + ")")
     other = bool(bad)
-    # R2a: a signature that does not verify or is malformed is a problem (unpinned is normal
-    # until R2b pins the release key)
+    # R2a: a signature that does not verify or is malformed is a problem; R2b: so is none for a
+    # release that must be signed
     sig_bad = [f"the {s.get('id')} source's SHA256SUMS signature is {s.get('sig')} ("
                + str(s.get("sig_reason") or "")[:120]
                + (f"; key {str(s.get('sig_key'))[:60]}" if s.get("sig_key") else "") + ")"
                for s in srcs if s.get("sig") in RS.SIG_PROBLEMS]
     bad += sig_bad
+    # R2b: a failed signing publishes no SHA256SUMS either
+    no_sums = [s for s in srcs if s.get("result") == "no_sums" and RS.must_be_signed(str(res.get("release") or ""))]
+    bad += [f"the {s.get('id')} source has no SHA256SUMS for v{res.get('release')}" for s in no_sums]
+    # ... nor a release page, when the workflow stopped before it made one. GitHub only: a release
+    # the LAN git server has no copy of yet is nothing wrong
+    no_page = [s for s in srcs if s.get("result") == "no_release" and s.get("kind") == "github"
+               and RS.must_be_signed(str(res.get("release") or ""))]
+    bad += [f"the {s.get('id')} source has no release v{res.get('release')}" for s in no_page]
     hint = ("Compare the certificate with the git server's own record before trusting it. "
             if other else "")
-    if sig_bad:
+    if any(s.get("sig") in ("invalid", "bad_format") for s in srcs):
         hint += ("A signature that does not verify or is malformed means SHA256SUMS or its .sig "
-                 "changed after signing: install nothing from that source until it is explained.")
+                 "changed after signing: install nothing from that source until it is explained. ")
+    if no_sums or no_page or any(s.get("sig") == "missing" for s in srcs):
+        hint += ("Every installer refuses a release without a signed SHA256SUMS. Its files appear a "
+                 "few minutes after the tag; after that, look at the release workflow's sums job on "
+                 "GitHub (docs/RELEASE_SIGNING.md, When the signing fails). For the LAN copy press "
+                 "Copy now when GitHub has them.")
     text = (f"release sources checked by {_actor()}{caller_from(request)} for "
             f"v{res.get('release')}: " + ", ".join(parts))
     try:
@@ -628,9 +641,13 @@ def note_check(svc, res: dict, request: Request = None) -> None:
                 + hint.strip(), {})
         except Exception:                                        # noqa: BLE001
             pass
-    else:
+    elif any(s.get("result") == "ok" for s in srcs) and all(
+            (s.get("result") == "ok" and s.get("sig") != "unreachable")
+            or (s.get("result") == "no_release" and s.get("kind") != "github") for s in srcs):
         # a clean check clears earlier check alerts (dismissed ones too), so a later problem,
-        # even the same certificate again, alerts afresh
+        # even the same certificate again, alerts afresh. v0.181.365: one that could not read a
+        # source, or its signature, found nothing out and clears nothing. A LAN git server with
+        # no copy yet was read, and is nothing wrong
         try:
             for row in svc.db.query(
                     "SELECT dedupe_key FROM cc_alerts WHERE dedupe_key LIKE "

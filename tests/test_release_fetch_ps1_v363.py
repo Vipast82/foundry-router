@@ -30,11 +30,12 @@ from tests.client.test_selfupdate_v257 import commit, g, release
 from tests.test_installer_d62b_v354 import HEAD, SHELLS, _stubs, needs_ps
 from tests.test_installer_sig_ps1_r2a_v358 import CONSTS, KEYGEN, SYSDIR, Keys, needs_kg
 from tests.test_installer_v355 import _last, _run_args
+from tests.release_key import unpinned
 from tests.stand_in import stand_in
 
 ROOT = Path(__file__).resolve().parents[1]
 BLOCK = (ROOT / "install" / "release-fetch.py").read_text(encoding="utf-8")
-NEW = {n: (ROOT / "install" / f"{n}.ps1").read_text(encoding="utf-8") for n in ("workstation", "slot")}
+NEW = {n: unpinned((ROOT / "install" / f"{n}.ps1").read_text(encoding="utf-8")) for n in ("workstation", "slot")}
 SCRIPTS = ("workstation", "slot")
 DEFAULT = "https://github.com/Vipast82/foundry-router.git"
 PIN = ":".join(["AB"] * 32)

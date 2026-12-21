@@ -30,7 +30,7 @@
 # router's report token.
 set -euo pipefail
 
-VERSION="0.181.364"                          # this script's Foundry release
+VERSION="0.181.365"                          # this script's Foundry release
 STATE=/etc/foundry-git                       # git.env (settings), router.env (0600)
 WORK=/var/lib/forgejo                        # Forgejo's WORK_PATH
 CONF=/etc/forgejo/app.ini
@@ -45,9 +45,9 @@ ok()   { printf '   \033[32m✓\033[0m %s\n' "$*"; }
 warn() { printf '   \033[33m!\033[0m %s\n' "$*" >&2; }
 die()  { printf '\n\033[31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
 bad()  { printf '\n\033[31m✗ %s\033[0m\n' "$*" >&2; exit 2; }
-# ---- release signature (phase 8, D66): R2b pins the release key here; never taken from the environment
-RELEASE_SIGNERS=''
-SIGS_FROM=''
+# ---- release signature (phase 8, D66): the release key (v0.181.365); never taken from the environment
+RELEASE_SIGNERS='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIERk8LVDH+fvBkYNt88uG1WJ9ZsQt5TZmqnfEM69L84V foundry-release'
+SIGS_FROM='0.181.365'
 sums_sig_check() {              # sums_sig_check <release> <sums file>: is that exact file signed?
     # Does nothing (no download, no output) while no key is pinned. With a key pinned: a release
     # before SIGS_FROM is not signed, so it stops unless FOUNDRY_ALLOW_UNVERIFIED=1 (a loud

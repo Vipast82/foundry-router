@@ -274,8 +274,8 @@ Fetch = Callable[[str], Awaitable[dict]]
 # "detail": str, "spki_sha256"?: str}. fetch_pinned(url, fingerprint) for the local source.
 
 
-SIG_STATES = ("none", "unreachable", "valid", "unpinned", "invalid", "bad_format")
-SIG_PROBLEMS = ("invalid", "bad_format")     # a warning event and alert, as differing sums
+SIG_STATES = ("none", "missing", "unreachable", "valid", "unpinned", "invalid", "bad_format")
+SIG_PROBLEMS = ("missing", "invalid", "bad_format")     # a warning event and alert, as differing sums
 
 
 SIGNED_FOR_OTHER = "signed for another release or file"
@@ -291,11 +291,22 @@ def _at_lines(text: str) -> dict:
     return out
 
 
+def must_be_signed(release: str) -> bool:
+    """A release key is pinned and `release` (n.n.n) is at or after sshsig.SIGS_FROM."""
+    from foundry_platform import sshsig
+
+    def ver(v):
+        m = re.fullmatch(r"v?(\d{1,9})\.(\d{1,9})\.(\d{1,9})", str(v or ""))
+        return tuple(int(x) for x in m.groups()) if m else None
+    since, have = ver(sshsig.SIGS_FROM), ver(release)
+    return bool(sshsig.RELEASE_SIGNERS) and bool(since and have) and have >= since
+
+
 def _sig(sums: dict, sig: dict, release: str) -> dict:
     """{sig, sig_key, sig_reason} of a source's SHA256SUMS.sig answer, checked over the bytes of
     its SHA256SUMS answer: the text as UTF-8 (both fetchers decode UTF-8 and keep line ends, and
-    SHA256SUMS is ASCII, so these are the bytes served). In R2a no release key is pinned, so a
-    good signature reads `unpinned` (sshsig.verify). A good signature counts only when the signed
+    SHA256SUMS is ASCII, so these are the bytes served). `unpinned` is a good signature while no
+    release key is pinned (sshsig.verify). From sshsig.SIGS_FROM on, no .sig is `missing`. A good signature counts only when the signed
     text names this release and file ("@release  <release>", "@file  SHA256SUMS", once each):
     else it is `invalid` (a signed SHA256SUMS of another release or file served in its place)."""
     from foundry_platform import sshsig
@@ -304,6 +315,10 @@ def _sig(sums: dict, sig: dict, release: str) -> dict:
                 "sig_reason": str(sig.get("detail") or "")[:300]}
     st = int(sig.get("status") or 0)
     if st == 404:
+        if must_be_signed(release):                # R2b: every installer refuses it
+            return {"sig": "missing", "sig_key": "",
+                    "sig_reason": f"no SHA256SUMS.sig, and releases from v{sshsig.SIGS_FROM} on "
+                                  "must be signed"}
         return {"sig": "none", "sig_key": "", "sig_reason": "no SHA256SUMS.sig in the release"}
     if st != 200:
         return {"sig": "unreachable", "sig_key": "", "sig_reason": f"HTTP {st}"}

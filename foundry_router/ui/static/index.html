@@ -6415,7 +6415,7 @@ function relEffectText(eff) {
   return srcs.length ? srcs.map(name).join(", then ") : REL_MODES[(eff || {}).mode] || "?";
 }
 // R2a (v0.181.358): each source's SHA256SUMS.sig, as plain text (escaped where it is used)
-const REL_SIG_CLS = {valid: "ok", invalid: "bad", bad_format: "bad"};
+const REL_SIG_CLS = {valid: "ok", missing: "bad", invalid: "bad", bad_format: "bad"};
 function relSigText(s) {
   const k = String((s && s.sig_key) || "");
   switch (s && s.sig) {
@@ -6425,6 +6425,7 @@ function relSigText(s) {
     case "bad_format": return "signature unreadable";
     case "unreachable": return "could not be read";
     case "none": return "not signed";
+    case "missing": return "not signed, but this release must be";
     default: return String((s && s.sig) || "");
   }
 }

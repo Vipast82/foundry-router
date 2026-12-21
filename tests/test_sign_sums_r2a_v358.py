@@ -42,11 +42,30 @@ def _p(path: Path) -> str:
     return str(path).replace("\\", "/")
 
 
-def _sign(f: Path, key_text, cwd=None):
+def _tree(tmp_path: Path, *pubs) -> Path:
+    """A checkout with packaging/sign-sums.sh and an sshsig.py that pins `pubs` (the shipped
+    text, its list replaced)."""
+    d = tmp_path / "tree"
+    for sub in ("packaging", "foundry_platform"):
+        (d / sub).mkdir(parents=True, exist_ok=True)
+    (d / "packaging" / "sign-sums.sh").write_bytes(SCRIPT.read_bytes())
+    text = (ROOT / "foundry_platform" / "sshsig.py").read_text(encoding="utf-8")
+    if pubs:
+        a, b = text.index("RELEASE_SIGNERS: tuple = ("), text.index('SIGS_FROM = "')
+        text = text[:a] + "RELEASE_SIGNERS: tuple = (" + "".join(f'"{p}",\n' for p in pubs) + ")\n" + text[b:]
+    (d / "foundry_platform" / "sshsig.py").write_text(text, encoding="utf-8", newline="\n")
+    return d / "packaging" / "sign-sums.sh"
+
+
+def _pub(key: Path) -> str:
+    return Path(str(key) + ".pub").read_text(encoding="ascii").strip()
+
+
+def _sign(f: Path, key_text, cwd=None, script: Path = SCRIPT):
     env = {k: v for k, v in os.environ.items() if k != "FOUNDRY_RELEASE_SIGNING_KEY"}
     if key_text is not None:
         env["FOUNDRY_RELEASE_SIGNING_KEY"] = key_text
-    return subprocess.run([BASH, _p(SCRIPT), _p(f)], capture_output=True, text=True,
+    return subprocess.run([BASH, _p(script), _p(f)], capture_output=True, text=True,
                           encoding="utf-8", env=env, cwd=str(cwd or ROOT), timeout=120,
                           stdin=subprocess.DEVNULL)
 
@@ -68,15 +87,15 @@ def test_the_script_never_traces_or_prints_the_key():
     assert "umask 077" in t and "mktemp -d" in t and "trap 'rm -rf" in t
     assert "printf '%s\\n' \"$key\" > \"$dir/key\"" in t
     assert '-n "$NS"' in t and 'NS="foundry-release"' in t
-    assert "::notice::no signing key: $file is not signed" in t
+    assert "::notice::" not in t and "exit 0" not in t          # R2b: never a quiet "not signed"
 
 
 @needs_tools
 def test_a_key_signs_and_the_signature_verifies(tmp_path):
     key = kg_key(tmp_path)
-    pub = Path(str(key) + ".pub").read_text(encoding="ascii").strip()
+    pub = _pub(key)
     f = _sums(tmp_path)
-    r = _sign(f, key.read_text(encoding="ascii"))
+    r = _sign(f, key.read_text(encoding="ascii"), script=_tree(tmp_path, "ssh-ed25519 AAAA old", pub))
     assert r.returncode == 0, r.stderr
     fp = kg_fp(Path(str(key) + ".pub"))
     assert r.stdout.strip() == f"signed {_p(f)} by {fp}"
@@ -93,7 +112,7 @@ def test_a_crlf_secret_still_signs(tmp_path):
     key = kg_key(tmp_path)
     f = _sums(tmp_path)
     text = key.read_text(encoding="ascii").replace("\n", "\r\n")
-    r = _sign(f, text)
+    r = _sign(f, text, script=_tree(tmp_path, _pub(key)))
     assert r.returncode == 0, r.stderr
     fp = kg_fp(Path(str(key) + ".pub"))
     assert r.stdout.strip().endswith(" by " + fp)
@@ -102,13 +121,38 @@ def test_a_crlf_secret_still_signs(tmp_path):
 
 
 @needs_tools
+def test_a_key_this_release_does_not_pin_is_refused(tmp_path):
+    """R2b: every installer would refuse its signature, so the release job stops instead."""
+    key, f = kg_key(tmp_path), _sums(tmp_path)
+    text = key.read_text(encoding="ascii")
+    (tmp_path / "two").mkdir()
+    other = _pub(kg_key(tmp_path / "two"))
+    # the shipped list (the real release key) and a list with another key
+    for script in (SCRIPT, _tree(tmp_path), _tree(tmp_path, other)):
+        r = _sign(f, text, script=script)
+        assert r.returncode == 1 and r.stdout == ""
+        assert f"::error::the signing key ({kg_fp(Path(str(key) + '.pub'))}) is not a release key" in r.stderr
+        assert not (tmp_path / "SHA256SUMS.sig").exists()
+        assert "PRIVATE KEY" not in r.stderr and text.splitlines()[1] not in r.stderr
+    # named only in a comment outside the list: not pinned
+    s = _tree(tmp_path, other)
+    sig = s.parents[1] / "foundry_platform" / "sshsig.py"
+    sig.write_text(f'# "{_pub(key)}"\n' + sig.read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
+    assert _sign(f, text, script=s).returncode == 1
+    # a checkout with no list at all never signs
+    sig.unlink()
+    assert _sign(f, text, script=s).returncode != 0 and not (tmp_path / "SHA256SUMS.sig").exists()
+
+
+@needs_tools
 @pytest.mark.parametrize("key_text", [None, "", "  \r\n "])
-def test_no_key_is_a_notice_and_no_sig(tmp_path, key_text):
+def test_no_key_stops_the_job_and_leaves_no_sig(tmp_path, key_text):
     f = _sums(tmp_path)
     (tmp_path / "SHA256SUMS.sig").write_text("stale", encoding="ascii")
     r = _sign(f, key_text)
-    assert r.returncode == 0, r.stderr
-    assert r.stdout.strip() == f"::notice::no signing key: {_p(f)} is not signed"
+    assert r.returncode == 1 and r.stdout == ""
+    assert r.stderr.startswith("::error::no signing key: the repository secret "
+                               "FOUNDRY_RELEASE_SIGNING_KEY is not set (docs/RELEASE_SIGNING.md)")
     assert not (tmp_path / "SHA256SUMS.sig").exists()      # a stale .sig never stays
 
 
@@ -151,17 +195,18 @@ def test_a_stale_sig_is_replaced_and_a_missing_file_fails(tmp_path):
     key = kg_key(tmp_path)
     f = _sums(tmp_path)
     (tmp_path / "SHA256SUMS.sig").write_text("-----BEGIN SSH SIGNATURE-----\nold\n", encoding="ascii")
-    r = _sign(f, key.read_text(encoding="ascii"))
+    s = _tree(tmp_path, _pub(key))
+    r = _sign(f, key.read_text(encoding="ascii"), script=s)
     assert r.returncode == 0, r.stderr
     armored = (tmp_path / "SHA256SUMS.sig").read_text(encoding="ascii")
-    assert S.verify(f.read_bytes(), armored)["status"] == "unpinned"
+    assert S.verify(f.read_bytes(), armored)["key"] == kg_fp(Path(str(key) + ".pub"))
     # a second run over changed bytes signs the new bytes (ssh-keygen would ask before an
     # overwrite; the script removes the old .sig first)
     f.write_bytes(f.read_bytes() + b"\n")
-    r = _sign(f, key.read_text(encoding="ascii"))
+    r = _sign(f, key.read_text(encoding="ascii"), script=s)
     assert r.returncode == 0, r.stderr
     armored = (tmp_path / "SHA256SUMS.sig").read_text(encoding="ascii")
-    assert S.verify(f.read_bytes(), armored)["status"] == "unpinned"
+    assert S.verify(f.read_bytes(), armored)["key"] == kg_fp(Path(str(key) + ".pub"))
     r = _sign(tmp_path / "nope", key.read_text(encoding="ascii"))
     assert r.returncode == 1 and "no such file" in r.stderr
 
@@ -199,7 +244,7 @@ def test_the_sums_list_keeps_the_ten_paths_then_the_two_new_and_the_commit_line(
     comment = WF.read_text(encoding="utf-8")
     comment = comment[comment.index("# B11 (v0.181.300)"):comment.index("  sums:")]
     for p in NEW_TWO + ["@commit", "@release", "@file  SHA256SUMS", "FOUNDRY_RELEASE_SIGNING_KEY",
-                        "ASSETS.SHA256SUMS", "preserve_order", "continue-on-error"]:
+                        "ASSETS.SHA256SUMS", "preserve_order", "R2b", "When the"]:
         assert p in comment, p
 
 
@@ -236,10 +281,13 @@ def test_the_secret_reaches_only_the_two_sign_steps():
         for step in job["steps"]:
             if "secrets." in yaml.safe_dump(step):
                 assert step.get("name") == "Sign", (name, step)
-                # tags only (no secret on a workflow_dispatch from a branch), and a failed
-                # signing never stops the upload of the sums file
+                # tags only (no secret on a workflow_dispatch from a branch); R2b: a failed signing
+                # stops the job, so a sums file is never published without its signature
                 assert step["if"] == "startsWith(github.ref, 'refs/tags/v')"
-                assert step["continue-on-error"] is True
+                assert "continue-on-error" not in step and "continue-on-error" not in job
+                up = [s for s in job["steps"] if "action-gh-release" in s.get("uses", "")]
+                assert job["steps"].index(step) < job["steps"].index(up[0]) and len(up) == 1
+                assert "always()" not in up[0].get("if", "") and "failure()" not in up[0].get("if", "")
                 assert step["env"] == {
                     "FOUNDRY_RELEASE_SIGNING_KEY": "${{ secrets.FOUNDRY_RELEASE_SIGNING_KEY }}"}
                 signs.append((name, step["run"]))
@@ -272,7 +320,9 @@ def test_the_assets_job_needs_both_builds_and_runs_on_tags():
     assert a["steps"][0]["uses"].startswith("actions/checkout@")
     step = a["steps"][1]
     assert step["name"] == "ASSETS.SHA256SUMS"
-    assert step["env"] == {"GH_TOKEN": "${{ github.token }}"}
+    assert step["env"] == {"GH_TOKEN": "${{ github.token }}",
+                           "BUILT_WINDOWS": "${{ needs.windows.outputs.sum }}",
+                           "BUILT_LINUX": "${{ needs.linux.outputs.sum }}"}
     run = step["run"]
     assert "gh release download \"$GITHUB_REF_NAME\" -p 'FoundryClientSetup-*.exe'" in run
     assert "-p 'FoundryClient-*.AppImage' -D \"$in\"" in run and 'in="$(mktemp -d)"' in run
@@ -281,7 +331,8 @@ def test_the_assets_job_needs_both_builds_and_runs_on_tags():
 @pytest.mark.skipif(not BASH, reason="Git bash not installed")
 def test_the_assets_step_writes_sorted_sums_and_the_commit_line(tmp_path):
     """The step's own script under Git bash, with a stand-in gh (a shell function, so no real gh
-    and no network) that writes two files into the -D folder."""
+    and no network) that writes two files into the -D folder. v0.181.365 (R2b): signed only when
+    they are the two files this run's own jobs built."""
     run = _wf()["jobs"]["assets"]["steps"][1]["run"]
     out = tmp_path / "dist"
     log = tmp_path / "gh.log"
@@ -298,15 +349,63 @@ def test_the_assets_step_writes_sorted_sums_and_the_commit_line(tmp_path):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GH_")}
     env["GITHUB_REF_NAME"] = "v0.181.358"
     env["GH_HOST"] = "gh.invalid"            # a real gh, if it ever ran, would reach nothing
-    r = subprocess.run([BASH, "-c", stub + run], capture_output=True, text=True,
-                       encoding="utf-8", cwd=str(ROOT), env=env, timeout=120)
+    h = lambda b: hashlib.sha256(b).hexdigest()  # noqa: E731
+    exe, app = (f"{h(b'exe bytes')}  FoundryClientSetup-0.181.358.exe",
+                f"{h(b'appimage bytes')}  FoundryClient-0.181.358.AppImage")
+
+    def step(**built):
+        return subprocess.run([BASH, "-c", stub + run], capture_output=True, text=True,
+                              encoding="utf-8", cwd=str(ROOT), env={**env, **built}, timeout=120)
+    # the release page holds something else than this run built (or a job passed nothing on)
+    for built in ({"BUILT_WINDOWS": exe, "BUILT_LINUX": app.replace(h(b'appimage bytes'), "0" * 64)},
+                  {"BUILT_WINDOWS": exe, "BUILT_LINUX": ""}, {"BUILT_WINDOWS": exe, "BUILT_LINUX": exe}):
+        r = step(**built)
+        assert r.returncode == 1 and "::error::the release's files are not the ones this run built" in r.stderr
+        assert "@release" not in (out / "ASSETS.SHA256SUMS").read_text(encoding="utf-8")
+    r = step(BUILT_WINDOWS=exe, BUILT_LINUX=app)
     assert r.returncode == 0, r.stderr
     assert log.read_text(encoding="utf-8").split()[:3] == ["release", "download", "v0.181.358"]
     head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True,
                           cwd=str(ROOT), check=True).stdout.strip()
-    h = lambda b: hashlib.sha256(b).hexdigest()  # noqa: E731
     assert (out / "ASSETS.SHA256SUMS").read_text(encoding="utf-8") == (
         f"{h(b'appimage bytes')}  FoundryClient-0.181.358.AppImage\n"
         f"{h(b'exe bytes')}  FoundryClientSetup-0.181.358.exe\n"
         "@release  0.181.358\n@file  ASSETS.SHA256SUMS\n"
         f"@commit  {head}\n")
+
+
+@pytest.mark.skipif(not BASH, reason="Git bash not installed")
+@pytest.mark.parametrize("job,name", [("windows", "FoundryClientSetup-0.181.365.exe"),
+                                      ("linux", "FoundryClient-0.181.365.AppImage")])
+def test_the_build_jobs_pass_on_the_sha_256_of_what_they_built(tmp_path, job, name):
+    """v0.181.365 (R2b): before the upload, so it is the built file's, not the release page's."""
+    j = _wf()["jobs"][job]
+    assert j["outputs"] == {"sum": "${{ steps.sum.outputs.line }}"}
+    steps = j["steps"]
+    i = _step_index(steps, lambda s: s.get("id") == "sum")
+    assert i < _step_index(steps, lambda s: "action-gh-release" in str(s.get("uses")))
+    assert steps[i]["shell"] == "bash" and "if" not in steps[i]
+
+    def run():
+        f = tmp_path / "out"
+        f.write_text("", encoding="utf-8")
+        r = subprocess.run([BASH, "-c", steps[i]["run"]], capture_output=True, text=True, encoding="utf-8",
+                           cwd=str(tmp_path), env={**os.environ, "GITHUB_OUTPUT": _p(f)}, timeout=60)
+        return r, f.read_text(encoding="utf-8")
+    (tmp_path / "dist").mkdir()
+    r, out = run()
+    assert r.returncode == 1 and "::error::one built file was expected" in r.stderr and not out
+    (tmp_path / "dist" / name).write_bytes(b"built")
+    r, out = run()
+    assert r.returncode == 0 and out == f"line={hashlib.sha256(b'built').hexdigest()}  {name}\n", r.stderr
+    (tmp_path / "dist" / name.replace("365", "364")).write_bytes(b"old")
+    r, out = run()
+    assert r.returncode == 1 and not out
+
+
+def test_every_action_is_named_by_its_commit():
+    """v0.181.365 (R2b): a moved tag of someone else's action would run beside the signing key."""
+    uses = [s["uses"] for j in _wf()["jobs"].values() for s in j["steps"] if "uses" in s]
+    assert len(uses) >= 10
+    for u in uses:
+        assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", u), u

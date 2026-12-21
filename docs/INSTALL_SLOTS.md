@@ -126,8 +126,12 @@ one, checked first against the release's `SHA256SUMS` (a mismatch stops it befor
 changes; `FOUNDRY_SETUP_SHA256=<hex>` pins a hash by hand). Every release from v0.181.300 on
 publishes `SHA256SUMS`, so for those a sum that cannot be read (network, rate limit, the few
 minutes after a tag before the release files are up) **stops** the installer too;
-`FOUNDRY_ALLOW_UNVERIFIED=1` runs it anyway with a loud warning. A router on an older release has
-no `SHA256SUMS`: the installer says so and runs on GitHub's TLS alone, as before. The slot installer
+`FOUNDRY_ALLOW_UNVERIFIED=1` runs it anyway with a loud warning. From v0.181.365 on `SHA256SUMS` must
+also be signed by the release key, also for Foundry's own code when the installer's hash is pinned by hand.
+It is checked before the enrolment code is used, so after a stop there the same code still works. An
+installer of that release or later stops at a router that runs an older one (docs/RELEASE_SIGNING.md). An
+installer before it, at a router older than v0.181.300 (no `SHA256SUMS`), says so and runs on GitHub's TLS
+alone. The slot installer
 reads no other downloaded file (the image's tool versions come from the release's git checkout).
 `FOUNDRY_REPO=<git url>` takes Foundry and the image from a fork or a local mirror, and then the
 installer runs as it is, without fetching itself. It is kept in `slot.env`, so later repairs,
@@ -248,6 +252,10 @@ A slot has two things that need to follow a release:
 
       foundry-slot update                 # on the slot, as studio or root
       setup-host.sh --repair              # once, on a slot installed before v0.181.300 (it installs foundry-slot)
+
+  `foundry-slot update` does not replace `foundry-slot` itself; `setup-host.sh --repair` does. Run that
+  once on each slot host after the router runs v0.181.365: from then on it builds only a release that is
+  signed (docs/RELEASE_SIGNING.md).
 
   `foundry-slot update` fetches the router's release into `/srv/studio-slot/image-src`, builds
   `foundry/studio-slot:v<release>` (only the changed layers: minutes; 20-40 min when nothing is
@@ -1149,11 +1157,13 @@ every later upgrade.
 | build fails | `/srv/studio-slot/build.log`; re-run the installer after fixing (no code needed: press Enter), or `foundry-slot update` |
 | "only N GB free on ...'s disk" | free space (`slot-keep <project> save-dirty`, then `sparse --yes` and `repack --yes` from the workstation), give the LXC a bigger disk (Proxmox → the LXC → Resources → Root Disk → Resize), or `--min-free-gb <n>` |
 | "will switch at the next idle" never happens | `foundry-slot status` says what keeps it busy; a Kilo server with its Studio MCP on the slot holds it: stop that session, or `foundry-slot update --switch-now` when no gate runs |
-| "publishes no SHA-256" warning | the router's release is older than v0.181.300 and has no `SHA256SUMS`: nothing to fix (the copy came over GitHub's TLS); pin one with `FOUNDRY_SETUP_SHA256=<hex>` if you have it |
-| "cannot read v... SHA256SUMS" (stopped) | a release from v0.181.300 on whose `SHA256SUMS` could not be read: try again in a few minutes (the release files appear a few minutes after the tag), pin the hash with `FOUNDRY_SETUP_SHA256=<hex>`, or run unverified with `FOUNDRY_ALLOW_UNVERIFIED=1` |
+| "publishes no SHA-256" warning (installers before v0.181.365) | the router's release is older than v0.181.300 and has no `SHA256SUMS`: nothing to fix (the copy came over GitHub's TLS); pin one with `FOUNDRY_SETUP_SHA256=<hex>` if you have it |
+| "cannot read v... SHA256SUMS" (stopped) | a release from v0.181.300 on whose `SHA256SUMS` could not be read: try again in a few minutes (the release files appear a few minutes after the tag), pin the hash with `FOUNDRY_SETUP_SHA256=<hex>` (Foundry's own code still needs the signed file from v0.181.365 on), or run unverified with `FOUNDRY_ALLOW_UNVERIFIED=1`. "the code is not used": the same code still works |
 | Windows: "publishes no SHA-256 for install/slot.ps1" | the router's release is older than v0.181.356 (the first to publish a sum for `slot.ps1`): a run by hand warns and goes on; the slot's own upgrade (`-Unattended`) stops there: run `install\slot.ps1 -Repair` by hand once |
 | Windows: "SHA256SUMS has no line for ..." (stopped) | the release's `SHA256SUMS` was read but does not name that file: by hand, pin the hash with `FOUNDRY_SETUP_SHA256=<hex>` or run unverified with `FOUNDRY_ALLOW_UNVERIFIED=1`; the slot's own upgrade never does either |
-| Windows: the upgrade "waits" (rc 12) | the slot's own upgrade could not read the release's `SHA256SUMS` or its signature (`SHA256SUMS.sig`, once a release key is pinned) yet (its files appear a few minutes after the tag): nothing changed, and with `slot_auto_upgrade` on the coordinator tries again in an hour (no notice to the Lead). After 24 hours of waits for the same release it counts as failed: one notice, Fleet's "upgrade failed" warning, and the 24-hour wait; check that the release's files are published |
+| Windows: the upgrade "waits" (rc 12) | the slot's own upgrade could not read the release's `SHA256SUMS` or its signature (`SHA256SUMS.sig`, from v0.181.365 on) yet (its files appear a few minutes after the tag): nothing changed, and with `slot_auto_upgrade` on the coordinator tries again in an hour (no notice to the Lead). After 24 hours of waits for the same release it counts as failed: one notice, Fleet's "upgrade failed" warning, and the 24-hour wait; check that the release's files are published (docs/RELEASE_SIGNING.md, "When the signing fails") |
+| "...is not signed by the release key" or "does not verify against its signature" (stopped) | do not go on: the release's `SHA256SUMS` changed after it was signed, or another server answered. Press Fleet → Setup → Releases → **Check sources** and look at the release on GitHub |
+| "...is older than v0.181.365, the first..." (stopped) | this installer is newer than the router's release: upgrade the router, or use the installer of the router's own release (RELEASE_SIGNING.md, "Going back") |
 | a newer Docker is wanted | `setup-host.sh --upgrade-docker`: only when every slot on the host is idle (a repair never upgrades Docker) |
 | "the router refused this slot's key" on a repair | the slot was revoked or deleted: **New code**, then run the installer with it |
 | "no workstation ssh key" / "Permission denied (publickey)" | start the coordinator on your main PC (it registers its key), then wait up to 5 minutes or run `foundry-slot-keys` on the slot host |

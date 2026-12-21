@@ -136,7 +136,8 @@ upgrade the router as soon as a release is out, or leave auto update off.
   you need back. A backup made after the upgrade is refused by the older router as "newer than
   this router".
 - Then unlock the secret store again, and roll the workstation back too if it was upgraded
-  (CLIENT_MANAGER.md, "Rolling back an update").
+  (CLIENT_MANAGER.md, "Rolling back an update"). Going back to a release before v0.181.365, the first
+  signed one: RELEASE_SIGNING.md, "Going back", says what each machine needs.
 
 ## Troubleshooting
 

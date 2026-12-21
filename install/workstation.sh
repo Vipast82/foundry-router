@@ -281,9 +281,9 @@ case "$ROUTER" in http://*|https://*) ;; *) ROUTER="http://$ROUTER" ;; esac
 case "$ROUTER" in https://*) ;; *)
     [ -z "$FINGERPRINT" ] || warn "--fingerprint counts only with the router's https address (--router https://<router>:11436): not used" ;;
 esac
-# ---- release signature (phase 8, D66): R2b pins the release key here; never taken from the environment
-RELEASE_SIGNERS=''
-SIGS_FROM=''
+# ---- release signature (phase 8, D66): the release key (v0.181.365); never taken from the environment
+RELEASE_SIGNERS='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIERk8LVDH+fvBkYNt88uG1WJ9ZsQt5TZmqnfEM69L84V foundry-release'
+SIGS_FROM='0.181.365'
 sums_sig_check() {              # sums_sig_check <release> <sums file>: is that exact file signed?
     # Does nothing (no download, no output) while no key is pinned. With a key pinned: a release
     # before SIGS_FROM is not signed, so it stops unless FOUNDRY_ALLOW_UNVERIFIED=1 (a loud
@@ -358,6 +358,26 @@ sums_sig_check() {              # sums_sig_check <release> <sums file>: is that 
     ok "v$rv's SHA256SUMS is signed by the release key"
 }
 # ---- end release signature
+# v0.181.365 (R2b): before a code is used (a code works once): is the router's release signed? The
+# release's own check comes after the enrolment (its answer names the sources), so a release that is
+# still being built or that nobody signed would cost the code. Nothing to do with no key pinned, with
+# FOUNDRY_REPO, or with no release from the router (the enrolment then says why).
+signed_first() {
+    local rv d rc=0
+    [ -n "$RELEASE_SIGNERS" ] && [ -z "${FOUNDRY_REPO:-}" ] || return 0
+    rv=$(curl -fsS -m 10 -k "$ROUTER/health" 2>/dev/null | sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' || true)
+    [[ "$rv" =~ ^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}$ ]] || return 0
+    d=$(mktemp -d) || die "cannot make a temp folder for v$rv's SHA256SUMS: stopped, the code is not used"
+    curl -fsSL -m 20 --max-filesize 1048576 -o "$d/SHA256SUMS" "https://github.com/Vipast82/foundry-router/releases/download/v$rv/SHA256SUMS" 2>/dev/null \
+        || rm -f "$d/SHA256SUMS"
+    ( sums_sig_check "$rv" "$d/SHA256SUMS" ) || rc=1
+    if [ "$rc" = 0 ] && ! [ -f "$d/SHA256SUMS" ] && [ "${FOUNDRY_ALLOW_UNVERIFIED:-}" != 1 ]; then
+        warn "cannot read v$rv's SHA256SUMS (a release's files appear a few minutes after its tag)"
+        rc=1
+    fi
+    rm -rf "$d"
+    [ "$rc" = 0 ] || die "stopped before the enrolment: the code is not used, run this again with it later"
+}
 # this installer must match the router's release (as setup-host.sh): fetch the router's own copy
 # and run that one, before the code is asked for (a code works once)
 # This installer's own newer copy and its SHA256SUMS always come from GitHub: no router is trusted yet.
@@ -610,6 +630,7 @@ if [ "$REPAIR" = 1 ]; then
     ok "enrolment read again: $(py get machine) for $(py get project); router v$(py get router_version)"
 else
     bold "2/6 enrolling with the router"
+    signed_first
     umask 077
     # FOUNDRY_CLIENT_CONFIG: the workstation user's client.toml (D28 reads whose client it is;
     # this runs as root)
@@ -624,8 +645,8 @@ CLONE="$(py get game.clone_url)"; BRANCH="$(py get game.branch)"; STUDIO_SLOT="$
 CLIENTS="$(py get coding_clients)"
 GAME="$ROOT/game/$PROJECT"
 
-# phase 8 R5b: the answer's release_sources says where Foundry comes from. When it names more than
-# GitHub, the block reads v$VERSION from every source, checks it, and REPO becomes that folder for
+# phase 8 R5b: the answer's release_sources says where Foundry comes from. With a release key pinned
+# (v0.181.365), or when it names more than GitHub, the block reads v$VERSION from every source, checks it, and REPO becomes that folder for
 # this run (never kept: the checkout's origin stays ORIGIN). FOUNDRY_REPO given: the list is not used.
 ORIGIN="$REPO"
 release_source() {
@@ -643,7 +664,7 @@ The list is the `release_sources` of an enrolment or repair answer, or GET
 /v1/foundry/release-source. Trusted = read over https with the router's certificate pinned; else
 only GitHub's default repository in it counts. Exit codes:
   0   the folder holds refs/tags/v<release> and refs/heads/main
-  10  nothing to do: GitHub's default repository only, as without a list (nothing was requested)
+  10  nothing to do: GitHub's default repository only and no release key (nothing was requested)
   12  stopped: no source, or no signature, could be read now. Try again later
   1   stopped: another certificate, different commits, a signature that does not fit
 Environment: RELEASE_SIGNERS and SIGS_FROM (the installer's own constants), SSH_KEYGEN (its path
@@ -894,7 +915,10 @@ def signed(src, release, commit, signers, tmp):
         if p.returncode and re.search(rb"(unknown|illegal|invalid) option", p.stderr):
             raise OSError("too old for -Y verify")
     except (OSError, subprocess.TimeoutExpired):
-        stop(f"cannot check v{release}'s signature: no ssh-keygen with -Y verify here")
+        why = "no ssh-keygen with -Y verify here"
+        if os.environ.get("FOUNDRY_ALLOW_UNVERIFIED") == "1":
+            raise Away(why) from None                # as an unread one: GitHub goes on, loudly
+        stop(f"cannot check v{release}'s signature: {why}")
     if p.returncode:
         stop(f"v{release}'s SHA256SUMS from {src.name} is not signed by the release key")
     at = {}
@@ -921,7 +945,7 @@ def main():
     except (ValueError, RecursionError):
         doc = {}
     srcs = sources(doc, trusted)
-    if len(srcs) == 1 and not srcs[0].host and srcs[0].repo == REPO and (not signers or allow):
+    if len(srcs) == 1 and not srcs[0].host and srcs[0].repo == REPO and not signers:
         sys.exit(10)
     old = bool(signers and since and ver(release) < ver(since))
     if old and not allow:
@@ -960,8 +984,8 @@ def main():
             if why and not allow:
                 stop(f"the signed SHA256SUMS of {tag} could not be read ({'; '.join(why)})", 12)
             if why or old:
-                note(f"!!! {tag} is NOT VERIFIED by a signature: FOUNDRY_ALLOW_UNVERIFIED=1 goes "
-                     "on anyway")
+                note(f"!!! {tag} is NOT VERIFIED by a signature ({'; '.join(why) or 'too old'}): "
+                     "FOUNDRY_ALLOW_UNVERIFIED=1 goes on anyway")
         # only what was compared: main is the tag's commit, and the tag object is GitHub's (it
         # holds a name of its own) or none. The LAN server's own main never leaves this folder
         obj = next((g[2] for g in got if not g[0].host), commit)
@@ -990,7 +1014,7 @@ RELEASE_FETCH
         python3 "$WORK/release-fetch.py" "$VERSION" "$WORK/release.git" "$trusted") || rc=$?
     case "$rc" in
         0) REPO="$WORK/release.git" ;;
-        10) ;;                          # GitHub's default repository only: as without a list
+        10) ;;                          # GitHub only and no release key: as without a list
         *) [ "$REPAIR" = 1 ] || warn "the code is used now: make a New code (Access → Machines) to run this again"
            exit 1 ;;
     esac

@@ -25,6 +25,9 @@ from pathlib import Path
 import pytest
 from tests.stand_in import stand_in as _write
 
+from tests.release_key import unpinned
+from tests.stand_in import stand_in as _write
+
 ROOT = Path(__file__).resolve().parents[1]
 WF = ROOT / ".github" / "workflows" / "client-release.yml"
 
@@ -91,7 +94,7 @@ esac
 '''
 
 PCT = r'''#!/usr/bin/bash
-{ printf 'pct'; printf ' [%s]' "$@"; echo; } >> "$STUB_LOG"
+_l="pct"; for _a in "$@"; do _l="$_l [$_a]"; done; printf '%s\n' "$_l" >> "$STUB_LOG"
 case "$1" in
     status) exit 2 ;;
     push) /usr/bin/cp "$3" "$STUB_DIR/pushed" ;;
@@ -102,7 +105,7 @@ exit 0
 '''
 
 PVEAM = r'''#!/usr/bin/bash
-{ printf 'pveam'; printf ' [%s]' "$@"; echo; } >> "$STUB_LOG"
+_l="pveam"; for _a in "$@"; do _l="$_l [$_a]"; done; printf '%s\n' "$_l" >> "$STUB_LOG"
 case "$1" in
     available|list) echo "system          debian-13-standard_13.1-2_amd64.tar.zst" ;;
 esac
@@ -110,7 +113,7 @@ exit 0
 '''
 
 PVESM = r'''#!/usr/bin/bash
-{ printf 'pvesm'; printf ' [%s]' "$@"; echo; } >> "$STUB_LOG"
+_l="pvesm"; for _a in "$@"; do _l="$_l [$_a]"; done; printf '%s\n' "$_l" >> "$STUB_LOG"
 echo "Name Type Status Total Used Available %"
 echo "local dir active 100 1 99 1%"
 '''
@@ -118,7 +121,7 @@ echo "local dir active 100 1 99 1%"
 # v0.181.356 (sums) fix: stat answers by path: the installer beside the script ($STAT_FILE), its
 # folder ($STAT_DIR, the run folder) and every folder above ($STAT_UP); "fail" exits 1
 STAT = r'''#!/usr/bin/bash
-{ printf 'stat'; printf ' [%s]' "$@"; echo; } >> "$STUB_LOG"
+_l="stat"; for _a in "$@"; do _l="$_l [$_a]"; done; printf '%s\n' "$_l" >> "$STUB_LOG"
 p="${@: -1}"
 case "$p" in
     */workstation.sh|*/setup-host.sh) a="$STAT_FILE" ;;
@@ -177,7 +180,8 @@ def _stage(tmp: Path, kind: str, *, beside: bytes | None = None, sha256sum: bool
     _write(b / "sleep", '#!/usr/bin/bash\nexit 0\n')
     _write(b / "python3", f'#!/usr/bin/bash\nexec "{_posix(sys.executable)}" "$@"\n')
     dst = tmp / "run" / Path(script).name
-    shutil.copy(ROOT / script, dst)
+    # with no release key (v0.181.365 pins one: tests/test_release_key_r2b_v364.py)
+    _write(dst, unpinned((ROOT / script).read_bytes().decode("utf-8")))
     if beside is not None:
         (tmp / "run" / base).write_bytes(beside)
     if beside_link is not None:
@@ -311,6 +315,9 @@ def test_allow_unverified_lets_an_unreadable_sha256sums_through_loudly(tmp_path,
     r = _run(tmp_path, kind, FOUNDRY_ALLOW_UNVERIFIED="1")
     assert r.rc == 0 and r.created, r.text
     assert f"!!! v{REL}'s {repo} is NOT VERIFIED" in r.out
+    # v0.181.365 (R2b): the installer inside the container checks the signature too, so it is told
+    assert "[FOUNDRY_ALLOW_UNVERIFIED=1]" in r.log.split("pct [exec]")[-1]
+    assert "FOUNDRY_ALLOW_UNVERIFIED" not in _run(tmp_path, kind, sums=_sums((GOOD, repo))).log
     for v in ("yes", "true", "0"):                           # only 1 counts
         assert _run(tmp_path, kind, FOUNDRY_ALLOW_UNVERIFIED=v).rc == 1, v
     # it never lets a mismatch through

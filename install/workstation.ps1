@@ -139,9 +139,9 @@ function Update-SessionPath {
 # release publishes SHA256SUMS, so none read (network, rate limit, a release still being built)
 # stops too, unless FOUNDRY_ALLOW_UNVERIFIED=1; an older release has none: warn and run.
 $SumsFrom = [version]"0.181.300"
-# D66 (v0.181.358): R2b pins the release key here. It is never taken from the environment.
-$ReleaseSigners = @()
-$SigsFrom = ""
+# D66: the release key, and the first release that must be signed (v0.181.365). It is never taken from the environment.
+$ReleaseSigners = @("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIERk8LVDH+fvBkYNt88uG1WJ9ZsQt5TZmqnfEM69L84V foundry-release")
+$SigsFrom = "0.181.365"
 function Test-SumsSignature([string]$Release, [byte[]]$Sums, [switch]$Unattended, [switch]$Read) {
     # D66 (v0.181.358, the same text in workstation.ps1 and slot.ps1). No key pinned: nothing
     # fetched, nothing printed. Once a release key is pinned, a release from $SigsFrom on must sign
@@ -325,7 +325,7 @@ function Read-ReleaseSources([string]$Release, [string]$List, [bool]$Trusted, [s
     # v$Release from the router's release sources ($List: release_sources of its answer, JSON),
     # read and checked by install\release-fetch.py ($ReleaseFetch) into this run's private
     # folder ($work). Returns that repository's file:// address for git, or "" when there is
-    # nothing to do (GitHub's default repository only: nothing was requested, $Repo is used as
+    # nothing to do (GitHub's default repository only and no release key pinned: $Repo is used as
     # before). $Trusted: the answer was read over https with the router's certificate pinned or
     # confirmed in this run. Anything else stops the run here: exit 1, or 12 under -Unattended
     # when trying again later may help (the slot's upgrade waits, as for an unread SHA256SUMS).
@@ -501,8 +501,12 @@ def conn(router, fp):
     if fp and fp.replace(":", "").upper() != got.replace(":", ""):
         sys.exit(f"X the router's certificate is {got}, not the one expected: stopped")
     if not fp:
-        print(f"   router certificate SHA-256: {got}")
-        if input("   Same as Access -> Secrets -> Transport shows? [y/N] ").strip().lower() != "y":
+        # v0.181.365: on the console (stderr), never on stdout, which Invoke-Helper captures: the
+        # question and the fingerprint are seen before an answer is read (slot.ps1 does the same)
+        sys.stderr.write(f"   router certificate SHA-256: {got}\n"
+                         "   Same as Access -> Secrets -> Transport shows? [y/N] ")
+        sys.stderr.flush()
+        if sys.stdin.readline().strip().lower() != "y":
             sys.exit("X stopped: certificate not confirmed")
     return c, got
 def _owner_fields():
@@ -531,6 +535,21 @@ if cmd == "health":
         c.request("GET", "/health"); d = json.loads(c.getresponse().read() or b"{}")
         print(d.get("version") or "")
     except (OSError, ValueError, SystemExit):
+        print("")
+elif cmd == "release":
+    # v0.181.365 (R2b): the router's release before a code is used, whatever certificate it shows
+    # (as the shell installers read it; the certificate is confirmed at the enrolment). It only says
+    # which release's signature is checked first; nothing is sent
+    try:
+        u = urllib.parse.urlsplit(router)
+        if u.scheme == "https":
+            ctx = ssl.create_default_context(); ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE
+            c = http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=30, context=ctx)
+        else:
+            c = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=30)
+        c.request("GET", "/health"); d = json.loads(c.getresponse().read(1 << 20) or b"{}")
+        print(d.get("version") or "")
+    except (OSError, ValueError, AttributeError, http.client.HTTPException):
         print("")
 elif cmd == "enroll":
     try:
@@ -591,7 +610,7 @@ The list is the `release_sources` of an enrolment or repair answer, or GET
 /v1/foundry/release-source. Trusted = read over https with the router's certificate pinned; else
 only GitHub's default repository in it counts. Exit codes:
   0   the folder holds refs/tags/v<release> and refs/heads/main
-  10  nothing to do: GitHub's default repository only, as without a list (nothing was requested)
+  10  nothing to do: GitHub's default repository only and no release key (nothing was requested)
   12  stopped: no source, or no signature, could be read now. Try again later
   1   stopped: another certificate, different commits, a signature that does not fit
 Environment: RELEASE_SIGNERS and SIGS_FROM (the installer's own constants), SSH_KEYGEN (its path
@@ -842,7 +861,10 @@ def signed(src, release, commit, signers, tmp):
         if p.returncode and re.search(rb"(unknown|illegal|invalid) option", p.stderr):
             raise OSError("too old for -Y verify")
     except (OSError, subprocess.TimeoutExpired):
-        stop(f"cannot check v{release}'s signature: no ssh-keygen with -Y verify here")
+        why = "no ssh-keygen with -Y verify here"
+        if os.environ.get("FOUNDRY_ALLOW_UNVERIFIED") == "1":
+            raise Away(why) from None                # as an unread one: GitHub goes on, loudly
+        stop(f"cannot check v{release}'s signature: {why}")
     if p.returncode:
         stop(f"v{release}'s SHA256SUMS from {src.name} is not signed by the release key")
     at = {}
@@ -869,7 +891,7 @@ def main():
     except (ValueError, RecursionError):
         doc = {}
     srcs = sources(doc, trusted)
-    if len(srcs) == 1 and not srcs[0].host and srcs[0].repo == REPO and (not signers or allow):
+    if len(srcs) == 1 and not srcs[0].host and srcs[0].repo == REPO and not signers:
         sys.exit(10)
     old = bool(signers and since and ver(release) < ver(since))
     if old and not allow:
@@ -908,8 +930,8 @@ def main():
             if why and not allow:
                 stop(f"the signed SHA256SUMS of {tag} could not be read ({'; '.join(why)})", 12)
             if why or old:
-                note(f"!!! {tag} is NOT VERIFIED by a signature: FOUNDRY_ALLOW_UNVERIFIED=1 goes "
-                     "on anyway")
+                note(f"!!! {tag} is NOT VERIFIED by a signature ({'; '.join(why) or 'too old'}): "
+                     "FOUNDRY_ALLOW_UNVERIFIED=1 goes on anyway")
         # only what was compared: main is the tag's commit, and the tag object is GitHub's (it
         # holds a name of its own) or none. The LAN server's own main never leaves this folder
         obj = next((g[2] for g in got if not g[0].host), commit)
@@ -1128,6 +1150,17 @@ try {
     }
     if ($code) {
         Say "2/5 enrollment"
+        if (@($ReleaseSigners | Where-Object { ([string]$_).Trim() }).Count -gt 0 -and -not $repoGiven) {
+            # v0.181.365 (R2b): the code works once, and Foundry's own signature check comes after
+            # the enrolment: a release that is not signed (or still being built) stops here first
+            $first = [string](Invoke-Helper @("release"))
+            if ($first -cmatch '^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}\z') {
+                Write-Host "   v${first}: its signature is checked before the code is used (after a stop here the same code still works)"
+                if (-not (Get-ReleaseSums $first) -and $env:FOUNDRY_ALLOW_UNVERIFIED -ne "1") {
+                    Die "cannot read v$first's SHA256SUMS (a release's files appear a few minutes after its tag): stopped, nothing changed, the code is not used"
+                }
+            }
+        }
         $env:CODE = $code
         Invoke-Helper @("enroll")
         $rc = $LASTEXITCODE

@@ -205,11 +205,21 @@ checked against the same file before that installer reads it.
 From v0.181.300 on, every release publishes `SHA256SUMS`. If it cannot be read (network, rate
 limit, a release still being built), the installer stops. Two ways past it:
 
-- `FOUNDRY_SETUP_SHA256=<hex>` pins the installer's hash by hand;
+- `FOUNDRY_SETUP_SHA256=<hex>` pins the installer's hash by hand (from v0.181.365 on, Foundry's own code
+  still needs the signed `SHA256SUMS` after that);
 - `FOUNDRY_ALLOW_UNVERIFIED=1` runs it unchecked, with a loud warning.
 
-An older release has no `SHA256SUMS`: a warning, and it runs (`setup-host.sh` follows the same
-rule).
+From v0.181.365 on, `SHA256SUMS` must also be signed by the release key (docs/RELEASE_SIGNING.md). The
+check needs `ssh-keygen` from OpenSSH 8.1 or newer (`apt install openssh-client`; Windows 11 and Git for
+Windows have it). A signature that does not verify always stops. An installer of v0.181.365 or later stops
+at a router that runs an older release: upgrade the router first, or use that release's own installer
+(RELEASE_SIGNING.md, "Going back").
+
+An enrolment code works once, so the signature is checked before the code is used. After a stop there, run
+the same command again later with the same code.
+
+An installer before v0.181.365 at a router older than v0.181.300 finds no `SHA256SUMS`: a warning, and it
+runs (`setup-host.sh` follows the same rule).
 
 Foundry's own code comes from GitHub. From v0.181.363 on, when the router's release source is **Both**
 (Fleet → Setup → Releases, [INSTALL_GIT_SERVER.md](INSTALL_GIT_SERVER.md) 7c), it is read from GitHub and
@@ -368,7 +378,7 @@ powershell -ExecutionPolicy Bypass -File workstation.ps1 -Router http://<router>
 - The router's own copy of the script runs when this one differs. It and its `pins.env` are
   checked against the release's `SHA256SUMS` first, the same rule as on Linux: a mismatch stops.
   From v0.181.300, an unreadable `SHA256SUMS` stops too, unless `FOUNDRY_SETUP_SHA256` or
-  `FOUNDRY_ALLOW_UNVERIFIED=1` is set.
+  `FOUNDRY_ALLOW_UNVERIFIED=1` is set. From v0.181.365 it must be signed, as on Linux.
 - Foundry's own code: from GitHub, or from both sources when the router says so, as on Linux.
 - `-Import FILE` brings over an export; `-AtBoot` starts the client at boot (Task Scheduler; Windows
   asks for the account's password itself) instead of at sign-in.

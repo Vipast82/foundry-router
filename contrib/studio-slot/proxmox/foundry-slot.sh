@@ -679,9 +679,9 @@ esac
 
 # ---- where a release comes from (phase 8 R5b): the router's release source list. setup-host.sh
 # reads it in its enrolment answer (and passes --source here); an update by itself asks the router.
-# R2b pins the release key here too, as in setup-host.sh; never taken from the environment
-RELEASE_SIGNERS=''
-SIGS_FROM=''
+# the release key (v0.181.365), as in setup-host.sh; never taken from the environment
+RELEASE_SIGNERS='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIERk8LVDH+fvBkYNt88uG1WJ9ZsQt5TZmqnfEM69L84V foundry-release'
+SIGS_FROM='0.181.365'
 read_sources() {                # the list as JSON; anything wrong: nothing, and a note
     URL="$(envget FOUNDRY_URL)" FP="$(envget FOUNDRY_TLS_FINGERPRINT)" KEYFILE="$ROOT/slot-key/slot-key.txt" \
         python3 - <<'PY'
@@ -767,7 +767,7 @@ The list is the `release_sources` of an enrolment or repair answer, or GET
 /v1/foundry/release-source. Trusted = read over https with the router's certificate pinned; else
 only GitHub's default repository in it counts. Exit codes:
   0   the folder holds refs/tags/v<release> and refs/heads/main
-  10  nothing to do: GitHub's default repository only, as without a list (nothing was requested)
+  10  nothing to do: GitHub's default repository only and no release key (nothing was requested)
   12  stopped: no source, or no signature, could be read now. Try again later
   1   stopped: another certificate, different commits, a signature that does not fit
 Environment: RELEASE_SIGNERS and SIGS_FROM (the installer's own constants), SSH_KEYGEN (its path
@@ -1018,7 +1018,10 @@ def signed(src, release, commit, signers, tmp):
         if p.returncode and re.search(rb"(unknown|illegal|invalid) option", p.stderr):
             raise OSError("too old for -Y verify")
     except (OSError, subprocess.TimeoutExpired):
-        stop(f"cannot check v{release}'s signature: no ssh-keygen with -Y verify here")
+        why = "no ssh-keygen with -Y verify here"
+        if os.environ.get("FOUNDRY_ALLOW_UNVERIFIED") == "1":
+            raise Away(why) from None                # as an unread one: GitHub goes on, loudly
+        stop(f"cannot check v{release}'s signature: {why}")
     if p.returncode:
         stop(f"v{release}'s SHA256SUMS from {src.name} is not signed by the release key")
     at = {}
@@ -1045,7 +1048,7 @@ def main():
     except (ValueError, RecursionError):
         doc = {}
     srcs = sources(doc, trusted)
-    if len(srcs) == 1 and not srcs[0].host and srcs[0].repo == REPO and (not signers or allow):
+    if len(srcs) == 1 and not srcs[0].host and srcs[0].repo == REPO and not signers:
         sys.exit(10)
     old = bool(signers and since and ver(release) < ver(since))
     if old and not allow:
@@ -1084,8 +1087,8 @@ def main():
             if why and not allow:
                 stop(f"the signed SHA256SUMS of {tag} could not be read ({'; '.join(why)})", 12)
             if why or old:
-                note(f"!!! {tag} is NOT VERIFIED by a signature: FOUNDRY_ALLOW_UNVERIFIED=1 goes "
-                     "on anyway")
+                note(f"!!! {tag} is NOT VERIFIED by a signature ({'; '.join(why) or 'too old'}): "
+                     "FOUNDRY_ALLOW_UNVERIFIED=1 goes on anyway")
         # only what was compared: main is the tag's commit, and the tag object is GitHub's (it
         # holds a name of its own) or none. The LAN server's own main never leaves this folder
         obj = next((g[2] for g in got if not g[0].host), commit)
@@ -1115,7 +1118,7 @@ RELEASE_FETCH
     list=""
     case "$rc" in
         0) FROM="$RELDIR/release.git" ;;
-        10) ;;                  # GitHub's default repository only: as without a list
+        10) ;;                  # GitHub only and no release key: as without a list
         *) exit 1 ;;
     esac
 }

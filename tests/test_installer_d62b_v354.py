@@ -33,8 +33,12 @@ from pathlib import Path
 import pytest
 from tests.stand_in import stand_in
 
+from tests.release_key import unpinned
+from tests.stand_in import stand_in
+
 ROOT = Path(__file__).resolve().parents[1]
-PS1 = (ROOT / "install" / "slot.ps1").read_text(encoding="utf-8")
+# with no release key (v0.181.365 pins one: tests/test_release_key_r2b_v364.py)
+PS1 = unpinned((ROOT / "install" / "slot.ps1").read_text(encoding="utf-8"))
 PS51 = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
 SHELLS = [x for x in (shutil.which("pwsh"), PS51 if Path(PS51).exists() else None) if x]
 needs_ps = pytest.mark.skipif(not SHELLS, reason="no PowerShell")
@@ -174,26 +178,32 @@ def test_the_installer_keeps_exactly_the_keys_the_key_sync_keeps(tmp_path, shell
 
 # ------------------------------------------------------------------------------- A-L3
 
-def _helper(tmp_path) -> Path:
-    m = re.search(r"\$Helper = @'\n(.*?)\n'@\n", PS1, re.S)
+WS_PS1 = (ROOT / "install" / "workstation.ps1").read_text(encoding="utf-8")
+
+
+def _helper(tmp_path, script=None) -> Path:
+    m = re.search(r"\$Helper = @'\n(.*?)\n'@\n", script or PS1, re.S)
     f = tmp_path / "api.py"
     f.write_text(m.group(1), encoding="utf-8")
     return f
 
 
+@pytest.mark.parametrize("kind", ["slot", "workstation"])
 @pytest.mark.parametrize("answer,ok", [("y\n", True), ("n\n", False)])
-def test_the_certificate_question_is_on_the_console_not_on_captured_stdout(tmp_path, answer, ok):
+def test_the_certificate_question_is_on_the_console_not_on_captured_stdout(tmp_path, answer, ok, kind):
     """The installer captures the helper's stdout (Invoke-Helper): the fingerprint and the
-    question go to stderr, which reaches the console, and the answer is read after them."""
-    api = _helper(tmp_path)
+    question go to stderr, which reaches the console, and the answer is read after them.
+    v0.181.365: workstation.ps1 does it too."""
+    script = {"slot": PS1, "workstation": WS_PS1}[kind]
+    api = _helper(tmp_path, script)
     run = tmp_path / "run.py"
     run.write_text(
-        "import http.client, json, runpy, sys\n"
+        f"import http.client, json, runpy, sys\nKIND = {kind!r}\n"
         "class Sock:\n"
         "    def getpeercert(self, binary_form=False): return b'cert-bytes'\n"
         "class Resp:\n"
         "    status = 200\n"
-        "    def read(self): return json.dumps({'kind': 'slot', 'machine': 'm1', 'project': 'p', 'slot': 's1',\n"
+        "    def read(self): return json.dumps({'kind': KIND, 'machine': 'm1', 'project': 'p', 'slot': 's1',\n"
         "                                       'router_version': '0.181.354', 'key': 'K' * 30}).encode()\n"
         "class Conn:\n"
         "    def __init__(self, *a, **k): self.sock = Sock()\n"
@@ -212,12 +222,13 @@ def test_the_certificate_question_is_on_the_console_not_on_captured_stdout(tmp_p
     assert f"router certificate SHA-256: {fp}" in r.stderr and "[y/N]" in r.stderr, r.stderr
     assert "certificate" not in r.stdout and fp not in r.stdout and "[y/N]" not in r.stdout
     if ok:
-        assert r.returncode == 0 and "OK  enrolled as m1" in r.stdout, r.stdout + r.stderr
+        said = {"slot": "OK  enrolled as m1", "workstation": "OK  enrolled: m1 for p"}[kind]
+        assert r.returncode == 0 and said in r.stdout, r.stdout + r.stderr
         assert json.loads((tmp_path / "enroll.json").read_text(encoding="utf-8"))["tls_pinned"] == fp
     else:
         assert r.returncode != 0 and "certificate not confirmed" in r.stderr
         assert not (tmp_path / "enroll.json").exists()
-    helper = re.search(r"\$Helper = @'\n(.*?)\n'@\n", PS1, re.S).group(1)
+    helper = re.search(r"\$Helper = @'\n(.*?)\n'@\n", script, re.S).group(1)
     assert "input(" not in helper and 'print(f"   router certificate' not in helper
 
 

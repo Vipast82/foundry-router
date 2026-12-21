@@ -23,6 +23,10 @@ from tests.test_releases_card_r1_v357 import NODE, UI, _answer, _run
 from tests.test_releases_r1_v357 import (ADMIN, CFG, CHECK, FP_A, FP_B, GET, LATEST, LOCAL, OPEN,
                                          SUMS_A, SUMS_B, _events, _github_urls, _inject, _keys,
                                          _local_urls, _protect, _svc)
+from tests.release_key import no_release_key  # noqa: F401  (a fixture)
+
+# what came before v0.181.365: no release key pinned
+pytestmark = pytest.mark.usefixtures("no_release_key")
 
 BOTH = {"release_source": "both"}
 

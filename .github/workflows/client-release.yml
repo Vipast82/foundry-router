@@ -22,9 +22,11 @@ jobs:
   # "@file  SHA256SUMS" and last "@commit  <the tag's commit>" (every parser matches 64 hex and
   # a path, so it skips lines starting with @; a signature binds the file to its release and name).
   # The Sign step (tags only) signs SHA256SUMS with the release key (packaging/sign-sums.sh; the
-  # secret FOUNDRY_RELEASE_SIGNING_KEY is given to that step only). With no secret it prints a
-  # notice and publishes no .sig. A failed signing is an ::error:: annotation but does not stop
-  # the job (continue-on-error), so SHA256SUMS is still published, without a .sig.
+  # secret FOUNDRY_RELEASE_SIGNING_KEY is given to that step only).
+  # v0.181.365 (R2b): the key is pinned in the installers, so an unsigned release is of no use. No
+  # secret, a key that is not pinned or a failed signing stops the job before it publishes its
+  # sums file. Then: fix the secret and re-run the failed jobs (docs/RELEASE_SIGNING.md, "When the
+  # signing fails"); the tag stays as it is.
   # The upload keeps the listed order (preserve_order: one file after the other), so
   # SHA256SUMS.sig is uploaded before SHA256SUMS: a reader that finds SHA256SUMS also finds its
   # signature.
@@ -32,10 +34,13 @@ jobs:
   # release's FoundryClientSetup-*.exe and FoundryClient-*.AppImage ("<sha256>  <file name>",
   # sorted by name, then the @release, "@file  ASSETS.SHA256SUMS" and @commit lines), signs it
   # the same way and publishes it (.sig first).
+  # v0.181.365 (R2b): windows and linux pass on the SHA-256 of what they built, and the assets job
+  # signs only when the release's files are exactly those. The actions are named by commit: a moved
+  # tag of theirs would run beside the signing key.
   sums:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
       - name: SHA256SUMS
         run: |
           mkdir -p dist
@@ -53,11 +58,10 @@ jobs:
           cat dist/SHA256SUMS
       - name: Sign
         if: startsWith(github.ref, 'refs/tags/v')
-        continue-on-error: true
         env:
           FOUNDRY_RELEASE_SIGNING_KEY: ${{ secrets.FOUNDRY_RELEASE_SIGNING_KEY }}
         run: bash packaging/sign-sums.sh dist/SHA256SUMS
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65  # v2.6.2
         if: startsWith(github.ref, 'refs/tags/')
         with:
           fail_on_unmatched_files: false
@@ -66,9 +70,11 @@ jobs:
 
   windows:
     runs-on: windows-latest
+    outputs:
+      sum: ${{ steps.sum.outputs.line }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
           python-version: "3.12"
       - name: Install
@@ -93,16 +99,27 @@ jobs:
           choco install innosetup -y --no-progress
           $v = "${{ github.ref_name }}".TrimStart("v")
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=$v" packaging\windows\FoundryClient.iss
-      - uses: softprops/action-gh-release@v2
+      - name: Its SHA-256
+        id: sum
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          set -- FoundryClientSetup-*.exe
+          if [ "$#" != 1 ] || [ ! -f "$1" ]; then echo "::error::one built file was expected: $*" >&2; exit 1; fi
+          echo "line=$(sha256sum < "$1" | cut -c1-64)  $1" >> "$GITHUB_OUTPUT"
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65  # v2.6.2
         if: startsWith(github.ref, 'refs/tags/')
         with:
           files: dist/FoundryClientSetup-*.exe
 
   linux:
     runs-on: ubuntu-22.04
+    outputs:
+      sum: ${{ steps.sum.outputs.line }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
           python-version: "3.12"
       - name: System packages
@@ -120,7 +137,16 @@ jobs:
           dist/FoundryClient/foundry-client provision --plan --dry-run --components all
       - name: AppImage
         run: bash packaging/linux/build_appimage.sh "${GITHUB_REF_NAME#v}"
-      - uses: softprops/action-gh-release@v2
+      - name: Its SHA-256
+        id: sum
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          set -- FoundryClient-*.AppImage
+          if [ "$#" != 1 ] || [ ! -f "$1" ]; then echo "::error::one built file was expected: $*" >&2; exit 1; fi
+          echo "line=$(sha256sum < "$1" | cut -c1-64)  $1" >> "$GITHUB_OUTPUT"
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65  # v2.6.2
         if: startsWith(github.ref, 'refs/tags/')
         with:
           files: dist/FoundryClient-*.AppImage
@@ -130,10 +156,12 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
       - name: ASSETS.SHA256SUMS
         env:
           GH_TOKEN: ${{ github.token }}
+          BUILT_WINDOWS: ${{ needs.windows.outputs.sum }}
+          BUILT_LINUX: ${{ needs.linux.outputs.sum }}
         run: |
           set -euo pipefail
           mkdir -p dist
@@ -145,17 +173,21 @@ jobs:
           ( cd "$in" && for f in *; do
               sha256sum < "$f" | awk -v f="$f" '{print $1 "  " f}'
             done ) | LC_ALL=C sort -k2 > dist/ASSETS.SHA256SUMS
+          # only what this run's own jobs built is signed, never what the release page holds now
+          if ! printf '%s\n' "$BUILT_WINDOWS" "$BUILT_LINUX" | LC_ALL=C sort -k2 | cmp -s - dist/ASSETS.SHA256SUMS; then
+            echo "::error::the release's files are not the ones this run built: nothing is signed. Look at the release page" >&2
+            exit 1
+          fi
           printf '@release  %s\n' "${GITHUB_REF_NAME#v}" >> dist/ASSETS.SHA256SUMS
           printf '@file  %s\n' ASSETS.SHA256SUMS >> dist/ASSETS.SHA256SUMS
           printf '@commit  %s\n' "$(git rev-parse HEAD)" >> dist/ASSETS.SHA256SUMS
           cat dist/ASSETS.SHA256SUMS
       - name: Sign
         if: startsWith(github.ref, 'refs/tags/v')
-        continue-on-error: true
         env:
           FOUNDRY_RELEASE_SIGNING_KEY: ${{ secrets.FOUNDRY_RELEASE_SIGNING_KEY }}
         run: bash packaging/sign-sums.sh dist/ASSETS.SHA256SUMS
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65  # v2.6.2
         with:
           fail_on_unmatched_files: false
           preserve_order: true

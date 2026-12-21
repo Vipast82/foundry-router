@@ -131,7 +131,9 @@ GitHub's default repository, nothing changes. When the router names a copy on th
   another certificate, by different commits (both an alert at once) or by a source that did not
   answer (an alert after a day) is tried again after 6 hours. A bad signature, or a tag that is
   not on main, is an alert at once and is not tried again by itself. Update now always tries.
-- The LAN copy alone is enough only for a release signed with a key this client knows.
+- From v0.181.365 on a release must be signed by the release key (docs/RELEASE_SIGNING.md), from GitHub
+  too. The LAN copy alone is enough only with that signature. A fork named in `client.update_repo` is not
+  signed by it, so the client cannot update from one.
 - The last trusted list is kept in `release-sources.json` in the client's settings folder for when
   the router is down. `client.update_repo`, changed by hand in client.toml, wins over the list.
 
@@ -175,7 +177,9 @@ API: `GET /api/update`, `POST /api/update/apply {tag?}`, `POST /api/update/cance
 checking or waiting for the gap).
 
 **Rolling back an update.** The update job only moves forward: **Update now** with an older
-tag answers "not newer". To go back by hand:
+tag answers "not newer", or that the release is older than the first signed one. An update that fails
+goes back by itself and needs no signature for it. To go back by hand (slots and the router:
+[RELEASE_SIGNING.md](RELEASE_SIGNING.md), "Going back"), turn `client.auto_update` off first, then:
 
 1. Pause the projects (control center) and wait until no session is working.
 2. Stop the coordinator through the client (`POST /api/components/coordinator/stop` on the
