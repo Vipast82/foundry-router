@@ -205,6 +205,7 @@ def test_hand_edited_and_odd_values_never_break_the_router():
 
 
 def test_status_keeps_the_vram_note_and_reads_the_install_drive(tmp_path, monkeypatch):
+    monkeypatch.setattr(S._plat, "is_windows", lambda *a: True)   # a Windows workstation's rows
     seen = []
     monkeypatch.setattr(S, "measure", lambda root, router: seen.append(root) or
                         _facts(gpus=[{"name": "iGPU", "vram_gb": 2.0}]))
@@ -286,7 +287,8 @@ def test_run_check_asks_on_red_and_saves_the_answer(tmp_path):
     assert S.load(tmp_path)["accepted"] is False and any("warning only" in x for x in said)
 
 
-def test_status_rechecks_and_keeps_the_acceptance(tmp_path):
+def test_status_rechecks_and_keeps_the_acceptance(tmp_path, monkeypatch):
+    monkeypatch.setattr(S._plat, "is_windows", lambda *a: True)   # windows_workstation's limits
     low = _facts(disk_free_gb=10.0)
     S.run_check(None, "C:/x", facts=low, cfg_dir=tmp_path, say=lambda s: None, accept=True)
     r = S.recheck({"windows_workstation": {"min_disk_gb": 5}}, "", cfg_dir=tmp_path, facts=low)

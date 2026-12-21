@@ -24,6 +24,7 @@ from foundry_coordinator import studio_edits as SE
 from tests.coordinator.test_studio_import_v328 import keep_gate_profile  # noqa: F401
 from tests.coordinator.test_studio_edits_v327 import (  # noqa: F401  (game is a fixture)
     RUNTIME, HashStudio, commit, game, git, hand_edit, sync)
+from tests.stand_in import stand_in
 
 ROOT = Path(__file__).resolve().parents[2]
 SLOT_DIR = ROOT / "contrib" / "studio-slot"
@@ -482,14 +483,10 @@ def _stubs(tmp_path: Path) -> Path:
     bin_ = tmp_path / "bin"
     bin_.mkdir()
     log = tmp_path / "calls.log"
-    (bin_ / "pkill").write_text(f'#!/bin/sh\necho "pkill $* flag=$(cat "$HOME/.foundry-sync" '
-                                f'2>/dev/null)" >> "{_posix(log)}"\nexit 0\n',
-                                encoding="ascii", newline="\n")
-    (bin_ / "pkill").chmod(0o755)
+    stand_in(bin_ / "pkill", f'#!/bin/sh\necho "pkill $* flag=$(cat "$HOME/.foundry-sync" '
+                                f'2>/dev/null)" >> "{_posix(log)}"\nexit 0\n')
     for name in ("studio-reopen", "slot-secrets", "rokit", "wally"):
-        (bin_ / name).write_text(f'#!/bin/sh\necho "{name} $*" >> "{_posix(log)}"\nexit 0\n',
-                                 encoding="ascii", newline="\n")
-        (bin_ / name).chmod(0o755)
+        stand_in(bin_ / name, f'#!/bin/sh\necho "{name} $*" >> "{_posix(log)}"\nexit 0\n')
     return bin_
 
 

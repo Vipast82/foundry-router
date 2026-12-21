@@ -316,3 +316,19 @@ def test_every_implementer_session_starts_with_the_track_tool_cuts(tmp_path):
     assert denied(proj({"session_trim_unused_tools": False}), ui) == set()  # off: as before
     assert "Roblox_Studio_*" not in denied(proj({"studio_official_mcp_on_demand": False}), ui)
     assert "Roblox_Studio_*" not in denied(proj(), "")                    # no plan text: keep
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_a_track_on_a_slot_denies_this_pcs_own_blender(tmp_path, src, monkeypatch, windows):
+    """A track bound to a slot never runs the local Blender. On Linux it got the Windows
+    patterns (blender.exe) before v0.181.364, so the local `blender` stayed allowed."""
+    from foundry_coordinator import slot_blender as SB
+    monkeypatch.setattr(SB._plat, "is_windows", lambda: windows)
+    t = Track(tmp_path, ["blender"], "on-slot")
+    t.slot = "slot-1"
+    text = open(K.track_kilo_config(t, source=src, role_rules=RULES), encoding="utf-8").read()
+    want = SB.LOCAL_BLENDER if windows else SB.LOCAL_BLENDER_POSIX
+    other = SB.LOCAL_BLENDER_POSIX if windows else SB.LOCAL_BLENDER
+    import json
+    assert all(json.dumps(p) in text for p in want), text          # as kilo.jsonc writes them
+    assert not any(json.dumps(p) in text for p in other if p not in want)

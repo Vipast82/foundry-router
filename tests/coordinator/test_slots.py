@@ -565,13 +565,14 @@ def _run_guard(tmp_path, slot, docker_body):
     import os
     import shutil
     import subprocess as sp
+    from tests.stand_in import stand_in
     bash = shutil.which("bash")
     if os.name == "nt":
         cand = r"C:\Program Files\Git\usr\bin\bash.exe"
         bash = cand if os.path.exists(cand) else bash
     bin_ = tmp_path / "bin"
     bin_.mkdir(exist_ok=True)
-    (bin_ / "docker").write_bytes(("#!/bin/bash\n" + docker_body + "\n").encode())
+    stand_in(bin_ / "docker", "#!/bin/bash\n" + docker_body + "\n")
     r = sp.run([bash, "-c", SL.busy_guard(slot) + "echo IDLE"], capture_output=True, text=True,
                encoding="utf-8", timeout=60,
                env={**os.environ, "PATH": str(bin_) + os.pathsep + os.environ.get("PATH", "")})

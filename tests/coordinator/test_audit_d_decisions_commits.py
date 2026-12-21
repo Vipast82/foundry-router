@@ -11,8 +11,6 @@ forever on a tooling fault, and every coordinator commit is hook-safe.
 Temp git repos and scripted sessions only."""
 
 import json
-import os
-import stat
 from types import SimpleNamespace
 
 import pytest
@@ -28,6 +26,7 @@ from foundry_coordinator.projects.animaluprising.adapter import AnimalUprisingAd
 from tests.coordinator.helpers import FakeFoundry, git, run_until
 from tests.coordinator.test_lifecycle_e2e import green_t1
 from tests.coordinator.test_lifecycle_engine import _access_denied, _game, _state
+from tests.stand_in import stand_in
 
 P0 = SimpleNamespace(profile=SimpleNamespace(raw={}))
 
@@ -161,8 +160,7 @@ def _hooked_repo(tmp_path):
     git(root, "add", "-A")
     git(root, "commit", "-q", "-m", "init")
     hook = root / ".git" / "hooks" / "pre-commit"
-    hook.write_text(HOOK, newline="\n")
-    os.chmod(hook, os.stat(hook).st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
+    stand_in(hook, HOOK)
     return root, Workspace(str(root))
 
 

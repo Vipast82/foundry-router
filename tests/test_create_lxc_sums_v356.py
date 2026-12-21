@@ -23,6 +23,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from tests.stand_in import stand_in as _write
 
 ROOT = Path(__file__).resolve().parents[1]
 WF = ROOT / ".github" / "workflows" / "client-release.yml"
@@ -62,11 +63,6 @@ needs_bash = pytest.mark.skipif(not BASH, reason="no GNU bash")
 
 def _posix(p) -> str:
     return str(p).replace("\\", "/")
-
-
-def _write(p: Path, text: str) -> Path:
-    p.write_text(text, encoding="utf-8", newline="\n")
-    return p
 
 
 TOOLS = ("awk", "sort", "tail", "head", "grep", "seq", "cut", "dirname", "cp", "mktemp", "rm",
@@ -134,7 +130,7 @@ printf '%s\n' "$a"
 '''
 
 OPENSSL = r'''#!/usr/bin/bash
-{ printf 'openssl'; printf ' [%s]' "$@"; echo; } >> "$STUB_LOG"
+printf -v a ' [%s]' "$@"; echo "openssl$a" >> "$STUB_LOG"      # one write: two of them run in one pipe
 /usr/bin/cat > /dev/null
 case "$1" in
     s_client) echo "-----BEGIN CERTIFICATE-----" ;;
@@ -180,8 +176,6 @@ def _stage(tmp: Path, kind: str, *, beside: bytes | None = None, sha256sum: bool
     _write(b / "id", '#!/usr/bin/bash\necho 0\n')
     _write(b / "sleep", '#!/usr/bin/bash\nexit 0\n')
     _write(b / "python3", f'#!/usr/bin/bash\nexec "{_posix(sys.executable)}" "$@"\n')
-    for f in b.iterdir():
-        f.chmod(0o755)
     dst = tmp / "run" / Path(script).name
     shutil.copy(ROOT / script, dst)
     if beside is not None:
@@ -483,7 +477,7 @@ def test_a_real_link_beside_the_script_is_ignored(tmp_path, kind):
     """A link is refused by bash's own test before stat is asked (stat would say "safe" here)."""
     _script, repo, base = SCRIPTS[kind]
     target = tmp_path / "elsewhere.sh"
-    target.write_bytes(MINE)
+    _write(target, MINE)
     probe = tmp_path / "probe"
     try:
         os.symlink(target, probe)

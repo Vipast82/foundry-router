@@ -950,9 +950,10 @@ def test_store_owner_lock_of_a_dead_process_on_this_host_is_taken_over(tmp_path)
                                     "beat": time.time()}))
     s2 = Store(str(tmp_path / "x.sqlite"))
     assert s2.claim_owner()                                 # our own id: fine
-    s.set_meta("owner", json.dumps({"id": f"{socket.gethostname()}:0", "beat": time.time()}))
-    with pytest.raises(RuntimeError, match="another coordinator"):
-        Store(str(tmp_path / "x.sqlite")).claim_owner()    # pid 0 (System Idle) counts as alive
+    if os.name == "nt":                                     # pid 0 is a process on Windows only
+        s.set_meta("owner", json.dumps({"id": f"{socket.gethostname()}:0", "beat": time.time()}))
+        with pytest.raises(RuntimeError, match="another coordinator"):
+            Store(str(tmp_path / "x.sqlite")).claim_owner()    # pid 0 (System Idle) counts as alive
 
 
 def test_a_started_main_sprint_keeps_the_checkout_until_it_finishes(game):

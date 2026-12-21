@@ -123,6 +123,10 @@ def test_at_boot_refused_off_windows(tmp_path, monkeypatch):
 
 def test_status_prints_the_autostart_mode(win, capsys, monkeypatch):
     monkeypatch.setattr(config, "load", lambda: config.DEFAULTS)
+
+    def not_running(*a, **kw):                 # no request: off Windows, Python's https setup
+        raise OSError("not running")           # read Windows' certificate store (win32 is faked)
+    monkeypatch.setattr(cli, "_api", not_running)
     autostart.enable_boot()
     cli.main(["status"])                       # the client is not running in tests
     assert "Autostart" in capsys.readouterr().out.splitlines()[0]

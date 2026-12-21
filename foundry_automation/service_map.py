@@ -327,7 +327,9 @@ def command_target(command: list) -> tuple[str, str]:
     argv = [os.path.expandvars(str(a)) for a in command or []]
     if not argv:
         return "", ""
-    first = os.path.basename(argv[0]).lower()
+    # the last part on either separator: a Linux router reads a Windows workstation's kilo.jsonc
+    # (os.path.basename splits only on "/" there, so `C:\...\cmd.exe` was no wrapper)
+    first = argv[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
     if first not in _WRAPPERS:
         return argv[0], argv[0]
     rest = argv[1:]

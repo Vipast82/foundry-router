@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from foundry_client import mcp_relay as R
+from tests.stand_in import stand_in as _write
 
 ROOT = Path(__file__).resolve().parents[2]
 WIN_DIR = ROOT / "contrib" / "studio-slot" / "windows"
@@ -45,11 +46,6 @@ needs_bash = pytest.mark.skipif(not BASH, reason="no GNU bash")
 
 def _posix(p) -> str:
     return str(p).replace("\\", "/")
-
-
-def _write(p: Path, text: str) -> Path:
-    p.write_text(text, encoding="utf-8", newline="\n")
-    return p
 
 
 FAKE_MCP = '''import json, re, sys

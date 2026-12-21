@@ -510,7 +510,7 @@ def _owner_check(c, P, t: dict, data: dict, ah: dict) -> bool:
             proc = subprocess.Popen(
                 [sys.executable, "-m", gm, "--repo", P.profile.workspace] + game_flags(P)
                 + ["place-check"], cwd=ROUTER_ROOT, stdin=subprocess.DEVNULL, stdout=out,
-                stderr=subprocess.STDOUT, creationflags=_plat.NO_WINDOW)
+                stderr=subprocess.STDOUT, **_plat.group_kw())      # _end_check ends its group
         ah.update(check_ts=now, check_pid=proc.pid, check_leases=leases)
         c.__dict__.setdefault("_place_checks", {})[proc.pid] = {      # polled, never a zombie
             "proc": proc, "project": pid, "task": tid, "leases": leases}

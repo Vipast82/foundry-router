@@ -96,7 +96,9 @@ def test_a_check_that_comes_back_at_once_is_not_repeated_in_a_tight_loop(svc, cl
         return _r(f"STOP: check again after 14:05\njob_id: {JID}\nSTATUS: running")
     monkeypatch.setattr(tool_media, "_check_waits", lambda s, server, t: True)
     t0 = time.monotonic()
-    res, sink, said = _queued(svc, client, monkeypatch, fake, wait=1)
+    # 2 s: with 1 s, a precise clock (Linux) has 0.99 s left at the first check, which is under
+    # the second a long poll needs, so no check ran (Windows' coarse clock still read 1 s)
+    res, sink, said = _queued(svc, client, monkeypatch, fake, wait=2)
     assert time.monotonic() - t0 < 10
     assert 1 <= len(calls) <= 30                # the poll gap is 0.05 s in _queued
     assert all(c.get("wait_seconds", 0) >= 1 for c in calls)

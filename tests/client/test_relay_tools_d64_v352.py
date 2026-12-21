@@ -420,6 +420,25 @@ def test_an_unknown_profile_is_refused_at_the_first_line(world):
         srv.stop()
 
 
+WINDOWS_ONLY = pytest.mark.skipif(sys.platform != "win32", reason="a file argument is a drive path: "
+                                  "off Windows every one is refused (the next test)")
+
+
+def test_off_windows_every_file_argument_is_refused(tmp_path):
+    """The relay runs on a Windows slot. Elsewhere a path is no drive path, so the check
+    refuses it, inside the game copy too (it fails closed)."""
+    root = tmp_path / "work" / "Crash"
+    (root / "out").mkdir(parents=True)
+    if sys.platform == "win32":
+        assert R._inside(str(root / "out" / "a.rbxm"), str(root)) is True
+    else:
+        assert R._inside(str(root / "out" / "a.rbxm"), str(root)) is False
+        assert "outside the slot's game copy" in R.call_refusal(
+            "export_rbxm", {"output_path": str(root / "out" / "a.rbxm")}, frozenset({"export_rbxm"}),
+            lambda: str(root))
+
+
+@WINDOWS_ONLY
 def test_file_arguments_only_inside_the_game_copy(world, tmp_path):
     """No listed tool takes a path today: a relay given a list with one (as a later change
     might) lets a path through only inside the slot's game copy, never through a link."""
@@ -598,6 +617,7 @@ def test_made_up_names_are_counted_as_other(world):
         srv.stop()
 
 
+@WINDOWS_ONLY
 def test_the_path_walk_never_reads_through_a_link(tmp_path, monkeypatch):
     """Each part below the game copy is read without following it: a junction (or a link to a
     share) on the way refuses the path before anything below it is read."""

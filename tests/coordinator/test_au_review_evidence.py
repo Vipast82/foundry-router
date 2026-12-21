@@ -114,6 +114,9 @@ def repo(tmp_path):
     ws.mkdir()
     git(ws, "init", "-q", "-b", "master")
     _write(ws, "AGENT_RULES.md", "rules\nCOORDINATOR-ADVANCEMENT\n")
+    # as AU's own: running done_check.py writes __pycache__ beside it (where no
+    # PYTHONDONTWRITEBYTECODE is set, as on GitHub's Linux runner), never a changed file
+    _write(ws, ".gitignore", "__pycache__/\n*.pyc\n")
     _write(ws, "tools/guard/done_check.py", DONE_CHECK_STUB)
     _write(ws, PLAN_REL, PLAN)
     _write(ws, "src/client/Kit.lua", "return {}\n")

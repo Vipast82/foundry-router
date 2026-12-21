@@ -89,6 +89,29 @@ def group_kw() -> dict:
     return {"start_new_session": True}
 
 
+def term_tree(pid: int) -> None:
+    """SIGTERM a process by pid and, when it leads its own process group, that whole group
+    (POSIX); `taskkill /T /F` on its tree (Windows). For a child started with group_kw() or
+    detached_kw() that may have outlived the Popen (a coordinator restart). It never signals
+    the caller's own group: a child started without its own session shares it, and SIGTERM to
+    that group would end the caller too (a Linux coordinator stopped by its own gate's
+    timeout, v0.181.364). Raises OSError when the process is gone (POSIX)."""
+    pid = int(pid)
+    if is_windows():
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True,
+                       timeout=20, creationflags=CREATE_NO_WINDOW)
+        return
+    import signal
+    try:
+        group = os.getpgid(pid)
+    except OSError:
+        group = 0
+    if group and group == pid and group != os.getpgrp():
+        os.killpg(group, signal.SIGTERM)
+    else:
+        os.kill(pid, signal.SIGTERM)
+
+
 def kill_tree(proc, timeout: float = 5.0) -> None:
     """End `proc` (a Popen) and every process it started. POSIX: SIGTERM to its process group
     when it leads one (started with group_kw()), SIGKILL after `timeout`; else the process
@@ -383,5 +406,5 @@ def facts() -> dict:
 
 __all__ = ["CREATE_NO_WINDOW", "DETACHED_PROCESS", "CREATE_NEW_PROCESS_GROUP", "NO_WINDOW",
            "is_windows", "is_linux", "is_macos", "os_kind", "no_window_flags", "no_window_kw",
-           "detached_kw", "group_kw", "kill_tree", "job_shell", "script_ext", "service_kind", "default_root",
+           "detached_kw", "group_kw", "term_tree", "kill_tree", "job_shell", "script_ext", "service_kind", "default_root",
            "lanes_root", "read_text", "write_text", "LockTimeout", "file_lock", "facts"]

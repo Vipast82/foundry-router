@@ -24,6 +24,7 @@ from foundry_coordinator.projects.roblox import studio_import as SI
 from tests.coordinator.test_studio_edits_v327 import (  # noqa: F401  (game is a fixture)
     HashStudio, _Store, _land, sync)
 from tests.coordinator.test_studio_sync_v299 import LONG, G, game, git, write  # noqa: F401
+from tests.stand_in import stand_in
 
 SCRIPTS = ("Script", "LocalScript", "ModuleScript")
 _GATE_KEYS = ("MODULE", "ENV_PREFIX", "DEVICES", "SIZE_NAMES", "DESKTOP_DEVICE", "RUN_LAST",
@@ -504,8 +505,7 @@ def test_the_kit_hook_reports_studio_code_without_blocking(tmp_path):
     tools = tmp_path / "bin"
     tools.mkdir()
     (tools / "stylua.bat").write_text("@exit /b 1\r\n", encoding="ascii")
-    (tools / "stylua").write_text("#!/bin/sh\nexit 1\n", encoding="ascii")
-    (tools / "stylua").chmod(0o755)
+    stand_in(tools / "stylua", "#!/bin/sh\nexit 1\n")
     env = {**os.environ, "PATH": str(tools) + os.pathsep + os.environ.get("PATH", ""),
            "PYTHONIOENCODING": "utf-8"}
 

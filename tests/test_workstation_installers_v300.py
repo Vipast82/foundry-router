@@ -12,6 +12,7 @@ import shutil
 import subprocess
 
 import pytest
+from tests.stand_in import stand_in
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 WS = ROOT / "install" / "workstation.sh"
@@ -71,11 +72,11 @@ def test_workstation_sh_checks_its_self_replaced_copy_like_setup_host(tmp_path):
     from v0.181.300 a copy whose sum cannot be read stops unless FOUNDRY_ALLOW_UNVERIFIED=1 (a
     loud warning) or FOUNDRY_SETUP_SHA256 pins it; an older release warns and runs."""
     copy = tmp_path / "workstation.sh"
-    copy.write_bytes(b"#!/bin/bash\necho new\n")
+    stand_in(copy, "#!/bin/bash\necho new\n")
     good = hashlib.sha256(copy.read_bytes()).hexdigest()
     (tmp_path / "bin").mkdir()
     curl = tmp_path / "bin" / "curl"
-    curl.write_bytes(b"#!/bin/bash\nexit 22\n")                # nothing published / unreachable
+    stand_in(curl, "#!/bin/bash\nexit 22\n")                # nothing published / unreachable
 
     def run(rel="0.181.300", **env):
         return _run_sums(tmp_path, f'verify_copy "{copy.as_posix()}" {rel} && echo RAN', **env)
@@ -92,11 +93,11 @@ def test_workstation_sh_checks_its_self_replaced_copy_like_setup_host(tmp_path):
     assert r.returncode == 0 and "matches its published SHA-256" in r.stdout
     r = run(FOUNDRY_SETUP_SHA256="0" * 64)
     assert r.returncode == 1 and "RAN" not in r.stdout and "stopped, nothing changed" in r.stderr
-    curl.write_bytes(f"#!/bin/bash\necho '{'2' * 64}  contrib/studio-slot/proxmox/setup-host.sh'\n"
-                     f"echo '{'1' * 64}  install/workstation.sh'\n".encode())
+    stand_in(curl, f"#!/bin/bash\necho '{'2' * 64}  contrib/studio-slot/proxmox/setup-host.sh'\n"
+                     f"echo '{'1' * 64}  install/workstation.sh'\n")
     r = run()
     assert r.returncode == 1 and "1" * 64 in r.stderr
-    curl.write_bytes(f"#!/bin/bash\necho '{good}  install/workstation.sh'\n".encode())
+    stand_in(curl, f"#!/bin/bash\necho '{good}  install/workstation.sh'\n")
     r = run()
     assert r.returncode == 0 and "matches its published SHA-256" in r.stdout
 
@@ -111,14 +112,14 @@ def test_workstation_sh_checks_the_pins_env_before_anything_reads_it(tmp_path):
     (tmp_path / "bin").mkdir()
     curl = tmp_path / "bin" / "curl"
     call = f'verify_pins "{pins.as_posix()}" 0.181.300 && echo RAN; [ -f "{pins.as_posix()}" ] && echo KEPT; true'
-    curl.write_bytes(f"#!/bin/bash\necho '{'3' * 64}  install/pins.env'\n".encode())
+    stand_in(curl, f"#!/bin/bash\necho '{'3' * 64}  install/pins.env'\n")
     r = _run_sums(tmp_path, call)
     assert r.returncode == 1 and "RAN" not in r.stdout and "install/pins.env has SHA-256" in r.stderr
-    curl.write_bytes(f"#!/bin/bash\necho '{good}  install/pins.env'\n".encode())
+    stand_in(curl, f"#!/bin/bash\necho '{good}  install/pins.env'\n")
     r = _run_sums(tmp_path, call)
     assert r.returncode == 0 and "RAN" in r.stdout and "KEPT" in r.stdout
     # no SHA256SUMS, and the installer was let through by hand: the pins are left out unread
-    curl.write_bytes(b"#!/bin/bash\nexit 22\n")
+    stand_in(curl, "#!/bin/bash\nexit 22\n")
     r = _run_sums(tmp_path, call, FOUNDRY_SETUP_SHA256="0" * 64)
     assert r.returncode == 0 and "KEPT" not in r.stdout and "left out" in r.stdout
     t = text(WS)

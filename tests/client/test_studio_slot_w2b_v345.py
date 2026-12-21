@@ -22,6 +22,7 @@ import pytest
 
 from foundry_client import mcp_relay as R
 from foundry_client import studio as ST
+from tests.stand_in import stand_in
 
 ROOT = Path(__file__).resolve().parents[2]
 WIN_DIR = ROOT / "contrib" / "studio-slot" / "windows"
@@ -460,13 +461,13 @@ def _fake_python(tmp_path) -> Path:
     Rojo) is only written down, never sent to a real client; anything else runs for real."""
     log = tmp_path / "client.log"
     p = tmp_path / "fakepy"
-    p.write_text("#!/usr/bin/env bash\n"
+    stand_in(p, "#!/usr/bin/env bash\n"
                  'if [ "$1" = -m ] && [ "$2" = foundry_client ]; then\n'
                  f'    echo "$3 $4" >> "{_posix(log)}"\n'
                  f'    echo "$(pwd -W 2>/dev/null || pwd)|${{PYTHONSAFEPATH:-}}" >> "{_posix(log)}.where"\n'
                  "    exit 0\n"
                  "fi\n"
-                 f'exec "{_posix(sys.executable)}" "$@"\n', encoding="utf-8", newline="\n")
+                 f'exec "{_posix(sys.executable)}" "$@"\n')
     return p
 
 
@@ -547,9 +548,9 @@ def slot(tmp_path):
     (root / "relay" / "mcp-relay.json").write_text("{}", encoding="utf-8")
     reopen_log = tmp_path / "reopen.log"
     fr = tmp_path / "fake-reopen"
-    fr.write_text("#!/usr/bin/env bash\n"
+    stand_in(fr, "#!/usr/bin/env bash\n"
                   f'echo "reopen $FOUNDRY_TASK $*" >> "{_posix(reopen_log)}"\n'
-                  'echo "studio-reopen: Studio is back (test)"\n', encoding="utf-8", newline="\n")
+                  'echo "studio-reopen: Studio is back (test)"\n')
     env = {"FOUNDRY_SLOT_ROOT": _posix(root), "FOUNDRY_PY": _posix(_fake_python(tmp_path)),
            "FOUNDRY_STUDIO_REOPEN": _posix(fr), "FOUNDRY_TASK": "T1", "FOUNDRY_SLOT_NAP": "0",
            "HOME": _posix(tmp_path / "home")}

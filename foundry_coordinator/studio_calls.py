@@ -47,7 +47,6 @@ import re
 import secrets
 import shutil
 import shlex
-import signal
 import subprocess
 import sys
 import time
@@ -286,14 +285,7 @@ def _module_cmd(mod: str) -> list:
 
 
 def _kill_tree(pid: int) -> None:
-    if _plat.is_windows():
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(int(pid))], capture_output=True,
-                       timeout=20, creationflags=_NO_WINDOW)
-    else:
-        try:
-            os.killpg(os.getpgid(pid), signal.SIGTERM)
-        except OSError:
-            os.kill(pid, signal.SIGTERM)
+    _plat.term_tree(pid)
 
 
 def _sg():
@@ -405,6 +397,22 @@ def playtest_keeps_lock(c, P, tid: str, line: str) -> bool:
 # Runs detached (its own process group): host half -> calls -> -Finish. It writes
 # .plan/tmp/gate/<ID>/calls_pipeline.json (phase per step; `done` with the result).
 
+_STEP: dict = {}           # the step run_step is waiting on (its pid), for _end_with_step
+
+
+def _end_with_step(signum, frame) -> None:
+    """SIGTERM to the pipeline (POSIX: the coordinator's stop of a cancelled or timed-out gate)
+    ends the running step's group too. Each step runs in a session of its own, which the
+    pipeline's stop does not reach (Windows' taskkill /T follows the tree; v0.181.364)."""
+    pid = _STEP.get("pid")
+    if pid:
+        try:
+            _kill_tree(pid)
+        except OSError:
+            pass
+    raise SystemExit(128 + int(signum))
+
+
 def run_step(cmd: list, cwd: str, timeout: float, env: Optional[dict] = None) -> tuple:
     """(rc, output) of one step; on timeout the whole process tree is killed (rc 124)."""
     kw = {"creationflags": _NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)} \
@@ -415,6 +423,7 @@ def run_step(cmd: list, cwd: str, timeout: float, env: Optional[dict] = None) ->
                              errors="replace", env=env, **kw)
     except OSError as e:
         return 127, f"cannot run {cmd[0]}: {e}"
+    _STEP["pid"] = p.pid
     try:
         out, _ = p.communicate(timeout=timeout)
         return p.returncode, (out or "").rstrip()
@@ -425,6 +434,9 @@ def run_step(cmd: list, cwd: str, timeout: float, env: Optional[dict] = None) ->
             p.kill()
         out, _ = p.communicate()
         return 124, ((out or "") + f"\ntimed out after {timeout:.0f}s").strip()
+    finally:
+        if _STEP.get("pid") == p.pid:
+            _STEP.pop("pid", None)
 
 
 def _absent_at_head(repo: str, files: list) -> list:
@@ -478,7 +490,9 @@ def run_pipeline(a, run: Callable = run_step, log: Callable = print) -> dict:
     repo, sprint = os.path.abspath(a.repo), a.sprint
     gd = os.path.join(repo, *GATE_DIR.split("/"), sprint)
     pj = os.path.join(gd, PIPELINE_FILE)
-    st = {"run_id": a.run_id, "sprint": sprint, "pid": os.getpid(), "phase": "host",
+    # ppid: on Windows a venv's python.exe is a launcher, and the pid the coordinator recorded
+    # is the launcher's, this process's parent (v0.181.364)
+    st = {"run_id": a.run_id, "sprint": sprint, "pid": os.getpid(), "ppid": os.getppid(), "phase": "host",
           "started": time.time(), "updated": time.time()}
 
     def save(**kw):
@@ -579,7 +593,7 @@ def run_bot_block(a, run: Callable = run_step, log: Callable = print) -> dict:
     argv runs inside a Studio slot (slots.run), where --repo is the slot's checkout."""
     repo, sprint = os.path.abspath(a.repo), a.sprint
     gd = os.path.join(repo, *GATE_DIR.split("/"), sprint)
-    st = {"run_id": a.run_id, "sprint": sprint, "pid": os.getpid(), "phase": "bots",
+    st = {"run_id": a.run_id, "sprint": sprint, "pid": os.getpid(), "ppid": os.getppid(), "phase": "bots",
           "kind": "bots", "started": time.time(), "updated": time.time()}
 
     def save(**kw):
@@ -653,6 +667,9 @@ def _pipeline_parser() -> argparse.ArgumentParser:
 
 def main(argv=None) -> int:
     a = _pipeline_parser().parse_args(argv)
+    if not _plat.is_windows():
+        import signal
+        signal.signal(signal.SIGTERM, _end_with_step)
     if not ID_RE.fullmatch(a.sprint):
         print(f"bad sprint id {a.sprint!r}")
         return 2
@@ -958,14 +975,15 @@ class StudioCalls:
                                            if env.get("PYTHONPATH") else "")
         env["FOUNDRY_GATE_RUN_ID"] = run_id
         env["PYTHONIOENCODING"] = "utf-8"
-        flags = 0
         if _plat.is_windows():
-            flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | _NO_WINDOW
+            kw = {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | _NO_WINDOW}
+        else:
+            kw = {"start_new_session": True}    # its own group: _kill_tree ends it, never us
         with open(log, "w", encoding="utf-8") as lf:
             lf.write("$ " + " ".join(cmd) + "\n")
             lf.flush()
             return subprocess.Popen(cmd, cwd=ROUTER_ROOT, stdout=lf, stderr=subprocess.STDOUT,
-                                    stdin=subprocess.DEVNULL, env=env, creationflags=flags)
+                                    stdin=subprocess.DEVNULL, env=env, **kw)
 
     def _run_locks(self, P) -> list:
         locks = list(dict.fromkeys(self.c._workspace_locks(P) + self.c._session_locks(P)))
@@ -1266,7 +1284,15 @@ class StudioCalls:
                 except subprocess.TimeoutExpired:
                     proc.kill()
             elif proc is None and run.get("pid") and pid_alive(run["pid"]):
-                _kill_tree(int(run["pid"]))
+                # after a restart only the pipeline's own file can confirm the pid is still our
+                # pipeline (as fast_lane does with status.json; v0.181.364: a reused pid that
+                # leads its own group would have that group ended). The recorded pid is the
+                # pipeline's, or on Windows the venv launcher's, its parent
+                pj = _read_json(os.path.join(self._gate_dir(P, tid), PIPELINE_FILE)) or {}
+                rp = str(run["pid"])
+                if rp in (str(pj.get("pid")), str(pj.get("ppid"))) and pj.get("phase") != "done" \
+                        and rp != str(os.getpid()):
+                    _kill_tree(int(run["pid"]))
         except Exception as e:                                    # noqa: BLE001
             self.store.event(P.id, tid, "warning", detail={"studio_calls": f"kill: {e}"[:300]})
         slot = self._slot(P)

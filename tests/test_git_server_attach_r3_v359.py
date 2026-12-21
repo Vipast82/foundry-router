@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.stand_in import stand_in as _write
 from tests.test_create_lxc_sums_v356 import BASH, needs_bash
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -60,10 +61,6 @@ def _block() -> str:
     a = t.index("# ---- Forgejo's attachment limit")
     b = t.index("write_app_ini() {", a)
     return t[a:b]
-
-
-def _write(p: Path, text: str) -> None:
-    p.write_bytes(text.encode("utf-8"))
 
 
 class Run:

@@ -28,6 +28,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from tests.stand_in import stand_in as _write
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -104,11 +105,6 @@ def _posix(p) -> str:
     return str(p).replace("\\", "/")
 
 
-def _write(p: Path, text: str) -> Path:
-    p.write_text(text, encoding="utf-8", newline="\n")
-    return p
-
-
 def _text(rel: str) -> str:
     return (ROOT / rel).read_bytes().decode("utf-8")
 
@@ -169,7 +165,7 @@ echo "local dir active 100 1 99 1%"
 '''
 
 OPENSSL = r'''#!/usr/bin/bash
-{ printf 'openssl'; printf ' [%s]' "$@"; echo; } >> "$STUB_LOG"
+printf -v a ' [%s]' "$@"; echo "openssl$a" >> "$STUB_LOG"      # one write: two of them run in one pipe
 /usr/bin/cat > /dev/null
 case "$1" in
     s_client) echo "-----BEGIN CERTIFICATE-----" ;;
@@ -343,11 +339,9 @@ def run(tmp: Path, kind: str, *, text: str | None = None, rv: str = REL, sums: b
     _write(b / "ip", '#!/usr/bin/bash\necho "default via 192.168.0.1 dev vmbr0"\n')
     _write(b / "id", '#!/usr/bin/bash\n[ "${1:-}" = -u ] && { echo 0; exit 0; }\nexit 1\n')
     _write(b / "sleep", '#!/usr/bin/bash\nexit 0\n')
-    for f in b.iterdir():
-        f.chmod(0o755)
 
     _write(d / "health", health if health is not None else json.dumps({"version": rv}))
-    (d / "raw").write_bytes(RAW)
+    _write(d / "raw", RAW)
     (d / "pins").write_bytes(PINS)
     if sums is not None:
         (d / "sums").write_bytes(sums)
@@ -710,7 +704,7 @@ def test_the_shared_function_returns_at_once_while_nothing_is_pinned(tmp_path):
     leaves the decision to the caller's own rules (no curl, return 0)."""
     b = tmp_path / "bin"
     b.mkdir()
-    _write(b / "curl", '#!/usr/bin/bash\necho CURL RAN\nexit 0\n').chmod(0o755)
+    _write(b / "curl", '#!/usr/bin/bash\necho CURL RAN\nexit 0\n')
     blk = _block(SCRIPTS["ws"])
     helpers = "ok() { echo OK; }\nwarn() { echo WARN; }\ndie() { echo DIE; exit 1; }\n"
     signer = "RELEASE_SIGNERS='ssh-ed25519 AAAA'\n"

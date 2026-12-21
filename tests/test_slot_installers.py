@@ -13,6 +13,9 @@ import types
 
 import pytest
 
+from tests.stand_in import stand_in
+
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SLOT = ROOT / "contrib" / "studio-slot"
 SETUP = SLOT / "proxmox" / "setup-host.sh"
@@ -313,8 +316,8 @@ def _slot_root(tmp_path, **env_lines):
         "services: {}\n", encoding="utf-8")
     fake = tmp_path / "fake"
     (fake / "bin").mkdir(parents=True)
-    (fake / "bin" / "docker").write_bytes(FAKE_DOCKER.encode())
-    (fake / "bin" / "flock").write_bytes(FAKE_FLOCK.encode())
+    stand_in(fake / "bin" / "docker", FAKE_DOCKER)
+    stand_in(fake / "bin" / "flock", FAKE_FLOCK)
     return root, src, fake
 
 
@@ -455,7 +458,7 @@ def test_setup_host_update_hands_over_to_foundry_slot(tmp_path):
     (tmp_path / "empty").mkdir()
     r = _setup("--update", PATH=str(tmp_path / "empty"))
     assert r.returncode == 1 and "setup-host.sh --repair once" in r.stderr
-    (tmp_path / "foundry-slot").write_bytes(b'#!/bin/bash\necho "foundry-slot $*"\n')
+    stand_in(tmp_path / "foundry-slot", '#!/bin/bash\necho "foundry-slot $*"\n')
     r = _setup("--update", "--slot", "slot-2", PATH=str(tmp_path) + os.pathsep + os.environ["PATH"])
     assert r.returncode == 0 and r.stdout.strip() == "foundry-slot update --slot slot-2"
     r = _setup("--switch-if-idle", PATH=str(tmp_path) + os.pathsep + os.environ["PATH"])
@@ -515,10 +518,10 @@ def test_setup_hosts_self_replaced_copy_is_checked_against_a_published_sha256(tm
     t = text(SETUP)
     fns = t[t.index("SUMS_FROM=0.181.300"):t.index("\n}\n", t.index("verify_copy() {")) + 3]
     copy = tmp_path / "setup-host.sh"
-    copy.write_bytes(b"#!/bin/bash\necho new\n")
+    stand_in(copy, "#!/bin/bash\necho new\n")
     good = hashlib.sha256(copy.read_bytes()).hexdigest()
     (tmp_path / "bin").mkdir()
-    (tmp_path / "bin" / "curl").write_bytes(b"#!/bin/bash\nexit 22\n")      # nothing published
+    stand_in(tmp_path / "bin" / "curl", "#!/bin/bash\nexit 22\n")      # nothing published
 
     def run(rel="0.181.300", **env):
         script = _setup_helpers() + "\n" + fns + f'\nverify_copy "{copy.as_posix()}" {rel} && echo RAN\n'
@@ -540,13 +543,13 @@ def test_setup_hosts_self_replaced_copy_is_checked_against_a_published_sha256(tm
     r = run(FOUNDRY_SETUP_SHA256="0" * 64)
     assert r.returncode == 1 and "RAN" not in r.stdout and "stopped, nothing changed" in r.stderr
     # a SHA256SUMS in the release names the file by its repo path
-    (tmp_path / "bin" / "curl").write_bytes(
+    stand_in(tmp_path / "bin" / "curl",
         f"#!/bin/bash\necho '{'1' * 64}  install/workstation.sh'\n"
-        f"echo '{'2' * 64}  contrib/studio-slot/proxmox/setup-host.sh'\n".encode())
+        f"echo '{'2' * 64}  contrib/studio-slot/proxmox/setup-host.sh'\n")
     r = run()
     assert r.returncode == 1 and "2" * 64 in r.stderr
-    (tmp_path / "bin" / "curl").write_bytes(
-        f"#!/bin/bash\necho '{good} *contrib/studio-slot/proxmox/setup-host.sh'\n".encode())
+    stand_in(tmp_path / "bin" / "curl",
+        f"#!/bin/bash\necho '{good} *contrib/studio-slot/proxmox/setup-host.sh'\n")
     assert run().returncode == 0
     # it reads no other downloaded file (no pins.env)
     assert "pins.env" not in t.replace("(no pins.env", "")

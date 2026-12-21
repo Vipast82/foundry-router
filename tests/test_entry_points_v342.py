@@ -53,6 +53,7 @@ def test_the_owner_reads_revisions_diff_audit_applied_and_validates(osenv):  # n
 
 from tests.test_strict_routing import HITS, _ask  # noqa: E402
 from tests.test_strict_routing import strict  # noqa: E402,F401
+from tests.stand_in import stand_in  # noqa: E402
 
 
 def test_a_strict_chat_on_a_closed_backend_is_refused_through_api_chat(strict, client,  # noqa: F811
@@ -338,9 +339,7 @@ def _sh(script, *args, env=None, cwd=None):
 
 def _stub(path, body):
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(("#!/bin/bash\n" + body + "\n").encode())
-    path.chmod(0o755)
-    return path
+    return stand_in(path, "#!/bin/bash\n" + body + "\n")
 
 
 @needs_bash

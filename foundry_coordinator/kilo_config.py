@@ -585,13 +585,14 @@ def track_kilo_config(track, *, profile=None, role_rules: Optional[dict] = None,
         from .skills_install import allow_rules
         role_rules = with_extra(role_rules, allow_rules(profile))
     # SLOT_BLENDER_PLAN B2: a track bound to a slot (or a project whose Blender is on a slot)
-    # never runs the local blender.exe
+    # never runs the local blender.exe (on Linux the local `blender`: before v0.181.364 a Linux
+    # workstation got only the Windows patterns here)
     from . import slot_blender
     data = _attr(track, "data")
     tslot = str(_attr(track, "slot") or (data.get("slot") if isinstance(data, dict) else "") or "")
     if tslot or (profile is not None and slot_blender.pooled(profile)):
         role_rules = with_extra(role_rules, [{"permission": "bash", "pattern": p, "action": "deny"}
-                                             for p in slot_blender.LOCAL_BLENDER])
+                                             for p in slot_blender.local_patterns()])
     try:
         with open(source, encoding="utf-8") as f:
             text = f.read()

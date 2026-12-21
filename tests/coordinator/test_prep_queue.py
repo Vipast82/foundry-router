@@ -14,6 +14,7 @@ from foundry_coordinator import prep_queue as PQ
 from foundry_coordinator import states as S
 from foundry_coordinator.control import ControlChannel
 from tests.coordinator.helpers import coordinator, git, make_repo, write_profile
+from tests.stand_in import stand_in
 
 T1 = {"id": "T1", "title": "Make the thing", "spec": "Write src/a.txt containing OK.",
       "scope": ["src/a.txt"]}
@@ -74,8 +75,7 @@ def land(c, P):
 
 def add_hook(root, script: str):
     hook = root / ".git" / "hooks" / "pre-commit"
-    hook.write_text("#!/bin/sh\n" + script + "\n", newline="\n")
-    os.chmod(hook, 0o755)
+    stand_in(hook, "#!/bin/sh\n" + script + "\n")
 
 
 # ------------------------------------------------------------------ ordering + push

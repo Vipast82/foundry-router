@@ -35,6 +35,7 @@ from foundry_platform import sshsig
 from .test_selfupdate_v257 import (FakeOps, commit, env, g, paused, release,  # noqa: F401
                                    repos, updater)
 from .test_setup_wizard import ENROL, env as wizard  # noqa: F401
+from tests.stand_in import stand_in
 
 USER, TOKEN = "foundry-read", "Zq9" + "a1B2c3D4e5" * 4
 BASIC = "Basic " + base64.b64encode(f"{USER}:{TOKEN}".encode()).decode()
@@ -683,6 +684,9 @@ def lan(world):
     return world
 
 
+GNUTLS = "server certificate verification failed"      # git with GnuTLS, for any refusal
+
+
 def lan_source(world) -> RS.Source:
     return RS.parse(world.doc("local"), True)[0][0]
 
@@ -694,9 +698,7 @@ def test_git_reads_the_lan_copy_with_exactly_the_pinned_certificate(lan, repos, 
     _, deploy = repos
     marker = tmp_path / "asked"
     helper = tmp_path / "ask.sh"
-    helper.write_text(f"#!/bin/sh\necho x > '{marker.as_posix()}'\necho y\n", encoding="utf-8",
-                      newline="\n")
-    helper.chmod(0o755)
+    stand_in(helper, f"#!/bin/sh\necho x > '{marker.as_posix()}'\necho y\n")
     mine = tmp_path / "gitconfig"
     mine.write_text(f'[http "{lan.lan.url}"]\n\tsslVerify = false\n\tfollowRedirects = true\n'
                     f'[credential]\n\thelper = "!sh {helper.as_posix()}"\n'
@@ -718,8 +720,11 @@ def test_git_reads_the_lan_copy_with_exactly_the_pinned_certificate(lan, repos, 
     monkeypatch.setattr(RS, "certificate", lambda s: der)
     lan.lan.use(other)
     n = len(lan.lan.seen)
-    with pytest.raises(RS.PinMismatch):
+    with pytest.raises((RS.PinMismatch, RG.ReleaseError)) as e:
         RG.fetch(run_in(deploy), [src], "v0.1.2")
+    # git built with GnuTLS (Linux) says only this for every certificate it refuses: then the
+    # client's own check decides, and one shown to git alone is a note (Known since v0.181.361)
+    assert e.type is RS.PinMismatch or GNUTLS in str(e.value)
     assert len(lan.lan.seen) == n                # git sent nothing
     monkeypatch.undo()
 
@@ -727,9 +732,7 @@ def test_git_reads_the_lan_copy_with_exactly_the_pinned_certificate(lan, repos, 
 def test_a_401_is_the_sign_in_text_and_never_asks(lan, repos, tmp_path, monkeypatch):  # noqa: F811
     marker = tmp_path / "asked"
     helper = tmp_path / "ask.sh"
-    helper.write_text(f"#!/bin/sh\necho x > '{marker.as_posix()}'\necho y\n", encoding="utf-8",
-                      newline="\n")
-    helper.chmod(0o755)
+    stand_in(helper, f"#!/bin/sh\necho x > '{marker.as_posix()}'\necho y\n")
     for k in ("GIT_ASKPASS", "SSH_ASKPASS"):
         monkeypatch.setenv(k, helper.as_posix())
     mine = tmp_path / "gitconfig"
@@ -769,7 +772,8 @@ def test_a_pinned_certificate_git_does_not_take_is_a_note_not_a_stop(lan, repos,
     pem, lan.pin = cert(tmp_path, "odd", **kw)
     lan.lan.use(pem)
     rel = RG.fetch(run_in(repos[1]), RS.parse(lan.doc(), True)[0], "v0.1.2")
-    assert [s.id for s in rel.answered] == ["github"] and word in rel.notes[0]
+    assert [s.id for s in rel.answered] == ["github"]
+    assert word in rel.notes[0] or (word == "expired" and GNUTLS in rel.notes[0])   # GnuTLS: no reason
 
 
 # ----------------------------------------------------------------------------- selfupdate.py

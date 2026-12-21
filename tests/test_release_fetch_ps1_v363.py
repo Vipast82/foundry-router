@@ -30,6 +30,7 @@ from tests.client.test_selfupdate_v257 import commit, g, release
 from tests.test_installer_d62b_v354 import HEAD, SHELLS, _stubs, needs_ps
 from tests.test_installer_sig_ps1_r2a_v358 import CONSTS, KEYGEN, SYSDIR, Keys, needs_kg
 from tests.test_installer_v355 import _last, _run_args
+from tests.stand_in import stand_in
 
 ROOT = Path(__file__).resolve().parents[1]
 BLOCK = (ROOT / "install" / "release-fetch.py").read_text(encoding="utf-8")
@@ -226,7 +227,7 @@ class Run:
         if app:                                                  # Foundry is here already
             (self.root / "app" / ".git").mkdir(parents=True)
             (self.root / "bin").mkdir()
-            (self.root / "bin" / "foundry-slot").write_text("#!/bin/bash\n")
+            stand_in(self.root / "bin" / "foundry-slot", "#!/bin/bash\n")
             (self.root / "venv" / "Scripts").mkdir(parents=True)
             shutil.copy(r"C:\Windows\System32\HOSTNAME.EXE", self.root / "venv" / "Scripts" / "python.exe")
             (self.root / "app" / "foundry_client").mkdir()

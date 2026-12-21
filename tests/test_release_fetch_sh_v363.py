@@ -23,6 +23,7 @@ import pytest
 from tests.client.test_release_source_r4_v361 import BASIC, GH_REPO, LAN_REPO, TOKEN, Web, cert
 from tests.test_installer_sig_sh_r2a_v358 import BASH, SSHKG, Keys
 from tests.test_release_fetch_v363 import OLD, REL, World, git, make_work, publish, sums
+from tests.stand_in import stand_in
 
 ROOT = Path(__file__).resolve().parents[1]
 WS = "install/workstation.sh"
@@ -49,10 +50,10 @@ STUBS = {
           '[ "${STUB_AS:-root}" = root ] && echo 0 || echo 1000',
     "getent": '[ -n "${2:-}" ] && echo "$2:x:1000:1000::$STUB_DIR/home/$2:/bin/bash" | /usr/bin/sed "s/C:/\\/c/"',
     "runuser": '[ "$1 $3" = "-u --" ] || exit 9\nexport STUB_AS="$2"; shift 3; exec "$@"',
-    "install": r'''dir=0; a=()
-while [ $# -gt 0 ]; do case "$1" in -d) dir=1 ;; -m|-o|-g) shift ;; *) a+=("$1") ;; esac; shift; done
+    "install": r'''dir=0; m=""; a=()
+while [ $# -gt 0 ]; do case "$1" in -d) dir=1 ;; -m) m="$2"; shift ;; -o|-g) shift ;; *) a+=("$1") ;; esac; shift; done
 if [ "$dir" = 1 ]; then exec /usr/bin/mkdir -p "${a[@]}"; fi
-exec /usr/bin/cp "${a[0]}" "${a[1]}"''',
+/usr/bin/cp "${a[0]}" "${a[1]}" && { [ -z "$m" ] || /usr/bin/chmod "$m" "${a[1]}"; }''',
     "git": 'exec "$REAL_GIT" -c "url.$GH_URL/.insteadOf=https://github.com/" "$@"',
     "python3": r'''if [ "${1:-} ${2:-}" = "-m venv" ]; then
     /usr/bin/mkdir -p "$3/bin"; /usr/bin/cp "$STUB_DIR/fpy" "$3/bin/python"; /usr/bin/cp "$STUB_DIR/pip" "$3/bin/pip"
@@ -141,8 +142,7 @@ class Host(World):
         self.put(self.stub / "summary", json.dumps(SUMMARY))
 
     def put(self, p: Path, text: str) -> None:
-        p.write_text(text, encoding="utf-8", newline="\n")
-        p.chmod(0o755)
+        stand_in(p, text)
 
     def answer(self, kind: str, sources, **more) -> None:
         """The router's enrolment and repair answer."""

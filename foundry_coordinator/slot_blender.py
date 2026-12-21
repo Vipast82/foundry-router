@@ -725,9 +725,34 @@ def _journal(cfg: dict, repo: str, args: list, rc: int, t0: float, marks: dict, 
 
 # what a sprint may not run while its Blender is on a slot (Kilo bash rules, kilo_config)
 LOCAL_BLENDER = ("*blender.exe*", "*Blender Foundation*")
-# the same on a Linux workstation: `blender` itself and its usual places (the drop-in's own path,
-# ~/.foundry-blender/..., never matches these)
-LOCAL_BLENDER_POSIX = ("blender *", "* blender *", "*/opt/blender/*", "*/bin/blender *")
+# the same on a Linux workstation: `blender` itself and its usual paths, also behind the guard
+# wrapper's `--`, a shell's -c, a shell separator or a command that runs another, each as a whole
+# word (the drop-in's own path, ~/.foundry-blender/..., never matches these). Not "* blender *"
+# (before v0.181.364): that also denied the drop-in run through the guard wrapper the sprint is
+# told to use (`run.py --name blender -- <drop-in>`). Nothing that only names a folder or file
+# called blender (AU has tools/blender) and nothing like `fix(blender):` in a commit message
+def _posix_blender() -> tuple:
+    pats = ["blender", "blender *", "./blender", "./blender *", "*/opt/blender/*",
+            "*$(blender*", "*`blender*", '*-- "blender*', "*-- 'blender*", '*-c "blender*',
+            "*-c 'blender*", '"blender" *', "*org.blender.Blender*", "*snap run blender*"]
+    for before in ("*/bin/", "*/blender/", "*/blender-*/",          # a path to the binary
+                   "*-- ", "*-c ", "*--blender ",                   # the wrapper, a shell, selftest
+                   "*& ", "*&", "*; ", "*;", "*| ", "*|",           # after a shell separator
+                   "*env ", "*nice ", "*nohup ", "*exec ", "*sudo ", "*time ", "*xargs ",
+                   "*xvfb-run ",
+                   # with that command's own arguments first: only at the start, where the guard
+                   # wrapper's line (python3 tools/guard/run.py --name blender ...) never begins
+                   "env * ", "timeout * ", "nice * ", "nohup * ", "sudo * ", "xvfb-run * "):
+        pats += [before + "blender", before + "blender *"]
+    return tuple(pats)
+
+
+LOCAL_BLENDER_POSIX = _posix_blender()
+
+
+def local_patterns() -> tuple:
+    """The Kilo bash patterns for this PC's own Blender (Windows or the rest)."""
+    return LOCAL_BLENDER if _plat.is_windows() else LOCAL_BLENDER_POSIX
 
 
 def _windows_slot(profile, sid: str) -> bool:
@@ -804,8 +829,7 @@ def deny_rules(profile) -> list:
     pool (the drop-in runs it then)."""
     if not pooled(profile):
         return []
-    pats = LOCAL_BLENDER if _plat.is_windows() else LOCAL_BLENDER_POSIX
-    return [{"permission": "bash", "pattern": p, "action": "deny"} for p in pats]
+    return [{"permission": "bash", "pattern": p, "action": "deny"} for p in local_patterns()]
 
 
 def wrapper_dir() -> str:

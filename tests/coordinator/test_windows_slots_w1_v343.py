@@ -24,6 +24,7 @@ from foundry_coordinator import states as S
 from foundry_coordinator import slots as SL
 from foundry_coordinator.tracks.manager import TrackError
 from tests.coordinator.test_tracks_manager import env
+from tests.stand_in import stand_in
 
 ROOT = Path(__file__).resolve().parents[2]
 SLOT_PROC_SRC = ROOT / "contrib" / "studio-slot" / "windows" / "slot-proc"
@@ -245,9 +246,8 @@ def test_the_mkdir_lock_waits_times_out_takes_over_a_dead_one_and_cleans_up(tmp_
 def _fake_proc(tmp_path, rc, text=""):
     p = tmp_path / "bin" / "slot-proc"
     p.parent.mkdir(exist_ok=True)
-    p.write_bytes(f"#!/bin/bash\necho \"$1 $2\" >> {(tmp_path / 'proc.log').as_posix()}\n"
-                  f"echo '{text}'\nexit {rc}\n".encode())
-    p.chmod(0o755)
+    stand_in(p, f"#!/bin/bash\necho \"$1 $2\" >> {(tmp_path / 'proc.log').as_posix()}\n"
+                  f"echo '{text}'\nexit {rc}\n")
     return p.as_posix()
 
 

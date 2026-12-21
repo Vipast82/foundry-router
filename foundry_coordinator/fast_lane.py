@@ -48,7 +48,6 @@ import json
 import os
 import re
 import secrets
-import signal
 import subprocess
 import sys
 import time
@@ -312,14 +311,15 @@ class FastLane:
                                            if env.get("PYTHONPATH") else "")
         env["FOUNDRY_GATE_RUN_ID"] = run_id
         env["PYTHONIOENCODING"] = "utf-8"             # stdout is a log file: never cp1252
-        flags = 0
         if _plat.is_windows():
-            flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | _plat.CREATE_NO_WINDOW
+            kw = {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | _plat.CREATE_NO_WINDOW}
+        else:
+            kw = {"start_new_session": True}    # its own group: _kill_tree ends it, never us
         with open(log, "w", encoding="utf-8") as lf:
             lf.write("$ " + " ".join(cmd) + "\n")
             lf.flush()
             return subprocess.Popen(cmd, cwd=ROUTER_ROOT, stdout=lf, stderr=subprocess.STDOUT,
-                                    stdin=subprocess.DEVNULL, env=env, creationflags=flags)
+                                    stdin=subprocess.DEVNULL, env=env, **kw)
 
     # -- the automatic baseline (B2) -----------------------------------------------------
 
@@ -607,14 +607,7 @@ class FastLane:
 
     @staticmethod
     def _kill_tree(pid: int) -> None:
-        if _plat.is_windows():
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(int(pid))], capture_output=True,
-                           timeout=20, creationflags=_plat.CREATE_NO_WINDOW)
-        else:
-            try:
-                os.killpg(os.getpgid(pid), signal.SIGTERM)
-            except OSError:
-                os.kill(pid, signal.SIGTERM)
+        _plat.term_tree(pid)
 
     def _stop_playtest(self, P, tid: str) -> None:
         """The killed runner was mid-playtest: `studio_gate stop-playtest` (one

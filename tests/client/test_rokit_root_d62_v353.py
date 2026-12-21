@@ -3,7 +3,6 @@ its profile (ROKIT_ROOT, set in its user environment by account-setup.ps1). The 
 toolchain and Lune jobs and the client's Rojo finder look in $ROKIT_ROOT/bin before
 ~/.rokit/bin; without ROKIT_ROOT (a Linux slot, AU) nothing changes."""
 import os
-import stat
 import subprocess
 import sys
 
@@ -13,6 +12,7 @@ from foundry_client import components as C
 from foundry_client import lane as L
 from tests.client.test_client_w5 import cfg  # noqa: F401
 from tests.client.test_lane_agent import git, wait
+from tests.stand_in import stand_in
 
 WIN = os.name == "nt"
 
@@ -29,9 +29,7 @@ def _tool(folder, name, log):
         f = folder / f"{name}.cmd"
         f.write_text(f'@"{sys.executable}" "{py}" %*\r\n', encoding="utf-8")
     else:
-        f = folder / name
-        f.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{py}" "$@"\n', encoding="utf-8")
-        f.chmod(f.stat().st_mode | stat.S_IXUSR)
+        f = stand_in(folder / name, f'#!/bin/sh\nexec "{sys.executable}" "{py}" "$@"\n')
     return f
 
 

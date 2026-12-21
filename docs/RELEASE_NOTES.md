@@ -1,3 +1,51 @@
+## v0.181.364 - The whole test suite passes on Linux, and the Linux faults it found are fixed: a Studio gate that timed out or was cancelled no longer stops the coordinator on a Linux workstation
+
+The weekly "Tests on Linux" check (tests-linux.yml) could not pass: four tests ended the test run itself, and the last scheduled run (2026-12-15) was cancelled at its 45-minute limit. Now the whole suite passes on Ubuntu 24.04 (Python 3.12, git 2.43 with GnuTLS) in about 15 minutes. GitHub's "Platform (Linux + Windows)" check, red on every push since 2026-12-12, is fixed too. AU's settings do not change. No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md.
+
+The faults below are on Linux (a Linux workstation, or the router on Linux). On Windows one thing changes: after a coordinator restart, Studio-calls checks a pipeline's own file before it stops it by its pid (below).
+
+**A Studio gate that times out or is cancelled no longer stops the coordinator (Linux workstation).** The fast lane's and the Studio calls' gate runner started in the coordinator's own process group on Linux (on Windows it gets a group of its own). Stopping a runner sent SIGTERM to the runner's whole group, which was the coordinator's group, so the coordinator ended too. autoheal's place-check had the same fault.
+- The runner and the place-check now start in a session of their own (foundry_coordinator/fast_lane.py, studio_calls.py, autoheal.py).
+- A stopped Studio-calls pipeline now ends the step it waits on (the host half, the calls or `-Finish`). Each step runs in a session of its own, so before this the step went on driving Studio after the gate was cancelled, while the next gate could start.
+- After a coordinator restart, Studio-calls stops a pipeline by its pid only when the pipeline's own file still names that pid and is not done, as the fast lane does with status.json. On Windows the recorded pid is the venv launcher's, so the file now names its parent too.
+- The stop (new foundry_platform.term_tree) signals a group only when the process leads it, and never the coordinator's own group. A runner an older coordinator started is in the coordinator's group: it is stopped alone. Windows still runs `taskkill /T /F` on the tree.
+
+**The supervisor stops a Linux coordinator the way it stops a Windows one** (foundry_coordinator/supervisor.py).
+- Before, on Linux it sent SIGTERM at the same moment as the stop-request file. The coordinator has no handler for SIGTERM, so it ended at once, in the middle of a tick, and never read the request. Now it reads the file between ticks, as on Windows. After the stop timeout the one process is killed, as before.
+- A coordinator that has ended but whose parent has not reaped it yet (a zombie) counts as stopped. Before, the supervisor waited for it, killed it, and failed with "could not stop coordinator pid".
+
+**The local Blender is denied on a Linux workstation while Blender runs on a slot or a pool** (foundry_coordinator/slot_blender.py, kilo_config.py).
+- A track bound to a slot got only the Windows patterns (`*blender.exe*`), so on Linux the local `blender` stayed allowed. Both places now use this PC's own patterns.
+- The Linux patterns deny `blender`, `./blender` and its usual paths (`*/bin/blender`, `/opt/blender/`, a `blender` or `blender-*` folder), also behind the guard wrapper's `--`, a shell's `-c`, `&&`, `;`, `|`, `$(` or a backtick, and behind `env`, `timeout`, `nice`, `nohup`, `sudo`, `xvfb-run`, `exec`, `time` or `xargs`; and Flatpak's and Snap's Blender. Each as a whole word, so a folder or file named blender (AU has tools/blender) and `fix(blender):` in a commit message stay allowed. `* blender *` is gone: it also denied the drop-in run through the guard wrapper the sprint is told to use (`run.py --name blender -- <drop-in>`).
+
+**The router reads a Windows workstation's MCP wrappers on Linux** (foundry_automation/service_map.py). A command such as `C:\Windows\System32\cmd.exe /c mcp.bat` was not seen as a wrapper there, so Services checked cmd.exe instead of the script.
+
+**The tests.**
+- One helper, tests/stand_in.py, writes every stand-in command the tests put on PATH, with the executable bit. Without it Linux ran the machine's real command, or none (this broke the Platform check). A new test finds one written past it; the Platform check runs it too.
+- Tests written for Windows only now say so, or check what Linux does: the supervisor's stop, exit codes above 255, pid 0, cmd.exe wrappers, drive paths in the slot relay (off Windows every file argument is refused), the Windows workstation's spec rows, and GnuTLS's wording for a refused certificate.
+- Three tests passed on Windows for the wrong reason, and are fixed: one read this PC's own secret store, one relied on Windows turning `\r\n` into `\r\r\n`, and one on Windows' coarse clock. A synthetic AU repository got AU's `.gitignore`, so a `__pycache__` file no longer counts as a changed file where `PYTHONDONTWRITEBYTECODE` is not set.
+
+**Also.** Victor's answer on the signing approval is decision D70 in plan 17.1: no GitHub environment and no required reviewer; signing stays as built.
+
+**For R2b.** The release signing key's release (R2b) waits for the signing secret on GitHub. It becomes v0.181.365, on this release.
+
+Tests through the entry points: a real pipeline stopped while its step runs, on Linux; a pipeline's pid confirmed by its file after a restart; the place-check started through the coordinator's step on both systems; a real runner and its child started and stopped through both spawns on Linux, with the test run still alive; a runner left in our own group stopped alone; the group, own-group, gone and Windows cases of the stop; both spawns' keywords on both systems; a zombie of another parent counted as dead; the supervisor's whole upgrade with the fake coordinator on Linux; the Kilo rules through the GUI's rule tester for each way of starting Blender and for the drop-in; a track's kilo.jsonc on both systems; the Linux suite in Docker.
+
+Owner steps: none.
+
+Known:
+- Not run on macOS, or with Python 3.11 on Linux.
+- On Linux the supervisor's stop now waits up to its stop timeout for a coordinator that does not take the stop request, before it kills it. Before, it ended at once.
+- git with GnuTLS words every refused certificate the same way, so on Linux a certificate shown to git alone, and not to the client's own check, is a note instead of a stop. The LAN copy is not used then (as in v0.181.361).
+- The relay's file arguments are drive paths: off Windows every one is refused.
+- A gate runner that a coordinator before v0.181.364 started on Linux is in that coordinator's group. When the new coordinator stops it, its own children (the MCP bridge) are not stopped with it. This happens at most once, for a gate that runs during the update.
+- Kilo's bash rules are a guard, not a sandbox. On Linux a command that starts the local Blender in another way is not denied: a path to it in a folder with another name (`~/apps/b42/blender`), a variable, a script, Python's subprocess, a second line. As on Windows, the sprint is told to use the drop-in.
+- A command that begins with `env`, `timeout`, `nice`, `nohup`, `sudo` or `xvfb-run` and names `blender` anywhere is denied, also the guard wrapper behind them. The sprint is told to start it with `python3`.
+
+Independent review (two passes, a code review, fixes and a check of the fixes). First pass, correctness and Lead coverage: the Linux Blender patterns missing the guard wrapper's own form (`-- blender`), `&&`, `timeout` and `env`, and denying commands in tools/blender; a cancelled Studio-calls gate leaving its step running on Linux; a runner of an older coordinator losing its children (under Known); D70's wording; a test that read source text; gaps in the stand-in guard; a docstring. Second pass, security: the same Blender gap; the restart kill trusting a pid alone (older than this release; now confirmed by the pipeline's file). Code review (high): the same items. Check of the fixes: on Windows the pid the coordinator records is the venv launcher's, so the new restart check would never have stopped a pipeline there (the file now names the parent too, tested through a real spawn); `*/blender -*`, `*-- blender*` and `*(blender*` denying `find tools/blender -name`, a script argument named blender_out and `fix(blender):`; quoted, `-c`, Flatpak and Snap forms still allowed; the notes' Windows line. All fixed, except the items under Known.
+
+Gate: tests/ without coordinator 7866 passed, 4 skipped (in two parts, 4190 and 3676 + 4 skipped); tests/coordinator 1635 + 4 skipped (half A) and 1698 + 1 skipped (half B); Linux (Ubuntu 24.04, Python 3.12, in Docker with 4 CPUs, as tests-linux.yml runs it): the whole suite, 10628 passed, 377 skipped, in 15 min 42 s. All on one snapshot of the final tree on v0.181.363 (nothing changed after it but this line, so no rerun was needed). Before the gate, the whole suite ran on Linux three times during the work: 31 failures at first (the findings), then all passed (10567), then after the review fixes 10593 passed with one failure, the release notes not yet written; the changed tests on Windows passed 692, and 160 after the fixes; gate venv C:/t/gvenv, mcp 1.30.0. v0.181.364
+
 ## v0.181.363 - Both can be switched on (phase 8 R5b): the workstation and slot installers and the Foundry Client read releases from GitHub and from the copy on the LAN git server, and stop when the two differ. The source stays GitHub until you change it, so nothing a machine runs changes by itself.
 
 Phase 8's R5b (plan rev 6; Victor's D67 and D69 in plan 17.1). AU's settings do not change. No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md.

@@ -26,9 +26,10 @@ crash resumes from the last completed step and never half-applies:
                       <state>/coordinator.pid: only a VERIFIED process is ever
                       signalled (its recorded creation time / exe match, or a
                       fresh heartbeat with the same pid); a stop-request file
-                      (<state>/coordinator.stop {upgrade_id, supervisor_pid};
-                      SIGTERM on POSIX) first, then that one process is
-                      terminated after --stop-timeout (never a process tree)
+                      (<state>/coordinator.stop {upgrade_id, supervisor_pid},
+                      read between ticks on every OS) first, then that one
+                      process is terminated after --stop-timeout (never a
+                      process tree)
   backing_up          the now quiescent DB (sqlite backup API) plus evidence_blobs
                       into <state>/upgrade_backups/<upgrade_id>/
   installing          `git merge --ff-only <candidate_sha>` in the router
@@ -270,6 +271,14 @@ def pid_alive(pid: int) -> bool:
         wpid, _ = os.waitpid(int(pid), os.WNOHANG)
         return wpid == 0
     except ChildProcessError:
+        pass
+    # another process's child that exited and is not reaped yet (a zombie) is dead too: its
+    # pid answers kill(0) until the parent reaps it (Linux; v0.181.364)
+    try:
+        with open(f"/proc/{int(pid)}/stat", "rb") as fh:
+            stat = fh.read()
+        return stat[stat.rindex(b")") + 2:stat.rindex(b")") + 3] not in (b"Z", b"X")
+    except (OSError, ValueError):
         return True
 
 
@@ -887,8 +896,9 @@ class Supervisor:
 
     def stop_coordinator(self, upgrade_id: str = "") -> dict:
         """Stop whatever verified coordinator runs on this state dir. Graceful
-        first (the stop command, or a stop-request file / SIGTERM), then that
-        one process is terminated after stop_timeout, re-verified first."""
+        first (the stop command, or a stop-request file the coordinator reads
+        between ticks), then that one process is terminated after stop_timeout,
+        re-verified first."""
         pid, source = self.stop_target()
         ident0 = process_identity(pid) if pid else None
         out = {"pid": pid, "source": source, "was_running": bool(pid and self._alive(pid)),
@@ -907,12 +917,10 @@ class Supervisor:
             with open(tmp, "w", encoding="utf-8") as fh:
                 json.dump({"upgrade_id": upgrade_id, "supervisor_pid": os.getpid(), "pid": pid,
                            "ts": time.time()}, fh)
-            replace_retry(tmp, self.stop_path)        # the coordinator polls it (Windows)
-            if not _plat.is_windows():
-                try:
-                    os.kill(pid, signal.SIGTERM)
-                except OSError:
-                    pass
+            # the coordinator reads it between ticks, on every OS. No SIGTERM beside it on
+            # POSIX (before v0.181.364): the coordinator has no handler, so that ended it at
+            # once, mid-tick, and the request was never read
+            replace_retry(tmp, self.stop_path)
             if self._wait_dead(pid, self.stop_timeout):
                 out["how"] = "graceful"
             else:

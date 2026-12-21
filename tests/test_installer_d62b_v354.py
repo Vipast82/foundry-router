@@ -31,6 +31,7 @@ import time
 from pathlib import Path
 
 import pytest
+from tests.stand_in import stand_in
 
 ROOT = Path(__file__).resolve().parents[1]
 PS1 = (ROOT / "install" / "slot.ps1").read_text(encoding="utf-8")
@@ -872,7 +873,7 @@ def test_the_move_says_what_the_idle_check_waits_for_and_what_the_restart_stops(
     # move's texts name what it waits for (gates and reseeds) and that a lane or Studio MCP
     # session of the same owner is stopped by the restart
     (tmp_path / "bin").mkdir()
-    (tmp_path / "bin" / "foundry-slot").write_text("#!/bin/bash\n", encoding="utf-8")
+    stand_in(tmp_path / "bin" / "foundry-slot", "#!/bin/bash\n")
     text = HEAD + MOVE_STUBS + _move_text() + "[Console]::Out.WriteLine(\"DONE running=$running\")\n"
     env = {"FROOT": str(tmp_path), "IDLE_RC": "1"}
     r = _run_ps(shell, tmp_path, text, env)

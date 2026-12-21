@@ -65,8 +65,11 @@ def test_an_admin_key_session_has_no_machines_here(menv):
     assert c.get("/auth/me/machines", headers=H).status_code in (401, 403)
 
 
-def test_the_installer_refuses_another_users_code(tmp_path):
+def test_the_installer_refuses_another_users_code(tmp_path, monkeypatch):
     from foundry_client import workstation as W
+    # a machine enrolled for victor: said here, not read from this PC's own secret store (where
+    # a developer's enrolment key made it pass, and an empty store on Linux made it fail)
+    monkeypatch.setattr(W, "enrolled_before", lambda p: True)
     cfg = tmp_path / "client.toml"
     cfg.write_text("[client]\n", encoding="utf-8")
     (tmp_path / W.OWNER_FILE).write_text("victor\n", encoding="utf-8")

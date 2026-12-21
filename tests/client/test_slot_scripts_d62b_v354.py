@@ -142,10 +142,14 @@ def test_signout_refuses_standard_input_that_is_not_the_three_lines(slot, tmp_pa
     assert not (tmp_path / "logs" / "ps_args.log").exists() and not log("slotkey.log")
     assert (root / "slot.env").read_text(encoding="utf-8") == before
     assert not (root / ".slot.lock.d").exists()
-    # a CR in a line is refused like any other character (the coordinator sends LF lines)
+    # a CR inside a line is refused like any other character (the coordinator sends LF lines;
+    # one CR at a line's end is dropped. Before v0.181.364 this case sent CRLF lines, which only
+    # Windows' text mode made into a CR the script keeps). A CR at a line's end being dropped is
+    # in every good case above on Windows, where text mode sends each line with CRLF
     r = slot["run"]("reseed", "--project", "other", "--signout",
-                    _input=f"{PW}\r\n{ATT}\r\n{NEW_KEY}\r\n", **env)
+                    _input=f"{PW[:8]}\r{PW[8:]}\n{ATT}\n{NEW_KEY}\n", **env)
     assert r.returncode == 2 and not log("slotkey.log")
+    assert "--signout needs the new password on standard input" in r.stderr, r.stderr
 
 
 @needs_bash
