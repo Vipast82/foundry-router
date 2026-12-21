@@ -61,7 +61,10 @@ HOUSE_AXES = ("The house convention: the asset faces +Y toward the viewer, Z is 
 
 
 def enabled(P) -> bool:
-    return (P.profile.raw.get("approval") or {}).get("asset_judge") is True
+    if (P.profile.raw.get("approval") or {}).get("asset_judge") is not True:
+        return False
+    from foundry_automation.roblox_settings import assets_on     # v0.181.367 (D10): off = off
+    return assets_on(P.profile)
 
 
 def is_asset(rule) -> bool:

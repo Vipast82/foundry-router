@@ -554,8 +554,12 @@ MEDIA_GEN_DEFAULT_URL = "http://192.168.0.206:8190/mcp"
 
 def models3d_mode(P) -> str:
     """[automation] media_gen_3d: 'allow' (default: generate_3d_model), 'all' (with the
-    follow-up 3D tools, v0.181.279) or 'deny'."""
+    follow-up 3D tools, v0.181.279) or 'deny'. A game with [roblox] asset_pipeline off is
+    'deny' whatever it says (v0.181.367, D10)."""
     from .automation import get as auto_get
+    from foundry_automation.roblox_settings import assets_on
+    if not assets_on(getattr(P, "profile", None)):
+        return "deny"
     try:
         mode = str(auto_get(P, "media_gen_3d") or "allow").strip().lower()
     except KeyError:

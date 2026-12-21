@@ -337,6 +337,8 @@ class ControlChannel:
                 "slot_use": SP.use(self.c),
                 # v0.181.327: Studio hand edits waiting for the owner's answer (the Inbox)
                 "studio_edits": self._studio_edits_status(),
+                # v0.181.367: what the settings page says about a game's place ids
+                "games": self._games_status(),
                 # the status board per project (Automation -> Status)
                 "board": self._board_status(),
                 # 2026-10-27: the project checks running in the background (verify /
@@ -698,6 +700,23 @@ class ControlChannel:
             return watchlog.tail(self.c, 60)
         except Exception:                                        # noqa: BLE001
             return []
+
+    def _games_status(self) -> dict:
+        """Per Roblox project: what its settings and its checkout's game.toml say about its
+        TEST and LIVE place ids (place_rule.notes). It also keeps the ids beside the checkout
+        for the runner (place_rule.keep). One project failing never blanks the others."""
+        from foundry_automation.roblox_settings import has_table
+        out: dict = {}
+        for pid, P in sorted(self.c.projects.items()):
+            try:
+                if not has_table(P.profile):
+                    continue
+                from .projects.roblox import place_rule as PR
+                PR.keep(P.profile)
+                out[pid] = {"place_notes": [x[:500] for x in (PR.notes(P.profile) or [])[:8]]}
+            except Exception as e:                                # noqa: BLE001
+                out[pid] = {"place_notes": [], "error": type(e).__name__}
+        return out
 
     def _studio_edits_status(self) -> dict:
         """Per project, on its own: one project's record failing never blanks the others."""

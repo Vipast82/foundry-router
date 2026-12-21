@@ -316,6 +316,20 @@ def game_flags(P) -> list:
         return []
 
 
+def slot_place_env(P, slot) -> dict:
+    """v0.181.367: the places a slot's gate may (never) use, for the runner inside the slot
+    (place_rule.ENV; `slots run` hands it on): the slot's own place, the project's LIVE and
+    never-publish ids. An environment value, because a runner older than this release refuses
+    a flag it does not know. {} when nothing is set, and for AnimalUprising until its own
+    settings hold an id (its gates stay as they were)."""
+    from foundry_automation import roblox_settings as RS
+    prof = getattr(P, "profile", None)
+    if not RS.is_kit(prof) and not RS.place_ids(prof):
+        return {}
+    text = RS.format_place_ids(RS.place_ids(prof, slot))
+    return {"FOUNDRY_GATE_PLACE_IDS": text} if text else {}
+
+
 def _flags_of(a) -> list:
     """The pipeline's --game-flags (a JSON list) as runner arguments."""
     raw = str(getattr(a, "game_flags", "") or "")
@@ -334,7 +348,8 @@ def _apply_flags(repo: str, flags: list) -> None:
     if not flags:
         return
     ap = argparse.ArgumentParser(add_help=False)
-    for f in ("--env-prefix", "--devices", "--run-last", "--evidence-folder", "--lock-dir"):
+    for f in ("--env-prefix", "--devices", "--run-last", "--evidence-folder", "--lock-dir",
+              "--place-ids"):
         ap.add_argument(f, default=None)
     ns, _ = ap.parse_known_args(flags)
     _sg().configure_from(repo, ns)
@@ -1129,9 +1144,11 @@ class StudioCalls:
         try:
             # a slot gate names its project: the slot refuses it when it serves another
             # (v0.181.308, the router's Assign to)
-            proc = self._spawn(cmd, log, run_id,
-                               {"FOUNDRY_SLOT_PROJECT": P.id} if self._slot(P) is not None
-                               else shared_lune_env(P.profile, self.c.state_dir))
+            env = ({"FOUNDRY_SLOT_PROJECT": P.id} if self._slot(P) is not None
+                   else shared_lune_env(P.profile, self.c.state_dir))
+            if self._slot(P) is not None:
+                env.update(slot_place_env(P, self._slot(P)))
+            proc = self._spawn(cmd, log, run_id, env)
         except OSError as e:
             d = self._d(P, tid)
             d.pop("pending", None)

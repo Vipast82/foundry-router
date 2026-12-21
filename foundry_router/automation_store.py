@@ -66,6 +66,24 @@ def _uj(v: Optional[str], default: Any = None) -> Any:
         return default
 
 
+def slot_place_conflict(doc: dict, slot: str) -> str:
+    """v0.181.367: why this slot cannot have the place it is given ('' = it can): its gates use
+    that place as the TEST place, so it is never LIVE or on a never-sync or never-publish list."""
+    from foundry_automation import roblox_settings as RS
+    s = (doc or {}).get("settings") or {}
+    row = ((s.get("slots") or {}).get(slot)) or {}
+    if not RS.place_ids({}, row).get("test_place"):
+        return ""
+    ids = RS.place_ids(s, {**row, "id": slot})
+    if ids["test_place"] in (ids.get("never") or []):
+        return (f"{slot}: place {ids['test_place']} is on the never-publish list (the project's "
+                "or the slot's own): give the slot a place of its own")
+    if ids.get("test_universe") and ids["test_universe"] == ids.get("live_universe"):
+        return (f"{slot}: universe {ids['test_universe']} is the project's LIVE universe: give "
+                "the slot a private experience of its own")
+    return ""
+
+
 def check_project(project: str) -> str:
     p = str(project or "").strip()
     if not _PROJECT.match(p):
@@ -315,10 +333,11 @@ class AutomationStore:
         return out
 
     def put_slot(self, project: str, slot: str, settings: Optional[dict], actor: str,
-                 note: str = "", remove: tuple = ()) -> dict:
+                 note: str = "", remove: tuple = (), undo: bool = False) -> dict:
         """Add, change (settings) or remove (None) one Studio slot as a new DEPLOYED revision,
         and the same in an open draft, so a later deploy of that draft keeps it (Access →
-        Machines, machines.py). Needs a deployed revision to build on."""
+        Machines, machines.py). Needs a deployed revision to build on. `undo`: settings the slot
+        had before are put back as they were (a failed move never leaves it nowhere)."""
         project = check_project(project)
         if project == ROUTER_DOC:
             raise StoreError("slots belong to a project", "bad_project")
@@ -344,6 +363,11 @@ class AutomationStore:
             new = apply(dep["doc"])
             if D.canonical(new) == D.canonical(dep["doc"]):
                 return {"rev": dep["rev"], "hash": dep["hash"], "unchanged": True}
+            if not undo and settings and any(k in settings for k in ("place_id", "universe_id",
+                                                        "rojo_never_place_ids")):
+                why = slot_place_conflict(new, slot)       # v0.181.367
+                if why:
+                    raise StoreError(why, "live_place", 409)
             val = D.validate(new, project)
             mine = [e for e in val["errors"] if e["path"].startswith("slots")]
             if mine:

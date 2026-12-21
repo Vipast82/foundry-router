@@ -50,6 +50,7 @@ ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,62}$")
 RESERVED_IDS = ("animaluprising", "roblox")
 SYNC_MODES = ("rojo", "mcp_push", "manual")
 CLIENTS = ("opencode", "kilo")
+ASSET_SKILL = "roblox-blender-asset"
 DEFAULT_ROJO_PORT = 34872
 DEFAULT_PUSH_BRIDGE_PORT = 34873
 
@@ -372,7 +373,128 @@ def project_raw(*, project_id: str, name: str, workspace: str, branch: str, url:
         cl.pop("api", None)
         raw.setdefault("helpers", {})["worker_client"] = "kilo"
         raw.setdefault("lead_manager", {})["kilo_client"] = "kilo"
+        raw.get("automation", {}).pop("opencode_mcp_studio", None)
+    raw.setdefault("training", {}).setdefault("split", {})["seed"] = f"{project_id}-v1"
+    if not assets:
+        # v0.181.367 (D10): off = Blender, Media_Gen's 3D models and the asset judge, all three
+        ap = raw.setdefault("approval", {})
+        ap["asset_judge"] = False
+        ap["rules"] = [r for r in ap.get("rules") or [] if r.get("rubric") != "asset"]
+        raw.setdefault("automation", {})["media_gen_3d"] = "deny"
+        sk = raw.setdefault("skills", {})
+        sk["install"] = [x for x in sk.get("install") or [] if x != ASSET_SKILL]
     return raw
+
+
+def named_personas(raw: dict) -> list:
+    """Every persona a profile names, once each (roles, helpers, lanes, the frontier hand-off,
+    the retry adviser, the Lead)."""
+    from foundry_automation.schema import LEAD_MANAGER_DEFAULTS
+    out = [v for v in (raw.get("roles") or {}).values()]
+    out += list(((raw.get("helpers") or {}).get("personas") or {}).values())
+    out += [v.get("persona") for v in (raw.get("lanes") or {}).values()
+            if isinstance(v, dict) and v.get("enabled", True)]
+    out += [(raw.get(k) or {}).get("persona") for k in ("frontier_primary", "retry_guidance")
+            if (raw.get(k) or {}).get("enabled", True)]
+    lead = raw.get("lead_manager") or {}
+    if lead.get("enabled"):
+        out.append(lead.get("persona") or LEAD_MANAGER_DEFAULTS["persona"])
+    return list(dict.fromkeys(str(x) for x in out if x))
+
+
+OPTIONAL_ROLES = ("researcher", "image_generator")
+
+
+def limit_personas(raw: dict, may) -> list:
+    """The first settings of a game whose owner may use only some personas (`may`): what needs
+    another one is switched off, and a role that needs one is named. Returns the sentences for
+    the page; [] when every persona is allowed."""
+    from foundry_automation.schema import LEAD_MANAGER_DEFAULTS
+    may = set(may)
+
+    def bad(p) -> bool:
+        return bool(p) and str(p) not in may and str(p).split(":")[0] not in may
+    out = []
+    h = raw.get("helpers") or {}
+    gone = [b for b, p in (h.get("personas") or {}).items() if bad(p)]
+    if gone:
+        names = ", ".join(str(h["personas"].pop(b)) for b in gone)
+        for k in ("order", "selective"):
+            if isinstance(h.get(k), list):
+                h[k] = [b for b in h[k] if b not in gone]
+        for b in gone:
+            (h.get("backend_max_running") or {}).pop(b, None)
+        if not h.get("order"):
+            h["enabled"] = False
+        out.append(f"helpers without {names}")
+    for name, v in (raw.get("lanes") or {}).items():
+        if isinstance(v, dict) and bad(v.get("persona")):
+            v["enabled"] = False
+            out.append(f"the {name} lane off ({v['persona']})")
+    for k, what in (("frontier_primary", "the frontier hand-off"),
+                    ("retry_guidance", "retry guidance")):
+        if bad((raw.get(k) or {}).get("persona")):
+            raw[k]["enabled"] = False
+            out.append(f"{what} off ({raw[k]['persona']})")
+    lead = raw.get("lead_manager") or {}
+    p = lead.get("persona") or LEAD_MANAGER_DEFAULTS["persona"]
+    if lead.get("enabled") and bad(p):
+        lead["enabled"] = False
+        out.append(f"the Lead off ({p})")
+    roles = raw.get("roles") or {}
+    for k in OPTIONAL_ROLES:
+        if bad(roles.get(k)):
+            out.append(f"no {k} role ({roles.pop(k)})")
+    out = (["this owner may not use every persona, so the game starts with: " + "; ".join(out)]
+           if out else [])
+    left = [f"roles.{k} ({v})" for k, v in roles.items() if isinstance(v, str) and bad(v)]
+    if left:
+        out.append("personas this owner may not use: pick others for " + ", ".join(left))
+    return out
+
+
+def summary(raw: dict) -> dict:
+    """{on, set}: what a new game's first settings switch on, and what its owner still has to
+    set (v0.181.367). Plain sentences for new-game's output and the New Roblox game page."""
+    rb, ap = raw.get("roblox") or {}, raw.get("approval") or {}
+    on = [n for n, k in (("the Lead", "lead_manager"), ("helpers", "helpers"),
+                         ("lanes", "lanes"), ("the fast lane", "fast_lane"),
+                         ("the sprint lifecycle", "lifecycle"),
+                         ("the frontier hand-off", "frontier_primary"),
+                         ("retry guidance", "retry_guidance"),
+                         ("training capture", "training")) if (raw.get(k) or {}).get("enabled")]
+    out = ["Automation on: " + ", ".join(on)]
+    if (raw.get("training") or {}).get("enabled"):
+        out.append("Training capture: the sprints' sessions go to the router's training data")
+    if (raw.get("automation") or {}).get("opencode_mcp_studio"):
+        out.append("OpenCode sessions can use Studio's MCP tools themselves; the TEST place "
+                   "check covers Foundry's own runner")
+    n = len((raw.get("skills") or {}).get("install") or [])
+    out.append(f"Skills: {n} installed and kept up to date by Foundry")
+    out.append("3D assets on: Blender, Media_Gen's 3D models, the asset judge and the asset skill"
+               if rb.get("asset_pipeline") else
+               "3D assets off: no Blender, no Media_Gen 3D models, no asset judge "
+               "(roblox.asset_pipeline switches all three)")
+    todo = []
+    if not rb.get("test_place_id") and not rb.get("test_universe_id"):
+        todo.append("roblox.test_place_id and test_universe_id (and game.toml [ids]): until then "
+                    "every push, gate and playtest is refused")
+    if not rb.get("live_universe_id") and not rb.get("never_publish_place_ids"):
+        todo.append("roblox.live_universe_id and never_publish_place_ids once the game has a "
+                    "LIVE place: Foundry never touches those")
+    todo.append("the personas it names must exist on the router, and the project's key must be "
+                "allowed to use them: " + ", ".join(named_personas(raw)))
+    todo.append("helpers.order and helpers.personas: the router's own backend names (now "
+                + ", ".join((raw.get("helpers") or {}).get("order") or ["none"]) + ")")
+    if not (raw.get("fast_lane") or {}).get("tasks"):
+        todo.append("fast_lane.tasks: the sprints that use the fast lane (none yet)")
+    if not (raw.get("studio_calls") or {}).get("enabled"):
+        todo.append("studio_calls.enabled if Foundry should run the Studio half of each gate "
+                    "by script (needed for a Studio slot; off now)")
+    if not ap.get("visual_model"):
+        todo.append("approval.visual_model if a vision model should approve pictures (off now: "
+                    "the owner approves them)")
+    return {"on": out, "set": todo}
 
 
 # ----------------------------------------------------------------------------- the command
@@ -519,6 +641,13 @@ def seed(a, *, say: Callable[[str], None] = print, ask: Callable[[str], str] = i
         say("not pushed (no --push)")
     say(f"wrote the settings draft {draft}: review it, rename it project.toml (or paste it into "
         "Automation -> Settings) and deploy")
+    with open(draft, "rb") as f:
+        facts = summary(tomllib.load(f))
+    for x in facts["on"]:
+        say(x)
+    say("Still to set in the settings:")
+    for x in facts["set"]:
+        say("  - " + x)
     return {"path": str(path), "sha": sha, "pushed": pushed, "draft": str(draft),
             "files": len(hashes), "version": version, "env_prefix": env}
 

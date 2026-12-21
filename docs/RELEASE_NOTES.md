@@ -1,3 +1,50 @@
+## v0.181.367 - The Studio gate uses only the game's TEST place, and a new Roblox game starts with AU's automation, the kit's skills and all three parts of its 3D assets
+
+Section A of the plan audit of 2026-12-21 (docs/FACTORY_GAP_AUDIT_366.md in the main checkout; Victor: "Yes, fix them all"). AU's settings do not change and its gate behaves as before. No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md.
+
+**The TEST place only** (new foundry_coordinator/projects/roblox/place_rule.py; docs/STUDIO_GATE.md, "Which place the gate may use"). Before, a push, a gate or scripted calls went into whichever single Studio was open. The four id settings were only a record.
+- The runner reads the place and universe id from the open Studio before it writes or plays anything: a push, a gate, scripted calls, bot matches, the place check, and again before each playtest. On the workstation and on slots.
+- The LIVE universe, the LIVE place and every never-publish id are always refused. No flag, slot value or game.toml changes that.
+- A kit game uses only its TEST place. Another place is refused, and the message names both. Both Studio MCP servers must be on the same place.
+- **The safe choices, taken without a product decision:** a local file (place id 0) is refused; a game with no TEST id is refused, and the message shows the open place's ids and where to enter them; ids Studio does not give, or a game.toml that cannot be read, are refused.
+- A slot has its own place (Access -> Machines), because one place can be open in one Studio only. On a slot that place counts as the TEST place. The audit's wording ("any other id than the TEST place") would have stopped every slot.
+- The ids in the settings win over game.toml for the TEST place. A LIVE id in either is refused. The coordinator's doctor and the settings page say when the two differ, or name one place as both TEST and LIVE.
+- Each write looks at the open place once more inside Studio, so a place opened after the check is not written to. Before each playtest the community server is asked again which Studio it has.
+- The coordinator also keeps the settings' ids in the checkout's git folder (`.git/foundry/place-ids`), and a fast-lane session gets them in its command line. A session that leaves the flag out, or empties game.toml in a commit, does not get around LIVE.
+- The router refuses a slot place that is LIVE or on the never list of the project or the slot. A reseed's own push has the same check. A slot host with older scripts makes no real push at a reseed when ids are set; its first gate pushes.
+- The Studio import only reads and is not refused. A dry run of a push only warns.
+- A sprint stopped by this waits for the owner, with no rerun and no Lead case. On the workstation the coordinator checks the place itself and goes on once the TEST place is open. A finished track that stops there keeps its work and tries its merge gate again every 15 minutes, with one alert; before, it would have failed after two retries. When main moved meanwhile, the gate runs on the main of then.
+- **AnimalUprising:** its gate is not held to a TEST place (its restored place files have their own names). Without LIVE ids in its settings nothing is read and no command changes. With them, LIVE is refused.
+
+**A new game starts with AU's automation** (projects/roblox/project.example.toml, newgame.py; docs/ROBLOX_KIT.md). Before, the draft named helpers, the Lead and the fast lane but switched none on, and had no lanes, lifecycle, hand-off, retry guidance, training or skills.
+- On now: the Lead, helpers, lanes, the fast lane, the lifecycle, the frontier hand-off, retry guidance and training capture, with AU's numbers and none of AU's own values.
+- `skills.install` has all 31 Roblox skills of the kit. A test fails when a kit prompt, rule or template file names one that is not installed.
+- OpenCode sessions of a new game get the Studio MCP servers. Without them such a game's sessions could not run their gate.
+- **3D assets:** `roblox.asset_pipeline` now rules all three parts of D10. On = Blender, Media_Gen's 3D models and the asset judge. Off = none of the three, whatever `automation.media_gen_3d` and `approval.asset_judge` say. On, those two keep their own switches.
+- New-game's output and the New Roblox game page list what is on and what is still to set.
+- When the owner may use only some personas (D45), the page switches off what needs another one (helpers, the Lead, the hand-off, retry guidance, a lane) and says so.
+- Only new games. A game that is deployed already keeps its settings. The workstation installer leaves these switches out of its local copy, so a new workstation does not switch them on either.
+- Off, as in AU's example: `studio_calls` and `approval.visual_model`. The Lead, the fast lane and the asset judge are off in AU's example and on here, because the audit names them.
+
+`WINDOWS_SCRIPTS_RELEASE` is 0.181.367: the Windows slot's push check names the slot's own place to the runner.
+
+Docs: STUDIO_GATE.md, ROBLOX_KIT.md, INSTALL_SLOTS.md, the plan.
+
+Tests through the entry points: the runner's own commands (push, regression, scripted calls, bot matches, place check, doctor) against a fake Studio and the fake MCP servers, for the TEST place, another place, LIVE by place and by universe, a local file, no ids, no game.toml, ids that cannot be read, a Studio that does not answer or changes its place between the check and the write, two servers on two places; what a session, a worktree, a commit and a slot can and cannot change; the reseed with the scripts of this release, of v0.181.366 and of older ones; the router's refusal of a LIVE slot place and the undo of a failed move; the settings page's notes through node; a finished track that waits, with main moving meanwhile, and merges; AU without ids (no question, no new argument) and with them. New-game's draft against the settings schema, for both clients, with 3D assets on and off, for an owner with every persona and with some; every skill a prompt or template names is installed; the workstation's local copy without the switches.
+
+Owner steps: none needed for AU. Optional: AU's gate refuses LIVE only once AU's settings name it. Enter AU's LIVE universe id and its never-publish place ids in Automation -> Settings.
+
+Known:
+- A session that calls the Studio MCP tools itself is not checked. This guards Foundry's own runner. OpenCode sessions of a new game have those tools.
+- A LIVE id that only game.toml has can be taken out by a commit. Keep the LIVE ids in the project's settings too (the settings page says when they differ).
+- A slot whose Foundry copy is older than this release does not check until it is updated.
+- The fast lane is on but empty: only sprints named in `fast_lane.tasks` use it.
+- The personas and backend names in a new game's draft are the router's usual ones. `new-game` on the command line cannot know which personas an owner may use: it lists them.
+
+Independent review (two passes, fixes, a code review and a check of the fixes). First pass, correctness and Lead coverage: the fast-lane command without the ids, the place check asking one server only, a finished track failing on a wrong place, a playtest start giving up during a transition, two new roles reaching deployed games, a slot's push check using the old place, unreadable ids not known to the auto-heal. Second pass, security: a session's own command without the ids, a slot's own place being LIVE, no check without game.toml, the time between check and write, a place whose universe is not known yet, personas the owner may not use, a path in an error text. Code review (high): the undo of a failed move refused by the new check, a track name used again getting no alert, another project's notes on the settings page. Check of the fixes: a waiting track's verdict looked for at an old main, the reason cut off behind other checks, a reseed failing on slot scripts older than v0.181.337, a clean-up write before the first check, the wait before a playtest covering one server only. All fixed, with tests, except the items under Known.
+
+Gate: tests/ without coordinator 7975 passed, 7 skipped (in two parts, 3867 + 4 skipped and 4108 + 3 skipped); tests/coordinator 1701 + 4 skipped (half A) and 1716 + 1 skipped (half B); Linux (Ubuntu 24.04, Python 3.12, in Docker with 4 CPUs, as tests-linux.yml runs it): the whole suite, 10812 passed, 385 skipped, in 14 min 24 s. No failure and no rerun. All on one snapshot of the final tree on v0.181.366 (nothing changed after it but this line); gate venv C:/t/gvenv, mcp 1.30.0.
+
 ## v0.181.366 - A Linux workstation's installer no longer runs, as root, files the foundry user can change; a slot whose build log root owns builds its image again; and the kill_tree test's Linux flake is fixed
 
 Three fixes, no product decisions. AU's settings do not change. No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md.

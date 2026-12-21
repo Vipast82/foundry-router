@@ -73,7 +73,7 @@
         <div><label for="client">Coding client</label><select id="client"></select></div>
       </div>
       <label class="inline"><input id="studio_only" type="checkbox"> The game lives only in Studio (no files yet): its scripts are imported before its first sprint</label><br>
-      <label class="inline"><input id="assets" type="checkbox" checked> Asset pipeline (Blender) on</label>
+      <label class="inline"><input id="assets" type="checkbox" checked> 3D assets on: Blender, Media_Gen's 3D models and the asset judge (off = none of the three)</label>
       <h2 style="margin-top:18px">Roblox places <span class="hint">(optional now; an admin checks them before the first deploy)</span></h2>
       <div class="row">
         <div><label for="test_place_id">TEST place id</label><input id="test_place_id" type="number" min="1" step="1"></div>
@@ -305,6 +305,8 @@ async function load() {
         ${r.git ? `<p>Its repo: <b>${esc(r.git.owner)}/${esc(r.git.repo)}</b> on ${esc(r.git.server)} <span class="hint">(${esc(r.git.clone_url)})</span></p>` : ""}
         <p class="hint">Seed the repo on the owner's workstation (in the Foundry folder, in PowerShell or bash):</p><div class="cmd">${esc(r.seed_command)}</div>
         <h2 style="margin-top:14px">Next</h2><ol>${(r.next || []).map(x => `<li>${esc(x)}</li>`).join("")}</ol>
+        ${(r.on || []).length ? `<h2 style="margin-top:14px">What this game starts with</h2><ul>${r.on.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
+        ${(r.set || []).length ? `<h2 style="margin-top:14px">Still to set (Automation -> Settings)</h2><ul>${r.set.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
         <div class="hint">${waitsHtml(r.given)}</div>`;
       const g = await call("/control/api/newgame"); GAMES = g.games || []; $("#games").innerHTML = gamesHtml(g.games);
     } catch (e) { m.className = "msg bad"; m.textContent = e.message; }

@@ -73,7 +73,7 @@ Options:
 - `--rojo-fallback`: keeps the Rojo pins in a non-Rojo game.
 - `--studio-only`: the game lives only in Studio; the draft sets `[roblox] studio_import`, so no
   sprint starts before the Studio import lands. Not with `--sync rojo`.
-- `--assets on|off`: the asset pack and `[roblox] asset_pipeline`.
+- `--assets on|off`: the asset pack and `[roblox] asset_pipeline`. On = Blender, Media_Gen's 3D models and the asset judge. Off = none of the three.
 - `--client opencode|kilo`: the coding client.
 - `--env-prefix`, `--package-name`, the experience ids (`--test-universe`, `--test-place`,
   `--live-universe`, `--live-place`) and the ports (`--rojo-port`, `--push-bridge-port`).
@@ -85,6 +85,16 @@ Options:
 - `--draft-dir`: where `<id>/project.draft.toml` goes (default: `foundry_coordinator/projects`).
 
 No secret is read or written.
+
+### What a new game starts with (v0.181.367)
+
+The settings draft of `new-game` and of the New Roblox game page has AnimalUprising's automation without AU's own values: the Lead, helpers, lanes, the fast lane, the sprint lifecycle, the frontier hand-off, retry guidance and training capture. Foundry installs the kit's skills (`skills.install`). OpenCode sessions get the Studio MCP servers (`automation.opencode_mcp_studio`).
+
+Off, as in AU's example: `studio_calls` (Foundry runs the Studio half of each gate by script; a Studio slot needs it) and `approval.visual_model` (a vision model approves pictures instead of the owner).
+
+Both the command and the page list what is on and what is still to set: the place ids, the personas, the helpers' backend names, `fast_lane.tasks`.
+
+This is for new games only. A game that is deployed already keeps its settings, also when a new workstation is enrolled for it. To switch the same things on there, change them in Automation -> Settings.
 
 ## Kit upkeep: kit status and kit upgrade (v0.181.334)
 

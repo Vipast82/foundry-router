@@ -170,7 +170,7 @@ Core fixes this plan needs (AU names inside core code), all in phase 1:
 | `contrib/skills/roblox-*` (27 skills) | already generic | plus generic `roblox-fast-lane`, `roblox-runtime-gate`, `roblox-sprint-resume`, `roblox-blender-asset` (phase 1, since Crashmageddon needs them) |
 | `contrib/studio-slot/*`, `install/slot.ps1`, `install/junction/` | already outside | `AU_*` env becomes `GAME_*`; `SLOT_GAME` and `SLOT_PROJECT` required; never-publish ids from router settings only |
 | `[roblox]` settings table | `[animaluprising]` | see 3.4 |
-| `projects/roblox/project.example.toml` | AU's profile minus AU values | what the installer copies for a new Roblox game |
+| `projects/roblox/project.example.toml` | AU's profile minus AU values | what new-game and the New Roblox game page copy for a new game (its automation, skills and all three asset parts on since v0.181.367) |
 | **Starter game template** `kits/roblox/template/` | cut from AU's tooling (section 4) | copied into a new game repo |
 
 ### 3.3 Game content (AU here)
@@ -210,8 +210,8 @@ allow-list entry):
 | `agent_prefix` | `au-` everywhere | `""` |
 | `rojo_port` | 34872 in the game files | 34872 (ignored when `studio_sync` is not `rojo`) |
 | `push_bridge_port` | 34873 in `studio_gate.py` | 34873 (another value if two games share a machine) |
-| `asset_pipeline` | AU-only Blender pool, Media_Gen and asset judge settings | on or off per game (Crashmageddon: on, D10) |
-| `test_universe_id`, `test_place_id`, `live_universe_id`, `never_publish_place_ids` | AU files and slot settings | from the new-game step |
+| `asset_pipeline` | AU-only Blender pool, Media_Gen and asset judge settings | on or off per game (Crashmageddon: on, D10); off = none of the three (v0.181.367) |
+| `test_universe_id`, `test_place_id`, `live_universe_id`, `never_publish_place_ids` | AU files and slot settings | from the new-game step; since v0.181.367 the Studio gate enforces them (AU: only its LIVE ids, once set) |
 
 AU keeps `[animaluprising]`: the loader reads it as `[roblox]` for AU (schema alias, shown once in
 the UI as "Roblox game"). Only `require_rule_amendment`, `review_evidence_item_chars` and
@@ -1206,7 +1206,7 @@ work, in a sprint gap after the Lead check. The release that added each step is 
 | The son's game starts before its code is in git | the import is a readiness block: no sprint until it is approved and merged (D24) |
 | The son's hand edits and Foundry's pushes fight every day | the drift guard asks; sprints touching an unanswered script wait; the template explains the flow (D25) |
 | Turning users on needs a router restart (HTTPS listener) that locks the secret store | an owner step in a sprint gap after the Lead check; unlock right after |
-| A session publishes to the wrong experience | never-publish and TEST-only ids per project; `roblox_cloud.py` reads `game.toml`; publish denies stay |
+| A session publishes to the wrong experience | never-publish and TEST-only ids per project; the gate, push and scripted calls read the open place first and use only the TEST place (a slot: its own place), LIVE never (v0.181.367); `roblox_cloud.py` reads `game.toml`; publish denies stay |
 | A non-Rojo developer's Studio edits are overwritten by a push | the drift guard (R2) keeps them and asks |
 | mcp_push has never run against a real Studio | first live run as an owner step on a TEST place with dry run and doctor first (R6) |
 | Kit and game drift apart | `kit.lock` and `kit upgrade` (phase 6) |

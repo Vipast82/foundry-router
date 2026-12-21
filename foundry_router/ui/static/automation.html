@@ -811,7 +811,7 @@ function renderDraftBar() {
   $("#draft-state").innerHTML = `${pj} ${live} <span aria-hidden="true">·</span> ${dr}`;
   const ps = $("#cfg-project");
   if (ps) ps.onchange = async () => {
-    S.cfgProject = ps.value; store("fr.auto.project", S.cfgProject); await reload();
+    S.cfgProject = ps.value; S.placeNotes = []; store("fr.auto.project", S.cfgProject); await reload();
   };
   $("#btn-discard").disabled = !S.draft;
   $("#btn-review").disabled = !S.draft || !n;
@@ -950,8 +950,11 @@ async function refreshDry() {
 }
 async function refreshWarnings() {
   if (!doc()) return;
-  try { S.warnings = (await api("automation/check", {method: "POST", body: {doc: doc()}})).warnings || []; } catch (e) { S.warnings = []; }
+  const pid = S.cfgProject;
+  try { const r = await api("automation/check", {method: "POST", body: {doc: doc(), project: pid}}); if (pid !== S.cfgProject) return; S.warnings = r.warnings || []; S.placeNotes = r.settings || []; }
+  catch (e) { if (pid !== S.cfgProject) return; S.warnings = []; S.placeNotes = []; }
   if (S.view === "rules") { const w = $("#rule-warns"); if (w) w.innerHTML = ruleWarningsHtml(); }
+  if (S.view === "settings") { const w = $("#place-notes"); if (w) w.innerHTML = placeNotesHtml(); }
 }
 function cutoffOf(be) {
   const p = (doc().backends || {})[be];
@@ -1557,6 +1560,11 @@ async function ensureSchema() {
   if (!S.schema) { S.schema = await C1.schema(); S._fields = null; }
   schemaFields();
 }
+// v0.181.367: the project's TEST and LIVE place ids, as its coordinator reads them (the deployed settings and the game's game.toml)
+function placeNotesHtml() {
+  const n = S.placeNotes || [];
+  return n.length ? `<div class="banner warn" role="status"><b>Check this game's place ids:</b><ul style="margin:4px 0 0;padding-left:18px">${n.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>` : "";
+}
 async function renderSettings() {
   const el = $("#v-settings");
   if (!S.schema) { el.innerHTML = `<p class="hint">Loading the settings schema…</p>`; try { await ensureSchema(); } catch (e) { el.innerHTML = `<p class="hint">${esc(e.message)}</p>`; return; } renderNotes(); }
@@ -1565,7 +1573,7 @@ async function renderSettings() {
   const tables = Object.fromEntries(((S.schema.tables) || []).map(t => [t.table, t]));
   const groups = ((S.schema.groups) || []).slice().sort((a, b) => (a.order || 0) - (b.order || 0));
   const local = ((S.schema.fields) || []).filter(f => f.scope === "local").length;
-  let html = `<div class="row" style="margin-top:12px"><label class="fld" for="set-q">Find a setting</label><input id="set-q" type="search" class="grow" placeholder="e.g. attempts, vision, lead, decisions" value="${esc(S.setFilter || "")}"></div>`;
+  let html = `<div id="place-notes">${placeNotesHtml()}</div><div class="row" style="margin-top:12px"><label class="fld" for="set-q">Find a setting</label><input id="set-q" type="search" class="grow" placeholder="e.g. attempts, vision, lead, decisions" value="${esc(S.setFilter || "")}"></div>`;
   for (const g of groups) {
     const gf = fields.filter(f => f.group === g.id);
     if (!gf.length) continue;

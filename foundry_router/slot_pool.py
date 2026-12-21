@@ -374,7 +374,8 @@ def _move_now(svc, m: dict, to_project: str, actor: str, mid: int, force: bool,
     except Exception as e:                                       # noqa: BLE001
         if a and old and not slot_settings(svc, a, slot):   # the slot never stays nowhere
             try:
-                svc.automation.put_slot(a, slot, old, actor, note=note + ": undone")
+                svc.automation.put_slot(a, slot, old, actor, note=note + ": undone",
+                                        undo=True)
             except Exception:                                    # noqa: BLE001
                 log.exception("slot %s: could not put the settings back on %s", slot, a)
         _set(svc.machines.db, mid, "failed", f"{to_project}'s settings refused the slot: {e}")

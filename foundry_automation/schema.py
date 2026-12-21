@@ -1566,9 +1566,11 @@ FIELDS: list[Field] = [
       "Roblox game page picks a free pair and writes it here and in the game's game.toml; the "
       "doctor warns when the two differ.", "identity",
       "coordinator.roblox_adapter", min=1, max=65535, since="0.181.304"),
-    F("roblox.asset_pipeline", "bool", True, "The game's asset pipeline: Blender (local or "
-      "pool), the asset skill and the Blender notices in prompts. Off = none of them; the "
-      "approval.asset_judge and Media_Gen switches keep their own settings.", "identity",
+    F("roblox.asset_pipeline", "bool", True, "The game's 3D assets, all three parts: Blender "
+      "(local or pool, with the asset skill and the Blender notices in prompts), Media_Gen's 3D "
+      "models (automation.media_gen_3d) and the asset judge (approval.asset_judge). Off = none "
+      "of the three, whatever those two say. On = each of those two still has its own switch. "
+      "2D pictures from Media_Gen are not part of it (automation.media_gen_images).", "identity",
       "coordinator.roblox_adapter", since="0.181.304"),
     F("roblox.studio_import", "bool", False, "The game lives in Studio first (D24): no sprint "
       "starts until its Studio import has landed. The owner runs `studio_gate import` with "
@@ -1576,16 +1578,16 @@ FIELDS: list[Field] = [
       "changes). New Roblox game sets it for a game that lives only in Studio.", "identity",
       "coordinator.roblox_adapter", since="0.181.328"),
     F("roblox.test_universe_id", "int", 0, "The TEST experience's universe id (0 = not set)."
-      " A record: new-game and the installer write it from the game's game.toml; the game's own tools read game.toml, the coordinator does not use it yet.",
+      " The Studio gate refuses a place of another universe. game.toml [ids] has it too; this value wins.",
       "identity", "coordinator.roblox_adapter", min=0, since="0.181.304"),
     F("roblox.test_place_id", "int", 0, "The TEST place id (0 = not set)."
-      " A record: new-game and the installer write it from the game's game.toml; the game's own tools read game.toml, the coordinator does not use it yet.", "identity", "coordinator.roblox_adapter", min=0, since="0.181.304"),
+      " The only place the Studio gate pushes to and plays; any other place, a local file or 0 is refused (a Studio slot uses its own place, Access -> Machines). game.toml [ids] has it too; this value wins. AnimalUprising's gate does not use it.", "identity", "coordinator.roblox_adapter", min=0, since="0.181.304"),
     F("roblox.live_universe_id", "int", 0, "The LIVE experience's universe id (0 = not set)."
-      " A record: new-game and the installer write it from the game's game.toml; the game's own tools read game.toml, the coordinator does not use it yet.", "identity", "coordinator.roblox_adapter", min=0,
+      " The Studio gate never pushes to, gates or plays a place of this universe. A LIVE id in game.toml [ids] counts too.", "identity", "coordinator.roblox_adapter", min=0,
       since="0.181.304"),
     F("roblox.never_publish_place_ids", "list", [], "Place ids nothing may ever publish to "
       "(the LIVE places)."
-      " A record: new-game and the installer write it from the game's game.toml; the game's own tools read game.toml, the coordinator does not use it yet.", "identity", "coordinator.roblox_adapter",
+      " The Studio gate never pushes to, gates or plays these. A LIVE place in game.toml [ids] counts too.", "identity", "coordinator.roblox_adapter",
       item_type="int", since="0.181.304"),
     F("foundry.url", "str", "", "Foundry router URL.", "identity", "coordinator.foundry",
       "restart", "local"),

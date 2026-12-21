@@ -232,6 +232,7 @@ def _resolve_memory_conflicts(wt: str, how: str, limit: int = 50, pins=None) -> 
 # with this backoff (doubling) before the track fails
 GATE_TOOLING_RETRIES = 2
 GATE_RETRY_BACKOFF_S = 60
+OWNER_WAIT = "waiting for the owner: another place than the game's TEST place is open in Studio"
 ROJO_RELOAD_WAIT_S = 120             # a Rojo restart + place reopen settles before the retry
 # 2026-10-28 (backend-1 / S57a): while a Lead repair of the conflict runs (lead.py
 # open_track_repair) the decision's default waits for it and retries the merge, so a timeout
@@ -301,8 +302,8 @@ class MergeManager:
         row = self.store.track(P.id, name)
         data = {k: v for k, v in row["data"].items()
                 if k not in ("conflict", "decision", "gate", "failed", "merge_wait",
-                             "gate_retries", "gate_retry_at", "merge_bg", "studio_batch",
-                             "timeout_retries", "stopped")}
+                             "gate_retries", "gate_retry_at", "gate_wait", "gate_told", "merge_bg",
+                             "studio_batch", "timeout_retries", "stopped")}
         data.update(merge_stage="wait", merge_requested_by=actor)
         row = self.store.update_track(P.id, name, state="merging", data=data)
         self.store.event(P.id, "", "track_merge_requested", detail={"track": name, "actor": actor})
@@ -368,24 +369,45 @@ class MergeManager:
         elif stage == "gate":
             at = float(data.get("gate_retry_at") or 0)
             if at and self.clock() < at:
-                self._wait(P, row, f"merge gate retry {data.get('gate_retries')}/"
-                                   f"{GATE_TOOLING_RETRIES} after a tooling fault")
+                self._wait(P, row, OWNER_WAIT if data.get("gate_wait") else
+                           f"merge gate retry {data.get('gate_retries')}/"
+                           f"{GATE_TOOLING_RETRIES} after a tooling fault")
                 return
+            if data.get("gate_wait"):
+                row = self._after_wait(P, row)
             self._gate(P, row)
         elif stage == "gate_running":
             self._poll_gate(P, row)
         elif stage == "studio_batch":
             at = float(data.get("gate_retry_at") or 0)
             if at and self.clock() < at:
-                self._wait(P, row, f"merge Studio batch retry {data.get('gate_retries')}/"
-                                   f"{GATE_TOOLING_RETRIES} after a tooling fault")
+                self._wait(P, row, OWNER_WAIT if data.get("gate_wait") else
+                           f"merge Studio batch retry {data.get('gate_retries')}/"
+                           f"{GATE_TOOLING_RETRIES} after a tooling fault")
                 return
+            if data.get("gate_wait"):
+                self._set(P, row, gate_wait=None)
             self._batch_step(P, row)
         elif stage == "done":
             self._finish(P, row)
 
     def _set(self, P, row: dict, **kv) -> dict:
         return self.store.merge_track_data(P.id, row["name"], **kv)
+
+    def _after_wait(self, P, row: dict) -> dict:
+        """v0.181.367: the merge gate starts again after a wait for the owner. Main may have
+        moved in that time; the runner gates the checkout's HEAD, so its verdict is looked for
+        there, and that HEAD must still hold the merge."""
+        kv: dict = {"gate_wait": None}
+        old = str((row.get("data") or {}).get("merge_head") or "")
+        try:
+            head = P.ws.head()
+            if old and head and head != old and P.ws.is_ancestor(old, head):
+                kv["merge_head"] = head
+        except Exception:                                         # noqa: BLE001
+            pass
+        self._set(P, row, **kv)
+        return self.store.track(P.id, row["name"]) or row
 
     def _wait(self, P, row: dict, why: str) -> None:
         if (row.get("data") or {}).get("merge_wait") != why:
@@ -891,14 +913,14 @@ class MergeManager:
                                 "merge gate: the runner ended without a verdict", run)
             return
         self.tm.resources.release_studio(P, row["name"], f"gate {v.get('result')}")
-        from ..fast_lane import effective_result, failed_check_lines
+        from ..fast_lane import effective_result, failed_check_lines, tooling_reasons
         res = effective_result(v)
         if str(v.get("result") or "").upper() in ("ERROR", "UNKNOWN") or res == "ERROR":
             self._set(P, row, gate={**run, "result": "ERROR", "finished": self.clock(),
                                     "findings": failed_check_lines(v)[:20]})
             self._tooling_fault(P, self.store.track(P.id, row["name"]) or row,
                                 f"merge gate: the runner reported {v.get('result')}: "
-                                + "; ".join(failed_check_lines(v)[:2]), run)
+                                + "; ".join(tooling_reasons(v, 2)), run)
             return
         rec = {**run, "result": res, "finished": self.clock(),
                "findings": failed_check_lines(v)[:20] if res != PASS else []}
@@ -1278,8 +1300,24 @@ class MergeManager:
         """D: a merge gate that failed on tooling, not on the code: clear a stale runner
         lock and retry the gate (GATE_TOOLING_RETRIES times, backoff doubling) before
         the track fails."""
+        from ..autoheal import OWNER_RECHECK_S, infra_signature
         data = row.get("data") or {}
         n = int(data.get("gate_retries") or 0)
+        if infra_signature(why) == "wrong_place":
+            # v0.181.367: the owner opens the TEST place; the track waits with its work, and
+            # no retry is counted
+            self._set(P, row, merge_stage=stage, merge_bg=None, gate_wait="wrong_place",
+                      gate_told=why[:200], gate_retry_at=self.clock() + OWNER_RECHECK_S,
+                      gate_last_fault=why[:400])
+            if data.get("gate_told") != why[:200]:
+                # track names are used again: an earlier track's alert does not count for this one
+                self.store.set_meta(f"owner_notice:{P.id}:track:{row['name']}:wrong_place", "")
+            self.c._owner_notice(
+                P, f"track:{row['name']}", "wrong_place", why,
+                f"{P.id}: track {row['name']} waits for the TEST place",
+                f"{why[:600]} The track is done and waits to merge; its gate is tried again "
+                f"every {OWNER_RECHECK_S // 60} min.")
+            return
         if n >= GATE_TOOLING_RETRIES:
             self._set(P, row, merge_stage=None, merge_bg=None, gate_retry_at=None)
             self.tm.fail(P, self.store.track(P.id, row["name"]) or row,

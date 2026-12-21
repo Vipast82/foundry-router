@@ -58,6 +58,8 @@
 #   --game <Name>       reseed: the game's folder (default: AnimalUprising for animaluprising,
 #                       else the project id)
 #   --place-id <n>      doctor: the place Studio should have open
+#   --place-ids <ids>   doctor with --sync mcp_push: the places the push may (never) use, as the
+#                       coordinator writes them (test_place=1,live_universe=2,never=3+4)
 #   --roblox-user <id>  doctor: the Roblox user id Studio should be signed in as
 #   --signout           reseed: remove the Studio sign-in volume first
 #   --account-only      doctor: check only the container, Studio and the Roblox account
@@ -81,11 +83,11 @@ IMAGE=foundry/studio-slot
 DEFAULT_REPO=https://github.com/Vipast82/foundry-router.git
 BUSY_PATTERN='foundry_coordinator[.]|slot-checkout|/blender/blender|robloxstudio-mcp|studio-mcp-official'
 CMD="" ; SLOT_ARG="" ; ROOT="" ; VERSION="" ; SOURCE="" ; SWITCH=auto ; REBUILD=0 ; MIN_FREE=5 ; QUIET=0
-PROJECT_ARG="" ; GAME_ARG="" ; PLACE_ARG="" ; ROBLOX_ARG="" ; SIGNOUT=0 ; ACCOUNT_ONLY=0 ; SPEC_SLOTS="" ; SPEC_JSON=0 ; SPEC_NEW=0 ; PUSH_REAL=0
+PROJECT_ARG="" ; GAME_ARG="" ; PLACE_ARG="" ; IDS_ARG="" ; ROBLOX_ARG="" ; SIGNOUT=0 ; ACCOUNT_ONLY=0 ; SPEC_SLOTS="" ; SPEC_JSON=0 ; SPEC_NEW=0 ; PUSH_REAL=0
 SYNC_ARG=rojo
 ORIG_ARGS=("$@")
 
-usage() { sed -n '2,75p' "$0"; }
+usage() { sed -n '2,77p' "$0"; }
 say()  { [ "$QUIET" = 1 ] || printf '%s\n' "$*"; }
 die()  { printf 'foundry-slot: %s\n' "$*" >&2; exit 1; }
 bad()  { printf 'foundry-slot: %s (see --help)\n' "$*" >&2; exit 2; }
@@ -99,6 +101,7 @@ while [ $# -gt 0 ]; do
         --project) PROJECT_ARG="${2:-}"; shift 2 ;;
         --game) GAME_ARG="${2:-}"; shift 2 ;;
         --place-id) PLACE_ARG="${2:-}"; shift 2 ;;
+        --place-ids) IDS_ARG="${2:-}"; shift 2 ;;
         --roblox-user) ROBLOX_ARG="${2:-}"; shift 2 ;;
         --signout) SIGNOUT=1; shift ;;
         --account-only) ACCOUNT_ONLY=1; shift ;;
@@ -122,6 +125,7 @@ case "$SPEC_SLOTS" in ''|[1-9]|[1-9][0-9]) ;; *) bad "--slots takes a number of 
 case "$PROJECT_ARG" in .*|*[!a-z0-9_.-]*) bad "--project takes a project id (a-z, 0-9, _ . -)" ;; esac
 case "$GAME_ARG" in .*|*[!A-Za-z0-9_.-]*) bad "--game takes a folder name (letters, digits, _ . -)" ;; esac
 case "$PLACE_ARG" in *[!0-9]*) bad "--place-id takes a number" ;; esac
+case "$IDS_ARG" in *[!A-Za-z0-9_.=,+-]*) bad "--place-ids takes name=number pairs" ;; esac
 case "$ROBLOX_ARG" in *[!0-9]*) bad "--roblox-user takes a Roblox user id (a number)" ;; esac
 case "$SYNC_ARG" in rojo|mcp_push|manual) ;; *) bad "--sync takes rojo, mcp_push or manual" ;; esac
 [ "$ACCOUNT_ONLY" = 0 ] || [ -n "$ROBLOX_ARG" ] || bad "--account-only needs --roblox-user <id>"
@@ -628,7 +632,11 @@ doctor() {                      # one ok/FAIL line per check; returns 1 on any F
         fi
         for pass in 1 2; do
         if [ "$real" = 1 ]; then dry=""; t=600; else dry="--dry-run"; t=240; fi
-        out=$(docker exec -e GAME="$game" -e FOUNDRY_STUDIO_ID="$studio_id" -e DRY="$dry" -e T="$t" "$CONTAINER" bash -lc '
+        # v0.181.367: the gate runner takes this slot's own place for the TEST place (the
+        # container's STUDIO_OPEN may still name the one before)
+        ids="$IDS_ARG"
+        if [ -z "$ids" ] && [ -n "$PLACE_ARG" ] && [ "$PLACE_ARG" != 0 ]; then ids="test_place=$PLACE_ARG"; fi
+        out=$(docker exec -e FOUNDRY_GATE_PLACE_IDS="$ids" -e GAME="$game" -e FOUNDRY_STUDIO_ID="$studio_id" -e DRY="$dry" -e T="$t" "$CONTAINER" bash -lc '
             co="${GAME_CHECKOUT:-$HOME/work/$GAME}"
             if [ ! -d "$co/.git" ]; then echo "PUSH-CHECK none"; exit 0; fi
             m=foundry_coordinator.projects.roblox.studio_gate

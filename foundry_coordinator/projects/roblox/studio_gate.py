@@ -94,6 +94,7 @@ import urllib.request
 from typing import Callable, Optional
 
 from ... import mcp_stdio as M
+from . import place_rule as PR
 
 MODULE = "foundry_coordinator.projects.roblox.studio_gate"
 GENERIC_MODULE = MODULE
@@ -108,6 +109,11 @@ LOCK_ENV = ("GAME_LOCK_DIR",)
 LOCK_DEFAULT = ""                 # "" = <source root>/_scratch/<project id> (game.toml)
 PROJECT_ID = ""
 PLACE_WORD = "the game's"
+# v0.181.367: which places the gate may write to and play (place_rule.py)
+PLACE_TEST_ONLY = True            # AU: False (restored place files; only LIVE is refused)
+PLACE_IDS = ""                    # --place-ids: the project's TEST, LIVE and never ids
+PLACE_RETRY_S = 2.0               # Studio busy (a play transition): asked once more after this
+PLACE_WAIT_S = 30.0               # ... and before a playtest for this long (a play still ending)
 UI_SHARED_FILES = {"src/shared/Config/Strings.lua", "src/shared/Config/Ui.lua"}
 REMOTES_FILE = "src/shared/Net/Remotes.lua"
 # Bridges that must NOT get the runner's ServiceLoader re-boot. S11_5_boot_check: the boot
@@ -1168,7 +1174,8 @@ _build_snippets()
 def apply_profile(*, module: Optional[str] = None, env_prefix: Optional[str] = None,
                   devices=None, run_last=None, evidence_folder: Optional[str] = None,
                   lock_env=None, lock_default: Optional[str] = None,
-                  project_id: Optional[str] = None, place_word: Optional[str] = None) -> None:
+                  project_id: Optional[str] = None, place_word: Optional[str] = None,
+                  place_test_only: Optional[bool] = None) -> None:
     """Set this runner's game profile (one per process: the runner is a CLI). Only the
     arguments given change. devices: [(name, w, h)] or names "<ANY>_<W>x<H>"; empty = the five
     default sizes named <env prefix>_<W>x<H>."""
@@ -1206,13 +1213,15 @@ def apply_profile(*, module: Optional[str] = None, env_prefix: Optional[str] = N
         g["PROJECT_ID"] = str(project_id)
     if place_word is not None:
         g["PLACE_WORD"] = str(place_word)
+    if place_test_only is not None:
+        g["PLACE_TEST_ONLY"] = bool(place_test_only)
     _build_snippets()
 
 
 AU_PROFILE = dict(module=AU_MODULE, env_prefix="AU", devices=None, run_last=["S46"],
                   evidence_folder="docs/evidence/UI-v3/{task}", lock_env=("AU_LOCK_DIR",),
                   lock_default="C:/Roblox/_scratch", project_id="animaluprising",
-                  place_word="AU")
+                  place_word="AU", place_test_only=False)
 
 
 def evidence_dir(repo: str, sprint: str) -> str:
@@ -1266,6 +1275,7 @@ def configure_from(repo: str, a=None) -> None:
     if port and not os.environ.get("FOUNDRY_GATE_BRIDGE_PORT"):
         os.environ["FOUNDRY_GATE_BRIDGE_PORT"] = str(int(port))
     if a is not None:
+        globals()["PLACE_IDS"] = str(getattr(a, "place_ids", None) or "")
         if getattr(a, "env_prefix", None):
             kw["env_prefix"] = a.env_prefix
         if getattr(a, "devices", None):
@@ -2211,6 +2221,9 @@ def sync_head(g, *, dry_run: bool = False, under_test=(), emit=None,
     listed by name; a conflict stops the push. adopt_clean (push --adopt-clean, asked for by
     the operator) deletes both kinds when they are scripts with no children."""
     say = emit or (lambda s: None)
+    # v0.181.367: before anything is written; a dry run only reads (run_push says it there)
+    if not dry_run and hasattr(g, "check_place"):
+        g.check_place()
     head = g.head
     if not head:
         rc, out = g.run_cmd(["git", "rev-parse", "HEAD"], g.repo, 30)
@@ -2945,6 +2958,9 @@ class Gate:
         self.last_verify_text = ""
         self.boot_text = ""                  # the first green boot pair (ledger evidence)
         self.boot_tried = False              # some playtest ran the boot gate (pass or fail)
+        self._place_rule = False             # False = not read yet (place_rule())
+        self._place_bad = ""                 # why edit() refuses (check_place)
+        self._place_guard = ""               # Luau in front of every edit() (place_rule.guard)
 
     # ---- clients ----------------------------------------------------------------
     def _connect(self, kind: str) -> M.McpClient:
@@ -2979,12 +2995,114 @@ class Gate:
     def preflight(self):
         """Both servers up and bound to ONE Studio before any Studio step; raises
         McpError (-> ERROR verdict, exit 2) otherwise (M2, M10)."""
+        if self.place_rule() is not None:       # until check_place passed, edit() writes nothing
+            self._place_bad = f"{PR.START}: not checked. {PR.NOTHING}"
         self.official.resolve()
         com = self.community
         if isinstance(com, M.CommunityStudio):
             com.resolve()
             self.raw("preflight", "", f"official={self.official.studio_name} "
                                       f"community={com.place_name or '?'} instance={com.instance_id or '-'}")
+        self.check_place(both=True)
+
+    # ---- which place (v0.181.367) -------------------------------------------------
+    def place_rule(self) -> Optional[dict]:
+        """The places this run may use (place_rule.rule), read once; None = nothing to check.
+        GateTooling when the ids it needs cannot be read."""
+        if self._place_rule is False:
+            try:
+                self._place_rule = PR.rule(
+                    self.repo, strict=PLACE_TEST_ONLY, flag=PLACE_IDS,
+                    show=lambda p: show_at(self.repo, self.head or "HEAD", p))
+            except PR.PlaceRuleError as e:
+                self._place_bad = (f"{PR.START}: the TEST and LIVE place ids cannot be read: "
+                                   f"{e}. {PR.NOTHING}")
+                raise GateTooling(self._place_bad) from None
+        return self._place_rule
+
+    def _open_place(self, r: dict, wait: float = 0.0) -> tuple:
+        """(place id, universe id) of the open Studio, from the DataModel itself. A Studio in a
+        playtest answers in the Server one. Asked twice, and until `wait` seconds are over.
+        A place that would pass without its universe id is no answer while a LIVE universe is set.
+        GateTooling when Studio does not say."""
+        last, end, k = "", time.monotonic() + wait, 0
+        while k < 4 or k % 2 or time.monotonic() < end:
+            if k and not k % 2:
+                time.sleep(PLACE_RETRY_S)
+            dm = "Server" if k % 2 else "Edit"
+            k += 1
+            try:
+                got = self.official.execute_luau(PR.PLACE_READ, dm,
+                                                 timeout=min(self.call_timeout, 60.0))
+                last = str(got.get("text") or "")
+                m = None if got.get("is_error") else PR.PLACE_RE.search(last)
+                if m and r["live_universes"] and int(m.group(1)) and not int(m.group(2)) \
+                        and not PR.refusal(r, int(m.group(1)), 0):
+                    last = (f"place {m.group(1)} has no universe id yet, so it could be in the "
+                            "LIVE one")
+                elif m:
+                    return int(m.group(1)), int(m.group(2))
+            except M.McpError as e:
+                last = str(e)
+        raise GateTooling("Studio place check: the Studio MCP timed out or did not say which "
+                          f"place is open ({one_line(last, 200)}). {PR.NOTHING}")
+
+    def _community_place(self, wait: float = 0.0) -> Optional[int]:
+        """The place id the community server's Studio has; None when it does not say. `wait`: a
+        playtest that is still ending can leave its Studios in the server's list for a moment."""
+        com = self.community
+        if not isinstance(com, M.CommunityStudio):
+            return None
+        end = time.monotonic() + wait
+        try:
+            while True:
+                try:
+                    com.resolve()              # the Studios it has now, not the run's first ones
+                    break
+                except M.McpError:
+                    if time.monotonic() >= end:
+                        raise
+                    time.sleep(PLACE_RETRY_S)
+            if com.place_id is not None:
+                return com.place_id
+            # an older server lists no placeId: ask Studio
+            r = unwrap_community(com.call_tool("execute_luau", {"code": PR.PLACE_READ},
+                                               timeout=min(self.call_timeout, 60.0)))
+        except M.McpError as e:
+            raise GateTooling("Studio place check: the community Studio MCP timed out or did "
+                              f"not say which place it has ({one_line(str(e), 200)}). "
+                              f"{PR.NOTHING}") from None
+        m = None if r.get("is_error") else PR.PLACE_RE.search(str(r.get("text") or ""))
+        if not m:
+            raise GateTooling("Studio place check: the community Studio MCP timed out or did "
+                              f"not say which place it has ({one_line(r.get('text'), 200)}). "
+                              f"{PR.NOTHING}")
+        return int(m.group(1))
+
+    def check_place(self, both: bool = False, wait: float = 0.0) -> None:
+        """Raise GateTooling unless the open Studio has a place this run may write to and play
+        (place_rule.py). `both`: the community server, which plays and captures, must be on the
+        same place as the official one, which writes. `wait`: how long a Studio that does not
+        answer yet is asked."""
+        r = self.place_rule()
+        if r is None:
+            return
+        # until the check passes, edit() writes nothing (a run's own clean-up too)
+        self._place_bad = f"{PR.START}: not checked. {PR.NOTHING}"
+        place, universe = self._open_place(r, wait)
+        why = PR.refusal(r, place, universe)
+        if not why and both:
+            other = self._community_place(wait)
+            if other is not None and other != place:
+                why = (f"{PR.START}: the two Studio MCP servers are on different places (the "
+                       f"official one: {place}, the community one: {other}). {PR.NOTHING}. "
+                       f"Close the other Studio and keep only {PR.wanted(r)} open")
+        self.raw("place check", "", why or f"place {place} universe {universe}: "
+                 + (PR.wanted(r) if r["strict"] else "not LIVE"))
+        if why:
+            self._place_bad = why
+            raise GateTooling(why)
+        self._place_bad, self._place_guard = "", PR.guard(r, place)
 
     def close(self):
         self.bridge.stop()
@@ -3028,8 +3146,14 @@ class Gate:
 
     # ---- tool calls (never raise; tool errors come back as (text, True)) ---------
     def edit(self, code: str, label: str = "edit", timeout: Optional[float] = None) -> tuple:
-        return self._call(label, code, lambda: self.official.execute_luau(
-            code, "Edit", timeout=timeout or self.call_timeout))
+        if self._place_bad:                      # v0.181.367: check_place did not pass
+            raise GateTooling(self._place_bad)
+        text, err = self._call(label, code, lambda: self.official.execute_luau(
+            self._place_guard + code, "Edit", timeout=timeout or self.call_timeout))
+        if self._place_guard and err and PR.MOVED in (text or ""):
+            self._place_bad = one_line(text[text.index(PR.MOVED):], 300)
+            raise GateTooling(self._place_bad)
+        return text, err
 
     def vm(self, vm: str, code: str, label: str, timeout: Optional[float] = None) -> tuple:
         t = timeout or self.call_timeout
@@ -3619,6 +3743,8 @@ class Gate:
         many clients) and wait for the players + SETTLE_S. Any start that was issued and did
         not end with its players is stopped again here (M1)."""
         add = (sink.append if sink is not None else self.add)
+        # another place may have been opened since; Studio may still be leaving a playtest
+        self.check_place(both=True, wait=PLACE_WAIT_S)
         want = max(1, int(self.players or 1))
         if want > 1:
             tool, args = "multiplayer_playtest", {"action": "start", "numPlayers": want,
@@ -4836,6 +4962,15 @@ def run_doctor(repo: str, place: Optional[str], out=print, official=None, commun
             need("doctor.community_studio", False, str(e),
                  "the community plugin must be connected to the same single Studio (or pass --place NAME)")
         if studio_ok:
+            try:                                         # v0.181.367
+                if g.place_rule() is not None:
+                    g.check_place(both=True)
+                    need("doctor.place", True, PR.wanted(g.place_rule())
+                         if g.place_rule()["strict"] else "not LIVE", "")
+            except (GateTooling, M.McpError) as e:
+                need("doctor.place", False, str(e), "open the TEST place, or correct the ids "
+                     "named above; every push, gate and playtest stops until then")
+                g._place_bad = ""                        # the doctor only reads
             try:
                 st = g.official.call("get_studio_state", {}, timeout=timeout)
                 mode = studio_mode(st["text"])
@@ -6734,6 +6869,12 @@ def run_push(a, out=print, official=None, community=None, run_cmd=default_run_cm
                      community=community, run_cmd=run_cmd, call_timeout=a.timeout, out=out,
                      sync="mcp_push", create_dir=False)
             g.official.resolve()
+            if a.dry_run:                       # nothing is written: said first, not a stop
+                try:
+                    g.check_place()
+                except GateTooling as e:
+                    out(f"NOTE a real push would stop here: {one_line(str(e), 600)}")
+                    g._place_bad = ""           # the dry run's scan only reads
             res = sync_head(g, dry_run=a.dry_run, adopt_clean=clean)
         except (GateTooling, M.McpError) as e:
             out(f"PUSH NOT DONE: {e}")
@@ -6791,6 +6932,7 @@ def run_place_check(a, out=print, official=None, community=None, run_cmd=default
                      community=community, run_cmd=run_cmd, call_timeout=min(a.timeout, 60.0),
                      out=out, sync=sync_mode(a), create_dir=False)
             g.official.resolve()
+            g.check_place(both=True)            # both servers, as the gate it answers for
             try:
                 want = check_place_instances(g)
             except GateTooling as e:
@@ -6860,6 +7002,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="capture folder, repo relative, with {task}")
     ap.add_argument("--lock-dir", dest="lock_dir", default=None,
                     help="the folder of the shared studio.lock")
+    ap.add_argument("--place-ids", dest="place_ids", default=None,
+                    help="the project's place ids (test_place=1,test_universe=2,"
+                         "live_universe=3,never=4+5), added to game.toml [ids]: only the TEST "
+                         "place is written to and played, LIVE never")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("doctor")
     s = sub.add_parser("push", help="studio_sync = mcp_push by hand: push the scripts committed "

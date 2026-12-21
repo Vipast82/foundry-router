@@ -813,6 +813,14 @@ class RobloxGameAdapter(GenericAdapter):
         P = SimpleNamespace(profile=self.p)
         gm = settings(P).get("gate_module") or self.GATE_MODULE
         runner = f"py -m {gm} --repo {self.p.workspace}"
+        # v0.181.367: the session's own runs are held to the project's place ids too (none set,
+        # AnimalUprising today = the command as it was)
+        from foundry_automation.roblox_settings import format_place_ids, place_ids
+        from . import place_rule
+        place_rule.keep(self.p)
+        pids = format_place_ids(place_ids(self.p))
+        if pids:
+            runner += f" --place-ids {pids}"
         sync_note = ""
         if self.studio_sync != "rojo":
             # v0.181.299: the runner pushes HEAD itself (mcp_push) or checks the copy (manual)
@@ -2180,7 +2188,22 @@ Change no code or test file in this session; if one needs changing, stop and rep
         out.append((PASS if shutil.which("lune") else "WARN", "lune",
                     shutil.which("lune") or "not on PATH (Lune checks will be UNKNOWN)"))
         out.extend(self.port_drift())
+        out.extend(self.id_drift())
         return out
+
+    def id_drift(self) -> list:
+        """v0.181.367: the gate plays only the TEST place and never LIVE; the ids are kept in the
+        project's [roblox] settings and in game.toml [ids]. A WARN when the two differ, or name
+        one place as both TEST and LIVE (nothing for a game with no game.toml and no ids, such as
+        AnimalUprising)."""
+        from . import place_rule as PR
+        got = PR.notes(self.p)
+        if got is None:
+            return []
+        if got:
+            return [("WARN", "place ids", "; ".join(got))]
+        return [(PASS, "place ids", "the project's place ids are set and agree with game.toml "
+                                    "where it has them")]
 
     def port_drift(self) -> list:
         """v0.181.340 (gap audit): the game's tools read game.toml [ports]; the project's

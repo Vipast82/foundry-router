@@ -1305,7 +1305,10 @@ def _run_gate(a, slot: dict) -> int:
         args = [x for x in args] + ["--sync", "mcp_push"]
     env = (f"export PYTHONPATH={shlex.quote(a.foundry)} PYTHONIOENCODING=utf-8 "
            f"FOUNDRY_GATE_RUN_ID={shlex.quote(os.environ.get('FOUNDRY_GATE_RUN_ID', ''))}"
-           + (f" FOUNDRY_STUDIO_ID={shlex.quote(sid)}" if push and sid else "") + "; ")
+           + (f" FOUNDRY_STUDIO_ID={shlex.quote(sid)}" if push and sid else "")
+           # v0.181.367: the places this gate may (never) use (studio_calls.slot_place_env)
+           + (f" FOUNDRY_GATE_PLACE_IDS={shlex.quote(os.environ['FOUNDRY_GATE_PLACE_IDS'])}"
+              if os.environ.get("FOUNDRY_GATE_PLACE_IDS") else "") + "; ")
     if a.path_prefix:
         env += f"export PATH={shlex.quote(a.path_prefix)}:$PATH; "
     env += mcp_env(slot)                    # v0.181.344 (D58): '' on a Linux slot

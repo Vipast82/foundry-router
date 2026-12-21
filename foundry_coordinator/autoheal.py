@@ -46,6 +46,10 @@ _NOT_A_QUANTITY = (r"(?!\s*(?:ms|s|secs?|seconds?|milliseconds?|m|mins?|minutes?
                    r"tokens?|bytes?|kb|mb|gb|lines?|files?|%)\b)")
 # known infrastructure signatures (01_issue_audit.md F10) -> name
 INFRA_SIGNATURES = (
+    #  * v0.181.367: the open Studio has another place than the game's TEST place (or LIVE, a
+    #    local file, a game with no TEST id): the owner opens the TEST place or sets its id.
+    #    The start of place_rule.py's refusals
+    ("wrong_place", re.compile(r"wrong place in Studio: ", re.I)),
     # v0.181.336 (gap audit, Lead coverage): the Studio gate's own stops that say what is
     # wrong. First, so a later generic pattern never claims them.
     #  * the push left a script this sprint changes alone (the owner hand-edited it in
@@ -360,8 +364,9 @@ def _owner_stop(c, P, t: dict, evidence: dict, cls: str, sig: str, action: str, 
         return None
     check = sig in OWNER_CHECK_SIGS and _can_check(c, P)
     # the Control Center's "BLOCKED" alert carries this text: it says what comes next
+    until, does = OWNER_CHECK_TEXT.get(sig, OWNER_CHECK_TEXT["place_instances"])
     tail = (f" The place is checked every {OWNER_RECHECK_S // 60} min and the sprint runs "
-            "again by itself once it has them (or Retry it on the Queue)." if check else
+            f"again by itself once {until} (or Retry it on the Queue)." if check else
             " Retry the sprint on the Queue once it is fixed; nothing else runs it again.")
     blocker = f"needs the owner ({sig}): {reason[:1000 - 40 - len(tail)]}.{tail}"
     ev = {**evidence, "blocker": blocker, "blocker_kind": "owner"}
@@ -381,7 +386,7 @@ def _owner_stop(c, P, t: dict, evidence: dict, cls: str, sig: str, action: str, 
     c.store.release(pid, tid)
     out = c.store.transition(
         pid, tid, S.BLOCKED, ev, blocker=blocker, data=data,
-        next_action=("the owner adds them in Studio; the place is checked every "
+        next_action=(f"the owner {does}; the place is checked every "
                      f"{OWNER_RECHECK_S // 60} min and the sprint runs again by itself"
                      if check else "the owner fixes it in Studio, then retries the sprint"),
         **extra)
@@ -748,9 +753,12 @@ TRANSIENT_SIGS = ("record_held",)
 OWNER_WAIT_SIGS = ("hand_edits",)
 # v0.181.336: stops only the owner can fix, with nothing the coordinator can look at: one
 # Inbox notice, BLOCKED for the owner's retry; no rerun and no Lead case
-OWNER_SIGS = ("place_instances", "class_conflict", "studio_draft")
+OWNER_SIGS = ("wrong_place", "place_instances", "class_conflict", "studio_draft")
 # ... and of those, the ones the coordinator can check cheaply itself (`place-check`)
-OWNER_CHECK_SIGS = ("place_instances",)
+OWNER_CHECK_SIGS = ("wrong_place", "place_instances")
+# (what the check waits for, what the owner does), for the blocker and the queue
+OWNER_CHECK_TEXT = {"wrong_place": ("the TEST place is open", "opens the TEST place in Studio"),
+                    "place_instances": ("it has them", "adds them in Studio")}
 # v0.181.299: Studio's code is not HEAD (a sync, not Studio itself, is behind)
 STALE_SIGS = ("rojo_connect", "rojo", "rojo_stale", "sync_stale",
               # v0.181.336: a failed mcp_push push is only pushed again (never Rojo or Studio)

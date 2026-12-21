@@ -334,6 +334,30 @@ bridge suites, and the `mcp_push` push). The hard deny on the script tools
 sessions on the git path; it is not a technical barrier. The proof that Studio
 holds HEAD is the gate's pre-play verify, in every mode.
 
+## Which place the gate may use (v0.181.367)
+
+Before anything is written or played, the runner reads the place id and universe id from the open Studio. It checks again before each playtest. This holds for a push, a gate, scripted calls, bot matches and the coordinator's place check, on the workstation and on a slot.
+
+| The open place | A kit game | AnimalUprising |
+|---|---|---|
+| the LIVE universe, the LIVE place, or a never-publish id | always refused; no flag changes that | refused once its settings hold LIVE ids |
+| the game's TEST place (or, with no place id set, a place of its TEST universe) | used | used |
+| any other place | refused; both places are named | used, as before |
+| a local file (place id 0) | refused | used, as before |
+| no TEST id is set, also in a repository with no `game.toml` | refused; the message shows the open place's ids | used, as before |
+| Studio does not say its ids, or `game.toml` cannot be read | refused | not asked without LIVE ids |
+| a place whose universe Studio does not know yet, while a LIVE universe is set | asked again, then refused | the same |
+
+- The two Studio MCP servers must be on the same place.
+- Each write looks at the open place once more, inside Studio, so a place opened in between is not written to.
+- The coordinator also keeps the settings' ids in the checkout's git folder (`.git/foundry/place-ids`). A session that runs the runner without `--place-ids` is held to them.
+- **The ids** come from the project's settings (`roblox.test_place_id`, `test_universe_id`, `live_universe_id`, `never_publish_place_ids`) and from `game.toml` `[ids]`. For the TEST place the settings win. A LIVE id in either is refused.
+- When the two differ, the coordinator's `doctor` and the settings page say so.
+- **A slot** has its own place (Access -> Machines). On a slot that place takes the TEST place's part. A place on the slot's never-sync list is refused there too. The router does not save a place for a slot that is LIVE or on such a list.
+- A sprint that stops with `wrong place in Studio` waits for the owner. A finished track that stops there keeps its work and tries its merge gate again every few minutes. On the workstation the coordinator checks the place every few minutes and goes on by itself once the TEST place is open.
+- `doctor` shows a `doctor.place` row. A `push --dry-run` only warns. The Studio import reads and is not refused, so a Studio-first game can be imported before its ids are known.
+- This is a guard for Foundry's own runner. It does not cover a session that calls the Studio MCP tools itself.
+
 ## Commands
 
 ```

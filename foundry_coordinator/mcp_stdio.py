@@ -496,6 +496,7 @@ class CommunityStudio:
         self.client, self.place = client, place
         self.instance_id: Optional[str] = None
         self.place_name: Optional[str] = None
+        self.place_id: Optional[int] = None      # None = the server does not say
         self._resolved = False
         self._accepts: dict = {}
 
@@ -534,11 +535,19 @@ class CommunityStudio:
             raise McpError(f"community: need exactly one Studio instance{want}, found {len(pick)} "
                            f"(connected: {open_})")
         self.place_name = str(pick[0].get("placeName") or "")
+        try:
+            self.place_id = int(pick[0]["placeId"])
+        except (KeyError, TypeError, ValueError):
+            self.place_id = None
         # bind explicitly only when it matters (several connected); one instance keeps
         # the unscoped calls that were verified live on 2026-10-20
         self.instance_id = str(pick[0].get("id")) if len(inst) > 1 else None
         self._resolved = True
         return self.instance_id
+
+    @property
+    def resolved(self) -> bool:
+        return self._resolved
 
     def _takes_instance(self, name: str) -> bool:
         if name not in self._accepts:

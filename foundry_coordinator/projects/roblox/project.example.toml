@@ -41,7 +41,9 @@ agent_prefix = ""                            # empty = the kit's plain names: he
 # slot images older than v0.181.329 keep Rojo.
 studio_sync = "mcp_push"                     # EDIT
 evidence_folder = "docs/evidence/{task}"
-asset_pipeline = true                        # Blender asset notices and the asset skill
+# The game's 3D assets: Blender, Media_Gen's 3D models and the asset judge. false = none of the
+# three, whatever approval.asset_judge and automation.media_gen_3d say.
+asset_pipeline = true
 test_universe_id = 0                         # EDIT: 0 = not known yet
 test_place_id = 0                            # EDIT
 live_universe_id = 0                         # EDIT
@@ -70,9 +72,11 @@ session_timeout_minutes = 240
 # Foundry persona ids (the router's Routing -> Personas). EDIT to the personas this project may use.
 implementer = "Foundry-Kilo-Local"
 planner = "Foundry-Kilo-Planner"
+researcher = "Foundry-Kilo-Research"
 reviewer = "Foundry-Kilo-Review"
 deep_reviewer = "Foundry-Kilo-Deep-Review"
 visual_reviewer = "Foundry-Kilo-Visual-Review"
+image_generator = "Foundry-Kilo-Images"
 
 # The kit's agent names are plain (agent_prefix = ""): the role agents the coding client gets
 [role_rules.reviewer]
@@ -96,15 +100,42 @@ require_binding = true
 [review]
 required = true
 deep_when = ["risk:high"]
+max_diff_bytes = 80000
+max_tokens = 4000
 
 [approval]
 deps_accept_pending = ["visual"]
+# false = the owner approves a visual sprint's pictures. true = roles.visual_reviewer judges them
+# (it must be a vision model, and another one than the implementer's).
+visual_model = false
+# a 3D model's renders are scored against its approved reference pictures (the rule with
+# rubric = "asset" below; docs/ASSET_PIPELINE.md)
+asset_judge = true
 
 [[approval.rules]]
 match = "visual"
 kind = "visual"
 stage = "after_close"
-artifacts = ["docs/evidence/{task}/*.png", "docs/evidence/{task}/*.jpg"]
+artifacts = ["docs/evidence/{task}/*.png", "docs/evidence/{task}/*.jpg", "docs/evidence/{task}/*.jpeg"]
+
+[[approval.rules]]
+match = "tier:*"
+kind = "visual"
+stage = "after_close"
+rubric = "asset"
+artifacts = ["docs/evidence/{task}/**/*.png"]
+# only sprints whose plan lists a model file, and the asset id in that path
+scope_any = ["assets/source/*.blend", "assets/exports/*.fbx"]
+asset_from = ['^assets/source/[^/]+/([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+)/',
+              '^assets/exports/(?:[^/]+/)?([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+)(?:/|_|\*|\.fbx$)']
+references = ["assets/source/*/{asset}/ref/{asset}_views_v*.png",
+              "assets/source/*/{asset}/ref/{asset}_ref_v*.png",
+              "assets/source/*/{asset}/ref/{asset}_concept_v*.png"]
+notes = ["assets/source/*/{asset}/checklist.md"]
+max_frames = 12
+
+[lifecycle]
+enabled = true
 
 [publish]
 # the coordinator pushes the branch after closeout verification; sessions never push
@@ -120,18 +151,151 @@ require_prefix = true
 max_attempts = 3
 max_sessions_per_task = 8
 max_review_calls = 4
+max_closeout_attempts = 2
 session_timeout_minutes = 240
+max_task_minutes = 1440
+auto_resume_after_budget_reset = true
 
 [closeout]
 mode = "session"
-exempt_paths = ["docs/progress/{task}_*", "docs/progress/STATE.md", "docs/MASTER_ORDER.md"]
+exempt_paths = ["docs/progress/{task}_*", "docs/progress/STATE.md",
+                "docs/progress/SPRINT_STATUS.md", "docs/progress/state/*",
+                "docs/progress/STATE_ARCHIVE.md", "docs/MASTER_ORDER.md",
+                "docs/design/ASSET_LEDGER.md"]
+
+[telemetry]
+context_checkpoints = [140000, 190000]
+
+# ---- the automation: what AnimalUprising runs with, minus its own values (v0.181.367) ----
 
 [fast_lane]
-# the kit's scripted Studio gate (projects/roblox/studio_gate.py reads game.toml)
+# one long session per sprint, checked by the kit's scripted Studio gate
+# (projects/roblox/studio_gate.py reads game.toml). Only the sprints named in `tasks` use it.
+enabled = true
+tasks = []                                   # EDIT: sprint ids, as they are planned
 gate_module = "foundry_coordinator.projects.roblox.studio_gate"
 
 [helpers]
+enabled = true
+order = ["meridian", "cliproxyapi"]          # EDIT: the router's Claude and ChatGPT backend names
+selective = ["cliproxyapi"]                  # used only for high-value units
 worker_client = "opencode"
+max_running = 3
+backend_max_running = { meridian = 2, cliproxyapi = 2 }
+max_units_per_task = 6
+deny_tools = ["Roblox_Studio_*", "robloxstudio-mcp_*", "robloxstudio_mcp_*", "searxng_*", "crawl4ai_*", "playwright_*", "background_process", "schedule_wakeup", "cancel_wakeup", "cron_*", "link_pr"]
+
+[helpers.personas]
+meridian = "Foundry-Kilo-Helper-Claude"      # EDIT: backend -> helper persona
+cliproxyapi = "Foundry-Kilo-Helper-GPT"
+
+[automation]
+helpers = "on_demand"                        # a helper starts when a session asks or a check fails
+lead_hard_max_calls = 12
+media_gen_3d = "allow"                       # a 3D sprint may call Media_Gen's generate_3d_model
+# OpenCode reads its MCP servers per project: its sessions need the Studio ones for their gate
+# and checks. A Kilo game has them from Kilo's own settings.
+opencode_mcp_studio = true
+
+[lanes]
+enabled = true
+max_lane_units_per_task = 48
+max_dispatches_per_task = 32
+high_value_lanes = ["failure_triage", "incremental_review", "test_design", "proposer"]
+snapshot_max_bytes = 2000000
+
+[lanes.failure_triage]
+enabled = true
+[lanes.incremental_review]
+enabled = true
+min_interval_seconds = 600
+[lanes.test_design]
+enabled = true
+[lanes.visual]
+enabled = true
+persona = "Foundry-Kilo-Visual-Review"
+capture_globs = ["docs/evidence/{task}/*.png", "docs/evidence/{task}/*.jpg"]
+fs_fallback = false
+propose = true
+[lanes.proposer]
+enabled = true
+[lanes.research]
+enabled = true
+[lanes.evidence]
+enabled = true
+[lanes.handoff]
+enabled = true
+context_threshold = 140000
+[lanes.preflight]
+enabled = true
+[lanes.prework]
+enabled = true
+max_per_task = 60
+max_running = 2
+steps_ahead = 2
 
 [lead_manager]
-kilo_client = "opencode"
+# the Lead takes a stopped sprint before it reaches the owner (docs/LEAD_SPRINT_MANAGER.md)
+enabled = true
+kilo_client = "opencode"                     # the Foundry client name of the coding client's key
+
+[frontier_primary]
+# a local implementer that is stuck hands the sprint to this persona
+enabled = true
+persona = "Foundry-Kilo-Sonnet"              # EDIT: another model than the implementer and reviewers
+max_turns = 3
+max_minutes = 120
+max_phases_per_task = 1
+cooldown_minutes = 60
+
+[retry_guidance]
+# one extra attempt with this persona's advice before the Lead
+enabled = true
+persona = "Foundry-Kilo-Opus"                # EDIT
+extra_attempts = 1
+max_tokens = 2000
+timeout_seconds = 60
+
+[training]
+# sessions are kept as training data on the router (docs/TRAINING_DATA.md)
+enabled = true
+artifact_roots = ["docs/evidence"]
+local_personas = ["Foundry-Kilo-Local"]      # what counts as the local model's own work
+
+[training.policy.sft]
+require = ["verification_pass", "review_approved_at_revision", "complete_tool_sequence",
+           "system_and_tools_known", "local_author", "no_loop", "approval_if_required"]
+max_tokens = 32768
+[training.policy.correction]
+require = ["verification_pass", "review_approved_at_revision", "feedback_present",
+           "local_author", "approval_if_required"]
+[training.policy.multimodal]
+require = ["verification_pass", "artifacts_present", "approval_if_required"]
+[training.split]
+eval_fraction = 0.15
+seed = "my-roblox-game-v1"                   # EDIT: keep it once training data exists
+[training.retention]
+raw_days = 30
+normalized_days = 180
+[training.export]
+targets = ["canonical", "chatml-tools"]
+include_reasoning = false
+[training.capture]
+on_failure = "warn"
+[training.auto]
+enabled = true
+upload = true
+
+[skills]
+# Foundry keeps these up to date in the game's skill folder (never committed): every skill the
+# kit's rules and prompts name. roblox-blender-asset is there for asset_pipeline = true.
+install = [
+  "roblox-analytics-liveops", "roblox-animation-vfx", "roblox-architecture", "roblox-audio",
+  "roblox-blender-asset", "roblox-camera", "roblox-code-review", "roblox-data",
+  "roblox-fast-lane", "roblox-game-design", "roblox-game-systems", "roblox-input",
+  "roblox-localization", "roblox-luau", "roblox-monetization", "roblox-networking",
+  "roblox-npc-ai", "roblox-open-cloud", "roblox-performance", "roblox-physics",
+  "roblox-publish-checklist", "roblox-runtime-gate", "roblox-security", "roblox-sprint-resume",
+  "roblox-studio-mcp", "roblox-teleport-matchmaking", "roblox-testing", "roblox-text-chat",
+  "roblox-tooling", "roblox-ui", "roblox-world-building"
+]

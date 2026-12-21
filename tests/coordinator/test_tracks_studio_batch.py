@@ -241,6 +241,30 @@ def test_a_tooling_error_retries_that_run_only(env):
     assert c.store.task("game", "B3")["state"] == S.COMPLETE    # never BLOCKED by it
 
 
+def test_a_track_waits_for_the_test_place_and_never_fails_on_it(env):
+    """v0.181.367: another place is open. The track's work is done: it waits for the owner,
+    however long that takes, and merges once the place is right."""
+    from foundry_coordinator.projects.roblox.place_rule import START
+    wrong = {"result": "ERROR", "error": f"{START}: the open place is 5, not the TEST place 6"}
+    c, P, clock, root, pf = env([wrong] * 5 + [{"result": "PASS"}])
+    # an earlier track of this name was told already: this one is told again
+    key, real, told = "owner_notice:game:track:blender:wrong_place", c.store.set_meta, []
+    real(key, "told for an earlier track")
+    c.store.set_meta = lambda k, v: (told.append(v) if k == key else None, real(k, v))[1]
+    build_track(c, P)
+    drive(c, clock, lambda: track(c)["data"].get("gate_wait") == "wrong_place")
+    c.tick()
+    assert "waiting for the owner" in track(c)["data"]["merge_wait"]
+    drive(c, clock, lambda: track(c)["state"] == "merged", step=300)
+    assert run_args(pf) == ["B3"] * 6
+    assert not events(c, "track_gate_retry") and not events(c, "track_failed")
+    notes = [e for e in events(c, "operator_notice")
+             if detail(e["detail"])["kind"] == "wrong_place"]
+    assert len(notes) == 1 and "waits for the TEST place" in detail(notes[0]["detail"])["title"]
+    assert not track(c)["data"].get("gate_wait")
+    assert told[0] == "" and len(told) == 2 and START in told[1]
+
+
 @pytest.mark.parametrize("covered,automation", [
     (("T1",), ""),                                              # not covered
     (SPRINTS, "merge_studio_batch = false\n"),                   # switched off

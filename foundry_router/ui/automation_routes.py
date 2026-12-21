@@ -9,7 +9,8 @@ role-rules/test-path. What lives here only reads:
   GET  /control/api/automation/seed      live routing state: persona routes,
                                          backend on/off, cutoffs in force
   POST /control/api/automation/dry-run   which route each role would use now
-  POST /control/api/automation/check     rule warnings for a document
+  POST /control/api/automation/check     rule warnings for a document, and its project's
+                                         place-id notes (from the coordinator)
   POST /control/api/automation/diff      changed paths between two documents
 
 Same operator session as the control center (cookie + CSRF + same origin on
@@ -166,8 +167,20 @@ async def automation_dry_run(request: Request):
 @router.post("/control/api/automation/check")
 @_guard
 async def automation_check(request: Request):
-    _op(request, mutate=True)
-    return {"warnings": av.rule_warnings(_doc(await _body(request)))}
+    s = _op(request, mutate=True)
+    b = await _body(request)
+    out = {"warnings": av.rule_warnings(_doc(b)), "settings": []}
+    # v0.181.367: what the project's coordinator says about its place ids (its settings and its
+    # checkout's game.toml, which the router never sees)
+    project = str(b.get("project") or "")[:120]
+    if project and (not s["projects"] or project in s["projects"]):
+        try:
+            from ..control_api import _cc
+            out["settings"] = (_cc(request).game_facts(s["projects"], project)
+                               .get(project) or {}).get("place_notes") or []
+        except Exception:                                        # noqa: BLE001
+            pass
+    return out
 
 
 @router.post("/control/api/automation/diff")

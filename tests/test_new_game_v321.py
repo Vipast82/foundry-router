@@ -182,6 +182,29 @@ def test_a_studio_only_game_is_recorded(env):
     r = c.post("/control/api/newgame", json={**GAME, "studio_only": True}, headers=h).json()
     assert r["studio_only"] and any("Studio import" in x for x in r["next"])
     assert c.get("/control/api/newgame").json()["games"][0]["studio_only"] == 1
+    # v0.181.367: what is on, and what is still to set
+    assert "the Lead" in r["on"][0] and any("Blender" in x for x in r["on"])
+    assert any("Foundry-Kilo-Lead-Manager" in x for x in r["set"])
+
+
+def test_a_limited_owners_game_names_only_their_personas(env):
+    """v0.181.367: whoever makes it, the first settings switch off what would run on a persona
+    the owner may not use (an admin's coordinator would run it on the admin's subscriptions)."""
+    from foundry_coordinator import newgame as NG
+    c = env["c"]
+    mine = ["Foundry-Kilo-Implementer", "Foundry-Kilo-Review"]
+    assert c.post("/admin/api/users", json={"name": "son", "personas": mine},
+                  headers=H).status_code == 200
+    ac, ah = _key(env)
+    uc, uh = _user(env)
+    for cl, h, body in ((uc, uh, g("lim-a")), (ac, ah, g("lim-b", owner="son"))):
+        r = cl.post("/control/api/newgame", json=body, headers=h)
+        assert r.status_code == 200, r.text
+        assert "this owner may not use every persona" in r.json()["set"][0]
+        s = env["svc"].automation.draft(body["id"], "t")["doc"]["settings"]
+        assert not s["lead_manager"]["enabled"] and not s["helpers"]["enabled"]
+        assert "the Lead" not in r.json()["on"][0]
+        assert not [p for p in NG.named_personas(s) if "Helper" in p or "Opus" in p]
 
 
 def test_given_counts_what_the_admin_gave(env):

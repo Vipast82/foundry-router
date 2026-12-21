@@ -44,7 +44,7 @@ needs pasting.
 | game | the project, e.g. `animaluprising` |
 | slot id | e.g. `slot-2`. Tracks bind to it: `tracks start ... --slot slot-2` |
 | IP | the static IP the LXC will get, e.g. `192.168.0.52` |
-| its place | the slot's **own** place (a private experience, e.g. "Animal Uprising [SLOT-2]"): its Studio link, its games URL or the place id. Never your workstation's test place or another slot's place: one place can only be open in one Studio |
+| its place | the slot's **own** place (a private experience, e.g. "Animal Uprising [SLOT-2]"): its Studio link, its games URL or the place id. Never your workstation's test place or another slot's place: one place can only be open in one Studio. Since v0.181.367 a gate on the slot uses this place only, and never LIVE |
 | never-sync places | your LIVE places, which Rojo must never sync into |
 
 You get an **enrollment code** (`FNDR-XXXX-XXXX-XXXX`). It works once and expires after 30 minutes;

@@ -257,10 +257,10 @@ def test_a_refused_move_puts_the_slot_back_and_gives_it_back(app, client, monkey
     a = svc.control.claim("coordinator:ws", ["animaluprising"], [])[0]
     real = svc.automation.put_slot
 
-    def put_slot(project, slot, settings, actor, note=""):
+    def put_slot(project, slot, settings, actor, note="", **kw):
         if project == "crashmageddon" and settings is not None:
             raise RuntimeError("refused")
-        return real(project, slot, settings, actor, note=note)
+        return real(project, slot, settings, actor, note=note, **kw)
     monkeypatch.setattr(svc.automation, "put_slot", put_slot)
     svc.control.report(a["action_id"], "coordinator:ws", "applied", "released", {})
     assert "slot-2" in _slots(svc, "animaluprising")

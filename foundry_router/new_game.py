@@ -735,6 +735,10 @@ async def newgame_make(request: Request):
         if bad:
             raise GameError(f"personas you may not use (or that are not enabled): "
                             f"{', '.join(bad)}", "bad_roles", 403)
+    # v0.181.367: a new game's automation never names a persona its owner may not use (D45)
+    whose = owner if kind == "admin" and owner else me
+    limits = (await asyncio.to_thread(_limited_users, svc, [whose])).get(whose) \
+        if whose else None
     g["rojo_port"], g["push_bridge_port"] = await asyncio.to_thread(pick_ports, svc)
 
     def _make(doc, lan):
@@ -800,6 +804,10 @@ async def newgame_make(request: Request):
             clear_cache()
             return own, res
 
+    from foundry_coordinator import newgame as NG
+    off: list = []
+    facts: dict = {}
+
     def _work_inner():
         """Everything in one thread, so a dropped connection never stops it half way: the
         LAN repo (v0.181.333, D36) is made first (the draft holds its URL) and taken away
@@ -810,6 +818,8 @@ async def newgame_make(request: Request):
             g["repo"] = lan["clone_url"]
         try:
             doc = draft_doc(g)
+            if limits is not None:
+                off[:] = NG.limit_personas(doc["settings"], limits)
             if lan:
                 doc["settings"].setdefault("workspace", {}).update({
                     "git_hosting": "lan", "git_provider": "forgejo",
@@ -821,6 +831,7 @@ async def newgame_make(request: Request):
                 raise GameError("the settings would hold " + "; ".join(
                     f"{e['path']}: {e['message']}" for e in hard[:3]), "invalid")
             own, res = _make(doc, lan)
+            facts.update(NG.summary(doc["settings"]))    # what is on, what is still to set
         except BaseException:
             if lan:
                 _undo_lan(svc, lan, g["id"])
@@ -842,7 +853,7 @@ async def newgame_make(request: Request):
     return JSONResponse({
         "project": g["id"], "owner": who, "draft_etag": res.get("etag"),
         "validation": res.get("validation"), "seed_command": seed_command(g),
-        "studio_only": g["studio_only"], "git": lan and {
+        "studio_only": g["studio_only"], "on": facts["on"], "set": off + facts["set"], "git": lan and {
             k: lan[k] for k in ("server", "owner", "repo", "clone_url", "web_url", "secret")},
         "next": ([
             f"the repo {lan['owner']}/{lan['repo']} is on {lan['server']}, empty; its deploy key "

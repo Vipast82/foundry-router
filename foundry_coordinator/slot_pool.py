@@ -1162,14 +1162,24 @@ def _reseed_work(slot: dict, project: str, workspace: str, branch: str, box: dic
             args += ["--place-id", place]
         if rid:
             args += ["--roblox-user", str(rid)]
+        # v0.181.367: a real push is held to the project's LIVE ids like every gate
+        if push and box.get("place_ids"):
+            args += ["--place-ids", str(box["place_ids"])]
         # the push adds up to 600 s to the MCP check (up to 180 s); on a Windows slot (its own
         # push-check, below) each process check goes through PowerShell and the push's dry run
         # follows a failed one
         rc, out = _foundry_slot(slot, args, STEP_TIMEOUT_S["doctor"]
                                 + (720 if push and not win_push else 0))
+        if rc == 2 and "unknown option: --place-ids" in out:
+            # scripts older than v0.181.367 cannot check them: nothing real is pushed (the
+            # first gate pushes, with the ids)
+            args = _without_ids(args)
+            rc, out = _foundry_slot(slot, args, STEP_TIMEOUT_S["doctor"] + 360)
         if win_push and rc == 0:
             # the place and the owner as the doctor had them (the real push needs both checked)
-            pargs = ["push-check", "--slot", sid, "--push"] + args[5:]
+            pargs = ["push-check", "--slot", sid] + (
+                ["--push"] if "--place-ids" in args or not box.get("place_ids") else []) \
+                + args[5:]
             prc, pout = _foundry_slot(slot, pargs, STEP_TIMEOUT_S["doctor"] + 720 + 300,
                                       lanes=True)
             out = out.rstrip("\n") + "\n" + (pout or "")
@@ -1180,12 +1190,12 @@ def _reseed_work(slot: dict, project: str, workspace: str, branch: str, box: dic
                     "(run install\\slot.ps1 -LanesUser <account> on it again)"
         if push and not win_push and rc == 2 and "unknown option: --push" in out:
             # a slot host older than v0.181.337: its dry-run push check (the gate pushes first)
-            args = [x for x in args if x != "--push"]
+            args = _without_ids(args)
             rc, out = _foundry_slot(slot, args, STEP_TIMEOUT_S["doctor"] + 360)
         if push and not win_push and rc == 2 and "unknown option" in out:
             # a slot host whose foundry-slot predates --sync: the doctor without the push check
-            rc, out = _foundry_slot(slot, [x for x in args if x not in ("--sync", "mcp_push",
-                                                                        "--push")],
+            rc, out = _foundry_slot(slot, [x for x in _without_ids(args)
+                                           if x not in ("--sync", "mcp_push")],
                                     STEP_TIMEOUT_S["doctor"])
         lines = _doctor_lines(out)
         box["doctor"] = lines[-12:]
@@ -1207,6 +1217,15 @@ def _reseed_work(slot: dict, project: str, workspace: str, branch: str, box: dic
             except Exception:                                    # noqa: BLE001
                 pass
         box["done"] = time.time()
+
+
+def _without_ids(args: list) -> list:
+    """The doctor's arguments for a slot host whose scripts cannot check the place ids
+    (v0.181.367): without them, and so without the real push."""
+    if "--place-ids" in args:
+        k = args.index("--place-ids")
+        args = args[:k] + args[k + 2:]
+    return [x for x in args if x != "--push"]
 
 
 def setup_notice(c, P, sid: str, warnings: list, lead: str) -> dict:
@@ -1452,6 +1471,8 @@ def tick(c, P, start=None) -> list:
             from foundry_automation.studio_sync import mode_of
             if mode_of(P.profile) == "mcp_push":
                 box["sync"] = "mcp_push"
+                from .studio_calls import slot_place_env
+                box["place_ids"] = slot_place_env(P, slot).get("FOUNDRY_GATE_PLACE_IDS") or ""
             args = (slot, P.id, P.profile.workspace, P.profile.branch, box)
             if start is not None:
                 start(_reseed_work, args)

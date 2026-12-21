@@ -827,7 +827,7 @@ class ControlCenter:
             "backoff_s", "errors", "capture_boundary", "event_stream", "monotonic_s",
             "contract", "coordinator_version", "foundry_version", "boot_id", "store_schema",
             "features", "overall", "client_version", "manager_version", "tracks", "prep_queue",
-            "orders", "watch_log", "board", "slot_pool", "studio_edits",
+            "orders", "watch_log", "board", "slot_pool", "studio_edits", "games",
             # v0.181.337: slots a gate holds or a track is bound to (Access → Machines)
             "slot_use")
             if payload.get(k) is not None})
@@ -2096,7 +2096,8 @@ class ControlCenter:
         return out
 
     # per-project blocks of a coordinator heartbeat, cut to the session's projects
-    _PER_PROJECT = ("board", "tracks", "orders", "prep_queue", "event_stream", "studio_edits")
+    _PER_PROJECT = ("board", "tracks", "orders", "prep_queue", "event_stream", "studio_edits",
+                    "games")
     # what a session limited to projects sees of a source besides those (v0.181.317)
     _SAFE_DETAIL = ("contract", "coordinator_version", "foundry_version", "client_version",
                     "manager_version", "features", "overall", "tick", "uptime_s",
@@ -4019,6 +4020,19 @@ class ControlCenter:
             clean[k] = {"items": items, "error": _s(v.get("error"), 200)}
         return {"studio_edits": clean, "source": (best or {}).get("source_id"),
                 "age_s": (round(self.clock() - (best.get("last_seen") or 0)) if best else None)}
+
+    def game_facts(self, projects: list, project: str = "") -> dict:
+        """The `games` block of the coordinator heartbeats, per Roblox project (v0.181.367):
+        {place_notes: [text]}, what its settings and its game.toml say about its place ids."""
+        out, _best, _by = self._coord_blocks(projects, "games")
+        clean = {}
+        for k, v in out.items():
+            if not isinstance(v, dict) or (projects and k not in projects) \
+                    or (project and k != project):
+                continue
+            clean[k] = {"place_notes": [_s(x, 500) for x in (v.get("place_notes") or [])[:8]
+                                        if isinstance(x, str)]}
+        return clean
 
     COORD_FRESH_S = 600                    # sources this far behind the freshest drop out
 

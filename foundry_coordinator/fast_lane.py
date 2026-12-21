@@ -178,6 +178,9 @@ def _since(wall) -> Optional[float]:
         return None
 
 
+WRONG_PLACE = "wrong place in Studio: "      # projects/roblox/place_rule.START
+
+
 def failed_check_lines(v: dict, cap: int = 30) -> list[str]:
     out = []
     for c in v.get("checks") or []:
@@ -200,6 +203,18 @@ def failed_check_lines(v: dict, cap: int = 30) -> list[str]:
         out.append(f"runner error: {str(v['error'])[:400]}")
     return out[:cap] or [f"the studio gate reported {v.get('result')} with no failed check "
                          f"listed ({v.get('summary_line') or ''})"]
+
+
+def tooling_reasons(v: dict, n: int) -> list[str]:
+    """The first `n` failed_check_lines of a run that ended on tooling. v0.181.367: when it
+    stopped at the wrong place in Studio, that comes first: the other checks only did not run,
+    and the stop is known by these words (autoheal.infra_signature)."""
+    lines = failed_check_lines(v)
+    err = str(v.get("error") or "")
+    if WRONG_PLACE in err:
+        lines = [x for x in lines if not x.startswith("runner error: ")]
+        return [err[err.index(WRONG_PLACE):][:400]] + lines[:n - 1]
+    return lines[:n]
 
 
 class FastLane:
@@ -806,8 +821,8 @@ class FastLane:
                     "the studio gate could not run over this sprint's files")
             return self._error(P, t, head, generic + rows,
                                "the studio gate reported ERROR (tooling / not ready): "
-                               + "; ".join(failed_check_lines(v)[:4] + ([err[:400]] if err
-                                                                        else [])))
+                               + "; ".join(tooling_reasons(v, 4) + (
+                                   [err[:400]] if err and WRONG_PLACE not in err else [])))
         if res != PASS and rojo_stale_only(v):
             # W1.8: Studio's loaded sources differ from HEAD while nothing else failed:
             # Rojo / the plugin is stale, not the code. Tooling: auto-heal restarts Rojo

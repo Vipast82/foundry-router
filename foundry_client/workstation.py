@@ -217,6 +217,7 @@ def project_toml(example_text: str, enr: dict, L: dict, opencode_port: int = 0,
     raw.setdefault("workspace", {})["path"] = L["game"]
     if kit:                                # a Roblox kit game: [roblox] from its game.toml
         kit_values(raw, kit)
+        router_switches(raw)
     game = enr.get("game") or {}
     if game.get("branch"):
         raw["workspace"]["branch"] = game["branch"]
@@ -574,6 +575,28 @@ def example_for(profiles: str, project: str, game_dir: str = "") -> str:
     if game_dir and kit_game(game_dir) and os.path.isfile(kit):
         return kit
     return os.path.join(profiles, TEMPLATE, "project.example.toml")
+
+
+def router_switches(raw: dict) -> dict:
+    """v0.181.367: the kit's example switches on a NEW game's automation, through its first
+    settings draft. This local copy sits under the router's settings, and a key the router
+    never had is taken from here: a game deployed before those switches were in the example
+    would get them by enrolling one more workstation. So they are left to the router."""
+    for k in ("lifecycle", "telemetry", "automation", "lanes", "frontier_primary",
+              "retry_guidance", "training", "skills"):
+        raw.pop(k, None)
+    for k, keep in (("fast_lane", ("gate_module",)), ("helpers", ("worker_client",)),
+                    ("lead_manager", ("kilo_client",))):
+        if isinstance(raw.get(k), dict):
+            raw[k] = {x: v for x, v in raw[k].items() if x in keep}
+    for k in ("researcher", "image_generator"):
+        (raw.get("roles") or {}).pop(k, None)
+    ap = raw.get("approval")
+    if isinstance(ap, dict):
+        for k in ("asset_judge", "visual_model"):
+            ap.pop(k, None)
+        ap["rules"] = [r for r in ap.get("rules") or [] if r.get("rubric") != "asset"]
+    return raw
 
 
 def kit_values(raw: dict, game: dict) -> dict:

@@ -91,7 +91,7 @@ def test_the_doctor_pushes_for_real_only_when_safe():
     assert '[ -z "$PLACE_ARG" ] || [ "$PLACE_ARG" = 0 ] || [ "$place" != "$PLACE_ARG" ]' in body
     assert '!= "$ROBLOX_ARG" ]' in body and "real=0" in body
     assert "for pass in 1 2; do" in body and "continue" in body and "the first gate pushes" in body
-    assert fs.index("usage() { sed -n '2,75p'") and "#   --push " in fs[:fs.index("set -euo")]
+    assert fs.index("usage() { sed -n '2,77p'") and "#   --push " in fs[:fs.index("set -euo")]
 
 
 # ---- item 19: a slot that left, a killed wrapper, items over the cap -------------------

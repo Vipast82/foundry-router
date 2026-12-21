@@ -157,7 +157,7 @@ set -uo pipefail
 ROOT="${FOUNDRY_SLOT_ROOT:-C:/Foundry/studio-slot}"
 BUSY_PATTERN='foundry_coordinator[.]|slot-checkout|/blender/blender|robloxstudio-mcp|studio-mcp-official|foundry_client[.]mcp_relay +connect'
 CMD="" ; SLOT_ARG="" ; QUIET=0
-PROJECT_ARG="" ; GAME_ARG="" ; PLACE_ARG="" ; ROBLOX_ARG="" ; SIGNOUT=0 ; ACCOUNT_ONLY=0 ; PUSH_REAL=0
+PROJECT_ARG="" ; GAME_ARG="" ; PLACE_ARG="" ; IDS_ARG="" ; ROBLOX_ARG="" ; SIGNOUT=0 ; ACCOUNT_ONLY=0 ; PUSH_REAL=0
 STUDIO_ONLY=0
 SYNC_ARG=rojo
 SPEC_SLOTS="" ; SPEC_NEW=0 ; SPEC_JSON=0
@@ -175,6 +175,7 @@ while [ $# -gt 0 ]; do
         --project) PROJECT_ARG="${2:-}"; shift 2 ;;
         --game) GAME_ARG="${2:-}"; shift 2 ;;
         --place-id) PLACE_ARG="${2:-}"; shift 2 ;;
+        --place-ids) IDS_ARG="${2:-}"; shift 2 ;;
         --roblox-user) ROBLOX_ARG="${2:-}"; shift 2 ;;
         --signout) SIGNOUT=1; shift ;;
         --studio-only) STUDIO_ONLY=1; shift ;;
@@ -205,6 +206,7 @@ fi
 case "$PROJECT_ARG" in .*|*[!a-z0-9_.-]*) bad "--project takes a project id (a-z, 0-9, _ . -)" ;; esac
 case "$GAME_ARG" in .*|*[!A-Za-z0-9_.-]*) bad "--game takes a folder name (letters, digits, _ . -)" ;; esac
 case "$PLACE_ARG" in *[!0-9]*) bad "--place-id takes a number" ;; esac
+case "$IDS_ARG" in *[!A-Za-z0-9_.=,+-]*) bad "--place-ids takes name=number pairs" ;; esac
 case "$ROBLOX_ARG" in *[!0-9]*) bad "--roblox-user takes a Roblox user id (a number)" ;; esac
 case "$SYNC_ARG" in rojo|mcp_push|manual) ;; *) bad "--sync takes rojo, mcp_push or manual" ;; esac
 [ "$ACCOUNT_ONLY" = 0 ] || [ -n "$ROBLOX_ARG" ] || bad "--account-only needs --roblox-user <id>"
@@ -759,6 +761,9 @@ doctor() {                      # one ok/FAIL line per check; returns 1 on any F
                 && [ "$(printf '%s' "$line" | sed -n 's/.*uid=\([0-9x]*\).*/\1/p')" != "$ROBLOX_ARG" ]; then
             real=0; push_note=" (no real push: Studio is not signed in as the owner)"
         fi
+        # v0.181.367: the gate runner takes this slot's own place for the TEST place
+        local ids="$IDS_ARG"
+        if [ -z "$ids" ] && [ -n "$PLACE_ARG" ] && [ "$PLACE_ARG" != 0 ]; then ids="test_place=$PLACE_ARG"; fi
         mcp() { "$PY" -I -c 'import json,sys; print(json.dumps([sys.argv[1], "-P", "-m", "foundry_client.mcp_relay", "connect", sys.argv[2]]))' "$PY" "$1"; }
         for pass in 1 2; do
         if [ "$real" = 1 ]; then dry=""; t=600; else dry="--dry-run"; t=240; fi
@@ -771,6 +776,7 @@ doctor() {                      # one ok/FAIL line per check; returns 1 on any F
                   ROKIT_ROOT="C:/Foundry/studio-slot/rokit" \
                   PATH="/c/Foundry/studio-slot/rokit/bin:/c/Foundry/tools:$PATH" FOUNDRY_STUDIO_ID="$(printf '%s' "$SLOT" | tr -cd 'A-Za-z0-9_.-')" \
                   FOUNDRY_MCP_OFFICIAL="$(mcp official)" FOUNDRY_MCP_COMMUNITY="$(mcp community)" \
+                  FOUNDRY_GATE_PLACE_IDS="$ids" \
                   timeout "$t" "$PY" -P -m foundry_coordinator.projects.roblox.studio_gate \
                   --repo . --sync mcp_push push $dry > "$plog" 2>&1; rc=$?
                   if grep -q "^PUSH BUSY" "$plog"; then echo "PUSH-CHECK busy"; exit 0; fi
