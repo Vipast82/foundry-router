@@ -5,6 +5,7 @@ anybody else change nothing, and with nothing set the router is as it was."""
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -799,14 +800,18 @@ ROUTES = ("Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\n"
           "eth0\t0000A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\n")
 
 
-@pytest.mark.parametrize("driver,sure,unsure", [
-    ("veth", ("192.168.0.1",), ()), ("macvlan", (), ()), ("ipvlan", (), ()),
-    ("tun", (), ("192.168.0.1",)), ("", (), ("192.168.0.1",))])
-def test_only_a_docker_bridge_gateway_is_refused(env, monkeypatch, driver, sure, unsure):
+@pytest.mark.parametrize("driver,card,sure,unsure", [
+    ("veth", False, ("192.168.0.1",), ()), ("macvlan", False, (), ()), ("ipvlan", False, (), ()),
+    ("tun", False, (), ("192.168.0.1",)), ("", False, (), ("192.168.0.1",)), ("", True, (), ())])
+def test_only_a_docker_bridge_gateway_is_refused(env, monkeypatch, driver, card, sure, unsure):
     monkeypatch.setattr(P, "_GATEWAYS", None)
     monkeypatch.setattr(P, "_in_docker_network", lambda: True)
     monkeypatch.setattr(P, "_read", lambda p: ROUTES if p == "/proc/net/route" else "")
     monkeypatch.setattr(P, "_driver", lambda link: driver if link == "eth0" else "x")
+    # not the card of the machine the test runs on
+    exists = os.path.exists
+    monkeypatch.setattr(P.os.path, "exists",
+                        lambda p: card if p == "/sys/class/net/eth0/device" else exists(p))
     assert P.docker_gateways() == sure and P.unsure_gateways() == unsure
     r = env["c"].post(SETTINGS, json={"trusted_proxies": "192.168.0.1"}, headers=H)
     assert r.status_code == (400 if sure else 200), r.text
