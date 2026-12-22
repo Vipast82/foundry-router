@@ -23,9 +23,9 @@ defaults) for React stories.
 
 Mount details: StarterGui.__StoryHarness (ScreenInsets None, ResetOnSpawn false,
 ZIndexBehavior Sibling) holding a full-screen transparent Frame "StoryRoot" the story mounts
-into; the ScreenGui's AbsoluteSize is the simulated device size. A fresh clone of the story
-ModuleScript is required on every mount, so edits synced by Rojo show up without a Studio
-restart (a ModuleScript instance is the require cache key). Two Heartbeats (with a timed
+into; the ScreenGui's AbsoluteSize is the simulated device size. The story and every module it
+requires are loaded from their current source (tests/lib/FreshRequire.lua), so an edit to a
+component shows on the next mount without a Studio restart. Two Heartbeats (with a timed
 fallback) let layout settle before anything is measured.
 --]]
 
@@ -37,7 +37,8 @@ local StoryHarness = {}
 StoryHarness.GUI_NAME = "__StoryHarness"
 StoryHarness.MAX_GEOMETRY = 400
 
-local current = nil -- {gui, root, cleanup, reactRoot, clone}
+local current = nil -- {gui, root, cleanup, reactRoot}
+local loader = nil -- FreshRequire: made on the first mount
 
 -- "ReplicatedStorage.TestLib.SampleStory" -> Instance (first segment is a service)
 function StoryHarness.resolve(path)
@@ -77,21 +78,20 @@ end
 
 local function loadStory(story)
     if type(story) == "function" or type(story) == "table" then
-        return story, nil
+        return story
     end
     local mod = StoryHarness.resolve(story)
     if not mod:IsA("ModuleScript") then
         error("StoryHarness: " .. mod:GetFullName() .. " is not a ModuleScript")
     end
-    local clone = mod:Clone()
-    clone.Name = mod.Name .. "__harness"
-    clone.Parent = mod.Parent -- keeps script.Parent-relative requires working
-    local ok, value = pcall(require, clone)
+    if loader == nil then
+        loader = require(script.Parent:WaitForChild("FreshRequire")).new()
+    end
+    local ok, value = pcall(loader.require, mod)
     if not ok then
-        clone:Destroy()
         error("StoryHarness: require failed: " .. tostring(value))
     end
-    return value, clone
+    return value
 end
 
 local function findPackage(name)
@@ -111,9 +111,6 @@ function StoryHarness.unmount()
         end
         if type(c.cleanup) == "function" then
             pcall(c.cleanup)
-        end
-        if c.clone ~= nil then
-            c.clone:Destroy()
         end
     end
     local stale = StarterGui:FindFirstChild(StoryHarness.GUI_NAME)
@@ -142,8 +139,7 @@ function StoryHarness.mount(story, fixture)
     local c = { gui = gui, root = root }
     current = c
 
-    local value, clone = loadStory(story)
-    c.clone = clone
+    local value = loadStory(story)
     if type(value) == "function" then
         c.cleanup = value(root, fixture)
     elseif type(value) == "table" and type(value.build) == "function" then

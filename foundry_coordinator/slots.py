@@ -1308,7 +1308,10 @@ def _run_gate(a, slot: dict) -> int:
            + (f" FOUNDRY_STUDIO_ID={shlex.quote(sid)}" if push and sid else "")
            # v0.181.367: the places this gate may (never) use (studio_calls.slot_place_env)
            + (f" FOUNDRY_GATE_PLACE_IDS={shlex.quote(os.environ['FOUNDRY_GATE_PLACE_IDS'])}"
-              if os.environ.get("FOUNDRY_GATE_PLACE_IDS") else "") + "; ")
+              if os.environ.get("FOUNDRY_GATE_PLACE_IDS") else "")
+           # v0.181.370: the stored results this gate may use (gate_results.py)
+           + (f" FOUNDRY_GATE_RESULTS={shlex.quote(os.environ['FOUNDRY_GATE_RESULTS'])}"
+              if os.environ.get("FOUNDRY_GATE_RESULTS") else "") + "; ")
     if a.path_prefix:
         env += f"export PATH={shlex.quote(a.path_prefix)}:$PATH; "
     env += mcp_env(slot)                    # v0.181.344 (D58): '' on a Linux slot
@@ -1319,7 +1322,8 @@ def _run_gate(a, slot: dict) -> int:
     script = (env + f"cd {shlex.quote(repo)} && {slot_python(slot)} "
               "-m foundry_coordinator.studio_calls "
               + " ".join(shlex.quote(x) for x in args))
-    print("SLOT run: " + script[:400], flush=True)
+    listed = os.environ.get("FOUNDRY_GATE_RESULTS") or ""
+    print("SLOT run: " + (script.replace(listed, "...") if listed else script)[:400], flush=True)
     p = subprocess.Popen(exec_argv(c, ["bash", "-lc", script]), stdin=subprocess.DEVNULL,
                          stdout=sys.stdout, stderr=subprocess.STDOUT, creationflags=_NO_WINDOW)
     rc = p.wait()

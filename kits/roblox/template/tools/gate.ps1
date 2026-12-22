@@ -497,8 +497,10 @@ if (-not $Finish) {
         } else {
             $o = @(Get-LuneEvidence 'specs' '^LUNE \d+/\d+ (PASS|FAIL)' $true)
             $o
-            $pass = $false
-            foreach ($l in $o) { if ($l -match '^LUNE \d+/\d+ PASS') { $pass = $true } }
+            # the runner's own line is the last one of that form (a spec can print one too), and
+            # a run that then failed is not a pass
+            $last = [string](@($o | Where-Object { $_ -match '^LUNE \d+/\d+ (PASS|FAIL)' }) | Select-Object -Last 1)
+            $pass = $last -match '^LUNE \d+/\d+ PASS' -and $script:luneRuns['specs'].proc.ExitCode -eq 0
             if ($pass) { 'PASS: GATE lune' } else { 'FAIL: GATE lune - see the LUNE line above' }
         }
     }
@@ -511,8 +513,8 @@ if (-not $Finish) {
         } else {
             $o = @(Get-LuneEvidence 'negative' '^NEGATIVE CONTROL (PASS|FAIL)' $false)
             $o
-            $pass = $false
-            foreach ($l in $o) { if ($l -match '^NEGATIVE CONTROL PASS') { $pass = $true } }
+            $last = [string](@($o | Where-Object { $_ -match '^NEGATIVE CONTROL (PASS|FAIL)' }) | Select-Object -Last 1)
+            $pass = $last -match '^NEGATIVE CONTROL PASS' -and $script:luneRuns['negative'].proc.ExitCode -eq 0
             if ($pass) { 'PASS: GATE lune negative control' } else { 'FAIL: GATE lune negative control - see the output above' }
         }
     }
@@ -638,7 +640,23 @@ if (Test-Path $verdictPath) {
     } else {
         $haveVerdicts = $true
     }
+    if ($haveVerdicts -and [string]$verdicts.tier -ne $Tier) {
+        # tier C needs no Studio lines: only host steps run as tier C may be finished as one
+        Write-Log "VERDICT FAIL: GATE tier - the host steps ran as tier $($verdicts.tier), -Finish says $Tier (run the gate steps again with this tier)"
+        $allPass = $false
+    }
     if ($haveVerdicts) {
+        # the file is written after each step: a run that was stopped half way holds only the
+        # steps before it, all of them true
+        $steps = @('HEAD', 'clean tree', 'index suites', 'crlf', 'hash expect', 'lune', 'lune negative control', 'NEXT')
+        if ([string]$verdicts.tier -eq 'C') { $steps += 'no code' }
+        $have = @($verdicts.PSObject.Properties | ForEach-Object { $_.Name })
+        foreach ($s in $steps) {
+            if ($have -notcontains $s) {
+                Write-Log "VERDICT FAIL: GATE $s - the host steps did not finish: no result for it (run the gate steps again)"
+                $allPass = $false
+            }
+        }
         $verdicts.PSObject.Properties | Where-Object { $_.Name -notin @('headSha', 'sprint', 'tier') } | ForEach-Object {
             if ($_.Value) {
                 Write-Log "VERDICT PASS: GATE $($_.Name)"

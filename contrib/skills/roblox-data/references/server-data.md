@@ -8,7 +8,7 @@
 
 ### Overview
 
-OrderedDataStore is a sortable variant of DataStore. Keys are strings, while values are integers used for ordering. Use a stable string key such as `tostring(UserId)` for player leaderboards.
+OrderedDataStore is a sortable variant of DataStore. Keys are strings, while values are integers used for ordering. Use the same key as in the player's other stores, `"player_" .. tostring(UserId)`, for player leaderboards.
 
 ### API
 
@@ -29,7 +29,7 @@ local coinStore = DataStoreService:GetOrderedDataStore("LeaderboardCoins")
 -- Update player's score
 local function updateScore(userId: number, coins: number)
     local success, err = pcall(function()
-        coinStore:SetAsync(tostring(userId), coins)
+        coinStore:SetAsync("player_" .. tostring(userId), coins)
     end)
     if not success then warn("Leaderboard update failed:", err) end
 end
@@ -57,7 +57,7 @@ end
 ```
 
 ### Key Rules
-- Keys MUST be strings; use a stable representation such as `tostring(player.UserId)`
+- Keys MUST be strings; use a stable representation such as `"player_" .. tostring(player.UserId)`
 - Values must be integers used for sorting; do not store strings, tables, or nested data
 - Separate from player DataStore (different key space, different purpose)
 - `GetSortedAsync` returns pages, not a flat list; use pagination
@@ -552,7 +552,7 @@ end
 
 - **MessagingService delivery**: not guaranteed. If a server misses a message, it's gone. Design for eventual consistency.
 - **GlobalDataStore rate limits**: same as player DataStores. Don't use for high-frequency updates.
-- **OrderedDataStore key type**: must be a string, such as `tostring(UserId)`. Values must be integers used for sorting.
+- **OrderedDataStore key type**: must be a string, such as `"player_" .. tostring(UserId)`. Values must be integers used for sorting.
 - **Lost updates with SetAsync**: always use `UpdateAsync` for shared state. `SetAsync` overwrites without reading.
 - **Serialization**: DataStores only store JSON-compatible types (string, number, boolean, table, nil). No Instances, no functions, no userdata.
 - **Cross-server timing**: MessagingService has latency. Don't rely on it for time-critical operations.

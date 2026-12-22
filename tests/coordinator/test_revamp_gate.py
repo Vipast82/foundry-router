@@ -19,6 +19,8 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from foundry_coordinator import bookkeeping as BK
 from foundry_coordinator import states as S
 from foundry_coordinator.adapters.git import Workspace
@@ -316,7 +318,7 @@ def test_runner_baseline_mode_records_baseline_json(fakes, repo):
     assert b["mode"] == "baseline" and b["run_id"] == "base-1"
     assert any(c["id"].startswith("regression.S") for c in b["checks"])
     assert gate_file(repo, "UI-T0", f"{b['head'][:12]}.baseline.json").exists()
-    assert G.load_baseline(str(gate_file(repo, "UI-T0", "x").parent)) is not None
+    assert G.load_baseline(str(gate_file(repo, "UI-T0", "x").parent), "UI-T0") is not None
     assert not (repo / "docs" / "progress" / "UI-T0_EVIDENCE_RAW.log").exists()   # no evidence
 
 
@@ -356,14 +358,48 @@ def test_an_errored_baseline_never_blocks_the_sprint(env, monkeypatch):
 
 
 def test_a_present_baseline_is_not_run_again(env):
+    from foundry_coordinator import gate_results as GR
+    e = env([GREEN])
+    d = e.repo / ".plan" / "tmp" / "gate" / "T1"
+    d.mkdir(parents=True)
+    base = {"head": "x", "run_id": "r1", "mode": "baseline", "sprint": "T1", "result": "PASS",
+            "checks": []}
+    (d / "baseline.json").write_text(json.dumps(base))
+    GR.record(e.c.store, "game", "T1", base)                # the coordinator took it in before
+    e.c.approve("game", "T1", [], "victor")
+    drive(e, lambda t: t["state"] == S.COMPLETE)
+    assert not events(e, "fast_lane_baseline_started")
+    assert fl(e)["baseline"]["status"] == "skipped"
+
+
+def test_a_baseline_nobody_knows_is_made_again(env):
+    """v0.181.370: a file in the checkout is not a baseline by itself: a session can write one."""
     e = env([GREEN])
     d = e.repo / ".plan" / "tmp" / "gate" / "T1"
     d.mkdir(parents=True)
     (d / "baseline.json").write_text(json.dumps({"head": "x", "checks": []}))
     e.c.approve("game", "T1", [], "victor")
     drive(e, lambda t: t["state"] == S.COMPLETE)
-    assert not events(e, "fast_lane_baseline_started")
-    assert fl(e)["baseline"]["status"] == "skipped"
+    assert len(events(e, "fast_lane_baseline_started")) == 1
+
+
+@pytest.mark.parametrize("kind", ["sprint", "other"])
+def test_a_recorded_result_that_is_not_this_sprints_baseline_is_made_again(env, kind):
+    """v0.181.370: every recorded result is listed, failed sprint results too. One copied to
+    baseline.json (a sprint result, or another sprint's baseline) is not this one's baseline."""
+    from foundry_coordinator import gate_results as GR
+    e = env([GREEN])
+    d = e.repo / ".plan" / "tmp" / "gate" / "T1"
+    d.mkdir(parents=True)
+    v = ({"head": "x", "run_id": "r1", "mode": "sprint", "sprint": "T1", "result": "FAIL",
+          "checks": []} if kind == "sprint" else
+         {"head": "x", "run_id": "r2", "mode": "baseline", "sprint": "T9", "result": "PASS",
+          "checks": []})
+    (d / "baseline.json").write_text(json.dumps(v))
+    GR.record(e.c.store, "game", "T1", v)
+    e.c.approve("game", "T1", [], "victor")
+    drive(e, lambda t: t["state"] == S.COMPLETE)
+    assert len(events(e, "fast_lane_baseline_started")) == 1
 
 
 def test_prompts_never_ask_the_session_to_run_the_sprint_gate(env):

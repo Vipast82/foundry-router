@@ -78,6 +78,9 @@ function ServiceLoader:Boot()
     for _, child in ipairs(ServicesFolder:GetChildren()) do
         if child:IsA("ModuleScript") then
             local ok, mod = pcall(require, child)
+            if ok and type(mod) ~= "table" then
+                ok, mod = false, "the module returned a " .. typeof(mod) .. ", not a table"
+            end
             if ok then
                 table.insert(entries, { name = child.Name, mod = mod })
             else

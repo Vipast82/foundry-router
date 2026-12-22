@@ -41,7 +41,7 @@ local function withRetries<T>(label: string, fn: () -> T): (boolean, T?)
 end
 
 local function keyFor(player: Player): string
-	return `User_{player.UserId}`
+	return `player_{player.UserId}`
 end
 
 -- Acquire the session lock and return the data, or nil if another live server holds it.
@@ -65,15 +65,16 @@ local function load(player: Player): PlayerData?
 	return if ok then loaded else nil
 end
 
-local function save(player: Player, release: boolean)
-	local data = sessions[player]
-	if not data then
-		return
-	end
-	withRetries("save", function()
+-- True when the data is in the store.
+local function write(player: Player, data: PlayerData, release: boolean): boolean
+	local held = false
+	local ok = withRetries("save", function()
 		STORE:UpdateAsync(keyFor(player), function(record: Record?): (Record?, { number }?)
-			if record and record.lock and record.lock.server ~= SERVER_ID then
-				return nil, nil -- we lost the lock; never overwrite another server's session
+			-- Write only while this server holds the lock. No lock at all is a lost one too: another
+			-- server took the session over, saved newer data and released it.
+			held = record ~= nil and record.lock ~= nil and record.lock.server == SERVER_ID
+			if not held then
+				return nil, nil
 			end
 			local newRecord: Record = {
 				data = data,
@@ -83,6 +84,12 @@ local function save(player: Player, release: boolean)
 		end)
 		return true
 	end)
+	return ok and held
+end
+
+local function save(player: Player, release: boolean): boolean
+	local data = sessions[player]
+	return data ~= nil and write(player, data, release)
 end
 
 local function onPlayerAdded(player: Player)
@@ -95,6 +102,11 @@ local function onPlayerAdded(player: Player)
 		task.wait(5)
 	end
 	if player.Parent ~= Players then
+		-- Left while loading: PlayerRemoving already ran and found no session, so the lock is
+		-- given back here. Else the player cannot play for LOCK_EXPIRY seconds.
+		if data then
+			write(player, data, true)
+		end
 		return
 	end
 	if not data then

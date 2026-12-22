@@ -265,6 +265,27 @@ def test_a_track_waits_for_the_test_place_and_never_fails_on_it(env):
     assert told[0] == "" and len(told) == 2 and START in told[1]
 
 
+@pytest.mark.parametrize("error,sig,words", [
+    ("GateTooling: UNCOMMITTED: the working tree has changes HEAD does not, and Studio shows them: "
+     "M src/a.lua; M src/b.lua. Commit the ones that are this sprint's work, then request the gate again",
+     "foreign_uncommitted", "src/a.lua, src/b.lua"),
+    ("GateTooling: EDITED IN STUDIO: these scripts in Studio are not HEAD's, not the working tree's. "
+     "The owner saves the edit: src/a.lua", "studio_edited", "src/a.lua"),
+])
+def test_a_track_waits_for_the_owners_files_and_never_fails_on_them(env, error, sig, words):
+    """v0.181.370: these were retried without a word to the owner, and then the track failed."""
+    c, P, clock, root, pf = env([{"result": "ERROR", "error": error}] * 5 + [{"result": "PASS"}])
+    build_track(c, P)
+    drive(c, clock, lambda: track(c)["data"].get("gate_wait") == sig)
+    c.tick()
+    assert "waiting for the owner: the owner" in track(c)["data"]["merge_wait"]
+    drive(c, clock, lambda: track(c)["state"] == "merged", step=300)
+    assert not events(c, "track_gate_retry") and not events(c, "track_failed")
+    notes = [detail(e["detail"]) for e in events(c, "operator_notice")]
+    notes = [n for n in notes if n["kind"] == sig]
+    assert len(notes) == 1 and words in notes[0]["text"] and "waits for you" in notes[0]["title"]
+
+
 @pytest.mark.parametrize("covered,automation", [
     (("T1",), ""),                                              # not covered
     (SPRINTS, "merge_studio_batch = false\n"),                   # switched off

@@ -46,12 +46,12 @@ import os
 import re
 import secrets
 import shutil
-import shlex
 import subprocess
 import sys
 import time
 from typing import Callable, Optional
 
+from . import gate_results as GR
 from . import states as S
 from .adapters.base import evidence_dir
 from .autoheal import pid_alive
@@ -83,8 +83,11 @@ PROJECT_MARKERS = ("PROJECT: not mapped in default.project.json", "PROJECT: Rojo
 # mcp_push. Instances missing from the place are the owner's (autoheal OWNER_SIGS), never these.
 OWN_FILE_MARKERS = PROJECT_MARKERS + (
     "place_instances.json is not JSON", "place_instances.json needs an \"instances\" list",
-    "is not an instance path", "instances; at most",
-    "cannot write model files, and these are under test")
+    "is not an instance path", "instances; at most", "UNCOMMITTED: the working tree has changes",
+    "cannot write model files, and these are under test",
+    # v0.181.370: the host half hit its time limit, most often a loop in a changed module or
+    # spec: the session is told which run hung (its last lines go along)
+    "It was stopped at its time limit: often a loop that never ends")
 
 
 def _task_scope(P, task_id: str) -> list:
@@ -104,6 +107,63 @@ def _in_scope(path: str, scope: list) -> bool:
     p = path.replace("\\", "/")
     return any(p == e or fnmatch.fnmatch(p, e) or p.startswith(e.rstrip("/") + "/")
                for e in scope)
+
+
+UNCOMMITTED_MARK = "UNCOMMITTED: the working tree has changes"
+FOREIGN_UNCOMMITTED = "UNCOMMITTED, not this sprint's: "
+CAN_RUN = "then the gate can run: "         # an owner's stop: the files stand after these words
+
+
+def uncommitted_paths(text: str) -> list:
+    """The paths an UNCOMMITTED stop names. A text cut short loses its last one: half a path
+    is no path."""
+    from .adapters.git import unquote
+    s = str(text or "")
+    i = s.find(UNCOMMITTED_MARK)
+    if i < 0:
+        return []
+    body, end, _ = s[i:].split("Studio shows them: ", 1)[-1].partition(". Commit the ones")
+    entries = body.split("; ")
+    paths = []
+    for ent in entries if end else entries[:-1]:
+        bits = ent.strip().split(None, 1)
+        if len(bits) == 2:
+            paths.append(unquote(bits[1].split(" -> ")[-1].strip()))
+    return [p for p in paths if p]
+
+
+def _allowed_by_rule(P, task_id: str, path: str) -> bool:
+    """The project's allow-list gives this path to the sprint (tests/GateRunner.lua's rows)."""
+    try:
+        from .scope import rule_for
+        return rule_for(P, task_id, path) is not None
+    except Exception:                                             # noqa: BLE001
+        return False
+
+
+def foreign_uncommitted(P, task_id: str, text: str) -> list:
+    """The paths of an UNCOMMITTED stop outside the task's own scope: the session is told to
+    leave those alone, so they are the owner's (v0.181.370). [] when there are none, or when the
+    scope is not known (the session is told, as before)."""
+    paths = uncommitted_paths(text)
+    scope = _task_scope(P, task_id) if paths else []
+    return [p for p in paths if scope and not _in_scope(p, scope)
+            and not _allowed_by_rule(P, task_id, p)]
+
+
+def own_files_stop(P, task_id: str, text: str) -> bool:
+    """A stop over the sprint's own files, which its session fixes (no Lead case)."""
+    return any(m in str(text or "") for m in OWN_FILE_MARKERS) \
+        and not foreign_uncommitted(P, task_id, text)
+
+
+def owner_uncommitted(paths: list) -> str:
+    """The owner's stop for changes outside the sprint's files (autoheal OWNER_SIGS). What to do
+    stands before the paths: a long list may be cut on its way to the Inbox."""
+    return (FOREIGN_UNCOMMITTED + "the working tree has changes HEAD does not, outside the "
+            "sprint's files, and Studio shows them. The session leaves them alone. The owner "
+            "commits them or puts them back, " + CAN_RUN + ", ".join(paths[:8])
+            + (f" (+{len(paths) - 8} more)" if len(paths) > 8 else ""))
 
 
 def _studio_rank(path: str) -> int:
@@ -526,11 +586,19 @@ def run_pipeline(a, run: Callable = run_step, log: Callable = print) -> dict:
     rc, out = run(host_cmd, repo, float(a.host_timeout_min) * 60)
     log(out[-20000:])
     problem, _ = _sg().calls_preconditions(repo, sprint, head)
+    if rc != 0 and not problem:
+        # v0.181.370: a host half that was stopped or crashed is never good enough, whatever
+        # its file says (gate.ps1 ends with 0 also when a step failed)
+        problem = _sg().HOST_UNFINISHED
     if problem:
         fails = [ln.strip() for ln in out.splitlines() if ln.strip().startswith("FAIL:")][:20]
-        if rc == 124 or (rc not in (0, 1) and not fails):
+        if rc == 124 or (rc != 0 and not fails) or problem.startswith(_sg().HOST_UNFINISHED):
+            tail = " | ".join(ln.strip()[:160] for ln in out.splitlines()[-6:] if ln.strip())
+            late = (" It was stopped at its time limit: often a loop that never ends, in a "
+                    "changed module or spec." if rc == 124 else "")
             save(phase="done", result="ERROR", stage="host", host_rc=rc,
-                 error=f"the host half did not finish (rc {rc}): {problem}"[:800])
+                 error=f"the host half did not finish (rc {rc}): {problem}.{late} Its last "
+                       f"lines: {tail}"[:1200])
         else:
             save(phase="done", result="FAIL", stage="host", host_rc=rc, host_problem=problem,
                  host_fail_lines=fails)
@@ -564,6 +632,8 @@ def run_pipeline(a, run: Callable = run_step, log: Callable = print) -> dict:
     cv = _read_json(os.path.join(gd, f"{head[:12]}.calls.json"))
     if cv is not None and (cv.get("run_id") != a.run_id or cv.get("head") != head):
         cv = None
+    # v0.181.370: the file as the runner printed it, not one written over it since
+    says = GR.printed(out2, a.run_id)
     if cv is None:
         # 2026-11-09 VR-MAP2: an operator `plans:` commit (docs/progress only) landed between
         # the host half and the Studio half; the Studio half ran (and passed) at the new HEAD
@@ -577,7 +647,12 @@ def run_pipeline(a, run: Callable = run_step, log: Callable = print) -> dict:
                     f"{now[:12]}; the Studio half's verdict at {now[:12]} is used")
                 head, cv = now, cn
                 save(head=head, head_moved_docs_only=True)
-    save(calls_rc=rc2, calls_json=f"{GATE_DIR}/{sprint}/{head[:12]}.calls.json" if cv else "")
+    if cv is not None and says and GR.digest(cv) != says:
+        save(phase="done", result="ERROR", stage="calls",
+             error="the Studio half's result file is not the one the runner wrote")
+        return st
+    save(calls_rc=rc2, calls_json=f"{GATE_DIR}/{sprint}/{head[:12]}.calls.json" if cv else "",
+         calls_digest=GR.digest(cv) if cv else "")
     if rc2 not in (0, 1) or cv is None or cv.get("result") == "ERROR":
         why = (cv or {}).get("error") or next(
             (ln for ln in reversed(out2.splitlines()) if ln.strip()), f"calls exited {rc2}")
@@ -637,8 +712,13 @@ def run_bot_block(a, run: Callable = run_step, log: Callable = print) -> dict:
         why = next((ln for ln in reversed(out.splitlines()) if ln.strip()), f"bots exited {rc}")
         save(phase="done", result="ERROR", stage="bots", bots_rc=rc, error=str(why)[:800])
         return st
+    says = GR.printed(out, a.run_id)
+    if says and GR.digest(v) != says:
+        save(phase="done", result="ERROR", stage="bots", bots_rc=rc,
+             error="the bot matches' result file is not the one the runner wrote")
+        return st
     save(phase="done", result=str(v.get("result") or "ERROR"), stage="bots", bots_rc=rc,
-         head=v.get("head") or "", error=str(v.get("error") or "")[:800])
+         head=v.get("head") or "", error=str(v.get("error") or "")[:800], bots_digest=GR.digest(v))
     return st
 
 
@@ -693,10 +773,12 @@ def main(argv=None) -> int:
         st = run_bot_block(a, log=lambda s: print(s, flush=True))
         print(f"PIPELINE {a.sprint} {st.get('result')} stage=bots {st.get('error') or ''}".rstrip(),
               flush=True)
+        print(GR.line(a.run_id, st), flush=True)
         return {"PASS": 0, "FAIL": 1}.get(str(st.get("result")), 2)
     st = run_pipeline(a, log=lambda s: print(s, flush=True))
     print(f"PIPELINE {a.sprint} {st.get('result')} stage={st.get('stage')} "
           f"{st.get('finish_line') or st.get('error') or ''}".rstrip(), flush=True)
+    print(GR.line(a.run_id, st), flush=True)     # last: what the coordinator checks the record by
     return {"PASS": 0, "FAIL": 1}.get(str(st.get("result")), 2)
 
 
@@ -867,6 +949,29 @@ class StudioCalls:
             files = files[:MAX_GATE_FILES]
         return files or list(DEFAULT_FILES)
 
+    def _asked(self, P, t: dict, head: str, files: list, tier: str, track: bool) -> tuple:
+        """(files, tier) of a run a session asked for. v0.181.370: its own list only adds to
+        the files the sprint changed, and its tier can only be the stricter one: a short list
+        left a changed module unchecked, and tier C (no code changed) needs no boot and no
+        suite. A track's merge batch brings its own list and tier."""
+        own = self._files(P, t, head)
+        if track:
+            return files or own, tier
+        if files:
+            files = sorted(dict.fromkeys(own + files), key=_studio_rank)[:MAX_GATE_FILES]
+        # from the whole change, not the list above (cut to the sprint's scope and a length);
+        # what git cannot say counts as code
+        base = (t.get("data") or {}).get("task_base") or t.get("base_sha") or ""
+        try:
+            code = not base or any(str(f).replace("\\", "/").startswith(("src/", "tests/"))
+                                   for f in P.ws.changed_files(base, head))
+        except Exception:                                         # noqa: BLE001
+            code = True
+        want = min(str(tier or "A").upper(), self._tier(P, t["task_id"]) or "A")
+        if want == "C" and code:
+            want = "A"
+        return files or own, want
+
     def _studio_lock_free(self, P, t: dict) -> bool:
         """AU's studio.lock: free, or this task's own idle session left it behind (the
         coordinator releases that); held by anyone else -> wait."""
@@ -983,9 +1088,11 @@ class StudioCalls:
                    "--budget-min", str(budget),
                    "--host-timeout-min", str(s["host_timeout_minutes"])])
 
-    def _spawn(self, cmd: list, log: str, run_id: str, extra_env: Optional[dict] = None):
+    def _spawn(self, cmd: list, log: str, run_id: str, extra_env: Optional[dict] = None,
+               results: str = "none"):
         env = dict(os.environ)
         env.update(extra_env or {})      # reaches gate.ps1 and the `lune` it starts (item 24)
+        env[GR.ENV] = results            # v0.181.370: the stored results it may use
         env["PYTHONPATH"] = ROUTER_ROOT + (os.pathsep + env["PYTHONPATH"]
                                            if env.get("PYTHONPATH") else "")
         env["FOUNDRY_GATE_RUN_ID"] = run_id
@@ -1132,7 +1239,9 @@ class StudioCalls:
         req = dict(pend.get("req") or {})
         tier = req.get("tier") or self._tier(P, tid)
         bots = req.get("kind") == "bots"
-        files = list(req.get("files") or []) or ([] if bots else self._files(P, t, head))
+        files = list(req.get("files") or [])
+        if not bots:
+            files, tier = self._asked(P, t, head, files, tier, bool(pend.get("track")))
         run_id = f"{tid}-{'bots' if bots else 'calls'}-{head[:12]}-{secrets.token_hex(6)}"
         log = os.path.join(evidence_dir(self.c.state_dir, P.id, tid, head), "studio_calls.log")
         cmd = self._command(P, tid, req, files, run_id, tier, head)
@@ -1148,7 +1257,9 @@ class StudioCalls:
                    else shared_lune_env(P.profile, self.c.state_dir))
             if self._slot(P) is not None:
                 env.update(slot_place_env(P, self._slot(P)))
-            proc = self._spawn(cmd, log, run_id, env)
+            # v0.181.370: the stored results this run may use (gate_results.py)
+            proc = self._spawn(cmd, log, run_id, env,
+                               results=GR.allowed(self.store, P, tid, slot=self._slot(P) is not None))
         except OSError as e:
             d = self._d(P, tid)
             d.pop("pending", None)
@@ -1169,7 +1280,10 @@ class StudioCalls:
                     "files": files[:60], "session_id": pend.get("session_id") or "",
                     "auto": bool(pend.get("auto")), "cli": bool(pend.get("cli")),
                     "track": str(pend.get("track") or ""),
-                    "limit_s": self._limit_s(P, req), "cmd": [str(x)[:200] for x in cmd[:24]]}
+                    "limit_s": self._limit_s(P, req), "cmd": [str(x)[:200] for x in cmd[:24]],
+                    "signed": self._slot(P) is not None or not settings(P)[
+                        "pipeline_module"].strip().endswith(".py"),
+                    "slot": self._slot(P) is not None}
         d["runs"] = int(d.get("runs") or 0) + 1
         self._save(P, tid, d)
         self.store.event(P.id, tid, "studio_calls_started", session_id=pend.get("session_id") or "",
@@ -1183,8 +1297,18 @@ class StudioCalls:
 
     # ---------------------------------------------------------------- poll / kill
     def _pipeline(self, P, tid: str, run: dict) -> Optional[dict]:
+        """This run's record. One that says it is done counts when the pipeline printed it
+        (v0.181.370, gate_results.vouched): the folder is the sprint's too."""
         pj = _read_json(os.path.join(self._gate_dir(P, tid), PIPELINE_FILE))
-        return pj if pj and pj.get("run_id") == run.get("run_id") else None
+        if not pj or pj.get("run_id") != run.get("run_id"):
+            return None
+        if pj.get("phase") == "done" and run.get("signed"):
+            proc = self._procs.get((P.id, tid))
+            ended = proc.poll() is not None if proc is not None else not (
+                run.get("pid") and pid_alive(run["pid"]))
+            if not GR.vouched(run, pj, ended):
+                return None
+        return pj
 
     def _log_tail(self, run: dict, n: int = 600) -> str:
         try:
@@ -1335,10 +1459,16 @@ class StudioCalls:
             self._save(P, tid, d)
 
     # ---------------------------------------------------------------- consume
-    def _calls_verdict(self, P, tid: str, run: dict) -> Optional[dict]:
-        v = _read_json(os.path.join(self._gate_dir(P, tid), f"{run['head'][:12]}.calls.json"))
-        if v and v.get("run_id") == run.get("run_id") and v.get("head") == run.get("head") \
-                and v.get("mode") == "calls":
+    def _calls_verdict(self, P, tid: str, run: dict, pj: Optional[dict] = None) -> Optional[dict]:
+        """The Studio half's result of this run. With the pipeline's record `pj`: at the commit it
+        ended on (a commit of notes only may have landed meanwhile) and with the content it saw."""
+        head = str((pj or {}).get("head") or run.get("calls_head") or run["head"])
+        if not re.fullmatch(r"[0-9a-f]{40}", head):
+            head = run["head"]
+        v = _read_json(os.path.join(self._gate_dir(P, tid), f"{head[:12]}.calls.json"))
+        want = str((pj or run).get("calls_digest") or "")
+        if v and v.get("run_id") == run.get("run_id") and v.get("head") == head \
+                and v.get("mode") == "calls" and (not want or GR.digest(v) == want):
             return v
         return None
 
@@ -1501,7 +1631,8 @@ class StudioCalls:
         self._procs.pop((P.id, tid), None)
         gd = self._gate_dir(P, tid)
         v = _read_json(os.path.join(gd, BOTS_FILE)) or {}
-        if v.get("run_id") != run.get("run_id"):
+        want = str(pj.get("bots_digest") or "")
+        if v.get("run_id") != run.get("run_id") or (want and GR.digest(v) != want):
             v = {}
         result = str(pj.get("result") or "ERROR").upper()
         runs = [r for r in v.get("runs") or [] if isinstance(r, dict)]
@@ -1548,6 +1679,9 @@ class StudioCalls:
             self.c.store.release(P.id, tid, self._run_locks(P))
             return outcome
         if result == "ERROR":
+            if self._files_stop(P, self.store.task(P.id, tid) or t, outcome, run,
+                                "The scripted bot matches did not run: "):
+                return outcome
             # Studio gone, stale sources, a hung runner: BLOCKED with the reason (auto-heal /
             # the lead), as a gate's tooling error; finished runs keep their reports
             return self._tooling(P, t, outcome, run, f"scripted bot matches: "
@@ -1569,7 +1703,8 @@ class StudioCalls:
             return self._consume_bots(P, t, s, run, pj)
         tid = t["task_id"]
         self._procs.pop((P.id, tid), None)
-        v = self._calls_verdict(P, tid, run)
+        v = self._calls_verdict(P, tid, run, pj)
+        GR.record(self.store, P.id, tid, v)
         result = str(pj.get("result") or "ERROR").upper()
         outcome = {"run_id": run["run_id"], "head": run["head"], "result": result,
                    "stage": pj.get("stage"), "finish_line": pj.get("finish_line") or "",
@@ -1579,7 +1714,9 @@ class StudioCalls:
                    "manual": [m.get("row") for m in (v or {}).get("manual") or []],
                    "duration_s": round(max(0.0, time.time() - float(run.get("wall") or time.time())), 1),
                    "auto": bool(run.get("auto")), "cli": bool(run.get("cli")),
-                   "track": str(run.get("track") or "")}
+                   "track": str(run.get("track") or ""),
+                   "calls_head": str((v or {}).get("head") or run["head"]),
+                   "calls_digest": GR.digest(v) if v else ""}
         if s is not None:
             self.c._memory_notes(P, t, s)            # deferred while the run held HEAD
         d = self._d(P, tid)
@@ -1597,16 +1734,8 @@ class StudioCalls:
                 self.c.store.release(P.id, tid, self._run_locks(P))
                 return outcome
             cur = self.store.task(P.id, tid) or t
-            if any(m in str(outcome["error"]) for m in OWN_FILE_MARKERS) and \
-                    cur.get("session_id"):
-                # the sprint's own file is unmapped (UI-SKIN2 2026-10-28) or one Rojo cannot
-                # read (AS-H07 2026-11-02): the session fixes it
-                outcome["sent"] = self._prompt(
-                    P, cur, "The scripted Studio gate did not run: "
-                    + str(outcome["error"]).split("tooling: ", 1)[-1][:1200],
-                    f"studio-calls:{run['run_id']}")
-                if outcome["sent"]:
-                    return outcome
+            if self._files_stop(P, cur, outcome, run, "The scripted Studio gate did not run: "):
+                return outcome
             return self._tooling(P, t, outcome, run, f"scripted Studio gate: {outcome['error']}"
                                  or "scripted Studio gate ERROR") or outcome
         lines_sha = self._lines_sha(P, tid)
@@ -1648,6 +1777,21 @@ class StudioCalls:
             self.store.event(P.id, tid, "warning", session_id=t.get("session_id") or "", detail={
                 "studio_calls": f"prompt failed ({key}): {type(e).__name__}: {e}"[:400]})
             return False
+
+    def _files_stop(self, P, cur: dict, outcome: dict, run: dict, head: str) -> bool:
+        """An ERROR over files. The sprint's own (not committed, unmapped (UI-SKIN2 2026-10-28),
+        one Rojo cannot read (AS-H07 2026-11-02)): its session is told, True. Changes that are not
+        the sprint's: the error becomes the owner's stop, False."""
+        tid = cur["task_id"]
+        foreign = foreign_uncommitted(P, tid, outcome["error"])
+        if foreign:
+            outcome["error"] = owner_uncommitted(foreign)
+        if not own_files_stop(P, tid, outcome["error"]) or not cur.get("session_id"):
+            return False
+        outcome["sent"] = self._prompt(
+            P, cur, head + str(outcome["error"]).split("tooling: ", 1)[-1][:1200],
+            f"studio-calls:{run['run_id']}")
+        return bool(outcome["sent"])
 
     def _tooling(self, P, t: dict, outcome: Optional[dict], run: dict, why: str):
         """A tooling ERROR: the task stops BLOCKED with the reason (auto-heal / lead)."""

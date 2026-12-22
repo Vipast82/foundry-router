@@ -1265,7 +1265,9 @@ def test_a_bots_block_never_starts_on_a_busy_or_stale_studio(fakes, repo, lock_d
     set_rules(off, comm)
     rc, out = run_bots(repo, "B7", BOT_RUNS)
     v = json.load(open(gate_file(repo, "B7", G.BOTS_FILE)))
-    assert rc == 2 and "sources are not verified at HEAD" in v["error"]
+    # v0.181.370: in the words of every other stale stop (Rojo's restart, or you), not the Lead's
+    from foundry_coordinator import autoheal as AH
+    assert rc == 2 and "no match ran" in v["error"] and AH.infra_signature(v["error"]) == "rojo_stale"
     assert tool_calls(calls, "solo_playtest") == []
     rc, out = run_bots(repo, "B8", [{"persona": "Builder", "length": "Full", "wave": 3}])
     assert rc == 2 and "NOT READY" in out[-1] and "unknown keys ['wave']" in out[-1]

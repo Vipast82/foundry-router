@@ -160,6 +160,7 @@ if workerFile then
         local body = fn()
         assert(type(body) == "function", "a spec must `return function(T, L) ... end`")
         body(T, L)
+        assert(#T._tests > 0, "the spec registers no test (T.test)")
     end)
     local loadMs = math.floor((os.clock() - c0) * 1000)
     heapMax = math.max(heapMax, collectgarbage("count"))
@@ -1222,6 +1223,7 @@ for _, f in (if parallel and toRun > 0 then {} else selected) do -- the serial l
         local body = fn()
         assert(type(body) == "function", "a spec must `return function(T, L) ... end`")
         body(T, L)
+        assert(#T._tests > 0, "the spec registers no test (T.test)")
     end)
     local results = {}
     if not ok then
@@ -1288,7 +1290,7 @@ end
 local cacheTag = (" (%d cached, %d run)"):format(cachedTests, ranTests)
 if negative then
     local caught = total - passed
-    local good = total > 0 and caught == total and deaths == 0
+    local good = total > 0 and caught == total and deaths == 0 and failedSpecs == 0
     Out.tick(true)
     Out.summary(
         ("NEGATIVE CONTROL %s: %d/%d deliberately failing tests were reported FAIL (%d ms)%s"):format(

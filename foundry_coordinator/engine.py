@@ -8679,13 +8679,15 @@ class Coordinator:
     BACKEND_CLOSED_QUIET_S = 6 * 3600.0   # ... at most this often per project
 
     def _owner_notice(self, P: Project, tid: str, kind: str, why: str, title: str,
-                      text: str) -> None:
+                      text: str, told: str = "") -> None:
         """v0.181.336: one watch alert per task, kind and reason (never repeated while the
-        reason stays the same)."""
+        reason stays the same). `told`: what the reason is known by, when its start is not
+        enough (file names stand at the end)."""
         mkey = f"owner_notice:{P.id}:{tid}:{kind}"
-        if self.store.meta(mkey) == why[:200]:
+        told = told or why[:200]
+        if self.store.meta(mkey) == told:
             return
-        self.store.set_meta(mkey, why[:200])
+        self.store.set_meta(mkey, told)
         self.store.event(P.id, tid, "operator_notice", detail={
             "kind": kind, "alert_class": "watch", "title": title[:120], "text": text[:900]})
 

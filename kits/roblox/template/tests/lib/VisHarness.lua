@@ -34,9 +34,10 @@ TestLib.ActionMatrix_<group> per group (a list of rows). A row:
                                   (VisDiff.verdict), caption "after", CAPTURE_READY frame 2
     Harness.later(id) -> lines    +3 s, caption "later", CAPTURE_READY frame 3 (transient rows)
     Harness.reset() -> lines      caption off, panels closed, the held row dropped
-    Harness.snapshot(row) -> { gui, world }   every drawn GuiObject of the PlayerGui but the caption and
-                                  the engine's guis; world = Harness.worldTags counts, player.* and
-                                  character.* attributes, watch.*
+    Harness.snapshot(row) -> { gui, world, info }   every drawn GuiObject of the PlayerGui but the caption
+                                  and the engine's guis; world = what is drawn under each Harness.worldTags
+                                  tag and each row.watch path; info = the player's and the character's
+                                  attributes (nobody sees them: never a visible change)
     Harness.pre[word] = function(arg, ctx) -> ok, why       the game's own `trigger.pre` words
     Harness.targets[name] = function(ctx) -> Vector3?, why  the world point of a pointer target
     Harness.prompts[name] = function(ctx) -> ProximityPrompt?, why   a prompt the name alone does not find
@@ -70,7 +71,7 @@ Harness.prompts = {}
 Harness.fills = {}
 Harness.dismiss = {}
 Harness.keep = {}
-Harness.worldTags = {} -- CollectionService tags whose counts are part of the world snapshot
+Harness.worldTags = {} -- CollectionService tags whose drawn objects are part of the world snapshot
 Harness.sprint = nil -- a re-shoot sets its own sprint: its folder and caption
 
 -- the engine's own guis: never the game's feedback
@@ -219,25 +220,110 @@ local function find(path)
     return at
 end
 
+-- Does this one object paint something in the 3D view now?
+local function drawnInWorld(object)
+    if object:IsA("BasePart") then
+        return math.max(object.Transparency, object.LocalTransparencyModifier) < VisDiff.CLEAR
+    end
+    if object:IsA("Decal") then -- and Texture
+        local on = object.Parent
+        return object.Transparency < VisDiff.CLEAR
+            and (not on or not on:IsA("BasePart") or on.LocalTransparencyModifier < VisDiff.CLEAR)
+    end
+    for _, class in
+        { "ParticleEmitter", "Beam", "Trail", "Light", "Fire", "Smoke", "Sparkles", "Highlight", "LayerCollector" }
+    do
+        if object:IsA(class) then
+            return object.Enabled
+        end
+    end
+    return false
+end
+
+-- What a camera can see of `roots`: how many objects are drawn, and where and how (to 0.1 stud), so
+-- a door that opens and a part that turns red both count. Two values: something that turns all the
+-- time makes the second one noise, and one object more still counts in the first.
+local function look(roots)
+    local count, marks = 0, {}
+    for _, root in roots do
+        local all = root:GetDescendants()
+        table.insert(all, root)
+        for _, object in all do
+            if object:IsDescendantOf(Workspace) and drawnInWorld(object) then
+                count += 1
+                if object:IsA("BasePart") then
+                    local x, y, z = object.CFrame:ToOrientation()
+                    local at, size, tint = object.Position, object.Size, object.Color:ToHex()
+                    table.insert(
+                        marks,
+                        string.format(
+                            "%.1f,%.1f,%.1f/%.1f,%.1f,%.1f/%.1f,%.1f,%.1f/%s/%s",
+                            at.X,
+                            at.Y,
+                            at.Z,
+                            x,
+                            y,
+                            z,
+                            size.X,
+                            size.Y,
+                            size.Z,
+                            tint,
+                            object.Material.Name
+                        )
+                    )
+                elseif object:IsA("Decal") then
+                    table.insert(marks, object.Texture .. "/" .. object.Color3:ToHex())
+                elseif object:IsA("Light") then
+                    table.insert(marks, string.format("%s/%.1f", object.Color:ToHex(), object.Brightness))
+                end
+            elseif
+                object:IsDescendantOf(Workspace)
+                and (object:IsA("TextLabel") or object:IsA("TextButton"))
+                and object.Visible
+            then
+                table.insert(marks, object.ContentText .. "/" .. object.TextColor3:ToHex()) -- a sign
+            end
+        end
+    end
+    table.sort(marks)
+    local hash = 5381
+    for _, mark in marks do
+        for i = 1, #mark do
+            hash = (hash * 33 + string.byte(mark, i)) % 4294967296
+        end
+    end
+    return string.format("%d drawn", count), string.format("#%08x", hash)
+end
+
 local function worldOf(row)
-    local lp = Players.LocalPlayer
     local world = {}
     for _, tag in Harness.worldTags do
-        world["tag." .. tag] = #CollectionService:GetTagged(tag)
+        local key = "tag." .. tag
+        world[key], world[key .. ".look"] = look(CollectionService:GetTagged(tag))
     end
+    for _, path in row and row.watch or {} do
+        local root, key = find(path), "watch." .. path
+        if root then
+            world[key], world[key .. ".look"] = look({ root })
+        else
+            world[key] = "not there"
+        end
+    end
+    return world
+end
+
+local function infoOf()
+    local lp = Players.LocalPlayer
+    local info = {}
     for key, value in lp:GetAttributes() do
-        world["player." .. key] = tostring(value)
+        info["player." .. key] = tostring(value)
     end
     if lp.Character then
         for key, value in lp.Character:GetAttributes() do
-            world["character." .. key] = tostring(value)
+            info["character." .. key] = tostring(value)
         end
     end
-    for _, path in row and row.watch or {} do
-        local root = find(path)
-        world["watch." .. path] = root and #root:GetDescendants() or -1
-    end
-    return world
+    return info
 end
 
 function Harness.snapshot(row)
@@ -251,7 +337,7 @@ function Harness.snapshot(row)
             walk(screen, 0, size.X, size.Y, gui, seen)
         end
     end
-    return { gui = gui, world = worldOf(row) }
+    return { gui = gui, world = worldOf(row), info = infoOf() }
 end
 
 -- CAPTION --------------------------------------------------------------------------------------

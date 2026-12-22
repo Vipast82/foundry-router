@@ -55,6 +55,10 @@ from ...profile import matches_any
 from ... import check_cache, procjob
 from . import lune_cache
 
+# a cached Lune PASS counts only when stored under this rule (2: the runner's last summary line
+# and exit code 0, v0.181.370)
+LUNE_PASS_RULE = 2
+
 AMENDMENT_MARKER = "COORDINATOR-ADVANCEMENT"
 VERIFY_ROWS = ("COMMITS", "CLEAN", "SCOPE", "TEST", "GATE", "BOOT", "EVIDENCE", "TIER-C")
 CLOSEOUT_ROWS = VERIFY_ROWS + ("PLAN", "SUMMARY", "PATHS", "API", "STATE")
@@ -1657,7 +1661,9 @@ Change no code or test file in this session; if one needs changing, stop and rep
     def _lune_carried(self, name, pat, key, cpath, edir, revision):
         """This revision's row from a cached PASS with the same key, or None."""
         e = lune_cache.get(cpath, key)
-        if not e:
+        # v0.181.370: only a PASS stored under the last-line-and-exit-code rule; one stored
+        # before it was judged by any matching line and is run again
+        if not e or e.get("rule") != LUNE_PASS_RULE or e.get("result") != PASS:
             return None
         src = e.get("log") or ""
         try:
@@ -1665,8 +1671,8 @@ Change no code or test file in this session; if one needs changing, stop and rep
                 text = f.read()
         except OSError:
             return None                          # its log is gone: run again
-        if not re.search(pat, text, re.M):
-            return None
+        if self._lune_result(name, pat, text, 0, src, revision, time.time()).result != PASS:
+            return None                          # its runner's own last line is not a pass
         rev = str(e.get("rev") or "")[:12]
         log = os.path.join(edir, name + ".log")
         if os.path.normcase(os.path.abspath(src)) != os.path.normcase(os.path.abspath(log)):
@@ -1764,10 +1770,20 @@ Change no code or test file in this session; if one needs changing, stop and rep
             c = Counts()
             c.feed(text + "\n")
             progress(c, final=True)
-        ok = re.search(pat, text, re.M)
-        return VerificationResult(name, PASS if ok else FAIL, True, log,
-                                  (ok.group(0) if ok else text[-500:]), revision,
-                                  duration_ms=int((time.time() - t0) * 1000))
+        return self._lune_result(name, pat, text, r.returncode, log, revision, t0)
+
+    @staticmethod
+    def _lune_result(name, pat, text, rc, log, revision, t0):
+        """PASS needs both: the runner's line and its exit code 0. A run that printed the line and
+        then failed is not a pass."""
+        # the runner's own line is the last one of that form: a spec can print one too
+        last = [m for m in re.finditer(pat.replace("PASS", "(?:PASS|FAIL)"), text, re.M)]
+        ok = re.match(pat, last[-1].group(0)) if last else None
+        detail = last[-1].group(0) if last else text[-500:]
+        if ok and rc != 0:
+            detail = f"exit code {rc} after: {detail}"
+        return VerificationResult(name, PASS if ok and rc == 0 else FAIL, True, log, detail,
+                                  revision, duration_ms=int((time.time() - t0) * 1000))
 
     def _lune_run_remote(self, host, name, args, pat, workers, edir, revision, progress=None):
         """Distributed Foundry phase c: a lane whose worktree is on a slot runs its Lune rows on
@@ -1799,10 +1815,7 @@ Change no code or test file in this session; if one needs changing, stop and rep
             c = Counts()
             c.feed(text + "\n")
             progress(c, final=True)
-        ok = re.search(pat, text, re.M)
-        return VerificationResult(name, PASS if ok else FAIL, True, log,
-                                  (ok.group(0) if ok else text[-500:]), revision,
-                                  duration_ms=int((time.time() - t0) * 1000))
+        return self._lune_result(name, pat, text, job.get("rc"), log, revision, t0)
 
     def _lune_store(self, todo, out, info, cpath, revision, version):
         """Cache the PASS rows; a PASS only when the inputs didn't move while it
@@ -1816,7 +1829,8 @@ Change no code or test file in this session; if one needs changing, stop and rep
             try:
                 lune_cache.put(cpath, key, {"result": res.result, "rev": revision,
                                             "log": res.evidence, "detail": res.detail,
-                                            "check": name, "lune": version})
+                                            "check": name, "lune": version,
+                                            "rule": LUNE_PASS_RULE})
             except OSError:
                 pass
 

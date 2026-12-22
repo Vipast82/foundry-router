@@ -6,7 +6,7 @@
 
 | Need | Service | Notes |
 | --- | --- | --- |
-| Player progress, inventory, settings | **DataStore** via ProfileStore (session-locked) | One key per player (`User_{UserId}`), ≤ 4 MB. |
+| Player progress, inventory, settings | **DataStore** via ProfileStore (session-locked) | One key per player (`player_{UserId}`), ≤ 4 MB. |
 | Global leaderboards | `OrderedDataStore` | Integer values only; periodic updates, cached reads. |
 | Fast, temporary, cross-server state | `MemoryStoreService` | Sorted maps, queues, hash maps; everything expires (TTL ≤ 45 days). |
 | Matchmaking queues, live events, server lists | MemoryStore queue / sorted map | Not durable — never the only copy of valuable data. |
@@ -38,7 +38,7 @@ local PlayerStore = ProfileStore.New("PlayerData", TEMPLATE)
 local profiles: { [Player]: typeof(PlayerStore:StartSessionAsync("")) } = {}
 
 local function onPlayerAdded(player: Player)
-	local profile = PlayerStore:StartSessionAsync(`User_{player.UserId}`, {
+	local profile = PlayerStore:StartSessionAsync(`player_{player.UserId}`, {
 		Cancel = function()
 			return player.Parent ~= Players -- stop waiting if the player left
 		end,
@@ -94,7 +94,7 @@ common features (global updates, `MessageAsync`, mock stores for Studio).
 - Never save `Instance`s, `Vector3`, `CFrame`, functions, or mixed/sparse tables: store plain tables,
   numbers, strings, booleans, and `buffer`s. Serialize datatypes (`{ x, y, z }`). Validate UTF-8 strings.
 - Keys and data store names ≤ 50 characters; value ≤ 4,194,304 characters after JSON encoding.
-- Stable key patterns (`User_{UserId}`), never display names. Few data stores, few keys per player.
+- Stable key patterns (`player_{UserId}`), never display names. Few data stores, few keys per player.
 - Studio needs **File → Experience Settings → Security → Enable Studio Access to API Services**; use a separate test
   universe or a different data store name so testing never touches production data.
 
@@ -189,7 +189,7 @@ More code (MemoryStore queue matchmaking, cross-server announcement, RTBF): [ref
 ## Right to be forgotten
 
 Use static key patterns so **automated RTBF** (configured in Creator Dashboard) can delete player data
-templates like `PlayerData/User_{userId}`. Otherwise handle the right-to-erasure webhook (see
+templates like `PlayerData/player_{UserId}`. Otherwise handle the right-to-erasure webhook (see
 `roblox-open-cloud`). Link keys to user IDs: `SetAsync(key, value, { userId })`, return them as the second value from an
 `UpdateAsync` transform, or call ProfileStore's `AddUserId`.
 

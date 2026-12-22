@@ -385,6 +385,15 @@ function ServiceHarness:_run(file, scriptPath)
     for _, k in { "Vector3", "CFrame", "Color3", "Enum" } do
         env[k] = roblox[k]
     end
+    -- nothing of Lune, as in Loader.env: with these the code could reach Lune's own require
+    for _, k in { "getfenv", "setfenv", "loadstring" } do
+        env[k] = function()
+            error("ServiceHarness: " .. k .. " is not available", 2)
+        end
+    end
+    env.debug = self.L.env.debug
+    env._G = self.L.env._G
+    env.shared = env._G
     for k, v in self.extraEnv or {} do -- additive
         env[k] = v
     end

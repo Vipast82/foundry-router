@@ -509,6 +509,57 @@ function UiLayoutCheck.ornamentsUnder(root)
     return out
 end
 
+-- The whole canvas of a ScrollingFrame the player can scroll, where it stands now (nil: not one).
+function UiLayoutCheck.canvasRect(frame)
+    if not frame:IsA("ScrollingFrame") or not frame.ScrollingEnabled then
+        return nil
+    end
+    local canvas, view, way = frame.AbsoluteCanvasSize, frame.AbsoluteSize, frame.ScrollingDirection
+    local wide = canvas.X > view.X and way ~= Enum.ScrollingDirection.Y
+    local tall = canvas.Y > view.Y and way ~= Enum.ScrollingDirection.X
+    if not wide and not tall then
+        return nil -- nothing to scroll: what does not fit is lost
+    end
+    local at, moved = frame.AbsolutePosition, frame.CanvasPosition
+    return UiLayoutCheck.rect(
+        wide and at.X - moved.X or at.X,
+        tall and at.Y - moved.Y or at.Y,
+        wide and canvas.X or view.X,
+        tall and canvas.Y or view.Y
+    )
+end
+
+-- The outermost ScrollingFrame between `element` and `root` (root too) that can scroll the element
+-- into view: the element stands on its canvas.
+function UiLayoutCheck.scrollerOf(element, root)
+    local found, box = nil, UiLayoutCheck.readRect(element)
+    local node = element.Parent
+    while node ~= nil do
+        local canvas = UiLayoutCheck.canvasRect(node)
+        if canvas ~= nil and UiLayoutCheck.containment(canvas, box, 1) then
+            found, box = node, UiLayoutCheck.readRect(node)
+        end
+        if node == root then
+            break
+        end
+        node = node.Parent
+    end
+    return found
+end
+
+-- nil when the player can see (or scroll to) all of `element`; else { what, box, past, edge }.
+-- A row of a list that scrolls is off the screen until the player scrolls to it: its list is what
+-- has to be on the screen.
+function UiLayoutCheck.offScreen(element, root, workArea, tolerance)
+    local what = UiLayoutCheck.scrollerOf(element, root) or element
+    local box = UiLayoutCheck.readRect(what)
+    local inside, _, past, edge = UiLayoutCheck.containment(workArea, box, tolerance)
+    if inside then
+        return nil
+    end
+    return { what = what, box = box, past = past, edge = edge }
+end
+
 function UiLayoutCheck.scrollingFramesUnder(root)
     local out = {}
     for _, d in root:GetDescendants() do
@@ -522,8 +573,10 @@ end
 -- Deepest visible child-row bottom, measured from the frame's top edge, plus the
 -- number of rows seen. Compared against AbsoluteCanvasSize this is exactly the
 -- "canvas shorter than its content" bug.
+-- The rows move up when the player scrolls, so the canvas position is taken out: the same
+-- list measures the same wherever it stands.
 function UiLayoutCheck.contentExtent(frame)
-    local frameTop = frame.AbsolutePosition.Y
+    local frameTop = frame.AbsolutePosition.Y - frame.CanvasPosition.Y
     local lowest = frameTop
     local rows = 0
     for _, child in frame:GetChildren() do
@@ -878,13 +931,15 @@ function UiLayoutCheck.runChecks(panelName, root, ctx, opts)
     stats.registeredTargets = #registeredHere
     local floorSet = if #registeredHere > 0 then registeredHere else interactives
 
+    local seenLost = {}
     for _, element in ipairs(interactives) do
         local box = UiLayoutCheck.readRect(element)
         stats.targetsMeasured += 1
         local parent = element.Parent
         if parent ~= nil and parent:IsA("GuiObject") then
-            local inside, _, pastValue, pastEdge =
-                UiLayoutCheck.containment(UiLayoutCheck.readRect(parent), box, PX_TOLERANCE)
+            -- a list's row has the whole canvas to stand on, not only the part in view
+            local room = UiLayoutCheck.canvasRect(parent) or UiLayoutCheck.readRect(parent)
+            local inside, _, pastValue, pastEdge = UiLayoutCheck.containment(room, box, PX_TOLERANCE)
             if not inside then
                 stats.outOfParent += 1
                 emit(
@@ -898,27 +953,28 @@ function UiLayoutCheck.runChecks(panelName, root, ctx, opts)
                         box.h,
                         box.x,
                         box.y,
-                        parent.AbsoluteSize.X,
-                        parent.AbsoluteSize.Y,
-                        parent.AbsolutePosition.X,
-                        parent.AbsolutePosition.Y
+                        room.w,
+                        room.h,
+                        room.x,
+                        room.y
                     )
                 )
             end
         end
-        local insideWork, _, pastWork, workEdge = UiLayoutCheck.containment(ctx.workArea, box, PX_TOLERANCE)
-        if not insideWork then
+        local lost = UiLayoutCheck.offScreen(element, root, ctx.workArea, PX_TOLERANCE)
+        if lost ~= nil and not seenLost[lost.what] then
+            seenLost[lost.what] = true -- a list is told once, not once per row
             stats.offScreen += 1
             emit(
                 "OFF-SCREEN",
-                pathOf(element, root),
+                pathOf(lost.what, root),
                 ("%.0fx%.0f @ %.0f,%.0f is %.1fpx past the %s edge of the work area"):format(
-                    box.w,
-                    box.h,
-                    box.x,
-                    box.y,
-                    pastWork,
-                    tostring(workEdge)
+                    lost.box.w,
+                    lost.box.h,
+                    lost.box.x,
+                    lost.box.y,
+                    lost.past,
+                    tostring(lost.edge)
                 )
             )
         end

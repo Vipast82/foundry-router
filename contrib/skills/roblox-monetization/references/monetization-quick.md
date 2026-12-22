@@ -74,27 +74,28 @@ local function processReceipt(receipt: ReceiptInfo): Enum.ProductPurchaseDecisio
 		return Enum.ProductPurchaseDecision.NotProcessedYet
 	end
 
-	if table.find(data.purchaseIds, receipt.PurchaseId) then
-		return Enum.ProductPurchaseDecision.PurchaseGranted -- already granted earlier
+	if not table.find(data.purchaseIds, receipt.PurchaseId) then
+		local handler = PRODUCTS[receipt.ProductId]
+		if not handler then
+			warn(`No handler for product {receipt.ProductId}`)
+			return Enum.ProductPurchaseDecision.NotProcessedYet
+		end
+
+		local ok, err = pcall(handler, player, data)
+		if not ok then
+			warn(`Grant failed for {receipt.PurchaseId}: {err}`)
+			return Enum.ProductPurchaseDecision.NotProcessedYet
+		end
+
+		table.insert(data.purchaseIds, receipt.PurchaseId)
+		while #data.purchaseIds > MAX_REMEMBERED_PURCHASES do
+			table.remove(data.purchaseIds, 1)
+		end
 	end
 
-	local handler = PRODUCTS[receipt.ProductId]
-	if not handler then
-		warn(`No handler for product {receipt.ProductId}`)
-		return Enum.ProductPurchaseDecision.NotProcessedYet
-	end
-
-	local ok, err = pcall(handler, player, data)
-	if not ok then
-		warn(`Grant failed for {receipt.PurchaseId}: {err}`)
-		return Enum.ProductPurchaseDecision.NotProcessedYet
-	end
-
-	table.insert(data.purchaseIds, receipt.PurchaseId)
-	while #data.purchaseIds > MAX_REMEMBERED_PURCHASES do
-		table.remove(data.purchaseIds, 1)
-	end
-
+	-- Also for a PurchaseId that was already in the list: the first try may have granted it in
+	-- memory and then failed to save. Without this save, PurchaseGranted ends the retries and a
+	-- crash loses what the player paid for.
 	if not saveNow(player) then
 		return Enum.ProductPurchaseDecision.NotProcessedYet -- the idempotency list prevents a double grant
 	end

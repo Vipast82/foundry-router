@@ -15,6 +15,7 @@ json.dumps(arguments)>", "text": "...", "is_error": false, "sleep": 0, "png": [w
 import argparse
 import base64
 import json
+import os
 import re
 import struct
 import sys
@@ -29,6 +30,52 @@ COMMUNITY = ["capture_screenshot", "eval_server_runtime", "eval_client_runtime",
 # The play client's viewport before set_device_simulator lands on it: the Edit-time device
 # does not hold in play (GF-GATE1 2026-10-28 measured 1920x1060).
 PLAY_VIEWPORT_DEFAULT = (1920, 1060)
+
+
+def fnv(data: bytes) -> str:
+    h = 2166136261
+    for b in data:
+        h = ((h ^ b) * 16777619) % 4294967296
+    return f"{h:08x}"
+
+
+def _older(root: str, path: str):
+    """The script as the commit before its last one had it (a sync that is behind), or None."""
+    import subprocess
+    rel = os.path.relpath(path, root).replace("\\", "/")
+    revs = subprocess.run(["git", "-C", root, "log", "-n2", "--format=%H", "--", rel],
+                          capture_output=True, text=True).stdout.split()
+    if len(revs) < 2:
+        return None
+    r = subprocess.run(["git", "-C", root, "show", f"{revs[1]}:{rel}"], capture_output=True)
+    return r.stdout.replace(b"\r\n", b"\n") if r.returncode == 0 else None
+
+
+def studio_scripts(code: str, stale: list) -> str:
+    """What the runner's own hash of every script gets back (v0.181.370): Studio holds the
+    working tree of FAKE_STUDIO_REPO, as Rojo serves it. `stale`: names whose script is the one
+    of the commit before (a sync behind), or, without one, another (an edit in Studio)."""
+    root = os.environ.get("FAKE_STUDIO_REPO") or ""
+    files = [os.path.join(d, n) for top in ("src", "tests") for d, _, ns in
+             os.walk(os.path.join(root, top)) for n in ns if n.endswith((".lua", ".luau"))]
+    items = re.search(r"in ipairs\((.*?)\) do\n", code, re.S).group(1)
+    live = []
+    for row in re.findall(r"\{(\[=*\[.*?\]=*\])\}", items, re.S):
+        names = [x[1].lstrip("\n") for x in re.findall(r"\[(=*)\[(.*?)\]\1\]", row, re.S)]
+        best = [(sum(n in p.replace("\\", "/").split("/") for n in names), p) for p in files
+                if re.sub(r"(?:\.server|\.client)?\.luau?$", "", os.path.basename(p)) == names[-1]
+                or re.sub(r"(?:\.server|\.client)?\.luau?$", "", os.path.basename(p)) == "init"
+                and os.path.basename(os.path.dirname(p)) == names[-1]]
+        if not best:
+            live.append("missing")
+            continue
+        with open(max(best)[1], "rb") as f:
+            data = f.read().replace(b"\r\n", b"\n")
+        if names[-1] in stale:
+            old = _older(root, max(best)[1])
+            data = old if old is not None else data + b"-- old"
+        live.append(fnv(data))
+    return json.dumps({"live": live})
 
 
 def tally_results(code: str) -> dict:
@@ -195,6 +242,10 @@ def main():
                     w, h = rule["png"] if rule["png"] != "state" else (state["w"], state["h"])
                     content.append({"type": "image", "mimeType": "image/png",
                                     "data": base64.b64encode(png(w, h)).decode()})
+            elif name == "execute_luau" and "local got = {}" in str(args.get("code") or "") \
+                    and "LuaSourceContainer" in str(args.get("code")):
+                content.append({"type": "text", "text": studio_scripts(
+                    str(args["code"]), os.environ.get("FAKE_STUDIO_STALE", "").split(","))})
             elif name == "set_device_simulator":
                 res = args.get("resolution") or {}
                 if args.get("target") == "client-1" and res.get("width") and res.get("height"):

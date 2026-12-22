@@ -53,6 +53,7 @@ import sys
 import time
 from typing import Optional
 
+from . import gate_results as GR
 from . import states as S
 from .adapters.base import FAIL, PASS, UNKNOWN, VerificationResult, evidence_dir
 from .autoheal import pid_alive
@@ -159,7 +160,7 @@ def effective_result(v: dict) -> str:
     return FAIL
 
 
-STALE_CHECKS = ("host.live_hash",)
+STALE_CHECKS = ("host.live_hash", "host.live_hash_all")
 
 
 def rojo_stale_only(v: dict) -> bool:
@@ -206,15 +207,23 @@ def failed_check_lines(v: dict, cap: int = 30) -> list[str]:
                          f"listed ({v.get('summary_line') or ''})"]
 
 
-def tooling_reasons(v: dict, n: int) -> list[str]:
+# the starts of a stop's own words by which autoheal knows it (its signatures): such a stop is
+# said first, before rows that would be read as another fault
+STOP_WORDS = (WRONG_PLACE, "UNCOMMITTED, not this sprint's: ", "EDITED IN STUDIO: ", "WORKING COPY: ",
+              "UNCOMMITTED: the working tree has changes")
+
+
+def tooling_reasons(v: dict, n: int, err: Optional[str] = None) -> list[str]:
     """The first `n` failed_check_lines of a run that ended on tooling. v0.181.367: when it
     stopped at the wrong place in Studio, that comes first: the other checks only did not run,
-    and the stop is known by these words (autoheal.infra_signature)."""
+    and the stop is known by these words (autoheal.infra_signature). `err`: the run's error as
+    the coordinator words it (the owner's changes, v0.181.370)."""
     lines = failed_check_lines(v)
-    err = str(v.get("error") or "")
-    if WRONG_PLACE in err:
-        lines = [x for x in lines if not x.startswith("runner error: ")]
-        return [err[err.index(WRONG_PLACE):][:400]] + lines[:n - 1]
+    err = str(v.get("error") or "") if err is None else err
+    for word in STOP_WORDS:
+        if word in err:
+            lines = [x for x in lines if not x.startswith("runner error: ")]
+            return [err[err.index(word):][:400 if word == WRONG_PLACE else 600]] + lines[:n - 1]
     return lines[:n]
 
 
@@ -320,7 +329,7 @@ class FastLane:
 
     def _command(self, P, tid: str, files: list[str], run_id: str) -> list[str]:
         return self._runner(P, run_id) + ["sprint", "--sprint", tid, "--files",
-                                          self._files_arg(files, run_id)]
+                                               self._files_arg(files, run_id)]
 
     def _files_arg(self, files: list[str], run_id: str) -> str:
         """The gate runner's --files: the names, or @PATH of a file with one name a line when
@@ -346,13 +355,15 @@ class FastLane:
             fh.write("\n".join(files) + "\n")
         return "@" + path
 
-    def _spawn(self, cmd: list, log: str, run_id: str):
+    def _spawn(self, cmd: list, log: str, run_id: str, results: str = "none"):
         """Start the runner detached (its own process group, no console window): it
         outlives a tick and a coordinator restart. Returns the Popen."""
         env = dict(os.environ)
         env["PYTHONPATH"] = ROUTER_ROOT + (os.pathsep + env["PYTHONPATH"]
                                            if env.get("PYTHONPATH") else "")
         env["FOUNDRY_GATE_RUN_ID"] = run_id
+        # v0.181.370: which stored results it may use (nothing on record = none)
+        env[GR.ENV] = results
         env["PYTHONIOENCODING"] = "utf-8"             # stdout is a log file: never cp1252
         if _plat.is_windows():
             kw = {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | _plat.CREATE_NO_WINDOW}
@@ -383,7 +394,8 @@ class FastLane:
             return False
         gd = self._gate_dir(P, tid)
         if not b:
-            if os.path.exists(os.path.join(gd, "baseline.json")):
+            have = _read_json(os.path.join(gd, "baseline.json"))
+            if GR.baseline_of(have, tid) and GR.known(self.store, P.id, have):
                 fl["baseline"] = {"status": "skipped", "why": "baseline.json already present"}
                 self._save(P, tid, fl)
                 return False
@@ -398,12 +410,13 @@ class FastLane:
                                "fast_lane_baseline.log")
             cmd = self._runner(P, run_id) + ["baseline", "--sprint", tid]
             try:
-                proc = self._spawn(cmd, log, run_id)
+                proc = self._spawn(cmd, log, run_id, GR.allowed(self.store, P, tid))
             except OSError as e:
                 return self._baseline_done(P, t, {"status": "error"}, f"could not start: {e}")
             self._procs[(P.id, tid, f"baseline:{head}")] = proc
             fl["baseline"] = {"status": "running", "head": head, "run_id": run_id, "pid": proc.pid,
-                              "log": log, "started": self.clock(), "wall": time.time()}
+                              "log": log, "started": self.clock(), "wall": time.time(),
+                              "signed": self._signs(P)}
             self._save(P, tid, fl)
             self.store.event(P.id, tid, "fast_lane_baseline_started", detail={
                 "head": head, "pid": proc.pid, "run_id": run_id, "log": log})
@@ -411,15 +424,18 @@ class FastLane:
                                f"session (no model tokens)")
             return True
         head = str(b.get("head") or "")
+        proc = self._procs.get((P.id, tid, f"baseline:{head}"))
+        ended = proc is not None and proc.poll() is not None      # asked before the read
         v = _read_json(os.path.join(gd, f"{head[:12]}.baseline.json"))
         if v and v.get("run_id") == b.get("run_id") and v.get("mode") == "baseline" \
-                and v.get("head") == head:
+                and v.get("head") == head and GR.vouched(b, v):
             self._procs.pop((P.id, tid, f"baseline:{head}"), None)
             if str(v.get("result") or "").upper() == "ERROR":
                 return self._baseline_done(P, t, b, f"runner error: {str(v.get('error'))[:300]}")
             red = [str(c.get("id")) for c in v.get("checks") or [] if isinstance(c, dict)
                    and str(c.get("id", "")).startswith("regression.")
                    and str(c.get("result") or "").upper() in ("FAIL", "UNKNOWN")]
+            GR.record(self.store, P.id, tid, v)
             b.update(status="done", result=v.get("result"), pre_existing=red[:60])
             fl = self._fl(P, tid)
             fl["baseline"] = b
@@ -428,13 +444,18 @@ class FastLane:
                 "head": head, "result": v.get("result"), "red": red[:30],
                 "summary": v.get("summary_line")})
             return False
-        proc = self._procs.get((P.id, tid, f"baseline:{head}"))
-        if proc is not None and proc.poll() is not None:
+        if ended:
             self._procs.pop((P.id, tid, f"baseline:{head}"), None)
             return self._baseline_done(P, t, b, f"the runner exited with code {proc.returncode} "
                                                 f"without a baseline verdict")
         st = _read_json(os.path.join(gd, "status.json")) or {}
-        if proc is None and st.get("pid") == b.get("pid") and st.get("phase") == "done":
+        if proc is None and st.get("pid") == b.get("pid") and st.get("phase") == "done" \
+                and not pid_alive(b.get("pid")):
+            # status.json says done before the runner prints its last line: read once more
+            v = _read_json(os.path.join(gd, f"{head[:12]}.baseline.json"))
+            if v and v.get("run_id") == b.get("run_id") and v.get("mode") == "baseline" \
+                    and v.get("head") == head and GR.vouched(b, v):
+                return True                                       # taken in at the next tick
             return self._baseline_done(P, t, b, "the runner finished without a baseline verdict")
         limit = float(settings(P)["gate_timeout_minutes"]) * 60
         elapsed = self.clock() - float(b.get("started") or self.clock())
@@ -476,13 +497,14 @@ class FastLane:
         cmd = self._command(P, tid, files, run_id)
         log = os.path.join(evidence_dir(self.c.state_dir, P.id, tid, head), "fast_lane_gate.log")
         try:
-            proc = self._spawn(cmd, log, run_id)
+            proc = self._spawn(cmd, log, run_id, GR.allowed(self.store, P, tid))
         except OSError as e:
             return self._error(P, t, head, [], f"the studio gate could not be started: {e}")
         self._procs[(P.id, tid, head)] = proc
         fl = self._fl(P, tid)
         fl["run"] = {"head": head, "started": self.clock(), "wall": time.time(), "pid": proc.pid,
-                     "log": log, "cmd": [str(x)[:200] for x in cmd[:14]], "run_id": run_id}
+                     "log": log, "cmd": [str(x)[:200] for x in cmd[:14]], "run_id": run_id,
+                     "signed": self._signs(P)}
         fl["runs"] = int(fl.get("runs") or 0) + 1
         self._save(P, tid, fl)
         self.store.event(P.id, tid, "fast_lane_gate_started", detail={
@@ -490,16 +512,24 @@ class FastLane:
         self.c._note(P, t, f"studio gate started at {head[:12]} (fast lane)")
         return None
 
+    @staticmethod
+    def _signs(P) -> bool:
+        """This run's result is checked against its own output (gate_results.vouched): Foundry's
+        runner prints it, a project's own script does not."""
+        return not settings(P)["gate_module"].strip().endswith(".py")
+
     def _verdict(self, P, tid: str, run: dict) -> Optional[dict]:
         """The verdict of THIS run, or None (not written yet / not ours). Fail closed:
         a sprint-mode verdict for this sprint and head that carries this run's nonce;
-        a stories/regression verdict, or any run's file without our nonce, never counts."""
-        for path in (os.path.join(P.profile.workspace, *verdict_rel(tid, run["head"]).split("/")),
-                     _verdict_copy(run)):
-            v = self._check_verdict(tid, run, _read_json(path) if path else None)
-            if v is not None:
-                return v
-        return None
+        a stories/regression verdict, or any run's file without our nonce, never counts.
+        v0.181.370: our own copy first, and the workspace's only as the runner printed it."""
+        copy = _verdict_copy(run)
+        v = self._check_verdict(tid, run, _read_json(copy) if copy else None)
+        if v is not None:
+            return v
+        v = self._check_verdict(tid, run, _read_json(os.path.join(
+            P.profile.workspace, *verdict_rel(tid, run["head"]).split("/"))))
+        return v if v is not None and GR.vouched(run, v) else None
 
     def _check_verdict(self, tid: str, run: dict, v) -> Optional[dict]:
         if not v:
@@ -702,8 +732,13 @@ class FastLane:
                                + (" (2 = not ready / tooling error)" if proc.returncode == 2
                                   else "") + f"; log {run.get('log')}: "
                                + self._log_tail(run, 600).strip()[-600:])
-        if proc is None and st.get("pid") == run.get("pid") and st.get("phase") == "done":
-            # (after a restart) the runner says it finished, but no verdict of ours
+        if proc is None and st.get("pid") == run.get("pid") and st.get("phase") == "done" \
+                and not pid_alive(run.get("pid")):
+            # (after a restart) the runner says it finished, but no verdict of ours. Asked
+            # once it has ended: status.json says done before the runner prints its last line.
+            v = self._verdict(P, tid, run)
+            if v is not None:
+                return self._consume(P, t, spec, head, generic, run, v)
             return self._error(P, t, head, generic,
                                f"the studio gate finished (status.json) without a verdict for "
                                f"{run['head'][:12]}; log {run.get('log')}")
@@ -807,6 +842,7 @@ class FastLane:
         consumed = dict(fl.get("consumed") or {})
         first = vkey not in consumed
         if first:
+            GR.record(self.store, P.id, tid, v)
             # keep our own copy: a later runner call (the session's) rewrites the workspace
             # verdict for this head with another run id, and a carried run whose verdict
             # vanished was polled as still running and timed out (UI-D1, 11:00)
@@ -836,9 +872,13 @@ class FastLane:
         if res == "ERROR":
             # v0.181.299: the runner's own error goes along (a failed Studio push says why)
             err = str(v.get("error") or "").strip()
-            from .studio_calls import OWN_FILE_MARKERS
+            from .studio_calls import foreign_uncommitted, own_files_stop, owner_uncommitted
+            foreign = foreign_uncommitted(P, tid, err)
+            if foreign:
+                err = owner_uncommitted(foreign)          # not the session's: the owner's
             own = err + " " + " ".join(failed_check_lines(v)[:6])
-            if any(m in own for m in OWN_FILE_MARKERS) and t.get("session_id"):
+            # (a list cut short in the check rows must not hide the owner's paths found above)
+            if not foreign and own_files_stop(P, tid, own) and t.get("session_id"):
                 # v0.181.336: the sprint's own files keep the gate from running (a broken
                 # tests/place_instances.json, model files under test): the session fixes them,
                 # no Lead case. The same head back again takes the ordinary repair path.
@@ -851,8 +891,9 @@ class FastLane:
                     "the studio gate could not run over this sprint's files")
             return self._error(P, t, head, generic + rows,
                                "the studio gate reported ERROR (tooling / not ready): "
-                               + "; ".join(tooling_reasons(v, 4) + (
-                                   [err[:400]] if err and WRONG_PLACE not in err else [])))
+                               + "; ".join(tooling_reasons(v, 4, err) + (
+                                   [err[:700]] if err and not any(w in err for w in STOP_WORDS)
+                                   else [])))
         if res != PASS and rojo_stale_only(v):
             # W1.8: Studio's loaded sources differ from HEAD while nothing else failed:
             # Rojo / the plugin is stale, not the code. Tooling: auto-heal restarts Rojo

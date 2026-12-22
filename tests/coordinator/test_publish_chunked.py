@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import threading
 
 from foundry_coordinator import automation, pushjob
 from foundry_coordinator.adapters.base import FAIL, PASS
@@ -92,9 +93,12 @@ def test_a_plain_push_the_remote_refuses_for_its_size_is_chunked(tmp_path, monke
     def refuse(remote, br):
         raise GitError("git push: remote: fatal: pack exceeds maximum allowed size (2.00 GiB)")
     monkeypatch.setattr(P.ws, "push", refuse)
+    plan, go = pushjob.plan, threading.Event()             # the job is still out when it is reported
+    monkeypatch.setattr(pushjob, "plan", lambda *a: go.wait(60) and plan(*a))
     results = []
     assert c._publish(P, task(c), head, results, push=True) == ""
     assert results[-1].detail.startswith("pushing in chunks")
+    go.set()
     job = pushjob.status(P.ws, "origin", branch)
     job["thread"].join(120)
     assert job["state"] == "done"

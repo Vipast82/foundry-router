@@ -50,6 +50,12 @@ INFRA_SIGNATURES = (
     #    local file, a game with no TEST id): the owner opens the TEST place or sets its id.
     #    The start of place_rule.py's refusals
     ("wrong_place", re.compile(r"wrong place in Studio: ", re.I)),
+    #  * v0.181.370, Rojo: changes in the working tree outside the sprint's files (the
+    #    session leaves them alone), a script edited in Studio (a Rojo restart would overwrite
+    #    it), or a working copy whose bytes git does not show: only the owner decides
+    ("foreign_uncommitted", re.compile(r"UNCOMMITTED, not this sprint's: ")),
+    ("studio_edited", re.compile(r"EDITED IN STUDIO: these scripts in Studio are not HEAD's")),
+    ("worktree_bytes", re.compile(r"WORKING COPY: these scripts' files differ from HEAD")),
     # v0.181.336 (gap audit, Lead coverage): the Studio gate's own stops that say what is
     # wrong. First, so a later generic pattern never claims them.
     #  * the push left a script this sprint changes alone (the owner hand-edited it in
@@ -80,6 +86,10 @@ INFRA_SIGNATURES = (
     #  * a record file another process held (Windows) or a read that failed: transient
     ("record_held", re.compile(r"hand-edit record cannot be (?:read|written)|import's hashes "
                                r"cannot be read", re.I)),
+    #  * v0.181.370: a step's result file that is not the one its runner printed, or a host
+    #    half that crashed (not its time limit, which goes to the session): run again as is
+    ("gate_step_retry", re.compile(r"result file is not the one the runner wrote|the host half "
+                                   r"did not finish \(rc (?!124\))-?\d+\)", re.I)),
     ("kilo_not_admitted", re.compile(r"did not admit the prompt|prompt_not_admitted", re.I)),
     ("kilo_aborted", re.compile(r"MessageAbortedError|aborted every turn", re.I)),
     # Kilo sat in "retry" (router or model outage) until the coordinator stopped it
@@ -362,10 +372,12 @@ def _owner_stop(c, P, t: dict, evidence: dict, cls: str, sig: str, action: str, 
     cur = c.store.task(pid, tid) or t
     if cur["state"] in S.TERMINAL or cur["state"] == S.BLOCKED:
         return None
-    check = sig in OWNER_CHECK_SIGS and _can_check(c, P)
+    look = sig in OWNER_LOOK_SIGS                   # seen in the checkout, no Studio needed
+    check = look or (sig in OWNER_CHECK_SIGS and _can_check(c, P))
     # the Control Center's "BLOCKED" alert carries this text: it says what comes next
     until, does = OWNER_CHECK_TEXT.get(sig, OWNER_CHECK_TEXT["place_instances"])
-    tail = (f" The place is checked every {OWNER_RECHECK_S // 60} min and the sprint runs "
+    what = "The checkout" if look else "The place"
+    tail = (f" {what} is checked every {OWNER_RECHECK_S // 60} min and the sprint runs "
             f"again by itself once {until} (or Retry it on the Queue)." if check else
             " Retry the sprint on the Queue once it is fixed; nothing else runs it again.")
     blocker = f"needs the owner ({sig}): {reason[:1000 - 40 - len(tail)]}.{tail}"
@@ -379,16 +391,18 @@ def _owner_stop(c, P, t: dict, evidence: dict, cls: str, sig: str, action: str, 
     if check:
         data["auto_heal"] = {
             "owner": True, "key": f"owner|{cls}|{sig}", "n": 1, "action": action,
-            "signature": sig, "class": cls, "blocker": blocker, "reason": reason[:500],
+            "signature": sig, "class": cls, "blocker": blocker,
+            "reason": reason[:2000 if look else 500],
             "retry_at": c.clock() + OWNER_RECHECK_S,
             "verification_id": evidence.get("verification_id")
             or fields.get("verification_id") or ""}
     c.store.release(pid, tid)
     out = c.store.transition(
         pid, tid, S.BLOCKED, ev, blocker=blocker, data=data,
-        next_action=(f"the owner {does}; the place is checked every "
+        next_action=(f"the owner {does}; {what.lower()} is checked every "
                      f"{OWNER_RECHECK_S // 60} min and the sprint runs again by itself"
-                     if check else "the owner fixes it in Studio, then retries the sprint"),
+                     if check else f"{OWNER_FIX.get(sig, 'the owner fixes it in Studio')}, "
+                                   "then retries the sprint"),
         **extra)
     _mark_infra_session(c, P, cur, sig, f"owner|{cls}|{sig}")
     c.store.event(pid, tid, "owner_stop", detail={"signature": sig, "check": check,
@@ -447,6 +461,32 @@ def sweep_checks(c) -> None:
             procs.pop(cpid, None)
 
 
+def _files_left(P, sig: str, reason: str) -> Optional[list]:
+    """The files an owner's stop named that are still as they were (OWNER_LOOK_SIGS): not
+    committed, or other bytes than HEAD's. None: git or the disk could not say."""
+    from .adapters.git import unquote
+    from .studio_calls import CAN_RUN
+    names = reason.partition(CAN_RUN)[2].split("; ", 1)[0].split(" (+", 1)[0].strip()
+    try:
+        if sig == "foreign_uncommitted":
+            dirty = [unquote(f'"{p}"') if "\\" in p else p for _, p in P.ws.status()]
+            return [p for p in dirty if f", {p}, " in f", {names}, "]
+        left = []
+        for p in [x.strip() for x in names.split(", ") if x.strip()]:
+            now, want = P.ws.read(p), P.ws.blob_at("HEAD", p)
+            if now is not None and want is not None and blob_id(now) != want:
+                left.append(p)
+        return left
+    except Exception:                                            # noqa: BLE001
+        return None
+
+
+def blob_id(data: bytes) -> str:
+    """git's id of a file with exactly these bytes."""
+    import hashlib
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
 def _owner_check(c, P, t: dict, data: dict, ah: dict) -> bool:
     """A sprint waiting for the owner (OWNER_SIGS) at its check time: start `place-check` in
     the background, read its answer on a later tick. False on OK (the caller releases the
@@ -455,6 +495,18 @@ def _owner_check(c, P, t: dict, data: dict, ah: dict) -> bool:
     now = c.clock()
     log = _check_log(P, tid)
     ah = dict(ah)
+    if ah.get("signature") in OWNER_LOOK_SIGS:
+        left = _files_left(P, str(ah.get("signature")), str(ah.get("reason") or ""))
+        if left is not None and not left:
+            c.store.event(pid, tid, "owner_fixed", detail={
+                "signature": ah.get("signature"), "check": "the checkout holds HEAD's files again"})
+            return False
+        ah["retry_at"] = now + OWNER_RECHECK_S
+        ah["last_check"] = ("git could not say" if left is None
+                            else "still there: " + ", ".join(left[:6]))[:300]
+        data["auto_heal"] = ah
+        c.store.update_task(pid, tid, data=data)
+        return True
     if ah.get("check_ts"):
         procs = c.__dict__.setdefault("_place_checks", {})
         rec = procs.get(ah.get("check_pid"))
@@ -747,17 +799,28 @@ def stop_playtest(P, log: str = "") -> str:
 STUDIO_SYNC_SIGS = ("rojo_connect", "rojo", "rojo_stale", "studio", "studio_reload",
                     "sync_stale", "studio_push_failed")
 # v0.181.336: stops the coordinator retries as they are (a held file, a failed read)
-TRANSIENT_SIGS = ("record_held",)
+TRANSIENT_SIGS = ("record_held", "gate_step_retry")
 # v0.181.336: stops that wait for the owner's answer: no count, no Lead case; the sprint runs
 # again once the answer is in (fault_present looks at the answer)
 OWNER_WAIT_SIGS = ("hand_edits",)
 # v0.181.336: stops only the owner can fix, with nothing the coordinator can look at: one
 # Inbox notice, BLOCKED for the owner's retry; no rerun and no Lead case
-OWNER_SIGS = ("wrong_place", "place_instances", "class_conflict", "studio_draft")
+OWNER_SIGS = ("wrong_place", "place_instances", "class_conflict", "studio_draft",
+              "foreign_uncommitted", "studio_edited", "worktree_bytes")
 # ... and of those, the ones the coordinator can check cheaply itself (`place-check`)
 OWNER_CHECK_SIGS = ("wrong_place", "place_instances")
+# v0.181.370: what the owner does, for those that are not mended in Studio's place
+OWNER_FIX = {"foreign_uncommitted": "the owner commits those files or puts them back",
+             "studio_edited": "the owner saves the Studio edit into the repository or discards it",
+             "worktree_bytes": "the owner makes the working copy match HEAD"}
 # (what the check waits for, what the owner does), for the blocker and the queue
-OWNER_CHECK_TEXT = {"wrong_place": ("the TEST place is open", "opens the TEST place in Studio"),
+# ... that the coordinator can look at in the checkout: the sprint runs again once they are gone.
+# An edit in Studio cannot be seen from here: the owner retries the sprint
+OWNER_LOOK_SIGS = ("foreign_uncommitted", "worktree_bytes")
+OWNER_CHECK_TEXT = {"foreign_uncommitted": ("they are committed or put back",
+                                            "commits those files or puts them back"),
+                    "worktree_bytes": ("it holds HEAD's bytes", "makes the working copy match HEAD"),
+                    "wrong_place": ("the TEST place is open", "opens the TEST place in Studio"),
                     "place_instances": ("it has them", "adds them in Studio")}
 # v0.181.299: Studio's code is not HEAD (a sync, not Studio itself, is behind)
 STALE_SIGS = ("rojo_connect", "rojo", "rojo_stale", "sync_stale",

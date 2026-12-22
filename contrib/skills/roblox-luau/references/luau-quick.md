@@ -165,7 +165,7 @@ local function retry<T...>(attempts: number, fn: () -> T...): (boolean, T...)
 end
 
 local ok, data = retry(3, function()
-	return store:GetAsync("Player_1")
+	return store:GetAsync("player_1")
 end)
 print(ok, data)
 ```

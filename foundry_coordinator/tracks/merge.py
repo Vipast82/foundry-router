@@ -37,6 +37,7 @@ findings: the operator (or the chat) decides; nothing is reverted by itself.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import secrets
 import time
@@ -235,6 +236,13 @@ def _resolve_memory_conflicts(wt: str, how: str, limit: int = 50, pins=None) -> 
 GATE_TOOLING_RETRIES = 2
 GATE_RETRY_BACKOFF_S = 60
 OWNER_WAIT = "waiting for the owner: another place than the game's TEST place is open in Studio"
+
+
+def _owner_wait(sig: str) -> str:
+    from ..autoheal import OWNER_FIX
+    return f"waiting for the owner: {OWNER_FIX[sig]}" if sig in OWNER_FIX else OWNER_WAIT
+
+
 ROJO_RELOAD_WAIT_S = 120             # a Rojo restart + place reopen settles before the retry
 # 2026-10-28 (backend-1 / S57a): while a Lead repair of the conflict runs (lead.py
 # open_track_repair) the decision's default waits for it and retries the merge, so a timeout
@@ -376,7 +384,7 @@ class MergeManager:
         elif stage == "gate":
             at = float(data.get("gate_retry_at") or 0)
             if at and self.clock() < at:
-                self._wait(P, row, OWNER_WAIT if data.get("gate_wait") else
+                self._wait(P, row, _owner_wait(data["gate_wait"]) if data.get("gate_wait") else
                            f"merge gate retry {data.get('gate_retries')}/"
                            f"{GATE_TOOLING_RETRIES} after a tooling fault")
                 return
@@ -388,7 +396,7 @@ class MergeManager:
         elif stage == "studio_batch":
             at = float(data.get("gate_retry_at") or 0)
             if at and self.clock() < at:
-                self._wait(P, row, OWNER_WAIT if data.get("gate_wait") else
+                self._wait(P, row, _owner_wait(data["gate_wait"]) if data.get("gate_wait") else
                            f"merge Studio batch retry {data.get('gate_retries')}/"
                            f"{GATE_TOOLING_RETRIES} after a tooling fault")
                 return
@@ -856,7 +864,8 @@ class MergeManager:
             log = os.path.join(edir, "merge_gate.log")
             try:
                 cmd = fl._command(P, spec.task_id, files, run_id)
-                proc = fl._spawn(cmd, log, run_id)
+                from .. import gate_results as GR
+                proc = fl._spawn(cmd, log, run_id, GR.allowed(self.store, P, spec.task_id))
             except OSError as e:
                 self.tm.resources.release_studio(P, row["name"], "gate could not start")
                 self._tooling_fault(P, row, f"merge gate could not start: {e}")
@@ -864,7 +873,7 @@ class MergeManager:
             self._set(P, row, merge_stage="gate_running", merge_wait=None,
                       gate={"head": head, "started": self.clock(), "wall": time.time(),
                             "pid": proc.pid, "log": log, "run_id": run_id, "files": files[:40],
-                            "sprint": spec.task_id, "studio": True})
+                            "sprint": spec.task_id, "studio": True, "signed": fl._signs(P)})
             self.store.event(P.id, "", "track_gate_started", detail={
                 "track": row["name"], "head": head[:12], "pid": proc.pid, "files": files[:40]})
             return
@@ -948,10 +957,15 @@ class MergeManager:
         run = dict((row.get("data") or {}).get("gate") or {})
         fl = self.c.fast_lane
         from ..fast_lane import _read_json, verdict_rel
+        # asked BEFORE the verdict is read: a runner that ends between the two is then read
+        # with its last line, never taken for one that ended without a verdict
+        alive = run.get("pid") and self._pid_alive(int(run["pid"]))
         path = os.path.join(P.profile.workspace, *verdict_rel(run["sprint"], run["head"]).split("/"))
         v = fl._check_verdict(run["sprint"], run, _read_json(path))
+        from .. import gate_results
+        if v is not None and not gate_results.vouched(run, v):
+            v = None                     # not what the runner printed (or not printed yet)
         if v is None:
-            alive = run.get("pid") and self._pid_alive(int(run["pid"]))
             over = self.clock() - float(run.get("started") or 0) > \
                 self.tm.resources.max_minutes(P) * 60
             if alive:
@@ -967,6 +981,7 @@ class MergeManager:
                                 "merge gate: the runner ended without a verdict", run)
             return
         self.tm.resources.release_studio(P, row["name"], f"gate {v.get('result')}")
+        gate_results.record(self.store, P.id, run["sprint"], v)
         from ..fast_lane import effective_result, failed_check_lines, tooling_reasons
         res = effective_result(v)
         if str(v.get("result") or "").upper() in ("ERROR", "UNKNOWN") or res == "ERROR":
@@ -1084,6 +1099,8 @@ class MergeManager:
         name = row["name"]
         batch = dict((row.get("data") or {}).get("studio_batch") or {})
         plan = list(batch.get("sprints") or [])
+        if not batch.get("current"):
+            batch = self._batch_of_now(P, row, batch)
         done = {r.get("key") or r["sprint"] for r in batch.get("results") or []}
         todo = [x for x in plan if (x.get("key") or x["sprint"]) not in done]
         if not todo:
@@ -1161,6 +1178,30 @@ class MergeManager:
                 return
         self._batch_record(P, self.store.track(P.id, name) or row, item, outcome or {})
 
+    def _batch_of_now(self, P, row: dict, batch: dict) -> dict:
+        """The batch without the runs that main's code has left behind: a check that waited (for
+        the owner, for Studio) gave main back, and what was committed since was not played."""
+        try:
+            head = P.ws.head()
+        except Exception:                                        # noqa: BLE001 (looked at again)
+            return batch
+        res, old, seen = batch.get("results") or [], [], {head: False, "": False}
+        for r in res:
+            at = str(r.get("head") or "")
+            if at not in seen:
+                g = _git(P.profile.workspace, "diff", "--quiet", at, head, "--", ".",
+                         ":(exclude)docs", check=False)
+                seen[at] = g.returncode != 0             # git cannot say: run it again
+            if seen[at]:
+                old.append(r)
+        if not old:
+            return batch
+        batch = {**batch, "results": [r for r in res if r not in old]}
+        self._batch_set(P, row, batch)
+        self.store.event(P.id, "", "track_studio_batch_again", detail={
+            "track": row["name"], "head": head[:12], "sprints": [r["sprint"] for r in old]})
+        return batch
+
     def _batch_over_lease(self, P, row: dict, batch: dict) -> None:
         """Never interrupted mid-run; an overrun of the lease bound is noted once."""
         if self.tm.resources.lease_over(P) and not batch.get("over_noted"):
@@ -1182,7 +1223,7 @@ class MergeManager:
             self.tm.resources.release_studio(P, name, "Studio batch tooling fault")
             self._tooling_fault(P, self.store.track(P.id, name) or row,
                                 f"merge Studio batch: {sid} tooling error: "
-                                f"{str(outcome.get('error') or 'no verdict')[:300]}",
+                                f"{str(outcome.get('error') or 'no verdict')[:900]}",
                                 stage="studio_batch")
             return
         failing = [f"row {f.get('row')} {f.get('verdict')}" for f in outcome.get("failures") or []]
@@ -1358,23 +1399,31 @@ class MergeManager:
         """D: a merge gate that failed on tooling, not on the code: clear a stale runner
         lock and retry the gate (GATE_TOOLING_RETRIES times, backoff doubling) before
         the track fails."""
-        from ..autoheal import OWNER_RECHECK_S, infra_signature
+        from ..autoheal import OWNER_FIX, OWNER_RECHECK_S, infra_signature
+        from ..studio_calls import owner_uncommitted, uncommitted_paths
         data = row.get("data") or {}
         n = int(data.get("gate_retries") or 0)
-        if infra_signature(why) == "wrong_place":
+        paths = uncommitted_paths(why)
+        if paths:                            # main's working tree: never the track's own files
+            why = owner_uncommitted(paths)
+        sig = infra_signature(why)
+        if sig == "wrong_place" or sig in OWNER_FIX:
             # v0.181.367: the owner opens the TEST place; the track waits with its work, and
-            # no retry is counted
-            self._set(P, row, merge_stage=stage, merge_bg=None, gate_wait="wrong_place",
-                      gate_told=why[:200], gate_retry_at=self.clock() + OWNER_RECHECK_S,
+            # no retry is counted. v0.181.370: the same for main's own files and a Studio edit
+            # known by all of its words: the files stand at the end, and another file is news
+            told = why[:150] + "|" + hashlib.sha256(why.encode("utf-8", "replace")).hexdigest()[:12]
+            self._set(P, row, merge_stage=stage, merge_bg=None, gate_wait=sig,
+                      gate_told=told, gate_retry_at=self.clock() + OWNER_RECHECK_S,
                       gate_last_fault=why[:400])
-            if data.get("gate_told") != why[:200]:
+            if data.get("gate_told") != told:
                 # track names are used again: an earlier track's alert does not count for this one
-                self.store.set_meta(f"owner_notice:{P.id}:track:{row['name']}:wrong_place", "")
+                self.store.set_meta(f"owner_notice:{P.id}:track:{row['name']}:{sig}", "")
             self.c._owner_notice(
-                P, f"track:{row['name']}", "wrong_place", why,
-                f"{P.id}: track {row['name']} waits for the TEST place",
+                P, f"track:{row['name']}", sig, why,
+                f"{P.id}: track {row['name']} waits for " + (
+                    "the TEST place" if sig == "wrong_place" else "you: its merge gate cannot run"),
                 f"{why[:600]} The track is done and waits to merge; its gate is tried again "
-                f"every {OWNER_RECHECK_S // 60} min.")
+                f"every {OWNER_RECHECK_S // 60} min.", told=told)
             return
         if n >= GATE_TOOLING_RETRIES:
             self._set(P, row, merge_stage=None, merge_bg=None, gate_retry_at=None)

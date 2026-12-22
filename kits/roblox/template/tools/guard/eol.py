@@ -11,6 +11,8 @@ Usage (repo root):
   py -3 tools\\guard\\eol.py --fix-all       # every listed file
   py -3 tools\\guard\\eol.py --selftest
 Files that are mixed at HEAD are reported, never auto-fixed (edit only the intended lines, §24).
+Files that are not text (a NUL byte, or `-text` / `binary` in .gitattributes) are left alone: 0D 0A
+in an .rbxm or a .png is data, and "fixing" it breaks the file.
 """
 import argparse
 import os
@@ -35,6 +37,14 @@ def style(data):
     return "mixed"
 
 
+def is_text(path, *datas):
+    """False for a file git or its content says is binary."""
+    if any(b"\0" in d for d in datas):
+        return False
+    r = subprocess.run(["git", "-C", G.ROOT, "check-attr", "-z", "text", "--", path], capture_output=True)
+    return r.returncode == 0 and r.stdout.split(b"\0")[2:3] != [b"unset"]
+
+
 def head_bytes(path):
     r = subprocess.run(["git", "-C", G.ROOT, "show", "HEAD:" + path], capture_output=True)
     return r.stdout if r.returncode == 0 else None
@@ -42,8 +52,8 @@ def head_bytes(path):
 
 def flips():
     out = []
-    r = G.git("diff", "--name-only", "HEAD")
-    for p in [x.strip() for x in r.stdout.splitlines() if x.strip()]:
+    r = G.git("diff", "--name-only", "-z", "HEAD")
+    for p in [x for x in r.stdout.split("\0") if x.strip()]:
         fp = os.path.join(G.ROOT, p)
         if not os.path.isfile(fp):
             continue
@@ -52,6 +62,8 @@ def flips():
             continue
         with open(fp, "rb") as f:
             wb = f.read()
+        if not is_text(p, hb, wb):
+            continue
         hs, ws = style(hb), style(wb)
         if hs != ws and hs != "none" and ws != "none":
             out.append((p, hs, ws))
@@ -62,6 +74,8 @@ def fix(path, target):
     fp = os.path.join(G.ROOT, path)
     with open(fp, "rb") as f:
         data = f.read()
+    if not is_text(path, data):
+        raise ValueError("%s is not a text file" % path)
     norm = data.replace(b"\r\n", b"\n")
     if target == "CRLF":
         norm = norm.replace(b"\n", b"\r\n")
@@ -113,6 +127,10 @@ def selftest():
         run("config", "core.autocrlf", "false")
         open(os.path.join(tmp, "a.md"), "wb").write(b"one\ntwo\n")
         open(os.path.join(tmp, "b.md"), "wb").write(b"x\n")
+        blob = {"m.rbxm": b"<roblox!\x89\xff\r\n\x1a\n\0\0", "n.dat": b"head\nmore\n", "p.bin": b"head\nmore\n"}
+        for n, d in blob.items():
+            open(os.path.join(tmp, n), "wb").write(d)
+        open(os.path.join(tmp, ".gitattributes"), "wb").write(b"n.dat -text\np.bin binary\n")
         run("add", "-A")
         run("commit", "-q", "-m", "init")
         open(os.path.join(tmp, "a.md"), "wb").write(b"one\r\ntwo\r\nthree\r\n")
@@ -121,7 +139,14 @@ def selftest():
         main(["--fix", "a.md"])
         c2 = open(os.path.join(tmp, "a.md"), "rb").read() == b"one\ntwo\nthree\n"
         c3 = flips() == []
-        for name, good in (("flip detected", c1), ("fixed keeps the edit", c2), ("clean after fix", c3)):
+        # content that is not text: new bytes with another count of 0D 0A stay as they are
+        new = {"m.rbxm": b"<roblox!\x89\xff\n\0\r\n\r\n", "n.dat": b"head\r\nmore\r\n", "p.bin": b"a\r\nb\r\n"}
+        for n, d in new.items():
+            open(os.path.join(tmp, n), "wb").write(d)
+        c4 = flips() == []
+        main(["--fix-all"])
+        c5 = all(open(os.path.join(tmp, n), "rb").read() == d for n, d in new.items())
+        for name, good in (("binary files are never a flip", c4), ("binary files are never changed", c5), ("flip detected", c1), ("fixed keeps the edit", c2), ("clean after fix", c3)):
             print("SELFTEST %s %s" % ("PASS" if good else "FAIL", name))
             ok = ok and good
     finally:

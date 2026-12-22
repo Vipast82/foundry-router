@@ -5,7 +5,8 @@ Rojo- or push-mounted at ReplicatedStorage.TestLib.VisDiff; tests/lib/VisHarness
 PlayerGui and hands the raw values to this module, and tests/lune/specs/VisDiff.spec.luau tests it
 without Studio. No requires, no Instances.
 
-A snapshot is { gui = { [key] = entry }, world = { [key] = value } }:
+A snapshot is { gui = { [key] = entry }, world = { [key] = value }, info = { [key] = value } }.
+world = what is drawn in the 3D view; info = values nobody sees (attributes): named, never counted.
     VisDiff.snapshotKey(path, seen) -> key     the object's full name; "#n" for a repeated name
     VisDiff.drawn(raw, screenW, screenH) -> boolean   does the object paint pixels on the screen
     VisDiff.node(raw) -> entry                 text, image, transparency bucket, colour, outline, x y w h to 4 px
@@ -13,12 +14,12 @@ raw = { path, text, image, bg, tt?, it?, group?, color?, stroke?, x, y, w, h } (
 Background, Text and Image transparency; group = the strongest GroupTransparency of the CanvasGroups
 above it; color and stroke = the harness's strings for the painted colours and a visible UIStroke).
 
-    VisDiff.diff(quietA, quietB, after, more?) -> { added, removed, text, moved, restyled, world, noise, total, samples }
+    VisDiff.diff(quietA, quietB, after, more?) -> { added, removed, text, moved, restyled, world, noise, total, info, samples }
 An object or a world value that differs between two quiet snapshots is noise (a timer, an animation):
 it is never counted. `more` = the quiet snapshots taken between A and B, in order; each consecutive
 pair adds to the noise. Everything else is `after` held against `quietB`.
     VisDiff.changed(d) -> boolean
-    VisDiff.summary(d) -> "gui +a -r text t moved m style s; world w"
+    VisDiff.summary(d) -> "gui +a -r text t moved m style s; world w" [ "; not visible: player.Coins ..." ]
     VisDiff.verdict(row, d) -> ok, "PASS: VIS <id> ..." | "FAIL: VIS <id> ..."   the row's one assert line
     VisDiff.phases(row) -> { "before", "after" [, "later"] }
     VisDiff.caption(row, phase, sprint?) -> "<sprint> | <id> | 2 after +0.5 s | EXPECT: <expect>"   (<= 200 characters)
@@ -122,8 +123,18 @@ local function keysOf(a, b)
 end
 
 function VisDiff.diff(quietA, quietB, after, more)
-    local d =
-        { added = 0, removed = 0, text = 0, moved = 0, restyled = 0, world = 0, noise = 0, total = 0, samples = {} }
+    local d = {
+        added = 0,
+        removed = 0,
+        text = 0,
+        moved = 0,
+        restyled = 0,
+        world = 0,
+        noise = 0,
+        total = 0,
+        samples = {},
+        info = {},
+    }
     local function sample(text)
         if #d.samples < VisDiff.SAMPLES then
             table.insert(d.samples, text)
@@ -199,6 +210,13 @@ function VisDiff.diff(quietA, quietB, after, more)
             sample(string.format("world %s %s -> %s", key, tostring(quietB.world[key]), tostring(after.world[key])))
         end
     end
+    -- the action reached the data: helps to find out why nothing shows, proves nothing by itself
+    local was, now = quietB.info or {}, after.info or {}
+    for _, key in keysOf(was, now) do
+        if was[key] ~= now[key] and #d.info < VisDiff.SAMPLES then
+            table.insert(d.info, string.format("%s %s -> %s", key, tostring(was[key]), tostring(now[key])))
+        end
+    end
     return d
 end
 
@@ -215,7 +233,7 @@ function VisDiff.summary(d)
         d.moved,
         d.restyled,
         d.world
-    )
+    ) .. (if #d.info > 0 then "; not visible: " .. table.concat(d.info, ", ") else "")
 end
 
 -- The row's one assert line. An ungraded row is strict: `intended` needs a change,

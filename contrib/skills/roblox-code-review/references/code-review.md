@@ -27,7 +27,7 @@ Verify claims against the code (and the engine reference when unsure) — don't 
 - Session locking (ProfileStore or equivalent); `UpdateAsync` for read-modify-write; retries with backoff.
 - `BindToClose` flushes saves in parallel; no saves of `Instance`/`Vector3`/mixed tables.
 - Failed loads never overwritten with defaults; player-keyed tables cleared on leave.
-- Keys stable (`User_{UserId}`), Studio uses a separate store/universe.
+- Keys stable (`player_{UserId}` for a new store; a store with live saves keeps the key it has), Studio uses a separate store/universe.
 
 **Monetization** (`roblox-monetization`)
 - Single `ProcessReceipt`; idempotent by `PurchaseId`; returns `PurchaseGranted` only after persisting.

@@ -332,7 +332,7 @@ local function releasePlayer(player: Player)
     local profile = active[player]
     active[player] = nil
     if profile then
-        profile:Release() -- wrapper-specific; use the project's actual API
+        profile:EndSession() -- ProfileStore: saves and gives the lock back (another wrapper has its own name)
     end
 end
 
@@ -340,7 +340,7 @@ Players.PlayerRemoving:Connect(releasePlayer)
 
 game:BindToClose(function()
     closing = true
-    for player in Players:GetPlayers() do
+    for _, player in Players:GetPlayers() do
         releasePlayer(player)
     end
 end)
@@ -395,7 +395,7 @@ local ACQUISITION_TIMEOUT = 30
 
 local function loadPlayer(player: Player)
     local startedAt = os.clock()
-    local profile = PlayerStore:StartSessionAsync(tostring(player.UserId), {
+    local profile = PlayerStore:StartSessionAsync("player_" .. tostring(player.UserId), {
         Cancel = function()
             -- Called repeatedly while the session waits to acquire the lock.
             -- `closing` is a shutdown flag set inside BindToClose (see the
@@ -418,14 +418,19 @@ local function loadPlayer(player: Player)
 
     profile:AddUserId(player.UserId)
     profile:Reconcile()
-    Profiles[player] = profile
-
     profile.OnSessionEnd:Connect(function()
         Profiles[player] = nil
         if player:IsDescendantOf(Players) then
             player:Kick("Your data session ended. Please rejoin.")
         end
     end)
+
+    if player:IsDescendantOf(Players) then
+        Profiles[player] = profile
+    else
+        -- Left while loading: PlayerRemoving already ran and found no profile.
+        profile:EndSession()
+    end
 end
 
 local function releasePlayer(player: Player)
@@ -485,7 +490,7 @@ Interaction with soft delete: `RemoveAsync` does not erase anything by itself. I
 - [ ] No client-provided value bypasses server validation before persistence.
 - [ ] Persisted numbers are checked for NaN/infinity; persisted strings pass `utf8.len`.
 - [ ] Client-supplied nested tables are re-validated field by field before saving.
-- [ ] Player keys embed the user ID as a static string (for example `player_<UserId>`) so RTBF deletion templates can match them.
+- [ ] Every player key of a new store is `player_<UserId>`: one format, so RTBF deletion templates can match it. Never change the key of a store that has live saves: every player would start empty. In a Foundry game each store has its row in `Environment.StoreKeys` and `StoreKinds` (the erase-user tool refuses without them); check each row against the key the save code uses, because a wrong one finds nothing.
 - [ ] Verify-after-write reads use `DataStoreGetOptions.UseCache = false` so recovery decisions use backend state, not the 4-second cache.
 - [ ] Request bursts are gated on `GetRequestBudgetForRequestType` headroom instead of assumed quota.
 

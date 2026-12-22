@@ -28,8 +28,9 @@ Ids come from `game.toml` `[ids]` (LIVE universe {{LIVE_UNIVERSE_ID}}; TEST univ
 
 Read-only, TEST only, with the tool (`raw` refuses any data-store path outside the TEST universe):
 
-- List an entry's versions: `python tools/assets/roblox_cloud.py raw --method GET --path "/datastores/v1/universes/<TEST universe>/standard-datastores/datastore/entries/entry/versions?datastoreName=<store>_test&scope=global&entryKey=<userId>&sortOrder=Descending"`
-- Read one version: the same path ending `.../entries/entry/versions/version?datastoreName=<store>_test&scope=global&entryKey=<userId>&versionId=<version>`.
+- List an entry's versions: `python tools/assets/roblox_cloud.py raw --method GET --path "/datastores/v1/universes/<TEST universe>/standard-datastores/datastore/entries/entry/versions?datastoreName=<store>_test&scope=global&entryKey=player_<userId>&sortOrder=Descending"`
+- Read one version: the same path ending `.../entries/entry/versions/version?datastoreName=<store>_test&scope=global&entryKey=player_<userId>&versionId=<version>`.
+- The key is the store's format in `Environment.StoreKeys` (`src/shared/Config/Environment.lua`), here `player_<userId>`.
 - Record only the field names you saw, never the save's content.
 
 ## 5. A future restore tool

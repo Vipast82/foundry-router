@@ -38,7 +38,7 @@ function T.eq(actual, expected, msg)
 end
 
 function T.near(actual, expected, eps, msg)
-    if type(actual) ~= "number" or math.abs(actual - expected) > (eps or 1e-9) then
+    if type(actual) ~= "number" or not (math.abs(actual - expected) <= (eps or 1e-9)) then -- NaN is never near
         error(
             ("%sexpected %s ± %s, got %s"):format(msg and (msg .. ": ") or "", show(expected), show(eps), show(actual)),
             2

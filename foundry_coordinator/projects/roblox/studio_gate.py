@@ -93,6 +93,7 @@ import urllib.parse
 import urllib.request
 from typing import Callable, Optional
 
+from ... import gate_results as GR
 from ... import mcp_stdio as M
 from . import place_rule as PR
 
@@ -489,6 +490,17 @@ def flatten_value(v) -> str:
                              for _, x in sorted(v.items(), key=lambda kv: int(kv[0])))
         return json.dumps(v)
     return json.dumps(v)
+
+
+def lune_passed(rc: int, text: str, pattern: str) -> tuple:
+    """(passed, its line) of a run.luau run: exit code 0 AND the runner's own summary, which is
+    the last line of that form (a spec can print one too). v0.181.370: any such line passed."""
+    lines = [ln for ln in str(text or "").splitlines() if re.match(pattern, ln)]
+    last = lines[-1] if lines else ""
+    good = bool(last) and re.match(pattern, last).group(1) == "PASS"
+    if good and rc != 0:
+        return False, f"exit code {rc} after: {last}"
+    return good, last
 
 
 def one_line(text, cap: int = 200) -> str:
@@ -1250,14 +1262,17 @@ def rojo_class(repo_path: str) -> Optional[str]:
     return None
 
 
-def rojo_mounts(project: dict) -> list:
-    """[(repo $path, datamodel path list)] for every node of a Rojo project tree."""
+def rojo_mounts(project: dict, optional: bool = False) -> list:
+    """[(repo $path, datamodel path list)] for every node of a Rojo project tree. `optional`:
+    also the mounts that may be absent ({"optional": path})."""
     out = []
 
     def walk(node, dm):
         if not isinstance(node, dict):
             return
         p = node.get("$path")
+        if optional and isinstance(p, dict):
+            p = p.get("optional")
         if isinstance(p, str) and dm:
             out.append((p.replace("\\", "/").rstrip("/"), list(dm)))
         for k, v in node.items():
@@ -1388,6 +1403,7 @@ local function __freshLib()
     end
     local folder = lib:Clone()
     folder.Name = "__@P@_TestLib_fresh"
+    folder.Archivable = false  -- never saved with the place
     folder.Parent = game:GetService("ServerStorage")
     e = { key = key, folder = folder, mods = {} }
     _G.__@P@_TESTLIB = e
@@ -1420,6 +1436,7 @@ local function __freshGate()
     end
     local folder = Instance.new("Folder")
     folder.Name = "__@P@_GateRunner_fresh"
+    folder.Archivable = false  -- never saved with the place
     folder.Parent = game:GetService("ServerStorage")
     local g = gr:Clone()
     local src, n = g.Source:gsub('ServerScriptService:FindFirstChild%("RegressionIndex"%)', 'script:FindFirstChild("RegressionIndex")')
@@ -1659,10 +1676,7 @@ if not okList then out.deviceError = tostring(errList) end
 return HS:JSONEncode(out)
 '''
 
-LIVE_HASH = r'''
--- GateRunner.verifyLive's fnv1a32 for files its MOUNTED_TESTS table does not know
--- (e.g. tests/lib/* -> ReplicatedStorage.TestLib.*), resolved from default.project.json
-local HS = game:GetService("HttpService")
+_HASH_LUA = r'''
 local function fnv1a32(s)
     local h = 2166136261
     for i = 1, #s do
@@ -1673,6 +1687,11 @@ local function fnv1a32(s)
     end
     return h
 end
+'''
+LIVE_HASH = _HASH_LUA + r'''
+-- GateRunner.verifyLive's fnv1a32 for files its MOUNTED_TESTS table does not know
+-- (e.g. tests/lib/* -> ReplicatedStorage.TestLib.*), resolved from default.project.json
+local HS = game:GetService("HttpService")
 local out = {}
 for _, p in ipairs(__PATHS__) do
     local names = string.split(p, ".")
@@ -1689,6 +1708,28 @@ for _, p in ipairs(__PATHS__) do
     end
 end
 return HS:JSONEncode(out)
+'''
+
+# Every script of the game by its place (a list of names: a name may hold a dot), hashed by the
+# runner's own code (v0.181.370). Two scripts of one name in one place are both reported.
+VERIFY_ALL = _HASH_LUA + r'''
+local out = {}
+for i, names in ipairs(__ITEMS__) do
+    local ok, node = pcall(function() return game:GetService(names[1]) end)
+    if not ok then node = nil end
+    for k = 2, #names - 1 do
+        if node == nil then break end
+        node = node:FindFirstChild(names[k])
+    end
+    local got = {}
+    for _, c in ipairs(if node ~= nil then node:GetChildren() else {}) do
+        if c.Name == names[#names] and c:IsA("LuaSourceContainer") then
+            table.insert(got, string.format("%08x", fnv1a32(c.Source)))
+        end
+    end
+    out[i] = if #got == 0 then "missing" else table.concat(got, "/")
+end
+return game:GetService("HttpService"):JSONEncode({live = out})
 '''
 
 # The bridge runs a suite file the way its header runbook does, whatever its shape (GF-GATE1
@@ -2314,6 +2355,36 @@ def _blobs(repo: str, rev: str, paths: list) -> dict:
             if head[1] == "blob":
                 out[p] = buf[i:i + n]
             i += n + 1
+    return out
+
+
+def _cat(repo: str, specs: list) -> list:
+    """The bytes of each `rev:path` in `specs` (None = not a blob there), one `git cat-file`."""
+    if not specs:
+        return []
+    try:
+        r = subprocess.run(["git", "-C", repo, "cat-file", "--batch"],
+                           input="".join(s + "\n" for s in specs).encode("utf-8"),
+                           capture_output=True, timeout=300, **_NO_WINDOW)
+    except (OSError, subprocess.SubprocessError):
+        return [None] * len(specs)
+    if r.returncode != 0:
+        return [None] * len(specs)
+    out, buf, i = [], r.stdout, 0
+    for _ in specs:
+        nl = buf.find(b"\n", i)
+        if nl < 0:
+            out.append(None)
+            continue
+        head = buf[i:nl].decode("utf-8", "replace").split()
+        i = nl + 1
+        got = None
+        if len(head) == 3 and head[2].isdigit():
+            n = int(head[2])
+            if head[1] == "blob":
+                got = buf[i:i + n]
+            i += n + 1
+        out.append(got)
     return out
 
 
@@ -3130,6 +3201,7 @@ def push_studio(g, mode: str, under_test=(), emit=None):
                     + ", ".join(res["hand_edits_unmapped"][:10]) + ". Delete them in Studio by "
                     "hand once their content is safe", required=False))
     if res.get("hand_edits"):
+        g.hand_edits = list(res["hand_edits"])
         g.add(check("host.studio_hand_edits", "FAIL",
                     f"{len(res['hand_edits'])} script(s) edited by hand in Studio were left alone "
                     f"(branch {res.get('hand_edits_branch')}): " + ", ".join(res["hand_edits"][:10])
@@ -3696,13 +3768,13 @@ class Gate:
         else:
             rc, o = self.run_cmd([lune, "run", "tests/lune/run.luau"], self.repo, 600)
             self.raw("host lune", "lune run tests/lune/run.luau", o)
-            ok = any(re.match(r"^LUNE \d+/\d+ PASS", ln) for ln in o.splitlines())
-            self.add(check("lune.specs", "PASS" if ok else "FAIL",
-                           next((ln for ln in o.splitlines() if ln.startswith("LUNE")), o[-200:])))
+            ok, line = lune_passed(rc, o, r"LUNE \d+/\d+ (PASS|FAIL)")
+            self.add(check("lune.specs", "PASS" if ok else "FAIL", line or o[-200:]))
             rc, o = self.run_cmd([lune, "run", "tests/lune/run.luau", "--", "--negative"], self.repo, 600)
             self.raw("host lune negative", "lune run tests/lune/run.luau -- --negative", o)
-            ok = any(ln.startswith("NEGATIVE CONTROL PASS") for ln in o.splitlines())
-            self.add(check("lune.negative_control", "PASS" if ok else "FAIL", "" if ok else o[-200:]))
+            ok, line = lune_passed(rc, o, r"NEGATIVE CONTROL (PASS|FAIL)")
+            self.add(check("lune.negative_control", "PASS" if ok else "FAIL",
+                           "" if ok else line or o[-200:]))
         self.status("host", "7/7")
         return expect
 
@@ -3773,6 +3845,7 @@ class Gate:
         with 0 matched; a Studio-loaded file mounted nowhere is UNKNOWN with its name.
         File types Rojo never syncs (README.md, .gitkeep, *.meta.json) are not sent:
         GateRunner would look for them in Studio and count them unresolved."""
+        self.last_verify_all = ""                 # what every script was before this read
         expect = {p: h for p, h in (expect or {}).items() if rojo_synced(p)}
         # 2026-10-29 AS-REG1: binary model files (.rbxm/.rbxmx) have no Source for verifyLive
         # to hash; all 31 came back live=missing ("unresolved") and blocked the run as a
@@ -3878,20 +3951,8 @@ class Gate:
         running suites' own check files) from the full HEAD map instead. True when done."""
         if getattr(self, "_in_baseline", False):
             return False
-        files = None
-        for p in (os.path.join(self.gate_dir, "gate_expect_full.json"),
-                  os.path.join(self.repo, "docs", "progress",
-                               f"{self.sprint}_gate_expect_full.json")):
-            try:
-                with open(p, encoding="utf-8-sig") as f:
-                    d = json.load(f)
-            except (OSError, ValueError):
-                continue
-            files = d.get("files") if isinstance(d, dict) and isinstance(d.get("files"), dict) \
-                else d
-            if isinstance(files, dict) and files:
-                break
-        if not isinstance(files, dict):
+        files = self._full_map()
+        if files is None:
             return False
         # `running` holds GateRunner file names ("AS_P7_check")
         want = list(self.BASELINE_FILES) + [f"tests/{s}.lua" for s in sorted(running or ())]
@@ -3907,6 +3968,136 @@ class Gate:
                                  "harness baseline " + ", ".join(sorted(base))
                                  + "\n" + self.last_verify_text + note)
         return True
+
+    def _full_map(self) -> Optional[dict]:
+        """{path: hash} of every script under src/ and tests/ at HEAD, from git (v0.181.370: read
+        from the host half's file before, which the sprint's own folder holds). None when git
+        cannot say."""
+        head = self.head or "HEAD"
+        got = getattr(self, "_map", None)
+        if got is None or got[0] != head:
+            try:
+                names = [p for p in _ls_tree(self.repo, head, ["src", "tests"])
+                         if p.endswith((".lua", ".luau")) and "\n" not in p]
+                blobs = _blobs(self.repo, head, names)
+            except GateTooling as e:
+                self.raw("files at HEAD", "", str(e))
+                return None
+            if len(blobs) != len(names):
+                return None
+            got = self._map = (head, {p: fnv1a32_hex(b) for p, b in blobs.items()})
+        return dict(got[1]) or None
+
+    FULL_CHUNK = 250                     # scripts per read
+    last_verify_all = ""
+
+    def uses(self, suites: list, play: bool = False) -> set:
+        """What a hand edit in Studio may not touch while this runs: every file the suites
+        `suites` use (suite_inputs) and the gate's own scripts. Code that cannot be read, or a
+        run that judges the game itself (`play`: stories, wiring, touch): the whole game."""
+        if self.sync != "mcp_push" or not (suites or play):
+            return set()
+        every = set(self._full_map() or {})
+        out = {f for f in every if f in ("tests/GateRunner.lua", "tests/RegressionIndex.lua",
+                                         "tests/GateData.lua") or f.startswith("tests/lib/")}
+        if play:
+            out |= {f for f in every if f.startswith("src/")}
+        got = suite_inputs(self.repo, self.head or "HEAD", self.index or {}) if suites else ({},)
+        if got is None:
+            return every
+        return out | {f for sid in suites for f in got[0].get(sid, ())}
+
+    def verify_all(self, cid: str) -> dict:
+        """Every script default.project.json puts into Studio equals HEAD, not only the files
+        under test. v0.181.370: a shared module nobody had copied, or a hand edit left in Studio,
+        was played and passed. The hashes and the places come from git and are compared here, not
+        by the game's GateRunner (which is one of the scripts). A script that differs is a FAIL
+        with its name. One of src/ that Studio does not have is a FAIL for a game held to its TEST
+        place and a note for AnimalUprising, whose place files leave some out on purpose. What
+        cannot be read is UNKNOWN. What is not compared is named. Returns the check."""
+        self.last_verify_all = ""
+        files = self._full_map()
+        if files is None:
+            self.add(check(cid, "UNKNOWN", "the scripts at HEAD could not be read from git"))
+            return self.checks[-1]
+        bridged = {f"tests/{e.get('file')}.lua" for e in (self.index or {}).get("entries") or []
+                   if isinstance(e, dict) and e.get("file") and is_bridge_entry(e)}
+        # hand edits the push left alone wait for the owner and nothing this run judges uses them
+        # (one that does stopped the push): named in host.studio_hand_edits, other work goes on (D25)
+        kept = set(getattr(self, "hand_edits", None) or ())
+        rest = sorted(p for p in files if not p.startswith("tests/lune/") and p not in bridged
+                      and p not in kept)
+        project = project_at(self.repo, self.head or "HEAD")
+        # an optional mount is served by Rojo; the push leaves it out
+        mounts = rojo_mounts(project or {}, optional=self.sync == "rojo")
+        where = {p: [names for names, _ in rojo_targets(mounts, p)] for p in rest}
+        nowhere = [p for p in rest if not where[p] and p.startswith("src/")]
+        items = [(p, names) for p in rest for names in where[p]]
+        if not items:
+            self.add(check(cid, "UNKNOWN", "default.project.json at HEAD puts no script of src/ or "
+                                           "tests/ into Studio"))
+            return self.checks[-1]
+        same: set = set()
+        differ: dict = {}
+        missing: list = []
+        for i in range(0, len(items), self.FULL_CHUNK):
+            part = items[i:i + self.FULL_CHUNK]
+            text, err = self.edit(fill(VERIFY_ALL, items=luau_value([n for _, n in part])),
+                                  f"all scripts {i + 1}-{i + len(part)}/{len(items)}")
+            got = None if err else extract_json(text)
+            lives = got.get("live") if isinstance(got, dict) else None
+            if not isinstance(lives, list) or len(lives) != len(part):
+                self.add(check(cid, "UNKNOWN", "Studio's scripts could not be compared with "
+                                               "HEAD: " + one_line(text)))
+                return self.checks[-1]
+            for (p, _), live in zip(part, lives):
+                if live == "missing":
+                    missing.append(p)
+                elif any(x != files[p] for x in str(live).split("/")):
+                    differ[p] = str(live)
+                else:
+                    same.add(p)
+        gone = sorted({p for p in missing if p.startswith("src/")})
+        quiet = sorted({p for p in missing if not p.startswith("src/")})
+        why = (f"all scripts: matched={len(same - set(differ) - set(missing))} "
+               f"differ={len(differ)} missing={len(gone)}")
+        rows = [f"MISMATCH {p} live={x} head={files[p]}" for p, x in sorted(differ.items())] + [
+            f"UNRESOLVED {p} live=missing" for p in gone]
+        self.last_verify_all = "\n".join([why] + rows)
+        self.not_head = sorted(differ) + gone
+        notes = "".join(f"; {t}: " + ", ".join(ps[:6]) + (f" (+{len(ps) - 6} more)" if len(ps) > 6
+                                                         else "")
+                        for t, ps in (("test files not in Studio", quiet),
+                                      ("mounted nowhere, so not in the game", nowhere),
+                                      ("left to the owner", sorted(kept))) if ps)
+        strict = bool(PLACE_TEST_ONLY)
+        self.left_out = set() if strict else set(gone)
+        bad = [r for r in rows if strict or r.startswith("MISMATCH")]
+        if bad:
+            self.add(check(cid, "FAIL", f"{why}; " + "; ".join(r.split(" head=")[0] for r in bad[:8])
+                           + (f" (+{len(bad) - 8} more)" if len(bad) > 8 else "") + notes))
+        else:
+            self.add(check(cid, "PASS", why + ("; not in Studio: " + ", ".join(gone[:8])
+                                               if gone else "") + notes))
+        return self.checks[-1]
+
+    not_head: list = []
+    left_out: set = set()               # scripts the game's places leave out on purpose
+
+    def studio_is_head(self, expect: Optional[dict], cid: str) -> None:
+        """The files under test (`expect`; None = none given), then every other script: raises
+        GateTooling when Studio does not hold HEAD, before anything runs there."""
+        row = None
+        if expect:
+            # an empty map (host.hash_expect failed, or no synced file in the list) compares
+            # nothing: that row's own reason goes to the session, and every script is compared
+            # with HEAD below, never "stale" for a map that was not made
+            self.live_verify(expect, cid=cid)
+            row = self.checks[-1]
+        if row is None or row["result"] in ("PASS", "SKIP"):
+            row = self.verify_all(cid + "_all")
+        if row["result"] not in ("PASS", "SKIP"):
+            raise stale_studio(self, row, "nothing ran")
 
     # ---- stories ----------------------------------------------------------------
     def run_mock(self, stories: list, only: Optional[list] = None):
@@ -4538,13 +4729,15 @@ class Gate:
     CALLS_STORE_SUFFIXES = (".calls.json", ".sprint.json", ".baseline.json")
 
     def _store_verdicts(self, suffixes: Optional[tuple] = None) -> list:
-        out = []
+        """The sprint's stored results. In a run the coordinator started, only the ones it took
+        in itself count (v0.181.370, gate_results.py): a session can write in this folder."""
+        out, listed = [], GR.trusted()
         for name in sorted(os.listdir(self.gate_dir)) if os.path.isdir(self.gate_dir) else []:
             if not name.endswith(tuple(suffixes or self.STORE_SUFFIXES)):
                 continue
             v = _read_json_file(os.path.join(self.gate_dir, name))
             if isinstance(v, dict) and v.get("head") and isinstance(v.get("checks"), list) \
-                    and v.get("result") != "ERROR":
+                    and v.get("result") != "ERROR" and GR.counts(v, listed) and on_head(v):
                 out.append(v)
         out.sort(key=lambda v: float(v.get("finished") or 0), reverse=True)
         return out
@@ -4649,7 +4842,7 @@ class Gate:
         if not head or not ids:
             return out
         root = os.path.dirname(self.gate_dir)
-        found = []
+        found, listed = [], GR.trusted()
         dirs = sorted(os.listdir(root)) if os.path.isdir(root) else []
         for i, d in enumerate(dirs, 1):
             self.beat(f"earlier runs {i}/{len(dirs)}")
@@ -4661,8 +4854,11 @@ class Gate:
                 if not name.endswith(".calls.json"):
                     continue
                 v = _read_json_file(os.path.join(sub, name))
-                if isinstance(v, dict) and v.get("head") and v.get("result") != "ERROR" \
-                        and isinstance(v.get("rows"), dict):
+                # a run copied out of its own sprint's folder does not count
+                if isinstance(v, dict) and str(v.get("sprint") or d) == d \
+                        and v.get("head") and v.get("result") != "ERROR" \
+                        and isinstance(v.get("rows"), dict) and GR.counts(v, listed) \
+                        and on_head(v):
                     found.append(v)
         found.sort(key=lambda v: float(v.get("finished") or 0), reverse=True)
         index = self.index or {}
@@ -4811,6 +5007,24 @@ class Gate:
         results = self._run_groups(groups, boot, entry_of, bool(mapping))
         self.status("tally", "")
         _record_tally(self, selection, self.tally(selection, results))
+        self._name_failures(mapping or {}, results)
+
+    def _name_failures(self, mapping: dict, results: dict) -> None:
+        """What failed, on the rows apply_baseline compares: a suite's failing assertions, and
+        which step of which suite a CALL row is about."""
+        lines: dict = collections.defaultdict(list)
+        step: dict = {}
+        for n, (e, si) in mapping.items():
+            sid = str(e.get("id"))
+            lines[sid] += fail_lines(results.get(n))
+            step[f"regression.call{self._dn(n)}"] = f"{sid}#{si}"
+        for c in self.checks:
+            cid = str(c.get("id") or "")
+            if cid in step:
+                c["of"] = step[cid]
+            elif cid.startswith("regression.") and cid[len("regression."):] in lines \
+                    and c.get("result") != "PASS":
+                c["fails"] = sorted(set(lines[cid[len("regression."):]]))
 
     def _run_groups(self, groups: list, boot: list, entry_of: dict, mapped: bool,
                     run_deadline: Optional[float] = None, run_budget_min: float = 0) -> dict:
@@ -4965,7 +5179,7 @@ class Gate:
         for the sprint verdict; H4), latest.json + latest/<mode>.json, the raw log."""
         baseline = None
         if self.mode == "sprint" and not error:
-            baseline = apply_baseline(self.checks, load_baseline(self.gate_dir))
+            baseline = apply_baseline(self.checks, load_baseline(self.gate_dir, self.sprint))
         result = overall(self.checks, error)
         head = self.head or "0" * 40
         v = {"schema": 1, "sprint": self.sprint, "head": head, "mode": self.mode,
@@ -5021,11 +5235,22 @@ _SUITE_RE = re.compile(r"pass=(\d+) fail=(\d+)")
 _CALL_NO = re.compile(r"\bCALL \d+\b|\bcall\d+\b")
 
 
-def load_baseline(gate_dir: str) -> Optional[dict]:
+def load_baseline(gate_dir: str, sprint: str) -> Optional[dict]:
+    """This sprint's baseline, recorded by a baseline run (v0.181.370: not any listed result)."""
     v = _read_json_file(os.path.join(gate_dir, "baseline.json"))
     if not isinstance(v, dict) or not isinstance(v.get("checks"), list):
         return None
-    return v
+    if GR.trusted() is not None and not GR.baseline_of(v, sprint):
+        return None
+    return v if GR.counts(v, GR.trusted()) else None
+
+
+def on_head(v: dict) -> bool:
+    """A stored result was taken on its commit's code: none of its Studio-against-HEAD checks
+    failed (before v0.181.370 the run went on after one and kept its passes)."""
+    return not any(isinstance(c, dict) and re.match(r"(?:host\.live_hash|calls\.verify_)",
+                                                    str(c.get("id") or ""))
+                   and c.get("result") not in ("PASS", "SKIP") for c in v.get("checks") or [])
 
 
 def _read_json_file(path: str):
@@ -5040,16 +5265,40 @@ def _call_key(c: dict) -> str:
     return c.get("result", "") + "|" + _CALL_NO.sub("CALL #", str(c.get("detail") or "")).strip()
 
 
+_MEASURED = re.compile(
+    r"(?<![A-Za-z0-9_.])-?(?:\d+\.\d+(?:e[-+]?\d+)?|\d+(?=\s?(?:ms|s|sec|secs|seconds|studs?|px|%|fps|"
+    r"KB|MB)(?![A-Za-z]))|\d{5,}(?![\w.])|(?<=got )\d+|(?<=was )\d+|(?<=found )\d+)")
+
+
+def fail_lines(text) -> list:
+    """The assertion failures in a CALL's output, comparable between two runs: a measured value
+    does not count (a decimal, a number with a unit, what was got, a long id), every other
+    number does (slot 3 and slot 4 are two failures)."""
+    out = {_MEASURED.sub("#", ln.strip()[len("FAIL:"):]).strip()[:200]
+           for ln in str(text or "").splitlines()
+           if ln.strip().startswith("FAIL:") and not ln.strip().startswith("FAIL: GATE")}
+    return sorted(out)[:200]
+
+
 def apply_baseline(checks: list, base: Optional[dict]) -> Optional[dict]:
     """Mark regression failures that the baseline already had as non-required. Returns a
-    summary for the verdict, or None without a baseline."""
+    summary for the verdict, or None without a baseline.
+
+    v0.181.370: the SAME failure, not the same number of them. A suite is excused when every
+    assertion that fails now failed at the base too (`fails`), and a call when that very step of
+    that suite (`of`) had the same result there: a sprint that fixes one test and breaks another
+    kept its count, and one call that timed out excused every other one that did. A baseline
+    written before this has neither and is compared by its counts, as it was."""
     if not base:
         return None
     bchecks = [c for c in base.get("checks") or [] if isinstance(c, dict)]
     b_suite = {c["id"]: c for c in bchecks if str(c.get("id", "")).startswith("regression.")
                and _SUITE_RE.search(str(c.get("detail") or ""))}
-    b_calls = {_call_key(c) for c in bchecks if c.get("result") in ("FAIL", "UNKNOWN")
-               and str(c.get("id", "")).startswith("regression.")}
+    b_rows = [c for c in bchecks if c.get("result") in ("FAIL", "UNKNOWN")
+              and str(c.get("id", "")).startswith("regression.")]
+    b_calls = {_call_key(c) for c in b_rows}
+    b_steps = {(c.get("of") or c["id"], _call_key(c)) for c in b_rows}
+    named = any(c.get("of") for c in b_rows) or any("fails" in c for c in b_suite.values())
     tag = str(base.get("head") or "")[:12] or "baseline"
     pre, new = [], []
     verdict = None
@@ -5066,6 +5315,18 @@ def apply_baseline(checks: list, base: Optional[dict]) -> Optional[dict]:
             bm = _SUITE_RE.search(str(b_suite[cid].get("detail") or ""))
             if bm and b_suite[cid].get("result") != "PASS":
                 ok = int(m.group(1)) >= int(bm.group(1)) and int(m.group(2)) <= int(bm.group(2))
+                if ok and "fails" in b_suite[cid]:
+                    bf, cf = list(b_suite[cid]["fails"] or []), list(c.get("fails") or [])
+                    if bf:
+                        # which one failed is not known (none named): not the same as at the base
+                        ok = bool(cf) and set(cf) <= set(bf)
+                    else:
+                        # red at the base with no assertion named (a pass count below the
+                        # expected one, a call error): the same when none is named now either,
+                        # by the counts above; a named one now is new
+                        ok = not cf
+        elif not m and named:
+            ok = (c.get("of") or cid, _call_key(c)) in b_steps
         elif not m:
             ok = _call_key(c) in b_calls
         if ok:
@@ -5466,9 +5727,13 @@ def _run_gate(a, mode, sprint, run_id, out, official, community, run_cmd) -> int
                 g.add(check("regression.selection", "SKIP", "mock lane: no Studio suites", required=False))
                 raise _MockDone()
             g.preflight()
-            push_studio(g, g.sync, under_test=list(expect or {}))     # v0.181.299
+            push_studio(g, g.sync, under_test=sorted(                 # v0.181.299
+                set(expect or {}) | g.uses(
+                    [e["id"] for e in select_entries(g.index, selection or "") or []],
+                    play=any(plan.get(k) for k in ("stories", "wiring", "touch", "focus")))))
             g.console_base = g.console_lines()
-            g.live_verify(expect)
+            # v0.181.370: nothing is judged, and nothing is stored, on code that is not HEAD's
+            g.studio_is_head(expect or {}, "host.live_hash")
             stories = plan.get("stories") or []
             carry = g.carry_plan(selection or "", plan_rel(sprint))
             sv = carry.get("story_from") or {}
@@ -5568,8 +5833,11 @@ def _run_gate(a, mode, sprint, run_id, out, official, community, run_cmd) -> int
             meta = f"baseline selection={selection or 'none'}"
             if selection:
                 g.preflight()
-                push_studio(g, g.sync)
+                push_studio(g, g.sync, under_test=sorted(g.uses(
+                    [e["id"] for e in select_entries(g.index, selection) or []])))
                 g.console_base = g.console_lines()
+                # its passes carry and its failures excuse: only on HEAD's code (v0.181.370)
+                g.studio_is_head(None, "host.live_hash")
                 g.regression_lane(selection)
             else:
                 g.add(check("regression.selection", "SKIP", "nothing to baseline (no affected suites)",
@@ -5598,6 +5866,10 @@ def _run_gate(a, mode, sprint, run_id, out, official, community, run_cmd) -> int
             out(f"{c['result']}: {c['id']} — {c['detail']}")
     if error:
         out(f"ERROR: {error}")
+    if run_id:
+        # what the coordinator checks the file by: after everything the game's own text can
+        # reach, before Foundry's own last lines (the verdict line stays last, as tools read it)
+        out(GR.line(run_id, v))
     out(f"VERDICT {rel(g.repo, g.verdict_path)}")
     out(v["summary_line"])
     if mode == "baseline":
@@ -5711,10 +5983,18 @@ def rojo_unservable(repo: str, rev: str = "HEAD", limit: int = 2000) -> list:
     return out
 
 
+_ROW_RE = re.compile(r"^(MISMATCH|UNRESOLVED) (.+?)(?: live=(\S*))?(?: head=(\S*))?[ \t\r]*$", re.M)
+
+
+def verify_rows(text: str) -> list:
+    """[(MISMATCH | UNRESOLVED, path, live, head)] of a verify text. A name may have spaces."""
+    return [m.groups(default="") for m in _ROW_RE.finditer(text or "")]
+
+
 def unmapped_unresolved(verify_text: str, repo: str, rev: str) -> list:
     """UNRESOLVED paths of a verify text that no Rojo mount at `rev` covers (all of them,
     or [] when any unresolved path IS mounted: then it is real sync staleness)."""
-    paths = re.findall(r"^UNRESOLVED (\S+)", verify_text or "", re.M)
+    paths = [p for word, p, _, _ in verify_rows(verify_text) if word == "UNRESOLVED"]
     if not paths:
         return []
     mounts = rojo_mounts(project_at(repo, rev) or {})
@@ -5733,6 +6013,121 @@ STALE_WHY = {"rojo": "Rojo / plugin sync is stale",
 class GateTooling(Exception):
     """calls mode: the tooling failed (MCP gone, Studio stale, plan mismatch, HEAD
     moved): an ERROR verdict (exit 2), never a red gate."""
+
+
+# v0.181.370: Rojo serves the working tree, so a file nobody committed is in Studio and not at
+# HEAD. No sync mends that; the session is told (studio_calls.OWN_FILE_MARKERS), or the owner
+# when a path is outside the sprint's files (studio_calls.foreign_uncommitted).
+UNCOMMITTED = "UNCOMMITTED: the working tree has changes HEAD does not, and Studio shows them: "
+UNCOMMITTED_FIX = (". Commit the ones that are this sprint's work, then request the gate again. "
+                   "Leave a change that is not yours as it is and name it in your report")
+
+
+# v0.181.370, with Rojo: a script whose Studio copy is neither HEAD's, the working tree's nor an
+# earlier commit's was edited in Studio. A Rojo restart would overwrite that edit: the owner
+# decides (autoheal OWNER_SIGS). One whose Studio copy is the working tree's while git sees no
+# change differs in bytes git does not show (line endings): no restart mends that either.
+# (what the owner does stands before the paths: a long list may be cut on its way to the Inbox)
+STUDIO_EDITED = ("EDITED IN STUDIO: these scripts in Studio are not HEAD's, not the working "
+                 "tree's and not an earlier commit's. Nothing was restarted, as a Rojo restart "
+                 "would overwrite them. The owner saves the edit into the repository or discards "
+                 "it in Studio, then the gate can run: ")
+WORKTREE_BYTES = ("WORKING COPY: these scripts' files differ from HEAD in bytes git does not show "
+                  "(line endings), and Rojo serves them as they are. The owner makes the working "
+                  "copy match HEAD (.gitattributes and core.autocrlf decide line endings), then "
+                  "the gate can run: ")
+_EARLIER = 20                       # commits of a script looked at for an older copy
+_KIND_ROWS = 40                     # differing scripts looked at
+
+
+def rojo_answers(repo: str) -> bool:
+    """Rojo's server answers on the project's port: what is saved reaches Studio."""
+    import urllib.error
+    import urllib.request
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{rojo_port(repo)}/api/rojo", timeout=3) as r:
+            return int(getattr(r, "status", 200)) < 500
+    except urllib.error.HTTPError as e:
+        return e.code < 500
+    except (OSError, ValueError):
+        return False
+
+
+def studio_copy_kind(g, text: str) -> tuple:
+    """(edited in Studio, working copy bytes) among the MISMATCH rows of `text`: Studio's hash
+    against the working-tree file and the script's last commits. Both are empty when the sync is
+    behind, which Rojo's restart mends: Rojo does not answer (Studio may hold a save nobody
+    committed, from before it stopped), Studio lacks a script (a new mount Rojo has not read; not
+    one the game's places leave out on purpose), or any script there is an earlier commit's."""
+    every = verify_rows(text)
+    rows = [(p, live, head) for word, p, live, head in every if word == "MISMATCH"]
+    left = getattr(g, "left_out", None) or set()
+    if not rows or any((word == "UNRESOLVED" or "missing" in live.split("/")) and p not in left
+                       for word, p, live, _ in every) or not rojo_answers(g.repo):
+        return [], []
+    edited, wbytes = [], []
+    for p, live, head in rows[:_KIND_ROWS]:
+        lives = set(live.split("/")) - {head}
+        if not lives or ".." in p.split("/") or p.startswith("/") or ":" in p:
+            continue
+        g.beat()
+        try:
+            with open(os.path.join(g.repo, *p.split("/")), "rb") as f:
+                wt = fnv1a32_hex(f.read())
+        except OSError:
+            wt = ""
+        if wt and lives <= {wt}:
+            wbytes.append(p)
+            continue
+        rc, log = g.run_cmd(["git", "log", f"-n{_EARLIER}", "--format=%H", "--", p], g.repo, 60)
+        revs = [h for h in log.split() if re.fullmatch(r"[0-9a-f]{40}", h)] if rc == 0 else []
+        older = {fnv1a32_hex(b) for b in _cat(g.repo, [f"{h}:{p}" for h in revs]) if b is not None}
+        if not revs or lives & older:
+            return [], []
+        edited.append(p)
+    return list(dict.fromkeys(edited)), list(dict.fromkeys(wbytes))
+
+
+def stale_studio(g, row: dict, what: str) -> GateTooling:
+    """Why Studio does not hold HEAD, as the error of the run: the sprint's own files first
+    (unmapped, unreadable for Rojo, not committed), else the sync."""
+    if g.sync == "rojo" and not g.last_verify_all and callable(getattr(g, "verify_all", None)):
+        # the files under test differ and nobody looked at the others: whether the sync is behind
+        # or a script was edited in Studio is read from all of them
+        kept = getattr(g, "last_verify_text", "")
+        try:
+            g.verify_all("host.scripts_all")
+        except Exception:                                        # noqa: BLE001 (Studio is gone)
+            pass
+        g.last_verify_text = kept
+    text = (getattr(g, "last_verify_text", "") or "") + "\n" + (g.last_verify_all or "")
+    unmounted = unmapped_unresolved(text, g.repo, g.head or "HEAD")
+    if unmounted:
+        return GateTooling(PROJECT_UNMAPPED + ", ".join(unmounted[:8]) + UNMAPPED_FIX)
+    unservable = rojo_unservable(g.repo, g.head or "HEAD")
+    if unservable:
+        more = f" (+{len(unservable) - 6} more)" if len(unservable) > 6 else ""
+        return GateTooling(PROJECT_UNSERVABLE + ", ".join(unservable[:6]) + more
+                           + UNSERVABLE_FIX)
+    told = True                             # git said which files are not committed
+    if g.sync != "mcp_push":
+        bad = [p for _, p, _, _ in verify_rows(text)]
+        dirty: list = []
+        for some in in_batches(list(dict.fromkeys(bad))):
+            rc, st = g.run_cmd(["git", "status", "--porcelain", "--"] + some, g.repo, 60)
+            dirty += [ln.strip() for ln in st.splitlines() if ln.strip()] if rc == 0 else []
+            told = told and rc == 0
+        if dirty:
+            return GateTooling(UNCOMMITTED + "; ".join(dirty[:8]) + UNCOMMITTED_FIX)
+    if g.sync == "rojo" and told:
+        edited, wbytes = studio_copy_kind(g, text)
+        if edited:
+            return GateTooling(STUDIO_EDITED + ", ".join(edited[:8]))
+        if wbytes:
+            return GateTooling(WORKTREE_BYTES + ", ".join(wbytes[:8]))
+    return GateTooling("PRE-PLAY verify: Studio's loaded sources are not HEAD's ("
+                       + one_line(row["detail"], 300) + f"); {what} ("
+                       + STALE_WHY.get(g.sync, STALE_WHY["rojo"]) + ")")
 
 
 def is_transport_failure(e: Exception) -> bool:
@@ -6097,10 +6492,17 @@ def docs_only_since(repo: str, stamped: str, head: str) -> bool:
     return bool(paths) and all(x.startswith(DOCS_ONLY_PREFIXES) for x in paths)
 
 
+# what tools/gate.ps1 writes a verdict for in every run ("no code" with tier C as well)
+HOST_STEPS = ("HEAD", "clean tree", "index suites", "crlf", "hash expect", "lune",
+              "lune negative control", "NEXT")
+HOST_UNFINISHED = "the host half did not finish"
+
+
 def calls_preconditions(repo: str, sprint: str, head: str) -> tuple:
     """(problem | None, expect map): the host half passed at THIS HEAD
-    (<ID>_gate_verdicts.json: headSha == HEAD, every step true) and its file map
-    (<ID>_gate_expect.json) exists."""
+    (<ID>_gate_verdicts.json: headSha == HEAD, every step of it there and true) and its file
+    map (<ID>_gate_expect.json) exists. The file is written after each step, so one that was
+    stopped half way holds only true ones (v0.181.370)."""
     vrel = f"docs/progress/{sprint}_gate_verdicts.json"
     erel = f"docs/progress/{sprint}_gate_expect.json"
     try:
@@ -6118,6 +6520,11 @@ def calls_preconditions(repo: str, sprint: str, head: str) -> tuple:
     bad = sorted(k for k, x in v.items() if k not in ("headSha", "sprint", "tier") and x is not True)
     if bad:
         return f"the host half did not pass at {head[:12]}: " + ", ".join(bad), {}
+    want = HOST_STEPS + (("no code",) if str(v.get("tier") or "").upper() == "C" else ())
+    missing = [k for k in want if k not in v]
+    if missing:
+        return (f"{HOST_UNFINISHED} at {head[:12]}: no result for " + ", ".join(missing)
+                + " (run tools/gate.ps1 again)"), {}
     try:
         with open(os.path.join(repo, *erel.split("/")), encoding="utf-8-sig") as f:
             files = (json.load(f) or {}).get("files") or {}
@@ -6382,7 +6789,8 @@ def _run_calls(a, sprint, run_id, out, official, community, run_cmd) -> int:
         if g.sync == "mcp_push":
             # v0.181.299 (Rojo optional): HEAD goes into Studio here, before PRE-PLAY verify;
             # a failure is a tooling stop (GateTooling), never a pass
-            push_studio(g, g.sync, under_test=list(expect or {}),
+            push_studio(g, g.sync, under_test=sorted(
+                set(expect or {}) | g.uses([e["id"] for e in exec_rows])),
                         emit=lambda s: g.emit("NOTE " + s))
         elif g.sync == "manual":
             g.emit("NOTE studio_sync = manual: Studio holds what the implementer copied; "
@@ -6390,8 +6798,19 @@ def _run_calls(a, sprint, run_id, out, official, community, run_cmd) -> int:
             check_place_instances(g)                                 # v0.181.330 (R3)
         g.status("verify", "pre-play")
         running = {str(e.get("file") or "") for e in exec_rows} - {""}
-        g.live_verify(expect, cid="calls.verify_pre", running=running)
-        pre = g.checks[-1]
+
+        def verify_pre() -> dict:
+            """The files under test, then every other script of the game: the first row that
+            is not PASS (its answers replace the last try's)."""
+            g.checks[:] = [c for c in g.checks if not str(c["id"]).startswith("calls.verify")]
+            g.live_verify(expect, cid="calls.verify_pre", running=running)
+            row = g.checks[-1]
+            if row["result"] in ("PASS", "SKIP"):
+                every = g.verify_all("calls.verify_all")
+                g.last_verify_text += "\n" + (g.last_verify_all or every["detail"])
+                row = every if every["result"] != "PASS" else row
+            return row
+        pre = verify_pre()
         if pre["result"] not in ("PASS", "SKIP") and \
                 "not available in play mode" in str(pre.get("detail") or "").lower():
             # 2026-10-30 AS-P7: the session left a playtest running that get_studio_state did
@@ -6402,9 +6821,7 @@ def _run_calls(a, sprint, run_id, out, official, community, run_cmd) -> int:
             g._playing = True
             g.stop_playtest()
             time.sleep(3)
-            g.checks.pop()
-            g.live_verify(expect, cid="calls.verify_pre", running=running)
-            pre = g.checks[-1]
+            pre = verify_pre()
         # 2026-11-04 POL-3: the auto-heal reopened the TEST place and the gate verified 30 s
         # later, while Rojo's first sync of the big place was still running: "stale sync",
         # so the next auto-heal restarted Rojo (dropping that sync) and the reopen rate limit
@@ -6416,9 +6833,7 @@ def _run_calls(a, sprint, run_id, out, official, community, run_cmd) -> int:
             step = min(SYNC_POLL_S, wait_s - waited)
             time.sleep(step)
             waited += step
-            g.checks.pop()
-            g.live_verify(expect, cid="calls.verify_pre", running=running)
-            pre = g.checks[-1]
+            pre = verify_pre()
         if waited:
             g.emit(f"NOTE PRE-PLAY verify re-run for {int(waited)} s while Studio synced: "
                    f"{pre['result']}")
@@ -6429,17 +6844,7 @@ def _run_calls(a, sprint, run_id, out, official, community, run_cmd) -> int:
         if pre["result"] not in ("PASS", "SKIP"):
             tooling = "verify"
             g.emit(f"FAIL: GATE verify PRE-PLAY - {one_line(pre['detail'], 400)}")
-            unmounted = unmapped_unresolved(g.last_verify_text, g.repo, g.head or "HEAD")
-            if unmounted:
-                raise GateTooling(PROJECT_UNMAPPED + ", ".join(unmounted[:8]) + UNMAPPED_FIX)
-            unservable = rojo_unservable(g.repo, g.head or "HEAD")
-            if unservable:
-                more = f" (+{len(unservable) - 6} more)" if len(unservable) > 6 else ""
-                raise GateTooling(PROJECT_UNSERVABLE + ", ".join(unservable[:6]) + more
-                                  + UNSERVABLE_FIX)
-            raise GateTooling("PRE-PLAY verify: Studio's loaded sources are not HEAD's ("
-                              + one_line(pre["detail"], 300) + "); no CALL ran ("
-                              + STALE_WHY.get(g.sync, STALE_WHY["rojo"]) + ")")
+            raise stale_studio(g, pre, "no CALL ran")
         if exec_rows:
             ctx.update(_calls_lane(g, exec_rows, disp, total, rows, carry,
                                    start + budget * 60, budget))
@@ -6564,6 +6969,8 @@ def _run_calls(a, sprint, run_id, out, official, community, run_cmd) -> int:
         out(ln)
     if error:
         out(f"ERROR: {error}")
+    if run_id:
+        out(GR.line(run_id, v))                # before Foundry's own last lines (see run())
     out(f"VERDICT {rel(g.repo, g.verdict_path)}")
     out(f"CALLS {sprint} {v['result']} (the gate verdict is gate.ps1 -Finish's)")
     return 2 if v["result"] == "ERROR" else (0 if v["result"] == "PASS" else 1)
@@ -7011,9 +7418,14 @@ def _run_bots(a, sprint, run_id, runs, out, official, community, run_cmd) -> int
         g.live_verify(g._hash_maps(list(dict.fromkeys([BOT_HARNESS] + split_ids(a.files)))),
                       cid="bots.verify_pre")
         pre = g.checks[-1]
+        if pre["result"] == "FAIL":             # the same words as for every other script below
+            raise stale_studio(g, pre, "no match ran")
         if pre["result"] != "PASS":
             raise GateTooling(f"Studio's sources are not verified at HEAD {g.head[:12]} "
                               f"({pre['result']}: {one_line(pre.get('detail'), 300)})")
+        every = g.verify_all("bots.verify_all")
+        if every["result"] != "PASS":
+            raise stale_studio(g, every, "no match ran")
         emit(f"BOT MATCHES {sprint} at HEAD {g.head} (studio_gate bots, run_id {run_id or '-'}; "
              f"{len(runs)} run(s), {run_s / 60:g} min each at most; source check "
              f"{one_line(pre.get('detail'), 120)})")
@@ -7039,16 +7451,18 @@ def _run_bots(a, sprint, run_id, runs, out, official, community, run_cmd) -> int
     with contextlib.suppress(OSError):
         emit(f"BOT MATCHES {sprint} {result}: {len(ok)} of {len(runs)} run(s) finished"
              + (f" - {ascii_fold(one_line(error, 400))}" if error else ""))
-    write_json(os.path.join(g.gate_dir, BOTS_FILE), {
-        "schema": 1, "sprint": sprint, "head": g.head or "", "mode": "bots", "run_id": run_id,
-        "started": g.started, "finished": time.time(), "result": result, "error": error,
-        "runs": done, "requested": [s["label"] for s in runs],
-        "lines_file": BOTS_LINES_REL.format(sprint=sprint)})
+    v = {"schema": 1, "sprint": sprint, "head": g.head or "", "mode": "bots", "run_id": run_id,
+         "started": g.started, "finished": time.time(), "result": result, "error": error,
+         "runs": done, "requested": [s["label"] for s in runs],
+         "lines_file": BOTS_LINES_REL.format(sprint=sprint)}
+    write_json(os.path.join(g.gate_dir, BOTS_FILE), v)
     with open(os.path.join(g.gate_dir, f"{(g.head or '0' * 12)[:12]}.bots.raw.log"), "a",
               encoding="utf-8") as f:
         f.write("".join(g._raw))
     g.status("done", "")
     g.close()
+    if run_id:
+        out(GR.line(run_id, v))                # before Foundry's own last line (see run())
     out(f"BOTS {sprint} {result}")
     return {"PASS": 0, "FAIL": 1}.get(result, 2)
 
@@ -7461,6 +7875,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None, out=print, **inject) -> int:
+    if out is print:      # the log is a file: each line is in it when printed (the GATE-RESULT
+        def out(*a, **k):  # line must be there before the coordinator sees the process end)
+            print(*a, **k, flush=True)
     argv = list(sys.argv[1:] if argv is None else argv)
     a = build_parser().parse_args(argv)
     for k in ("story", "files", "selection", "tier", "base"):

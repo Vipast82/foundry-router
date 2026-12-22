@@ -26,8 +26,8 @@ Commands:
   asset    --id ASSET_ID                          asset info (state, moderation)
   publish  --universe U --place P --file X.rbxl [--published] [--yes-owner-approved]
            default = Saved (not live). --published = goes live; needs the owner flag.
-           Any publish to the LIVE universe or LIVE place (game.toml) needs the owner flag,
-           Saved or not (the never-publish guard).
+           Any publish outside the TEST universe (game.toml) needs the owner flag, Saved or
+           not (the never-publish guard).
   publish-test [--file X.rbxl] [--no-build] [--release]
            TEST experience only: build the place, then publish it as the TEST place's live
            version (game.toml ids.test_universe / ids.test_place). Prints PUBLISHED_TEST version=N.
@@ -51,14 +51,21 @@ Commands:
            replaces the whole value and reads it back. Runbook: docs/runbooks/LIVE_SWITCHES.md.
   erase-user / ban / unban / bans --env test|live [...] [--yes-owner-approved]
            Player data requests and bans. LIVE needs the owner flag. Every action is audited
-           under docs/evidence/ops/ (no player data, never the key).
+           under docs/evidence/ops/ (no player data, never the key). erase-user reads each
+           store's key format and type from Config/Environment (StoreKeys, StoreKinds) and
+           lists the stores that had no entry (notFound) apart from the erased ones. The result
+           is "deleted-and-verified" (every store had the entry and it is gone), "partly-found"
+           or "nothing-found": then compare the keys in StoreKeys with the save code.
+           Before: the player is offline and banned (a running server saves again). After: run
+           it once more later. Roblox keeps old versions of a deleted entry for up to 30 days.
   raw      --method GET|POST|PATCH|PUT --path /... [--json-file F | --json '{...}']
            [--yes-owner-approved]
            Always refuses: DELETE, secrets, inventory. Data stores, ordered data,
            memory stores and luau execution are allowed ONLY on the TEST universe
-           (every /universes/<id> in the path must be TEST; a path with
-           no universe id is refused). Paths touching game passes, developer products, creator
-           store or prices need --yes-owner-approved (the owner OKs the exact list first).
+           (every universe id in the path must be TEST; a path with
+           no universe id is refused). Every write (not GET) that is not on the TEST universe
+           needs --yes-owner-approved, and so do paths touching game passes, developer
+           products, creator store or prices (the owner OKs the exact list first).
 
 Cannot do (Roblox has no key-based API; the owner does these by hand): creating
 BADGES, uploading game icon/thumbnails, game settings/privacy/age questionnaire,
@@ -95,12 +102,22 @@ DENY = re.compile(r"(secret|data-?store|ordered-data|memory-?store|luau-executio
 TEST_BUILD = os.path.join(ROOT, "tmp", "test_place.rbxl")
 RELEASE_BUILD = os.path.join(ROOT, "tmp", "release_place.rbxl")
 ALWAYS_DENY = re.compile(r"(secret|inventory)", re.I)
-UNIVERSE_IN_PATH = re.compile(r"/universes/(\d+)(?:/|$|\?)")
+# /cloud/v2/universes/<id>, /universes/v1/<id>/places/<id>, /universes/<id>:restartServers, ?universeId=<id>
+UNIVERSE_IN_PATH = re.compile(r"universes/(?:v\d+/)?(\d+)", re.I)
+PLACE_IN_PATH = re.compile(r"places/(?:v\d+/)?(\d+)", re.I)
+# an id in the query can make a request off-limits, never make it a TEST one: the server goes by the route
+UNIVERSE_IN_QUERY = re.compile(r"universe_?ids?=([^&]*)", re.I)
+PLACE_IN_QUERY = re.compile(r"place_?ids?=([^&]*)", re.I)
 
 
 def game_ids():
     """{test_universe, test_place, live_universe, live_place} as strings ("" while game.toml has 0)."""
-    return {k: (str(v) if v else "") for k, v in game_config.ids(ROOT).items()}
+    ids = {k: (str(v) if v else "") for k, v in game_config.ids(ROOT).items()}
+    for what in ("universe", "place"):
+        if ids["test_" + what] and ids["test_" + what] == ids["live_" + what]:
+            raise CloudError("game.toml has one %s as TEST and as LIVE: fix ids.test_%s or ids.live_%s first"
+                             % (what, what, what))
+    return ids
 
 
 def test_universes():
@@ -122,14 +139,63 @@ def game_name():
     return str(game_config.game(ROOT).get("name") or "this game")
 
 
+def plain_path(path):
+    """The path as the server reads it: percent-encoding undone. A path that hides something
+    (encoded twice, "..", an empty segment, a backslash) is refused."""
+    plain = urllib.parse.unquote(path)
+    route = plain.split("?")[0]
+    if (urllib.parse.unquote(plain) != plain or "\\" in route or "//" in route or "#" in plain
+            or any(seg in (".", "..") for seg in route.split("/"))
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in plain)):
+        raise CloudError("this path is not written plainly: use it without .., // or double encoding")
+    return plain
+
+
+def _ids(rx, plain):
+    return rx.findall(plain.split("?")[0])
+
+
+def _asked_ids(rx, plain):
+    """The ids of the query, as written ("" and "1,2" too: neither is the TEST id)."""
+    return rx.findall(plain.partition("?")[2])
+
+
+def route_ids(plain):
+    """(universes, places) of the route. A universes/ or places/ segment followed by something
+    that is not an id is refused: it cannot be told whose it is."""
+    route = plain.split("?")[0]
+    for word, rx in (("universes", UNIVERSE_IN_PATH), ("places", PLACE_IN_PATH)):
+        for rest in re.findall(r"(?:^|/)%s/(?!v\d+/)([^/]+)" % word, route, re.I):
+            if not re.fullmatch(r"\d+(?::[A-Za-z]+)?", rest):
+                raise CloudError("%s/%s is not an id" % (word, rest))
+    return _ids(UNIVERSE_IN_PATH, plain), _ids(PLACE_IN_PATH, plain)
+
+
 def denied_path(path):
     """True when raw must refuse this path."""
-    if ALWAYS_DENY.search(path):
+    plain = plain_path(path)
+    if ALWAYS_DENY.search(plain):
         return True
-    if not DENY.search(path):
+    if not DENY.search(plain):
         return False
-    ids = UNIVERSE_IN_PATH.findall(path)
-    return not ids or any(u not in test_universes() for u in ids)
+    ids = route_ids(plain)[0]
+    return not ids or any(u not in test_universes() for u in ids + _asked_ids(UNIVERSE_IN_QUERY, plain))
+
+
+def off_test(path):
+    """True when the path names a universe or a place that is not the TEST one (game.toml)."""
+    plain, ids = plain_path(path), game_ids()
+    universes, places = route_ids(plain)
+    return bool(any(u not in test_universes() for u in universes + _asked_ids(UNIVERSE_IN_QUERY, plain))
+                or any(p == ids["live_place"] or (not universes and p != ids["test_place"]) for p in places)
+                or any(p != ids["test_place"] for p in _asked_ids(PLACE_IN_QUERY, plain)))
+
+
+def needs_owner(path):
+    """True when a write to this path needs the owner: it is not plainly on the TEST experience."""
+    return off_test(path) or not any(route_ids(plain_path(path)))
+
+
 MONEY = re.compile(r"(game-?pass|developer-?product|creator-store|price)", re.I)
 TYPES = {"audio": "Audio", "decal": "Decal", "model": "Model", "animation": "Animation"}
 # Animation clips upload as a KeyframeSequence saved from Studio (.rbxm/.rbxmx).
@@ -186,9 +252,12 @@ def log(method, path, status):
         pass
 
 
-def request(method, path, body=None, headers=None, return_status=False):
+def request(method, path, body=None, headers=None, return_status=False, approved=False):
     if not path.startswith("/"):
         raise CloudError("path must start with /")
+    # every command's writes pass here: one that forgets its own check still stops
+    if method != "GET" and not approved and off_test(path):
+        raise CloudError("this writes outside the TEST experience of game.toml: needs --yes-owner-approved")
     base = path.split("?")[0]
     hdrs = {"x-api-key": load_key(), "User-Agent": "%s-roblox_cloud/1" % game_config.project_id(ROOT)}
     if headers:
@@ -298,6 +367,9 @@ def publish(universe, place, file, published=False, approved=False):
     if live_target(universe, place) and not approved:
         raise CloudError("universe %s / place %s is the LIVE experience in game.toml: publishing there "
                          "needs --yes-owner-approved" % (universe, place))
+    if str(universe) not in test_universes() and not approved:
+        raise CloudError("universe %s is not the TEST experience in game.toml: publishing there needs "
+                         "--yes-owner-approved" % universe)
     if not os.path.isfile(file):
         raise CloudError("file not found: " + file)
     ext = os.path.splitext(file)[1].lower()
@@ -306,7 +378,7 @@ def publish(universe, place, file, published=False, approved=False):
         data = fh.read()
     vt = "Published" if published else "Saved"
     return request("POST", "/universes/v1/%s/places/%s/versions?versionType=%s" % (universe, place, vt),
-                   data, {"Content-Type": ctype})
+                   data, {"Content-Type": ctype}, approved=approved)
 
 
 def _test_place(universe):
@@ -441,11 +513,17 @@ def raw(method, path, body_text, approved):
     if denied_path(path):
         raise CloudError("raw refuses secrets / inventory everywhere, and data stores / memory stores / "
                          "luau execution outside the TEST experience (%s)" % ", ".join(sorted(test_universes())))
-    if MONEY.search(path) and not approved:
+    if MONEY.search(plain_path(path)) and not approved:
         raise CloudError("this path touches passes/products/prices: needs --yes-owner-approved")
+    if method != "GET" and not approved:
+        ids = game_ids()
+        live = [ids["live_universe"], ids["live_place"]]
+        if needs_owner(path) or any(i and re.search(r"(?<!\d)%s(?!\d)" % i, plain_path(path) + " " + (body_text or ""))
+                                    for i in live):
+            raise CloudError("this write is not on the TEST experience of game.toml: needs --yes-owner-approved")
     body = body_text.encode("utf-8") if body_text else None
     hdrs = {"Content-Type": "application/json"} if body else None
-    return request(method, path, body, hdrs)
+    return request(method, path, body, hdrs, approved=approved)
 
 
 # ---- store items: developer products + game passes -------------------------------------------------------
@@ -522,7 +600,7 @@ def monet_create(kind, universe, name, description, price, for_sale=False, appro
     if not name or price is None:
         raise CloudError("name and a price >= 1 are required")
     body, ctype = _monet_form(name, description or "", price, bool(for_sale), icon)
-    resp = request("POST", MONET[kind][0] % universe, body, {"Content-Type": ctype})
+    resp = request("POST", MONET[kind][0] % universe, body, {"Content-Type": ctype}, approved=approved)
     return _monet_row(kind, resp)
 
 
@@ -533,7 +611,8 @@ def monet_update(kind, universe, item_id, approved=False, **changes):
     if kind not in MONET:
         raise CloudError("kind must be product or pass")
     body, ctype = _monet_form(**changes)
-    request("PATCH", (MONET[kind][0] % universe) + "/%s" % int(item_id), body, {"Content-Type": ctype})
+    request("PATCH", (MONET[kind][0] % universe) + "/%s" % int(item_id), body, {"Content-Type": ctype},
+            approved=approved)
     return monet_get(kind, universe, item_id)
 
 
@@ -583,32 +662,74 @@ def environment_source():
         return fh.read()
 
 
-def erasure_stores(env):
-    source = environment_source()
+ERASURE_KINDS = ("standard", "ordered", "memory")
+STORE_KEY = re.compile(r"[A-Za-z0-9_./:-]*\{UserId\}[A-Za-z0-9_./:-]*")
+
+
+def erasure_plan(env):
+    """[(store name, key format, kind)] of every store that holds player data. A store whose
+    key format or type is not written down stops the erasure: a wrong key finds nothing, and
+    nothing found looks like nothing left."""
+    source = re.sub(r"--\[(=*)\[.*?\]\1\]", "", environment_source(), flags=re.S)
     source = re.sub(r"--[^\n]*", "", source)
     tables = {}
-    for name in ("Stores", "Suffixes"):
-        match = re.search(r"\b" + name + r"\s*=\s*\{([^{}]*)\}", source)
+    for name in ("Stores", "Suffixes", "StoreKeys", "StoreKinds"):
+        found = len(re.findall(r"\b" + name + r"\s*=\s*\{", source))
+        if not found and name in ("StoreKeys", "StoreKinds"):
+            raise CloudError("Environment.%s is not in src/shared/Config/Environment.lua. Add a row for every "
+                             "store in Stores: StoreKeys has the key your save code uses, with {UserId} in it "
+                             "(player_{UserId}); StoreKinds has standard, ordered or memory. Check each key "
+                             "against the save code: a wrong one finds nothing" % name)
+        if found > 1:
+            raise CloudError("Environment.%s is there %d times; refusing partial erasure" % (name, found))
+        match = re.search(r"\b" + name + r'\s*=\s*\{((?:[^{}"]|"[^"\n]*")*)\}', source)
         if not match:
             raise CloudError("cannot parse Environment." + name)
         body = match.group(1)
-        rows = re.findall(r'([A-Za-z_][A-Za-z_0-9]*)\s*=\s*"([A-Za-z_0-9]+)"\s*,?', body)
-        rest = re.sub(r'[A-Za-z_][A-Za-z_0-9]*\s*=\s*"[A-Za-z_0-9]+"\s*,?', "", body)
-        if rest.strip() or not rows or len(dict(rows)) != len(rows):
+        row = r'([A-Za-z_][A-Za-z_0-9]*)\s*=\s*"(%s)"\s*,?' % (r'[^"\n]+' if name == "StoreKeys" else "[A-Za-z_0-9]+")
+        rows = re.findall(row, body)
+        if re.sub(row, "", body).strip() or not rows or len(dict(rows)) != len(rows):
             raise CloudError("unsupported Environment." + name + " syntax; refusing partial erasure")
         tables[name] = dict(rows)
     suffix = "" if env == "live" else tables["Suffixes"].get(env)
     if suffix is None:
         raise CloudError("missing environment suffix")
-    stores = sorted({name + suffix for name in tables["Stores"].values()})
-    if any(len(name) > 50 for name in stores):
-        raise CloudError("store name exceeds 50 characters")
-    return stores
+    plan = []
+    for store, name in sorted(tables["Stores"].items(), key=lambda kv: kv[1]):
+        kind, key = tables["StoreKinds"].get(store, ""), tables["StoreKeys"].get(store, "")
+        if kind not in ERASURE_KINDS:
+            raise CloudError("Environment.StoreKinds has no type for %s (standard, ordered or memory); "
+                             "refusing partial erasure" % store)
+        if not STORE_KEY.fullmatch(key):
+            raise CloudError("Environment.StoreKeys has no key format with {UserId} for %s; refusing partial "
+                             "erasure" % store)
+        if len(name + suffix) > 50:
+            raise CloudError("store name exceeds 50 characters")
+        plan.append((name + suffix, key, kind))
+    return plan
 
 
-def erasure_entry_path(universe, store, user_id):
-    query = urllib.parse.urlencode({"datastoreName": store, "scope": "global", "entryKey": user_id})
+def erasure_stores(env):
+    return [name for name, _, _ in erasure_plan(env)]
+
+
+def erasure_entry_path(universe, store, key, kind="standard"):
+    if kind == "ordered":
+        return "/cloud/v2/universes/%s/ordered-data-stores/%s/scopes/global/entries/%s" % (
+            universe, store, urllib.parse.quote(key, safe=""))
+    query = urllib.parse.urlencode({"datastoreName": store, "scope": "global", "entryKey": key})
     return "/datastores/v1/universes/%s/standard-datastores/datastore/entries/entry?%s" % (universe, query)
+
+
+def _entry_there(path):
+    """False when the store has no entry under this key (404, or 204: erased before)."""
+    try:
+        status, _ = request("GET", path, return_status=True)
+    except CloudError as err:
+        if err.status == 404:
+            return False
+        raise
+    return status != 204
 
 
 def erase_user(user_id, request_id, env, dry_run=False, approved=False):
@@ -616,32 +737,33 @@ def erase_user(user_id, request_id, env, dry_run=False, approved=False):
     user_id = ops_user(user_id)
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", request_id or ""):
         raise CloudError("request-id must be 1-128 letters, digits, dots, colons, underscores or hyphens")
-    stores = erasure_stores(env)
+    plan = erasure_plan(env)
     result = {"requestId": request_id, "userId": user_id, "environment": env,
-              "universe": universe, "stores": stores, "result": "dry-run"}
+              "universe": universe, "stores": [name for name, _, _ in plan], "result": "dry-run",
+              "erased": [], "notFound": [],
+              # a memory store has no erasure here: Roblox drops its items by themselves (45 days at most)
+              "expires": [name for name, _, kind in plan if kind == "memory"]}
     if dry_run:
         return result
     os.makedirs(os.path.dirname(ERASURE_LOG), exist_ok=True)
     with open(ERASURE_LOG, "a", encoding="utf-8") as audit:
         result["result"] = "failed"
         try:
-            for store in stores:
-                path = erasure_entry_path(universe, store, user_id)
-                try:
-                    request("DELETE", path)
-                except CloudError as err:
-                    if err.status != 404:
-                        raise
-                try:
-                    status, _ = request("GET", path, return_status=True)
-                    if status == 204:
-                        continue
-                except CloudError as err:
-                    if err.status == 404:
-                        continue
-                    raise
-                raise CloudError("erasure read-back still returned an entry for " + store)
-            result["result"] = "deleted-and-verified"
+            for store, key, kind in plan:
+                if kind == "memory":
+                    continue
+                path = erasure_entry_path(universe, store, key.replace("{UserId}", user_id), kind)
+                if not _entry_there(path):
+                    result["notFound"].append(store)
+                    continue
+                request("DELETE", path, approved=approved)
+                if _entry_there(path):
+                    raise CloudError("erasure read-back still returned an entry for " + store)
+                result["erased"].append(store)
+            # a store without an entry is not an erasure: the player never used it, or its key
+            # format in StoreKeys is wrong. Only a full set says "deleted-and-verified".
+            result["result"] = ("nothing-found" if not result["erased"] else
+                                "partly-found" if result["notFound"] else "deleted-and-verified")
         except CloudError as err:
             if err.status is not None:
                 raise CloudError("erasure HTTP %s; verify DataStore entry read/delete scopes and network access"
@@ -748,7 +870,7 @@ def live_config_set(env, value, approved=False, dry_run=False):
     if dry_run:
         return result
     md5 = base64.b64encode(hashlib.md5(body).digest()).decode("ascii")
-    request("POST", path, body, {"Content-Type": "application/json", "content-md5": md5})
+    request("POST", path, body, {"Content-Type": "application/json", "content-md5": md5}, approved=approved)
     back = request("GET", path)
     if back != value:
         raise CloudError("live-config read-back differs from what was written")
@@ -813,7 +935,7 @@ def _set_restriction(action, user_id, env, approved, active, reason="", duration
     body = json.dumps({"gameJoinRestriction": gjr}).encode("utf-8")
     try:
         resp = request("PATCH", restriction_path(universe, user_id, "?updateMask=gameJoinRestriction"), body,
-                       {"Content-Type": "application/json"})
+                       {"Content-Type": "application/json"}, approved=approved)
         if _restriction_row(resp)["active"] != active:
             raise CloudError("%s read-back disagrees: restriction active is not %s" % (action, active))
         row["result"] = "applied-and-verified"
@@ -965,6 +1087,38 @@ def selftest():
           not denied_path("/cloud/v2/universes/2000000001/data-stores")
           and not denied_path("/cloud/v2/universes/2000000001/memory-store/sorted-maps/m/items")
           and not denied_path("/cloud/v2/universes/2000000001/places/1/luau-execution-session-tasks"))
+    refused = [("POST", "/universes/v1/1000000001/places/1000000002/versions?versionType=Published"),
+               ("PATCH", "/cloud/v2/universes/1000000001?updateMask=visibility"),
+               ("POST", "/cloud/v2/universes/1000000001:restartServers"),
+               ("PATCH", "/cloud/v2/universes/1000000001/user-restrictions/5"),
+               ("PATCH", "/cloud/v2/universes/%31000000001?updateMask=visibility"),
+               ("POST", "/cloud/v2/universes/3000000001:restartServers"),
+               ("POST", "/assets/v1/assets"), ("PATCH", "/x/v1/places/1000000002"),
+               ("POST", "/cloud/v2/universes/2000000001/x?target=1000000001")]
+    sent[:] = []
+    for method, path in refused:
+        check("raw: a write off TEST needs the owner: " + path,
+              expect_err(lambda: raw(method, path, "{}", False), "needs --yes-owner-approved") and not sent)
+    check("raw: LIVE named in the body needs the owner",
+          expect_err(lambda: raw("POST", "/cloud/v2/universes/2000000001/x", '{"to": 1000000001}', False),
+                     "needs --yes-owner-approved") and not sent)
+    for path in ("/%64atastores/v1/universes/1000000001/standard-%64atastores",
+                 "/cloud/v2/universes/2000000001/%73ecrets",
+                 "/cloud/v2/universes/1000000001:x/data-stores",
+                 "/universes/v1/1000000001/data-stores"):
+        check("raw: an encoded or odd path is still refused: " + path,
+              expect_err(lambda: raw("GET", path, None, True), "refuses") and not sent)
+    for path in ("/cloud/v2/universes/2000000001/../1000000001", "/a//b", "/%2564atastores/x"):
+        check("raw: a path that hides something is refused: " + path,
+              expect_err(lambda: raw("GET", path, None, True), "not written plainly") and not sent)
+    check("no command can write to LIVE without the owner",
+          expect_err(lambda: request("PATCH", "/cloud/v2/universes/1000000001", b"{}"), "needs --yes-owner-approved")
+          and not sent)
+    seq[:] = [{}, {}]
+    raw("POST", "/cloud/v2/universes/2000000001:restartServers", "{}", False)
+    raw("PATCH", "/cloud/v2/universes/1000000001", "{}", True)
+    check("raw: a write on TEST, and an approved one, are sent", len(sent) == 2)
+    sent[:] = []
     check("raw gates passes without approval", expect_err(lambda: raw("POST", "/game-passes/v1/universes/1/game-passes", "{}", False), "needs --yes-owner-approved"))
     check("upload needs exactly one creator", expect_err(lambda: upload(ogg, "T", "audio"), "exactly one"))
     txt = os.path.join(tmp, "k.txt")
@@ -1118,32 +1272,53 @@ def selftest():
           and expect_err(lambda: erase_user("123", "bad\nrequest", "test"), "request-id"))
     real_env_source = environment_source
     env_box = {"v": 'Stores = { PlayerProfile = "PlayerProfile", }, ConfigStores = { LiveConfig = "LiveConfig" }, '
-                    'Suffixes = { test = "_test", studio = "_studio" }'}
+                    'Suffixes = { test = "_test", studio = "_studio" }, '
+                    'StoreKeys = { PlayerProfile = "player_{UserId}" }, StoreKinds = { PlayerProfile = "standard" }'}
     globals()["environment_source"] = lambda: env_box["v"]
     plan = erase_user("123", "dry1", "test", dry_run=True)
     check("erase dry-run reads config stores, makes no HTTP or audit writes",
           plan["stores"] == ["PlayerProfile_test"] and plan["result"] == "dry-run"
           and not sent and not os.path.exists(ERASURE_LOG))
 
+    held = {}                                    # the entries a stand-in server holds, by path
+
     def erased_open(req, timeout=0):
         sent.append(req)
-        if req.get_method() == "GET":
+        path = req.full_url[len(HOST):]
+        if path not in held:
             raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, io.BytesIO(b"{}"))
-        return FakeResp(204, {})
+        if req.get_method() == "DELETE":
+            del held[path]
+            return FakeResp(204, {})
+        return FakeResp(200, {"Data": {"private": "never-log-this"}})
+    profile = erasure_entry_path("2000000001", "PlayerProfile_test", "player_123")
+    held[profile] = True
+    check("a path that names TEST in the query only is not TEST",
+          needs_owner("/x/v1/things?universeId=" + fake_ids["test_universe"])
+          and denied_path("/cloud/v2/data-stores?universeId=" + fake_ids["test_universe"])
+          and off_test("/cloud/v2/universes/2000000001/x?universeId=5")
+          and expect_err(lambda: off_test("/cloud/v2/universes/me/x"), "not an id")
+          and not off_test("/universes/v1/2000000001/places/2000000002/versions?versionType=Saved")
+          and not off_test("/cloud/v2/universes/2000000001:restartServers"))
 
     _URLOPEN = erased_open
     erased = erase_user("123", "r1", "test")
     with open(ERASURE_LOG, encoding="utf-8") as fh:
         audit_rows = [json.loads(line) for line in fh]
-    check("erase DELETE then GET confirms absent global user key",
-          [r.get_method() for r in sent] == ["DELETE", "GET"]
-          and "datastoreName=PlayerProfile_test&scope=global&entryKey=123" in sent[0].full_url
-          and erased["result"] == "deleted-and-verified")
+    check("erase finds the player's own key, deletes it and reads it back absent",
+          [r.get_method() for r in sent] == ["GET", "DELETE", "GET"] and not held
+          and "datastoreName=PlayerProfile_test&scope=global&entryKey=player_123" in sent[1].full_url
+          and erased["result"] == "deleted-and-verified" and erased["erased"] == ["PlayerProfile_test"])
     check("erase audit whitelist contains no profile data",
           len(audit_rows) == 1 and set(audit_rows[0]) == {
-              "requestId", "userId", "environment", "universe", "stores", "result", "time"})
+              "requestId", "userId", "environment", "universe", "stores", "result", "time",
+              "erased", "notFound", "expires"})
+    again = erase_user("123", "r1b", "test")
+    check("erase that finds nothing says so, and never says deleted",
+          again["result"] == "nothing-found" and again["notFound"] == ["PlayerProfile_test"]
+          and not again["erased"])
     _URLOPEN = fake_open
-    seq[:] = [{}, {"Data": {"private": "never-log-this"}}]
+    seq[:] = [{"Data": {}}, {}, {"Data": {"private": "never-log-this"}}]
     check("erase fails when read-back still exists",
           expect_err(lambda: erase_user("123", "r2", "test"), "still returned an entry"))
     _URLOPEN = err_open
@@ -1152,7 +1327,36 @@ def selftest():
         audit_text = fh.read()
     check("failed erasures are audited without response bodies or key",
           audit_text.count('"result": "failed"') == 2 and "never-log-this" not in audit_text and fake not in audit_text)
-    config = 'Stores = { One = "One", Two = "Two", }, Suffixes = { test = "_test", studio = "_studio" }'
+    keys = 'StoreKeys = { One = "player_{UserId}", Two = "u/{UserId}" }, '
+    kinds = 'StoreKinds = { One = "standard", Two = "ordered" }, '
+    config = keys + kinds + 'Stores = { One = "One", Two = "Two", }, Suffixes = { test = "_test", studio = "_studio" }'
+    env_box["v"] = config
+    _URLOPEN = erased_open
+    held.clear()
+    held["/cloud/v2/universes/2000000001/ordered-data-stores/Two_test/scopes/global/entries/u%2F123"] = True
+    sent[:] = []
+    two = erase_user("123", "r4", "test")
+    check("erase uses each store's own key format and type",
+          two["erased"] == ["Two_test"] and two["notFound"] == ["One_test"] and not held
+          and [r.get_method() for r in sent] == ["GET", "GET", "DELETE", "GET"])
+    check("erase says deleted only when every store had the entry", two["result"] == "partly-found")
+    env_box["v"] = "--[[ StoreKeys = { One = \"x\" } ]]\n" + config
+    check("erase reads past a block comment", erasure_stores("test") == ["One_test", "Two_test"])
+    env_box["v"] = config + "\n" + keys
+    check("erase refuses a table that is there twice", expect_err(lambda: erasure_stores("test"), "2 times"))
+    env_box["v"] = config.replace('Two = "ordered"', 'Two = "memory"')
+    check("erase names the memory stores it leaves to expire",
+          erase_user("123", "r5", "test")["expires"] == ["Two_test"])
+    sent[:] = []
+    for label, bad in (("no key format", config.replace(', Two = "u/{UserId}"', "")),
+                       ("a key without {UserId}", config.replace("u/{UserId}", "u")),
+                       ("no type", config.replace(', Two = "ordered"', "")),
+                       ("an unknown type", config.replace('"ordered"', '"other"')),
+                       ("no StoreKeys table", config.replace(keys, ""))):
+        env_box["v"] = bad
+        check("erase refuses " + label + " before HTTP",
+              expect_err(lambda: erase_user("123", "r6", "test"), "Environment.StoreK") and not sent)
+    _URLOPEN = fake_open
     env_box["v"] = config
     check("erase discovers every configured store and live has no suffix",
           erasure_stores("test") == ["One_test", "Two_test"]
@@ -1292,13 +1496,14 @@ def selftest():
     check("never-publish guard: the LIVE universe or LIVE place needs the owner flag, Saved or not",
           expect_err(lambda: publish(fake_ids["live_universe"], "5", place_file), "--yes-owner-approved")
           and expect_err(lambda: publish("5", fake_ids["live_place"], place_file), "--yes-owner-approved")
+          and expect_err(lambda: publish("5", "6", place_file), "not the TEST experience")
           and expect_err(lambda: publish("5", "6", place_file, published=True), "--yes-owner-approved"))
     _URLOPEN = fake_open
     sent[:] = []
     seq[:] = [{"versionNumber": 3}]
-    publish("5", "6", place_file)
-    check("a Saved publish to a non-live place needs no flag",
-          sent[0].full_url.endswith("/universes/v1/5/places/6/versions?versionType=Saved"))
+    publish(fake_ids["test_universe"], "6", place_file)
+    check("a Saved publish on TEST needs no flag",
+          sent[0].full_url.endswith("/universes/v1/2000000001/places/6/versions?versionType=Saved"))
     globals()["game_ids"] = lambda: {"test_universe": "", "test_place": "", "live_universe": "", "live_place": ""}
     check("ids still 0 in game.toml -> clean errors",
           expect_err(lambda: publish_test(file=place_file), "no TEST universe id yet")
@@ -1444,9 +1649,13 @@ def main(argv=None):
                 with open(a.out, "w", encoding="utf-8") as fh:
                     json.dump(prev, fh, indent=2)
         elif a.cmd == "status":
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", a.operation):
+                raise CloudError("--operation is the id the upload printed (letters, digits, - and _)")
             op = request("GET", "/assets/v1/operations/" + a.operation)
             out_json(summarize(op.get("response") or {}) if op.get("done") else {"done": False})
         elif a.cmd == "asset":
+            if not re.fullmatch(r"[0-9]{1,20}", a.id):
+                raise CloudError("--id is a number")
             out_json(request("GET", "/assets/v1/assets/%s?readMask=displayName,assetType,state,moderationResult" % a.id))
         elif a.cmd == "publish":
             out_json(publish(a.universe, a.place, a.file, a.published, a.yes_owner_approved))

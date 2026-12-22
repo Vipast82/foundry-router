@@ -86,15 +86,42 @@ return function(T, L)
         T.eq(V.changed(still), false, "only the timer moved")
     end)
 
-    T.test("diff: world values count like gui objects, noisy ones never", function()
+    T.test("diff: drawn world objects count like gui objects, noisy ones never", function()
         local V = lib()
         local d = V.diff(
-            snap({}, { coins = "5", t = "1" }),
-            snap({}, { coins = "5", t = "2" }),
-            snap({}, { coins = "3", t = "3" })
+            snap({}, { ["tag.Door"] = "5 drawn #1", t = "1" }),
+            snap({}, { ["tag.Door"] = "5 drawn #1", t = "2" }),
+            snap({}, { ["tag.Door"] = "3 drawn #2", t = "3" })
         )
         T.eq(d.world, 1)
         T.eq(d.noise, 1)
+        T.eq(V.changed(d), true)
+    end)
+
+    T.test("diff: something that always turns is noise, one object more still counts", function()
+        local V = lib()
+        local function door(count, mark)
+            return snap({}, { ["tag.Door"] = count .. " drawn", ["tag.Door.look"] = "#" .. mark })
+        end
+        T.eq(V.changed(V.diff(door(5, "1"), door(5, "2"), door(5, "3"))), false)
+        local d = V.diff(door(5, "1"), door(5, "2"), door(6, "3"))
+        T.eq(d.world, 1)
+        T.eq(V.changed(d), true)
+    end)
+
+    T.test("verdict: an attribute nobody sees is no visible change, and is named", function()
+        local V = lib()
+        local function with_(coins)
+            local s = snap({ raw() })
+            s.info = { ["player.Coins"] = coins }
+            return s
+        end
+        local d = V.diff(with_("5"), with_("5"), with_("3"))
+        T.eq(V.changed(d), false)
+        local ok, line = V.verdict(ROW, d)
+        T.eq(ok, false, "an intended feedback that does not show")
+        T.ok(string.find(line, "not visible: player.Coins 5 -> 3", 1, true) ~= nil, line)
+        T.eq((V.verdict(with({ feedback = "none_intended" }), d)), true)
     end)
 
     T.test("verdict: intended needs a change, none_intended needs none, a graded row holds its grade", function()

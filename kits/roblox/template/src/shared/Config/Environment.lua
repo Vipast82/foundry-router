@@ -49,9 +49,23 @@ local Environment = {
     -- Every DataStore / OrderedDataStore / MemoryStore name the game uses. The key is the id code
     -- passes to Util/Environment.storeName; the value is the EXACT live name. Never rename a value:
     -- live saves are stored under it. A new store adds a row here. Roblox caps a data store name
-    -- at 50 characters. tools/assets/roblox_cloud.py reads this table (erase-user).
+    -- at 50 characters. tools/assets/roblox_cloud.py reads this table and the two below it
+    -- (erase-user): a store without a row in all three stops an erasure request.
     Stores = {
         PlayerProfile = "PlayerProfile", -- the player's saved profile (rename before first live use)
+    },
+
+    -- The exact key a player's entry has in each store. {UserId} stands for the user id, written
+    -- as Roblox's own right-to-erasure templates want it. The code that saves must use the same
+    -- key: a wrong format here finds nothing to erase.
+    StoreKeys = {
+        PlayerProfile = "player_{UserId}",
+    },
+
+    -- "standard" (DataStore, ProfileStore), "ordered" (OrderedDataStore) or "memory" (MemoryStore:
+    -- its items expire by themselves and are not erased by the tool).
+    StoreKinds = {
+        PlayerProfile = "standard",
     },
 
     -- Stores that hold no player data (owner-written switches). Util/Environment.storeName

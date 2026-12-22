@@ -433,6 +433,26 @@ for _, name in
 do
     base[name] = (roblox :: any)[name]
 end
+-- The game's code sees Roblox's globals and what this file gives it, nothing of Lune: with these
+-- three it could reach Lune's own require.
+for _, name in { "getfenv", "setfenv", "loadstring" } do
+    base[name] = notPure(name)
+end
+-- `debug.info(f, "f")` hands out functions, so only what a game uses is left; `_G` is the game's own
+base.debug = {
+    traceback = debug.traceback,
+    info = function(at, ...)
+        local what = (...)
+        if type(at) == "thread" or (type(what) == "string" and string.find(what, "f", 1, true)) then
+            error("Loader: debug.info of a thread or with \"f\" is not available", 2)
+        end
+        return debug.info(type(at) == "number" and at + 1 or at, what) -- + 1: this function is one level
+    end,
+    profilebegin = function() end,
+    profileend = function() end,
+}
+base._G = {}
+base.shared = base._G
 Loader.env = base
 
 local function requireInst(target)

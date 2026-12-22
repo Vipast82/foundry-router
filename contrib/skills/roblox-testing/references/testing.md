@@ -42,7 +42,7 @@ type Store = {
 local function newCurrencyService(store: Store)
 	local service = {}
 	function service.award(userId: number, amount: number): number
-		local key = `User_{userId}`
+		local key = `player_{userId}`
 		local balance = (store:GetAsync(key) or 0) + amount
 		store:SetAsync(key, balance)
 		return balance

@@ -8,6 +8,7 @@ with a fake step runner."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import textwrap
@@ -121,6 +122,9 @@ FAKE_PIPELINE = textwrap.dedent('''\
     print(f"PIPELINE {sprint} {res}")
     ''')
 
+
+# a complete, green host half (v0.181.370: each of its steps must be there)
+HOST_OK = {k: True for k in SC._sg().HOST_STEPS}
 
 def agent(ctx):
     p = ctx["prompt"]
@@ -263,7 +267,7 @@ def test_pipeline_runs_host_calls_finish_in_order(tmp_path, monkeypatch):
                 {"run_id": "rid-1", "head": head, "result": "PASS", "mode": "calls"}))
             return 0, "CALLS P1 PASS"
         (repo / "docs" / "progress" / "P1_gate_verdicts.json").write_text(json.dumps(
-            {"headSha": head, "lune": True}))
+            {"headSha": head, **HOST_OK}))
         (repo / "docs" / "progress" / "P1_gate_expect.json").write_text(json.dumps(
             {"files": {"src/a.txt": "1"}}))
         return 0, "host ok"
@@ -293,7 +297,7 @@ def test_pipeline_binds_the_test_studio_by_the_client_title_match(tmp_path, monk
         if "calls" in cmd:
             return 1, "boom"
         (repo / "docs" / "progress" / "P1_gate_verdicts.json").write_text(json.dumps(
-            {"headSha": "e" * 40, "lune": True}))
+            {"headSha": "e" * 40, **HOST_OK}))
         (repo / "docs" / "progress" / "P1_gate_expect.json").write_text(json.dumps(
             {"files": {"src/a.txt": "1"}}))
         return 0, "host ok"
@@ -329,7 +333,7 @@ def test_pipeline_keeps_a_run_whose_head_moved_by_docs_only_commits(tmp_path, mo
                 {"run_id": "rid-1", "head": new, "result": "PASS", "mode": "calls"}))
             return 0, "CALLS P1 PASS"
         (repo / "docs" / "progress" / "P1_gate_verdicts.json").write_text(json.dumps(
-            {"headSha": old, "lune": True}))
+            {"headSha": old, **HOST_OK}))
         (repo / "docs" / "progress" / "P1_gate_expect.json").write_text(json.dumps(
             {"files": {"src/a.txt": "1"}}))
         return 0, "host ok"
@@ -348,7 +352,7 @@ def test_pipeline_host_failure_and_calls_error(tmp_path):
         if cmd[:2] == ["git", "-C"]:
             return 0, head
         (repo / "docs" / "progress" / "P1_gate_verdicts.json").write_text(json.dumps(
-            {"headSha": head, "lune": False}))
+            {"headSha": head, **HOST_OK, "lune": False}))
         return 0, "FAIL: GATE lune - see the LUNE line above\nother"
     st = SC.run_pipeline(_pipe_args(repo), run=host_fail, log=lambda s: None)
     assert st["result"] == "FAIL" and st["stage"] == "host"
@@ -362,7 +366,7 @@ def test_pipeline_host_failure_and_calls_error(tmp_path):
         if "-Finish" in cmd:
             raise AssertionError("-Finish never runs after a tooling ERROR")
         (repo / "docs" / "progress" / "P1_gate_verdicts.json").write_text(json.dumps(
-            {"headSha": head, "lune": True}))
+            {"headSha": head, **HOST_OK}))
         (repo / "docs" / "progress" / "P1_gate_expect.json").write_text(json.dumps({"files": {"a": "1"}}))
         return 0, ""
     st = SC.run_pipeline(_pipe_args(repo), run=calls_err, log=lambda s: None)
@@ -986,6 +990,29 @@ def test_a_refused_bot_block_and_a_tooling_error(env):
     assert not e.c.store.holds("game", "T1")
 
 
+def test_a_bot_block_stopped_by_files_goes_to_the_one_who_can_fix_them(env):
+    """v0.181.370: both became a Lead case. The sprint's own file: its session is told."""
+    stop = ("tooling: UNCOMMITTED: the working tree has changes HEAD does not, and Studio shows them: "
+            "M {}. Commit the ones that are this sprint's work, then request the gate again")
+    e = bots_env(env, [{"result": "ERROR", "error": stop.format("src/a.txt")}])
+    P = e.c.projects["game"]
+    real = P.adapter.describe
+    P.adapter.describe = lambda tid: dataclasses.replace(real(tid), scope=["src/a.txt"])
+    drive(e, lambda t: any("The scripted bot matches did not run: UNCOMMITTED" in x for _, x in e.client.log))
+    assert task(e)["state"] != S.BLOCKED
+
+
+def test_a_bot_block_stopped_by_someone_elses_files_is_the_owners(env):
+    stop = ("tooling: UNCOMMITTED: the working tree has changes HEAD does not, and Studio shows them: "
+            "M src/other.txt. Commit the ones that are this sprint's work, then request the gate again")
+    e = bots_env(env, [{"result": "ERROR", "error": stop}])
+    P = e.c.projects["game"]
+    real = P.adapter.describe
+    P.adapter.describe = lambda tid: dataclasses.replace(real(tid), scope=["src/a.txt"])
+    t = drive(e, lambda t: t["state"] == S.BLOCKED)
+    assert "UNCOMMITTED, not this sprint's: " in t["blocker"] and "src/other.txt" in t["blocker"]
+
+
 def test_a_block_that_polls_is_never_stale_and_one_that_hangs_is_stopped(env):
     """2026-11-13: `regression=full` died at the 6-minute stale-status watchdog because the
     runner planned for longer than that without a status update. A bots runner rewrites
@@ -1066,9 +1093,9 @@ def test_the_gate_process_gets_the_shared_cache_variable_only_with_both_switches
     calls = e.c.studio_calls
     orig = calls._spawn
 
-    def spy(cmd, log, run_id, extra_env=None):
+    def spy(cmd, log, run_id, extra_env=None, **k):
         seen.append(extra_env)
-        return orig(cmd, log, run_id, extra_env)
+        return orig(cmd, log, run_id, extra_env, **k)
     calls._spawn = spy
     drive(e, lambda t: bool(sc(e).get("run")))
     if on:

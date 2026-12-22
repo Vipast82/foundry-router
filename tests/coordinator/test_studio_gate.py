@@ -418,8 +418,9 @@ def commit(r, msg="c"):
 
 
 @pytest.fixture
-def repo(tmp_path):
+def repo(tmp_path, monkeypatch):
     r = tmp_path / "au"
+    monkeypatch.setenv("FAKE_STUDIO_REPO", str(r))         # what the fake Studio holds
     (r / "docs" / "progress").mkdir(parents=True)
     (r / "tests" / "lib").mkdir(parents=True)
     (r / ".gitignore").write_text(".plan/\n")
@@ -753,7 +754,7 @@ def test_story_defects_fail_lines_and_wrong_capture_size_fail(fakes, repo):
 def fake_host(repo, lune_ok=True, files_map=None):
     """run_cmd stub for git / hash_fnv / lune (real git for HEAD and status)."""
     def run(argv, cwd, timeout):
-        if argv[0] == "git" and argv[1] in ("rev-parse", "status"):
+        if argv[0] == "git" and argv[1] in ("rev-parse", "status", "log"):
             return G.default_run_cmd(argv, cwd, timeout)
         if argv[0] == "git":
             return 0, ""
@@ -822,13 +823,16 @@ def test_sprint_mode_host_failure_and_plan_checks_fail_gate(fakes, repo, monkeyp
     out = []
     rc = G.main(["--repo", str(repo), "sprint", "--sprint", "UI-T0"], out=out.append,
                 run_cmd=fake_host(repo, lune_ok=False))
-    assert rc == 1 and out[-1] == "GATE UI-T0 FAIL"
+    # v0.181.370: Studio not holding HEAD is a tooling stop (exit 2), as in the calls mode:
+    # nothing is judged on other code. The host and plan checks are still reported.
+    assert rc == 2 and out[-1] == "GATE UI-T0 FAIL"
     assert any(o.startswith("FAIL: lune.specs") for o in out)
     assert any(o.startswith("FAIL: host.live_hash") for o in out)
+    assert any(o.startswith("ERROR: GateTooling: PRE-PLAY verify") for o in out)
     assert any(o.startswith("FAIL: plan.stories") for o in out)
     assert any(o.startswith("FAIL: plan.selection") for o in out)
     v = json.load(open(gate_file(repo, "UI-T0", "latest.json")))
-    assert v["regression"]["selection"] == "ui"                                # ran the affected one
+    assert "PRE-PLAY verify" in v["error"] and not v.get("regression")       # nothing ran
 
 
 def test_live_hash_resolves_testlib_mounts(fakes, repo):
@@ -892,8 +896,10 @@ def test_live_verify_leaves_model_files_out(fakes, repo):
                        "assets/roblox/Props/P.rbxmx": "3"})
         assert g.checks[-1]["result"] == "PASS"
         assert "2 model file(s)" in g.last_verify_text
+        # only model files: the harness baseline is checked instead (v0.181.370: the scripts at
+        # HEAD come from git, so there always is one; before, no host-half file meant SKIP)
         g.live_verify({"assets/roblox/Bosses/BS-KING.rbxm": "2"})
-        assert g.checks[-1]["result"] == "SKIP" and g.checks[-1]["required"] is False
+        assert g.checks[-1]["result"] == "PASS" and "harness baseline" in g.last_verify_text
     finally:
         g.close()
     sent = [c["args"]["code"] for c in calls() if "verifyLive" in c["args"].get("code", "")]
@@ -1484,11 +1490,11 @@ def test_live_verify_checks_the_harness_baseline_when_nothing_loaded_is_under_te
     set_rules, calls = fakes
     set_rules([{"tool": "execute_luau", "match": "verifyLive",
                 "text": "VERIFY matched=3/3 mismatched=0 unresolved=0 skipped=0"}])
-    prog = repo / "docs" / "progress"
-    prog.mkdir(parents=True, exist_ok=True)
-    (prog / "L5_gate_expect_full.json").write_text(json.dumps({"rev": "x", "files": {
-        "tests/GateRunner.lua": "aa", "tests/RegressionIndex.lua": "bb",
-        "tests/AS_P7_check.lua": "cc", "src/a.lua": "dd"}}), encoding="utf-8")
+    # v0.181.370: the scripts at HEAD come from git (the sprint's own folder held the old file)
+    for rel in ("tests/GateRunner.lua", "tests/AS_P7_check.lua", "src/a.lua"):
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(f"-- {rel}\n", encoding="utf-8")
+    commit(repo, "the harness")
     g = G.Gate(str(repo), "L5", "sprint", call_timeout=10)
     try:
         g.live_verify({"assets/roblox/Bosses/BS-KING.rbxm": "2"}, running={"AS_P7_check"})
@@ -1560,7 +1566,8 @@ def test_a_docs_only_commit_keeps_the_host_half_verdicts(tmp_path):
     git("add", "-A")
     git("commit", "-q", "-m", "c1")
     c1 = git("rev-parse", "HEAD")
-    json.dump({"headSha": c1, "lune": True}, open(os.path.join(r, "docs", "progress", "X_gate_verdicts.json"), "w"))
+    json.dump({"headSha": c1, **{k: True for k in G.HOST_STEPS}},     # every step (v0.181.370)
+              open(os.path.join(r, "docs", "progress", "X_gate_verdicts.json"), "w"))
     json.dump({"files": {"src/a.lua": "x"}}, open(os.path.join(r, "docs", "progress", "X_gate_expect.json"), "w"))
     open(os.path.join(r, "docs", "progress", "Y_PLAN.md"), "w").write("plan\n")
     git("add", "docs/progress/Y_PLAN.md")
