@@ -144,12 +144,10 @@ def run(profile, state_dir: str, pid: str, tid: str, run_id: str, new_id: str, p
     marks: dict = {}
     game = slots.game_folder(str(getattr(profile, "id", "") or ""), slots.game_push_url(slot))
     url = slots.game_push_url(slot) or f"ssh://{slot['host']}{slots.HOST_ROOT}/{game}.git"
-    r = subprocess.run(["git", "-C", ws, "push", "-q", "--force", url,
-                        f"{commit}:refs/heads/{BRANCH}"], capture_output=True, timeout=600,
-                       env=slots.git_ssh_env(slot))
+    r = slots.push_game(slot, ws, commit, f"refs/heads/{BRANCH}", url=url, timeout=600)
     if r.returncode != 0:
         raise RerunError("cannot push the commit to the slot's mirror: "
-                         + (r.stderr or r.stdout).decode("utf-8", "replace").strip()[-300:])
+                         + (r.stderr or r.stdout or b"").decode("utf-8", "replace").strip()[-300:])
     marks["pushed"] = time.time()
     bl = (getattr(profile, "raw", None) or {}).get("blender") or {}
     library = str(bl.get("library") or "")

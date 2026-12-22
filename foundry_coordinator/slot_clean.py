@@ -63,6 +63,7 @@ from typing import Optional
 
 import foundry_platform as _plat
 
+from . import full_copy
 from . import procjob
 from . import slot_trim as T
 from . import slots as SL
@@ -217,7 +218,7 @@ def full_ids(*lists) -> None:
 def _git(repo: str, *args, inp: str = "", timeout: float = STEP_S, rcs=(0,)) -> str:
     r = subprocess.run(["git", "-C", repo, *args], input=inp.encode(), stdout=subprocess.PIPE,
                        stderr=subprocess.PIPE, timeout=timeout, creationflags=_NO_WINDOW,
-                       env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "LC_ALL": "C"})
+                       env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1", "LC_ALL": "C"})
     if rcs is not None and r.returncode not in rcs:
         raise Stop(f"git {args[0]} on this machine: " + (r.stderr or r.stdout).decode("utf-8", "replace").strip()[-300:])
     return r.stdout.decode("utf-8", "replace")
@@ -230,6 +231,7 @@ def beside(repo: str, folder: str) -> str:
     _git(os.path.dirname(folder) or ".", "init", "-q", "--bare", folder)
     with open(os.path.join(folder, "objects", "info", "alternates"), "w", encoding="utf-8", newline="\n") as f:
         f.write(objs.replace("\\", "/") + "\n")
+    full_copy.carry(repo, folder)          # a copy that lacks old files knows where they are
     return folder
 
 
@@ -248,7 +250,9 @@ def _whole(repo: str, oids, known=()) -> str:
         return ""
     full_ids(oids, known)
     text = "\n".join(sorted(set(oids)) + ["^" + o for o in sorted(set(known))]) + "\n"
-    r = subprocess.run(["git", "-C", repo, "rev-list", "--objects", "--quiet", "--stdin"], input=text.encode(),
+    r = subprocess.run(["git", "-C", repo, "rev-list", "--objects", "--quiet",
+                        # what the project's git server gave is there, though this copy may lack the file
+                        *(["--exclude-promisor-objects"] if full_copy.partial(repo) else []), "--stdin"], input=text.encode(),
                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=STEP_S, creationflags=_NO_WINDOW)
     return "" if r.returncode == 0 else (r.stderr.decode("utf-8", "replace").strip()[-300:] or f"exit {r.returncode}")
 
@@ -614,6 +618,7 @@ def _backup(saves: Saves, repo: str, workspace: str, past: list, loose: list, ha
     rows = [x.split() for x in _git(repo, "rev-list", "--no-walk", "--parents", "--stdin", inp="\n".join(inside) + "\n").splitlines()]
     names = {f"refs/saved/{o}": o for o in sorted(set(inside) - {p for r in rows for p in r[1:]})}
     _git(repo, "update-ref", "--stdin", inp="".join(f"update {n} {o}\n" for n, o in names.items()))
+    full_copy.bring(workspace, repo, [*names, *not_in.split()])         # git would fetch them one by one
     _git(repo, "bundle", "create", "-q", path, "--stdin", inp="\n".join(names) + "\n" + not_in)
     back = beside(workspace, os.path.join(work, "back.git"))
     end_at(back, gaps)
@@ -644,11 +649,13 @@ def _backup(saves: Saves, repo: str, workspace: str, past: list, loose: list, ha
 def cut_date(workspace: str, open_sprints: list, days: int, now: float) -> tuple:
     """(the date from which commits stay, the open sprint that holds it back or "")."""
     cut, why = now - days * 86400, ""
+    asked = sorted({b for sp in open_sprints for b in bases(sp)})
+    said = _git(workspace, "rev-list", "--no-walk", "--ignore-missing", "--timestamp", "--stdin",
+                inp="\n".join(asked) + "\n").split() if asked else []
+    dates = dict(zip(said[1::2], said[::2]))
     for sp in open_sprints:
         at = [float(sp["start"])] if sp.get("start") else []
-        for base in bases(sp):
-            said = _git(workspace, "show", "-s", "--format=%ct", base, "--", rcs=None).split()
-            at += [float(x) for x in said[-1:] if x.isdigit()]
+        at += [float(dates[b]) for b in bases(sp) if b in dates]
         if at and min(at) - MARGIN_S < cut:
             cut, why = min(at) - MARGIN_S, str(sp["id"])
     return cut, why
@@ -938,6 +945,19 @@ def record(store, pid: str, sid: str) -> dict:
         return {}
 
 
+def opened(c, P) -> list:
+    """The open sprints, each with its earliest start and all it started from: a sprint that was reset
+    or opened again begins a new attempt, but its gates still compare with the first one's."""
+    out = []
+    for t in c.store.tasks(P.id):
+        if t["state"] not in S.TERMINAL:
+            data = t.get("data") or {}
+            at = [float(x) for x in (t.get("started_ts"), data.get("queue_ts")) if x]
+            out.append({"id": t["task_id"], "start": min(at, default=0),
+                        "bases": [b for b in (t.get("base_sha"), data.get("task_base")) if b]})
+    return out
+
+
 def job_for(c, P, sid: str, slot: dict) -> dict:
     """What the worker needs to know from the store."""
     from . import slotkeep as SK
@@ -946,20 +966,12 @@ def job_for(c, P, sid: str, slot: dict) -> dict:
     from .tracks.manager import LIVE_STATES
     rows = c.store.tasks(P.id)
     live = [t for t in c.store.tracks(P.id) if t["state"] in LIVE_STATES]
-    opened = [t for t in rows if t["state"] not in S.TERMINAL]
     now = time.time()
-    def start(t: dict) -> dict:
-        """Its earliest start and all it started from: a sprint that was reset or opened again begins
-        a new attempt, but its gates still compare with the first one's."""
-        data = t.get("data") or {}
-        at = [float(x) for x in (t.get("started_ts"), data.get("queue_ts")) if x]
-        return {"id": t["task_id"], "start": min(at, default=0),
-                "bases": [b for b in (t.get("base_sha"), data.get("task_base")) if b]}
     return {"project": P.id, "workspace": P.profile.workspace, "branch": P.profile.branch,
             "state_dir": c.state_dir, "owner": SK.owner_id(P.id), "now": now,
             "stamp": time.strftime("%Y%m%d-%H%M%S", time.localtime(now)),
             "days": max(1, int(auto_get(P, "slot_history_days"))),
-            "open": [start(t) for t in opened],
+            "open": opened(c, P),
             "finished": sorted(t["task_id"] for t in rows if t["state"] in S.TERMINAL),
             "blender": sorted({run_name(w) for w in [P.profile.workspace] + [t.get("worktree") or "" for t in live] if w}),
             "store": store_path(slot, P.id)}           # looked for also when the lanes are off now

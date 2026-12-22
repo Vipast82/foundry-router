@@ -84,7 +84,7 @@ def _runner(answers, seen):
 
 def _quiet(monkeypatch, idle=True):
     """Nothing pushed; the slot idle (or busy)."""
-    monkeypatch.setattr(SK, "keep_fresh", lambda slot, ws, br: {"ok": True, "head": "", "seconds": 0,
+    monkeypatch.setattr(SK, "keep_fresh", lambda slot, ws, br, since=0: {"ok": True, "head": "", "seconds": 0,
                                                                  "detail": ""})
     monkeypatch.setattr(SL, "push_foundry", lambda slot, guard=True: (False, "busy: a test"))
     monkeypatch.setattr(SK, "idle", lambda c, P, sid: idle)

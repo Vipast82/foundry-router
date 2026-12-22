@@ -117,7 +117,12 @@ def push_base(workspace: str, slot: dict, project: str, lane: str, base: str) ->
     ref = f"refs/heads/slot/_base/{lane}"
     t0 = time.time()
     _store_ends(slot, project)
-    rc, out, err = _git(workspace, ["push", "-q", store_url(slot, project), f"{base}:{ref}"],
+    try:
+        SL.bring(workspace, base, store_url(slot, project), git_env(slot))
+        whole = SL._whole_files(workspace)
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        return {"ok": False, "detail": f"base push to the lane store: {type(e).__name__}: {e}"[:300]}
+    rc, out, err = _git(workspace, ["push", "-q", *whole, store_url(slot, project), f"{base}:{ref}"],
                         slot, PUSH_TIMEOUT_S)
     if rc != 0 and SL.HISTORY_CUT.search(err + out):
         # v0.181.378: the store keeps the recent history only and the lane starts before it
@@ -311,6 +316,27 @@ def mirror_full(path: str) -> dict:
     return {"ok": rc == 0, "detail": (err or out).strip()[-300:] if rc else "full checkout"}
 
 
+def _fetch_whole(workspace: str, slot: dict, url: str, branch: str, into: str) -> tuple:
+    """The fetch into a copy that lacks old files. `git fetch` asks for a changed file as its
+    difference from an older one, and may not have that one here. `git fetch-pack` asks for whole
+    files. A file the slot takes for known here is then fetched from the project's server, with the
+    project's own access."""
+    rc, out, err = _git(workspace, ["fetch-pack", "-q", "--no-progress", url, f"refs/heads/{branch}"],
+                        slot, FETCH_TIMEOUT_S)
+    tip = out.split()[0] if rc == 0 and out.split() else ""
+    if not re.fullmatch(r"[0-9a-f]{40}", tip):
+        return rc or 1, out, err
+    rc, known, err = _git(workspace, ["for-each-ref", "--format=^%(objectname)", "refs/heads", "refs/lanes",
+                                      "refs/remotes"], {}, 60)
+    if rc == 0 and "^" + tip not in known.split():
+        from . import full_copy
+        try:
+            full_copy.bring(workspace, workspace, [tip, *dict.fromkeys(known.split())], strict=True)
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            return 1, "", str(e)
+    return _git(workspace, ["update-ref", into, tip], {}, 60) if rc == 0 else (rc, "", err)
+
+
 def fetch(workspace: str, slot: dict, sid: str, project: str, lane: str,
           branch: str = "", mirror: str = "") -> dict:
     """Bring the lane's commits here. {"ok", "tip", "moved", "diverged", "reached", "detail"}.
@@ -332,8 +358,17 @@ def fetch(workspace: str, slot: dict, sid: str, project: str, lane: str,
         return {"ok": False, "detail": why}
     lref = f"refs/lanes/{sid}/{lane}"
     inc = f"refs/lanes/{sid}/_incoming/{lane}"
-    rc, out, err = _git(workspace, ["fetch", "-q", "--no-tags", store_url(slot, project),
-                                    f"+refs/heads/{branch}:{inc}"], slot, FETCH_TIMEOUT_S)
+    from . import full_copy
+    url = store_url(slot, project)
+    try:
+        partial = full_copy.partial(workspace)
+    except (OSError, subprocess.SubprocessError) as e:
+        return {"ok": False, "detail": f"git here: {type(e).__name__}: {e}"[:300]}
+    if partial:
+        rc, out, err = _fetch_whole(workspace, slot, url, branch, inc)
+    else:
+        rc, out, err = _git(workspace, ["fetch", "-q", "--no-tags", url, f"+refs/heads/{branch}:{inc}"], slot,
+                            FETCH_TIMEOUT_S)
     if rc != 0:
         return {"ok": False, "detail": f"fetch from the lane store: {(err or out).strip()[-300:]}"}
     rc, tip, _ = _git(workspace, ["rev-parse", "--verify", "-q", inc], slot, 60)

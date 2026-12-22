@@ -204,11 +204,15 @@ def test_components_install_runs_a_job_with_progress_events(env):
                                                        "action": "explode"}).status_code == 400
 
 
-def test_the_whole_setup_enrol_apply_doctor(env):
+@pytest.mark.parametrize("recent,full", [(False, False), (True, False), (True, True)])
+def test_the_whole_setup_enrol_apply_doctor(env, recent, full):
     c, m = env["c"], env["machine"]
+    if recent:                                              # v0.181.379: another machine has the whole history
+        env["answer"][:] = [200, {**ENROL, "game": {**ENROL["game"], "recent_only": True}}]
     root = env["tmp"] / "Foundry"
     assert c.post("/api/setup/enrol", json={"router": "http://r:11435", "code": "C1",
                                             "root": str(root)}).status_code == 200
+    assert c.get("/api/setup").json()["enrolment"]["recent_only"] is recent       # the page then offers the tick
     lift = env["svc"].elevate
 
     def elevate(ids, action, emit):                     # the helper installs Node (and npm)
@@ -232,7 +236,7 @@ def test_the_whole_setup_enrol_apply_doctor(env):
         return Result(0, "")
     m.on_run.append((" clone ", clone))
     r = c.post("/api/setup/apply", json={"components": ["git", "python", "node", "opencode"],
-                                         "autostart": False})
+                                         "autostart": False, **({"full_copy": True} if full else {})})
     assert r.status_code == 200, r.text
     j = c.get("/api/provision/job").json()
     names = [e.get("component") for e in j["events"] if e.get("type") == "step"]
@@ -244,7 +248,8 @@ def test_the_whole_setup_enrol_apply_doctor(env):
     clones = [cmd for cmd in m.calls if "clone" in cmd]
     assert any("v0.181.300" in cmd and "https://github.com/Vipast82/foundry-router.git" in cmd
                for cmd in clones)
-    assert any("https://example.invalid/au.git" in cmd for cmd in clones)
+    [game] = [cmd for cmd in clones if "https://example.invalid/au.git" in cmd]
+    assert ("--filter=blob:none" in game) is (recent and not full)
     venv = [cmd for cmd in m.calls if "venv" in cmd]
     assert venv and venv[0][1:4] == ["-3.12", "-m", "venv"]
     assert j["doctor"] and "platform" in j["doctor"]

@@ -155,7 +155,7 @@ def test_workstation_sh_uninstall_refuses_a_root_that_is_not_foundrys(tmp_path):
     assert block.index('safe_root "$ROOT"') < block.index("these folders are deleted") \
         < block.index('read -r -p "Type UNINSTALL')
     assert 'clone -q --branch "v$VERSION" -- "$REPO"' in t
-    assert 'clone -q --branch "${BRANCH:-main}" -- "$CLONE"' in t
+    assert 'clone -q "${PART[@]}" --branch "${BRANCH:-main}" -- "$CLONE"' in t
 
 
 def test_the_release_publishes_the_sha256sums_both_installers_read():
@@ -183,7 +183,7 @@ def test_the_release_publishes_the_sha256sums_both_installers_read():
     for msg in ("(a drive root)", "(a system or home folder)", "does not look like a Foundry root"):
         assert msg in ps, msg
     assert 'clone -q --branch "v$version" -- $Repo $app' in ps
-    assert "clone -q --branch $branch -- $clone $game" in ps
+    assert "clone -q @part --branch $branch -- $clone $game" in ps
     # the bundles are smoked beyond --help: the provisioner runs from the bundle's manifest
     assert wf.count("provision --plan --dry-run --components all") == 2
     assert wf.count("provision --check-pins") == 2
@@ -235,3 +235,32 @@ def test_the_client_page_scripts_parse():
     r = subprocess.run([shutil.which("node"), "--check", str(f)], capture_output=True, text=True,
                        timeout=60)
     assert r.returncode == 0, r.stderr
+
+
+def test_a_second_workstation_leaves_old_files_on_the_git_server(tmp_path):
+    """v0.181.379: the router says recent_only when another machine holds the whole history; the
+    installers' own lines, run."""
+    import shutil
+    import subprocess
+    import pytest
+    sh = (ROOT / "install" / "workstation.sh").read_text(encoding="utf-8")
+    ps = (ROOT / "install" / "workstation.ps1").read_text(encoding="utf-8")
+    part = sh[sh.index("    PART=();"):sh.index('    as_user env "${GITENV[@]}" git')]
+    line = ps[ps.index("        $part = @();"):ps.index("        & git @gitc clone -q @part")]
+    want = {("True", 0): "--filter=blob:none", ("True", 1): "", ("", 0): "", ("False", 0): ""}
+    bash = shutil.which("bash") if __import__("os").name != "nt" else None
+    from tests import win_ps
+    pwsh = next(iter(win_ps.SHELLS), "")
+    if not bash and not pwsh:
+        pytest.skip("neither shell is here")
+    for (said, full), out in want.items():
+        if bash:
+            r = subprocess.run([bash, "-c", f'set -euo pipefail\nFULL_COPY={full}\npy() {{ echo "{said}"; }}\n{part}'
+                                'printf "%s" "${PART[@]}"'], capture_output=True, text=True)
+            assert (r.returncode, r.stdout) == (0, out), (said, full, r.stderr)
+        if pwsh:
+            v = {"True": "$true", "False": "$false", "": "$null"}[said]
+            r = subprocess.run([pwsh, "-NoProfile", "-Command", "$ErrorActionPreference='Stop'; $FullCopy=" + ("$true" if full else "$false")
+                                + "; $en=[pscustomobject]@{game=[pscustomobject]@{recent_only=" + v + "}}\n" + line + "\n$part -join ' '"],
+                               capture_output=True, text=True)
+            assert (r.returncode, r.stdout.strip()) == (0, out), (said, full, r.stderr)

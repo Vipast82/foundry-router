@@ -504,6 +504,7 @@ reseed() {                      # serve PROJECT_ARG: its mirror, slot.env, the c
     if [ ! -d "$ROOT/$game.git" ]; then
         git init -q --bare -b master "$ROOT/$game.git" 2>/dev/null || git init -q --bare "$ROOT/$game.git" \
             || die "cannot make the game mirror $ROOT/$game.git"
+        git -C "$ROOT/$game.git" config receive.shallowUpdate true      # it gets the recent history only (v0.181.379)
         say "made the game mirror $ROOT/$game.git"
     fi
     cur=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$CONTAINER" 2>/dev/null \

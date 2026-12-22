@@ -1096,6 +1096,7 @@ bold "3/6 Foundry v$VERSION and the mirrors"
 cd "$ROOT"
 release_source
 [ -d "$GAME.git" ] || as_studio git init -q --bare -b master "$GAME.git"
+as_studio git -C "$GAME.git" config receive.shallowUpdate true      # it holds the recent history only (v0.181.379)
 [ -d foundry.git ] || as_studio git init -q --bare -b deploy foundry.git
 if [ ! -d foundry/.git ]; then
     rm -rf foundry
@@ -1264,12 +1265,19 @@ fi
 # the slot's `lanes` setting (Automation → Settings → Studio slots). On: the lane store
 # <lanes_root>/<project>.git (bare, borrowing the game copy's objects) and the compose
 # override that starts the lane agent, Kilo and OpenCode (ports on this host's 127.0.0.1 only).
+lane_store() {        # <game copy> <store>: `clone --shared` would copy a shortened history instead of borrowing it
+    if [ -s "$1/shallow" ]; then
+        as_studio git init -q --bare "$2" && echo "$1/objects" | as_studio tee "$2/objects/info/alternates" >/dev/null \
+            && as_studio cp "$1/shallow" "$2/shallow" && as_studio git -C "$2" config receive.shallowUpdate true \
+            && as_studio git -C "$2" remote add origin "$1" && as_studio git -C "$2" fetch -q origin "+refs/heads/*:refs/heads/*"
+    else as_studio git clone -q --bare --shared "$1" "$2"; fi
+}
 LANES_TXT="off (Studio only)"
 if [ "$(py get settings.lanes)" = True ]; then
     install -d -m 755 -o "$USER_NAME" -g "$USER_NAME" "$LANES_ROOT"
     LSTORE="$LANES_ROOT/$PROJECT.git"
     if [ ! -d "$LSTORE" ]; then
-        if as_studio git clone -q --bare --shared "$ROOT/$GAME.git" "$LSTORE"; then
+        if lane_store "$ROOT/$GAME.git" "$LSTORE"; then
             ok "lane store $LSTORE (shares $ROOT/$GAME.git's objects)"
         else
             warn "could not make the lane store $LSTORE; lanes stay off until this runs again"

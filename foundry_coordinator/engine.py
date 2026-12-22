@@ -82,7 +82,7 @@ TRACK_STUDIO_OWED = re.compile(
     r"EVIDENCE_RAW|GATE\s+[\w.-]+\s+(?:PASS|FAIL)|\bgate:|\bsuite:|\bsuite tall|\bscripted gate|"
     r"\bboot (?:counts?|checks?|rows?|lines?|logs?|evidence|pass)|"
     rf"\bstudio\b[^.\n]{{0,60}}\b{_OWED_THING}\b|\b{_OWED_THING}\b[^.\n]{{0,60}}\bstudio\b|"
-    r"\b(?:captur(?:e|es|ed)|screenshots?|frames?|missing)\b[^\n]{0,80}\.png\b|"
+    r"\b(?:captur(?:e|es|ed)|screenshots?|frames?|missing)\b[^\n]{0,80}\.(?:png|webp)\b|"
     r"\bvisual (?:approval|frames?)\b|\bmerge[- ]gate\b|"
     r"\bmeasured (?:numbers?|values?|results?|timings?)|\bspike (?:doc|numbers?|measurements?|timings?)|"
     r"\b(?:defer|deferr(?:ed|ing|al)|waive[rd]?|waiving)\b[^.\n]{0,40}\b" + _OWED_THING + r"\b|"
@@ -463,6 +463,8 @@ class Coordinator:
             P = self.projects[pid]
             gate = getattr(self, "workstation_gate", None)
             if gate is not None and gate.on_standby(pid):
+                # its copy of the game may be a full one too (full_copy.py)
+                __import__(f"{__package__}.full_copy", fromlist=["tick"]).tick(self, P)
                 continue          # another workstation holds this project (workstation_gate.py)
             self._queue_approved_followups(P)
             try:
@@ -490,6 +492,8 @@ class Coordinator:
             __import__(f"{__package__}.slotfill", fromlist=["step"]).step(self, P)
             # the slots' copies, disks and versions (slotkeep.py; its work runs in threads)
             __import__(f"{__package__}.slotkeep", fromlist=["tick"]).tick(self, P)
+            # a machine with the whole history has it checked once a week (full_copy.py)
+            __import__(f"{__package__}.full_copy", fromlist=["tick"]).tick(self, P)
             # a slot moved here: reseed it for this game (slot_pool.py; work runs in threads)
             __import__(f"{__package__}.slot_pool", fromlist=["tick"]).tick(self, P)
             try:

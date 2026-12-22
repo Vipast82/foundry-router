@@ -154,7 +154,7 @@ def test_the_worker_runs_reseed_push_checkout_and_doctor(monkeypatch):
         ("slot-checkout", (0, "SLOT-CHECKOUT abc OK (first checkout)")),
         ("foundry-slot doctor", (0, "ok container: up\nok place: 333\nok http: on")),
     ], seen))
-    monkeypatch.setattr(SK, "keep_fresh", lambda slot, ws, br: {"ok": True, "detail": ""})
+    monkeypatch.setattr(SK, "keep_fresh", lambda slot, ws, br, since=0: {"ok": True, "detail": ""})
     leases = []
     monkeypatch.setattr(SK, "lease", lambda slot, busy, why="", owner="": leases.append(busy) or True)
     box = {}
@@ -180,7 +180,7 @@ def test_the_worker_reports_busy_and_failures(monkeypatch, answers, key, want):
     base = [("slot-checkout", (0, "SLOT-CHECKOUT abc OK")),
             ("foundry-slot doctor", (0, "ok container: up"))]
     monkeypatch.setattr(SK, "_run", _runner(answers + base, seen))
-    monkeypatch.setattr(SK, "keep_fresh", lambda slot, ws, br: {"ok": True, "detail": ""})
+    monkeypatch.setattr(SK, "keep_fresh", lambda slot, ws, br, since=0: {"ok": True, "detail": ""})
     monkeypatch.setattr(SK, "lease", lambda *a, **k: True)
     box = {}
     SP._reseed_work({**REMOTE, "id": "slot-2"}, "crash", "C:/w", "main", box)

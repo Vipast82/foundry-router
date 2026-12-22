@@ -47,7 +47,7 @@ def test_a_later_failure_still_records_it(monkeypatch, quick):
     """The reseed set both accounts up again, the owner signed in, and a later step failed (the
     push to the slot's game mirror): the record still says the profiles were reset."""
     monkeypatch.setattr(SK, "keep_fresh",
-                        lambda slot, ws, br: {"ok": False, "detail": "the push failed (exit 128)"})
+                        lambda slot, ws, br, since=0: {"ok": False, "detail": "the push failed (exit 128)"})
     c, box, _ = _run_once(monkeypatch, (0, FRESH), doctor=(0, "ok account: signed in as 42"))
     assert box.get("error") and box["profiles_reset"]["lanes"] == "slotlanes"
     assert SP.reseeds(c.store, "crash")["slot-w"]["profiles_reset"]["studio"] == "slotstudio"

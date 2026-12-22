@@ -243,7 +243,7 @@ def test_an_older_foundry_slot_without_push_check_never_pushes_as_the_admin(monk
         ("foundry-slot doctor", (0, "ok relay: answers")),
         ("push-check", (2, "foundry-slot: unknown option: push-check (see --help)")),
     ], seen))
-    monkeypatch.setattr(SK, "keep_fresh", lambda slot, ws, br: {"ok": True, "detail": ""})
+    monkeypatch.setattr(SK, "keep_fresh", lambda slot, ws, br, since=0: {"ok": True, "detail": ""})
     monkeypatch.setattr(SK, "lease", lambda *a, **k: True)
     box = {"sync": "mcp_push"}
     SP._reseed_work(_cfg({**WIN, "place_id": 333}), "crash", "C:/w", "main", box)
@@ -265,7 +265,7 @@ def test_a_failed_push_check_fails_the_reseed(monkeypatch):
         ("foundry-slot doctor", (0, "ok relay: answers")),
         ("push-check", (1, "ok relay: answers\nFAIL push: a push from the slot's checkout failed")),
     ], seen))
-    monkeypatch.setattr(SK, "keep_fresh", lambda slot, ws, br: {"ok": True, "detail": ""})
+    monkeypatch.setattr(SK, "keep_fresh", lambda slot, ws, br, since=0: {"ok": True, "detail": ""})
     monkeypatch.setattr(SK, "lease", lambda *a, **k: True)
     box = {"sync": "mcp_push"}
     SP._reseed_work(_cfg({**WIN, "place_id": 333}), "crash", "C:/w", "main", box)

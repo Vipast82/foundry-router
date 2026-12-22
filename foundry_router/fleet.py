@@ -189,6 +189,49 @@ def _coordinator_tracks(sources: list) -> dict:
     return out
 
 
+def _full_copy(st: dict, machine: str) -> Optional[dict]:
+    """The game's copy on one workstation (its coordinator's full_copy.view): does it hold the whole
+    history, and git's last check of it. None when it does not say."""
+    c = (st.get("junction") or {}).get("copy") if isinstance(st.get("junction"), dict) else None
+    if not isinstance(c, dict) or not isinstance(c.get("whole"), bool):
+        return None
+    at = c.get("at")
+    return {"machine": machine, "whole": c["whole"], "ok": c["ok"] if isinstance(c.get("ok"), bool) else None,
+            "at": float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else None,
+            "why": _plain(c.get("why") or "", 300)}
+
+
+def _copies(sources: list, project: str, rows: list = ()) -> list[tuple]:
+    """[(the copy, its source)] of every coordinator that reports the project now, not only of the one
+    that did so last: a second workstation on standby reports too. The best copy first; the last known
+    ones when none is fresh. A sound whole copy counts for a week after its machine last reported: a
+    computer that is off at night has not lost it."""
+    got = []
+    for s in sources:
+        tr = (s.get("detail") or {}).get("tracks") if s.get("kind") == "coordinator" else None
+        st = tr.get(project) if isinstance(tr, dict) else None
+        c = _full_copy(st, next((x["name"] for x in rows if x.get("coordinator") and
+                                 x["coordinator"] == s.get("source_id")), str(s.get("host") or ""))) \
+            if isinstance(st, dict) and not st.get("error") else None
+        if c:
+            got.append((c, s))
+    now = time.time()
+    got = [x for x in got if x[1].get("fresh") or x[0]["whole"] and x[0]["ok"] is not False
+           and now - (x[1].get("last_seen") or 0) < 7 * 86400] or got
+    return sorted(got, key=lambda x: (not x[0]["whole"], x[0]["ok"] is False, -(x[1].get("last_seen") or 0)))
+
+
+def full_copy_elsewhere(svc, project: str, keys, hostname: str = "") -> bool:
+    """A machine other than this one (its client keys, its host name) runs or stands by for the project
+    now and holds its whole history: a new workstation then takes the recent history only."""
+    try:
+        return any(c["whole"] and c["ok"] is not False and src.get("fresh") and src.get("client_id") not in set(keys)
+                   and not (hostname and str(src.get("host") or "").lower() == hostname.lower())
+                   for c, src in _copies(_sources(svc), project))
+    except Exception:                                            # noqa: BLE001
+        return False
+
+
 class _Row(dict):
     """One machine; `_names` / `_keys` are how heartbeats and claims are matched to it."""
 
@@ -489,6 +532,7 @@ def build(svc, now: Optional[float] = None) -> dict:
         r["failed_tracks"] = sum(1 for x in r["running"] if x.get("state") == "failed")
     proj = []
     for p in projects:
+        copies = [c for c, _ in _copies(sources, p, rows)]
         s = psets.get(p) or {}
         slots = s.get("slots") if isinstance(s.get("slots"), dict) else {}
         st = (coord.get(p) or ({}, {}))[0]
@@ -500,6 +544,7 @@ def build(svc, now: Optional[float] = None) -> dict:
                                      "os": str((v or {}).get("os") or "linux")}
                                for sid, v in sorted(slots.items()) if isinstance(v, dict)},
                      "workstation": active, "reported": bool(st),
+                     "full_copy": copies[0] if copies else None, "copies": copies,
                      "coordinator_age_s": round(now - ((coord.get(p) or ({}, {}))[1]
                                                        .get("last_seen") or now))
                      if p in coord else None})
@@ -618,6 +663,23 @@ def _warnings(rows: list, projects: list, rv: str, now: Optional[float] = None) 
             out.append({"kind": "remote_lanes_no_slot", "project": p["id"],
                         "text": f"{p['id']} has remote_lanes on, but none of its slots has lanes "
                                 f"on, so every new track still runs on the workstation."})
+        fc = p.get("full_copy")
+        if fc and not fc["whole"]:
+            out.append({"kind": "no_full_copy", "project": p["id"], "machine": fc["machine"],
+                        "text": f"No machine that reports here holds the whole history of {p['id']}: {fc['machine'] or 'its workstation'} "
+                                "has the recent part and fetches older files from the git server when they are read. "
+                                "To make it the full copy, run there in the game's folder: git fetch --refetch --no-filter "
+                                "origin, and when that has ended git config --unset remote.origin.partialclonefilter. It "
+                                "counts once git has checked that every file is there, by itself within a day."})
+        whole = [c for c in p.get("copies") or [] if c["whole"]]
+        for c in whole:
+            if c["ok"] is False:
+                sound = next((x for x in whole if x["ok"] is not False), None)
+                out.append({"kind": "full_copy_fault", "project": p["id"], "machine": c["machine"],
+                            "text": f"The full copy of {p['id']} on {c['machine'] or 'its workstation'} did not pass git's "
+                                    f"weekly check: {c['why']}. " + (
+                                        f"{sound['machine'] or 'Another machine'} holds the whole history too." if sound else
+                                        "No other machine that reports here has a sound copy of the whole history.")})
     for r in rows:
         ln = r.get("lanes")
         if r["kind"] == "slot" and ln is not None:

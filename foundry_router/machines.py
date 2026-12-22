@@ -1344,7 +1344,7 @@ def _coding_clients(svc, project: str) -> tuple[str, list]:
 
 
 def _ws_answer(request: Request, svc, m: dict, project: str, keys: dict, addr: str,
-               studio: Optional[dict], repo: bool = True) -> dict:
+               studio: Optional[dict], repo: bool = True, hostname: str = "") -> dict:
     """What a workstation's installer gets (the enrollment answer, and the repair answer
     without keys): its project's game, the router's Kilo block, the coding client."""
     name = m["name"]
@@ -1365,12 +1365,15 @@ def _ws_answer(request: Request, svc, m: dict, project: str, keys: dict, addr: s
     except Exception:                                            # noqa: BLE001
         roles = {}
     kind, kinds = _coding_clients(svc, project)
+    from .fleet import full_copy_elsewhere           # v0.181.379
+    recent = {"recent_only": True} if full_copy_elsewhere(
+        svc, project, ws_key_names(name), hostname or str(m.get("enrolled_hostname") or "")) else {}
     return {"machine": name, "kind": "workstation", "project": project, "keys": keys,
             "projects": Machines.projects_of(m), "os": m.get("os") or "linux",
             "router_version": __version__, "router_http": router_http,
             "kilo_provider": kilo, "implementer": str(roles.get("implementer") or ""),
             "client_kind": kind, "coding_clients": kinds,
-            "game": {**_ws_game(svc, project), "repo_key": repo_key,
+            "game": {**_ws_game(svc, project), **recent, "repo_key": repo_key,
                      "repo_key_problem": repo_why},
             "studio": studio, "ssh_authorized_keys": authorized_keys(svc),
             "tls": _tls(request), "specs": _specs(svc),
@@ -1540,7 +1543,7 @@ def _enroll_workstation(request: Request, svc, m: dict, addr: str, hostname: str
             {"project_id": m["project"]})
     except Exception:                                            # noqa: BLE001
         pass
-    body = _ws_answer(request, svc, m, m["project"], keys, addr, studio)
+    body = _ws_answer(request, svc, m, m["project"], keys, addr, studio, hostname=hostname)
     body["keys_kept"] = kept
     return JSONResponse(body, headers={"Cache-Control": "no-store"})
 

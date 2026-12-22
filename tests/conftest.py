@@ -325,8 +325,9 @@ def _no_slot_clean_up(monkeypatch):
     """v0.181.378: slot_cleanup is on by default, and a test that moves its clock a day on would
     clean up whatever slot its settings name. tests/coordinator/test_slot_clean_v378.py turns it
     on for its own make-believe slot."""
-    from foundry_coordinator import slot_clean
+    from foundry_coordinator import full_copy, slot_clean
     monkeypatch.setattr(slot_clean, "_on", lambda P: False)
+    monkeypatch.setattr(full_copy, "_days", lambda P: 0.0)          # v0.181.379: the weekly check too
 
 
 @pytest.fixture(autouse=True)

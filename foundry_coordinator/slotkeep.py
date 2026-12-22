@@ -676,8 +676,8 @@ def _older(a: str, b: str) -> bool:
         return False
 
 
-def keep_fresh(slot: dict, workspace: str, branch: str) -> dict:
-    """Push the main branch's commit to the slot's bare copy as slot/_keep.
+def keep_fresh(slot: dict, workspace: str, branch: str, since: float = 0) -> dict:
+    """Push the main branch's commit to the slot's bare copy as slot/_keep (`since`: slots.push_game).
     {"ok", "head", "seconds", "detail"}."""
     url = SL.game_push_url(slot)
     if not _remote(slot) or not url:
@@ -689,7 +689,7 @@ def keep_fresh(slot: dict, workspace: str, branch: str) -> dict:
     if rc != 0 or not re.fullmatch(r"[0-9a-f]{40}", head):
         return {"ok": False, "head": "", "seconds": 0, "detail": f"no commit for {branch}"}
     try:
-        r = SL.push_game(slot, workspace, head, KEEP_REF)
+        r = SL.push_game(slot, workspace, head, KEEP_REF, since=since)
     except subprocess.TimeoutExpired:
         return {"ok": False, "head": head, "seconds": int(time.time() - t0),
                 "detail": f"timed out after {int(SL.SLOT_PUSH_TIMEOUT_S)} s"}
@@ -706,6 +706,22 @@ def _hours(P) -> float:
         return max(0.0, float(auto_get(P, "slot_keep_fresh_hours")))
     except Exception:                                            # noqa: BLE001
         return 4.0
+
+
+def history_from(c, P) -> float:
+    """The date a new slot's history starts at: slot_history_days ago, and never later than the start
+    of an open sprint (as the clean-up cuts it: slot_clean.cut_date). A gate compares a sprint with
+    the commit it started from."""
+    from . import slot_clean as SC
+    now = time.time()
+    try:
+        days = max(1.0, float(auto_get(P, "slot_history_days")))
+    except Exception:                                            # noqa: BLE001
+        days = SL.HISTORY_DAYS
+    try:
+        return SC.cut_date(P.profile.workspace, SC.opened(c, P), days, now)[0]
+    except Exception:                                            # noqa: BLE001 (git, the store)
+        return now - days * 86400
 
 
 def _alert_pct(P) -> int:
@@ -778,7 +794,7 @@ def _work(slot: dict, jobs: dict, box: dict) -> None:
                 box["foundry"] = {**fnd, **{k: v for k, v in read_foundry(slot).items()
                                             if k in ("version", "head")}}
         if jobs.get("push"):
-            box["push"] = keep_fresh(slot, jobs["workspace"], jobs["branch"])
+            box["push"] = keep_fresh(slot, jobs["workspace"], jobs["branch"], jobs["since"])
         rid = int(jobs.get("account") or 0)
         started = str(fnd.get("started") or "")
         if rid and (jobs.get("account_due") or (started and started != jobs.get("started"))):
@@ -875,7 +891,7 @@ def tick(c, P, start=None) -> list:
                 last = float(c.store.meta(f"slot_fresh:{P.id}:{sid}") or 0)
                 if now - last >= hours * 3600:
                     jobs = {"push": True, "workspace": P.profile.workspace,
-                            "branch": P.profile.branch}
+                            "branch": P.profile.branch, "since": history_from(c, P)}
             if _remote(slot):
                 # the host's lease: its image switch waits while the coordinator uses the slot
                 # (v0.181.343, D49 W1: written on a Windows slot too, where the coordinator's

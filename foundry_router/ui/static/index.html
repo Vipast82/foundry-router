@@ -6246,6 +6246,13 @@ function fleetRow(r, imageNeed) {
     <td class="nw">${!ws && r.source === "machines" ? `<button class="act" data-fl-lanes="${esc(r.name)}" title="Turn lanes on or off for this slot, step by step">Lanes…</button> ` : ""}<button class="act" data-fl-machines="${esc(r.name)}" title="Access → Machines: its settings, codes and keys">Settings</button>
       <a class="act" href="${esc(r.links.tracks)}" title="Automation → Tracks">Tracks</a></td></tr>`;
 }
+// v0.181.379: which machine holds the whole history, and git's weekly check of that copy
+function fleetCopy(c) {
+  if (!c) return '<span class="hint">not reported</span>';
+  if (!c.whole) return `<span class="pill warn" title="${esc((c.machine || "the workstation") + " holds the recent history only")}">none</span>`;
+  const word = c.ok === false ? `<span class="pill bad" title="${esc(c.why)}">check failed</span>` : c.ok === true ? '<span class="pill ok">checked</span>' : '<span class="hint">not checked yet</span>';
+  return `${esc(c.machine || "the workstation")} ${word}${c.at ? `<div class="hint">${esc(fleetAgo(c.at))}</div>` : ""}`;
+}
 async function tabFleet() {
   const d = await api("fleet");
   const rows = d.machines || [], warns = d.warnings || [];
@@ -6268,9 +6275,10 @@ async function tabFleet() {
         <td class="nw">${g.last_backup ? esc(fleetAgo(g.last_backup)) : "none yet"}${g.backup_ok === false ? ' <span class="pill bad">failed</span>' : ""}</td>
         <td class="nw hint">${g.last_seen ? esc(fleetAgo(g.last_seen)) : "never"}</td></tr>`).join("")}</table></div></div>` : ""}
     <div class="card"><h3>Projects</h3>
-      ${(d.projects || []).length ? `<div class="tscroll"><table><tr><th>project</th><th>coding client</th><th>junction</th><th>remote lanes</th><th>slots</th><th title="Kept by the git server (Access → Git servers); the coordinator never pushes to it">git mirror</th><th>coordinator report</th></tr>${d.projects.map(p => `<tr>
+      ${(d.projects || []).length ? `<div class="tscroll"><table><tr><th>project</th><th>coding client</th><th>junction</th><th title="A machine with the whole history of the game, and git's last check of it (the soundest one when several hold it). Other machines may hold the recent history only and fetch an old file when it is read">full copy</th><th>remote lanes</th><th>slots</th><th title="Kept by the git server (Access → Git servers); the coordinator never pushes to it">git mirror</th><th>coordinator report</th></tr>${d.projects.map(p => `<tr>
         <td class="nw"><b>${esc(p.id)}</b></td><td class="nw">${p.client_kind === "opencode" ? "OpenCode" : p.client_kind === "kilo" ? "Kilo" : esc(p.client_kind)}</td>
         <td class="nw">${p.workstation ? esc(p.workstation) : '<span class="hint">no workstation checked in</span>'}</td>
+        <td class="nw">${fleetCopy(p.full_copy)}</td>
         <td class="nw">${p.remote_lanes ? '<span class="pill ok">on</span>' : '<span class="pill">off</span>'}</td>
         <td>${Object.entries(p.slots || {}).map(([sid, s]) => `<span class="pill ${s.lanes && s.enabled ? "ok" : ""}" title="${s.enabled ? "" : "switched off · "}${s.lanes ? "lanes on" : "Studio only"}">${esc(sid)}${s.lanes ? " · lanes" : ""}${s.os === "windows" ? " · Windows" : ""}</span>`).join(" ") || '<span class="hint">none</span>'}</td>
         <td class="nw">${(p.mirrors || []).length ? p.mirrors.map(mm => `<div title="${esc(mm.kind)} mirror on ${esc(mm.server)}: ${esc(mm.remote_url)}">${mm.kind === "push" ? "→ " : "← "}${mm.last_sync_ts ? "synced " + esc(fleetAgo(mm.last_sync_ts)) : '<span class="hint">not synced yet</span>'}${(mm.problems || []).length ? ` <span class="pill warn" title="${esc(mm.problems.join("; "))}">needs attention</span>` : ""}</div>`).join("") : '<span class="hint">none</span>'}</td>

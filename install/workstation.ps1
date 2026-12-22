@@ -66,6 +66,7 @@ param(
     [switch]$Reenrol,                  # ask for a code even on an enrolled machine
     [switch]$AtBoot,                   # start the client at boot (Task Scheduler), not at sign-in
     [switch]$SkipTools,
+    [switch]$FullCopy,                 # clone the game's whole history, also when another PC has it
     [switch]$InstallAnyway,            # go on below the router's recommended minimum specs
     [switch]$NoStart,
     [switch]$Uninstall,                # remove Foundry from this PC (needs -State and -Game)
@@ -1375,7 +1376,10 @@ try {
         }
         $branch = if ($en.game.branch) { $en.game.branch } else { "main" }
         $gitc = @(); if ($summary.repo.kind -eq "https") { $gitc = @("-c", "credential.helper=store") }
-        & git @gitc clone -q --branch $branch -- $clone $game
+        # v0.181.379: another machine holds the whole history (Fleet names it): this one takes the
+        # commits and today's files, and git fetches an old file when it is read
+        $part = @(); if ($en.game.recent_only -eq $true -and -not $FullCopy) { $part = @("--filter=blob:none") }
+        & git @gitc clone -q @part --branch $branch -- $clone $game
         Test-Exit "cloning $clone (a private repo needs workspace.repo_key_secret on the router)"
         Remove-Item Env:GIT_SSH_COMMAND -ErrorAction SilentlyContinue
         if ($summary.repo.core_ssh) {

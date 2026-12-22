@@ -581,6 +581,11 @@ class ControlChannel:
                               "free_gb": round(du.free / 2 ** 30, 1)}
         except Exception:                                         # noqa: BLE001
             st["junction"] = {}
+        try:
+            from . import full_copy                  # v0.181.379: Fleet names the full copy
+            st["junction"]["copy"] = full_copy.view(self.store, P)
+        except Exception:                                         # noqa: BLE001
+            pass
         return st
 
     def _start_plan_on_slots(self, tm, P, plan_id: str, names, slots: dict, actor: str) -> list:

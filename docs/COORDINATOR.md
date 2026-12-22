@@ -285,6 +285,7 @@ Victor decided on 2026-10-21.
 | `slot_disk_alert_pct` | `80` | Alert once a day per slot when its disk is this full (read every ten minutes, in the background). `0` = no alert. |
 | `slot_cleanup` | `true` | An idle remote slot is cleaned up once a day and after a sprint on it ended (see "The clean-up of an idle slot"). Off = nothing is removed. |
 | `slot_history_days` | `21` | Days of history a slot keeps when the clean-up shortens it (at least 1), never less than back to the start of every open sprint. |
+| `full_copy_check_days` | `7` | How often git reads the whole history of the game on the machine that holds the full copy (see "Which machine holds the whole history"). `0` = never. |
 | `slot_auto_fill` | `false` | A free Studio slot starts work by itself (see "Keeping the slots busy"). Off = the status board only says what would start. |
 | `slot_auto_fill_minutes` | `5` | A slot must have been free this long before something is started on it. |
 | `order_deps_early` | `false` | With `slot_auto_fill`: a sprint may start before a dependency its plan marks `(order)`, when nothing else is ready and the two plans share no file. |
@@ -538,7 +539,8 @@ board says which step it was and why.
 - **How far back.** `slot_history_days`, or the first start of the oldest open sprint and the commit
   it started from when that is earlier (a sprint that was reset or opened again counts from its
   first attempt). The commits the checkouts are on always stay, and so does every stash.
-- **This machine's copy keeps everything.** The clean-up only reads it.
+- **This machine's copy keeps what it has.** The clean-up only reads it. (It may itself hold the
+  recent files only: see "Which machine holds the whole history".)
 - **A branch from before the cut** is still accepted: the coordinator sees that the slot lacks
   its older commits and sends them with it. No gate stops for it.
 - **Room.** The new copy needs its own size free beside the old one. With less, all other steps
@@ -564,6 +566,30 @@ board says which step it was and why.
 - **Other repositories** in the container's `work` folder are not touched.
 - **Another user's slots** are cleaned by that user's own coordinator and saved on their machine.
   Their slot's host needs v0.181.378's scripts once: `setup-host.sh --repair`.
+
+### Which machine holds the whole history (`full_copy.py`)
+
+At least one machine should keep every commit and every old file of the game, as a rule the
+workstation that runs the project. The others may take the recent part:
+
+- **A new workstation** clones all commits and today's files. Git fetches an old file when somebody
+  opens it. The installer does so only when another workstation that reports to the router now holds
+  the whole history; `--full-copy` (Windows: `-FullCopy`; in the setup wizard a tick) asks for all of
+  it anyway. A clone that is there already is never changed.
+- **A new slot** gets the last `slot_history_days` of history with its first push, or more when an
+  open sprint started before that, and older commits when a branch needs them.
+- **Fleet names the full copy** and warns when no machine that reports now holds one (also a
+  workstation on standby counts). To make a workstation the full copy, run in the game's folder there
+  `git fetch --refetch --no-filter origin`, and when that has ended `git config --unset
+  remote.origin.partialclonefilter`. It counts once git has checked that every file is there, which
+  the coordinator does by itself within a day. A clone from a server that cannot leave files out
+  is complete but still counts as partial: the same two commands settle it.
+- **Once a week** (`full_copy_check_days`) git reads each whole copy again, at the lowest priority and
+  without writing, also on a workstation on standby. Only missing and damaged objects are faults;
+  how an old commit was written is not. A fault gives one notice and a warning on Fleet; the check is
+  made again a day later, and once a week when that finds the same. It ends with the coordinator and
+  starts again after the next start. Nothing is repaired by itself. For a large game it reads for a long time: 57 GB from a disk
+  that gives 200 MB/s is about five minutes of reading alone, and git's own work comes on top.
 
 ### Keeping the slots busy (`slotfill.py`)
 

@@ -119,7 +119,7 @@ def test_the_worker_runs_the_windows_slots_own_commands(monkeypatch):
         ("slot-checkout", (0, "SLOT-CHECKOUT abc OK (first checkout)")),
         ("foundry-slot doctor", (0, "ok relay: answers\nok place: 333\nok http: on")),
     ], seen))
-    monkeypatch.setattr(SK, "keep_fresh", lambda slot, ws, br: {"ok": True, "detail": ""})
+    monkeypatch.setattr(SK, "keep_fresh", lambda slot, ws, br, since=0: {"ok": True, "detail": ""})
     monkeypatch.setattr(SK, "lease", lambda *a, **k: True)
     box = {}
     SP._reseed_work(_slot(), "crash", "C:/w", "main", box)
@@ -137,7 +137,7 @@ def test_the_worker_runs_the_windows_slots_own_commands(monkeypatch):
 def test_a_linux_slots_reseed_checkout_is_unchanged(monkeypatch):
     seen = []
     monkeypatch.setattr(SK, "_run", _runner([("slot-checkout", (0, "SLOT-CHECKOUT abc OK"))], seen))
-    monkeypatch.setattr(SK, "keep_fresh", lambda slot, ws, br: {"ok": True, "detail": ""})
+    monkeypatch.setattr(SK, "keep_fresh", lambda slot, ws, br, since=0: {"ok": True, "detail": ""})
     monkeypatch.setattr(SK, "lease", lambda *a, **k: True)
     lin = {"container": "studio-slot", "host": "studio@h", "foundry_host_dir": "/srv/studio-slot/foundry",
            "game_push_url": "ssh://studio@h/srv/studio-slot/crash.git", "id": "slot-2",
@@ -274,7 +274,7 @@ def test_the_doctor_of_a_pushing_windows_slot_gets_more_time(monkeypatch):
         ("foundry-slot doctor", (0, "ok relay: answers")),
         ("foundry-slot push-check", (0, "ok push: pushed")),
     ], seen))
-    monkeypatch.setattr(SK, "keep_fresh", lambda slot, ws, br: {"ok": True, "detail": ""})
+    monkeypatch.setattr(SK, "keep_fresh", lambda slot, ws, br, since=0: {"ok": True, "detail": ""})
     monkeypatch.setattr(SK, "lease", lambda *a, **k: True)
     box = {"sync": "mcp_push"}
     SP._reseed_work(_slot(), "crash", "C:/w", "main", box)

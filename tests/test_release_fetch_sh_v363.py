@@ -673,6 +673,9 @@ def slot_env(h: Host, url: str = "", fp: str | None = None, key: bool = True, **
         h.put(h.root / "slot-key" / "slot-key.txt", SLOT_KEY + "\n")
 
 
+ENDS = "as=studio git [-C] [game1.git] [config] [receive.shallowUpdate] [true]"      # since v0.181.379
+
+
 def git_lines(state: str) -> list:
     """setup-host.sh's git commands of v0.181.362, for a new slot, a repair and a running one."""
     s, tag = "as=studio git ", "[+refs/tags/v0.181.400:refs/tags/v0.181.400]"
@@ -726,7 +729,8 @@ def test_sh_golden_commands_text_and_slot_env_with_the_default_list(host, state,
         env = slot_at(host, state)
         host.answer("slot", doc[sources])
         r = sh(host, *again(state), at=at, **env).ok()
-        assert r.cmds() == git_lines(state) and r.lan == []
+        assert [x for x in r.cmds() if x != ENDS] == git_lines(state) and r.lan == []
+        assert (ENDS in r.cmds()) is (at == "")
         assert env_of(host)["FOUNDRY_REPO"] == GITHUB
         assert git(host.root / "image-src", "rev-parse", "HEAD") == host.commit
         got.append((r.plain(r.out), r.plain(r.err), env_of(host)))
@@ -742,7 +746,7 @@ def test_sh_both_checkouts_come_from_the_checked_folder(host, order):
     host.answer("slot", host.doc(*order))
     r = sh(host, tls=True).ok()
     assert r.block() == [("studio", REL, "yes")]                  # one run serves both
-    assert r.cmds("git") == [x.replace(GITHUB, "<work>/rel/release.git") for x in git_lines("new")]
+    assert [x for x in r.cmds("git") if x != ENDS] == [x.replace(GITHUB, "<work>/rel/release.git") for x in git_lines("new")]
     for repo in ("foundry", "image-src"):
         assert git(host.root / repo, "rev-parse", "HEAD") == host.commit
         assert "release.git" not in (host.root / repo / ".git" / "config").read_text()
@@ -768,7 +772,7 @@ def test_sh_a_later_repair_reads_the_list_though_slot_env_keeps_github(host):
     host.answer("slot", host.doc("github", "local"))
     r = sh(host, "--repair", tls=True, **env).ok()
     assert r.block() == [("studio", REL, "yes")] and r.lan
-    assert r.cmds("git") == [x.replace(GITHUB, "<work>/rel/release.git") for x in git_lines("repair")]
+    assert [x for x in r.cmds("git") if x != ENDS] == [x.replace(GITHUB, "<work>/rel/release.git") for x in git_lines("repair")]
     for repo in ("foundry", "image-src"):
         assert git(host.root / repo, "rev-parse", "HEAD") == host.commit
     assert env_of(host)["FOUNDRY_REPO"] == GITHUB
@@ -866,7 +870,7 @@ def test_fs_an_older_shallow_checkout_moves_to_the_release(host):
     for _ in range(2):                           # and once more, the tag already here
         r = built(host, fs(host))
         assert r.lan and "the same commit" in r.out
-        assert r.cmds("git") == [x.replace(GITHUB, "<work>/release.git") for x in fs_lines(False)]
+        assert [x for x in r.cmds("git") if x != ENDS] == [x.replace(GITHUB, "<work>/release.git") for x in fs_lines(False)]
         assert git(host.root / "image-src", "rev-list", "--count", "HEAD") == "1"
 
 

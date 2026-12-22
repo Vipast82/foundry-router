@@ -549,10 +549,13 @@ def ssh_cmd(slot: dict) -> list:
 
 def git_ssh_env(slot: dict) -> dict:
     """The environment for a git push to the slot's mirrors: the same ssh as every other slot
-    command (GIT_SSH_COMMAND), so git uses Foundry's key and known_hosts too."""
+    command (GIT_SSH_COMMAND), so git uses Foundry's key and known_hosts too. That command goes for
+    every server git talks to meanwhile: a copy that lacks old files must not fetch one of them from
+    the project's server then (GIT_NO_LAZY_FETCH; full_copy.bring does, with the project's access)."""
     cmd = ssh_cmd(slot)
     exe = shutil.which(cmd[0]) or cmd[0]
-    return {**os.environ, "GIT_SSH_COMMAND": shlex.join([exe.replace("\\", "/")] + cmd[1:])}
+    return {**os.environ, "GIT_SSH_COMMAND": shlex.join([exe.replace("\\", "/")] + cmd[1:]),
+            "GIT_NO_LAZY_FETCH": "1"}
 
 
 def lanes_host(slot: dict) -> str:
@@ -756,15 +759,32 @@ def source_in_slot(slot: dict, project: str = "") -> str:
     return "/work/" + game_folder(project, url)
 
 
+HISTORY_DAYS = 21
+_filled: set = set()                    # the slot copies this process has seen something in
+
+
 def push_game(slot: dict, repo: str, commit: str, ref: str, url: str = "",
-              timeout: float = 0) -> subprocess.CompletedProcess:
+              timeout: float = 0, since: float = 0) -> subprocess.CompletedProcess:
     """`commit` of `repo` to `ref` of the slot's bare copy of the game, over whatever is there. When
     the slot refuses it because its history was shortened (slot_clean.py) and the branch started
-    before that, the commits it lacks go with it."""
+    before that, the commits it lacks go with it. An empty copy (a new slot) gets the history from
+    `since` on (slotkeep.history_from; 0: the last HISTORY_DAYS), not all of it."""
     url, timeout = url or game_push_url(slot), timeout or SLOT_PUSH_TIMEOUT_S
     if not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z._/-]*", commit) or not re.fullmatch(r"refs/[0-9A-Za-z._/-]+", ref):
         raise ValueError(f"{commit[:60]!r} to {ref[:60]!r} is no push")
-    r = _git(repo, "push", "-q", "--force", "--", url, f"{commit}:{ref}", env=git_ssh_env(slot), timeout=timeout)
+    if url not in _filled and source_in_slot(slot):
+        try:
+            r = _push_recent(slot, repo, commit, ref, url, since, timeout)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            r = None                                    # the plain push below says what is wrong
+        if r is not None and r.returncode == 0:
+            return r
+    try:
+        bring(repo, commit, url, git_ssh_env(slot))
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        return subprocess.CompletedProcess([], 1, f"{type(e).__name__}: {e}"[:300].encode())
+    r = _git(repo, "push", "-q", "--force", *_whole_files(repo), "--", url, f"{commit}:{ref}",
+             env=git_ssh_env(slot), timeout=timeout)
     if r.returncode == 0 or not HISTORY_CUT.search((r.stdout or b"").decode("utf-8", "replace")):
         return r
     try:
@@ -773,6 +793,93 @@ def push_game(slot: dict, repo: str, commit: str, ref: str, url: str = "",
         r.stdout = (r.stdout or b"") + f"\nsending the older history too: {type(e).__name__}: {e}"[:300].encode()
         return r
     return again or r
+
+
+def _quiet(cwd: str, *args, inp: str = "", env: Optional[dict] = None) -> list:
+    """The lines git answers; what it lacks it says, it does not fetch it."""
+    r = subprocess.run(["git", "-C", cwd, *args], input=inp.encode(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                       timeout=900, env={**(env or os.environ), "GIT_NO_LAZY_FETCH": "1"}, creationflags=_NO_WINDOW)
+    if r.returncode:
+        raise ValueError(f"git {args[0]}: " + r.stderr.decode("utf-8", "replace").strip()[-200:])
+    return r.stdout.decode("utf-8", "replace").splitlines()
+
+
+def named(repo: str, url: str, env: Optional[dict] = None) -> set:
+    """The commits the slot's copy names. Asked of git-receive-pack, the program a push talks to: a
+    user's own key may start no other one for git (slot-access.py)."""
+    return {x.split()[0] for x in _quiet(repo, "ls-remote", "--upload-pack=git-receive-pack", "--", url, env=env)
+            if re.match(r"[0-9a-f]{40}\s", x)}
+
+
+def _whole_files(repo: str) -> list:
+    """push's option for a copy that lacks old files: a file is not sent as its difference from an
+    older one, which may be missing here."""
+    from . import full_copy
+    return ["--no-thin"] if full_copy.partial(repo) else []
+
+
+def _window(repo: str, commit: str, since: float) -> tuple:
+    """({commit: its parents} from `since` on, those of the parents that are older)."""
+    since = since or time.time() - HISTORY_DAYS * 86400
+    new = {x.split()[0]: x.split()[1:] for x in _quiet(repo, "rev-list", "--parents", f"--since={int(since)}", commit)}
+    return new, {p for ps in new.values() for p in ps if p not in new} if new else set(
+        _quiet(repo, "rev-parse", "--verify", f"{commit}^{{commit}}"))
+
+
+def bring(repo: str, commit: str, url: str, env: Optional[dict] = None) -> None:
+    """Before a push from a copy that lacks old files: those the push will send are fetched."""
+    from . import full_copy
+    if not full_copy.partial(repo):
+        return
+    try:
+        there = named(repo, url, env)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        # not told what is there: what the weeks before this commit are made of, not all history
+        at = float(_quiet(repo, "show", "-s", "--format=%ct", commit, "--")[-1])
+        there = _window(repo, commit, at - HISTORY_DAYS * 86400)[1]
+    here = {x.split()[0] for x in _quiet(repo, "cat-file", "--batch-check=%(objectname) %(objecttype)",
+                                         inp="".join(o + "\n" for o in sorted(there))) if x.endswith(" commit")}
+    full_copy.bring(repo, repo, [commit] + ["^" + o for o in sorted(here)])
+
+
+def _take_ends(slot: dict) -> None:
+    """The slot's copy takes a history that starts somewhere (setup-host.sh sets it too, for the
+    hosts this machine has a limited key for)."""
+    from .slotkeep import bare_path
+    if not limited(slot):
+        subprocess.run(host_argv(slot, ["git", "-C", bare_path(slot), "config", "receive.shallowUpdate", "true"]),
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=120, creationflags=_NO_WINDOW)
+
+
+def _push_recent(slot: dict, repo: str, commit: str, ref: str, url: str, since: float,
+                 timeout: float) -> Optional[subprocess.CompletedProcess]:
+    """The first push to a slot's empty copy, with the history from `since` on. None when there is
+    something in it already, or when the project is younger than that. A copy that does not say what
+    it has gets the same push: one that has the older history keeps it."""
+    import tempfile
+    try:
+        if named(repo, url, git_ssh_env(slot)):
+            _filled.add(url)
+            return None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    edge = _window(repo, commit, since)[1]
+    if not edge:
+        return None
+    _take_ends(slot)
+    with tempfile.TemporaryDirectory(prefix="foundry-push-", ignore_cleanup_errors=True) as tmp:
+        from . import full_copy
+        from .slot_clean import beside
+        mid = beside(repo, os.path.join(tmp, "p.git"))
+        with open(os.path.join(mid, "shallow"), "w", encoding="ascii", newline="\n") as f:
+            f.write("".join(o + "\n" for o in sorted(edge)))
+        _quiet(mid, "update-ref", "refs/heads/p", commit)
+        full_copy.bring(repo, mid, [commit])
+        r = _git(mid, "push", "-q", "--force", *_whole_files(repo), "--", url, f"refs/heads/p:{ref}", env=git_ssh_env(slot), timeout=timeout)
+    if r.returncode == 0:
+        _filled.add(url)
+    return r
 
 
 def _push_older(slot: dict, repo: str, commit: str, ref: str, url: str, source: str = "",
@@ -788,32 +895,18 @@ def _push_older(slot: dict, repo: str, commit: str, ref: str, url: str, source: 
     ends = set(re.findall(r"^[0-9a-f]{40}$", (r.stdout or b"").decode("ascii", "replace"), re.M))
     if not ends:
         return None
-    if not lanes and not limited(slot):                      # a copy shortened by hand may not take new ends yet
-        from .slotkeep import bare_path
-        subprocess.run(host_argv(slot, ["git", "-C", bare_path(slot), "config", "receive.shallowUpdate", "true"]),
-                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                       timeout=120, creationflags=_NO_WINDOW)
-
-    def git(cwd: str, *args, inp: str = "") -> list:
-        r = subprocess.run(["git", "-C", cwd, *args], input=inp.encode(), stdout=subprocess.PIPE,
-                           stderr=subprocess.PIPE, timeout=900, creationflags=_NO_WINDOW)
-        if r.returncode:
-            raise ValueError(f"git {args[0]}: " + r.stderr.decode("utf-8", "replace").strip()[-200:])
-        return r.stdout.decode("utf-8", "replace").splitlines()
-
-    r = subprocess.run(["git", "-C", repo, "ls-remote", "--", url], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                       stderr=subprocess.PIPE, timeout=300, env=env, creationflags=_NO_WINDOW)
-    if r.returncode:
-        raise ValueError("ls-remote: " + r.stderr.decode("utf-8", "replace").strip()[-200:])
-    named = {x.split()[0] for x in r.stdout.decode("ascii", "replace").splitlines()
-             if re.match(r"[0-9a-f]{40}\s", x)} | ends
+    if not lanes:                      # a copy shortened by hand may not take new ends yet
+        _take_ends(slot)
+    git = _quiet
+    known = named(repo, url, env) | ends
     here = {x.split()[0] for x in git(repo, "cat-file", "--batch-check=%(objectname) %(objecttype)",
-                                      inp="\n".join(sorted(named)) + "\n") if x.endswith(" commit")}
-    tips = sorted((named - ends) & here)
+                                      inp="\n".join(sorted(known)) + "\n") if x.endswith(" commit")}
+    tips = sorted((known - ends) & here)
     # with the whole history: what is new since anything the slot was ever sent
     new = {x.split()[0]: x.split()[1:] for x in git(
         repo, "rev-list", "--parents", "--stdin", inp="\n".join([commit] + ["^" + t for t in tips]) + "\n")}
     with tempfile.TemporaryDirectory(prefix="foundry-push-", ignore_cleanup_errors=True) as tmp:
+        from . import full_copy
         from .slot_clean import beside
         mid = beside(repo, os.path.join(tmp, "p.git"))
 
@@ -831,7 +924,8 @@ def _push_older(slot: dict, repo: str, commit: str, ref: str, url: str, source: 
             edge = {commit}
         shallow((ends & here) | edge)
         git(mid, "update-ref", "refs/heads/p", commit)
-        return _git(mid, "push", "-q", "--force", "--", url, f"refs/heads/p:{ref}", env=env,
+        full_copy.bring(repo, mid, [commit] + ["^" + t for t in tips])
+        return _git(mid, "push", "-q", "--force", *_whole_files(repo), "--", url, f"refs/heads/p:{ref}", env=env,
                     timeout=SLOT_PUSH_TIMEOUT_S)
 
 
@@ -856,7 +950,7 @@ git -C "$CO" sparse-checkout list | grep -qxF -- "$OWN" || echo "$OWN" | git -C 
     return said or ("" if r.returncode == 0 else f"exit {r.returncode}")
 
 
-def push_sources(slot: dict, worktree: str, task: str, head: str) -> tuple:
+def push_sources(slot: dict, worktree: str, task: str, head: str, since: float = 0) -> tuple:
     """A remote slot's sources, before its gate run: the track's commit -> the host's bare game
     mirror as `slot/<task>` (the slot's origin), and the deployed Foundry's HEAD -> the host's
     Foundry mirror, which `foundry_host_dir` (mounted at `foundry` in the slot) then checks out.
@@ -872,7 +966,7 @@ def push_sources(slot: dict, worktree: str, task: str, head: str) -> tuple:
         # committed since the slot's last lane; FIN-4a's (slot-3) and BAL-2e3's (slot-1) ran
         # far past the 300 s default, and the gate died before it reached Studio
         try:
-            r = push_game(slot, worktree, head, f"refs/heads/slot/{task}")
+            r = push_game(slot, worktree, head, f"refs/heads/slot/{task}", since=since)
         except subprocess.TimeoutExpired:
             # 2026-11-20 FIN-4a: the timeout was not caught, the wrapper died with a
             # traceback and nothing could tell a slow push from a broken gate
@@ -1401,7 +1495,11 @@ def run(a) -> int:
 def _run_gate(a, slot: dict) -> int:
     c, repo = slot, a.slot_repo
     if slot["host"]:
-        ok, detail = push_sources(slot, a.worktree, a.task, a.head)
+        try:                                      # from the coordinator (studio_calls.slot_history_env)
+            since = float(os.environ.get("FOUNDRY_SLOT_HISTORY_FROM") or 0)
+        except ValueError:
+            since = 0
+        ok, detail = push_sources(slot, a.worktree, a.task, a.head, since)
         print(f"SLOT push ({slot['host']}): {detail}", flush=True)
         if not ok:
             print("SLOT FAIL: could not push the sources to the slot host", flush=True)

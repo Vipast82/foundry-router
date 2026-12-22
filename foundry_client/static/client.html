@@ -443,6 +443,7 @@ async function setupStep2(el, head, st) {
     ${compRows(d.components, c => `<label class="ck"><input type="checkbox" data-pick="${esc(c.id)}" ${c.selected ? "checked" : ""} ${c.state === "unsupported" ? "disabled" : ""}><span><b>${esc(c.label)}</b><div class="dim">${esc(c.about)}</div></span></label>`)}</table>
     <h3>Recommended specs</h3><div id="su-specs" class="dim">checking this PC against the router's recommended specs…</div>
     <label class="ck" style="margin-top:12px;font-size:14px;color:var(--text);display:flex;gap:8px"><input type="checkbox" id="su-auto" checked> Start the Foundry Client when I sign in</label>
+    ${e.recent_only ? `<label class="ck" style="margin-top:8px;font-size:14px;color:var(--text);display:flex;gap:8px"><input type="checkbox" id="su-full"> Copy the game's whole history <span class="dim">Another machine holds all of it, so this PC takes the recent part and git fetches an old file when it is opened.</span></label>` : ""}
     <div class="row"><button class="act" id="su-back">Back</button><span style="flex:1"></span><button class="act" id="su-recheck">Check again</button><button class="act primary" id="su-go">Install and set up</button></div>
     <div class="dim" style="margin-top:6px">Then: the Foundry release at the router's version and its Python environment in ${esc(st.root)}, the game checkout, the project's settings, and the stack starts.</div>`;
   $("#su-back").onclick = () => { W.step = 1; renderSetup(); };
@@ -451,7 +452,7 @@ async function setupStep2(el, head, st) {
   $("#su-go").onclick = async () => {
     const ids = [...el.querySelectorAll("[data-pick]:checked")].map(x => x.dataset.pick);
     const so = $("#su-specs-ok");
-    try { await api("setup/apply", "POST", {components: ids, autostart: $("#su-auto").checked, specs_ok: !!(so && so.checked)}); W.offset = 0; W.events = []; W.job = null; W.doctor = null; W.step = 3; renderSetup(); }
+    try { await api("setup/apply", "POST", {components: ids, autostart: $("#su-auto").checked, specs_ok: !!(so && so.checked), full_copy: !!($("#su-full") || {}).checked}); W.offset = 0; W.events = []; W.job = null; W.doctor = null; W.step = 3; renderSetup(); }
     catch (err) { toast(err.message, true); }
   };
 }

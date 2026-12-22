@@ -456,7 +456,7 @@ def _slot_keep_cmd(c, a) -> int:
                       + "".join(f"; {k} not read: {v['error']}" for k, v in
                                 (("disk", d), ("Foundry", f)) if v.get("error")))
             elif a.kcmd == "push":
-                got = K.keep_fresh(slot, P.profile.workspace, P.profile.branch)
+                got = K.keep_fresh(slot, P.profile.workspace, P.profile.branch, K.history_from(c, P))
                 print(f"{sid}: " + (f"{P.profile.branch} {got['head'][:12]} pushed in "
                                     f"{got['seconds']} s" if got["ok"] and got["head"] else
                                     got["detail"] or "nothing to push"))

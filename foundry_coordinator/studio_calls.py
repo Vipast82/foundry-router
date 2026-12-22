@@ -181,7 +181,7 @@ def _studio_rank(path: str) -> int:
 # 2026-10-29 AS-P5: the frames a PASS run commits (v0.157.50) are its own outputs too;
 # without them each outputs commit made the gate look stale -> ~60 PASS runs in 35 min
 EXEMPT = ("docs/progress/{task}_*", "docs/memory/**", "docs/evidence/{task}/*.png",
-          "docs/evidence/{task}/*.jpg", "docs/evidence/{task}/*.jpeg")
+          "docs/evidence/{task}/*.jpg", "docs/evidence/{task}/*.jpeg", "docs/evidence/{task}/*.webp")
 _NO_WINDOW = _plat.NO_WINDOW
 
 
@@ -402,6 +402,13 @@ def slot_account_env(P, slot) -> dict:
     from . import slot_pool as SP
     rid = SP._rid((slot or {}).get("roblox_user"))
     return {"FOUNDRY_GATE_ROBLOX_USER": str(rid)} if rid else {}
+
+
+def slot_history_env(c, P, slot) -> dict:
+    """v0.181.379: how far back the first push to a new slot goes, for the gate's own process, which
+    has no store. An environment value as above."""
+    from .slotkeep import history_from
+    return {"FOUNDRY_SLOT_HISTORY_FROM": str(int(history_from(c, P)))} if str((slot or {}).get("host") or "").strip() else {}
 
 
 def _flags_of(a) -> list:
@@ -1113,7 +1120,7 @@ class StudioCalls:
                                             if os.environ.get("PYTHONPATH") else "")}
         if slot is not None:
             env.update({"FOUNDRY_SLOT_PROJECT": P.id, **slot_place_env(P, slot),
-                        **slot_account_env(P, slot)})
+                        **slot_account_env(P, slot), **slot_history_env(self.c, P, slot)})
         kw = ({"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | _NO_WINDOW}
               if _plat.is_windows() else {"start_new_session": True})
         return cmd, env, ROUTER_ROOT, kw
@@ -1345,6 +1352,7 @@ class StudioCalls:
             if self._slot(P) is not None:
                 env.update(slot_place_env(P, self._slot(P)))
                 env.update(slot_account_env(P, self._slot(P)))
+                env.update(slot_history_env(self.c, P, self._slot(P)))
             # v0.181.370: the stored results this run may use (gate_results.py)
             proc = self._spawn(cmd, log, run_id, env,
                                results=GR.allowed(self.store, P, tid, slot=self._slot(P) is not None))
@@ -1685,7 +1693,7 @@ class StudioCalls:
         text = str(((v.get("raw_results") or {}).get("captures")) or "")
         want = f"docs/evidence/{tid}/"
         out = []
-        for m in re.finditer(r"^PASS: CAPTURE (\S+\.(?:png|jpe?g))\b", text, re.M | re.I):
+        for m in re.finditer(r"^PASS: CAPTURE (\S+\.(?:png|jpe?g|webp))\b", text, re.M | re.I):
             pth = m.group(1).replace("\\", "/")
             if pth.startswith(want) and ".." not in pth.split("/"):
                 out.append(pth)

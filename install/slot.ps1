@@ -3114,8 +3114,21 @@ try {
     if ($rc -ne 0) { Warn "$LanesUser's ROKIT_ROOT and Path were not set (exit ${rc}: Task Scheduler cannot run as it?): its Rojo, lane toolchain and gate commands cannot find rokit's tools until it is fixed" }
     $store = Join-Path $lanes "$project.git"
     if (-not (Test-Path $store)) {
-        & git clone -q --bare --shared $mirror $store
-        if ($LASTEXITCODE -ne 0) { & git init -q --bare $store; Test-Exit "git init $store" }
+        # v0.181.379: a copy with a shortened history is borrowed from by hand (`clone --shared` would
+        # copy all of it instead): setup-host.sh's lane_store
+        $edge = Join-Path $mirror "shallow"
+        if ((Test-Path $edge) -and (Get-Item $edge).Length -gt 0) {
+            & git init -q --bare $store; Test-Exit "git init $store"
+            $objects = (Join-Path $mirror "objects").Replace("\", "/")
+            [IO.File]::WriteAllText((Join-Path $store "objects\info\alternates"), "$objects`n", (New-Object Text.UTF8Encoding $false))
+            Copy-Item $edge (Join-Path $store "shallow")
+            & git -C $store config receive.shallowUpdate true; Test-Exit "git config in $store"
+            & git -C $store remote add origin $mirror; Test-Exit "git remote add in $store"
+            & git -C $store fetch -q origin "+refs/heads/*:refs/heads/*"; Test-Exit "git fetch from $mirror" -Soft
+        } else {
+            & git clone -q --bare --shared $mirror $store
+            if ($LASTEXITCODE -ne 0) { & git init -q --bare $store; Test-Exit "git init $store" }
+        }
     }
     Ok "copy $mirror; lane store $store"
     # v0.181.343 (Windows slot parity D49 W1): the project this slot serves, for the

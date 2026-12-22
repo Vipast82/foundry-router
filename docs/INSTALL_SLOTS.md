@@ -223,7 +223,7 @@ Since v0.161.1, the desktop (noVNC) is on the LAN by default, at `http://<slot I
 
 The slot is ready. On the first gate, Foundry:
 - accepts the slot's ssh host key;
-- pushes the track's commit and its Foundry;
+- pushes the track's commit, with the last `slot_history_days` of history (21), and its Foundry;
 - has the slot clone the game, install its toolchain and start Rojo.
 
 ## Looking after slots

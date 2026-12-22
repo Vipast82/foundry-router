@@ -2,10 +2,18 @@
 Access → Machines, the workstation check-ins, the Foundry Client and coordinator heartbeats and
 the deployed settings; the three lane checks of a slot kept apart; the consistency warnings."""
 
+import json
+import re
+import shutil
+import subprocess
 import time
+from pathlib import Path
+
+import pytest
 
 from foundry_automation import document as D
 from foundry_router import __version__
+from foundry_router import fleet as FL
 from foundry_router.config import ClientConfig
 from tests.test_control_center import COORD, cc  # noqa: F401
 
@@ -231,3 +239,110 @@ def test_the_client_app_version_is_checked_against_the_router_and_escaped(app, c
     d = client.get("/admin/api/fleet").json()
     assert {m["name"]: m for m in d["machines"]}["ws-a"]["client_app_ok"] is True
     assert not any(w["kind"] == "client_app_old" for w in d["warnings"])
+
+
+# ---- v0.181.379: which machine holds the whole history of a game
+
+def _copy(client, copy, host="ws-pc"):
+    tracks = {"proj": {**TRACKS["proj"], "junction": {"disk_pct": 61, "copy": copy}}}
+    _beat(client, "coordinator", host, __version__, features=["tracks"], tracks=tracks)
+
+
+def _project(client):
+    d = client.get("/admin/api/fleet").json()
+    return next(p for p in d["projects"] if p["id"] == "proj")["full_copy"], \
+        {w["kind"]: w["text"] for w in d["warnings"]}
+
+
+def test_fleet_names_the_machine_with_the_full_copy(app, client, cc):  # noqa: F811
+    _fleet_env(app, client)
+    assert _project(client)[0] is None                          # an older coordinator does not say
+    _copy(client, {"whole": True, "ok": True, "at": 1000.0, "last_ok": 1000.0})
+    got, warns = _project(client)
+    assert got == {"machine": "ws-pc", "whole": True, "ok": True, "at": 1000.0, "why": ""}
+    assert not {"no_full_copy", "full_copy_fault"} & set(warns)
+    _copy(client, {"whole": True, "ok": False, "at": 1000.0, "why": "missing blob 1234"})
+    assert "missing blob 1234" in _project(client)[1]["full_copy_fault"]
+    _copy(client, {"whole": False})
+    got, warns = _project(client)
+    assert got["whole"] is False and "--refetch" in warns["no_full_copy"] and "ws-pc" in warns["no_full_copy"]
+    _copy(client, {"whole": "yes", "ok": "<b>"})
+    assert _project(client)[0] is None
+
+
+def test_two_workstations_of_one_project_the_order_of_their_reports_changes_nothing(app, client, cc):  # noqa: F811
+    _fleet_env(app, client)
+    sound, part = {"whole": True, "ok": True, "at": 1000.0}, {"whole": False}
+    for order in (("ws-pc", "ws-2"), ("ws-2", "ws-pc")):
+        for h in order:
+            _copy(client, sound if h == "ws-pc" else part, h)
+        got, warns = _project(client)
+        assert got["machine"] == "ws-pc" and got["whole"] is True and "no_full_copy" not in warns
+        assert FL.full_copy_elsewhere(app.state.services, "proj", [], "ws-2") is True
+        assert FL.full_copy_elsewhere(app.state.services, "proj", [], "ws-pc") is False
+    bad = {"whole": True, "ok": False, "at": 1000.0, "why": "missing blob 1234"}
+    _copy(client, bad, "ws-2")                                   # two whole copies, one with a fault
+    got, warns = _project(client)
+    assert got["machine"] == "ws-pc" and "ws-2" in warns["full_copy_fault"] and "ws-pc holds" in warns["full_copy_fault"]
+    _copy(client, bad)
+    assert "No other machine" in _project(client)[1]["full_copy_fault"]
+    _copy(client, part)
+    _copy(client, part, "ws-2")
+    warn = _project(client)[1]["no_full_copy"]
+    assert warn.index("--refetch --no-filter origin") < warn.index("--unset")
+
+
+def test_a_whole_copy_on_a_computer_that_is_off_is_not_lost(app, client, cc, monkeypatch):  # noqa: F811
+    _fleet_env(app, client)
+    _copy(client, {"whole": True, "ok": True, "at": 1000.0})
+    _copy(client, {"whole": False}, "ws-2")
+    real, away = FL._sources, [0]
+
+    def sources(svc):
+        return [{**s, "fresh": False, "last_seen": time.time() - away[0]}
+                if s.get("kind") == "coordinator" and s.get("host") == "ws-pc" else s for s in real(svc)]
+    monkeypatch.setattr(FL, "_sources", sources)
+    for away[0], lost in ((3600 * 10, False), (86400 * 8, True)):
+        got, warns = _project(client)
+        assert (got["machine"], got["whole"]) == (("ws-2", False) if lost else ("ws-pc", True))
+        assert ("no_full_copy" in warns) is lost
+        assert FL.full_copy_elsewhere(app.state.services, "proj", [], "ws-3") is False    # only one that reports now
+
+
+def test_a_new_workstation_takes_the_recent_history_when_another_one_has_it_all(app, client, cc):  # noqa: F811
+    _fleet_env(app, client)
+
+    def enrol(name, hostname):
+        r = client.post("/admin/api/machines", json={"kind": "workstation", "name": name, "project": "proj"})
+        assert r.status_code == 200, r.text
+        r = client.post("/v1/foundry/enroll", json={"code": r.json()["code"], "hostname": hostname})
+        assert r.status_code == 200, r.text
+        return r.json()["game"].get("recent_only", False)
+    assert enrol("ws-a", "a") is False                          # nobody is known to have it all
+    _copy(client, {"whole": False})
+    assert enrol("ws-b", "b") is False
+    _copy(client, {"whole": True, "ok": False, "why": "x"})
+    assert enrol("ws-c", "c") is False                          # the one that has it has a fault
+    _copy(client, {"whole": True})
+    assert enrol("ws-d", "d") is True
+    assert enrol("ws-e", "WS-PC") is False                      # that machine itself, installed anew
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node not installed")
+def test_the_page_shows_the_full_copy(tmp_path):
+    ui = (Path(__file__).resolve().parents[1] / "foundry_router" / "ui" / "static" / "index.html").read_text(encoding="utf-8")
+
+    def fn(name):
+        return ui[ui.index(f"function {name}("):ui.index("\n}\n", ui.index(f"function {name}(")) + 3]
+    rows = [None, {"machine": "ws-pc", "whole": True, "ok": True, "at": 1, "why": ""},
+            {"machine": "<b>x", "whole": True, "ok": False, "at": None, "why": '"><img>'},
+            {"machine": "ws-pc", "whole": False, "ok": None, "at": None, "why": ""}]
+    f = tmp_path / "c.js"
+    f.write_text("\n".join([re.search(r"^const esc = .*$", ui, re.M).group(0), fn("fleetAgo"), fn("fleetCopy"),
+                            f"process.stdout.write(JSON.stringify({json.dumps(rows)}.map(fleetCopy)));"]), encoding="utf-8")
+    p = subprocess.run(["node", str(f)], capture_output=True, text=True, encoding="utf-8")
+    assert p.returncode == 0, p.stderr
+    none, good, bad, part = json.loads(p.stdout)
+    assert "not reported" in none and "ws-pc" in good and ">checked<" in good and "days ago" in good
+    assert "check failed" in bad and "<img>" not in bad and "<b>" not in bad and ">none<" in part
+    assert "fleetCopy(p.full_copy)" in ui and ">full copy</th>" in ui

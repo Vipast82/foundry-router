@@ -77,7 +77,7 @@ RELAY_DOWN = (1, "FAIL relay: the Studio account's Foundry Client does not answe
 @pytest.fixture
 def quick(monkeypatch):
     monkeypatch.setattr(SK, "lease", lambda *a, **k: True)
-    monkeypatch.setattr(SK, "keep_fresh", lambda slot, ws, br: {"ok": True, "detail": ""})
+    monkeypatch.setattr(SK, "keep_fresh", lambda slot, ws, br, since=0: {"ok": True, "detail": ""})
     monkeypatch.setattr(SP.time, "sleep", lambda s: None)
 
 

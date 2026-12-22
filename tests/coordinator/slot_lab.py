@@ -27,6 +27,14 @@ while rest and rest[0].startswith("-"):
     rest = rest[2:] if rest[0] in ("-o", "-p", "-i") else rest[1:]
 with open(lab + "/ssh.log", "a", encoding="utf-8") as f:
     f.write(rest[1][:300].replace("\n", " ") + "\n")
+if rest[0] != "studio@lab.invalid":                    # the slot's key opens the slot, nothing else
+    with open(lab + "/stranger.log", "a", encoding="utf-8") as f:
+        f.write(rest[0] + "\n")
+    sys.exit(255)
+if os.environ.get("LAB_LIMITED") and not rest[1].startswith(("docker exec ", "git-receive-pack ", "foundry-slot")):
+    with open(lab + "/refused.log", "a", encoding="utf-8") as f:       # as slot-access.py
+        f.write(rest[1][:200] + "\n")
+    sys.exit(1)
 drive = re.compile(r"(?<![\w/:])/(?=[A-Za-z]:/)")      # a Windows path as an ssh URL has it: /C:/...
 a = [drive.sub("", x) for x in shlex.split(rest[1])]
 env = dict(os.environ, HOST_LAB=lab)

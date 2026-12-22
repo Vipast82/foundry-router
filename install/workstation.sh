@@ -49,6 +49,8 @@
 #   --repair              no code: repair / upgrade with this machine's enrolment
 #   --reenrol             ask for a code even on an enrolled machine (fresh keys)
 #   --project ID          with --repair: which of this machine's projects (default: its first)
+#   --full-copy           clone the game with its whole history, also when another workstation
+#                         has it (else this one takes the recent history: Fleet names the full copy)
 #   --install-anyway      go on below the router's recommended minimum specs (asked otherwise;
 #                         a repair or update only warns)
 #   --components LIST     the tools: default | all | a,b,c | default,-blender,+rojo
@@ -78,7 +80,7 @@ ROOT_FROM="$REPO" ; ROOT_SRC_OK=""     # root's own copy of the release comes fr
 case "$ROOT_FROM" in /*|*://*|*@*:*) ;; *) [ ! -d "$ROOT_FROM" ] || ROOT_FROM="$(cd "$ROOT_FROM" && pwd)" ;; esac
 ROUTER_FROM=""                         # given (option or typed) | record (root's) | user (the foundry user's settings)
 ROOT=/srv/foundry ; ROUTER="" ; CODE="" ; FINGERPRINT="" ; CODE_STDIN=0 ; IMPORT=""
-STORE=file ; STUDIO=1 ; TOOLS=1 ; START=1 ; IMPORT_ONLY=0 ; MODE=auto ; WANT_PROJECT=""
+STORE=file ; FULL_COPY=0 ; STUDIO=1 ; TOOLS=1 ; START=1 ; IMPORT_ONLY=0 ; MODE=auto ; WANT_PROJECT=""
 USER_NAME=foundry
 TOOLS_ONLY=0 ; COMPONENTS=default ; SOURCE="" ; UN_STATE="" ; UN_GAME="" ; YES=0 ; INSTALL_ANYWAY=0
 # Every tool's pin is in install/components.toml (checked against install/pins.env by
@@ -91,6 +93,7 @@ while [ $# -gt 0 ]; do
         --fingerprint) FINGERPRINT="$2"; shift 2 ;;
         --root) ROOT="$2"; [ "$ROOT" = / ] || ROOT="${ROOT%/}"; shift 2 ;;
         --repair) MODE=repair; shift ;;
+        --full-copy) FULL_COPY=1; shift ;;
         --reenrol|--reenroll) MODE=enrol; shift ;;
         --project) WANT_PROJECT="$2"; shift 2 ;;
         --import) IMPORT="$2"; shift 2 ;;
@@ -1272,7 +1275,11 @@ if [ ! -d "$GAME/.git" ]; then
         GITENV=(GIT_SSH_COMMAND="ssh -i $REPO_PATH -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new")
     fi
     GITC=(); [ "$REPO_KIND" = https ] && GITC=(-c credential.helper=store)
-    as_user env "${GITENV[@]}" git "${GITC[@]}" clone -q --branch "${BRANCH:-main}" -- "$CLONE" "$GAME" \
+    # v0.181.379: another machine holds the whole history (Fleet names it): this one takes the
+    # commits and today's files, and git fetches an old file when it is read
+    PART=(); [ "$(py get game.recent_only)" != True ] || PART=(--filter=blob:none)
+    [ "$FULL_COPY" = 0 ] || PART=()
+    as_user env "${GITENV[@]}" git "${GITC[@]}" clone -q "${PART[@]}" --branch "${BRANCH:-main}" -- "$CLONE" "$GAME" \
         || die "cannot clone $CLONE (a private repo needs workspace.repo_key_secret on the router)"
     if [ -n "$CORE_SSH" ]; then as_user git -C "$GAME" config core.sshCommand "$CORE_SSH"
     elif [ "$REPO_KIND" = ssh ]; then as_user git -C "$GAME" config core.sshCommand "ssh -i $REPO_PATH -o IdentitiesOnly=yes"; fi

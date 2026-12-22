@@ -256,7 +256,9 @@ provisioner from `--source DIR`, the checkout the script is in, or `/opt/foundry
 3. **Settings:** it clones the game and writes `client.toml`, the coordinator's `project.toml`
    (from the release's example with this machine's paths; a project with no example of its own
    starts from the generic template, `foundry_coordinator/projects/_template`), and a first
-   `kilo.jsonc`. That first file holds the router's provider block, the implementer model and the
+   `kilo.jsonc`. When another workstation holds the game's whole history, this clone takes all
+   commits and today's files only, and git fetches an old file when it is opened; `--full-copy`
+   (Windows: `-FullCopy`; in the setup wizard: "Copy the game's whole history") takes everything. Fleet names the machine with the full copy. That first `kilo.jsonc` holds the router's provider block, the implementer model and the
    media adapter. When the project's `[client] kind` is `opencode` (Automation → Settings →
    Client), it also writes `opencode.jsonc` (the coordinator's `agent-config`) and turns the
    OpenCode server on (`components.opencode`). Values the router holds still come from the router.

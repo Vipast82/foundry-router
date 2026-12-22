@@ -15,7 +15,7 @@ workstation's GUI installer on Windows and Linux.
 Routes (127.0.0.1 only, the client token like every /api route):
   GET  /api/setup                 enrolled?, the enrolment (no keys), the running job
   POST /api/setup/enrol           {router, code, fingerprint?, root?}
-  POST /api/setup/apply           {components, autostart}: the whole setup as one job
+  POST /api/setup/apply           {components, autostart, full_copy}: the whole setup as one job
   GET  /api/setup/doctor          platform checks + component states
   GET  /api/provision/components  every component with its detected state (?fresh=1)
   POST /api/provision/plan        {components, action, force}
@@ -479,7 +479,8 @@ class SetupService:
             pass                          # shown anyway; Install checks again
         return {**res, "must_accept": res["level"] == "red" and bool(enr.get("fresh", True))}
 
-    def start_setup(self, ids: list, autostart: bool = True, specs_ok: bool = False) -> dict:
+    def start_setup(self, ids: list, autostart: bool = True, specs_ok: bool = False,
+                    full_copy: bool = False) -> dict:
         enr = self.enrolment()
         if not enr.get("project"):
             raise SetupError(409, "enrol first (step 1: the router address and a one-time code)")
@@ -506,6 +507,8 @@ class SetupService:
         unknown = [i for i in ids if i not in m.components]
         if unknown:
             raise SetupError(400, "unknown component(s): " + ", ".join(unknown))
+        if full_copy:                            # as the installer's --full-copy
+            enr = {**enr, "game": {**(enr.get("game") or {}), "recent_only": False}}
         job = self._new_job("setup", "install", ids)
         self._spawn(job, lambda j: self._setup(j, enr, ids, bool(autostart), m))
         return {"ok": True, "job": _job_brief(job.d)}
@@ -805,7 +808,9 @@ class SetupService:
             env["GIT_SSH_COMMAND"] = repo["clone_ssh"]
         if repo.get("kind") == "https":
             pre = ["-c", "credential.helper=store"]
-        res = r.run([git, *pre, "clone", "-q", "--branch", g.get("branch") or "main",
+        # v0.181.379: another machine holds the whole history; an old file comes when it is read
+        part = ["--filter=blob:none"] if g.get("recent_only") is True else []
+        res = r.run([git, *pre, "clone", "-q", *part, "--branch", g.get("branch") or "main",
                      "--", clone, game], env=env, timeout=3600)
         if not res.ok:
             job.step("foundry:game", label, "failed",
@@ -972,6 +977,7 @@ def _public(enr: dict) -> dict:
             "router": enr.get("router"), "router_version": enr.get("router_version"),
             "coding_clients": enr.get("coding_clients") or [], "root": enr.get("root"),
             "studio_slot": (enr.get("studio") or {}).get("slot") or "",
+            "recent_only": (enr.get("game") or {}).get("recent_only") is True,
             "enrolled_ts": enr.get("enrolled_ts")}
 
 
@@ -1060,7 +1066,7 @@ def register(app: FastAPI, svc: SetupService) -> None:
         b = await body(request)
         return await run_in_threadpool(answer, svc.start_setup, ids_of(b),
                                        b.get("autostart", True) is not False,
-                                       b.get("specs_ok") is True)
+                                       b.get("specs_ok") is True, b.get("full_copy") is True)
 
     @app.get("/api/setup/specs")
     async def setup_specs():

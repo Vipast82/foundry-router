@@ -1158,7 +1158,7 @@ def _reseed_work(slot: dict, project: str, workspace: str, branch: str, box: dic
         # so it is written after it)
         box["lease"] = SK.lease(slot, True, f"{project} reseeds {sid}", SK.owner_id(project))
         box["step"] = "push"
-        push = SK.keep_fresh(slot, workspace, branch)
+        push = SK.keep_fresh(slot, workspace, branch, box.get("history_from") or 0)
         if not push.get("ok"):
             box["error"] = f"the push to the game mirror failed: {push.get('detail') or '?'}"
             return
@@ -1560,6 +1560,8 @@ def tick(c, P, start=None) -> list:
                 box["sync"] = "mcp_push"
                 from .studio_calls import slot_place_env
                 box["place_ids"] = slot_place_env(P, slot).get("FOUNDRY_GATE_PLACE_IDS") or ""
+            from .slotkeep import history_from
+            box["history_from"] = history_from(c, P)         # its copy is empty: how far back it goes
             args = (slot, P.id, P.profile.workspace, P.profile.branch, box)
             if start is not None:
                 start(_reseed_work, args)
