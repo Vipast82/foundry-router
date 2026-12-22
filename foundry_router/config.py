@@ -719,7 +719,8 @@ class MCPAggregatorConfig(BaseModel):
     # ~2-minute window before the aggregator STOPS executing them and returns a
     # "stop polling" message instead. Defends against a client agent (e.g.
     # AnythingLLM) tight-polling a status tool to its own tool-call limit while a
-    # job is still running. 0 = off.
+    # job is still running. Counted per client and MCP session, and only for calls
+    # that ask how a job is getting on. 0 = off.
     poll_guard_threshold: int = 4
     # v0.181.338 (plan 10.4): while users are on, the MCP servers a key given to a user who is
     # not an admin never sees on /mcp (the router's own data); matched without case.

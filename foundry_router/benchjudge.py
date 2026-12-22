@@ -74,7 +74,7 @@ def refusal(svc, candidate: str = "", permissive: bool = False) -> tuple:
     model = judge_for(svc, permissive)
     if not model:
         return "", "no judge model is set (Benchmark -> Judge)"
-    why = judge_refusal(model, candidate)
+    why = judge_refusal(model, candidate, svc=svc)
     return model, why
 
 
@@ -95,7 +95,7 @@ async def ask(svc, messages: list, candidate: str = "",
         return text, model, why
     other = permissive_judge_model(svc)
     from .judgeproto import judge_refusal
-    if not other or other == model or judge_refusal(other, candidate):
+    if not other or other == model or judge_refusal(other, candidate, svc=svc):
         return text, model, why
     text2, why2, _r = await _ask_one(svc, other, messages, max_tokens)
     if text2 is None:

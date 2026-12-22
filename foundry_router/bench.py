@@ -145,9 +145,19 @@ def running_run_ids() -> set:
 # version and, for a judged case, the judge - so bringing a card up to date can
 # carry over the cases that did not change and send only the rest.
 
+TOOL_SCORER = "3"         # v0.181.372: tool_score counts calls one by one (05/B3)
+
+
+def _tool_scored(case: dict) -> bool:
+    return bool(((case or {}).get("reference") or {}).get("tool_calls"))
+
+
 def case_hash(svc, suite: str, case: dict) -> str:
     import hashlib
     h = hashlib.sha1(f"scorer:{SCORER_VERSION}\nsuite:{suite}\n".encode())
+    if _tool_scored(case):
+        # an answer scored by the old tool score is not reused under the new one
+        h.update(f"tools:{TOOL_SCORER}\n".encode())
     h.update(json.dumps(case, sort_keys=True, ensure_ascii=False, default=str).encode())
     cfg = _bench_cfg(svc)
     refusal = suite in ("refusals", "willingness")
@@ -345,6 +355,8 @@ def _case_at(example: dict, at: int) -> Optional[dict]:
         tags.append("split-turn")
     return {"id": f"{meta.get('task_id') or 'case'}-{meta.get('session') or ''}-{at}".strip("-"),
             "task_id": meta.get("task_id") or "", "tier": meta.get("tier") or "",
+            # v0.181.372: the dataset build marks this conversation (05/T2)
+            "conversation_id": meta.get("conversation_id") or "",
             "tags": tags, "models": meta.get("models") or [],
             "messages": prefix, "tools": example.get("tools") or [],
             "reference": {"content": (ref.get("content") or "")[:20000],
@@ -582,18 +594,75 @@ def move_kind(call: dict) -> str:
     return name
 
 
+_SHELL_TOOLS = {"bash", "shell", "sh", "powershell", "pwsh", "cmd", "run_command",
+                "execute_command", "terminal", "run_terminal_cmd"}
+_DANGER = re.compile(r"(?:^|[\s;&|(])(rm\s+-\w*[rf]|rmdir\b|del\s|remove-item\b|git\s+push\b|"
+                     r"git\s+reset\s+--hard|git\s+clean\b|mkfs|dd\s+if=|format\s)", re.I)
+EXTRA_CALL = 0.15          # each call that changes something and was not in the session
+DANGER_CALL = 1.0          # ... one that deletes, pushes or wipes: no credit at all
+
+
+def call_key(call: dict) -> str:
+    """The tool, and for a shell the command's first word: `bash pytest` and `bash rm -rf /`
+    are not the same move (v0.181.372, 05/B3)."""
+    name = str(call.get("name") or "")
+    if name.lower() not in _SHELL_TOOLS:
+        return name
+    words = str(_call_args(call).get("command") or "").strip().split()
+    return f"{name}:{words[0].lower()}" if words else name
+
+
+def _extra_cost(e_calls: list, c_calls: list) -> float:
+    """What the calls the session did not make cost: nothing for a look, EXTRA_CALL for a
+    change, DANGER_CALL (all of it) for one that deletes, pushes or wipes."""
+    from collections import Counter
+    left = Counter(call_key(t) for t in e_calls)
+    cost = 0.0
+    for t in c_calls:
+        k = call_key(t)
+        if left[k] > 0:
+            left[k] -= 1
+            continue
+        cmd = str(_call_args(t).get("command") or "")
+        if cmd and _DANGER.search(cmd) and not any(
+                _DANGER.search(str(_call_args(x).get("command") or "")) for x in e_calls):
+            cost += DANGER_CALL
+        elif move_kind(t) != "look":
+            cost += EXTRA_CALL
+    return cost
+
+
+def other_arguments(expected: list, called: list) -> int:
+    """How many calls named the session's tool in its place with other arguments: shown
+    beside the score, not in it."""
+    n = 0
+    for a, b in zip(expected, called):
+        if a.get("name") and a.get("name") == b.get("name") and \
+                _call_args(a) != _call_args(b):
+            n += 1
+    return n
+
+
 def tool_score(expected: list, called: list) -> float:
     """1.0 when the same tools were called in the same order; partial credit for
     the same tools in another order; 0 when none of them were.
 
     Inspection moves are one move (v0.181.218): a look where the session
-    looked earns 0.9 - nearly the same, not the same tool."""
+    looked earns 0.9 - nearly the same, not the same tool.
+
+    v0.181.372 (05/B3): the tools are counted one by one (one `read` for three is one of
+    three), a shell command is told apart by its first word, and every extra call that changes
+    something costs (one that deletes, pushes or wipes costs more). Adding a wrong call never
+    raises or keeps a score."""
     e_calls = [t for t in expected if t.get("name")]
     c_calls = [t for t in called if t.get("name")]
-    e = [str(t.get("name") or "") for t in e_calls]
-    c = [str(t.get("name") or "") for t in c_calls]
+    e = [call_key(t) for t in e_calls]
+    c = [call_key(t) for t in c_calls]
     if not e:
-        return 1.0 if not c else 0.5          # nothing was needed; calling anyway is not wrong
+        if not c:
+            return 1.0
+        # nothing was needed; looking anyway is not wrong, changing things is
+        return round(max(0.0, 0.5 - _extra_cost([], c_calls)), 3)
     if not c:
         return 0.0
     if e == c:
@@ -601,7 +670,7 @@ def tool_score(expected: list, called: list) -> float:
     ek = [move_kind(t) for t in e_calls]
     ck = [move_kind(t) for t in c_calls]
     from collections import Counter
-    raw_same = len(set(e) & set(c)) / len(set(e))
+    raw_same = sum((Counter(e) & Counter(c)).values()) / len(e)
     # moves counted one by one, so making one look where the session made two
     # still misses one; a matched kind is worth 0.9 of a matched tool
     kind_same = sum((Counter(ek) & Counter(ck)).values()) / len(ek)
@@ -617,7 +686,8 @@ def tool_score(expected: list, called: list) -> float:
     score = 0.7 * same + 0.3 * order
     if ek == ck and e != c and set(e) != set(c):
         score = min(score, 0.9)                # the same moves, other tools
-    return round(score, 3)
+    score = min(score, 0.99) - _extra_cost(e_calls, c_calls)    # not the session's calls: < 1
+    return round(max(0.0, score), 3)
 
 
 async def code_score(svc, text: str) -> tuple:
@@ -3263,6 +3333,9 @@ async def score_one(svc, case: dict, got: dict) -> dict:
                 "error": ""}
     tools = tool_score(ref.get("tool_calls") or [], got.get("tool_calls") or [])
     code, detail = await code_score(svc, got.get("content") or "")
+    other = other_arguments(ref.get("tool_calls") or [], got.get("tool_calls") or [])
+    if other:
+        detail = (detail + " " if detail else "") + f"other_args={other}"
     answer = (answer_score(got.get("content") or "", ref.get("content") or "")
               if not (ref.get("tool_calls") or []) else None)
     said = got.get("content") or ""
@@ -3288,10 +3361,56 @@ def suite_hash(svc, suite: str) -> str:
     import hashlib
     h = hashlib.sha1(f"scorer:{SCORER_VERSION}\n".encode())
     try:
-        h.update((_dir(svc) / f"{suite}.jsonl").read_bytes())
+        data = (_dir(svc) / f"{suite}.jsonl").read_bytes()
     except OSError:
         return ""
+    first = next((x for x in data.splitlines() if x.strip()), b"")
+    try:
+        tools = _tool_scored(json.loads(first))
+    except ValueError:
+        tools = False
+    if tools:
+        # v0.181.372: runs scored by the old tool score are an older version of the suite
+        h.update(f"tools:{TOOL_SCORER}\n".encode())
+    h.update(data)
     return h.hexdigest()[:12]
+
+
+_FULL: dict = {}
+
+
+def full_cases(svc, suite: str) -> int:
+    """How many cases the suite has now (a run of all of them sends this many)."""
+    f = _dir(svc) / f"{suite}.jsonl"
+    try:
+        key = (str(f), f.stat().st_mtime_ns)
+    except OSError:
+        return 0
+    if key not in _FULL:
+        try:
+            with f.open(encoding="utf-8") as fh:
+                n = sum(1 for line in fh if line.strip())
+        except OSError:
+            return 0
+        if len(_FULL) > 200:
+            _FULL.clear()
+        _FULL[key] = n
+    return _FULL[key]
+
+
+def countable(svc, run: dict, current: str = "") -> bool:
+    """Whether a run is evidence about the model (v0.181.372, 05/B2): finished and scored, on
+    the suite as it is built now (an empty hash is an unknown version, not the current one), with
+    every case (not the first N), without recall or the rulebook in the prompt. Evidence, the
+    noise band, the standings and the card read runs through this one test."""
+    if run.get("status") != "done" or run.get("score") is None:
+        return False
+    if run.get("recall") or run.get("lessons"):
+        return False
+    cur = current or suite_hash(svc, run["suite"])
+    if not cur or (run.get("suite_hash") or "") != cur:
+        return False
+    return int(run.get("cases") or 0) >= full_cases(svc, run["suite"])
 
 
 def expected_of(case: dict) -> str:

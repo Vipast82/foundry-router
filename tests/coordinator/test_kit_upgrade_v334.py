@@ -395,10 +395,9 @@ def test_the_upgrade_branch_lands_through_the_prep_queue_patch(tmp_path, kit):
     git(g, "add", "-A")
     git(g, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "later work")
     from foundry_coordinator import prep_queue
-    d = prep_queue._branch_own_diff(str(g), branch)
-    assert d.returncode == 0 and d.stdout.strip()
     p = tmp_path / "k.patch"
-    p.write_text(d.stdout, encoding="utf-8", newline="")
+    d = prep_queue._branch_own_diff(str(g), branch, str(p))
+    assert d.returncode == 0 and p.read_bytes().strip()
     git(g, "apply", "--index", "--check", str(p))
 
 

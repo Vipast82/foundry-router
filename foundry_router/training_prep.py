@@ -218,6 +218,7 @@ def _start(svc) -> dict:
            "--unbound", str(getattr(cfg, "prep_unbound_project", "chat") or "chat"),
            "--name", NAME, "--max-tokens", str(int(getattr(cfg, "prep_max_tokens", 32768) or 32768))]
     cmd += ["--nested", "json"]              # v0.181.297: tools / meta as JSON strings
+    cmd += ["--bench", str(Path(svc.capture.data_dir) / "bench")]   # v0.181.372 (05/T2)
     try:
         lo = leave_out(svc)                  # v0.181.326 (D15)
         lo["moved"] = moved_sessions(svc, lo)   # v0.181.340

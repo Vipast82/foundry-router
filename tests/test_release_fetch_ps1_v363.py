@@ -138,6 +138,7 @@ $pinned = [string](Invoke-Helper @("get", "tls_pinned"))
 """
 
 WS_STUBS = r"""
+function Protect-Root([string]$Path) { New-Item -ItemType Directory -Force -Path $Path | Out-Null }   # tests/test_root_rights_v372.py
 $Router = $env:T_ROUTER
 $Root = $env:T_ROOT
 $enrollFile = Join-Path $work 'enroll.json'

@@ -17,6 +17,7 @@ import subprocess
 import sys
 import time
 
+from .. import procjob
 from .base import FAIL, PASS, UNKNOWN, VerificationResult, evidence_dir
 
 
@@ -29,7 +30,9 @@ def run_check(check, workspace: str, task_id: str, sha: str, base: str,
     log = os.path.join(out_dir, re.sub(r"[^\w.-]", "_", check.name) + ".log")
     t0 = time.time()
     try:
-        r = subprocess.run(cmd, cwd=workspace, capture_output=True, text=True,
+        # procjob: a timeout ends the whole tree (v0.181.372: a helper the check started kept the
+        # call waiting until it ended by itself)
+        r = procjob.run(cmd, cwd=workspace, capture_output=True, text=True,
                            timeout=check.timeout_seconds, encoding="utf-8", errors="replace",
                            env=dict(os.environ, FOUNDRY_COORD_TASK=task_id, FOUNDRY_COORD_SHA=sha))
         output = (r.stdout or "") + (("\n[stderr]\n" + r.stderr) if r.stderr else "")

@@ -37,6 +37,10 @@ if [ -n "$EXPECT" ] && [ "${_g,,}" != "${EXPECT,,}" ]; then
 fi
 case "${_p,,}" in ''|animaluprising) GAME_NAME=AnimalUprising ;; *) GAME_NAME="$_p" ;; esac
 FLAG="$HOME/.foundry-sync"
+# v0.181.372: a move that began and did not end (wally failed, Studio did not open, the gate was
+# stopped). While it is there no move is "already there": the packages are installed again, Rojo
+# starts again and Studio reopens
+PENDING="$HOME/.foundry-checkout-pending"
 TAIL=""; WAS_PUSH=0; TO_PUSH=0
 if [ "$SYNC" = mcp_push ]; then
     TAIL=" (sync mcp_push)"
@@ -53,6 +57,7 @@ ok() {                                  # ok <sha> <words>: Rojo stops for a pus
         sleep 2                         # a Rojo the loop started just before the flag
         pkill -f '[r]ojo serve' 2>/dev/null || true
     fi
+    rm -f "$PENDING"
     echo "SLOT-CHECKOUT $1 OK$2$TAIL"
     exit 0
 }
@@ -96,6 +101,8 @@ cd "$CO"
 git fetch -q origin '+refs/heads/*:refs/remotes/origin/*'
 target=$(git rev-parse --verify -q "origin/$ref^{commit}" || git rev-parse --verify "$ref^{commit}")
 old=$(git rev-parse -q --verify HEAD || true)
+again=0; [ ! -f "$PENDING" ] || again=1
+echo "$target" > "$PENDING"
 if [ "$first" = 1 ] || [ -z "$old" ]; then
     git -c advice.detachedHead=false checkout -q --force "$target"
     echo "slot-checkout: first checkout of the game: installing its toolchain and packages"
@@ -118,10 +125,16 @@ fi
 added=$(git diff --name-only --diff-filter=AR "$old" "$target" | wc -l)
 proj=$(git diff --name-only "$old" "$target" -- default.project.json | wc -l)
 lock=$(git diff --name-only "$old" "$target" -- wally.lock wally.toml | wc -l)
+if [ "$again" = 1 ]; then
+    echo "slot-checkout: the last move did not end: doing all of its steps again"
+    added=$((added + 1)); lock=0; [ ! -f wally.toml ] || lock=1
+fi
+tools_again() { if [ "$again" = 1 ] && [ -f rokit.toml ]; then rokit install --no-trust-check >/dev/null; fi; }
 if [ "$WAS_PUSH" = 1 ]; then
     # back to Rojo: Studio reopens so the plugin connects and syncs the checkout
     git -c advice.detachedHead=false checkout -q --force "$target"
     git clean -q -fd -e Packages -e ServerPackages
+    tools_again
     [ "$lock" -gt 0 ] && wally install >/dev/null
     echo "slot-checkout: the project serves Rojo again: starting it, reopening Studio"
     rm -f "$FLAG"
@@ -130,14 +143,16 @@ if [ "$WAS_PUSH" = 1 ]; then
     studio-reopen --wait
     ok "$target" " (Rojo again)"
 fi
-if [ "$old" = "$target" ]; then
+if [ "$old" = "$target" ] && [ "$again" = 0 ]; then
     ok "$target" " (already there)"         # leaving Rojo: it has served this commit
 fi
 git -c advice.detachedHead=false checkout -q --force "$target"
 git clean -q -fd -e Packages -e ServerPackages
+tools_again
 [ "$lock" -gt 0 ] && wally install >/dev/null
 if [ "$SYNC" = mcp_push ] && [ "$TO_PUSH" = 0 ]; then
     # the gate's push writes HEAD's scripts into Studio (studio_gate push): nothing to restart
+    [ "$again" = 0 ] || studio-reopen --wait
     ok "$target" ""
 fi
 if [ "$added" -gt 0 ] || [ "$proj" -gt 0 ]; then

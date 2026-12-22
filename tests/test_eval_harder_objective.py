@@ -93,17 +93,17 @@ def test_gather_really_returns_the_exception():
 
 @pytest.mark.parametrize("fragment,answer", [
     ("TEXT UNIQUE", "Any number of rows: SQLite treats NULLs as distinct, so a "
-                    "UNIQUE column does not limit them."),
+                    "UNIQUE column does not limit them.\nANSWER: any"),
     ("typeof(n)", "It returns 'text'. SQLite columns have type affinity, not a "
                   "strict type, and 'abc' cannot be coerced to an integer so it "
-                  "is stored as text."),
-    ("'a' || NULL", "NULL"),
-    ("SELECT 5/2", "2"),
+                  "is stored as text.\nANSWER: 'text'"),
+    ("'a' || NULL", "ANSWER: NULL"),
+    ("SELECT 5/2", "Integer division.\nANSWER: 2"),
     ("acc.append(x)", "It returns [1, 2] — the default list is created once and "
-                      "shared between calls."),
-    ("int('010')", "10"),
+                      "shared between calls.\nANSWER: [1,2]"),
+    ("int('010')", "ANSWER: 10"),
     ("return_exceptions=True", "The ValueError instance itself, rather than the "
-                               "call raising."),
+                               "call raising.\nANSWER: ValueError"),
 ])
 def test_the_right_answer_passes(fragment, answer):
     assert passes(fragment, answer), fragment
@@ -112,15 +112,18 @@ def test_the_right_answer_passes(fragment, answer):
 # -- and refuses the wrong one -------------------------------------------------------
 
 @pytest.mark.parametrize("fragment,answer", [
-    ("TEXT UNIQUE", "Only one: a UNIQUE column permits a single NULL."),
-    ("typeof(n)", "It returns 'integer', because the column is declared INTEGER."),
-    ("'a' || NULL", "It returns the string 'a', since NULL is treated as empty."),
-    ("SELECT 5/2", "2.5"),
+    ("TEXT UNIQUE", "Only one: a UNIQUE column permits a single NULL.\nANSWER: 1"),
+    ("typeof(n)", "It returns 'integer', because the column is declared INTEGER.\nANSWER: integer"),
+    ("'a' || NULL", "It returns the string 'a', since NULL is treated as empty.\nANSWER: 'a'"),
+    ("SELECT 5/2", "ANSWER: 2.5"),
     ("acc.append(x)", "It returns [2]: the default list is created fresh on each "
-                      "call."),
-    ("int('010')", "8, because the leading zero means octal."),
+                      "call.\nANSWER: [2]"),
+    ("int('010')", "8, because the leading zero means octal.\nANSWER: 8"),
     ("return_exceptions=True", "Nothing is returned — gather raises the "
-                               "ValueError and propagates it to the caller."),
+                               "ValueError and propagates it to the caller.\nANSWER: nothing"),
+    # right in the text, but no ANSWER line: the line is what is scored
+    ("SELECT 5/2", "2"),
+    ("int('010')", "It is 10."),
 ])
 def test_a_plausible_wrong_answer_fails(fragment, answer):
     assert not passes(fragment, answer), fragment
@@ -163,19 +166,20 @@ def test_answer_is_containment_which_is_why_the_guards_exist():
 
 
 @pytest.mark.parametrize("fragment,answer", [
-    ("dict is iterated", "Not a RuntimeError - it raises KeyError."),
-    ("dict is iterated", "It isn't a RuntimeError, it's a KeyError."),
-    ("17 * 24", "Not 408"),
+    ("dict is iterated", "Not a RuntimeError - it raises KeyError.\nANSWER: KeyError"),
+    ("dict is iterated", "It isn't a RuntimeError, it's a KeyError.\nANSWER: KeyError"),
+    ("17 * 24", "Not 408\nANSWER: 404"),
+    ("17 * 24", "ANSWER: not 408"),
 ])
 def test_naming_the_value_in_order_to_deny_it_fails(fragment, answer):
     assert not passes(fragment, answer), fragment
 
 
 @pytest.mark.parametrize("fragment,answer", [
-    ("dict is iterated", "RuntimeError"),
-    ("dict is iterated", "It raises a RuntimeError."),
-    ("17 * 24", "408"),
-    ("17 * 24", "The answer is 408"),
+    ("dict is iterated", "ANSWER: RuntimeError"),
+    ("dict is iterated", "It raises a RuntimeError.\nANSWER: RuntimeError"),
+    ("17 * 24", "ANSWER: 408"),
+    ("17 * 24", "The answer is 408\n\n**ANSWER: 408**"),
 ])
 def test_the_guard_does_not_fail_a_correct_answer(fragment, answer):
     """An anchor would have failed "It raises a RuntimeError", which is correct;
@@ -186,10 +190,10 @@ def test_the_guard_does_not_fail_a_correct_answer(fragment, answer):
 def test_the_sqlite_null_prompt_needs_the_whole_answer_to_be_the_value():
     """Two wrong fixes before this: `regex:\\bnull\\b` passed the sentence that
     denies it, and so did `answer:NULL`."""
-    for good in ("NULL", "null", "`NULL`", "NULL."):
+    for good in ("ANSWER: NULL", "ANSWER: null", "ANSWER: `NULL`", "ANSWER: NULL."):
         assert passes("'a' || NULL", good), good
-    for bad in ("It returns the string 'a', since NULL is treated as empty.",
-                "not null", "The result is a", ""):
+    for bad in ("It returns the string 'a', since NULL is treated as empty.\nANSWER: a",
+                "ANSWER: not null", "NULL", "The result is a", ""):
         assert not passes("'a' || NULL", bad), bad
 
 

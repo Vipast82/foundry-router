@@ -606,7 +606,7 @@ const C1 = {
     const [pd, rd, pdep, rdep] = await Promise.all([cfgApi(AP(S.cfgProject) + "/draft"), own ? EMPTY_ROUTER() : adminApi(AP("_router") + "/draft"),
                                                    deployedDoc(S.cfgProject), own ? null : deployedDoc("_router")]);
     S.live = seed.doc;
-    S.c1 = {proj: {draft: pd, rev: (info[S.cfgProject] || {}).deployed_rev || 0},
+    S.c1 = {project: S.cfgProject, proj: {draft: pd, rev: (info[S.cfgProject] || {}).deployed_rev || 0},
             router: {draft: rd, rev: (info._router || {}).deployed_rev || 0}};
     // no revision yet: the draft is the starting point (its changes still show in the diff)
     S.deployed = compose(seed.doc, pdep || {settings: {}, role_rules: {}}, rdep || {settings: {}});
@@ -617,15 +617,22 @@ const C1 = {
   async saveDraft(d) {
     const {proj, router} = split(d);
     const errors = [];
-    for (const [k, p, doc] of [["proj", S.cfgProject, proj], ["router", "_router", router]]) {
+    for (const [k, p, doc] of [["proj", S.c1.project, proj], ["router", "_router", router]]) {
       const cur = S.c1[k].draft;
       if (same(cur.doc, doc) || (k === "router" && ownerMode())) continue;
+      const put = () => cfgApi(AP(p) + "/draft", {method: "PUT", body: {doc, etag: cur.etag}});
       try {
-        const r = await cfgApi(AP(p) + "/draft", {method: "PUT", body: {doc, etag: cur.etag}});
+        let r;
+        try { r = await put(); } catch (e) {
+          if (e.code !== "etag_mismatch") throw e;
+          // v0.181.372: this page saves one draft at a time, so it really is someone else's
+          if (!confirm("Someone else changed this draft since you opened it.\n\nOK: keep your version and save it over theirs.\nCancel: load theirs. Your changes that are not saved are dropped.")) { await reload(); return {errors: []}; }
+          cur.etag = (await cfgApi(AP(p) + "/draft")).etag;
+          r = await put();
+        }
         cur.etag = r.etag; cur.doc = doc; cur.dirty = true;
         errors.push(...(((r.validation || {}).errors) || []));
       } catch (e) {
-        if (e.code === "etag_mismatch") { toast("Someone else changed this draft. Reloading it.", true); await reload(); return {errors: []}; }
         if (e.status === 422) { errors.push(...((((e.data || {}).validation || {}).errors) || [{path: "", message: e.message}])); continue; }
         throw e;
       }
@@ -771,7 +778,18 @@ function renderNotes() {
 }
 
 /* ======================================================================== draft */
-const saveSoon = debounce(async () => {
+// v0.181.372: one save at a time. An edit during a save waits for it (its new etag) and the newest
+// draft goes next; two at once used to refuse each other and the second edit was lost
+const SAVE = {timer: null, waits: false, now: null};
+function saveSoon() { SAVE.waits = true; clearTimeout(SAVE.timer); SAVE.timer = setTimeout(flushDraft, 500); }
+function flushDraft() {                 // resolves when every edit made so far is stored
+  clearTimeout(SAVE.timer);
+  if (!SAVE.now) SAVE.now = (async () => {
+    try { while (SAVE.waits) { SAVE.waits = false; await saveOnce(); } } finally { SAVE.now = null; }
+  })();
+  return SAVE.now;
+}
+async function saveOnce() {
   if (!S.draft) return;
   try {
     const r = await C1.saveDraft(S.draft);
@@ -785,7 +803,7 @@ const saveSoon = debounce(async () => {
     }
   } catch (e) { S.draftErrors = [{path: "", message: e.message}]; toast("Draft not saved: " + e.message, true); }
   await refreshChanges();
-}, 500);
+}
 const refreshSoon = debounce(() => { refreshDry(); refreshWarnings(); }, 350);
 function edit(mut, rerender = true) {
   if (!S.draft) S.draft = clone(S.deployed);
@@ -811,7 +829,9 @@ function renderDraftBar() {
   $("#draft-state").innerHTML = `${pj} ${live} <span aria-hidden="true">·</span> ${dr}`;
   const ps = $("#cfg-project");
   if (ps) ps.onchange = async () => {
-    S.cfgProject = ps.value; S.placeNotes = []; store("fr.auto.project", S.cfgProject); await reload();
+    const to = ps.value;
+    await flushDraft();                  // the last edit belongs to the project it was made in
+    S.cfgProject = to; S.placeNotes = []; store("fr.auto.project", S.cfgProject); await reload();
   };
   $("#btn-discard").disabled = !S.draft;
   $("#btn-review").disabled = !S.draft || !n;
@@ -819,7 +839,7 @@ function renderDraftBar() {
 }
 $("#btn-discard").onclick = async () => {
   if (!S.draft || !confirm("Throw away the draft and go back to the live settings?")) return;
-  try { await C1.discard(); await reload(); S.draft = null; S.changes = []; S.draftErrors = []; renderView(); renderDraftBar(); refreshDry(); refreshWarnings(); toast("Draft discarded"); }
+  try { SAVE.waits = false; await flushDraft(); await C1.discard(); await reload(); S.draft = null; S.changes = []; S.draftErrors = []; renderView(); renderDraftBar(); refreshDry(); refreshWarnings(); toast("Draft discarded"); }
   catch (e) { toast(e.message, true); }
 };
 $("#btn-review").onclick = () => openDiff();
@@ -862,6 +882,7 @@ function diffGroups(ch, tag) {
   return `<div class="diff-groups" style="max-height:56vh;overflow:auto">${Object.entries(groups).map(([g, cs]) => `<details ${cs.length <= 5 ? "open" : ""} style="margin:4px 0"><summary><b>${esc(g)}</b> <span class="hint" style="margin:0">${cs.length} change${cs.length === 1 ? "" : "s"}${cs.some(c => c.apply === "restart") ? " · restart needed" : ""}</span></summary><ul class="diff" style="max-height:none;margin-top:4px">${cs.map(row).join("")}</ul></details>`).join("")}</div>`;
 }
 async function openDiff() {
+  await flushDraft();
   await refreshChanges();
   const ch = S.changes;
   const errs = S.draftErrors;
@@ -2071,7 +2092,9 @@ function trackCard(t, st) {
   const lanesUi = !!(st && st.slots);          // a coordinator that knows lane actions
   if (t.state === "planned") b.push(btn("tr-start", "Start", "Queue its sprints on the track", "primary"));
   if (t.state === "running" && t.sprints.every(s => s.state === "COMPLETE")) b.push(btn("tr-merge", "Merge", "Merge at the main sprint's next quiet point", "primary"));
-  if (t.state === "failed" && t.sprints.every(s => s.state === "COMPLETE")) b.push(btn("tr-merge", "Retry merge", "Merge again after the fix"));
+  if (["failed", "stopped"].includes(t.state) && t.sprints.every(s => s.state === "COMPLETE")) b.push(btn("tr-merge", "Retry merge", "Merge again after the fix"));
+  if (["failed", "stopped"].includes(t.state) && m.delivered) b.push(`<button class="act" type="button" data-act="tr-decide" data-track="${name}" data-opt="its work is not on main" title="Take back that its work is on main already: the sprints that need it wait again">Not on main</button>`);
+  if (["failed", "stopped"].includes(t.state) && t.sprints.some(s => s.state === "COMPLETE") && !m.delivered) b.push(`<button class="act" type="button" data-act="tr-decide" data-track="${name}" data-opt="its work is already on main" title="You brought this track's work to main yourself (squashed or picked): the sprints that wait for it go on">Already on main</button>`);
   if (lanesUi && t.host && ["planned", "running", "failed"].includes(t.state)) b.push(btn("tr-home", "Bring home", "Make this lane a local track: its last commits and uncommitted files come here, and it carries on on this workstation"));
   if (lanesUi && ["planned", "running", "failed"].includes(t.state)) b.push(btn("tr-slot", t.slot ? "Move slot…" : "Bind to a slot…", "Change which Studio slot its checks use, or unbind it (its Studio checks then run at the merge here)"));
   if (["planned", "running", "merging", "failed"].includes(t.state)) b.push(btn("tr-stop", "Stop", "Cancel its unfinished sprints; the worktree and branch stay", "danger"));
@@ -2084,6 +2107,7 @@ function trackCard(t, st) {
       <dt>Worktree</dt><dd class="mono" title="${esc(t.worktree || "")}">${esc((t.worktree || "").split(/[\\/]/).slice(-2).join("/"))} <span class="hint" style="margin:0">on ${esc(t.branch || "")}${t.base ? " from " + esc(t.base) : ""}${t.host ? " · a read copy here; the real worktree is on " + esc(t.host) : ""}</span></dd>
       ${m.merge_stage ? `<dt>Merge</dt><dd>${esc(m.merge_stage)}${m.merge_wait ? ` <span class="hint" style="margin:0">waiting: ${esc(m.merge_wait)}</span>` : ""}${m.gate && m.gate.result ? ` <span class="pill ${m.gate.result === "PASS" ? "ok" : "bad"}">gate ${esc(m.gate.result)}</span>` : ""}</dd>` : ""}
       ${m.failed ? `<dt>Failed</dt><dd style="color:var(--bad)">${esc(m.failed.why || "")}</dd>` : ""}
+      ${m.delivered ? `<dt>On main</dt><dd>${esc(m.delivered.by || "")} said its work is there already</dd>` : ""}
       ${m.stopped ? `<dt>Stopped</dt><dd>${esc(m.stopped.by || "")}${m.stopped.reason ? ": " + esc(m.stopped.reason) : ""}</dd>` : ""}
     </dl>
     <ol class="sprints">${(t.sprints || []).map(s => `<li><span class="mono">${esc(s.task_id)}</span> ${sprintPill(s.state)}${s.blocker ? ` <span class="hint" style="margin:0;color:var(--bad)">${esc(s.blocker)}</span>` : s.next ? ` <span class="hint" style="margin:0">${esc(s.next)}</span>` : ""}</li>`).join("")}</ol>

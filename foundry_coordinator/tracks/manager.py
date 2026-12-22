@@ -1299,9 +1299,38 @@ class TrackManager:
 
     # ------------------------------------------------------------------ main-sprint facts
 
-    def main_tasks(self, P) -> list[dict]:
+    def delivered(self, P, t: dict) -> bool:
+        """v0.181.372: is this finished sprint's work on main? The one answer for its
+        dependents. A track that is still live or merging: no. A failed or stopped one: only
+        when its merge got as far as main (a red gate after the fast-forward), or when the
+        sprint's own last commit is on main (it ran there again, or was merged by hand)."""
         P = self.main_of(P)
-        return [t for t in self.store.tasks(P.id) if not self.store.task_track(P.id, t["task_id"])]
+        name = self.store.task_track(P.id, t["task_id"])
+        row = self.store.track(P.id, name) if name else None
+        if row is None or row["state"] == "merged":
+            return True
+        if row["state"] in LIVE_STATES:
+            return False
+        if (row.get("data") or {}).get("delivered"):
+            return True                                   # the owner said so (mark_delivered)
+        head = P.ws.head()
+        for sha in ((row.get("data") or {}).get("merge_head"), t.get("head_sha")):
+            if not sha:
+                continue
+            try:
+                if P.ws.is_ancestor(sha, head):
+                    return True
+            except Exception:                                     # noqa: BLE001
+                continue                    # a commit this checkout does not have
+        return False
+
+    def main_tasks(self, P) -> list[dict]:
+        """The sprints that run in the main checkout: those project_for sends there, so also a
+        sprint of a track that failed or was stopped (v0.181.372)."""
+        P = self.main_of(P)
+        live = {r["name"] for r in self.store.tracks(P.id) if r["state"] in LIVE_STATES}
+        return [t for t in self.store.tasks(P.id)
+                if self.store.task_track(P.id, t["task_id"]) not in live]
 
     QUIET_BLOCKERS = (S.IMPLEMENTING, S.VERIFYING, S.REVIEWING, S.APPROVED, S.CLOSING)
 
@@ -1431,7 +1460,8 @@ class TrackManager:
                          "merge": {k: d.get(k) for k in ("merge_stage", "merge_wait", "conflict",
                                                          "decision", "gate", "merged_files",
                                                          "merge_head", "merge_base", "failed",
-                                                         "stopped", "merge_requested_by")
+                                                         "stopped", "merge_requested_by",
+                                                         "delivered")
                                    if d.get(k) is not None},
                          "kilo_config": d.get("kilo_config") or "",
                          # Distributed Foundry phase b: where the worktree is ('' = here)

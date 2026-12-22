@@ -261,6 +261,14 @@ _route: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar(
     "foundry_route", default=None)
 
 
+def route_begin() -> dict:
+    """A record of its own for a request made inside the router (an eval's prompt). Its `all`
+    names every model that worked on the answer, not only the last one."""
+    box: dict = {"all": []}
+    _route.set(box)
+    return box
+
+
 def note_route(**fields) -> None:
     """Record route facts for this request (persona, served_model, backend,
     mode, routing). Later calls overwrite earlier ones (e.g. after failover,
@@ -268,6 +276,9 @@ def note_route(**fields) -> None:
     r = _route.get()
     if r is not None:
         r.update({k: v for k, v in fields.items() if v is not None})
+        m = fields.get("served_model")
+        if m and "all" in r and m not in r["all"]:
+            r["all"].append(m)
 
 
 def route() -> dict:

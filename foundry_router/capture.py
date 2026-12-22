@@ -194,6 +194,15 @@ def externalize_images(obj: Any, media_dir: Optional[Path]) -> tuple[Any, int]:
     return walk(obj), n
 
 
+def _snapshot(v: Any) -> Any:
+    """The same content in containers of its own: the caller goes on adding to its lists."""
+    if isinstance(v, dict):
+        return {k: _snapshot(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_snapshot(x) for x in v]
+    return v
+
+
 def glob_match(globs, name: str) -> bool:
     n = (name or "").lower()
     return any(fnmatch.fnmatchcase(n, str(g).lower()) for g in globs or [])
@@ -620,7 +629,8 @@ class CaptureStore:
         """Hand a record to the writer thread and return at once. v0.181.131: the
         request path wrote each record itself, on the event loop, and one INSERT of a
         large request waited 2.2 s on the disk with every stream frozen. `flush()`
-        (called by every read) waits for the records still queued."""
+        (called by every read) waits for the records still queued. `row` may be a function
+        that makes the record: it runs on the writer thread."""
         self._q.put((row, on_error))
         if self._writer is None or not self._writer.is_alive():
             with self._writer_lock:
@@ -633,7 +643,7 @@ class CaptureStore:
         while True:
             row, on_error = self._q.get()
             try:
-                self.insert(row)
+                self.insert(row() if callable(row) else row)
             except Exception as e:                                # noqa: BLE001
                 if on_error is not None:
                     try:
@@ -966,35 +976,45 @@ class Capture:
             self._secrets = (time.time(), vals)
         return vals
 
-    def _row(self, kind: str, body: dict, **extra) -> dict:
-        from foundry_training.redact import Redactor
+    def _row(self, kind: str, body: dict, **extra):
+        """A function that makes the record. v0.181.372: who asked is noted now; pictures,
+        redaction and JSON (about 0.2 s for a conversation of 1 MB) are the writer thread's
+        work. On the event loop they stopped every other stream."""
         from . import client_auth, request_context
         cfg = self.cfg
         c = client_auth.current()
-        body, images = externalize_images(body, self.store.path.parent / "capture-media")
-        if images:
-            body = {**body, "images_externalized": images}
-        red, findings = Redactor(self._known_secrets(),
-                                 allowed_email_domains=cfg.allowed_email_domains).obj(body)
-        text = json.dumps(red, default=str, ensure_ascii=False)
-        truncated = 0
+        body, known = _snapshot(body), self._known_secrets()
+        domains = list(cfg.allowed_email_domains or [])
         limit = max(10_000, int(cfg.max_body_bytes or 0) or 4_000_000)
-        if len(text.encode()) > limit:
-            truncated = 1
-            text = json.dumps({"_capture_truncated": True, "bytes": len(text.encode()),
-                               "head": text[:limit // 2]}, ensure_ascii=False)
-        return {"record_uid": uuid.uuid4().hex, "ts": time.time(), "kind": kind,
+        media = self.store.path.parent / "capture-media"
+        head = {"record_uid": uuid.uuid4().hex, "ts": time.time(), "kind": kind,
                 "request_id": request_context.request_id() or "",
                 "client_id": c.get("client_id") or "", "session_id": c.get("session_id") or "",
                 "parent_task_id": c.get("parent_task_id") or "",
                 "project_id": c.get("project_id") or "", "work_task_id": c.get("work_task_id") or "",
                 "run_id": c.get("run_id") or "", "role": c.get("role") or "",
                 "persona": (request_context.route() or {}).get("persona") or "",
-                "redaction": json.dumps({"status": findings.status(), "kinds": findings.kinds()}),
-                "boundary": BOUNDARY, "body": text, "bytes": len(text.encode()),
-                "truncated": truncated, "purpose": current_purpose(), **extra}
+                "boundary": BOUNDARY, "purpose": current_purpose(), **extra}
 
-    def _write(self, row: dict) -> None:
+        def make() -> dict:
+            from foundry_training.redact import Redactor
+            full, images = externalize_images(body, media)
+            if images:
+                full = {**full, "images_externalized": images}
+            red, findings = Redactor(known, allowed_email_domains=domains).obj(full)
+            text = json.dumps(red, default=str, ensure_ascii=False)
+            size, truncated = len(text.encode()), 0
+            if size > limit:
+                truncated = 1
+                text = json.dumps({"_capture_truncated": True, "bytes": size,
+                                   "head": text[:limit // 2]}, ensure_ascii=False)
+                size = len(text.encode())
+            return {**head, "redaction": json.dumps({"status": findings.status(),
+                                                     "kinds": findings.kinds()}),
+                    "body": text, "bytes": size, "truncated": truncated}
+        return make
+
+    def _write(self, row) -> None:
         def failed(e: Exception) -> None:
             self.errors += 1
             self.last_error = f"{type(e).__name__}: {e}"[:300]
@@ -1129,7 +1149,11 @@ class Capture:
         args.append(max(1, min(1000, limit)))
         rows = self.store.ro_query(q, args)
         for r in rows:
-            r["body"] = self.store.unpack_body(r["body"])
+            try:
+                r["body"] = self.store.unpack_body(r["body"])
+            except Exception as e:                                # noqa: BLE001
+                # v0.181.372: the page shows the other records, and this one as unreadable
+                r["body"], r["unpack_error"] = {}, f"{type(e).__name__}: {e}"[:200]
             r["redaction"] = json.loads(r["redaction"] or "{}")
             r["purpose"] = r.get("purpose") or DEFAULT_PURPOSE
         if db is not None:

@@ -35,9 +35,13 @@ def _git(cwd, *a):
                           env=GIT_ENV, check=True).stdout.strip()
 
 
-def _clone_at(tmp, rev):
+def _clone_at(tmp, rev, *leave_out):
+    """A clone with `rev` checked out, without the folders in `leave_out`. The clone itself checks
+    nothing out: HEAD is 20 GB, most of it pictures, and cost every test here minutes."""
     dst = tmp / "au"
-    subprocess.run(["git", "clone", "-q", "--shared", AU, str(dst)], check=True)
+    subprocess.run(["git", "clone", "-q", "--shared", "--no-checkout", AU, str(dst)], check=True)
+    if leave_out:
+        _git(dst, "sparse-checkout", "set", "--no-cone", "/*", *(f"!{d}" for d in leave_out))
     _git(dst, "checkout", "-q", "--detach", rev)
     return dst
 
@@ -177,7 +181,7 @@ def test_kilo_transcript_is_audited_with_the_projects_checkpoint_rules(tmp_path)
 
 def test_live_checkpoint_file_is_read_only_and_ignored(tmp_path):
     import stat
-    ws = _clone_at(tmp_path, _git(AU, "rev-parse", "HEAD"))
+    ws = _clone_at(tmp_path, _git(AU, "rev-parse", "HEAD"), "/docs/evidence/", "/assets/")
     a = _adapter(tmp_path, ws)
     turn = {"info": {"role": "assistant", "id": "m0", "time": {"created": 1792000000000},
                      "tokens": {"input": 1000, "output": 10, "cache": {"read": 0}}},

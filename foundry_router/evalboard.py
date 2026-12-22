@@ -35,7 +35,7 @@ import math
 import time
 from typing import Optional
 
-from .db import utcnow
+from .db import since, utcnow
 
 log = logging.getLogger(__name__)
 
@@ -149,8 +149,9 @@ def scoreboard(db, campaign_id: Optional[int] = None, hours: float = 0) -> dict:
         clauses.append("campaign_id=?")
         args.append(int(campaign_id))
     elif hours:
-        clauses.append("ts >= datetime('now', ?)")
-        args.append(f"-{float(hours)} hours")
+        window, args_ = since(float(hours))
+        clauses.append(window)
+        args += args_
     runs = db.query("SELECT * FROM eval_runs WHERE " + " AND ".join(clauses), args)
     by: dict = {}
     for r in runs:

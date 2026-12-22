@@ -318,11 +318,12 @@ class Manager:
             except Exception as e:                                # noqa: BLE001
                 self._event("update", f"could not resume the update: {type(e).__name__}: {e}")
 
-    def shutdown(self, stop_components: bool = True) -> None:
+    def shutdown(self, stop_components: bool = True, adopted: bool = False) -> None:
+        """`adopted`: also what an earlier client started (the systemd unit is stopped)."""
         self.stop_evt.set()
         if stop_components:
             for n in reversed(self.order()):
-                self._kill(self.procs[n], "client exiting", adopted=False)
+                self._kill(self.procs[n], "client exiting", adopted=adopted)
 
     # ---------------------------------------------------------------- control
 

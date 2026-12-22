@@ -18,12 +18,13 @@ import json
 from typing import Any, Optional
 
 from . import FORMAT, ROUTER_DOC
+from . import profile_checks as PC
 from . import role_rules as RR
 from .schema import (KNOWN_LANES, LOCAL_KEYS, PROFILE_SCHEMA, SettingsError, TABLES_BY_NAME,
                      automation_table, check_value, fast_lane_table, find_field, is_local_key,
                      lead_manager_table,
                      lifecycle_table, role_overrides_table, roles_table, slots_table,
-                     walk_secrets)
+                     studio_calls_table, walk_secrets)
 
 # keys never part of a document (the coordinator's own identity)
 _IDENTITY = ("schema_version", "id")
@@ -334,6 +335,8 @@ def validate(doc: Any, project: str = "") -> dict:
                                                                   settings.get("role_overrides"))),
                   ("roles", lambda: roles_table(where, settings.get("roles"))),
                   ("slots", lambda: slots_table(where, settings.get("slots"))),
+                  ("studio_calls", lambda: studio_calls_table(where,
+                                                              settings.get("studio_calls"))),
                   ("automation", lambda: automation_table(where, settings.get("automation")))]
         for table, fn in checks:
             if table not in settings and table != "roles":
@@ -343,6 +346,22 @@ def validate(doc: Any, project: str = "") -> dict:
             except SettingsError as e:
                 msg = str(e).split(": ", 1)[-1]
                 errors.append(_e(e.path or table, msg))
+        # what the coordinator checks when it loads the result (v0.181.372). allowed_dirs only
+        # when the document has it: a project may keep it in its own profile
+        for fn in (PC.plain_tables, PC.verify_checks, PC.approval_rules, PC.client_tables,
+                   PC.allowed_dirs):
+            ws = settings.get("workspace")
+            if fn is PC.allowed_dirs and not (isinstance(ws, dict) and "allowed_dirs" in ws):
+                continue
+            try:
+                fn(where, settings)
+            except SettingsError as e:
+                err = _e(e.path, str(e).split(": ", 1)[-1])
+                if not any(x["path"] == err["path"] for x in errors):
+                    errors.append(err)
+        if not errors:
+            warnings += [_e("verify.checks", f"check {n}: {why}; it can never pass")
+                         for n, why in PC.bad_patterns(settings)]
         pub = settings.get("publish") or {}
         if isinstance(pub, dict) and (pub.get("force") or pub.get("tags") == "all"):
             errors.append(_e("publish", "force pushes and pushing all tags are never allowed"))

@@ -324,6 +324,18 @@ STARTER_CLIENT_COMPAT = {
 }
 
 
+# "in the last ..." on a text time column, twice the same modifier ("-24 hours"). The first test
+# is on the column itself, so its index is used (datetime(ts) alone read the whole table at each
+# call); a day of margin covers both ways a time is written ("2026-12-21T..." and
+# "2026-12-21 ..."), and the second test is exact (v0.181.372)
+SINCE = "(ts >= date('now', ?, '-1 day') AND datetime(ts) >= datetime('now', ?))"
+
+
+def since(hours: float, col: str = "ts") -> tuple[str, list]:
+    """(SINCE on column `col`, its parameters) for the last `hours`."""
+    return SINCE.replace("ts ", f"{col} ").replace("(ts)", f"({col})"), [f"-{hours} hours"] * 2
+
+
 class _Reader:
     """Database.reader(): `query` / `query_one` / `kv_get` read on the read-only
     connection; everything else is the database itself."""
@@ -737,6 +749,8 @@ class Database:
             # two personas' answers to one prompt can be compared pairwise.
             # answer_head is 200 characters, which would rank openings.
             ("eval_results", "answer_full", "TEXT DEFAULT ''"),
+            # v0.181.372: the model that wrote the answer ('' = not known)
+            ("eval_results", "served_model", "TEXT DEFAULT ''"),
             ("personas", "lessons", "INTEGER DEFAULT 0"),
             # Media_Gen job tools become check_media_job (media_job_tool.py)
             ("personas", "media_job_tool", "INTEGER DEFAULT 0"),
@@ -1077,6 +1091,22 @@ class Database:
                 self._ro.row_factory = sqlite3.Row
             rows = self._ro.execute(sql, tuple(params)).fetchall()
         return [dict(r) for r in rows]
+
+    def ro_iter(self, sql: str, params: Iterable[Any] = (), size: int = 500):
+        """The rows of a long read, `size` at a time, on a connection of its own (exports): it
+        holds no lock, and all of them are never in memory at once."""
+        if self.path == ":memory:" or self.path.startswith("file:"):
+            yield from self.query(sql, params)
+            return
+        con = sqlite3.connect(Path(self.path).resolve().as_uri() + "?mode=ro", uri=True,
+                              check_same_thread=False, timeout=30)
+        try:
+            con.row_factory = sqlite3.Row
+            cur = con.execute(sql, tuple(params))
+            while rows := cur.fetchmany(size):
+                yield from (dict(r) for r in rows)
+        finally:
+            con.close()
 
     def reader(self) -> "_Reader":
         """This database with its reads on the second connection: hand it to a

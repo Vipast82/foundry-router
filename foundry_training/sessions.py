@@ -327,7 +327,8 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
            tiers: Optional[list] = None, tokenizer_path: Optional[str] = None,
            known_secrets=(), out_root: Optional[str] = None, log=print,
            out_dir: Optional[str] = None, nested: str = "object",
-           leave_out_clients=(), leave_out_call=None, hide_projects=()) -> dict:
+           leave_out_clients=(), leave_out_call=None, hide_projects=(),
+           bench: Optional[dict] = None) -> dict:
     """Write the keep-everything dataset for `projects`. `tags` / `tiers` narrow
     it only when given (the default is everything).
 
@@ -341,7 +342,12 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
     `leave_out_clients` (v0.181.326, D15): calls made with these keys are left out (the
     router's dataset leaves out users not ticked "include in training exports"); they stay
     in the store, tagged. `leave_out_call` (v0.181.331, D43): a test (project_id, client_id,
-    timestamp) -> True for a call made in a left-out user's time."""
+    timestamp) -> True for a call made in a left-out user's time.
+
+    v0.181.372 (05/T2): a conversation of a group held out for evaluation in the same store, or
+    one a bench case was cut from (`bench`: {"conversations": [...], "tasks": [...]}, the
+    router's suites), goes into the validation split, never into train, with `heldout` /
+    `in_bench` in its meta. Nothing is left out; the manifest lists their ids."""
     from pathlib import Path as _P
 
     from .export import load_tokenizer
@@ -360,6 +366,11 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
              "tiers": Counter(), "tags": Counter(), "models": Counter(), "skipped": Counter(),
              "pieces_of_long": 0, "redacted_again": 0, "shortened": 0}
     seen: set = set()
+    from .export import _eval_groups
+    held = _eval_groups(store)
+    b_conv = {str(x) for x in (bench or {}).get("conversations") or []}
+    b_task = {str(x) for x in (bench or {}).get("tasks") or []}
+    marked = {"heldout": set(), "in_bench": set()}
     hidden: set = set()          # projects whose every call was left out (never named)
     kept_any: set = set()
     try:
@@ -412,6 +423,15 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
                     stats["conversations"] += 1
                     group = f"{pid}:{meta['task_id'] or ('session:' + (sid or ''))}"
                     sp = _split(group, seed, validation_fraction)
+                    meta["heldout"] = group in held
+                    meta["in_bench"] = str(meta.get("conversation_id") or "") in b_conv or \
+                        bool(meta.get("task_id")) and str(meta["task_id"]) in b_task
+                    if meta["heldout"]:
+                        marked["heldout"].add(group)
+                    if meta["in_bench"]:
+                        marked["in_bench"].add(str(meta.get("conversation_id") or ""))
+                    if meta["heldout"] or meta["in_bench"]:
+                        sp = "validation"
                     # cut with no tool list (each piece gets only the tools it uses),
                     # or with all of them
                     cut_tools = ex["tools"] if tools == "all" else []
@@ -486,6 +506,9 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
                   os.path.getsize(out_dir / f"{sp}{'.text' if kind == 'text' else ''}.jsonl")
                   for sp in ("train", "validation") for kind in ("chat", "text")},
         "frontier_targets_allowed": True, "restrictions": RESTRICTIONS,
+        # v0.181.372: in validation only, never in train
+        "heldout_groups": sorted(marked["heldout"]),
+        "bench_conversations": sorted(marked["in_bench"]),
     }
     with open(out_dir / "manifest.json", "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2)

@@ -94,7 +94,7 @@ def test_send_tar_carries_files_and_the_delete_list(tmp_path):
     SB._send_tar(sink, str(r), ["a.txt"], ["gone.txt"])
     with tarfile.open(fileobj=io.BytesIO(sink.done)) as tf:
         names = tf.getnames()
-        assert names == ["a.txt", SB._DELETE_LIST]
+        assert names == ["a.txt", SB._DELETE_LIST, SB._END_MARK]
         assert tf.extractfile(SB._DELETE_LIST).read() == b"gone.txt"
 
 

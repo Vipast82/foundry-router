@@ -456,6 +456,99 @@ function Test-PublishedPins([string]$File, [string]$Release) {
     Test-PublishedHash $File $Release "install/pins.env"
 }
 
+# v0.181.372: a folder made directly under C:\ lets every account of this PC change it
+# (Authenticated Users: Modify), and the client, the coordinator and the machine-wide tool
+# installs run the code in it. Only this account, administrators and SYSTEM may change it now
+$RootTrusted = @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value, "S-1-5-32-544", "S-1-5-18",
+                 "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464", "S-1-3-0", "S-1-3-4")
+function Get-RootWriters([string]$Path) {
+    # the SIDs besides $RootTrusted that may add, change or delete something in $Path
+    $write = 0x2 -bor 0x4 -bor 0x40 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 -bor 0x40000000
+    return @((Get-Acl -LiteralPath $Path).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) |
+             Where-Object { $_.AccessControlType -eq "Allow" -and ([int]$_.FileSystemRights -band $write) -and
+                            $RootTrusted -notcontains $_.IdentityReference.Value } |
+             ForEach-Object { $_.IdentityReference.Value } | Select-Object -Unique)
+}
+function Get-RootOwner([string]$Path) {
+    try { return (Get-Acl -LiteralPath $Path).GetOwner([Security.Principal.SecurityIdentifier]).Value } catch { return "" }
+}
+function Get-RootStrangers([string]$Path) {
+    # what other accounts made in the folders whose code or settings run as this account; the game
+    # is not walked. At most 10
+    $found = New-Object System.Collections.Generic.List[string]
+    foreach ($d in "app", "venv", "bin", "state", "config", "profiles") {
+        $p = Join-Path $Path $d
+        if (-not (Test-Path -LiteralPath $p)) { continue }
+        $todo = New-Object System.Collections.Generic.Stack[string]
+        $todo.Push($p)
+        while ($todo.Count -gt 0) {
+            $e = $todo.Pop()
+            $o = Get-RootOwner $e
+            if ($RootTrusted -notcontains $o) {
+                $found.Add("$e (" + $(if ($o) { "made by $o" } else { "its owner cannot be read" }) + ")")
+                if ($found.Count -ge 10) { return $found.ToArray() }
+            }
+            $a = [IO.File]::GetAttributes($e)
+            if (($a -band [IO.FileAttributes]::Directory) -and -not ($a -band [IO.FileAttributes]::ReparsePoint)) {
+                foreach ($c in [IO.Directory]::GetFileSystemEntries($e)) { $todo.Push($c) }
+            }
+        }
+    }
+    return $found.ToArray()
+}
+function Stop-OnStrangers([string]$Path, [string[]]$Also = @()) {
+    # every run: what others put there while the folder was open is still theirs after it is closed
+    $foreign = @(Get-RootStrangers $Path) + $Also
+    if ($foreign.Count -gt 0) {
+        Die "$Path was open to other accounts of this PC and holds items they made: $($foreign -join '; '). Check and remove them, then run this again"
+    }
+}
+function Protect-Root([string]$Path) {
+    $there = Test-Path -LiteralPath $Path
+    if ($there) {
+        if ([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint) {
+            Die "$Path is a link (junction or symbolic link): remove it or give another folder with -Root, then run this again"
+        }
+        $o = Get-RootOwner $Path
+        if ($RootTrusted -notcontains $o) {
+            Die "$Path was made by another account ($(if ($o) { $o } else { 'its owner cannot be read' })): check it, remove it or give another folder with -Root, then run this again"
+        }
+    } else {
+        New-Item -ItemType Directory -Force -Path $Path | Out-Null
+    }
+    $open = @(Get-RootWriters $Path)
+    if (Test-Path -LiteralPath (Join-Path $Path "studio-slot")) {
+        # a Studio slot's C:\Foundry has its own rules (install\slot.ps1), and by them nobody else
+        # changes the folder itself. A studio-slot folder in an open one is no slot
+        if ($open.Count -gt 0) {
+            Die "$Path has a studio-slot folder, but other accounts of this PC may change it ($($open -join ', ')). With a Studio slot here: run install\slot.ps1 -Repair as administrator. Without one: remove $Path\studio-slot. Then run this again"
+        }
+        return
+    }
+    if ($open.Count -eq 0) { Stop-OnStrangers $Path; return }
+    & icacls $Path /inheritance:r /grant:r "*$($RootTrusted[0]):(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" /L /Q | Out-Null
+    $code = $LASTEXITCODE; $global:LASTEXITCODE = 0
+    # an entry somebody set on the folder itself is not inherited: it goes by name
+    if ($code -eq 0) {
+        foreach ($s in @(Get-RootWriters $Path)) { & icacls $Path /remove "*$s" /L /Q | Out-Null; $global:LASTEXITCODE = 0 }
+    }
+    $left = @(Get-RootWriters $Path)
+    if ($code -ne 0 -or $left.Count -gt 0) {
+        $say = "$Path can still be changed by other accounts of this PC ($(($open + $left | Select-Object -Unique) -join ', ')): run this script once in a PowerShell opened as administrator"
+        if ($there) { Warn $say; return }
+        Die $say
+    }
+    # closed: nobody else adds anything from here on. What they added before is found now
+    $also = @()
+    if (-not $there -and @(Get-ChildItem -Force -LiteralPath $Path).Count -gt 0) { $also += "$Path (something was put in it while it was made)" }
+    Stop-OnStrangers $Path $also
+    Ok "$Path can be changed only by this account and administrators"
+    if ($there) {
+        # a file of yours that somebody else changed keeps you as its owner: nothing shows it
+        Warn "until now other accounts of this PC could change the files in it. If anybody else uses this PC: delete $Path\app and $Path\venv and run this again with a New code (Access -> Machines); your settings and games stay"
+    }
+}
+
 # -Uninstall deletes under -Root: never a drive root, a system or a home folder, and only a
 # folder that holds Foundry (config\ or app\.git)
 function Test-SafeRoot([string]$R) {
@@ -1034,6 +1127,8 @@ if ($admin) {
     Warn "this runs elevated: Kilo, OpenCode, the keys and start at sign-in go to THIS account ($env:USERNAME). Run it from a normal PowerShell to install them for yourself."
 }
 if ($Import -and -not (Test-Path $Import)) { Die "-Import: no file $Import" }
+# before anything in it runs (the venv's Python, two lines on)
+if (Test-Path -LiteralPath $Root) { Protect-Root $Root }
 # an enrolment already here (client.toml and its coordinator key): repair / upgrade needs no code
 $enrolled = $null
 $inService = $false                    # v0.181.312: a machine already in service (re-enrolled too)
@@ -1201,7 +1296,7 @@ try {
     }
     if (-not (Test-Path (Join-Path $app ".git"))) {
         $Repo = Select-ReleaseRepo
-        New-Item -ItemType Directory -Force -Path $Root | Out-Null
+        if (-not (Test-Path -LiteralPath $Root)) { Protect-Root $Root }
         & git -c advice.detachedHead=false clone -q --branch "v$version" -- $Repo $app
         Test-Exit "git clone $Repo (v$version)"
         if ($Repo -ne $origin) { & git -C $app remote set-url origin $origin; Test-Exit "git remote set-url origin" }

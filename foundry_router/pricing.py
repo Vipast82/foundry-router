@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from .db import Database, utcnow
+from .db import Database, since, utcnow
 
 # (name, input/1M, output/1M, cached-input/1M).  Sept 2026 public list prices.
 # Sources: Anthropic, OpenAI, Google, DeepSeek, xAI pricing pages (see the cost
@@ -118,8 +118,8 @@ def compute_costs(db: Database, *, hours: float = 72, model: Optional[str] = Non
     plus a rough self-hosting electricity cost, so the two are directly
     comparable. `model=None` spans the whole fleet."""
     ensure_seed(db)
-    where = ["datetime(ts) >= datetime('now', ?)"]      # same ts-normalize fix as perf_history
-    params: list[Any] = [f"-{hours} hours"]
+    window, params = since(hours)
+    where = [window]
     if model:
         where.append("model = ?")
         params.append(model)
@@ -306,9 +306,10 @@ def _span_hours(first_ts: Optional[str], last_ts: Optional[str]) -> float:
     def _p(s: str):
         s = s.replace(" ", "T")
         try:
-            return dt.datetime.fromisoformat(s)
+            t = dt.datetime.fromisoformat(s)
         except ValueError:
             return None
+        return t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)      # stored times are UTC
     a, b = _p(first_ts), _p(last_ts)
     if not a or not b:
         return 0.0

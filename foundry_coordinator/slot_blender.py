@@ -49,6 +49,16 @@ CONFIG = os.path.join(".foundry", "blender.json")
 _ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _NO_WINDOW = _plat.NO_WINDOW
 _DELETE_LIST = ".foundry-blender-delete"
+_END_MARK = ".foundry-blender-end"   # the last thing sent: without it the changes are not whole
+INCOMPLETE_EXIT = 71                 # the uncommitted changes, or the outputs, came over in part
+
+
+class OutputsCut(RuntimeError):
+    """The slot's outputs ended early; `files` = those that arrived whole."""
+
+    def __init__(self, files: list, why: str):
+        super().__init__(why)
+        self.files = files
 
 
 def log(msg: str) -> None:
@@ -61,15 +71,18 @@ def _git(repo: str, *args, timeout: float = 120, env=None) -> subprocess.Complet
                           creationflags=_NO_WINDOW, env=env)
 
 
-def _z(out: bytes) -> list:
-    return [p for p in out.decode("utf-8", "surrogateescape").split("\0") if p]
+def _z(r: subprocess.CompletedProcess) -> list:
+    if r.returncode != 0:                # never "nothing changed"
+        raise RuntimeError("git could not list the changes here: "
+                           + (r.stderr or b"").decode("utf-8", "replace").strip()[-300:])
+    return [p for p in r.stdout.decode("utf-8", "surrogateescape").split("\0") if p]
 
 
 def local_changes(repo: str) -> tuple[list, list]:
     """(changed or new files, deleted files) of the worktree against HEAD, repo-relative."""
-    changed = _z(_git(repo, "diff", "--name-only", "--diff-filter=ACMRT", "-z", "HEAD").stdout)
-    new = _z(_git(repo, "ls-files", "-o", "--exclude-standard", "-z").stdout)
-    deleted = _z(_git(repo, "diff", "--name-only", "--diff-filter=D", "-z", "HEAD").stdout)
+    changed = _z(_git(repo, "diff", "--name-only", "--diff-filter=ACMRT", "-z", "HEAD"))
+    new = _z(_git(repo, "ls-files", "-o", "--exclude-standard", "-z"))
+    deleted = _z(_git(repo, "diff", "--name-only", "--diff-filter=D", "-z", "HEAD"))
     seen, files = set(), []
     for p in changed + new:
         if p not in seen and os.path.isfile(os.path.join(repo, p)):
@@ -257,6 +270,11 @@ git -C "$W" fetch -q origin "refs/heads/blender/{run_id}" >&2 || exit 70
 git -C "$W" -c advice.detachedHead=false checkout -q --force --detach FETCH_HEAD >&2 || exit 70
 git -C "$W" clean -q -fd >&2
 tar -xf - -C "$W" || exit 70
+if [ ! -f "$W/{_END_MARK}" ]; then
+    echo "foundry-blender: the uncommitted changes did not arrive whole; Blender was not started" >&2
+    exit {INCOMPLETE_EXIT}
+fi
+rm -f "$W/{_END_MARK}"
 if [ -f "$W/{_DELETE_LIST}" ]; then
     (cd "$W" && xargs -0 -r rm -f -- < "{_DELETE_LIST}"); rm -f "$W/{_DELETE_LIST}"
 fi
@@ -292,8 +310,11 @@ def _lib_shim_script() -> str:
     return "\n".join(lines) + "\n"
 
 
-def _send_tar(stream, repo: str, files: list, deleted: list) -> None:
-    """Write the uncommitted changes as a tar to `stream` (the slot's stdin), then close it."""
+def _send_tar(stream, repo: str, files: list, deleted: list,
+              failed: Optional[list] = None) -> None:
+    """Write the uncommitted changes as a tar to `stream` (the slot's stdin), then close it. The
+    end mark goes last, and only when everything before it went: the slot starts Blender only
+    then. Why it did not go is added to `failed`."""
     total = 0
     try:
         with tarfile.open(fileobj=stream, mode="w|") as tf:
@@ -308,8 +329,10 @@ def _send_tar(stream, repo: str, files: list, deleted: list) -> None:
                 ti = tarfile.TarInfo(_DELETE_LIST)
                 ti.size = len(data)
                 tf.addfile(ti, io.BytesIO(data))
-    except (BrokenPipeError, OSError):
-        pass
+            tf.addfile(tarfile.TarInfo(_END_MARK), io.BytesIO(b""))
+    except (OSError, RuntimeError, tarfile.TarError) as e:
+        if failed is not None:
+            failed.append(f"{type(e).__name__}: {e}"[:300])
     finally:
         try:
             stream.close()
@@ -318,40 +341,98 @@ def _send_tar(stream, repo: str, files: list, deleted: list) -> None:
 
 
 def receive(stream, repo: str) -> list:
-    """Write the slot's output tar into the worktree (repo-relative paths only); the list."""
+    """Write the slot's output tar into the worktree (repo-relative paths only); the list.
+    OutputsCut when the stream ended in the middle: a file is put in place only when all of it
+    came (v0.181.372)."""
+    from .slots import git_dir
     root = os.path.realpath(repo)
     out, total = [], 0
     try:
         tf = tarfile.open(fileobj=stream, mode="r|")
     except tarfile.ReadError:
         return out                                   # no outputs (or the run never started)
-    with tf:
-        for m in tf:
-            name = m.name.replace("\\", "/")
-            while name.startswith("./"):
-                name = name[2:]
-            if not m.isfile() or not name or name.startswith("/") or ".." in name.split("/") \
-                    or name.split("/")[0] == ".git":
-                continue
-            dest = os.path.realpath(os.path.join(root, *name.split("/")))
-            if not dest.startswith(root + os.sep):
-                continue
-            total += m.size
-            if total > BACK_CAP:
-                log(f"outputs are over {BACK_CAP >> 30} GB: the rest stays on the slot")
-                break
-            src = tf.extractfile(m)
-            if src is None:
-                continue
-            os.makedirs(os.path.dirname(dest), exist_ok=True)
-            with open(dest, "wb") as f:
-                while True:
-                    chunk = src.read(1 << 20)
-                    if not chunk:
-                        break
-                    f.write(chunk)
-            out.append(name)
+    part = ""
+    try:
+        with tf:
+            for m in tf:
+                name = m.name.replace("\\", "/")
+                while name.startswith("./"):
+                    name = name[2:]
+                parts = name.split("/")
+                if not m.isfile() or not name or name.startswith("/") or ".." in parts \
+                        or git_dir(name):
+                    continue
+                dest = os.path.realpath(os.path.join(root, *parts))
+                if not dest.startswith(root + os.sep):
+                    continue
+                total += m.size
+                if total > BACK_CAP:
+                    raise OutputsCut(out, f"the outputs are over {BACK_CAP >> 30} GB: the rest "
+                                          "stays on the slot")
+                src = tf.extractfile(m)
+                if src is None:
+                    continue
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                part = f"{dest}.foundry-part"
+                got = 0
+                with open(part, "wb") as f:
+                    while True:
+                        chunk = src.read(1 << 20)
+                        if not chunk:
+                            break
+                        got += len(chunk)
+                        f.write(chunk)
+                if got != m.size:
+                    raise tarfile.ReadError(f"{name}: {got} of {m.size} bytes")
+                os.replace(part, dest)
+                part = ""
+                out.append(name)
+    except (tarfile.TarError, OSError) as e:
+        if part:
+            try:
+                os.remove(part)
+            except OSError:
+                pass
+        raise OutputsCut(out, f"{type(e).__name__}: {e}"[:300]) from e
     return out
+
+
+def exchange(p, repo: str, files: list, deleted: list) -> tuple[list, int, str]:
+    """One slot session `p`: send the changes, take the outputs. (files back, exit code, why it
+    is not whole). The exit code is Blender's, or INCOMPLETE_EXIT when either way broke off
+    (then never 0). For run and build_rerun."""
+    failed: list = []
+    sender = threading.Thread(target=_send_tar, args=(p.stdin, repo, files, deleted, failed),
+                              daemon=True)
+    sender.start()
+    why = ""
+    try:
+        back = receive(p.stdout, repo)
+    except OutputsCut as e:
+        back, why = e.files, f"the outputs broke off ({e})"
+    # tar pads its output past the end-of-archive blocks: read it to the end, or ssh waits for
+    # someone to take those bytes and never exits (2026-11-01, the first proof on slot-1 hung)
+    try:
+        while p.stdout.read(1 << 16):
+            pass
+    except (OSError, ValueError):
+        pass
+    try:
+        p.stdin.close()
+    except (OSError, ValueError):
+        pass
+    try:
+        rc = p.wait(timeout=120)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        log("the slot's session did not end; stopped it")
+        rc = p.wait() or INCOMPLETE_EXIT
+    sender.join(timeout=30)
+    if failed and rc in (0, 70, INCOMPLETE_EXIT):
+        why = f"the uncommitted changes were not sent whole ({failed[0]})"
+    if why and rc == 0:
+        rc = INCOMPLETE_EXIT
+    return back, rc, why
 
 
 def load_config(repo: str, path: str = "") -> dict:
@@ -583,7 +664,11 @@ def _run_slot(a, cfg: dict, repo: str, blender_args: list, slot: dict, job: int,
         log(f"bad run id {run_id!r}")
         return 2
     head = _git(repo, "rev-parse", "HEAD").stdout.decode().strip()
-    files, deleted = local_changes(repo)
+    try:
+        files, deleted = local_changes(repo)
+    except RuntimeError as e:
+        log(str(e))
+        return 2
     t0 = time.time()
     journal = bool(cfg.get("journal"))              # build replay R1 (BLENDER_BUILD_REPLAY_PLAN)
     marks: dict = {}
@@ -627,28 +712,7 @@ def _run_slot(a, cfg: dict, repo: str, blender_args: list, slot: dict, job: int,
         # Blender's output still streams live; a copy is kept for the journal's log tail
         teer = threading.Thread(target=_tee, args=(p.stderr, tail, keys, marks), daemon=True)
         teer.start()
-    sender = threading.Thread(target=_send_tar, args=(p.stdin, repo, files, deleted),
-                              daemon=True)
-    sender.start()
-    back = receive(p.stdout, repo)
-    # tar pads its output past the end-of-archive blocks: read it to the end, or ssh waits for
-    # someone to take those bytes and never exits (2026-11-01, the first proof on slot-1 hung)
-    try:
-        while p.stdout.read(1 << 16):
-            pass
-    except (OSError, ValueError):
-        pass
-    try:
-        p.stdin.close()
-    except (OSError, ValueError):
-        pass
-    try:
-        rc = p.wait(timeout=120)
-    except subprocess.TimeoutExpired:
-        p.kill()
-        log("the slot's session did not end; stopped it")
-        rc = p.wait()
-    sender.join(timeout=30)
+    back, rc, why = exchange(p, repo, files, deleted)
     if teer is not None:
         teer.join(timeout=10)
     if journal:
@@ -658,6 +722,8 @@ def _run_slot(a, cfg: dict, repo: str, blender_args: list, slot: dict, job: int,
                   "branch": f"blender/{run_id}", "job": job})
     if rc == BUSY_EXIT:
         return rc
+    if why:
+        log(f"NOT WHOLE: {why}. Nothing of this run counts: run it again")
     log(f"Blender exit {rc} after {time.time() - t0:.0f} s; {len(back)} file(s) back"
         + (":" if back else ""))
     for name in back[:200]:

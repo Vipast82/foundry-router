@@ -57,6 +57,9 @@ class ChatResult:
     # then asks to "continue"), "tool_calls", etc. Normalized across backends
     # (Ollama done_reason / OpenAI finish_reason / Anthropic stop_reason).
     finish_reason: str = ""
+    # v0.181.372: the reply ended inside a tool call (at the token limit, or the stream broke
+    # off): that tool's name. The call is not in tool_calls, so nothing runs half of it.
+    cut_call: str = ""
     # Speculative-decoding acceptance (llama.cpp with a draft model): draft_n
     # tokens were proposed by the draft model, draft_n_accepted were verified
     # and kept by the target. accepted/proposed is the acceptance rate — THE
@@ -124,6 +127,7 @@ class ChatResult:
                 "start_ms": self.start_ms,
                 "tcp_retrans": self.tcp_retrans,
                 "tcp_rwnd_ms": self.tcp_rwnd_ms,
+                "cut_call": self.cut_call,
                 "finish_reason": self.finish_reason}
 
     @classmethod
@@ -142,6 +146,7 @@ class ChatResult:
                    load_duration_ns=int(c.get("load_duration_ns") or 0),
                    prompt_eval_duration_ns=int(c.get("prompt_eval_duration_ns") or 0),
                    finish_reason=c.get("finish_reason") or "",
+                   cut_call=c.get("cut_call") or "",
                    draft_n=int(c.get("draft_n") or 0),
                    draft_n_accepted=int(c.get("draft_n_accepted") or 0),
                    cached_tokens=int(c.get("cached_tokens") or 0),
@@ -194,6 +199,18 @@ def _tool_call(id_: Any, name: str, raw: Any) -> dict:
         except (json.JSONDecodeError, ValueError):
             tc["arguments_error"] = raw[:500]
     return tc
+
+
+def _whole_calls(calls: Optional[list], cut: bool, empty=()) -> tuple[list, str]:
+    """(the calls that are complete, the name of one that was cut off). Only a reply that was
+    `cut` can hold half a call: its arguments are no JSON, or (its place is in `empty`) it had
+    no arguments yet."""
+    calls = list(calls or [])
+    if not cut:
+        return calls, ""
+    half = [i for i, c in enumerate(calls) if c.get("arguments_error") or i in empty]
+    return ([c for i, c in enumerate(calls) if i not in half],
+            str(calls[half[0]].get("name") or "a tool") if half else "")
 
 
 def _new_id() -> str:
@@ -1162,18 +1179,23 @@ class OpenAIProtocol(BaseProtocol):
         tool_calls = [_tool_call(tc.get("id"), tc["function"]["name"],
                                  tc["function"].get("arguments"))
                       for tc in (msg.get("tool_calls") or [])]
+        cut = (choice.get("finish_reason") or "") in ("length", "max_tokens")
+        tool_calls, cut_call = _whole_calls(
+            tool_calls, cut, {i for i, tc in enumerate(msg.get("tool_calls") or [])
+                              if not tc["function"].get("arguments")})
         usage = data.get("usage") or {}
         tm = _llamacpp_timings(data.get("timings"))
         _c, _t = ThinkSplitter.split(msg.get("content") or "",
                                      msg.get("reasoning_content") or msg.get("reasoning") or "")
         finish = choice.get("finish_reason") or ""
-        if not tool_calls and tools and toolcall_text.has_marker(_c):
+        if not tool_calls and not cut_call and tools and toolcall_text.has_marker(_c):
             # the model wrote its calls as text and the server left them there
             # (toolcall_text.py): read them, or the text goes out as the answer
-            found, rest = toolcall_text.extract(_c, tools)
+            found, rest = toolcall_text.extract(_c, tools, cut)
+            cut_call = toolcall_text.cut_name(_c, tools) if cut else ""
             if found:
                 tool_calls = [_tool_call(None, c["name"], c["arguments"]) for c in found]
-                _c, finish = rest, "tool_calls"
+                _c, finish = rest, finish if cut else "tool_calls"
                 log.info("openai-compat %s: %s wrote %d tool call(s) as text (%s); recovered",
                          self.url, model, len(found), ", ".join(c["name"] for c in found))
             else:
@@ -1201,6 +1223,7 @@ class OpenAIProtocol(BaseProtocol):
             eval_duration_ns=tm["eval_duration_ns"],
             prompt_eval_duration_ns=tm["prompt_eval_duration_ns"],
             finish_reason=finish,
+            cut_call=cut_call,
             draft_n=tm["draft_n"],
             draft_n_accepted=tm["draft_n_accepted"],
             cached_tokens=_cached_tokens(usage) or tm["cache_n"],
@@ -1259,6 +1282,7 @@ class OpenAIProtocol(BaseProtocol):
                 pt = ct = 0
                 cached = reasoning_tok = 0
                 finish = ""
+                ended = False
                 tm = _llamacpp_timings(None)
                 async for line in r.aiter_lines():
                     line = line.strip()
@@ -1270,6 +1294,7 @@ class OpenAIProtocol(BaseProtocol):
                         continue
                     body = line[5:].strip()
                     if body == "[DONE]":
+                        ended = True
                         break
                     try:
                         obj = json.loads(body)
@@ -1367,12 +1392,21 @@ class OpenAIProtocol(BaseProtocol):
             fc = gate.feed(fc)
         if fc or ft:
             yield {"content": fc, "done": False, "thinking": ft}
-        tool_calls = [_tool_call(f["id"], f["name"], f["arguments"])
-                      for f in frags.values() if f["name"]] or None
-        found, owed = gate.finish(tools)
+        # v0.181.372: at the token limit, or when the stream broke off, a call can be half
+        # written. Half a call is never handed on as a call
+        cut = finish in ("length", "max_tokens") or (not finish and not ended)
+        named = [f for f in frags.values() if f["name"]]
+        tool_calls, cut_call = _whole_calls(
+            [_tool_call(f["id"], f["name"], f["arguments"]) for f in named], cut,
+            {i for i, f in enumerate(named) if not f["arguments"].strip()})
+        tool_calls = tool_calls or None
+        found, owed = gate.finish(tools, cut)
+        cut_call = cut_call or (gate.cut_name if cut and not tool_calls else "")
+        if cut_call and not finish:
+            finish = "length"
         if found and not tool_calls:
             tool_calls = [_tool_call(None, c["name"], c["arguments"]) for c in found]
-            finish = "tool_calls"
+            finish = finish if cut and finish else "tool_calls"
             log.info("openai-compat %s: %s wrote %d tool call(s) as text (%s); recovered",
                      self.url, model, len(found), ", ".join(c["name"] for c in found))
         if owed:                      # held text that was not a call after all
@@ -1405,6 +1439,7 @@ class OpenAIProtocol(BaseProtocol):
                "start_ms": round(start_ms, 1),
                "tcp_retrans": tcp.get("retrans"),
                "tcp_rwnd_ms": tcp.get("rwnd_ms"),
+               "cut_call": cut_call,
                "finish_reason": finish}
 
 
@@ -1715,6 +1750,13 @@ class AnthropicProtocol(BaseProtocol):
                 tool_calls.append({"id": block.get("id") or _new_id(),
                                    "name": block.get("name"),
                                    "arguments": block.get("input") or {}})
+        # at the token limit a tool call that comes last was cut off: the API gives it with
+        # the input it had so far
+        blocks = [b for b in data.get("content") or [] if isinstance(b, dict)]
+        cut_call = ""
+        if (data.get("stop_reason") == "max_tokens" and tool_calls
+                and blocks[-1].get("type") == "tool_use"):
+            cut_call = str(tool_calls.pop()["name"] or "a tool")
         pt, cache_read, ct = _anthropic_usage(data.get("usage"))
         if fmt and not tool_calls:
             content_text = unfence_json(content_text)
@@ -1725,6 +1767,7 @@ class AnthropicProtocol(BaseProtocol):
             prompt_tokens=pt,
             completion_tokens=ct,
             cached_tokens=cache_read,
+            cut_call=cut_call,
             # Normalize Anthropic's "max_tokens" onto "length" so a truncated
             # reply reads the same across every backend.
             finish_reason=("length" if data.get("stop_reason") == "max_tokens"
@@ -1804,6 +1847,9 @@ class AnthropicProtocol(BaseProtocol):
                                 "tool_chars": sum(len(b.get("json") or "")
                                                   for b in blocks.values()),
                                 "tool": blk.get("name") or ""}}
+                elif etype == "content_block_stop":
+                    if ev.get("index") in blocks:
+                        blocks[ev["index"]]["closed"] = True
                 elif etype == "message_delta":
                     u = ev.get("usage") or {}
                     ct = u.get("output_tokens") or ct
@@ -1816,8 +1862,14 @@ class AnthropicProtocol(BaseProtocol):
                         finish = "length" if sr == "max_tokens" else sr
                 elif etype == "message_stop":
                     break
-        tool_calls = [_tool_call(b.get("id"), b.get("name"), b.get("json") or "{}")
-                      for b in blocks.values() if b.get("type") == "tool_use"] or None
+        uses = [b for b in blocks.values() if b.get("type") == "tool_use"]
+        tool_calls, cut_call = _whole_calls(
+            [_tool_call(b.get("id"), b.get("name"), b.get("json") or "{}") for b in uses],
+            finish == "length" or not finish,
+            {i for i, b in enumerate(uses) if not b.get("json") and not b.get("closed")})
+        tool_calls = tool_calls or None
+        if cut_call and not finish:
+            finish = "length"
         eval_ns = prompt_ns = 0
         source = ""
         if t_first and ct > 1 and t_last > t_first:
@@ -1828,7 +1880,7 @@ class AnthropicProtocol(BaseProtocol):
                "prompt_tokens": pt, "completion_tokens": ct,
                "cached_tokens": cached, "prefill_tokens": max(0, pt - cached),
                "eval_duration_ns": eval_ns, "prompt_eval_duration_ns": prompt_ns,
-               "timing_source": source, "finish_reason": finish}
+               "timing_source": source, "cut_call": cut_call, "finish_reason": finish}
 
 
 def _conversation_key(model: str, messages: list) -> str:

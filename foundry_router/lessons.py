@@ -223,26 +223,66 @@ def _cfg(svc):
     return getattr(svc.config_store.config, "lessons", None)
 
 
-def _upsert(db, c: dict) -> str:
-    """A cluster as a candidate. An existing one keeps whatever the operator
-    decided and whatever wording it has; only what was measured is refreshed."""
+def _known(db) -> list:
+    """Every lesson with its anchor's vector, when that finding is still embedded."""
+    out = []
+    for r in db.query("SELECT l.id, l.anchor, l.state, f.embedding FROM lessons l "
+                      "LEFT JOIN lesson_findings f ON f.finding_id = l.anchor"):
+        try:
+            vec = _unpack(r["embedding"]) if r.get("embedding") else None
+        except Exception:                                         # noqa: BLE001
+            vec = None
+        out.append({"id": r["id"], "anchor": r["anchor"], "state": r["state"], "vec": vec})
+    return out
+
+
+def _match(c: dict, known: list, floor: float) -> Optional[dict]:
+    """The lesson this cluster is. v0.181.372 (05/L1): the anchor is the cluster's newest
+    finding, so the next finding of the same kind made a new anchor, and a rejected lesson
+    came back as new (an approved one got a double). Now: the same anchor, else a lesson
+    whose anchor is one of this cluster's findings, else the lesson whose anchor is closest
+    to this cluster's, at least `floor` close."""
+    known = [k for k in known if not k.get("taken")]     # each lesson is one cluster of a pass
+    by_anchor = {k["anchor"]: k for k in known}
+    if c["anchor"] in by_anchor:
+        return by_anchor[c["anchor"]]
+    for m in c["members"]:
+        if m["id"] in by_anchor:
+            return by_anchor[m["id"]]
+    best, best_sim = None, floor
+    for k in known:
+        if k["vec"] and len(k["vec"]) == len(c["anchor_vec"]):
+            sim = _cos(c["anchor_vec"], k["vec"])
+            if sim >= best_sim:
+                best, best_sim = k, sim
+    return best
+
+
+def _upsert(db, c: dict, known: Optional[list] = None, floor: float = 2.0) -> tuple:
+    """A cluster as a candidate: (its state, or "new"; the anchor it is stored under). An
+    existing one keeps whatever the operator decided, its wording and its anchor; only what
+    was measured is refreshed."""
     members = sorted(c["members"], key=lambda m: m["ts"])
     tasks = sorted({m["task_id"] for m in members if m["task_id"]})
     sources = sorted({m["source"] for m in members})
     examples = [m["text"] for m in members[-6:]]
-    row = db.query_one("SELECT id, state FROM lessons WHERE anchor=?", (c["anchor"],))
+    row = _match(c, known if known is not None else _known(db), floor)
     fields = (len(members), json.dumps(tasks), json.dumps(sources), json.dumps(examples),
               _iso(members[0]["ts"]), _iso(members[-1]["ts"]))
     if row:
+        row["taken"] = True
         # the operator's scope is theirs, like the wording: only measurements refresh
         db.execute("UPDATE lessons SET seen=?, tasks=?, sources=?, examples=?, first_seen=?, "
                    "last_seen=? WHERE id=?", (*fields, row["id"]))
-        return row["state"]
+        return row["state"], row["anchor"]
     db.execute("INSERT INTO lessons (ts, anchor, rule, draft, seen, tasks, sources, examples, "
                "first_seen, last_seen, state, scope) "
                "VALUES (?,?,'','',?,?,?,?,?,?,'proposed',?)",
                (utcnow(), c["anchor"], *fields, scope_from(tasks)))
-    return "new"
+    if known is not None:
+        known.append({"id": None, "anchor": c["anchor"], "state": "proposed", "taken": True,
+                      "vec": list(c["anchor_vec"])})
+    return "new", c["anchor"]
 
 
 def _forget_stale(db, anchors: list) -> int:
@@ -370,11 +410,25 @@ async def mine(svc, log_fn=None) -> dict:
             _state["embedded"] += 1
             if _state["embedded"] % 25 == 0:
                 await asyncio.sleep(0)
+        if _state.get("stop"):
+            # v0.181.372 (05/L1): a stopped pass read part of the findings. Clustering that part
+            # dropped the waiting candidates the rest holds; it writes nothing now
+            _state.update({"state": "stopped", "finished": time.time(), "stop": False,
+                           "gone": 0})
+            say(f"lessons: stopped after {_state['embedded']} new finding(s) were embedded; "
+                "no candidate was written or dropped")
+            return dict(_state)
         rows = [r for r in rows if r.get("vec")]
         clusters = await asyncio.to_thread(cluster, rows, floor)
         _state["clusters"] = len(clusters)
         new, huge, thin, kept = 0, 0, 0, []
+        known = _known(svc.db)          # a few hundred rows, like the writes below
         ceiling = max(min_seen, int(len(rows) * MAX_CLUSTER_SHARE))
+        # the clusters that hold a stored lesson's own finding choose first: the others may only
+        # be close to it (one of them took a rejected lesson's place, and its mistake was lost)
+        anchors = {k["anchor"] for k in known}
+        clusters.sort(key=lambda c: not (c["anchor"] in anchors
+                                         or any(m["id"] in anchors for m in c["members"])))
         for c in clusters:
             tasks = {m["task_id"] for m in c["members"] if m["task_id"]}
             if len(c["members"]) < min_seen or len(tasks) < min_tasks:
@@ -383,8 +437,9 @@ async def mine(svc, log_fn=None) -> dict:
             if len(c["members"]) > ceiling:
                 huge += 1
                 continue            # a category, not a mistake: no rule could cover it
-            kept.append(c["anchor"])
-            if _upsert(svc.db, c) == "new":
+            st, anchor = _upsert(svc.db, c, known, floor)
+            kept.append(anchor)
+            if st == "new":
                 new += 1
         _state["too_broad"] = huge
         _state["below_bar"] = thin

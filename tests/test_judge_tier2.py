@@ -199,13 +199,29 @@ def test_a_fable_model_is_not_offered_as_a_judge_in_the_picker():
     assert "mythos" in window.lower(), "and the tier alias for it"
 
 
-def test_the_harness_refuses_a_fable_judge_whatever_the_page_sent():
-    import inspect
+def test_the_harness_refuses_a_fable_judge_whatever_the_page_sent(tmp_path):
+    """v0.181.372 (13/T1): through the call itself, not its source text; and (05/E1) no model
+    judges the persona that answers with it."""
+    import asyncio
+    import json
+    from types import SimpleNamespace
 
     from foundry_router.evalharness import EvalHarness
-    src = inspect.getsource(EvalHarness._judge)
-    assert "is_fable" in src
-    assert "never a judge" in src
+
+    class Personas:
+        def get(self, name):
+            return {"virtual_name": name, "pinned_models": json.dumps(["qwen3.6-27b"])} \
+                if name == "Foundry-Chat" else None
+
+    def no_call(*a, **k):
+        raise AssertionError("a refused judge is never asked")
+    svc = SimpleNamespace(db=Database(tmp_path / "e.sqlite"), personas=Personas(),
+                          pool=SimpleNamespace(backend_info=no_call))
+    h = EvalHarness(svc)
+    for judge in ("claude-fable-5-2", "mythos"):
+        assert asyncio.run(h._judge(judge, "p", "r")) == (None, "a Fable model is never a judge")
+    score, why = asyncio.run(h._judge("qwen3.6-27b", "p", "r", "Foundry-Chat"))
+    assert score is None and "its own answer" in why and "Foundry-Chat" in why
 
 
 def test_the_pairwise_panel_is_wired_to_the_route():

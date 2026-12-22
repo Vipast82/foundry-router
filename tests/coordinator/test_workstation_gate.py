@@ -73,7 +73,19 @@ def test_the_setting_turns_it_off_and_polling_is_rate_limited():
 
 
 def test_the_engine_skips_a_project_on_standby(tmp_path):
-    import inspect
-    from foundry_coordinator import engine
-    src = inspect.getsource(engine.Coordinator.tick)
-    assert "workstation_gate" in src and "on_standby(pid)" in src
+    """v0.181.372 (13/T1): through a real tick of two projects, not the tick's source text."""
+    from tests.coordinator.helpers import coordinator, make_repo, write_profile
+    profs = []
+    for pid in ("game", "other"):
+        root, _ = make_repo(tmp_path, pid, [])
+        profs.append(write_profile(tmp_path, pid, root))
+    c = coordinator(tmp_path, profs, {"game": lambda ctx: None, "other": lambda ctx: None})
+    seen = []
+    c.tracks.tick = lambda P: seen.append(P.id)
+    c.workstation_gate = SimpleNamespace(on_standby=lambda pid: pid == "other")
+    c.tick()
+    assert seen == ["game"]
+    c.workstation_gate = SimpleNamespace(on_standby=lambda pid: False)
+    seen.clear()
+    c.tick()
+    assert sorted(seen) == ["game", "other"]

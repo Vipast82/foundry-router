@@ -13,6 +13,8 @@ import csv
 import io
 import json
 import logging
+import os
+import tempfile
 import zipfile
 from datetime import datetime, timedelta, timezone
 from typing import Optional
@@ -105,7 +107,9 @@ def _cutoff(hours: float) -> str:
 
 
 def _rows(db: Database, table: str, hours: float = 0, limit: int = 0,
-          where: Optional[dict] = None) -> list[dict]:
+          where: Optional[dict] = None):
+    """The rows as a stream (Database.ro_iter): v0.181.372, an export of a large table held the
+    lock every request waits for, and the whole table in memory."""
     _check(db, table)
     cols = set(_columns(db, table))
     q, args = f"SELECT * FROM {table}", []
@@ -124,50 +128,93 @@ def _rows(db: Database, table: str, hours: float = 0, limit: int = 0,
     if limit:
         q += " LIMIT ?"
         args.append(int(limit))
-    rows = db.query(q, args)
-    for r in rows:                       # blobs (embeddings) aren't text
+    read = getattr(db, "ro_iter", None) or db.query
+    for r in read(q, args):              # blobs (embeddings) aren't text
         for k, v in list(r.items()):
             if isinstance(v, (bytes, bytearray, memoryview)):
                 r[k] = f"<{len(bytes(v))} bytes>"
-    return rows
+        yield r
 
 
-def render(rows: list[dict], fmt: str) -> str:
+def _write(rows, fmt: str, f) -> int:
+    """`rows` into the text file `f`; how many there were."""
+    n, w = 0, None
     if fmt == "json":
-        return json.dumps(rows, ensure_ascii=False, indent=1)
-    if fmt == "csv":
-        buf = io.StringIO()
-        if rows:
-            w = csv.DictWriter(buf, fieldnames=list(rows[0].keys()))
-            w.writeheader()
-            w.writerows(rows)
-        return buf.getvalue()
-    return "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
+        f.write("[")
+    for r in rows:
+        if fmt == "csv":
+            if w is None:
+                w = csv.DictWriter(f, fieldnames=list(r.keys()))
+                w.writeheader()
+            w.writerow(r)
+        elif fmt == "json":
+            f.write((",\n" if n else "\n") + json.dumps(r, ensure_ascii=False, indent=1))
+        else:
+            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+        n += 1
+    if fmt == "json":
+        f.write("\n]" if n else "]")
+    return n
 
 
 def export(db: Database, table: str, fmt: str = "jsonl", hours: float = 0,
            limit: int = 0, where: Optional[dict] = None) -> str:
+    buf = io.StringIO()
+    _export_to(buf, db, table, fmt, hours, limit, where)
+    return buf.getvalue()
+
+
+def _export_to(f, db, table, fmt, hours, limit, where) -> None:
     if fmt not in FORMATS:
         raise ValueError(f"format must be one of {FORMATS}")
-    return render(_rows(db, table, hours, limit, where), fmt)
+    _write(_rows(db, table, hours, limit, where), fmt, f)
+
+
+def _to_file(suffix: str, write) -> str:
+    """A temporary file made by `write(path)`; its path. Whoever sends it deletes it."""
+    fd, path = tempfile.mkstemp(prefix="foundry-export-", suffix=suffix)
+    os.close(fd)
+    try:
+        write(path)
+    except BaseException:
+        os.unlink(path)
+        raise
+    return path
+
+
+def export_file(db: Database, table: str, fmt: str = "jsonl", hours: float = 0,
+                limit: int = 0, where: Optional[dict] = None) -> str:
+    """One table in a temporary file (its path): run it on a worker thread."""
+    def write(path):
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            _export_to(f, db, table, fmt, hours, limit, where)
+    return _to_file(f".{fmt}", write)
+
+
+def export_all_file(db: Database, fmt: str = "jsonl", hours: float = 0,
+                    only: Optional[list] = None) -> str:
+    """export_all in a temporary file (its path): run it on a worker thread."""
+    return _to_file(".zip", lambda path: export_all(db, fmt, hours, only, path))
 
 
 def export_all(db: Database, fmt: str = "jsonl", hours: float = 0,
-               only: Optional[list] = None) -> bytes:
+               only: Optional[list] = None, path: str = "") -> bytes:
     """Every exportable table (or `only`) as one zip, plus a manifest.json
-    describing the tables and their columns — enough for an AI to parse."""
+    describing the tables and their columns — enough for an AI to parse. Into the file
+    `path` when it is given (then b"" is returned)."""
     if fmt not in FORMATS:
         raise ValueError(f"format must be one of {FORMATS}")
     buf = io.BytesIO()
     manifest = {"exported_at": datetime.now(timezone.utc).isoformat(),
                 "window_hours": hours or None, "format": fmt, "tables": []}
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+    with zipfile.ZipFile(path or buf, "w", zipfile.ZIP_DEFLATED) as z:
         for t in tables(db):
             if only and t not in only:
                 continue
-            rows = _rows(db, t, hours)
-            z.writestr(f"{t}.{fmt}", render(rows, fmt))
-            manifest["tables"].append({"table": t, "rows": len(rows),
+            with z.open(f"{t}.{fmt}", "w", force_zip64=True) as raw, \
+                    io.TextIOWrapper(raw, encoding="utf-8", newline="") as f:
+                n = _write(_rows(db, t, hours), fmt, f)
+            manifest["tables"].append({"table": t, "rows": n,
                                        "columns": _columns(db, t),
                                        "time_column": ts_column(db, t),
                                        "kind": "log" if t in LOG_TABLES else "state"})
@@ -185,7 +232,7 @@ def clear(db: Database, table: str, older_than_days: float = 0) -> int:
         # log tables only grow at the new end: stop at the first slice with nothing old
         return db.delete_in_steps(table, f"{_ts_sql(ts)} < datetime(?)",
                                   (_cutoff(older_than_days * 24),), ordered=True)
-    return db.execute_count(f"DELETE FROM {table}")
+    return db.delete_in_steps(table, "1=1")
 
 
 def prune(db: Database, days: dict, gate=None) -> dict:

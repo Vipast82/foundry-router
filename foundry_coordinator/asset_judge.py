@@ -41,6 +41,7 @@ import json
 import os
 import re
 
+from . import model_calls
 from .adapters.foundry import FoundryDenied, FoundryError
 from .profile import matches_any
 
@@ -441,24 +442,28 @@ def _route_ok(P, persona: str):
 
 def _call(c, P, t, key: str, sid: str, persona: str, routes, parts: list, revision: str,
           purpose: str):
-    """One paid call under op `key`: (raw, served) or (None, None) when deferred/failed."""
+    """One paid call under op `key`: (raw, served) or (None, None) when deferred/failed.
+    model_calls.Pending while it is out (visual_approval.step ends the tick's part)."""
     pid, tid = P.id, t["task_id"]
+    calls, call = model_calls.of(c), (pid, tid, key)
     if not c.store.session(sid):
         c.store.add_session(sid, pid, tid, t["run_id"], "visual_reviewer", purpose,
                             t["attempt"], "foundry-direct", persona,
                             {"parent": t.get("session_id"), "revision": revision})
     try:
-        P.foundry.bind(sid, pid, tid, t["run_id"], "visual_reviewer", persona,
-                       parent=t.get("session_id") or "", purpose="review")
-        was = (c.store.op(key) or {}).get("result") or {}
-        c.store.op_update(key, "calling", {"session_id": sid,
-                                           **({"restart_retry": True}
-                                              if was.get("restart_retry") else {})})
-        raw, meta = P.foundry.chat(persona, [
+        if not calls.started(call):
+            P.foundry.bind(sid, pid, tid, t["run_id"], "visual_reviewer", persona,
+                           parent=t.get("session_id") or "", purpose="review")
+            was = (c.store.op(key) or {}).get("result") or {}
+            c.store.op_update(key, "calling", {"session_id": sid,
+                                               **({"restart_retry": True}
+                                                  if was.get("restart_retry") else {})})
+        raw, meta = calls.get(call, lambda: P.foundry.chat(persona, [
             {"role": "system", "content": "You are a read-only, independent 3D asset judge. "
              "Judge only the attached images. Never waive gates or invent evidence. Answer "
              "with one JSON object only."},
-            {"role": "user", "content": parts}], session_id=sid, max_tokens=6000)
+            {"role": "user", "content": parts}], session_id=sid, max_tokens=6000))
+        calls.done(call)
     except FoundryDenied as e:
         c.store.op_update(key, "deferred", {"retry_at": c.clock() + max(60, int(e.retry_after or 300)),
                                             "reason": str(e)[:300]})
@@ -485,6 +490,8 @@ def _op(c, key: str, pid: str, tid: str, kind: str):
     if prior["status"] == "deferred" and c.clock() >= float(
             (prior.get("result") or {}).get("retry_at") or 0):
         return None, True
+    if prior["status"] == "calling" and model_calls.of(c).started((pid, tid, key)):
+        return None, True                        # this process's own call: take its answer
     if prior["status"] == "calling":
         # 2026-11-05 VR-AS33: the v0.181.67 deploy restarted the coordinator while the asset
         # checklist call was in flight; the sprint sat "outcome uncertain after restart; paid
@@ -650,7 +657,7 @@ def step(c, P, t: dict, spec, rule, revision: str) -> None:
                "findings": ["actual serving model was not verified as vision-capable"]}
     c.store.op_update(skey, "done", {"session_id": sid, "verdict": res["verdict"],
                                      "score": res["score"], "served_model": served,
-                                     "findings": res["findings"][:12],
+                                     "findings": res["findings"][:VA.FINDINGS_KEPT],
                                      "response_sha256": hashlib.sha256(
                                          str(raw).encode()).hexdigest()})
     c.store.event(pid, tid, "asset_judge_review", session_id=sid, detail={
@@ -717,8 +724,8 @@ def _step_candidates(c, P, t, spec, rule, revision, arts, cands, checklist, refs
                    "findings": ["actual serving model was not verified as vision-capable"]}
         rec = {"session_id": sid, "verdict": res["verdict"], "score": res["score"],
                "unclear": res["unclear"], "clean": res["clean"], "served_model": served,
-               "findings": res["findings"][:12], "files": sorted(carts), "letters": lettered,
-               "left_out": left[:20],
+               "findings": res["findings"][:VA.FINDINGS_KEPT], "files": sorted(carts),
+               "letters": lettered, "left_out": left[:20],
                "response_sha256": hashlib.sha256(str(raw).encode()).hexdigest()}
         c.store.op_update(key, "done", rec)
         results.append((label, rec))

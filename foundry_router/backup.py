@@ -438,15 +438,150 @@ def staged(data: Path) -> Optional[dict]:
         return None
 
 
+class RestoreStuck(SystemExit):
+    """The replaced files could not be put back. The router must not start: it would make new,
+    empty databases in their place."""
+
+
+# <data>/restore/phase.json says how far a restore came, so a power cut or a kill at any point is
+# undone or finished at the next start (v0.181.372). Before, that start deleted `previous`, which
+# then held the only copy of the replaced databases.
+#   aside    the current files move to `previous`. A file is in one place, or whole in both:
+#            undo moves back what is not in its own place
+#   placing  the backup's files are copied in. Undo deletes them, then goes on as `aside`
+#   done     everything is in place: only the staged copy is left to delete
+MAX_TRIES = 3
+
+
+def _phase_file(data: Path) -> Path:
+    return data / "restore" / "phase.json"
+
+
+def _sync(path: Path) -> None:
+    """Onto the disk before the next step is recorded."""
+    try:
+        fd = os.open(path, os.O_RDWR | getattr(os, "O_BINARY", 0))
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _set_phase(data: Path, st: dict, phase: str) -> None:
+    st["phase"] = phase
+    tmp = _phase_file(data).with_suffix(".tmp")
+    tmp.write_text(json.dumps(st), encoding="utf-8")
+    _sync(tmp)
+    os.replace(tmp, _phase_file(data))
+
+
+def _move(src: Path, dst: Path) -> None:
+    """Move a file or folder; `dst` never exists half written, also from one disk to another."""
+    try:
+        os.replace(src, dst)
+        return
+    except OSError:
+        if not src.exists():
+            raise
+    part = dst.with_name(dst.name + ".part")
+    if src.is_dir():
+        shutil.rmtree(part, ignore_errors=True)
+        shutil.copytree(src, part)
+    else:
+        shutil.copy2(src, part)
+        _sync(part)
+    os.replace(part, dst)
+    if src.is_dir():
+        shutil.rmtree(src)
+    else:
+        src.unlink()
+
+
+def _undo(data: Path, config: Path, st: dict) -> None:
+    """Put the replaced files back. Safe to run again when it was cut off itself."""
+    prev = data / "restore" / "previous"
+    if st["phase"] == "placing":
+        for name in st["trees"]:
+            if (data / name).is_dir():
+                shutil.rmtree(data / name)
+        for name in st["files"]:
+            p = PurePosixPath(name).parts
+            if p[0] == "config" or len(p) == 2:
+                (config if p[0] == "config" else data).joinpath(*p[1:]).unlink(missing_ok=True)
+        _set_phase(data, st, "aside")
+    for home, kept in ((data, prev / "data"), (config, prev / "config")):
+        for p in sorted(kept.iterdir()) if kept.is_dir() else []:
+            if not p.name.endswith(".part") and not (home / p.name).exists():
+                home.mkdir(parents=True, exist_ok=True)
+                _move(p, home / p.name)
+    _phase_file(data).unlink(missing_ok=True)
+
+
+def _finish(data: Path) -> None:
+    shutil.rmtree(pending_dir(data), ignore_errors=True)
+    if (pending_dir(data) / "READY").is_file():
+        os.replace(pending_dir(data) / "READY", pending_dir(data) / "APPLIED")
+    _phase_file(data).unlink(missing_ok=True)
+
+
+def _stuck(data: Path, e: BaseException) -> RestoreStuck:
+    log.exception("the replaced files could not be put back")
+    return RestoreStuck(
+        f"foundry-router: a restore did not finish, and the files it replaced could not be put "
+        f"back ({type(e).__name__}: {e}). They are in {data / 'restore' / 'previous'}. The router "
+        "does not start until this works: free disk space or fix the folder's rights, then start "
+        "it again.")
+
+
+def _give_up(pend: Path, why: str) -> None:
+    """The staged restore is not tried again at the next start."""
+    try:
+        os.replace(pend / "READY", pend / "FAILED")
+        (pend / "FAILED.txt").write_text(why + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _continue(data: Path, config: Path) -> tuple[int, Optional[dict]]:
+    """An attempt that ended without its last step: finished (its manifest is returned) or
+    undone. How often this restore was tried already comes first."""
+    pf = _phase_file(data)
+    if not pf.is_file():
+        return 0, None
+    try:
+        st = json.loads(pf.read_text(encoding="utf-8"))
+        if st["phase"] == "done":
+            _finish(data)
+            return 0, st["manifest"]
+        log.warning("a restore was cut off while its files were being put in place: undoing it")
+        _undo(data, config, st)
+    except (OSError, ValueError, KeyError) as e:
+        raise _stuck(data, e) from e
+    return int(st.get("tries") or 1), None
+
+
 def apply_pending(data: Path, config: Path) -> Optional[dict]:
     """Put a staged restore in place. Call before the config or any DB is opened.
     The replaced files go to <data>/restore/previous/ (the generation before is removed).
     All or nothing: if any step fails, the current files are put back, the staged restore
-    is marked FAILED (not retried at every start) and the error is raised."""
+    is marked FAILED (not retried at every start) and the error is raised. An attempt that a
+    power cut or a kill ended is undone at the next start and tried again, MAX_TRIES in all."""
     data, config = Path(data), Path(config)
     pend = pending_dir(data)
+    tries, done = _continue(data, config)
+    if done:
+        return _applied(done, data)
     ready = pend / "READY"
     if not ready.is_file():
+        return None
+    if tries >= MAX_TRIES:
+        _give_up(pend, f"cut off {tries} times")
+        log.error("the restore was cut off %d times: it is not tried again, and the router goes "
+                  "on with its own files", tries)
         return None
     manifest = json.loads(ready.read_text(encoding="utf-8"))
     prev = data / "restore" / "previous"
@@ -455,63 +590,56 @@ def apply_pending(data: Path, config: Path) -> Optional[dict]:
     (prev / "config").mkdir(parents=True)
     # the current state to move aside: every top-level DB (+ side files), tls/, the file
     # trees the backup restores, and the config files
-    trees = {PurePosixPath(x["path"]).parts[1] for x in manifest.get("files") or []
-             if x["path"].startswith("data/") and len(PurePosixPath(x["path"]).parts) > 2}
-    trees.add("tls")
-    aside: list[tuple[Path, Path]] = []
-    placed: list[Path] = []
+    files = [x["path"] for x in manifest.get("files") or []]
+    trees = {PurePosixPath(x).parts[1] for x in files
+             if x.startswith("data/") and len(PurePosixPath(x).parts) > 2} | {"tls"}
+    tops = {PurePosixPath(x).parts[1] for x in files
+            if x.startswith("data/") and len(PurePosixPath(x).parts) == 2}
+    st = {"tries": tries + 1, "files": files, "trees": sorted(trees), "manifest": manifest}
     try:
+        _set_phase(data, st, "aside")
         for p in sorted(data.iterdir()):
             if p.name in SKIP_DIRS:
                 continue
             top_db = p.is_file() and (p.suffix in (".sqlite", ".sqlite3", ".db")
                                       or any(p.name.endswith(x) for x in SIDE_SUFFIXES))
-            if top_db or (p.is_dir() and p.name in trees):
-                dst = prev / "data" / p.name
-                os.replace(p, dst)
-                aside.append((p, dst))
+            # a top-level file the backup brings (include_files) is moved aside too: before,
+            # it was written over, and a failed restore deleted it
+            if top_db or (p.is_dir() and p.name in trees) or p.name in tops:
+                _move(p, prev / "data" / p.name)
         for fn in CONFIG_FILES:
             if (config / fn).exists():
-                dst = prev / "config" / fn
-                shutil.move(str(config / fn), str(dst))
-                aside.append((config / fn, dst))
-        src_data = pend / "data"
-        for p in sorted(src_data.rglob("*")) if src_data.exists() else []:
-            if p.is_file():
-                dst = data / p.relative_to(src_data)
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(p, dst)
-                placed.append(dst)
-        for fn in CONFIG_FILES:
-            src = pend / "config" / fn
-            if src.is_file():
-                config.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(src, config / fn)
-                placed.append(config / fn)
-                try:
-                    os.chmod(config / fn, 0o600)
-                except OSError:
-                    pass
-    except BaseException as e:
-        for p in placed:
-            p.unlink(missing_ok=True)
-        for orig, moved in reversed(aside):
-            try:
-                if orig.exists() and orig.is_dir():
-                    shutil.rmtree(orig, ignore_errors=True)
-                shutil.move(str(moved), str(orig))
+                _move(config / fn, prev / "config" / fn)
+        _set_phase(data, st, "placing")
+        for name in files:
+            parts = PurePosixPath(name).parts
+            dst = (config if parts[0] == "config" else data).joinpath(*parts[1:])
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(pend.joinpath(*parts), dst)
+            try:                         # the router's own: keys, the TLS key, everybody's data
+                os.chmod(dst, 0o600)
+                if len(parts) > 2:
+                    os.chmod(dst.parent, 0o700)
             except OSError:
-                log.exception("could not put %s back from %s", orig, moved)
+                pass
+            _sync(dst)
+        _set_phase(data, st, "done")
+    except BaseException as e:
         try:
-            os.replace(ready, pend / "FAILED")
-            (pend / "FAILED.txt").write_text(f"{type(e).__name__}: {e}\n", encoding="utf-8")
-        except OSError:
-            pass
+            if _phase_file(data).is_file():
+                _undo(data, config, st)
+        except (OSError, ValueError, KeyError) as e2:
+            raise _stuck(data, e2) from e
+        _give_up(pend, f"{type(e).__name__}: {e}")
         raise
-    shutil.rmtree(pend, ignore_errors=True)
+    _finish(data)
+    return _applied(manifest, data)
+
+
+def _applied(manifest: dict, data: Path) -> dict:
     log.warning("restored the router from a backup made %s on %s (router v%s); the replaced "
                 "files are in %s", manifest.get("created"), manifest.get("host"),
-                manifest.get("router_version"), prev)
+                manifest.get("router_version"), data / "restore" / "previous")
     return summary(manifest)
 
 

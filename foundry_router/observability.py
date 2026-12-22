@@ -155,7 +155,8 @@ def live(svc) -> dict:
 def clients_activity(svc, hours: float = 24, buckets: int = 24) -> dict:
     hours = max(0.05, min(24 * 30.0, float(hours)))
     cfg = svc.config_store.config
-    rows = svc.db.query(
+    # on a worker thread and the second connection: every row of up to 30 days
+    rows = svc.db.reader().query(
         "SELECT ts, client_id, client_addr, user_agent, persona, served_model, served_backend, "
         "status, outcome, duration_ms, models_used FROM request_log WHERE ts >= ? ORDER BY id",
         (_since(hours),))

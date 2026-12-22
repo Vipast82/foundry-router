@@ -316,7 +316,12 @@ def probe(url: str, fingerprint: str, token: str, admin_user: str) -> dict:
     try:
         st, me = call(url, fingerprint, "GET", "/api/v1/user", token=token)
         if st in (401, 403):
-            raise GitServerError("the git server refused the admin token", "bad_token", 400)
+            # its own reason, never the token (e.g. "You must change your password")
+            why = me.get("message") if isinstance(me, dict) else me
+            why = " ".join(str(why or "").replace(token, "***").split())[:200]
+            raise GitServerError("the git server refused the admin token"
+                                 + (f": {why}" if why and "<" not in why else ""),
+                                 "bad_token", 400)
         if st != 200 or not isinstance(me, dict):
             raise GitServerError("the server did not answer as a Forgejo server", "not_forgejo",
                                  502)

@@ -53,6 +53,83 @@ bold() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 ok()   { printf '   \033[32m✓\033[0m %s\n' "$*"; }
 warn() { printf '   \033[33m!\033[0m %s\n' "$*"; }
 die()  { printf '\n\033[31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
+# ---- release signature (phase 8, D66): the release key (v0.181.365); never taken from the environment
+RELEASE_SIGNERS='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIERk8LVDH+fvBkYNt88uG1WJ9ZsQt5TZmqnfEM69L84V foundry-release'
+SIGS_FROM='0.181.365'
+sums_sig_check() {              # sums_sig_check <release> <sums file>: is that exact file signed?
+    # Does nothing (no download, no output) while no key is pinned. With a key pinned: a release
+    # before SIGS_FROM is not signed, so it stops unless FOUNDRY_ALLOW_UNVERIFIED=1 (a loud
+    # warning); no sums file (SHA256SUMS not read) leaves it to the caller's own rules. A
+    # signature that does not verify, or one for another release or file (its @release and
+    # @file lines), always stops. No SHA256SUMS.sig, or no ssh-keygen with -Y verify, stops
+    # too, unless FOUNDRY_ALLOW_UNVERIFIED=1 (a loud warning).
+    local rv="$1" sums="$2" d u line i a b r="" f=""
+    [ -n "$RELEASE_SIGNERS" ] || return 0
+    if [ -n "$SIGS_FROM" ] && [[ "$rv" =~ ^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}$ ]]; then
+        IFS=. read -r -a a <<< "$rv"; IFS=. read -r -a b <<< "$SIGS_FROM"
+        for i in 0 1 2; do
+            [ "$((10#${a[$i]}))" -gt "$((10#${b[$i]:-0}))" ] && break
+            if [ "$((10#${a[$i]}))" -lt "$((10#${b[$i]:-0}))" ]; then
+                if [ "${FOUNDRY_ALLOW_UNVERIFIED:-}" = 1 ]; then
+                    warn "!!! v$rv is older than v$SIGS_FROM, the first signed release: its SHA256SUMS is NOT VERIFIED, and"
+                    warn "!!! FOUNDRY_ALLOW_UNVERIFIED=1 goes on anyway on GitHub's TLS alone"
+                    return 0
+                fi
+                die "v$rv is older than v$SIGS_FROM, the first signed release, so its SHA256SUMS is not signed: stopped, nothing changed. Use a router at v$SIGS_FROM or later, or run unverified with FOUNDRY_ALLOW_UNVERIFIED=1"
+            fi
+        done
+    fi
+    [ -f "$sums" ] || return 0
+    d=$(mktemp -d) || die "cannot make a temp folder to check v$rv's SHA256SUMS signature: stopped, nothing changed"
+    if ! curl -fsSL -m 20 --max-filesize 1048576 -o "$d/SHA256SUMS.sig" \
+            "https://github.com/Vipast82/foundry-router/releases/download/v$rv/SHA256SUMS.sig" 2>/dev/null \
+            || ! [ -s "$d/SHA256SUMS.sig" ]; then
+        rm -rf "$d"
+        if [ "${FOUNDRY_ALLOW_UNVERIFIED:-}" = 1 ]; then
+            warn "!!! v$rv's SHA256SUMS is NOT VERIFIED: its signature (SHA256SUMS.sig) could not be read, and"
+            warn "!!! FOUNDRY_ALLOW_UNVERIFIED=1 goes on anyway on GitHub's TLS alone"
+            return 0
+        fi
+        die "v$rv's SHA256SUMS is not signed, or its signature could not be read: stopped, nothing changed. Try again in a few minutes (a release's files appear a few minutes after its tag), or run unverified with FOUNDRY_ALLOW_UNVERIFIED=1"
+    fi
+    : > "$d/allowed"
+    while IFS= read -r line; do
+        line="${line%$'\r'}"
+        [ -n "$line" ] && printf 'foundry-release namespaces="foundry-release" %s\n' "$line" >> "$d/allowed"
+    done <<< "$RELEASE_SIGNERS"
+    u=""
+    if command -v ssh-keygen >/dev/null 2>&1; then u=$(ssh-keygen '-?' 2>&1 || true); fi
+    case "$u" in
+        *"-Y verify"*) ;;
+        *)
+            rm -rf "$d"
+            if [ "${FOUNDRY_ALLOW_UNVERIFIED:-}" = 1 ]; then
+                warn "!!! v$rv's SHA256SUMS is NOT VERIFIED: there is no ssh-keygen with -Y verify here, and"
+                warn "!!! FOUNDRY_ALLOW_UNVERIFIED=1 goes on anyway on GitHub's TLS alone"
+                return 0
+            fi
+            die "cannot check v$rv's SHA256SUMS signature: there is no ssh-keygen with -Y verify here (OpenSSH 8.1 or newer: apt install openssh-client): stopped, nothing changed. Or run unverified with FOUNDRY_ALLOW_UNVERIFIED=1" ;;
+    esac
+    if ! ssh-keygen -Y verify -f "$d/allowed" -I foundry-release -n foundry-release \
+            -s "$d/SHA256SUMS.sig" < "$sums" >/dev/null 2>&1; then
+        rm -rf "$d"
+        die "v$rv's SHA256SUMS is not signed by the release key (its signature does not verify): stopped, nothing changed"
+    fi
+    rm -rf "$d"
+    # the signed text names its release and file: a signed SHA256SUMS of another release (or
+    # another signed file) put in its place stops
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
+            @release*) if [ "$line" = "@release  $rv" ] && [ -z "$r" ]; then r=ok; else r=bad; fi ;;
+            @file*) if [ "$line" = "@file  SHA256SUMS" ] && [ -z "$f" ]; then f=ok; else f=bad; fi ;;
+        esac
+    done < "$sums"
+    if [ "$r" != ok ] || [ "$f" != ok ]; then
+        die "v$rv's SHA256SUMS is signed for another release or file (its lines must be '@release  $rv' and '@file  SHA256SUMS'): stopped, nothing changed"
+    fi
+    ok "v$rv's SHA256SUMS is signed by the release key"
+}
+# ---- end release signature
 # questions come from the terminal, so `curl ... | bash` works too
 TTY=/dev/tty
 HAVE_TTY=0; if (exec < "$TTY") 2>/dev/null; then HAVE_TTY=1; fi   # opens, not just exists
@@ -82,11 +159,12 @@ fi
 
 # -- 1. Docker ------------------------------------------------------------------------------
 bold "1/5 Docker and git"
-if ! command -v docker >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then
+if ! command -v docker >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1 \
+        || ! command -v ssh-keygen >/dev/null 2>&1; then
     command -v apt-get >/dev/null 2>&1 || die "install Docker (with compose) and git first, then run this again"
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq
-    apt-get install -y -qq ca-certificates curl git docker.io >/dev/null
+    apt-get install -y -qq ca-certificates curl git openssh-client docker.io >/dev/null
 fi
 if ! docker compose version >/dev/null 2>&1; then
     command -v apt-get >/dev/null 2>&1 || die "Docker compose (v2) is missing: install it, then run this again"
@@ -109,18 +187,59 @@ if [ -z "$VERSION" ]; then
               | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
     [ -n "$VERSION" ] || die "cannot read the releases from $REPO: is there internet access?"
 fi
+# ---- release fetch
+# v0.181.372 (13/R1): the router takes a release only when its SHA256SUMS is signed by the release
+# key, and only the commit that signed file names (@commit). Checked before anything is checked
+# out: a tag that points elsewhere changes nothing. FOUNDRY_REPO (a fork or a test copy, by hand)
+# is taken as it is, as in the other installers.
+WANT=""
+if [ -z "${FOUNDRY_REPO:-}" ]; then
+    SD=$(mktemp -d) || die "cannot make a temp folder to read v$VERSION's SHA256SUMS: stopped, nothing changed"
+    curl -fsSL -m 20 --max-filesize 1048576 -o "$SD/SHA256SUMS" \
+        "https://github.com/Vipast82/foundry-router/releases/download/v$VERSION/SHA256SUMS" 2>/dev/null \
+        || rm -f "$SD/SHA256SUMS"
+    ( sums_sig_check "$VERSION" "$SD/SHA256SUMS" ) || { rm -rf "$SD"; exit 1; }
+    if [ -f "$SD/SHA256SUMS" ]; then
+        WANT=$(awk '$1 == "@commit" && $2 ~ /^[0-9a-f]+$/ && (length($2) == 40 || length($2) == 64) {print $2; exit}' "$SD/SHA256SUMS")
+    fi
+    rm -rf "$SD"
+    if [ -z "$WANT" ]; then
+        if [ "${FOUNDRY_ALLOW_UNVERIFIED:-}" != 1 ]; then
+            die "v$VERSION's signed SHA256SUMS (the commit it names) could not be read: stopped, nothing changed. Try again in a few minutes (a release's files appear a few minutes after its tag), or run unverified with FOUNDRY_ALLOW_UNVERIFIED=1"
+        fi
+        warn "!!! v$VERSION is NOT VERIFIED: its SHA256SUMS names no commit or could not be read, and"
+        warn "!!! FOUNDRY_ALLOW_UNVERIFIED=1 goes on anyway on GitHub's TLS alone"
+    fi
+else
+    warn "FOUNDRY_REPO is set: $REPO is taken as it is, with no signature check"
+fi
+same_commit() {                 # same_commit <commit>: is it the one the signed SHA256SUMS names?
+    [ -z "$WANT" ] && return 0
+    [ "$1" = "$WANT" ] && return 0
+    die "release v$VERSION from $REPO is commit ${1:-?}, not $WANT that its signed SHA256SUMS names: stopped, nothing changed"
+}
 if [ -d "$APP/.git" ]; then
     OLD=$(git -C "$APP" describe --tags --always 2>/dev/null || echo "?")
-    git -C "$APP" fetch -q -f --depth 1 origin "refs/tags/v$VERSION:refs/tags/v$VERSION" \
+    git -C "$APP" fetch -q -f --no-tags --depth 1 origin "refs/tags/v$VERSION" \
         || die "release v$VERSION not found"
+    TAGOBJ=$(git -C "$APP" rev-parse FETCH_HEAD)
+    same_commit "$(git -C "$APP" rev-parse "$TAGOBJ^{commit}" 2>/dev/null || true)"
+    git -C "$APP" update-ref "refs/tags/v$VERSION" "$TAGOBJ"
     git -C "$APP" -c advice.detachedHead=false checkout -q "v$VERSION"
     ok "upgraded $OLD -> v$VERSION"
 else
     install -d -m 755 "$DIR"
-    git -c advice.detachedHead=false clone -q --depth 1 --branch "v$VERSION" "$REPO" "$APP" \
-        || die "cannot download release v$VERSION"
+    rm -rf -- "$APP.new"
+    git -c advice.detachedHead=false clone -q --no-checkout --depth 1 --branch "v$VERSION" "$REPO" "$APP.new" \
+        || { rm -rf -- "$APP.new"; die "cannot download release v$VERSION"; }
+    HAVE=$(git -C "$APP.new" rev-parse "HEAD^{commit}" 2>/dev/null || true)
+    [ -z "$WANT" ] || [ "$HAVE" = "$WANT" ] || rm -rf -- "$APP.new"
+    same_commit "$HAVE"
+    mv -- "$APP.new" "$APP"
+    git -C "$APP" reset -q --hard HEAD
     ok "v$VERSION in $APP"
 fi
+# ---- end release fetch
 INSTALLED=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' "$APP/foundry_router/__init__.py")
 
 # -- 3. settings ------------------------------------------------------------------------------

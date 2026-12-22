@@ -89,7 +89,7 @@ def normalize_outcome(r: dict, project_id: str, raw_ref: str, redaction: dict) -
                          "evidence": r.get("evidence")})]
 
 
-def from_db(path: str, after_id: int = 0) -> Iterator[dict]:
+def from_db(path: str, after_id: int = 0, unreadable=None) -> Iterator[dict]:
     c = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     c.row_factory = sqlite3.Row
     unpack = lambda v: v                                          # noqa: E731
@@ -104,8 +104,14 @@ def from_db(path: str, after_id: int = 0) -> Iterator[dict]:
     try:
         for r in c.execute("SELECT * FROM capture_records WHERE id > ? ORDER BY id", (after_id,)):
             d = dict(r)
-            d["body"] = unpack(json.loads(d["body"] or "{}"))
-            d["redaction"] = json.loads(d["redaction"] or "{}")
+            try:
+                d["body"] = unpack(json.loads(d["body"] or "{}"))
+                d["redaction"] = json.loads(d["redaction"] or "{}")
+            except Exception as e:                                # noqa: BLE001 (a damaged blob too)
+                # v0.181.372: counted and passed over, never the end of the read (05/T7)
+                if unreadable is not None:
+                    unreadable.append({"id": d["id"], "error": f"{type(e).__name__}: {e}"[:200]})
+                continue
             yield d
     finally:
         c.close()

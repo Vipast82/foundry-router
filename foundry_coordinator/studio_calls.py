@@ -54,6 +54,7 @@ from typing import Callable, Optional
 from . import gate_results as GR
 from . import states as S
 from .adapters.base import evidence_dir
+from .adapters.git import GitError
 from .autoheal import pid_alive
 
 KEY = "studio_calls"
@@ -933,12 +934,11 @@ class StudioCalls:
 
     # ---------------------------------------------------------------- start
     def _files(self, P, t: dict, head: str) -> list:
+        """The task's changed files. GitError when git gives no list (v0.181.372: an empty one
+        read as "nothing changed")."""
         base = (t.get("data") or {}).get("task_base") or t.get("base_sha") or ""
-        try:
-            files = [f for f in P.ws.changed_files(base, head)
-                     if not f.replace("\\", "/").startswith("docs/")] if base else []
-        except Exception:                                         # noqa: BLE001
-            files = []
+        files = [f for f in P.ws.changed_files(base, head)
+                 if not f.replace("\\", "/").startswith("docs/")] if base else []
         files = [f.replace("\\", "/") for f in files if PATH_RE.fullmatch(f.replace("\\", "/"))]
         # 2026-11-01 MV2-CL1: AS-P8 worked in the main checkout between MV2-CL1's sessions;
         # base..HEAD then held AS-P8's 150 assets/exports paths, the gate tested them and the
@@ -1186,6 +1186,24 @@ class StudioCalls:
                            f"yet ({str(out.get('detail') or 'no lane row')[:200]})")
         return ""
 
+    def _refused(self, P, t: dict, pend: dict, why: str) -> bool:
+        """A run that cannot start: its request ends as an ERROR with the reason."""
+        tid = t["task_id"]
+        d = self._d(P, tid)
+        d.pop("pending", None)
+        why = f"the scripted Studio gate could not start: {why}"[:900]
+        # a run id of its own each time: the merge batch and `studio-calls run` tell a new
+        # result from the last by it (an empty one read as "never started": a loop)
+        run_id = f"{tid}-refused-{secrets.token_hex(6)}"
+        if pend.get("cli") or pend.get("track"):
+            d["last"] = {"result": "ERROR", "error": why, "stage": "start",
+                         "run_id": run_id, "head": ""}
+            self._save(P, tid, d)
+            return False
+        self._save(P, tid, d)
+        self._tooling(P, t, None, {"run_id": run_id}, why)
+        return False
+
     def _start(self, P, t: dict, pend: dict) -> bool:
         tid = t["task_id"]
         if self.c._held(P, t, "scripted Studio gate start"):
@@ -1198,20 +1216,7 @@ class StudioCalls:
             # is refused; a lane on one, a slot made Windows later or [studio] main_slot gets
             # here: the gate does not start, before any lock is taken, and says why (as a gate
             # that could not start does: the task stops BLOCKED with the reason)
-            d = self._d(P, tid)
-            d.pop("pending", None)
-            why = f"the scripted Studio gate could not start: {why}"
-            # a run id of its own each time: the merge batch and `studio-calls run` tell a new
-            # result from the last by it (an empty one read as "never started": a loop)
-            run_id = f"{tid}-refused-{secrets.token_hex(6)}"
-            if pend.get("cli") or pend.get("track"):
-                d["last"] = {"result": "ERROR", "error": why, "stage": "start",
-                             "run_id": run_id, "head": ""}
-                self._save(P, tid, d)
-                return False
-            self._save(P, tid, d)
-            self._tooling(P, t, None, {"run_id": run_id}, why)
-            return False
+            return self._refused(P, t, pend, why)
         # a track's merge Studio batch runs under the track's Studio lease (it holds the
         # same rows), so it takes no task locks of its own
         # 2026-10-28 UI-SKIN2: the run writes docs/progress/<ID>_* into the main checkout and
@@ -1254,7 +1259,10 @@ class StudioCalls:
         bots = req.get("kind") == "bots"
         files = list(req.get("files") or [])
         if not bots:
-            files, tier = self._asked(P, t, head, files, tier, bool(pend.get("track")))
+            try:
+                files, tier = self._asked(P, t, head, files, tier, bool(pend.get("track")))
+            except GitError as e:
+                return self._refused(P, t, pend, f"git gave no list of the changed files: {e}")
         run_id = f"{tid}-{'bots' if bots else 'calls'}-{head[:12]}-{secrets.token_hex(6)}"
         log = os.path.join(evidence_dir(self.c.state_dir, P.id, tid, head), "studio_calls.log")
         cmd = self._command(P, tid, req, files, run_id, tier, head)

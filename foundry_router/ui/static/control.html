@@ -1653,15 +1653,18 @@ function wireCards(pane, root) {
 
 /* ======================================================================== inspector */
 let inspTimer = null;
-function scheduleInspector() { clearTimeout(inspTimer); inspTimer = setTimeout(renderInspector, 150); }
+function scheduleInspector() { clearTimeout(inspTimer); inspTimer = setTimeout(() => renderInspector(true), 150); }
+// put off while someone types in it (v0.181.372): done when they leave the field
+document.addEventListener("focusout", () => { if (S.inspWaits) { S.inspWaits = false; scheduleInspector(); } });
 function focusedSession() {
   const p = paneById(S.focused) || paneById("main") || S.panes[0];
   return p ? S.sessions.get(p.sid) || (p.sid ? {session_id: p.sid} : null) : null;
 }
-function renderInspector() {
+function renderInspector(soft = false) {
   const el = $("#inspector");
   // floating cards stay live even while the Inspector itself is hidden
-  if (!el || el.hidden) { renderFloatSections(focusedSession()); return; }
+  if (!el || el.hidden) { renderFloatSections(focusedSession(), soft); return; }
+  if (soft && typingIn(el)) { S.inspWaits = true; renderFloatSections(focusedSession(), soft); return; }
   const only = POPOUT.startsWith("section:") ? POPOUT.slice(8) : "";
   const s = focusedSession();
   const floated = new Set(only ? [] : floatedSections());
@@ -1682,7 +1685,7 @@ function renderInspector() {
   const popNote = popped.size ? `<div class="dim" style="padding:4px 8px" title="Shown in its own window; it comes back here when that window closes">Popped out: ${[...popped].map(h => `<button class="ghost" data-showhere="${h}" title="Also show it here">${esc(SECTION_TITLES[h])} ↩</button>`).join(" ")}</div>` : "";
   const floatNote = floated.size ? `<div class="dim" style="padding:4px 8px">Floating: ${[...floated].map(h => `<button class="ghost" data-dock="${h}" title="Dock back into the Inspector">${esc(SECTION_TITLES[h])} ⤓</button>`).join(" ")}</div>` : "";
   const hidden = P.sidebar.hidden.length ? `<div class="dim" style="padding:4px 8px">Hidden: ${P.sidebar.hidden.map(h => `<button class="ghost" data-unhide="${h}">${esc(SECTION_TITLES[h])}</button>`).join(" ")}</div>` : "";
-  const sc = el.scrollTop;
+  const sc = el.scrollTop, kept = takeForm(el, false);
   el.innerHTML = `<div class="ihead"><b>Inspector</b><span class="dim">${s ? esc(short(s.session_id, 18)) : "no session"}</span><span class="spacer"></span>
     <button class="ghost" id="insp-collapse-all" title="Collapse all sections">⊟</button></div>${body}${paneNote}${popNote}${floatNote}${hidden}`;
   el.scrollTop = sc;
@@ -1709,7 +1712,8 @@ function renderInspector() {
   el.querySelectorAll("[data-dock]").forEach(b => b.onclick = () => dockFloat("sec:" + b.dataset.dock));
   el.querySelectorAll("[data-showhere]").forEach(b => b.onclick = () => { S.poppedShown.add("sec:" + b.dataset.showhere); renderInspector(); });
   el.querySelectorAll("[data-showpane]").forEach(b => b.onclick = () => { S.poppedShown.add("pane:" + b.dataset.showpane); layout(); });
-  renderFloatSections(s);
+  putForm(el, kept);
+  renderFloatSections(s, soft);
 }
 function kv(rows) { return `<div class="kv">${rows.filter(Boolean).map(([k, v]) => `<div>${esc(k)}</div><div>${v}</div>`).join("")}</div>`; }
 function NA(why) { return `<span class="dim" title="${esc(why || "not reported by any source")}">N/A</span>`; }
@@ -2830,7 +2834,7 @@ const SECTION_WIRE = {
     });
   },
   sessions(sec) {
-    sec.querySelectorAll("[data-f]").forEach(i => { const ev = i.tagName === "INPUT" ? "input" : "change"; i.addEventListener(ev, () => { S.sessFilter[i.dataset.f] = i.value; if (ev === "change") renderInspector(); else { clearTimeout(S.sfT); S.sfT = setTimeout(renderInspector, 300); } }); });
+    sec.querySelectorAll("[data-f]").forEach(i => { const ev = i.tagName === "INPUT" ? "input" : "change"; i.addEventListener(ev, () => { S.sessFilter[i.dataset.f] = i.value; if (ev === "change") renderInspector(); else { clearTimeout(S.sfT); S.sfT = setTimeout(() => renderInspector(), 300); } }); });
     sec.querySelectorAll(".node").forEach(n => {
       const go = e => { if (e.target.closest("button")) return; const m = paneById("main"); openInPane(m, n.dataset.sid, {pin: n.dataset.sid !== tdata(curTask()).session_id}); };
       n.onclick = go; n.onkeydown = e => { if (e.key === "Enter") go(e); };
@@ -2840,6 +2844,8 @@ const SECTION_WIRE = {
   },
   search(sec) {
     const f = sec.querySelector("#sform");
+    // the text outlives a redraw, as the decision and Lead forms' does
+    const sq = sec.querySelector("#sq"); if (sq) sq.oninput = () => { S.search = {...(S.search || {}), q: sq.value}; };
     const run = async (offset = 0) => {
       const q = sec.querySelector("#sq").value.trim(); const kind = sec.querySelector("#skind").value; const thisTask = sec.querySelector("#sthis").checked;
       S.search = {q, kind, thisTask, results: offset ? (S.search || {}).results || [] : []};
@@ -4294,6 +4300,37 @@ function renderLivebar(pane) {
     const d = el.querySelector(".lb-files"); if (d) d.addEventListener("toggle", () => { pane.filesOpen = d.open; });
   }
 }
+/* ======================================================================== redraws and forms */
+// v0.181.372: a region that is redrawn as a whole (composer, Inspector, floating cards) keeps
+// what the person typed, picked and where the cursor was. One key per field, from what the
+// field is, never its position
+const TYPING = "textarea, select, input:not([type=radio]):not([type=checkbox]):not([type=button]):not([type=submit])";
+function typingIn(root) { const a = document.activeElement; return !!(root && a && root.contains(a) && a.matches(TYPING)); }
+function fieldKey(f) {
+  const picked = f.type === "radio" || f.type === "checkbox";
+  return JSON.stringify([f.tagName, f.id || "", f.name || "", picked ? f.value : "", Object.entries(f.dataset || {}).sort()]);
+}
+function takeForm(root, values = true) {
+  const st = {fields: new Map(), focus: null};
+  for (const f of root.querySelectorAll("textarea, select, input")) {
+    const picked = f.type === "radio" || f.type === "checkbox";
+    if (values && picked && f.checked !== f.defaultChecked) st.fields.set(fieldKey(f), {checked: f.checked});
+    else if (values && !picked && f.tagName !== "SELECT" && f.value !== f.defaultValue) st.fields.set(fieldKey(f), {value: f.value});
+    if (f === document.activeElement) st.focus = {key: fieldKey(f), a: f.selectionStart, b: f.selectionEnd};
+  }
+  return st;
+}
+function putForm(root, st) {
+  if (!st) return;
+  for (const f of root.querySelectorAll("textarea, select, input")) {
+    const k = fieldKey(f), was = st.fields.get(k);
+    if (was && "checked" in was) f.checked = was.checked; else if (was) f.value = was.value;
+    if (st.focus && st.focus.key === k) {
+      f.focus({preventScroll: true});
+      try { if (st.focus.a !== null && st.focus.a !== undefined) f.setSelectionRange(st.focus.a, st.focus.b); } catch (e) { /* no caret in this kind of field */ }
+    }
+  }
+}
 /* ======================================================================== composer */
 function setComposerMode(m) { S.composerMode = m; P.composerCollapsed = false; savePrefs(); renderComposer(true); }
 function composerTarget() {
@@ -4301,18 +4338,19 @@ function composerTarget() {
   const ws = d.session_id ? S.sessions.get(d.session_id) : null;
   return {t, d, ws, busy: ws && (ws.status === "busy" || ws.status === "retry")};
 }
-let draftTimer = null;
+const draftTimers = {};
 function draftKey() {
   if (S.composerMode === "answer") return `answer:${S.selectedRequest}`;
   if (S.composerMode === "instruction") return `instruction:${S.project}/${S.task}`;
   if (S.composerMode === "decision") return `decision:${S.project}/${S.task}`;
   return "";
 }
-function saveDraftSoon(text) {
-  const k = draftKey(); if (!k) return;
+// one timer for each draft: an edit in another field never drops this one's save
+function saveDraftSoon(text, k = draftKey()) {
+  if (!k) return;
   S.drafts = S.drafts || {}; S.drafts[k] = text;
-  clearTimeout(draftTimer);
-  draftTimer = setTimeout(() => api("drafts", {method: "PUT", body: {target: k, text}}).catch(() => {}), 1200);
+  clearTimeout(draftTimers[k]);
+  draftTimers[k] = setTimeout(() => api("drafts", {method: "PUT", body: {target: k, text}}).catch(() => {}), 1200);
 }
 function renderComposer(force) {
   const c = $("#composer"); if (!c || POPOUT) return;
@@ -4333,7 +4371,12 @@ function renderComposer(force) {
   else if (m === "instruction") body = composerInstruction(t, d, busy);
   else if (m === "command") body = composerCommand(t, d);
   else if (m === "decision") body = composerDecision();
+  // the same form as before keeps its answers and choices ("Pause and steer now" too)
+  const form = [m, m === "answer" ? S.selectedRequest : S.project + "/" + S.task, m === "command" ? S.cmd : ""].join("|");
+  const kept = c._form === form ? takeForm(c) : null;
+  c._form = form;
   c.innerHTML = tabs + `<div class="cbody">${target}${body}<div id="comp-status"></div></div>`;
+  putForm(c, kept);
   c.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => setComposerMode(b.dataset.mode));
   c.classList.toggle("collapsed", !!P.composerCollapsed && m !== "answer" && m !== "decision");
   $("#comp-toggle").textContent = c.classList.contains("collapsed") ? "▴" : "▾";
@@ -4428,7 +4471,7 @@ function composerDecision() {
 }
 function wireComposer(c) {
   c.querySelectorAll("textarea[data-draft]").forEach(ta => {
-    ta.addEventListener("input", () => saveDraftSoon(ta.value));
+    ta.addEventListener("input", () => saveDraftSoon(ta.value, ta.dataset.draft));
     ta.addEventListener("keydown", e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); const b = c.querySelector("#send-answer, #send-ins, #dec-go"); if (b && !b.disabled) b.click(); } });
   });
   c.querySelectorAll("[data-preview]").forEach(b => b.onclick = () => { const ta = $("#" + b.dataset.preview); const pv = $("#" + b.dataset.preview + "-prev"); pv.innerHTML = pv.innerHTML ? "" : md(ta.value); });
@@ -4485,6 +4528,8 @@ async function submitAction(body, target) {
     return null;
   }
 }
+// what was sent goes from the form: the next one starts with the defaults
+function composerSent() { const c = $("#composer"); if (c) c._form = ""; renderComposer(true); }
 async function sendAnswer() {
   const p = S.pending.get(S.selectedRequest); if (!p) return;
   const qs = (p.data || {}).questions || [{}];
@@ -4497,7 +4542,7 @@ async function sendAnswer() {
   if (answers.some(a => !a.length)) { toast("Each question needs a choice or a written answer.", "warn"); return; }
   $("#send-answer").disabled = true;
   const a = await submitAction({kind: "answer_question", request_id: p.request_id, session_id: p.session_id, answers}, `answer:${p.request_id}`);
-  if (a) { qs.forEach((q, i) => api("drafts", {method: "PUT", body: {target: `answer:${p.request_id}:${i}`, text: ""}}).catch(() => {})); }
+  if (a) { qs.forEach((q, i) => saveDraftSoon("", `answer:${p.request_id}:${i}`)); composerSent(); }
   const b = $("#send-answer"); if (b) b.disabled = false;
 }
 async function sendPermission(reply) {
@@ -4512,7 +4557,7 @@ async function sendInstruction() {
   const t = curTask();
   if (delivery === "pause_and_steer" && !confirm(`Pause ${t.task_id} now (its current step stops, including a running tool) and continue the same session with this instruction?`)) return;
   const a = await submitAction({kind: "instruction", text, delivery, scope, session_id: tdata(t).session_id}, `instruction:${S.project}/${S.task}`);
-  if (a) { $("#ins-text").value = ""; saveDraftSoon(""); }
+  if (a) { saveDraftSoon("", `instruction:${a.project_id || S.project}/${a.task_id || S.task}`); composerSent(); }
 }
 async function sendCommand() {
   const t = curTask(); const id = S.cmd;
@@ -4523,7 +4568,7 @@ async function sendCommand() {
   if (id === "unblock") { body.resolution = text; body.reset_attempts = $("#cmd-reset").checked; }
   if (id === "cancel") body.confirm = ($("#cmd-confirm") || {}).value || "";
   if ((id === "pause" || id === "cancel" || id === "unblock") && !text.trim()) return toast("A reason is required.", "warn");
-  await submitAction(body, `cmd:${id}:${S.project}/${S.task}`);
+  if (await submitAction(body, `cmd:${id}:${S.project}/${S.task}`)) composerSent();
 }
 async function sendDecision() {
   const dcs = S.decision; const text = $("#dec-text").value;
@@ -4533,7 +4578,7 @@ async function sendDecision() {
   else { body.kind = "reject_review"; body.mode = dcs.mode; body.findings = text.split(/\n\s*\n/).map(x => x.trim()).filter(Boolean); if (!body.findings.length) return toast("Say what is wrong first.", "warn"); }
   if (!confirm(`${{approve: "Approve", reject: "Reject", request_changes: "Request changes for"}[dcs.mode]} ${dcs.kind} on ${dcs.task} @ ${String(dcs.snapshot.revision).slice(0, 12)}?`)) return;
   const a = await submitAction(body, `decision:${dcs.project}/${dcs.task}:${dcs.mode}`);
-  if (a) { saveDraftSoon(""); }
+  if (a) { saveDraftSoon("", `decision:${dcs.project}/${dcs.task}`); composerSent(); }
 }
 const STEPS = ["accepted", "claimed", "queued", "delivered", "applied"];
 function onActionUpdate(a) {
@@ -4950,16 +4995,18 @@ function applyFloats(preset) {
     } else placeFloat(w, clampFloat((L.floats || {})[w.dataset.fid], innerWidth, innerHeight));
   }
 }
-function renderFloatSections(s) {
+function renderFloatSections(s, soft = false) {
   for (const name of floatedSections()) {
     const w = floatWin("sec:" + name, SECTION_TITLES[name], {pop: () => popout({popout: "section:" + name, session: (s || {}).session_id || "", project: S.project, task: S.task})});
     const body = w.querySelector(".fw-body");
+    if (soft && typingIn(body)) { S.inspWaits = true; continue; }
     let inner = "";
     try { inner = (SECTION_RENDER[name] || (() => ""))(s); } catch (e) { inner = `<div class="errbox">${esc(e.message)}</div>`; }
-    const sc = body.scrollTop;
+    const sc = body.scrollTop, kept = takeForm(body, false);
     body.innerHTML = `<section class="sec" data-sec="${name}"><div class="sec-body">${inner}</div></section>`;
     body.scrollTop = sc;
     (SECTION_WIRE[name] || (() => {}))(body.querySelector(".sec"), s);
+    putForm(body, kept);
   }
 }
 addEventListener("resize", () => { clearTimeout(S.frz); S.frz = setTimeout(() => applyFloats(effectivePreset()), 150); });

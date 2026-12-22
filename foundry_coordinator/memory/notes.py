@@ -16,6 +16,7 @@ when it starts with `|`).
 from __future__ import annotations
 
 import json
+import os
 import re
 from typing import Optional
 
@@ -244,3 +245,44 @@ def replace_section(text: str, heading: str, body: str) -> Optional[str]:
     if not new.endswith("\n"):
         new += "\n"
     return new.replace("\n", "\r\n") if crlf else new
+
+
+def read_file(path: str) -> str:
+    """A memory file's text with its own line ends. ValueError when it is not UTF-8: written
+    back it would lose those bytes."""
+    with open(path, "rb") as fh:
+        raw = fh.read()
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise ValueError(f"{os.path.basename(path)} is not UTF-8 text (byte {e.start}): fix the "
+                         "file first") from e
+
+
+class Written:
+    """Files written for one commit. `undo` puts every one back as it was: a commit that was
+    refused leaves no changed file behind (v0.181.372: it held up every merge)."""
+
+    def __init__(self) -> None:
+        self._was: dict = {}
+
+    def write(self, path: str, content: str) -> None:
+        if path not in self._was:
+            self._was[path] = None
+            if os.path.isfile(path):
+                with open(path, "rb") as fh:
+                    self._was[path] = fh.read()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="") as fh:
+            fh.write(content)
+
+    def undo(self) -> None:
+        for path, raw in self._was.items():
+            try:
+                if raw is None:
+                    os.remove(path)
+                else:
+                    with open(path, "wb") as fh:
+                        fh.write(raw)
+            except OSError:
+                pass

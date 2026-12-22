@@ -880,54 +880,68 @@ class Obligations:
                        if isinstance(m, dict)}
         verified, open_, regressed = [], [], []
         now = self.clock()
+        # v0.181.372 (12/C3): the evidence is read (git blobs, the workspace's status) BEFORE
+        # the write lock; inside it only the verdicts are written, and only for obligations
+        # no one changed meanwhile (those are decided again on the next pass).
+        plan = []
+        for ob in self.all(P.id, task):
+            if ob["status"] not in LIVE or (phases and ob["phase"] not in phases):
+                continue
+            if ob["obligation_id"] == "approval.visual":
+                # Screenshot existence is a BUILD capture obligation. The
+                # APPROVAL row needs a separately recorded, current verdict.
+                candidates = [a for a in self.store.approvals(P.id, task, "visual")
+                              if a["revision"] == revision]
+                approved = False
+                if candidates:
+                    from .asset_judge import rule_for
+                    spec = P.adapter.describe(task)
+                    rule = rule_for(P, spec, "visual")
+                    arts = (P.adapter.approval_artifacts(spec, rule.artifacts)
+                            if rule else {})
+                    required = {e["ref"] for e in ob["required_evidence"]
+                                if e["kind"] == "path"}
+                    committed = (bool(required) and
+                                 all(P.ws.blob_at(revision, path) for path in required) and
+                                 not (required & {path for _, path in P.ws.status()}))
+                    approved = (committed and required <= set(arts) and
+                                any(a["artifacts"] == arts for a in candidates))
+                unmet = [] if approved else ["no current revision-bound visual approval"]
+            elif not ob["required_evidence"]:
+                (verified if ob["status"] == "verified" else open_).append(ob["obligation_id"])
+                continue
+            else:
+                unmet = []
+                for e in ob["required_evidence"]:
+                    ok, why = self._evidence_met(P, t, ob, e, revision, current,
+                                                  missing_ids)
+                    if not ok:
+                        unmet.append(why)
+            plan.append((ob, unmet))
         with self.store.tx():
-            for ob in self.all(P.id, task):
-                if ob["status"] not in LIVE or (phases and ob["phase"] not in phases):
+            now_rows = {o["obligation_id"]: o for o in self.all(P.id, task)}
+            for ob, unmet in plan:
+                oid = ob["obligation_id"]
+                cur = now_rows.get(oid)
+                if cur is None or (cur["status"], cur.get("updated_ts")) != \
+                        (ob["status"], ob.get("updated_ts")):
+                    if cur is not None and cur["status"] in LIVE:
+                        (verified if cur["status"] == "verified" else open_).append(oid)
                     continue
-                if ob["obligation_id"] == "approval.visual":
-                    # Screenshot existence is a BUILD capture obligation. The
-                    # APPROVAL row needs a separately recorded, current verdict.
-                    candidates = [a for a in self.store.approvals(P.id, task, "visual")
-                                  if a["revision"] == revision]
-                    approved = False
-                    if candidates:
-                        from .asset_judge import rule_for
-                        spec = P.adapter.describe(task)
-                        rule = rule_for(P, spec, "visual")
-                        arts = (P.adapter.approval_artifacts(spec, rule.artifacts)
-                                if rule else {})
-                        required = {e["ref"] for e in ob["required_evidence"]
-                                    if e["kind"] == "path"}
-                        committed = (bool(required) and
-                                     all(P.ws.blob_at(revision, path) for path in required) and
-                                     not (required & {path for _, path in P.ws.status()}))
-                        approved = (committed and required <= set(arts) and
-                                    any(a["artifacts"] == arts for a in candidates))
-                    unmet = [] if approved else ["no current revision-bound visual approval"]
-                elif not ob["required_evidence"]:
-                    (verified if ob["status"] == "verified" else open_).append(ob["obligation_id"])
-                    continue
-                else:
-                    unmet = []
-                    for e in ob["required_evidence"]:
-                        ok, why = self._evidence_met(P, t, ob, e, revision, current,
-                                                      missing_ids)
-                        if not ok:
-                            unmet.append(why)
                 if not unmet:
-                    verified.append(ob["obligation_id"])
+                    verified.append(oid)
                     self.store.x("UPDATE obligations SET status='verified', verified_rev=?, "
                                  "verified_by=?, blocking_reason='', updated_ts=? WHERE "
                                  "project_id=? AND task_id=? AND obligation_id=?",
-                                 (revision, "evidence", now, P.id, task, ob["obligation_id"]))
+                                 (revision, "evidence", now, P.id, task, oid))
                 else:
-                    open_.append(ob["obligation_id"])
+                    open_.append(oid)
                     if ob["status"] == "verified":
-                        regressed.append(ob["obligation_id"])
+                        regressed.append(oid)
                     self.store.x("UPDATE obligations SET status='open', blocking_reason=?, "
                                  "updated_ts=? WHERE project_id=? AND task_id=? AND "
                                  "obligation_id=?", ("; ".join(unmet)[:2000], now, P.id, task,
-                                                     ob["obligation_id"]))
+                                                     oid))
         return {"verified": verified, "open": open_, "regressed": regressed}
 
     def review_link(self, P, t, review_id: str, verdict: str, revision: str,

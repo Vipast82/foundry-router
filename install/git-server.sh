@@ -30,7 +30,7 @@
 # router's report token.
 set -euo pipefail
 
-VERSION="0.181.371"                          # this script's Foundry release
+VERSION="0.181.372"                          # this script's Foundry release
 STATE=/etc/foundry-git                       # git.env (settings), router.env (0600)
 WORK=/var/lib/forgejo                        # Forgejo's WORK_PATH
 CONF=/etc/forgejo/app.ini
@@ -890,9 +890,11 @@ do_install() {
     if fj admin user list --admin 2>/dev/null | awk 'NR > 1 {print $2}' | grep -qx "$admin"; then
         ok "$admin is already an admin"
     else
-        say "   Making $admin. Its first password is shown ONCE below; you change it at the first sign-in."
+        # v0.181.372: not --must-change-password: Forgejo then refuses this admin's API token with
+        # 403 until the change, so the router could not enrol the server
+        say "   Making $admin. Its password is random and shown ONCE below: store it in your password manager, or sign in and change it."
         fj admin user create --admin --username "$admin" --email "$admin@foundry.lan" \
-            --random-password --must-change-password
+            --random-password --must-change-password=false
     fi
     envset "$STATE/git.env" FJ_ADMIN "$admin"
 

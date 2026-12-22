@@ -1,3 +1,63 @@
+## v0.181.372 - Correctness and staying up: a parallel track's work is never lost or merged twice, an update that fails puts the old client back, heavy reads no longer hold the router, and benchmark, judge and training figures count only what really ran
+
+List C of the review of 2026-12-21, the last of its four lists except the low findings. AU's settings, personas and routes do not change.
+
+**Parallel tracks and the coordinator.**
+- A finished sprint counts as done for the sprints that wait for it only when its work is on main. Work of a track that failed or was stopped is no longer taken for merged. A sprint that waits for such work raises an alert, once. **Retry merge** brings the work over. When you brought it over yourself, **Already on main** on the track's card (or `tracks merge <project> <track> --on-main-already`) lets the waiting sprints go on.
+- A merge conflict where both sides changed the same row is a real disagreement: it goes to a repair, never "keep both". Outside the files in conflict, a repair must leave git's own result, and the reviewer sees every difference. Such a repair needs git 2.38 or newer and a reviewer persona other than the Lead's own: without them no repair starts, and the conflict waits for you.
+- Two tracks' merges are held apart, also while a gate runs in Studio. A merge gate that waited does not start while a main sprint writes files. Commits made on a prepared sprint's checkout after its stop are kept, not thrown away with the batch.
+- One project file that does not load stops only its own project, and an alert names it. So does one whose stored settings no longer load. A second coordinator, or a `tick` beside a running one, is refused.
+- Git and agent-server calls run before the database's write lock, not inside it, and a model call no longer holds the coordinator's tick.
+- Each agent session is asked in its own folder, so five sessions side by side no longer read each other's state.
+- A line a session added to its own file list approves nothing, also when a commit of the coordinator's carried it. A picture review is recorded once every frame is covered, and every finding goes to the fix list, not the first ten.
+- Outputs from a slot's Blender that are over the size limit are not a success.
+- A slot's checkout that stopped half way does all its steps again.
+
+**The Foundry Client.**
+- Update: the projects stay paused until the new client answers on its own page (90 seconds). If it does not, or if any step fails (a locked file, a database error, a restart that failed), the old checkout, the database and the old client come back. Before, a client that did not start could no longer be undone.
+- Linux: **Restart client** and an update work under the systemd service. The unit gets this release's restart rules.
+- No connection to GitHub or the LAN git server says nothing about a release: the update is tried again later.
+- Windows: Setup and `doctor` say when another account may change the folder the client runs from, and the installer closes it. Both stop, every run, when another account made the folder or something in its code folders, when it is a link, or when the owner of a file cannot be read. A `studio-slot` folder skips this only when nobody else may change the folder.
+
+**The router.**
+- Large exports, deletes and page reads run off the event loop, in small steps, so a chat no longer waits for them.
+- A reply cut off inside a tool call runs nothing. Before, half a file could be written or half a command run.
+- A tool call whose connection dropped after it was sent is not sent a second time.
+- A persona's effort, sampling and output limit reach the model also in main mode, per request. A model's own earlier `ANSWER` keeps every line.
+- A request whose client went away is recorded as cancelled, and its model call ends.
+- A setting cleared on a page stays cleared after a restart.
+- A restore that a power cut ended is undone at the next start and tried again, three times in all. On Linux only the router's own account reads the restored files.
+- `router.sh` takes a release only when it is signed by the release key and the tag is the signed commit. For a release before v0.181.365, put `FOUNDRY_ALLOW_UNVERIFIED=1` in front of the command.
+
+**Pages.** One save at a time on the Automation page, so two quick edits no longer look like someone else's change. A field someone types in is not redrawn. A hidden tab does not ask.
+
+**Benchmarks, judge and training.**
+- A run that was stopped or cut off counts nowhere until **Resume** finishes it; a suite that was done when **Stop** came is kept. Profile cards that held one are counted again, once, at the first start, with a note on the card.
+- The tool score counts each call. Runs scored the old way are an older version of the suite.
+- A model never judges itself, also not through a persona's name: the model that wrote an eval's answer is now recorded with it. A win goes to the side that wrote the answer.
+- An eval prompt with one right answer is read from its `ANSWER:` line and compared exactly. No answer passes nothing.
+- A training export leaves out calls that failed or were rejected, and keeps whole conversations that are held out for evaluation out of `train`. One record that cannot be read, damaged ones too, is counted and passed over. No stored data is deleted.
+
+**Decisions** in plan 17.1: D71 (a picture review ends after two rounds), D72 (a limit without progress, and 60 sessions, as settings) and D73 (a user's PC gets its own limited key for that user's slots). They are not built in this release.
+
+Tests through the entry points: two tracks with real git merges, conflicts, repairs and stops; the coordinator's start and tick with a broken project file, a second coordinator and a slow git; the update and its way back with a stand-in client, and the real client as a systemd service that restarts, crashes and is handed over by an older one; the Windows folder checks in both PowerShells; the router's chat, export, delete, restore and benchmark routes with streams that stop part way; the pages' scripts for the saves.
+
+Owner steps:
+1. The router first, then the workstation.
+2. A Linux workstation: this update still runs the old client's code. Check `systemctl --user status foundry-client` as the `foundry` user after it, and start the client if it does not run.
+3. A Windows workstation: run `install\workstation.ps1 -Repair` once as administrator, so `C:\Foundry` gets its closed permissions.
+4. A Linux slot: Fleet offers the new image, as for each release that changes it.
+
+Known:
+- Scores of earlier tool benchmarks cannot be compared with new ones. Run the suite again where you need them.
+- An eval answer from before this release has no model on record: a persona then stands for every model it may use, so some of those pairs are left out.
+- The benchmark card does not say when a model was tuned on the benchmark's own cases, and the workstation's `foundry_training auto` export does not know those cases.
+- A client on a release before this one updates to it with the old order of steps.
+
+Independent review (two passes, fixes and a check of the fixes). First pass, correctness and Lead coverage: picture findings after the tenth that were lost, a sprint that could wait for a failed track with nobody told, a merge gate that could start beside a main sprint, a broken project that still stopped the others, a repair merged without its own reviewer. Second pass, security: a folder that switched the new Windows folder check off, files left from before the folder was closed, a file-list line that a coordinator's commit made look approved, a repair that could add a file nobody read, restored files other accounts could read. All fixed.
+
+Gate: the whole suite on Linux as GitHub's runner has it (Ubuntu 24.04, Python 3.12, PowerShell 7 and Chrome, in Docker): 11540 passed, 435 skipped, in 18 min 24 s. On Windows, in five parts, the test files that name a changed file or use a helper that does: 11394 passed, 7 skipped; 22 tests failed or did not load there, their cause was fixed, and their files and every file changed since ran again on the final code: 297 passed, 5 skipped. The client's service tests ran under a real systemd (3 passed); only that test file changed after the other runs. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.372
+
 ## v0.181.371 - Before users are switched on: what each caller may see and do is kept apart, a call without a key has its own closed rights, a revoked machine loses all it had, and the slot, game and git pages the plan still lacked
 
 List B of the review of 2026-12-21, third of four, and the second part of the plan audit of the same day. AU's settings, personas and routes do not change. Users are still off on this router; most of this counts from the moment they are switched on. No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md.

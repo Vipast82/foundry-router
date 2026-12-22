@@ -391,6 +391,8 @@ class _Forgejo(http.server.BaseHTTPRequestHandler):
             body, st = {"version": "13.0.1"}, 200
         elif self.path == "/api/v1/user":
             body, st = {"login": "victor", "is_admin": True}, 200
+            if self.server.must_change:
+                body, st = {"message": f"You must change your password ({TOKEN})"}, 403
         elif self.path == "/api/healthz":
             body, st = {"status": "pass"}, 200
         else:
@@ -408,6 +410,8 @@ def forgejo(tmp_path):
     from foundry_router import tls
     cert, key, fp = tls.ensure_cert(tmp_path)
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Forgejo)
+    srv.must_change = False
+    _Forgejo.now = srv
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(str(cert), str(key))
     srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
@@ -431,6 +435,17 @@ def test_probe_pins_the_certificate(forgejo):
     with pytest.raises(G.GitServerError) as e:
         G.probe(url, fp, TOKEN, "someone")
     assert e.value.code == "not_admin"
+
+
+def test_a_refused_token_says_the_servers_own_reason(forgejo):
+    """v0.181.372: the 403 of an admin that must change its password first read only "refused the
+    admin token"."""
+    url, fp = forgejo
+    _Forgejo.now.must_change = True
+    with pytest.raises(G.GitServerError) as e:
+        G.probe(url, fp, TOKEN, "victor")
+    assert e.value.code == "bad_token" and "You must change your password" in str(e.value)
+    assert TOKEN not in str(e.value)
 
 
 def test_call_refuses_plain_http():
@@ -474,7 +489,7 @@ def test_the_installer_checks_downloads_and_keeps_forgejo_lan_only():
     assert "DISABLE_REGISTRATION = true" in s and "REQUIRE_SIGNIN_VIEW = true" in s
     assert "HTTP_ADDR = $ip" in s and "SSH_LISTEN_HOST = $ip" in s
     assert "PROTOCOL = https" in s and "[actions]\nENABLED = false" in s
-    assert "--must-change-password" in s
+    assert "--must-change-password=false" in s          # v0.181.372: else its token gets 403
     # restore needs the typed flag and keeps today's data aside
     assert "--yes-replace-everything" in s and "before-restore-" in s
     # backups: one-step copy and the 14 + 8 rule

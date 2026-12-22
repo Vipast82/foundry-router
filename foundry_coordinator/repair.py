@@ -59,6 +59,7 @@ import uuid
 import xml.etree.ElementTree as ET
 from typing import Iterable, Optional
 
+from . import procjob
 from . import review as R
 
 _CASE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
@@ -387,7 +388,7 @@ def run_pytest(python: str, cwd: str, ids: list[str], timeout: float, *,
     t0 = time.time()
     try:
         try:
-            r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8",
+            r = procjob.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8",
                                errors="replace", timeout=timeout,
                                env=sandbox_env(os.path.join(sandbox, "home")),
                                stdin=subprocess.DEVNULL)

@@ -3,6 +3,7 @@ answers {id, label, status, detail}; status is ok | warn | fail | info (info = o
 not set up)."""
 from __future__ import annotations
 import foundry_platform as _plat
+from foundry_platform import winacl
 
 import os
 import re
@@ -120,6 +121,8 @@ def run(mgr) -> dict:
 
     # v0.181.298: the OpenCode server program and its version against the tested one
     checks += _opencode_checks(mgr, comps)
+
+    checks += folder_checks(cfg)
 
     # ports
     ports = [("api", "Settings page port", cfg["client"]["api_port"], None)]
@@ -497,6 +500,23 @@ def _ssh_version(exe: str) -> str:
         return ((r.stderr or r.stdout or "").strip().splitlines() or [""])[0][:60]
     except (OSError, subprocess.SubprocessError):
         return ""
+
+
+def folder_checks(cfg: dict, others=winacl.others_who_write) -> list:
+    """Windows (v0.181.372): who may change the code and state this client runs."""
+    if not _plat.is_windows():
+        return []
+    ws = cfg.get("workspace") or {}
+    paths = {expand(p) for p in (ws.get("deploy") or "", cfg["client"].get("state_dir") or "",
+                                 os.path.dirname(os.path.dirname(sys.executable))) if p}
+    bad = {p: who for p in sorted(paths) if os.path.isdir(p) for who in [others(p)] if who}
+    if not bad:
+        return [_c("folder_rights", "Foundry's folders", "ok",
+                   "only this account and administrators may change them")]
+    return [_c("folder_rights", "Foundry's folders", "warn",
+               "other accounts of this PC may change code or state that runs as you: "
+               + "; ".join(f"{p} ({', '.join(who)})" for p, who in bad.items())
+               + ". Run install\\workstation.ps1 -Repair (as administrator when it asks)")]
 
 
 def _long_paths_check() -> dict:

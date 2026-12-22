@@ -14,8 +14,11 @@ It came in two steps (Victor's choice, plan 17.1 D66):
    signed `SHA256SUMS` cannot be passed off as another release's.
 2. **v0.181.365 (R2b): the key is pinned** in the installers (workstation.sh and .ps1, slot.ps1,
    setup-host.sh, foundry-slot.sh, git-server.sh and the three create scripts), in the Foundry Client
-   (its update and Setup) and in the router (Check sources, the release copy). `router.sh` does not
-   check signatures.
+   (its update and Setup) and in the router (Check sources, the release copy).
+3. **v0.181.372: `router.sh` checks it too.** It takes a release only when its `SHA256SUMS` is signed
+   by the key, and only the commit that file names (`@commit`): a tag that points to another commit
+   stops it before anything is checked out. `FOUNDRY_REPO` (a fork or a test copy, by hand) is taken
+   as it is.
 
 **The key:** `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIERk8LVDH+fvBkYNt88uG1WJ9ZsQt5TZmqnfEM69L84V`,
 fingerprint `SHA256:6GTb/cn34UxK4vUR2AA9KkI7zl3iX7FFm5kNkR5V1eo`. A Claude session generated the pair
@@ -115,8 +118,10 @@ the log still says "no signing key", use **Run workflow** with the release's tag
 No machine goes back over this check by itself, and none is locked in. Go in this order. v0.181.363 is
 the example; any older release works the same way.
 
-1. **The router first**, as INSTALL_ROUTER.md, "Rolling back": `router.sh --upgrade --version 0.181.363`.
-   It checks no signature.
+1. **The router first**, as INSTALL_ROUTER.md, "Rolling back":
+   `FOUNDRY_ALLOW_UNVERIFIED=1 bash /opt/foundry-router/app/install/router.sh --upgrade --version 0.181.363`.
+   The `router.sh` of v0.181.372 or later stops at a release before v0.181.365 without the variable
+   (that release is not signed); an older `router.sh` checks no signature.
 2. **The workstation.** An update that fails puts the old release back by itself, also from v0.181.365 to
    v0.181.363. That moves the checkout, installs that release's requirements and puts back the database
    if the update had changed it. It reads no signature. To go back later, first turn

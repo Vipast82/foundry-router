@@ -317,10 +317,11 @@ def _start(c, P, slot: str, tid: str, rule: str, drop: list) -> Optional[dict]:
     pid = P.id
     name = _lane_name(c, P, tid)
     before = tm.move_started
+    had = None
     try:
         if drop:
-            deps = [d for d in ((c.store.queue_entry(pid, tid) or {}).get("deps") or [])
-                    if d not in drop]
+            had = list((c.store.queue_entry(pid, tid) or {}).get("deps") or [])
+            deps = [d for d in had if d not in drop]
             # not as "coordinator": a dependency removed by anyone else stays removed (the
             # readiness check would put a plan-named one straight back otherwise)
             c.set_deps(pid, tid, deps, "slotfill")
@@ -343,6 +344,9 @@ def _start(c, P, slot: str, tid: str, rule: str, drop: list) -> Optional[dict]:
                 tm.stop(P, name, "slotfill", "could not start")
             except Exception:                                    # noqa: BLE001
                 pass
+        if had is not None:
+            # v0.181.372: without its lane the sprint waits for its order again
+            c.set_deps(pid, tid, had, "slotfill")
         return None
     finally:
         tm.move_started = before

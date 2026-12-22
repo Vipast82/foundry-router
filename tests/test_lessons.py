@@ -143,10 +143,10 @@ def _candidate(svc, anchor="f1", seen=4, tasks=("UI-7", "UI-8"), examples=(LONG,
 def test_a_cluster_becomes_a_candidate_and_a_re_mine_only_updates_the_counts(tmp_path):
     svc = _svc(tmp_path)
     c = {"anchor": "f1", "members": [_row(1, None, "UI-7", 10.0), _row(2, None, "UI-8", 20.0)]}
-    assert lessons._upsert(svc.db, c) == "new"
+    assert lessons._upsert(svc.db, c)[0] == "new"
     lessons.decide(svc, 1, "active", "Keep key badges out of the touch frames.")
     c["members"].append(_row(3, None, "UI-9", 30.0))
-    assert lessons._upsert(svc.db, c) == "active"               # the decision is untouched
+    assert lessons._upsert(svc.db, c)[0] == "active"             # the decision is untouched
     row = svc.db.query_one("SELECT * FROM lessons WHERE anchor='f1'")
     assert row["seen"] == 3 and json.loads(row["tasks"]) == ["UI-7", "UI-8", "UI-9"]
     assert row["rule"] == "Keep key badges out of the touch frames."

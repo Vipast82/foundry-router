@@ -472,7 +472,7 @@ def test_interrupted_batch_is_rolled_back_on_the_next_tick(game, tmp_path):
                source=make_patch(root, tmp_path, "x", {"src/x.txt": "x\n"}))
     (root / "src" / "half.txt").write_text("h\n")
     git(root, "add", "-A")
-    git(root, "commit", "-q", "-m", "half a batch")
+    git(root, "commit", "-q", "-m", "prep: x")                  # the entry's own message
     c.store.set_meta("prep_queue:inflight:game", json.dumps({"batch": "pb-dead", "start": start,
                                                             "ids": [e["id"]]}))
     res = land(c, P)
@@ -633,9 +633,11 @@ def test_a_branch_whose_base_was_rewritten_lands_only_its_own_commits(tmp_path):
     g("checkout", "-q", "main")
     g("commit", "-q", "--amend", "-m", "S1: sprint work")          # history rewritten
     (tmp_path / "c.txt").write_text("later\n"); g("add", "-A"); g("commit", "-qm", "S1: later")
-    d = _branch_own_diff(str(tmp_path), "plans")
+    out = tmp_path / ".git" / "own.patch"
+    d = _branch_own_diff(str(tmp_path), "plans", str(out))
+    text = out.read_text(encoding="utf-8")
     assert d.returncode == 0
-    assert "plan.md" in d.stdout and "b.txt" not in d.stdout and "c.txt" not in d.stdout
+    assert "plan.md" in text and "b.txt" not in text and "c.txt" not in text
 
 
 def test_a_closing_sprint_between_sessions_does_not_block_a_landing(game):

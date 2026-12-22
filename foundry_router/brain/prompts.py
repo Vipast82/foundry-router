@@ -192,11 +192,39 @@ _ROUTER_LINE_RE = re.compile(
 
 
 def scrub_router_lines(text: str) -> str:
-    """Remove Foundry-generated status lines from text a client echoed back."""
+    """Remove Foundry-generated status lines from text a client echoed back (thinking)."""
     if not text:
         return text
     out = _ROUTER_LINE_RE.sub("", text)
     return re.sub(r"\n{3,}", "\n\n", out).strip() if out != text else text
+
+
+# v0.181.372 (11/R5): a model's own earlier ANSWER keeps every line it wrote. The wide rule
+# above deleted check-mark lists, warnings and any line with "still working" from answers and
+# from files written through text tool calls, so the model edited a text it could not see.
+# On answers only Foundry's exact formats go, and never inside a code fence or tool markup.
+_ROUTER_CONTENT_RE = re.compile(
+    r"^[ \t]*(?:"
+    r"(?:⚙️ [^\n]*)?\[[^\]\n]*Foundry [0-9][^\]\n]*·\s*req [^\]\n]*\][^\n]*"  # turn header
+    r"|⏳ reading prompt… [0-9]+% \([^\n]*\) · [^\n]*"     # keepalive.prefill_line
+    r"|\[router: [^\n]*|\[foundry-router\][^\n]*"           # in-band router errors
+    r"|Still working —[^\n]*"
+    r"|⏳ [^\n]* — still working · [^\n]*"                    # keepalive.still_line
+    r")[ \t]*(?:\n|$)", re.MULTILINE)
+_KEEP_RE = re.compile(r"```.*?(?:```|\Z)|<([A-Za-z_][\w-]*)(?:\s[^>]*)?>.*?</\1>", re.DOTALL)
+
+
+def scrub_router_content(text: str) -> str:
+    """Remove Foundry's own status lines from an echoed answer; nothing else changes."""
+    if not text or not _ROUTER_CONTENT_RE.search(text):
+        return text
+    out, at = [], 0
+    for m in _KEEP_RE.finditer(text):
+        out.append(_ROUTER_CONTENT_RE.sub("", text[at:m.start()]))
+        out.append(m.group(0))
+        at = m.end()
+    out.append(_ROUTER_CONTENT_RE.sub("", text[at:]))
+    return "".join(out)
 
 
 def sanitize_history(messages: list[dict]) -> list[dict]:

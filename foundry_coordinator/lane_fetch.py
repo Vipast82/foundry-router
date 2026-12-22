@@ -244,7 +244,19 @@ def mirror_create(main_ws: str, sid: str, lane: str, branch: str, base: str,
     """The lane's read mirror at its base: a sparse worktree on `branch` (made at `base`)."""
     path = mirror_path(main_ws, sid, lane)
     if os.path.isdir(path):
-        return {"ok": True, "path": path, "detail": "already there"}
+        # v0.181.372: a first checkout that stopped half way was "already there", and its
+        # missing files then went to the slot as deletions
+        rc, st, err = _git(path, ["status", "--porcelain=v1", "-z", "--untracked-files=no"], {}, 600)
+        gone = [x for x in st.split("\0") if x[:2] in (" D", "D ")] if rc == 0 else []
+        if rc == 0 and not gone:
+            return {"ok": True, "path": path, "detail": "already there"}
+        if rc == 0 and len(gone) == len([x for x in st.split("\0") if x]):
+            rc, _, err = _git(path, ["reset", "-q", "--hard"], {}, 1800)     # nothing but holes
+            if rc == 0:
+                return {"ok": True, "path": path, "detail": "already there; its checkout was "
+                                                            "finished"}
+        return {"ok": False, "path": path, "detail": "mirror: its first checkout is not whole: "
+                                                     + (err or "it holds changed files").strip()[-300:]}
     _exclude_mirrors(main_ws)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     rc, _, err = _git(main_ws, ["rev-parse", "--verify", "-q", f"refs/heads/{branch}"], {}, 60)

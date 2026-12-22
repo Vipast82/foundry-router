@@ -99,7 +99,7 @@ From the router host's shell (the passphrase is asked for, never put on the comm
    The easiest way to avoid this step is to give the new machine the old router's IP.
 5. Stop the old router (`docker compose down` in its folder) once the new one works.
 
-A restore keeps the files it replaced in `data/restore/previous/`, until the next restore.
+A restore keeps the files it replaced in `data/restore/previous/`, until the next restore. A restore that a power cut or a kill ended is undone at the next start and tried again (three times in all); the router then goes on with its own files. When the replaced files cannot be put back (a full disk, say), the router does not start and says so: free the space and start it again.
 
 ## 5. Upgrades
 
@@ -107,6 +107,12 @@ A restore keeps the files it replaced in `data/restore/previous/`, until the nex
 
 It fetches the newest release (or `--version X.Y.Z`), rebuilds and restarts; config and data are
 kept. Make a backup first (Logs -> Data -> Backup).
+
+From v0.181.372 on it takes a release only when its `SHA256SUMS` is signed by the release key
+(RELEASE_SIGNING.md) and the tag is the commit that file names. When it stops there, nothing has
+changed. A release's files appear a few minutes after its tag: "could not be read" right after a
+release means try again shortly. It needs `ssh-keygen` (OpenSSH 8.1 or newer; on Debian or Ubuntu it
+installs `openssh-client`).
 
 After every upgrade:
 
@@ -125,7 +131,9 @@ upgrade the router as soon as a release is out, or leave auto update off.
 
     bash /opt/foundry-router/app/install/router.sh --upgrade --version <previous X.Y.Z>
 
-`--version` takes any release tag, older ones included. Things to know before going back:
+`--version` takes any release tag, older ones included. A release before v0.181.365 is not signed:
+put `FOUNDRY_ALLOW_UNVERIFIED=1 ` in front of the command to go back to one. Things to know before
+going back:
 
 - **config.yaml** stays as the newer router left it. A migration may have changed values and
   stamped a newer `config_version` (see OPERATIONS.md, "Config migrations"); an older router

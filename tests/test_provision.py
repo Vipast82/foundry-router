@@ -45,6 +45,8 @@ class FakeRunner:
         self.fail: dict[str, int] = {}            # substring of the command -> exit code
         self.on_run = []                          # (substring, fn(argv)) side effects
         self.npm_integrity = {}
+        self.strangers_below, self.root_links = {}, set()   # root -> what others made in it
+        self.strangers = {}                       # path -> (owner that is a stranger, who may write)
 
     # -- helpers for tests
     def program(self, name, version_out, where=""):
@@ -55,6 +57,18 @@ class FakeRunner:
         return where
 
     # -- the Runner API
+    def others_who_write(self, path):
+        return self.strangers.get(path, ("", []))[1]
+
+    def strangers_in(self, root):
+        return self.strangers_below.get(root, [])
+
+    def is_link(self, path):
+        return path in self.root_links
+
+    def foreign_owner(self, path):
+        return self.strangers.get(path, ("", []))[0]
+
     def is_admin(self):
         return self.admin
 

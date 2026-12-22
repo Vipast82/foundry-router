@@ -210,7 +210,7 @@ def test_every_settings_row_has_an_error_slot_so_a_saved_draft_never_reports_a_p
     src = (pathlib.Path(__file__).resolve().parents[1] / "foundry_router" / "ui" / "static" /
            "automation.html").read_text(encoding="utf-8")
     assert '`<div class="err" role="alert" hidden></div>`}</div>`;\n' in src.split('data-sf="slots"')[1][:3000]
-    loop = src.split("const saveSoon = debounce(")[1].split("}, 500);")[0]
+    loop = src.split("async function saveOnce()")[1].split("\n}\n")[0]
     assert "if (!err) continue;" in loop
 
 

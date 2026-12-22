@@ -94,8 +94,10 @@ name and the NAS folder.
    2222), registration closed, sign-in needed to see anything, private repos by default, Actions
    and mail off, mirrors on (10 minutes at least), mirrors only to and from the hosts in
    `ALLOWED_DOMAINS` and never to the LAN (`ALLOW_LOCALNETWORKS = false`).
-5. Makes the admin user. Its first password is shown **once**; you change it at the first
-   sign-in. Names Forgejo keeps for itself (admin, api, assets, user, org, explore, login, ghost)
+5. Makes the admin user. Its password is random and shown **once**: store it in your password
+   manager, or sign in and change it. Forgejo does not force the change (v0.181.372): until a
+   forced change is done it refuses the admin's API token, so the router could not enrol the
+   server. Names Forgejo keeps for itself (admin, api, assets, user, org, explore, login, ghost)
    are refused.
 6. Makes the admin's API token (`foundry-router-<date>`) and sends it with the code to the router.
    The token is piped to its helper: never printed, never on a command line, never in a file.

@@ -9,6 +9,8 @@ import subprocess
 import time
 from typing import Optional
 
+from .. import procjob
+
 
 class GitError(RuntimeError):
     pass
@@ -45,6 +47,11 @@ def unquote(name: str) -> str:
         out += c.encode("utf-8")
         i += 1
     return out.decode("utf-8", "replace")
+
+
+def z_names(text: str) -> list:
+    """The names of a `git ... -z` listing: exactly as stored, never in quotes."""
+    return [p for p in str(text or "").split("\0") if p]
 
 
 def parse_named(text: str) -> list:
@@ -111,7 +118,8 @@ class Workspace:
         """(returncode, stdout, stderr) of `git -C <path> args`: the ONE place this workspace
         runs git (Distributed Foundry phase b: RemoteWorkspace replaces it with the slot's
         lane agent). Raises subprocess.TimeoutExpired like subprocess.run."""
-        r = subprocess.run(["git", "-C", self.path, *args], capture_output=True, text=True,
+        # a timeout ends git's helpers too (a push's transport kept the call waiting)
+        r = procjob.run_tree(["git", "-C", self.path, *args], text=True,
                            timeout=timeout, env=env, encoding="utf-8", errors="replace",
                            input=input)
         return r.returncode, r.stdout, r.stderr
@@ -287,20 +295,22 @@ class Workspace:
         fd, spec = tempfile.mkstemp(prefix="foundry-pathspec-", suffix=".txt")
         try:
             with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
-                f.write("\n".join(paths) + "\n")
-            self.run("add", "-A", f"--pathspec-from-file={spec}")
+                f.write("\0".join(paths) + "\0")       # names as they are, never read as quoted
+            self.run("add", "-A", f"--pathspec-from-file={spec}", "--pathspec-file-nul")
             want = {p.replace("\\", "/") for p in paths}
-            staged = [p for p in self.run("diff", "--cached", "--name-only",
-                                          "--no-renames").splitlines() if p.strip() in want]
+            staged = [p for p in z_names(self.run("diff", "--cached", "--name-only", "-z",
+                                                  "--no-renames")) if p in want]
             if not staged:
                 return ""
             try:
-                self.run("commit", "-q", "-m", message, f"--pathspec-from-file={spec}", env=env)
+                self.run("commit", "-q", "-m", message, f"--pathspec-from-file={spec}",
+                         "--pathspec-file-nul", env=env)
             except (GitError, OSError) as e:
                 # audit D: a commit a hook refused left the paths staged, and the next
                 # track merge (or any later commit) stalled on them. Unstage exactly them.
                 try:
-                    self.run("reset", "-q", f"--pathspec-from-file={spec}", check=False)
+                    self.run("reset", "-q", f"--pathspec-from-file={spec}",
+                             "--pathspec-file-nul", check=False)
                 except (GitError, OSError):
                     pass
                 raise GitError(f"{e} (the coordinator unstaged the {len(paths)} path(s) "

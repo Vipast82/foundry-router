@@ -38,7 +38,7 @@ from typing import Any, AsyncIterator, Optional
 import httpx
 
 from .config import AgentConfig
-from .db import Database, utcnow
+from .db import SINCE, Database, since, utcnow
 
 log = logging.getLogger(__name__)
 
@@ -774,9 +774,8 @@ class AgentManager:
                 for rid, r in self._runs.items()]
 
     def summary(self, hours: float = 24) -> dict:
-        rows = self.db.query(
-            "SELECT * FROM agent_runs WHERE datetime(ts) >= datetime('now', ?) ORDER BY id",
-            (f"-{hours} hours",))
+        rows = self.db.reader().query(
+            f"SELECT * FROM agent_runs WHERE {SINCE} ORDER BY id", since(hours)[1])
         by: dict = {}
         for r in rows:
             by.setdefault((r["agent"], r["mode"]), []).append(r)
@@ -809,6 +808,4 @@ class AgentManager:
                              (max(1, min(int(limit), 500)),))
 
     def clear(self) -> int:
-        n = (self.db.query_one("SELECT COUNT(*) AS n FROM agent_runs") or {}).get("n") or 0
-        self.db.execute("DELETE FROM agent_runs")
-        return int(n)
+        return self.db.delete_in_steps("agent_runs", "1=1")

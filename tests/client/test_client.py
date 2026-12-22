@@ -297,7 +297,8 @@ def test_restart_client_spawns_a_successor_and_keeps_components():
         seen["argv"], seen["kw"] = argv, kw
         return P()
     assert selfrestart.spawn_successor(47811, exe="py.exe", cwd="C:/r", popen=popen) == 777
-    assert seen["argv"][0] == "py.exe" and seen["argv"][3:] == ["47811", "C:/r", "py.exe"]
+    assert seen["argv"][0] == "py.exe" and seen["argv"][3:] == ["47811", "C:/r", "py.exe", "start", "",
+                                                             str(selfrestart.WATCH_S)]
     assert "foundry_client" in seen["argv"][2]
     mgr = type("M", (), {"stop_evt": threading.Event()})()
     exited = []

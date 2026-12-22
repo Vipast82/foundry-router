@@ -90,7 +90,7 @@ _NO_WINDOW = _plat.NO_WINDOW
 # v0.181.363: R5b (the installer reads the code from the release sources in effect)
 # v0.181.365: D66 R2b (the release key is pinned in the installer)
 # v0.181.367: its push check names the slot's own place to the gate runner
-WINDOWS_SCRIPTS_RELEASE = "0.181.367"
+WINDOWS_SCRIPTS_RELEASE = "0.181.372"
 REPAIR_HINT = ("run install\\slot.ps1 -Repair on it as its administrator when it is idle "
                "(with -StudioUser again if it runs Studio gates)")
 # v0.181.355 (slot upgrade): with [automation] slot_auto_upgrade on, an idle remote Windows slot

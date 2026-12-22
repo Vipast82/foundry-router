@@ -242,14 +242,15 @@ def test_a_scope_grant_commit_carries_the_env_and_is_unstaged_on_refusal(tmp_pat
             return "plan.md"
     t = {"task_id": "T1", "data": {}, "session_id": ""}
     c = SimpleNamespace(store=_Store(t), clock=lambda: 1.0)
-    sha = SC._grant(c, _P(ws, root, Grant()), t, None, "tests/x.lua", "r", "rule", {},
+    spec = SimpleNamespace(scope=["src/a.txt"])
+    sha = SC._grant(c, _P(ws, root, Grant()), t, spec, "tests/x.lua", "r", "rule", {},
                     actor="policy")
     assert sha and git(root, "status", "--porcelain").strip() == ""
 
     class Refused(Grant):
         def commit_env(self, paths):
             return {}
-    sha = SC._grant(c, _P(ws, root, Refused()), t, None, "tests/y.lua", "r", "rule", {},
+    sha = SC._grant(c, _P(ws, root, Refused()), t, spec, "tests/y.lua", "r", "rule", {},
                     actor="policy")
     assert sha == "" and c.store.events[-1][0] == "scope_grant_failed"
     assert git(root, "status", "--porcelain").strip() == ""      # unstaged and restored

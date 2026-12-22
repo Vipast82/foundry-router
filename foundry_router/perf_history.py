@@ -26,7 +26,7 @@ import statistics
 import threading
 from typing import Any, Optional
 
-from .db import Database, utcnow
+from .db import Database, since, utcnow
 
 # Retention: how far back samples are kept (config `perf.retention_days`,
 # default 14). A multi-day sprint is the use case, so two weeks comfortably
@@ -308,8 +308,9 @@ def _filters(hours: Optional[float], model: Optional[str], backend: Optional[str
     where: list[str] = []
     params: list[Any] = []
     if hours:
-        where.append("datetime(ts) >= datetime('now', ?)")
-        params.append(f"-{hours} hours")
+        window, args_ = since(hours)
+        where.append(window)
+        params += args_
     if model:
         where.append("model = ?")
         params.append(model)
@@ -514,12 +515,7 @@ def clear_samples(db: Database, model: Optional[str] = None,
     """Delete perf samples — everything, or narrowed to a model / backend / run
     label (all given filters must match). Returns the number of rows removed."""
     clause, params = _filters(None, model, backend, run_label)
-    row = db.query_one(f"SELECT COUNT(*) AS n FROM perf_samples WHERE {clause}",
-                       tuple(params)) or {}
-    n = int(row.get("n") or 0)
-    if n:
-        db.execute(f"DELETE FROM perf_samples WHERE {clause}", tuple(params))
-    return n
+    return db.delete_in_steps("perf_samples", clause, params)
 
 
 def _correlation() -> tuple:

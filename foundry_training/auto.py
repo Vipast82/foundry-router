@@ -68,6 +68,10 @@ Written automatically after each coordinator sprint by `foundry_training auto`.
   `canonical` lines keep full lineage (episode, task, revision, outcome).
 * Kinds: `sft` = verified, reviewed local-model trajectories; `correction` =
   repairs after reviewer/human feedback; `multimodal` = visual tasks with images.
+* A `calls` line's `label_strength` says what the review said: `router_verified`
+  (a positive label), `router_ok` (no review), `router_rejected` (failed, rated
+  down or rejected), `mixed` (both). With `[training] exclude` off, rejected calls
+  are kept: filter on this field when you train.
 * Every dataset was redacted and re-validated before it was written. Frontier
   and reviewer text is never a training target. Evaluation sets are kept out.
 """

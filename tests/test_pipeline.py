@@ -196,3 +196,20 @@ async def test_total_failure_ends_with_clean_text_not_error(tmp_path):
     answers = [ev for ev in events if ev.kind == "answer"]
     assert "could not reach any model" in answers[0].text
     assert not [ev for ev in events if ev.kind == "error"]
+
+
+async def test_only_the_answer_has_the_personas_output_format(tmp_path):
+    """A check forced into the persona's schema has no verdict in it, which counted as adequate."""
+    pool = ScriptedPool(
+        {HAIKU: "anthropic-compatible", CODER: "ollama"},
+        {HAIKU: ["SPEC", '{"adequate": false, "feedback": "wrong"}'], CODER: ["code", "better"]})
+    seen, real = [], pool.chat
+
+    async def chat(model, messages, fmt=None, **kw):
+        seen.append((model, bool(fmt)))
+        return await real(model, messages, fmt=fmt, **kw)
+    pool.chat = chat
+    runner, ctx = _runner(tmp_path, pool, persona_extra={
+        "output_format": json.dumps({"type": "object", "properties": {"x": {"type": "string"}}})})
+    await _run(runner, ctx)
+    assert seen == [(HAIKU, False), (CODER, True), (HAIKU, False), (CODER, True)]

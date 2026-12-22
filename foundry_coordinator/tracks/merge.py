@@ -51,6 +51,8 @@ from .manager import TrackError, _git
 
 
 DECISION_DEFAULT = "stop this track"
+ON_MAIN_ALREADY = "its work is already on main"      # the owner about a failed or stopped track
+NOT_ON_MAIN = "its work is not on main"              # ... and takes that back
 
 # coordinator project memory: notes are appended on both sides, so a conflict there is two
 # new sections, never a real disagreement (2026-10-28 backend-1/S57a: CONVENTIONS.md stopped
@@ -138,9 +140,10 @@ def _resolve_counted_specs(wt: str, files: list) -> list:
     return [f for f in files if f not in specs]
 
 
-def union_rows(text: str) -> str:
+def union_rows(text: str, track_first: bool = False) -> str:
     """union_text, but a markdown table row (`| key | ...`) present on both sides of a hunk
-    appears once: the second side's (theirs) version."""
+    appears once: the track's version. In a rebase the track is the second side; when main is
+    merged into the track it is the first (`track_first`, v0.181.372: main's older row won)."""
     import re
     nl = "\r\n" if "\r\n" in text else "\n"
 
@@ -152,8 +155,10 @@ def union_rows(text: str) -> str:
     def merge(m) -> str:
         ours = m.group(1).rstrip("\r\n").splitlines()
         theirs = m.group(2).rstrip("\r\n").splitlines()
-        tkeys = {key(x) for x in theirs if key(x)}
-        ours = [x for x in ours if not (key(x) and key(x) in tkeys)]
+        keep, other = (ours, theirs) if track_first else (theirs, ours)
+        tkeys = {key(x) for x in keep if key(x)}
+        other = [x for x in other if not (key(x) and key(x) in tkeys)]
+        ours, theirs = (keep, other) if track_first else (other, keep)
         return nl.join(ours + theirs) + nl
     return re.sub(r"<<<<<<< [^\r\n]*\r?\n(.*?)(?:\|\|\|\|\|\|\| [^\r\n]*\r?\n.*?)?=======\r?\n"
                   r"(.*?)>>>>>>> [^\r\n]*\r?\n", merge, text, flags=re.S)
@@ -170,8 +175,19 @@ def union_text(text: str) -> str:
 
 def _unmerged(wt: str) -> list:
     """Files git reports as conflicted (U) in the worktree."""
-    return [l.strip() for l in _git(wt, "diff", "--name-only", "--diff-filter=U",
-                                    check=False).stdout.splitlines() if l.strip()]
+    return [f for f in _git(wt, "diff", "--name-only", "-z", "--diff-filter=U",
+                            check=False).stdout.split("\0") if f]
+
+
+def _both_sides(wt: str, files: list) -> bool:
+    """Every conflicted file is there on both sides: one that a side deleted and the other
+    changed is a real disagreement, never "keep both" (v0.181.372)."""
+    sides: dict = {}
+    for line in _git(wt, "ls-files", "-u", "-z", check=False).stdout.split("\0"):
+        meta, _, name = line.partition("\t")
+        if name:
+            sides.setdefault(name, set()).add(meta.split()[-1])
+    return all({"2", "3"} <= sides.get(f, set()) for f in files)
 
 
 def _integrated(wt: str, ref: str) -> bool:
@@ -193,11 +209,11 @@ def _resolve_memory_conflicts(wt: str, how: str, limit: int = 50, pins=None) -> 
     from . import pins as PN
     pin_files = {p.file for p in pins or []}
     for _ in range(limit):
-        files = [l.strip() for l in _git(wt, "diff", "--name-only", "--diff-filter=U",
-                                         check=False).stdout.splitlines() if l.strip()]
+        files = _unmerged(wt)
         if not files:
             return True
-        if not all(union_safe(f) or f.replace("\\", "/") in pin_files for f in files):
+        if not all(union_safe(f) or f.replace("\\", "/") in pin_files for f in files) \
+                or not _both_sides(wt, files):
             return False
         files = _resolve_counted_specs(wt, files)
         if files is None:
@@ -216,11 +232,14 @@ def _resolve_memory_conflicts(wt: str, how: str, limit: int = 50, pins=None) -> 
             files = [x for x in files if x != f]
         for f in files:
             p = os.path.join(wt, f)
-            with open(p, encoding="utf-8", newline="") as fh:
-                text = fh.read()
+            try:
+                with open(p, encoding="utf-8", newline="") as fh:
+                    text = fh.read()
+            except (OSError, ValueError):
+                return False                         # not text we can join: a person or the Lead
             with open(p, "w", encoding="utf-8", newline="") as fh:
                 fh.write(union_text(text) if f.replace("\\", "/").startswith(MEMORY_PREFIX)
-                         else union_rows(text))
+                         else union_rows(text, track_first=how != "rebase"))
             _git(wt, "add", "--", f, check=False)
         if how == "rebase":
             r = _git(wt, "-c", "core.editor=true", "rebase", "--continue", check=False)
@@ -235,6 +254,7 @@ def _resolve_memory_conflicts(wt: str, how: str, limit: int = 50, pins=None) -> 
 # with this backoff (doubling) before the track fails
 GATE_TOOLING_RETRIES = 2
 GATE_RETRY_BACKOFF_S = 60
+FF_BLOCKED_ALERT_S = 600
 OWNER_WAIT = "waiting for the owner: another place than the game's TEST place is open in Studio"
 
 
@@ -288,6 +308,23 @@ class MergeManager:
 
     # ------------------------------------------------------------------ requests
 
+    def mark_delivered(self, P, name: str, actor: str, on: bool = True) -> dict:
+        """The owner says a failed or stopped track's finished work is on main already (squashed
+        or picked by hand, so git does not see it): the sprints that wait for it go on. `on` =
+        False takes a mark back."""
+        P = self.tm.main_of(P)
+        row = self.store.track(P.id, name)
+        if row is None:
+            raise TrackError(f"no track {name}")
+        if row["state"] not in ("failed", "stopped"):
+            raise TrackError(f"track {name} is {row['state']}: only a failed or stopped track "
+                             "can be marked as already on main")
+        self._set(P, row, delivered={"by": actor, "ts": self.clock(), "head": P.ws.head()}
+                  if on else None)
+        self.store.event(P.id, "", "track_marked_delivered", detail={"track": name, "on": on,
+                                                                     "actor": actor})
+        return self.store.track(P.id, name)
+
     def request(self, P, name: str, actor: str) -> dict:
         """The operator asks for the merge (track_merge): allowed when every sprint
         of the track is COMPLETE, or to retry after a conflict / failed gate."""
@@ -308,16 +345,42 @@ class MergeManager:
         if open_:
             raise TrackError(f"track {name} failed with unfinished sprints "
                              f"({', '.join(open_[:4])}); stop it or re-queue them")
-        self._cancel_repair(P, row, f"merge re-requested by {actor}")
+        going = self._attempt_running(P, row)
+        if going:
+            raise TrackError(f"track {name}: {going} now and goes on by itself; ask again when it "
+                             "ended, or stop the track to end it")
+        # what an earlier attempt left (a dead runner, a run that waits to start, the Studio
+        # lease) ends before a new one starts
+        self.abort(P, row, f"merge re-requested by {actor}")
+        self.tm.resources.release_studio(P, name, "merge re-requested")
         row = self.store.track(P.id, name)
         data = {k: v for k, v in row["data"].items()
                 if k not in ("conflict", "decision", "gate", "failed", "merge_wait",
                              "gate_retries", "gate_retry_at", "gate_wait", "gate_told", "merge_bg",
-                             "studio_batch", "timeout_retries", "stopped")}
+                             "studio_batch", "timeout_retries", "stopped", "ff_blocked",
+                             "merge_wait_since", "delivered", "main_dirty")}
         data.update(merge_stage="wait", merge_requested_by=actor)
         row = self.store.update_track(P.id, name, state="merging", data=data)
         self.store.event(P.id, "", "track_merge_requested", detail={"track": name, "actor": actor})
         return row
+
+    def _attempt_running(self, P, row: dict) -> str:
+        """What of this track's merge drives Studio or the checks now ("" = nothing)."""
+        data = row.get("data") or {}
+        if row.get("state") != "merging":
+            return ""
+        run = data.get("gate") or {}
+        if data.get("merge_stage") == "gate_running" and run.get("pid") and \
+                not run.get("result") and self._pid_alive(int(run["pid"])):
+            return "its merge gate runs"
+        cur = ((data.get("studio_batch") or {}).get("current") or {}).get("sprint")
+        if data.get("merge_stage") == "studio_batch" and cur:
+            try:
+                if self.c.studio_calls._d(P, cur).get("run"):
+                    return f"its Studio batch runs {cur}"
+            except Exception:                                     # noqa: BLE001
+                pass
+        return ""
 
     def abort(self, P, row: dict, why: str) -> None:
         """Stop whatever merge stage is in flight (a track stop)."""
@@ -367,13 +430,19 @@ class MergeManager:
                 return
             dirty = self._main_dirty(P)
             if dirty:
-                self._wait(P, row, "main checkout has uncommitted changes: "
-                           + ", ".join(dirty[:4]))
+                self._wait_dirty(P, row, dirty)
                 return
+            self._not_dirty(P, row)
             self._set(P, row, merge_stage="rebase", merge_wait=None)
             self._rebase(P, self.store.track(P.id, row["name"]))
         elif stage == "rebase":
             self._rebase(P, row)
+        elif stage == "ff" and data.get("ff_blocked"):
+            quiet, why = self.tm.main_quiescent(P)
+            if not quiet:
+                self._wait(P, row, why)
+                return
+            self._ff(P, row)
         elif stage == "ff":
             at = float(data.get("gate_retry_at") or 0)
             if at and self.clock() < at:
@@ -388,9 +457,7 @@ class MergeManager:
                            f"merge gate retry {data.get('gate_retries')}/"
                            f"{GATE_TOOLING_RETRIES} after a tooling fault")
                 return
-            if data.get("gate_wait"):
-                row = self._after_wait(P, row)
-            self._gate(P, row)
+            self._gate(P, self._bind_head(P, row))
         elif stage == "gate_running":
             self._poll_gate(P, row)
         elif stage == "studio_batch":
@@ -407,28 +474,58 @@ class MergeManager:
             self._finish(P, row)
 
     def _set(self, P, row: dict, **kv) -> dict:
+        if "merge_wait" in kv and kv["merge_wait"] is None:
+            kv.setdefault("merge_wait_since", None)
         return self.store.merge_track_data(P.id, row["name"], **kv)
 
-    def _after_wait(self, P, row: dict) -> dict:
-        """v0.181.367: the merge gate starts again after a wait for the owner. Main may have
-        moved in that time; the runner gates the checkout's HEAD, so its verdict is looked for
-        there, and that HEAD must still hold the merge."""
-        kv: dict = {"gate_wait": None}
-        old = str((row.get("data") or {}).get("merge_head") or "")
+    def _bind_head(self, P, row: dict) -> dict:
+        """The gate runs on the checkout's HEAD. Main may have moved while the gate waited (for
+        the owner, for Studio, for a retry): its verdict is then looked for there, and that HEAD
+        must still hold the merge (v0.181.367; v0.181.372: before every start)."""
+        data = row.get("data") or {}
+        kv: dict = {"gate_wait": None} if data.get("gate_wait") else {}
+        old = str(data.get("merge_head") or "")
         try:
             head = P.ws.head()
-            if old and head and head != old and P.ws.is_ancestor(old, head):
+            if old and head and head != old and not data.get("merge_bg") \
+                    and P.ws.is_ancestor(old, head):
                 kv["merge_head"] = head
         except Exception:                                         # noqa: BLE001
             pass
+        if not kv:
+            return row
         self._set(P, row, **kv)
         return self.store.track(P.id, row["name"]) or row
 
     def _wait(self, P, row: dict, why: str) -> None:
-        if (row.get("data") or {}).get("merge_wait") != why:
-            self._set(P, row, merge_wait=why[:300])
+        data = row.get("data") or {}
+        if data.get("merge_wait") != why[:300]:
+            self._set(P, row, merge_wait=why[:300],
+                      merge_wait_since=data.get("merge_wait_since") or self.clock())
             self.store.event(P.id, "", "track_merge_waiting", detail={"track": row["name"],
                                                                       "why": why[:300]})
+
+    def _wait_dirty(self, P, row: dict, dirty: list) -> None:
+        """The merge waits for uncommitted files in the main checkout. No sprint runs there now,
+        so nobody commits them by itself: after a while the owner is told (v0.181.372)."""
+        name = row["name"]
+        since = (row.get("data") or {}).get("main_dirty")
+        if not since:
+            since = self.clock()
+            self._set(P, row, main_dirty=since)
+            row = self.store.track(P.id, name) or row
+        why = "main checkout has uncommitted changes: " + ", ".join(dirty[:4])
+        self._wait(P, row, why)
+        if self.clock() - float(since) >= FF_BLOCKED_ALERT_S:
+            self.c._owner_notice(
+                P, f"track:{name}", "main_dirty", why, f"{P.id}: track {name} cannot merge",
+                f"{why}. No sprint works there now. Commit them or put them back in "
+                f"{P.profile.workspace}; the merge then goes on by itself.")
+
+    def _not_dirty(self, P, row: dict) -> None:
+        if (row.get("data") or {}).get("main_dirty"):
+            self._set(P, row, main_dirty=None)
+            self.store.set_meta(f"owner_notice:{P.id}:track:{row['name']}:main_dirty", "")
 
     def _main_dirty(self, P) -> list[str]:
         """Tracked files with uncommitted changes in the main checkout. Untracked files
@@ -437,8 +534,8 @@ class MergeManager:
         local rules), and counting them parked GF-NAME1's merge forever (2026-10-27)."""
         try:
             return sorted({p for xy, p in P.ws.status() if xy != "??"})
-        except Exception:                                         # noqa: BLE001
-            return []
+        except Exception as e:                                    # noqa: BLE001
+            return [f"(git gives no answer: {' '.join(str(e).split())[:160]})"]
 
     # ------------------------------------------------------------------ rebase
 
@@ -478,9 +575,7 @@ class MergeManager:
                     and _integrated(wt, ref)):
                 r = _git(wt, "rev-parse", "HEAD", check=False)       # resolved: carry on
             if r.returncode != 0:
-                conflicts = [l.strip() for l in _git(wt, "diff", "--name-only",
-                                                     "--diff-filter=U", check=False
-                                                     ).stdout.splitlines() if l.strip()]
+                conflicts = _unmerged(wt)
                 _git(wt, how, "--abort", check=False)
                 self._conflict(P, row, conflicts, (r.stderr or r.stdout)[-800:])
                 return
@@ -660,6 +755,8 @@ class MergeManager:
                                      for s in sprints)
 
     def decide(self, P, name: str, option: str, actor: str) -> dict:
+        if option in (ON_MAIN_ALREADY, NOT_ON_MAIN):
+            return self.mark_delivered(P, name, actor, option == ON_MAIN_ALREADY)
         P = self.tm.main_of(P)
         row = self.store.track(P.id, name)
         if row is None:
@@ -739,10 +836,16 @@ class MergeManager:
             self._set(P, row, ff_spans=spans)
             row = self.store.track(P.id, row["name"]) or row
         r = _git(main, "merge", "--ff-only", f"refs/heads/{row['branch']}", check=False)
+        if r.returncode != 0 and tip and P.ws.head() == pre and P.ws.is_ancestor(pre, tip):
+            # main did not move, so a rebase changes nothing: something else is in the way
+            # (an untracked file the track adds). The same step is tried again, and a person
+            # is told after a while (v0.181.372: it went round for ever without a word)
+            self._ff_blocked(P, row, (r.stderr or r.stdout).strip())
+            return
         if r.returncode != 0:
             # master moved under us (a main sprint committed): rebase again. This step did not
             # happen, so it is not on record (its commits are rewritten by the rebase)
-            self._set(P, row, merge_stage="wait",
+            self._set(P, row, merge_stage="wait", ff_blocked=None,
                       ff_spans=[x for x in spans if x != [pre, tip] or x in (
                           data.get("ff_spans") or [])])
             self.store.event(P.id, "", "track_ff_retry", detail={
@@ -759,15 +862,32 @@ class MergeManager:
                                         f"{type(e).__name__}: {e}"[:300], stage="ff")
             return
         self._exempt_for_main(P, shas)
-        if spans and pre == post:
-            pre = spans[0][0]                    # nothing new landed: the step that did
+        if spans:
+            # the first step: a red gate and a small fix after it are checked together, and
+            # nothing new landed when the merge was asked for again (v0.181.372)
+            pre = spans[0][0]
         # merged_files is for the page and is cut; _merged_files reads the whole list
         self._set(P, row, merge_stage="gate", merge_base=pre, merge_head=post,
+                  ff_blocked=None, merge_wait=None,
                   merged_files=files[:400], merged_total=len(files), merged_commits=shas[:200])
         self.store.event(P.id, "", "track_fast_forwarded", detail={
             "track": row["name"], "from": pre[:12], "to": post[:12], "files": len(files),
             "commits": len(shas)})
         self._gate(P, self.store.track(P.id, row["name"]))
+
+    def _ff_blocked(self, P, row: dict, error: str) -> None:
+        name = row["name"]
+        since = (row.get("data") or {}).get("ff_blocked") or self.clock()
+        why = f"git cannot move {P.profile.branch} to the track: {' '.join(error.split())[:220]}"
+        if not (row.get("data") or {}).get("ff_blocked"):
+            self._set(P, row, ff_blocked=since)
+            row = self.store.track(P.id, name) or row
+        self._wait(P, row, why)
+        if self.clock() - float(since) >= FF_BLOCKED_ALERT_S:
+            self.c._owner_notice(
+                P, f"track:{name}", "ff_blocked", why, f"{P.id}: track {name} cannot merge",
+                f"{why}. The finished work stays on branch {row.get('branch')}. Move or remove "
+                f"what git names in {P.profile.workspace}; the merge then goes on by itself.")
 
     def _exempt_for_main(self, P, shas: list[str]) -> None:
         """B1: the merge commits count as the coordinator's for every open main
@@ -852,6 +972,19 @@ class MergeManager:
             self._set(P, row, merge_stage="done", gate={"result": PASS, "note": "no code files"})
             self._finish(P, self.store.track(P.id, row["name"]))
             return
+        if not data.get("merge_bg"):
+            # v0.181.372: while the gate waited (for Studio, for a retry) a main sprint may have
+            # started: its half-written files are not what this gate judges
+            quiet, why = self.tm.main_quiescent(P)
+            if not quiet:
+                self._wait(P, row, why)
+                return
+            # (no gate reads the documents: checks_busy)
+            dirty = [f for f in self._main_dirty(P) if not f.startswith("docs/")]
+            if dirty:
+                self._wait_dirty(P, row, dirty)
+                return
+            self._not_dirty(P, row)
         if self._studio_gate(P, row):
             ok, why = self.tm.resources.admit_studio(P, row["name"], "merge gate")
             if not ok:
@@ -1132,16 +1265,20 @@ class MergeManager:
         d = sc._d(P, sid)
         outcome = None
         if cur.get("key", cur.get("sprint")) != key:
+            if not d.get("run") and (d.get("pending") or {}).get("track") == name:
+                # this batch asked for it and stopped before it noted that (v0.181.372)
+                d.pop("pending", None)
+                sc._save(P, sid, d)
             if d.get("run") or d.get("pending"):
                 self._wait(P, row, f"merge Studio batch: {sid} already has a scripted run")
                 return
             cur = {"sprint": sid, "key": key, "since": self.clock(),
                    "before": (d.get("last") or {}).get("run_id") or ""}
+            batch["current"] = cur               # first: a run nobody waits for blocks Studio
+            self._batch_set(P, row, batch)
             d["pending"] = {"req": dict(item["req"]), "session_id": "", "track": name,
                             "ts": time.time()}
             sc._save(P, sid, d)
-            batch["current"] = cur
-            self._batch_set(P, row, batch)
             self.store.event(P.id, sid, "track_studio_batch_run", detail={
                 "track": name, "sprint": sid, "covers": item.get("covers") or [sid],
                 "request": item["req"]})
@@ -1370,13 +1507,18 @@ class MergeManager:
         return st, val
 
     def checks_busy(self, P) -> str:
-        """The track whose merge gate checks run in P's main checkout ('' = none)."""
+        """The track whose merge gate runs on P's main checkout now ('' = none): main stays
+        where it is until it ended (v0.181.372: a gate in Studio too). Main sessions and repo
+        changes wait for it. The coordinator's own commits of docs (memory, plan, progress) do
+        not: no gate reads them, and the runner allows them."""
         try:
             P = self.tm.main_of(P)
             for r in self.store.tracks(P.id):
                 d = r.get("data") or {}
                 if r["state"] == "merging" and d.get("merge_bg") and \
                         d.get("merge_stage") == "gate":
+                    return r["name"]
+                if r["state"] == "merging" and d.get("merge_stage") == "gate_running":
                     return r["name"]
                 if r["state"] == "merging" and d.get("merge_stage") == "studio_batch" and \
                         (d.get("studio_batch") or {}).get("leased"):

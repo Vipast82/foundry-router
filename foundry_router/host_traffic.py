@@ -15,6 +15,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from .db import since
+
 MODELS = 8
 
 
@@ -26,8 +28,8 @@ def traffic(db, backend: str, hours: int = 24) -> dict:
     """Totals, one bucket per hour (oldest first, empty hours included) and the
     most used models for `backend` over the last `hours`."""
     hours = max(1, min(int(hours or 24), 24 * 14))
-    where = "backend = ? AND datetime(ts) >= datetime('now', ?)"
-    args = [backend, f"-{hours} hours"]
+    window, args = since(hours)
+    where, args = f"backend = ? AND {window}", [backend, *args]
     q = getattr(db, "ro_query", None) or db.query
     tot = (q("SELECT COUNT(*) AS calls, COALESCE(SUM(prompt_tokens),0) AS prompt_tokens, "
              "COALESCE(SUM(completion_tokens),0) AS completion_tokens, "

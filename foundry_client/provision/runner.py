@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 import foundry_platform as _plat
+from foundry_platform import winacl
 
 from .manifest import current_os
 
@@ -117,6 +118,22 @@ class Runner:
     def makedirs(self, path: str) -> None:
         os.makedirs(path, exist_ok=True)
 
+    def others_who_write(self, path: str) -> list:
+        """Windows: the accounts besides this one and administrators that may change `path`."""
+        return winacl.others_who_write(path)
+
+    def strangers_in(self, root: str) -> list:
+        from foundry_platform import winacl
+        return winacl.strangers(root)
+
+    def is_link(self, path: str) -> bool:
+        from foundry_platform import winacl
+        return winacl.is_link(path)
+
+    def foreign_owner(self, path: str) -> str:
+        """Windows: the account that owns `path` when it is neither this one nor administrators."""
+        return winacl.foreign_owner(path)
+
     def write_text(self, path: str, text: str) -> None:
         """Write a small file whole (the install record): a temporary file beside it, then
         replaced, so a reader never sees half of it."""
@@ -154,10 +171,21 @@ class Runner:
             parts = parts[strip:]
             if not parts or (members and parts[0] not in members):
                 return None
-            out = os.path.realpath(os.path.join(dest, *parts))
-            if out != root and not out.startswith(root + os.sep):
+            # v0.181.372: the last part is not followed. In an update it can be the last
+            # release's link (bin/npm -> ../lib/...): followed, the new link or file went onto
+            # what it points to, which left a program that is a link to itself
+            if ".." in parts:
                 raise RunnerError(f"{name}: would unpack outside {dest}")
-            return out
+            up = os.path.realpath(os.path.join(dest, *parts[:-1]))
+            if up != root and not up.startswith(root + os.sep):
+                raise RunnerError(f"{name}: would unpack outside {dest}")
+            return os.path.join(up, parts[-1])
+
+        def fresh(path: str) -> str:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            if os.path.islink(path):
+                os.remove(path)
+            return path
         if kind == "zip":
             with zipfile.ZipFile(archive) as z:
                 for info in z.infolist():
@@ -167,8 +195,7 @@ class Runner:
                     if info.is_dir():
                         os.makedirs(t, exist_ok=True)
                         continue
-                    os.makedirs(os.path.dirname(t), exist_ok=True)
-                    with z.open(info) as src, open(t, "wb") as out:
+                    with z.open(info) as src, open(fresh(t), "wb") as out:
                         shutil.copyfileobj(src, out)
                     mode = (info.external_attr >> 16) & 0o777
                     if mode and self.os != "windows":
@@ -195,9 +222,8 @@ class Runner:
                         raise RunnerError(f"{m.name}: absolute link {link}")
                     os.symlink(link, dst)
                 elif m.isfile():
-                    os.makedirs(os.path.dirname(dst), exist_ok=True)
                     src = t.extractfile(m)
-                    with open(dst, "wb") as out:
+                    with open(fresh(dst), "wb") as out:
                         shutil.copyfileobj(src, out)
                     os.chmod(dst, m.mode & 0o777 or 0o644)
 

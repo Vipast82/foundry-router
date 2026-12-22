@@ -142,7 +142,7 @@ class FakeOps:
         self.calls.append(("smoke", deploy))
         return self.smoke_err
 
-    def restart_client(self, deploy):
+    def restart_client(self, deploy, journal=""):
         self.calls.append(("restart_client", deploy))
 
     def event(self, text):
@@ -200,9 +200,9 @@ def test_update_makes_a_gap_installs_restarts_coordinator_then_client_and_finish
     assert ops.pauses_seen[0] == {"au": True, "op": True}
     assert job["phase"] == "verifying_client"
     assert g(deploy, "rev-parse", "HEAD") == sha
-    assert ops.calls == [("restart", "coordinator"), ("restart", "supervisor"),
-                         ("smoke", str(deploy)), ("restart_client", str(deploy))]
-    assert paused(cfg) == {"au": False, "op": False}           # resumed before the client restart
+    assert ops.calls == [("smoke", str(deploy)), ("restart", "coordinator"),
+                         ("restart", "supervisor"), ("restart_client", str(deploy))]
+    assert paused(cfg) == {"au": True, "op": True}             # until the new client answers
     st = json.load(open(up.path(), encoding="utf-8"))
     assert st["job"]["phase"] == "verifying_client"
     texts = " | ".join(x["text"] for x in st["job"]["log"])
@@ -211,6 +211,7 @@ def test_update_makes_a_gap_installs_restarts_coordinator_then_client_and_finish
     up2, _ = updater(cfg, ops, current="0.1.2")
     done = up2.run_job()
     assert done["status"] == "done" and done["error"] == ""
+    assert paused(cfg) == {"au": False, "op": False}
     s = up2.status()
     assert s["job"] is None and s["history"][0]["status"] == "done"
     assert s["history"][0]["prior_release"] == "0.1.1" and s["installed"] == "0.1.2"
@@ -239,7 +240,8 @@ def test_an_operator_pause_is_kept_after_the_update(env):
     s.conn.close()
     ops = FakeOps(cfg, deploy)
     up, _ = updater(cfg, ops)
-    job = run(up)
+    run(up)
+    job = updater(cfg, ops, current="0.1.2")[0].run_job()
     assert job["pauses"] == {"au": False, "op": False}            # op was never the job's
     assert paused(cfg) == {"au": False, "op": True}
 
@@ -255,15 +257,17 @@ def test_a_client_not_run_from_the_deploy_checkout_finishes_without_restarting_i
     assert "not the deploy checkout" in job["log"][-1]["text"]
 
 
-def test_new_code_that_does_not_import_keeps_this_client_running(env):
+def test_new_code_that_does_not_import_is_put_back_before_anything_restarts(env):
     cfg, origin, deploy = env
+    old = g(deploy, "rev-parse", "HEAD")
     release(origin, "0.1.2")
     ops = FakeOps(cfg, deploy)
     ops.smoke_err = "SyntaxError: bad"
     up, _ = updater(cfg, ops)
     job = run(up)
-    assert job["status"] == "done" and "SyntaxError" in job["error"]
+    assert job["status"] == "rolled_back" and "SyntaxError" in job["error"]
     assert not any(c[0] == "restart_client" for c in ops.calls)
+    assert g(deploy, "rev-parse", "HEAD") == old and ops.hb["release"] == "0.1.1"
 
 
 # ------------------------------------------------------------------ checks before anything changes
@@ -389,7 +393,8 @@ def test_a_coordinator_that_never_beats_the_new_release_rolls_back(env):
     job = run(up)
     assert job["status"] == "rolled_back" and "no heartbeat from a coordinator on 0.1.2" in job["error"]
     assert g(deploy, "rev-parse", "HEAD") == prior
-    assert ops.calls == [("restart", "coordinator"), ("restart", "coordinator")]
+    # v0.181.372: the new code is started once on its own before anything restarts on it
+    assert ops.calls == [("smoke", str(deploy)), ("restart", "coordinator"), ("restart", "coordinator")]
     assert paused(cfg) == {"au": False, "op": False}
     assert "checkout back on 0.1.1" in job["log"][-1]["text"]
 

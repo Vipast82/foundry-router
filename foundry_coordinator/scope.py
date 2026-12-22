@@ -139,6 +139,80 @@ def grants(t: dict) -> list[dict]:
     return list(((t or {}).get("data") or {}).get("scope_grants") or [])
 
 
+# ------------------------------------------------------------------ whose file list
+
+START_KEY = "scope_start"            # the file list the sprint's first session started with
+
+
+def list_file(P, spec) -> str:
+    """The file that holds the sprint's file list ('' = not known)."""
+    return str((spec.data or {}).get("plan")
+               or (getattr(P.profile, "tasks", None) or {}).get("file") or "")
+
+
+def widened(store, P, t: dict, spec, base: str = "", head: str = "") -> list[str]:
+    """The entries of the sprint's file list that its own sessions put there (v0.181.372). The
+    plan holds both the checklist a session ticks and the list of files it may change, so one
+    added line passed the scope check. An entry counts as approved when the list had it at the
+    sprint's start (START_KEY), when a scope grant names it, or when a commit that is neither a
+    session's nor the coordinator's added it (the owner's). A sprint that started before this
+    rule has no START_KEY and keeps its list."""
+    data = (t or {}).get("data") or {}
+    tid = spec.task_id
+    try:
+        ws = P.ws
+        head = head or ws.head()
+        base = str(data.get("task_base") or base or "")
+        have = data.get(START_KEY)
+        if not isinstance(have, list):
+            return []
+
+        def at(rev: str) -> set:
+            try:
+                return set(P.adapter.describe_at(tid, rev, ws).scope)
+            except Exception:                                     # noqa: BLE001
+                return set()
+        ok = set(have) | {str(g.get("path")) for g in grants(t)}
+        new = [s for s in spec.scope if s not in ok]
+        if not new or not base:
+            return new
+        from . import bookkeeping as BK
+        from . import prep_queue as PQ
+        rel = list_file(P, spec)
+        shas = [x for x in ws.run("log", "--format=%H", f"{base}..{head}",
+                                  *(["--", rel] if rel else [])).split() if x]
+        rng = BK._Range(store, P, t, base, head)
+        claims = BK._claims(P, t, base, head, PQ.messages(store, P.id))
+        others = (set(shas) - rng.window(t)) | rng.spoken_for() | rng.foreign(claims)
+        # a commit of the coordinator's takes the plan as it lies there, with a line a session
+        # wrote and did not commit: what it adds counts by its grant (`ok` above), not by itself
+        # (landed prep and track work is on that list as well: that one is someone else's)
+        own = (BK.commits(t) - rng._landed() - PQ.landed(store, P.id)) | \
+            {str(g.get("commit") or "") for g in grants(t)}
+        own = [x for x in own if len(x) >= 7]
+        others = {x for x in others if not any(x.startswith(o) or o.startswith(x) for o in own)}
+        for sha in shas:
+            if not new:
+                break
+            if sha in others:
+                came = at(sha) - at(sha + "^")
+                new = [s for s in new if s not in came]
+        return new
+    except Exception:                                             # noqa: BLE001
+        # git or the records do not answer: what the list did not have at the start and no grant
+        # names is not approved (before, a failed read approved it)
+        if not isinstance(data.get(START_KEY), list):
+            return []
+        ok = set(data[START_KEY]) | {str(g.get("path")) for g in grants(t)}
+        return [s for s in spec.scope if s not in ok]
+
+
+def approved_scope(store, P, t: dict, spec, base: str = "", head: str = "") -> list[str]:
+    """spec.scope without what the sprint's own sessions added to it."""
+    own = set(widened(store, P, t, spec, base, head))
+    return [s for s in spec.scope if s not in own]
+
+
 # ------------------------------------------------------------------ the flow
 
 def _edits_allow_listed(P, spec) -> bool:
@@ -162,9 +236,10 @@ def handle(c, P, t: dict, spec, reqs: list[dict]) -> Optional[str]:
     pid, tid = P.id, t["task_id"]
     from .profile import matches_any
     granted, pending, denied, failed = [], [], [], []
+    approved = approved_scope(c.store, P, t, spec)
     for r in reqs:
         path = r["path"]
-        if matches_any(path, list(spec.scope)):
+        if matches_any(path, approved):
             granted.append({**r, "rule": "already in scope"})
             continue
         forbidden = never_grant(path)
@@ -286,6 +361,18 @@ def _grant(c, P, t: dict, spec, path: str, reason: str, rule_name: str, rule: di
     """Add `path` to the task source's file list and commit it. Returns the
     commit sha ('' when the adapter can't, or the commit failed)."""
     pid, tid = P.id, t["task_id"]
+    if path in list(spec.scope):
+        # the session had already written the line itself: the grant is what it lacked, for the
+        # line and for the file it stands in
+        g = {"path": path, "reason": reason, "rule": rule_name, "actor": actor, "commit": "",
+             "file": list_file(P, spec), "ts": c.clock(),
+             "constraints": {k: rule[k] for k in ("blocks", "lines", "json_paths_in_plan")
+                             if rule.get(k)}}
+        cur = c.store.task(pid, tid) or t
+        c.store.merge_data(pid, tid, scope_grants=grants(cur) + [g])
+        c.store.event(pid, tid, "scope_granted", session_id=t.get("session_id"),
+                      detail={**g, "note": "the file list already had the line"})
+        return "recorded"
     fn = getattr(P.adapter, "grant_scope", None)
     if not callable(fn):
         return ""

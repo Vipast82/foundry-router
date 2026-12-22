@@ -689,7 +689,10 @@ class EvidenceLedger:
         items = classify(tv, ctx) or []
         void = bool(_call(P.adapter, "void_runtime", False, tv))
         reading = tv["tool"] in ("bash", "shell") and bool(_READING.search(tv["input"]))
-        rev_default = None
+        # v0.181.372 (12/C3): the revision is read from git before the write lock, not inside it
+        rev_default = (self._rev_at(P, srow, tv["ended_ts"] or tv["started_ts"])
+                       if any(it.get("check_id") and not it.get("revision") for it in items)
+                       else "")
         with self.store.tx():
             for it in items:
                 cid = str(it.get("check_id") or "")
@@ -713,8 +716,6 @@ class EvidenceLedger:
                 if self.store.q("SELECT 1 FROM ev_records WHERE idem_key=?", (idem,)):
                     rep["duplicates"] += 1
                     continue
-                if rev_default is None:
-                    rev_default = self._rev_at(P, srow, tv["ended_ts"] or tv["started_ts"])
                 src_rev = str(it.get("revision") or rev_default or "")
                 if not excl:
                     # A duplicate is the same execution listed twice: the same call id in

@@ -1062,6 +1062,13 @@ def copy_back(slot, slot_repo: str, worktree: str, task: str) -> list:
     return _extract(r.stdout, worktree, lambda name: name.startswith(allowed))
 
 
+def git_dir(name: str) -> bool:
+    """Does this path go through a .git folder? In any spelling (Windows opens .GIT, `.git.` and
+    git~1 as the same folder), at any depth."""
+    return any(re.fullmatch(r"\.git|git~\d+", x.split(":")[0].rstrip(". ").lower())
+               for x in str(name).replace("\\", "/").split("/"))
+
+
 def _extract(data: bytes, worktree: str, ok) -> list:
     """Unpack a tar stream into the worktree: regular files and folders only, each name passing
     `ok(name)`, never outside the worktree. Returns the file paths written."""
@@ -1072,7 +1079,8 @@ def _extract(data: bytes, worktree: str, ok) -> list:
             name = m.name.replace("\\", "/")
             while name.startswith("./"):
                 name = name[2:]
-            if not (m.isfile() or m.isdir()) or ".." in name.split("/") or not ok(name):
+            if not (m.isfile() or m.isdir()) or ".." in name.split("/") or not ok(name) \
+                    or git_dir(name):
                 continue
             dest = os.path.realpath(os.path.join(root, *name.split("/")))
             if not dest.startswith(root + os.sep):
@@ -1104,7 +1112,7 @@ def fetch_rel(path: str, slot_repo: str, worktree: str) -> tuple:
     p = p.rstrip("/")
     parts = p.split("/")
     if not p or p.startswith("/") or re.match(r"^[A-Za-z]:", p) or ".." in parts \
-            or parts[0] == ".git":
+            or git_dir(p):
         return "", (f"{path}: not a path inside the repo (give it repo-relative, or under "
                     f"{slot_repo} on the slot)")
     return p, ""
@@ -1691,8 +1699,7 @@ def patch_kilo_config(path: str, slot: dict) -> list:
             text = jsonc.replace_value(text, ("mcp", name), block)
             changed.append(name)
     if changed:
-        with open(path, "w", encoding="utf-8", newline="") as f:
-            f.write(text)
+        _plat.write_text(path, text)     # never half a file: every session reads it
     return changed
 
 
@@ -1731,8 +1738,7 @@ def sync_main_kilo(profile, state_dir: str, path: str = "") -> dict:
             text = jsonc.replace_value(text, ("mcp", name), block)
             changed.append(name)
     if changed:
-        with open(path, "w", encoding="utf-8", newline="") as f:
-            f.write(text)
+        _plat.write_text(path, text)     # never half a file: every session reads it
     os.remove(backup)
     return {"action": "restore", "changed": changed}
 

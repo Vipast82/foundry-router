@@ -3634,12 +3634,22 @@ class ControlCenter:
     def _project_pause_state(self, c, pid: str) -> tuple[Optional[dict], Optional[dict]]:
         """(the latest live-or-applied project_pause/resume action, the reported
         status) for one project."""
-        last = self._rows(c, "SELECT action_id, kind, status, created_ts FROM cc_actions WHERE project_id=? AND "
+        last = self._rows(c, "SELECT action_id, kind, status, created_ts, updated_ts FROM "
+                             "cc_actions WHERE project_id=? AND "
                              "kind IN ('project_pause','project_resume') AND status IN ('accepted',"
                              "'claimed','queued','delivered','applied') ORDER BY created_ts DESC, "
                              "rowid DESC LIMIT 1", (pid,))
-        st = self._rows(c, "SELECT data FROM cc_project_status WHERE project_id=?", (pid,))
-        return (last[0] if last else None), (_uj(st[0]["data"], {}) if st else None)
+        st = self._rows(c, "SELECT data, received_ts FROM cc_project_status WHERE project_id=?",
+                        (pid,))
+        status = _uj(st[0]["data"], {}) if st else None
+        if last and last[0]["status"] == "applied" and isinstance((status or {}).get("paused"),
+                                                                  bool) \
+                and float(st[0]["received_ts"] or 0) > float(last[0]["updated_ts"] or 0):
+            # v0.181.372: the coordinator reported after it had applied that action, so its word
+            # is the newer one. A project resumed on the workstation (the CLI, the assistant)
+            # stayed "already paused" here, and the page could neither pause nor resume it
+            last = []
+        return (last[0] if last else None), status
 
     def _create_assistant_action(self, actor: str, projects: list, body: dict, scopes,
                                  kind: str, idem: str, pid: str) -> dict:

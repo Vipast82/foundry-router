@@ -87,18 +87,23 @@ def startup_overlay(state_dir: str, raw: dict) -> tuple[dict, Optional[dict]]:
     for a coordinator that is STARTING: the hook for the profile loader, so
     restart-scoped keys of the last applied revision are in force before any
     object is built from the profile (not wired by this module; see
-    audit2/W2_notes.md). Without a cache: (raw, None)."""
+    audit2/W2_notes.md). Without a cache: (raw, None). A cache that is there and cannot be used
+    raises ValueError with the reason: the start says so and uses the local file."""
     pid = str(raw.get("id") or "")
     path = os.path.join(state_dir, "config", f"{pid}.json")
     try:
         with open(path, encoding="utf-8") as f:
             body = json.load(f)
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return raw, None
-    if not (isinstance(body, dict) and isinstance(body.get("doc"), dict)):
-        return raw, None
-    if not D.validate(body["doc"], pid)["ok"]:
-        return raw, None
+    except (OSError, ValueError) as e:
+        raise ValueError(f"the stored router settings cannot be read ({type(e).__name__})") from e
+    if not isinstance(body, dict) or not isinstance(body.get("doc"), dict):
+        raise ValueError("the stored router settings hold no settings")
+    v = D.validate(body["doc"], pid)
+    if not v["ok"]:
+        raise ValueError(f"the stored router settings (revision {body.get('rev')}) are not valid: "
+                         + "; ".join(f"{x.get('path')} {x.get('message')}" for x in v["errors"])[:300])
     local_base = body.get("local") if isinstance(body.get("local"), dict) else None
     merged, _ = D.overlay3(raw, body["doc"], body["doc"], local_base)
     return merged, body
@@ -279,8 +284,11 @@ class ConfigPuller:
             merged = hold_restart_keys(merged, prof.raw, restart)
         try:
             new = from_raw(merged, prof.path)
-        except ProfileError as e:
-            self._reject(pid, body, str(e))
+        except Exception as e:                                   # noqa: BLE001
+            # whatever it is, the page must say so (v0.181.372: another error was only logged,
+            # and the revision was fetched and failed again at every poll)
+            self._reject(pid, body, str(e) if isinstance(e, ProfileError) else
+                         f"the settings could not be loaded: {type(e).__name__}: {e}")
             return "rejected"
         if new.id != prof.id:
             self._reject(pid, body, f"the merged profile is for {new.id!r}")

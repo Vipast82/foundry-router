@@ -906,3 +906,21 @@ def test_recover_never_asks_kilo_for_a_judge_session(store, led):
     rep = led.recover(P, {"task_id": "T1", "run_id": "run1"})
     assert [c[0] for c in P.client.calls] == ["s1", "s2"]
     assert not rep["errors"]
+
+
+def test_the_revision_is_read_from_git_outside_the_write_lock(store, led):
+    """v0.181.372 (12/C3): _rev_at ran `git rev-list` inside BEGIN IMMEDIATE."""
+    tr, _ = _two_session_task(store)
+    depths = []
+
+    class WS:
+        path = "/nowhere"
+
+        def run(self, *args):
+            depths.append((args[0], getattr(store, "_depth", 0)))
+            return "abc123\n"
+    P = make_P("p", WS(), tr)
+    rep = led.recover(P, {"task_id": "T1", "run_id": "run1"})
+    assert rep["added"] == 4
+    assert depths and all(d == 0 for _, d in depths) and depths[0][0] == "rev-list"
+    assert {r["source_revision"] for r in led.records("p", "T1")} == {"abc123"}

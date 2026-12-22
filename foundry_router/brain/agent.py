@@ -22,6 +22,8 @@ snapshot taken here is immutable for the request's lifetime.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
 import logging
 import time
 from dataclasses import dataclass, field
@@ -53,6 +55,13 @@ log = logging.getLogger(__name__)
 class AgentEvent:
     kind: str          # "think" | "think_raw" | "answer" | "ask_user" | "brain_down" | "error" | "keepalive"
     text: str = ""
+
+
+# v0.181.372 (11/R1): the persona's effort, sampling, format and output cap for the request
+# that is running. They were attributes of the one shared AgentRunner, set only by run(): a
+# main-mode request sent none of them, and took whatever the last routed request had left
+# there (two at once overwrote each other). A context variable belongs to the request's task.
+_REQ: contextvars.ContextVar = contextvars.ContextVar("foundry_agent_request", default={})
 
 
 @dataclass
@@ -352,6 +361,19 @@ def _mark_user_requested(ranked: list[dict], model_ids: list[str],
     return front + [r for r in ranked if r["id"] not in wanted_set]
 
 
+@contextlib.contextmanager
+def plain_replies():
+    """Calls made in here do not answer in the persona's output format: a judge, a check and a
+    prepared spec have a form of their own, and one forced into the persona's schema has no
+    verdict in it (which counted as "adequate")."""
+    before = _REQ.get() or {}
+    _REQ.set({**before, "format": None})
+    try:
+        yield
+    finally:
+        _REQ.set({**(_REQ.get() or {}), "format": before.get("format")})
+
+
 WORKER_TOOL_FAILURES = 3      # failed tool calls a worker may read before its tools are withdrawn
 
 
@@ -366,23 +388,65 @@ class AgentRunner:
         self.guardrails = guardrails
         self.meridian_usage = meridian_usage
         self.research = research
-        self._req_effort = None   # per-request reasoning_effort (persona override)
-        self._req_sampling = None  # per-request merged sampling options
-        self._req_format = None    # per-request structured-output format
+
+    # ------------------------------------------------- per-request settings --
+
+    def _set_request(self, persona: Optional[dict]) -> None:
+        """This request's persona settings for its worker calls: reasoning_effort over the
+        global default (see _think_for), sampling options (global < persona), structured-
+        output format, and the output cap (max_output_tokens, else worker_max_tokens)."""
+        from .. import sampling
+        p = persona or {}
+        try:
+            cap = int(p.get("max_output_tokens") or 0)
+        except (TypeError, ValueError):
+            cap = 0
+        _REQ.set({"effort": p.get("reasoning_effort"),
+                  "sampling": sampling.resolve_options(
+                      getattr(self.brain.cfg, "sampling_defaults", {}), persona, None),
+                  "format": sampling.resolve_format(persona),
+                  "cap": cap if cap > 0 else 0})
+
+    def _req_get(self, key: str):
+        return (_REQ.get() or {}).get(key)
+
+    def _req_put(self, key: str, value) -> None:
+        _REQ.set({**(_REQ.get() or {}), key: value})
+
+    _req_effort = property(lambda self: self._req_get("effort"),
+                           lambda self, v: self._req_put("effort", v))
+    _req_sampling = property(lambda self: self._req_get("sampling"),
+                             lambda self, v: self._req_put("sampling", v))
+    _req_format = property(lambda self: self._req_get("format"),
+                           lambda self, v: self._req_put("format", v))
+
+    @property
+    def _out_cap(self) -> int:
+        return int(self._req_get("cap") or self.brain.cfg.worker_max_tokens or 8192)
+
+    def _fit_cap(self, model_id: str, messages: list, tools=None,
+                 persona: Optional[dict] = None) -> int:
+        """The output cap, lowered so prompt + reply fit the model's window, as the direct
+        path does (facade _fit_output_cap): Strata and vLLM refuse a max_tokens that cannot
+        fit, and a persona's 32K-65K cap cannot near a full context. Never below 1024."""
+        cap = self._out_cap
+        try:
+            from .. import context_guard
+            window = self._num_ctx_for(persona, model_id) or \
+                (self.model_registry.get(model_id) or {}).get("context_length")
+            if not window:
+                return cap
+            est = context_guard.estimate(messages, tools, model_id)
+        except Exception:                                         # noqa: BLE001
+            return cap
+        room = int((window - est) * 0.95) - 256
+        return cap if room >= cap or room < 1024 else room
 
     # ------------------------------------------------------------------ run --
 
     async def run(self, ctx: RequestContext) -> AsyncIterator[AgentEvent]:
         queue: asyncio.Queue[Optional[AgentEvent]] = asyncio.Queue()
-        # Persona-level reasoning_effort overrides the global default for this
-        # request's workers (see _think_for). Raw string; None falls through.
-        self._req_effort = (ctx.persona or {}).get("reasoning_effort")
-        # Merged sampling options (global < persona) + structured-output format
-        # for this request's workers.
-        from .. import sampling
-        self._req_sampling = sampling.resolve_options(
-            getattr(self.brain.cfg, "sampling_defaults", {}), ctx.persona, None)
-        self._req_format = sampling.resolve_format(ctx.persona)
+        self._set_request(ctx.persona)
 
         def emit(kind: str, text: str = "") -> None:
             queue.put_nowait(AgentEvent(kind, text))
@@ -1184,13 +1248,18 @@ class AgentRunner:
         hb = float(self.brain.cfg.heartbeat_seconds or 0)
         t0 = time.monotonic()
         pacer = keepalive.Pacer(keepalive.visible_every(self.brain.cfg))
-        while True:
-            done, _ = await asyncio.wait({task}, timeout=hb if hb > 0 else None)
-            if done:
-                return
-            line = pacer.line(label, time.monotonic() - t0)
-            yield (AgentEvent("think", line.rstrip("\n")) if line
-                   else AgentEvent("keepalive", ""))
+        try:
+            while True:
+                done, _ = await asyncio.wait({task}, timeout=hb if hb > 0 else None)
+                if done:
+                    return
+                line = pacer.line(label, time.monotonic() - t0)
+                yield (AgentEvent("think", line.rstrip("\n")) if line
+                       else AgentEvent("keepalive", ""))
+        finally:
+            # v0.181.372: the client went away: the call went on to its end for nobody
+            if not task.done():
+                task.cancel()
 
     # ------------------------------------------------- canonical dispatch --
 
@@ -1283,7 +1352,8 @@ class AgentRunner:
         # the backend default we can't see). Raises ContextTooLarge (an
         # AllBackendsFailed) so every existing degrade path reroutes to a model
         # that fits, instead of the backend silently dropping tokens.
-        reserve = max_tokens or self.brain.cfg.worker_max_tokens
+        reserve = max_tokens = max_tokens or self._fit_cap(
+            model_id, [{"role": "user", "content": prompt}], None, persona)
         ctx_limit = (self.model_registry.get(model_id) or {}).get("context_length")
         effective_ctx = num_ctx or ctx_limit
         if effective_ctx:
@@ -1347,7 +1417,7 @@ class AgentRunner:
             else:
                 result, backend = await self.pool.chat(
                     model_id, [message], options=options,
-                    max_tokens=max_tokens or self.brain.cfg.worker_max_tokens,
+                    max_tokens=max_tokens,
                     think=self._think_for(model_id), fmt=self._req_format)
         except AllBackendsFailed as e:
             # Reliability signal: a failed/timed-out dispatch marks the model
@@ -1370,7 +1440,7 @@ class AgentRunner:
             backend=backend, result=result,
             persona=(persona or {}).get("name") or "", mode="agent",
             ttft_ms=ttft_ms, wall_ms=(time.monotonic() - t_call) * 1000.0,
-            max_tokens=max_tokens or self.brain.cfg.worker_max_tokens)
+            max_tokens=max_tokens)
         # Scrub literal <think> tags out of the answer text — they ride to the
         # user verbatim via use_last_result otherwise (found live: a stray
         # ", etc. </think>" rendered as visible content in AnythingLLM). The
@@ -1574,10 +1644,11 @@ class AgentRunner:
 
         emit("think", f"Review pass: {model} checking the answer...")
         try:
-            result, backend = await self._with_heartbeat(
-                self._dispatch_worker(model, prompts.REVIEW_PASS_PROMPT.format(
-                    request=request, answer=answer), persona=ctx.persona),
-                emit, f"review pass {model}")
+            with plain_replies():
+                result, backend = await self._with_heartbeat(
+                    self._dispatch_worker(model, prompts.REVIEW_PASS_PROMPT.format(
+                        request=request, answer=answer), persona=ctx.persona),
+                    emit, f"review pass {model}")
         except Exception as e:
             emit("think", f"Review pass failed ({describe_exception(e)}) — "
                           f"delivering the unreviewed answer.")
@@ -1629,10 +1700,11 @@ class AgentRunner:
         db = self.model_registry.db
         try:
             if judge_model:
-                result, backend = await self._with_heartbeat(
-                    self._dispatch_worker(judge_model, prompt, max_tokens=1024,
-                                          persona=ctx.persona),
-                    emit, f"outcome judge {judge_model}")
+                with plain_replies():
+                    result, backend = await self._with_heartbeat(
+                        self._dispatch_worker(judge_model, prompt, max_tokens=1024,
+                                              persona=ctx.persona),
+                        emit, f"outcome judge {judge_model}")
                 text = result.content
                 desc = judge_model
                 self._account(ctx, judge_model, backend, result)
@@ -1731,6 +1803,7 @@ class AgentRunner:
         produces the final answer. Rationale: workers are bigger, longer-context,
         and better-reasoning than the 6GB brain, so they should own the loop.
         Any failure hands the request to the brain-mediated path (self.run)."""
+        self._set_request(ctx.persona)
         persona = ctx.persona or {}
         if getattr(self.brain, "skip_reason", None) and self.brain.skip_reason():
             # v0.181.140: no router model (switched off, not configured, or down). The
@@ -1823,6 +1896,7 @@ class AgentRunner:
         route that may take the request reads it, runs the tools and answers; a
         model that fails hands the request to the next one on the route."""
         from .. import main_route
+        self._set_request(ctx.persona)
         persona = ctx.persona or {}
         effective = self.guardrails.effective(persona)
         ladder, notes = await self._main_ladder(ctx, persona)
@@ -1911,7 +1985,9 @@ class AgentRunner:
         task = asyncio.create_task(self.pool.chat(
             model, [{"role": "system", "content": system}, {"role": "user", "content": user}],
             tools=None, options=dict(self._req_sampling or {}) or None,
-            max_tokens=self.brain.cfg.worker_max_tokens, think=self._think_for(model)))
+            max_tokens=self._fit_cap(model, [{"role": "system", "content": system},
+                                             {"role": "user", "content": user}]),
+            think=self._think_for(model)))
         async for hb in self._heartbeat_events(task, label):
             yield hb
         try:
@@ -2232,13 +2308,14 @@ class AgentRunner:
                     prog: dict = {}
                     if tick:
                         hb = min(hb, tick) if hb else tick
+                    out_cap = self._fit_cap(worker, messages, offer, ctx.persona)
                     src = (self.pool.chat_stream(
                         worker, messages, tools=offer, options=wt_options,
                         think=self._think_with_tools(worker, offer),
-                        max_tokens=self.brain.cfg.worker_max_tokens) if stream_answer
+                        max_tokens=out_cap) if stream_answer
                         else self.pool.chat_stream(
                             worker, messages, tools=offer, options=wt_options,
-                            think=self._think_with_tools(worker, offer)))
+                            think=self._think_with_tools(worker, offer), max_tokens=out_cap))
                     async for kind, chunk in keepalive.stream_with_heartbeat(
                             src, hb, t_hb, progress=prog if tick else None):
                         if kind == "beat" and tick:
@@ -2273,9 +2350,10 @@ class AgentRunner:
                     # must fall back to the brain, not abort the response.
                     err = e
             else:
+                out_cap = self._fit_cap(worker, messages, offer, ctx.persona)
                 task = asyncio.create_task(self.pool.chat(
                     worker, messages, tools=offer, options=wt_options,
-                    max_tokens=self.brain.cfg.worker_max_tokens,
+                    max_tokens=out_cap,
                     think=self._think_with_tools(worker, offer)))
                 async for hb in self._heartbeat_events(task, f"{worker} (tool step {step}/{cap})"):
                     yield hb
@@ -2302,13 +2380,26 @@ class AgentRunner:
                 backend=backend or "", result=result,
                 persona=(ctx.persona or {}).get("name") or "", mode="worker-tools",
                 wall_ms=(time.monotonic() - t_step) * 1000.0,
-                max_tokens=self.brain.cfg.worker_max_tokens)
+                max_tokens=out_cap)
             # each step is a call of its own, also the ones before the answer (v0.181.371)
             self._account(ctx, worker, backend or "", result)
 
             if not result.tool_calls:
                 # No tool call => the worker produced its final answer.
                 reasoning, clean = prompts.split_think(result.content)
+                if result.cut_call and not asked_again and step < cap:
+                    # v0.181.372: the reply ended in the middle of a call; nothing ran
+                    asked_again = True
+                    ctx.logger.record_guardrail(
+                        f"{worker}'s call to {result.cut_call} was cut off at the output limit "
+                        f"at step {step}; nothing ran, asked again")
+                    yield AgentEvent("think", f"{worker}'s call to {result.cut_call} was cut off "
+                                              f"at the output limit. Nothing ran; asking again.")
+                    messages.append({"role": "user", "content":
+                                     f"Your call to {result.cut_call} was cut off at the output "
+                                     f"limit, so it did not run. Make it again with less in it: "
+                                     f"split long content over several calls."})
+                    continue
                 if not clean.strip() and not step_said and not asked_again and step < cap:
                     # v0.181.262: the step came back with neither text nor a tool call.
                     # Media_Gen chat test round 7: the local model found create_comic
@@ -2576,7 +2667,8 @@ class AgentRunner:
                                "already have, and say plainly what is still missing."})
             task = asyncio.create_task(self.pool.chat(
                 worker, messages, tools=None, options=wt_options,
-                max_tokens=self.brain.cfg.worker_max_tokens, think=self._think_for(worker)))
+                max_tokens=self._fit_cap(worker, messages, None, ctx.persona),
+                think=self._think_for(worker)))
             async for hb in self._heartbeat_events(task, f"{worker} (final answer)"):
                 yield hb
             try:
@@ -2609,6 +2701,7 @@ class AgentRunner:
         retry on real problems, never a loop."""
         from ..registry.research_agent import extract_json
 
+        self._set_request(ctx.persona)
         persona = ctx.persona or {}
         effective = self.guardrails.effective(persona)
         user_text = self._full_last_user_message(ctx)
@@ -2624,8 +2717,11 @@ class AgentRunner:
                 ctx.logger.record_guardrail(f"pipeline {purpose}: {verdict.reason}")
                 return None, f"{purpose} skipped — {verdict.reason}"
             t0 = time.monotonic()
-            result, backend = await self._dispatch_worker(
-                model_id, prompt, max_tokens=4096, persona=ctx.persona)
+            # only the answer itself has the persona's output format
+            with (contextlib.nullcontext() if purpose.startswith("execute") else
+                  plain_replies()):
+                result, backend = await self._dispatch_worker(
+                    model_id, prompt, max_tokens=4096, persona=ctx.persona)
             self._account(ctx, model_id, backend, result)
             return result.content, f"{purpose} done in {time.monotonic() - t0:.0f}s"
 

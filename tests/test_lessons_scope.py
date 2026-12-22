@@ -144,5 +144,5 @@ def test_the_miner_proposes_a_scope_on_a_new_candidate(tmp_path):
     c = {"anchor": "f1", "members": [
         {"id": 1, "text": "t", "task_id": "VQ-17", "ts": 10.0, "source": "human"},
         {"id": 2, "text": "t", "task_id": "VR-AS09", "ts": 20.0, "source": "human"}]}
-    assert lessons._upsert(svc.db, c) == "new"
+    assert lessons._upsert(svc.db, c)[0] == "new"
     assert svc.db.query_one("SELECT scope FROM lessons WHERE anchor='f1'")["scope"] == "VQ*,VR-AS*"

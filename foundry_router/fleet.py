@@ -51,7 +51,7 @@ LIVE_TRACK_STATES = ("planned", "running", "merging", "failed")
 # v0.181.325: entrypoint.sh keeps the desktop closed when a VNC password is required and none is set
 # v0.181.329: slot-checkout --sync mcp_push and the entrypoint's Rojo loop leave Rojo stopped while the project pushes (plan 11 R1)
 # v0.181.337: slot-checkout and studio-reopen check the project wherever --expect-project stands, and an empty SLOT_PROJECT means animaluprising (D44)
-SLOT_IMAGE_RELEASE = "0.181.337"
+SLOT_IMAGE_RELEASE = "0.181.372"
 DISK_WARN_PCT = 85
 
 

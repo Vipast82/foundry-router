@@ -177,6 +177,7 @@ class Services:
         try:
             from . import benchprofile   # ...and neither is a profile (v0.181.212)
             benchprofile.reconcile(self)
+            benchprofile.recount_stopped(self)   # once (v0.181.372)
         except Exception:                                         # noqa: BLE001
             log.exception("could not reconcile model profiles")
         _recall.catch_up_words(db)       # an index built before the word channel existed

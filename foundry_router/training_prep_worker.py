@@ -28,7 +28,7 @@ from typing import Optional
 PAGE = 200
 
 
-def capture_rows(path: str, after_id: int, pause: float, should_stop):
+def capture_rows(path: str, after_id: int, pause: float, should_stop, unreadable=None):
     """Capture records after `after_id`, oldest first, PAGE at a time: each page is
     its own short read, so the router's store is never held open for the run."""
     from foundry_training.blobs import BlobStore
@@ -46,12 +46,21 @@ def capture_rows(path: str, after_id: int, pause: float, should_stop):
                     def q(self, sql, args=()):
                         return [dict(x) for x in c.execute(sql, tuple(args)).fetchall()]
                 unpack = BlobStore(_Ro()).unpack
+            good = []
             for d in rows:
-                d["body"] = unpack(json.loads(d["body"] or "{}"))
-                d["redaction"] = json.loads(d["redaction"] or "{}")
+                # v0.181.372 (05/T7): one record that cannot be read is counted and passed over;
+                # before, it stopped this build and every later one at the same place
+                try:
+                    d["body"] = unpack(json.loads(d["body"] or "{}"))
+                    d["redaction"] = json.loads(d["redaction"] or "{}")
+                except Exception as e:                            # noqa: BLE001 (a damaged blob too)
+                    if unreadable is not None:
+                        unreadable.append({"id": d["id"], "error": f"{type(e).__name__}: {e}"[:200]})
+                    continue
+                good.append(d)
         finally:
             c.close()
-        for d in rows:
+        for d in good:
             yield d
         after_id = rows[-1]["id"]
         if pause:
@@ -102,8 +111,30 @@ def outcome_rows(db_path: str, after_id: int):
         yield r
 
 
+def bench_sources(folder: str) -> dict:
+    """The conversations (and, for suites from before v0.181.372, the tasks) the router's
+    bench cases were cut from."""
+    conv, tasks = set(), set()
+    for f in sorted(Path(folder).glob("*.jsonl")) if folder else []:
+        try:
+            with f.open(encoding="utf-8") as fh:
+                for line in fh:
+                    try:
+                        c = json.loads(line)
+                    except ValueError:
+                        continue
+                    if c.get("conversation_id"):
+                        conv.add(str(c["conversation_id"]))
+                    elif c.get("task_id"):
+                        tasks.add(str(c["task_id"]))
+        except OSError:
+            continue
+    return {"conversations": sorted(conv), "tasks": sorted(tasks)}
+
+
 def write_version(store, base: Path, name: str, max_tokens: int, nested: str = "json",
-                  today: str = "", leave_out: Optional[dict] = None) -> dict:
+                  today: str = "", leave_out: Optional[dict] = None,
+                  bench: Optional[dict] = None) -> dict:
     """v0.181.297: the dataset as a dated version, base/<yyyy-mm-dd>[.N]/, written
     under a temporary name and renamed when complete; an existing version is never
     written into. A build whose data files are the same as the newest version's is
@@ -123,7 +154,8 @@ def write_version(store, base: Path, name: str, max_tokens: int, nested: str = "
     test = training_prep.span_test(lo)
     m = sessions.export(store, list(store.projects()), name=name,
                         max_tokens=max_tokens, out_dir=str(tmp), nested=nested,
-                        log=lambda s: None, leave_out_call=test, hide_projects=gone)
+                        log=lambda s: None, leave_out_call=test, hide_projects=gone,
+                        bench=bench)
     calls = int((m.get("skipped") or {}).get("left_out_user", 0))
     if test is not None and (gone or lo.get("clients") or calls):
         # how much was left out, never whose
@@ -168,6 +200,7 @@ def main(argv=None) -> int:
     ap.add_argument("--pause", type=float, default=0.02)
     ap.add_argument("--nested", choices=("json", "object"), default="json",
                     help="tools and meta as JSON strings (json, default) or as objects")
+    ap.add_argument("--bench", default="", help="folder of the router's bench suites")
     ap.add_argument("--leave-out", default="",
                     help="JSON file {projects, clients} the dataset leaves out (D15)")
     a = ap.parse_args(argv)
@@ -235,10 +268,14 @@ def main(argv=None) -> int:
                 st["through"] = r["id"]
                 save()
                 yield r
-        c = ing.run(key, foundry.records(counted(capture_rows(a.capture, st["from"], a.pause, should_stop)),
+        unreadable: list = []
+        c = ing.run(key, foundry.records(counted(capture_rows(a.capture, st["from"], a.pause,
+                                                              should_stop, unreadable)),
                                          None, a.unbound),
                     foundry.normalize, cursor_of=lambda rid, payload: payload.get("id") or 0)
         st["new_events"] = c.get("new_events", 0)
+        st["unreadable"] = len(unreadable)
+        st["unreadable_first"] = unreadable[:5]
         st["skipped"] = c.get("skipped", 0)
         okey = "foundry-outcomes:router"
         o = ing.run(okey, foundry.outcome_records(outcome_rows(a.router_db, int(store.checkpoint(okey) or 0))),
@@ -251,7 +288,7 @@ def main(argv=None) -> int:
         st["phase"] = "writing the dataset"
         save(True)
         m = write_version(store, Path(a.out) / a.name, a.name, a.max_tokens, a.nested,
-                          leave_out=leave_out)
+                          leave_out=leave_out, bench=bench_sources(a.bench))
         st.update(state="done", phase="", finished=time.time(),
                   dataset={k: m.get(k) for k in ("path", "sessions", "conversations", "examples",
                                                  "tokens", "tiers", "skipped", "files", "version",

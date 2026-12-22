@@ -418,7 +418,8 @@ def test_strict_tables_all_have_a_validator_here():
 
 
 # a default that is a "not set" marker outside its own range (the reset button clears it)
-UNSET_DEFAULTS = {"approval.visual_rounds_max": 1}
+# (a project's own profile names its folders: an empty list in the document is refused)
+UNSET_DEFAULTS = {"approval.visual_rounds_max": 1, "workspace.allowed_dirs": ["src"]}
 
 
 def test_a_document_with_every_field_at_its_default_validates():

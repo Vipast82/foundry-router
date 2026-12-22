@@ -1577,6 +1577,13 @@ class TelemetryBridge:
         self._stop = threading.Event()
         self._ev_threads: dict[str, threading.Thread] = {}
         self.event_state: dict[str, str] = {}
+        # v0.181.372 (12/C1): the agent server keeps status, events and questions per folder,
+        # and track sessions run in their track's checkout. The state of each folder's stream,
+        # and the folders whose stream is still wanted (a track's ends with its sessions).
+        self._dir_events: dict[str, str] = {}
+        self._ev_wanted: set = set()
+        self._ev_pid: dict[str, str] = {}
+        self._track_dirs: dict = {}
         self.errors = 0
         self.backoff = 0.0
         self.mcp_names: dict[str, list[str]] = {}
@@ -1610,33 +1617,47 @@ class TelemetryBridge:
 
     def _start_events(self) -> None:
         for pid, P in self.projects.items():
-            d = P.profile.workspace
-            if d in self._ev_threads:
-                continue
-            th = threading.Thread(target=self._event_loop, args=(pid, d), daemon=True,
-                                  name=f"kilo-events-{pid}")
-            self._ev_threads[d] = th
-            th.start()
+            self._start_event_thread(pid, P.profile.workspace)
+
+    def _start_event_thread(self, pid: str, d: str) -> None:
+        th = self._ev_threads.get(d)
+        if th is not None and th.is_alive():
+            return
+        th = threading.Thread(target=self._event_loop, args=(pid, d), daemon=True,
+                              name=f"kilo-events-{pid}")
+        self._ev_threads[d] = th
+        th.start()
 
     def _event_loop(self, pid: str, d: str) -> None:
         o = self.obs[pid]
+        main = d == self.projects[pid].profile.workspace
+
+        def state(v: str) -> None:
+            self._dir_events[d] = v
+            if main:
+                self.event_state[pid] = v
         delay = 2.0
         while not self._stop.is_set():
+            if not main and d not in self._ev_wanted:
+                self._dir_events.pop(d, None)          # a track's sessions are all done
+                return
             try:
-                self.event_state[pid] = "connecting"
+                state("connecting")
                 for ev in o.events(d, self._stop):
-                    self.event_state[pid] = "connected"
+                    state("connected")
                     delay = 2.0
                     self._on_event(ev)
-                self.event_state[pid] = "reconnecting"
+                    if not main and d not in self._ev_wanted:
+                        break
+                state("reconnecting")
             except urllib.error.HTTPError as e:
                 if e.code in (404, 405, 501):
-                    self.event_state[pid] = "unsupported (polling only)"
+                    state("unsupported (polling only)")
                     o.caps["event_stream"] = False
                     return
-                self.event_state[pid] = f"error HTTP {e.code} (polling continues)"
+                state(f"error HTTP {e.code} (polling continues)")
             except Exception as e:                               # noqa: BLE001
-                self.event_state[pid] = f"error: {type(e).__name__} (polling continues)"
+                state(f"error: {type(e).__name__} (polling continues)")
             self._stop.wait(delay)
             delay = min(60.0, delay * 2)
 
@@ -1947,6 +1968,10 @@ class TelemetryBridge:
                 continue
             t = tasks_by.get((s["project_id"], s["task_id"])) or {}
             info = self.watch.setdefault(s["session_id"], {})
+            data = s["data"] or {}
+            # v0.181.372: the folder the session runs in; a row from before has the track's name
+            info["dir"] = str(data.get("directory") or "") or self._track_dir(
+                s["project_id"], data.get("prompt_track"))
             info.update(project_id=s["project_id"], task_id=s["task_id"], run_id=s["run_id"],
                         role=s["role"], phase=s["phase"], attempt=s["attempt"],
                         parent_id=(s["data"] or {}).get("parent") or "",
@@ -2257,6 +2282,30 @@ class TelemetryBridge:
 
     # ---------------------------------------------------------------- Kilo facts
 
+    def _track_dir(self, pid: str, track) -> str:
+        """A track's checkout ('' for none, the main line, or a track the store has no row of)."""
+        if not track:
+            return ""
+        key = (pid, str(track))
+        if key not in self._track_dirs:
+            try:
+                rows = self.reader._q("SELECT worktree FROM tracks WHERE project_id=? AND name=?",
+                                      key)
+                self._track_dirs[key] = str((rows[0] if rows else {}).get("worktree") or "")
+            except Exception:                                    # noqa: BLE001 (no table yet)
+                return ""
+        return self._track_dirs[key]
+
+    def _dirs(self, d: str, watched: dict) -> list:
+        """The main checkout, then every other folder a session still running, or not yet read
+        since it settled, runs in."""
+        out = [d]
+        for sid, w in watched.items():
+            sd = w.get("dir") or d
+            if sd not in out and not (w.get("ended_ts") and sid in self._idle_fetched):
+                out.append(sd)
+        return out
+
     def _kilo_facts(self, pid: str, P, obs: list, commits: list, now: float) -> None:
         o = self.obs[pid]
         d = P.profile.workspace
@@ -2264,16 +2313,35 @@ class TelemetryBridge:
             self._slow(pid, P, o, d, obs, commits)
             if pid == list(self.projects)[-1]:
                 self._last["slow"] = now
-        statuses = o.statuses(d)
         watched = {sid: w for sid, w in self.watch.items() if w.get("project_id") == pid}
+        dirs = self._dirs(d, watched)
+        statuses = dict(o.statuses(d))
+        for dd in dirs[1:]:
+            try:
+                statuses.update(o.statuses(dd))
+            except KiloUnavailable:
+                raise
+            except Exception as e:                               # noqa: BLE001
+                self.log(f"bridge: status of {dd} not read: {type(e).__name__}")
+        others = {dd for dd in dirs[1:]}
+        self._ev_wanted = {x for x in self._ev_wanted
+                           if (self._dir_pid(x) or pid) != pid} | others
+        self._ev_pid.update({dd: pid for dd in others})
+        if self.use_events and o.caps.get("event_stream") is not False and self._ev_threads:
+            for dd in others:
+                self._start_event_thread(pid, dd)
+
+        def dir_of(w: dict) -> str:
+            return w.get("dir") or d
         if now - self._last["children"] >= 10:
             for sid, w in list(watched.items()):
                 if w.get("ended_ts") and sid in self._idle_fetched and sid not in statuses:
                     continue
-                for k in o.children(sid, d) or []:
+                for k in o.children(sid, dir_of(w)) or []:
                     kid = k.get("id")
                     if kid and kid not in self.watch:
                         self.watch[kid] = {"project_id": pid, "task_id": w.get("task_id"),
+                                           "dir": w.get("dir") or "",
                                            "run_id": w.get("run_id"), "role": "helper",
                                            "phase": w.get("phase"), "attempt": w.get("attempt"),
                                            "parent_id": sid, "created_ts": _ms((k.get("time") or {})
@@ -2296,8 +2364,9 @@ class TelemetryBridge:
             busy = st.get("type") in ("busy", "retry")
             ctx = {"project_id": pid, "session_id": sid}
             meta = None
+            sd = dir_of(w)
             if f"info:{sid}" not in self.fp or sid in dirty:
-                meta = o.session(sid, d)
+                meta = o.session(sid, sd)
                 if meta is None:
                     w["missing"] = True
             sess = {"type": "session", "id": sid, "project_id": pid,
@@ -2323,14 +2392,14 @@ class TelemetryBridge:
                     self._emit(obs, commits, f"part:{part.get('id')}",
                                norm_part(part, ctx, mcp_names, w.get("label") or ""))
             due_full = (sid not in self._full_fetch
-                        or (busy and now - self._full_fetch[sid] >= (30 if self.event_state.get(pid)
+                        or (busy and now - self._full_fetch[sid] >= (30 if self._dir_events.get(sd)
                                                                      == "connected" else self.poll_s))
                         or (not busy and sid not in self._idle_fetched)
                         or sid in dirty and not busy and now - self._full_fetch.get(sid, 0) > 5
                         # v0.181.256: a 2.x event (tool call, step, run end) says it changed
                         or sid in refetch)
             if due_full and not w.get("missing"):
-                self._messages(o, d, sid, w, ctx, mcp_names, obs, commits)
+                self._messages(o, sd, sid, w, ctx, mcp_names, obs, commits)
                 self._full_fetch[sid] = now
                 if not busy:
                     self._idle_fetched.add(sid)
@@ -2338,14 +2407,14 @@ class TelemetryBridge:
                     self._idle_fetched.discard(sid)
             if busy or sid in dirty or f"todo:{sid}" not in self.fp:
                 if o.caps.get("todo") is not False:
-                    td = o.todo(sid, d)
+                    td = o.todo(sid, sd)
                     if td is not None:
                         self._emit(obs, commits, f"todo:{sid}", {
                             "type": "todo", "project_id": pid, "session_id": sid,
                             "source": "kilo /session/{id}/todo", "items": td if isinstance(td, list)
                             else td.get("todos") or [], "observed_ts": now})
             self._emit(obs, commits, f"session:{sid}", sess)
-        self._pending(pid, P, o, d, watched, obs, commits)
+        self._pending(pid, P, o, d, watched, obs, commits, dirs)
 
     @staticmethod
     def _status(st: dict, w: dict) -> dict:
@@ -2377,9 +2446,22 @@ class TelemetryBridge:
                     self._emit(obs, commits, f"part:{p['id']}",
                                norm_part(p, ctx, mcp_names, w.get("label") or ""))
 
-    def _pending(self, pid, P, o, d, watched, obs, commits) -> None:
+    def _dir_pid(self, d: str) -> str:
+        return self._ev_pid.get(d, "")
+
+    def _pending(self, pid, P, o, d, watched, obs, commits, dirs=None) -> None:
         cur = {}
-        for kind, rows in (("question", o.questions(d)), ("permission", o.permissions(d))):
+        asks = []
+        for i, dd in enumerate(dirs or [d]):
+            try:
+                asks += [("question", o.questions(dd)), ("permission", o.permissions(dd))]
+            except KiloUnavailable:
+                raise
+            except Exception as e:                               # noqa: BLE001
+                if i == 0:
+                    raise
+                self.log(f"bridge: questions of {dd} not read: {type(e).__name__}")
+        for kind, rows in asks:
             for q in rows or []:
                 sid = q.get("sessionID")
                 if sid in watched and q.get("id"):

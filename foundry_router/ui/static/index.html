@@ -5096,7 +5096,7 @@ async function tabTraining() {
         const mb = b => b >= 1e9 ? (b / 1e9).toFixed(2) + " GB" : (b / 1e6).toFixed(1) + " MB";
         const ex = ds.examples || {};
         const state = r.state === "running" ? `<span class="pill warn">working: ${esc(r.phase || "")}${r.records ? " · " + (+r.records).toLocaleString() + " records read" : ""}</span>`
-          : r.state === "done" ? '<span class="pill ok">ready</span>'
+          : r.state === "done" ? '<span class="pill ok">ready</span>' + (r.unreadable ? ` <span class="pill warn" title="${esc((r.unreadable_first || []).map(u => "record " + u.id + ": " + u.error).join("\n"))}">${(+r.unreadable).toLocaleString()} record(s) could not be read and were passed over</span>` : "")
           : r.state === "error" ? `<span class="pill bad" title="${esc(r.error || "")}">failed</span>`
           : r.state === "stopped" ? '<span class="pill warn">stopped, continues on the next run</span>'
           : '<span class="pill">not prepared yet</span>';
@@ -5147,6 +5147,7 @@ async function tabTraining() {
         const lc = d.lessons || {}, lr = lc.run || {};
         const state = lr.state === "running" ? `<span class="pill warn">looking${lr.embedded ? ` · ${(+lr.embedded).toLocaleString()} new finding(s) read` : ""}${lr.findings ? ` of ${(+lr.findings).toLocaleString()}` : ""}</span>`
           : lr.state === "failed" ? `<span class="pill bad" title="${esc(lr.error || "")}">failed</span>`
+          : lr.state === "stopped" ? `<span class="pill" title="a stopped pass writes and drops no candidate">stopped · nothing changed</span>`
           : lc.proposed ? `<span class="pill warn">${lc.proposed} waiting for you</span>`
           : lc.active ? `<span class="pill ok">${lc.active} rule(s) in use</span>`
           : '<span class="pill">nothing mined yet</span>';
@@ -7565,7 +7566,9 @@ async function tabActiveUse() {
     toast(`Make a client for the program at ${b.dataset.mk || "this address"}, then paste its key into that program`);
   });
   clearTimeout(window._auTimer);
-  window._auTimer = setTimeout(() => { if (current === "Active Use") render(); }, 10000);
+  // a hidden tab waits: nobody reads it (v0.181.372)
+  const again = () => { window._auTimer = setTimeout(() => document.hidden ? again() : current === "Active Use" && render(), 10000); };
+  again();
 }
 
 window.showRouteEdge = async (kind, src, dst) => {

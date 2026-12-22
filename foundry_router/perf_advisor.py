@@ -20,6 +20,8 @@ import logging
 import statistics
 from typing import Any, Optional
 
+from .db import SINCE, since
+
 log = logging.getLogger(__name__)
 
 _SEV_ORDER = {"critical": 0, "warning": 1, "info": 2}
@@ -535,11 +537,11 @@ def _server_rules(servers: list[dict]) -> list[dict]:
 
 def _event_rules(db, hours: float) -> list[dict]:
     out: list[dict] = []
-    win = (f"-{hours} hours",)
+    win = tuple(since(hours)[1])
 
     def count(where: str, *params) -> int:
         row = db.query_one(
-            f"SELECT COUNT(*) AS n FROM event_log WHERE datetime(ts) >= datetime('now', ?) "
+            f"SELECT COUNT(*) AS n FROM event_log WHERE {SINCE} "
             f"AND {where}", (*win, *params)) or {}
         return int(row.get("n") or 0)
     unhealthy = count("source='backend_pool' AND message LIKE '%marked unhealthy%'")
@@ -565,7 +567,7 @@ def _event_rules(db, hours: float) -> list[dict]:
             {"stalled calls": stalls}))
     import re
     cut_rows = db.query(
-        "SELECT message FROM event_log WHERE datetime(ts) >= datetime('now', ?) "
+        f"SELECT message FROM event_log WHERE {SINCE} "
         "AND source='truncation'", win)
     short = []
     for r in cut_rows:
@@ -631,7 +633,7 @@ def _event_rules(db, hours: float) -> list[dict]:
              "value; see docs/CLINE.md for a ready-made .clinerules."],
             {"trimmed requests": guard}))
     fo = db.query_one(
-        "SELECT COUNT(*) AS n FROM request_log WHERE datetime(ts) >= datetime('now', ?) "
+        f"SELECT COUNT(*) AS n FROM request_log WHERE {SINCE} "
         "AND guardrail_events LIKE '%failover:%'", win) or {}
     if int(fo.get("n") or 0) >= 3:
         out.append(_f(
@@ -763,7 +765,7 @@ def _gather(svc, hours: float) -> tuple[list, int]:
         "reasoning_tokens, cached_tokens, draft_n, decode_tps, prefill_tps, prefill_ms, "
         "ttft_ms, wall_ms, load_ms, cache_hit_pct, spec_accept_pct, finish_reason, timing_src, "
         "headers_ms, start_ms, tcp_retrans, tcp_rwnd_ms, client_gap_ms, client_tool, router_ms, "
-        "decode_ms FROM perf_samples WHERE datetime(ts) >= datetime('now', ?)", (f"-{hours} hours",))
+        f"decode_ms FROM perf_samples WHERE {SINCE}", since(hours)[1])
     groups: dict = {}
     for r in rows:
         groups.setdefault((r["model"], r["backend"] or ""), []).append(r)

@@ -220,10 +220,9 @@ def create_app(mgr: Manager, token: str, cfg_path: Optional[Path] = None,
         so no session is interrupted. Picks up new client code and settings."""
         from . import selfrestart
         try:
-            pid = selfrestart.spawn_successor(mgr.cfg["client"]["api_port"])
+            pid = selfrestart.restart(mgr)
         except Exception as e:                                    # noqa: BLE001
             return JSONResponse({"error": f"could not start a new client: {e}"}, status_code=500)
-        selfrestart.exit_soon(mgr)
         return {"ok": True, "successor_pid": pid,
                 "note": "the client restarts in a few seconds; components keep running"}
 

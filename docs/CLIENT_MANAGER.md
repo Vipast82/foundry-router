@@ -162,14 +162,23 @@ holds. One update:
    installs the old release's requirements again.
 4. **Restarts the coordinator** and waits for a heartbeat from the new process naming the
    new release.
-5. **Resumes** its own pauses (a pause someone else set is never cleared), and restarts the
-   upgrade supervisor.
-6. **Restarts the client:** it checks that the new code imports, then starts a fresh client,
-   which adopts every running component and finishes the update when it runs the new release.
+5. **Restarts the upgrade supervisor.**
+6. **Restarts the client:** it checks that the new code imports and takes this machine's
+   settings, then starts a fresh client, which adopts every running component. On Linux under
+   the service, the update first gives the unit this release's restart rules, and the client
+   ends with exit code 75 so systemd starts the new one. The new client must answer on its own
+   page within 90 seconds. If it does not, a small helper ends it, puts the old checkout back
+   and starts the old client, which undoes the rest.
+7. **Resumes** its own pauses (a pause someone else set is never cleared), once the new client
+   runs. Before v0.181.372 the pauses were cleared before the client restarted, so a client
+   that did not start could no longer be undone with the database.
 
-If steps 3–4 fail, the update rolls back: the checkout returns to the old HEAD, the database
-is restored only if the new build migrated it, the coordinator restarts on the old code, and
-the pauses are released. Kilo, OpenCode, Rojo and Blender are never restarted. The router runs
+If a step from 3 on fails, whatever the reason (a locked file, a database error, a restart that
+failed), the update rolls back: the checkout returns to the old HEAD, also when its checkout was
+cut off half way (the new release's files no index knows are removed), the database is restored
+only if the new build migrated it, the coordinator restarts on the old code, and the pauses are
+released. A check that could not reach a release source says nothing about the release and is
+tried again later. Kilo, OpenCode, Rojo and Blender are never restarted. The router runs
 on its own machine and is not updated by the client. The job is journaled in
 `<state_dir>/client-update.json`, and the last ten updates are kept there, with each step's
 log. A failed automatic update is not tried again for that release; **Update now** still can.
@@ -196,6 +205,10 @@ Upgrade order: the router first, then the workstation (INSTALL_ROUTER.md, sectio
 
 **Linux.** `foundry-client install-service` writes `~/.config/systemd/user/foundry-client.service`
 (`run --headless`) and enables it; run `loginctl enable-linger $USER` once to start it at boot.
+The unit restarts the client when it fails (`Restart=on-failure`) and when it ends with code 75
+(`RestartForceExitStatus=75`), which is how **Restart client** and an update start the new client
+under the service (v0.181.372). An
+update gives a unit written by an older release these lines and keeps its other lines.
 Inside an AppImage, start-at-logon uses the AppImage file (`$APPIMAGE`), not the temporary
 mount path.
 

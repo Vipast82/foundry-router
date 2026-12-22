@@ -116,9 +116,10 @@ def evidence(svc) -> dict:
     suite: the mean of a model's latest RUNS_PER_RUNG runs. A run on an older
     version of a suite is a different test and is not counted."""
     from .bench import suite_hash
-    rows = svc.db.query("SELECT id, suite, model, score, seconds, suite_hash, ts "
-                        "FROM bench_runs WHERE status='done' AND score IS NOT NULL "
-                        "ORDER BY id DESC")
+    from .bench import countable
+    rows = svc.db.query("SELECT id, suite, model, score, seconds, suite_hash, ts, status, "
+                        "recall, lessons, cases FROM bench_runs WHERE status='done' "
+                        "AND score IS NOT NULL ORDER BY id DESC")
     current: dict = {}
     picked: dict = {}
     older: dict = {}
@@ -127,9 +128,11 @@ def evidence(svc) -> dict:
         if s not in current:
             current[s] = suite_hash(svc, s)
         h = r["suite_hash"] or ""
-        if current[s] and h and h != current[s]:
+        if current[s] and h != current[s]:
             older.setdefault(s, set()).add(r["model"])
             continue
+        if not countable(svc, r, current[s]):
+            continue                 # the first N cases, or with recall or the rulebook
         got = picked.setdefault(s, {}).setdefault(r["model"], [])
         if len(got) < RUNS_PER_RUNG:
             got.append(r)

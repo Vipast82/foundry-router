@@ -23,7 +23,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
+from contextvars import ContextVar
 from typing import Optional
 
 from ..tools.sync import is_gateway_management_tool
@@ -36,6 +38,15 @@ _POLL_WINDOW = 120.0   # seconds: identical calls within this window count towar
 ROUTER_DATA_SERVERS = ("sqlite", "memory")
 NO_TOOLS = {"user": "?", "personas": ["\x00none"]}
 
+# the poll guard: the MCP session of this call, and what a job's status says in its text
+_mcp_session: ContextVar[str] = ContextVar("foundry_mcp_session", default="")
+_BUSY_WORDS = (r"(?:queued|pending|running|processing|rendering|generating|in[ _-]progress|"
+               r"in[ _-]queue|working|started)")
+_RUNNING = re.compile(r"\bstill\s+(?:being\s+)?" + _BUSY_WORDS + r"|\bnot (?:yet )?(?:ready|done|finished)"
+                      r"\b|\b(?:job|task|render|generation)\b[^.\n]{0,60}\b(?:is|:|=)\s*[\"'*]*" + _BUSY_WORDS
+                      + r"|[\"']job_?(?:status|state)[\"']\s*:\s*[\"']" + _BUSY_WORDS, re.I)
+_OVER = re.compile(r"\b(?:completed?|finished|succeeded|success|done|failed|cancell?ed|error|"
+                   r"not found|no such)\b", re.I)
 
 
 def _is_control_tool(td) -> bool:
@@ -288,8 +299,9 @@ class MCPAggregator:
 
     @staticmethod
     def _poll_key(name: str, arguments) -> str:
-        """The caller, the tool and its arguments: one caller's count and last status are
-        never another's (v0.181.371)."""
+        """The caller, its MCP session, the tool and its arguments: one caller's count and last
+        status are never another's (v0.181.372; the session v0.181.372: five agents may share
+        one key)."""
         import json as _json
 
         from ..request_context import caller_key
@@ -297,7 +309,28 @@ class MCPAggregator:
             args = _json.dumps(arguments or {}, sort_keys=True, default=str)
         except (TypeError, ValueError):
             args = str(arguments)
-        return f"{caller_key()}|{name}|{args}"
+        return f"{caller_key()}|{_mcp_session.get()}|{name}|{args}"
+
+    @staticmethod
+    def _is_poll(name: str, arguments, last: str) -> bool:
+        """v0.181.372: is this call asking how a job is getting on? Before, any tool counted: an
+        agent that read its console output a fifth time was told that "the job is still in
+        progress". A tool that is about a job and does not make one, or one asked for a status
+        by an id, unless its last answer says the job is over; or any whose last answer says a
+        job still runs."""
+        last = last or ""
+        if _RUNNING.search(last):
+            return True
+        if _OVER.search(last):
+            return False
+        words = set(re.split(r"[^a-z0-9]+", re.sub(r"([a-z0-9])([A-Z])", r"\1_\2",
+                                                  name.split("__", 1)[-1]).lower()))
+        if words & {"job", "jobs"}:
+            return not words & {"create", "start", "submit", "queue", "run", "make", "cancel",
+                                "add", "delete", "retry"}
+        return bool(words & {"status", "check", "poll", "progress", "result", "wait"}
+                    and any(re.search(r"(^|_)(id|ids|job|task)$", str(k).lower())
+                            for k in (arguments or {})))
 
     def _poll_guard(self, name: str, arguments) -> Optional[str]:
         """If this exact (tool + args) call has already run `threshold` times in
@@ -314,7 +347,7 @@ class MCPAggregator:
         rec = self._recent.get(key)
         if not rec or now - rec["first"] > _POLL_WINDOW:
             return None
-        if rec["count"] >= threshold:
+        if rec["count"] >= threshold and self._is_poll(name, arguments, rec.get("last") or ""):
             self.svc.db.log_event(
                 "info", "mcp_aggregator",
                 f"poll guard: {name} called {rec['count']}× in "
@@ -440,6 +473,8 @@ class MCPAggregator:
             if req is not None:
                 try:
                     client = (req.headers.get("user-agent") or "")[:120]
+                    _mcp_session.set(str(req.headers.get("mcp-session-id") or req.query_params.get(
+                        "session_id") or "")[:80])
                 except Exception:
                     client = ""
                 # Mark agent-originated calls (Hermes using Foundry as its MCP

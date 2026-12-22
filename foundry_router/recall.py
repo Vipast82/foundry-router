@@ -512,7 +512,7 @@ def forget_words(db, case_ids=None) -> None:
 
 def clear(svc) -> int:
     forget_words(svc.db)
-    return svc.db.execute_count("DELETE FROM recall_entries")
+    return svc.db.delete_in_steps("recall_entries", "1=1")
 
 
 # -- finding it again ---------------------------------------------------------------------

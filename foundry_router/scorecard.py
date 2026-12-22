@@ -26,6 +26,8 @@ import time
 from collections import defaultdict
 from typing import Optional
 
+from .db import since
+
 TERMINAL = ("COMPLETE", "CANCELLED")
 _HELPER_END = ("helper_done", "helper_delivered", "helper_failed", "helper_timed_out",
                "helper_cancelled", "helper_expired")
@@ -153,8 +155,9 @@ def _perf(db, project: str, task: str, hours: float) -> dict:
     from before perf_samples had a task column are matched through request_log."""
     where, args = ["COALESCE(p.work_task_id, r.work_task_id, '') != ''"], []
     if hours:
-        where.append("datetime(p.ts) >= datetime('now', ?)")
-        args.append(f"-{hours} hours")
+        window, args_ = since(hours, "p.ts")
+        where.append(window)
+        args += args_
     if project:
         where.append("COALESCE(p.project_id, r.project_id) = ?")
         args.append(project)
@@ -182,8 +185,9 @@ def _perf(db, project: str, task: str, hours: float) -> dict:
 def _cost(db, project: str, task: str, hours: float) -> dict:
     where, args = ["COALESCE(work_task_id,'') != ''"], []
     if hours:
-        where.append("datetime(ts) >= datetime('now', ?)")
-        args.append(f"-{hours} hours")
+        window, args_ = since(hours)
+        where.append(window)
+        args += args_
     if project:
         where.append("project_id=?")
         args.append(project)

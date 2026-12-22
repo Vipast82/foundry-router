@@ -14,6 +14,7 @@ import json
 import os
 import re
 
+from . import model_calls
 from .adapters.foundry import FoundryDenied, FoundryError
 from .profile import matches_any
 
@@ -114,6 +115,8 @@ _OK_VALIDITY = {"ok", "valid", "good", "pass", "passed", "yes", "true"}
 
 # B3 (2026-10-21): the structured retry of an inconclusive batch asks for this exact shape
 # (Foundry passes it on as a json_schema response format)
+FINDINGS_KEPT = 300                  # of one answer, in its record (the event shows ten)
+
 VISION_SCHEMA = {
     "type": "object",
     "required": ["verdict", "frames", "limitations"],
@@ -380,9 +383,20 @@ def _batch(P, todo: list) -> tuple:
 
 
 def step(c, P, t: dict, spec, rule, revision: str) -> None:
-    """One fail-closed approval attempt; the caller rechecks artifact hashes."""
+    """One fail-closed approval attempt; the caller rechecks artifact hashes. The model calls
+    run beside the tick (model_calls): while one is out, this returns at once."""
     if not enabled(P) or rule.kind != "visual" or P.foundry is None:
         return
+    if model_calls.of(c).running(P.id, t["task_id"]):
+        return
+    try:
+        _step(c, P, t, spec, rule, revision)
+    except model_calls.Pending:
+        c.store.update_task(P.id, t["task_id"], next_action="visual review: waiting for the "
+                            "model's answer")
+
+
+def _step(c, P, t: dict, spec, rule, revision: str) -> None:
     if _inconclusive_waiting(c, P, t):
         return
     if str(getattr(rule, "rubric", "") or "").lower() == "asset":
@@ -443,13 +457,16 @@ def step(c, P, t: dict, spec, rule, revision: str) -> None:
     tries = int((data0.get("visual_uncertain") or {}).get(fingerprint[:16]) or 0)
     key = f"visual-approval:{pid}:{tid}:{fingerprint}" + (f":retry{tries}" if tries else "")
     prior = c.store.op_begin(key, pid, tid, "visual_approval")
-    if prior:
+    calls, call = model_calls.of(c), (pid, tid, key)
+    asked = calls.started(call)                  # made on an earlier tick: only its answer
+    if prior and not asked:
         result = prior.get("result") or {}
         if prior["status"] == "done":
             actor = f"model:{persona}/{result.get('served_model') or 'unknown'}"
-            if partial and result.get("verdict") in ("approve", "uncertain"):
+            if partial and result.get("verdict") == "approve":
                 # one batch of a large set: its frames join the clean memory; the set's
-                # approval is recorded only once every frame is covered
+                # approval is recorded only once every frame is covered (v0.181.372: an
+                # inconclusive one goes through _uncertain below, as an unbatched one does)
                 remember_clean(c.store, pid, tid, [arts[r] for r, _, _ in frames])
                 return
             if result.get("verdict") == "approve" and not c._valid_approval(
@@ -464,7 +481,7 @@ def step(c, P, t: dict, spec, rule, revision: str) -> None:
                 # W1.3: an inconclusive answer is retried once (structured), then
                 # accepted with notes; never a dead end at AWAITING_HUMAN
                 _uncertain(c, P, t, revision, arts, actor, fingerprint, tries,
-                           list(result.get("findings") or []))
+                           list(result.get("findings") or []), frames, todo, partial)
             return
         from .lead import PROCESS_START
         if prior["status"] == "deferred" and c.clock() >= float(
@@ -506,18 +523,16 @@ def step(c, P, t: dict, spec, rule, revision: str) -> None:
         parts.append({"type": "image_url", "image_url": {
             "url": f"data:{mime};base64,{base64.b64encode(blob).decode()}"}})
     try:
-        P.foundry.bind(sid, pid, tid, t["run_id"], "visual_reviewer", persona,
-                       parent=t.get("session_id") or "", purpose="review")
-        c.store.op_update(key, "calling", {"session_id": sid})
+        if not asked:
+            P.foundry.bind(sid, pid, tid, t["run_id"], "visual_reviewer", persona,
+                           parent=t.get("session_id") or "", purpose="review")
+            c.store.op_update(key, "calling", {"session_id": sid})
         kw = {"schema": VISION_SCHEMA} if tries else {}
-        from . import keepalive
-        # 2026-11-16 FIN-3a: a batch call (10 frames) can take minutes and ran with no
-        # heartbeat cover, so the coordinator looked dead mid-review and was restarted
-        with keepalive.busy(f"visual review {tid}", 900):
-            raw, meta = P.foundry.chat(persona, [
-                {"role": "system", "content": "You are a read-only, independent vision reviewer. "
-                 "Judge only the actual attached frames. Never waive test gates or invent evidence."},
-                {"role": "user", "content": parts}], session_id=sid, max_tokens=5000, **kw)
+        raw, meta = calls.get(call, lambda: P.foundry.chat(persona, [
+            {"role": "system", "content": "You are a read-only, independent vision reviewer. "
+             "Judge only the actual attached frames. Never waive test gates or invent evidence."},
+            {"role": "user", "content": parts}], session_id=sid, max_tokens=5000, **kw))
+        calls.done(call)
     except FoundryDenied as e:
         delay = max(60, int(e.retry_after or 300))
         c.store.op_update(key, "deferred", {"retry_at": c.clock() + delay,
@@ -534,8 +549,9 @@ def step(c, P, t: dict, spec, rule, revision: str) -> None:
     verdict, findings = _valid_verdict(answer, frames, arts)
     if served not in {r["model"] for r in routes}:
         verdict, findings = "uncertain", ["actual serving model was not verified as vision-capable"]
+    # (every finding: the next tick makes the fix list and asks the judge from this record)
     c.store.op_update(key, "done", {"session_id": sid, "verdict": verdict,
-                                    "served_model": served, "findings": findings[:10],
+                                    "served_model": served, "findings": findings[:FINDINGS_KEPT],
                                     "response_sha256": hashlib.sha256(str(raw).encode()).hexdigest()})
     c.store.update_session(sid, status="ended", outcome=verdict, ended_ts=c.clock())
     c.store.event(pid, tid, "model_visual_review", session_id=sid, detail={
@@ -556,14 +572,6 @@ def step(c, P, t: dict, spec, rule, revision: str) -> None:
         c.store.update_task(pid, tid, next_action=f"visual review: batch of {len(frames)} "
                             f"approved; {len(todo) - len(frames)} frame(s) left")
         return
-    if partial and verdict == "uncertain" and tries >= 1:
-        # the batch's one structured retry was also inconclusive: its frames are taken
-        # with notes (as a whole set would be) and the next batch follows
-        remember_clean(c.store, pid, tid, [arts[r] for r, _, _ in frames])
-        c.store.event(pid, tid, "visual_approval_batch", detail={
-            "revision": revision, "frames": len(frames), "left": len(todo) - len(frames),
-            "notes": findings[:5], "accepted_with_notes": True})
-        return
     if verdict == "approve" and _held(c, pid, tid, t, revision)["findings"]:
         # the last batch is clean, earlier batches of this revision were not
         _send_held(c, P, t, revision, arts, _held(c, pid, tid, t, revision), actor)
@@ -573,12 +581,16 @@ def step(c, P, t: dict, spec, rule, revision: str) -> None:
     elif verdict == "changes_required":
         _changes_or_hold(c, P, t, revision, arts, actor, findings, frames, todo, partial)
     else:
-        _uncertain(c, P, t, revision, arts, actor, fingerprint, tries, findings)
+        _uncertain(c, P, t, revision, arts, actor, fingerprint, tries, findings, frames, todo,
+                   partial)
 
 
 def _uncertain(c, P, t: dict, revision: str, arts: dict, actor: str, fingerprint: str,
-               tries: int, findings: list) -> None:
-    """W1.3: one structured retry of an inconclusive review, then accept with notes."""
+               tries: int, findings: list, frames=(), todo=(), partial: bool = False) -> None:
+    """W1.3: one structured retry of an inconclusive review, then accept with notes. A batch of
+    a large set (`partial`) goes the same way, waits included (v0.181.372: a second inconclusive
+    answer took its frames as clean); at the end only its frames are taken, with notes, and the
+    next batch follows."""
     pid, tid = P.id, t["task_id"]
     if tries < 1 and callable(getattr(c.store, "merge_data", None)):
         cur = dict((_task(c.store, pid, tid, t) or {}).get("data") or {})
@@ -610,6 +622,12 @@ def _uncertain(c, P, t: dict, revision: str, arts: dict, actor: str, fingerprint
         c.store.event(pid, tid, "visual_owner_items", detail={
             "revision": revision, "items": ["visual review stayed inconclusive after "
                                             f"{waits} deferred re-reviews"] + findings[:9]})
+    if partial:
+        remember_clean(c.store, pid, tid, [arts[r] for r, _, _ in frames])
+        c.store.event(pid, tid, "visual_approval_batch", detail={
+            "revision": revision, "frames": len(frames), "left": len(todo) - len(frames),
+            "notes": findings[:5], "accepted_with_notes": True})
+        return
     _accept_with_notes(c, P, t, revision, arts, actor,
                        [f"inconclusive after one structured retry: {f}" for f in findings[:10]]
                        or ["inconclusive after one structured retry"],
@@ -730,34 +748,41 @@ def _judge(c, P, t: dict, revision: str, arts: dict, findings: list):
         parts.append({"type": "text", "text": f"Frame {rel}"})
         parts.append({"type": "image_url", "image_url": {
             "url": f"data:{mime};base64,{base64.b64encode(blob).decode()}"}})
-    raw = meta = None
-    persona = ""
     # The configured judge first; when the router refuses it (a persona this client key
     # may not use: VR-MAP1 2026-11-05 "may not use model 'Foundry-Kilo-Vision-Deep'") or it
     # has no vision route, the visual reviewer's persona judges, so rulings still happen.
-    for persona in personas:
-        try:
-            info = P.foundry.persona_info(persona) or {}
-            routes = info.get("routes") or []
-            if not routes or not all(r.get("vision") is True for r in routes):
-                c.store.event(pid, tid, "visual_judge_unavailable", detail={
-                    "persona": persona, "error": "no vision route on every model"})
-                continue
-            sid = "visual-judge-" + hashlib.sha256(
-                json.dumps([revision, findings, persona]).encode()).hexdigest()[:20]
-            # The router's work binding knows visual_reviewer, not visual_judge (that name
-            # is only the profile role that picks the persona); VR-MAP1 got HTTP 400.
-            P.foundry.bind(sid, pid, tid, t.get("run_id") or "", "visual_reviewer", persona,
-                           parent=t.get("session_id") or "", purpose="review")
-            raw, meta = P.foundry.chat(persona, [
-                {"role": "system", "content": "You are an impartial vision judge. Rule only "
-                 "on what the attached frames show."},
-                {"role": "user", "content": parts}], session_id=sid, max_tokens=3000,
-                schema=JUDGE_SCHEMA)
-            break
-        except Exception as e:                                   # noqa: BLE001
-            c.store.event(pid, tid, "visual_judge_unavailable", detail={
-                "persona": persona, "error": str(e)[:300]})
+    def ask():
+        problems = []
+        for persona in personas:
+            try:
+                info = P.foundry.persona_info(persona) or {}
+                routes = info.get("routes") or []
+                if not routes or not all(r.get("vision") is True for r in routes):
+                    problems.append((persona, "no vision route on every model"))
+                    continue
+                sid = "visual-judge-" + hashlib.sha256(
+                    json.dumps([revision, findings, persona]).encode()).hexdigest()[:20]
+                # The router's work binding knows visual_reviewer, not visual_judge (that name
+                # is only the profile role that picks the persona); VR-MAP1 got HTTP 400.
+                P.foundry.bind(sid, pid, tid, t.get("run_id") or "", "visual_reviewer", persona,
+                               parent=t.get("session_id") or "", purpose="review")
+                raw, meta = P.foundry.chat(persona, [
+                    {"role": "system", "content": "You are an impartial vision judge. Rule only "
+                     "on what the attached frames show."},
+                    {"role": "user", "content": parts}], session_id=sid, max_tokens=3000,
+                    schema=JUDGE_SCHEMA)
+                return raw, meta, persona, problems
+            except Exception as e:                               # noqa: BLE001
+                problems.append((persona, str(e)[:300]))
+        return None, None, "", problems
+    calls = model_calls.of(c)
+    call = (pid, tid, "visual-judge:" + hashlib.sha256(
+        json.dumps([revision, findings, personas]).encode()).hexdigest())
+    raw, meta, persona, problems = calls.get(call, ask)
+    calls.done(call)
+    for name, why in problems:
+        c.store.event(pid, tid, "visual_judge_unavailable", detail={"persona": name,
+                                                                    "error": why})
     if raw is None:
         return None
     rulings = (_answer(raw) or {}).get("rulings")
@@ -854,15 +879,17 @@ def _send_held(c, P, t: dict, revision: str, arts: dict, held: dict, actor: str)
     cur = dict((_task(c.store, pid, tid, t) or {}).get("data") or {})
     rounds = int(cur.get("visual_changes_rounds") or 0)
     findings = list(held["findings"])
-    c.store.merge_data(pid, tid, visual_round=None)
-    c.store.event(pid, tid, "visual_full_list", detail={
-        "revision": revision, "findings": len(findings), "round": rounds + 1})
+
+    def sending():
+        c.store.merge_data(pid, tid, visual_round=None)
+        c.store.event(pid, tid, "visual_full_list", detail={
+            "revision": revision, "findings": len(findings), "round": rounds + 1})
     _changes(c, P, t, revision, arts, actor, findings,
-             lead_in=FULL_LIST_NOTE.format(n=len(findings), round=rounds + 1))
+             lead_in=FULL_LIST_NOTE.format(n=len(findings), round=rounds + 1), sending=sending)
 
 
 def _changes(c, P, t: dict, revision: str, arts: dict, actor: str, findings: list,
-             lead_in: str = "") -> None:
+             lead_in: str = "", sending=None) -> None:
     """Vision CHANGES after closeout: back into a fix round (CHANGES_REQUIRED). With
     [approval] visual_rounds_max set, rounds continue until the frames are clean; from
     visual_rounds_before_judge on, a judge model rules on each finding first; at the max
@@ -872,6 +899,12 @@ def _changes(c, P, t: dict, revision: str, arts: dict, actor: str, findings: lis
     cur = dict((_task(c.store, pid, tid, t) or {}).get("data") or {})
     rounds = int(cur.get("visual_changes_rounds") or 0)
     before, hard = _round_limits(P)
+    rulings = None
+    if hard is not None and before <= rounds < hard:
+        # first: while the judge's answer is out (Pending) nothing may have been written yet
+        rulings = _judge(c, P, t, revision, arts, findings)
+    if sending is not None:
+        sending()
     if hard is not None:
         if rounds >= hard:
             c.store.event(pid, tid, "visual_rounds_exhausted", detail={
@@ -879,22 +912,19 @@ def _changes(c, P, t: dict, revision: str, arts: dict, actor: str, findings: lis
             _accept_with_notes(c, P, t, revision, arts, actor, findings,
                                f"after {rounds} fix round(s): the cap; owner to review")
             return
-        if rounds >= before:
-            rulings = _judge(c, P, t, revision, arts, findings)
-            if rulings is not None:
-                real = [x for x in rulings if x["ruling"] == "real"]
-                owner = [x for x in rulings if x["ruling"] == "owner"]
-                if not real:
-                    if owner:
-                        c.store.event(pid, tid, "visual_owner_items", detail={
-                            "revision": revision,
-                            "items": [x["finding"][:300] for x in owner]})
-                    _accept_with_notes(c, P, t, revision, arts, actor,
-                                       [f"judge {x['ruling']}: {x['finding']}" for x in rulings],
-                                       "(judge: no real defect left)")
-                    return
-                findings = [x["finding"] + (f" -- judge: {x['instruction']}"
-                                            if x["instruction"] else "") for x in real]
+        if rulings is not None:
+            real = [x for x in rulings if x["ruling"] == "real"]
+            owner = [x for x in rulings if x["ruling"] == "owner"]
+            if not real:
+                if owner:
+                    c.store.event(pid, tid, "visual_owner_items", detail={
+                        "revision": revision, "items": [x["finding"][:300] for x in owner]})
+                _accept_with_notes(c, P, t, revision, arts, actor,
+                                   [f"judge {x['ruling']}: {x['finding']}" for x in rulings],
+                                   "(judge: no real defect left)")
+                return
+            findings = [x["finding"] + (f" -- judge: {x['instruction']}"
+                                        if x["instruction"] else "") for x in real]
         if callable(getattr(c, "reject_human", None)):
             if callable(getattr(c.store, "merge_data", None)):
                 c.store.merge_data(pid, tid, visual_changes_rounds=rounds + 1)

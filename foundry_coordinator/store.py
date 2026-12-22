@@ -116,6 +116,10 @@ def _uj(v, default=None):
         return default
 
 
+class OwnerLost(RuntimeError):
+    """Another coordinator process took this store."""
+
+
 def _owner_dead(owner_id: str) -> bool:
     """True when the owner id names a process on THIS host that no longer exists (a
     coordinator killed without releasing its lock, 2026-10-22). A live process, another
@@ -212,10 +216,26 @@ class Store:
             self.set_meta("owner", _j({"id": me, "beat": time.time()}))
         return me
 
-    def heartbeat(self, me: str) -> None:
-        cur = _uj(self.meta("owner"), {})
-        if cur.get("id") == me:
-            self.set_meta("owner", _j({"id": me, "beat": time.time()}))
+    def heartbeat(self, me: str, wait_s: float = -1) -> bool:
+        """Refresh this process's owner record. False when another process has taken the store:
+        two coordinators on one database start two sessions in one checkout, so the caller
+        stops (v0.181.372: it went on). `wait_s`: how long to wait for the store's lock (the
+        keep-alive thread; -1 = as long as it takes)."""
+        if not self._lock.acquire(timeout=wait_s):
+            return True                                  # busy, so nothing is known
+        try:
+            with self.tx():
+                cur = _uj(self.meta("owner"), {})
+                if cur and cur.get("id") != me:
+                    return False
+                self.set_meta("owner", _j({"id": me, "beat": time.time()}))
+            return True
+        finally:
+            self._lock.release()
+
+    def owner(self) -> str:
+        """The id of the process that owns this store, "" when none."""
+        return str(_uj(self.meta("owner"), {}).get("id") or "")
 
     def release_owner(self, me: str) -> None:
         cur = _uj(self.meta("owner"), {})

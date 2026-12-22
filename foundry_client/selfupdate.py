@@ -63,17 +63,21 @@ import uuid
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import __version__, release_git as RG, release_source as RS, selfrestart
+from . import __version__, autostart, release_git as RG, release_source as RS, selfrestart
 from .components import console_python, manager_python, safe_point
 from .config import expand
 
 STATE_FILE = "client-update.json"
 ACTOR = "client-update"
-PHASES = ("checking", "making_gap", "installing", "restarting_coordinator", "resuming",
-          "restarting_supervisor", "restarting_client")
+# v0.181.372: the projects stay paused until the new client answers, so a client that does not
+# start can still be undone with the database (before, `resuming` came after the coordinator)
+PHASES = ("checking", "making_gap", "installing", "restarting_coordinator",
+          "restarting_supervisor", "restarting_client", "resuming")
 TERMINAL = ("done", "failed", "rolled_back", "cancelled")
-# a failure here puts the old build back
-ROLLBACK_PHASES = ("installing", "restarting_coordinator")
+# any failure here puts the old build back
+ROLLBACK_PHASES = ("installing", "restarting_coordinator", "restarting_supervisor",
+                   "restarting_client")
+CHECKOUT_S = 900                              # a slow disk or a virus scanner
 # phases a cancel can still stop (nothing has changed yet)
 CANCELLABLE = ("checking", "making_gap")
 HISTORY = 10
@@ -99,12 +103,46 @@ def parse_version(v: str) -> tuple:
 
 def git(repo: str, *args: str, check: bool = True, timeout: float = 120,
         env: Optional[dict] = None) -> subprocess.CompletedProcess:
-    r = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, env=env,
-                       encoding="utf-8", errors="replace", timeout=timeout,
-                       stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+    try:
+        r = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, env=env,
+                           encoding="utf-8", errors="replace", timeout=timeout,
+                           stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+    except subprocess.TimeoutExpired:
+        if not check:
+            raise
+        raise UpdateFailed(f"git {' '.join(args[:3])} did not finish within {int(timeout)} s") \
+            from None
     if check and r.returncode:
         raise UpdateFailed(f"git {' '.join(args[:3])} failed: {(r.stderr or r.stdout).strip()[:300]}")
     return r
+
+
+def put_back(repo: str, prior: str, sha: str) -> None:
+    """The checkout at `prior` again, also when the checkout of `sha` was cut off half way: HEAD
+    still names `prior` then, with some of the new files in place. The caller knows that this
+    folder had no local changes and that the git it ended is gone."""
+    gd = git(repo, "rev-parse", "--absolute-git-dir").stdout.strip()
+    try:
+        os.unlink(os.path.join(gd, "index.lock"))      # left by the git that was ended
+    except OSError:
+        pass
+    git(repo, "-c", "advice.detachedHead=false", "checkout", "--quiet", "--force", "--detach",
+        prior, timeout=CHECKOUT_S)
+    if not sha:
+        return
+    # new files of the release that no index knows: they would stop the next update
+    new = git(repo, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", prior,
+              sha).stdout.split("\0")
+    for rel in [f for f in new if f]:
+        p = os.path.join(repo, *rel.split("/"))
+        if not os.path.isfile(p) or os.path.islink(p):
+            continue
+        want = git(repo, "rev-parse", f"{sha}:{rel}", check=False).stdout.strip()
+        if git(repo, "hash-object", "--path", rel, "--", p, check=False).stdout.strip() == want:
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
 
 
 def release_at(repo: str, ref: str) -> str:
@@ -217,10 +255,13 @@ class Ops:
         return bool(getattr(sys, "frozen", False))
 
     def smoke(self, deploy: str) -> str:
-        """'' when the new code imports, else the error."""
+        """'' when the new code imports and takes this machine's settings, else the error."""
         r = subprocess.run([console_python(sys.executable), "-c",
-                            "import foundry_client.api, foundry_client.manager, "
-                            "foundry_coordinator.engine, foundry_coordinator.supervisor"],
+                            "import foundry_client.__main__, foundry_client.api, "
+                            "foundry_client.manager, foundry_client.tray, foundry_client.relay, "
+                            "foundry_client.lane, foundry_client.mcp_relay, "
+                            "foundry_coordinator.engine, foundry_coordinator.supervisor\n"
+                            "from foundry_client import config\nconfig.load()"],
                            cwd=deploy, capture_output=True, text=True, timeout=180,
                            stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
         return "" if r.returncode == 0 else (r.stderr or r.stdout).strip()[-600:]
@@ -247,11 +288,29 @@ class Ops:
             return str(e)
         return "" if r.returncode == 0 else (r.stderr or r.stdout).strip()[-600:]
 
-    def restart_client(self, deploy: str) -> None:
-        # selfrestart and components are imported with this module: once the checkout has
-        # moved, a lazy import here would load the NEW code into this old client
-        selfrestart.spawn_successor(self.mgr.cfg["client"]["api_port"], cwd=deploy)
-        selfrestart.exit_soon(self.mgr, delay=2.0)
+    def restart_client(self, deploy: str, journal: str = "") -> None:
+        # selfrestart, autostart and components are imported with this module: once the checkout
+        # has moved, a lazy import here would load the NEW code into this old client
+        if autostart.service_path().is_file() and not _plat.is_windows():
+            # the unit gets the new release's restart rules before the restart that needs them
+            subprocess.run([console_python(sys.executable), "-m", "foundry_client",
+                            "refresh-service"], cwd=deploy, capture_output=True, timeout=120,
+                           stdin=subprocess.DEVNULL)
+        selfrestart.restart(self.mgr, cwd=deploy, journal=journal, delay=2.0)
+
+    def client_answers(self) -> bool:
+        """This client's own page answers (the update is not over before)."""
+        import urllib.error
+        import urllib.request
+        op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            op.open(f"http://127.0.0.1:{self.mgr.cfg['client']['api_port']}/api/status",
+                    timeout=3).close()
+            return True
+        except urllib.error.HTTPError:
+            return True
+        except (OSError, ValueError):
+            return False
 
     def event(self, text: str) -> None:
         self.mgr._event("update", text)
@@ -466,7 +525,10 @@ class Updater:
                 return None
             phase = job["phase"]
             if phase == "verifying_client":
-                return self._verify_client(d)
+                out = self._verify_client(d)
+                if out is not None:
+                    return out
+                continue
             try:
                 if self.cancel_evt.is_set() and phase in CANCELLABLE:
                     raise Cancelled()
@@ -480,11 +542,18 @@ class Updater:
                 self._release(d)
                 return self._finish(d, "failed", f"stopped at {phase.replace('_', ' ')}; "
                                                  "nothing was changed", str(e))
+            except Exception as e:                                # noqa: BLE001
+                # v0.181.372: a locked file, a database error, a restart that failed: whatever
+                # it was, a half-made change is undone (before, the new release stayed)
+                if phase not in ROLLBACK_PHASES:
+                    raise
+                return self._rollback(d, f"{phase.replace('_', ' ')}: {type(e).__name__}: {e}")
             if out is not None:            # the phase ended the job (done, or a client restart)
                 return out
             nxt = PHASES.index(phase) + 1
             if nxt >= len(PHASES):
-                return self._finish(d, "done", f"updated to {job['tag']}")
+                return self._finish(d, "done", job.pop("end_text", "") or f"updated to {job['tag']}",
+                                    job.pop("end_error", ""))
             self._note(d, f"{phase.replace('_', ' ')} done", PHASES[nxt])
 
     # checking --------------------------------------------------------------------
@@ -498,8 +567,15 @@ class Updater:
         sources = sl.refresh() if sl else [RS.github()]
         if not RS.plain(sources):
             return self._from_sources(d, sources)
-        git(dep, "fetch", "--quiet", "origin", "--tags", "+refs/heads/main:refs/remotes/origin/main",
-            timeout=300)
+        try:
+            git(dep, "fetch", "--quiet", "origin", "--tags",
+                "+refs/heads/main:refs/remotes/origin/main", timeout=300)
+        except UpdateFailed:
+            # v0.181.372: no connection says nothing about the release: tried again later
+            job["retry_auto"] = True
+            d["source_wait"] = {"tag": tag, "next": self.clock() + SOURCE_WAIT_S,
+                                "since": (d.get("source_wait") or {}).get("since") or self.clock()}
+            raise
         r = git(dep, "rev-parse", "--verify", "--quiet", f"refs/tags/{tag}^{{commit}}", check=False)
         if r.returncode:
             raise UpdateFailed(f"the tag {tag} is not in the repository")
@@ -711,11 +787,24 @@ class Updater:
             job["install_started"] = True
             self.save(d)
             git(dep, "-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach",
-                job["sha"])
+                job["sha"], timeout=CHECKOUT_S)
         if git(dep, "rev-parse", "HEAD").stdout.strip() != job["sha"]:
             raise UpdateFailed("the checkout did not land on the release")
         self._note(d, f"deploy checkout moved to {job['tag']}")
         self._requirements(d)
+        if self._runs_here():
+            err = self.ops.smoke(dep)
+            if err:
+                raise UpdateFailed(f"the new client does not start on this machine: {err}")
+
+    def _runs_here(self) -> bool:
+        """This client's own code is the checkout that moves (not an installed build)."""
+        if self.ops.frozen():
+            return False
+        try:
+            return os.path.samefile(self.ops.client_runs_from(), self.deploy())
+        except OSError:
+            return False
 
     DEPENDENCY_FILES = ("pyproject.toml", "requirements.txt")
 
@@ -803,35 +892,42 @@ class Updater:
     def _restarting_client(self, d: dict) -> Optional[dict]:
         job, dep = d["job"], self.deploy()
         if self.ops.frozen():
-            return self._finish(d, "done", f"updated to {job['tag']}: the coordinator and the "
-                                           "upgrade supervisor run it from the release "
-                                           "checkout's venv; this installed client (the tray "
-                                           "app) keeps its own version until you install the "
-                                           "new Foundry Client package")
-        try:
-            same = os.path.samefile(self.ops.client_runs_from(), dep)
-        except OSError:
-            same = False
-        if not same:
-            return self._finish(d, "done", f"updated to {job['tag']}; the client runs from "
-                                           f"{self.ops.client_runs_from()}, not the deploy "
-                                           "checkout, so it was not restarted")
-        err = self.ops.smoke(dep)
-        if err:
-            return self._finish(d, "done", f"updated the coordinator to {job['tag']}, but the "
-                                           "new client code does not import, so this client "
-                                           "keeps running the old code", err)
+            job["end_text"] = (f"updated to {job['tag']}: the coordinator and the upgrade "
+                               "supervisor run it from the release checkout's venv; this "
+                               "installed client (the tray app) keeps its own version until you "
+                               "install the new Foundry Client package")
+            return None
+        if not self._runs_here():
+            job["end_text"] = (f"updated to {job['tag']}; the client runs from "
+                               f"{self.ops.client_runs_from()}, not the deploy checkout, so it "
+                               "was not restarted")
+            return None
         self._note(d, "starting a fresh client on the new code", "verifying_client")
-        self.ops.restart_client(dep)
+        try:
+            self.ops.restart_client(dep, self.path())
+        except Exception:
+            job["phase"] = "restarting_client"
+            raise
         return job
 
-    def _verify_client(self, d: dict) -> dict:
+    def _verify_client(self, d: dict) -> Optional[dict]:
+        """In the client that was started: the new one, or the old one again after the helper
+        put the checkout back (selfrestart.HELPER) because the new one did not answer."""
         job = d["job"]
-        if self.current == job["release"]:
-            return self._finish(d, "done", f"updated to {job['tag']}")
-        return self._finish(d, "done", f"updated the coordinator to {job['tag']}; the client "
-                                       f"restarted but runs {self.current}",
-                            f"the client runs {self.current}, not {job['release']}")
+        if job.get("client_failed"):
+            return self._rollback(d, job["client_failed"])
+        answers = getattr(self.ops, "client_answers", None)
+        end = self.clock() + selfrestart.WATCH_S * 2
+        while answers and not answers():
+            if self.clock() > end:                # the helper ends this client and puts it back
+                break
+            self.sleep(1.0)
+        if self.current != job["release"]:
+            job["end_text"] = (f"updated the coordinator to {job['tag']}; the client restarted "
+                               f"but runs {self.current}")
+            job["end_error"] = f"the client runs {self.current}, not {job['release']}"
+        self._note(d, f"the client runs {self.current}", "resuming")
+        return None
 
     # rollback --------------------------------------------------------------------
     def _rollback(self, d: dict, why: str) -> dict:
@@ -840,12 +936,11 @@ class Updater:
         runs = self.ops.component_wanted("coordinator")
         try:
             head = git(dep, "rev-parse", "HEAD").stdout.strip()
-            if head != job["prior_sha"]:
-                if head != job.get("sha"):
-                    raise UpdateFailed(f"the checkout is at {head[:9]}, neither the old "
-                                       f"{job['prior_sha'][:9]} nor the release: left for you")
-                git(dep, "-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach",
-                    job["prior_sha"])
+            if head not in (job["prior_sha"], job.get("sha")):
+                raise UpdateFailed(f"the checkout is at {head[:9]}, neither the old "
+                                   f"{job['prior_sha'][:9]} nor the release: left for you")
+            if job.get("install_started") or head != job["prior_sha"]:
+                put_back(dep, job["prior_sha"], job.get("sha") or "")
                 steps.append(f"checkout back on {job.get('prior_release') or job['prior_sha'][:9]}")
             if job.get("deps") in ("installing", "installed"):
                 venv = getattr(self.ops, "venv_python", None)

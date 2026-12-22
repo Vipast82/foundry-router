@@ -647,8 +647,9 @@ async def activity(request: Request):
     # stream: vLLM/OpenRouter report no per-request timings) is flagged in the UI.
     _tsrc = {r["model"]: r.get("timing_src") or "" for r in svc.db.query(
         "SELECT model, timing_src FROM perf_samples WHERE id IN "
-        "(SELECT MAX(id) FROM perf_samples WHERE decode_tps IS NOT NULL "
-        " GROUP BY model)")}
+        # the newest 20,000 calls, not every row: the Live page asks for this every few seconds
+        "(SELECT MAX(id) FROM perf_samples WHERE decode_tps IS NOT NULL AND "
+        " id > (SELECT MAX(id) FROM perf_samples) - 20000 GROUP BY model)")}
 
     def _eff_tps(model_id):
         a = _eff.get(model_id)
@@ -942,24 +943,21 @@ async def perf_clear(request: Request):
                                               ("requests", False),
                                               ("benchmarks", False))}
     out: dict = {"ok": True}
+    # v0.181.372: every delete here goes in small steps on a worker thread
     if want["samples"]:
-        out["samples"] = ph.clear_samples(svc.db, model=model, backend=backend,
-                                          run_label=run_label)
+        out["samples"] = await asyncio.to_thread(ph.clear_samples, svc.db, model=model,
+                                                 backend=backend, run_label=run_label)
     if want["live"] or want["truncations"] or want["benchmarks"]:
         out["models_reset"] = svc.registry.reset_perf_stats(
             model, speed=want["live"], truncations=want["truncations"],
             latency_benchmark=want["benchmarks"])
     if want["truncations"]:
-        if model:
-            out["events"] = svc.db.execute(
-                "DELETE FROM event_log WHERE source='facade' AND "
-                "message LIKE ? AND message LIKE '%TRUNCATED%'", (f"{model} %",))
-        else:
-            out["events"] = svc.db.execute(
-                "DELETE FROM event_log WHERE source='facade' "
-                "AND message LIKE '%TRUNCATED%'")
+        out["events"] = await asyncio.to_thread(
+            svc.db.delete_in_steps, "event_log",
+            "source='facade' AND message LIKE ? AND message LIKE '%TRUNCATED%'",
+            (f"{model} %" if model else "%",))
     if want["requests"] and not model:
-        out["requests"] = svc.db.execute("DELETE FROM request_log")
+        out["requests"] = await asyncio.to_thread(svc.db.delete_in_steps, "request_log", "1=1")
     scope = f"model {model}" if model else "all models"
     if backend:
         scope += f", backend {backend}"
@@ -994,8 +992,9 @@ async def mcp_metrics_api(request: Request):
     except (TypeError, ValueError):
         hours = 24
     names, mark, whose = await asyncio.to_thread(_mcp_whose, svc, q.get("owner") or "")
-    out = mcp_metrics.summary(svc.db, hours=hours, source=q.get("source") or None,
-                              server=q.get("server") or None, whose=whose)
+    out = await asyncio.to_thread(
+        mcp_metrics.summary, svc.db.reader(), hours=hours, source=q.get("source") or None,
+        server=q.get("server") or None, whose=whose)
     out["owners"] = names
     out["live"] = {"in_flight": svc.mcp.active_calls(),
                    "sessions": svc.mcp.session_status() if hasattr(svc.mcp, "session_status") else {}}
@@ -1013,8 +1012,9 @@ async def mcp_metrics_recent(request: Request):
     except (TypeError, ValueError):
         hours, limit = None, 100
     names, mark, whose = await asyncio.to_thread(_mcp_whose, svc, q.get("owner") or "")
-    return {"calls": mcp_metrics.recent(
-        svc.db, limit=limit, hours=hours, source=q.get("source") or None,
+    return {"calls": await asyncio.to_thread(
+        mcp_metrics.recent, svc.db.reader(), limit=limit, hours=hours,
+        source=q.get("source") or None,
         server=q.get("server") or None, tool=q.get("tool") or None,
         errors_only=q.get("errors") in ("1", "true"), whose=whose, mark=mark),
         "owners": names}
@@ -1025,7 +1025,7 @@ async def mcp_metrics_clear(request: Request):
     svc = _svc(request)
     from .. import mcp_metrics
     b = await request.json() if (await request.body()) else {}
-    n = mcp_metrics.clear(svc.db, server=(b.get("server") or None))
+    n = await asyncio.to_thread(mcp_metrics.clear, svc.db, server=(b.get("server") or None))
     svc.db.log_event("info", "admin", f"MCP metrics cleared ({n} call(s)"
                      + (f", server {b['server']}" if b.get("server") else "") + ")")
     return {"ok": True, "removed": n}
@@ -1140,8 +1140,8 @@ async def cost_compare(request: Request):
         if t == "openai-compatible" and info.get("subscription"):
             return "openai-compatible-subscription"
         return t
-    d = pricing.compute_costs(
-        svc.db, hours=hours, model=(q.get("model") or None),
+    d = await asyncio.to_thread(
+        pricing.compute_costs, svc.db.reader(), hours=hours, model=(q.get("model") or None),
         watts=max(0.0, _f("watts", pricing.DEFAULT_WATTS)),
         kwh_rate=max(0.0, _f("kwh", pricing.DEFAULT_KWH_RATE)),
         backend=(q.get("backend") or None),
@@ -2088,7 +2088,8 @@ async def brain_metrics(request: Request, hours: float = 24, buckets: int = 24):
     (failed / skipped = the request fell back to the static rule), by purpose,
     a time series and recent failures."""
     from .. import observability
-    return observability.brain_metrics(_svc(request).db, hours, max(4, min(96, buckets)))
+    return await asyncio.to_thread(observability.brain_metrics, _svc(request).db.reader(), hours,
+                                   max(4, min(96, buckets)))
 
 
 @router.get("/admin/api/clients/activity")
@@ -2097,7 +2098,8 @@ async def clients_activity(request: Request, hours: float = 24, buckets: int = 2
     without a key) requests, errors, tokens, personas, models, IPs, user
     agents, last seen, a request series and calls in flight."""
     from .. import observability
-    return observability.clients_activity(_svc(request), hours, max(4, min(96, buckets)))
+    return await asyncio.to_thread(observability.clients_activity, _svc(request), hours,
+                                   max(4, min(96, buckets)))
 
 
 @router.get("/admin/api/live")
@@ -2824,7 +2826,8 @@ async def scoreboard(request: Request, hours: float = 168, persona: str = ""):
     """Turn-assist scoreboard: per conversation (turns, tool calls, errors per
     100 calls, interventions, frontier calls), errors by context zone."""
     from .. import interventions
-    return interventions.scoreboard(_svc(request).db, hours=hours, persona=persona)
+    return await asyncio.to_thread(interventions.scoreboard, _svc(request).db.reader(),
+                                   hours=hours, persona=persona)
 
 
 @router.get("/admin/api/interventions")
@@ -2868,33 +2871,52 @@ async def data_export(request: Request, table: str, format: str = "jsonl",
                       hours: float = 0, limit: int = 0):
     """One table as JSONL / CSV / JSON. Extra query params that name a column
     filter on it (e.g. &conversation_key=… &persona=…)."""
-    from fastapi.responses import PlainTextResponse
     from .. import datatools
     svc = _svc(request)
     reserved = {"table", "format", "hours", "limit"}
     where = {k: v for k, v in request.query_params.items() if k not in reserved}
     try:
-        body = datatools.export(svc.db, table, format, hours, limit, where)
+        path = await _export(datatools.export_file, svc.db, table, format, hours, limit, where)
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=400)
     media = {"csv": "text/csv", "json": "application/json"}.get(format, "application/x-ndjson")
-    return PlainTextResponse(body, media_type=media, headers={
-        "Content-Disposition": f"attachment; filename=foundry-{table}.{format}"})
+    return _export_answer(path, media, f"foundry-{table}.{format}")
+
+
+async def _export(make, *args) -> str:
+    """The file `make(*args)` writes on a worker thread; deleted when the client left meanwhile."""
+    job = asyncio.ensure_future(asyncio.to_thread(make, *args))
+    try:
+        return await asyncio.shield(job)
+    except asyncio.CancelledError:
+        job.add_done_callback(lambda t: t.cancelled() or t.exception()
+                              or Path(t.result()).unlink(missing_ok=True))
+        raise
+
+
+def _export_answer(path: str, media: str, name: str):
+    """An export's temporary file, deleted once it was sent (or the client went away)."""
+    class Answer(FileResponse):
+        async def __call__(self, scope, receive, send) -> None:
+            try:
+                await super().__call__(scope, receive, send)
+            finally:
+                Path(path).unlink(missing_ok=True)
+    return Answer(path, media_type=media, headers={
+        "Content-Disposition": f"attachment; filename={name}"})
 
 
 @router.get("/admin/api/data/export-all")
 async def data_export_all(request: Request, format: str = "jsonl", hours: float = 0,
                           tables: str = ""):
     """Every exportable table (or a comma list) as one zip + manifest.json."""
-    from fastapi.responses import Response
     from .. import datatools
     try:
-        blob = datatools.export_all(_svc(request).db, format, hours,
-                                    [t for t in tables.split(",") if t] or None)
+        path = await _export(datatools.export_all_file, _svc(request).db, format, hours,
+                             [t for t in tables.split(",") if t] or None)
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=400)
-    return Response(blob, media_type="application/zip", headers={
-        "Content-Disposition": f"attachment; filename=foundry-data-{format}.zip"})
+    return _export_answer(path, "application/zip", f"foundry-data-{format}.zip")
 
 
 @router.post("/admin/api/data/clear")
@@ -2911,7 +2933,8 @@ async def data_clear(request: Request):
         return JSONResponse({"error": "older_than_days must be 0 (all rows) or more"},
                             status_code=400)
     try:
-        n = datatools.clear(_svc(request).db, body.get("table") or "", days)
+        n = await asyncio.to_thread(datatools.clear, _svc(request).db, body.get("table") or "",
+                                    days)
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=400)
     return {"ok": True, "deleted": n}
@@ -3596,13 +3619,14 @@ async def probe_agent(request: Request):
 @router.get("/admin/api/agent-runs")
 async def agent_runs(request: Request, hours: float = 24, limit: int = 50):
     svc = _svc(request)
-    return {**svc.agents.summary(hours), "recent": svc.agents.recent(limit)}
+    return await asyncio.to_thread(
+        lambda: {**svc.agents.summary(hours), "recent": svc.agents.recent(limit)})
 
 
 @router.post("/admin/api/agent-runs/clear")
 async def clear_agent_runs(request: Request):
     svc = _svc(request)
-    return {"ok": True, "deleted": svc.agents.clear()}
+    return {"ok": True, "deleted": await asyncio.to_thread(svc.agents.clear)}
 
 
 # --------------------------------------------------------------------------- #
@@ -4765,7 +4789,7 @@ async def semcache_stats(request: Request):
 @router.post("/admin/api/semcache/clear")
 async def semcache_clear(request: Request):
     svc = _svc(request)
-    n = svc.semcache.clear()
+    n = await asyncio.to_thread(svc.semcache.clear)
     svc.db.log_event("info", "semcache", f"cache cleared ({n} entries removed)")
     return {"ok": True, "removed": n}
 
@@ -4824,7 +4848,8 @@ async def insights(request: Request, days: int = 7):
     trends, guardrail patterns, tool-call reliability, review outcomes — the
     operator reads and decides; nothing here mutates prompts or config."""
     from ..insights import generate_digest, render_report
-    digest = generate_digest(_svc(request).db, days=max(1, min(days, 90)))
+    digest = await asyncio.to_thread(generate_digest, _svc(request).db.reader(),
+                                     days=max(1, min(days, 90)))
     return {"digest": digest, "report": render_report(digest)}
 
 
@@ -5001,7 +5026,7 @@ async def clear_usage(request: Request):
     """Wipe the routed-request history. Records a single audit line in the
     (separate) event log so the clear itself is accountable."""
     svc = _svc(request)
-    n = svc.db.execute("DELETE FROM request_log")
+    n = await asyncio.to_thread(svc.db.delete_in_steps, "request_log", "1=1")
     svc.db.log_event("info", "admin", f"usage log cleared ({n} request(s) removed)")
     return {"ok": True, "removed": n}
 
@@ -5011,7 +5036,7 @@ async def clear_events(request: Request):
     """Wipe the troubleshooting event log. Does not self-log (that would
     immediately repopulate the tab the operator just emptied)."""
     svc = _svc(request)
-    n = svc.db.execute("DELETE FROM event_log")
+    n = await asyncio.to_thread(svc.db.delete_in_steps, "event_log", "1=1")
     return {"ok": True, "removed": n}
 
 
@@ -5258,7 +5283,7 @@ async def host_control(request: Request):
 async def recall_status(request: Request):
     """The recall index: how much passed work is in it, and the last build."""
     from .. import recall
-    return recall.status(_svc(request))
+    return await asyncio.to_thread(recall.status, _svc(request))
 
 
 @router.post("/admin/api/recall/build")
@@ -5297,7 +5322,7 @@ async def recall_search(request: Request):
 async def recall_clear(request: Request):
     from .. import recall
     svc = _svc(request)
-    n = recall.clear(svc)
+    n = await asyncio.to_thread(recall.clear, svc)
     svc.db.log_event("info", "recall", f"recall index cleared ({n} entries removed)")
     return {"ok": True, "removed": n}
 

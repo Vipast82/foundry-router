@@ -265,7 +265,12 @@ provisioner from `--source DIR`, the checkout the script is in, or `/opt/foundry
    build takes 20-40 minutes the first time. It then prints the VNC address for the one-time
    Studio sign-in.
 6. **The service:** it installs the Foundry Client as a systemd service, which starts at boot with
-   no sign-in. It then writes Kilo's role rules into `kilo.jsonc` and runs `doctor`.
+   no sign-in. It then writes Kilo's role rules into `kilo.jsonc` and runs `doctor`. The unit
+   starts the client again when it fails or ends with code 75, which is how **Restart client** and
+   an update start the new client (v0.181.372). A machine on an older release gets these lines
+   from its second update on: the first update to v0.181.372 runs the old client's update code.
+   After that first one, check that the client runs (`systemctl --user status foundry-client` as
+   the `foundry` user) and start it if it does not.
 
 **What root runs** (v0.181.366). The checkout (`/srv/foundry/app`), its Python
 (`/srv/foundry/venv`) and the installer's work folder belong to the `foundry` user, and the coding

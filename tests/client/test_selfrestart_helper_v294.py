@@ -30,7 +30,7 @@ def test_the_helper_script_reaches_popen(tmp_path):
     OSError), never NameError before it."""
     missing = str(tmp_path / "no-such-python.exe")
     r = subprocess.run([sys.executable, "-c", selfrestart.HELPER, str(_free_port()),
-                        str(tmp_path), missing],
+                        str(tmp_path), missing, "start", "", "5"],
                        capture_output=True, text=True, encoding="utf-8",
                        errors="replace", timeout=60)
     assert "NameError" not in r.stderr, r.stderr
@@ -49,6 +49,10 @@ def test_the_helper_names_are_all_defined_in_the_script():
             bound |= {(a.asname or a.name).split(".")[0] for a in n.names}
         elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
             bound.add(n.id)
+        elif isinstance(n, (ast.FunctionDef, ast.ClassDef)):         # v0.181.372: the helper's own
+            bound.add(n.name)
+        elif isinstance(n, ast.arg):
+            bound.add(n.arg)
     used = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)
             and isinstance(n.ctx, ast.Load)}
     assert used <= bound, sorted(used - bound)

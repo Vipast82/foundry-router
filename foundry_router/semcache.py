@@ -294,7 +294,7 @@ class SemanticCache:
         return max(0, removed)
 
     def clear(self) -> int:
-        return self.db.execute_count("DELETE FROM semantic_cache")
+        return self.db.delete_in_steps("semantic_cache", "1=1")
 
     def stats(self) -> dict[str, Any]:
         row = self.db.query_one(

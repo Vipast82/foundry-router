@@ -330,10 +330,38 @@ def test_an_applied_release_whose_move_never_ran_is_finished_later(app, client, 
     assert svc.machines.get("slot-2")["project"] == "crashmageddon"
 
 
-def test_config_saves_take_one_lock():
-    import inspect
-    from foundry_router import config as C
-    assert "with _SAVE_LOCK:" in inspect.getsource(C.ConfigStore.save)
+def test_config_saves_take_one_lock(tmp_path):
+    """v0.181.372 (13/T1): two threads that save at once, not the save's source text. A save
+    that fails puts its own document back; without one lock it took the other thread's
+    finished save away with it."""
+    import threading
+    from foundry_router.config import ConfigStore
+    p = tmp_path / "config.yaml"
+    p.write_text("server: {host: 127.0.0.1, port: 1}\n", encoding="utf-8")
+    store = ConfigStore(p)
+    store.load()
+    inside, other_done = threading.Event(), threading.Event()
+
+    def slow_and_fails(raw):
+        raw.setdefault("logging", {})["level"] = "WARNING"
+        inside.set()
+        other_done.wait(1.0)                  # the other save would finish here without the lock
+        raise RuntimeError("refused")
+
+    def first():
+        with pytest.raises(RuntimeError):
+            store.save(slow_and_fails)
+
+    def second():
+        inside.wait(5)
+        store.save(lambda raw: raw.setdefault("logging", {}).__setitem__("level", "DEBUG"))
+        other_done.set()
+    ts = [threading.Thread(target=first), threading.Thread(target=second)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(10)
+    assert ConfigStore(p).load().logging.level == "DEBUG" and store.raw["logging"]["level"] == "DEBUG"
 
 
 # ---- v0.181.371 (D22): a forced move asks the slot's host first

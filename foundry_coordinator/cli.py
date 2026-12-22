@@ -64,6 +64,7 @@ CLI: run them from the deploy checkout, or pass --force.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -76,7 +77,7 @@ from . import states as S
 from .adapters import build_project
 from .engine import Coordinator
 from .profile import ProfileError, find_profiles
-from .store import Store
+from .store import OwnerLost, Store
 
 
 # Single-model aliases from Foundry's animaluprising-kilo profile v1 (same list
@@ -103,8 +104,9 @@ class _ProcessFiles:
 
     STALE_S = 600
 
-    def __init__(self, state_dir: str, coordinator):
+    def __init__(self, state_dir: str, coordinator, owner: str = ""):
         from . import supervisor as SV
+        self.owner = owner                   # this process's id in the store's owner record
         self.SV = SV
         self.c = coordinator
         self.pid_path = os.path.join(state_dir, SV.PID_FILE)
@@ -178,6 +180,13 @@ class _ProcessFiles:
         fields["busy"] = step["label"]
         fields["busy_s"] = step["elapsed_s"]
         self._beat(fields)
+        if self.owner:
+            # v0.181.372: the owner record too. It was written once per tick only, so during a
+            # long step a second coordinator could take the store
+            try:
+                self.c.store.heartbeat(self.owner, wait_s=1)
+            except Exception:                                    # noqa: BLE001
+                pass
         return True
 
     def _write(self, path: str, text: str) -> None:
@@ -674,13 +683,20 @@ def _profile_paths(a) -> list[str]:
     return [p for p in env.split(os.pathsep) if p]
 
 
-def load_profiles(paths: list[str], state_dir: str, log=lambda m: None) -> list:
+def load_profiles(paths: list[str], state_dir: str, log=lambda m: None,
+                  refused: "list | None" = None, fell_back: "list | None" = None) -> list:
     """find_profiles plus the W2.4 startup overlay: each TOML is loaded with the
     last applied router revision (its restart-scoped keys included) on top,
-    from <state_dir>/config/<project>.json, BEFORE any object is built."""
+    from <state_dir>/config/<project>.json, BEFORE any object is built.
+
+    v0.181.372 (12/C2): each project loads on its own. A project file that does not load, or
+    that repeats an id or shares a workspace with an earlier one, is left out with a notice
+    (and named in `refused`), and the others start. An overlay that no longer validates falls
+    back to the local file, reported. Before, any of these stopped every project."""
     import tomllib
     from .config_pull import startup_overlay
-    from .profile import check_isolation, from_raw, load
+    from .profile import from_raw, isolated, load
+    refused = refused if refused is not None else []
     files = []
     for p in paths:
         if os.path.isdir(p):
@@ -688,40 +704,126 @@ def load_profiles(paths: list[str], state_dir: str, log=lambda m: None) -> list:
                       if os.path.isfile(os.path.join(p, n, "project.toml"))]
         else:
             files.append(p)
+
+    def _why(path: str, e: Exception) -> str:
+        return str(e) if isinstance(e, (ProfileError, ValueError)) else \
+            f"{path}: {type(e).__name__}: {e}"
+
+    def notice(m: str) -> None:
+        refused.append(m)
+        log(f"project not started: {m}")
+
     out = []
     for path in files:
         try:
             with open(path, "rb") as f:
                 raw = tomllib.loads(f.read().decode("utf-8"))
-            merged, cache = startup_overlay(state_dir, raw)
         except Exception:                                         # noqa: BLE001
-            out.append(load(path))                               # profile.load reports it
+            raw = None                                           # profile.load reports it
+        merged = cache = None
+        unread = ""
+        try:
+            if raw is not None:
+                merged, cache = startup_overlay(state_dir, raw)
+        except Exception as e:                                    # noqa: BLE001 (one project's)
+            unread = str(e) if isinstance(e, ValueError) else f"{type(e).__name__}: {e}"
+        try:
+            local = load(path) if cache is None else None
+        except Exception as e:                                    # noqa: BLE001 (one project's)
+            notice(_why(path, e))
             continue
-        if cache is None:
-            out.append(load(path))
+        if local is not None:
+            if unread:
+                m = f"{unread}; started with the local project file"
+                log(f"{local.id}: {m}")
+                if fell_back is not None:
+                    fell_back.append((local.id, m))
+            out.append(local)
             continue
-        prof = from_raw(merged, path)
+        try:
+            prof = from_raw(merged, path)
+        except Exception as e:                                    # noqa: BLE001 (one project's)
+            try:
+                prof = load(path)
+            except Exception as e2:                               # noqa: BLE001 (one project's)
+                notice(_why(path, e2))
+                continue
+            m = (f"the stored router settings (revision {cache.get('rev')}) no longer load "
+                 f"({_why(path, e)}); started with the local project file")
+            log(f"{prof.id}: {m}")
+            if fell_back is not None:
+                fell_back.append((prof.id, m))
+            out.append(prof)
+            continue
         log(f"{prof.id}: startup overlay applied (router revision "
             f"{cache.get('rev')}, restart-scoped keys included)")
         out.append(prof)
-    check_isolation(out)
-    return out
+    return isolated(out, notice)
 
 
 def build(a, clients=None, foundry=None) -> Coordinator:
     sd = _state_dir(a)
+    refused: list = []
+    fell_back: list = []
     profiles = load_profiles(_profile_paths(a), sd,
-                             log=lambda m: print(time.strftime("%H:%M:%S"), m, flush=True))
-    store = Store(os.path.join(sd, "coordinator.sqlite"))
+                             log=lambda m: print(time.strftime("%H:%M:%S"), m, flush=True),
+                             refused=refused, fell_back=fell_back)
     # v0.181.351: the Windows slots' lanes checks the upkeep keeps in the store (slots.py reads
     # them for every refusal, here and in a CLI command such as `tracks create --slot`)
     from . import slots as _SL
-    _SL.bind_store(store)
-    projects = [build_project(p, sd, client=(clients or {}).get(p.id),
-                              foundry=(foundry or {}).get(p.id)) for p in profiles]
-    return Coordinator(store, projects, sd, max_writers=int(a.max_writers) if a.max_writers else None,
-                       log=lambda m: print(time.strftime("%H:%M:%S"), m, flush=True),
-                       playbook_path=getattr(a, "playbook", None) or "")
+    store = Store(os.path.join(sd, "coordinator.sqlite")) if profiles else None
+    if store is not None:
+        _SL.bind_store(store)
+    projects = []
+    for p in profiles:
+        try:
+            projects.append(build_project(p, sd, client=(clients or {}).get(p.id),
+                                          foundry=(foundry or {}).get(p.id)))
+        except Exception as e:                                    # noqa: BLE001 (one project's)
+            m = f"{p.id}: {type(e).__name__}: {e}"
+            refused.append(m)
+            print(time.strftime("%H:%M:%S"), f"project not started: {m}", flush=True)
+    if refused and not projects:
+        raise ProfileError("no project could start: " + "; ".join(refused))
+    if store is None:
+        store = Store(os.path.join(sd, "coordinator.sqlite"))
+        _SL.bind_store(store)
+    c = Coordinator(store, projects, sd, max_writers=int(a.max_writers) if a.max_writers else None,
+                    log=lambda m: print(time.strftime("%H:%M:%S"), m, flush=True),
+                    playbook_path=getattr(a, "playbook", None) or "")
+    c.start_notes = (projects, refused, fell_back)
+    return c
+
+
+def _tell_start(c: Coordinator) -> None:
+    """What did not start as it should, as alerts (`run` only: every other command loads the
+    projects too). A project that is not loaded has no events of its own that the router takes,
+    so the first loaded one carries a word about it. Not more: its users may not be the other
+    project's, so the name and the reason stay in this machine's log and event list."""
+    projects, refused, fell_back = getattr(c, "start_notes", None) or ([], [], [])
+    for m in refused:
+        c.store.event("", "", "warning", detail={"project_not_started": m[:600]})
+    if refused and projects:
+        n = len(refused)
+        c._owner_notice(projects[0], "", "project_not_started",
+                        hashlib.sha256("\n".join(refused).encode()).hexdigest(),
+                        "another project did not start",
+                        f"{n} other project{'s' if n > 1 else ''} of this coordinator did not "
+                        "start; the others run. The coordinator's log on the workstation says "
+                        "which and why (\"project not started\"). Correct the project file, then "
+                        "restart the coordinator.")
+    by = {P.id: P for P in projects}
+    fell = dict(fell_back)
+    for P in projects:                      # good again: the next failure is told again
+        for kind, on in (("project_not_started", refused), ("settings_not_loaded", P.id in fell)):
+            key = f"owner_notice:{P.id}::{kind}"
+            if not on and c.store.meta(key):
+                c.store.set_meta(key, "")
+    for pid, m in fell_back:
+        if pid in by:
+            c._owner_notice(by[pid], "", "settings_not_loaded", m,
+                            f"{pid}: its settings from the router were not used",
+                            f"{pid}: {m[:600]}. Correct them on Automation -> Settings.")
 
 
 def _fmt_task(t: dict) -> str:
@@ -1073,6 +1175,9 @@ def main(argv=None, clients=None, foundry=None) -> int:
     x1.add_argument("--reason", default=""); x1.add_argument("--by", default="operator")
     x1 = xs.add_parser("merge"); x1.add_argument("project"); x1.add_argument("name")
     x1.add_argument("--by", default="operator")
+    x1.add_argument("--on-main-already", action="store_true",
+                    help="a failed or stopped track whose work you brought to main yourself: the "
+                         "sprints that wait for it go on")
     x1 = xs.add_parser("bring-home", help="a lane on a slot becomes a local track (its commits "
                                           "fetched, uncommitted files saved here)")
     x1.add_argument("project"); x1.add_argument("name"); x1.add_argument("--by", default="operator")
@@ -1537,6 +1642,9 @@ def _tracks(c: Coordinator, a) -> int:
                               force_local=getattr(a, "force_local", False))
             print(("OK " if r.get("ok") else "NOT YET ") + str(r.get("detail") or ""))
             return 0 if r.get("ok") else 1
+        elif a.tcmd == "merge" and a.on_main_already:
+            tm.merger.mark_delivered(P, a.name, a.by)
+            print(f"track {a.name}: marked as already on {P.profile.branch}")
         elif a.tcmd == "merge":
             r = tm.merger.request(P, a.name, a.by)
             print(f"track {r['name']} {r['state']} (merges at the main sprint's next quiet point)")
@@ -1645,11 +1753,18 @@ def _dispatch(a, c: Coordinator) -> int:
                                         for l in st["locks"]))
         return 0
     if a.cmd == "tick":
-        for line in c.tick():
-            print(line)
+        # v0.181.372: a tick beside a running coordinator would be a second engine on one
+        # database; the claim refuses it
+        me = s.claim_owner()
+        try:
+            for line in c.tick():
+                print(line)
+        finally:
+            s.release_owner(me)
         return 0
     if a.cmd == "run":
         me = s.claim_owner(force=a.force)
+        _tell_start(c)
         bridge = None
         if a.control:
             from .control import ControlChannel
@@ -1686,16 +1801,29 @@ def _dispatch(a, c: Coordinator) -> int:
                 s.release_owner(me)
                 return 2
             threading.Thread(target=bridge.run, daemon=True, name="telemetry-bridge").start()
+        # v0.181.372: an update that an older Foundry Client runs restarts this process on the new
+        # release first: the client's systemd unit gets the rules its own restart needs next
+        try:
+            from foundry_client import autostart
+            if autostart.renew_from_inside():
+                c.log("the Foundry Client's systemd unit has this release's restart rules now")
+        except Exception as e:                                    # noqa: BLE001
+            c.log(f"could not renew the Foundry Client's systemd unit: {type(e).__name__}: {e}")
         life = None
         try:
             # inside the try: the owner record is released even if the process
             # files cannot be written
-            life = _ProcessFiles(_state_dir(a), c)
+            life = _ProcessFiles(_state_dir(a), c, owner=me)
+            from .selfheal import note_version
+            note_version(c)              # when this release was first seen on this store
             c.after_tick.append(life.tick)
             c.run(poll_seconds=a.poll, max_ticks=a.max_ticks, until_settled=a.until_settled,
                   owner=me)
         except KeyboardInterrupt:
             print("stopped (state is saved; run again to resume)")
+        except OwnerLost as e:
+            print(f"stopped: {e}", file=sys.stderr)
+            return 3
         except _StopRequested:
             print("stopped at a tick boundary on the supervisor's stop request "
                   "(state is saved)")

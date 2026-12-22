@@ -206,7 +206,7 @@ def test_the_coordinator_and_its_cli_commands_bind_their_store(monkeypatch, tmp_
     fake._meta[SL.LANES_CHECK_META] = json.dumps({"slot-w": _chk()})
     monkeypatch.setattr(cli, "_state_dir", lambda a: str(tmp_path))
     monkeypatch.setattr(cli, "_profile_paths", lambda a: [])
-    monkeypatch.setattr(cli, "load_profiles", lambda paths, sd, log=None: [])
+    monkeypatch.setattr(cli, "load_profiles", lambda paths, sd, log=None, refused=None, **kw: [])
     monkeypatch.setattr(cli, "Store", lambda path: fake)
     monkeypatch.setattr(cli, "Coordinator",
                         lambda store, projects, sd, **kw: SimpleNamespace(store=store))

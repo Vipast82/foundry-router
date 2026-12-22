@@ -587,3 +587,41 @@ def test_a_model_can_carry_the_routers_own_limit(tmp_path):
     assert 'id="me-rmax"' in html and 'route_max_tokens: parseInt($("#me-rmax").value, 10) || null' in html
     assert 'id="me-ctx"' in html and 'context_length: parseInt($("#me-ctx").value, 10) || null' in html
 
+
+
+def test_each_main_mode_request_sends_its_own_personas_settings(tmp_path, monkeypatch):
+    """v0.181.372 (11/R1): effort, sampling and the output cap were attributes of the one
+    shared runner, set only on the routed path. A main-mode persona sent none of them and took
+    what another request had left; two at once overwrote each other."""
+    from foundry_router import thinking
+    seen = {}
+    monkeypatch.setattr(thinking, "think_value", lambda eff, *a, **k: eff)
+
+    class Recording(Pool):
+        async def chat(self, model, messages, tools=None, options=None, max_tokens=4096,
+                       think=None, fmt=None):
+            await asyncio.sleep(0.01)                     # let the other request run between
+            who = messages[-1]["content"]
+            seen.setdefault(who, []).append((options, max_tokens, think))
+            return ChatResult(content="ok " + who), model + "-be"
+
+    runner, ctx, _, _ = _make(tmp_path, {"main": [], "small": []})
+    runner.pool = Recording({"main": [], "small": []})
+    runner.brain.cfg.worker_max_tokens = 8192
+    one = RequestContext(
+        persona={**ctx.persona, "reasoning_effort": "high", "max_output_tokens": 2000,
+                 "sampling_options": json.dumps({"temperature": 0.1}),
+                 "preferred_mcp_tools": json.dumps([])},
+        messages=[{"role": "user", "content": "one"}], guard=RequestGuardState(), logger=ctx.logger)
+    two = RequestContext(
+        persona={**ctx.persona, "virtual_name": "Foundry-Other", "preferred_mcp_tools": json.dumps([])},
+        messages=[{"role": "user", "content": "two"}], guard=RequestGuardState(), logger=ctx.logger)
+
+    async def both():
+        async def go(c):
+            return [e async for e in runner.run_main(c)]
+        return await asyncio.gather(go(one), go(two), go(one), go(two))
+    asyncio.run(both())
+    assert len(seen["one"]) == 2 and all(x == ({"temperature": 0.1}, 2000, "high")
+                                         for x in seen["one"]), seen["one"]
+    assert len(seen["two"]) == 2 and all(x == (None, 8192, None) for x in seen["two"]), seen["two"]

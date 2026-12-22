@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Optional
 
 from .components import self_argv
+from .selfrestart import RESTART_EXIT
 
 NAME = "FoundryClient"
 
@@ -118,8 +119,123 @@ def service_text() -> str:
             "[Service]\nType=simple\n"
             f"ExecStart={_launch_line(('run', '--headless'))}\n"
             + (f"WorkingDirectory={root}\n" if root else "")
-            + "Restart=on-failure\nRestartSec=10\n\n"
+            + SERVICE_POLICY + "\n"
             "[Install]\nWantedBy=default.target\n")
+
+
+# v0.181.372. KillMode=process: a client that ends to start again leaves its components (Kilo,
+# the coordinator, Rojo) running for the next one. `systemctl stop` ends them too: the client
+# does it itself on SIGTERM (__main__.cmd_run, end_the_rest).
+SERVICE_POLICY = (f"Restart=on-failure\nRestartForceExitStatus={RESTART_EXIT}\nRestartSec=5\n"
+                  "KillMode=process\nTimeoutStopSec=150\n")
+
+
+def refreshed(text: str) -> str:
+    """The unit `text` with this release's SERVICE_POLICY; its other lines stay. A file that
+    install-service did not write is returned as it is."""
+    if "Description=Foundry Client" not in text or "[Service]" not in text:
+        return text
+    keys = tuple(line.split("=")[0] + "=" for line in SERVICE_POLICY.splitlines())
+    out, inside = [], False
+    for line in text.splitlines():
+        if line.startswith("["):
+            if inside:
+                while out and not out[-1].strip():
+                    out.pop()
+                out += [*SERVICE_POLICY.splitlines(), ""]
+            inside = line.strip() == "[Service]"
+        if not (inside and line.startswith(keys)):
+            out.append(line)
+    if inside:
+        out += SERVICE_POLICY.splitlines()
+    return "\n".join(out) + "\n"
+
+
+def refresh_service() -> bool:
+    """An installed unit from an older release gets this one's restart rules, before the next
+    restart of the client needs them. True when it was changed."""
+    p = service_path()
+    if _plat.is_windows(sys) or not p.is_file():
+        return False
+    old = p.read_text(encoding="utf-8")
+    new = refreshed(old)
+    if new == old:
+        return False
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(new, encoding="utf-8")
+    os.replace(tmp, p)
+    _systemctl("daemon-reload")
+    return True
+
+
+def _systemctl(*args: str) -> tuple:
+    """(exit code, output) of `systemctl --user <args>`; -1 when it cannot run."""
+    try:
+        r = subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True,
+                           timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return -1, ""
+    return r.returncode, (r.stdout or "").strip()
+
+
+def _cgroup() -> str:
+    """This process's cgroup (v2), "" where there is none."""
+    try:
+        for line in Path("/proc/self/cgroup").read_text(encoding="utf-8").splitlines():
+            if line.startswith("0::"):
+                return line[3:].strip()
+    except OSError:
+        pass
+    return ""
+
+
+def _in_service() -> bool:
+    return not _plat.is_windows(sys) and _cgroup().endswith("/" + SERVICE)
+
+
+def renew_from_inside() -> bool:
+    """refresh_service() in a process the unit started (the coordinator)."""
+    return _in_service() and refresh_service()
+
+
+def is_service() -> bool:
+    """This process is the one systemd started for the unit (not something it started)."""
+    return _in_service() and _systemctl("show", "-p", "MainPID", "--value", SERVICE) == (
+        0, str(os.getpid()))
+
+
+def hand_to_service() -> bool:
+    """A client that the previous one's helper started inside the unit (a release before
+    v0.181.372 does that) is not the unit's own: systemd starts the real one. True when it does,
+    and this process ends."""
+    if not _in_service() or is_service():
+        return False
+    return _systemctl("start", "--no-block", SERVICE)[0] == 0
+
+
+def end_the_rest(wait: float = 5.0) -> None:
+    """The unit is stopped and the components were: what they left running (a gate's runner,
+    an agent's shell) ends as well, as it did when systemd ended the whole unit."""
+    import signal
+    import time
+    if not _in_service():
+        return
+    procs = Path("/sys/fs/cgroup" + _cgroup()) / "cgroup.procs"
+
+    def left() -> list:
+        try:
+            return [int(x) for x in procs.read_text().split() if int(x) != os.getpid()]
+        except (OSError, ValueError):
+            return []
+    for sig, limit in ((signal.SIGTERM, wait), (getattr(signal, "SIGKILL", signal.SIGTERM), 1.0)):
+        for pid in left():
+            try:
+                os.kill(pid, sig)
+            except OSError:
+                pass
+        end = time.monotonic() + limit
+        while left() and time.monotonic() < end:
+            time.sleep(0.1)
 
 
 def install_service(activate: bool = True) -> Path:

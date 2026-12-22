@@ -154,18 +154,25 @@ def weights(svc, suites) -> dict:
 # Noise, measured rather than remembered                                      #
 # --------------------------------------------------------------------------- #
 
-def spread(db, suite: str, model: str, before_id: int = 0) -> Optional[float]:
+def spread(db, suite: str, model: str, before_id: int = 0, svc=None) -> Optional[float]:
     """Standard deviation of past scores for this suite and model.
 
     None when there is not enough history to say. `before_id` excludes the run
-    being reported, so a run is never part of its own noise estimate."""
-    sql = ("SELECT score FROM bench_runs WHERE suite=? AND model=? "
-           "AND status='done' AND score IS NOT NULL")
+    being reported, so a run is never part of its own noise estimate. With `svc`
+    (v0.181.372) only runs that count (bench.countable): a rebuilt suite or a run of
+    its first N cases no longer widens the band."""
+    sql = ("SELECT id, suite, score, status, recall, lessons, cases, suite_hash FROM bench_runs "
+           "WHERE suite=? AND model=? AND status='done' AND score IS NOT NULL")
     args: list = [suite, model]
     if before_id:
         sql += " AND id<>?"
         args.append(int(before_id))
-    rows = [r["score"] for r in db.query(sql + " ORDER BY id DESC LIMIT 25", tuple(args))]
+    found = db.query(sql + " ORDER BY id DESC LIMIT 200", tuple(args))
+    if svc is not None:
+        from .bench import countable, suite_hash
+        cur = suite_hash(svc, suite)
+        found = [r for r in found if countable(svc, r, cur)]
+    rows = [r["score"] for r in found[:25]]
     if len(rows) < MIN_FOR_SD:
         return None
     mean = sum(rows) / len(rows)
@@ -621,7 +628,7 @@ async def _run(svc, pid: int, model: str, names: list, label: str,
             if into:
                 ran = db.query_one("SELECT status FROM bench_runs WHERE id=?",
                                    (out["run_id"],))
-                if st.get("stop") or not ran or ran["status"] != "done":
+                if not ran or ran["status"] != "done":
                     # replaces nothing, and nothing after it runs: the card
                     # keeps the runs it had
                     halted = True
@@ -632,13 +639,18 @@ async def _run(svc, pid: int, model: str, names: list, label: str,
                     # what was there before; a later pass sits beside this one
                     replace_runs(db, pid, suite, out["run_id"], before=out["run_id"])
             else:
-                if out.get("gave_up"):
+                ran = db.query_one("SELECT status FROM bench_runs WHERE id=?",
+                                   (out["run_id"],))
+                # (a suite that was done when Stop came is on the card: Resume skips it)
+                if out.get("gave_up") or not ran or ran["status"] != "done":
                     # v0.181.290: the model could not be reached for longer than
                     # the run waits. Nothing after it runs - every suite would
                     # fail the same way - and the cut run stays off the card
-                    # until Resume carries it on
+                    # until Resume carries it on. v0.181.372 (05/B1): a run Stop cut
+                    # off is treated the same: before, it was put on the card and Resume
+                    # sent the whole suite again beside it, so the card averaged both
                     halted = True
-                    cut = out
+                    cut = out if out.get("gave_up") else None
                     break
                 db.execute("UPDATE bench_runs SET profile_id=? WHERE id=?",
                            (pid, out["run_id"]))
@@ -663,7 +675,7 @@ async def _run(svc, pid: int, model: str, names: list, label: str,
             r = db.query_one("SELECT note FROM bench_runs WHERE id=?", (cut["run_id"],))
             why = f"{cut['suite']}: " + str((r or {}).get("note") or "").split("; ")[0]
         db.execute("UPDATE bench_profiles SET status=?, score=?, note=? WHERE id=?",
-                   ("stopped" if st.get("stop") else "interrupted" if cut else "done",
+                   ("stopped" if st.get("stop") else "interrupted" if cut or halted else "done",
                     card.get("composite"),
                     (why or card.get("note") or "")[:600], pid))
     st.update({"state": "done", "finished": time.time(),
@@ -681,8 +693,9 @@ def build_card(svc, profile_id: int) -> dict:
     p = db.query_one("SELECT * FROM bench_profiles WHERE id=?", (int(profile_id),))
     if p is None:
         return {"error": f"there is no profile {profile_id}"}
+    # v0.181.372 (05/B1): finished runs only; a stopped one waits for Resume
     runs = db.query("SELECT * FROM bench_runs WHERE profile_id=? AND replaced_by IS NULL "
-                    "ORDER BY id", (int(profile_id),))
+                    "AND status='done' ORDER BY id", (int(profile_id),))
     by_suite: dict = {}
     for r in runs:
         by_suite.setdefault(r["suite"], []).append(r)
@@ -708,7 +721,7 @@ def build_card(svc, profile_id: int) -> dict:
             "high": round(max(scores), 1) if scores else None,
             "seconds": round(sum(seconds) / len(seconds), 2) if seconds else None,
             "weight": w.get(suite),
-            "sd": spread(db, suite, p["model"], before_id=0) if scores else None,
+            "sd": spread(db, suite, p["model"], before_id=0, svc=svc) if scores else None,
             "delivered": sum(int(r["cases"] or 0) for r in rows)
             if suite in UNSCORED else 0,
             "ran": max((r["ts"] or "") for r in rows),
@@ -1023,6 +1036,38 @@ def delete(svc, profile_ids: list) -> dict:
                      f"deleted {out['deleted']} model profile(s): {out['runs']} run(s), "
                      f"{out['cases']} case(s), {out['samples']} perf sample(s)")
     return out
+
+
+def recount_stopped(svc) -> int:
+    """v0.181.372 (05/B1), once: a card that holds a stopped or cut-off run counts it no more.
+    The run leaves the card (Resume can carry it on), the composite is counted again, and a
+    profile that is not whole any more says so."""
+    db = svc.db
+    if db.kv_get("bench_recount_stopped_v372"):
+        return 0
+    rows = db.query("SELECT DISTINCT profile_id FROM bench_runs WHERE profile_id IS NOT NULL "
+                    "AND status<>'done'")
+    for r in rows:
+        pid = int(r["profile_id"])
+        try:
+            gone = [x["suite"] for x in db.query(
+                "SELECT suite FROM bench_runs WHERE profile_id=? AND status<>'done'", (pid,))]
+            db.execute("UPDATE bench_runs SET profile_id=NULL WHERE profile_id=? AND "
+                       "status<>'done'", (pid,))
+            card = build_card(svc, pid)
+            note = ("counted again in v0.181.372: a stopped run of "
+                    + ", ".join(sorted(set(gone))) + " no longer counts")
+            left = missing(svc, pid)
+            db.execute("UPDATE bench_profiles SET score=?, note=?, status=CASE WHEN ? AND "
+                       "status='done' THEN 'interrupted' ELSE status END WHERE id=?",
+                       (card.get("composite"), note[:600], 1 if left else 0, pid))
+        except Exception:                                         # noqa: BLE001
+            log.exception("profile %s: could not count it again", pid)
+    db.kv_set("bench_recount_stopped_v372", "1")
+    if rows:
+        db.log_event("info", "bench", f"{len(rows)} model profile(s) counted again without "
+                                      "their stopped runs")
+    return len(rows)
 
 
 def reconcile(svc) -> int:

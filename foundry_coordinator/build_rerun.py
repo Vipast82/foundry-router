@@ -130,7 +130,10 @@ def run(profile, state_dir: str, pid: str, tid: str, run_id: str, new_id: str, p
     os.makedirs(out_dir, exist_ok=True)
     files = []
     if p["script_copy"] and p["script_path"] and not os.path.isabs(p["script_path"]):
-        dst = os.path.join(out_dir, *p["script_path"].split("/"))
+        dst = os.path.realpath(os.path.join(out_dir, *p["script_path"].split("/")))
+        if not dst.startswith(os.path.realpath(out_dir) + os.sep):
+            raise RerunError(f"the build's script path leaves the output folder: "
+                             f"{p['script_path'][:200]}")
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         with open(p["script_copy"], encoding="utf-8") as f, \
                 open(dst, "w", encoding="utf-8", newline="") as g:
@@ -179,21 +182,7 @@ def run(profile, state_dir: str, pid: str, tid: str, run_id: str, new_id: str, p
                 marks["blender_end"] = time.time()
     reader = threading.Thread(target=read_err, daemon=True)
     reader.start()
-    sender = threading.Thread(target=SB._send_tar, args=(proc.stdin, out_dir, files, []),
-                              daemon=True)
-    sender.start()
-    back = SB.receive(proc.stdout, out_dir)
-    try:
-        while proc.stdout.read(1 << 16):
-            pass
-    except (OSError, ValueError):
-        pass
-    try:
-        rc = proc.wait(timeout=120)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        rc = proc.wait()
-    sender.join(timeout=30)
+    back, rc, cut = SB.exchange(proc, out_dir, files, [])
     reader.join(timeout=10)
     end = time.time()
     m = {"start": t0, **marks, "end": end}
@@ -211,6 +200,8 @@ def run(profile, state_dir: str, pid: str, tid: str, run_id: str, new_id: str, p
              + "; other files that were uncommitted at the original run are not included"]
     if rc == SB.BUSY_EXIT:
         notes.append("the slot stayed busy: Blender did not run")
+    if cut:
+        notes.append(f"not whole: {cut}")
     e = BJ.record(state_dir, project_id=pid, task_id=tid, source="replay", repo=out_dir,
                   args=args, exit_code=rc, started_ts=t0, ended_ts=end, log_lines=list(tail),
                   keys=keys, files_back=[] if rc == SB.BUSY_EXIT else back, timings=timings,

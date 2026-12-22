@@ -64,7 +64,9 @@ MAX_LEAD_NOTE = 2000
 #                                              there (Distributed Foundry)
 #   track_stop     {name, reason}
 #   track_merge    {name, option?}             merge now (quiet point), or answer a
-#                                              conflict decision with `option`
+#                                              conflict decision with `option`; of a failed or
+#                                              stopped track also "its work is already on main"
+#                                              ("its work is not on main" takes that back)
 #   track_status   {}                          -> the Tracks tab's data
 #   set_max_agents {max_agents}                live cap on running sprints
 #   track_bring_home {name, force_local?}      a lane on a slot becomes a local track

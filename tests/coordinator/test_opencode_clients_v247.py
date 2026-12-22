@@ -335,19 +335,20 @@ def test_clientset_runs_a_role_on_its_server_and_follows_the_session():
 
 
 def test_profile_validation_of_client_tables(tmp_path):
-    from foundry_coordinator.profile import ProfileError, _client_tables
-    _client_tables("p", {"kind": "kilo"}, {})
-    _client_tables("p", {"kind": "kilo"}, {"clients": {"oc": {"kind": "opencode", "api": "oc2"}},
-                                           "client_roles": {"helper": "oc"}})
+    from foundry_automation.profile_checks import client_tables
+    from foundry_automation.schema import SettingsError
+    client_tables("p", {"client": {"kind": "kilo"}})
+    client_tables("p", {"client": {"kind": "kilo"},
+                        "clients": {"oc": {"kind": "opencode", "api": "oc2"}},
+                        "client_roles": {"helper": "oc"}})
     for raw, msg in (({"clients": {"oc": {"kind": "cline"}}}, "kind"),
                      ({"clients": {"default": {"kind": "kilo"}}}, "not 'default'"),
                      ({"client_roles": {"reviewer": "oc"}}, "roles are"),
                      ({"client_roles": {"helper": "nope"}}, "names no"),
-                     ({"clients": {"oc": {"kind": "opencode", "api": "v3"}}}, "api")):
-        with pytest.raises(ProfileError, match=msg):
-            _client_tables("p", {"kind": "kilo"}, raw)
-    with pytest.raises(ProfileError, match="api"):
-        _client_tables("p", {"kind": "opencode", "api": "x"}, {})
+                     ({"clients": {"oc": {"kind": "opencode", "api": "v3"}}}, "api"),
+                     ({"client": {"kind": "opencode", "api": "x"}}, "api")):
+        with pytest.raises(SettingsError, match=msg):
+            client_tables("p", raw)
 
 
 # -- telemetry -------------------------------------------------------------------------------

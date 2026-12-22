@@ -13,8 +13,10 @@ magnitude because the OAuth and SDK sources disagree.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import sys
 import time
 from datetime import datetime, timezone
 from typing import Any, Optional
@@ -22,7 +24,7 @@ from typing import Any, Optional
 import httpx
 
 from .config import MeridianConfig
-from .db import Database, utcnow
+from .db import SINCE, Database, utcnow
 from .errors import describe_exception
 
 log = logging.getLogger(__name__)
@@ -929,10 +931,28 @@ def observed_subscription_usage(db: Database) -> dict:
         row = db.query_one(
             "SELECT COUNT(*) AS calls, COALESCE(SUM(prompt_tokens),0) AS ptok, "
             "COALESCE(SUM(completion_tokens),0) AS ctok FROM claude_usage_log "
-            "WHERE datetime(ts) > datetime('now', ?)", (modifier,))
+            f"WHERE {SINCE}", (modifier, modifier))
         return {"calls": row["calls"], "prompt_tokens": row["ptok"],
                 "completion_tokens": row["ctok"]} if row else {}
     return {"last_5h": _window("-5 hours"), "last_7d": _window("-7 days")}
+
+
+CLIENT_GONE = "the client went away before the answer ended"
+
+
+async def logged_stream(logger: "RequestLogger", src):
+    """`src`, a request's answer stream, with exactly one row in the Usage Log also when the
+    client goes away: `cancelled` (v0.181.372; before, no row or one that said ok)."""
+    import contextvars
+    ctx = contextvars.copy_context()          # whose request it is: a closed stream may end elsewhere
+    try:
+        async for chunk in src:
+            yield chunk
+    except (asyncio.CancelledError, GeneratorExit):
+        ctx.copy().run(logger.finish, "cancelled", CLIENT_GONE)
+        raise
+    finally:
+        await src.aclose()                    # what it still runs for this answer ends with it
 
 
 class RequestLogger:
@@ -1033,6 +1053,10 @@ class RequestLogger:
         if getattr(self, "_finished", False):
             return
         self._finished = True
+        if status == "ok" and sys.exc_info()[0] in (asyncio.CancelledError, GeneratorExit):
+            # v0.181.372: a stream's `finally` runs when the client goes away, too; its status
+            # still says ok then, and a client's timeout was counted as a success
+            status, error = "cancelled", error or CLIENT_GONE
         try:
             from . import client_auth
             cl = client_auth.current()
@@ -1106,5 +1130,5 @@ def _attempts(db: Database, request_id: str) -> tuple:
 def spend_since(db: Database, since_sql_modifier: str) -> float:
     row = db.query_one(
         "SELECT COALESCE(SUM(est_cost_usd),0) AS total FROM request_log "
-        "WHERE datetime(ts) > datetime('now', ?)", (since_sql_modifier,))
+        f"WHERE {SINCE}", (since_sql_modifier, since_sql_modifier))
     return float(row["total"]) if row else 0.0

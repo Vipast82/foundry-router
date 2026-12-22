@@ -421,8 +421,9 @@ def test_client_run_starts_the_relay_once_with_no_attribute_error(tmp_path, monk
         def __init__(self, conf):
             pass
 
-        def run(self):
-            pass
+        def run(self, sockets=None):
+            for s in sockets or ():
+                s.close()
 
     monkeypatch.setattr(uvicorn, "Server", FakeServer)
     monkeypatch.setattr(uvicorn, "Config", lambda *a, **k: None)
@@ -431,6 +432,7 @@ def test_client_run_starts_the_relay_once_with_no_attribute_error(tmp_path, monk
     monkeypatch.setattr(relay, "start_if_enabled",
                         lambda mgr, cfg, stop, log=print: calls.append((mgr, stop)) or "R")
     cfg = copy.deepcopy(config.DEFAULTS)
+    cfg["client"]["api_port"] = 0                                # any free port
     assert main.cmd_run(cfg, headless=False, no_start=True) == 0
     mgr = made[0]
     assert calls == [(mgr, mgr.relay_stop)] and mgr.relay == "R"

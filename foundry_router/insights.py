@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 from typing import Any, Optional
 
-from .db import Database, utcnow
+from .db import SINCE, Database, utcnow
 
 # Below this many events, a percentage is noise — the report flags it.
 LOW_SAMPLE = 10
@@ -108,8 +108,8 @@ def generate_digest(db: Database, days: int = 7) -> dict[str, Any]:
             "SELECT persona, COUNT(*) AS n, "
             "SUM(status='error') AS errors, SUM(status='asked_user') AS asked, "
             "AVG(duration_ms) AS avg_ms, SUM(est_cost_usd) AS cost "
-            "FROM request_log WHERE datetime(ts) > datetime('now', ?) "
-            "GROUP BY persona ORDER BY n DESC", (since,)):
+            f"FROM request_log WHERE {SINCE} "
+            "GROUP BY persona ORDER BY n DESC", (since, since)):
         personas[r["persona"] or "(none)"] = {
             "requests": r["n"], "errors": r["errors"] or 0,
             "asked_user": r["asked"] or 0,
@@ -120,8 +120,8 @@ def generate_digest(db: Database, days: int = 7) -> dict[str, Any]:
         }
     for r in db.query(
             "SELECT persona, SUM(rating > 0) AS up, SUM(rating < 0) AS down "
-            "FROM response_feedback WHERE datetime(ts) > datetime('now', ?) "
-            "GROUP BY persona", (since,)):
+            f"FROM response_feedback WHERE {SINCE} "
+            "GROUP BY persona", (since, since)):
         p = personas.setdefault(r["persona"] or "(none)", {
             "requests": 0, "errors": 0, "asked_user": 0, "avg_duration_ms": 0,
             "est_cost_usd": 0.0, "feedback_up": 0, "feedback_down": 0,
@@ -133,8 +133,8 @@ def generate_digest(db: Database, days: int = 7) -> dict[str, Any]:
     guard_counts: dict[str, dict[str, int]] = {}
     for r in db.query(
             "SELECT persona, guardrail_events FROM request_log "
-            "WHERE datetime(ts) > datetime('now', ?) AND guardrail_events IS NOT NULL "
-            "AND guardrail_events != '[]'", (since,)):
+            f"WHERE {SINCE} AND guardrail_events IS NOT NULL "
+            "AND guardrail_events != '[]'", (since, since)):
         try:
             events = json.loads(r["guardrail_events"] or "[]")
         except (json.JSONDecodeError, TypeError):
@@ -153,8 +153,8 @@ def generate_digest(db: Database, days: int = 7) -> dict[str, Any]:
     # -- review-pass outcomes (Phase 2 writes these) --------------------------
     for r in db.query(
             "SELECT persona, COUNT(*) AS n, SUM(corrected) AS corrected "
-            "FROM review_log WHERE datetime(ts) > datetime('now', ?) GROUP BY persona",
-            (since,)):
+            f"FROM review_log WHERE {SINCE} GROUP BY persona",
+            (since, since)):
         if (r["persona"] or "(none)") in personas:
             p = personas[r["persona"] or "(none)"]
             p["reviews"] = r["n"]
@@ -165,8 +165,8 @@ def generate_digest(db: Database, days: int = 7) -> dict[str, Any]:
         "SELECT caller, server, tool, COUNT(*) AS n, SUM(ok) AS ok, "
         "AVG(duration_ms) AS avg_ms, "
         "MAX(CASE WHEN ok=0 THEN error END) AS last_error "
-        "FROM tool_call_log WHERE datetime(ts) > datetime('now', ?) "
-        "GROUP BY caller, server, tool ORDER BY n DESC LIMIT 40", (since,))
+        f"FROM tool_call_log WHERE {SINCE} "
+        "GROUP BY caller, server, tool ORDER BY n DESC LIMIT 40", (since, since))
     tool_rows = [{
         "caller": t["caller"], "server": t["server"], "tool": t["tool"],
         "calls": t["n"], "ok": t["ok"] or 0,
@@ -179,8 +179,8 @@ def generate_digest(db: Database, days: int = 7) -> dict[str, Any]:
     # -- recurring error types from the event log -----------------------------
     errors = db.query(
         "SELECT source, message, COUNT(*) AS n FROM event_log "
-        "WHERE datetime(ts) > datetime('now', ?) AND level='error' "
-        "GROUP BY source, message ORDER BY n DESC LIMIT 10", (since,))
+        f"WHERE {SINCE} AND level='error' "
+        "GROUP BY source, message ORDER BY n DESC LIMIT 10", (since, since))
 
     # -- model tool-calling reliability (lifetime counters on the registry) ---
     flaky = db.query(

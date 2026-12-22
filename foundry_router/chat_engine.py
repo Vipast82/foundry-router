@@ -2032,7 +2032,9 @@ class ChatEngine:
                    "checkout). With `option`, answer the track's open conflict decision: "
                    "'retry the merge after the Lead repair' (the default while a Lead repair of "
                    "the conflict runs), 'stop this track' (the default otherwise), 'retry the "
-                   "merge', 'keep the branch, no merge'.",
+                   "merge', 'keep the branch, no merge'. For a failed or stopped track whose work "
+                   "the owner brought to main himself: 'its work is already on main' (the sprints "
+                   "that wait for it go on), and 'its work is not on main' takes that back.",
                    "tracks", {"project": P, "name": {"type": "string", "max": 40},
                               "option": {"type": "string", "max": 60}}, ("project", "name"),
                    "project", lambda a: (f"track {a.get('name')}: {a['option']}" if a.get("option")

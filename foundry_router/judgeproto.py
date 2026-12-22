@@ -81,18 +81,47 @@ def is_fable(model_id: str) -> bool:
     return bool(_FABLE.search(model_id or ""))
 
 
-def judge_refusal(judge_model: str, left: str = "", right: str = "") -> str:
+def answering_models(svc, name: str) -> list:
+    """The name, and when it is a persona the models it answers with (its pinned models and
+    its allow list): v0.181.372 (05/E1), a model judged itself through a persona's name."""
+    out = [name] if name else []
+    store = getattr(svc, "personas", None) if svc is not None else None
+    if not name or store is None:
+        return out
+    try:
+        p = store.get(name)
+    except Exception:                                             # noqa: BLE001
+        p = None
+    for k in ("pinned_models", "model_allowlist"):
+        v = (p or {}).get(k)
+        try:
+            v = json.loads(v) if isinstance(v, str) else v
+        except ValueError:
+            v = []
+        out += [m for m in v or [] if isinstance(m, str) and m]
+    return out
+
+
+def judge_refusal(judge_model: str, left: str = "", right: str = "", svc=None,
+                  served: tuple = ("", "")) -> str:
     """Why this judge may not judge this pair, or "" when it may.
 
     A reason, not a boolean: a refused comparison has to say what it refused,
-    or the operator sees a missing number and goes looking at the models."""
+    or the operator sees a missing number and goes looking at the models.
+    `served`: the models that worked on the two answers (names with commas between), when that
+    is on record. Where it is not, and with `svc`, a persona stands for every model it may answer with (as the judge
+    always)."""
     if not (judge_model or "").strip():
         return "no judge model given"
-    if is_fable(judge_model):
+    judges = answering_models(svc, judge_model)
+    if any(is_fable(j) for j in judges):
         return "a Fable model is never a judge"
-    for side in (left, right):
-        if side and _same_model(judge_model, side):
-            return f"{judge_model} cannot judge its own answer"
+    for side, wrote in zip((left, right), served):
+        wrote = [m.strip() for m in str(wrote or "").split(",") if m.strip()]
+        for m in [side, *wrote] if wrote else answering_models(svc, side):
+            if any(_same_model(j, m) for j in judges):
+                via = "" if m == side else f" (through {side})"
+                return f"{judge_model} cannot judge its own answer{via}"
     return ""
 
 
@@ -283,8 +312,10 @@ class Pairwise:
         if not verdict.allowed:
             return None, f"judge denied by guardrail: {verdict.reason}"
         try:
-            result, backend = await self.svc.agent._dispatch_worker(
-                judge_model, body, max_tokens=512)
+            from .brain.agent import plain_replies
+            with plain_replies():
+                result, backend = await self.svc.agent._dispatch_worker(
+                    judge_model, body, max_tokens=512)
             from .usage import account_alone
             account_alone(self.svc.db, self.svc.registry, self.svc.pool, judge_model, backend, result,
                           "judge")
@@ -310,7 +341,8 @@ class Pairwise:
         }
         out["matched"] = length_matched(out["style"]["left"],
                                         out["style"]["right"])
-        why = judge_refusal(judge_model, lm, rm)
+        why = judge_refusal(judge_model, lm, rm, svc=getattr(self, "svc", None),
+                            served=(str(left.get("served") or ""), str(right.get("served") or "")))
         if why:
             out["notes"] = why
             return out
@@ -323,12 +355,14 @@ class Pairwise:
             got, note = await self._judge_once(judge_model, prompt, a, b,
                                                criteria=criteria)
             if got in ("A", "B"):
-                # back from the side the judge saw to the model that wrote it
-                picked = (lm if got == "A" else rm) if order == "ab" \
-                    else (rm if got == "A" else lm)
+                # back from the place the judge saw to the side that wrote it. v0.181.372
+                # (05/E2): by side, not by model id. Two runs of one model have one id, so
+                # a judge that always said "A" read as the same winner in both orders.
+                picked = ("left" if got == "A" else "right") if order == "ab" \
+                    else ("right" if got == "A" else "left")
             else:
                 picked = got            # "tie" or None
-            out["orders"][order] = picked
+            out["orders"][order] = {"left": lm, "right": rm}.get(picked, picked)
             if note:
                 out["notes"] = (out["notes"] + "; " + note).strip("; ")
             seen.append(picked)
@@ -336,7 +370,8 @@ class Pairwise:
             out["notes"] = out["notes"] or "no verdict in one or both orders"
             return out
         if seen[0] == seen[1]:
-            out["winner"] = seen[0]     # a model id, or "tie"
+            out["winner_side"] = seen[0]                              # left, right or tie
+            out["winner"] = {"left": lm, "right": rm}.get(seen[0], seen[0])
             return out
         # the two orders disagree: the judge is reading position, not substance
         out["winner"], out["flip"] = "tie", True
@@ -370,7 +405,15 @@ def tally(rows: list, subject: str = "") -> dict:
         if w == "tie":
             ties += 1
             continue
-        if _same_model(subject, str(w)):
+        side = r.get("winner_side")
+        if side in ("left", "right"):
+            # v0.181.372: the subject's side, never its name (both sides may share it)
+            mine = "left" if _same_model(subject, str(r.get("left") or "")) else "right"
+            won, win_left = side == mine, side == "left"
+        else:                                     # a stored pair from before: by name
+            won = _same_model(subject, str(w))
+            win_left = _same_model(str(w), str(r.get("left") or ""))
+        if won:
             wins += 1
         else:
             losses += 1
@@ -379,12 +422,11 @@ def tally(rows: list, subject: str = "") -> dict:
         la, lb = int(a.get("chars") or 0), int(b.get("chars") or 0)
         if la != lb:
             decided_sized += 1
-            win_left = _same_model(str(w), str(r.get("left") or ""))
             if (win_left and la > lb) or (not win_left and lb > la):
                 longer_won += 1
         if r.get("matched"):
             m_decided += 1
-            if _same_model(subject, str(w)):
+            if won:
                 m_wins += 1
     decided = wins + losses
     lo, hi = wilson(wins, decided) if decided else (0.0, 0.0)
@@ -448,14 +490,16 @@ async def pairwise_campaign(svc, campaign_id: int, judge_model: str,
     rows = db.query(
         "SELECT r.persona AS persona, e.prompt_id AS prompt_id, "
         "       e.prompt AS prompt, e.answer_full AS answer_full, "
-        "       e.answer_head AS answer_head, COALESCE(e.error,'') AS error "
+        "       e.answer_head AS answer_head, COALESCE(e.error,'') AS error, "
+        "       COALESCE(e.served_model,'') AS served "
         "FROM eval_results e JOIN eval_runs r ON r.id = e.run_id "
         "WHERE r.campaign_id=? AND r.persona IN (?,?) ORDER BY e.id",
         (int(campaign_id), left, right))
     out = {"campaign_id": int(campaign_id), "judge_model": judge_model,
            "left": left, "right": right, "pairs": [], "skipped": [],
            "tally": {}, "note": ""}
-    why = judge_refusal(judge_model, left, right)
+    # the names only: which model wrote an answer is asked per prompt, below
+    why = judge_refusal(judge_model, left, right, svc=svc, served=(left, right))
     if why:
         out["note"] = why
         return out
@@ -495,9 +539,14 @@ async def pairwise_campaign(svc, campaign_id: int, judge_model: str,
                 "prompt_id": pid,
                 "why": (lr["error"] or rr["error"] or "no answer stored")[:200]})
             continue
+        own = judge_refusal(judge_model, left, right, svc=svc, served=(lr["served"], rr["served"]))
+        if own:
+            out["skipped"].append({"prompt_id": pid, "why": own[:200]})
+            continue
         got = await pw.compare(judge_model, prompt,
-                               {"model": left, "text": lt, "persona": left},
-                               {"model": right, "text": rt, "persona": right})
+                               {"model": left, "text": lt, "persona": left, "served": lr["served"]},
+                               {"model": right, "text": rt, "persona": right,
+                                "served": rr["served"]})
         got["prompt_id"] = pid
         got["prompt"] = prompt[:300]
         out["pairs"].append(got)
@@ -514,8 +563,8 @@ async def pairwise_campaign(svc, campaign_id: int, judge_model: str,
     if out["skipped"]:
         out["tally"]["notes"] = "; ".join(
             x for x in [out["tally"].get("notes"),
-                        f"{len(out['skipped'])} prompt(s) had no answer from "
-                        "one side and were left out"] if x)
+                        f"{len(out['skipped'])} prompt(s) were left out: no answer from "
+                        "one side, or the judge wrote one of the two"] if x)
     return out
 
 
@@ -562,7 +611,7 @@ async def pairwise_runs(svc, left_run: int, right_run: int, judge_model: str,
     # the two models may be the same one twice, which is a real thing to measure
     # (its own spread) but not a thing to judge, since the judge would be
     # comparing a model with itself and self-preference cannot be cancelled
-    why = judge_refusal(judge_model, out["left"], out["right"])
+    why = judge_refusal(judge_model, out["left"], out["right"], svc=svc)
     if why:
         out["note"] = why
         return out

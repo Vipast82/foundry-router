@@ -242,9 +242,22 @@ def only_calls(text: str) -> bool:
             and all(b.strip().startswith(("<function=", "{")) for b in bodies))
 
 
-def extract(content: str, tools: Optional[list]) -> tuple[list, str]:
+def _whole(body: str, block: str) -> bool:
+    """The last block of a reply that was cut off: is this call complete? Its closing tag was
+    written, or its JSON object is closed."""
+    if block.rstrip().endswith(("</tool_call>", "</function>")) or "</function>" in body:
+        return True
+    try:
+        return isinstance(json.loads(body.strip()), dict)
+    except (ValueError, TypeError):
+        return False
+
+
+def extract(content: str, tools: Optional[list], cut: bool = False) -> tuple[list, str]:
     """(calls, remaining text). `calls` is [{"name", "arguments": dict}], in the order
-    written; ([], content) when the text holds no well-formed call to an offered tool."""
+    written; ([], content) when the text holds no well-formed call to an offered tool.
+    `cut`: the reply ended at its token limit or its stream broke off. Then a call without its
+    closing tag is not one: half a file would be written, or half a command run (v0.181.372)."""
     if not tools or not has_marker(content or ""):
         return [], content
     schemas = _schemas(tools)
@@ -253,11 +266,31 @@ def extract(content: str, tools: Optional[list]) -> tuple[list, str]:
     text = _norm(content, set(schemas))
     wrapped = "<tool_call>" in text
     bodies = _BLOCK.findall(text) if wrapped else _BARE.findall(text)
+    if cut and bodies:
+        last = list((_BLOCK if wrapped else _BARE).finditer(text))[-1].group(0)
+        if not _whole(bodies[-1], last):
+            bodies = bodies[:-1]
     calls = [_one(b, schemas) for b in bodies]
     if not calls or any(c is None for c in calls):
         return [], content
     rest = (_BLOCK if wrapped else _BARE).sub("", text).strip()
     return calls, rest
+
+
+def cut_name(content: str, tools: Optional[list]) -> str:
+    """The tool whose call a cut-off reply ended in ("" when it ended in none)."""
+    if not tools or not has_marker(content or ""):
+        return ""
+    text = _norm(content, set(_schemas(tools)))
+    wrapped = "<tool_call>" in text
+    found = list((_BLOCK if wrapped else _BARE).finditer(text))
+    if not found:
+        return ""
+    body = found[-1].group(1) if wrapped else found[-1].group(0)
+    if _whole(body, found[-1].group(0)):
+        return ""
+    m = _FUNC.search(body) or re.search(r'"name"\s*:\s*"([^"]+)"', body)
+    return m.group(1) if m else "a tool"
 
 
 class Gate:
@@ -268,6 +301,7 @@ class Gate:
         self.active = bool(active)
         self._held = ""                    # everything from the first marker on
         self._tail = ""                    # the end of the passed text that may start a marker
+        self.cut_name = ""                 # the call a cut reply ended in (finish(cut=True))
 
     @property
     def holding(self) -> bool:
@@ -301,9 +335,10 @@ class Gate:
             return text[:-keep]
         return text
 
-    def finish(self, tools: Optional[list]) -> tuple[list, str]:
+    def finish(self, tools: Optional[list], cut: bool = False) -> tuple[list, str]:
         held, self._held, self._tail = self._held or self._tail, "", ""
         if not held:
             return [], ""
-        calls, rest = extract(held, tools)
+        calls, rest = extract(held, tools, cut)
+        self.cut_name = cut_name(held, tools) if cut else ""
         return calls, (rest if calls else held)

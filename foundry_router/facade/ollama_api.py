@@ -41,7 +41,7 @@ from ..brain.user_intent import parse_confirmation
 from ..guardrails import RequestGuardState
 from ..pool.base import AllBackendsFailed
 from ..pool.protocols import ChatResult
-from ..usage import RequestLogger, account_call, note_subscription_failure
+from ..usage import RequestLogger, account_call, logged_stream, note_subscription_failure
 from . import translate as tr
 
 log = logging.getLogger(__name__)
@@ -69,7 +69,7 @@ def _canonical_messages(raw: list[dict]) -> list[dict]:
             if m.get("thinking"):
                 m["thinking"] = prompts.scrub_router_lines(m["thinking"])
             if isinstance(m.get("content"), str) and m["content"]:
-                m["content"] = prompts.scrub_router_lines(m["content"])
+                m["content"] = prompts.scrub_router_content(m["content"])
         out.append({"role": role, "content": m.get("content") or "",
                     # Ollama multimodal convention: images: ["<base64>", ...].
                     # This function is the universal entry point — dropping the
@@ -953,7 +953,7 @@ async def _agent_backend_chat(svc, persona, agent_name, model_name, messages, st
         if status == "error":
             return
         yield tr.chat_chunk(model_name, "", done=True, stats=_stats(done))
-    return StreamingResponse(gen(), media_type="application/x-ndjson")
+    return StreamingResponse(logged_stream(logger, gen()), media_type="application/x-ndjson")
 
 
 # ---- agent mode ---------------------------------------------------------------
@@ -1655,7 +1655,8 @@ async def _agent_chat(svc, persona, model_name, messages, stream, user_text,
                       mode: str = "agent"):
     ctx = _build_ctx(svc, persona, model_name, messages, user_text, mode=mode)
     if stream:
-        return StreamingResponse(_agent_events_to_chat_chunks(svc, ctx, model_name),
+        return StreamingResponse(logged_stream(ctx.logger,
+                                               _agent_events_to_chat_chunks(svc, ctx, model_name)),
                                  media_type="application/x-ndjson")
     # Non-streaming: collapse the same event stream into one message —
     # narration accumulates in the native `thinking` field, the answer alone
@@ -1945,7 +1946,9 @@ def _truncation_note(res, cap: int, persona, svc=None, model_id: str = "",
         client_cap = 0
     where = ("this persona's max output tokens" if (persona or {}).get("max_output_tokens")
              else "Global settings → worker_max_tokens")
-    incomplete = " — the tool call was incomplete" if not getattr(res, "tool_calls", None) else ""
+    incomplete = (f" — the call to {res.cut_call} was incomplete, so it did not run"
+                  if getattr(res, "cut_call", "") else
+                  " — the tool call was incomplete" if not getattr(res, "tool_calls", None) else "")
     if client_cap > 0:
         cap = client_cap
         where = "the client's own max tokens"
@@ -3477,7 +3480,8 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
                         pass
                 yield tr.error_chunk(tr.client_error(err)[0])
                 return
-        return StreamingResponse(_quiet_stream(sgen()) if quiet else sgen(),
+        out = logged_stream(logger, sgen())
+        return StreamingResponse(_quiet_stream(out) if quiet else out,
                                  media_type="application/x-ndjson")
 
     if not stream:
@@ -3584,7 +3588,8 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
             if not task.done():
                 task.cancel()
                 logger.finish("cancelled", "client disconnected — backend call cancelled")
-    return StreamingResponse(_quiet_stream(gen()) if quiet else gen(),
+    out = logged_stream(logger, gen())
+    return StreamingResponse(_quiet_stream(out) if quiet else out,
                              media_type="application/x-ndjson")
 
 
@@ -3779,7 +3784,7 @@ async def _passthrough_chat(svc, model_name, messages, client_tools, options,
         else:
             yield tr.chat_chunk(model_name, "", done=True,
                                 stats={"total_duration_ns": time.monotonic_ns() - t0})
-    return StreamingResponse(gen(), media_type="application/x-ndjson")
+    return StreamingResponse(logged_stream(logger, gen()), media_type="application/x-ndjson")
 
 
 # --------------------------------------------------------------------------- #

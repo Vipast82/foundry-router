@@ -44,6 +44,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
 import foundry_platform as _plat
+from foundry_platform import winacl
 
 from . import config
 from . import release_git as RG
@@ -521,7 +522,8 @@ class SetupService:
             tools = [i for i in ids if not m.components[i].needs_game]
             res = ctx.apply(ctx.plan(tools, "install"), elevate=lift)
             failed += [k for k, v in res["results"].items() if v == "failed"]
-            for name, fn in (("foundry:app", self._step_app), ("foundry:venv", self._step_venv),
+            for name, fn in (("foundry:root", self._step_root),
+                             ("foundry:app", self._step_app), ("foundry:venv", self._step_venv),
                              ("foundry:game", self._step_game),
                              ("foundry:profile", self._step_profile)):
                 if job.cancel.is_set():
@@ -556,6 +558,64 @@ class SetupService:
 
     def _git(self, r) -> str:
         return r.which("git")
+
+    def _step_root(self, job: Job, r, enr: dict, L: dict) -> bool:
+        """v0.181.372, Windows: only this account and administrators may change the folder the
+        client's code runs from (winacl.py; the installer script does the same)."""
+        if r.os != "windows":
+            return True
+        root, label = L["root"], "Foundry's folder"
+        there = r.exists(root)
+        if there and r.is_link(root):
+            job.step("foundry:root", label, "failed",
+                     f"{root} is a link to another folder: remove it, then run Setup again")
+            return False
+        stranger = r.foreign_owner(root) if there else ""
+        if stranger:
+            job.step("foundry:root", label, "failed",
+                     f"{root} was made by another account ({stranger}): check it and remove it, "
+                     "then run Setup again")
+            return False
+        if not there:
+            r.makedirs(root)
+        open_to = r.others_who_write(root)
+        if r.exists(os.path.join(root, "studio-slot")):
+            # a Studio slot's own rules (install/slot.ps1): nobody else changes the folder itself
+            if open_to:
+                job.step("foundry:root", label, "failed",
+                         f"{root} has a studio-slot folder, but others may change it "
+                         f"({', '.join(open_to)}). With a Studio slot here run install\\slot.ps1 "
+                         f"-Repair as administrator; without one remove {root}\\studio-slot. Then "
+                         "run Setup again")
+            return not open_to
+        if not open_to:
+            return self._no_strangers(job, r, root, label)
+        job.step("foundry:root", label, "running", f"closing {root} to the other accounts of this PC")
+        res = r.run(winacl.close_command(root), timeout=1800)
+        left = r.others_who_write(root)
+        if not res.ok or left:
+            why = _tail(res.out) if not res.ok else ""
+            job.step("foundry:root", label, "failed",
+                     f"{root} can still be changed by {', '.join(left) or 'other accounts'}"
+                     f"{': ' + why if why else ''}. Run install\\workstation.ps1 -Repair as "
+                     "administrator, or remove the folder and run Setup again")
+            return there                          # in use already: the doctor shows it, too
+        if not self._no_strangers(job, r, root, label):
+            return False
+        job.step("foundry:root", label, "ok", f"only this account and administrators change {root}"
+                 + (f". Until now other accounts of this PC could change the files in it. If anybody "
+                    f"else uses this PC, delete {root}\\app and {root}\\venv and run Setup again"
+                    if there else ""))
+        return True
+
+    def _no_strangers(self, job: Job, r, root: str, label: str) -> bool:
+        """What others put there while it was open is still theirs after it was closed."""
+        found = r.strangers_in(root)
+        if found:
+            job.step("foundry:root", label, "failed",
+                     f"{root} holds items another account of this PC made: {'; '.join(found)}. "
+                     "Check and remove them, then run Setup again")
+        return not found
 
     def _step_app(self, job: Job, r, enr: dict, L: dict) -> bool:
         label = "Foundry release"

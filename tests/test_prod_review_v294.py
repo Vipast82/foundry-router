@@ -325,7 +325,7 @@ async def test_mcp02_saving_one_server_keeps_the_others_sessions():
         def __init__(self, n):
             self.n = n
 
-        async def reset(self):
+        def retire(self):
             resets.append(self.n)
     a = MCPServerConfig(name="a", url="http://127.0.0.1:9/a")
     b = MCPServerConfig(name="b", url="http://127.0.0.1:9/b")

@@ -139,6 +139,13 @@ def cmd_run(cfg, headless: bool, no_start: bool, setup: bool = False) -> int:
     if _running(cfg):                       # single instance: show the running one
         webbrowser.open(url)
         return 0
+    from . import autostart
+    if autostart.hand_to_service():
+        return 0
+    try:
+        autostart.refresh_service()
+    except OSError as e:
+        print(f"could not renew the systemd unit: {e}", flush=True)
     if first_run:
         cfg["components"]["kilo"]["enabled"] = False      # nothing starts before setup
         cfg["components"]["coordinator"]["enabled"] = False
@@ -146,16 +153,26 @@ def cmd_run(cfg, headless: bool, no_start: bool, setup: bool = False) -> int:
         config.config_path().parent.mkdir(parents=True, exist_ok=True)
         import tomli_w
         config.config_path().write_bytes(tomli_w.dumps(cfg).encode())
+    lane, lane_token = _lane_host(cfg)
+    bind = ((cfg.get("lane") or {}).get("listen") or "127.0.0.1") if lane is not None else "127.0.0.1"
+    # v0.181.372: the port first. A second client that found it taken only after it had started
+    # its components supervised the same stack and ran the same update journal
+    sock = _take_port(bind, port)
+    if sock is None:
+        if _running(cfg):
+            webbrowser.open(url)
+            return 0
+        print(f"port {port} is in use by another program: the client did not start "
+              "(client.api_port in the settings file)", flush=True)
+        return 1
     mgr = Manager(cfg)
     if not no_start:
         mgr.start_all()
     mgr.start_thread()
-    lane, lane_token = _lane_host(cfg)
-    bind = ((cfg.get("lane") or {}).get("listen") or "127.0.0.1") if lane is not None else "127.0.0.1"
     # bound to more than loopback (a slot's container), only the lane routes answer others
     app = api.create_app(mgr, api.load_token(), lane=lane, lane_token=lane_token, bind=bind)
     server = uvicorn.Server(uvicorn.Config(app, host=bind, port=port, log_level="warning"))
-    threading.Thread(target=server.run, daemon=True).start()
+    threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True).start()
     if first_run or setup or cfg["client"].get("open_settings_on_start"):
         threading.Timer(1.5, lambda: webbrowser.open(url)).start()
     stop = threading.Event()
@@ -172,6 +189,9 @@ def cmd_run(cfg, headless: bool, no_start: bool, setup: bool = False) -> int:
     from . import mcp_relay as _mcp_relay
     _mcp_relay.follow_setting(mgr, cfg)
     _mcp_relay.keep(mgr, stop)               # tried again while it is on and not running
+    stopped = []
+    if headless:
+        _on_sigterm(stopped)
     try:
         if headless or not run_tray(mgr, url, stop):
             print(f"Foundry Client running headless; settings: http://127.0.0.1:{port}/ "
@@ -184,8 +204,44 @@ def cmd_run(cfg, headless: bool, no_start: bool, setup: bool = False) -> int:
         stop.set()
         server.should_exit = True
         _mcp_relay.shutdown(mgr)
-        mgr.shutdown(stop_components=not getattr(mgr, "keep_components_on_exit", False))
+        unit = bool(stopped) and autostart.is_service()
+        mgr.shutdown(stop_components=not getattr(mgr, "keep_components_on_exit", False),
+                     **({"adopted": True} if unit else {}))
+        if unit:
+            autostart.end_the_rest()
     return 0
+
+
+def _take_port(host: str, port: int, wait: float = 20.0):
+    """The settings page's port, held from here on; None when another program has it."""
+    import socket
+    end = time.monotonic() + wait
+    while True:
+        s = socket.socket()
+        # Windows gives a second program the same port unless the first one refuses it; elsewhere
+        # the option lets a new client have the port while old connections of it end
+        s.setsockopt(socket.SOL_SOCKET, getattr(socket, "SO_EXCLUSIVEADDRUSE", socket.SO_REUSEADDR), 1)
+        try:
+            s.bind((host, int(port)))
+            # held only once it listens: on Linux two sockets with SO_REUSEADDR both bind a port
+            # nothing listens on yet, so a second client got it too (seen under systemd)
+            s.listen(128)
+            return s
+        except OSError:
+            s.close()
+            if time.monotonic() >= end:
+                return None
+            time.sleep(0.5)
+
+
+def _on_sigterm(stopped: list) -> None:
+    """`systemctl stop` (and a container's stop): end like Ctrl+C, with the components."""
+    import signal
+
+    def end(*_):
+        stopped.append(1)
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, end)
 
 
 def _windowless_streams() -> None:
@@ -294,6 +350,7 @@ def main(argv=None) -> int:
                     help="account the boot task runs as (default: you, DOMAIN\\name)")
     sub.add_parser("remove-autostart", help="remove the sign-in entry and the boot task")
     sub.add_parser("install-service")
+    sub.add_parser("refresh-service", help="renew an installed systemd unit's restart rules")
     sub.add_parser("remove-service")
     dr = sub.add_parser("doctor")
     dr.add_argument("--platform", action="store_true",
@@ -407,6 +464,9 @@ def main(argv=None) -> int:
         except RuntimeError as e:
             print(e)
             return 2
+        return 0
+    if a.cmd == "refresh-service":
+        print("systemd unit " + ("renewed" if autostart.refresh_service() else "unchanged"))
         return 0
     if a.cmd == "remove-service":
         autostart.remove_service()

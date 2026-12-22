@@ -38,7 +38,8 @@ from .adapters.oc1 import AgentServerError
 from .adapters.git import GitError
 from .adapters.project import AdapterError, failed_findings
 from .profile import matches_any
-from .store import Store
+from . import scope as scope_rules
+from .store import OwnerLost, Store
 
 REVIEW_ERRORS_BEFORE_BLOCK = 3
 CEILING_FAST_S = 180     # a session over the context ceiling this soon after it started ...
@@ -69,10 +70,24 @@ TRACK_REVIEW_NOTE = ("COORDINATOR DECISION (recorded, binding for this review): 
                      "are correct; Studio measurements such as spikes or timings are owed "
                      "too). This note IS the coordinator's decision deferring them: do not "
                      "ask for another. Review the code, the Lune results and done_check.")
-# evidence a track sprint can't produce (the merge gate's): a finding naming only these is owed
-TRACK_STUDIO_OWED = re.compile(r"EVIDENCE_RAW|GATE\s+[\w.-]+\s+(?:PASS|FAIL)|\bgate:|\bsuite:|"
-                               r"suite tall|\bboot\b|studio|scripted gate|captur|\.png\b|"
-                               r"visual (?:approval|frame)|playtest|spike|measur|merge[- ]gate|(?:explicit|coordinator|human|recorded)[^.]{0,30}decision|waive|defer", re.I)
+# evidence a track sprint can't produce (the merge gate's): a request that names only these is
+# owed. v0.181.372: each one names the evidence. Bare words (defer, captur, measur, spike) also
+# stood in reports of real faults ("task.defer runs after the save"), which were approved.
+_OWED_THING = (r"(?:gate|suites?|boots?|evidence|captur(?:e|es|ed|ing)|screenshots?|frames?|"
+               r"play ?tests?|measurements?|timings?|tall(?:y|ies)|spikes?|visual)")
+TRACK_STUDIO_OWED = re.compile(
+    r"EVIDENCE_RAW|GATE\s+[\w.-]+\s+(?:PASS|FAIL)|\bgate:|\bsuite:|\bsuite tall|\bscripted gate|"
+    r"\bboot (?:counts?|checks?|rows?|lines?|logs?|evidence|pass)|"
+    rf"\bstudio\b[^.\n]{{0,60}}\b{_OWED_THING}\b|\b{_OWED_THING}\b[^.\n]{{0,60}}\bstudio\b|"
+    r"\b(?:captur(?:e|es|ed)|screenshots?|frames?|missing)\b[^\n]{0,80}\.png\b|"
+    r"\bvisual (?:approval|frames?)\b|\bmerge[- ]gate\b|"
+    r"\bmeasured (?:numbers?|values?|results?|timings?)|\bspike (?:doc|numbers?|measurements?|timings?)|"
+    r"\b(?:defer|deferr(?:ed|ing|al)|waive[rd]?|waiving)\b[^.\n]{0,40}\b" + _OWED_THING + r"\b|"
+    r"\b(?:explicit|coordinator|human|recorded)\b[^.\n]{0,30}\bdecision\b", re.I)
+# where evidence and the plan live: a finding on any other file is about the product
+TRACK_EVIDENCE_FILE = re.compile(r"^(?:docs/|assets/screens/)|EVIDENCE|_PLAN\.md|\.(?:png|jpe?g|webp|log)\b",
+                                 re.I)
+_SOURCE_PATH = re.compile(r"\b(?:src|tools|scripts|tests)/|\.(?:luau?|py|ps1|js|ts|sh|json|toml)\b", re.I)
 TRACK_STUDIO_BLOCKER = re.compile(r"studio\.lock|\bstudio\b|\brojo\b|playtest|studio[_ ]gate|"
                                   r"\bgate\b[^.\n]{0,40}\b(?:run|lock|studio)", re.I)
 
@@ -406,10 +421,12 @@ class Coordinator:
             # they were started in (cancelled, paused, unblocked, head moved on)
             # (a Lead repair candidate's validation: while its case still validates it)
             want = {"verify": S.VERIFYING, "closeout": S.CLOSING}
-            from .lead import VALIDATE_JOB_KIND
+            from .lead import TRACK_REVIEW_JOB_KIND, VALIDATE_JOB_KIND
             self.bg_checks.drop(lambda k: self.tracks.merger.keeps_check(k) if k[2] == "merge"
                                 else (self.lead is not None and self.lead.keeps_validation(k))
                                 if k[2] == VALIDATE_JOB_KIND
+                                else (self.lead is not None and self.lead.keeps_track_review(k))
+                                if k[2] == TRACK_REVIEW_JOB_KIND
                                 else (self.store.task(k[0], k[1]) or {}).get("state")
                                 == want.get(k[2]))
         except Exception as e:                                    # noqa: BLE001
@@ -582,8 +599,9 @@ class Coordinator:
                         hook()
                 except Exception as e:                            # noqa: BLE001
                     self.log(f"after-tick hook failed: {type(e).__name__}: {e}")
-            if owner:
-                self.store.heartbeat(owner)
+            if owner and not self.store.heartbeat(owner):
+                raise OwnerLost(f"another coordinator ({self.store.owner()}) has taken this "
+                                "store; this one stops")
             n += 1
             if max_ticks and n >= max_ticks:
                 return
@@ -773,21 +791,36 @@ class Coordinator:
         return rows[0]["task_id"] if rows else ""
 
     def _dep_unmerged_track(self, P: Project, dt: dict, for_tid: str) -> str:
-        """The live track a COMPLETE dependency's work is still on ('' = merged or none),
-        unless the dependent runs on that same track. 2026-11-08: VR-AS14 completed on vr-e
+        """The track a COMPLETE dependency's work is still on ('' = merged or none), unless
+        the dependent runs on that same track. v0.181.372: also a failed or stopped track
+        whose work never reached main. 2026-11-08: VR-AS14 completed on vr-e
         and VR-AS-SYNC (main checkout) started at once while vr-e still waited to merge,
         regenerating the asset ids without VR-AS11..14's models."""
         if not for_tid or not dt:
             return ""
         try:
             name = self.store.task_track(P.id, dt["task_id"])
-            if not name or name == self.store.task_track(P.id, for_tid):
+            if not name or name == self.store.task_track(P.id, for_tid) \
+                    or self.tracks.delivered(P, dt):
                 return ""
-            from .tracks.manager import LIVE_STATES
-            row = self.store.track(P.id, name)
-            return name if row and row["state"] in LIVE_STATES else ""
+            self._tell_stuck_track(P, for_tid, dt["task_id"], name)
+            return name
         except Exception:                                        # noqa: BLE001
             return ""
+
+    def _tell_stuck_track(self, P: Project, tid: str, dep: str, name: str) -> None:
+        """v0.181.372: a failed or stopped track merges no more by itself, so a sprint that
+        waits for its work would wait for ever without a word."""
+        row = self.store.track(P.id, name) or {}
+        if row.get("state") not in ("failed", "stopped"):
+            return
+        why = f"track {name} {row['state']}; {dep}'s finished work is not on {P.profile.branch}"
+        self._owner_notice(
+            # one alert for each dependency: two of them would replace each other every tick
+            P, tid, f"track_not_merged:{dep}", why, f"{P.id}: {tid} waits for track {name}",
+            f"{tid} needs {dep}, and {why}. On Automation -> Tracks press Retry merge, or "
+            f"\"Already on {P.profile.branch}\" when you brought the work over yourself. Or take "
+            f"{dep} out of {tid}'s dependencies in the queue.")
 
     def _dep_satisfied(self, P: Project, dt: dict, for_tid: str = "") -> bool:
         if not dt:
@@ -1117,6 +1150,7 @@ class Coordinator:
             data["lead_assignment_used"] = {**data.pop("lead_assignment"), "run_id": run_id}
         if before_task is None:
             data["task_baseline_dirty"] = sorted(p for _, p in dirty if p not in adopted)
+            data[scope_rules.START_KEY] = list(spec.scope)
         data.update(baseline_dirty=baseline, free_retry=None, findings=findings or None,
                     task_base=data.get("task_base") or base, closeout_session=None,
                     closeout_attempts=0, review_errors=0)
@@ -1222,6 +1256,9 @@ class Coordinator:
                         "prompt_track": self.tracks.track_name(P)}
             except Exception:                                     # noqa: BLE001
                 pass
+            # v0.181.372: the folder it runs in (a track's checkout): the agent server keeps
+            # status, events and questions per folder, and the bridge asks that one
+            meta = {**(meta or {}), "directory": directory}
             if meta:
                 self.store.add_session(sid, P.id, tid, run_id, role, phase, attempt,
                                        P.client.name, persona, meta)
@@ -2254,7 +2291,8 @@ class Coordinator:
                 continue
             self.store.add_session(kid, P.id, t["task_id"], t["run_id"], "helper", t["phase"] or "",
                                    t["attempt"], P.client.name,
-                                   ((k.get("model") or {}).get("id")) or "", {"parent": sid})
+                                   ((k.get("model") or {}).get("id")) or "",
+                                   {"parent": sid, "directory": P.profile.workspace})
             purpose = self.helpers.child_purpose(P, k.get("title") or "")
             try:
                 if P.foundry is not None:
@@ -2742,7 +2780,11 @@ class Coordinator:
                        if g.get("file")]
         # B1 (2026-10-21): scope blames the agent only for files it changed. Runner outputs
         # and files only the coordinator's own commits touched are never "outside scope".
-        outside = [f for f in changed if not matches_any(f, spec.scope + exempt + runner_out
+        # v0.181.372: a line a session added to its own file list approves nothing
+        own_lines = scope_rules.widened(self.store, P, t, spec, base, head)
+        allowed = [s for s in spec.scope if s not in own_lines] + \
+            [g.get("path") for g in scope_rules.grants(t) if g.get("path")]
+        outside = [f for f in changed if not matches_any(f, allowed + exempt + runner_out
                                                          + runner_caps + granted_src)]
         mem = [f for f in changed if matches_any(f, [MEMORY_DIR])]
         if mem:
@@ -2776,7 +2818,11 @@ class Coordinator:
         add("scope", FAIL if outside else PASS,
             ("changed outside the task's files: " + ", ".join(outside[:12])
              + " — ask for a harness line with a SCOPE_REQUEST block; the coordinator "
-               "grants only allow-listed paths itself" + claimed) if outside
+               "grants only allow-listed paths itself"
+             + (" (the sprint's own session added to its file list: "
+                + ", ".join(own_lines[:6]) + "; that approves nothing. Added by the owner while "
+                "the session ran? Then answer yes to the scope question)" if own_lines else "")
+             + claimed) if outside
             else f"{len(changed)} changed file(s), all within scope"
             + (f"; granted by the allow-list: {', '.join(auto[:8])}" if auto else ""))
         out += _scope.grant_checks(P, t, spec, base, head, self.store)
@@ -4296,6 +4342,7 @@ class Coordinator:
                     if rule and not self._valid_approval(P, t, spec, rule, t["head_sha"]):
                         # 2026-11-16 FIN-3a: a 2394-frame review hashes and loads frames
                         # between its batch calls; the whole step runs under heartbeat cover
+                        # (the calls themselves run beside the tick, model_calls)
                         from . import keepalive
                         with keepalive.busy(f"visual review step {tid}", 1800):
                             visual_approval.step(self, P, t, spec, rule, t["head_sha"])
@@ -6598,8 +6645,11 @@ class Coordinator:
         """A track sprint's review whose every finding asks only for evidence the merge gate
         owns (the Studio gate line, suite tallies, boot counts, captures, visual frames) is an
         approval. 2026-10-29 MV2-5: the reviewer kept citing the plan's BUILD contract for
-        "GATE MV2-5 PASS" despite the track note; 5 review rounds, then a decision."""
-        if rev.get("verdict") not in ("CHANGES_REQUIRED", "BLOCKED") or not self.tracks.studio_less(P):
+        "GATE MV2-5 PASS" despite the track note; 5 review rounds, then a decision.
+
+        v0.181.372: never a BLOCKED verdict, and never when a finding is on a file that is not
+        evidence or the plan, or a repair names a source file: those are about the product."""
+        if rev.get("verdict") != "CHANGES_REQUIRED" or not self.tracks.studio_less(P):
             return rev
         res = rev.get("result") or {}
         fs = [f for f in res.get("findings") or [] if f.get("severity") in ("blocker", "major",
@@ -6608,6 +6658,11 @@ class Coordinator:
                  + [str(r) for r in res.get("required_repairs") or []]
                  + [str(m) for m in res.get("missing_evidence") or []])
         if not texts or any(not TRACK_STUDIO_OWED.search(x) for x in texts):
+            return rev
+        files = [str(f.get("file") or "").replace("\\", "/") for f in fs]
+        asked = [str(x) for k in ("required_repairs", "missing_evidence") for x in res.get(k) or []]
+        if any(f and not TRACK_EVIDENCE_FILE.search(f) for f in files) or any(
+                _SOURCE_PATH.search(x) for x in asked):
             return rev
         self.store.event(P.id, t["task_id"], "track_review_owed_only", detail={
             "review_id": rev.get("review_id"), "findings": texts[:10],
@@ -7992,8 +8047,10 @@ class Coordinator:
                 raw = row.get("data")
                 d = (json.loads(raw) if isinstance(raw, str) and raw else raw) or {}
                 since = float(d.get("merge_wait_since") or row.get("updated_ts") or 0)
-                if d.get("merge_stage") in (None, "", "wait", "studio_batch") and since and \
-                        since < cutoff:
+                # a merge that waits for a person (ff_blocked, gate_wait) holds nobody up. The
+                # gate needs a quiet main as the merge did (v0.181.372)
+                if d.get("merge_stage") in (None, "", "wait", "gate", "studio_batch") and since \
+                        and since < cutoff and not d.get("gate_wait") and not d.get("main_dirty"):
                     return f"track {row['name']}'s merge"
         except Exception:                                         # noqa: BLE001
             pass

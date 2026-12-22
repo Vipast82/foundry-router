@@ -54,6 +54,7 @@ import time
 from typing import Optional
 
 from . import gate_results as GR
+from . import model_calls
 from . import states as S
 from .adapters.base import FAIL, PASS, UNKNOWN, VerificationResult, evidence_dir
 from .autoheal import pid_alive
@@ -226,6 +227,8 @@ def tooling_reasons(v: dict, n: int, err: Optional[str] = None) -> list[str]:
             lines = [x for x in lines if not x.startswith("runner error: ")]
             return [err[err.index(word):][:400 if word == WRONG_PLACE else 600]] + lines[:n - 1]
     return lines[:n]
+
+VISION_CALLS = "fast-lane-vision"          # model_calls key: one round of calls per task
 
 
 class FastLane:
@@ -1166,6 +1169,9 @@ class FastLane:
         if P.foundry is None:
             self.c._note(P, t, "fast-lane vision approval needs Foundry ([foundry] url)")
             return None
+        if model_calls.of(self.c).started((P.id, tid, VISION_CALLS)) and \
+                not self._vision_answers(P, t):
+            return None                          # the calls are still out: nothing to read yet
         frames, arts, problem = self._frames(P, caps)
         if problem:
             return self._error(P, t, head, results, f"vision approval: {problem}")
@@ -1241,8 +1247,9 @@ class FastLane:
             if pending and _pass == 0:
                 if self.c._held(P, t, "vision review"):
                     return None
-                self._vision_calls(P, t, spec, head, run, v, persona, routes, pending, tries,
-                                   results_b, len(batches), total, arts)
+                if not self._vision_calls(P, t, spec, head, run, v, persona, routes, pending,
+                                          tries, results_b, len(batches), total, arts):
+                    return None
                 continue
             break
         if pending or waiting:
@@ -1514,10 +1521,11 @@ class FastLane:
         return results_b, pending, waiting
 
     def _vision_calls(self, P, t, spec, head, run, v, persona, routes, pending: list,
-                      tries: int, results_b: list, n_batches: int, total: int, arts: dict) -> None:
-        """Up to [fast_lane] vision_parallel calls at once (B3). Bookkeeping (journal,
-        sessions, events, memory) stays on this thread; only the HTTP calls run in the
-        pool. Each finished batch's clean frames are remembered right away."""
+                      tries: int, results_b: list, n_batches: int, total: int, arts: dict) -> bool:
+        """Up to [fast_lane] vision_parallel calls at once (B3), beside the tick (model_calls);
+        False while they are out. Bookkeeping (journal, sessions, events, memory) stays on this
+        thread; only the HTTP calls run in the pool. Each finished batch's clean frames are
+        remembered right away."""
         from concurrent.futures import ThreadPoolExecutor
         tid = t["task_id"]
         par = max(1, int(settings(P).get("vision_parallel") or 1))
@@ -1545,7 +1553,7 @@ class FastLane:
                                                  (u["bi"] + 1, n_batches), tries)
             jobs.append((u, sid, messages))
         if not jobs:
-            return
+            return True
         schema = None
         if tries > 0:
             from . import visual_approval as VA
@@ -1558,13 +1566,29 @@ class FastLane:
                                       **({"schema": schema} if schema else {})), None
             except (FoundryDenied, FoundryError) as e:
                 return None, e
-        if len(jobs) == 1:
-            outs = [call(jobs[0])]
-        else:
-            with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
-                outs = list(pool.map(call, jobs))
-        for (u, sid, _m), (ans, err) in zip(jobs, outs):
+
+        def ask():
+            if len(jobs) == 1:
+                outs = [call(jobs[0])]
+            else:
+                with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+                    outs = list(pool.map(call, jobs))
+            return head, persona, routes, [(u, sid, ans, err) for (u, sid, _m), (ans, err)
+                                           in zip(jobs, outs)]
+        return self._vision_answers(P, t, ask)
+
+    def _vision_answers(self, P, t, ask=None) -> bool:
+        """Record what the vision calls answered (made for the revision they name); False
+        while they are out."""
+        calls, key = model_calls.of(self.c), (P.id, t["task_id"], VISION_CALLS)
+        try:
+            head, persona, routes, answers = calls.get(key, ask)
+        except model_calls.Pending:
+            return False
+        for u, sid, ans, err in answers:
             self._vision_result(P, t, head, u, sid, persona, routes, ans, err)
+        calls.done(key)
+        return True
 
     def _vision_request(self, P, t, spec, head, run, v, u: dict, persona: str,
                         batch_label: tuple, tries: int) -> tuple[str, list]:

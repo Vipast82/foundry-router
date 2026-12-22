@@ -1736,3 +1736,32 @@ def test_a_budget_case_resumed_by_reverify_gets_the_delegated_extension(env):
     c._lead_resume(P, c.store.task("game", "T1"), case2, {"kind": "reverify"})
     ev = c.store.q("SELECT detail FROM events WHERE kind='lead_resume' ORDER BY ts DESC LIMIT 1")
     assert "budget_grant" not in json.loads(ev[0]["detail"])
+
+
+def test_the_leads_git_and_agent_server_calls_run_outside_the_write_lock(env):
+    """v0.181.372 (12/C3): the guard snapshot (git), and a superseded case's abort and end
+    (the agent server, Foundry, git) ran inside BEGIN IMMEDIATE, so every other writer waited."""
+    e = env
+    store, P = e["c"].store, e["P"]
+    seen = []
+
+    def outside(fn, name):
+        def wrapped(*a, **k):
+            seen.append((name, getattr(store, "_depth", 0)))
+            return fn(*a, **k)
+        return wrapped
+    P.ws.head = outside(P.ws.head, "head")
+    P.ws.status = outside(P.ws.status, "status")
+    P.client.abort = outside(P.client.abort, "abort")
+    case = open_case(e)
+    for _ in range(80):
+        case = e["lm"].step(P, task(e), case)
+        if lead_prompts(e):
+            break
+        time.sleep(0.03)
+    assert lead_prompts(e) and any(n == "head" for n, _ in seen)
+    new = open_case(e, reason="a different blocker", failed_checks=["au.other"])
+    assert new["case_id"] != case["case_id"]
+    assert e["lm"].case(case["case_id"])["state"] == "CANCELLED"
+    assert ("abort", 0) in seen
+    assert all(d == 0 for _, d in seen), seen

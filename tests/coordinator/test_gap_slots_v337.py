@@ -690,12 +690,26 @@ def test_resync_and_the_lane_copy_carry_the_guard(monkeypatch):
     assert seen[3].startswith("pkill")                         # no project: as before
 
 
-def test_cancelling_studio_calls_stops_the_slot_pipeline_of_this_project_only():
-    import inspect
-    from foundry_coordinator import studio_calls
-    src = inspect.getsource(studio_calls)
-    assert "slots.stop(slot, P.id)" in src
-    assert "slots.guard_sh(P.id, slot)  # v0.181.337 (D44)" in src
+def test_cancelling_studio_calls_stops_the_slot_pipeline_of_this_project_only(tmp_path,
+                                                                                 monkeypatch):
+    """v0.181.372 (13/T1): through the cancel itself, not the module's source text."""
+    from foundry_coordinator import studio_calls as SC
+    slot = {"container": "c", "repo": "/srv/repo", "foundry": "/srv/foundry"}
+    stopped, started = [], []
+    monkeypatch.setattr(SL, "stop", lambda s, project=None: stopped.append((s, project)))
+    monkeypatch.setattr(SL, "exec_argv", lambda s, argv: ["slot-exec", *argv])
+    monkeypatch.setattr(SC, "settings", lambda P: {"runner_module": "x.studio_gate"})
+    monkeypatch.setattr(SC.subprocess, "Popen", lambda argv, **k: started.append(argv))
+    sc = SC.StudioCalls.__new__(SC.StudioCalls)
+    sc._procs, events = {}, []
+    sc.store = SimpleNamespace(event=lambda *a, **k: events.append(a))
+    sc._gate_dir = lambda P, tid: str(tmp_path)
+    sc._slot = lambda P: slot
+    sc._release_runner_lock = lambda tid, P=None: None
+    sc._kill(SimpleNamespace(id="crash"), "T1", {"head": "h", "pid": None}, "cancelled")
+    assert stopped == [(slot, "crash")]
+    cmd = started[0][-1]
+    assert cmd.startswith(SL.guard_sh("crash", slot)) and "stop-playtest" in cmd
 
 
 def test_the_gate_marker_names_its_project():

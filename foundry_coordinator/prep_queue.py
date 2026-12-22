@@ -46,6 +46,7 @@ import uuid
 from typing import Optional
 
 from . import states as S
+from .adapters.git import z_names
 
 KINDS = ("patch", "branch", "script", "merge")   # merge: v0.181.327 (Studio hand edits)
 STATUSES = ("pending", "landed", "already_applied", "failed", "removed")
@@ -514,12 +515,13 @@ def _main_tasks(c, P) -> list[dict]:
 
 
 def _session_busy(c, P, t: dict, sid: str) -> bool:
-    """Kilo says this session is running a turn (False when Kilo cannot say)."""
+    """Kilo says this session is running a turn (True when Kilo cannot say: a repo change can
+    wait for the answer, v0.181.372)."""
     try:
         st = P.client.state(sid, directory=c.tracks.project_for(P, t).profile.workspace,
                             since_ts=0)
     except Exception:                                            # noqa: BLE001
-        return False
+        return True
     return getattr(st, "status", "") == "busy"
 
 
@@ -528,28 +530,31 @@ def _paused_idle(c, P, t: dict) -> bool:
     return idle(c, P, t)
 
 
-def _branch_own_diff(ws: str, ref: str):
-    """The diff of the branch's OWN commits: those `git cherry HEAD ref` reports as not on
+def _branch_own_diff(ws: str, ref: str, out: str):
+    """Write to `out` the diff of the branch's OWN commits: those `git cherry HEAD ref` reports as not on
     HEAD (matched by patch content). 2026-10-29: a merge-base diff (HEAD...ref) of a branch
     whose base the coordinator's commit rewording had rewritten replayed hours of other
-    work and failed. Falls back to HEAD...ref when cherry cannot say."""
-    import types
+    work and failed. Falls back to HEAD...ref when cherry cannot say. Git writes the file
+    itself: read as text here, a CRLF line and a byte outside UTF-8 landed changed
+    (v0.181.372)."""
+    write = ("diff", "--binary", f"--output={os.path.abspath(out)}")
     ch = _git(ws, "cherry", "HEAD", ref)
     if ch.returncode != 0:
-        return _git(ws, "diff", "--binary", f"HEAD...{ref}", "--")
+        return _git(ws, *write, f"HEAD...{ref}", "--")
     own = [l.split()[1] for l in (ch.stdout or "").splitlines() if l.startswith("+ ")]
     if not own:
-        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+        open(out, "wb").close()
+        return subprocess.CompletedProcess(("diff",), 0, "", "")
     first, last = own[0], own[-1]
     parent = _git(ws, "rev-parse", "--verify", "--quiet", first + "^")
     if parent.returncode != 0:
-        return _git(ws, "diff", "--binary", f"HEAD...{ref}", "--")
+        return _git(ws, *write, f"HEAD...{ref}", "--")
     # the own commits are consecutive at the branch's tip in the usual case (a branch cut
     # from master plus its commits); then their combined diff is parent(first)..last
     between = _git(ws, "rev-list", f"{first}^..{last}", "--")
     if between.returncode == 0 and len(between.stdout.split()) == len(own):
-        return _git(ws, "diff", "--binary", f"{first}^", last, "--")
-    return _git(ws, "diff", "--binary", f"HEAD...{ref}", "--")
+        return _git(ws, *write, f"{first}^", last, "--")
+    return _git(ws, *write, f"HEAD...{ref}", "--")
 
 
 def safe_point(c, P, cfg: Optional[dict] = None) -> tuple[bool, str]:
@@ -670,8 +675,7 @@ def _commit(c, P, e: dict, cfg: dict) -> tuple[str, str]:
     """Commit what is staged. ('sha', out) | ('', 'empty') | (None, refusal output)."""
     from . import bookkeeping as BK
     ws = P.profile.workspace
-    staged = [p for p in _git(ws, "diff", "--cached", "--name-only", "--no-renames")
-              .stdout.splitlines() if p.strip()]
+    staged = z_names(_git(ws, "diff", "--cached", "--name-only", "-z", "--no-renames").stdout)
     if not staged:
         return "", "empty"
     why = _limited_files(ws) if e.get("limited") else ""
@@ -750,14 +754,12 @@ def _apply_one(c, P, e: dict, cfg: dict, tmpdir: str) -> tuple[Optional[str], st
         ref = e["source"]
         if _git(ws, "rev-parse", "--verify", "--quiet", ref + "^{commit}").returncode != 0:
             return None, f"branch or ref {ref!r} not found in the main checkout"
-        d = _branch_own_diff(ws, ref)
-        if d.returncode != 0:
-            return None, f"git diff of {ref}'s own commits failed: {_out(d)[-1000:]}"
-        if not d.stdout.strip():
-            return "", f"{ref} has no changes beyond HEAD"
         p = os.path.join(tmpdir, f"{e['id']}.patch")
-        with open(p, "w", encoding="utf-8", newline="") as f:
-            f.write(d.stdout)
+        d = _branch_own_diff(ws, ref, p)
+        if d.returncode != 0 or not os.path.isfile(p):
+            return None, f"git diff of {ref}'s own commits failed: {_out(d)[-1000:]}"
+        if not os.path.getsize(p):
+            return "", f"{ref} has no changes beyond HEAD"
         return _apply_patch(c, P, e, p, cfg)
     # script: run the command in the workspace, then commit the named paths
     cmd = e["command"].replace("{python}", sys.executable).replace("{workspace}", ws)
@@ -906,6 +908,20 @@ def _after_action(c, P, a: str, cfg: dict, batch_id: str) -> str:
     raise PrepError(f"unknown after-action {a!r}")
 
 
+def _not_ours(ws: str, start: str, shas: set, entries: list) -> str:
+    """The newest commit since `start` that no entry of the batch made ('' = none). Ours: one
+    the batch recorded, or one with an entry's whole message (it stopped before recording it)."""
+    msgs = {" ".join((e["message"] + " " + (e["body"] or "")).split()) for e in entries}
+    r = _git(ws, "log", "--first-parent", "--format=%H%x1f%B%x1e", f"{start}..HEAD")
+    if r.returncode != 0:
+        return "?"
+    for rec in r.stdout.split("\x1e"):
+        sha, _, body = rec.strip().partition("\x1f")
+        if sha and sha not in shas and " ".join(body.split()) not in msgs:
+            return sha
+    return ""
+
+
 def _recover(c, P) -> None:
     """A batch a crashed coordinator left half done: back to its start commit."""
     key = _k("inflight", P.id)
@@ -929,7 +945,19 @@ def _recover(c, P) -> None:
                  f"{_head(ws)[:12]} is on the upstream)" if on_upstream else
                  "; kept: every entry had already landed")
     elif start and _git(ws, "merge-base", "--is-ancestor", start, "HEAD").returncode == 0:
-        note += "; " + _rollback(ws, start)
+        other = _not_ours(ws, start, set(inf.get("shas") or []), [e for e in entries if e])
+        if other:
+            # v0.181.372: a commit made there since the stop was thrown away with the batch
+            note += (f"; kept: {other[:12]} on it is not of this batch. The entries that did not "
+                     "land are tried again on top")
+            c.store.event(P.id, "", "prep_recover_kept", state="failed", detail={
+                "batch": inf.get("batch"), "commit": other, "start": start,
+                "alert_class": "prep_failed", "entries": inf.get("ids"),
+                "error": f"the coordinator stopped while a repo change landed, and main got "
+                         f"commit {other[:12]} since: nothing was reset. Look at main after "
+                         f"{start[:12]}, and at its uncommitted files"})
+        else:
+            note += "; " + _rollback(ws, start)
     for eid in inf.get("ids") or []:
         e = get(c.store, eid)
         if e and e["status"] == "pending":
@@ -998,6 +1026,10 @@ def land(c, P, batch: list[dict], cfg: Optional[dict] = None) -> dict:
                     return {"batch": bid, "result": "failed", "detail": note[-500:],
                             "failed": e["id"]}
                 done.append((e, sha, note))
+                if sha:
+                    _set_meta(store, _k("inflight", pid), {
+                        "batch": bid, "start": start, "ids": [x["id"] for x in batch],
+                        "shas": [s for _, s, _ in done if s], "ts": c.clock()})
         now = c.clock()
         for e, sha, note in done:
             _set(store, e["id"], status="landed" if sha else "already_applied", sha=sha or "",
@@ -1058,6 +1090,15 @@ def tick(c) -> None:
             tick_project(c, c.projects[pid])
         except Exception as e:                                    # noqa: BLE001
             c.log(f"{pid}: prep queue tick failed: {type(e).__name__}: {e}")
+
+
+def landed(store, pid: str) -> set:
+    """The commits of the landed entries; empty for a store without a prep queue."""
+    try:
+        return {r["sha"] for r in store.q("SELECT sha FROM prep_queue WHERE project_id=? AND "
+                                          "status='landed' AND sha<>''", (pid,))}
+    except Exception:                                             # noqa: BLE001
+        return set()
 
 
 def credit_landed(c, P) -> int:

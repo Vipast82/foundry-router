@@ -475,6 +475,11 @@ def test_a_cleared_backend_is_not_refilled_when_backends_change(fleet, client):
     fleet.personas.upsert("Foundry-Kilo-Sol", backend="")
     assert profiles.fill_placeholders(fleet) == []
     assert not fleet.personas.get("Foundry-Kilo-Sol")["backend"]
+    # v0.181.372 (11/R4): a start applies the profiles in config persona_profiles, and that
+    # apply pinned it again ("fill")
+    rep = profiles.apply(fleet, KILO)
+    (sol,) = [e for e in rep["personas"] if e["persona"] == "Foundry-Kilo-Sol"]
+    assert sol["action"] == "kept" and not fleet.personas.get("Foundry-Kilo-Sol")["backend"]
 
 
 def test_old_profile_id_is_an_alias_and_keeps_the_stamp(fleet, client):

@@ -29,6 +29,7 @@ def _router_dirs(tmp_path, tag="a"):
     (data / "tls" / "cert.pem").write_text(f"cert-{tag}")
     (data / "media").mkdir()
     (data / "media" / "x.png").write_bytes(b"png-" + tag.encode())
+    (data / "notes.json").write_text(f"notes-{tag}")
     (config / "config.yaml").write_text(f"tag: {tag}\n")
     (config / "provider-keys.env").write_text(f"MERIDIAN_API_KEY=test-{tag}\n")
     return data, config
@@ -59,6 +60,10 @@ def test_backup_is_encrypted_and_roundtrips(tmp_path):
     assert (tconfig / "config.yaml").read_text() == "tag: a\n"
     assert (tconfig / "provider-keys.env").read_text() == "MERIDIAN_API_KEY=test-a\n"
     assert (tdata / "tls" / "cert.pem").read_text() == "cert-a"
+    if os.name == "posix":                       # nobody else on the host reads what was restored
+        for f in (tdata / "foundry.sqlite", tdata / "tls" / "cert.pem", tconfig / "config.yaml"):
+            assert f.stat().st_mode & 0o077 == 0, f
+        assert (tdata / "tls").stat().st_mode & 0o077 == 0
     v = sqlite3.connect(str(tdata / "foundry.sqlite")).execute("SELECT v FROM t").fetchone()[0]
     assert v == "a"
     # media was not in the backup: the target's own stays
@@ -188,3 +193,141 @@ def test_failed_apply_puts_everything_back(tmp_path, monkeypatch):
     v = sqlite3.connect(str(tdata / "foundry.sqlite")).execute("SELECT v FROM t").fetchone()[0]
     assert v == "b"
     assert B.staged(tdata) is None and B.apply_pending(tdata, tconfig) is None
+
+
+class _Dead(BaseException):
+    """The power went: nothing of this process runs any more."""
+
+
+def _cut_at(monkeypatch, n):
+    """Everything that changes the disk works n - 1 times, then nothing does. Returns undo()."""
+    st = {"n": 0, "dead": False}
+
+    def wrap(real):
+        def f(*a, **k):
+            if not st["dead"]:
+                st["n"] += 1
+                st["dead"] = st["n"] == n
+            if st["dead"]:
+                raise _Dead()
+            return real(*a, **k)
+        return f
+    with monkeypatch.context() as m:
+        for obj, name in ((os, "replace"), (os, "unlink"), (B.shutil, "copyfile"),
+                          (B.shutil, "rmtree"), (B.shutil, "copy2"), (B.Path, "unlink"),
+                          (B.Path, "write_text")):
+            m.setattr(obj, name, wrap(getattr(obj, name)))
+        yield st
+
+
+def _state(data, config):
+    v = sqlite3.connect(str(data / "foundry.sqlite"))
+    try:
+        return {"db": v.execute("SELECT v FROM t").fetchone()[0], "secrets": (data / "secrets.sqlite").is_file(),
+                "cert": (data / "tls" / "cert.pem").read_text(), "notes": (data / "notes.json").read_text(),
+                "media": (data / "media" / "x.png").read_bytes(),
+                "config": (config / "config.yaml").read_text(), "keys": (config / "provider-keys.env").read_text()}
+    finally:
+        v.close()
+
+
+@pytest.mark.parametrize("other_disk", [False, True])
+def test_a_power_cut_at_any_step_of_a_restore_loses_nothing(tmp_path, monkeypatch, other_disk):
+    """v0.181.372: the next start deleted restore/previous, which after a cut in the middle held
+    the only copy of the replaced databases."""
+    data, config = _router_dirs(tmp_path, "a")
+    raw, _ = _make(data, config, include_files=True)
+    want = _state(data, config)
+    if other_disk:                         # a file cannot be renamed from data/ to config/ or back
+        real = os.replace
+
+        def replace(a, b):
+            if (os.sep + "config-") in str(a) and (os.sep + "data-") in str(b) or \
+                    (os.sep + "data-") in str(a) and (os.sep + "config-") in str(b):
+                raise OSError(18, "another disk")
+            return real(a, b)
+        monkeypatch.setattr(os, "replace", replace)
+    cut = 0
+    for n in range(1, 200):
+        base = tmp_path / f"n{n}"
+        base.mkdir()
+        tdata, tconfig = _router_dirs(base, "b")
+        old = _state(tdata, tconfig)
+        B.stage(io.BytesIO(raw), PW, tdata)
+        gen = _cut_at(monkeypatch, n)
+        st = next(gen)
+        try:
+            B.apply_pending(tdata, tconfig)
+        except _Dead:
+            cut += 1
+        gen.close()
+        if not st["dead"]:
+            break
+        # a second cut, while the next start is busy with the first
+        gen = _cut_at(monkeypatch, 1 + n % 7)
+        next(gen)
+        try:
+            B.apply_pending(tdata, tconfig)
+        except _Dead:
+            pass
+        gen.close()
+        B.apply_pending(tdata, tconfig)                       # the start after that
+        assert _state(tdata, tconfig) == want, n
+        prev = tdata / "restore" / "previous"
+        assert _state(prev / "data", prev / "config") == old, n
+        assert B.staged(tdata) is None and not B._phase_file(tdata).exists(), n
+        assert B.apply_pending(tdata, tconfig) is None
+    assert cut > 15
+
+
+def test_a_restore_cut_off_each_time_is_given_up_with_the_old_files_back(tmp_path, monkeypatch):
+    data, config = _router_dirs(tmp_path, "a")
+    raw, _ = _make(data, config)
+    tdata, tconfig = _router_dirs(tmp_path, "b")
+    old = _state(tdata, tconfig)
+    B.stage(io.BytesIO(raw), PW, tdata)
+    for _ in range(B.MAX_TRIES):
+        with monkeypatch.context() as m:
+            m.setattr(B.shutil, "copyfile", lambda *a, **k: (_ for _ in ()).throw(_Dead()))
+            m.setattr(B, "_give_up", lambda *a: None)
+            real = B._undo
+            # this process's own undo does not run (the power went); the next start's does
+            m.setattr(B, "_undo", lambda d, c, st: real(d, c, st) if st.get("read") else None)
+            m.setattr(B.json, "loads", _marked(B.json.loads))
+            with pytest.raises(_Dead):
+                B.apply_pending(tdata, tconfig)
+    assert B.apply_pending(tdata, tconfig) is None
+    assert _state(tdata, tconfig) == old and B.staged(tdata) is None
+
+
+def _marked(real):
+    def loads(*a, **k):
+        out = real(*a, **k)
+        if isinstance(out, dict) and "phase" in out:
+            out["read"] = True
+        return out
+    return loads
+
+
+def test_a_router_whose_files_cannot_be_put_back_does_not_start(tmp_path, monkeypatch):
+    """It would make new, empty databases where the old ones belong."""
+    data, config = _router_dirs(tmp_path, "a")
+    raw, _ = _make(data, config)
+    tdata, tconfig = _router_dirs(tmp_path, "b")
+    old = _state(tdata, tconfig)
+    B.stage(io.BytesIO(raw), PW, tdata)
+    with monkeypatch.context() as m:
+        real = B._move
+
+        def move(src, dst):
+            if "previous" in str(src):
+                raise PermissionError("in use")
+            real(src, dst)
+        m.setattr(B, "_move", move)
+        m.setattr(B.shutil, "copyfile", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+        for _ in range(2):                                    # and at each start until it works
+            with pytest.raises(SystemExit, match="could not be put back"):
+                B.apply_pending(tdata, tconfig)
+    assert B.apply_pending(tdata, tconfig)
+    prev = tdata / "restore" / "previous"
+    assert (prev / "config" / "config.yaml").read_text() == old["config"]

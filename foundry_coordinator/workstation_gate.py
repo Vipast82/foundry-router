@@ -58,8 +58,10 @@ class WorkstationGate:
             try:
                 data, _ = client._req("POST", "/v1/foundry/control/workstation-active",
                                       {"project": pid, "name": self.name}, timeout=15)
-            except Exception as e:                               # noqa: BLE001 (fail open)
-                self._set(pid, None, "")
+            except Exception as e:                               # noqa: BLE001
+                # no answer: things stay as they are. A machine on standby stays there, one
+                # that never got an answer runs (v0.181.372: one failed poll woke a standby,
+                # and two workstations ran the project)
                 out[pid] = f"unknown ({type(e).__name__})"
                 continue
             if isinstance(data, dict) and data.get("active") is False and data.get("holder"):

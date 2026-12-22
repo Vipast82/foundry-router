@@ -239,6 +239,33 @@ def run(cmd, *, timeout: Optional[float] = None, capture_output: bool = False,
         _unregister(reg)
 
 
+def run_tree(cmd, *, timeout: Optional[float] = None, input=None, **kw
+             ) -> subprocess.CompletedProcess:
+    """subprocess.run with captured output, whose timeout holds: it ends the whole tree and does
+    not wait for a helper that keeps the output open (subprocess.run ends the direct child only
+    and then waits). Lighter than run(): no job, no pid file, and what the command leaves
+    running on purpose stays (git's file system monitor). For short commands run often."""
+    if subprocess.run is not _REAL_RUN:              # a test replaced subprocess.run
+        return subprocess.run(cmd, timeout=timeout, capture_output=True, input=input, **kw)
+    if input is not None:
+        kw["stdin"] = subprocess.PIPE
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            **{**_plat.group_kw(), **kw})
+    try:
+        out, err = proc.communicate(input, timeout=timeout)
+    except subprocess.TimeoutExpired as e:
+        _plat.kill_tree(proc)
+        try:
+            out, err = proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:            # a helper that left the tree holds the pipe
+            out, err = e.output, e.stderr
+        raise subprocess.TimeoutExpired(proc.args, timeout, output=out, stderr=err) from None
+    except BaseException:
+        _plat.kill_tree(proc)
+        raise
+    return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+
+
 def _kill(proc, job) -> None:
     if job is not None:
         _win_close(job, kill=True)

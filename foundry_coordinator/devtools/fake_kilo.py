@@ -100,7 +100,7 @@ class FakeKilo:
                     return
                 u = urlsplit(self.path)
                 if u.path == "/event":
-                    return fake._sse(self)
+                    return fake._sse(self, (parse_qs(u.query).get("directory") or [""])[0])
                 code, body = fake.get(u.path, parse_qs(u.query))
                 self._send(code, body)
 
@@ -131,10 +131,11 @@ class FakeKilo:
             self.server.shutdown()
             self.server.server_close()
 
-    def _sse(self, h) -> None:
+    def _sse(self, h, directory: str = "") -> None:
         if "/event" in self.unsupported:
             return h._send(404, {"error": "not found"})
         q: queue.Queue = queue.Queue()
+        q.directory = directory                  # Kilo sends a stream only its folder's events
         with self.lock:
             self.subscribers.append(q)
         h.send_response(200)
@@ -164,9 +165,18 @@ class FakeKilo:
 
     def emit(self, typ: str, props: dict) -> None:
         ev = json.loads(json.dumps({"type": typ, "properties": props}))   # as of now
+        info, part = props.get("info") or {}, props.get("part") or {}
+        sid = props.get("sessionID") or part.get("sessionID") or info.get("sessionID") or info.get("id")
         with self.lock:
             for q in list(self.subscribers):
-                q.put(ev)
+                if self._in(sid, getattr(q, "directory", "")):
+                    q.put(ev)
+
+    def _in(self, sid, directory: str) -> bool:
+        """v0.181.372: as Kilo, per folder. A session started without one (a test's own
+        new_session) is in every folder; an ask without one sees every session."""
+        s = self.sessions.get(sid) if sid else None
+        return not directory or s is None or not s.get("directory") or s["directory"] == directory
 
     # ------------------------------------------------------------------ routing
 
@@ -176,13 +186,14 @@ class FakeKilo:
         with self.lock:
             if path == "/global/health":
                 return 200, {"healthy": True, "version": "fake-7.8.8"}
+            d = (q.get("directory") or [""])[0]
             if path == "/session/status":
                 return 200, {sid: {"type": s["status"]} for sid, s in self.sessions.items()
-                             if s["status"]}
+                             if s["status"] and self._in(sid, d)}
             if path == "/question":
-                return 200, list(self.questions.values())
+                return 200, [x for x in self.questions.values() if self._in(x["sessionID"], d)]
             if path == "/permission":
-                return 200, list(self.permissions.values())
+                return 200, [x for x in self.permissions.values() if self._in(x["sessionID"], d)]
             if path == "/mcp":
                 return 200, self.mcp_status
             if path == self.config_path:
@@ -217,7 +228,8 @@ class FakeKilo:
                 sid = self.new_session(title=(body or {}).get("title") or "",
                                        agent=(body or {}).get("agent") or "code",
                                        model=((body or {}).get("model") or {}).get("id") or "",
-                                       metadata=(body or {}).get("metadata") or {})
+                                       metadata=(body or {}).get("metadata") or {},
+                                       directory=(q.get("directory") or [""])[0])
                 return 200, self.sessions[sid]["info"]
             if len(parts) == 3 and parts[0] == "session" and parts[2] == "prompt_async":
                 sid = parts[1]
@@ -264,14 +276,16 @@ class FakeKilo:
     # ------------------------------------------------------------------ scenario API
 
     def new_session(self, title: str = "", agent: str = "code", model: str = "",
-                    parent: str = "", metadata: dict | None = None) -> str:
+                    parent: str = "", metadata: dict | None = None, directory: str = "") -> str:
         sid = f"ses_{uuid.uuid4().hex[:20]}"
         with self.lock:
             self.sessions[sid] = {"info": {"id": sid, "title": title, "parentID": parent or None,
                                            "time": {"created": _now_ms(), "updated": _now_ms()},
                                            "metadata": metadata or {}},
                                   "messages": [], "status": None, "children": [],
-                                  "agent": agent, "model": model}
+                                  "agent": agent, "model": model,
+                                  "directory": directory or (self.sessions.get(parent) or {})
+                                  .get("directory") or ""}
             if parent and parent in self.sessions:
                 self.sessions[parent]["children"].append(sid)
         self.emit("session.created", {"info": self.sessions[sid]["info"]})

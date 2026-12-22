@@ -32,7 +32,7 @@ from ..adapters.git import GitError
 from . import layout, slices
 from .index import MemoryIndex, tokens
 from .notes import MAX_NOTES_PER_REPORT, find_secret, parse_notes, validate
-from .notes import append_to_section, replace_section
+from .notes import Written, append_to_section, read_file, replace_section
 
 SNAPSHOT_ENTRY_CHARS = 1200
 SNAPSHOT_MAX_ENTRIES = 3000
@@ -204,7 +204,8 @@ class MemoryManager:
         pending, results = [], []
         for n in notes[:MAX_NOTES_PER_REPORT]:
             h = _h(n.get("file", ""), n.get("heading", ""), n.get("text", ""))
-            if self.store.q("SELECT 1 FROM memory_notes WHERE session_id=? AND hash=?", (sid, h)):
+            if self.store.q("SELECT 1 FROM memory_notes WHERE session_id=? AND hash=? "
+                            "AND status!='failed'", (sid, h)):
                 continue
             why = "" if st["enabled"] else "project memory is off ([automation] project_memory)"
             why = why or validate(n, st["note_max"])
@@ -303,8 +304,10 @@ class MemoryManager:
             path = os.path.join(root, *rel.split("/"))
             if rel not in texts:
                 if os.path.isfile(path):
-                    with open(path, encoding="utf-8", errors="replace") as fh:
-                        texts[rel] = fh.read()
+                    try:
+                        texts[rel] = read_file(path)
+                    except (OSError, ValueError) as e:
+                        return "", str(e)[:400], []
                 else:
                     texts[rel] = layout.new_file_text(rel, P.profile.name)
             if mode == "replace":
@@ -314,15 +317,15 @@ class MemoryManager:
                 texts[rel] = new
             else:
                 texts[rel] = append_to_section(texts[rel], heading, body)
-        paths = []
+        paths, written = [], Written()
         for rel, content in texts.items():
             path = os.path.join(root, *rel.split("/"))
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "w", encoding="utf-8", newline="") as fh:
-                fh.write(content)
+            written.write(path, content)
             paths.append(layout.rel_path(rel))
         paths = sorted(set(paths) | set(created))
         sha, err = self.commit(P, paths, task_id, text, actor=actor, workspace=ws)
+        if err:
+            written.undo()
         if ws == P.profile.workspace:
             try:
                 self.index.reindex(P.id, ws)

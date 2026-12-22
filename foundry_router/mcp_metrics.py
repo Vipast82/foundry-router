@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 from typing import Any, Optional
 
-from .db import Database
+from .db import Database, since
 
 
 def _where(hours: Optional[float], source: Optional[str], server: Optional[str],
@@ -32,8 +32,9 @@ def _where(hours: Optional[float], source: Optional[str], server: Optional[str],
         w.append(f"({whose[0]}) = ?")
         p += [*whose[1], whose[2]]
     if hours:
-        w.append("datetime(ts) >= datetime('now', ?)")
-        p.append(f"-{hours} hours")
+        window, args_ = since(hours)
+        w.append(window)
+        p += args_
     if source:
         w.append("source = ?")
         p.append(source)
@@ -167,11 +168,7 @@ def recent(db: Database, limit: int = 100, hours: Optional[float] = None,
 
 def clear(db: Database, server: Optional[str] = None) -> int:
     clause, params = _where(None, None, server, None)
-    n = (db.query_one(f"SELECT COUNT(*) AS n FROM mcp_call_log WHERE {clause}",
-                      tuple(params)) or {}).get("n") or 0
-    if n:
-        db.execute(f"DELETE FROM mcp_call_log WHERE {clause}", tuple(params))
-    return int(n)
+    return db.delete_in_steps("mcp_call_log", clause, params)
 
 
 def _spec_tokens(specs: list[dict]) -> int:

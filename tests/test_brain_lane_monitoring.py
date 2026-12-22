@@ -229,7 +229,7 @@ def test_a_live_other_loops_session_is_left_alone():
     other = asyncio.new_event_loop()
     try:
         busy = object.__new__(_H)
-        busy.session, busy.last_used, busy.connects = object(), 1.0, 1
+        busy.session, busy.last_used, busy.connects, busy.busy = object(), 1.0, 1, 0
         busy.reset = _never
 
         async def reap():
