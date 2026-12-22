@@ -35,6 +35,48 @@ needs pasting.
 - **Extra keys (optional):** Access → Machines → Extra ssh keys, e.g. your own key for manual
   checks.
 
+### A user's own key (v0.181.375, off by default)
+
+A workstation of a user who is not an admin never gets a key that every slot trusts. With
+**Access → Machines → Users' own slot keys** on, it gives its own key, and a slot's host allows
+that key only while the slot serves a project of that user.
+
+- **What the key can do.** On the host it starts one program, `slot-access.py`, which runs
+  Foundry's slot commands for that slot: a checkout, a gate, a reseed to another project of the
+  user, the doctor, a git push into the user's own game copies, and any command inside the slot's
+  own container, as its normal user (that is how a gate and the Studio tools run). No login on the
+  host, no forwarding, no other container, no image update, no lanes. Everything else is refused,
+  and the refusal says so. The container's name and user come from a file only the host's root
+  writes. A container that has more of its host than the compose files give it (another folder or
+  device, the host's network or processes, privileged mode, an added right) is refused too.
+- **Each use is in the host's journal** with the workstation's name and which kind of command, never
+  the script: `journalctl -t foundry-slot-access`. When the journal cannot be written, nothing runs.
+- **Turn it on:** a slot host enrolled before v0.181.375 must be enrolled once more: Access →
+  Machines → **New code**, then `setup-host.sh` with that code. The host then has the program and
+  a credential of its own, which the container cannot read. A host without them gives no user a
+  key, and Machines says "the host needs a new code".
+- **When it goes.** The key is removed when the slot goes to another user, the workstation is
+  revoked or removed, the user is switched off, or the switch is turned off. The host does that at
+  its next refresh (up to 5 minutes): it ends the key's connections and starts the container again,
+  which also stops a gate that any other workstation, an admin's too, has running there. When that
+  workstation has no key for the slot any more, the slot is **signed out** as well: its home volume
+  is removed, because a program the key left there would start again with the container. Sign in to
+  Roblox again on the slot's desktop. (A workstation that only got a new key keeps the sign-in.)
+  Then the host reports it. While a gate's marker is there, the sign-out and the report wait, for an
+  hour at most. The slot's Foundry checkout goes back to the release's own files with the sign-out.
+- **A slot that changes users waits for that report.** Its move shows "waiting for the slot's host
+  to remove …". Nothing skips the wait, a forced move neither. After 15 minutes an alert says so.
+  Cancel the move. A host that is gone for good has one way out: remove the slot on Access →
+  Machines, and add it again when there is a new host.
+- **A slot that leaves a user needs a new code** before the next user's key works on it: its own key
+  had been that user's and got a new value.
+- **A slot host of the user's own** (My account → My slots): a Linux machine or a Proxmox
+  container. It belongs to that user from the start and never serves anyone else. The admins'
+  workstations reach it as every slot.
+- Not covered: Windows slots, and slots with lanes on. A slot's move to another user still needs
+  an admin's coordinator of the new project online, for the sign-out. A user's key that somebody also added to the host by hand is not limited:
+  take that line out of `/home/studio/.ssh/authorized_keys`.
+
 ## Each slot
 
 **1. Add it in the router: Access → Machines → Add a Studio slot**
@@ -312,7 +354,7 @@ Both choices are required; it never runs without them, and it asks you to type t
 
 Always: the container stops and is removed, and the slot's key and switch timers go. With no other
 slot left on the host, the workstations' keys block in `/home/studio/.ssh/authorized_keys` (keys you
-added by hand stay), `foundry-slot-keys` and `foundry-slot` go too. Docker, git and the `studio` user
+added by hand stay), `foundry-slot-keys`, `foundry-slot` and the users' key program go too. Docker, git and the `studio` user
 stay. **The router is not told**: Revoke or Delete the slot on Access → Machines.
 
 ## Lanes on a slot (Distributed Foundry, being built: phase b)

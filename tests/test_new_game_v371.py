@@ -15,6 +15,7 @@ import pytest
 
 from foundry_router import git_repos as GR
 from foundry_router.control_center import CONTRACT
+from foundry_router.objkey import key_of
 from tests.test_git_repos_v333 import GH_TOKEN, KEY, _draft_ws, _token, game
 from tests.test_git_repos_v333 import _key as gkey
 from tests.test_git_repos_v333 import _user as guser
@@ -378,14 +379,14 @@ def test_a_sync_the_server_refuses_is_tried_again_then_left_to_the_interval(gite
                    json={"kind": "pull", "server": "git-lan"}).status_code == 200
     n, waits = [], []
     monkeypatch.setattr(GR, "sync_mirror", lambda s, m: n.append(1) or "busy")
-    monkeypatch.setitem(GR._PUSH_SEEN, (id(svc), "sonsgame"), 7.0)
+    monkeypatch.setitem(GR._PUSH_SEEN, (key_of(svc), "sonsgame"), 7.0)
     GR.after_push(svc, "sonsgame", 7.0, sleep=waits.append)
     assert len(n) == 3 and waits == [60, 300]
     assert any("at its own interval" in r["message"] for r in svc.db.query(
         "SELECT message FROM event_log WHERE source='git_mirror'"))
     # a newer push takes over: the older one stops asking
     n.clear()
-    GR._PUSH_SEEN[(id(svc), "sonsgame")] = 8.0
+    GR._PUSH_SEEN[(key_of(svc), "sonsgame")] = 8.0
     GR.after_push(svc, "sonsgame", 7.0, sleep=waits.append)
     assert n == []
 

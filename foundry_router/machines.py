@@ -312,7 +312,11 @@ class Machines:
                         "WHERE name=?", (self.clock(), addr[:80], hostname[:80], name))
 
     def remove(self, name: str) -> None:
+        from . import slot_access
+        from . import slot_pool
         self.db.execute("DELETE FROM machines WHERE name=?", (name,))
+        slot_access.gone(self.db, name)
+        slot_pool.end_moves(self.db, name)
 
     # -- ssh: slot host keys (reported by the slot host) and workstation keys (v0.162.0)
 
@@ -383,6 +387,8 @@ class Machines:
     def register_workstation(self, name: str, key: str, client: str, addr: str) -> str:
         """Add or refresh a workstation's key; returns 'new', 'changed' or 'seen'."""
         now = self.clock()
+        from . import slot_access
+        slot_access.forget(self.db, key=key)       # an admin's from here on, whoever gave it before
         row = self.db.query_one("SELECT * FROM workstation_keys WHERE name=?", (name,))
         if row and row["public_key"] == key:
             self.db.execute("UPDATE workstation_keys SET last_ts=?, addr=?, client=? WHERE name=?",
@@ -451,7 +457,8 @@ class Machines:
         """v0.181.371: every hold of these client keys on projects, and the ssh keys their
         workstation gave (every slot host trusts those), also where the same ssh key stands
         under another name. `name`: the machine's own row goes too. How many ssh keys went."""
-        n = 0
+        from . import slot_access
+        n = slot_access.forget(self.db, sorted(set(clients)))       # a user's (v0.181.375)
         rows = self.db.query("SELECT name, public_key, client FROM workstation_keys")
         gone = {r["public_key"] for r in rows
                 if r["client"] in set(clients) or (name and r["name"] == name)}
@@ -463,10 +470,13 @@ class Machines:
 
     def ssh_keys_of(self, clients, name: str = "") -> int:
         """How many ssh keys drop_access would take away now."""
+        from . import slot_access
         rows = self.db.query("SELECT name, public_key, client FROM workstation_keys")
         gone = {r["public_key"] for r in rows
                 if r["client"] in set(clients) or (name and r["name"] == name)}
-        return sum(r["public_key"] in gone for r in rows)
+        slot_access.ensure(self.db)
+        return sum(r["public_key"] in gone for r in rows) + sum(
+            r["client"] in set(clients) for r in self.db.query("SELECT client FROM user_ssh_keys"))
 
 
 # ----------------------------------------------------------------- a key that loses its rights
@@ -805,6 +815,7 @@ def _windows_command(request: Request, inst: str, script: str, url: str) -> str:
 def _view(svc, m: dict, act_seen: dict) -> dict:
     cfg = svc.config_store.config
     c = _client(cfg, m["name"])
+    from . import slot_access
     from .secrets_api import slot_settings
     pulls = []
     try:
@@ -843,7 +854,8 @@ def _view(svc, m: dict, act_seen: dict) -> dict:
             "host_keys_pending_ts": float(m.get("host_keys_pending_ts") or 0) or None,
             # v0.181.351: a Windows slot's lanes key (none | enabled | disabled)
             "lanes_key": _lanes_key_state(cfg, m["name"]) if m["kind"] == "slot" else None,
-            "lanes": _lanes_view(svc, m) if m["kind"] == "slot" else None}
+            "lanes": _lanes_view(svc, m) if m["kind"] == "slot" else None,
+            "user_keys": slot_access.view(svc, m) if m["kind"] == "slot" else None}
 
 
 def _lanes_view(svc, m: dict) -> Optional[dict]:
@@ -1070,6 +1082,11 @@ async def add_machine(request: Request):
     os_name, ssh_user = _os_and_user(b)
     if kind == "workstation":
         return _add_workstation(request, svc, cfg, b, os_name, ssh_user)
+    return add_slot(request, svc, cfg, b, os_name, ssh_user)
+
+
+def add_slot(request: Request, svc, cfg, b: dict, os_name: str, ssh_user: str, by: str = "") -> JSONResponse:
+    """A slot's machine, settings and one-time code. `by`: a user adds a host of their own."""
     project = str(b.get("project") or "").strip()
     slot = str(b.get("slot") or "").strip()
     ip = str(b.get("ip") or "").strip()
@@ -1132,13 +1149,13 @@ async def add_machine(request: Request):
     rev = svc.automation.put_slot(project, slot, settings, _actor(),
                                   note=f"Access → Machines: slot {slot} on {ip}"
                                        + (" (Windows)" if os_name == "windows" else ""))
-    svc.machines.add(name, kind, project, slot, f"{user}@{ip}", str(b.get("note") or ""),
+    svc.machines.add(name, "slot", project, slot, f"{user}@{ip}", str(b.get("note") or ""),
                      _actor())
     svc.machines.set_meta(name, os_name=os_name, ssh_user=ssh_user, projects=[project])
     # v0.181.351 (C-3): switched off above until its installer reports ready, so not an
     # admin's switch-off that /ready keeps (an earlier one is cleared: Add re-adds the slot)
     svc.machines.clear_switched_off(name)
-    code, exp = svc.machines.mint(name, cfg.machines.code_minutes)
+    code, exp = svc.machines.mint(name, cfg.machines.code_minutes, **({"by": by} if by else {}))
     svc.machines.event(name, "added", _addr(), f"{project}/{slot} on {ip}, settings rev "
                                                f"{rev.get('rev')}")
     m = svc.machines.get(name)
@@ -1736,6 +1753,11 @@ async def delete_machine(request: Request, name: str, remove_slot: bool = True):
     m = svc.machines.get(name)
     if not m:
         raise MachineError(f"no machine {name!r}", "not_found", 404)
+    return delete(svc, m, remove_slot)
+
+
+def delete(svc, m: dict, remove_slot: bool = True) -> dict:
+    name = m["name"]
     if m["kind"] == "slot" and remove_slot:
         svc.automation.put_slot(m["project"], m["slot"], None, _actor(),
                                 note=f"Access → Machines: slot {m['slot']} removed")
@@ -1769,7 +1791,7 @@ async def delete_machine(request: Request, name: str, remove_slot: bool = True):
 @router.post(A + "/settings")
 @_guard
 async def machine_settings(request: Request):
-    """{slot_ssh_keys?: [public keys], code_minutes?}"""
+    """{slot_ssh_keys?: [public keys], code_minutes?, user_slot_keys?: bool}"""
     svc = _svc(request)
     b = await _body(request)
     upd = {}
@@ -1788,6 +1810,10 @@ async def machine_settings(request: Request):
             upd["code_minutes"] = max(5, min(1440, int(b["code_minutes"])))
         except (TypeError, ValueError):
             raise MachineError("code_minutes: a whole number")
+    if "user_slot_keys" in b:
+        if not isinstance(b["user_slot_keys"], bool):
+            raise MachineError("user_slot_keys: true or false")
+        upd["user_slot_keys"] = b["user_slot_keys"]
 
     def mutate(raw):
         raw.setdefault("machines", {})
@@ -1880,6 +1906,9 @@ async def enroll(request: Request):
             "ssh_authorized_keys": authorized_keys(svc),
             "tls": _tls(request), "specs": _specs(svc),
             "release_sources": _release_sources(svc, request)}               # v0.181.357 (R1)
+    if (m.get("os") or "linux") != "windows":        # v0.181.375: the host's own, root's on it
+        from . import slot_access
+        body["host_key"] = slot_access.new_host_key(svc, name)
     return JSONResponse(body, headers={"Cache-Control": "no-store"})
 
 
@@ -2096,9 +2125,13 @@ def slot_hosts(svc) -> list[dict]:
 async def workstation_ssh(request: Request):
     """{name, public_key} from the coordinator at start -> {status, fingerprint, slots}."""
     svc = _svc(request)
+    from . import slot_access
+    from .owners import key_user
     from .project_limits import refuse_users_key
-    refused = refuse_users_key(svc, "registering a key every slot host trusts")
-    if refused is not None:            # v0.181.322: per-project trust comes with 4.8
+    client = str(client_auth.current().get("client_id") or "")
+    user = key_user(svc, client) if slot_access.on(svc) else ""
+    refused = None if user else refuse_users_key(svc, "registering a key every slot host trusts")
+    if refused is not None:            # v0.181.322
         return refused
     try:
         b = await _body(request)
@@ -2106,9 +2139,15 @@ async def workstation_ssh(request: Request):
         if not WS_NAME_RE.match(name):
             raise MachineError("name: the workstation's name (letters, digits, . _ -)")
         key = check_pubkey(b.get("public_key"), "public_key")
+        if user:                       # v0.181.375 (D73): that user's slots only, and only Foundry's commands
+            status = slot_access.register(svc, name, key, client, user, _addr())
+            if status != "seen":
+                svc.machines.event(f"{user}/{name}", "user_key_" + status, _addr(),
+                                   f"{fingerprint(key)} of {user}")
+            return JSONResponse({"ok": True, "status": status, "fingerprint": fingerprint(key), "limited": True,
+                                 "slots": slot_access.slots_of(svc, client)}, headers={"Cache-Control": "no-store"})
     except MachineError as e:
         return _err(e)
-    client = str(client_auth.current().get("client_id") or "")
     status = svc.machines.register_workstation(name, key, client, _addr())
     if status != "seen":
         fp = fingerprint(key)
@@ -2247,8 +2286,11 @@ async def slot_authorized_keys(request: Request):
         return _err(e)
     from .secrets_api import slot_settings
     s = slot_settings(svc, m["project"], m["slot"])
+    from . import slot_access
+    # users' own keys (v0.181.375): only for the host itself, never for its container
+    limited = slot_access.answer(svc, m) if slot_access.from_host(request, svc, m["name"]) else None
     # the host settings the timer applies live (docker update): never anything secret
-    return JSONResponse({"keys": authorized_keys(svc),
+    return JSONResponse({"keys": authorized_keys(svc), **({"limited": limited} if limited else {}),
                          "host": {"cpu_limit": int(s.get("cpu_limit") or 0),
                                   "container": str(s.get("container") or "studio-slot")}},
                         headers={"Cache-Control": "no-store"})
@@ -2258,8 +2300,13 @@ async def slot_authorized_keys(request: Request):
 async def slot_host_keys(request: Request):
     """{keys: [ssh host public keys]} from the slot host (installer and timer)."""
     svc = _svc(request)
+    from . import slot_access
     try:
         m = _slot_caller(svc)
+        host = slot_access.from_host(request, svc, m["name"])
+        if not host and slot_access.has_host_key(svc, m["name"]):
+            raise MachineError("only the slot's host reports its ssh keys: run its setup-host.sh again with a "
+                               "new code", "forbidden", 403)
         b = await _body(request)
         raw = b.get("keys")
         if not isinstance(raw, list) or not raw or len(raw) > 8:
@@ -2268,6 +2315,7 @@ async def slot_host_keys(request: Request):
         keys = [" ".join(check_pubkey(k, "keys").split()[:2]) for k in raw]
     except MachineError as e:
         return _err(e)
+    slot_access.supports(svc, m["name"], host and b.get("limited") is True)
     pending = False
     if (m.get("os") or "linux") == "windows" and svc.machines.host_keys(m["name"]) \
             and sorted(set(keys)) != sorted(svc.machines.host_keys(m["name"])):

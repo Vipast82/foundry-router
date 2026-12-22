@@ -42,7 +42,11 @@ def _slot_ssh_line(cfg) -> str:
     age = max(0, int((time.time() - float(s.get("ts") or 0)) / 60))
     if s.get("ok"):
         return (f"{'ok':<10} key {s.get('fingerprint')} registered as {s.get('name')} "
-                f"{age} min ago; {s.get('host_keys', 0)} slot host key(s)")
+                f"{age} min ago; {s.get('host_keys', 0)} slot host key(s)"
+                + (" (a user's key: this user's slots, Foundry's commands only)" if s.get("limited") else "")
+                + "".join(f"; {k}: " + {"waiting": "its host allows the key within 5 minutes",
+                                        "old_host": "its host must be installed again with a new code"}[v]
+                          for k, v in sorted((s.get("access") or {}).items()) if v in ("waiting", "old_host")))
     return f"{'error':<10} {s.get('error', '')} ({age} min ago)"
 
 

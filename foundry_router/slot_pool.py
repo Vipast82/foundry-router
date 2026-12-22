@@ -323,6 +323,10 @@ def _move_now(svc, m: dict, to_project: str, actor: str, mid: int, force: bool,
         gone = bool(for_user) and (to_owner != for_user or O.project_owner(svc, a) != for_user)
         need = needs_signin(svc, m, to_owner)
         why = signin_refusal(svc, m, to_project, to_owner) if need else ""
+        from . import slot_access as SA
+        own = SA.own_user(svc, m["name"])
+        if own and own != to_owner:
+            why = f"{slot} runs on {own}'s own machine: it serves {own}'s projects only"
         sync_why = sync_refusal(svc, m, to_project)       # v0.181.354: checked again here
     except Exception as e:                                       # noqa: BLE001
         # the owners could not be read: never move a slot that might keep another user's
@@ -821,6 +825,8 @@ def _give_to_owner(svc, m: dict, owner: str, actor: str, signin_id: str = "") ->
                 if had and O.nonadmin_user(svc, had) and not win:
                     notes.append(f"its key had been {had}'s and got a new value: make a new code "
                                  "for the slot (Access → Machines) so it can read secrets again")
+                    from . import slot_access as SA
+                    SA.needs_code(svc, m["name"])
             except Exception as e:                               # noqa: BLE001
                 notes.append(f"its key's owner is still {had or 'nobody'}: {e}")
                 off = False
@@ -1148,6 +1154,78 @@ def _old_coordinators(svc, project: str) -> list[str]:
     return [str(x.get("source_id") or "?") for x in fresh]
 
 
+WAITS = "waiting for the slot's host to remove "          # how such a move's detail starts
+
+
+WAIT_ALERT_S = 15 * 60
+
+
+def end_moves(db, machine: str) -> None:
+    """The machine was removed: a move it had open ends (one added later under its name has none)."""
+    ensure(db)
+    db.execute("UPDATE slot_moves SET state='cancelled', detail='the slot was removed', updated_ts=? "
+               "WHERE machine=? AND state='releasing'", (_now(), machine))
+
+
+def check_waits(svc) -> int:
+    """v0.181.375: an alert for each move that has waited longer than WAIT_ALERT_S for its slot's
+    host, cleared when it waits no more (once a minute)."""
+    ensure(svc.machines.db)
+    late = {}
+    for r in svc.machines.db.query("SELECT * FROM slot_moves WHERE state='releasing' AND detail LIKE ?",
+                                   (WAITS + "%",)):
+        if _now() - float(r["updated_ts"] or 0) > WAIT_ALERT_S:
+            late[f"slot_host_wait:{r['id']}"] = r
+    for key, r in late.items():
+        svc.control.raise_alert(
+            key, "slot_host_wait", "high", f"Slot {r['slot']}: the move to {r['to_project']} waits for its host",
+            f"{r['detail']}. The host has not said so for {int((_now() - r['updated_ts']) // 60)} minutes. On the "
+            "slot host: is it on, and does `foundry-slot-keys` reach the router? `setup-host.sh --repair` puts "
+            "it right. Or cancel the move on Access → Machines, or remove the slot if the host is gone.",
+            {"project_id": r["from_project"]})
+    for r in svc.control.db.query("SELECT dedupe_key FROM cc_alerts WHERE kind='slot_host_wait' AND status IN "
+                                  "('new', 'acknowledged', 'dismissed')"):
+        if r["dedupe_key"] not in late:
+            svc.control._resolve(r["dedupe_key"], "the move ended")
+    return len(late)
+
+
+def _host_waits(svc, m: dict, to_project: str, mid: int) -> bool:
+    """v0.181.375 (D73): the slot's host may still allow another user's own key: the move waits until
+    the host reports that it is gone (within 5 minutes). Nothing skips this. A move whose detail
+    starts with WAITS also keeps the old owner's key from being handed out again (keys_for)."""
+    from . import owners as O
+    from . import slot_access as SA
+    db = svc.machines.db
+
+    def say(text):                    # updated_ts stays the wait's start (check_waits)
+        now = "" if (_move_view(db, mid) or {}).get("detail", "").startswith(WAITS) else ", updated_ts=?"
+        db.execute(f"UPDATE slot_moves SET detail=?{now} WHERE id=? AND state='releasing'",
+                   (WAITS + text, *([_now()] if now else []), mid))
+    user = O.project_owner(svc, to_project)
+    if SA.on(svc) and O.project_owner(svc, str(m.get("project") or "")) != user \
+            and not str((_move_view(db, mid) or {}).get("detail") or "").startswith(WAITS):
+        say("the old owner's key")
+    left = SA.waits_for(svc, m["name"], user)
+    if left:
+        say(", ".join("a removed key" if u == "?" else f"{u}'s key" for u in left)
+            + " (it asks every 5 minutes; a host that is gone for good: remove the slot on Access -> Machines)")
+    return bool(left)
+
+
+def host_cleared(svc, name: str) -> None:
+    """The host reported which users' keys it still has: a move that waited for that goes on."""
+    mv = open_move(svc.machines.db, name)
+    if not mv or mv["state"] != "releasing" or not str(mv["detail"] or "").startswith(WAITS):
+        return
+    a = {"kind": "slot_release", "action_id": mv["action_id"] or "", "project_id": mv["from_project"],
+         "move": mv["id"]}
+    if RUN_INLINE:
+        _finish(svc, a, "applied")
+    else:
+        threading.Thread(target=_finish, args=(svc, a, "applied"), daemon=True, name="slot-pool-move").start()
+
+
 def settle(svc, mv: Optional[dict]) -> Optional[dict]:
     """End a `releasing` move whose order ended without an `applied` (expired before anyone
     took it, cancelled, or refused) — the report hook is not called on expiry. Returns the
@@ -1286,6 +1364,10 @@ def assign(svc, name: str, to_project: str, actor: str, force: bool = False,
         to_owner = O.project_owner(svc, to_project)
         need = needs_signin(svc, sync(svc, m), to_owner)
         why = signin_refusal(svc, m, to_project, to_owner) if need else ""
+        from . import slot_access as SA
+        own = SA.own_user(svc, name)
+        if own and own != to_owner:
+            why = f"{slot} runs on {own}'s own machine: it serves {own}'s projects only"
     except Exception as e:                                       # noqa: BLE001
         raise SlotPoolError(f"the owners could not be read ({e}): try again in a moment",
                             "unavailable", 503) from None
@@ -1331,7 +1413,10 @@ def assign(svc, name: str, to_project: str, actor: str, force: bool = False,
                                     f"its answer", "busy", 409) from None
         # a claimed order (A went offline holding it) stays claimed: if A answers later the
         # slot is already B's, and an applied answer only gives A its record back
-        _set(db, mv["id"], "cancelled", f"replaced by a forced move ({actor})")
+        with _MOVE_LOCK:
+            if (_move_view(db, mv["id"]) or {}).get("state") != "releasing":
+                raise SlotPoolError(f"{name}'s move ended a moment ago: look again", "busy", 409)
+            _set(db, mv["id"], "cancelled", f"replaced by a forced move ({actor})")
     if held and not force:
         old = _old_coordinators(svc, a)
         if old:
@@ -1346,6 +1431,15 @@ def assign(svc, name: str, to_project: str, actor: str, force: bool = False,
                       now, now, for_user[:80]))
     if not held or force:
         with _MOVE_LOCK:              # never beside a move finishing on a report
+            try:
+                waits = _host_waits(svc, m, to_project, mid)
+            except Exception as e:                               # noqa: BLE001
+                _set(db, mid, "failed", f"the owners could not be read: {e}")
+                raise SlotPoolError(f"the owners could not be read ({e}): try again in a moment",
+                                    "unavailable", 503) from None
+            if waits:
+                v = _move_view(db, mid)
+                return {"state": "releasing", "detail": v["detail"], "move": v}
             r = _move_now(svc, m, to_project, actor, mid, force=bool(force and held))
         return {**r, "move": _move_view(db, mid)}
     act = svc.control.slot_action(actor, "slot_release", a, {"slot": slot, "to": to_project},
@@ -1363,13 +1457,23 @@ def cancel(svc, name: str, actor: str) -> dict:
     v0.181.336: an order A's coordinator queued (it waits for a lock, a gate or a reseed to
     clear) may be given up too: if A releases the slot later, the slot is given back to A
     (_finish, as for a replaced move)."""
+    settle(svc, open_move(svc.machines.db, name))
+    with _MOVE_LOCK:                  # never beside a move that finishes on a report
+        return _cancel(svc, name, actor)
+
+
+def _cancel(svc, name: str, actor: str) -> dict:
     db = svc.machines.db
-    mv = settle(svc, open_move(db, name))
+    mv = open_move(db, name)
     if not mv or mv["state"] != "releasing":
         raise SlotPoolError(f"{name} has no move in progress", "not_found", 404)
     if mv["action_id"]:
         st = str((svc.control.action_view(mv["action_id"], with_log=False) or {})
                  .get("status") or "")
+        if str(mv["detail"] or "").startswith(WAITS):       # released already: A gets it back
+            _set(db, mv["id"], "cancelled", f"cancelled by {actor}")
+            _give_back(svc, mv["from_project"], mv["slot"], mv["to_project"], actor)
+            return _move_view(db, mv["id"])
         if st == "queued":
             _set(db, mv["id"], "cancelled", f"cancelled by {actor} (queued at "
                  f"{mv['from_project']}: a release that lands later gives the slot back)")
@@ -1393,7 +1497,7 @@ def _move_view(db, mid: int) -> Optional[dict]:
 
 # a move does two settings revisions and a config save: off the request that reported it
 RUN_INLINE = False
-_MOVE_LOCK = threading.Lock()
+_MOVE_LOCK = threading.RLock()
 STALE_APPLIED_S = 120          # an applied release whose move has not finished by then is redone
 
 
@@ -1428,7 +1532,10 @@ def _finish(svc, a: dict, status: str) -> None:
         db = svc.machines.db
         ensure(db)
         mv = db.query_one("SELECT * FROM slot_moves WHERE action_id=? AND state='releasing'",
-                          (a.get("action_id") or "",))
+                          (a.get("action_id") or "",)) if not a.get("move") else \
+            db.query_one("SELECT * FROM slot_moves WHERE id=? AND state='releasing'", (a["move"],))
+        if not mv and a.get("move"):
+            return                               # cancelled or finished meanwhile
         if not mv:
             done = db.query_one("SELECT id FROM slot_moves WHERE action_id=? AND state='moved'",
                                 (a.get("action_id") or "",))
@@ -1458,8 +1565,16 @@ def _finish(svc, a: dict, status: str) -> None:
             _give_back(svc, mv["from_project"], mv["slot"], mv["to_project"], "slot pool")
             return
         try:
+            if mv["force"] and str(mv["detail"] or "").startswith(WAITS) \
+                    and svc.control.coordinator_online(mv["from_project"]):
+                # its coordinator came back while the move waited: it may use the slot again
+                _set(db, mv["id"], "failed", f"{mv['from_project']}'s coordinator came back online while the "
+                     "move waited for the slot's host: move the slot again, without force")
+                return
+            if _host_waits(svc, m, mv["to_project"], mv["id"]):
+                return
             _move_now(svc, m, mv["to_project"], mv["actor"] or "slot pool", mv["id"],
-                      force=False, released=True)
+                      force=bool(mv["force"]), released=bool(mv["action_id"]))
         except SlotPoolError:
             pass
         except Exception as e:                                   # noqa: BLE001
@@ -1892,8 +2007,9 @@ async def slot_host_answer(request: Request, name: str, project: str = ""):
 
 @router.post(A + "/{name}/assign/cancel")
 async def cancel_assign(request: Request, name: str):
-    try:
-        return JSONResponse({"move": cancel(request.app.state.services, name, _actor())},
+    from starlette.concurrency import run_in_threadpool
+    try:                              # may wait for a move that is being finished
+        return JSONResponse({"move": await run_in_threadpool(cancel, request.app.state.services, name, _actor())},
                             headers={"Cache-Control": "no-store"})
     except SlotPoolError as e:
         return _err(e)

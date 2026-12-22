@@ -203,7 +203,8 @@ def read_disk(slot: dict) -> dict:
     container's home for a local one. {"pct", "free_gb", "total_gb"} or {"error"}."""
     if _remote(slot):
         path = os.path.dirname(bare_path(slot) or slot.get("foundry_host_dir") or "") or SL.HOST_ROOT
-        rc, out = _run(SL.host_argv(slot, ["df", "-P", "-k", path]))
+        rc, out = _run(SL.word_argv(slot, "disk") if SL.limited(slot) else
+                       SL.host_argv(slot, ["df", "-P", "-k", path]))
     else:
         rc, out = _run(SL.exec_argv(slot, ["df", "-P", "-k", os.path.dirname(
             str(slot.get("repo") or "/home/studio/work/x")) or "/home/studio"]))
@@ -221,7 +222,8 @@ def read_foundry(slot: dict) -> dict:
         d = shlex.quote(str(hd))
         script = (f"git -C {d} rev-parse --short=12 HEAD 2>/dev/null; "
                   f"sed -n 's/^__version__ *= *//p' {d}/foundry_coordinator/__init__.py")
-        rc, out = _run(SL.host_argv(slot, ["sh", "-c", script]))
+        rc, out = _run(SL.word_argv(slot, "foundry") if SL.limited(slot) else
+                       SL.host_argv(slot, ["sh", "-c", script]))
     else:
         d = shlex.quote(str(slot.get("foundry") or "/opt/foundry"))
         script = (f"git -C {d} rev-parse --short=12 HEAD 2>/dev/null; "
@@ -306,7 +308,8 @@ def read_specs(slot: dict) -> dict:
         script = f"cat {up} 2>/dev/null || true"
     else:
         script = f"cat {q} 2>/dev/null || cat {up} 2>/dev/null || true"
-    rc, out = _run(SL.host_argv(slot, ["sh", "-c", script]))
+    rc, out = _run(SL.word_argv(slot, "specs") if SL.limited(slot) else
+                   SL.host_argv(slot, ["sh", "-c", script]))
     if rc != 0:
         return {}
     return _specs_cut(out)
@@ -619,7 +622,8 @@ def read_image(slot: dict) -> dict:
     if not slot.get("container"):
         return {}
     if _remote(slot):
-        rc, out = _run(SL.host_argv(slot, ["sh", "-c", image_script(slot)]))
+        rc, out = _run(SL.word_argv(slot, "image") if SL.limited(slot) else
+                       SL.host_argv(slot, ["sh", "-c", image_script(slot)]))
     else:                       # a container on this PC: docker here, no shell needed
         rc, out = _run(["docker", "inspect", "-f",
                         "IMAGE_ID={{.Image}}\nIMAGE_RELEASE={{index .Config.Labels \"" + LABEL
@@ -655,7 +659,9 @@ def lease(slot: dict, busy: bool, why: str = "", owner: str = "") -> bool:
                   f"&& mv -f {tmp} {f}")
     else:
         script = f"rm -f {f}"
-    rc, _ = _run(SL.host_argv(slot, ["sh", "-c", script]), timeout=30)
+    rc, _ = _run(SL.word_argv(slot, "lease" if busy else "unmark", "--name", f"slot-busy.lease.{owner}",
+                              "--by", ("coordinator: " + why)[:120]) if SL.limited(slot) else
+                 SL.host_argv(slot, ["sh", "-c", script]), timeout=30)
     return rc == 0
 
 
@@ -2169,7 +2175,7 @@ def repack(slot: dict) -> str:
     if not _remote(slot) or not path:
         raise RuntimeError("a local slot has no bare copy")
     q = shlex.quote(path)
-    rc, text = _run(SL.host_argv(slot, ["sh", "-c",
+    rc, text = _run(SL.word_argv(slot, "repack") if SL.limited(slot) else SL.host_argv(slot, ["sh", "-c",
                     f"git -C {q} gc --prune=now -q && du -sh {q} | cut -f1"]), timeout=4 * 3600)
     if rc != 0:
         raise RuntimeError(f"{path}: {text.strip()[-300:]}")

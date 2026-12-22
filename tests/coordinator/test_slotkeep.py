@@ -285,7 +285,7 @@ IMAGE_OUT = ("IMAGE_ID=sha256:abc\nIMAGE_RELEASE=0.181.300\nIMAGE_CREATED=2026-1
 
 
 def world2(tmp_path, monkeypatch, version=__version__, image=IMAGE_OUT, checkout_rc=0,
-           checkout_out="0123456789ab\n"):
+           checkout_out="cafecafecafe\n"):
     """world() plus the image reading and the Foundry checkout on the host."""
     c, P, clk, ran = world(tmp_path, monkeypatch, pct=40, version=version)
     inner = slotkeep._run

@@ -1,3 +1,40 @@
+## v0.181.375 - A user's own workstation reaches the slots of that user's projects with its own limited key, behind a switch that is off
+
+Nothing changes until an admin turns on **Access -> Machines -> Users' own slot keys**. AU's slots, keys and settings stay as they are.
+
+**What it does when on (plan 17.1, D73).**
+- A user's workstation registers its own ssh key. A slot's host allows it only while the slot serves a project of that user, and only with a forced command: Foundry's slot commands for that slot, a git push into the user's own game copies, and any script inside that slot's own container, as its normal user. No login on the host, no forwarding, no other container, no image update, no lanes. The admins' shared key still never goes to a user's machine.
+- The host takes the key out when the slot goes to another user, the workstation is revoked or removed, the user is switched off, or the switch is turned off. It ends the key's connections, starts the container again and, when that workstation has no key there any more, **signs the slot out**: its home volume goes, because a program left in it would start again with the container. Then it reports. A gate that any workstation has running there is stopped too. Whoever uses the slot next signs in to Roblox again on its desktop; a workstation that only got a new key keeps the sign-in.
+- **Only the host can report.** Its enrolment gives it a credential of its own, kept where only its root reads it. The slot's key, which the container can read, is not enough.
+- **A slot that changes users waits for that report**, a forced move too. The page says what it waits for, and after 15 minutes an alert does. The wait can be cancelled; for a host that is gone for good, remove the slot on Access -> Machines.
+- **Each use is in the host's journal** with the workstation's name, never the script (`journalctl -t foundry-slot-access`).
+- **The container stays closed off from its host.** Tests hold the compose files to an exact list of what the container gets from its host, and the host refuses a container that has more.
+- **A slot host of the user's own:** My account -> My slots -> Add. It is a Linux machine or a Proxmox container, belongs to that user from the start and never serves anyone else.
+- Machines and My slots show whose key is allowed, waits, or needs the host updated. `foundry_client status` on the user's PC shows it too.
+
+A gate and the Studio tools run inside the slot's container, so the user's key starts commands there. Victor's answer (2026-12-21): "Yes, his slot only".
+
+**Also fixed.**
+- A wrong lane or client token could be reported as "lane agent unreachable" on Windows, because the client closed the connection before it had read the whole request. It now reads the request (32 MB and 10 seconds at most), then answers 401.
+- Some of the router's memory (whether a table was made, who owns a project, a user's usage) was kept under a number that a later object can get again. Only a process that opens more than one database could meet it, as the tests do; it failed one signing run.
+
+Owner steps:
+1. The router first, then the workstation.
+2. Before the switch, on each slot host: Access -> Machines -> New code, then `setup-host.sh` with that code. `--repair` alone is not enough, because the host's credential comes with a code. Until then the host works as before and takes no user's key.
+
+Known:
+- Not for Windows slots, nor for a slot with lanes on.
+- A move to another user still needs an admin's coordinator of the new project online, for the sign-out.
+- A slot that leaves a user needs a new code before the next user's key works on it, because its own key gets a new value.
+- A user's key that somebody also added to the host by hand is not limited. Take that line out.
+- A key is added or taken out at the host's next refresh, so within 5 minutes.
+
+Tests through the entry points: the host's command and its refresh on Linux with stand-ins for Docker and sshd (each of the six conditions by a test of its own, with a script that tries to leave the container, a file name that holds a command and a run that goes on after its key is gone), the router's routes for keys, hosts and moves as an admin, a user, a workstation and a stranger, and both halves together. No real slot host has run it yet. v0.181.375
+
+Independent review (two passes for correctness and security, then a check of the fixes and a second review). Found and fixed before release: an idle connection that stayed open after its key was gone, a Roblox sign-in the leaving user could still have used, two refreshes of one host at the same time, a container that was given more of its host than the allowed list, and a value from the caller in the host's log. v0.181.375
+
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker): 12155 passed, 316 skipped, in 18 min 5 s; five tests failed, one for the order of two steps in the host's script and four that still expected older rules; corrected, and their files passed (220). On Windows, in three parts, the test files that name a changed file or use a helper that does: 7835 passed, 78 skipped, with the same four corrected tests run again. After these runs only the host's script and test files changed. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.375
+
 ## v0.181.374 - Test a change before it ships: past sprints asked again, testers that are tested, and shorter rules behind a switch
 
 The last items of the improvement plan. Each one is a switch and is off for a deployed game, so AU's settings and behaviour do not change. All are in Automation -> Settings, Coordinator policy. No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md.

@@ -30,6 +30,7 @@ from typing import Optional
 
 from . import git_servers as GS
 from .git_servers import GitServerError
+from .objkey import key_of
 
 REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
 DEPLOY_KEY_SECRET = "GIT_DEPLOY_KEY"
@@ -1110,7 +1111,7 @@ def sync_mirror(svc, m: dict) -> str:
         return f"{type(e).__name__}: {e}"[:200]
 
 
-_PUSH_SEEN: dict = {}        # (id of the services, project) -> the push last acted on
+_PUSH_SEEN: dict = {}        # (key_of the services, project) -> the push last acted on
 _PUSH_AT: dict = {}          # the same key -> when (time.monotonic)
 PUSH_EVERY_S = 30.0          # a newer push within this time waits for a later heartbeat
 AFTER_PUSH_TRIES = (0, 60, 300)      # seconds between the asks for one push
@@ -1128,7 +1129,7 @@ def note_pushes(svc, pushes: dict, allowed: list) -> int:
             if not isinstance(ts, (int, float)) or isinstance(ts, bool) or \
                     not isinstance(project, str) or (allowed and project not in allowed):
                 continue
-            key = (id(svc), project)
+            key = (key_of(svc), project)
             now = time.monotonic()
             if _PUSH_SEEN.get(key) == ts or now - _PUSH_AT.get(key, -PUSH_EVERY_S) < PUSH_EVERY_S:
                 continue
@@ -1154,7 +1155,7 @@ def after_push(svc, project: str, ts: float, sleep=time.sleep) -> None:
     for wait in AFTER_PUSH_TRIES:
         if wait:
             sleep(wait)
-        if _PUSH_SEEN.get((id(svc), project)) != ts:
+        if _PUSH_SEEN.get((key_of(svc), project)) != ts:
             return
         for mid in list(left):
             m = svc.db.query_one("SELECT * FROM git_mirrors WHERE id=?", (mid,))

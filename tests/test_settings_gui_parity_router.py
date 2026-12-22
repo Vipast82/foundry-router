@@ -264,7 +264,8 @@ OWNERS = [
     Owner("secrets", ("POST", "/admin/api/secrets/settings"), [
         Region(I, '$("#sx-save").onclick', window=500)], static=_secrets_src),
     Owner("machines", ("POST", "/admin/api/machines/settings"), [
-        Region(I, '$("#mc-save").onclick', window=300)], static=_machines_src),
+        Region(I, '$("#mc-save").onclick', window=300),
+        Region(I, '$("#mc-userkeys").onchange', window=500)], static=_machines_src),
     Owner("setup", ("POST", "/admin/api/setup/wizard"), [
         Region("setup.html", 'api("setup/wizard", {method: "POST"', window=120)]),
     Owner("media", ("POST", "/admin/api/config/media"), [

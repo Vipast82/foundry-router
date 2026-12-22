@@ -108,6 +108,14 @@
     <p class="hint">Studio slots an admin gave to your projects. Move one between your own projects here: its old project lets it go, the new one gets it ready. A slot that still needs your Roblox sign-in (Inbox) moves once that is done.</p>
     <table><thead><tr><th>Slot</th><th>Project</th><th>State</th><th>Move to</th></tr></thead><tbody id="slots"></tbody></table>
     <div class="msg" id="m-slots" role="status"></div>
+    <form id="f-slot" hidden>
+      <p class="hint">A slot host of your own: a Linux machine (or a Proxmox container) at home that runs Studio for one of your projects. It stays yours. The admin's workstation can reach it too, as every slot here.</p>
+      <label for="sl-name">Name</label><input id="sl-name" type="text" maxlength="30" required placeholder="e.g. slot-1">
+      <label for="sl-proj">Project</label><select id="sl-proj" required></select>
+      <label for="sl-ip">Its IP address</label><input id="sl-ip" type="text" maxlength="60" required placeholder="192.168.0.60">
+      <button type="submit">Add it and make a code</button>
+      <div class="once" id="sl-once" hidden></div>
+    </form>
   </section>
   <section aria-labelledby="h-secrets">
     <h2 id="h-secrets">My secrets</h2>
@@ -250,11 +258,17 @@ async function loadSlots() {
       esc(SLOT_STATE[s.state] || s.state) + (s.ready ? ` (${esc(s.ready)})` : "");
     const opts = (MS.move_to || []).filter(p => p !== s.project).map(p => `<option value="${esc(p)}">${esc(p)}</option>`).join("");
     const tr = (s.tracks || []).map(t => `<div class="hint">track ${esc(t.track)}${t.sprint ? ` (${esc(t.sprint)})` : ""}</div>`).join("");
-    return `<tr><td>${esc(s.slot)}</td><td>${esc(s.project)}</td><td>${st}${tr}</td>
+    const ac = s.access || {keys: []};
+    const key = ac.keys.map(k => `<div class="hint">${esc(k.name)}: ${k.state === "allowed" ? "reaches this slot" : ac.needs_code ? "the slot's host needs a new code: ask an admin" : ac.supported ? "waits for the slot's host (up to 5 minutes)" : "the slot's host must be installed again with a new code"}</div>`).join("");
+    const own = s.own ? `<div class="hint">your own host${s.enrolled ? "" : s.code_pending ? ", waiting for its installer" : ", not installed"}</div>` : "";
+    return `<tr><td>${esc(s.slot)}${own}</td><td>${esc(s.project)}</td><td>${st}${tr}${key}</td>
       <td>${opts && !s.signin && s.state !== "releasing" ? `<select data-sto="${esc(s.name)}">${opts}</select>
         <button class="quiet" type="button" data-smove="${esc(s.name)}">Move</button>` : ""}
-        ${s.windows ? `<button class="quiet" type="button" data-spw="${esc(s.name)}" title="The password of the slot's Studio account, for Remote Desktop (made when the slot moved to you)">Studio password</button>` : ""}</td></tr>`;
+        ${s.windows ? `<button class="quiet" type="button" data-spw="${esc(s.name)}" title="The password of the slot's Studio account, for Remote Desktop (made when the slot moved to you)">Studio password</button>` : ""}
+        ${s.own ? `<button class="quiet" type="button" data-slcode="${esc(s.name)}">New code</button>
+        <button class="quiet danger" type="button" data-slrm="${esc(s.name)}">Remove</button>` : ""}</td></tr>`;
   }).join("") || `<tr><td colspan="4" class="hint">No slot serves your projects yet (an admin gives slots).</td></tr>`;
+  $("#f-slot").hidden = !MS.own_keys; fill("#sl-proj", MS.move_to || []);
   const a = MS.agents;
   $("#agents").innerHTML = a.rows.map(r => `<tr><td>${esc(r.group)}</td><td>${esc(r.count)}</td>
     <td>${a.shares.filter(x => x.group === r.group).map(x => `${esc(x.project)}: ${esc(x.count)}${x.admin ? " (set by an admin)" : ""}`).join(", ") || "none"}</td></tr>`).join("") ||
@@ -279,6 +293,17 @@ function showCode(r) {
   const i = r.install || {}, box = $("#mc-once"); box.hidden = false;
   box.textContent = `Code: ${r.code} (until ${r.code_expires})\n\nWindows, in PowerShell as yourself (not as administrator):\n${i.windows || ""}\n\nLinux (Debian or Ubuntu), as root:\n${i.inside_lxc || ""}\n\nThe installer asks for the code.`;
 }
+function showSlotCode(r) {
+  const i = r.install || {}, box = $("#sl-once"); box.hidden = false;
+  box.textContent = `Code: ${r.code} (until ${r.code_expires})\n\nOn a Proxmox host, as root (makes the container):\n${i.proxmox_host || ""}\n\nOr inside a Debian 13 machine, as root:\n${i.inside_lxc || ""}\n\nThe installer asks for the code.`;
+}
+$("#f-slot").addEventListener("submit", async e => {
+  e.preventDefault();
+  try {
+    const r = await call("/auth/me/slots", {name: $("#sl-name").value.trim(), project: $("#sl-proj").value, ip: $("#sl-ip").value.trim()});
+    showSlotCode(r); say("#m-slots", "Code made: run the installer on that machine."); $("#sl-name").value = ""; await loadSlots();
+  } catch (err) { say("#m-slots", err.message, true); }
+});
 function showOnce(key, note) {
   const box = $("#k-once"); box.hidden = false;
   box.textContent = key; box.title = note || "";
@@ -356,6 +381,18 @@ $("#slots").addEventListener("click", async e => {
           // not left on the page
           setTimeout(() => { const el = $("#m-slots"); if (el && el.textContent.includes(r.password)) say("#m-slots", "The Studio password was hidden again (show it again if you need it)."); }, 120000); }
     catch (err) { say("#m-slots", err.message, true); }
+    return;
+  }
+  const c = e.target.closest("[data-slcode]"), rm = e.target.closest("[data-slrm]");
+  if (c || rm) {
+    try {
+      if (c) { showSlotCode(await call(`/auth/me/slots/${encodeURIComponent(c.dataset.slcode)}/code`, {})); say("#m-slots", "New code made."); }
+      else {
+        if (!confirm(`Remove ${rm.dataset.slrm}? Its key stops working at once. Uninstall it on the machine too.`)) return;
+        await call(`/auth/me/slots/${encodeURIComponent(rm.dataset.slrm)}/remove`, {}); say("#m-slots", "Removed.");
+      }
+      await loadSlots();
+    } catch (err) { say("#m-slots", err.message, true); }
     return;
   }
   const b = e.target.closest("[data-smove]"); if (!b) return;

@@ -2851,7 +2851,7 @@ const TAB_SECTIONS = {
          ["Snapshots, export, import", /^Export, import & snapshots/], ["Diagnostics", /^Diagnostics/],
          ["Backup and restore", /^Backup & restore/]],
   Machines: [["Machines", null], ["Blender pool", /^Blender pool/], ["Studio slots", /^(Add a Studio slot|Which workstation)/],
-             ["Workstations", /^(Add a workstation|Workstations|Extra ssh keys)/], ["Recent events", /^Recent events/]],
+             ["Workstations", /^(Add a workstation|Workstations|Extra ssh keys|Users' own slot keys)/], ["Recent events", /^Recent events/]],
   // v0.181.135 (what stands above the first section, the numbers of the tab, stays in view)
   "Helpers & Limits": [["Backend limits", /^Backend limits/], ["Lanes", /^Lanes for short jobs/],
                        ["Queue classes", /^Queue classes/], ["Waiting now", /^Waiting now/]],
@@ -5646,7 +5646,7 @@ async function tabMachines() {
     const st = p.state === "releasing" ? pill(`moving to ${lm.to_project}`, "warn")
       : p.state === "refused" ? pill(`move to ${lm.to_project} refused`, "bad")
       : p.state === "failed" ? pill(`move to ${lm.to_project} failed`, "bad") : "";
-    const why = (p.state === "refused" || p.state === "failed") && lm.detail ? `<div class="hint" style="white-space:normal">${esc(lm.detail)}</div>` : "";
+    const why = ["refused", "failed", "releasing"].includes(p.state) && lm.detail ? `<div class="hint" style="white-space:normal">${esc(lm.detail)}</div>` : "";
     // v0.181.308: the new project's reseed and slot doctor (from its coordinator's heartbeat)
     const r = p.state === "assigned" ? p.ready : null;
     const rcls = r ? ({ready: "ok", manual: "ok", error: "bad"}[r.state] || "warn") : "";
@@ -5694,6 +5694,13 @@ async function tabMachines() {
     return `${v.url ? `<a href="${esc(v.url)}" target="_blank" rel="noopener">Studio desktop</a>` : `LAN :${esc(v.port)}`}
       <div class="hint" title="Optional: add a secret named SLOT_VNC_PASSWORD (file slot_vnc_password.txt) in the game&#39;s group on Access → Secrets, then restart the slot's container; noVNC then asks for it.">${v.password ? "password on" : "no password"}</div>`;
   };
+  // v0.181.375 (D73): whose own keys the slot's host allows, and what it still has to take away
+  const userKeys = u => {
+    if (!u || !(u.keys.length || u.leaving || u.own_user)) return "";
+    const t = u.keys.map(k => `${esc(k.name)} (${esc(k.user)}): ${k.state === "allowed" ? "allowed" : u.supported && !u.needs_code ? "waits for the host" : "the host needs a new code (New code, then its installer)"}`);
+    if (u.leaving) t.push(`${esc(u.leaving)} old key(s) still to be removed`);
+    return `<div class="hint" title="The users' own ssh keys on this slot's host. They run Foundry's slot commands only.${u.reported_ts ? " Last report " + when(u.reported_ts) : ""}">${u.own_user ? `${esc(u.own_user)}'s own host` : ""}${u.own_user && t.length ? " · " : ""}${t.length ? "user keys: " + t.join(", ") : ""}</div>`;
+  };
   const rows = d.machines.map(m => {
     const s = m.settings || {}, lp = m.last_pull;
     return `<tr><td class="nw"><b>${esc(m.name)}</b><div class="hint">${esc(m.kind)} · ${esc(m.project)}${m.note ? " · " + esc(m.note) : ""}</div></td>
@@ -5701,6 +5708,7 @@ async function tabMachines() {
       <td class="nw"><code>${esc(m.host || "")}</code><div class="hint">${esc(s.container || "")}${m.enrolled_hostname ? " · " + esc(m.enrolled_hostname) : ""}</div>
         ${(m.host_keys || []).length ? `<div class="hint" title="ssh host key reported by the slot; the coordinator checks the slot against it">host key ${esc((m.host_keys.find(k => k.type === "ssh-ed25519") || m.host_keys[0]).fingerprint)}</div>`
           : (m.kind === "slot" && m.enrolled_ts ? `<div class="hint" title="Installed before v0.162.0: reinstall it (New code) so it reports its ssh host key">host key not reported</div>` : "")}
+        ${userKeys(m.user_keys)}
         ${(m.host_keys_pending || []).length ? `<div class="pill warn" title="The slot reported ssh host keys that differ from the accepted ones. The coordinator keeps the accepted ones. Look in Settings.">new host keys wait for you (Settings)</div>` : ""}</td>
       <td class="nw">${m.kind === "workstation" ? (m.studio_slot ? `Studio: ${esc(m.studio_slot)}` : '<span class="hint">no Studio here</span>')
         + `<div class="hint" title="Its three keys (coordinator, Kilo, relay) on Access → Clients &amp; Keys">${Object.values(m.keys || {}).filter(k => k === "enabled").length}/3 keys</div>`
@@ -5800,6 +5808,13 @@ async function tabMachines() {
       <textarea id="mc-keys" rows="3" style="width:100%;font-family:monospace" placeholder="ssh-ed25519 AAAA… foundry-slots@PC">${esc(keys)}</textarea>
       <div class="row"><label title="How long a new enrollment code works">code valid for (minutes)</label><input type="number" id="mc-mins" min="5" max="1440" value="${esc(d.settings.code_minutes)}" style="width:90px">
         <button class="act primary" id="mc-save">Save</button></div></div>
+    <div class="card"><h3>Users' own slot keys</h3>
+      <p class="hint">Off: only an admin's workstation reaches the slots. On: a user's own workstation gives its own ssh key, and a slot's host
+        allows it only while the slot serves that user's project, and only for Foundry's slot commands (no login on the host, no forwarding,
+        no image updates; commands inside the slot's container do run). A slot goes to another user only when its host has confirmed that
+        the key is gone. Linux slots only. Before you turn it on, install each slot host again: New code, then <code>setup-host.sh</code> with that code.</p>
+      <div class="row"><label for="mc-userkeys">users' own slot keys</label>
+        <label class="sw"><input type="checkbox" id="mc-userkeys" ${d.settings.user_slot_keys ? "checked" : ""}>On</label></div></div>
     <div class="card"><h3>Recent events</h3>${ev ? `<div class="tscroll"><table>${ev}</table></div>` : '<p class="hint">None.</p>'}</div>`;
   const showCode = (title, r, os) => showInstallCode(title, r, os);
   const osOf = m => String((m && (m.os || (m.settings || {}).os)) || "linux");
@@ -5815,6 +5830,11 @@ async function tabMachines() {
   };
   $("#mc-save").onclick = () => api("machines/settings", {method: "POST", body: {slot_ssh_keys: $("#mc-keys").value,
     code_minutes: Number($("#mc-mins").value)}}).then(() => { toast("Saved"); render(); }).catch(e => toast(e.message, true));
+  $("#mc-userkeys").onchange = e => {
+    const on = e.target.checked;
+    if (on && !confirm("Let users' own workstations reach the slots of their projects? Their keys run Foundry's slot commands only.")) { e.target.checked = false; return; }
+    api("machines/settings", {method: "POST", body: {user_slot_keys: on}}).then(() => { toast("Saved"); render(); }).catch(err => { e.target.checked = !on; toast(err.message, true); });
+  };
   document.querySelectorAll("[data-mc-code]").forEach(b => b.onclick = () => {
     const n = b.dataset.mcCode;
     if (!confirm(`Make a new enrollment code for ${n}? Installing with it gives ${n} a new key (the old one stops working).`)) return;

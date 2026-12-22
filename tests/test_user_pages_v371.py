@@ -102,4 +102,4 @@ async function call(p, body, m) { if (m === "PUT") { sent.push(p); return {}; }
     assert out["said"] == ["Saved KEY_A for beta.", "Saved KEY_B for beta."]
     assert out["gone"] == "alpha"                      # a project that is no longer theirs
     # the other lists that are built again after a save use the same helper
-    assert src.count('fill("#') == 3 and '$("#sh-proj").innerHTML' not in src
+    assert src.count('fill("#') == 4 and '$("#sh-proj").innerHTML' not in src

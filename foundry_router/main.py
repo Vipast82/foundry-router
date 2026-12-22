@@ -553,6 +553,12 @@ class Services:
                     await asyncio.to_thread(self.alerts.tick)
                 except Exception:
                     log.exception("alerts tick failed")
+                if n % 4 == 0:
+                    try:
+                        from . import slot_pool                   # v0.181.375: a move that waits
+                        await asyncio.to_thread(slot_pool.check_waits, self)
+                    except Exception:
+                        log.exception("slot move checks failed")
                 # hourly; the first one five minutes after a start (v0.181.131: at the
                 # start it read old rows off the disk while clients were reconnecting)
                 if n % 240 == FIRST_PRUNE_SECONDS // 15:
@@ -975,6 +981,8 @@ def create_app(config_path: Optional[Path] = None,
     app.include_router(git_servers_router)
     from .slot_pool import router as slot_pool_router
     app.include_router(slot_pool_router)
+    from .slot_access import router as slot_access_router
+    app.include_router(slot_access_router)
     # Access → Agent assignments and the lease API (agent_leases.py; plan 8.3, v0.181.309)
     from .agent_leases import router as agent_leases_router
     app.include_router(agent_leases_router)

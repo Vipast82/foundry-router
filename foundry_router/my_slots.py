@@ -17,6 +17,11 @@ on every write its CSRF header and a same-origin request).
   account and its current password, for the slot's new owner only (the user its pending or last
   sign-in names, for that sign-in's password), with the session's CSRF header; each showing is
   an event naming the user (never the value).
+- POST /auth/me/slots {name, project, ip, note?} (v0.181.375, plan D73; only while an admin has
+  users' own slot keys on): a Linux slot host of the user's own, for one of their projects, and
+  its one-time code. It is theirs from the start: named <user>-<name>, never moved to another
+  user. POST .../{name}/code makes a fresh code, POST .../{name}/remove takes it away; both for
+  a host of the user's own only.
 - POST /auth/me/agents {project, group, count | null}: the user's share of one of their agent
   rows for one of their projects (count at most the user's own count in that group; null
   removes the share, so the project draws from the user's row again). A share never raises the
@@ -24,6 +29,8 @@ on every write its CSRF header and a same-origin request).
 """
 
 from __future__ import annotations
+
+import ipaddress
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
@@ -34,6 +41,7 @@ from .account import AccountError, _body, _guard, _me, _svc
 
 router = APIRouter()
 MOVES_PER_MINUTE = 6         # v0.181.339: slot moves and share saves, per user
+MAX_OWN_SLOTS = 4            # slot hosts of a user's own (v0.181.375)
 PASSWORDS_PER_MINUTE = 6     # v0.181.348: Studio password showings, per user
 SHARES_PER_MINUTE = 20
 
@@ -71,6 +79,7 @@ def _slots(svc, user: str) -> list:
 
 
 def _slot_view(svc, m: dict, own: list) -> dict:
+    from . import slot_access as SA
     from . import slot_pool as SP
     st = SP.state_of(svc, m)
     r = st.get("ready") or {}
@@ -80,7 +89,11 @@ def _slot_view(svc, m: dict, own: list) -> dict:
             "signin": st.get("signin"), "tracks": st.get("tracks") or [],
             "moving_to": to if not to or to in own else "another project",
             # v0.181.348 (D61): a Windows slot's Studio account (its password on request)
-            "windows": str(m.get("os") or "") == "windows"}
+            "windows": str(m.get("os") or "") == "windows",
+            # v0.181.375 (D73): is this user's workstation let in, and is the host their own
+            "access": {k: v for k, v in SA.view(svc, m).items() if k in ("supported", "needs_code", "keys")},
+            "own": bool(SA.own_user(svc, m["name"])), "enrolled": bool(m.get("enrolled_ts")),
+            "code_pending": bool(m.get("code_hash"))}
 
 
 def _studio_mine(svc, user: str, m: dict) -> bool:
@@ -108,9 +121,10 @@ async def my_slots(request: Request):
     svc = _svc(request)
 
     def read():
+        from . import slot_access as SA
         own = _own_projects(svc, s["user"])
         dep = _deployed(svc)
-        return {"slots": [_slot_view(svc, m, own) for m in _slots(svc, s["user"])],
+        return {"own_keys": SA.on(svc), "slots": [_slot_view(svc, m, own) for m in _slots(svc, s["user"])],
                 "projects": own, "move_to": [p for p in own if p in dep],
                 "agents": _agents(svc, s["user"])}
     return JSONResponse(await run_in_threadpool(read), headers={"Cache-Control": "no-store"})
@@ -128,6 +142,102 @@ _PLAIN = {"busy": "the slot is being moved or changed: wait, then try again",
 
 def _plain(e) -> str:
     return _PLAIN.get(getattr(e, "code", ""), "the move was refused")
+
+
+def _own_host(svc, user: str, name: str) -> dict:
+    from . import slot_access as SA
+    m = svc.machines.get(name)
+    if not m or m.get("kind") != "slot" or SA.own_user(svc, name) != user:
+        raise AccountError(f"no slot host {name!r} of your own", "not_found", 404)
+    return m
+
+
+@router.post("/auth/me/slots")
+@_guard
+async def add_my_slot(request: Request):
+    s = _me(request, write=True)
+    svc = _svc(request)
+    b = await _body(request)
+    user = s["user"]
+    name = str(b.get("name") or "").strip()
+    mine_as = user.replace(".", "-")                    # a machine's name has no dot
+    name = name if name.startswith(mine_as + "-") else f"{mine_as}-{name}"
+    project, ip = str(b.get("project") or "").strip(), str(b.get("ip") or "").strip()
+
+    try:
+        ip = str(ipaddress.ip_address(ip))
+    except ValueError:
+        raise AccountError("ip: the slot host's own address, like 192.168.0.52", "invalid", 400) from None
+
+    def add():
+        from . import slot_access as SA
+        from .automation_store import StoreError
+        from .machines import MachineError, add_slot
+        from .my_machines import _as_user
+        with U.store_svc(svc)._wlock:
+            if not SA.on(svc):
+                raise AccountError("a slot host of your own needs users' own slot keys: ask an admin to turn "
+                                   "them on (Access → Machines)", "off", 409)
+            if not _owned(svc, user, project) or project not in _deployed(svc):
+                raise AccountError(f"{project or 'that'} is not one of your projects with settings",
+                                   "not_yours", 403)
+            slots = [m for m in svc.machines.list() if m.get("kind") == "slot"]
+            mine = {m["name"] for m in slots if SA.own_user(svc, m["name"]) == user}
+            if svc.machines.get(name) and name not in mine:
+                raise AccountError(f"{name!r} is already someone else's machine: pick another name",
+                                   "name_taken", 409)
+            if name not in mine and len(mine) >= MAX_OWN_SLOTS:
+                raise AccountError(f"you have {len(mine)} slot hosts: remove one first", "too_many", 429)
+            if any(str(m.get("host") or "").split("@")[-1].lower() == ip.lower() and m["name"] not in mine
+                   and str(m.get("owner") or "") != user for m in svc.machines.list()):
+                raise AccountError("that address is already another machine's", "address_taken", 409)
+            try:
+                with _as_user(request, user):
+                    res = add_slot(request, svc, svc.config_store.config, {
+                        "project": project, "slot": name, "ip": ip, "note": str(b.get("note") or "")[:200]},
+                        "linux", "", by=user)
+            except (MachineError, StoreError) as e:
+                raise AccountError(str(e), getattr(e, "code", "invalid"), getattr(e, "status", 409)) from None
+            SA.set_own(svc, name, user)
+            svc.db.execute("UPDATE machines SET owner=?, roblox_owner=? WHERE name=?", (user, user, name))
+            return res
+    return await run_in_threadpool(add)
+
+
+@router.post("/auth/me/slots/{name}/code")
+@_guard
+async def my_slot_code(request: Request, name: str):
+    s = _me(request, write=True)
+    svc = _svc(request)
+
+    def mint():
+        from .machines import _install_commands
+        with U.store_svc(svc)._wlock:
+            m = _own_host(svc, s["user"], name)
+            code, exp = svc.machines.mint(name, svc.config_store.config.machines.code_minutes, by=s["user"])
+            svc.machines.event(name, "code_made", U.peer(request.scope), f"by {s['user']}")
+            return {"code": code, "code_expires": exp, "install": _install_commands(request, m, code)}
+    return JSONResponse(await run_in_threadpool(mint), headers={"Cache-Control": "no-store"})
+
+
+@router.post("/auth/me/slots/{name}/remove")
+@_guard
+async def remove_my_slot(request: Request, name: str):
+    s = _me(request, write=True)
+    svc = _svc(request)
+
+    def remove():
+        from .automation_store import StoreError
+        from .lane_keys import LaneKeyError
+        from .machines import MachineError, delete
+        from .my_machines import _as_user
+        with U.store_svc(svc)._wlock, _as_user(request, s["user"]):
+            try:
+                delete(svc, _own_host(svc, s["user"], name))
+            except (MachineError, StoreError, LaneKeyError) as e:
+                raise AccountError(str(e), getattr(e, "code", "invalid"), getattr(e, "status", 409)) from None
+    await run_in_threadpool(remove)
+    return {"ok": True}
 
 
 @router.post("/auth/me/slots/{name}/assign")

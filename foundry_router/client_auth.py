@@ -177,6 +177,12 @@ def scope_for(path: str) -> Optional[str]:
     return None
 
 
+# v0.181.375 (D73): a slot's host still asks which ssh keys to allow and reports what it removed
+# while the slot's user is switched off, or it would keep that user's own ssh key. Public keys only;
+# the routes themselves refuse every key that is not an enrolled slot's.
+SLOT_REFRESH = ("/v1/foundry/secrets/authorized-keys", "/v1/foundry/secrets/limited-keys")
+
+
 def _keys_from(headers: dict) -> list[str]:
     out = []
     auth = headers.get("authorization", "")
@@ -419,6 +425,8 @@ class ClientAuthMiddleware:
                 owner_off = key_refused(scope["app"].state.services, client["client_id"], users_on)
             except Exception:                                    # noqa: BLE001
                 owner_off = "this key's owner could not be checked"      # fail closed
+            if owner_off and path in SLOT_REFRESH:
+                owner_off = ""
         lanes_why = ""
         if client is not None and client.get("lanes_key"):
             # v0.181.351: a Windows slot's lanes key only pulls (every other route, and every

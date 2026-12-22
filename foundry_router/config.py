@@ -882,6 +882,9 @@ class MachinesConfig(BaseModel):
     slot_ssh_keys: list[str] = Field(default_factory=list)
     # How long a one-time enrollment code works.
     code_minutes: int = Field(default=30, ge=5, le=1440)
+    # v0.181.375 (D73): a user's workstation gets its own key on the slots of that user's projects,
+    # held to Foundry's slot commands (slot_access.py). Off: only admins' workstations reach slots.
+    user_slot_keys: bool = False
 
 
 # never a mirror host: LAN and wildcard-DNS names (install/git-server.sh md_ok has the same list)

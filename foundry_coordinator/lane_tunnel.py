@@ -76,7 +76,8 @@ def lane_slots(profile) -> dict:
     # v0.181.347 (D60): a Windows slot with no lanes account gets no tunnel and no lane work
     # (its lanes would run as its administrator)
     return {sid: s for sid, s in SL.configured(profile).items()
-            if s.get("lanes") is True and not SL.lanes_refusal({**s, "id": sid})}
+            if s.get("lanes") is True and not SL.lanes_refusal({**s, "id": sid})
+            and not SL.limited(s)}               # v0.181.375: a user's key forwards nothing
 
 
 def default_log_dir() -> str:

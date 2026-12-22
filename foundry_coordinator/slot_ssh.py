@@ -6,6 +6,8 @@ At start and then every INTERVAL seconds (`run` adds `SlotSsh.poll` to the tick 
   * registers its PUBLIC half with the router under this PC's name
     (POST /v1/foundry/control/workstation-ssh, the coordinator's orchestration key). Slot hosts
     allow every registered workstation key, so a new main PC only has to start its coordinator;
+  * v0.181.375 (D73): on a user's workstation the router answers `limited`: a slot host allows this
+    key only for that user's slots, and only with a forced command (slots.limited, word_argv);
   * writes the slots' ssh HOST keys the router got from each slot host into
     <state_dir>/ssh/known_hosts (Foundry's own file, not ~/.ssh/known_hosts).
 
@@ -145,6 +147,32 @@ def write_known_hosts(slots: list) -> int:
     return len(lines)
 
 
+_limited: tuple = (None, False)
+
+
+def limited() -> bool:
+    """v0.181.375 (D73): the router said this workstation is a user's, so its key runs Foundry's slot
+    commands only. Kept in state.json, for a start while the router is away."""
+    global _limited
+    try:
+        at = (state_path(), os.stat(state_path()).st_mtime_ns)
+    except OSError:
+        return False
+    if _limited[0] != at:
+        _limited = (at, read_state().get("limited") is True)
+    return _limited[1]
+
+
+def no_access(slot: str) -> str:
+    """Why this user's key does not reach the slot yet ("" = it does), from the last registration."""
+    a = (read_state().get("access") or {}).get(slot)
+    return {"ready": "", "waiting": "its host allows this PC's key within 5 minutes",
+            "old_host": "its host must be installed again with a new code before it takes a user's key (an "
+                        "admin: Access → Machines → New code)"}.get(
+        a, "the router gives this PC no key for it yet: an admin's coordinator signs the last user out and "
+           "checks the Roblox account first (sign in on the slot's desktop)")
+
+
 def _write_state(d: dict) -> None:
     try:
         os.makedirs(ssh_dir(), exist_ok=True)
@@ -202,7 +230,10 @@ class SlotSsh:
             n = write_known_hosts(data.get("slots") or [])
             state.update({"ok": True, "status": data.get("status"),
                           "fingerprint": data.get("fingerprint"),
-                          "slots": len(data.get("slots") or []), "host_keys": n, "error": ""})
+                          "slots": len(data.get("slots") or []), "host_keys": n, "error": "",
+                          "limited": data.get("limited") is True,
+                          "access": {str(s.get("slot")): str(s.get("access"))
+                                     for s in data.get("slots") or [] if s.get("access")}})
             if data.get("status") in ("new", "changed") or self._last_error:
                 self.log(f"slot ssh: key {data.get('fingerprint')} registered as {self.name} "
                          f"({data.get('status')}); {n} slot host key(s)")
@@ -210,7 +241,7 @@ class SlotSsh:
         except Exception as e:                                   # noqa: BLE001
             msg = f"{type(e).__name__}: {e}"[:300]
             prev = read_state()
-            state.update({k: prev.get(k) for k in ("fingerprint", "slots", "host_keys")})
+            state.update({k: prev.get(k) for k in ("fingerprint", "slots", "host_keys", "limited", "access")})
             state.update({"ok": False, "error": msg})
             if msg != self._last_error:
                 self.log(f"slot ssh: could not register with the router ({msg}); slots keep "

@@ -28,6 +28,7 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from .. import __version__
 from ..db import utcnow
+from ..objkey import key_of
 
 log = logging.getLogger(__name__)
 
@@ -2069,7 +2070,7 @@ async def routes_graph(request: Request, hours: float = 24, all: int = 0, active
     # the Routes tab was open. It now runs in a worker thread, and a result is reused
     # for a few seconds (the tab re-reads every 5 s in live mode).
     svc = _svc(request)
-    key = (id(svc), round(float(hours), 3), bool(all), bool(active))
+    key = (key_of(svc), round(float(hours), 3), bool(all), bool(active))
     ttl = 4.0 if active else 12.0
     hit = _ROUTES_CACHE.get(key)
     if hit and _time.monotonic() - hit[0] < ttl:

@@ -76,6 +76,7 @@
 # Exit codes: 0 done (switched, or nothing to do), 3 built and waiting for the next idle (reseed: busy),
 # 1 failed, 2 bad arguments.
 set -euo pipefail
+ACCESS_DIR=/var/lib/foundry-slot
 
 BASE="${FOUNDRY_SLOT_BASE:-/srv/studio-slot}"
 USER_NAME=studio
@@ -466,6 +467,23 @@ router_version() {
 
 game_name() { case "${1,,}" in ''|animaluprising) echo AnimalUprising ;; *) echo "$1" ;; esac; }
 
+# has a user's own workstation key been on this slot (slot-keys.py keeps the mark)?
+user_keys() { local u="${ROOT#/}"; [ -e "$ACCESS_DIR/${u//\//_}.had" ]; }
+
+# That user could push any commit as the Foundry this slot runs: the next one starts with the
+# release's own files, from the image's checkout. A coordinator's push moves it on from there.
+foundry_back() {
+    local src="$ROOT/image-src" d="$ROOT/foundry"
+    [ -d "$d" ] || return 0
+    [ -f "$src/foundry_coordinator/__init__.py" ] || return 1
+    find "$d" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} + || return 1
+    git -C "$src" archive HEAD | tar -x -C "$d" || return 1
+    chmod -R a+rX "$d" || return 1
+    if git --git-dir="$ROOT/foundry.git" show-ref -q --verify refs/heads/deploy; then
+        git --git-dir="$ROOT/foundry.git" update-ref -d refs/heads/deploy || return 1
+    fi
+}
+
 reseed() {                      # serve PROJECT_ARG: its mirror, slot.env, the container (idle only)
     local game d cur
     game="${GAME_ARG:-$(game_name "$PROJECT_ARG")}"
@@ -475,7 +493,14 @@ reseed() {                      # serve PROJECT_ARG: its mirror, slot.env, the c
         exec 8>>"$ROOT/.slot.lock"
         if ! flock -w 300 8; then echo "busy: the slot lock is held"; exit 3; fi
     fi
-    if why=$(busy_reason); then echo "busy: $why"; exit 3; fi
+    if why=$(busy_reason); then
+        # a slot a user's own key reached changes users: a process left in the container ends with
+        # the container (a gate or a lease has its marker, which still counts)
+        case "$SIGNOUT$(user_keys && echo u):$why" in
+            "1u:running in $CONTAINER: "*) say "$why: it ends with the sign-out" ;;
+            *) echo "busy: $why"; exit 3 ;;
+        esac
+    fi
     if [ ! -d "$ROOT/$game.git" ]; then
         git init -q --bare -b master "$ROOT/$game.git" 2>/dev/null || git init -q --bare "$ROOT/$game.git" \
             || die "cannot make the game mirror $ROOT/$game.git"
@@ -519,6 +544,10 @@ reseed() {                      # serve PROJECT_ARG: its mirror, slot.env, the c
         if ! (cd "$d" && docker compose down) >>"$ROOT/build.log" 2>&1; then
             log_tail
             die "docker compose down failed (log: $ROOT/build.log)"
+        fi
+        if user_keys; then
+            foundry_back || die "could not put $ROOT/foundry back to the release of $ROOT/image-src: run setup-host.sh --repair, then reseed"
+            say "reseed: Foundry put back to the release's own files"
         fi
         if [ -n "$vol" ]; then
             if docker volume inspect "$vol" >/dev/null 2>&1; then

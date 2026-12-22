@@ -61,6 +61,8 @@ OWN = {
     "/auth/me/machines/{name}/remove": "the session and its CSRF token; own machines only "
                                        "(my_machines.py)",
     "/auth/me/slots": "the session of a password sign-in; own projects only (my_slots.py)",
+    "/auth/me/slots/{name}/code": "the session and its CSRF token; a slot host of the user's own (my_slots.py)",
+    "/auth/me/slots/{name}/remove": "the session and its CSRF token; a slot host of the user's own (my_slots.py)",
     "/auth/me/slots/{name}/assign": "the session and its CSRF token; own slots and projects only "
                                     "(my_slots.py)",
     "/auth/me/slots/{name}/studio-password": "the session and its CSRF token; a Windows slot "

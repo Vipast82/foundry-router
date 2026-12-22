@@ -525,6 +525,10 @@ def _slot_keep_cmd(c, a) -> int:
                     print(f"{sid}: {a.kcmd}: only a remote Linux slot (setup-host.sh) has one")
                     rc = rc or 2
                     continue
+                if a.kcmd != "foundry" and SL.limited(slot):
+                    print(f"{sid}: a new image is an admin's to start (Fleet, or their workstation)")
+                    rc = rc or 2
+                    continue
                 if not K.idle(c, P, sid):
                     print(f"{sid}: busy (a track or a lock holds it): {a.kcmd} not run; "
                           "try again when it is idle")

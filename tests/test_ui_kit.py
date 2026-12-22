@@ -32,13 +32,14 @@ def test_the_admin_page_redraws_on_resize_and_draws_routes_with_the_kit():
 
 
 def test_the_route_graph_is_cached_briefly_per_router(app, client):
+    from foundry_router.objkey import key_of
     from foundry_router.ui import routes as R
     R._ROUTES_CACHE.clear()
     a = client.get("/admin/api/routes?hours=1").json()
     assert "nodes" in a and "edges" in a
     assert len(R._ROUTES_CACHE) == 1
     key = next(iter(R._ROUTES_CACHE))
-    assert key[0] == id(app.state.services) and key[1:] == (1.0, False, False)
+    assert key[0] == key_of(app.state.services) and key[1:] == (1.0, False, False)
     stamp = R._ROUTES_CACHE[key][0]
     client.get("/admin/api/routes?hours=1")
     assert R._ROUTES_CACHE[key][0] == stamp                 # reused, not rebuilt

@@ -27,6 +27,7 @@ import threading
 from typing import Any, Optional
 
 from .db import Database, since, utcnow
+from .objkey import key_of
 
 # Retention: how far back samples are kept (config `perf.retention_days`,
 # default 14). A multi-day sprint is the use case, so two weeks comfortably
@@ -114,7 +115,8 @@ def _cold_history(db: Database, backend: str, model: str) -> dict:
     old one's."""
     # the database is part of the key: one process can hold more than one
     # (the tests do), and one database's history must not judge another's
-    where = getattr(db, "path", None) or getattr(getattr(db, "_db", None), "path", None)         or id(db)
+    where = getattr(db, "path", None) or getattr(getattr(db, "_db", None), "path", None) \
+        or key_of(db)
     key = (where, backend or "", model or "")
     with _cold_lock:
         if key in _cold:

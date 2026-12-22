@@ -34,6 +34,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from .account import _guard, _me, _svc
+from .objkey import key_of
 
 router = APIRouter()
 
@@ -144,14 +145,14 @@ def _figures(svc, user: str) -> dict:
 def _cached(svc, user: str) -> dict:
     now = time.monotonic()
     with _MINE_LOCK:
-        hit = _MINE.get((id(svc), user))
+        hit = _MINE.get((key_of(svc), user))
         if hit and now - hit[0] < SHARED_TTL:
             return hit[1]
     out = _figures(svc, user)
     with _MINE_LOCK:
         if len(_MINE) > 500:
             _MINE.clear()
-        _MINE[(id(svc), user)] = (now, out)
+        _MINE[(key_of(svc), user)] = (now, out)
     return out
 
 

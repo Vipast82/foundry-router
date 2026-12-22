@@ -9,7 +9,8 @@ below says what was planned; "Changed on purpose" lists where the build differs.
 - Git hosting settings are an admin's to change. A game's owner picks the hosting when the game is
   made and sets up its mirrors on the New Roblox game page.
 - An admin gives slots and agents to a **user** as a pool; the user splits them over their own
-  games (8.2, 8.3). A user's slots are run by an admin's coordinator (D44).
+  games (8.2, 8.3). A user's slots are run by an admin's coordinator (D44), or by the user's own
+  workstation once an admin turns on users' own slot keys (D73, v0.181.375).
 - A slot whose reseed failed stays on its new project in "error" and is tried again every 30
   minutes; it does not go back unassigned (D48).
 - Agent leases are kept in the router's SQLite and renewed by a 2-minute tick, not carried by the
@@ -1197,6 +1198,7 @@ work, in a sprint gap after the Lead check. The release that added each step is 
 12. **The shared coordinator SSH key** [v0.181.337, D44]. One key,
     `~/.foundry-coordinator/ssh/id_ed25519` on the coordinator's PC, reaches every slot: a leaked
     key reaches every slot. Keep it on the coordinator only; never copy it to a user's machine.
+    A user's workstation has its own, limited key (D73).
     Access → Machines → Workstations → **Remove** takes a PC's key off every slot within 5
     minutes.
 
@@ -1318,7 +1320,7 @@ work, in a sprint gap after the Lead check. The release that added each step is 
 | D70 | An approval step before the release job signs (2026-12-20, asked about R2b, built on its own branch; it waits for the signing secret and becomes v0.181.365) | **None** (Victor chose it himself): no GitHub environment and no required reviewer. Signing stays as R2b builds it: from R2b's release on, the release job signs `SHA256SUMS` and `ASSETS.SHA256SUMS` with the secret on every tag push, and fails when it cannot (until then both Sign steps go on when they fail). Whoever can push a tag to the repository can therefore have a release signed. |
 | D71 | When a sprint's picture review ends (raised by the review of v0.181.366, 2026-12-21, improvement item 4) | **After two rounds** (Victor, 2026-12-21). The must-fix list is set in round 1. What is left after round 2 goes to him in the Inbox as pictures with yes / no, and the sprint's other work carries on meanwhile. |
 | D72 | A limit that watches progress (the same review, improvement item 5) | **A sprint stops when it makes no progress, or at 60 agent sessions**, and then asks him (Victor, 2026-12-21). The 60 is a setting of the project. |
-| D73 | A user's own slots (the plan audit against v0.181.366, 2026-12-21) | **His own limited key** (Victor, 2026-12-21). Each user's workstation gets its own key, given only to slot hosts assigned to that user and limited there by a forced command to Foundry's slot commands (no shell, no forwarding, no docker). It is removed from the host when the slot moves away, the workstation is revoked or the user is switched off, and the move waits until the host confirms the removal. The admin's shared key never goes to a user's machine. A user may enrol a slot host of their own, which is theirs from the start. Changes D44 for users' machines only. Built after the fixes for revoked workstations. |
+| D73 | A user's own slots (the plan audit against v0.181.366, 2026-12-21) | **His own limited key** (Victor, 2026-12-21). Each user's workstation gets its own key, given only to slot hosts assigned to that user and limited there by a forced command to Foundry's slot commands (no shell, no forwarding, no docker). It is removed from the host when the slot moves away, the workstation is revoked or the user is switched off, and the move waits until the host confirms the removal. The admin's shared key never goes to a user's machine. A user may enrol a slot host of their own, which is theirs from the start. Changes D44 for users' machines only. **Built in v0.181.375, off**: a switch on Access → Machines (docs/INSTALL_SLOTS.md, "A user's own key"). A gate and the Studio tools run inside the slot's container, so the key does start commands there. **"Yes, his slot only"** (Victor, 2026-12-21): a user's key may run any script inside the container of a slot assigned to that user, as the container's normal user, and nothing outside it. Tests hold: the container's name and user come from a file only the host's root writes, the script is passed on as data, the container has no way to its host, a push reaches only the slot's two mirrors, each use is logged with the workstation's name, and taking the key out ends its connections and what it started before the host reports it. Agent lanes and Windows slots stay refused. |
 
 ### 17.2 Decided after 17.1
 

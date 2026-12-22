@@ -25,6 +25,8 @@ from typing import Optional
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from .objkey import key_of
+
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS project_owners (
         project TEXT PRIMARY KEY, owner TEXT NOT NULL, set_ts REAL NOT NULL,
@@ -357,6 +359,8 @@ def forget(svc, user: str) -> list:
     user of that name (a deleted user, a restored config version) are cleared first.
     Called under the users' write lock. Returns what was cleared."""
     _ensure(svc.db)
+    from . import slot_access
+    slot_access.user_gone(svc.db, user)              # v0.181.375
     gone = [f"project {r['project']}" for r in
             svc.db.query("SELECT project FROM project_owners WHERE owner=?", (user,))]
     if gone:
@@ -485,13 +489,13 @@ def owners_snapshot(svc) -> tuple:
     seconds (agent assignments read it on every routed call while users have rows)."""
     now = time.monotonic()
     with _RLOCK:
-        if _OCACHE["svc"] == id(svc) and _OCACHE["ts"] and now - _OCACHE["ts"] < _RCACHE_TTL:
+        if _OCACHE["svc"] == key_of(svc) and _OCACHE["ts"] and now - _OCACHE["ts"] < _RCACHE_TTL:
             return _OCACHE["explicit"], _OCACHE["first"]
         gen = _GEN[0]
     ex, first = _explicit_projects(svc), first_admin(svc)
     with _RLOCK:
         if gen == _GEN[0]:
-            _OCACHE.update(ts=now, svc=id(svc), explicit=ex, first=first)
+            _OCACHE.update(ts=now, svc=key_of(svc), explicit=ex, first=first)
     return ex, first
 
 
@@ -516,7 +520,7 @@ def key_user(svc, client_id: str) -> str:
 
 def _user_row(svc, name: str):
     now = time.monotonic()
-    key = (id(svc), name)
+    key = (key_of(svc), name)
     with _RLOCK:
         hit = _RCACHE.get(key)
         if hit and now - hit[0] < _RCACHE_TTL:

@@ -4,6 +4,7 @@ fragment, which never reaches the server or a log. Host-header check against DNS
 rebinding. Secrets are write-only."""
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import secrets as _rnd
@@ -50,6 +51,25 @@ def is_loopback(addr: str) -> bool:
     return a == "::1" or a == "localhost" or a.startswith("127.")
 
 
+READ_OUT = 32 * 1024 * 1024
+READ_OUT_S = 10.0
+
+
+async def read_out(request: Request) -> None:
+    """Take in the rest of a request that is refused. Closing the connection on a body still on its
+    way resets it, and the caller then sees "unreachable" in place of the refusal."""
+    async def rest():
+        n = 0
+        async for part in request.stream():
+            n += len(part)
+            if n > READ_OUT:
+                return
+    try:
+        await asyncio.wait_for(rest(), READ_OUT_S)
+    except Exception:                                            # noqa: BLE001 (the caller is gone)
+        pass
+
+
 def create_app(mgr: Manager, token: str, cfg_path: Optional[Path] = None,
                lane=None, lane_token: str = "", bind: str = "127.0.0.1",
                setup=None) -> FastAPI:
@@ -68,6 +88,13 @@ def create_app(mgr: Manager, token: str, cfg_path: Optional[Path] = None,
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
+        r = refusal(request)
+        if r is None:
+            return await call_next(request)
+        await read_out(request)
+        return r
+
+    def refusal(request: Request):
         host = (request.headers.get("host") or "").split(":")[0]
         if host not in HOSTS:
             return JSONResponse({"error": "local access only"}, status_code=403)
@@ -83,11 +110,11 @@ def create_app(mgr: Manager, token: str, cfg_path: Optional[Path] = None,
                                     status_code=404)
             if not _rnd.compare_digest(request.headers.get("x-lane-token", ""), lane_token):
                 return JSONResponse({"error": "missing or wrong lane token"}, status_code=401)
-            return await call_next(request)
+            return None
         if request.url.path.startswith("/api/"):
             if not _rnd.compare_digest(request.headers.get("x-client-token", ""), token):
                 return JSONResponse({"error": "missing or wrong client token"}, status_code=401)
-        return await call_next(request)
+        return None
 
     if lane is not None:
         _lane_routes(app, mgr, lane)

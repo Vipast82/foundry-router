@@ -559,6 +559,11 @@ def test_a_linux_slots_host_keys_are_replaced_as_before(app, client):
     svc = _svc(app)
     h = _enrol(client, client.post("/admin/api/machines", json={
         "kind": "slot", "project": "animaluprising", "slot": "slot-3", "ip": "192.168.0.53"}))
+    # the enrolment gave the host a credential of its own (v0.181.375): only with it
+    r = client.post("/v1/foundry/secrets/host-keys", headers=h, json={"keys": [_pub(5)]})
+    assert r.status_code == 403
+    from foundry_router import slot_access
+    h = {**h, slot_access.HOST_HEADER: slot_access.new_host_key(svc, "slot-3")}
     client.post("/v1/foundry/secrets/host-keys", headers=h, json={"keys": [_pub(5)]})
     r = client.post("/v1/foundry/secrets/host-keys", headers=h, json={"keys": [_pub(6)]})
     assert r.status_code == 200 and "pending" not in r.json()

@@ -634,7 +634,7 @@ def _foundry_slot(slot: dict, args: list, timeout: float, lanes: bool = False,
                 return rc2, out2
         return rc, out
     rc, out = SK._run(SL.host_argv(slot, ["foundry-slot"] + args), timeout=timeout)
-    if rc == 2 and "unknown option" in out and root:
+    if rc == 2 and "unknown option" in out and root and not SL.limited(slot):
         alt = root + "/image-src/contrib/studio-slot/proxmox/foundry-slot.sh"
         rc2, out2 = SK._run(SL.host_argv(slot, ["bash", alt, "--root", root] + args),
                             timeout=timeout)
@@ -1005,6 +1005,7 @@ def _setup_lines(box: dict, out: str, reset_only: bool = False,
 def _reseed_work(slot: dict, project: str, workspace: str, branch: str, box: dict) -> None:
     """The worker: host reseed, push, checkout, doctor. Results into `box`. box["acct"]
     (v0.181.324): {signout, account, roblox_user, owner} from the reseed record."""
+    from . import slot_ssh
     from . import slotkeep as SK
     sid = str(slot.get("id") or "")
     acct = box.get("acct") or {}
@@ -1014,6 +1015,16 @@ def _reseed_work(slot: dict, project: str, workspace: str, branch: str, box: dic
     try:
         game = SL.game_folder(project, SL.game_push_url(slot))
         box["step"] = "reseed"
+        if SL.limited(slot):
+            why = slot_ssh.no_access(sid)      # v0.181.375 (D73): nothing failed, it is not time yet
+            if why:
+                box["busy"] = why
+                return
+            if acct.get("signout"):
+                # this user's key signs nobody out. The router allows it on the slot only once an
+                # admin's coordinator has: then this is a plain reseed
+                acct = {**acct, "signout": False}
+                box["signed_out"] = True
         if win:
             _confirm_lost(slot, project, box)
         if win and acct.get("signout"):
@@ -1094,7 +1105,8 @@ def _reseed_work(slot: dict, project: str, workspace: str, branch: str, box: dic
                 # the host's own first line (a Linux slot's container, a Windows slot's
                 # relay to the Studio account's client) failing is no sign-in matter
                 if fails and not any(x.startswith(("container:", "relay:")) for x in fails):
-                    if any(x.startswith("account: Studio is signed in as") for x in fails):
+                    if not SL.limited(slot) and any(
+                            x.startswith("account: Studio is signed in as") for x in fails):
                         # another account: never left on the slot for the owner to see
                         box.pop("pw_confirmed", None)
                         if win and (box.get("router") is None or not box.get("signin_id")):
@@ -1266,7 +1278,8 @@ def ask_host(slot: dict) -> dict:
               + SL.host_lock(s, 1, f"echo 'BUSY: the slot lock is held (a gate, a switch or an "
                                  f"update)'; exit {SL.BUSY_RC}")
               + SL.busy_guard(s) + "echo SLOT-IDLE")
-    rc, out = SK._run(SL.host_argv(s, ["sh", "-c", script]), ASK_TIMEOUT_S)
+    rc, out = SK._run(SL.word_argv(s, "busy") if SL.limited(s) else SL.host_argv(s, ["sh", "-c", script]),
+                      ASK_TIMEOUT_S)
     lines = [x.strip() for x in (out or "").splitlines() if x.strip()]
     if rc == SL.BUSY_RC:
         why = next((x[6:] for x in reversed(lines) if x.startswith("BUSY: ")), "in use")

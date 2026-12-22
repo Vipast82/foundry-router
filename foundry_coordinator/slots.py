@@ -598,6 +598,22 @@ def host_argv(slot: dict, args: list) -> list:
     return ssh_cmd(slot) + [host, shlex.join([str(a) for a in args])]
 
 
+def limited(slot: dict) -> bool:
+    """v0.181.375 (D73): this workstation is a user's: its ssh key starts Foundry's own slot commands on
+    a slot host and no shell (contrib/studio-slot/proxmox/slot-access.py)."""
+    if slot.get("limited") is not None:            # a gate's own process is told on its command line
+        return bool(slot["limited"])
+    if not str(slot.get("host") or "").strip() or slot.get("os") == "windows":
+        return False
+    from . import slot_ssh
+    return slot_ssh.limited()
+
+
+def word_argv(slot: dict, word: str, *args) -> list:
+    """The same step on the slot's host as a script of ours, asked for by its name (`limited`)."""
+    return host_argv(slot, ["foundry-slot-access", word, "--root", host_root(slot), *args])
+
+
 def exec_argv(slot: dict, args: list, interactive: bool = False) -> list:
     """argv for `docker exec [-i] <container> <args>` on the slot's machine; on a Windows slot
     (no Docker, b-5) the command runs on the host itself, in its ssh shell (Git for Windows'
@@ -635,7 +651,8 @@ def wrap_pipeline(slot: dict, pipeline_args: list, worktree: str, task: str, hea
                   # leaves a newer coordinator running against older code on disk)
                   "--au-push-url", game_push_url(slot),
                   "--foundry-push-url", slot.get("foundry_push_url") or "",
-                  "--foundry-host-dir", slot.get("foundry_host_dir") or ""]
+                  "--foundry-host-dir", slot.get("foundry_host_dir") or ""] \
+            + (["--limited"] if limited(slot) else [])
     return [sys.executable, "-m", "foundry_coordinator.slots", "run",
             "--container", slot["container"], "--slot-repo", slot["repo"],
             "--foundry", slot["foundry"], "--path-prefix", slot.get("path_prefix") or "",
@@ -748,7 +765,8 @@ def push_sources(slot: dict, worktree: str, task: str, head: str) -> tuple:
         except OSError as e:
             return False, f"game push: {type(e).__name__}: {e}"[:300]
         if r.returncode != 0:
-            return False, "game push: " + (r.stdout or b"").decode("utf-8", "replace")[-300:]
+            said = (r.stdout or b"").decode("utf-8", "replace")
+            return False, "game push: " + said[-300:] + denied(slot, said)
         done.append(f"game {head[:12]} -> slot/{task}")
     if slot.get("foundry_push_url") and slot.get("foundry_host_dir"):
         ok, detail = push_foundry(slot)
@@ -865,7 +883,15 @@ def busy_guard(slot: dict) -> str:
     return out
 
 
-def push_foundry(slot: dict, guard: bool = False) -> tuple:
+def denied(slot: dict, text: str) -> str:
+    """" (why)" when the slot's host refused a user's key (v0.181.375), else ""."""
+    if not limited(slot) or "Permission denied" not in str(text or ""):
+        return ""
+    return (" (the slot's host does not allow this PC's own key. It takes it within 5 minutes once the slot is "
+            "this user's: Access → Machines, or My account → My slots, shows what it waits for)")
+
+
+def push_foundry(slot: dict, guard: bool = False, again: bool = True) -> tuple:
     """The deployed Foundry (the files that are running, foundry_snapshot) -> the slot host's
     Foundry mirror, then `foundry_host_dir` (mounted at `foundry` in the slot) checks it out. The
     gate path (push_sources) and the idle upkeep (slotkeep, B3) share it. guard=True first checks
@@ -884,13 +910,16 @@ def push_foundry(slot: dict, guard: bool = False) -> tuple:
     except OSError as e:
         return False, f"Foundry push: {type(e).__name__}: {e}"[:300]
     if r.returncode != 0:
-        return False, "Foundry push: " + (r.stdout or b"").decode("utf-8", "replace")[-300:]
+        said = (r.stdout or b"").decode("utf-8", "replace")
+        return False, "Foundry push: " + said[-300:] + denied(slot, said)
     q = shlex.quote(fdir)
     try:
-        r = subprocess.run(host_argv(slot, ["sh", "-c",
+        r = subprocess.run(word_argv(slot, "checkout", *(["--idle"] if guard else [])) if limited(slot) else
+                           host_argv(slot, ["sh", "-c",
                            ((host_lock(slot, 60, f"echo 'BUSY: the slot lock is held'; exit {BUSY_RC}")
                              + busy_guard(slot)) if guard else "") +
-                           f"git -C {q} fetch -q origin deploy && "
+                           # by its full name: a tag of the same name would win
+                           f"git -C {q} fetch -q origin refs/heads/deploy && "
                            f"git -C {q} -c advice.detachedHead=false checkout -q --force --detach FETCH_HEAD && "
                            f"git -C {q} rev-parse --short=12 HEAD"]),
                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -904,6 +933,10 @@ def push_foundry(slot: dict, guard: bool = False) -> tuple:
         return False, "busy: " + (text.strip().splitlines() or ["in use"])[-1].replace("BUSY: ", "")
     if r.returncode != 0:
         return False, "Foundry checkout on the host: " + text[-300:]
+    if re.fullmatch(r"[0-9a-f]{40}", snap) and not snap.startswith((text.split() or ["-"])[-1]):
+        if again:                     # another coordinator's push came in between
+            return push_foundry(slot, guard, again=False)
+        return False, f"Foundry checkout on the host: it holds {text.strip()[-60:]}, not {snap[:12]}"
     return True, ("Foundry " + text.strip()[-12:]
                   + (f" (snapshot: {snap_note})" if snap_note else ""))
 
@@ -944,9 +977,13 @@ class GateMark:
                 f"{shlex.quote(self.name)} {shlex.quote(self.project or '-')} > {tmp} "
                 f"&& mv -f {tmp} {f}")
 
-    def _sh(self, script: str, timeout: float) -> int:
+    def _sh(self, script: str, timeout: float, *word) -> int:
+        if limited(self.slot):
+            argv = word_argv(self.slot, *word, "--name", self.name, "--by", self.by, "--project", self.project)
+        else:
+            argv = host_argv(self.slot, ["sh", "-c", script])
         try:
-            r = subprocess.run(host_argv(self.slot, ["sh", "-c", script]), stdin=subprocess.DEVNULL,
+            r = subprocess.run(argv, stdin=subprocess.DEVNULL,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout,
                                creationflags=_NO_WINDOW)
             return r.returncode
@@ -958,14 +995,14 @@ class GateMark:
             return self
         import threading
         # under the lock: a switch in progress finishes first, none starts after this
-        self._sh(host_lock(self.slot) + self._write_script(), LOCK_WAIT_S + 30)
+        self._sh(host_lock(self.slot) + self._write_script(), LOCK_WAIT_S + 30, "mark", "--wait")
         self._thread = threading.Thread(target=self._renew, daemon=True, name="gate-mark")
         self._thread.start()
         return self
 
     def _renew(self) -> None:
         while not self._stop.wait(GATE_REFRESH_S):
-            self._sh(self._write_script(), 30)
+            self._sh(self._write_script(), 30, "mark")
 
     def stop(self) -> None:
         if not self.on:
@@ -973,7 +1010,7 @@ class GateMark:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=35)
-        self._sh(f"rm -f {shlex.quote(self.root + '/' + self.name)}", 20)
+        self._sh(f"rm -f {shlex.quote(self.root + '/' + self.name)}", 20, "unmark")
 
 
 def foundry_snapshot(root: str) -> tuple:
@@ -1217,7 +1254,7 @@ def run(a) -> int:
     Exit code = the pipeline's (or 3 when the slot could not be moved to the commit)."""
     slot = {"container": a.container, "host": a.host or "", "ssh": shlex.split(a.ssh) if a.ssh else None,
             "game_push_url": a.game_push_url or "", "foundry_push_url": a.foundry_push_url or "",
-            "foundry_host_dir": a.foundry_host_dir or ""}
+            "foundry_host_dir": a.foundry_host_dir or "", "limited": bool(getattr(a, "limited", False))}
     if getattr(a, "os", "linux") == "windows":     # v0.181.343: the commands run on the host
         slot.update(os="windows", python=a.python or WINDOWS_DEFAULTS["python"])
         # v0.181.347 (D60): the checkout and the pipeline run as the slot's lanes account; a
@@ -1763,6 +1800,7 @@ def main(argv=None) -> int:
     r.add_argument("--game-push-url", "--au-push-url", dest="game_push_url", default="")
     r.add_argument("--foundry-push-url", default="")
     r.add_argument("--foundry-host-dir", default="")
+    r.add_argument("--limited", action="store_true")
     r.add_argument("--lune-cache-dir", default="")
     r.add_argument("--lane-worktree", default="")
     # v0.181.329 (plan 11 R1): the slot pushes to its Studio (studio_sync mcp_push)

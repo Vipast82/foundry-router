@@ -95,9 +95,16 @@ def test_registration_needs_the_coordinator_key_and_a_public_key(app, client):
                        ).status_code == 400
 
 
+def _host(app, client, slot_key):
+    """What the slot's host sends: the slot's key and the one its enrolment gave it (v0.181.375)."""
+    from foundry_router import slot_access as SA
+    name = client.get("/admin/api/machines").json()["machines"][0]["name"]
+    return {"Authorization": "Bearer " + slot_key, SA.HOST_HEADER: SA.new_host_key(_svc(app), name)}
+
+
 def test_slot_reports_host_keys_and_the_coordinator_gets_them(app, client):
     slot_key = _slot(app, client)
-    s = {"Authorization": "Bearer " + slot_key}
+    s = _host(app, client, slot_key)
     hk = [_pub(5, comment="root@foundry-slot-2"), _pub(6, "ssh-rsa", "root@foundry-slot-2")]
     r = client.post("/v1/foundry/secrets/host-keys", json={"keys": hk}, headers=s)
     assert r.status_code == 200, r.text
@@ -365,7 +372,7 @@ def test_slot_gpu_setting_and_the_hosts_report(app, client):
     slot_key = _slot(app, client)
     m = client.get("/admin/api/machines").json()["machines"][0]
     assert m["host_settings"]["gpu"] is True and m["host_settings"]["gpu_state"] == {}
-    s = {"Authorization": "Bearer " + slot_key}
+    s = _host(app, client, slot_key)
     gpu = {"device": True, "in_use": True, "name": "Intel(R) UHD Graphics 630 (CML GT2)"}
     r = client.post("/v1/foundry/secrets/host-keys", json={"keys": [_pub(5)], "gpu": gpu},
                     headers=s)

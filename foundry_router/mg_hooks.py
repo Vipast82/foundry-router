@@ -47,15 +47,18 @@ SCHEMA = [
       notice TEXT)""",
     "CREATE INDEX IF NOT EXISTS idx_mg_job_watch_conv ON mg_job_watch(conversation, status)",
 ]
-_ready_dbs: set = set()
 
 
 def _ensure(db) -> None:
-    if id(db) in _ready_dbs:
+    # the mark lives on the database object itself, as in media_job_tool
+    if getattr(db, "_mg_job_watch_ready", False):
         return
     for sql in SCHEMA:
         db.execute(sql)
-    _ready_dbs.add(id(db))
+    try:
+        db._mg_job_watch_ready = True
+    except AttributeError:                                       # a db that takes no attributes
+        pass
 
 
 # -- the shared secret (write-only from the UI, like an MCP server's token) ------------------

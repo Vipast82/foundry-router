@@ -253,6 +253,9 @@ if [ "$MODE" = uninstall ]; then
     fi
     if [ "$UN_GAME" = delete-game ]; then rm -rf "${R:?}/${G:?}.git"; ok "game mirror removed"
     else ok "game mirror kept ($R/$G.git)"; fi
+    U="${R#/}"; U="/var/lib/foundry-slot/${U//\//_}"
+    rm -f "$U.json" "$U.json.restart" "$U.json.left"                          # its user's key starts nothing more
+    [ "$UN_STATE" != delete-state ] || rm -f "$U.host" "$U.had"
     if [ "$OTHERS" = 0 ]; then
         AK="/home/$USER_NAME/.ssh/authorized_keys"
         if [ -f "$AK" ]; then
@@ -260,6 +263,9 @@ if [ "$MODE" = uninstall ]; then
             ok "the workstations' ssh keys removed from $AK (keys you added by hand stay)"
         fi
         rm -f /usr/local/sbin/foundry-slot-keys /usr/local/bin/foundry-slot
+        rm -f /usr/local/lib/foundry-slot/slot-access.py
+        rmdir /usr/local/lib/foundry-slot 2>/dev/null || true
+        rmdir /var/lib/foundry-slot 2>/dev/null || true
     fi
     [ "$R" = "$BASE" ] || rmdir "$R" 2>/dev/null || true
     echo
@@ -608,6 +614,13 @@ elif cmd == "write-key":                 # write-key <path>
     fd = os.open(sys.argv[2], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     os.write(fd, (d["key"] + "\n").encode())
     os.close(fd)
+elif cmd == "write-host-key":            # write-host-key <path>: the host's own, never the container's
+    d = json.load(open(os.environ["OUT"]))
+    if d.get("host_key"):                # a router from v0.181.375
+        os.makedirs(os.path.dirname(sys.argv[2]), mode=0o755, exist_ok=True)
+        fd = os.open(sys.argv[2], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        os.write(fd, (d["host_key"] + "\n").encode())
+        os.close(fd)
 elif cmd == "ready":                     # ready <key file>
     d = json.load(open(os.environ["OUT"]))
     key = open(sys.argv[2]).read().strip()
@@ -677,6 +690,7 @@ install -d -m 700 -o "$SLOT_UID" -g "$SLOT_UID" "$ROOT/slot-key"
 if [ "$REPAIR" = 0 ]; then
     py write-key "$ROOT/slot-key/slot-key.txt"
     chown "$SLOT_UID:$SLOT_UID" "$ROOT/slot-key/slot-key.txt"
+    U="${ROOT#/}"; py write-host-key "/var/lib/foundry-slot/${U//\//_}.host"
     ok "slot key saved in $ROOT/slot-key/slot-key.txt (mode 600, never shown)"
 else
     ok "slot key kept ($ROOT/slot-key/slot-key.txt)"
@@ -1153,6 +1167,11 @@ AK="/home/$USER_NAME/.ssh/authorized_keys"
 touch "$AK"; chown "$USER_NAME:$USER_NAME" "$AK"; chmod 600 "$AK"
 # from the image's checkout (this release), not the Foundry checkout a running slot keeps
 install -m 755 "$IMG_SRC/contrib/studio-slot/proxmox/slot-keys.py" /usr/local/sbin/foundry-slot-keys
+# v0.181.375 (D73): the forced command of a user's own key (slot-keys.py writes the key lines)
+install -d -m 755 /usr/local/lib/foundry-slot
+# (a release before v0.181.375 has none, and its router names no user's key)
+[ ! -f "$IMG_SRC/contrib/studio-slot/proxmox/slot-access.py" ] \
+    || install -m 644 "$IMG_SRC/contrib/studio-slot/proxmox/slot-access.py" /usr/local/lib/foundry-slot/slot-access.py
 if ! /usr/local/sbin/foundry-slot-keys --root "$ROOT" --router "$(py get router)" --fingerprint "$(py get tls_pinned)"; then
     warn "could not sync the ssh keys with the router now; the timer retries every 5 minutes"
 fi
