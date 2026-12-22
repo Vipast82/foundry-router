@@ -1,3 +1,28 @@
+## v0.181.369 - The tests that decide whether a release is signed pass on GitHub's Linux runner; a training record is no longer lost; and mock pages render on Ubuntu with a packaged browser
+
+v0.181.368 has no release. Since that version a release is signed only after its whole suite passed on Linux, and its run failed there: 99 of 11262 tests. So nothing was signed or published, as intended. Go from v0.181.367 to this release. It holds everything of v0.181.368. AU's settings do not change. No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md.
+
+**The tests.**
+- 96 of the 99 run Foundry's Windows scripts. GitHub's Ubuntu runner has PowerShell too, so they ran there and failed: no `cmd`, no drive paths, no Windows accounts. They now run on Windows only. One list says where (tests/win_ps.py), and a test finds a file that looks for PowerShell past it.
+- One stopped a stand-in gate before it had read its plan, so the next run got the first one's step and never ended. It waits for that now.
+- The local Linux gate has PowerShell and Chrome now, as GitHub's runner has.
+
+**Two faults of Foundry that the same run showed.**
+- **A training record could be lost.** When a run stopped and was cancelled in the same millisecond, both records got one file name, and the second replaced the first (foundry_coordinator/training_hook.py). Each gets its own now, also when the command line cancels a run while the service ends it.
+- **Rendering the mock pages could fail on Ubuntu** (projects/roblox/reference_render.py). Ubuntu 23.10 and later let only a packaged browser use its sandbox. Foundry took a Chromium unpacked by hand before the installed Chrome or Edge, and that one ends at its start. The packaged ones come first now. A browser that crashes is reported with its own reason, not with the last lines of its stack. On Windows the order does not change.
+- **The same rendering stays off the network.** Chrome sent its own update, sign-in and time requests to Google each time it drew a mock page, and the suite's network guard stopped the test for it. The browser starts without a network now, for the page too. The mock pages are files and load nothing from the internet; the pictures are the same.
+
+Tests through the entry points: which PowerShells count on each system; three ends of a run in one millisecond through the manifest writer, and a name another process is still writing; the browser order with GitHub's four names; the browser started without a network; a crash's reason in the renderer's own output; a page rendered by the installed browser.
+
+Owner steps: none.
+
+Known:
+- A browser that the system lets make no sandbox still cannot render. Foundry does not switch its sandbox off. Install Chrome or Edge from its package, or name one with `AU_REFERENCE_BROWSER`.
+
+Independent review (correctness and Lead coverage, then security, by someone who wrote none of it): a test file this release had broken (an import in the wrong place), and a manifest name that two processes could still both take. Both fixed.
+
+Gate: the whole suite on Linux as GitHub's runner has it (Ubuntu 24.04, Python 3.12, PowerShell 7 and Chrome, in Docker): 10987 passed, 380 skipped and 1 error, in 16 min 10 s. The error was Chrome's own network requests; the renderer was changed for it, and the two test files that cover that change passed again on both systems (17 passed each, none skipped on Linux). On Windows the 66 test files that name a changed file or use a helper that does: 2185 passed, 3 skipped. Nothing changed after that but this line. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.369
+
 ## v0.181.368 - Urgent faults from the review of v0.181.366: a router that could freeze, a user's action that could run a command on the workstation, and gates that could pass work nobody had checked
 
 List U of the review of 2026-12-21, first of four. AU's settings, personas and routes do not change. No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md.

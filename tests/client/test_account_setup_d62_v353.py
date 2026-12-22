@@ -22,11 +22,9 @@ import pytest
 
 from tests.client.test_windows_foundry_slot_w3a_v346 import (  # noqa: F401
     BASH, ROOT, WIN_DIR, _as_lanes, _me, _posix, _write, needs_bash, relay, slot)
+from tests.win_ps import SHELLS, needs_ps
 
 SCRIPT = WIN_DIR / "account-setup.ps1"
-PS51 = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
-SHELLS = [x for x in (shutil.which("pwsh"), PS51 if Path(PS51).exists() else None) if x]
-needs_ps = pytest.mark.skipif(not SHELLS, reason="no PowerShell")
 MAIN = "# ------------------------------------------------------------------ the main flow"
 LANES_SID = "S-1-5-21-1111-2222-3333-1002"
 STUDIO_SID = "S-1-5-21-1111-2222-3333-1003"

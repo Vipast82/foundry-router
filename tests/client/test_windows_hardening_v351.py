@@ -27,7 +27,6 @@ FOUNDRY_POWERSHELL (default Windows PowerShell by its full path).
 import json
 import os
 import re
-import shutil
 import stat
 import subprocess
 import sys
@@ -39,6 +38,7 @@ import pytest
 from tests.client.test_windows_foundry_slot_w3a_v346 import (  # noqa: F401 (fixtures)
     BASH, ROOT, WIN_DIR, _as_lanes, _lines, _me, _posix, _write, needs_bash, relay, slot)
 from tests.client.test_windows_w4_v349 import w4  # noqa: F401 (fixture)
+from tests.win_ps import SHELLS, needs_ps
 
 
 # ------------------------------------------------------------------ status: the lanes account
@@ -401,9 +401,6 @@ def test_the_lock_touch_is_in_the_script():
 
 # ------------------------------------------------------------------ studio-reset.ps1 (B-08)
 
-PS51 = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
-SHELLS = [x for x in (shutil.which("pwsh"), PS51 if Path(PS51).exists() else None) if x]
-needs_ps = pytest.mark.skipif(not SHELLS, reason="no PowerShell")
 HEAD = ("$ErrorActionPreference = 'Stop'\n"
         "function Say([string]$t) { [Console]::Out.WriteLine(\"studio-reset: $t\") }\n"
         "function Fail([string]$t) { [Console]::Out.WriteLine(\"studio-reset: FAIL $t\"); exit 1 }\n")
@@ -602,8 +599,7 @@ def test_the_reset_checks_names_before_every_owner_or_acl_change():
     assert "Test-OneName $c.FullName" in walk
 
 
-@pytest.mark.parametrize("ps", [p for p in (shutil.which("pwsh"), PS51 if Path(PS51).exists()
-                                            else None) if p])
+@pytest.mark.parametrize("ps", SHELLS)
 def test_the_reset_script_parses_in_both_powershells(ps, tmp_path):
     script = tmp_path / "parse.ps1"
     script.write_text(

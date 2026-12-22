@@ -42,19 +42,17 @@ import importlib.util
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import threading
 from pathlib import Path
 
 import pytest
+from tests.win_ps import PS51, SHELLS
 
 ROOT = Path(__file__).resolve().parents[1]
 WIN = ROOT / "contrib" / "studio-slot" / "windows"
 AC = WIN / "account-check.ps1"
-PS51 = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
-SHELLS = [x for x in (shutil.which("pwsh"), PS51 if Path(PS51).exists() else None) if x]
 
 
 def _ps() -> str:

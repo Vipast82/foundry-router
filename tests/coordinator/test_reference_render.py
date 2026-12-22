@@ -74,6 +74,7 @@ def test_render_all_sizes(tmp_path):
     assert not list(out.glob("*.tmp.png"))
     argv = fb.calls[0]
     assert argv[0] == "C:/fake/chrome.exe"
+    assert "--no-proxy-server" in argv and "--host-resolver-rules=MAP * ~NOTFOUND" in argv
     for flag in ("--headless=new", "--disable-gpu", "--hide-scrollbars", "--window-size=1920,1080"):
         assert flag in argv
     assert any(a.startswith("--user-data-dir=") for a in argv)
@@ -122,6 +123,30 @@ def test_find_browser():
         RR.find_browser("C:/nope.exe", exists=lambda p: False)
 
 
+def test_a_packaged_browser_comes_before_a_plain_chromium(monkeypatch):
+    """v0.181.369: GitHub's Ubuntu runner has both; its Chromium is unpacked from a zip, and Ubuntu
+    lets that one make no sandbox, so it ended at its start."""
+    monkeypatch.setattr(RR.shutil, "which", lambda n: f"/usr/bin/{n}" if n in (
+        "chromium", "chromium-browser", "google-chrome", "microsoft-edge") else None)
+    assert RR.find_browser(exists=lambda p: p.startswith("/usr/bin/"), env={}) == "/usr/bin/google-chrome"
+    got = [p for p in RR.browser_candidates({}) if p.startswith("/usr/bin/")]
+    assert got == ["/usr/bin/" + n for n in ("google-chrome", "microsoft-edge", "chromium", "chromium-browser")]
+
+
+CRASH = ("[7:7:1221/215519.1:FATAL:zygote_host_impl_linux.cc(128)] No usable sandbox! If you are running on "
+         "Ubuntu 23.10+ ...\n#0 0x55d5 base::debug::StackTrace\n" + "  r8: 0000000000000000\n" * 40
+         + "[end of stack trace]\n")
+
+
+def test_a_browser_that_crashes_says_why(tmp_path):
+    ws, lines = make_ws(tmp_path), []
+    res = RR.render_references(str(ws), ["Hud.normal"], [(390, 844)], browser="x", exists=always,
+                               run=lambda argv, timeout: (-6, CRASH), out=lines.append)
+    assert res[0]["ok"] is False and "exit -6" in lines[0] and "No usable sandbox!" in lines[0]
+    assert "end of stack trace" not in lines[0]
+    assert RR.why("  plain text ") == "plain text" and RR.why(None) == ""
+
+
 def test_setup_errors(tmp_path):
     lines = []
     assert RR.main(["--workspace", str(tmp_path)], out=lines.append) == 2
@@ -156,6 +181,8 @@ def _browser_or_none():
 def test_live_render_390x844(tmp_path):
     ws = make_ws(tmp_path, {"Live.page": "prototype/hud.html#live"})
     res = RR.render_references(str(ws), sizes=[(390, 844)], out=lambda s: None)
+    if ":FATAL:" in res[0]["detail"] and re.search(r"sandbox|namespace", res[0]["detail"]):
+        pytest.skip(f"the system lets this browser make no sandbox: {res[0]['detail']}")
     assert res[0]["ok"], res[0]["detail"]
     assert RR.png_file_size(res[0]["path"]) == (390, 844)
     assert re.search(r"Live\.page@390x844\.png$", res[0]["path"])

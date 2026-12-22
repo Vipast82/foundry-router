@@ -35,13 +35,11 @@ from tests.stand_in import stand_in
 
 from tests.release_key import unpinned
 from tests.stand_in import stand_in
+from tests.win_ps import SHELLS, needs_ps
 
 ROOT = Path(__file__).resolve().parents[1]
 # with no release key (v0.181.365 pins one: tests/test_release_key_r2b_v364.py)
 PS1 = unpinned((ROOT / "install" / "slot.ps1").read_text(encoding="utf-8"))
-PS51 = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
-SHELLS = [x for x in (shutil.which("pwsh"), PS51 if Path(PS51).exists() else None) if x]
-needs_ps = pytest.mark.skipif(not SHELLS, reason="no PowerShell")
 
 LANES = "S-1-5-21-11-22-33-1002"
 STUDIO = "S-1-5-21-11-22-33-1001"

@@ -374,6 +374,11 @@ def test_runner_timeout_is_a_red_gate(env):
     drive(e, lambda t: bool((t["data"].get("fast_lane") or {}).get("run")), step=1)
     proc = next(iter(e.c.fast_lane._procs.values()))
     assert proc.poll() is None
+    # it has taken its step of the plan: one killed before that leaves it to the next run
+    began, end = e.repo / ".plan" / "tmp" / "gate" / "T1" / "status.json", time.monotonic() + 60
+    while not began.exists() and time.monotonic() < end:
+        time.sleep(0.05)
+    assert began.exists()
     e.now[0] += 46 * 60
     t = drive(e, red_gates_seen(1), step=1)
     assert proc.poll() is not None                                       # killed

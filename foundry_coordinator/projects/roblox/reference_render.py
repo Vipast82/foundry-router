@@ -96,7 +96,9 @@ def browser_candidates(env=None) -> list:
                 p = os.path.join(root, r)
                 if p not in out:
                     out.append(p)
-    for name in ("msedge", "chrome", "chromium", "google-chrome", "chromium-browser", "microsoft-edge"):
+    # The packaged browsers before a plain Chromium (v0.181.369): Ubuntu 23.10 and later let only
+    # programs with an AppArmor profile make a sandbox, so a Chromium from a zip ends at its start
+    for name in ("msedge", "chrome", "google-chrome", "microsoft-edge", "chromium", "chromium-browser"):
         p = shutil.which(name)
         if p and p not in out:
             out.append(p)
@@ -141,7 +143,11 @@ def browser_argv(browser: str, url: str, out_png: str, w: int, h: int, profile_d
             "--no-first-run", "--no-default-browser-check", "--disable-extensions",
             "--force-device-scale-factor=1", "--run-all-compositor-stages-before-draw",
             "--virtual-time-budget=5000", "--disable-lcd-text", "--font-render-hinting=none",
-            "--disable-partial-raster", "--deterministic-mode", f"--user-data-dir={profile_dir}",
+            "--disable-partial-raster", "--deterministic-mode",
+            # the pages are files: no network at all, so neither the page nor the browser's own
+            # update and sign-in requests leave this machine
+            "--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND",
+            f"--user-data-dir={profile_dir}",
             f"--window-size={w},{h}", f"--screenshot={out_png}", url]
 
 
@@ -154,6 +160,14 @@ def default_run(argv: list, timeout: float) -> tuple:
         return 124, f"timed out after {timeout:.0f}s"
     except OSError as e:
         return 127, f"cannot run {argv[0]}: {e}"
+
+
+def why(text: str) -> str:
+    """What a browser said: its own fatal line when there is one (a crash ends with a long stack
+    that says nothing), else the end of its output."""
+    text = (text or "").strip()
+    fatal = [x.strip() for x in text.splitlines() if ":FATAL:" in x]
+    return fatal[0][:400] if fatal else text[-200:]
 
 
 def wait_png(path: str, wait: float, sleep: Callable = time.sleep) -> Optional[tuple]:
@@ -187,7 +201,7 @@ def render_one(browser: str, url: str, out_png: str, w: int, h: int, *,
         shutil.rmtree(profile, ignore_errors=True)    # Edge may still hold it: best effort
     res = {"path": out_png, "size": size_name(w, h), "ok": False, "detail": ""}
     if got is None:
-        res["detail"] = f"no PNG written (exit {rc}): {(text or '').strip()[-200:]}"
+        res["detail"] = f"no PNG written (exit {rc}): {why(text)}"
         return res
     if got != (w, h):
         os.remove(tmp_png)

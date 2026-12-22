@@ -20,12 +20,10 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from tests.win_ps import SHELLS, needs_ps
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "contrib" / "studio-slot" / "windows" / "studio-reset.ps1"
-PS51 = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
-SHELLS = [x for x in (shutil.which("pwsh"), PS51 if Path(PS51).exists() else None) if x]
-needs_ps = pytest.mark.skipif(not SHELLS, reason="no PowerShell")
 
 SID_S = "S-1-5-21-111-222-333-1001"
 SID_L = "S-1-5-21-111-222-333-1002"

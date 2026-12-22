@@ -22,13 +22,13 @@ ASSUMED INTERFACE (the spec leaves these names open):
   `.release` is written in the bin folder ($bin) from $version.
 """
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
 from foundry_router import fleet as F
+from tests.win_ps import SHELLS
 from tests.test_slot_pool_v307 import _inline, _slot  # noqa: F401  (_inline is autouse)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -444,8 +444,6 @@ def test_the_mark_counts_only_for_the_same_c_foundry():
     assert ps.index("if (-not $lastComplete) {") < ps.index("$specTrusted = $specInService -and [bool]$lastComplete")
 
 
-PS51 =r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
-SHELLS = [x for x in (shutil.which("pwsh"), PS51 if Path(PS51).exists() else None) if x]
 
 
 @pytest.mark.skipif(not SHELLS, reason="no PowerShell")

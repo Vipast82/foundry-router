@@ -22,11 +22,9 @@ import pytest
 from tests.client.test_windows_foundry_slot_w3a_v346 import (  # noqa: F401
     BASH, ROOT, WIN_DIR, _as_lanes, _me, _posix, _write, needs_bash, relay)
 from tests.client.test_windows_w4_v349 import w4  # noqa: F401
+from tests.win_ps import SHELLS, needs_ps
 
 SCRIPT = WIN_DIR / "slot-upgrade.ps1"
-PS51 = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
-SHELLS = [x for x in (shutil.which("pwsh"), PS51 if Path(PS51).exists() else None) if x]
-needs_ps = pytest.mark.skipif(not SHELLS, reason="no PowerShell")
 MAIN = "# ------------------------------------------------------------------ the main flow"
 TASK = "Foundry slot upgrade"
 

@@ -6,18 +6,16 @@ gitconfig, the per-account setup recorded where only administrators read it, acc
 copied with the slot's scripts, and the owner's Rokit step gone. The pages' sign-in text names
 the fresh profile."""
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+from tests.win_ps import SHELLS
 
 ROOT = Path(__file__).resolve().parents[1]
 PS1 = (ROOT / "install" / "slot.ps1").read_text(encoding="utf-8")
 PINS = dict(l.split("=", 1) for l in (ROOT / "install" / "pins.env").read_text(encoding="utf-8")
             .splitlines() if l and not l.startswith("#") and "=" in l)
-PS51 = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
-SHELLS = [x for x in (shutil.which("pwsh"), PS51 if Path(PS51).exists() else None) if x]
 
 
 def _fn(name):

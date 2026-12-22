@@ -12,7 +12,6 @@ never follows a link."""
 import json
 import os
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -23,6 +22,7 @@ from foundry_router.secret_store import SecretStore, SecretStoreError
 from tests.test_slot_pool_v307 import _inline, _slot, _slots  # noqa: F401
 from tests.test_slot_signin_v324 import SIGNIN, _ready_beat, _to_son, _users, users_on  # noqa: F401
 from tests.test_my_slots_v325 import son  # noqa: F401
+from tests.win_ps import SHELLS
 
 ROOT = Path(__file__).resolve().parents[1]
 WIN = ROOT / "contrib" / "studio-slot" / "windows"
@@ -559,8 +559,6 @@ def test_the_pages_offer_the_password():
 
 # ------------------------------------------------------------------------- link safety (pwsh)
 
-PS51 = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
-SHELLS = [x for x in (shutil.which("pwsh"), PS51 if Path(PS51).exists() else None) if x]
 HEAD = ("$ErrorActionPreference = 'Stop'\n"
         "function Say([string]$t) { [Console]::Out.WriteLine(\"studio-reset: $t\") }\n"
         "function Fail([string]$t) { [Console]::Out.WriteLine(\"studio-reset: FAIL $t\"); exit 1 }\n")
