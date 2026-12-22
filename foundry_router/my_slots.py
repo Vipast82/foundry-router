@@ -77,7 +77,7 @@ def _slot_view(svc, m: dict, own: list) -> dict:
     to = (st.get("last_move") or {}).get("to_project") if st["state"] == "releasing" else ""
     return {"name": m["name"], "slot": m["slot"], "project": m.get("project") or "",
             "state": st["state"], "ready": str(r.get("state") or ""),
-            "signin": st.get("signin"),
+            "signin": st.get("signin"), "tracks": st.get("tracks") or [],
             "moving_to": to if not to or to in own else "another project",
             # v0.181.348 (D61): a Windows slot's Studio account (its password on request)
             "windows": str(m.get("os") or "") == "windows"}

@@ -94,7 +94,17 @@ Off, as in AU's example: `studio_calls` (Foundry runs the Studio half of each ga
 
 Both the command and the page list what is on and what is still to set: the place ids, the personas, the helpers' backend names, `fast_lane.tasks`.
 
-This is for new games only. A game that is deployed already keeps its settings, also when a new workstation is enrolled for it. To switch the same things on there, change them in Automation -> Settings.
+### The first sprint queue (v0.181.371)
+
+`new-game` and the New Roblox game page end with a prompt that has this game's values and the kit's sprint format. Put your design notes under it and give it to a coding session in the game's repo. The session writes `docs/SPRINTS.md` and `docs/MASTER_ORDER.md` on the branch `queue/first`. It starts nothing.
+
+1. Read the draft.
+2. Automation -> Repo changes -> Add change: kind `branch`, source `queue/first`. The coordinator lands it at a safe point.
+3. Automation -> Queue: approve each sprint. A sprint nobody approved never runs.
+
+### Games that exist already
+
+What a new game starts with is for new games only. A game that is deployed already keeps its settings, also when a new workstation is enrolled for it. To switch the same things on there, change them in Automation -> Settings.
 
 ## Kit upkeep: kit status and kit upgrade (v0.181.334)
 

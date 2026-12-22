@@ -68,6 +68,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import shlex
 import threading
 import time
 from typing import Optional
@@ -99,7 +100,9 @@ STUDIO_PW_PATH = "/v1/foundry/control/studio-password"
 WIN_RESET_EXTRA_S = 1500.0
 # the new Studio password's letters (none that read alike: 0 O 1 l I)
 PW_SETS = ("ABCDEFGHJKLMNPQRSTUVWXYZ", "abcdefghijkmnopqrstuvwxyz", "23456789")
-KINDS = ("slot_release", "slot_assigned")
+KINDS = ("slot_release", "slot_assigned", "slot_ask")
+ASK_FEATURE = "slot_ask"         # v0.181.371: asks a slot host whether it is in use (ask_host)
+ASK_TIMEOUT_S = 40.0
 META = "slot_released:"
 RESEED = "slot_reseed:"          # meta slot_reseed:<project> = {slot: {state, detail, ...}}
 # waiting: for the slot to appear (enabled) in the settings; busy: the host said busy, tried again
@@ -374,6 +377,17 @@ def signin_block(store, project: str, sid: str, cfg: Optional[dict]) -> str:
             f"({rec.get('state') or 'waiting'}: {str(rec.get('detail') or 'signing it out')[:200]})")
 
 
+def account_block(store, project: str, sid: str, cfg: Optional[dict]) -> str:
+    """v0.181.371: signin_block, or the slot's recorded Roblox account was not the one signed in
+    (account_failed): no gate starts there before the account check passes."""
+    why = signin_block(store, project, sid, cfg)
+    rec = reseeds(store, project).get(sid) or {}
+    if why or not rec.get("account") or rec.get("state") not in NOT_READY:
+        return why                    # Check again (waiting, reseeding) is not a passed check
+    return (f"{sid} needs {rec.get('owner') or 'its owner'}'s Roblox sign-in before {project} "
+            f"uses it ({str(rec.get('detail') or '')[:200]})")
+
+
 def _start_signin(store, project: str, slot: str, want: str, owner: str, rid: int,
                   rec: dict) -> None:
     """A new record that signs the slot out, then checks the owner's Roblox account."""
@@ -432,6 +446,11 @@ def assigned(c, P, slot: str, actor: str, from_project: str = "", reseed: bool =
             # owner's Roblox account (Use anyway would run gates on someone else's account)
             raise SlotPoolError(f"{slot} needs {rec.get('owner') or 'its owner'}'s Roblox sign-in "
                                 "first: Use anyway cannot skip the account check")
+        if accept and cur == "needs_signin" and rec.get("account") and \
+                _rid(cfg0.get("roblox_user")):
+            raise SlotPoolError(f"{slot} is signed in to another Roblox account than the one it is "
+                                "recorded for: Use anyway cannot skip the account check. Sign in to "
+                                "the recorded one, or correct the record (Access → Machines)")
         if accept:
             set_reseed(c.store, P.id, slot, state="manual", step="",
                        detail=f"used as it is ({actor} chose Use anyway on Access → Machines)")
@@ -492,6 +511,8 @@ def set_reseed(store, project: str, slot: str, **state) -> dict:
         out = {**(allv.get(slot) or {}), **state, "ts": time.time()}
         allv[slot] = out
     store.set_meta(RESEED + project, json.dumps(allv) if allv else "")
+    if state.get("state") == "ready":
+        store.set_meta(f"slot_account_alert:{project}:{slot}", "")
     if state.get("tries") == 0 or state.get("state", "") is None:
         store.set_meta(f"slot_reseed_alert:{project}:{slot}", "")   # a new run of tries
     return out
@@ -1219,6 +1240,45 @@ def _reseed_work(slot: dict, project: str, workspace: str, branch: str, box: dic
         box["done"] = time.time()
 
 
+def ask_host(slot: dict) -> dict:
+    """v0.181.371 (D22): is this slot in use? The answer of its own host, read over ssh and with
+    nothing changed there: its lock (.slot.lock), a live gate marker, a busy process. `slot`
+    comes from the router ({id, host, container, os, foundry_host_dir}): the slot may belong to
+    another project, whose coordinator is offline. {state: idle | busy | unknown, why}."""
+    from . import slotkeep as SK
+    s = {k: str(slot.get(k) or "").strip() for k in ("id", "host", "container", "os",
+                                                     "foundry_host_dir")}
+    if not s["host"]:
+        return {"state": "unknown", "why": "the slot runs on its project's own workstation, "
+                                           "which only that project's coordinator can ask"}
+    if not re.fullmatch(r"[A-Za-z0-9_.][A-Za-z0-9_.-]*@[A-Za-z0-9_.:][A-Za-z0-9_.:-]*", s["host"]):
+        return {"state": "unknown", "why": "the slot's address cannot be read"}
+    if not SL.host_root(s):
+        return {"state": "unknown", "why": "the slot's folder on its host is not in its settings"}
+    if s["os"] != "windows" and not s["container"]:
+        return {"state": "unknown", "why": "the slot's settings name no container, so its processes "
+                                           "cannot be checked"}
+    root = shlex.quote(SL.host_root(s))
+    script = (f"[ -d {root} ] || {{ echo 'the slot folder is not there'; exit 3; }}; "
+              + ("" if s["os"] == "windows" else
+                 "command -v flock >/dev/null 2>&1 || { echo 'the host has no flock: its slot lock "
+                 "cannot be read'; exit 3; }; ")
+              + SL.host_lock(s, 1, f"echo 'BUSY: the slot lock is held (a gate, a switch or an "
+                                 f"update)'; exit {SL.BUSY_RC}")
+              + SL.busy_guard(s) + "echo SLOT-IDLE")
+    rc, out = SK._run(SL.host_argv(s, ["sh", "-c", script]), ASK_TIMEOUT_S)
+    lines = [x.strip() for x in (out or "").splitlines() if x.strip()]
+    if rc == SL.BUSY_RC:
+        why = next((x[6:] for x in reversed(lines) if x.startswith("BUSY: ")), "in use")
+        if why.startswith(("cannot check", "docker does not answer")):
+            return {"state": "unknown", "why": f"the slot host answered: {why}"[:300]}
+        return {"state": "busy", "why": why[:300]}
+    if rc == 0 and "SLOT-IDLE" in lines:
+        return {"state": "idle", "why": "no lock, no live gate marker, no gate process"}
+    return {"state": "unknown", "why": ("the slot host could not be asked: "
+                                        + (lines[-1] if lines else f"rc {rc}"))[:300]}
+
+
 def _without_ids(args: list) -> list:
     """The doctor's arguments for a slot host whose scripts cannot check the place ids
     (v0.181.367): without them, and so without the real push."""
@@ -1419,6 +1479,11 @@ def tick(c, P, start=None) -> list:
                 from . import slotkeep as SK
                 if SK.upgrading(c, P, sid):
                     continue
+            if not reseeds_it and state == "needs_signin" and st.get("account") and \
+                    _rid(slot.get("roblox_user")):
+                # v0.181.371: the last gate found another account, and only a gate can look again
+                # here: after Check again, or once the record is removed
+                continue
             if not reseeds_it:
                 set_reseed(c.store, P.id, sid, state="manual",
                            detail=(lanes_why + ": nothing to reseed" if lanes_why else
@@ -1441,7 +1506,16 @@ def tick(c, P, start=None) -> list:
             # name its owner's Roblox user (written by the router when users are on; AU's
             # slots name none, so nothing changes there)
             cfg = slot_cfg(P, sid)
-            if not acct.get("roblox_user") and _rid(cfg.get("roblox_user")):
+            if not st.get("signin_id"):
+                # v0.181.371: no sign-in of a move: the settings alone say which account (a
+                # corrected or removed record counts at once, never an old check's)
+                acct = {k: v for k, v in acct.items() if k not in ("account", "roblox_user", "owner")}
+                if _rid(cfg.get("roblox_user")):
+                    acct.update(roblox_user=_rid(cfg.get("roblox_user")),
+                                owner=str(cfg.get("signin_owner") or "")[:80])
+                elif st.get("account"):
+                    set_reseed(c.store, P.id, sid, account=None, roblox_user=None, owner=None)
+            elif not acct.get("roblox_user") and _rid(cfg.get("roblox_user")):
                 acct["roblox_user"] = _rid(cfg.get("roblox_user"))
                 acct.setdefault("owner", str(cfg.get("signin_owner") or "")[:80])
             if acct:
@@ -1503,6 +1577,16 @@ def account_failed(c, P, sid: str, fails: list, rid: int, owner: str) -> dict:
                      account=True, roblox_user=rid, owner=owner, detail=why)
     c.store.event(P.id, "", "slot_needs_signin", detail={"slot": sid, "why": why,
                                                           "found_by": "account check"})
+    mkey = f"slot_account_alert:{P.id}:{sid}"
+    if not rec.get("signin_id") and not c.store.meta(mkey):
+        # v0.181.371: said once until the slot is ready again (the Inbox shows it all the time)
+        c.store.set_meta(mkey, "1")
+        c.store.event(P.id, "", "operator_notice", detail={
+            "kind": "slot_wrong_account", "alert_class": "watch", "slot": sid,
+            "title": f"{P.id}: slot {sid} is not signed in to its Roblox account",
+            "text": (f"Slot {sid}: {why}. No gate runs there until the recorded account is signed "
+                     "in: sign in to it on the slot's desktop, or correct the record (Access → "
+                     "Machines), then Check again.")[:900]})
     return rec
 
 

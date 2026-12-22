@@ -197,9 +197,9 @@ async def revoke_my_machine(request: Request, name: str):
     user = s["user"]
 
     def revoke():
-        from .machines import Machines, ws_key_names
+        from .machines import revoke_access, ws_key_names
         with U.store_svc(svc)._wlock:
-            m = _own_machine(svc, user, name)
+            _own_machine(svc, user, name)
             # an enrollment already past its redeem sees revoked_ts and makes no keys
             svc.db.execute("UPDATE machines SET code_hash=NULL, revoked_ts=? WHERE name=?",
                            (time.time(), name))
@@ -212,11 +212,7 @@ async def revoke_my_machine(request: Request, name: str):
                     if c.get("name") in names and c.get("owner") == user:
                         c["enabled"] = False
             svc.config_store.save(mutate)
-            from .ui.setup_routes import end_key_sessions
-            for n in names:
-                end_key_sessions(svc, n)     # its control-center sessions end too
-                for p in Machines.projects_of(m):
-                    svc.machines.forget_claim(p, n)   # no hold on a project by a dead key
+            revoke_access(svc, name, names)       # sessions, holds, its ssh key on the slots
             with _as_user(request, user):
                 svc.machines.event(name, "revoked", U.peer(request.scope), f"by {user}")
     await run_in_threadpool(revoke)
@@ -232,7 +228,7 @@ async def remove_my_machine(request: Request, name: str):
     user = s["user"]
 
     def remove():
-        from .machines import ws_key_names
+        from .machines import revoke_access, ws_key_names
         with U.store_svc(svc)._wlock:
             _own_machine(svc, user, name)
             names = set(ws_key_names(name))
@@ -242,6 +238,10 @@ async def remove_my_machine(request: Request, name: str):
             svc.config_store.save(lambda raw: raw.__setitem__("clients", [
                 c for c in raw.get("clients") or []
                 if not (c.get("name") in names and c.get("owner") == user)]))
+            revoke_access(svc, name, {n for n in names
+                                      if not any(c.name == n for c in cfg.clients or [])
+                                      or any(c.name == n and c.owner == user
+                                             for c in cfg.clients or [])})
             svc.machines.remove(name)
             svc.machines.remove_workstation(name)
             with _as_user(request, user):

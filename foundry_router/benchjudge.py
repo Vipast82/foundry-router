@@ -137,6 +137,8 @@ async def _ask_one(svc, model: str, messages: list, max_tokens: int) -> tuple:
                 return None, (f"the judge {model} refused to read this answer "
                               f"{REFUSED_TRIES} times (another judge may score it): {why}"), True
             await asyncio.sleep(REFUSED_PAUSE_S)
+    from .usage import account_alone
+    account_alone(svc.db, svc.registry, svc.pool, model, backend, result, "bench")
     try:
         from . import telemetry
         telemetry.record_call(svc.db, svc.registry, model=model, backend=backend,

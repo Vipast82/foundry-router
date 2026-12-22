@@ -256,6 +256,17 @@ USER_AFTER_PREFIX = ("resume:", "release_hold:")
 USER_ORDER_KINDS = ("keep_going", "pause_all")
 
 
+KEY_REUSED = ("an earlier action was already stored under this key, so this one was NOT stored; "
+              "look at that one, then send this again")
+
+
+def _request_hash(body: dict) -> str:
+    """What was asked, without what may change when the same request is sent again: the key and
+    the state the page saw."""
+    b = {k: v for k, v in body.items() if k not in ("idempotency_key", "expected", "chat")}
+    return hashlib.sha256(json.dumps(b, sort_keys=True, default=str).encode()).hexdigest()[:32]
+
+
 def is_limited(role: str, projects, scopes) -> bool:
     """Whether a caller gets USER_ACTIONS only: a user who is not an admin, or an operator key
     that is limited to projects. Foundry's own callers pass scopes None."""
@@ -336,7 +347,10 @@ TRACK_LANES_FEATURE = "track_lanes"
 # the slot is moved, slot_assigned {slot, from} to the project that got it. Only the slot pool
 # queues them (never the public action API), handed only to a coordinator that declares the
 # `slot_pool` feature.
-SLOT_POOL_ACTIONS = ("slot_release", "slot_assigned")
+# v0.181.371: slot_ask {slot: {...}} asks another project's coordinator whether the slot's host
+# shows it in use (Force move), handed only to one that declares `slot_ask`
+SLOT_POOL_ACTIONS = ("slot_release", "slot_assigned", "slot_ask")
+SLOT_ASK_FEATURE = "slot_ask"
 SLOT_POOL_FEATURE = "slot_pool"
 TRACK_SLOT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
 TRACK_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
@@ -457,6 +471,7 @@ FEATURE_GATED_ACTIONS = {"decision_answer": "decision_answer", "project_pause": 
                          **{k: "prep_queue" for k in PREP_ACTIONS},
                          **{k: "orders" for k in ORDER_ACTIONS},
                          **{k: SLOT_POOL_FEATURE for k in SLOT_POOL_ACTIONS},
+                         "slot_ask": SLOT_ASK_FEATURE,
                          **{k: EDITS_FEATURE for k in EDITS_ACTIONS},
                          **{k: KIT_FEATURE for k in KIT_ACTIONS},
                          # build replay R4: re-run a journal entry on a slot
@@ -738,6 +753,7 @@ def helper_phase(u: dict) -> str:
 class ControlCenter:
     def __init__(self, db, secrets_fn: Callable[[], set] = lambda: set(),
                  clock: Callable[[], float] = time.time):
+        self._asking: dict[str, tuple] = {}      # idempotency keys being stored now: (hash, who)
         self.db = db
         self.clock = clock
         self._secrets_fn = secrets_fn
@@ -753,6 +769,9 @@ class ControlCenter:
         cols = {r["name"] for r in db.query("PRAGMA table_info(cc_op_sessions)")}
         if "key_fp" not in cols:                 # v0.181.319: the key a session signed in with
             db.execute("ALTER TABLE cc_op_sessions ADD COLUMN key_fp TEXT DEFAULT ''")
+        cols = {r["name"] for r in db.query("PRAGMA table_info(cc_actions)")}
+        if "req_hash" not in cols:               # v0.181.371: what was asked under the key
+            db.execute("ALTER TABLE cc_actions ADD COLUMN req_hash TEXT")
 
     # ------------------------------------------------------------------ plumbing
 
@@ -3097,6 +3116,8 @@ class ControlCenter:
             if k in ("part", "message") and r["session_id"] not in subs:
                 continue
             ent = self._entity(k, eid)
+            if k == "action" and projects and (ent or {}).get("kind") in SLOT_POOL_ACTIONS:
+                continue                 # an admin's order about a slot, perhaps another game's
             if k == "source" and projects and ent is not None and not set(
                     (ent.get("detail") or {}).get("projects") or []) & set(projects):
                 continue
@@ -3254,13 +3275,51 @@ class ControlCenter:
         idem = _s(body.get("idempotency_key"), 80)
         if len(idem) < 8:
             raise ControlError("idempotency_key (8+ chars) is required")
-        existing = self.db.query_one("SELECT action_id, project_id FROM cc_actions WHERE "
-                                     "idem_key=?", (idem,))
-        if existing and projects and existing["project_id"] not in projects:
+        asked = _request_hash(body)
+        known = self._known_action(idem, projects, body, asked)
+        if known:
+            return known
+        # what this key asks for, until its row says so (another call may come in between)
+        mine = (asked, object())
+        first = self._asking.setdefault(idem, mine)
+        if first[0] != asked:
+            raise ControlError(KEY_REUSED, "key_reused", 409)
+        try:
+            return self._stored_action(actor, projects, body, scopes, kind, idem, limited, asked)
+        finally:
+            if first is mine:                  # only the call that put it there takes it away
+                self._asking.pop(idem, None)
+
+    def _stored_action(self, actor, projects, body, scopes, kind, idem, limited, asked) -> dict:
+        out = self._new_action(actor, projects, body, scopes, kind, idem, limited)
+        if out.get("duplicate"):                 # another call with this key was faster
+            return self._known_action(idem, projects, body, asked) or out
+        # its own row only: a withdrawal answers with the action it cancelled
+        self.db.execute("UPDATE cc_actions SET req_hash=? WHERE action_id=? AND idem_key=?",
+                        (asked, out["action_id"], idem))
+        return out
+
+    def _known_action(self, idem: str, projects: list, body: dict, asked: str) -> Optional[dict]:
+        """The action that was made under this key, when this is the same request sent again;
+        409 when the key now comes with another one (v0.181.371: it was reported as done)."""
+        r = self.db.query_one("SELECT action_id, project_id, kind, task_id, req_hash FROM "
+                              "cc_actions WHERE idem_key=?", (idem,))
+        if not r:
+            return None
+        if projects and r["project_id"] not in projects:
             raise ControlError("that idempotency_key was used before; send another one",
                                "forbidden", 403)
-        if existing:
-            return {**self.action_view(existing["action_id"]), "duplicate": True}
+        was = r["req_hash"] or (self._asking.get(idem) or ("",))[0]
+        # a row from before v0.181.371 has no hash: its kind, project and task are compared
+        other = r["kind"] != body.get("kind") or (was != asked if was else any(
+            _s(body.get(k), 120) and r[k] and _s(body.get(k), 120) != r[k]
+            for k in ("project_id", "task_id")))
+        if other:
+            raise ControlError(KEY_REUSED, "key_reused", 409)
+        return {**self.action_view(r["action_id"]), "duplicate": True}
+
+    def _new_action(self, actor: str, projects: list, body: dict, scopes: Optional[list],
+                    kind: str, idem: str, limited: bool) -> dict:
         pid, tid = _s(body.get("project_id"), 120), _s(body.get("task_id"), 120)
         if kind in PROJECT_ACTIONS:
             return self._create_project_action(actor, projects, body, scopes, kind, idem, pid, tid)
@@ -4106,7 +4165,9 @@ class ControlCenter:
 
     def game_facts(self, projects: list, project: str = "") -> dict:
         """The `games` block of the coordinator heartbeats, per Roblox project (v0.181.367):
-        {place_notes: [text]}, what its settings and its game.toml say about its place ids."""
+        {place_notes: [text]}, what its settings and its game.toml say about its place ids, and
+        `kit` (v0.181.371): the kit version its checkout is on, "" = not on the kit; left out
+        when its coordinator does not say."""
         out, _best, _by = self._coord_blocks(projects, "games")
         clean = {}
         for k, v in out.items():
@@ -4115,6 +4176,8 @@ class ControlCenter:
                 continue
             clean[k] = {"place_notes": [_s(x, 500) for x in (v.get("place_notes") or [])[:8]
                                         if isinstance(x, str)]}
+            if isinstance(v.get("kit"), str):
+                clean[k]["kit"] = _s(v["kit"], 40)
         return clean
 
     COORD_FRESH_S = 600                    # sources this far behind the freshest drop out
@@ -4833,6 +4896,9 @@ class ControlCenter:
         elif status:
             where.append("status=?")
             args.append(status)
+        if projects:
+            where.append(f"kind NOT IN ({','.join('?' * len(SLOT_POOL_ACTIONS))})")
+            args.extend(SLOT_POOL_ACTIONS)
         pf, pa = self._pfilter(projects)
         rows = self.db.query("SELECT action_id FROM cc_actions WHERE 1=1" + "".join(
             " AND " + w for w in where) + pf + " ORDER BY created_ts DESC LIMIT ?",
@@ -4978,7 +5044,8 @@ class ControlCenter:
             self._report_hooks.append(fn)
 
     def slot_action(self, actor: str, kind: str, pid: str, payload: dict, summary: str) -> dict:
-        """Queue a slot-pool order for a project's coordinator (slot_pool.py only)."""
+        """Queue a slot-pool order for a project's coordinator (slot_pool.py only). A slot_ask is
+        worth answering for a few minutes only."""
         if kind not in SLOT_POOL_ACTIONS:
             raise ControlError(f"kind must be one of {', '.join(SLOT_POOL_ACTIONS)}")
         if not pid:
@@ -4995,7 +5062,8 @@ class ControlCenter:
                       (aid, f"slot-{uuid.uuid4().hex}", actor, kind, pid, "", "", "", "",
                        _j(payload), summary[:300], _j({}), "accepted",
                        "stored by Foundry; waiting for the coordinator to claim it", now,
-                       now + st["action_ttl_s"], now, seq))
+                       now + (min(300, st["action_ttl_s"]) if kind == "slot_ask"
+                              else st["action_ttl_s"]), now, seq))
             c.execute("INSERT INTO cc_action_log (action_id, ts, status, actor, detail) "
                       "VALUES (?,?,?,?,?)", (aid, now, "accepted", actor, summary[:300]))
         self._notify()

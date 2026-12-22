@@ -9,7 +9,9 @@ wrong cache hit costs more trust than a miss costs latency:
     the last message can't see;
   - never for agent/tool-calling workloads (category TTL 0, or any persona
     with MCP tools attached) — freshness and side effects beat latency there;
-  - never for requests carrying images or resuming a pending question.
+  - never for requests carrying images or resuming a pending question;
+  - an answer goes back only to the user it was made for (request_context.data_scope), and
+    only under the same system prompt (v0.181.371).
 
 Embeddings come from a CONFIGURED Ollama-compatible /api/embed endpoint
 (host + model are settings, live-editable). Vector search uses sqlite-vec's
@@ -201,9 +203,25 @@ class SemanticCache:
 
     # -- lookup / store --------------------------------------------------------
 
-    async def lookup(self, persona: dict, user_text: str) -> Optional[dict]:
+    @staticmethod
+    def scope(messages: list[dict]) -> str:
+        """Who the answer is for and the system prompt it was made under ("" = not known:
+        nothing is kept or served)."""
+        import hashlib
+
+        from .request_context import data_scope
+        who = data_scope()
+        if who == "?":
+            return ""
+        system = [m.get("content") for m in messages or [] if m.get("role") == "system"]
+        return hashlib.sha256(json.dumps([who or "", system], ensure_ascii=False,
+                                         default=str).encode()).hexdigest()[:32]
+
+    async def lookup(self, persona: dict, user_text: str, scope: str) -> Optional[dict]:
         """Best sufficiently-similar unexpired entry for this persona, or
         None. A hit bumps the entry's hit counters."""
+        if not scope:
+            return None
         vec = await self.embed(user_text)
         if vec is None:
             return None
@@ -213,14 +231,14 @@ class SemanticCache:
             rows = self.db.query(
                 "SELECT id, ts, answer, ttl_seconds, "
                 "1.0 - vec_distance_cosine(embedding, ?) AS sim "
-                "FROM semantic_cache WHERE persona=? AND dim=? "
-                "ORDER BY sim DESC LIMIT 5", (blob, persona_name, len(vec)))
+                "FROM semantic_cache WHERE persona=? AND dim=? AND scope=? "
+                "ORDER BY sim DESC LIMIT 5", (blob, persona_name, len(vec), scope))
         else:
             rows = []
             for r in self.db.query(
                     "SELECT id, ts, answer, ttl_seconds, embedding "
-                    "FROM semantic_cache WHERE persona=? AND dim=?",
-                    (persona_name, len(vec))):
+                    "FROM semantic_cache WHERE persona=? AND dim=? AND scope=?",
+                    (persona_name, len(vec), scope)):
                 stored = _unpack(r["embedding"])
                 r["sim"] = sum(a * b for a, b in zip(vec, stored))
                 rows.append(r)
@@ -242,8 +260,8 @@ class SemanticCache:
                     "age_seconds": int(age), "id": r["id"]}
         return None
 
-    async def store(self, persona: dict, user_text: str, answer: str) -> bool:
-        if not answer.strip():
+    async def store(self, persona: dict, user_text: str, answer: str, scope: str) -> bool:
+        if not answer.strip() or not scope:
             return False
         vec = await self.embed(user_text)
         if vec is None:
@@ -254,9 +272,9 @@ class SemanticCache:
             return False
         self.db.execute(
             "INSERT INTO semantic_cache (ts, persona, category, prompt, answer, "
-            "embedding, dim, ttl_seconds) VALUES (?,?,?,?,?,?,?,?)",
+            "embedding, dim, ttl_seconds, scope) VALUES (?,?,?,?,?,?,?,?,?)",
             (utcnow(), persona.get("virtual_name"), category,
-             user_text[:2000], answer, _pack(vec), len(vec), ttl))
+             user_text[:2000], answer, _pack(vec), len(vec), ttl, scope))
         self.purge()
         return True
 

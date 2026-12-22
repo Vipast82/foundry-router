@@ -393,12 +393,13 @@ def test_set_router_config_validates_versions_and_forecasts_restarts(chat, route
                                                  "backend_pool.internal.backends.strata.priority": 5}),
         call("set_router_config", "c2", changes={"backend_pool.internal.backends.meridian.api_key": "x"}),
         call("set_router_config", "c3", changes={"agent_brain.worker_tool_max_steps": "lots"}),
-        call("set_router_config", "c4", changes={"server.port": 9999})]), reply("cards"))
+        # v0.181.371: `server` is an admin's (the dashboard); logging still needs a restart
+        call("set_router_config", "c4", changes={"logging.level": "DEBUG"})]), reply("cards"))
     why = {x["id"]: x["reason"] for x in t["refused"]}
     assert "secret" in why["c2"]
     assert "would not validate" in why["c3"]
     calls = {c["id"]: c for c in t["confirm"]["calls"]}
-    assert calls["c4"]["preview"]["restart_needed"] == ["server"]
+    assert calls["c4"]["preview"]["restart_needed"] == ["logging"]
     assert set(calls["c1"]["preview"]["applies_live"]) == {"agent_brain", "backend_pool"}
     versions = router.db.query_one("SELECT COUNT(*) AS n FROM config_versions")["n"]
     res = _confirm(client, chat, t)
@@ -407,7 +408,7 @@ def test_set_router_config_validates_versions_and_forecasts_restarts(chat, route
     assert cfg.agent_brain.worker_tool_max_steps == 12
     assert next(b for b in cfg.backend_pool.internal.backends if b.name == "strata").priority == 5
     assert router.db.query_one("SELECT COUNT(*) AS n FROM config_versions")["n"] == versions + 1
-    assert cfg.server.port == 11435                                   # c4 was not picked
+    assert cfg.logging.level == "INFO"                                # c4 was not picked
 
 
 def test_admin_reads_and_writes_with_deny_list_and_irreversible_cards(chat, router, client):

@@ -247,6 +247,12 @@ def test_push_chunk_size_comes_from_the_project_first():
     assert pushjob.chunk_mb(P({"push_chunk_mb": 0}), fake) == 0        # a LAN server: never
     assert pushjob.chunk_mb(P({"push_chunk_mb": 300}), fake) == 300
     assert pushjob.chunk_mb(P({"push_chunk_mb": "x"}), fake) == 1500
+    # v0.181.371 (plan 12.2): unset, the size follows the server's kind; a set one always wins
+    assert pushjob.chunk_mb(P({"git_provider": "forgejo"}), fake) == 0
+    assert pushjob.chunk_mb(P({"git_provider": "forgejo", "push_chunk_mb": -1}), fake) == 0
+    assert pushjob.chunk_mb(P({"git_provider": "forgejo", "push_chunk_mb": 300}), fake) == 300
+    for prov in ("github", "plain", ""):
+        assert pushjob.chunk_mb(P({"git_provider": prov}), fake) == 1500
     assert pushjob.chunk_mb(P(), lambda P, k: 1 / 0) == 0
 
 

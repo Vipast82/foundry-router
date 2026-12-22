@@ -41,6 +41,26 @@ MOVED = f"{START}: another place was opened during the run"
 KEPT = "place-ids"               # <the repo's git folder>/foundry/place-ids (keep)
 
 
+# v0.181.371 (plan 8.2 step 7): a slot whose Roblox account is recorded (Access -> Machines) is
+# used only while its Studio is signed in to that account
+ACCOUNT_ENV = "FOUNDRY_GATE_ROBLOX_USER"
+ACCOUNT_START = "wrong Roblox account in Studio"
+ACCOUNT_READ = ('local ok, id = pcall(function() return game:GetService("StudioService")'
+                ':GetUserId() end) return ok and string.format("FOUNDRY ACCOUNT %s %%.0f", id) or '
+                '"FOUNDRY ACCOUNT %s ?"')
+
+
+def account_read(nonce: str) -> str:
+    """The question; `nonce` is in the answer, so a line the game printed is never taken for it."""
+    return ACCOUNT_READ % (nonce, nonce)
+
+
+def account_said(text: str, nonce: str) -> str:
+    """The id in the answer to account_read ('?' = Studio cannot say, '' = no answer)."""
+    m = re.search(rf"FOUNDRY ACCOUNT {re.escape(nonce)} (\d{{1,20}}|\?)(?!\d)", str(text or ""))
+    return m.group(1) if m else ""
+
+
 class PlaceRuleError(Exception):
     """The ids the rule needs cannot be read (a broken game.toml, a malformed flag)."""
 
@@ -272,6 +292,25 @@ def refusal(r: Optional[dict], place: int, universe: int) -> str:
             f"Open {wanted(r)} in Studio. If the open place is the right one, correct the ids "
             + (f"of {r['slot']} on Access -> Machines" if r["slot"] else
                f"in {SETTINGS} and in game.toml [ids]"))
+
+
+def account_wanted(environ=None) -> int:
+    """The Roblox user id this slot must be signed in to (0 = none recorded: nothing to check).
+    A value that is no id stops the run: PlaceRuleError."""
+    e = os.environ if environ is None else environ
+    return _whole(e.get(ACCOUNT_ENV) or "", ACCOUNT_ENV)
+
+
+def account_refusal(want: int, got: str) -> str:
+    """'' when Studio is signed in to `want`. `got`: ACCOUNT_RE's answer, '?' = it cannot say."""
+    if got == str(want):
+        return ""
+    is_ = ("nobody is signed in to Roblox" if got == "0" else
+           "Studio cannot say which Roblox account is signed in" if got == "?" else
+           f"Studio is signed in to Roblox user {got}")
+    return (f"{ACCOUNT_START}: {is_}, and this slot is recorded for Roblox user {want}. {NOTHING}. "
+            f"Sign in to Roblox user {want} on the slot's desktop, or correct the record "
+            "(Access -> Machines)")
 
 
 def gaps(toml: Optional[dict], settings: dict) -> list:

@@ -9,7 +9,8 @@ endpoint. Foundry had none. These routes map it onto Media_Gen jobs:
   GET    /v1/videos/{id}/content   -> the mp4 (variant=thumbnail: the contact picture)
   DELETE /v1/videos/{id}           -> refused: Media_Gen jobs are deleted in its console
 
-The id is "video_<Media_Gen job id>", so nothing is stored here. Media_Gen renders 2-60 s
+The id is "video_<Media_Gen job id>". Only who asked for it is stored here (kv
+"video_job:<id>", 30 days): a video is its caller's, or an admin key's (v0.181.371). Media_Gen renders 2-60 s
 (several clips joined past 10 s); `size` picks 720p, 720p vertical or square, `seconds` the
 length. A reference image (`input_reference`, multipart or a data URL) is uploaded to
 Media_Gen and becomes the first frame.
@@ -25,10 +26,51 @@ from typing import Optional
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, StreamingResponse
 
 router = APIRouter()
 _ID = re.compile(r"^video_([0-9a-f]{12})$")
+
+
+_OWNER_PREFIX = "video_job:"
+_OWNER_TTL_S = 30 * 86400
+
+
+def _note_owner(svc, jid: str) -> None:
+    import json
+
+    from .. import request_context
+    now = time.time()
+    svc.db.kv_set(_OWNER_PREFIX + jid, json.dumps({"ts": now,
+                                                   "caller": request_context.caller_key()}))
+    svc.db.execute("DELETE FROM kv WHERE key LIKE ? AND "
+                   "CAST(json_extract(value, '$.ts') AS REAL) < ?",
+                   (_OWNER_PREFIX + "%", now - _OWNER_TTL_S))
+
+
+def _may_see(svc, vid: str) -> bool:
+    """The caller asked for this video, or has an admin key. One with no record (made before
+    v0.181.371, or not through Foundry) is anyone's only while users are off."""
+    import json
+
+    from .. import request_context
+    from ..client_auth import current
+    if "admin" in (current().get("scopes") or []):
+        return True
+    m = _ID.match(vid or "")
+    raw = svc.db.kv_get(_OWNER_PREFIX + m.group(1)) if m else None
+    if not raw:
+        return request_context.data_scope() is None
+    try:
+        rec, mine = json.loads(raw).get("caller"), request_context.caller_key()
+        if rec == mine:
+            return True
+        # users off: every call without a key sees the others' videos, as with media jobs
+        # (job_caller); the address in the record keeps them apart only while users are on
+        return request_context.data_scope() is None \
+            and json.loads(rec)[0] == "anonymous" == json.loads(mine)[0]
+    except (ValueError, AttributeError, TypeError, IndexError):
+        return False
 
 
 def _err(status: int, message: str, code: str, typ: str = "invalid_request_error"):
@@ -133,6 +175,7 @@ async def create_video(request: Request):
     if not ids:
         return _err(502, f"{server}/{tool} returned no job: {mg_jobs.text_of(sub)[:300]}",
                     "generation_failed", "api_error")
+    _note_owner(svc, ids[0])
     return JSONResponse(_obj(ids[0], "queued", str(body.get("model") or "media-gen-ltx"),
                              0, str(int(seconds)), size))
 
@@ -152,6 +195,8 @@ async def _check(svc, vid: str):
 async def get_video(request: Request, vid: str):
     from .. import mg_jobs
     svc = request.app.state.services
+    if not _may_see(svc, vid):
+        return _err(404, f"no video {vid}", "not_found")
     jid, chk, job = await _check(svc, vid)
     if jid is None:
         return _err(404, f"no video {vid}", "not_found")
@@ -169,6 +214,8 @@ async def get_video(request: Request, vid: str):
 @router.get("/v1/videos/{vid}/content")
 async def video_content(request: Request, vid: str, variant: str = "video"):
     svc = request.app.state.services
+    if not _may_see(svc, vid):
+        return _err(404, f"no video {vid}", "not_found")
     jid, chk, job = await _check(svc, vid)
     if jid is None:
         return _err(404, f"no video {vid}", "not_found")
@@ -186,12 +233,24 @@ async def video_content(request: Request, vid: str, variant: str = "video"):
     if (urlparse(url).hostname or "").lower() not in allowed:
         return _err(502, "the file is on a host Foundry does not fetch from", "fetch_refused",
                     "api_error")
-    r = await svc.http.get(url, timeout=300.0)
+    # passed on as it arrives: a long video never sits in this process's memory
+    r = await svc.http.send(svc.http.build_request("GET", url, timeout=300.0), stream=True)
     if r.status_code != 200:
+        await r.aclose()
         return _err(502, f"fetching the file answered HTTP {r.status_code}", "fetch_failed",
                     "api_error")
     mime = "video/mp4" if variant == "video" else (r.headers.get("content-type") or "image/jpeg")
-    return Response(content=r.content, media_type=mime)
+    size = r.headers.get("content-length")
+
+    async def body():
+        try:
+            async for part in r.aiter_bytes():
+                yield part
+        finally:
+            await r.aclose()
+    keep = size and not r.headers.get("content-encoding")
+    return StreamingResponse(body(), media_type=mime,
+                             headers={"content-length": size} if keep else None)
 
 
 @router.delete("/v1/videos/{vid}")

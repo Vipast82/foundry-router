@@ -472,6 +472,9 @@ class MediaService:
     def _find_duplicate(self, client_id: str, key: str, window_s: Optional[float]) -> Optional[dict]:
         sql = "SELECT * FROM media_jobs WHERE client_id=? AND idem_key=?"
         args: list = [client_id, key]
+        from .request_context import job_caller
+        sql += " AND COALESCE(caller, '')=?"
+        args.append(job_caller())
         if window_s is not None:
             sql += " AND created_ts >= ? AND status NOT IN ('failed','cancelled')"
             args.append(time.time() - window_s)
@@ -568,15 +571,15 @@ class MediaService:
             if dup:
                 return dup, True
         job_id = "img_" + secrets.token_hex(8)
-        from .request_context import project_owner
+        from .request_context import job_caller, project_owner
         self.db.execute(
             "INSERT INTO media_jobs (id, created_at, created_ts, op, status, model, backend, "
-            "persona, client_id, session_id, task_id, idem_key, params, owner) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "persona, client_id, session_id, task_id, idem_key, params, owner, caller) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (job_id, utcnow(), time.time(), op, "queued", model_id,
              fallback or state.config.name, persona,
              cid, client.get("session_id"), client.get("task_id"), key, json.dumps(params),
-             project_owner()[1]))
+             project_owner()[1], job_caller()))
         self._inputs[job_id] = (raw_images, raw_mask)
         self._events[job_id] = asyncio.Event()
         self._tasks[job_id] = asyncio.create_task(self._run(job_id))
@@ -940,16 +943,16 @@ class MediaService:
             args = "{}"
         job_id = "img_" + secrets.token_hex(8)
         now = time.time()
-        from .request_context import project_owner
+        from .request_context import job_caller, project_owner
         self.db.execute(
             "INSERT INTO media_jobs (id, created_at, created_ts, started_ts, op, status, model, "
-            "backend, persona, client_id, session_id, task_id, idem_key, params, owner) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "backend, persona, client_id, session_id, task_id, idem_key, params, owner, caller) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (job_id, utcnow(), now, now, op, status, f"{server}/{tool}", "mcp:" + server,
              persona, client.get("client_id") or "anonymous",
              client.get("session_id"), client.get("task_id"), idem_key,
              json.dumps({"prompt": f"{server}/{tool} {args}"[:500], "tool": f"{server}/{tool}",
-                         "arguments": args}), project_owner()[1]))
+                         "arguments": args}), project_owner()[1], job_caller()))
         return job_id
 
     def write_tool_artifacts(self, job_id: str, items: list[dict]) -> list[dict]:
@@ -1028,23 +1031,38 @@ class MediaService:
             out["error"] = {"code": "cancelled", "message": row.get("error")}
         return out
 
-    def list_jobs(self, limit: int = 50, client_id: Optional[str] = None) -> list[dict]:
+    def list_jobs(self, limit: int = 50, client_id: Optional[str] = None, *,
+                  mark: Optional[tuple] = None, owner: str = "",
+                  caller: Optional[str] = None) -> list[dict]:
+        """`mark`: owners.row_sql's (expression, args): each row says whose it is, and `owner`
+        leaves only that user's (the admin's view, v0.181.371)."""
         sql, args = "SELECT * FROM media_jobs", []
-        if client_id is not None:
+        if mark:
+            sql, args = f"SELECT *, ({mark[0]}) AS row_owner FROM media_jobs", list(mark[1])
+            if owner:
+                sql += f" WHERE ({mark[0]}) = ?"
+                args += [*mark[1], owner]
+        elif client_id is not None:
             sql += " WHERE client_id=?"
             args.append(client_id)
+            if caller:                           # request_context.job_caller
+                sql += " AND caller=?"
+                args.append(caller)
         return self.db.query(sql + " ORDER BY created_ts DESC LIMIT ?",
                              (*args, max(1, min(500, int(limit)))))
 
-    def summary(self) -> dict:
+    def summary(self, mark: Optional[tuple] = None, owner: str = "") -> dict:
+        """`owner` (with `mark`, owners.row_sql): the job counts are that user's. The budgets are
+        the router's, so what is used of them stays everyone's."""
         now = time.time()
         cfg = self.cfg
         last_ok = {r["model"]: r["t"] for r in self.db.query(
             "SELECT model, MAX(created_at) AS t FROM media_jobs WHERE status='succeeded' "
             "GROUP BY model")}
         counts = {r["status"]: r["n"] for r in self.db.query(
-            "SELECT status, COUNT(*) AS n FROM media_jobs WHERE created_ts >= ? GROUP BY status",
-            (now - 86400,))}
+            "SELECT status, COUNT(*) AS n FROM media_jobs WHERE created_ts >= ?"
+            + (f" AND {mark[0]} = ?" if mark and owner else "") + " GROUP BY status",
+            (now - 86400, *((*mark[1], owner) if mark and owner else ())))}
         backend, backend_error = None, None
         try:
             backend = self.resolve_backend(cfg.default_model)[0].config.name

@@ -696,7 +696,7 @@ dialog.sheet { width:min(520px, 100vw); margin:auto auto 0; border-radius:var(--
 <section id="inbox" class="view" aria-labelledby="inbox-h" tabindex="-1">
   <div class="view-in ib-wrap">
     <section aria-labelledby="inbox-h">
-      <div class="view-head"><h1 id="inbox-h">Needs you</h1><span class="sub" id="ib-sum"></span>
+      <div class="view-head"><h1 id="inbox-h">Needs you</h1><span class="sub" id="ib-sum"></span><span id="ib-owner"></span>
         <span class="ib-hint" id="ib-hint" role="status" hidden>Updated while you were in the list. <button type="button" id="ib-apply">Show the update</button></span></div>
       <div id="inbox-body"></div>
     </section>
@@ -1338,7 +1338,7 @@ function renderPaneHead(pane) {
   const live = !pane.pinned && (pane.id !== "main" || isCurrent || !P.followCoordinator);
   const h = pane.el.querySelector(".pane-head");
   h.innerHTML = `
-    <span class="title" title="${esc(s.title || "")}">${gameChip(s.project_id || S.project)}${esc(sessionLabel(s) || "no session")}${s.task_id ? " · " + esc(s.task_id) : ""}</span>
+    <span class="title" title="${esc(s.title || "")}">${gameChip(s.project_id || S.project)}${ownerChip(s.project_id || S.project)}${esc(sessionLabel(s) || "no session")}${s.task_id ? " · " + esc(s.task_id) : ""}</span>
     <code class="sid" title="${esc(pane.sid)}${s.parent_id ? " · parent " + esc(s.parent_id) : ""}">${esc(short(pane.sid, 18))}</code>
     ${statusPill(s)}
     ${s.model ? `<span class="pill" title="Model id Kilo reported for this session's latest assistant turn">${esc(s.model)}</span>` : ""}
@@ -2448,6 +2448,10 @@ const SECTION_RENDER = {
     } else {
       const tt = S.taskTotals;
       if (!tt || tt.key !== taskKey(s.project_id, s.task_id)) { loadTaskTotals(s); return sel + '<p class="dim">Loading…</p>'; }
+      if (tt.error) {                                    // asked again after 30 s, not at once
+        if (nowS() - tt.at > 30) loadTaskTotals(s);
+        return sel + `<p class="dim">Totals not read: ${esc(tt.error)}</p>`;
+      }
       const k = tt.data.kilo, f = tt.data.foundry;
       rows = tokRows(k.input, k.output, k.reasoning, k.cache_read, k.cache_write, `Kilo, ${k.messages} assistant messages across ${k.sessions} sessions`, k.cost) +
         `<div class="sub dim" style="margin-top:6px">Foundry measured (separate ledger — do not add)</div>` + kv([["Calls", fmtN(f.calls)], ["Input", fmtN(f.input_tokens)], ["Output", fmtN(f.output_tokens)], ["Denied", fmtN(f.denied)], ["In flight", fmtN(f.inflight)]]);
@@ -2591,10 +2595,12 @@ const SECTION_RENDER = {
     return `<table class="t">${Object.entries(it).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v.supported === false ? '<span class="pill">unsupported</span>' : v.status ? `<code>${esc(JSON.stringify(v.status).slice(0, 160))}</code>` : NA()}</td></tr>`).join("")}</table><div class="src">Separate from MCP. ${esc(snap.data.source || "")} · ${esc(fullTs(snap.source_ts))}</div>`;
   },
   capacity(s) {
+    if ((S.me || {}).role === "user") return '<p class="dim">Backend capacity and quota are for admins.</p>';
     const h = S.helperStatus;
-    if (!h || nowS() - (S.helperStatusAt || 0) > 30) loadHelperStatus();
+    if (nowS() - (S.helperStatusAt || 0) > 30) loadHelperStatus();
     if (!h) return '<p class="dim">Loading…</p>';
-    const pol = h.policy || {};
+    if (!h.policy) return (h.warnings || []).map(w => `<div class="warnbox">${esc(w)}</div>`).join("") || NA();
+    const pol = h.policy;
     const pill = st => `<span class="pill ${{admit: "ok", defer: "warn", unknown: "bad", blocked: "bad"}[st] || ""}">${esc(String(st || "?").toUpperCase())}</span>`;
     const pct = v => v === null || v === undefined ? NA("no figure") : `${(+v).toFixed(1)}%`;
     const age = v => v === null || v === undefined ? '<span class="dim">unknown</span>' : relAge(v);
@@ -2752,7 +2758,10 @@ function lanesActionTask(project, task, tasks) {
 /*lanes-load-end*/
 async function loadHelperStatus() {
   if (S.helperLoading) return; S.helperLoading = true;
-  try { S.helperStatus = await api("helpers"); S.helperStatusAt = nowS(); } catch (e) { S.helperStatus = S.helperStatus || {warnings: [e.message]}; }
+  // v0.181.371: the time of the attempt, also of a failed one. Without it a failure asked again
+  // at every render, and each answer rendered again.
+  S.helperStatusAt = nowS();
+  try { S.helperStatus = await api("helpers"); } catch (e) { S.helperStatus = {...(S.helperStatus || {}), warnings: [e.message]}; }
   S.helperLoading = false; scheduleInspector();
 }
 function wireSprint(sec) {
@@ -2896,7 +2905,7 @@ function wireBuilds(sec) {
 async function loadTaskTotals(s) {
   const k = taskKey(s.project_id, s.task_id);
   if (S.ttLoading === k) return; S.ttLoading = k;
-  try { S.taskTotals = {key: k, data: await api(`tasks/${encodeURIComponent(s.project_id)}/${encodeURIComponent(s.task_id)}/totals`)}; } catch (e) {}
+  try { S.taskTotals = {key: k, data: await api(`tasks/${encodeURIComponent(s.project_id)}/${encodeURIComponent(s.task_id)}/totals`)}; } catch (e) { S.taskTotals = {key: k, error: e.message, at: nowS()}; }
   S.ttLoading = ""; renderInspector();
 }
 async function loadMcpAt(s) {
@@ -3404,7 +3413,7 @@ const IB_KIND_TEXT = {question: "Question", permission: "Permission", approval: 
   noagents: "Waiting"};
 function ibWhere(it) {
   if (!it.project_id) return "";
-  return `<span class="ib-where">${esc(it.project_id)}${it.task_id ? " / <b>" + esc(it.task_id) + "</b>" : ""}</span>`;
+  return `${ownerChip(it.project_id)}<span class="ib-where">${esc(it.project_id)}${it.task_id ? " / <b>" + esc(it.task_id) + "</b>" : ""}</span>`;
 }
 // each button names its item for a screen reader ("Open task" on six rows is not enough)
 function ibTitleId(it) { return "ibt-" + String(it.id || "").replace(/[^\w-]/g, "_"); }
@@ -3478,11 +3487,13 @@ function ibItemHtml(it, now) {
   }
   if (it.kind === "signin" && (it.signin || {}).windows && !(it.signin || {}).rdp) {
     notes.push("The slot's Studio account is being reset first; the Remote Desktop address shows here once it is.");
+  } else if (it.kind === "signin" && (it.signin || {}).wrong_account && (it.signin || {}).rdp) {
+    notes.push(`Open Remote Desktop to <code>${esc(it.signin.rdp)}</code> as the slot's Studio account and sign in to the slot's own Roblox account in Studio, then Check again. No gate runs on the slot until then.`);
   } else if (it.kind === "signin" && (it.signin || {}).rdp) {
     // v0.181.348 (D61): a Windows slot; its Studio account's password is on My account only
     notes.push(`Open Remote Desktop to <code>${esc(it.signin.rdp)}</code> and sign in as the slot's Studio account (its password: My account → My slots → Studio password). The account has a fresh profile (v0.181.353, D62): install Roblox Studio in it first (roblox.com/create), then open Studio and sign in to Roblox with your own account. The slot is not used until the doctor sees your account; it checks again every few minutes.`);
   } else if (it.kind === "signin") {
-    notes.push("Sign in to Roblox with your own account on the slot's desktop. The slot is not used until the doctor sees your account; it checks again every few minutes.");
+    notes.push(((it.signin || {}).wrong_account ? "Sign in to Roblox with the slot's own account on its desktop" : "Sign in to Roblox with your own account on the slot's desktop") + ". The slot is not used until the doctor sees your account; it checks again every few minutes.");
     if (!(it.signin || {}).signed_out) notes.push("The slot is being signed out first; the desktop link shows here once it is.");
     else if (!(it.signin || {}).desktop) notes.push("The desktop is not on the LAN: ask the admin.");
     if ((it.signin || {}).password) notes.push("The desktop asks for a VNC password: ask the admin.");
@@ -3503,10 +3514,16 @@ function ibItemHtml(it, now) {
 function renderInbox() {
   IB_REGIONS.list.dirty = false; ibHint();
   loadInboxData();                                   // only when due (M1)
-  const items = inboxItems(inboxSources());
-  S.ibItems = items;
-  const n = inboxBadge(items), now = nowS();
+  const every = inboxItems(inboxSources());
+  S.ibItems = every;
+  // v0.181.371: the All games owner filter here too. The badge and the count stay everyone's,
+  // and what the filter hides is said, so nothing that needs the admin goes unseen
+  const pick = ownerFilterHtml(knownProjects());
+  if (S.ibPick !== pick) { S.ibPick = pick; $("#ib-owner").innerHTML = pick; }     // an open menu stays open
+  const items = every.filter(it => !S.agOwner || !it.project_id || ownerOf(it.project_id) === S.agOwner);
+  const n = inboxBadge(every), now = nowS(), hid = every.length - items.length;
   $("#ib-sum").textContent = n ? `${n} item${n === 1 ? "" : "s"} need${n === 1 ? "s" : ""} you` : "";
+  if (hid) $("#ib-sum").textContent += ` (${hid} of other owners not shown)`;
   const running = [...S.tasks.values()].filter(t => ["IMPLEMENTING", "VERIFYING", "REVIEWING", "CLOSING", "CHANGES_REQUIRED", "APPROVED"].includes(t.state)).length;
   const lead = S.inboxData ? Number(S.inboxData.resolved_by_lead_7d) || 0 : 0;
   const leadLine = lead ? ` The Lead resolved ${lead} decision${lead === 1 ? "" : "s"} itself this week.` : "";
@@ -3514,7 +3531,7 @@ function renderInbox() {
     <button type="button" data-ib="goto-queue" data-item="">See the queue</button></div>`;
   const body = $("#inbox-body"), ae = document.activeElement;
   const had = body.contains(ae) ? {key: ibFocusKey(ae.dataset), row: (ae.closest("[data-ibid]") || {dataset: {}}).dataset.ibid} : null;
-  body.innerHTML = items.length ? `<ul class="ib-list" tabindex="-1" aria-label="Items, most urgent first">${items.map(it => ibItemHtml(it, now)).join("")}</ul>${!n ? empty : ""}${leadLine && n ? `<p class="ib-note">${esc(leadLine.trim())}</p>` : ""}` : empty;
+  body.innerHTML = items.length ? `<ul class="ib-list" tabindex="-1" aria-label="Items, most urgent first">${items.map(it => ibItemHtml(it, now)).join("")}</ul>${!n ? empty : ""}${leadLine && n ? `<p class="ib-note">${esc(leadLine.trim())}</p>` : ""}` : hid ? `<p class="ib-note">Nothing from ${esc(S.agOwner)}'s games. ${hid} item${hid === 1 ? "" : "s"} of other owners ${hid === 1 ? "is" : "are"} not shown.</p>` : empty;
   if (had) {
     // the same button of the same item, else its row, else the list: never another button
     const btns = $$("button[data-ib]", body), i = ibPickFocus(btns.map(x => x.dataset), had.key);
@@ -3927,7 +3944,7 @@ function qNowCard(x) {
   const doing = STATE_DOING[x.state] || STATE_DOING[eff] || x.state;
   const block = stuck || waiting ? String(d.blocker || d.pause_reason || "").slice(0, 160) : "";
   return `<li class="qc now${heat ? " hot heat-glow" : ""}${stuck ? " stuck" : ""}${waiting ? " waiting" : ""}" data-task="${esc(x.task_id)}"${heat ? ` style="--heat:${heat.toFixed(2)};--t0:${T0()}"` : ""}>
-    <div class="qc-top">${gameChip(S.qb.project)}<button type="button" class="ghost qc-id" data-qopen="${esc(x.task_id)}" title="Open ${esc(x.task_id)} in the live view">${esc(x.task_id)}</button>${qStatePill(x)}</div>
+    <div class="qc-top">${gameChip(S.qb.project)}${ownerChip(S.qb.project)}<button type="button" class="ghost qc-id" data-qopen="${esc(x.task_id)}" title="Open ${esc(x.task_id)} in the live view">${esc(x.task_id)}</button>${qStatePill(x)}</div>
     <div class="qc-line doing">${esc(doing)}${d.phase ? ` <span class="dim">(${esc(d.phase)}${d.attempt ? ", attempt " + esc(d.attempt) : ""})</span>` : ""}</div>
     ${block ? `<div class="qc-line">${esc(block)}</div>` : ""}</li>`;
 }
@@ -3941,7 +3958,7 @@ function qNextCard(x, k, L) {
   const why = !qDraggable(x) ? "Not on the coordinator's queue yet, so it has no position to move." : "";
   return `<li class="qc next${pend ? " pending" : ""}" data-task="${esc(x.task_id)}">
     ${drag ? `<button type="button" class="q-grip" data-qgrip="${esc(x.task_id)}" aria-label="Move ${esc(x.task_id)}: ${k + 1} of ${L.next.length} waiting in ${esc(where)}. Drag, or press the up or down arrow key." aria-describedby="q-help"><span aria-hidden="true">⠿</span></button>` : `<span class="q-grip" aria-hidden="true" style="visibility:hidden"></span>`}
-    <div class="qc-main"><div class="qc-top"><span class="qc-pos" title="Position in the project's queue (the order sprints start in)">#${x.position == null ? "?" : esc(x.position)}</span>${gameChip(S.qb.project)}<button type="button" class="ghost qc-id" data-qopen="${esc(x.task_id)}" title="Open ${esc(x.task_id)} in the live view">${esc(x.task_id)}</button>${qStatePill(x)}</div>
+    <div class="qc-main"><div class="qc-top"><span class="qc-pos" title="Position in the project's queue (the order sprints start in)">#${x.position == null ? "?" : esc(x.position)}</span>${gameChip(S.qb.project)}${ownerChip(S.qb.project)}<button type="button" class="ghost qc-id" data-qopen="${esc(x.task_id)}" title="Open ${esc(x.task_id)} in the live view">${esc(x.task_id)}</button>${qStatePill(x)}</div>
       ${deps ? `<div class="qc-line">${esc(deps)}</div>` : ""}${note ? `<div class="qc-line">${esc(note)}</div>` : ""}${why ? `<div class="qc-line">${esc(why)}</div>` : ""}</div>
     <div class="qc-move">${drag ? `<button type="button" data-qmove="-1" data-task="${esc(x.task_id)}" aria-label="Move ${esc(x.task_id)} up" ${k === 0 ? "disabled" : ""}>↑</button><button type="button" data-qmove="1" data-task="${esc(x.task_id)}" aria-label="Move ${esc(x.task_id)} down" ${k === L.next.length - 1 ? "disabled" : ""}>↓</button>` : ""}</div>
     <div class="qc-pend">${pend ? esc(Q_PEND_TEXT[pend.state] || "Moved here. Waiting for the coordinator to apply it.") : ""}</div></li>`;
@@ -4460,7 +4477,7 @@ async function submitAction(body, target) {
   } catch (e) {
     if (e.network) toast("Not sent: Foundry unreachable. Your text is kept; retrying reuses the same submission key, so it can't be applied twice.", "bad", 12000);
     else {
-      if (["stale_request", "stale_state", "stale_evidence", "stale_session", "duplicate_reply", "unknown_request", "stale_case", "unknown_case"].includes(e.code)) delete S.idem[key];
+      if (["stale_request", "stale_state", "stale_evidence", "stale_session", "duplicate_reply", "unknown_request", "stale_case", "unknown_case", "key_reused"].includes(e.code)) delete S.idem[key];
       const cur = ((e.data || {}).current) || [];
       const tt = toast(`<b>Refused:</b> ${esc(e.message)}${Array.isArray(cur) && cur.length ? ` <button data-goreq="${esc(cur[0])}">Go to the current request</button>` : ""}`, "bad", 15000);
       const g = tt.querySelector("[data-goreq]"); if (g) g.onclick = () => selectRequest(g.dataset.goreq);
@@ -5301,15 +5318,16 @@ function ownerOf(pid) {
   const o = (S.me || {}).owners; if (!o) return "";
   return (o.projects || {})[pid] || o.first_admin || "";
 }
+function multiOwner() { return new Set(knownProjects().map(ownerOf).filter(Boolean)).size > 1; }
 function ownerChip(pid) {
-  const o = ownerOf(pid);
+  const o = multiOwner() ? ownerOf(pid) : "";       // one owner of every game: nothing to tell apart
   return o ? `<span class="pill" title="Owner of ${esc(pid)}">${esc(o)}</span>` : "";
 }
 function ownerFilterHtml(games) {
   const owners = [...new Set(games.map(ownerOf).filter(Boolean))].sort();
   if (S.agOwner && !owners.includes(S.agOwner)) S.agOwner = "";   // that owner has no game now
   if (owners.length < 2) { S.agOwner = ""; return ""; }
-  return `<label class="dim">Owner <select id="ag-owner">${["", ...owners].map(o => `<option value="${esc(o)}" ${o === (S.agOwner || "") ? "selected" : ""}>${esc(o || "everyone")}</option>`).join("")}</select></label>`;
+  return `<label class="dim">Owner <select data-agowner>${["", ...owners].map(o => `<option value="${esc(o)}" ${o === (S.agOwner || "") ? "selected" : ""}>${esc(o || "everyone")}</option>`).join("")}</select></label>`;
 }
 function gameCounts(pid) {
   const c = {running: 0, waiting: 0, needs: 0, stuck: 0, paused: 0};
@@ -5358,7 +5376,7 @@ function renderAllGames() {
     const rows = [...S.tasks.values()].filter(t => t.project_id === pid && order(t) < 9)
       .sort((a, b) => order(a) - order(b) || (b.received_ts || 0) - (a.received_ts || 0)).slice(0, 30);
     return `<section class="ag-game" aria-label="Game ${esc(pid)}"><h2>${gameChip(pid)}${ownerChip(pid)}<span class="dim">${esc(gameSentence(pid).slice(pid.length + 2))}</span></h2>
-      ${rows.length ? `<ol>${rows.map(t => `<li>${gameChip(pid)}<button type="button" class="ghost qc-id" data-agopen="${esc(pid)}" data-agtask="${esc(t.task_id)}" title="Open ${esc(t.task_id)} of ${esc(pid)}">${esc(t.task_id)}</button> ${taskStatePill(t)}</li>`).join("")}</ol>`
+      ${rows.length ? `<ol>${rows.map(t => `<li>${gameChip(pid)}${ownerChip(pid)}<button type="button" class="ghost qc-id" data-agopen="${esc(pid)}" data-agtask="${esc(t.task_id)}" title="Open ${esc(t.task_id)} of ${esc(pid)}">${esc(t.task_id)}</button> ${taskStatePill(t)}</li>`).join("")}</ol>`
         : `<p class="dim">No sprint is running or waiting.</p>`}</section>`;
   }).join("")}</div>`;
   if ($("#ag-sum").textContent !== sum) $("#ag-sum").textContent = sum;
@@ -5369,7 +5387,8 @@ let _aqSeq = 0, _aqHtml = "", _aqTimer = null;
 function allQueuesSoon() { clearTimeout(_aqTimer); _aqTimer = setTimeout(renderAllQueues, 400); }
 async function renderAllQueues() {
   const body = $("#qb-body");
-  const games = knownProjects();
+  const all = knownProjects(), filter = ownerFilterHtml(all);
+  const games = all.filter(pid => !S.agOwner || ownerOf(pid) === S.agOwner);
   const seq = ++_aqSeq;
   $("#qb-sum").textContent = `${games.length} games`;
   if (!_aqHtml || !body.querySelector || !body.querySelector(".ag-grid")) {
@@ -5377,13 +5396,13 @@ async function renderAllQueues() {
   }
   const got = await Promise.all(games.map(pid => qFetch(pid).then(f => ({pid, f}), e => ({pid, err: e.message}))));
   if (seq !== _aqSeq || !S.allGames || S.view !== "queue") return;      // a newer read, or left
-  const html = `<div class="ag-grid">${got.map(({pid, f, err}) => {
-    if (err) return `<section class="ag-game"><h2>${gameChip(pid)}</h2><div class="errbox" role="alert">${esc(err)}</div></section>`;
+  const html = filter + `<div class="ag-grid">${got.map(({pid, f, err}) => {
+    if (err) return `<section class="ag-game"><h2>${gameChip(pid)}${ownerChip(pid)}</h2><div class="errbox" role="alert">${esc(err)}</div></section>`;
     const lanes = qLanes(qMergeLive(f.rows, pid), f.tracks || []);
-    return `<section class="ag-game" aria-label="Game ${esc(pid)} queue"><h2>${gameChip(pid)}
+    return `<section class="ag-game" aria-label="Game ${esc(pid)} queue"><h2>${gameChip(pid)}${ownerChip(pid)}
         <button type="button" data-agqueue="${esc(pid)}" title="Show only ${esc(pid)}'s queue, where its order can be changed">Change the order</button></h2>
       ${lanes.map(L => `<div class="ag-lane">${L.name ? "Track " + esc(L.label) : "Main checkout"}: ${L.now.length} started, ${L.next.length} waiting</div>
-        ${L.now.length + L.next.length ? `<ol>${[...L.now, ...L.next].slice(0, 12).map(x => `<li>${gameChip(pid)}<button type="button" class="ghost qc-id" data-agopen="${esc(pid)}" data-agtask="${esc(x.task_id)}">${esc(x.task_id)}</button> ${qStatePill(x)}</li>`).join("")}</ol>` : ""}`).join("")}</section>`;
+        ${L.now.length + L.next.length ? `<ol>${[...L.now, ...L.next].slice(0, 12).map(x => `<li>${gameChip(pid)}${ownerChip(pid)}<button type="button" class="ghost qc-id" data-agopen="${esc(pid)}" data-agtask="${esc(x.task_id)}">${esc(x.task_id)}</button> ${qStatePill(x)}</li>`).join("")}</ol>` : ""}`).join("")}</section>`;
   }).join("")}</div>`;
   if (html !== _aqHtml) { body.innerHTML = html; _aqHtml = html; }
 }
@@ -5398,7 +5417,7 @@ document.addEventListener("click", ev => {
 /*games-end*/
 // v0.181.341: the All games owner filter (outside the games block: its test counts clicks)
 document.addEventListener("change", ev => {
-  if (ev.target && ev.target.id === "ag-owner") { S.agOwner = ev.target.value; renderAllGames(); }
+  if (ev.target && ev.target.dataset && ev.target.dataset.agowner !== undefined) { S.agOwner = ev.target.value; _aqHtml = ""; renderAllGames(); if (S.view === "queue") renderAllQueues(); if (S.view === "inbox") renderInbox(); }
 });
 
 /* ======================================================================== task selection */

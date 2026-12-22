@@ -24,8 +24,13 @@ from .db import Database
 
 
 def _where(hours: Optional[float], source: Optional[str], server: Optional[str],
-           tool: Optional[str], ok: Optional[bool] = None) -> tuple[str, list]:
+           tool: Optional[str], ok: Optional[bool] = None,
+           whose: Optional[tuple] = None) -> tuple[str, list]:
+    """`whose`: (owners.row_sql's expression, its args, a user): only that user's calls."""
     w, p = [], []
+    if whose:
+        w.append(f"({whose[0]}) = ?")
+        p += [*whose[1], whose[2]]
     if hours:
         w.append("datetime(ts) >= datetime('now', ?)")
         p.append(f"-{hours} hours")
@@ -71,8 +76,8 @@ def _group_stats(rows: list[dict]) -> dict:
 
 
 def summary(db: Database, hours: float = 24, source: Optional[str] = None,
-            server: Optional[str] = None) -> dict:
-    clause, params = _where(hours, source, server, None)
+            server: Optional[str] = None, whose: Optional[tuple] = None) -> dict:
+    clause, params = _where(hours, source, server, None, whose=whose)
     rows = db.query(
         "SELECT ts, source, caller, client, server, tool, ok, duration_ms, connect_ms, "
         "pace_ms, attempts, rate_limited, timed_out, session, error, result_tokens, "
@@ -150,10 +155,14 @@ def summary(db: Database, hours: float = 24, source: Optional[str] = None,
 
 def recent(db: Database, limit: int = 100, hours: Optional[float] = None,
            source: Optional[str] = None, server: Optional[str] = None,
-           tool: Optional[str] = None, errors_only: bool = False) -> list[dict]:
-    clause, params = _where(hours, source, server, tool, False if errors_only else None)
-    return db.query(f"SELECT * FROM mcp_call_log WHERE {clause} ORDER BY id DESC LIMIT ?",
-                    (*params, max(1, min(int(limit), 1000))))
+           tool: Optional[str] = None, errors_only: bool = False,
+           whose: Optional[tuple] = None, mark: Optional[tuple] = None) -> list[dict]:
+    """`mark`: owners.row_sql's (expression, args): each call says whose it is."""
+    clause, params = _where(hours, source, server, tool, False if errors_only else None,
+                            whose=whose)
+    cols, args = (f"*, ({mark[0]}) AS row_owner", list(mark[1])) if mark else ("*", [])
+    return db.query(f"SELECT {cols} FROM mcp_call_log WHERE {clause} ORDER BY id DESC LIMIT ?",
+                    (*args, *params, max(1, min(int(limit), 1000))))
 
 
 def clear(db: Database, server: Optional[str] = None) -> int:

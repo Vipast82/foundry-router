@@ -435,7 +435,7 @@ const S = {tasks: new Map(), project: "proj", task: "T-1", openProv: new Set(%s)
 const taskKey = (p, t) => p + "/" + t; const curTask = () => S.tasks.get("proj/T-1");
 const short = (s, n = 10) => s ? String(s).slice(0, n) : "";
 const tsText = t => t ? "T" + t : ""; const nowS = () => 1000;
-const fullTs = t => t ? "TS" + t : "";
+const fullTs = t => t ? "TS" + t : ""; const ownerChip = () => "";
 const relAge = s => Math.round(s) + "s"; const pauseInboxHtml = () => "";
 const NA = why => `<span class="dim">N/A</span>`;
 const kv = rows => rows.filter(Boolean).map(([k, v]) => `<div>${esc(k)}</div><div>${v}</div>`).join("");

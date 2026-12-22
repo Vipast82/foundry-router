@@ -616,39 +616,6 @@ def test_cli_prep_commands(game, tmp_path, capsys):
                     clients=cl) == 2
 
 
-def test_migration_script_queues_the_eleven_watcher_entries_in_order(game, tmp_path, capsys):
-    import importlib.util
-    from foundry_coordinator import cli
-    from foundry_coordinator.adapters.scripted import ScriptedClient
-    c, P, root, *_ = game
-    spec = importlib.util.spec_from_file_location(
-        "migrate_au_watcher", os.path.join(os.path.dirname(__file__), "..", "..", "tools",
-                                           "migrate_au_watcher.py"))
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    dummy = tmp_path / "dummy.patch"
-    dummy.write_text("x\n")
-    m.ENTRIES = [(k, str(dummy) if k == "patch" else s, *rest) for k, s, *rest in m.ENTRIES]
-    m.PROJECT = "game"
-    cmds = m.commands(["x"])
-    assert len(cmds) == 11
-    cl = {"game": ScriptedClient({}, project_id="game")}
-    base = ["--state", str(tmp_path / "state"), "--profiles", str(tmp_path / "profiles")]
-    for cmd in cmds:
-        assert cli.main(base + cmd[1:], clients=cl) == 0, cmd
-    rows = PQ.entries(c.store, "game")
-    assert rows[0]["message"].startswith("prep: ENVIRONMENT.md: Studio auto-reopen")
-    assert rows[1]["message"].startswith("prep: parallel Lune runner")
-    assert rows[0]["kind"] == "script" and rows[0]["paths"] == ["docs/ENVIRONMENT.md"]
-    assert all(r["condition"] == {"after_task": "GF-GATE1", "state": "COMPLETE"} for r in rows)
-    assert all(r["body"].endswith(m.CO) for r in rows)
-    assert rows[-1]["message"] == "prep: automation audit fixes (owner-approved 2026-10-28)"
-    assert rows[-1]["after_actions"][-2:] == ["reload_kilo", "resume:HK-CLOSE1"]
-    assert rows[-1]["hold_tasks"] == ["HK-CLOSE1"]
-    assert [r["message"] for r in rows[4:7]] == [
-        f"prep: rules streamline phase {n} (owner-approved 2026-10-27)" for n in (1, 2, 3)]
-
-
 def test_a_branch_whose_base_was_rewritten_lands_only_its_own_commits(tmp_path):
     """2026-10-29 replay: master's history was rewritten (commit rewording) after the plans
     branch was cut; the merge-base diff replayed hours of other work and failed. Only the

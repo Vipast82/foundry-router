@@ -801,6 +801,10 @@ def slots_table(path: str, raw) -> dict:
                 and s.get("os") != "windows":
             raise SettingsError(f"{path}: {where}.container is required for an enabled slot",
                                 where + ".container")
+        if str(s.get("container") or "").strip() and not re.fullmatch(
+                r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", str(s["container"]).strip()):
+            raise SettingsError(f"{path}: {where}.container: a Docker container name (letters, "
+                                "digits, _ . -)", where + ".container")
         key = (str(s.get("host") or ""), str(s.get("container") or ""))
         if key[1] and key in containers:
             raise SettingsError(f"{path}: {where} and slots.{containers[key]} use the same "
@@ -1628,8 +1632,9 @@ FIELDS: list[Field] = [
       "push_url are the primary's.", "git_hosting", "coordinator.profile",
       enum=["github", "lan"], since="0.181.305"),
     F("workspace.git_provider", "enum", "github", "The primary's software: github, forgejo "
-      "(Forgejo or Gitea) or plain (any other git server). It changes help texts only; pushes "
-      "are plain git on every host.", "git_hosting", "coordinator.profile",
+      "(Forgejo or Gitea) or plain (any other git server). It changes help texts, web links and "
+      "the push size when push_chunk_mb is -1 (forgejo: never in chunks); pushes are plain git "
+      "on every host.", "git_hosting", "coordinator.profile",
       enum=["github", "forgejo", "plain"], since="0.181.305"),
     F("workspace.clone_url", "str", "", "Where a new workstation clones the game from (e.g. "
       "git@github.com:you/game.git, ssh://git@forgejo.lan:2222/you/game.git or an https URL). "
@@ -1650,8 +1655,9 @@ FIELDS: list[Field] = [
       "branches, and the Automation page's landed prep commits, v0.181.341; http(s) only).",
       "git_hosting", "coordinator.profile", since="0.181.305"),
     F("workspace.push_chunk_mb", "int", -1, "A closeout push bigger than this (MB on disk) "
-      "goes in chunks. -1 = [automation] push_chunk_mb (1500, sized for GitHub's 2 GB per-push "
-      "limit); 0 = never chunk (a LAN server with no limit).", "git_hosting",
+      "goes in chunks. -1 = by git_provider: forgejo never, any other [automation] "
+      "push_chunk_mb (1500, sized for GitHub's 2 GB per-push limit); 0 = never chunk (a LAN "
+      "server with no limit).", "git_hosting",
       "coordinator.engine", min=-1, since="0.181.305"),
     F("workspace.mirror_url", "str", "", "In both mode: the mirror's repo URL. Foundry sets "
       "up the mirror on the git server (Access → Git servers, or the New Roblox game page: a "

@@ -350,7 +350,7 @@ def render_references(workspace: str, stories: Optional[list] = None, sizes: Opt
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="reference_render", description="Render v3 HTML mocks to PNG references.")
-    ap.add_argument("--workspace", required=True, help="AU checkout (holds docs/design/ui-overhaul/v3/)")
+    ap.add_argument("--workspace", required=True, help="the game's checkout (holds docs/design/ui-overhaul/v3/)")
     ap.add_argument("--story", action="append", help="story name from references.json (repeatable)")
     ap.add_argument("--size", action="append", help="WxH (repeatable; default the five AU sizes)")
     ap.add_argument("--browser", help="path to msedge.exe / chrome.exe")

@@ -33,8 +33,8 @@ from .. import request_context, telemetry
 from ..errors import describe_exception
 from ..guardrails import GuardrailEngine, RequestGuardState
 from ..pool.base import AllBackendsFailed, ContextTooLarge
-from ..usage import (MeridianUsage, RequestLogger, claude_premium_level,
-                     estimate_cost_usd, log_subscription_usage, spend_since)
+from ..usage import (MeridianUsage, RequestLogger, account_call, claude_premium_level,
+                     is_metered_call, spend_since)
 from . import prompts
 from .client import BrainClient, BrainUnreachable
 from .user_intent import detect_model_request
@@ -662,8 +662,7 @@ class AgentRunner:
                 return True
             meta = self.model_registry.get(mid) or {}
             return (meta.get("relative_cost_tier") not in (None, "free")
-                    or (meta.get("cost_per_1k_input") or 0) > 0
-                    or (meta.get("cost_per_1k_output") or 0) > 0)
+                    or is_metered_call(self.pool.backend_info(mid), meta))
 
         kind = req.get("kind")
         if kind == "model":
@@ -1085,16 +1084,7 @@ class AgentRunner:
                 # narration for the user's thought panel, never answer content.
                 emit("think", f"[{model_id} reasoning] {result.thinking[:2000]}"
                               + ("…" if len(result.thinking) > 2000 else ""))
-            cost = estimate_cost_usd(meta, result.prompt_tokens, result.completion_tokens)
-            ctx.logger.record_model_call(model_id, backend_name,
-                                         result.prompt_tokens, result.completion_tokens, cost)
-            if backend_info and (backend_info.get("type") == "anthropic-compatible"
-                                 or backend_info.get("subscription")):
-                # Subscription consumption is measured in tokens, not dollars
-                # — our own historical record alongside Meridian's snapshot.
-                log_subscription_usage(self.model_registry.db, model_id,
-                                       backend_name, result.prompt_tokens,
-                                       result.completion_tokens)
+            cost = self._account(ctx, model_id, backend_name, result)
             flags["last_tool_result"] = result.content
             # Tracked for the outcome judge: only LOCAL answers get judged
             # (escalated answers already cost paid budget — judging them again
@@ -1430,8 +1420,7 @@ class AgentRunner:
                 return (f"the Claude usage window is {worst:.0%} used "
                         f"({snap['note']}).")
             return None
-        if meta and ((meta.get("cost_per_1k_input") or 0) > 0
-                     or (meta.get("cost_per_1k_output") or 0) > 0):
+        if is_metered_call(backend_info, meta):
             for cap_key, modifier, label in (
                     ("daily_spend_cap_usd", "-1 day", "daily"),
                     ("weekly_spend_cap_usd", "-7 days", "weekly")):
@@ -1595,12 +1584,7 @@ class AgentRunner:
             log_review(False, f"review call failed: {describe_exception(e)}",
                        "review_failed")
             return answer
-        cost = estimate_cost_usd(meta, result.prompt_tokens, result.completion_tokens)
-        ctx.logger.record_model_call(model, backend, result.prompt_tokens,
-                                     result.completion_tokens, cost)
-        if info.get("type") == "anthropic-compatible" or info.get("subscription"):
-            log_subscription_usage(db, model, backend,
-                                   result.prompt_tokens, result.completion_tokens)
+        self._account(ctx, model, backend, result)
         data = extract_json(result.content) or {}
         corrected = str(data.get("corrected_answer") or "").strip()
         if data and not data.get("adequate", True) and corrected:
@@ -1651,15 +1635,7 @@ class AgentRunner:
                     emit, f"outcome judge {judge_model}")
                 text = result.content
                 desc = judge_model
-                info = self.pool.backend_info(judge_model)
-                ctx.logger.record_model_call(judge_model, backend,
-                                             result.prompt_tokens,
-                                             result.completion_tokens, 0.0)
-                if info and (info.get("type") == "anthropic-compatible"
-                             or info.get("subscription")):
-                    log_subscription_usage(db, judge_model, backend,
-                                           result.prompt_tokens,
-                                           result.completion_tokens)
+                self._account(ctx, judge_model, backend, result)
             else:
                 text = await self.brain.complete(prompt)
                 desc = f"brain:{self.brain.cfg.model}"
@@ -1765,7 +1741,7 @@ class AgentRunner:
         effective = self.guardrails.effective(persona)
         yield AgentEvent("think", "Worker-side tool mode: selecting a worker to "
                                   "own the tool loop for this request...")
-        worker, meta, info = await self._select_tool_worker(ctx, persona, effective)
+        worker, _, _ = await self._select_tool_worker(ctx, persona, effective)
         if worker is None:
             yield AgentEvent("think", "No worker cleared selection — handing to the "
                                       "brain to handle tools itself.")
@@ -1922,6 +1898,12 @@ class AgentRunner:
             return m, skipped
         return None, skipped
 
+    def _account(self, ctx: RequestContext, model: str, backend: str, result) -> float:
+        """This call's cost and tokens (usage.account_call): the caps and budgets see it.
+        Returns the estimated cost."""
+        return account_call(ctx.logger, self.model_registry, self.pool, model, backend, result,
+                            self.meridian_usage) or 0.0
+
     async def _helper_chat(self, ctx: RequestContext, model: str, system: str, user: str,
                            label: str, hold: dict):
         """One plain call to a helper model: heartbeat events while it runs, the
@@ -1940,8 +1922,7 @@ class AgentRunner:
             return
         _, text = prompts.split_think(result.content)
         self.model_registry.record_call_outcome(model, ok=bool(text.strip()))
-        ctx.logger.record_model_call(model, backend, result.prompt_tokens,
-                                     result.completion_tokens, 0.0)
+        self._account(ctx, model, backend, result)
         hold["text"] = text.strip()
 
     async def _run_helper(self, ctx: RequestContext, worker: str, args: dict,
@@ -2322,6 +2303,8 @@ class AgentRunner:
                 persona=(ctx.persona or {}).get("name") or "", mode="worker-tools",
                 wall_ms=(time.monotonic() - t_step) * 1000.0,
                 max_tokens=self.brain.cfg.worker_max_tokens)
+            # each step is a call of its own, also the ones before the answer (v0.181.371)
+            self._account(ctx, worker, backend or "", result)
 
             if not result.tool_calls:
                 # No tool call => the worker produced its final answer.
@@ -2364,8 +2347,6 @@ class AgentRunner:
                 if reasoning.strip():
                     emit_txt = reasoning[:2000] + ("…" if len(reasoning) > 2000 else "")
                     yield AgentEvent("think", f"[{worker} reasoning] {emit_txt}")
-                ctx.logger.record_model_call(worker, backend, result.prompt_tokens,
-                                             result.completion_tokens, 0.0)
                 yield AgentEvent("think", f"{worker} finished after {step - 1} tool "
                                           f"call(s).")
                 if step_said and clean.strip():
@@ -2604,8 +2585,7 @@ class AgentRunner:
                 on_fail(f"{worker} dispatch failed ({describe_exception(e)})")
                 return
             _, clean = prompts.split_think(result.content)
-            ctx.logger.record_model_call(worker, backend, result.prompt_tokens,
-                                         result.completion_tokens, 0.0)
+            self._account(ctx, worker, backend, result)
             final = clean.strip()
             if not final and repeated:
                 # still no answer: the last result, and a line saying what it is
@@ -2646,10 +2626,7 @@ class AgentRunner:
             t0 = time.monotonic()
             result, backend = await self._dispatch_worker(
                 model_id, prompt, max_tokens=4096, persona=ctx.persona)
-            ctx.logger.record_model_call(model_id, backend, result.prompt_tokens,
-                                         result.completion_tokens, 0.0)
-            log_subscription_usage(db, model_id, backend,
-                                   result.prompt_tokens, result.completion_tokens)
+            self._account(ctx, model_id, backend, result)
             return result.content, f"{purpose} done in {time.monotonic() - t0:.0f}s"
 
         # -- Prepare ---------------------------------------------------------
@@ -2734,8 +2711,7 @@ class AgentRunner:
                     yield ev
                 return
             code = result.content
-            ctx.logger.record_model_call(executor, backend, result.prompt_tokens,
-                                         result.completion_tokens, 0.0)
+            self._account(ctx, executor, backend, result)
             if result.thinking:
                 yield AgentEvent("think", f"[{executor} reasoning] "
                                           f"{result.thinking[:2000]}"
@@ -2768,9 +2744,7 @@ class AgentRunner:
                             executor, prompts.PIPELINE_REVISE.format(
                                 spec=spec[:6000], code=code[:12000],
                                 feedback=feedback[:4000]), persona=ctx.persona)
-                        ctx.logger.record_model_call(
-                            executor, backend, retry.prompt_tokens,
-                            retry.completion_tokens, 0.0)
+                        self._account(ctx, executor, backend, retry)
                         if retry.content.strip():
                             final = retry.content
                             yield AgentEvent("think", "Retry complete — delivering "

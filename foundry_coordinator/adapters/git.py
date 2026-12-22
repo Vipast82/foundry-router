@@ -6,6 +6,7 @@ import foundry_platform as _plat
 import hashlib
 import os
 import subprocess
+import time
 from typing import Optional
 
 
@@ -74,6 +75,15 @@ def git_env(base: Optional[dict] = None, **extra) -> dict:
         if "core.longpaths" not in have.lower():
             env["GIT_CONFIG_PARAMETERS"] = f"{have} {LONGPATHS}".strip()
     return env
+
+
+# v0.181.371: the last push of each workspace by this coordinator. The heartbeat names it, and
+# the router asks the LAN git server to sync its copy at once (git_repos.after_push)
+PUSHES: dict = {}
+
+
+def note_push(path: str, branch: str) -> None:
+    PUSHES[str(path)] = {"ts": time.time(), "branch": str(branch)}
 
 
 class Workspace:
@@ -310,4 +320,6 @@ class Workspace:
 
     def push(self, remote: str, branch: str) -> str:
         """One plain push of the current branch (never --force, never tags)."""
-        return self.run("push", remote, f"HEAD:refs/heads/{branch}", timeout=300)
+        out = self.run("push", remote, f"HEAD:refs/heads/{branch}", timeout=300)
+        note_push(self.path, branch)
+        return out

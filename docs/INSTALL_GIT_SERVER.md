@@ -72,6 +72,9 @@ It then:
 - runs `git-server.sh install` inside it with the router, the fingerprint, the admin and the code.
 
 At the end it reminds you to set a weekly Proxmox backup of the container (Datacenter → Backup).
+When it is there, press **Proxmox backup is set up** on the server's card (Access → Git servers).
+Foundry cannot see Proxmox. One day after the enrolment, Fleet and the card say it when nobody has
+pressed the button, and they ask you to look again after three months. This is a note, not an alert.
 
 *Or: a Debian 13 LXC you made yourself.* As root inside it (the Add dialog shows this line with
 your router's address):
@@ -214,8 +217,11 @@ Where to set them up:
   `owner/repo`, the other end's https clone URL, and the token's secret name. **Sync now** syncs
   one at once; **Stop** takes a push mirror off the repo (a pull mirror's repo stays as a copy and
   stops syncing).
-- A game's owner: **GitHub mirror…** on the New Roblox game page, one push mirror for the repo
-  made with the game. **Put into draft** writes the mirror's Git hosting keys into the game's draft
+- A game's owner, on the New Roblox game page: **GitHub mirror…** (one push mirror for the repo
+  made with the game) or **LAN copy…** (one pull mirror of the game's GitHub repo, under the
+  owner's own Forgejo user). The page also asks for either when the game is made ("both"). It is
+  set up after the game exists, because its token goes in the game's own secret group. **Put into
+  draft** writes the mirror's Git hosting keys into the game's draft
   settings (to check and deploy); nothing deploys by itself.
 
 The rules:
@@ -234,6 +240,10 @@ The rules:
   `*.` names). It applies the same rules. A host on the router's list but not on the server's is
   refused by the server: keep both the same.
 - A LAN repo over 2 GB hits GitHub's per-push limit in a push mirror (Forgejo pushes it in one go).
+  Foundry reads the repo's size first and refuses with that reason. You can still go on, for a repo
+  that is on GitHub already. Forgejo's size counts large files (LFS) too.
+- When Foundry pushes a game to GitHub, it asks the LAN server to sync that game's copy at once
+  (three tries within six minutes). The interval stays for pushes from anywhere else.
 
 Settings on Access → Git servers → Alerts:
 

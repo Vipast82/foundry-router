@@ -9,6 +9,12 @@ windows, names or percentages (D16).
 - GET /auth/me/usage: the /ui session of a user who signed in with their password
   (account._me). Admins see the same for their own named projects and keys (their full
   figures stay on the admin pages).
+- GET /auth/me/requests?limit&before (v0.181.371, plan 10 data table): the last calls made with
+  the user's OWN keys, newest first: when, which key, project, persona, the first words of the
+  question, tokens, time, cost and how it ended. A call an admin's key made for the user's
+  project is not listed (it counts in the usage figures), and no backend, account or error text
+  is shown. A key that changed hands shows only the calls of the time this user held it: the
+  owner before never shares their questions with the next one.
 
 The shared status: tight when any enabled subscription backend's 5-hour or weekly window (also
 each CLIProxyAPI provider's) is at 75% or more of its cutoff (Claude 100 → 75%, GPT 95 → about
@@ -18,6 +24,7 @@ status and each user's figures are read at most once a minute.
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -163,4 +170,84 @@ async def my_usage(request: Request):
                                                   "in a moment"}}, status_code=503)
     out["shared"] = await _shared(svc)
     out.pop("keys", None)
+    return JSONResponse(out, headers={"Cache-Control": "no-store"})
+
+
+REQUEST_ROWS = 50
+_REQ_COLS = ("id, ts, client_id, project_id, persona, summary, models_used, duration_ms, "
+             "est_cost_usd, status, outcome")
+
+
+def _iso(ts: float) -> str:
+    return datetime.fromtimestamp(ts, timezone.utc).isoformat()
+
+
+def _held(svc, user: str) -> dict:
+    """{key: [(start, end or None)]}: when this user held each key that is theirs now (the owner
+    history the training exports keep, training_prep). A key with no history shows nothing."""
+    out: dict = {}
+    # the history began at an upgrade: a span open then has start 0, and who held the key before
+    # is not known
+    first = svc.db.query_one("SELECT v FROM training_spans_meta WHERE k='migrated'")
+    since = float(first["v"] or 0) if first else 0.0
+    for k in _keys(svc, user):
+        spans = svc.db.query("SELECT start_ts, end_ts FROM training_owner_spans WHERE "
+                             "kind='client' AND name=? AND user=? ORDER BY start_ts DESC "
+                             "LIMIT 20", (k, user))
+        if spans:
+            out[k] = [(float(x["start_ts"]) or since, x["end_ts"]) for x in spans]
+    return out
+
+
+def _requests(svc, user: str, limit: int, before: int) -> dict:
+    held = _held(svc, user)
+    parts, args = [], []
+    for k, spans in held.items():
+        for a, b in spans:
+            parts.append("(client_id=? AND ts>=?" + (" AND ts<?)" if b is not None else ")"))
+            args += [k, _iso(a)] + ([_iso(float(b))] if b is not None else [])
+    if not parts:
+        return {"requests": [], "more": False}
+    db = svc.db.reader() if hasattr(svc.db, "reader") else svc.db
+    rows = db.query(f"SELECT {_REQ_COLS} FROM request_log WHERE ({' OR '.join(parts)})"
+                    + (" AND id < ?" if before else "") + " ORDER BY id DESC LIMIT ?",
+                    (*args, *([before] if before else []), limit + 1))
+    out = []
+    for r in rows[:limit]:
+        # a row is written when its call ends: one that began before this user held the key is
+        # the last owner's question
+        mine = True
+        try:
+            began = datetime.fromisoformat(str(r["ts"])).timestamp() - \
+                float(r["duration_ms"] or 0) / 1000
+            mine = any(a <= began + 0.001 and (b is None or began < float(b))
+                       for a, b in held.get(r["client_id"], []))
+        except (ValueError, TypeError):
+            mine = False
+        if not mine:
+            continue
+        tin = tout = 0
+        try:
+            for m in json.loads(r["models_used"] or "[]"):
+                tin += int(m.get("prompt_tokens") or 0)
+                tout += int(m.get("completion_tokens") or 0)
+        except (ValueError, TypeError, AttributeError):
+            pass
+        out.append({"id": r["id"], "ts": r["ts"], "key": r["client_id"],
+                    "project": r["project_id"] or "", "persona": r["persona"] or "",
+                    "summary": str(r["summary"] or "")[:200],
+                    "input_tokens": tin,
+                    "output_tokens": tout, "duration_ms": r["duration_ms"],
+                    "cost_usd": round(float(r["est_cost_usd"] or 0), 4),
+                    "status": str(r["outcome"] or r["status"] or "")[:40]})
+    return {"requests": out, "more": len(rows) > limit,
+            "next": rows[:limit][-1]["id"] if rows else 0}        # rows left out count too
+
+
+@router.get("/auth/me/requests")
+@_guard
+async def my_requests(request: Request, limit: int = REQUEST_ROWS, before: int = 0):
+    s = _me(request)
+    out = await run_in_threadpool(_requests, _svc(request), s["user"],
+                                  max(1, min(limit, 200)), max(0, before))
     return JSONResponse(out, headers={"Cache-Control": "no-store"})

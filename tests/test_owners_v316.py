@@ -153,3 +153,32 @@ def test_a_stale_key_owner_never_blocks_editing_the_key(client, svc):
     _user(client, "son", "user")
     assert client.patch("/admin/api/setup/clients/k3", json={"owner": "son"}).status_code == 200
     assert [c for c in svc.config_store.raw["clients"] if c["name"] == "k3"][0]["owner"] == "son"
+
+
+@pytest.mark.parametrize("what", ["owner", "user"])
+def test_a_read_from_before_a_change_is_never_kept(monkeypatch, what):
+    """A read that began before an owner or a user changed came back after the change and was
+    kept for five seconds: a user who had just made a game was told it was not theirs."""
+    from types import SimpleNamespace
+    from foundry_router import users as U
+    owner, enabled = {"game": "victor"}, [1]
+    monkeypatch.setattr(U, "store_svc", lambda svc: None)
+    monkeypatch.setattr(O, "first_admin", lambda svc: "victor")
+    late = [True]
+
+    def then_changed(old):
+        if late.pop() if late else False:            # the change lands while this read is under way
+            owner["game"], enabled[0] = "son", 0
+            O.clear_cache()
+        return old
+    monkeypatch.setattr(O, "_explicit_projects", lambda svc: then_changed(dict(owner)))
+    svc = SimpleNamespace(db=SimpleNamespace(query_one=lambda *a: then_changed(
+        {"name": "son", "role": "user", "enabled": enabled[0]})))
+    O.clear_cache()
+    if what == "owner":
+        O.owner_of(svc, "game")
+        assert O.owner_of(svc, "game") == "son"
+    else:
+        O._user_row(svc, "son")
+        assert O._user_row(svc, "son")["enabled"] == 0
+    O.clear_cache()

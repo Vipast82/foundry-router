@@ -142,7 +142,7 @@ def test_the_admin_session_carries_owners_and_a_user_session_none(ngenv):  # noq
     assert "owners" not in c.get("/control/api/session").json()
     assert a.get("/control/api/session").json()["owners"]["projects"].get("ownedgame") == "son"
     html = (STATIC / "control.html").read_text(encoding="utf-8")
-    assert "function ownerChip(pid)" in html and 'id="ag-owner"' in html
+    assert "function ownerChip(pid)" in html and '<select data-agowner>' in html
 
 
 def test_repo_links_take_only_http_pages(ngenv, monkeypatch):              # noqa: F811

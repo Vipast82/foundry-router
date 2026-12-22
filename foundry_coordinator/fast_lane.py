@@ -209,7 +209,8 @@ def failed_check_lines(v: dict, cap: int = 30) -> list[str]:
 
 # the starts of a stop's own words by which autoheal knows it (its signatures): such a stop is
 # said first, before rows that would be read as another fault
-STOP_WORDS = (WRONG_PLACE, "UNCOMMITTED, not this sprint's: ", "EDITED IN STUDIO: ", "WORKING COPY: ",
+STOP_WORDS = (WRONG_PLACE, "wrong Roblox account in Studio: ",
+              "UNCOMMITTED, not this sprint's: ", "EDITED IN STUDIO: ", "WORKING COPY: ",
               "UNCOMMITTED: the working tree has changes")
 
 

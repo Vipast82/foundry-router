@@ -92,9 +92,11 @@ async def poll_openrouter(db: Database, registry: ModelRegistry,
             def per_1k(key: str) -> Optional[float]:
                 v = pricing.get(key)
                 try:
-                    return float(v) * 1000 if v is not None else None
+                    f = float(v) if v is not None else -1.0
                 except (TypeError, ValueError):
                     return None
+                # -1: the price depends on the model its router picks (openrouter._per_1m)
+                return f * 1000 if f >= 0 else None
 
             cin, cout = per_1k("prompt"), per_1k("completion")
             registry.upsert_auto(

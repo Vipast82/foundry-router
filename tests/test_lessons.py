@@ -127,6 +127,7 @@ def _svc(tmp_path, cfg=None, reply=None):
 
     return SimpleNamespace(
         db=db, pool=Pool(), capture=SimpleNamespace(data_dir=tmp_path),
+        registry=SimpleNamespace(get=lambda m: {}, db=db),     # its cost is recorded (v0.181.371)
         semcache=SimpleNamespace(embed=None, _vec_loaded=False),
         config_store=SimpleNamespace(config=SimpleNamespace(lessons=cfg or LessonsConfig())))
 

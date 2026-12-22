@@ -14,8 +14,10 @@ then paste the key into the client's API-key field:
 | Open WebUI (OpenAI connection) | Admin → Connections → OpenAI API: Key | `http://<router>:11435/v1` |
 | Open WebUI (Ollama connection) | Admin → Connections → Ollama: API key (bearer) | `http://<router>:11435` |
 
-Without a key a client still works (while Access → "requests without a key" is
-*allowed*), but it shows as **untracked · its IP** in Monitor → Active Use and
+Without a key a client still works while Access → "requests without a key" is
+*allowed* and users are off. Once users are on (Access → Users), a call without a key is
+refused, except for the personas, embedding models and media an admin allows there. A client
+without a key shows as **untracked · its IP** in Monitor → Active Use and
 on the route map instead of by name.
 
 ## 2. See which model and backend answered

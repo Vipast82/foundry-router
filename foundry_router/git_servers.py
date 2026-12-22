@@ -111,6 +111,9 @@ class GitServers:
         for stmt in SCHEMA.split(";"):
             if stmt.strip():
                 db.execute(stmt)
+        # v0.181.371: when an admin last said the weekly Proxmox backup is set up
+        if "pve_backup_ts" not in {r["name"] for r in db.query("PRAGMA table_info(git_servers)")}:
+            db.execute("ALTER TABLE git_servers ADD COLUMN pve_backup_ts REAL NOT NULL DEFAULT 0")
 
     # -- rows -----------------------------------------------------------------------
 
@@ -215,7 +218,7 @@ class GitServers:
         return self.db.execute_count(
             "UPDATE git_servers SET enrolled_ts=?, enrolled_addr=?, hostname=?, url=?, "
             "ssh_port=?, host_keys=?, tls_fingerprint=?, admin_user=?, token_hash=?, "
-            "status=?, last_seen=? WHERE name=? AND created_ts=?",
+            "status=?, last_seen=?, pve_backup_ts=0 WHERE name=? AND created_ts=?",
             (self.clock(), addr[:80], b["hostname"], b["url"], b["ssh_port"],
              json.dumps(b["host_keys"]), b["tls_fingerprint"], b["admin_user"], _hash(token),
              json.dumps({"forgejo": b["forgejo"], "foundry": b["foundry"]}), self.clock(), name,
@@ -229,6 +232,10 @@ class GitServers:
             if hmac.compare_digest(str(r["token_hash"]), h):
                 return r
         return None
+
+    def pve_backup(self, name: str, on: bool) -> None:
+        self.db.execute("UPDATE git_servers SET pve_backup_ts=? WHERE name=?",
+                        (self.clock() if on else 0, name))
 
     def report(self, name: str, status: dict) -> None:
         self.db.execute("UPDATE git_servers SET status=?, last_seen=? WHERE name=?",
@@ -393,6 +400,26 @@ def backup_now(svc, name: str, status: dict, now: Optional[float] = None) -> boo
     return True
 
 
+PVE_GRACE_S = 86400               # a new server has a day before its card asks
+PVE_ASK_AGAIN_S = 90 * 86400      # and the admin looks again after three months
+
+
+def pve_problem(row: dict, now: float) -> str:
+    """v0.181.371 (plan 12.3): the weekly Proxmox backup of the server's container. The router
+    has no access to Proxmox and never sees one run, so an admin says that it is set up."""
+    if now - float(row.get("enrolled_ts") or now) < PVE_GRACE_S:
+        return ""
+    said = float(row.get("pve_backup_ts") or 0)
+    if not said:
+        return ("nobody has said that a weekly Proxmox backup of its container is set up "
+                "(Proxmox: Datacenter → Backup; then press Proxmox backup is set up on Access → "
+                "Git servers). Foundry cannot see it")
+    if now - said > PVE_ASK_AGAIN_S:
+        return (f"its weekly Proxmox backup was last checked {(now - said) / 86400:.0f} days ago: "
+                "look in Proxmox that it still runs, then press Checked again")
+    return ""
+
+
 def graded(svc, row: dict, now: Optional[float] = None) -> tuple[str, list[tuple[str, str]]]:
     """(state, [(problem, severity)]): "high" for backups (old, failed, none), "warning" for
     offline and a full disk, "note" for backups kept on the server itself (shown, no alert)."""
@@ -428,6 +455,9 @@ def graded(svc, row: dict, now: Optional[float] = None) -> tuple[str, list[tuple
     d = st.get("disk_pct")
     if isinstance(d, (int, float)) and not isinstance(d, bool) and d >= DISK_WARN_PCT:
         out.append((f"its disk is {d:.0f}% full", "warning"))
+    pve = pve_problem(row, now)
+    if pve:
+        out.append((pve, "note"))
     return ("ok" if not out else "attention"), out
 
 
@@ -438,6 +468,7 @@ def view(svc, row: dict, now: Optional[float] = None) -> dict:
     st = _j(row.get("status"), {})
     return {"name": row["name"], "note": row.get("note") or "", "state": s,
             "problems": problems, "url": row.get("url") or "",
+            "pve_backup_ts": float(row.get("pve_backup_ts") or 0) or None,
             "hostname": row.get("hostname") or "", "ssh_port": int(row.get("ssh_port") or 0),
             "host_keys": [{"type": k.split()[0], "fingerprint": fingerprint(k)}
                           for k in keys if isinstance(k, str) and k.split()],
@@ -598,6 +629,27 @@ async def new_code(request: Request, name: str):
                         headers={"Cache-Control": "no-store"})
 
 
+@router.post(A + "/{name}/pve-backup")
+async def pve_backup_route(request: Request, name: str):
+    """v0.181.371: {on}: an admin says the weekly Proxmox backup of this server's container is
+    set up (or is not any more). A record only: Foundry cannot see Proxmox."""
+    svc = _svc(request)
+    g = store_svc(svc)
+    row = g.get(name)
+    if not row or not row.get("enrolled_ts"):
+        return _err(GitServerError(f"{name} is not enrolled", "not_found", 404))
+    try:
+        b = await _body(request)
+    except GitServerError as e:
+        return _err(e)
+    if not isinstance(b.get("on"), bool):
+        return _err(GitServerError("on: true or false"))
+    g.pve_backup(name, b["on"])
+    g.event(name, "pve_backup_said" if b["on"] else "pve_backup_unsaid", _addr(request),
+            _actor(request))
+    return {"ok": True, "pve_backup_ts": (g.get(name) or {}).get("pve_backup_ts")}
+
+
 @router.post(A + "/{name}/check")
 async def check_now(request: Request, name: str):
     """Call the server now with its pinned certificate and the stored token."""
@@ -670,7 +722,7 @@ async def add_mirror_route(request: Request, name: str):
             GR.add_mirror, svc, name, project, str(b.get("kind") or ""),
             str(b.get("owner") or "").strip(), str(b.get("repo") or "").strip(),
             str(b.get("remote_url") or ""), str(b.get("token_secret") or "").strip(),
-            _actor(request))
+            _actor(request), False, b.get("big_ok") is True)
     except GitServerError as e:
         return _err(e)
     return {"ok": True, "mirror": m}

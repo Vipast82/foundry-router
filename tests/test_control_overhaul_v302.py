@@ -106,6 +106,7 @@ def test_inbox_row_markup_escapes_and_offers_the_right_one_tap_actions(tmp_path)
     s = _script()
     out = run_js(tmp_path, """
 const S = {pending: new Map([["r1", {}]])};
+const ownerChip = () => "";
 const fullTs = t => "TS" + t; const relAge = s => Math.round(s) + "s"; const short = (s, n = 10) => String(s || "").slice(0, n);
 const pauseInboxHtml = m => "PAUSE:" + Object.keys(m).join(",");
 const decDeadline = d => "applies in 1h"; const decRecommended = d => d.recommendation || "";
@@ -551,6 +552,7 @@ def test_l6_template_options_are_never_one_tap(tmp_path):
     s = _script()
     out = run_js(tmp_path, """
 const S = {pending: new Map()};
+const ownerChip = () => "";
 const fullTs = t => "TS" + t; const relAge = s => Math.round(s) + "s"; const short = (s, n = 10) => String(s || "").slice(0, n);
 const pauseInboxHtml = () => ""; const decDeadline = d => ""; const decRecommended = d => d.recommendation || "";
 """ + between(s, "/*inbox-start*/", "/*inbox-end*/") + between(s, "/*ibrender-start*/", "/*ibrender-end*/") + """

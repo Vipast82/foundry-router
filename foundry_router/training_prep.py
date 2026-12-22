@@ -575,6 +575,37 @@ def leave_out(svc) -> dict:
             "clients": sorted({r["name"] for r in kept if r["kind"] == "client"})}
 
 
+def user_test(svc):
+    """v0.181.371: a function (project_id, client_id, ts) -> whose call it was: the non-admin
+    user who owned its project or its key at that time ("" = an admin's or nobody's; "?" =
+    more than one user's, or no time to tell by). For the recall index (recall.py)."""
+    from . import users as U
+    U.store_svc(svc)
+    observe_all(svc)
+    spans: dict = {}
+    for r in svc.db.query("SELECT kind, name, user, start_ts, end_ts, admin FROM "
+                          "training_owner_spans"):
+        if not int(r["admin"]):
+            spans.setdefault((r["kind"], r["name"]), []).append(
+                (float(r["start_ts"]), float("inf") if r["end_ts"] is None
+                 else float(r["end_ts"]) + CALL_MARGIN_S, r["user"]))
+
+    def whose(project_id, client_id, ts) -> str:
+        cid = str(client_id or "")
+        got = spans.get(("project", str(project_id or "")), []) + spans.get(("client", cid), [])
+        if cid.startswith("user:"):
+            got = got + spans.get(("account", cid[5:].split(":", 1)[0]), [])
+        if not got:
+            return ""
+        try:
+            t = float(ts or 0)
+        except (TypeError, ValueError):
+            t = 0.0
+        who = {u for a, b, u in got if a <= t < b} if t > 0 else {"?"}
+        return "" if not who else who.pop() if len(who) == 1 else "?"
+    return whose
+
+
 def moved_sessions(svc, lo: dict) -> list:
     """v0.181.340 (gap audit): [[client, session, ts]] for every session a left-out row began
     under a key: the same key going on with that session in another project from that time on

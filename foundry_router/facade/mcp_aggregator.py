@@ -286,6 +286,19 @@ class MCPAggregator:
 
     # -- poll guard ------------------------------------------------------------
 
+    @staticmethod
+    def _poll_key(name: str, arguments) -> str:
+        """The caller, the tool and its arguments: one caller's count and last status are
+        never another's (v0.181.371)."""
+        import json as _json
+
+        from ..request_context import caller_key
+        try:
+            args = _json.dumps(arguments or {}, sort_keys=True, default=str)
+        except (TypeError, ValueError):
+            args = str(arguments)
+        return f"{caller_key()}|{name}|{args}"
+
     def _poll_guard(self, name: str, arguments) -> Optional[str]:
         """If this exact (tool + args) call has already run `threshold` times in
         the last window, DON'T execute it again — return a firm 'stop polling'
@@ -296,10 +309,7 @@ class MCPAggregator:
                             "poll_guard_threshold", 0) or 0
         if threshold <= 0:
             return None
-        try:
-            key = name + "|" + _json.dumps(arguments or {}, sort_keys=True, default=str)
-        except (TypeError, ValueError):
-            key = name + "|" + str(arguments)
+        key = self._poll_key(name, arguments)
         now = time.monotonic()
         rec = self._recent.get(key)
         if not rec or now - rec["first"] > _POLL_WINDOW:
@@ -324,10 +334,7 @@ class MCPAggregator:
                             "poll_guard_threshold", 0) or 0
         if threshold <= 0:
             return
-        try:
-            key = name + "|" + _json.dumps(arguments or {}, sort_keys=True, default=str)
-        except (TypeError, ValueError):
-            key = name + "|" + str(arguments)
+        key = self._poll_key(name, arguments)
         now = time.monotonic()
         rec = self._recent.get(key)
         if not rec or now - rec["first"] > _POLL_WINDOW:
@@ -699,6 +706,9 @@ class MCPAggregator:
             if not self._users_on():
                 return self._token_ok(headers, cfg)      # as before: the token at mount time
             if self._token_ok(headers):
+                # v0.181.371: the admins' own token, so not a call without a key
+                from ..client_auth import signed_in
+                signed_in("")
                 return True
             return self._key_of(headers)[0] is not None
 

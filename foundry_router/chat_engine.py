@@ -921,6 +921,9 @@ class ChatEngine:
                 continue
             finally:
                 request_context._backend_pin.reset(tok)
+            from .usage import account_alone
+            account_alone(self.svc.db, self.svc.registry, self.svc.pool, model, served or backend,
+                          res, "operator-chat")
             return res.content or "", {"served_model": model, "backend": served or backend,
                                        "prompt_tokens": int(res.prompt_tokens or 0),
                                        "completion_tokens": int(res.completion_tokens or 0)}
@@ -1140,9 +1143,9 @@ class ChatEngine:
             if not auto_now:
                 break
             results = []
-            for c in auto_now:
+            for i, c in enumerate(auto_now):
                 tool_calls += 1
-                r = await self._execute(c, ctx)
+                r = await self._execute(c, ctx, f"r{model_calls}-{i + 1}")
                 results.append(r)
                 executed.append(r)
                 changes += r.get("changed") or []
@@ -1197,9 +1200,12 @@ class ChatEngine:
                 if confirm_id else None,
                 "model_reply_calls": final_calls}
 
-    async def _execute(self, call: dict, ctx: Ctx) -> dict:
+    async def _execute(self, call: dict, ctx: Ctx, uid: str) -> dict:
+        """`uid`: the router's own id of this call in its turn, never the model's. Several
+        models call every call c1; an action is found again by this id, so a second c1 was
+        taken for the first and never happened (v0.181.371)."""
         tool = self.tools[call["tool"]]
-        ctx.call_id = call["id"]
+        ctx.call_id = uid
         t0 = self.clock()
         try:
             out = await tool.run(ctx, call["args"])
@@ -1344,7 +1350,9 @@ class ChatEngine:
                                 "then confirm again", "full_admin_off", 409)
             typed = {x["id"]: self._typed(x, (fills or {}).get(x["id"])) for x in run}
             results, changes = [], []
-            for x in run:
+            for i, x in enumerate(calls):
+                if x["id"] not in want:
+                    continue
                 clean, why = self.validate_call(x, ctx)          # the world may have moved
                 if clean is None:
                     results.append({"id": x["id"], "tool": x["tool"], "ok": False, "error": why,
@@ -1352,7 +1360,7 @@ class ChatEngine:
                     continue
                 clean["id"] = x["id"]
                 ctx.fill = typed[x["id"]]
-                r = await self._execute(clean, ctx)
+                r = await self._execute(clean, ctx, f"{confirm_id}-{i + 1}")
                 results.append({k: v for k, v in r.items() if k != "call"})
                 changes += r.get("changed") or []
             self.db.execute("UPDATE chat_confirms SET status='confirmed', decided_ts=?, decided_by=?, "
@@ -1802,8 +1810,7 @@ class ChatEngine:
                    + (f" (steps {a['steps']})" if a.get("steps") is not None else ""))
         async def run_sprint_steps(ctx: Ctx, a: dict):
             body = {"kind": "assistant_run", "project_id": a["project"], "plan_id": a["plan_id"],
-                    "idempotency_key": f"chat:{ctx.thread_id}:{ctx.turn_id}:{ctx.call_id}:"
-                                       f"{uuid.uuid4().hex[:6]}"}
+                    "idempotency_key": f"chat:{ctx.thread_id}:{ctx.turn_id}:{ctx.call_id}"}
             if a.get("steps") is not None:
                 body["steps"] = [int(i) for i in a["steps"]]
             act = eng.svc.control.create_action(ctx.actor, ctx.projects, body, scopes=ctx.scopes)

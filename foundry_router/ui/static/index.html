@@ -4001,6 +4001,7 @@ async function tabMcpMetrics() {
       <div class="seg" id="mcpm-win" role="tablist" aria-label="window">${winOpts.map(([h, l]) => `<button role="tab" aria-selected="${h === _MCPM.hours}" class="${h === _MCPM.hours ? "on" : ""}" data-h="${h}">${l}</button>`).join("")}</div>
       <label title="Who made the call">source <select id="mcpm-src"><option value="">all sources</option></select></label>
       <label>server <select id="mcpm-srv"><option value="">all servers</option></select></label>
+      <span id="mcpm-own"></span>
       <label title="Your backend's context window, to show tool-definition cost as a % of it">context window
         <input id="mcpm-ctx" type="number" min="1024" step="1024" style="width:100px" value="${_MCPM.ctx}"></label>
       <button class="act" id="mcpm-refresh">Refresh</button>
@@ -4026,10 +4027,13 @@ async function tabMcpMetrics() {
     let d, c, r;
     try {
       [d, c, r] = await Promise.all([
-        api(`mcp-metrics?hours=${_MCPM.hours}&source=${encodeURIComponent(_MCPM.source)}&server=${encodeURIComponent(_MCPM.server)}`),
+        api(`mcp-metrics?hours=${_MCPM.hours}&source=${encodeURIComponent(_MCPM.source)}&server=${encodeURIComponent(_MCPM.server)}${ownerQ("&")}`),
         api(`mcp-context?ctx=${_MCPM.ctx}`),
-        api(`mcp-metrics/recent?limit=80&hours=${_MCPM.hours}&source=${encodeURIComponent(_MCPM.source)}&server=${encodeURIComponent(_MCPM.server)}&errors=${$("#mcpm-errs").checked ? 1 : 0}`)]);
+        api(`mcp-metrics/recent?limit=80&hours=${_MCPM.hours}&source=${encodeURIComponent(_MCPM.source)}&server=${encodeURIComponent(_MCPM.server)}&errors=${$("#mcpm-errs").checked ? 1 : 0}${ownerQ("&")}`)]);
     } catch (e) { $("#mcpm-tiles").innerHTML = `<div class="card hint">Could not load: ${esc(e.message)}</div>`; return; }
+    if (ownerStale(d.owners)) return load();
+    $("#mcpm-own").innerHTML = ownerPick(d.owners); bindOwnerPick(load);
+    $("#mcpm-clear").disabled = !!_ownerF;            // it deletes every user's
     $("#mcpm-ts").textContent = "· " + new Date().toLocaleTimeString();
     const fill = (id, first, vals, cur) => { const el = $(id); el.innerHTML = first + vals.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join(""); if (cur && !vals.includes(cur)) el.insertAdjacentHTML("beforeend", `<option value="${esc(cur)}">${esc(cur)}</option>`); el.value = cur || ""; };
     fill("#mcpm-src", '<option value="">all sources</option>', d.sources || [], _MCPM.source);
@@ -4097,7 +4101,7 @@ async function tabMcpMetrics() {
     $("#mcpm-recent").innerHTML = rc.length
       ? `<table><tr><th>time</th><th>source</th><th>caller</th><th>tool</th><th>result</th><th>duration</th><th title="connect ms (new session) · pacing wait">conn · pace</th><th title="session: reused / new / per-call">session</th><th>tokens</th><th>content</th></tr>`
         + rc.map(x => `<tr><td class="nw">${_tsLabel(x.ts)}</td><td class="nw">${srcPill(x.source)}</td>
-            <td class="nw hint" style="max-width:180px;overflow:hidden;text-overflow:ellipsis" title="${esc((x.caller || "") + (x.client ? " · " + x.client : ""))}">${esc(x.caller || "")}</td>
+            <td class="nw hint" style="max-width:180px;overflow:hidden;text-overflow:ellipsis" title="${esc((x.caller || "") + (x.client ? " · " + x.client : ""))}">${esc(x.caller || "")} ${ownerTag(x.row_owner)}</td>
             <td class="nw mono">${esc(x.server)}/${esc(x.tool)}</td>
             <td>${x.ok ? '<span class="pill ok">ok</span>' : `<span class="pill bad" title="${esc(x.error || "")}">${x.timed_out ? "timeout" : "error"}</span> <span class="hint">${esc((x.error || "").slice(0, 90))}</span>`}${x.attempts > 1 ? ` <span class="hint" title="429 retries">×${x.attempts}</span>` : ""}</td>
             <td class="nw">${_num(x.duration_ms, "ms")}</td>
@@ -4944,14 +4948,16 @@ async function tabWork() {
 window._trainOpts = window._trainOpts || {project: "", status: ""};
 async function tabTraining() {
   const o = window._trainOpts;
-  const d = await api(`training?project=${encodeURIComponent(o.project)}&status=${encodeURIComponent(o.status)}`);
-  const up = await api(`training/datasets?project=${encodeURIComponent(o.project)}`).catch(() => ({datasets: []}));
+  const d = await api(`training?project=${encodeURIComponent(o.project)}&status=${encodeURIComponent(o.status)}${ownerQ("&")}`);
+  if (ownerStale(d.owners)) return tabTraining();
+  const pown = d.project_owners || {};
+  const up = await api(`training/datasets?project=${encodeURIComponent(o.project)}${ownerQ("&")}`).catch(() => ({datasets: []}));
   const c = d.capture || {};
   const stCls = {selected: "ok", eval: "ok", excluded: "warn", duplicate: "", deleted: "bad"};
   const pill = (v, cls) => `<span class="pill ${cls ?? stCls[v] ?? ""}">${esc(v ?? "—")}</span>`;
   const when = ts => ts ? esc(_tsText(ts)) : "";
   const kv = rows => (rows || []).map(r => Object.entries(r).filter(([k]) => k !== "n").map(([, v]) => v ?? "—").join(" / ") + `: <b>${r.n}</b>`).join(" · ") || '<span class="hint">none</span>';
-  const capRows = (c.counts || []).map(r => `<tr><td class="nw">${esc(r.project_id || "(unbound)")}</td><td class="nw">${esc(r.kind)}</td>
+  const capRows = (c.counts || []).map(r => `<tr><td class="nw">${esc(r.project_id || "(unbound)")} ${ownerTag(r.row_owner)}</td><td class="nw">${esc(r.kind)}</td>
     <td class="nw">${r.n}</td><td class="nw">${r.truncated || 0}</td><td class="nw">${r.redacted || 0}</td><td class="nw hint">${when(r.last_ts)}</td></tr>`).join("");
   const projects = new Set();
   const pipes = (d.pipelines || []).map(p => {
@@ -4959,7 +4965,7 @@ async function tabTraining() {
       projects.add(pid);
       const eps = (s.episodes || []).map(e => `${esc(e.kind)} ${pill(e.status)} ${esc(e.split || "")} <b>${e.n}</b>`).join("<br>");
       const reasons = Object.entries(s.exclusion_reasons || {}).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${esc(k)} ${v}`).join(", ");
-      return `<tr><td class="nw"><b>${esc(pid)}</b></td>
+      return `<tr><td class="nw"><b>${esc(pid)}</b> ${ownerTag(pown[pid])}</td>
         <td class="nw">${s.capture?.enabled ? pill("on", "ok") : pill("off", "")} <span class="hint">${esc((s.capture?.sources || []).join(", "))}</span></td>
         <td class="hint" style="white-space:normal">${kv(s.sessions)}</td>
         <td style="white-space:normal">${eps || '<span class="hint">no episodes</span>'}</td>
@@ -4984,7 +4990,7 @@ async function tabTraining() {
     const out = e.outcome || {};
     // the first cell is a button, so an episode opens from the keyboard too (UIUX-11)
     return `<tr class="click" onclick='showTrainingEpisode(${jsq(e.episode_id)})'><td class="nw"><button type="button" class="linkbtn" aria-label="Open episode ${esc(e.episode_id)}" onclick='event.stopPropagation(); showTrainingEpisode(${jsq(e.episode_id)})'><code>${esc(String(e.episode_id).slice(0, 16))}</code></button></td>
-      <td class="nw">${esc(e.project_id)} / ${esc(e.task_id || "—")}</td><td class="nw">${esc(e.kind)}</td><td class="nw">${pill(e.status)}</td><td class="nw">${esc(e.split || "")}</td>
+      <td class="nw">${esc(e.project_id)} / ${esc(e.task_id || "—")} ${ownerTag(e.row_owner)}</td><td class="nw">${esc(e.kind)}</td><td class="nw">${pill(e.status)}</td><td class="nw">${esc(e.split || "")}</td>
       <td class="nw">${esc(out.verification || "UNKNOWN")} · ${esc(out.review || "no review")}${out.approval ? " · approved" : ""}</td>
       <td class="nw">${(e.turns || []).length}</td><td class="hint bw-mid" style="white-space:normal">${esc((e.reasons || []).join(", "))}</td></tr>`;
   }).join("");
@@ -5004,7 +5010,8 @@ async function tabTraining() {
     return `<label style="display:block"><input type="checkbox" class="cap-${kind}" value="${esc(n)}" ${on ? "checked" : ""}> ${esc(n)}${counts[n] ? ` <span class="pill">${counts[n]} today</span>` : ""}</label>`;
   }).join("") : '<span class="hint">none configured</span>';
   $("#main").innerHTML = `
-    <h2>Training data</h2>
+    <div class="row" style="justify-content:space-between;align-items:baseline"><h2>Training data</h2>${ownerPick(d.owners)}</div>
+    ${_ownerF ? `<p class="hint">Only ${esc(_ownerF)}'s projects are shown below. Calls outside a project, and the pipelines' ingestion runs, are of no project and are left out; the settings are everyone's.</p>` : ""}
     <p class="hint">Opt-in capture of model interactions for building training datasets. Foundry records what it received and what it sent to each backend (secrets redacted before writing); the <code>foundry_training</code> pipeline joins that with Kilo/Cline sessions, the coordinator's verification and review records, and git, then curates and exports. After each sprint it runs automatically and uploads validated fine-tuning datasets here; nothing starts training. Episode cards are redacted and truncated.</p>
     <div class="card" id="cap-card"><h3>Foundry capture ${c.enabled ? pill("enabled", "ok") : pill("disabled", "")}</h3>
       <p class="hint">${esc(c.boundary || "")}</p>
@@ -5171,14 +5178,15 @@ async function tabTraining() {
       <div class="row" style="flex-wrap:wrap;gap:6px 12px"><b>Download captured calls</b>
         <select id="cap-dl-q" title="ok = the router saw the call succeed with no thumbs-down and no failed gate/review; verified = ok plus a gate PASS, review APPROVED or vision approval from the coordinator"><option value="">all calls</option><option value="ok">router ok</option><option value="verified">verified by the coordinator</option></select>
         <select id="cap-dl-h"><option value="0">everything kept</option><option value="24">last 24 h</option><option value="168">last 7 days</option></select>
-        <button class="act" id="cap-dl">Download JSONL</button>
+        ${(d.owners || []).length ? `<label title="Users not ticked for training exports on the Users page are left out. Tick to download their calls too."><input type="checkbox" id="cap-dl-users"> also users left out of exports</label>` : ""}
+        <button class="act" id="cap-dl">Download JSONL${_ownerF ? " of " + esc(_ownerF) : ""}</button>
         <span class="hint">one <code>{messages, tools, meta}</code> line per successful call, secrets redacted, reasoning left out</span></div>
       ${capRows ? `<div class="tscroll"><table><tr><th>project</th><th>record</th><th>count</th><th>truncated</th><th>redacted</th><th>last</th></tr>${capRows}</table></div>${c.counts_at ? `<p class="hint">counted ${when(c.counts_at)}; recounted in the background when older than five minutes</p>` : ""}`
         : c.counts_pending ? '<p class="hint">Counting the records in the background (the store is large). Open this tab again in a minute.</p>'
         : '<p class="hint">No capture records.</p>'}</div>
     <div class="card"><h3>Fine-tuning datasets in Foundry</h3>
       <p class="hint">Uploaded automatically after each sprint by <code>foundry_training auto</code> (validated; secrets re-checked on arrival). If an upload fails, the dataset stays in the workstation library (<code>~/.foundry-training/library/INDEX.json</code>) and is retried after the next sprint.</p>
-      ${(up.datasets || []).length ? `<div class="tscroll"><table><tr><th>dataset</th><th>project</th><th>kind</th><th>format</th><th>examples</th><th>episodes</th><th>validation</th><th>uploaded</th><th>download</th></tr>${up.datasets.map(x => `<tr><td class="nw"><code>${esc(x.dataset_id)}</code></td><td class="nw">${esc(x.project_id)}</td><td class="nw">${esc(x.kind)}</td><td class="nw">${esc(x.target)}</td>
+      ${(up.datasets || []).length ? `<div class="tscroll"><table><tr><th>dataset</th><th>project</th><th>kind</th><th>format</th><th>examples</th><th>episodes</th><th>validation</th><th>uploaded</th><th>download</th></tr>${up.datasets.map(x => `<tr><td class="nw"><code>${esc(x.dataset_id)}</code></td><td class="nw">${esc(x.project_id)} ${ownerTag(x.row_owner)}</td><td class="nw">${esc(x.kind)}</td><td class="nw">${esc(x.target)}</td>
         <td class="nw">${x.examples}</td><td class="nw">${x.episodes}</td><td class="nw">${pill(x.validation_ok ? "valid" : "invalid", x.validation_ok ? "ok" : "bad")}</td><td class="nw hint">${when(x.uploaded_ts)}</td>
         <td class="nw"><button onclick='downloadTrainingFile(${jsq(x.dataset_id)}, "data.jsonl")'>data.jsonl</button> <button onclick='downloadTrainingFile(${jsq(x.dataset_id)}, "manifest.json")'>manifest</button></td></tr>`).join("")}</table></div>` : '<p class="hint">No datasets uploaded yet.</p>'}</div>
     ${pipes || '<div class="card"><p class="hint">No training pipeline has reported. Run <code>python -m foundry_training push --foundry-url …</code> after ingesting.</p></div>'}
@@ -5186,6 +5194,7 @@ async function tabTraining() {
       <div class="row"><label>project</label><select id="tr-proj"><option value="">all</option>${[...projects].filter(Boolean).sort().map(p => `<option ${p === o.project ? "selected" : ""}>${esc(p)}</option>`).join("")}</select>
         <label>status</label><select id="tr-st">${["", "selected", "eval", "excluded", "duplicate", "deleted"].map(s => `<option value="${s}" ${s === o.status ? "selected" : ""}>${s || "all"}</option>`).join("")}</select></div>
       ${eps ? `<div class="tscroll"><table><tr><th>episode</th><th>project / task</th><th>kind</th><th>status</th><th>split</th><th>outcome at head</th><th>turns</th><th>exclusion reasons</th></tr>${eps}</table></div>` : '<p class="hint">No episodes reported.</p>'}</div>`;
+  bindOwnerPick(render);
   $("#tr-proj").onchange = e => { o.project = e.target.value; render(); };
   $("#tr-st").onchange = e => { o.status = e.target.value; render(); };
   const total = kind => document.querySelectorAll(`.cap-${kind}`).length;
@@ -5310,7 +5319,7 @@ async function tabTraining() {
       const r = await api("recall/search", {method: "POST", body: {query: q}});
       if (!(r.hits || []).length) { $("#rc-msg").textContent = r.note || "nothing similar enough"; return; }
       $("#rc-msg").innerHTML = r.hits.map(h =>
-        `<div style="margin:4px 0"><b>${(h.similarity * 100).toFixed(0)}%</b> ${esc(h.tier)}${h.task_id ? " · " + esc(h.task_id) : ""}${(h.tools || []).length ? " · tools: " + esc(h.tools.slice(0, 6).join(", ")) : ""}<br><i>${esc((h.gist || h.request).slice(0, 220))}</i><br>${esc(h.solution.slice(0, 300))}...</div>`).join("");
+        `<div style="margin:4px 0"><b>${(h.similarity * 100).toFixed(0)}%</b> ${h.owner ? esc(h.owner === "?" ? "owner not known" : h.owner + "'s work") + " · " : ""}${esc(h.tier)}${h.task_id ? " · " + esc(h.task_id) : ""}${(h.tools || []).length ? " · tools: " + esc(h.tools.slice(0, 6).join(", ")) : ""}<br><i>${esc((h.gist || h.request).slice(0, 220))}</i><br>${esc(h.solution.slice(0, 300))}...</div>`).join("");
     } catch (e) { $("#rc-msg").textContent = e.message; }
   };
   if ($("#prep-save")) $("#prep-save").onclick = () => capSet({
@@ -5344,7 +5353,7 @@ async function tabTraining() {
     } catch (e) { toast(e.message, true); }
   };
   $("#cap-dl").onclick = () => _downloadAdmin(
-    `training/capture/download?quality=${$("#cap-dl-q").value}&hours=${$("#cap-dl-h").value}`,
+    `training/capture/download?quality=${$("#cap-dl-q").value}&hours=${$("#cap-dl-h").value}${ownerQ("&")}${($("#cap-dl-users") || {}).checked ? "&include_users=1" : ""}`,
     `foundry-captured-calls${$("#cap-dl-q").value ? "-" + $("#cap-dl-q").value : ""}.jsonl`);
 }
 async function _downloadAdmin(path, filename) {
@@ -5660,8 +5669,12 @@ async function tabMachines() {
       : r && r.state === "reseeding" ? pill("reseeding", "warn")
       : r && r.state === "error" ? pill("error", "bad")
       : p.use === "bound" ? pill("bound to a track") : pill("idle", "ok");
-    const own = p.owner ? `<div class="hint">owner: ${esc(p.owner)}</div>` : "";
-    return `<div>${doing} ${st}</div>${own}${why}${ready}<div>${pick} ${force}</div>`;
+    const own = (p.tracks || []).map(t => `<div class="hint">track ${esc(t.track)}${t.sprint ? ` (${esc(t.sprint)})` : ""}</div>`).join("") +
+      (p.owner ? `<div class="hint">owner: ${esc(p.owner)}</div>` : "");
+    // v0.181.371: the Roblox account the slot is recorded for; none = nothing checks it
+    const ac = p.account && m.project && !p.signin ? p.account : null;
+    const acct = !ac ? "" : `<div class="hint">Roblox account: ${ac.recorded ? `user ${esc(ac.recorded)}` : "not recorded, so not checked"} <button class="act" data-mc-account="${esc(m.name)}" title="Which Roblox account this slot's Studio is signed in to. Every gate, reseed and hourly check then compares it">${ac.recorded ? "Change…" : "Record…"}</button></div>`;
+    return `<div>${doing} ${st}</div>${own}${acct}${why}${ready}<div>${pick} ${force}</div>`;
   };
   const when = ts => ts ? esc(_tsText(ts)) : "";
   const pill = (t, cls = "") => `<span class="pill ${cls}">${esc(t)}</span>`;
@@ -5960,32 +5973,57 @@ async function tabMachines() {
     if (!confirm(`Use ${b.dataset.mcReseedAccept} as it is? Its project may then run gates on it although the slot doctor did not pass.`)) return;
     api(`machines/${encodeURIComponent(b.dataset.mcReseedAccept)}/reseed`, {method: "POST", body: {accept: true}}).then(() => { toast("The slot is used as it is"); render(); }).catch(e => toast(e.message, true));
   });
+  document.querySelectorAll("[data-mc-account]").forEach(b => b.onclick = () => {
+    const n = b.dataset.mcAccount, p = poolOf(n) || {}, ac = p.account || {}, slot = p.slot || n;
+    const id = prompt(`The Roblox user id ${slot}'s Studio is signed in to (look at the slot's desktop; 0 removes the record). ${ac.owner ? `The slot is ${ac.owner}'s${ac.owner_rid ? `, whose id on Access → Users is ${ac.owner_rid}` : ""}.` : ""} When Studio is signed in to another account, that account is signed out and the slot waits for a sign-in.`, ac.recorded || ac.owner_rid || "");
+    if (id == null || !id.trim()) return;
+    const want = /^0+$/.test(id.trim()) ? `${slot} no account` : `${slot} ${id.trim()}`;
+    const typed = prompt(`${want.endsWith("no account") ? `Stop checking ${slot}'s Roblox account?` : `Record that ${slot} uses Roblox user ${id.trim()}?`} Type: ${want}`);
+    if (typed == null) return;
+    api(`machines/${encodeURIComponent(n)}/roblox-account`, {method: "POST", body: {roblox_user: id.trim(), confirm: typed}}).then(() => { toast("Recorded: the slot's coordinator checks it within the hour, and at every gate"); render(); }).catch(e => toast(e.message, true));
+  });
   document.querySelectorAll("[data-mc-assign-cancel]").forEach(b => b.onclick = () =>
     api(`machines/${encodeURIComponent(b.dataset.mcAssignCancel)}/assign/cancel`, {method: "POST"}).then(() => { toast("Cancelled"); render(); }).catch(e => toast(e.message, true)));
-  document.querySelectorAll("[data-mc-assign-force]").forEach(b => b.onclick = () => {
+  document.querySelectorAll("[data-mc-assign-force]").forEach(b => b.onclick = async () => {
     const [n, to] = b.dataset.mcAssignForce.split("|");
+    // v0.181.371 (D22): the slot's own host says whether it is in use; without its answer the
+    // confirm says so, and the admin types it
+    b.disabled = true; b.textContent = "Asking the slot…";
+    let h;
+    try { h = await askSlotHost(n, to); }
+    catch (e) { toast(e.message, true); return render(); }
+    b.disabled = false; b.textContent = "Force move";
+    if (h.state === "busy") { toast(`${n} is in use: ${h.why}. Force move waits until it is free.`, true); return render(); }
     const p = poolOf(n) || {}, m0 = d.machines.find(x => x.name === n) || {};
-    const want = `${p.slot || m0.slot} ${m0.project || "-"} ${to}`;
+    const want = h.confirm;
     // v0.181.337 (D22): the confirm names both owners; the new project's reseed still waits
     // while the slot host's lock or a gate marker holds the slot
     const who = `${m0.project || "-"} (${p.owner || "?"}) to ${to} (${p.to_owner || "?"})`;
-    const typed = prompt(`Force ${n} from ${who} without its coordinator's release? Only when ${m0.project}'s coordinator is offline and the slot is idle${p.use ? ` (it reports: ${p.use === "gate" ? "a gate is running" : "a track is bound"})` : ""}. The slot host's lock and gate markers still hold the reseed until they clear. Type: ${want}`);
+    const typed = prompt(`Force ${n} from ${who} without its coordinator's release? Only when ${m0.project}'s coordinator is offline and the slot is idle${p.use ? ` (it reported last: ${p.use === "gate" ? "a gate is running" : "a track is bound"})` : ""}. ${h.state === "idle" ? `Its host says the slot is idle (${h.why}).` : `NOBODY CHECKED that it is idle: ${h.why}. A sprint may still run on it.`} The slot host's lock and gate markers still hold the reseed until they clear. Type: ${want}`);
     if (typed == null) return;
     api(`machines/${encodeURIComponent(n)}/assign`, {method: "POST", body: {project: to, force: true, confirm: typed}}).then(assignDone).catch(e => toast(e.message, true));
   });
   document.querySelectorAll("[data-mc-revoke]").forEach(b => b.onclick = () => {
     const n = b.dataset.mcRevoke;
-    if (confirm(`Revoke ${n}? Its key stops working now; the slot deletes its secret files at its next pull.`))
+    if (confirm(`Revoke ${n}? Its keys stop working now, its control-center sessions end, and the slot hosts stop trusting its ssh key at their next sync. A slot deletes its secret files at its next pull. A workstation's Studio slot that is enrolled is a machine of its own and keeps its key: revoke it too if the PC is gone.`))
       api(`machines/${encodeURIComponent(n)}/revoke`, {method: "POST"}).then(() => { toast("Revoked"); render(); }).catch(e => toast(e.message, true));
   });
   document.querySelectorAll("[data-mc-del]").forEach(b => b.onclick = () => {
     const n = b.dataset.mcDel;
-    if (confirm(`Delete ${n}? Its key and its slot settings are removed (the LXC itself is not touched).`))
+    if (confirm(`Delete ${n}? Its keys, its ssh key on the slot hosts and its slot settings are removed (the LXC itself is not touched).`))
       api(`machines/${encodeURIComponent(n)}`, {method: "DELETE"}).then(() => { toast("Deleted"); render(); }).catch(e => toast(e.message, true));
   });
 }
 
 /* ------------------------------------------------------------ fleet -- */
+// v0.181.371: asks a slot's host (through another project's coordinator) and waits for the answer
+async function askSlotHost(name, to, wait = ms => new Promise(r => setTimeout(r, ms))) {
+  const path = `machines/${encodeURIComponent(name)}/assign/ask`;
+  let h = await api(path, {method: "POST", body: {project: to}});
+  for (let i = 0; i < 50 && h.state === "asking"; i++) { await wait(2000); h = await api(`${path}?project=${encodeURIComponent(to)}`); }
+  return h;
+}
+
 // Fleet (Distributed Foundry, fleet.py GET /admin/api/fleet): every machine across all
 // projects in one table. Words: a slot = a machine that runs Studio and lanes; a lane = a
 // track whose worktree and sessions live on a slot; the junction = the main workstation
@@ -6971,6 +7009,11 @@ async function tabUsers() {
         <input id="ua-hosts" style="min-width:280px" value="${esc((st.host_names || []).join(", "))}" placeholder="more names, e.g. router.lan, *.home.lan"
           title="Names besides the router's own, comma-separated. A leading *. matches any sub-name. Addresses are always answered.">
         <span class="hint">Own names: ${(st.own_host_names || []).map(n => `<code>${esc(n)}</code>`).join(" ")}. This page came in as <code>${esc(st.your_host || "?")}</code>.</span></div>
+      <div class="row"><label for="ua-keyless">Without a key, while users are on: personas and embedding models</label>
+        <input id="ua-keyless" style="min-width:280px" value="${esc((st.keyless_personas || []).join(", "))}" placeholder="none: a call without a key is refused"
+          title="A call without a key has no owner, so no user's limits hold for it. It may use only these personas (comma-separated), and never a backend in an agent assignment group while assignments are enforced.">
+        <label class="sw" title="Pictures, speech and video for calls without a key"><input type="checkbox" id="ua-keyless-media"${st.keyless_media ? " checked" : ""}>and media</label></div>
+      ${(st.keyless_seen || []).length ? `<div class="row warn" id="ua-keyless-seen">${st.enabled ? "Called" : "These programs called"} without a key in the last week${st.enabled ? "" : ", and are refused once users are on unless their personas (for pictures and speech: the media box) are allowed above. Give each one its own key first (Access → Clients &amp; Keys)"}: ${st.keyless_seen.map(k => `<code>${esc(k.addr || "?")}</code> ${esc(k.program || "")} (${esc([...(k.personas || []), ...((k.kinds || []).includes("media") ? ["pictures or speech since the router started"] : [])].join(", ") || "no persona")}, ${esc(k.calls)} calls)`).join("; ")}</div>` : ""}
       ${(st.hosts_refused || []).length ? `<div class="row warn">The host name check would refuse names clients used in the last day: ${st.hosts_refused.map(w => `<code>${esc(w.host)}</code> (${esc(w.client || "no key")})`).join(", ")}. Add them to the names before turning it on.</div>` : ""}
       ${(st.pinned || []).length ? `<div class="row"><span class="hint">Kept addresses (always allowed):</span> ${st.pinned.map(a => `<code>${esc(a)}</code> <button class="act" data-pin-del="${esc(a)}" title="Stop keeping this address allowed">Remove</button>`).join(" ")}</div>` : ""}
       ${(st.would_refuse || []).length ? `<div class="row warn">The allow-list would refuse clients seen in the last day: ${st.would_refuse.map(w => `${esc(w.client)} <code>${esc(w.addr)}</code>`).join(", ")}. Add their ranges (Tailscale is 100.64.0.0/10) before turning users on.</div>` : ""}
@@ -7025,9 +7068,13 @@ async function tabUsers() {
     const ranges = $("#ua-ranges").value.split(",").map(x => x.trim()).filter(Boolean);
     const body = {enabled: $("#ua-enabled").checked, allow_http_login: $("#ua-http").checked,
       session_hours: Number($("#ua-hours").value) || 12, allowlist_enabled: $("#ua-allow").checked, allowlist: ranges,
-      host_check: $("#ua-hostcheck").checked, host_names: $("#ua-hosts").value.split(",").map(x => x.trim()).filter(Boolean)};
+      host_check: $("#ua-hostcheck").checked, host_names: $("#ua-hosts").value.split(",").map(x => x.trim()).filter(Boolean),
+      keyless_personas: $("#ua-keyless").value.split(",").map(x => x.trim()).filter(Boolean), keyless_media: $("#ua-keyless-media").checked};
     const admins = (st.admins || []).map(a => `${a.name} (changed ${tsText(a.updated_ts)})`).join(", ");
-    if (body.enabled && !st.enabled && !confirm(`Turn users on? Every page then asks you to sign in. Admin users who can sign in: ${admins || "none"}. Check that you know each of them. Keep this browser tab open until you have signed in once in another tab.`)) return;
+    const named = body.keyless_personas.map(x => x.toLowerCase()), kinds = k => k.kinds || ["inference"];
+    const nokey = (st.keyless_seen || []).filter(k => (kinds(k).includes("media") && !body.keyless_media) || (kinds(k).includes("inference") && (!(k.personas || []).length || k.personas.some(p => !named.includes(String(p).toLowerCase())))));
+    const cut = nokey.length ? ` ${nokey.length} program(s) that called without a key in the last week will be refused (listed on this page).` : "";
+    if (body.enabled && !st.enabled && !confirm(`Turn users on? Every page then asks you to sign in.${cut} Admin users who can sign in: ${admins || "none"}. Check that you know each of them. Keep this browser tab open until you have signed in once in another tab.`)) return;
     try { await api("config/users_auth", {method: "POST", body}); toast("Saved"); tabUsers(); } catch (e) { toast(e.message, true); }
   };
 }
@@ -7070,11 +7117,14 @@ async function tabGitServers() {
         <tr><td>Forgejo · installer</td><td>${esc(s.forgejo || "?")} · ${esc(s.foundry || "?")}</td></tr>
         <tr><td>disk · repos</td><td>${s.disk_pct != null ? esc(String(s.disk_pct)) + "%" : "?"} · ${s.repos != null ? esc(String(s.repos)) : "?"}</td></tr>
         <tr><td>last backup</td><td>${b.last_ts ? ago(b.last_ts) : "none yet"}${b.ok === false ? ' <span class="pill bad">failed</span>' : ""} ${b.dest ? `<span class="hint">to ${esc(b.dest)}${b.daily != null ? ` · ${esc(String(b.daily))} daily, ${esc(String(b.weekly || 0))} weekly copies` : ""}</span>` : ""}</td></tr>
+        <tr><td>Proxmox backup</td><td>${g.pve_backup_ts ? `weekly, checked ${ago(g.pve_backup_ts)}` : "not recorded"} <span class="hint">(what an admin said; Foundry cannot see Proxmox)</span></td></tr>
         <tr><td>last report</td><td>${ago(g.last_seen)} <span class="hint">from ${esc(g.hostname || g.enrolled_addr || "?")}</span></td></tr>
         ${g.checked && g.checked.ts ? `<tr><td>last check</td><td>${g.checked.ok ? '<span class="pill ok">ok</span>' : '<span class="pill bad">failed</span>'} ${esc(g.checked.detail || "")}</td></tr>` : ""}
       </table>` : `<p class="hint">${g.code_pending ? "Waiting for its installer (the code works until " + esc(_tsText(g.code_expires)) + ")." : "Not installed yet: make a code and run the installer."}</p>`}
       <div class="row">
-        ${g.enrolled_ts ? `<button class="act" data-gs-check="${esc(g.name)}" type="button">Check now</button>` : ""}
+        ${g.enrolled_ts ? `<button class="act" data-gs-check="${esc(g.name)}" type="button">Check now</button>
+        <button class="act" data-gs-pve="${esc(g.name)}" data-on="1" type="button" title="A weekly Proxmox backup of this container (Datacenter → Backup) brings the whole server back. Press this once you have looked that it is there.">${g.pve_backup_ts ? "Checked again" : "Proxmox backup is set up"}</button>
+        ${g.pve_backup_ts ? `<button class="act" data-gs-pve="${esc(g.name)}" data-on="" type="button" title="Take the record back">There is none</button>` : ""}` : ""}
         <button class="act" data-gs-code="${esc(g.name)}" type="button">${g.enrolled_ts ? "New code (install again)" : "New code and commands"}</button>
         <button class="act danger" data-gs-del="${esc(g.name)}" type="button">Remove</button>
       </div></div>`;
@@ -7151,6 +7201,8 @@ async function tabGitServers() {
     if (b.textContent.startsWith("New code (") && !confirm(`Make a new code for ${n}? Installing with it gives the server a new report token and stores the admin token again.`)) return;
     try { showCode(`Install ${n}`, await api(`git-servers/${encodeURIComponent(n)}/code`, {method: "POST"})); } catch (e) { toast(e.message, true); }
   });
+  m.querySelectorAll("[data-gs-pve]").forEach(b => b.onclick = () =>
+    run(api(`git-servers/${encodeURIComponent(b.dataset.gsPve)}/pve-backup`, {method: "POST", body: {on: !!b.dataset.on}}), "Recorded"));
   m.querySelectorAll("[data-gs-check]").forEach(b => b.onclick = async () => {
     try { const r = await api(`git-servers/${encodeURIComponent(b.dataset.gsCheck)}/check`, {method: "POST"}); toast(r.detail, !r.ok); render(); } catch (e) { toast(e.message, true); }
   });
@@ -7158,8 +7210,14 @@ async function tabGitServers() {
   if (gmAdd) gmAdd.onclick = async () => {
     const [owner, repo] = $("#gm-repo", m).value.trim().split("/");
     try {
-      const r = await api(`git-servers/${encodeURIComponent($("#gm-server", m).value)}/mirrors`, {method: "POST", body: {project: $("#gm-project", m).value.trim(), kind: $("#gm-kind", m).value,
+      const ask = big => api(`git-servers/${encodeURIComponent($("#gm-server", m).value)}/mirrors`, {method: "POST", body: {...(big ? {big_ok: true} : {}), project: $("#gm-project", m).value.trim(), kind: $("#gm-kind", m).value,
         owner: owner || "", repo: repo || "", remote_url: $("#gm-remote", m).value.trim(), token_secret: $("#gm-secret", m).value.trim()}});
+      let r;
+      try { r = await ask(false); }
+      catch (e) {          // v0.181.371: a repo over GitHub's 2 GB per push
+        if (((e.body || {}).error || {}).code !== "big_repo" || !confirm(`${e.message}\n\nSet the mirror up anyway?`)) throw e;
+        r = await ask(true);
+      }
       const k = (r.mirror && r.mirror.settings) || {};
       toast(r.mirror && r.mirror.settings_written ? "Mirror set up; the game's draft settings say both mode (an admin deploys them)"
         : `Mirror set up. On Project settings → Git hosting, set: both, primary ${k.git_primary || "?"}, mirror URL ${k.mirror_url || "?"} (a record; nothing else needs it)`);
@@ -11587,7 +11645,7 @@ function mediaCard(md) {
     const thumbs = (j.artifacts || []).map(a =>
       `<button type="button" class="thumb-btn" aria-label="Open image ${a.index + 1} of job ${esc(j.job_id)} (${a.width} by ${a.height})" disabled><img class="media-thumb" data-src="media/artifacts/${esc(j.job_id)}/${a.index}" alt="Image ${a.index + 1} from ${esc(j.model || "the job")}" title="${a.width}×${a.height}, ${Math.round(a.bytes / 1024)} KB"></button>`).join("");
     return `<tr><td class="mono nw">${esc((j.created_at || "").slice(0, 19))}</td>
-      <td class="nw">${esc(j.client_id || "")}</td><td class="mono nw">${esc(j.model)}</td>
+      <td class="nw">${esc(j.client_id || "")} ${ownerTag(j.row_owner)}</td><td class="mono nw">${esc(j.model)}</td>
       <td class="nw"><span class="pill ${cls}">${esc(j.status)}</span>${j.attempts > 1 ? ` <span class="hint">${j.attempts} tries</span>` : ""}${err}</td>
       <td style="max-width:360px;white-space:normal">${esc(j.prompt)}</td>
       <td class="nw">${fmtDur(j.duration_ms)}</td><td class="nw">${thumbs}
@@ -13929,12 +13987,34 @@ async function tabEvals() {
     setTimeout(() => { if (current === "Evals") render(); }, 4000);
 }
 
+/*owner-filter-start*/
+// v0.181.371 (plan 10.4, D14): with two users or more, the admin's log pages say whose each row
+// is and can show one user's. The server filters; the choice is kept while the page is open.
+let _ownerF = "";
+function ownerQ(sep) { return _ownerF ? `${sep}owner=${encodeURIComponent(_ownerF)}` : ""; }
+// true when the kept choice names nobody any more: the page reads again without it
+function ownerStale(names) {
+  if (!_ownerF || (names || []).includes(_ownerF)) return false;
+  _ownerF = ""; return true;
+}
+function ownerPick(names) {
+  if (!(names || []).length) return "";
+  return `<label class="hint" style="margin:0" title="Show one user's rows. A row is of the user whose key made the call, else of its project's owner, else the first admin's.">owner
+    <select data-ownerpick><option value="">everyone</option>${names.map(o => `<option value="${esc(o)}"${o === _ownerF ? " selected" : ""}>${esc(o)}</option>`).join("")}</select></label>`;
+}
+function ownerTag(o) { return o ? `<span class="pill" title="Owner: ${esc(o)}">${esc(o)}</span>` : ""; }
+function bindOwnerPick(then) {
+  document.querySelectorAll("[data-ownerpick]").forEach(x => x.onchange = () => { _ownerF = x.value; then(); });
+}
+/*owner-filter-end*/
+
 async function tabUsage() {
   const [d, q, ce, su, md, bg] = await Promise.all([
-    api("usage?limit=100"), api("quota"), api("tool_calls?executed_code=1&limit=50"),
-    api("subscription-usage").catch(() => null), api("media?limit=20").catch(() => null),
+    api("usage?limit=100" + ownerQ("&")), api("quota"), api("tool_calls?executed_code=1&limit=50" + ownerQ("&")),
+    api("subscription-usage").catch(() => null), api("media?limit=20" + ownerQ("&")).catch(() => null),
     api("budgets").catch(() => null)]);
-  const reqs = d.requests || [];
+  if (ownerStale(d.owners)) return tabUsage();
+  const reqs = d.requests || [], owned = !!(d.owners || []).length;
 
   // ---- Code-execution audit (the sandbox's strongest audit trail) ---------------
   const codeCalls = ce.tool_calls || [];
@@ -13951,7 +14031,7 @@ async function tabUsage() {
       catch (e) { code = c.arguments || ""; }
       return `<tr>
         <td class="mono nw">${esc((c.ts || "").slice(0, 19))}</td>
-        <td class="nw">${esc(c.persona || "")}</td>
+        <td class="nw">${esc(c.persona || "")} ${ownerTag(c.row_owner)}</td>
         <td class="mono nw">${esc(c.caller || "")}</td>
         <td class="mono nw">${esc(c.server)}/${esc(c.tool)}</td>
         <td><span class="pill ${c.ok ? "ok" : "bad"}">${c.ok ? "ok" : "fail"}</span>
@@ -14037,6 +14117,7 @@ async function tabUsage() {
   };
   const rows = reqs.map(r => `<tr>
     <td class="mono nw">${esc((r.ts || "").slice(0, 19))}</td>
+    ${owned ? `<td class="nw">${ownerTag(r.row_owner)}</td>` : ""}
     <td class="nw">${esc(r.persona || r.client_model)}</td>
     <td>${modeBadge(r.mode)}</td>
     <td><div class="clamp2" title="${esc(r.summary)}">${esc(r.summary)}</div></td>
@@ -14051,13 +14132,14 @@ async function tabUsage() {
     </tr>`).join("");
   $("#main").innerHTML = `
     <div class="row" style="justify-content:space-between;align-items:baseline">
-      <h2 style="margin:0">Requests <span class="hint" style="font-weight:normal">— the last ${reqs.length} the router handled</span></h2>
+      <h2 style="margin:0">Requests <span class="hint" style="font-weight:normal">— the last ${reqs.length} the router handled${_ownerF ? " for " + esc(_ownerF) : ""}</span></h2>
+      <span class="row" style="margin:0">${ownerPick(d.owners)}
       <button class="act" onclick="clearLog('usage','usage log entries')"
-        ${reqs.length ? "" : "disabled"}>Clear usage log</button>
+        ${reqs.length && !_ownerF ? "" : "disabled"}${_ownerF ? ' title="Clears every user\'s rows: choose everyone first."' : ""}>Clear usage log</button></span>
     </div>
     <p class="hint"><b>model(s)</b> is who answered; <b>tools (MCP)</b> is which of Foundry's own MCP servers
       the request used (open a badge for each call). A <b>direct · client tools</b> row used the client's own tools.</p>
-    <table><tr><th>time (UTC)</th><th>persona</th><th>mode</th><th>request</th>
+    <table><tr><th>time (UTC)</th>${owned ? "<th>owner</th>" : ""}<th>persona</th><th>mode</th><th>request</th>
     <th>model(s)</th><th>tools (MCP)</th><th>steps</th><th>time</th><th>cost</th><th>guard</th><th>status</th><th title="Rate this response — feeds the insight digest and per-persona quality trends">rate</th></tr>${rows}</table>
     ${budgetCard(bg)}
     ${quotaCard(q)}
@@ -14067,6 +14149,7 @@ async function tabUsage() {
     ${mcpCard}`;
   bindSubUsageCard();
   bindMediaCard();
+  bindOwnerPick(render);
 }
 
 // Thumbs feedback from the Usage tab (quality tracking Phase 1). Re-render so
@@ -14081,15 +14164,18 @@ async function sendFeedback(requestLogId, rating) {
 
 /* ---------------------------------------------------------------- events -- */
 async function tabEvents() {
-  const d = await api("events?limit=200");
+  const d = await api("events?limit=200" + ownerQ("&"));
+  if (ownerStale(d.owners)) return tabEvents();
+  const owned = !!(d.owners || []).length;
   const f = window._evFilter = window._evFilter || {level: "all", source: ""};
   const bad = e => e.level === "error" || e.level === "warning";
   const n = {all: d.events.length, problems: d.events.filter(bad).length, error: d.events.filter(e => e.level === "error").length};
   const sources = [...new Set(d.events.map(e => e.source).filter(Boolean))].sort();
   if (f.source && !sources.includes(f.source)) f.source = "";
-  const head = "<tr><th>time (UTC)</th><th>level</th><th>source</th><th>message</th><th></th></tr>";
+  const head = `<tr><th>time (UTC)</th>${owned ? "<th>owner</th>" : ""}<th>level</th><th>source</th><th>message</th><th></th></tr>`;
   const row = e => `<tr>
     <td class="mono nw">${esc((e.ts || "").slice(0, 19))}</td>
+    ${owned ? `<td class="nw">${ownerTag(e.row_owner)}</td>` : ""}
     <td><span class="pill ${e.level === "error" ? "bad" : e.level === "warning" ? "warn" : "ok"}">${esc(e.level)}</span></td>
     <td class="nw">${esc(e.source)}</td><td>${esc(e.message)}</td>
     <td>${e.detail ? `<details><summary class="nw">detail</summary><span class="mono" style="white-space:pre-wrap">${esc(e.detail)}</span></details>` : ""}</td>
@@ -14104,13 +14190,14 @@ async function tabEvents() {
     <div class="row" style="justify-content:space-between;align-items:baseline">
       <h2 style="margin:0">Events <span class="hint" style="font-weight:normal">— what the router decided and why, newest first</span></h2>
       <button class="act" onclick="clearLog('events','event log entries')"
-        ${d.events.length ? "" : "disabled"}>Clear event log</button>
+        ${d.events.length && !_ownerF ? "" : "disabled"}${_ownerF ? ' title="Clears every user\'s rows: choose everyone first."' : ""}>Clear event log</button>
     </div>
     <div class="tb">
       <div class="seg" id="ev-levels" role="tablist" aria-label="Level">${[["all", "All"], ["problems", "Warnings and errors"], ["error", "Errors"]].map(([k, l]) =>
         `<button data-l="${k}" class="${f.level === k ? "on" : ""}">${l}<b>${n[k]}</b></button>`).join("")}</div>
       <select id="ev-source" aria-label="Source"><option value="">every source</option>${sources.map(x =>
         `<option${x === f.source ? " selected" : ""}>${esc(x)}</option>`).join("")}</select>
+      ${ownerPick(d.owners)}
     </div>
     <table id="ev-table"></table>
     <p class="hint" id="ev-none" hidden>No events match these filters.</p>`;
@@ -14121,6 +14208,7 @@ async function tabEvents() {
     draw();
   };
   $("#ev-source").onchange = e => { f.source = e.target.value; draw(); };
+  bindOwnerPick(render);
   draw();
 }
 

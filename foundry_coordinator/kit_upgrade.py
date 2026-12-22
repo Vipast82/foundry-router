@@ -91,6 +91,30 @@ def has_head(repo) -> bool:
     return _git(repo, "rev-parse", "--verify", "--quiet", "HEAD^{commit}").returncode == 0
 
 
+_SEEN: dict = {}
+
+
+def version_on_disk(repo) -> str:
+    """The kit version in the checkout's lock, for the game card (v0.181.371): "" when the
+    game is not on the kit. Read again only when the file changed, so every heartbeat can ask;
+    raises when the lock is there and cannot be read."""
+    p = Path(repo) / NG.LOCK_REL
+    try:
+        st = p.stat()
+    except FileNotFoundError:
+        if not Path(repo).is_dir():
+            raise                           # the checkout itself is not there: not known
+        return ""
+    key = (st.st_mtime_ns, st.st_size)
+    hit = _SEEN.get(str(p))
+    if hit is None or hit[0] != key:
+        ver = str(json.loads(p.read_text(encoding="utf-8")).get("version") or "")
+        if not VERSION_RE.match(ver):
+            raise KitError(f"{NG.LOCK_REL} names no version")
+        hit = _SEEN[str(p)] = (key, ver)
+    return hit[1]
+
+
 def read_lock(repo, rev: str = "HEAD") -> dict:
     r = _git(repo, "show", f"{rev}:{NG.LOCK_REL}")
     if r.returncode != 0:

@@ -1,3 +1,68 @@
+## v0.181.371 - Before users are switched on: what each caller may see and do is kept apart, a call without a key has its own closed rights, a revoked machine loses all it had, and the slot, game and git pages the plan still lacked
+
+List B of the review of 2026-12-21, third of four, and the second part of the plan audit of the same day. AU's settings, personas and routes do not change. Users are still off on this router; most of this counts from the moment they are switched on. No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md.
+
+**What belongs to a caller stays with that caller** (while users are on; with users off everything is as before).
+- Everything the router keeps between calls has its owner now: tool rounds of the chat, the semantic cache, lessons and recall, media and video jobs, agent-to-agent tasks and conversations, the frontier helper's notes, stored tool pictures. Before, some were kept by session name or by content alone, so a caller could get another one's text back.
+- A video is read by the caller that made it, or by an admin's key. With users off, programs without a key still see each other's, as before.
+- Entries from before this release are not used for a user until the router knows whose they are.
+- An admin's request searches only the admins' part.
+
+**A call without a key** (Access -> Users). Without a key there is no user, so no user's limits held for such a call. While users are on it is a caller of its own, with only what the page names:
+- **Without a key: personas and embedding models** (empty: it is refused) and **and media**. Never a backend in an agent assignment group while assignments are enforced. Its session headers name no other session.
+- The page lists the programs that called without a key in the last week, and says before you switch users on how many of them will be refused. Give each its own key first.
+
+**A revoked machine or key loses everything it had.** Revoke, a key that is turned off, deleted, rotated, given to someone else or left without the scope a coordinator needs, a restored or imported config that changes a key, a user who is switched off and an admin who becomes a user: each ends the machine's control-center sessions and its hold on projects, takes its ssh key off every slot host, and Revoke also cancels a code that waits. Before, the key alone stopped working. A key that keeps its rights with fewer projects loses its hold on the others. A key that works again gives its ssh key again when its coordinator starts.
+
+**The control center.**
+- An action sent again under the same key with other content is refused (409). Before, it was dropped and reported as done.
+- A user's page no longer asks again and again for what only an admin may see, and a secret goes to the game whose page is open.
+- The chat's admin calls: each write the router has is on one of two lists, the ones the chat may make and the ones it may not. A test fails when a new one is on neither.
+
+**Costs.** The limit on paid calls counts each step a persona makes, also the ones before its answer. A model whose price "varies" is a paid one. A server of your own (Ollama, llama.cpp, vLLM, Unsloth, or an address in your network, Tailscale names too) is free.
+
+**Slots** (Access -> Machines -> Slots).
+- **Force move asks first.** The project's own coordinator is offline then, so another project's coordinator asks the slot's host: is there a slot lock, a live gate marker or a busy process? "In use" refuses the move. When nobody could ask, the page says why and the confirm text ends with `NOT CHECKED`. It is never shown as idle.
+- **The Roblox account, on every slot.** Before, only a slot that had changed users was checked. An admin can now record which Roblox account a slot is signed in to (**Record account**, with a typed confirm; never guessed). Then every gate, reseed and slot start, and the hourly check, compare it before anything is written or played. Another account stops the slot and says so, and an error of Studio's play mode no longer hides that answer. A slot with no recorded account works as before.
+- A slot's row names the track bound to it, and the sprint that track is on. A user sees it for their own slots.
+
+**Whose row is it** (admins). Usage, Events, Code audit, MCP, Media and Training rows show their owner, and an owner filter shows one user's. The router filters, so "the last 50" are that user's last 50. The control center's All games view has the owner on queue and session rows and one filter for all its lists.
+
+**Game cards.** The New Roblox game page shows a card for every Roblox project, AU and games made on the command line too, with the kit version and the active workstation. AU says "not on the kit yet" and has no upgrade button.
+
+**The New Roblox game page.**
+- "Where the repo lives" has three more choices: the LAN server, the LAN server with a GitHub mirror, and GitHub with a LAN copy ("both"). The mirror is set up after the game exists, because its token goes in the game's own secret group.
+- After Create, a user can enroll their own PC there: the one-time code and the install command. The old text told them to ask an admin. When the game's slots need an admin's coordinator, the page says so.
+- **The first sprint queue.** The page and `new-game` end with a prompt that has this game's values and the kit's sprint format. Give it, with your design notes, to a coding session. Its draft lands as a Repo change, and nothing runs before you approve each sprint (ROBLOX_KIT.md).
+
+**Git copies.**
+- When Foundry pushes a game to GitHub, it asks the LAN server to sync that game's copy at once: three tries within six minutes. The interval stays for pushes from anywhere else.
+- A push mirror of a repo over 2 GB to GitHub is refused with the reason (GitHub's limit per push). You can still go on, for a repo that is on GitHub already.
+- `git_provider = forgejo` now never pushes in chunks while `push_chunk_mb` is -1. Before, the setting changed help texts only.
+- A git server's card and Fleet say when nobody has recorded a weekly Proxmox backup of it, and ask again after three months. This is a note, not an alert: Foundry cannot see Proxmox. The card has the button.
+
+**My account.** "My requests": the last calls made with the user's own keys. A key that changed hands shows only the calls of the time that user held it. No backend, account or error text is shown.
+
+**Clean-up.** `tools/migrate_au_watcher.py` is gone, old texts are corrected (the chat's refusal for users, Studio on Windows slots, "AU checkout"), and the plan's status line and a new "Changed on purpose" list say what is built and where it differs.
+
+**Tests the plan asked for:** the git server's own backup and restore with a real repo, database and zip, also a restore that does not come up; two real coordinators on one router's leases; the old project's secrets refused after a slot moved; the host half of the template's `gate.ps1`, on both Studio syncs.
+
+Tests through the entry points: two users, an admin and a program without a key against each shared store, over the real routes; each way a key or a user loses its rights, with the slot hosts' key files; an action sent twice with the same and with other content, at once too; every admin write route on exactly one list; paid and free servers of each kind; the forced move with a host that answers, is busy, or cannot be asked; the account check with an error in play mode; the pages' scripts for the new fields.
+
+Owner steps: before users are switched on, give each program on Access -> Users' list its own key (Access -> Clients & Keys). Optional: Access -> Machines -> Slots -> **Record account** for each slot, so another Roblox account stops it. Access -> Git servers -> **Proxmox backup is set up**, once you have looked.
+
+Known:
+- The account check cannot run before Studio opens its place when a slot's container starts: Studio names its account only then. Nothing is written or played before the check.
+- A forced move needs another admin's coordinator online (v0.181.371 or newer) to ask the host. With one coordinator only, and that one offline, the answer is always "not checked".
+- A row written before this release has no owner of its own: its project's or key's owner now is shown. A deleted user's rows go to the project's owner.
+- A user's own coordinator with that user's slots (decision D73) is not built yet.
+- A server of your own on a public name whose kind is not set counts as paid, so its calls are limited. Set the backend's kind on its page.
+- The seed push of a new game to GitHub does not start a LAN sync (no coordinator runs for it yet).
+
+Independent review (two passes, fixes, a code review, a security review and a check of the fixes). First pass, correctness and Lead coverage: stores that kept one caller's text for another, an account check that an error in play mode could hide, a forced move that took no answer for idle, a new-game draft that lost what was typed. Second pass, security: tasks and tool rounds read by their id alone, a call without a key that joined another's session, actions dropped as done, writes the chat could make that no list named. The code review and the security review: a key given to someone else, or an admin made a user, kept its place on the slot hosts; an owner read from before a change could be kept after it. All fixed, except the items under Known.
+
+Gate: the whole suite on Linux as GitHub's runner has it (Ubuntu 24.04, Python 3.12, PowerShell 7 and Chrome, in Docker): 11275 passed, 417 skipped, in 18 min 52 s. On Windows, in four parts, the test files that name a changed file or use a helper that does: 10047 passed, 8 skipped. Both on the same commit; nothing changed after them but this line. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.371
+
 ## v0.181.370 - The Studio gate checks what Studio really runs, and the kit's tools no longer pass, damage or miss things without saying so
 
 List A of the review of 2026-12-21, second of four. AU's settings, personas and routes do not change. No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md. The kit is 1.4.0.

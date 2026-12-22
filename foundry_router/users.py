@@ -984,7 +984,46 @@ def _settings_out(request: Request) -> dict:
             "admins": [{"name": u["name"], "updated_ts": u["updated_ts"]}
                        for u in store(request).list() if u["role"] == "admin" and u["enabled"]],
             "https_port": sec.https_port, "your_address": peer(request),
-            "would_refuse": _would_refuse(request, ua)}
+            "would_refuse": _would_refuse(request, ua),
+            "keyless_personas": list(ua.keyless_personas),
+            "keyless_media": bool(ua.keyless_media),
+            "keyless_seen": keyless_seen(request.app.state.services)}
+
+
+def keyless_seen(svc) -> list:
+    """v0.181.371: the programs that called without a key in the last week, newest first, so
+    turning users on does not cut one off unseen: {addr, program, personas, calls, last, kinds}.
+    Text calls come from the request log. Pictures, speech, video and transcriptions have no
+    row there: those come from what the middleware saw since the router started."""
+    from datetime import datetime, timedelta, timezone
+    since = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
+    try:
+        rows = svc.db.ro_query(
+            "SELECT client_addr, user_agent, persona, COUNT(*) AS n, MAX(ts) AS last FROM "
+            "request_log WHERE ts >= ? AND (client_id IS NULL OR client_id IN ('', 'anonymous')) "
+            "GROUP BY client_addr, user_agent, persona ORDER BY last DESC", (since,))
+    except Exception:                                            # noqa: BLE001
+        return []
+    out: dict = {}
+    for r in rows:
+        if not r["client_addr"] and not r["user_agent"]:
+            continue                                     # the router's own work, no request
+        k = (r["client_addr"] or "", r["user_agent"] or "")
+        x = out.setdefault(k, {"addr": k[0], "program": k[1][:80], "personas": [], "calls": 0,
+                               "last": r["last"], "kinds": ["inference"]})
+        x["calls"] += int(r["n"])
+        if r["persona"] and r["persona"] not in x["personas"]:
+            x["personas"].append(r["persona"])
+    from .client_keys import activity
+    for m in activity.keyless_media():
+        k = (m["addr"], m["agent"])
+        x = out.setdefault(k, {"addr": k[0], "program": k[1][:80], "personas": [], "calls": 0,
+                               "last": datetime.fromtimestamp(m["last_ts"],
+                                                              timezone.utc).isoformat(),
+                               "kinds": []})
+        x["calls"] += int(m["count"])
+        x["kinds"].append("media")
+    return sorted(out.values(), key=lambda x: str(x["last"]), reverse=True)[:20]
 
 
 def _tls_running(request: Request) -> bool:
@@ -1011,7 +1050,9 @@ async def users_view(request: Request):
     except UserError as e:
         return _err(e)
     u = store(request)
-    return {"settings": _settings_out(request), "users": u.list(), "sessions": u.sessions(),
+    from starlette.concurrency import run_in_threadpool
+    return {"settings": await run_in_threadpool(_settings_out, request), "users": u.list(),
+            "sessions": u.sessions(),
             "roles": list(ROLES), "min_password": MIN_PASSWORD}
 
 
@@ -1030,15 +1071,18 @@ async def users_save(request: Request):
             raise UserError(f"unknown field(s): {', '.join(extra)}", "unknown_field")
         svc = request.app.state.services
         users = store(request)
+        before: dict = {}
 
         def _save():
-            from .owners import forget
+            from .owners import first_admin, forget
             from . import slot_pool as SP
             # the slot pool's lock first, then the users' lock (the order set_owner and a slot
             # move take them in)
             with SP._MOVE_LOCK, users._wlock:     # v0.181.316: a new user inherits no stale owner entry
                 name = str(b.get("name") or "").strip().lower()
                 cur = users.db.query_one("SELECT role, enabled FROM users WHERE name=?", (name,))
+                before["cur"] = cur
+                before["first"] = first_admin(svc)
                 new = cur is None
                 if new and NAME_RE.match(name):
                     forget(svc, name)      # before the user exists, so a failure leaves nothing
@@ -1057,6 +1101,18 @@ async def users_save(request: Request):
         out = await run_sync(_save)
     except UserError as e:
         return _err(e)
+    was = before.get("cur")
+    if was and was["enabled"] and (not out["enabled"]
+                                   or (was["role"] == "admin" and out["role"] != "admin")):
+        # v0.181.371: what the user's keys hold ends: the sessions, the holds and the ssh key a
+        # slot host trusts. A key nobody was given acts for the first admin: when that was this
+        # user, those end too (as on the Owners card)
+        from .owners import _live
+        from .ui.setup_routes import end_key_access
+        for c in list(svc.config_store.config.clients or []):
+            own = _live(svc, str(getattr(c, "owner", "") or ""))
+            if (own or before.get("first")) == out["name"]:
+                end_key_access(svc, c.name)
     request.app.state.services.db.log_event(
         "info", "users", f"user {out['name']} saved by {actor.get('client_id')} "
         f"(role {out['role']}, {'enabled' if out['enabled'] else 'disabled'}"
@@ -1132,9 +1188,25 @@ async def session_end(request: Request, sid: str):
     return {"ended": n}
 
 
+def _keyless_personas(svc, names: list) -> list:
+    """The personas and embedding models a call without a key may use, as the router spells
+    them."""
+    from .facade.ollama_api import embedding_models
+    known = {m.lower(): m for m in embedding_models(svc)}
+    known.update({p["virtual_name"].lower(): p["virtual_name"] for p in svc.personas.list()})
+    out = []
+    for n in names:
+        if not isinstance(n, str) or n.strip().lower() not in known:
+            raise UserError(f"no persona or embedding model named {str(n)[:60]!r}",
+                            "unknown_persona")
+        if known[n.strip().lower()] not in out:
+            out.append(known[n.strip().lower()])
+    return out
+
+
 SETTINGS = {"enabled": bool, "allow_http_login": bool, "session_hours": (int, float),
             "allowlist_enabled": bool, "allowlist": list, "host_check": bool,
-            "host_names": list}
+            "host_names": list, "keyless_personas": list, "keyless_media": bool}
 
 
 @router.post("/admin/api/config/users_auth")
@@ -1160,6 +1232,8 @@ async def save_settings(request: Request):
         new.update(b)
         if "host_names" in b:
             new["host_names"] = clean_host_names(b["host_names"])
+        if "keyless_personas" in b:
+            new["keyless_personas"] = _keyless_personas(svc, b["keyless_personas"])
         if "allowlist" in b:
             bad = [r for r in b["allowlist"] if not networks([r])]
             if bad:
@@ -1224,6 +1298,8 @@ async def save_settings(request: Request):
     svc.db.log_event("warning" if ua.enabled != cur.enabled else "info", "users",
                      f"users_auth saved by {actor.get('client_id')}: enabled={ua.enabled}, "
                      f"allow_http_login={ua.allow_http_login}, allowlist_enabled="
-                     f"{ua.allowlist_enabled}, host_check={ua.host_check}")
-    return {"settings": _settings_out(request)}
+                     f"{ua.allowlist_enabled}, host_check={ua.host_check}, without a key: "
+                     f"{', '.join(ua.keyless_personas) or 'no persona'}"
+                     f"{', media' if ua.keyless_media else ''}")
+    return {"settings": await run_in_threadpool(_settings_out, request)}
 

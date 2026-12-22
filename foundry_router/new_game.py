@@ -308,6 +308,11 @@ def clean(b: dict) -> dict:
                             "the clone URL empty", "bad_repo")
         if not GIT_REPO_RE.match(git_repo) or git_repo.lower().endswith(".git"):
             raise GameError("git_repo: letters, digits, _ . - (up to 100)", "bad_repo")
+    # v0.181.371 (plan 12.2): "both": the primary above, and a mirror on the other side. It is
+    # set up once the game exists (its token lives in the game's own secret group)
+    mirror = b.get("mirror") or None
+    if mirror is not None:
+        mirror = _clean_mirror(mirror, git_server, repo)
     roles = b.get("roles") or {}
     if not isinstance(roles, dict) or any(
             k not in ROLES or not isinstance(v, str) or (v.strip() and not PERSONA_RE.match(
@@ -319,7 +324,38 @@ def clean(b: dict) -> dict:
     return {"id": pid, "name": name, "repo": repo, "studio_sync": sync, "client": client,
             "assets": b.get("assets") is not False, "studio_only": studio_only,
             "git_server": git_server, "git_repo": git_repo if git_server else "", **ids,
-            "roles": roles}
+            "roles": roles, "mirror": mirror}
+
+
+MIRROR_TOKEN = "GITHUB_MIRROR_TOKEN"
+
+
+def _clean_mirror(m, git_server: str, repo: str) -> dict:
+    """{kind: "push", remote_url} beside a repo made on the LAN server, or {kind: "pull",
+    server} beside a GitHub repo -> what the page finishes once the game is made."""
+    from .git_servers import NAME_RE as SERVER_RE
+    if not isinstance(m, dict) or m.get("kind") not in ("push", "pull"):
+        raise GameError('mirror: {"kind": "push", "remote_url"} or {"kind": "pull", "server"}',
+                        "bad_mirror")
+    if m["kind"] == "push":
+        url = str(m.get("remote_url") or "").strip()
+        if not git_server:
+            raise GameError("a GitHub mirror goes with a repo made on the LAN git server",
+                            "bad_mirror")
+        if url and not (REPO_RE.match(url) and url.startswith("https://") and
+                        _repo_host_ok(url)):
+            raise GameError("mirror: the GitHub repo's https clone URL, with no password in it "
+                            "(or empty for now)", "bad_mirror")
+        return {"kind": "push", "server": git_server, "remote_url": url,
+                "token_secret": MIRROR_TOKEN}
+    server = str(m.get("server") or "").strip()
+    if git_server or not repo.startswith("https://"):
+        raise GameError("a LAN copy goes with a GitHub repo given by its https clone URL",
+                        "bad_mirror")
+    if not SERVER_RE.match(server):
+        raise GameError("mirror server: a git server's name from Access -> Git servers",
+                        "bad_mirror")
+    return {"kind": "pull", "server": server, "remote_url": repo, "token_secret": MIRROR_TOKEN}
 
 
 # v0.181.341 (gap audit item 32, plan 7.2): the personas a new game's roles use, picked on
@@ -569,6 +605,34 @@ def _open_games(svc, who: str) -> int:
                if r["project"] not in deployed and owner_of(svc, r["project"]) == who)
 
 
+def _roblox_projects(svc, s: dict) -> dict:
+    """{project: its settings, flat} of every Roblox project the caller may see (v0.181.371,
+    plan 6: a game card on top of EACH Roblox project): its settings say so, or a coordinator
+    that runs it does (AU, a project of the command line)."""
+    from foundry_automation import ROUTER_DOC
+    from foundry_automation.document import flatten
+    from foundry_automation.roblox_settings import has_table
+    st = svc.automation
+    may = None if _full(s) else set(s.get("projects") or [])
+    try:
+        said = set(svc.control.game_facts([]))
+    except Exception:                                            # noqa: BLE001
+        said = set()
+    out: dict = {}
+    for p in sorted({r["project"] for r in st.projects()} | said):
+        if p == ROUTER_DOC or (may is not None and p not in may):
+            continue
+        try:
+            row = st._draft_row(p) or st._latest(p)
+            settings = ((row or {}).get("doc") or {}).get("settings") or {}
+            if p in said or has_table(settings):
+                out[p] = flatten(settings)
+        except Exception:                                        # noqa: BLE001 (one bad draft)
+            if p in said:
+                out[p] = {}
+    return out
+
+
 def _rows(svc, s: dict) -> list:
     _ensure(svc.db)
     if _full(s):
@@ -580,6 +644,7 @@ def _rows(svc, s: dict) -> list:
             if mine else []
     deployed = {r["project"] for r in svc.automation.projects() if r.get("deployed_rev")}
     from . import git_repos as GR
+    from .owners import owners_snapshot
     try:
         lan = {x["project"]: x for x in GR.repos(svc)}
         mir: dict = {}
@@ -588,14 +653,28 @@ def _rows(svc, s: dict) -> list:
                 {k: m[k] for k in ("id", "kind", "remote_url", "last_sync_ts", "problems")})
     except Exception:                                            # noqa: BLE001
         lan, mir = {}, {}
+    here = {r["project"] for r in rows}
+    ex, _first = owners_snapshot(svc)
+    # the other Roblox projects: made with the command line, or before this page (AU)
+    rows = [{**r, "owner": ex.get(r["project"], ""), "made_here": True} for r in rows] + [
+        {"project": p, "owner": ex.get(p, ""), "created_ts": None, "created_by": "",
+         "repo": _no_login(str(f.get("workspace.clone_url") or "")),
+         "studio_sync": str(f.get("roblox.studio_sync") or "rojo"), "studio_only": 0,
+         "client": str(f.get("client.kind") or "kilo"), "assets": 1, "made_here": False}
+        for p, f in _roblox_projects(svc, s).items() if p not in here]
     cards = _cards(svc, [r["project"] for r in rows])
     return [{**{k: r[k] for k in ("project", "owner", "created_ts", "created_by", "repo",
-                                  "studio_sync", "studio_only", "client", "assets")},
+                                  "studio_sync", "studio_only", "client", "assets", "made_here")},
              "deployed": r["project"] in deployed,
              "git": ({k: lan[r["project"]][k] for k in ("server", "owner", "repo")}
                      if r["project"] in lan else None),
              "mirrors": mir.get(r["project"], []),
              "card": cards.get(r["project"], {})} for r in rows]
+
+
+def _no_login(url: str) -> str:
+    """A clone URL without a name or password in it."""
+    return re.sub(r"^(https?://)[^/@]*@", r"\1", url)
 
 
 CARD_KEYS = ("roblox.test_place_id", "roblox.test_universe_id", "roblox.live_universe_id",
@@ -623,6 +702,19 @@ def _cards(svc, projects: list) -> dict:
             if m.get("project") in out:
                 out[m["project"]].setdefault("machines", []).append(
                     {"name": m.get("name"), "kind": m.get("kind") or ""})
+    except Exception:                                            # noqa: BLE001
+        pass
+    try:                                   # v0.181.371: the workstation that runs it now
+        for p in projects:
+            w = svc.machines.active(p)
+            if w:
+                out[p]["active_workstation"] = {"name": w["name"], "last_ts": w["last_ts"]}
+    except Exception:                                            # noqa: BLE001
+        pass
+    try:                                   # and the kit version its coordinator reports
+        for p, f in svc.control.game_facts([]).items():
+            if p in out and "kit" in f:
+                out[p]["kit"] = f["kit"]
     except Exception:                                            # noqa: BLE001
         pass
     from . import agent_leases as AL
@@ -848,6 +940,12 @@ async def newgame_make(request: Request):
     from .owners import first_admin
     who = own or first_admin(svc)
     gv = given(svc, who) if who else {"agents": 0, "slots": 0, "enforce": False}
+    # v0.181.371 (plan 9.2): a user adds their own workstation; only an admin adds others
+    of_user = bool(who) and await asyncio.to_thread(_is_user, svc, who)
+    workstation = "an admin adds the workstation (Access -> Machines)" if not of_user else (
+        "add your own workstation: below, or later on My account -> My machines"
+        if who == me else f"{who} adds their own workstation (My account -> My machines), or an "
+                          "admin adds one (Access -> Machines)")
     svc.db.log_event("info", "new_game", f"new game {g['id']} made by {actor} for "
                      f"{own or '(the first admin)'}")
     return JSONResponse({
@@ -864,7 +962,7 @@ async def newgame_make(request: Request):
             "the command below; it never writes into a repo that already has commits",
             "an admin reviews and deploys the first settings (Automation -> Settings); the "
             "TEST and LIVE ids, the coding client and the personas are an admin's to check",
-            "an admin adds the workstation (Access -> Machines)",
+            workstation,
             # v0.181.341 (plan 7.2): the secret names the game uses, and where they go
             f"the game's secrets go in group {g['id']}: ROBLOX_OPEN_CLOUD_KEY (the Open Cloud "
             "key, the name game.toml [secrets] open_cloud_key gives it)" + (
@@ -872,7 +970,17 @@ async def newgame_make(request: Request):
                 "in workspace.repo_key_secret") + "; the owner adds them on My account -> My "
             "secrets, an admin on Access -> Secrets",
         ] + (["the game lives only in Studio: its Studio import comes before its first "
-              "sprint"] if g["studio_only"] else []),
+              "sprint"] if g["studio_only"] else []) + ([
+            "slots an admin gives this game run on an admin's coordinator; a user's own "
+            "workstation does not use slots yet"] if of_user else []) + [
+            "the first sprint queue: the prompt below, with the design notes under it, goes to a "
+            "coding session in the game's repo; its branch lands through Automation -> Repo "
+            "changes, and each sprint is approved on Automation -> Queue"],
+        # v0.181.371 (D11, plan 12.2)
+        "queue_prompt": NG.queue_prompt(g["id"], g["name"] or g["id"],
+                                        studio_sync=g["studio_sync"], assets=g["assets"],
+                                        studio_only=g["studio_only"]),
+        "mirror": g["mirror"],
         "given": {**gv, "waits": _waits(gv)}}, headers={"Cache-Control": "no-store"})
 
 
@@ -950,20 +1058,37 @@ def _undo_lan(svc, lan: dict, project: str) -> None:
             pass
 
 
+def _own_game(svc, request: Request, s: dict, kind: str, project: str, does: str) -> None:
+    """Stops a caller who is neither an admin nor the game's owner, and a key or session that is
+    limited to other projects."""
+    from .owners import owner_of
+    if not ID_RE.match(project):
+        raise GameError("no such game", "not_found", 404)
+    if kind != "admin" and (owner_of(svc, project) != creator(request, s)
+                            or project not in (s.get("projects") or [project])):
+        raise GameError(f"only the game's owner or an admin {does}", "forbidden", 403)
+
+
 @router.post(P + "/{project}/mirror")
 @_guard
 async def newgame_mirror(request: Request, project: str):
     """v0.181.333 (D34): the owner of a game whose repo was made on the LAN server ticks a
-    GitHub push mirror: {remote_url, token_secret} (the token in the game's secret group)."""
+    GitHub push mirror: {remote_url, token_secret} (the token in the game's secret group).
+    v0.181.371 (plan 12.2, "both" from the GitHub side): {kind: "pull", server, token_secret?}
+    makes a copy of the game's own GitHub repo on the LAN server, under the owner's Forgejo
+    user. The other end is the repo the game was made with, never an address from here."""
     from . import git_repos as GR
     from .owners import owner_of
     s = _op(request, mutate=True)
     svc = _svc(request)
     kind = _may_make(request, s)
-    if not ID_RE.match(project):
-        raise GameError("no such game", "not_found", 404)
-    if kind != "admin" and owner_of(svc, project) != creator(request, s):
-        raise GameError("only the game's owner or an admin sets up its mirror", "forbidden", 403)
+    _own_game(svc, request, s, kind, project, "sets up its mirror")
+    b = await _body(request)
+    actor = str(s.get("actor") or s.get("client_id") or "")[:80]
+    if b.get("kind") == "pull":
+        return await _lan_copy(svc, kind, creator(request, s), project, b, actor)
+    if b.get("kind") not in (None, "", "push"):
+        raise GameError("kind: push (the LAN repo to GitHub) or pull (GitHub to the LAN)")
     row = await run_in_threadpool(GR.repo_of, svc, project)
     if not row:
         raise GameError(f"{project}'s repo was not made on a LAN git server here; an admin sets "
@@ -973,11 +1098,33 @@ async def newgame_mirror(request: Request, project: str):
     if not ng or float(row["created_ts"]) < float(ng["created_ts"]) - 3600:
         raise GameError(f"{project}'s repo record is older than the game: an admin checks it on "
                         "Access -> Git servers", "no_repo", 409)
-    b = await _body(request)
-    actor = str(s.get("actor") or s.get("client_id") or "")[:80]
     m = await run_in_threadpool(
         GR.add_mirror, svc, row["server"], project, "push", row["owner"], row["repo"],
-        str(b.get("remote_url") or ""), str(b.get("token_secret") or "").strip(), actor, True)
+        str(b.get("remote_url") or ""), str(b.get("token_secret") or "").strip(), actor, True,
+        b.get("big_ok") is True)
+    return JSONResponse({"ok": True, "mirror": m}, headers={"Cache-Control": "no-store"})
+
+
+async def _lan_copy(svc, kind: str, me: str, project: str, b: dict, actor: str) -> JSONResponse:
+    """The pull mirror of a game's GitHub repo (newgame_mirror's kind "pull")."""
+    from . import git_repos as GR
+    from .owners import _explicit_projects
+    _ensure(svc.db)
+    ng = svc.db.query_one("SELECT repo FROM new_games WHERE project=?", (project,))
+    if not ng or not str(ng["repo"] or "").startswith("https://"):
+        raise GameError(f"{project} has no https GitHub repo on this page: an admin sets up other "
+                        "mirrors on Access -> Git servers", "no_repo", 400)
+    if await run_in_threadpool(GR.repo_of, svc, project):
+        raise GameError(f"{project}'s repo is already on a LAN git server", "no_repo", 409)
+    g = {"git_server": str(b.get("server") or "").strip()}
+    owner = (await run_in_threadpool(_explicit_projects, svc)).get(project, "")
+    fj = _lan_owner(svc, kind, me, owner, b, g)
+    m = await run_in_threadpool(
+        GR.add_mirror, svc, g["git_server"], project, "pull", fj,
+        # a user's copy has the game's own name: one per game, never a repo name of their choice
+        (str(b.get("repo") or "").strip() if kind == "admin" else "") or project, ng["repo"],
+        str(b.get("token_secret") or "").strip(), actor, True, False,
+        fj in {x for x in (owner, me) if x})
     return JSONResponse({"ok": True, "mirror": m}, headers={"Cache-Control": "no-store"})
 
 
@@ -992,10 +1139,7 @@ async def newgame_mirror_draft(request: Request, project: str, mid: int):
     s = _op(request, mutate=True)
     svc = _svc(request)
     kind = _may_make(request, s)
-    if not ID_RE.match(project):
-        raise GameError("no such game", "not_found", 404)
-    if kind != "admin" and owner_of(svc, project) != creator(request, s):
-        raise GameError("only the game's owner or an admin changes its draft", "forbidden", 403)
+    _own_game(svc, request, s, kind, project, "changes its draft")
     actor = str(s.get("actor") or s.get("client_id") or "")[:80]
     try:
         r = await run_in_threadpool(GR.put_in_draft, svc, mid, project, actor)
@@ -1013,10 +1157,7 @@ async def newgame_mirror_stop(request: Request, project: str, mid: int):
     s = _op(request, mutate=True)
     svc = _svc(request)
     kind = _may_make(request, s)
-    if not ID_RE.match(project):
-        raise GameError("no such game", "not_found", 404)
-    if kind != "admin" and owner_of(svc, project) != creator(request, s):
-        raise GameError("only the game's owner or an admin stops its mirror", "forbidden", 403)
+    _own_game(svc, request, s, kind, project, "stops its mirror")
     actor = str(s.get("actor") or s.get("client_id") or "")[:80]
     r = await run_in_threadpool(GR.remove_mirror, svc, mid, actor, project)
     return JSONResponse(r, headers={"Cache-Control": "no-store"})

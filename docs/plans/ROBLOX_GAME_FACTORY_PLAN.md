@@ -1,7 +1,25 @@
 # Roblox game factory: one Foundry, many Roblox games, more than one user
 
-**Status:** PLAN COMPLETE, revision 6, 2026-12-13. Nothing is built. All 40 decisions are made: Victor
-answered D1-D40 on 2026-12-13 (section 17). No open questions remain.
+**Status:** BUILT, except phase 7 (AU on the kit, after AU's owner testing). Revision 6, 2026-12-13;
+last checked against the code on 2026-12-21 (v0.181.371). All decisions are in section 17. The text
+below says what was planned; "Changed on purpose" lists where the build differs. The owner steps
+(section 15) and the pilots on real machines are still to do.
+
+**Changed on purpose:**
+- Git hosting settings are an admin's to change. A game's owner picks the hosting when the game is
+  made and sets up its mirrors on the New Roblox game page.
+- An admin gives slots and agents to a **user** as a pool; the user splits them over their own
+  games (8.2, 8.3). A user's slots are run by an admin's coordinator (D44).
+- A slot whose reseed failed stays on its new project in "error" and is tried again every 30
+  minutes; it does not go back unassigned (D48).
+- Agent leases are kept in the router's SQLite and renewed by a 2-minute tick, not carried by the
+  session heartbeat (D54).
+- The Roblox account check (8.2 step 7) runs before anything is written to or played in a slot's
+  place: at every gate, reseed and slot start, and once an hour. It cannot run before Studio opens
+  its place when the container starts, because Studio names its account only then.
+- `SettingsStore` is not in the template (section 4): it is built on a game's own settings list.
+- A LAN repo made by Foundry is pushed whole: `git_provider = forgejo` never sends in chunks unless
+  `push_chunk_mb` says so (12.2).
 **Base:** Foundry-Router v0.181.303. AnimalUprising (AU) at `C:/Roblox/AnimalUprising` was read, not changed.
 **Games:** AU (owner testing and fixes, this workstation), Crashmageddon (new, Victor's, workstation 2),
 and a game of Victor's son (new user, his own PC).
@@ -187,7 +205,7 @@ On the Foundry side: `projects/animaluprising/` shrinks to
 `UI-v3` folder, `require_rule_amendment`, the `review_evidence_item_chars` / `review_suite_lines`
 keys), `RULE_AMENDMENT.md`, the `au-*` skills that stay AU (`au-ui-v3`, `au-roblox-world-building`,
 AU parts of `au-blender-asset`), AU's `project.example.toml` and `queue.example.md`,
-`contrib/coordinator-pilot/` (an AU pilot), `tools/migrate_au_watcher.py` (one-off; delete),
+`contrib/coordinator-pilot/` (an AU pilot), `tools/migrate_au_watcher.py` (one-off; deleted in v0.181.371),
 `docs/STUDIO_GATE.md` AU parts, `docs/UI_SPRINT_MODEL_POLICY.md`, `docs/plans/AU_UI_REWORK_PLAN.md`,
 `reports/ASSET_PIPELINE_REVIEW_2026-11.md`.
 
@@ -244,7 +262,7 @@ one regression row).
 | Capture | `tools/capture-window.ps1`, `capwin-lib.ps1`, `capwin_smoke.ps1`, `capture_studio.ps1`, `ScrollSweep.lua`, `capwin.config.json` (sample) | display settings per machine |
 | Release | `tools/release/BuildCheck.luau`, `check_build.luau`, empty `require_allow.json` | the build check needs a place built from `release.project.json`; a no-Rojo game gets the build from Studio instead (section 11, gap R5) |
 | Cloud | `tools/assets/roblox_cloud.py` | ids from `game.toml`; key from the secret store; `--yes-victor-approved` becomes `--yes-owner-approved` |
-| Runtime code | `src/server/ServiceLoader.lua`, `Runtime.server.lua`, `src/client/ControllerLoader.lua`, `Runtime.client.lua`, `src/shared/Net/Net.lua`, core `src/shared/Util/*` (Signal, Trove, Timer, TableUtil, Rng, Environment, SettingsStore) | an empty `Remotes.lua`; `Config/Environment.lua` reads ids from config |
+| Runtime code | `src/server/ServiceLoader.lua`, `Runtime.server.lua`, `src/client/ControllerLoader.lua`, `Runtime.client.lua`, `src/shared/Net/Net.lua`, core `src/shared/Util/*` (Signal, Trove, Timer, TableUtil, Rng, Environment) | an empty `Remotes.lua`; `Config/Environment.lua` reads ids from config |
 | Rules (D8) | `AGENT_RULES.md` = kit core (sections 1-14, 16, 18, 20, 21, 24, 27, 30, 32, 34, the Blender and visual sections) with the coordinator amendment (§1a) applied; `docs/rules/SESSION_CORE.md`; `docs/rules/FAST_LANE_RULES.md`; `docs/rules/GAME_RULES.md` (empty, the game's own rules on top) | paths, ids and "Victor" become settings or "the owner"; Rojo lines only in a Rojo game |
 | Docs | `docs/ARCHITECTURE.md` skeleton, `PIPELINE_RUNBOOK.md`, `COORDINATOR_GUIDE.md`, `VISUAL_FEEDBACK_RULE.md`, playbooks PB1/PB2/PB5/PB9 and templates, runbooks (test experience, update, rollback, restore, live switches), a "Studio sync" page per mode | AU history removed |
 | Folders | `docs/progress/` with `STATE.md` and `_SUMMARY_TEMPLATE.md`, `docs/memory/`, `docs/evidence/`, `MASTER_ORDER.md` (empty table), `.gitignore` (generic lines only) | |
@@ -1369,7 +1387,7 @@ Layers: **core** = core code to make game-neutral; **kit** = Roblox kit; **au** 
 | `foundry_training/curate.py` | doc | |
 | `install/junction/docker-compose.yml` | kit | `FOUNDRY_PROJECT` required, `GAME_*` env |
 | `install/slot.ps1` | kit | mirror name rule |
-| `tools/migrate_au_watcher.py` | au (one-off) | delete |
+| `tools/migrate_au_watcher.py` | au (one-off) | deleted (v0.181.371) |
 | `contrib/coordinator-pilot/README.md`, `run_pilot.py`, `mock_backends.py` | au | keep as the AU pilot |
 | `contrib/coordinator-pilot/fixture-game/project.toml.template` | doc | |
 | `contrib/media-adapter/README.md`, `install.ps1`, `install.sh` | doc | placeholders |

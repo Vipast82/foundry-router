@@ -15,6 +15,8 @@ Nothing here acts while `agent_leases.enforce` is off.
   _candidates), and a strict persona's chain skips models only they serve, so the session is
   refused with a plain reason instead of a silent switch. A backend in no group stays open.
   Calls that carry no bound session (chat, other clients) are never closed, except:
+- **A call without a key (v0.181.371).** While users are on it is nobody's: every group is
+  closed for it. The operator chat is a signed-in admin's, so it is not one.
 - **A user's own key (v0.181.320, plan 10.5, D20).** While users are on, a call made with a key
   given to a user who is not an admin reaches only the groups that user's rows (or their
   projects' rows) give. A project row is a share inside its owner's row (both must have
@@ -330,6 +332,8 @@ def current_user() -> Optional[str]:
         if "owner_user" in cur:            # read once by the middleware for this request
             v = cur["owner_user"]
             return None if v is None else str(v or "")
+        if cur.get("users_on"):
+            return None                    # v0.181.371: a call without a key: nobody's
         from .owners import key_user
         return key_user(svc, str(cur.get("client_id") or ""))
     except Exception:                                            # noqa: BLE001
@@ -394,6 +398,10 @@ def refusal(persona_name: str) -> Optional[str]:
     u = current_user()
     p = current_project()
     if u is None:
+        from .client_auth import current
+        if (current() or {}).get("client_id", "anonymous") == "anonymous":
+            return (f"no assigned backend can serve {persona_name} for a call without a key: "
+                    f"give this program a client key (Access → Clients & Keys)")
         return (f"no assigned backend can serve {persona_name}: this key's owner could not "
                 f"be read (Access → Agent assignments)")
     if u and not (p and _owner_of(p) == u):

@@ -971,6 +971,16 @@ async def perf_clear(request: Request):
     return out
 
 
+def _mcp_whose(svc, owner: str) -> tuple:
+    """(the users to filter by, the row mark, the filter) for the MCP metrics (v0.181.371)."""
+    from .. import owners as O
+    names = O.filter_names(svc)
+    if not names:
+        return [], None, (("0", [], owner) if owner else None)
+    mark = O.row_sql(svc, owner=True, project=True)
+    return names, mark, ((*mark, owner) if owner else None)
+
+
 @router.get("/admin/api/mcp-metrics")
 async def mcp_metrics_api(request: Request):
     """Aggregated MCP tool usage (every call through Foundry, any caller):
@@ -983,8 +993,10 @@ async def mcp_metrics_api(request: Request):
         hours = max(0.5, min(float(q.get("hours") or 24), 24 * 30))
     except (TypeError, ValueError):
         hours = 24
+    names, mark, whose = await asyncio.to_thread(_mcp_whose, svc, q.get("owner") or "")
     out = mcp_metrics.summary(svc.db, hours=hours, source=q.get("source") or None,
-                              server=q.get("server") or None)
+                              server=q.get("server") or None, whose=whose)
+    out["owners"] = names
     out["live"] = {"in_flight": svc.mcp.active_calls(),
                    "sessions": svc.mcp.session_status() if hasattr(svc.mcp, "session_status") else {}}
     return out
@@ -1000,10 +1012,12 @@ async def mcp_metrics_recent(request: Request):
         limit = int(q.get("limit") or 100)
     except (TypeError, ValueError):
         hours, limit = None, 100
+    names, mark, whose = await asyncio.to_thread(_mcp_whose, svc, q.get("owner") or "")
     return {"calls": mcp_metrics.recent(
         svc.db, limit=limit, hours=hours, source=q.get("source") or None,
         server=q.get("server") or None, tool=q.get("tool") or None,
-        errors_only=q.get("errors") in ("1", "true"))}
+        errors_only=q.get("errors") in ("1", "true"), whose=whose, mark=mark),
+        "owners": names}
 
 
 @router.post("/admin/api/mcp-metrics/clear")
@@ -1556,16 +1570,32 @@ def _episode_card(r) -> dict:
 
 
 @router.get("/admin/api/training")
-async def training_view(request: Request, project: str = "", status: str = ""):
+async def training_view(request: Request, project: str = "", status: str = "",
+                        owner: str = ""):
     """Training data: Foundry's own capture status, and what the training
     pipeline reported (counts, gaps, datasets, episode summaries)."""
     from ..jsonfit import loads_or
+    from .. import owners as O
     svc = _svc(request)
+    # v0.181.371: whose project a row is of, and only one user's rows when asked. Training rows
+    # name a project, never a key, so a row with no project is left out by an owner filter
+    names = await asyncio.to_thread(O.filter_names, svc)
+    whose = await asyncio.to_thread(O.row_owner_fn, svc) if names else (lambda r: "")
+
+    def mine(pid) -> bool:
+        return not owner or (bool(pid) and whose({"project_id": pid}) == owner)
     pipes = []
     for r in svc.db.query("SELECT * FROM training_status ORDER BY updated_ts DESC"):
         d = loads_or(r["data"], None)
         if not isinstance(d, dict):              # one bad row must not blank the whole tab
             d = {"error": "stored status does not parse; it is replaced on the next push"}
+        if owner:
+            pr = d.get("projects")
+            d = {**d, "projects": {k: v for k, v in (pr if isinstance(pr, dict) else {}).items()
+                                   if mine(k)},
+                 "ingest_runs": [], **{part: [x for x in d.get(part) or []
+                                              if isinstance(x, dict) and mine(x.get("project_id"))]
+                                       for part in ("gaps", "datasets")}}
         pipes.append({**d, "pipeline_id": r["pipeline_id"], "updated_ts": r["updated_ts"]})
     q, args = "SELECT * FROM training_episodes WHERE 1=1", []
     if project:
@@ -1574,12 +1604,18 @@ async def training_view(request: Request, project: str = "", status: str = ""):
     if status:
         q += " AND status=?"
         args.append(status)
+    if owner:
+        sql, a = (await asyncio.to_thread(lambda: O.row_sql(svc, project=True))
+                  if names else ("''", []))
+        q += f" AND project_id != '' AND ({sql}) = ?"
+        args += [*a, owner]
     eps = []
     for r in svc.db.query(q + " ORDER BY updated_ts DESC LIMIT 300", tuple(args)):
         d = _episode_card(r)
         eps.append({k: d.get(k) for k in ("episode_id", "project_id", "task_id", "kind", "status",
                                           "reasons", "split", "outcome", "sources", "turns",
-                                          "summary")})
+                                          "summary")}
+                   | {"row_owner": whose({"project_id": r["project_id"]})})
     # what the Capture card renders its backend / persona switches from
     try:
         personas = sorted(p["virtual_name"] for p in svc.personas.list(enabled_only=True))
@@ -1597,7 +1633,12 @@ async def training_view(request: Request, project: str = "", status: str = ""):
     except Exception:                                             # noqa: BLE001
         pass
     cap["store_path"] = svc.config_store.config.training_capture.store_path or ""
-    return {"capture": cap, "pipelines": pipes,
+    if names and cap.get("counts") is not None:
+        cap["counts"] = [{**r, "row_owner": whose(r) if r.get("project_id") else ""}
+                         for r in cap["counts"] if mine(r.get("project_id"))]
+    return {"capture": cap, "pipelines": pipes, "owners": names,
+            "project_owners": {str(k): whose({"project_id": k}) for p in pipes
+                               for k in list(p.get("projects") or {})} if names else {},
             "prep": await asyncio.to_thread(training_prep.status, svc),
             "archive": await asyncio.to_thread(training_archive.status, svc),
             # v0.181.295: hybrid and max_chars too, which recall.status leaves out (the
@@ -1875,12 +1916,14 @@ async def training_capture_compact(request: Request):
 async def training_capture_download(request: Request, hours: float = 0, backend: str = "",
                                     persona: str = "", project: str = "", quality: str = "",
                                     format: str = "chatml", limit: int = 20000,
-                                    include_users: int = 0):
+                                    include_users: int = 0, owner: str = ""):
     """Captured calls as JSONL (already redacted): `format=chatml` is one
     {messages, tools, meta} line per successful backend call, `raw` the capture
     rows as stored. `quality=ok` keeps calls the router saw succeed with no
     thumbs-down or negative label (router_ok); `quality=verified` also needs a
-    coordinator label (gate PASS, review APPROVED, vision approved)."""
+    coordinator label (gate PASS, review APPROVED, vision approved). `owner`: only that
+    user's calls (v0.181.371); a user not in the training exports still needs
+    `include_users=1`."""
     import time as _time
     from fastapi.responses import StreamingResponse
     from .. import training_quality as tq
@@ -1905,7 +1948,9 @@ async def training_capture_download(request: Request, hours: float = 0, backend:
         if row is not None and top is None:
             raise RuntimeError("the captured rows cannot be read")
         return top, row
+    from .. import owners as O
     try:
+        whose = await asyncio.to_thread(O.row_owner_fn, svc) if owner else None
         top, users_row = (None, None) if include_users else await asyncio.to_thread(_filter)
     except Exception:                                             # noqa: BLE001
         return JSONResponse({"error": "the users could not be read, so nothing is exported "
@@ -1925,6 +1970,8 @@ async def training_capture_download(request: Request, hours: float = 0, backend:
                 if top is not None and int(r.get("id") or 0) > top:
                     return                  # captured after the owners were read
                 if users_row is not None and users_row(r):
+                    continue
+                if whose is not None and whose(r) != owner:
                     continue
                 if not tq.passes(r, quality):
                     continue
@@ -1947,15 +1994,24 @@ async def training_capture_download(request: Request, hours: float = 0, backend:
 
 
 @router.get("/admin/api/training/datasets")
-async def training_datasets(request: Request, project: str = ""):
+async def training_datasets(request: Request, project: str = "", owner: str = ""):
     """Fine-tuning datasets uploaded by the training pipeline (newest first)."""
     import os
     from ..jsonfit import loads_or
-    q, args = "SELECT * FROM training_datasets", ()
+    from .. import owners as O
+    svc = _svc(request)
+    q, args = "SELECT * FROM training_datasets WHERE 1=1", []
     if project:
-        q, args = q + " WHERE project_id=?", (project,)
+        q += " AND project_id=?"
+        args.append(project)
+    if owner:                                    # v0.181.371: only that user's projects
+        sql, a = await asyncio.to_thread(lambda: O.row_sql(svc, project=True))
+        q += f" AND COALESCE(project_id, '') != '' AND ({sql}) = ?"
+        args += [*a, owner]
+    whose = await asyncio.to_thread(
+        lambda: O.row_owner_fn(svc) if O.filter_names(svc) else (lambda r: ""))
     out = []
-    for r in _svc(request).db.query(q + " ORDER BY uploaded_ts DESC LIMIT 500", args):
+    for r in svc.db.query(q + " ORDER BY uploaded_ts DESC LIMIT 500", tuple(args)):
         m = loads_or(r.pop("manifest"), None)
         if not isinstance(m, dict):              # an older Foundry cut long manifests
             try:
@@ -1967,6 +2023,7 @@ async def training_datasets(request: Request, project: str = ""):
         r["validation_ok"] = bool((m.get("validation") or {}).get("ok"))
         r["episodes"] = m.get("episode_count") or len(m.get("episodes") or [])
         r["created"] = m.get("created")
+        r["row_owner"] = whose(r) if r.get("project_id") else ""
         out.append(r)
     return {"datasets": out}
 
@@ -2223,9 +2280,19 @@ async def media_overview(request: Request):
     svc = _svc(request)
     base = str(request.base_url).rstrip("/")
     limit = int(request.query_params.get("limit", 30))
-    return {"summary": svc.media.summary(),
-            "config": svc.config_store.config.media.model_dump(),
-            "jobs": [svc.media.view(r, base) for r in svc.media.list_jobs(limit)]}
+    owner = str(request.query_params.get("owner") or "")
+    from .. import owners as O
+    names = await asyncio.to_thread(O.filter_names, svc)
+    if names:
+        mark = await asyncio.to_thread(lambda: O.row_sql(svc, owner=True, client=True))
+        rows = await asyncio.to_thread(lambda: svc.media.list_jobs(limit, mark=mark,
+                                                                   owner=owner))
+    else:
+        rows, mark = [] if owner else svc.media.list_jobs(limit), None
+    return {"summary": svc.media.summary(mark=mark, owner=owner),
+            "config": svc.config_store.config.media.model_dump(), "owners": names,
+            "jobs": [svc.media.view(r, base) | ({"row_owner": r["row_owner"]} if names else {})
+                     for r in rows]}
 
 
 @router.get("/admin/api/media/artifacts/{job_id}/{index}")
@@ -3710,11 +3777,36 @@ async def gateway_remove(request: Request):
 # Logs (§4.9 items 6 & 7)                                                     #
 # --------------------------------------------------------------------------- #
 
+async def _owned_rows(svc, table: str, who: str, limit: int, *, where: str = "",
+                      **has) -> tuple:
+    """(the newest rows of a log table, the users the page can filter by). v0.181.371 (plan
+    10.4, D14): with two users or more each row says whose it is (`row_owner`), and `who`
+    leaves only that user's rows, read from the table and not only hidden on the page."""
+    from .. import owners as O
+
+    def read():
+        names = O.filter_names(svc)
+        w = [where] if where else []
+        cols, pre, args = "*", [], []
+        if names:
+            sql, a = O.row_sql(svc, **has)
+            cols, pre = f"*, ({sql}) AS row_owner", list(a)
+            if who:
+                w.append(f"({sql}) = ?")
+                args = [*a, who]
+        elif who:
+            w.append("0")                       # a filter with nobody to filter by
+        clause = f" WHERE {' AND '.join(w)}" if w else ""
+        return svc.db.query(f"SELECT {cols} FROM {table}{clause} ORDER BY id DESC LIMIT ?",
+                            (*pre, *args, limit)), names
+    return await asyncio.to_thread(read)
+
+
 @router.get("/admin/api/usage")
-async def usage_log(request: Request, limit: int = 100):
+async def usage_log(request: Request, limit: int = 100, owner: str = ""):
     svc = _svc(request)
-    rows = svc.db.query(
-        "SELECT * FROM request_log ORDER BY id DESC LIMIT ?", (min(limit, 1000),))
+    rows, names = await _owned_rows(svc, "request_log", owner, max(1, min(limit, 1000)),
+                                    project=True, client=True)
     for r in rows:
         for k in ("models_used", "guardrail_events", "tool_calls"):
             try:
@@ -3731,7 +3823,7 @@ async def usage_log(request: Request, limit: int = 100):
             f"ORDER BY id", ids)}
         for r in rows:
             r["feedback"] = marks.get(r["id"])
-    return {"requests": rows}
+    return {"requests": rows, "owners": names}
 
 
 @router.post("/admin/api/feedback")
@@ -4737,23 +4829,23 @@ async def insights(request: Request, days: int = 7):
 
 
 @router.get("/admin/api/tool_calls")
-async def tool_calls(request: Request, limit: int = 100, executed_code: int = 0):
+async def tool_calls(request: Request, limit: int = 100, executed_code: int = 0,
+                     owner: str = ""):
     """Durable per-event tool-call audit (tool_call_log). With executed_code=1,
     only code-execution calls — each carrying the actual submitted code — the
     strongest audit trail in the system, per the code-sandbox spec."""
-    svc = _svc(request)
-    where = "WHERE executed_code=1" if executed_code else ""
-    rows = svc.db.query(
-        f"SELECT * FROM tool_call_log {where} ORDER BY id DESC LIMIT ?",
-        (min(limit, 500),))
-    return {"tool_calls": rows}
+    rows, names = await _owned_rows(_svc(request), "tool_call_log", owner,
+                                    max(1, min(limit, 500)),
+                                    where="executed_code=1" if executed_code else "",
+                                    owner=True, project=True, unknown=True)
+    return {"tool_calls": rows, "owners": names}
 
 
 @router.get("/admin/api/events")
-async def event_log(request: Request, limit: int = 200):
-    svc = _svc(request)
-    return {"events": svc.db.query(
-        "SELECT * FROM event_log ORDER BY id DESC LIMIT ?", (min(limit, 2000),))}
+async def event_log(request: Request, limit: int = 200, owner: str = ""):
+    rows, names = await _owned_rows(_svc(request), "event_log", owner,
+                                    max(1, min(limit, 2000)), owner=True, project=True)
+    return {"events": rows, "owners": names}
 
 
 _LOGO_KEY = "ui_logo"
@@ -5194,7 +5286,8 @@ async def recall_search(request: Request):
     hits = await recall.search(svc, str(body.get("query") or ""),
                                top_k=int(body.get("top_k") or 0),
                                min_similarity=body.get("min_similarity"),
-                               tags=[t for t in (body.get("tags") or []) if t])
+                               tags=[t for t in (body.get("tags") or []) if t],
+                               whose=recall.EVERYONE)
     return {"ok": True, "hits": hits,
             "note": "" if hits else "nothing similar enough in the index (is it built, and is "
                                     "the embedding endpoint up?)"}

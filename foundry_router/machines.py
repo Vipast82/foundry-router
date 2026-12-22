@@ -447,6 +447,87 @@ class Machines:
                                      "client=?", (project, client)) == 1
 
 
+    def drop_access(self, clients, name: str = "") -> int:
+        """v0.181.371: every hold of these client keys on projects, and the ssh keys their
+        workstation gave (every slot host trusts those), also where the same ssh key stands
+        under another name. `name`: the machine's own row goes too. How many ssh keys went."""
+        n = 0
+        rows = self.db.query("SELECT name, public_key, client FROM workstation_keys")
+        gone = {r["public_key"] for r in rows
+                if r["client"] in set(clients) or (name and r["name"] == name)}
+        for c in sorted(set(clients)):
+            self.db.execute("DELETE FROM workstation_claims WHERE client=?", (c,))
+        for k in sorted(gone):
+            n += self.db.execute_count("DELETE FROM workstation_keys WHERE public_key=?", (k,))
+        return n
+
+    def ssh_keys_of(self, clients, name: str = "") -> int:
+        """How many ssh keys drop_access would take away now."""
+        rows = self.db.query("SELECT name, public_key, client FROM workstation_keys")
+        gone = {r["public_key"] for r in rows
+                if r["client"] in set(clients) or (name and r["name"] == name)}
+        return sum(r["public_key"] in gone for r in rows)
+
+
+# ----------------------------------------------------------------- a key that loses its rights
+
+def _key_value(c: dict) -> str:
+    """The stored form of a client's key ("" when it cannot be told)."""
+    from .config import _expand_env
+    if c.get("key_hash"):
+        return str(c["key_hash"])
+    try:
+        key = str(_expand_env(c.get("key")) or "")
+    except Exception:                                            # noqa: BLE001
+        return ""
+    return client_keys.hash_key(key) if key and "${" not in key else ""
+
+
+def _key_lost(svc, b: dict, a: Optional[dict]) -> bool:
+    """Whether what this key's coordinator holds must end: the key is gone, off, has another
+    value or acts for someone else, or may no longer run a coordinator."""
+    from .owners import _live, first_admin
+    if a is None:
+        return True
+    if b.get("enabled") is not False and a.get("enabled") is False:
+        return True
+    was, now = _key_value(b), _key_value(a)
+    if was and now and was != now:
+        return True
+    runs = {"orchestration", "admin"}
+    if runs & set(b.get("scopes") or []) and not runs & set(a.get("scopes") or []):
+        return True
+    old, new = str(b.get("owner") or ""), str(a.get("owner") or "")
+    return old != new and ((_live(svc, old) or first_admin(svc))
+                           != (_live(svc, new) or first_admin(svc)))
+
+
+def keys_saved(svc):
+    """config_store.on_saved: whichever page, tool, restore or import changed a key, what the key
+    may no longer hold ends with it: sessions, holds on projects, the ssh key on the slot hosts
+    (v0.181.371: a restored or imported config, a rotated key and a key that lost its scope left
+    them). A key that keeps its rights but fewer projects loses its hold on the others."""
+    def cb(before: dict, after: dict) -> None:
+        from .ui.setup_routes import end_key_access
+        now = {str(c.get("name")): c for c in (after or {}).get("clients") or []
+               if isinstance(c, dict)}
+        for b in (before or {}).get("clients") or []:
+            if not isinstance(b, dict) or not b.get("name") or b == now.get(str(b["name"])):
+                continue
+            name, a = str(b["name"]), now.get(str(b["name"]))
+            try:
+                if _key_lost(svc, b, a):
+                    end_key_access(svc, name)
+                elif a.get("projects") and set(b.get("projects") or ["*"]) - set(a["projects"]):
+                    keep = [str(p) for p in a["projects"]]
+                    svc.db.execute("DELETE FROM workstation_claims WHERE client=? AND project NOT IN "
+                                   f"({','.join('?' * len(keep))})", (name, *keep))
+            except Exception:                                    # noqa: BLE001 (the next one still ends)
+                import logging
+                logging.getLogger(__name__).exception("key %s: its access could not be ended", name)
+    return cb
+
+
 # ----------------------------------------------------------------------------- helpers
 
 def _svc(request: Request):
@@ -1067,6 +1148,35 @@ async def add_machine(request: Request):
                         headers={"Cache-Control": "no-store"})
 
 
+def revoke_access(svc, name: str, clients) -> None:
+    """v0.181.371: the one place that ends what a machine can still do besides its keys, for
+    Revoke and Delete here and on My account: its pending code, an enrolment that is under way
+    (revoked_ts), the control-center sessions its keys opened, its holds on projects, and its
+    ssh key on the slot hosts. A workstation's Studio slot loses its waiting code too (the
+    workstation's enrolment handed it out); a slot that is enrolled keeps its own key. The
+    caller switches the keys off or deletes them."""
+    from .ui.setup_routes import end_key_sessions
+    svc.db.execute("UPDATE machines SET code_hash=NULL, revoked_ts=? WHERE name=?",
+                   (svc.machines.clock(), name))
+    m = svc.machines.get(name) or {}
+    if m.get("kind") == "workstation" and m.get("slot"):
+        if svc.db.execute_count("UPDATE machines SET code_hash=NULL WHERE name=? AND code_hash "
+                                "IS NOT NULL", (m["slot"],)):
+            svc.machines.event(m["slot"], "code_cancelled", _addr(), f"{name} was revoked or removed")
+    for c in clients:
+        end_key_sessions(svc, c)
+    svc.machines.drop_access(clients, name)
+
+
+def _not_revoked(svc, name: str) -> None:
+    """A revoke or a delete that ran after the code was redeemed wins (v0.181.323; v0.181.371:
+    for every machine, not only a user's)."""
+    m = svc.machines.get(name)
+    if not m or float(m.get("revoked_ts") or 0) > 0:
+        raise MachineError("this machine was revoked or removed meanwhile: no keys were made",
+                           "revoked", 409)
+
+
 def ws_key_names(name: str) -> list[str]:
     return [name + suffix for suffix, _, _ in WS_KEYS]
 
@@ -1370,12 +1480,7 @@ def _enroll_workstation(request: Request, svc, m: dict, addr: str, hostname: str
             x["owner"] = own
 
     def mutate(raw):
-        if own:
-            # a revoke or remove that ran after the code was redeemed wins (v0.181.323)
-            now_m = svc.machines.get(name)
-            if not now_m or float(now_m.get("revoked_ts") or 0) > 0:
-                raise MachineError("this workstation was revoked or removed meanwhile: no keys "
-                                   "were made", "revoked", 409)
+        _not_revoked(svc, name)
         raw.setdefault("clients", [])
         if raw["clients"] is None:
             raw["clients"] = []
@@ -1576,13 +1681,15 @@ def _host_view(settings: dict, reported: Optional[dict] = None) -> dict:
 @router.post(A + "/{name}/revoke")
 @_guard
 async def revoke_machine(request: Request, name: str):
-    """Disable the machine's key (it loses access at once) and cancel a pending code."""
+    """Disable the machine's keys and end everything else it can still do (revoke_access)."""
     svc = _svc(request)
     if not svc.machines.get(name):
         raise MachineError(f"no machine {name!r}", "not_found", 404)
-    svc.db.execute("UPDATE machines SET code_hash=NULL WHERE name=?", (name,))
     m = svc.machines.get(name)
     names = set(ws_key_names(name)) if m["kind"] == "workstation" else {name}
+    # first, so an enrolment under way makes no key after the ones below are off
+    svc.db.execute("UPDATE machines SET code_hash=NULL, revoked_ts=? WHERE name=?",
+                   (svc.machines.clock(), name))
 
     def mutate(raw):
         for c in raw.get("clients") or []:
@@ -1592,9 +1699,12 @@ async def revoke_machine(request: Request, name: str):
             from . import lane_keys
             lane_keys.disable(raw, m["slot"] or name)
             _disable_lanes_key(raw, name)        # v0.181.351: and its lanes key
+    n = svc.machines.ssh_keys_of(names, name)    # the save ends the keys' access itself
     svc.config_store.save(mutate)
-    svc.machines.event(name, "revoked", _addr())
-    return {"ok": True}
+    revoke_access(svc, name, names)
+    svc.machines.event(name, "revoked", _addr(), f"ssh keys taken off the slot hosts: {n}" if n
+                       else "")
+    return {"ok": True, "ssh_keys_removed": n}
 
 
 @router.post(A + "/{name}/lanes")
@@ -1639,7 +1749,9 @@ async def delete_machine(request: Request, name: str, remove_slot: bool = True):
         raw["clients"] = [c for c in raw.get("clients") or [] if c.get("name") not in names]
         if m["kind"] == "slot":                  # v0.181.351: its lanes key goes with it
             _drop_lanes_key(raw, name)
+    n = svc.machines.ssh_keys_of(names, name)    # the save ends the keys' access itself
     svc.config_store.save(mutate)
+    revoke_access(svc, name, names)
     svc.machines.remove(name)
     try:                                         # v0.181.348 (D61): its Studio password goes
         svc.secret_store.drop_studio_password(name)
@@ -1649,8 +1761,9 @@ async def delete_machine(request: Request, name: str, remove_slot: bool = True):
         svc.secret_store.drop_slot_key(name)
     except Exception:                                            # noqa: BLE001
         svc.machines.event(name, "slot_key_kept", _addr(), "could not be dropped")
-    svc.machines.event(name, "deleted", _addr())
-    return {"ok": True}
+    svc.machines.event(name, "deleted", _addr(), f"ssh keys taken off the slot hosts: {n}" if n
+                       else "")
+    return {"ok": True, "ssh_keys_removed": n}
 
 
 @router.post(A + "/settings")
@@ -1733,6 +1846,7 @@ async def enroll(request: Request):
              "created": now}
 
     def mutate(raw):
+        _not_revoked(svc, name)
         raw.setdefault("clients", [])
         if raw["clients"] is None:
             raw["clients"] = []
@@ -1740,7 +1854,10 @@ async def enroll(request: Request):
         # v0.181.351: a new slot key revokes the old lanes key (the installer asks for a new
         # one after its ready)
         _drop_lanes_key(raw, name)
-    svc.config_store.save(mutate)
+    try:
+        svc.config_store.save(mutate)
+    except MachineError as e:
+        return _err(e)
     svc.machines.enrolled(name, addr, hostname)
     svc.machines.event(name, "enrolled", addr, hostname)
     try:

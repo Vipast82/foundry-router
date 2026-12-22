@@ -151,6 +151,16 @@ def _op(request: Request, mutate: bool = False) -> dict:
                 raise ControlError("cross-origin request refused", "csrf", 403)
         if request.headers.get("sec-fetch-site", "same-origin") not in ("same-origin", "none"):
             raise ControlError("cross-site request refused", "csrf", 403)
+    from .client_auth import signed_in
+    if s.get("role") != "user":
+        signed_in("")
+    else:
+        from .owners import key_user
+        # a key's owner that cannot be read any more stays a caller of its own (no rights)
+        who = str(s.get("user") or "") or key_user(request.app.state.services,
+                                                   str(s.get("client_id") or ""))
+        if who:
+            signed_in(who)
     return s
 
 
@@ -613,7 +623,9 @@ async def actions(request: Request, project: str = "", task: str = "", status: s
 async def action(request: Request, action_id: str):
     s = _op(request)
     a = _cc(request).action_view(action_id)
-    if not a or (s["projects"] and a["project_id"] not in s["projects"]):
+    from .control_center import SLOT_POOL_ACTIONS
+    if not a or (s["projects"] and (a["project_id"] not in s["projects"]
+                                    or a.get("kind") in SLOT_POOL_ACTIONS)):
         raise ControlError("no such action", "not_found", 404)
     return a
 
@@ -955,7 +967,12 @@ async def telemetry_heartbeat(request: Request):
     # v0.181.354 (fix R354-3): how this source reached the router (the socket's own scheme and
     # peer, never a forwarding header): a Windows slot's move to another user reads it
     from .slot_pool import transport_facts
-    return _cc(request).heartbeat(b, c, transport=transport_facts(request))
+    out = _cc(request).heartbeat(b, c, transport=transport_facts(request))
+    if (b.get("source") or {}).get("kind") == "coordinator" and isinstance(b.get("pushes"), dict):
+        from . import git_repos                # v0.181.371: the LAN copy syncs after a push
+        git_repos.note_pushes(request.app.state.services, b["pushes"],
+                              c.get("projects") or [])
+    return out
 
 
 @router.post("/v1/foundry/control/claim")

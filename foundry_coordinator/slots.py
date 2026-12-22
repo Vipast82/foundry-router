@@ -827,6 +827,9 @@ def _mkdir_lock(root: str, wait: int, on_timeout: str = "") -> str:
             f"&& rm -rf \"$_fl\"' EXIT; fi; ")
 
 
+CONTAINER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")       # Docker's own rule
+
+
 def busy_guard(slot: dict) -> str:
     """Shell text that exits BUSY_RC (printing BUSY: why) when the slot host shows the slot in
     use: a live gate marker or lease (any slot-busy.* whose until= is ahead; foundry-slot reads the
@@ -849,6 +852,8 @@ def busy_guard(slot: dict) -> str:
                 f"slot: $(printf '%s' \"$_pb\" | head -1)\"; exit {BUSY_RC} ;; 10) ;; "
                 f"*) echo \"BUSY: cannot check the processes on the slot (slot-proc rc $_pr)\"; "
                 f"exit {BUSY_RC} ;; esac; ")
+    elif c and not CONTAINER_RE.fullmatch(c):
+        out += f"echo 'BUSY: cannot check the slot: its container name is not one'; exit {BUSY_RC}; "
     elif c:
         qc = shlex.quote(c)
         out += (f"st=$(docker inspect -f '{{{{.State.Running}}}}' {qc} 2>&1); "
@@ -1311,7 +1316,10 @@ def _run_gate(a, slot: dict) -> int:
               if os.environ.get("FOUNDRY_GATE_PLACE_IDS") else "")
            # v0.181.370: the stored results this gate may use (gate_results.py)
            + (f" FOUNDRY_GATE_RESULTS={shlex.quote(os.environ['FOUNDRY_GATE_RESULTS'])}"
-              if os.environ.get("FOUNDRY_GATE_RESULTS") else "") + "; ")
+              if os.environ.get("FOUNDRY_GATE_RESULTS") else "")
+           # v0.181.371: the Roblox account the slot is recorded for
+           + (f" FOUNDRY_GATE_ROBLOX_USER={shlex.quote(os.environ['FOUNDRY_GATE_ROBLOX_USER'])}"
+              if os.environ.get("FOUNDRY_GATE_ROBLOX_USER") else "") + "; ")
     if a.path_prefix:
         env += f"export PATH={shlex.quote(a.path_prefix)}:$PATH; "
     env += mcp_env(slot)                    # v0.181.344 (D58): '' on a Linux slot

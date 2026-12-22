@@ -1140,6 +1140,12 @@ class UsersAuthConfig(BaseModel):
     # DNS rebinding. Off by default.
     host_check: bool = False
     host_names: list[str] = Field(default_factory=list)
+    # v0.181.371: what a call WITHOUT a key may do while users are on. It has no owner, so no
+    # user's limits hold for it: it may use only these personas (empty: none, it is refused),
+    # never a backend in an agent assignment group, and pictures, speech and video only when
+    # keyless_media is on. Users off: client_auth.mode decides, as before.
+    keyless_personas: list[str] = Field(default_factory=list)
+    keyless_media: bool = False
 
 
 class MediaConfig(BaseModel):

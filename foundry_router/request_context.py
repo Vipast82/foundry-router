@@ -74,6 +74,58 @@ def _owner_user() -> str:
     return "?" if v is None else str(v or "")
 
 
+def data_scope() -> Optional[str]:
+    """v0.181.371: whose stored text this request may be given. None: no boundary (users are
+    off, or no request). "": an admin's. A name: that user's. "?nokey": a call without a key
+    while users are on. "?": the key's owner could not be read; nothing is stored or found
+    for it. Every store that keeps text between requests has this (or caller_key) in its key."""
+    try:
+        from .client_auth import current
+        cur = current()
+    except Exception:                                            # noqa: BLE001
+        return "?"
+    if not cur.get("users_on"):
+        return None
+    if "owner_user" not in cur:
+        return "?nokey"
+    v = cur["owner_user"]
+    return "?" if v is None else str(v or "")
+
+
+def caller_key() -> str:
+    """v0.181.371: one caller, for what belongs to the program that made it (a tool round, a
+    poll count, an A2A task, a video): its key, and without a key the address the connection
+    comes from (a forwarding header is the caller's own word)."""
+    import json
+    try:
+        from .client_auth import current
+        cur = current()
+        cid = str(cur.get("client_id") or "anonymous")
+        return json.dumps([cid, data_scope() or "",
+                           str(cur.get("peer") or cur.get("client_addr") or "")
+                           if cid == "anonymous" else ""])
+    except Exception:                                            # noqa: BLE001
+        import uuid
+        return "?" + uuid.uuid4().hex                            # shared with nobody
+
+
+def job_caller() -> str:
+    """v0.181.371: who made a media job, for a call without a key while users are on: its
+    address. "" else: then the key's name on the row says it, and while users are off every
+    call without a key sees the others' jobs, as before."""
+    return caller_key() if data_scope() == "?nokey" else ""
+
+
+def scoped(key: str) -> str:
+    """v0.181.371: `key` kept apart per user: unchanged while users are off and for an admin's
+    call, so what was stored under it is still found."""
+    who = data_scope()
+    if who == "?":
+        import uuid
+        return f"{key}|{uuid.uuid4().hex}"
+    return f"{key}|user:{who}" if who else key
+
+
 def project_owner() -> tuple[str, str]:
     """v0.181.339 (gap audit item 30): (project, owner) of the current request for the logs:
     the bound session's project, and the non-admin user whose key made the call, else the
@@ -92,12 +144,19 @@ def project_owner() -> tuple[str, str]:
         return "", ""
 
 
+def _session_user() -> str:
+    """Whose name a session id of this request carries: "" for an admin's and while users are
+    off. A call without a key names nobody's session (v0.181.371)."""
+    user = _owner_user()
+    return "?nokey" if not user and data_scope() == "?nokey" else user
+
+
 def capture(headers) -> None:
     """Record the forwardable client headers + a request id for this request."""
     import uuid
     picked = {}
     try:
-        user = _owner_user()
+        user = _session_user()
         for k in SESSION_HEADERS:
             v = headers.get(k)
             if v:
@@ -125,7 +184,7 @@ def session_fallback(value) -> None:
     picked = dict(_client_headers.get() or {})
     if not any(picked.get(k) for k in ("x-session-affinity", "x-opencode-session",
                                        "x-session-id", "x-litellm-session-id")):
-        user = _owner_user()
+        user = _session_user()
         picked["x-session-id"] = (f"user:{user}:{value}" if user else value)[:200]
         _client_headers.set(picked)
 

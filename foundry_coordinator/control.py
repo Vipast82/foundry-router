@@ -142,6 +142,7 @@ class ControlChannel:
         # first poll, when this process runs a different build than the pause
         # recorded (see _resume_after_upgrade)
         self._startup_checked = False
+        self._asks: list = []            # v0.181.371: slot_ask orders being answered [(a, box)]
 
     # ------------------------------------------------------------------ loop
 
@@ -175,6 +176,7 @@ class ControlChannel:
             except Exception as e:                               # noqa: BLE001
                 self.log(f"control: {a.get('action_id')}: {type(e).__name__}: {e}")
                 self._report(a, "failed", f"coordinator error: {type(e).__name__}: {e}"[:500])
+        self._report_asks()
         self.report_messages()
         self._publish_memory()
         try:
@@ -317,8 +319,8 @@ class ControlChannel:
                 "features": (["decision_answer", "lifecycle"] if self._lifecycle_on() else
                              ["decision_answer"] if lead_on else [])
                 + ["project_pause", "tracks", TRACK_LANES_FEATURE, "queue", "prep_queue",
-                   "build_rerun", "orders", SP.FEATURE, SP.SIGNIN_FEATURE, "studio_edits",
-                   KIT_FEATURE, PREP_LIMITED_FEATURE, SP.STUDIO_RESET_FEATURE,
+                   "build_rerun", "orders", SP.FEATURE, SP.SIGNIN_FEATURE, SP.ASK_FEATURE,
+                   "studio_edits", KIT_FEATURE, PREP_LIMITED_FEATURE, SP.STUDIO_RESET_FEATURE,
                    # v0.181.354 (D62): a Windows slot's change of user resets both profiles
                    # (the router moves a Windows slot to another user only with it)
                    SP.PROFILE_RESET_FEATURE]
@@ -340,6 +342,8 @@ class ControlChannel:
                 "slot_use": SP.use(self.c),
                 # v0.181.327: Studio hand edits waiting for the owner's answer (the Inbox)
                 "studio_edits": self._studio_edits_status(),
+                # v0.181.371: when each project was last pushed (the LAN copy syncs then)
+                "pushes": self._pushes(),
                 # v0.181.367: what the settings page says about a game's place ids
                 "games": self._games_status(),
                 # the status board per project (Automation -> Status)
@@ -704,6 +708,18 @@ class ControlChannel:
         except Exception:                                        # noqa: BLE001
             return []
 
+    def _pushes(self) -> dict:
+        """Never raises: a heartbeat without it only makes the LAN copy wait for its interval."""
+        try:
+            from .adapters.git import PUSHES
+            seen = dict(PUSHES)
+            return {pid: dict(seen[w]) for pid, w in
+                    ((pid, str(P.profile.workspace)) for pid, P in sorted(self.c.projects.items()))
+                    if w in seen}
+        except Exception as e:                                   # noqa: BLE001
+            self.log(f"control: the pushes could not be read: {type(e).__name__}: {e}")
+            return {}
+
     def _games_status(self) -> dict:
         """Per Roblox project: what its settings and its checkout's game.toml say about its
         TEST and LIVE place ids (place_rule.notes). It also keeps the ids beside the checkout
@@ -719,6 +735,12 @@ class ControlChannel:
                 out[pid] = {"place_notes": [x[:500] for x in (PR.notes(P.profile) or [])[:8]]}
             except Exception as e:                                # noqa: BLE001
                 out[pid] = {"place_notes": [], "error": type(e).__name__}
+            if pid in out:                       # v0.181.371: the game card's kit version
+                try:
+                    from .kit_upgrade import version_on_disk
+                    out[pid]["kit"] = version_on_disk(P.profile.workspace)
+                except Exception:                                # noqa: BLE001 (not known)
+                    pass
         return out
 
     def _studio_edits_status(self) -> dict:
@@ -825,12 +847,45 @@ class ControlChannel:
             return self._report(a, "rejected", str(e)[:500])
         return self._report(a, "applied", done[:500], {"id": p.get("id"), "choice": p.get("choice")})
 
+    def _report_asks(self) -> None:
+        """v0.181.371: the slot hosts' answers (the ssh ran in a thread, never in the tick)."""
+        for x in list(self._asks):
+            a, box, th = x
+            if th.is_alive():
+                continue
+            r = box.get("r") or {"state": "unknown", "why": box.get("error") or "no answer"}
+            told = self._report(a, "applied", f"{r['state']}: {r['why']}"[:500], r)
+            box["told"] = int(box.get("told") or 0) + 1
+            if told or box["told"] >= 5:     # an answer Foundry did not get is sent again
+                self._asks.remove(x)
+
+    def _slot_ask(self, a, p) -> None:
+        """slot_ask {slot: {id, host, container, os, foundry_host_dir}}: is this slot (another
+        project's, whose coordinator is offline) in use? Only asks its host; for the router's
+        Force move (slot_pool.ask_host)."""
+        import threading
+        slot, box = p.get("slot"), {}
+        if not isinstance(slot, dict):
+            return self._report(a, "rejected", "no slot was named")
+
+        def ask():
+            try:
+                box["r"] = SP.ask_host(slot)
+            except Exception as e:                               # noqa: BLE001
+                box["error"] = f"{type(e).__name__}: {e}"[:300]
+        th = threading.Thread(target=ask, name="slot-ask", daemon=True)
+        self._asks.append((a, box, th))
+        th.start()
+        self._report(a, "queued", "asking the slot's host")
+
     def _slot_action(self, a, actor):
         """slot_release {slot, to?}: the router's slot pool moves the slot to another project
         once this coordinator lets it go; slot_assigned {slot, from?}: it arrived here
         (slot_pool.py; plan 8.2)."""
         P = self.c.projects.get(a.get("project_id") or "")
         p = a.get("payload") or {}
+        if a["kind"] == "slot_ask":
+            return self._slot_ask(a, p)
         try:
             if a["kind"] == "slot_assigned":
                 r = SP.assigned(self.c, P, str(p.get("slot") or ""), actor,

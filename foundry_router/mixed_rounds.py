@@ -16,13 +16,18 @@ Ollama by order + tool name), and the rebuilt history is the same on every
 later turn — no prompt-cache flip. A missing entry (expired, never saved) just
 leaves the history as the client sent it.
 
-Entries live in the `kv` table under "mixed_round:<hash>", keyed by persona +
-the client calls' names and arguments, and expire after TTL_SECONDS.
+Entries live in the `kv` table under "mixed_round:<hash>", keyed by the caller
+and its conversation (`scope_for`), the persona and the client calls' names and
+arguments, and expire after TTL_SECONDS. v0.181.371: before, the caller and the
+conversation were not in the key, so another session (or another user) on the
+same persona with the same client call got this one's tool results. The client
+calls' ids must match too, when both sides have them.
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import re
 import logging
 import time
 from typing import Optional
@@ -55,14 +60,40 @@ def _fn(tc: dict) -> tuple[str, object]:
     return tc.get("name") or "", tc.get("arguments")
 
 
-def key_for(persona: str, client_calls: list[dict]) -> str:
+def scope_for(messages: list[dict]) -> str:
+    """The caller and the conversation of this request: the client's own session id when it
+    sends one, else the first user turn (the same for every turn of one conversation)."""
+    from . import request_context
+    from .client_auth import current
+    cur = current()
+    sess = str(cur.get("session_id") or cur.get("session_key") or "")
+    # a user's unbound session carries the user's name; caller_key has it already, and a
+    # session that is bound or let go in the middle of a round stays the same conversation
+    sess = re.sub(r"^user:[^:]*:", "", sess)
+    if not sess:
+        first = next((m.get("content") for m in messages or [] if m.get("role") == "user"), "")
+        sess = "first:" + (first if isinstance(first, str)
+                           else json.dumps(first, ensure_ascii=False, default=str))
+    return request_context.caller_key() + "\x00" + sess
+
+
+# the id pool.protocols.pair_tool_call_ids gives a call that came without one (the Ollama wire
+# has no ids): it is ours, not the client's, so it says nothing about which call this is
+_FILLED_ID = re.compile(r"call_[0-9a-f]{16}")
+
+
+def _ids(calls: list[dict]) -> list:
+    return ["" if _FILLED_ID.fullmatch(i) else i for i in (str(tc.get("id") or "") for tc in calls)]
+
+
+def key_for(persona: str, client_calls: list[dict], scope: str) -> str:
     sig = [[n, _args(a)] for n, a in (_fn(tc) for tc in client_calls)]
-    raw = json.dumps([persona, sig], ensure_ascii=False)
+    raw = json.dumps([scope, persona, sig], ensure_ascii=False)
     return PREFIX + hashlib.sha256(raw.encode()).hexdigest()[:32]
 
 
 def save(db, persona: str, calls: list[dict], own_names: set, own_results: list[dict],
-         client_calls: list[dict]) -> Optional[str]:
+         client_calls: list[dict], scope: str) -> Optional[str]:
     """Remember one mixed turn. `calls` = every call of the turn in model
     order (flat shape), `own_results` = the tool messages for the Foundry-owned
     ones, `client_calls` = the calls handed back to the client (after any
@@ -88,10 +119,11 @@ def save(db, persona: str, calls: list[dict], own_names: set, own_results: list[
     n_client_slots = order.count("client")
     if n_client_slots != len(client_calls):      # a pre-judge fix dropped/merged calls
         order = ["own"] * len(own) + ["client"] * len(client_calls)
-    key = key_for(persona, client_calls)
+    key = key_for(persona, client_calls, scope)
     now = time.time()
     try:
         db.kv_set(key, json.dumps({"ts": now, "persona": persona, "order": order,
+                                   "client_ids": _ids(client_calls),
                                    "calls": entry_calls, "results": results},
                                   ensure_ascii=False, default=str))
         db.execute("DELETE FROM kv WHERE key LIKE ? AND "
@@ -108,7 +140,7 @@ def _wire_call(c: dict) -> dict:
             "function": {"name": c["name"], "arguments": c.get("arguments") or {}}}
 
 
-def restore(db, persona: str, messages: list[dict]) -> tuple[list[dict], int]:
+def restore(db, persona: str, messages: list[dict], scope: str) -> tuple[list[dict], int]:
     """Put saved persona rounds back into the history. Returns (messages,
     number of turns rebuilt). Idempotent: a turn that already holds the
     persona calls is left alone."""
@@ -124,11 +156,13 @@ def restore(db, persona: str, messages: list[dict]) -> tuple[list[dict], int]:
             continue
         entry = None
         try:
-            raw = db.kv_get(key_for(persona, m["tool_calls"]))
+            raw = db.kv_get(key_for(persona, m["tool_calls"], scope))
             entry = json.loads(raw) if raw else None
         except Exception:                                        # noqa: BLE001
             entry = None
-        if not entry or entry.get("persona") != persona:
+        if not entry or entry.get("persona") != persona or any(
+                a and b and a != b for a, b in zip(entry.get("client_ids") or [],
+                                                   _ids(m["tool_calls"]))):
             out.append(m)
             i += 1
             continue

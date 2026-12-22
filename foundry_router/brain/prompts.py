@@ -38,7 +38,8 @@ def _conversation_fingerprint(messages: list[dict], drop_last_user: bool = False
     users = [m.get("content") or "" for m in messages if m.get("role") == "user"]
     if drop_last_user and users:
         users = users[:-1]
-    return hashlib.sha256("".join(users).encode("utf-8")).hexdigest()[:32]
+    from ..request_context import scoped
+    return hashlib.sha256(scoped("".join(users)).encode("utf-8")).hexdigest()[:32]
 
 
 def store_pending_question(db, messages: list[dict], question: str) -> None:

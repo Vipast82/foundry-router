@@ -93,6 +93,10 @@ def test_a_key_that_lost_its_admin_scope_loses_full_admin_at_once(admin, client,
     def demote(raw):
         next(c for c in raw["clients"] if c["name"] == "boss")["scopes"] = ["operator"]
     router.config_store.save(demote)
+    # v0.181.371: the key's sessions end with its rights
+    assert client.get(f"/control/api/chat/threads/{t}").status_code == 401
+    client.cookies.clear()
+    admin.h = login(client, ADMIN_KEY)
     view = client.get(f"/control/api/chat/threads/{t}").json()["full_admin"]
     assert view["available"] is False and view["on"] is False
     out = admin.say(t, call("admin_call", method="POST", path="/admin/api/restart", body={}))
@@ -472,6 +476,8 @@ def test_with_full_admin_those_are_cards(admin, client, path, body):
     {"semantic_cache": {"enabled": True, "embed_url": "http://e", "embed_api_key": "${SOME_KEY}"}},
     {"registry.research.extra_queries": ["${SOME_KEY}"]}, {"a2a.public_url": "http://evil"},
     {"backend_pool.litellm.url": "http://evil"}, {"media.model_viewer_url": "http://evil/x.js"},
+    # v0.181.371: where the signed media links point, and the research's search tool
+    {"media.public_base_url": "http://192.168.0.2:1"}, {"registry.research.search.url_param": "q"},
     {"backend_pool.internal.backends.strata.api_key": ""},
     {"backend_pool.internal.backends.strata.api_key": None},
     {"backend_pool.internal.backends.strata.api_key": "${ANTHROPIC_API_KEY}"}])
@@ -489,8 +495,7 @@ def test_the_rule_that_refuses_it_makes_it_a_card(chat, admin, client, router, c
 
 @pytest.mark.parametrize("changes", [
     {"backend_pool.cooldown_seconds": 30}, {"backend_pool.failure_threshold": 4},
-    {"media.public_base_url": "http://192.168.0.2:1"},
-    {"registry.research.search.url_param": "q"}, {"semantic_cache.enabled": False}])
+    {"semantic_cache.enabled": False}])
 def test_settings_with_no_key_in_reach_stay_ordinary(chat, router, changes):  # noqa: F811
     assert T.plan_config(router, changes)[1]
     t = chat("x", reply("", [call("set_router_config", changes=changes)]), reply("ok"))

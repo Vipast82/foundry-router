@@ -59,8 +59,9 @@ def _slots(svc, project):
 
 
 def test_the_kinds_are_gated_and_not_in_the_public_action_api():
-    for k in ("slot_release", "slot_assigned"):
-        assert k in SLOT_POOL_ACTIONS and FEATURE_GATED_ACTIONS[k] == "slot_pool"
+    for k, f in (("slot_release", "slot_pool"), ("slot_assigned", "slot_pool"),
+                 ("slot_ask", "slot_ask")):
+        assert k in SLOT_POOL_ACTIONS and FEATURE_GATED_ACTIONS[k] == f
         assert k not in ACTION_KINDS          # only Access → Machines queues them
 
 
@@ -149,12 +150,12 @@ def test_force_needs_the_confirm_text_and_an_offline_coordinator(app, client):
     assert "slot-2 animaluprising crashmageddon" in r.json()["error"]["message"]
     _beat(svc, "animaluprising")
     r = client.post("/admin/api/machines/slot-2/assign",
-                    json={**body, "confirm": "slot-2 animaluprising crashmageddon"})
+                    json={**body, "confirm": "slot-2 animaluprising crashmageddon NOT CHECKED"})
     assert r.status_code == 409 and r.json()["error"]["code"] == "online"
     # the coordinator goes quiet: force moves it at once, no release order
     svc.db.execute("UPDATE cc_sources SET last_seen=1")
     r = client.post("/admin/api/machines/slot-2/assign",
-                    json={**body, "confirm": "slot-2 animaluprising crashmageddon"})
+                    json={**body, "confirm": "slot-2 animaluprising crashmageddon NOT CHECKED"})
     assert r.status_code == 200, r.text
     assert r.json()["state"] == "moved" and "forced" in r.json()["detail"]
     assert "slot-2" in _slots(svc, "crashmageddon")
@@ -217,7 +218,7 @@ def test_an_expired_order_ends_the_move_and_force_is_offered(app, client):
     # no coordinator is online: force works
     r = client.post("/admin/api/machines/slot-2/assign", json={
         "project": "crashmageddon", "force": True,
-        "confirm": "slot-2 animaluprising crashmageddon"})
+        "confirm": "slot-2 animaluprising crashmageddon NOT CHECKED"})
     assert r.status_code == 200 and r.json()["state"] == "moved"
 
 
@@ -226,7 +227,7 @@ def test_force_takes_over_an_order_nobody_took(app, client):
     out = client.post("/admin/api/machines/slot-2/assign", json={"project": "crashmageddon"}).json()
     r = client.post("/admin/api/machines/slot-2/assign", json={
         "project": "crashmageddon", "force": True,
-        "confirm": "slot-2 animaluprising crashmageddon"})
+        "confirm": "slot-2 animaluprising crashmageddon NOT CHECKED"})
     assert r.status_code == 200 and r.json()["state"] == "moved"
     assert svc.control.action_view(out["action_id"])["status"] == "cancelled"
 
@@ -246,7 +247,7 @@ def test_force_refuses_the_main_slot(app, client):
     svc.automation._append("animaluprising", doc, "test", "", "test")
     r = client.post("/admin/api/machines/slot-2/assign", json={
         "project": "crashmageddon", "force": True,
-        "confirm": "slot-2 animaluprising crashmageddon"})
+        "confirm": "slot-2 animaluprising crashmageddon NOT CHECKED"})
     assert r.status_code == 409 and r.json()["error"]["code"] == "main_slot"
 
 
@@ -295,7 +296,7 @@ def test_force_takes_over_a_claimed_order_once_the_coordinator_is_gone(app, clie
     svc.db.execute("UPDATE cc_sources SET last_seen=0")          # A went offline holding it
     r = client.post("/admin/api/machines/slot-2/assign", json={
         "project": "crashmageddon", "force": True,
-        "confirm": "slot-2 animaluprising crashmageddon"})
+        "confirm": "slot-2 animaluprising crashmageddon NOT CHECKED"})
     assert r.status_code == 200 and r.json()["state"] == "moved"
     # A answers late: the slot is already B's; A only gets its record cleared
     svc.control.report(a["action_id"], "coordinator:ws", "applied", "released", {})
@@ -333,3 +334,120 @@ def test_config_saves_take_one_lock():
     import inspect
     from foundry_router import config as C
     assert "with _SAVE_LOCK:" in inspect.getsource(C.ConfigStore.save)
+
+
+# ---- v0.181.371 (D22): a forced move asks the slot's host first
+
+CONF = "slot-2 animaluprising crashmageddon"
+ASK = "/admin/api/machines/slot-2/assign/ask"
+
+
+def _ask(svc, client, answer=None, feats=("slot_pool", "slot_ask")):
+    """crashmageddon's coordinator is online and answers the question with `answer`."""
+    _beat(svc, "crashmageddon", features=feats, sid="coordinator:b")
+    r = client.post(ASK, json={"project": "crashmageddon"})
+    assert r.status_code == 200, r.text
+    if answer is not None:
+        now = svc.db.query_one("SELECT action_id FROM slot_asks WHERE machine='slot-2'")["action_id"]
+        a = next(x for x in svc.control.claim("coordinator:b", ["crashmageddon"], [])
+                 if x["action_id"] == now)            # an older question may still wait
+        svc.control.report(a["action_id"], "coordinator:b", "queued", "asking", {})
+        svc.control.report(a["action_id"], "coordinator:b", "applied", "x", answer)
+        return a, client.get(ASK + "?project=crashmageddon").json()
+    return None, r.json()
+
+
+def _force(client, confirm):
+    return client.post("/admin/api/machines/slot-2/assign", json={
+        "project": "crashmageddon", "force": True, "confirm": confirm})
+
+
+def test_force_is_refused_while_the_host_says_busy(app, client):
+    svc = _slot(app, client)
+    a, h = _ask(svc, client, {"state": "busy", "why": "slot-busy.gate"})
+    # the order carries where the slot is, and no key, password or place id
+    assert set(a["payload"]["slot"]) == {"id", "host", "container", "os", "foundry_host_dir"}
+    assert a["payload"]["slot"]["host"] == _slots(svc, "animaluprising")["slot-2"]["host"]
+    assert h["state"] == "busy" and h["asked"] == "crashmageddon"
+    for text in (CONF, CONF + " NOT CHECKED"):
+        r = _force(client, text)
+        assert r.status_code == 409 and r.json()["error"]["code"] == "host_busy"
+        assert "slot-busy.gate" in r.json()["error"]["message"]
+    assert "slot-2" in _slots(svc, "animaluprising")
+
+
+def test_force_after_an_idle_answer_takes_the_short_confirm(app, client):
+    svc = _slot(app, client)
+    _, h = _ask(svc, client, {"state": "idle", "why": "no lock"})
+    assert h["state"] == "idle" and h["confirm"] == CONF
+    r = _force(client, CONF)
+    assert r.status_code == 200 and "its host said: idle" in r.json()["detail"]
+
+
+def test_force_waits_for_the_answer_and_an_old_one_is_not_idle(app, client):
+    svc = _slot(app, client)
+    _, h = _ask(svc, client)
+    assert h["state"] == "asking"
+    assert _force(client, CONF).json()["error"]["code"] == "asking"
+    # nobody answered in time
+    svc.db.execute("UPDATE slot_asks SET ts=ts-100")
+    h = client.get(ASK + "?project=crashmageddon").json()
+    assert h["state"] == "unknown" and h["confirm"] == CONF + " NOT CHECKED"
+    _, h = _ask(svc, client, {"state": "idle", "why": "no lock"})
+    assert h["state"] == "idle"
+    svc.db.execute("UPDATE slot_asks SET ts=ts-900")
+    r = _force(client, CONF)
+    assert r.json()["error"]["code"] == "confirm" and "minutes old" in r.json()["error"]["message"]
+
+
+def test_without_a_coordinator_that_can_ask_the_confirm_says_not_checked(app, client):
+    svc = _slot(app, client)
+    _, h = _ask(svc, client, feats=("slot_pool",))           # older than v0.181.371
+    assert h["state"] == "unknown" and "no other coordinator" in h["why"]
+    assert h["confirm"] == CONF + " NOT CHECKED"
+    r = _force(client, CONF)
+    assert r.status_code == 409 and "nobody checked" in r.json()["error"]["message"]
+    r = _force(client, CONF + " NOT CHECKED")
+    assert r.status_code == 200 and "NOT CHECKED whether it was idle" in r.json()["detail"]
+
+
+def test_an_answer_that_could_not_be_had_is_unknown(app, client):
+    svc = _slot(app, client)
+    _, h = _ask(svc, client, {"state": "unknown", "why": "ssh: no route"})
+    assert h["state"] == "unknown" and h["why"] == "ssh: no route"
+    assert _force(client, CONF).status_code == 409
+
+
+def test_the_host_is_not_asked_while_its_own_coordinator_is_online(app, client):
+    svc = _slot(app, client)
+    _beat(svc, "animaluprising")
+    r = client.post(ASK, json={"project": "crashmageddon"})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "online"
+
+
+def test_the_force_button_asks_first(tmp_path):
+    import json as J
+    import shutil
+    import subprocess
+    from pathlib import Path
+    if not shutil.which("node"):
+        pytest.skip("no node")
+    html = Path("foundry_router/ui/static/index.html").read_text(encoding="utf-8")
+    i = html.index("async function askSlotHost(")
+    fn = html[i:html.index("\n}", i) + 2]
+    f = tmp_path / "a.js"
+    f.write_text(fn + """
+const calls = [], left = [{state: "asking"}, {state: "asking"}, {state: "busy", why: "gate"}];
+const api = async (p, o) => { calls.push([p, (o || {}).method || "GET"]); return left.shift(); };
+askSlotHost("slot 2", "b", async () => {}).then(h => console.log(JSON.stringify({h, calls})));
+""", encoding="utf-8")
+    r = subprocess.run(["node", str(f)], capture_output=True, text=True, encoding="utf-8")
+    out = J.loads(r.stdout)
+    assert out["h"]["state"] == "busy"
+    assert out["calls"] == [["machines/slot%202/assign/ask", "POST"],
+                            ["machines/slot%202/assign/ask?project=b", "GET"],
+                            ["machines/slot%202/assign/ask?project=b", "GET"]]
+    j = html.index('querySelectorAll("[data-mc-assign-force]")')
+    body = html[j:j + 3500]
+    assert body.index("askSlotHost(") < body.index("openModal(") if "openModal(" in body else \
+        "askSlotHost(" in body

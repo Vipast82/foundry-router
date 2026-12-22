@@ -89,6 +89,13 @@ client_auth:
 - **`mode: optional`** (default): keyless requests still work as client
   `anonymous`, so existing clients keep running while you hand out keys. A key
   that matches no client (a typo, a disabled client) is always refused.
+- **While users are on** (Access → Users), a call without a key is a caller of
+  its own with only the rights set there (v0.181.371): the personas in "Without a
+  key" (none by default: it is refused), never a backend in an agent assignment
+  group while assignments are enforced, and pictures, speech and video only when
+  "and media" is ticked. Its session headers name no other session. The page lists
+  the programs that called without a key in the last week: give each one its own
+  key before you turn users on.
 - **`mode: required`**: inference and media need a valid key. Switch once every
   client has one. The liveness endpoints (`/`, `/api/version`, `/health`) and
   `GET /v1/foundry/release-source` (which source Foundry-Router's code comes

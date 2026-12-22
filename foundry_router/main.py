@@ -209,8 +209,10 @@ class Services:
         self.secret_store = SecretStore(
             Path(getattr(db, "path", data_dir() / "foundry.sqlite")).parent / "secrets.sqlite")
         # Access → Machines: enrollment codes for slot hosts (machines.py)
-        from .machines import Machines
+        from .machines import Machines, keys_saved
         self.machines = Machines(db)
+        self.config_store.on_saved = getattr(self.config_store, "on_saved", [])
+        self.config_store.on_saved.append(keys_saved(self))
         # the slot pool (plan 8.2): Assign to finishes a move on the coordinator's slot_release
         from .slot_pool import install as install_slot_pool
         install_slot_pool(self)
@@ -269,6 +271,9 @@ class Services:
                         research_model, [{"role": "user", "content": prompt}],
                         options=options, max_tokens=4096)
                 from . import telemetry
+                from .usage import account_alone
+                account_alone(self.db, self.registry, self.pool, research_model, backend, result,
+                              "research")
                 telemetry.record_call(self.db, self.registry, model=research_model,
                                       backend=backend, result=result, mode="research",
                                       max_tokens=4096)

@@ -446,7 +446,7 @@ def test_the_pages_and_hooks():
     assert "signin=p if p.get(\"signin_id\") else None" in inspect.getsource(
         C.ControlChannel._slot_action)
     from foundry_coordinator import studio_calls
-    assert "SP.signin_block(self.c.store, main.id" in inspect.getsource(
+    assert "SP.account_block(self.c.store, main.id" in inspect.getsource(
         studio_calls.StudioCalls._start)
 
 

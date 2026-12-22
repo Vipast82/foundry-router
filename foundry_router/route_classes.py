@@ -77,6 +77,8 @@ OWN = {
                                              "groups only (my_secrets.py)",
     "/auth/me/usage": "the session of a password sign-in; own projects and keys only, the "
                       "shared status as ok or tight (my_usage.py)",
+    "/auth/me/requests": "the session of a password sign-in; calls of the user's own keys only "
+                         "(my_usage.py)",
     "/control/api/login": "an operator key (control_api.login)",
     "/hooks/media-gen": "the HMAC signature with the secret set on the Media page",
     "/media/a/{token}": "the signed, expiring link token in the path (tool_media.py)",

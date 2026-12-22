@@ -146,6 +146,16 @@ def end_key_sessions(svc, name: str) -> None:
             pass
 
 
+def end_key_access(svc, name: str) -> None:
+    """v0.181.371: a key that is turned off, deleted or given to someone else: its sessions,
+    its holds on projects, and the ssh key it gave the slot hosts. (A key turned on again gives
+    its ssh key again when its coordinator starts.)"""
+    end_key_sessions(svc, name)
+    ms = getattr(svc, "machines", None)
+    if ms is not None and hasattr(ms, "drop_access"):
+        ms.drop_access([name])
+
+
 def _clean_scopes(v) -> list:
     scopes = [s for s in (v or []) if s in SCOPES]
     if not scopes:
@@ -293,10 +303,14 @@ async def update_client(request: Request, name: str):
         return _err("this is the last admin key and the web UI is protected: turn protection "
                     "off first, or make another admin client", 409)
 
-    from ..owners import nonadmin_user, retire_key_value
+    from ..owners import _live, first_admin, nonadmin_user, retire_key_value
     old_owner = str(getattr(cur, "owner", "") or "")
     moved = ("owner" in upd and bool(old_owner) and upd["owner"] != old_owner
              and nonadmin_user(svc, old_owner))      # v0.181.319: the old owner keeps no key
+    # v0.181.371: whoever the key acted for before, it acts for someone else now (an admin's
+    # key given to a user too): as on the Owners card, its sessions, holds and ssh key end
+    changed = "owner" in upd and ((_live(svc, old_owner) or first_admin(svc))
+                                  != (_live(svc, str(upd["owner"] or "")) or first_admin(svc)))
 
     def mutate(raw):
         for c in raw.get("clients") or []:
@@ -326,8 +340,9 @@ async def update_client(request: Request, name: str):
         svc.config_store.save(mutate)
     # v0.181.319: a key turned off, given other scopes or moved away from a user signs out of
     # the control center at once (whether users are on or off)
-    if moved or upd.get("enabled") is False or \
-            ("scopes" in upd and set(upd["scopes"]) != set(cur.scopes or [])):
+    if moved or changed or upd.get("enabled") is False:
+        end_key_access(svc, name)
+    elif "scopes" in upd and set(upd["scopes"]) != set(cur.scopes or []):
         end_key_sessions(svc, name)
     if "secrets" in upd.get("scopes", []) and "secrets" not in cur.scopes:
         from ..secrets_api import new_access_alert
@@ -362,7 +377,7 @@ async def delete_client(request: Request, name: str):
         client_keys.retire_name(svc.db, name, "admin")
         raw["clients"] = [c for c in raw.get("clients") or [] if c.get("name") != name]
     svc.config_store.save(mutate)
-    end_key_sessions(svc, name)
+    end_key_access(svc, name)
     svc.db.log_event("info", "client_auth", f"client {name} deleted")
     return {"ok": True}
 

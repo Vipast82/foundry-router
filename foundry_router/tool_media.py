@@ -918,10 +918,16 @@ def _artifacts(media, jid: str) -> list:
 
 
 def _owned(row: dict) -> bool:
+    """Whose media or tool job: an admin's key sees every one; else the key that made it, and
+    for a call without a key while users are on also its address (v0.181.371)."""
     from . import client_auth
+    from .request_context import job_caller
     c = client_auth.current()
-    return "admin" in (c.get("scopes") or []) or row.get("client_id") == (
-        c.get("client_id") or "anonymous")
+    if "admin" in (c.get("scopes") or []):
+        return True
+    mine = job_caller()
+    return row.get("client_id") == (c.get("client_id") or "anonymous") and (
+        not mine or row.get("caller") == mine)
 
 
 def _job_text(row: dict, sink: Optional[list]) -> str:

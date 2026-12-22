@@ -445,6 +445,8 @@ async def draft(svc, lesson_id: int, model: str = "") -> dict:
     except Exception as e:                                        # noqa: BLE001
         from .errors import describe_exception
         return {"ok": False, "error": describe_exception(e)}
+    from .usage import account_alone
+    account_alone(svc.db, svc.registry, svc.pool, model, backend, result, "lessons")
     from .brain import prompts
     _think, clean = prompts.split_think(result.content or "")
     first = clean.strip().splitlines()[0] if clean.strip() else ""

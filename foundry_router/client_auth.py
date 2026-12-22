@@ -28,6 +28,8 @@ in the logs and budgets) and its scopes decide what it may reach:
                        (optional mode only) let it through as anonymous.
 Keys can be managed in the web UI (Access → Clients & Keys); those are stored
 hashed (client_keys.py). Recent unknown keys are listed there by fingerprint.
+`users_auth.keyless_personas` / `keyless_media` (v0.181.371) — while users are on, all a call
+                       without a key may use, whatever `mode` says (nothing by default).
 `client_auth.protect_admin` — also require an admin-scoped key for /admin and
                        /ui (off by default so nobody locks themselves out).
 `users_auth.enabled` (users.py, v0.181.315) — signing in: /admin takes a user's session
@@ -98,6 +100,16 @@ CLIENT_RELAY_PATHS = ("/v1/foundry/telemetry/heartbeat", "/v1/foundry/control/cl
 def current() -> dict:
     """{client_id, scopes, personas, session_id, task_id, parent_task_id}."""
     return dict(_client.get() or {"client_id": "anonymous"})
+
+
+def signed_in(user: str) -> None:
+    """v0.181.371: this request comes from a control-center session, which the middleware does
+    not read: it acts for `user` ("" = an admin), not as a call without a key. Set after the
+    session was checked, so what it starts (a chat turn, an eval run) reaches the backends and
+    the stored text of that person. Without users nothing changes."""
+    cur = current()
+    if cur.get("users_on") and "owner_user" not in cur:
+        _client.set({**cur, "owner_user": str(user or ""), "personas": []})
 
 
 def scope_for(path: str) -> Optional[str]:
@@ -359,6 +371,11 @@ class ClientAuthMiddleware:
         corr = correlation(headers, (client or {}).get("client_id") or "")
         if users_key and corr.get("session_id"):
             corr = _own_session_only(scope, client, corr, owner_user)
+        # v0.181.371: while users are on, no key is a caller of its own, with only the rights
+        # Access → Users gives it (none by default); before, it had more than a user's key
+        keyless = users_on and client is None
+        if keyless:
+            corr = _own_session_only(scope, None, corr)      # it names no bound session
         mode = getattr(ca, "mode", "optional") if ca else "optional"
         protect_admin = users_on or (bool(getattr(ca, "protect_admin", False)) if ca else False)
         unknown = getattr(ca, "unknown_keys", "refuse") if ca else "refuse"
@@ -369,6 +386,8 @@ class ClientAuthMiddleware:
         agent = headers.get("user-agent", "")
         if client is not None and need:
             activity.client_seen(client["client_id"], addr, agent)
+        elif client is None and need == "media" and not presented:
+            activity.keyless_call(addr, agent)
         lenient = (unknown == "anonymous" and mode == "optional"
                    and need in ("inference", "media"))
         sent = ""
@@ -429,6 +448,12 @@ class ClientAuthMiddleware:
             if client is None and mode == "required":
                 problem = _deny(401, "this Foundry requires a client key "
                                      "(Authorization: Bearer <key>)", "missing_api_key")
+            elif keyless and not (getattr(ua, "keyless_media", False) if need == "media"
+                                  else getattr(ua, "keyless_personas", None)):
+                problem = _deny(401, "this Foundry has users, so a program needs a client key "
+                                     "(Authorization: Bearer <key>; Access → Clients & Keys). "
+                                     "What a call without one may use is set under Access → "
+                                     "Users", "missing_api_key")
             elif client is not None and need not in client["scopes"]:
                 problem = _deny(403, f"client {client['client_id']!r} has no {need} access",
                                 "insufficient_scope")
@@ -457,7 +482,13 @@ class ClientAuthMiddleware:
             await send({"type": "http.response.body", "body": body})
             return
         info = {**(client or {"client_id": "anonymous", "scopes": [], "personas": []}), **corr,
-                "client_addr": addr[:80], "user_agent": agent[:200]}
+                "client_addr": addr[:80], "user_agent": agent[:200],
+                "peer": str((scope.get("client") or ("",))[0] or "")[:80]}
+        if users_on:
+            info["users_on"] = True            # request_context.data_scope
+        if keyless:
+            from .users import NO_PERSONA
+            info["personas"] = list(getattr(ua, "keyless_personas", None) or []) or [NO_PERSONA]
         if users_on and client is not None:
             info["owner_user"] = owner_user     # read once here (agent_guard, request_context)
         info.pop("csrf", None)                  # never in the request context or the logs

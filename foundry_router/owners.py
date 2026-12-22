@@ -265,6 +265,8 @@ def _set_owner(svc, kind: str, name: str, owner: str, actor: str = "") -> dict:
 
         old = str(getattr(cur, "owner", "") or "")
         moved = bool(old) and old != owner and nonadmin_user(svc, old)
+        # v0.181.371: whoever the key acted for before, it acts for someone else now
+        changed = (_live(svc, old) or first_admin(svc)) != (_live(svc, owner) or first_admin(svc))
         from . import training_prep           # v0.181.331 (D43); the save notes the new one
         try:
             training_prep.observe_all(svc)
@@ -298,9 +300,9 @@ def _set_owner(svc, kind: str, name: str, owner: str, actor: str = "") -> dict:
                         retire_key_value(c)
                         c["enabled"] = False
         svc.config_store.save(mutate)
-        if moved:
-            from .ui.setup_routes import end_key_sessions
-            end_key_sessions(svc, name)
+        if moved or changed:
+            from .ui.setup_routes import end_key_access
+            end_key_access(svc, name)
     else:
         if not svc.machines.get(name):
             raise OwnerError(f"no machine {name!r}", "not_found", 404)
@@ -454,6 +456,7 @@ _RLOCK = threading.Lock()
 
 
 _OCACHE: dict = {"ts": 0.0, "svc": None, "explicit": {}, "first": ""}
+_GEN = [0]                    # counts the clears: a read that began before one is not kept
 
 
 def clear_cache() -> None:
@@ -462,6 +465,7 @@ def clear_cache() -> None:
     with _RLOCK:
         _RCACHE.clear()
         _OCACHE["ts"] = 0.0
+        _GEN[0] += 1
     try:
         from .agent_guard import _CACHE as AGC
         AGC["closed"] = {}
@@ -483,9 +487,11 @@ def owners_snapshot(svc) -> tuple:
     with _RLOCK:
         if _OCACHE["svc"] == id(svc) and _OCACHE["ts"] and now - _OCACHE["ts"] < _RCACHE_TTL:
             return _OCACHE["explicit"], _OCACHE["first"]
+        gen = _GEN[0]
     ex, first = _explicit_projects(svc), first_admin(svc)
     with _RLOCK:
-        _OCACHE.update(ts=now, svc=id(svc), explicit=ex, first=first)
+        if gen == _GEN[0]:
+            _OCACHE.update(ts=now, svc=id(svc), explicit=ex, first=first)
     return ex, first
 
 
@@ -515,6 +521,7 @@ def _user_row(svc, name: str):
         hit = _RCACHE.get(key)
         if hit and now - hit[0] < _RCACHE_TTL:
             return hit[1]
+        gen = _GEN[0]
     from . import users as U
     U.store_svc(svc)
     row = svc.db.query_one("SELECT name, role, enabled FROM users WHERE name=?", (name,))
@@ -522,8 +529,84 @@ def _user_row(svc, name: str):
     with _RLOCK:
         if len(_RCACHE) > 1000:
             _RCACHE.clear()
-        _RCACHE[key] = (now, row)
+        if gen == _GEN[0]:
+            _RCACHE[key] = (now, row)
     return row
+
+
+# ------------------------------------------------- whose row (the admin's views, v0.181.371)
+
+def filter_names(svc) -> list:
+    """The users the admin's views can be filtered by; [] with fewer than two users (then
+    every row is the one user's, and the pages show no owner at all)."""
+    names = sorted(_users(svc))
+    return names if len(names) > 1 else []
+
+
+def row_sql(svc, *, owner: bool = False, project: bool = False, client: bool = False,
+            unknown: bool = False) -> tuple:
+    """(SQL expression, its args): the user a stored row belongs to, for the admin's owner mark
+    and filter (plan 10.4, D14). `owner`, `project`, `client`: which of the columns owner,
+    project_id and client_id the table has. The order is the one the rows are written with
+    (request_context.project_owner): the owner stored on the row, a user's own key, the
+    project's owner, an admin's key, the first admin. `unknown`: an owner of NULL means the row
+    is from before the owner was kept, so it is nobody's ("")."""
+    from . import users as U
+    U.store_svc(svc)
+    rows = svc.db.query("SELECT name, role FROM users")
+    live = {r["name"] for r in rows}
+    admins = {r["name"] for r in rows if r["role"] == "admin"}
+    parts, args = [], []
+
+    def when(col, by_user):
+        for u in sorted(by_user):
+            ids = sorted(by_user[u])
+            parts.append(f"WHEN {col} IN ({','.join('?' * len(ids))}) THEN ?")
+            args.extend([*ids, u])
+    if owner and unknown:
+        parts.append("WHEN owner IS NULL THEN ''")
+    if owner and live:
+        parts.append(f"WHEN owner IN ({','.join('?' * len(live))}) THEN owner")
+        args.extend(sorted(live))
+    keys: dict = {}
+    if client:
+        for c in svc.config_store.config.clients or []:
+            own = str(getattr(c, "owner", "") or "")
+            if own in live:
+                keys.setdefault(own, []).append(c.name)
+    when("client_id", {u: v for u, v in keys.items() if u not in admins})
+    if project:
+        by: dict = {}
+        for pid, own in _explicit_projects(svc).items():
+            by.setdefault(own, []).append(pid)
+        when("project_id", by)
+    when("client_id", {u: v for u, v in keys.items() if u in admins})
+    first = first_admin(svc)
+    if not parts:
+        return "?", [first]
+    return f"CASE {' '.join(parts)} ELSE ? END", [*args, first]
+
+
+def row_owner_fn(svc):
+    """The same rule for rows already read (captured calls): f(row) -> the user."""
+    from . import users as U
+    U.store_svc(svc)
+    rows = svc.db.query("SELECT name, role FROM users")
+    live = {r["name"] for r in rows}
+    admins = {r["name"] for r in rows if r["role"] == "admin"}
+    keys = {c.name: str(getattr(c, "owner", "") or "")
+            for c in svc.config_store.config.clients or []}
+    projects, first = _explicit_projects(svc), first_admin(svc)
+
+    def whose(r: dict) -> str:
+        own = str(r.get("owner") or "")
+        if own in live:
+            return own
+        key = keys.get(str(r.get("client_id") or ""), "")
+        if key in live and key not in admins:
+            return key
+        return projects.get(str(r.get("project_id") or "")) or (key if key in live else first)
+    return whose
 
 
 def nonadmin_user(svc, name: str) -> bool:

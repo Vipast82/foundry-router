@@ -289,6 +289,7 @@ def pair_tool_call_ids(messages: list[dict]) -> list[dict]:
                 fn = tc.get("function") or {}
                 if not tc.get("id"):
                     raw = f"{i}:{j}:{fn.get('name')}:{json.dumps(fn.get('arguments'), sort_keys=True, default=str)}"
+                    # this shape is mixed_rounds._FILLED_ID: keep the two the same
                     tc["id"] = "call_" + hashlib.sha1(raw.encode()).hexdigest()[:16]
                 calls.append(tc)
             m["tool_calls"] = calls
@@ -1840,7 +1841,8 @@ def _conversation_key(model: str, messages: list) -> str:
     first = next((m.get("content") or "" for m in messages if m.get("role") == "user"), "")
     if not first:
         return ""
-    h = hashlib.sha256(f"{model}\0{system}\0{first}".encode("utf-8", "replace")).hexdigest()
+    from ..request_context import scoped
+    h = hashlib.sha256(scoped(f"{model}\0{system}\0{first}").encode("utf-8", "replace")).hexdigest()
     return f"foundry-{h[:32]}"
 
 

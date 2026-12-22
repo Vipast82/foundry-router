@@ -141,6 +141,13 @@
     <table><thead><tr><th>Agent group</th><th>In use now</th><th>Given to you</th></tr></thead><tbody id="u-agents"></tbody></table>
     <div class="msg" id="m-usage" role="status"></div>
   </section>
+  <section aria-labelledby="h-req">
+    <h2 id="h-req">My requests</h2>
+    <p class="hint">The calls made with your own keys, newest first. What Foundry's coordinator does for your games with an admin's key is in My usage above, not here.</p>
+    <table><thead><tr><th>When</th><th>Key</th><th>Project</th><th>Persona</th><th>Question</th><th>Tokens in / out</th><th>Time</th><th>Cost</th><th>Result</th></tr></thead><tbody id="reqs"></tbody></table>
+    <button class="quiet" type="button" id="req-more" hidden>Show older</button>
+    <div class="msg" id="m-req" role="status"></div>
+  </section>
 </main>
 <script>
 "use strict";
@@ -186,7 +193,14 @@ function render() {
   if (!$("#k-scopes").children.length)
     $("#k-scopes").innerHTML = ME.key_scopes.map(s => `<label><input type="checkbox" value="${esc(s)}" ${s === "inference" ? "checked" : ""}> ${esc(SCOPE_TEXT[s] || s)}</label>`).join("");
 }
-async function load() { ME = await call("/auth/me"); render(); await loadMachines(); await loadSlots(); await loadSecrets(); await loadUsage(); }
+async function load() { ME = await call("/auth/me"); render(); await loadMachines(); await loadSlots(); await loadSecrets(); await loadUsage(); await loadRequests(); }
+// v0.181.371: a list built again keeps what was chosen in it (after a save it fell back to the
+// first project, and the next secret went to the wrong game)
+function fill(sel, values, empty) {
+  const el = $(sel), was = el.value;
+  el.innerHTML = values.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join("") || empty || "";
+  if (was && values.includes(was)) el.value = was;
+}
 let SE = null;
 async function loadSecrets() {
   try { SE = await call("/auth/me/secrets"); } catch (err) { say("#m-secrets", err.message, true); return; }
@@ -195,7 +209,7 @@ async function loadSecrets() {
     <td>${s.set ? "set " + esc(when(s.set_at)) : "not set"}</td>
     <td>${s.set ? `<button class="quiet" type="button" data-seclear="${esc(p.project)}/${esc(s.name)}">Clear</button>` : ""}</td></tr>`);
   $("#secrets").innerHTML = rows.join("") || `<tr><td colspan="5" class="hint">${SE.projects.length ? "No secrets yet." : "You have no projects yet."}</td></tr>`;
-  $("#se-proj").innerHTML = SE.projects.map(p => `<option value="${esc(p.project)}">${esc(p.project)}</option>`).join("");
+  fill("#se-proj", SE.projects.map(p => p.project));
   if (SE.store !== "unlocked") say("#m-secrets", "The router's secret store is " + SE.store + ": values cannot be saved until an admin unlocks it.", true);
   else if (!SE.https) say("#m-secrets", "Values are saved over HTTPS only: open this page on the router's HTTPS port.", true);
 }
@@ -211,6 +225,22 @@ async function loadUsage() {
   $("#u-agents").innerHTML = u.agents.map(a => `<tr><td>${esc(a.group)}</td><td>${esc(a.in_use)}</td><td>${a.given == null ? "none" : esc(a.given)}</td></tr>`).join("") ||
     `<tr><td colspan="3" class="hint">No agents given to you yet.</td></tr>`;
 }
+// v0.181.371 (plan 10): the user's own request rows
+let REQ = [], REQ_NEXT = 0;
+function reqRow(r) {
+  return `<tr><td>${esc(r.ts ? new Date(r.ts).toLocaleString() : "")}</td><td>${esc(r.key)}</td><td>${esc(r.project)}</td><td>${esc(r.persona)}</td>
+    <td>${esc(r.summary)}</td><td>${esc(r.input_tokens)} / ${esc(r.output_tokens)}</td><td>${r.duration_ms == null ? "" : esc((r.duration_ms / 1000).toFixed(1)) + " s"}</td>
+    <td>$${esc(Number(r.cost_usd || 0).toFixed(2))}</td><td>${esc(r.status)}</td></tr>`;
+}
+async function loadRequests(older) {
+  const last = older ? REQ_NEXT : 0;
+  let d; try { d = await call("/auth/me/requests" + (last ? "?before=" + encodeURIComponent(last) : "")); } catch (err) { say("#m-req", err.message, true); return; }
+  REQ = last ? REQ.concat(d.requests) : d.requests;
+  REQ_NEXT = d.next || 0;
+  $("#reqs").innerHTML = REQ.map(reqRow).join("") || `<tr><td colspan="9" class="hint">No call with a key of yours yet.</td></tr>`;
+  $("#req-more").hidden = !d.more;
+}
+$("#req-more").addEventListener("click", () => loadRequests(true));
 let MS = null;
 const SLOT_STATE = {assigned: "assigned", free: "free", releasing: "moving", refused: "move refused", failed: "move failed"};
 async function loadSlots() {
@@ -219,7 +249,8 @@ async function loadSlots() {
     const st = s.signin ? "needs your Roblox sign-in (Inbox)" : s.state === "releasing" ? `moving to ${esc(s.moving_to)}` :
       esc(SLOT_STATE[s.state] || s.state) + (s.ready ? ` (${esc(s.ready)})` : "");
     const opts = (MS.move_to || []).filter(p => p !== s.project).map(p => `<option value="${esc(p)}">${esc(p)}</option>`).join("");
-    return `<tr><td>${esc(s.slot)}</td><td>${esc(s.project)}</td><td>${st}</td>
+    const tr = (s.tracks || []).map(t => `<div class="hint">track ${esc(t.track)}${t.sprint ? ` (${esc(t.sprint)})` : ""}</div>`).join("");
+    return `<tr><td>${esc(s.slot)}</td><td>${esc(s.project)}</td><td>${st}${tr}</td>
       <td>${opts && !s.signin && s.state !== "releasing" ? `<select data-sto="${esc(s.name)}">${opts}</select>
         <button class="quiet" type="button" data-smove="${esc(s.name)}">Move</button>` : ""}
         ${s.windows ? `<button class="quiet" type="button" data-spw="${esc(s.name)}" title="The password of the slot's Studio account, for Remote Desktop (made when the slot moved to you)">Studio password</button>` : ""}</td></tr>`;
@@ -228,8 +259,7 @@ async function loadSlots() {
   $("#agents").innerHTML = a.rows.map(r => `<tr><td>${esc(r.group)}</td><td>${esc(r.count)}</td>
     <td>${a.shares.filter(x => x.group === r.group).map(x => `${esc(x.project)}: ${esc(x.count)}${x.admin ? " (set by an admin)" : ""}`).join(", ") || "none"}</td></tr>`).join("") ||
     `<tr><td colspan="3" class="hint">No agents given to you yet (an admin gives them on Access → Agent assignments).</td></tr>`;
-  $("#sh-proj").innerHTML = MS.projects.map(p => `<option value="${esc(p)}">${esc(p)}</option>`).join("");
-  $("#sh-group").innerHTML = a.rows.map(r => `<option value="${esc(r.group)}">${esc(r.group)}</option>`).join("");
+  fill("#sh-proj", MS.projects); fill("#sh-group", a.rows.map(r => r.group));
 }
 let MY = null;
 async function loadMachines() {
@@ -339,7 +369,7 @@ $("#f-secret").addEventListener("submit", async e => {
   e.preventDefault();
   const proj = $("#se-proj").value, name = $("#se-name").value.trim();
   try { await call(`/auth/me/secrets/${encodeURIComponent(proj)}/${encodeURIComponent(name)}`, {value: $("#se-value").value}, "PUT");
-        $("#se-value").value = ""; say("#m-secrets", `Saved ${name}.`); await loadSecrets(); }
+        $("#se-value").value = ""; say("#m-secrets", `Saved ${name} for ${proj}.`); await loadSecrets(); }
   catch (err) { say("#m-secrets", err.message, true); }
 });
 $("#secrets").addEventListener("click", async e => {

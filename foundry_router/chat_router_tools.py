@@ -94,6 +94,8 @@ WRITE_DENY = [
      "shown on Access -> Machines (the slot's Settings) and to its owner on My account"),
     (re.compile(r"^/admin/api/backup"), "a backup holds every secret; make or restore it in "
      "Logs -> Data -> Backup"),
+    (re.compile(r"^/admin/api/ollama/push"), "sending a model to a server outside this network is "
+     "done in Dashboard -> Ollama"),
     (re.compile(r"^/admin/api/mcp_servers/?$"), "an MCP server's URL and headers can carry "
      "credentials; edit it in MCP Servers"),
     (re.compile(r"^/admin/api/gateway/(add|config_set)"), "adding gateway servers or writing "
@@ -138,12 +140,157 @@ WRITE_DENY = [
      "token are set in MCP Servers"),
     (re.compile(r"^/admin/api/setup/retired-names"), "a deleted key's name is freed in "
      "Access -> Clients & Keys"),
+    # v0.181.371: a game's settings and its queue have their own tools and pages
+    (re.compile(r"^/admin/api/automation/"), "a game's settings and queue are changed with the "
+     "typed tools (or on Automation)"),
+    (re.compile(r"^/admin/api/config/server"), "which pages may call this router is set in the "
+     "dashboard"),
+    (re.compile(r"^/admin/api/config/agent_leases"), "who may use which agents is set on "
+     "Access -> Agent assignments"),
 ]
+# v0.181.371: every other admin write the chat may make, one per line. A write route that is on
+# neither list is refused, also with Full admin: a new route starts closed. Adding one here is a
+# decision (does it hand out or store a credential, decide who may do what, or run something?)
+WRITE_ALLOW = """
+/admin/api/agent-assignments/leases/{lease_id}/release
+/admin/api/agent-runs/clear
+/admin/api/agents/delete
+/admin/api/agents/probe
+/admin/api/alerts/digest
+/admin/api/alerts/test
+/admin/api/backends/test
+/admin/api/backends/{name}/reset-breaker
+/admin/api/bench/agent
+/admin/api/bench/codereason
+/admin/api/bench/codewrite
+/admin/api/bench/delete
+/admin/api/bench/grounded
+/admin/api/bench/guard
+/admin/api/bench/heldrule
+/admin/api/bench/needle
+/admin/api/bench/profile/delete
+/admin/api/bench/profile/fold
+/admin/api/bench/profile/queue/clear
+/admin/api/bench/profile/resume
+/admin/api/bench/profile/retry
+/admin/api/bench/profile/run
+/admin/api/bench/profile/stop
+/admin/api/bench/profile/update-all
+/admin/api/bench/protocol
+/admin/api/bench/run
+/admin/api/bench/steps
+/admin/api/bench/structured
+/admin/api/bench/suite
+/admin/api/bench/summaries
+/admin/api/bench/tally
+/admin/api/bench/toolflow
+/admin/api/bench/toolpick
+/admin/api/bench/useful
+/admin/api/budgets/pause
+/admin/api/config/audio
+/admin/api/config/backend-timeout
+/admin/api/config/bench
+/admin/api/config/brain
+/admin/api/config/budgets
+/admin/api/config/data_retention
+/admin/api/config/evals
+/admin/api/config/guardrails
+/admin/api/config/health
+/admin/api/config/lessons
+/admin/api/config/logging
+/admin/api/config/machine_specs
+/admin/api/config/media
+/admin/api/config/meridian
+/admin/api/config/perf
+/admin/api/config/persona_profiles
+/admin/api/config/pool
+/admin/api/config/pool_mode
+/admin/api/config/recall
+/admin/api/config/registry
+/admin/api/config/research
+/admin/api/config/semantic_cache
+/admin/api/config/subscription_usage
+/admin/api/config/tool_sync
+/admin/api/config/turn_assist
+/admin/api/data/clear
+/admin/api/data/prune
+/admin/api/devlog/clear
+/admin/api/eval/campaign
+/admin/api/eval/judge-check
+/admin/api/eval/pairwise
+/admin/api/eval/pairwise-runs
+/admin/api/eval/prompts
+/admin/api/eval/prompts/delete
+/admin/api/events/clear
+/admin/api/feedback
+/admin/api/gateway/find
+/admin/api/gateway/inspect
+/admin/api/gateway/remove
+/admin/api/health/probe
+/admin/api/host/control
+/admin/api/lessons/decide
+/admin/api/lessons/draft
+/admin/api/lessons/mine
+/admin/api/mcp-metrics/clear
+/admin/api/mcp_servers/delete
+/admin/api/mcp_servers/test
+/admin/api/mcp_servers/toggle
+/admin/api/media/jobs/{job_id}/cancel
+/admin/api/models/named_benchmark/add
+/admin/api/models/named_benchmark/delete
+/admin/api/models/refresh
+/admin/api/models/reset_benchmarks
+/admin/api/models/seed
+/admin/api/models/toggle
+/admin/api/models/update
+/admin/api/ollama/copy
+/admin/api/ollama/create
+/admin/api/ollama/delete
+/admin/api/ollama/pull
+/admin/api/ollama/rename
+/admin/api/ollama/show
+/admin/api/openrouter/backend
+/admin/api/openrouter/pick
+/admin/api/openrouter/refresh
+/admin/api/perf/clear
+/admin/api/perf/run-label
+/admin/api/personas/delete
+/admin/api/personas/setup
+/admin/api/personas/validate
+/admin/api/pricing
+/admin/api/pricing/delete
+/admin/api/pricing/settings
+/admin/api/pricing/update
+/admin/api/profiles/{profile_id}/apply
+/admin/api/recall/build
+/admin/api/recall/clear
+/admin/api/recall/search
+/admin/api/research/test
+/admin/api/semcache/clear
+/admin/api/semcache/test
+/admin/api/setup/limits
+/admin/api/setup/queue
+/admin/api/snapshots
+/admin/api/snapshots/{sid}/restore
+/admin/api/storage/shrink
+/admin/api/tools/sync
+/admin/api/tools/toggle
+/admin/api/training/archive
+/admin/api/training/archive/init
+/admin/api/training/capture
+/admin/api/training/capture/compact
+/admin/api/training/capture/sweep
+/admin/api/training/events
+/admin/api/training/prep
+/admin/api/usage/clear
+"""
+_ALLOWED = [re.compile("^" + re.sub(r"\\\{\w+\\\}", "[^/]+", re.escape(p)) + "/?$")
+            for p in WRITE_ALLOW.split()]
 # v0.181.360, Full admin: what WRITE_DENY refuses, a Full admin chat may call (always a card,
 # as the admin themself) - except these: a file goes up or comes down, or a typed tool does it
 FULL_ADMIN_KEEP = re.compile(
     r"^/admin/api/(import|branding/logo|backup|personas/?$|personas/clone|backends/enabled|"
-    r"config/cutoffs|eval/run|models/research$)")
+    r"config/cutoffs|eval/run|models/research$|automation/)")
 # config.yaml sections set_router_config never writes, and the route that does (its page's own
 # checks: the address you are on, the last admin, the release repository's typed confirm)
 ADMIN_SECTIONS = {
@@ -155,6 +302,8 @@ ADMIN_SECTIONS = {
     "machines": ("Access -> Machines", "POST /admin/api/machines/settings"),
     "code_checks": ("the dashboard", "POST /admin/api/code-checks"),
     "releases": ("Fleet -> Setup -> Releases", "POST /admin/api/config/releases"),
+    "server": ("the dashboard", "POST /admin/api/config/server"),
+    "agent_leases": ("Access -> Agent assignments", "POST /admin/api/config/agent_leases"),
 }
 # keys whose value is a secret wherever it stands (configops.is_secret_key, and these)
 _SECRET_BODY_KEY = re.compile(r"(passphrase|authorization|cookie|-(key|token|secret))$", re.I)
@@ -163,12 +312,30 @@ _ADDRESS_KEY = re.compile(r"(url|uri|endpoint|hosts?|server|address|path|share|d
 # ordinary admin routes that save or use an address a stored key goes to
 _KEYED_ROUTES = re.compile(r"^/admin/api/(config/(brain|pool|pool_mode|semantic_cache|meridian)|"
                            r"semcache/test|training/capture)/?$")
+# v0.181.371: fields of other ordinary routes that decide where something goes: the address the
+# signed media links are built on, the internal hosts the router fetches from, where captured
+# prompts are copied, and which MCP tool the research runs with a text the chat may set
+_ADMIN_FIELDS = {
+    "config/media": ("model_viewer_url", "attachments_upload_url", "public_base_url",
+                     "tool_fetch_hosts", "attachments_fetch_hosts"),
+    "config/audio": ("fetch_hosts",),
+    "training/capture": ("archive_dir",),
+    "config/research": ("search", "fetch"),
+}
+# a model name whose first part is a host ("host/name"): Ollama then loads it from that host,
+# or sends it there
+_MODEL_HOST = re.compile(r"^\s*(?:https?://|[^/\s]*[.:][^/\s]*/)", re.I)
+_MODEL_FROM = re.compile(r"^\s*FROM\s+(\S+)", re.I | re.M)
 # settings with no key beside them that an ordinary chat still may not write: the stored
 # Meridian key goes to base + quota_path; the 3D page runs that script on the router's own
 # address; chat attachments and all model traffic go to the other two addresses; how long Full
 # admin lasts is an admin's. a2a and mcp_aggregator offer personas and tools to the network:
 # their routes need Full admin too
 _ADMIN_SETTINGS = ("meridian.quota_path", "media.model_viewer_url", "media.attachments_upload_url",
+                   "media.public_base_url", "media.tool_fetch_hosts",
+                   "media.attachments_fetch_hosts", "audio.fetch_hosts",
+                   "training_capture.archive_dir",
+                   "registry.research.search", "registry.research.fetch",
                    "backend_pool.olla.url", "a2a", "mcp_aggregator",
                    "operator_chat.full_admin_minutes")
 # routes that keep text in the database, where ${name} is never a reference (a prompt, a template)
@@ -182,7 +349,8 @@ IRREVERSIBLE = re.compile(
     r"^/admin/api/(data/(clear|prune)|events/clear|usage/clear|perf/clear|mcp-metrics/clear|"
     r"agent-runs/clear|devlog/clear|semcache/clear|personas/delete|ollama/delete|"
     r"mcp_servers/delete|agents/delete|eval/prompts/delete|pricing/delete|"
-    r"models/named_benchmark/delete|models/reset_benchmarks|gateway/remove)")
+    r"models/named_benchmark/delete|models/reset_benchmarks|gateway/remove|"
+    r"snapshots/[^/]+/restore|recall/clear|bench/delete|bench/profile/delete)")
 
 TEMPLATES = {
     "strict-chat": {"execution_mode": "direct", "routing": "strict", "fallback_policy": "refuse",
@@ -300,10 +468,17 @@ def _body_reason(path: str, body: Any) -> str:
             return "a ${VAR} puts a secret of the router host into a setting"
         if key != "key" and (_is_secret_field(key) or "headers" in above):
             return f"{key} is a secret"
-        if _KEYED_ROUTES.match(path) and _ADDRESS_KEY.search(key) \
-                or path.startswith("/admin/api/config/media") and key in (
-                    "model_viewer_url", "attachments_upload_url"):
+        if _KEYED_ROUTES.match(path) and _ADDRESS_KEY.search(key):
             return f"{key} is an address a stored key or page trusts"
+        for part, fields in _ADMIN_FIELDS.items():
+            if path.startswith("/admin/api/" + part):
+                hit = next((f for f in fields if f == key or f in above), "")
+                if hit:
+                    return f"{hit} decides where the router sends or fetches something"
+        if path.startswith("/admin/api/ollama/") and key != "backend":
+            names = [v] + (_MODEL_FROM.findall(v) if key == "modelfile" else [])
+            if key not in ("system", "template") and any(_MODEL_HOST.match(n) for n in names):
+                return "the model name holds the address of another server"
     return ""
 
 
@@ -490,6 +665,9 @@ def _admin_path_problem(path: str, method: str, full: bool = False) -> str:
                 return ""
             return (f"{path} is not available from the chat: {why}"
                     + (" (or an admin turns on Full admin in this chat)" if lifts else ""))
+    if method != "GET" and not any(rx.match(path) for rx in _ALLOWED):
+        return (f"{path} is not on the list of admin calls the chat may make "
+                "(list_admin_endpoints shows them); use the dashboard")
     return ""
 
 

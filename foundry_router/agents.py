@@ -57,14 +57,16 @@ def server_name(agent: str) -> str:
 def conversation_key(messages: list[dict], client_session: str = "") -> str:
     """Stable id for one client conversation: the client's own session header
     when it sends one, else a hash of the system prompt + first user turn
-    (constant across the turns of one chat, different between chats)."""
+    (constant across the turns of one chat, different between chats). v0.181.371: kept apart
+    per user, so two users who open with the same words never share a conversation."""
+    from .request_context import scoped
     if client_session:
-        return "c-" + hashlib.sha256(client_session.encode()).hexdigest()[:24]
+        return "c-" + hashlib.sha256(scoped(client_session).encode()).hexdigest()[:24]
     sys_txt = next((str(m.get("content") or "") for m in messages
                     if m.get("role") == "system"), "")
     first = next((str(m.get("content") or "") for m in messages
                   if m.get("role") == "user"), "")
-    return "f-" + hashlib.sha256((sys_txt + "\x00" + first).encode()).hexdigest()[:24]
+    return "f-" + hashlib.sha256(scoped(sys_txt + "\x00" + first).encode()).hexdigest()[:24]
 
 
 async def iter_sse(resp: httpx.Response) -> AsyncIterator[tuple[str, str]]:

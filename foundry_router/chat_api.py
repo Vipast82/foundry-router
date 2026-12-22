@@ -115,7 +115,7 @@ async def turn(request: Request, thread_id: str):
     """One operator message -> one turn (model calls, auto tool calls, a confirm
     card when needed). Synchronous: the reply is the stored turn."""
     s = _op(request, mutate=True)
-    _not_for_users(s, "chat (it comes with agents given to each user)")
+    _not_for_users(s, "the operator chat")
     b = await _body(request)
     eng = _eng(request)
     if not eng.svc.control.rate_ok(s["actor"]):
@@ -130,7 +130,7 @@ async def decide(request: Request, confirm_id: str):
     """{"decision": "confirm"|"decline", "picked": [call ids], "fills": {call id: {label:
     what the admin typed}}}. `reveals` in the answer is shown once and kept nowhere."""
     s = _op(request, mutate=True)
-    _not_for_users(s, "chat (it comes with agents given to each user)")
+    _not_for_users(s, "the operator chat")
     b = await _body(request)
     picked = b.get("picked")
     if picked is not None and not isinstance(picked, list):

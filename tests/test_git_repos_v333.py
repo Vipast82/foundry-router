@@ -116,7 +116,7 @@ def env(app, monkeypatch):
         for name, role in (("victor", "admin"), ("son", "user")):
             assert c.post("/admin/api/users", json={"name": name, "role": role,
                                                     "password": PW}, headers=H).status_code == 200
-        app.state.tls = True
+        app.state.tls = {"fingerprint": "", "port": 11443}   # a listener, as __main__ sets it
         assert c.post("/admin/api/config/users_auth", json={"enabled": True},
                       headers=H).status_code == 200
         assert c.post("/admin/api/secrets/init", json={"passphrase": PASS},
@@ -481,7 +481,7 @@ def test_a_deployed_games_draft_is_never_changed(env, monkeypatch):
     assert c.post("/control/api/newgame", json=game("sonsgame"), headers=h).status_code == 200
     st = env["svc"].automation
     real = st._latest
-    monkeypatch.setattr(st, "_latest", lambda p: {"rev": 3, "doc": {}} if p == "sonsgame"
+    monkeypatch.setattr(st, "_latest", lambda p: {"rev": 3, "doc": {}, "ts": 1.0, "actor": "victor"} if p == "sonsgame"
                         else real(p))
     _token(env, "sonsgame")
     r = c.post("/control/api/newgame/sonsgame/mirror", json={

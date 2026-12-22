@@ -11,7 +11,7 @@ A slot belongs to exactly one project at a time. A move from project A to projec
    push URL, TEST place and universe, never-publish ids), points the machine row at B, narrows
    the slot's keys (its secrets key and its lane keys) to B, and queues `slot_assigned` for B.
 4. The move shows `moved`. Reseeding the slot for B's game (its mirror, checkout, Rojo seed and
-   TEST place) and the slot doctor follow (`foundry-slot.sh reseed`, a later release).
+   TEST place) and the slot doctor follow (`foundry-slot.sh reseed`, run by B's coordinator).
 
 A refusal leaves the slot where it was, with A's reason on the move. A slot that A's settings do
 not hold (never configured, or already removed) moves at once.
@@ -115,6 +115,15 @@ CREATE TABLE IF NOT EXISTS slot_key_missing (
 # v0.181.354 (D62, fix): the move gate takes a scripts reading at most this old (a slot busy
 # longer is not read again until it is idle)
 SCRIPTS_STATUS_MAX_AGE_S = 3 * 3600
+# v0.181.371 (D22): the last question to a slot's host before a forced move, and its answer
+ASK_SCHEMA = """
+CREATE TABLE IF NOT EXISTS slot_asks (
+    machine TEXT PRIMARY KEY, from_project TEXT NOT NULL, asked TEXT NOT NULL DEFAULT '',
+    action_id TEXT NOT NULL DEFAULT '', why TEXT NOT NULL DEFAULT '', ts REAL NOT NULL)
+"""
+ASK_FRESH_S = 300.0          # an answer counts this long
+ASK_WAIT_S = 90.0            # no answer after this: not checked
+NOT_CHECKED = "NOT CHECKED"  # what the confirm text ends with when the host gave no answer
 # v0.181.355 (fix, security F3): a slot whose self-upgrade is in these states holds a move to
 # another user (the installer replaces its scripts and restarts its clients and sshd). A run that
 # stopped part way reads as failed in the slot's own status (slot-upgrade.ps1), so it does not hold
@@ -147,6 +156,9 @@ def ensure(db) -> None:
     if not getattr(db, "_slot_key_missing", False):
         db.execute(KEY_MISSING_SCHEMA)
         db._slot_key_missing = True
+    if not getattr(db, "_slot_asks", False):
+        db.execute(ASK_SCHEMA)
+        db._slot_asks = True
 
 
 def _now() -> float:
@@ -363,6 +375,10 @@ def _move_now(svc, m: dict, to_project: str, actor: str, mid: int, force: bool,
             raise SlotPoolError(f"the sign-in could not be recorded ({e}): try again in a "
                                 "moment", "unavailable", 503)
         new.update(acct)
+    else:
+        # v0.181.371: the same user's slot in another project of theirs: the recorded Roblox
+        # account goes with it, so it stays checked there
+        new.update({k: old[k] for k in ("roblox_user", "signin_owner") if old.get(k)})
     how = "forced" if force else "released"
     note = f"Access → Machines: slot {slot} moved {a or '(none)'} → {to_project} ({how})"
     try:
@@ -384,6 +400,10 @@ def _move_now(svc, m: dict, to_project: str, actor: str, mid: int, force: bool,
             _give_back(svc, a, slot, to_project, actor)
         raise SlotPoolError(f"{to_project}'s settings refused the slot: {e}", "invalid", 422)
     notes = []
+    if force:                                    # v0.181.371: what the host had said, on record
+        h = host_state(svc, m["name"])
+        notes.append("its host said: idle" if h["state"] == "idle" else
+                     f"NOT CHECKED whether it was idle: {h['why']}")
     try:
         svc.machines.db.execute("UPDATE machines SET project=? WHERE name=?",
                                 (to_project, m["name"]))
@@ -1157,6 +1177,87 @@ def settle(svc, mv: Optional[dict]) -> Optional[dict]:
     return _move_view(svc.machines.db, mv["id"])
 
 
+def _asker(svc, skip: str, first: str) -> str:
+    """A project whose coordinator (an admin's, online) can ask a slot's host: `first`, else any
+    other; never `skip`, whose coordinator is the one that is offline."""
+    from .control_center import SLOT_ASK_FEATURE
+    for p in [first] + [x for x in _projects(svc) if x != first]:
+        if not p or p == skip:
+            continue
+        for x in svc.control.sources([p]):
+            d = x.get("detail") or {}
+            if x.get("kind") == "coordinator" and x.get("fresh") and not d.get("user_key") \
+                    and SLOT_ASK_FEATURE in (d.get("features") or []):
+                return p
+    return ""
+
+
+def ask_host(svc, name: str, to_project: str, actor: str) -> dict:
+    """v0.181.371 (D22): before a forced move, ask the slot's own host whether it is in use.
+    The project's coordinator is offline, so another project's coordinator asks (over ssh,
+    nothing changed there). Returns host_state."""
+    from .secrets_api import slot_settings
+    db = svc.machines.db
+    ensure(db)
+    m = svc.machines.get(name)
+    if not m or m["kind"] != "slot" or not m.get("slot"):
+        raise SlotPoolError(f"no slot {name!r}", "not_found", 404)
+    a, slot = str(m.get("project") or ""), str(m["slot"])
+    s = slot_settings(svc, a, slot) if a else {}
+    if not s:
+        raise SlotPoolError(f"no project holds {slot}: move it without force", "not_held", 409)
+    if svc.control.coordinator_online(a):
+        raise SlotPoolError(f"{a}'s coordinator is online: move the slot without force, so it "
+                            "releases the slot itself", "online", 409)
+    who, aid, why = _asker(svc, a, str(to_project or "").strip()), "", ""
+    if who:
+        aid = svc.control.slot_action(actor, "slot_ask", who, {"slot": {
+            "id": slot, **{k: str(s.get(k) or "") for k in ("host", "container", "os",
+                                                            "foundry_host_dir")}}},
+            f"ask {slot}'s host whether the slot is in use")["action_id"]
+    else:
+        why = ("no other coordinator of an admin is online that can ask the slot's host "
+               "(v0.181.371 or newer)")
+    db.execute("INSERT OR REPLACE INTO slot_asks (machine, from_project, asked, action_id, why, "
+               "ts) VALUES (?,?,?,?,?,?)", (name, a, who, aid, why, _now()))
+    return host_state(svc, name)
+
+
+def host_state(svc, name: str) -> dict:
+    """What the slot's host answered last: {state: asking | idle | busy | unknown, why, ts,
+    asked: the project whose coordinator asked}. An old answer, or one for another project's
+    time, is `unknown`: never taken for idle."""
+    db = svc.machines.db
+    ensure(db)
+    r = db.query_one("SELECT * FROM slot_asks WHERE machine=?", (name,))
+    m = svc.machines.get(name) or {}
+    if not r or r["from_project"] != str(m.get("project") or ""):
+        return {"state": "unknown", "why": "the slot's host was not asked", "ts": None,
+                "asked": ""}
+    age = _now() - float(r["ts"])
+    out = {"state": "unknown", "why": r["why"], "ts": r["ts"], "asked": r["asked"]}
+    if not r["action_id"]:
+        return out
+    v = svc.control.action_view(r["action_id"], with_log=False) or {}
+    st, res = str(v.get("status") or ""), v.get("result") or {}
+    if st in ("accepted", "claimed", "queued"):
+        if age <= ASK_WAIT_S:
+            return {**out, "state": "asking", "why": f"{r['asked']}'s coordinator asks it"}
+        return {**out, "why": f"{r['asked']}'s coordinator gave no answer"}
+    if st != "applied" or res.get("state") not in ("idle", "busy", "unknown"):
+        return {**out, "why": str(v.get("status_detail") or st or "no answer")[:300]}
+    if age > ASK_FRESH_S:
+        return {**out, "why": f"the last answer is {int(age // 60)} minutes old"}
+    return {**out, "state": res["state"], "why": str(res.get("why") or "")[:300]}
+
+
+def force_text(svc, m: dict, to_project: str, host: dict) -> str:
+    """The confirm text of a forced move. When the host did not say that the slot is idle, the
+    admin types that too."""
+    want = confirm_text(str(m["slot"]), str(m.get("project") or "-"), to_project)
+    return want if host.get("state") == "idle" else f"{want} {NOT_CHECKED}"
+
+
 def assign(svc, name: str, to_project: str, actor: str, force: bool = False,
            confirm: str = "", for_user: str = "", from_project: Optional[str] = None) -> dict:
     """Start moving the slot machine `name` to `to_project`. `for_user` (a user's own move,
@@ -1194,15 +1295,24 @@ def assign(svc, name: str, to_project: str, actor: str, force: bool = False,
     if why:
         raise SlotPoolError(why, "studio_sync", 409)
     if force:
-        want = confirm_text(slot, a or "-", to_project)
-        if str(confirm or "").strip() != want:
-            raise SlotPoolError(f"type the confirm text exactly: {want}", "confirm", 409)
         if held and svc.control.coordinator_online(a):
             raise SlotPoolError(f"{a}'s coordinator is online: move the slot without force, so "
                                 f"it releases the slot itself", "online", 409)
         if held and _main_slot(svc, a) == slot:
             raise SlotPoolError(f"{slot} is {a}'s [studio] main_slot: point main_slot elsewhere "
                                 f"first", "main_slot", 409)
+        host = host_state(svc, name) if held else {"state": "idle", "why": ""}
+        want = force_text(svc, m, to_project, host)
+        if host["state"] == "busy":
+            raise SlotPoolError(f"the slot's host says it is in use ({host['why']}): wait until "
+                                "it is free, then ask again", "host_busy", 409)
+        if host["state"] == "asking":
+            raise SlotPoolError("the slot's host is being asked: wait for its answer", "asking",
+                                409)
+        if str(confirm or "").strip() != want:
+            raise SlotPoolError(f"type the confirm text exactly: {want}" + (
+                "" if host["state"] == "idle" else
+                f" (nobody checked that the slot is idle: {host['why']})"), "confirm", 409)
     mv = settle(svc, open_move(db, name))
     if mv and mv["state"] == "releasing":
         st = ""
@@ -1420,6 +1530,29 @@ def slot_use(svc, project: str, slot: str) -> str:
     return got
 
 
+LIVE_TRACKS = ("planned", "running", "merging", "failed")
+
+
+def slot_tracks(svc, project: str, slot: str) -> list:
+    """v0.181.371 (plan 6): [{track, sprint}] of the project's live tracks bound to this slot
+    (its Studio or its lane runs there), from its fresh coordinators. [] when nobody says so."""
+    out: dict = {}
+    if not project:
+        return []
+    try:
+        for x in svc.control.sources([project]):
+            if x.get("kind") != "coordinator" or not x.get("fresh"):
+                continue
+            st = ((x.get("detail") or {}).get("tracks") or {}).get(project) or {}
+            for t in st.get("tracks") or []:
+                if t.get("state") in LIVE_TRACKS and slot in (str(t.get("slot") or ""),
+                                                              str(t.get("host") or "")):
+                    out[str(t.get("name") or "?")[:80]] = str(t.get("current_sprint") or "")[:80]
+    except Exception:                                            # noqa: BLE001
+        return []
+    return [{"track": k, "sprint": v} for k, v in sorted(out.items())]
+
+
 def reseed_again(svc, name: str, actor: str, accept: bool = False) -> dict:
     """Check again (run the reseed and the doctor now) or Use anyway (the admin accepts the slot
     as it is): an order to the slot's current project's coordinator."""
@@ -1437,6 +1570,8 @@ def reseed_again(svc, name: str, actor: str, accept: bool = False) -> dict:
                             "sign-in first: Use anyway cannot skip the account check",
                             "signin", 409)
     extra: dict = {}
+    if not accept and not pending(m):
+        _refresh_account(svc, m, actor)
     if not accept and pending(m):
         # the pending sign-in with the owner's Roblox user id as it is now (v0.181.324)
         own = str(m.get("roblox_owner") or "")
@@ -1454,6 +1589,91 @@ def reseed_again(svc, name: str, actor: str, accept: bool = False) -> dict:
                                   + ("use it as it is" if accept else "reseed and check again"))
     svc.machines.event(name, "slot_reseed_" + ("accepted" if accept else "retried"), "", p)
     return {"action_id": act["action_id"], "state": "accepted" if accept else "retrying"}
+
+
+def account_of(svc, m: dict) -> dict:
+    """v0.181.371 (plan 8.2 step 7): the Roblox account this slot is recorded for: {recorded:
+    the user id in its settings (0 = none, so nothing checks it), owner: the user it belongs to
+    ("" = the first admin), owner_rid: that user's own id on Access -> Users (0 = none)}."""
+    from . import owners as O
+    from .secrets_api import slot_settings
+    p = str(m.get("project") or "")
+    cur = slot_settings(svc, p, str(m["slot"])) or {} if p else {}
+    owner = str(m.get("roblox_owner") or "")
+    if owner in ("", "(gone)"):
+        owner = O.project_owner(svc, p) if p else ""
+    try:
+        rid = int(cur.get("roblox_user") or 0)
+    except (TypeError, ValueError):
+        rid = 0
+    return {"recorded": rid, "owner": owner, "owner_rid": _owner_rid(svc, owner)}
+
+
+def _refresh_account(svc, m: dict, actor: str) -> None:
+    """Check again on a slot with a recorded account: its owner's Roblox user id as it is now."""
+    a = account_of(svc, m)
+    if a["recorded"] and a["owner_rid"] and a["owner_rid"] != a["recorded"]:
+        svc.automation.put_slot(str(m["project"]), str(m["slot"]),
+                                {"roblox_user": a["owner_rid"]}, actor,
+                                note=f"slot {m['slot']}: {a['owner']}'s Roblox user id")
+
+
+def account_text(slot: str, rid: int) -> str:
+    return f"{slot} {rid}" if rid else f"{slot} no account"
+
+
+_ACCOUNT_LOCK = threading.Lock()
+
+
+def record_account(svc, name: str, rid, confirm: str, actor: str) -> dict:
+    with _ACCOUNT_LOCK:                # two admins at once: the second one reads the first's record
+        return _record_account(svc, name, rid, confirm, actor)
+
+
+def _record_account(svc, name: str, rid, confirm: str, actor: str) -> dict:
+    """v0.181.371: an admin says which Roblox account the slot's Studio is signed in to (never
+    guessed). From then on every slot gate, every reseed and the hourly idle check compare it,
+    and another account stops the slot until its owner signs in. rid 0 removes the record."""
+    from .secrets_api import slot_settings
+    m = svc.machines.get(name)
+    if not m or m["kind"] != "slot" or not m.get("slot") or not m.get("project"):
+        raise SlotPoolError(f"{name} is not a Studio slot of a project", "not_found", 404)
+    m = sync(svc, m)
+    p, slot = str(m["project"]), str(m["slot"])
+    if isinstance(rid, bool) or not str(rid if rid is not None else "").strip().isdigit() \
+            or len(str(rid).strip()) > 15:
+        raise SlotPoolError("roblox_user is the Roblox account's user id (a number; 0 removes "
+                            "the record)")
+    rid = int(str(rid).strip())
+    if pending(m):
+        raise SlotPoolError(f"{slot} waits for {m.get('roblox_owner') or 'its owner'}'s Roblox "
+                            "sign-in: its account is recorded by that", "signin", 409)
+    if m.get("signin_id"):
+        raise SlotPoolError(f"{slot}'s account was recorded when it changed users: change "
+                            f"{m.get('roblox_owner') or 'the owner'}'s Roblox user id on Access "
+                            "→ Users, then Check again", "signin", 409)
+    if not slot_settings(svc, p, slot):
+        raise SlotPoolError(f"{p}'s settings have no slot {slot}", "not_held", 409)
+    acct = account_of(svc, m)
+    if rid and acct["owner_rid"] and rid != acct["owner_rid"]:
+        raise SlotPoolError(f"{acct['owner']}'s Roblox user id is {acct['owner_rid']} on Access "
+                            "→ Users, and this slot is theirs: record that one, or correct it "
+                            "there first", "other_account", 409)
+    want = account_text(slot, rid)
+    if str(confirm or "").strip() != want:
+        raise SlotPoolError(f"type the confirm text exactly: {want}", "confirm", 409)
+    svc.automation.put_slot(p, slot, {"roblox_user": rid, "signin_owner": acct["owner"]}
+                            if rid else {}, actor,
+                            remove=() if rid else ("roblox_user", "signin_owner"),
+                            note=f"Access → Machines: slot {slot}: "
+                            + (f"recorded for Roblox user {rid}" if rid
+                               else "its Roblox account is not recorded any more"))
+    if rid and acct["owner"]:
+        svc.machines.db.execute("UPDATE machines SET roblox_owner=? WHERE name=?",
+                                (acct["owner"], m["name"]))
+    svc.machines.event(m["name"], "slot_account_recorded", "",
+                       f"Roblox user {rid} ({acct['owner'] or 'admin'})" if rid else "removed")
+    return account_of(svc, svc.machines.get(name) or m)
 
 
 def state_of(svc, m: dict) -> dict:
@@ -1480,8 +1700,14 @@ def state_of(svc, m: dict) -> dict:
             to_owner = O.project_owner(svc, str(last["to_project"]))
     except Exception:                                            # noqa: BLE001
         pass
+    try:
+        acct = account_of(svc, m)
+    except Exception:                                            # noqa: BLE001
+        acct = None
     return {"state": st, "last_move": last, "owner": owner, "to_owner": to_owner,
+            "account": acct,
             "use": slot_use(svc, str(m.get("project") or ""), str(m["slot"])),
+            "tracks": slot_tracks(svc, str(m.get("project") or ""), str(m["slot"])),
             "signin": ({"owner": str(m.get("roblox_owner") or ""), "pending": True}
                        if pending(m) else None),
             "ready": readiness(svc, str(m.get("project") or ""), str(m["slot"])),
@@ -1504,11 +1730,13 @@ def signins(svc, projects: list, full: bool = True) -> list:
         if projects and p not in projects:
             continue
         m = sync(svc, m)
-        if not pending(m):
-            continue
         r = readiness(svc, p, str(m["slot"]), admin_only=True) or {}
-        mine = r.get("signin_id") == m["signin_id"]
-        out_ok = mine and r.get("signed_out") == m["signin_id"]
+        # v0.181.371: the slot was not moved, but its recorded account is not the one signed in
+        wrong = not pending(m) and bool(r.get("account")) and r.get("state") == "needs_signin"
+        if not pending(m) and not wrong:
+            continue
+        mine = wrong or r.get("signin_id") == m["signin_id"]
+        out_ok = wrong or (mine and r.get("signed_out") == m["signin_id"])
         vnc = {"url": "", "password": False}
         if out_ok:
             try:
@@ -1529,7 +1757,8 @@ def signins(svc, projects: list, full: bool = True) -> list:
                                "Access → Machines"}.get(str(r.get("state") or "") if mine else "",
                                                         "signing the slot out first")
         out.append({"name": m["name"], "slot": m["slot"], "project": p,
-                    "owner": str(m.get("roblox_owner") or ""),
+                    "owner": str(m.get("roblox_owner") or (r.get("owner") if wrong else "") or ""),
+                    "wrong_account": wrong,
                     "state": (r.get("state") if mine else "waiting") or "waiting",
                     "signed_out": out_ok, "detail": detail[:500],
                     "ts": r.get("ts") if mine else None,
@@ -1596,8 +1825,9 @@ async def slot_pool_view(request: Request):
 
 @router.post(A + "/{name}/assign")
 async def assign_slot(request: Request, name: str):
-    """{project, force?: bool, confirm?: "<slot> <from> <to>"}: move the slot to the project
-    (Access → Machines → Assign to; plan 8.2)."""
+    """{project, force?: bool, confirm?: "<slot> <from> <to>[ NOT CHECKED]"}: move the slot to
+    the project (Access → Machines → Assign to; plan 8.2). A forced move is refused while the
+    slot's host says it is in use (assign/ask)."""
     from .automation_store import StoreError
     svc = request.app.state.services
     try:
@@ -1612,6 +1842,52 @@ async def assign_slot(request: Request, name: str):
         return _err(SlotPoolError(str(e), getattr(e, "code", "invalid"),
                                   getattr(e, "status", 400)))
     return JSONResponse(out, headers={"Cache-Control": "no-store"})
+
+
+@router.post(A + "/{name}/roblox-account")
+async def record_slot_account(request: Request, name: str):
+    """{roblox_user: <user id, 0 = none>, confirm: "<slot> <user id>"}: which Roblox account the
+    slot's Studio is signed in to (v0.181.371)."""
+    from starlette.concurrency import run_in_threadpool
+    from .automation_store import StoreError
+    svc = request.app.state.services
+    try:
+        b = await _body(request)
+        out = await run_in_threadpool(record_account, svc, name, b.get("roblox_user"),
+                                      str(b.get("confirm") or ""), _actor())
+    except SlotPoolError as e:
+        return _err(e)
+    except StoreError as e:
+        return _err(SlotPoolError(str(e), getattr(e, "code", "invalid"),
+                                  getattr(e, "status", 400)))
+    return JSONResponse({"account": out}, headers={"Cache-Control": "no-store"})
+
+
+def _asked(svc, name: str, to_project: str, host: dict) -> JSONResponse:
+    m = svc.machines.get(name) or {}
+    return JSONResponse({**host, "confirm": force_text(svc, m, to_project, host)
+                         if m.get("slot") and to_project else None},
+                        headers={"Cache-Control": "no-store"})
+
+
+@router.post(A + "/{name}/assign/ask")
+async def ask_slot_host(request: Request, name: str):
+    """{project}: ask the slot's host whether it is in use, before a forced move to `project`.
+    {state: asking | idle | busy | unknown, why, confirm}; the answer comes with GET."""
+    from starlette.concurrency import run_in_threadpool
+    svc = request.app.state.services
+    try:
+        to = str((await _body(request)).get("project") or "")
+        host = await run_in_threadpool(ask_host, svc, name, to, _actor())
+    except SlotPoolError as e:
+        return _err(e)
+    return _asked(svc, name, to, host)
+
+
+@router.get(A + "/{name}/assign/ask")
+async def slot_host_answer(request: Request, name: str, project: str = ""):
+    svc = request.app.state.services
+    return _asked(svc, name, project, host_state(svc, name))
 
 
 @router.post(A + "/{name}/assign/cancel")

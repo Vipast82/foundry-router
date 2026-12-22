@@ -19,6 +19,7 @@ Everything here goes through the server's Forgejo API with the admin token the r
 """
 from __future__ import annotations
 
+import contextlib
 import datetime
 import email.utils
 import re
@@ -570,12 +571,31 @@ def _mirror_token(svc, project: str, token_secret: str, actor: str) -> str:
     return got[0]["value"]
 
 
+BIG_PUSH_KIB = 2 * 1024 * 1024       # GitHub refuses a single push over 2 GB
+
+
+def big_push(r) -> str:
+    """v0.181.371 (plan 14): why a first push mirror of this repo (Forgejo's answer for it; its
+    `size` is in KiB) to GitHub will be refused; "" when it is small enough or says no size."""
+    size = r.get("size") if isinstance(r, dict) else None
+    if not isinstance(size, int) or isinstance(size, bool) or size < BIG_PUSH_KIB:
+        return ""
+    return (f"the repo is {size / 1048576:.1f} GB on the git server, and GitHub refuses one push "
+            "over 2 GB: the mirror's first push sends everything at once and would fail. Push "
+            "the repo to GitHub in parts by hand first (or let GitHub be the primary with a copy "
+            "on the LAN), then set up the mirror. Its size counts large files (LFS) too, so it "
+            "may be less")
+
+
 def add_mirror(svc, server: str, project: str, kind: str, owner: str, repo: str,
-               remote_url: str, token_secret: str, actor: str, one_push: bool = False) -> dict:
+               remote_url: str, token_secret: str, actor: str, one_push: bool = False,
+               big_ok: bool = False, make_user_ok: bool = False) -> dict:
     """Set up one mirror on the server. push: owner/repo (on the server) pushes to remote_url
     on every change and every 8 hours. pull: the server makes owner/repo as a mirror of
     remote_url, fetched every 10 minutes. The token (in the game's secret group) lets the server
-    reach remote_url; a public remote may pull without one."""
+    reach remote_url; a public remote may pull without one. A push mirror of a repo over 2 GB
+    to GitHub is refused (code big_repo) unless `big_ok` (v0.181.371). `make_user_ok`: a pull
+    mirror's owner is the Foundry user the game is for, so a missing Forgejo user is made (D47)."""
     ensure(svc.db)
     if kind not in MIRROR_KINDS:
         raise GitServerError("kind: push (the LAN repo to GitHub) or pull (GitHub to the LAN)")
@@ -600,24 +620,34 @@ def add_mirror(svc, server: str, project: str, kind: str, owner: str, repo: str,
                             "remote_url=?", (project, kind, remote_url)):
             raise GitServerError("that mirror is already set up", "exists", 409)
         if one_push and svc.db.query_one("SELECT id FROM git_mirrors WHERE project=? AND "
-                                         "kind='push'", (project,)):
-            raise GitServerError(f"{project} already has a GitHub mirror: stop it first",
-                                 "exists", 409)
+                                         "kind=?", (project, kind)):
+            raise GitServerError(f"{project} already has a "
+                                 f"{'GitHub mirror' if kind == 'push' else 'LAN copy'}: stop it "
+                                 "first", "exists", 409)
         n = svc.db.query_one("SELECT COUNT(*) AS n FROM git_mirrors WHERE project=?",
                              (project,))["n"]
         if n >= MAX_MIRRORS:
             raise GitServerError(f"{project} already has {n} mirrors (at most {MAX_MIRRORS})",
                                  "too_many", 429)
+        game = _game_now(svc, project)
         token = _mirror_token(svc, project, token_secret, actor) if token_secret else ""
         try:
-            s, r = _create_mirror(svc, row, kind, owner, repo, remote_url, project, token)
-            why = _why(s, r, token)
+            with _pull_owner(svc, row, owner, make_user_ok and kind == "pull") as own:
+                s, r = _create_mirror(svc, row, kind, owner, repo, remote_url, project, token,
+                                      big_ok)
+                why = _why(s, r, token)
+                own["ok"] = s in (200, 201)
         finally:
             token = ""
         if s == 409:
             raise GitServerError(f"{owner}/{repo} already exists on {server}", "exists", 409)
         if s not in (200, 201):
             raise GitServerError(f"{server} did not set up the mirror ({why})", "server", 502)
+        if not known_project(svc, project) or _game_now(svc, project) != game:
+            # a copy can take half an hour: the id may name another game, or another owner's
+            raise GitServerError(f"{project} was removed or changed its owner while the mirror was "
+                                 f"set up, so Foundry does not use it: an admin removes "
+                                 f"{owner}/{repo}'s mirror on {server}", "changed", 409)
         mid = svc.db.execute("INSERT INTO git_mirrors (project, server, kind, owner, repo, "
                              "remote_url, token_secret, created_ts, created_by) VALUES "
                              "(?,?,?,?,?,?,?,?,?)", (project, server, kind, owner, repo,
@@ -683,12 +713,70 @@ def apply_intervals(svc, actor: str) -> dict:
             "retry_note": "a mirror that was not reached takes it at the hourly mirror check"}
 
 
-def _create_mirror(svc, row, kind, owner, repo, remote_url, project, token):
+@contextlib.contextmanager
+def _owner_held(server: str, owner: str):
+    lock = _owner_lock(server, owner)
+    if not lock.acquire(timeout=120):
+        raise GitServerError(f"another repo of {owner} is being made on {server}: try again in a "
+                             "moment", "busy", 409)
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+@contextlib.contextmanager
+def _pull_owner(svc, row: dict, owner: str, make: bool):
+    """The Forgejo user a pull mirror goes under, made when it is missing and `make` (as for a
+    game's own repo, D47), and taken away again when the mirror was not made. The owner's lock is
+    held for those two steps only: the copy between them can take half an hour."""
+    got = {"ok": False}
+    if not make:
+        yield got
+        return
+    made = False
+    with _owner_held(row["name"], owner):
+        token = _admin_token(svc, row["name"])
+        s, u = api(svc, row, "GET", f"/api/v1/users/{_q(owner)}", token=token)
+        if s == 404:
+            make_user(svc, row, owner, token)
+            made = True
+        elif s != 200:
+            raise GitServerError(f"{row['name']} could not look up {owner} ({_why(s, u)})",
+                                 "server", 502)
+        token = ""
+    try:
+        yield got
+    finally:
+        if made and not got["ok"]:
+            try:
+                with _owner_held(row["name"], owner):    # Forgejo keeps a user who owns a repo
+                    drop_user(svc, row, owner, _admin_token(svc, row["name"]))
+            except GitServerError as e:                  # never instead of the copy's own error
+                svc.db.log_event("warning", "git_mirrors", f"the user {owner} made on "
+                                 f"{row['name']} for a copy that failed is still there: {e}")
+
+
+def _game_now(svc, project: str) -> tuple:
+    """Which game `project` names now: (when it was made on the New game page, its owner)."""
+    from .new_game import _ensure
+    from .owners import project_owner
+    _ensure(svc.db)
+    r = svc.db.query_one("SELECT created_ts FROM new_games WHERE project=?", (project,))
+    return (float(r["created_ts"] or 0) if r else None, project_owner(svc, project))
+
+
+def _create_mirror(svc, row, kind, owner, repo, remote_url, project, token, big_ok=False):
     base = f"/api/v1/repos/{_q(owner)}/{_q(repo)}"
     if kind == "push":
         s, r = api(svc, row, "GET", base)
         if s == 404:
             raise GitServerError(f"{row['name']} has no repo {owner}/{repo}", "no_repo", 400)
+        host = remote_url.split("/")[2].lower()
+        big = big_push(r) if s == 200 and (host == "github.com" or
+                                           host.endswith(".github.com")) else ""
+        if big and not big_ok:
+            raise GitServerError(big, "big_repo", 409)
         return api(svc, row, "POST", base + "/push_mirrors", body={
             "remote_address": remote_url, "remote_username": "foundry",
             "remote_password": token, "interval": intervals(svc)[0], "sync_on_commit": True})
@@ -736,11 +824,15 @@ def note_in_draft(svc, m: dict, keys: dict, actor: str) -> str:
     project = m["project"]
     try:
         own = repo_of(svc, project)
-        if m["kind"] != "push" or not own or (own["server"], own["owner"], own["repo"]) != \
-                (m["server"], m["owner"], m["repo"]):
+        ng = svc.db.query_one("SELECT repo FROM new_games WHERE project=?", (project,))
+        if not ng:
             return ""
-        if not svc.db.query_one("SELECT project FROM new_games WHERE project=?", (project,)):
-            return ""
+        if m["kind"] == "push":
+            if not own or (own["server"], own["owner"], own["repo"]) != \
+                    (m["server"], m["owner"], m["repo"]):
+                return ""
+        elif not _same_remote(ng["repo"], m["remote_url"]):
+            return ""                      # v0.181.371: a LAN copy of the game's GitHub repo
         with st._lock:
             if st._latest(project):
                 return ""
@@ -1016,6 +1108,63 @@ def sync_mirror(svc, m: dict) -> str:
         return "" if s in (200, 202, 204) else f"the server refused the sync ({_why(s, r)})"
     except Exception as e:                                       # noqa: BLE001
         return f"{type(e).__name__}: {e}"[:200]
+
+
+_PUSH_SEEN: dict = {}        # (id of the services, project) -> the push last acted on
+_PUSH_AT: dict = {}          # the same key -> when (time.monotonic)
+PUSH_EVERY_S = 30.0          # a newer push within this time waits for a later heartbeat
+AFTER_PUSH_TRIES = (0, 60, 300)      # seconds between the asks for one push
+
+
+def note_pushes(svc, pushes: dict, allowed: list) -> int:
+    """v0.181.371 (plan 12.2): a coordinator's heartbeat says it pushed `project` at `ts`
+    ({project: {ts, branch}}). Its LAN copy (a pull mirror) is synced at once instead of at its
+    next interval. Each push is acted on once, in a thread: the heartbeat never waits for the
+    git server. `allowed`: the key's projects ([] = every one). Never raises."""
+    n = 0
+    try:
+        for project, p in list(pushes.items())[:200]:
+            ts = p.get("ts") if isinstance(p, dict) else None
+            if not isinstance(ts, (int, float)) or isinstance(ts, bool) or \
+                    not isinstance(project, str) or (allowed and project not in allowed):
+                continue
+            key = (id(svc), project)
+            now = time.monotonic()
+            if _PUSH_SEEN.get(key) == ts or now - _PUSH_AT.get(key, -PUSH_EVERY_S) < PUSH_EVERY_S:
+                continue
+            ensure(svc.db)
+            if svc.db.query_one("SELECT id FROM git_mirrors WHERE project=? AND kind='pull'",
+                                (project,)):       # only a project with a copy is remembered
+                _PUSH_SEEN[key], _PUSH_AT[key] = ts, now
+                threading.Thread(target=after_push, args=(svc, project, ts), daemon=True,
+                                 name=f"mirror-{project}"[:40]).start()
+                n += 1
+    except Exception:                                            # noqa: BLE001
+        pass
+    return n
+
+
+def after_push(svc, project: str, ts: float, sleep=time.sleep) -> None:
+    """Ask the server to sync the project's pull mirrors for the push at `ts`, up to three
+    times while it does not take the order (a newer push takes over). The mirror's interval
+    stays the fallback, and its lag alert (check_mirrors) is as before."""
+    left = [m["id"] for m in svc.db.query("SELECT id FROM git_mirrors WHERE project=? AND "
+                                          "kind='pull'", (project,))]
+    why = ""
+    for wait in AFTER_PUSH_TRIES:
+        if wait:
+            sleep(wait)
+        if _PUSH_SEEN.get((id(svc), project)) != ts:
+            return
+        for mid in list(left):
+            m = svc.db.query_one("SELECT * FROM git_mirrors WHERE id=?", (mid,))
+            why = sync_mirror(svc, m) if m else ""
+            if not why:
+                left.remove(mid)
+        if not left:
+            return
+    svc.db.log_event("info", "git_mirror", f"{project} was pushed, but its LAN copy could not be "
+                     f"synced at once ({why}); it syncs at its own interval")
 
 
 def check_mirrors(svc, now: Optional[float] = None) -> int:

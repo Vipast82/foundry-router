@@ -826,11 +826,14 @@ class EvalHarness:
         if not verdict.allowed:
             return None, f"judge denied by guardrail: {verdict.reason}"
         try:
-            result, _ = await self.svc.agent._dispatch_worker(
+            result, backend = await self.svc.agent._dispatch_worker(
                 judge_model,
                 EVAL_JUDGE_PROMPT.format(prompt=prompt[:2000],
                                          response=response[:8000]),
                 max_tokens=512)
+            from .usage import account_alone
+            account_alone(self.db, self.svc.registry, self.svc.pool, judge_model, backend, result,
+                          "judge")
         except Exception as e:
             return None, f"judge call failed: {e}"
         data = extract_json(result.content) or {}

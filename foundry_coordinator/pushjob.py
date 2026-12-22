@@ -49,7 +49,9 @@ def size_refusal(error: str) -> bool:
 
 def chunk_mb(P, auto_get=None) -> int:
     """The project's push chunk size in MB (0 = never chunk): [workspace] push_chunk_mb when it
-    is 0 or more (the Git hosting card, v0.181.305), else [automation] push_chunk_mb."""
+    is 0 or more (the Git hosting card, v0.181.305), else 0 for a Forgejo or Gitea primary (it
+    has no per-push limit; v0.181.371, plan 12.2), else [automation] push_chunk_mb. A server
+    whose proxy refuses a push for its size is set by hand: chunking there is not guessed."""
     ws = (getattr(getattr(P, "profile", None), "raw", None) or {}).get("workspace") or {}
     try:
         v = int(ws.get("push_chunk_mb", -1))
@@ -57,6 +59,8 @@ def chunk_mb(P, auto_get=None) -> int:
         v = -1
     if v >= 0:
         return v
+    if str(ws.get("git_provider") or "").strip().lower() == "forgejo":
+        return 0
     if auto_get is None:
         from .automation import get as auto_get
     try:
@@ -160,6 +164,8 @@ def start(ws, remote: str, branch: str, head: str, m: dict, chunk_bytes: int,
                 job["sent"] = n
             ws.run("push", remote, f"{head}:refs/heads/{branch}", timeout=CHUNK_TIMEOUT_S)
             job["sent"] = len(steps)
+            from .adapters.git import note_push
+            note_push(ws.path, branch)
             deleted, kept = sweep(ws, remote, head)
             job.update(deleted=deleted, kept=kept, state="done")
         except Exception as e:                                   # noqa: BLE001

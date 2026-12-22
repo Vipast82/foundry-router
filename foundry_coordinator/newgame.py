@@ -497,6 +497,55 @@ def summary(raw: dict) -> dict:
     return {"on": out, "set": todo}
 
 
+def queue_prompt(project_id: str, name: str, *, studio_sync: str, assets: bool,
+                 studio_only: bool = False) -> str:
+    """v0.181.371 (plan phase 2, D11): the prompt that has a session draft this game's first
+    sprint queue from the owner's design notes, in the kit's format. Nothing here starts a
+    sprint: the draft lands as a Repo change and the owner approves each sprint."""
+    sync = {"mcp_push": "Foundry pushes the scripts into Studio (mcp_push)",
+            "rojo": "Rojo keeps Studio in step (rojo)"}.get(
+                studio_sync, f"by hand ({studio_sync})")
+    first = ("The game lives only in Studio: its Studio import lands first. Read what it brought "
+             "in under src/ before you plan, and plan changes to it, not a second version.\n"
+             if studio_only else "")
+    return f"""Draft the first sprint queue of {name} (project {project_id}) from my design notes at the end. I approve it; you build nothing.
+
+Read first: docs/MASTER_ORDER.md, docs/SPRINTS.md, docs/ARCHITECTURE.md and docs/COORDINATOR_GUIDE.md.
+This game: Studio sync: {sync}. 3D assets: {"on (Blender, Media_Gen's 3D models)" if assets else "off (no Blender and no generated 3D models: plan with parts, terrain and Roblox's own assets)"}.
+{first}
+Rules:
+- If the notes leave out something you need, ask me up to five questions, then wait.
+- Work in a git worktree: git worktree add ../{project_id}-queue -b queue/first
+- Change only docs/SPRINTS.md and docs/MASTER_ORDER.md. Take out the sample sprint.
+- 5 to 12 small sprints. Each is one session of work with a result you can test. The first one makes the smallest playable loop.
+- Never put a LIVE place or universe id, a key or a password in these files.
+
+Each sprint in docs/SPRINTS.md:
+
+### CORE-1 — Short title
+**Tier:** A · **Depends on:** none · **Regression:** subset `core`
+**Read first:** `docs/ARCHITECTURE.md`.
+**Deliverables:** `src/server/Services/RoundService.lua` · `tests/checks/RoundService_check.lua`
+**Spec:** what to build, in plain words.
+**Acceptance:** first check · second check · third check
+
+Deliverables are single files in backticks, no folders and no wildcards. Tier A = code with checks, B = needs Studio, C = pictures I approve.
+
+Each sprint in the table of docs/MASTER_ORDER.md, in the order to run:
+
+| CORE-1 | main | NOT STARTED — Short title | why it comes now |
+
+When you are done:
+1. Run: python tools/guard/plan_new.py CORE-1 --print (once for each sprint) and fix what it reports.
+2. Commit on queue/first. Do not push, merge or start anything.
+3. Tell me the sprints in order, one line each, and what you were unsure of.
+
+I then add the branch queue/first on Automation -> Repo changes (kind: branch). When it has landed, I approve the sprints one by one on Automation -> Queue.
+
+My design notes:
+"""
+
+
 # ----------------------------------------------------------------------------- the command
 
 def add_parser(sub) -> None:
@@ -648,6 +697,10 @@ def seed(a, *, say: Callable[[str], None] = print, ask: Callable[[str], str] = i
     say("Still to set in the settings:")
     for x in facts["set"]:
         say("  - " + x)
+    say("The first sprint queue: give this prompt, with your design notes under it, to a coding "
+        "session in the repo:")
+    say(queue_prompt(pid, name, studio_sync=a.studio_sync, assets=a.assets == "on",
+                     studio_only=bool(getattr(a, "studio_only", False))))
     return {"path": str(path), "sha": sha, "pushed": pushed, "draft": str(draft),
             "files": len(hashes), "version": version, "env_prefix": env}
 

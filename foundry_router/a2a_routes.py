@@ -23,11 +23,12 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from . import __version__, a2a
 from .errors import describe_exception
+from .request_context import caller_key
 
 router = APIRouter()
 _contexts = a2a.Contexts()
 _tasks = a2a.Tasks()
-_FORWARD = ("authorization", "x-api-key", "x-foundry-client", "user-agent")
+_FORWARD = ("authorization", "x-api-key", "x-foundry-key", "x-foundry-client", "user-agent")
 
 
 def _svc(request: Request):
@@ -96,8 +97,7 @@ async def card_persona_wk(request: Request, persona: str):
 
 async def _chat(request: Request, persona: str, messages: list) -> str:
     """One chat through the router's own endpoint, in process."""
-    headers = {k: v for k, v in request.headers.items()
-               if k.lower() in ("authorization", "x-api-key", "x-foundry-client", "user-agent")}
+    headers = {k: v for k, v in request.headers.items() if k.lower() in _FORWARD}
     headers["content-type"] = "application/json"
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=request.app),
                                  base_url="http://a2a.internal", timeout=None) as c:
@@ -226,9 +226,11 @@ async def _rpc(request: Request, name: Optional[str]):
     rid, kind, ver, params, err = a2a.parse_call(body)
     if err is not None:
         return JSONResponse(err)
+    # v0.181.371: a task and a conversation are their caller's only
+    caller = caller_key()
     if kind in ("get", "cancel"):
         rec = _tasks.get(params.get("id"))
-        if rec is None:
+        if rec is None or rec.get("caller") != caller:           # another caller's: not there
             return JSONResponse(a2a.rpc_error(rid, a2a.ERR_TASK_NOT_FOUND,
                                               f"no task {params.get('id')!r} (tasks are kept in memory "
                                               "and lost when the router restarts)"))
@@ -253,12 +255,12 @@ async def _rpc(request: Request, name: Optional[str]):
     if not text:
         return JSONResponse(a2a.rpc_error(rid, a2a.ERR_PARAMS, "the message has no text part"))
     ctx_id = ctx_id or a2a.new_id()
-    key = f"{p['virtual_name']}:{ctx_id}"
+    key = f"{caller}:{p['virtual_name']}:{ctx_id}"
     fwd = {k.lower(): v for k, v in request.headers.items() if k.lower() in _FORWARD}
     scope_from = {"client": request.scope.get("client"), "server": request.scope.get("server")}
     if kind == "stream":
         # v0.181.160: a task, then the text as it is written, then the final status
-        rec = _tasks.new(p["virtual_name"], ctx_id, ver)
+        rec = _tasks.new(p["virtual_name"], ctx_id, ver, caller)
         q: asyncio.Queue = asyncio.Queue()
 
         async def piece(t):
@@ -293,7 +295,7 @@ async def _rpc(request: Request, name: Optional[str]):
         return StreamingResponse(events(), media_type="text/event-stream")
     if a2a.wants_task(params, ver):
         # the caller does not want to wait: a task now, the answer through GetTask
-        rec = _tasks.new(p["virtual_name"], ctx_id, ver)
+        rec = _tasks.new(p["virtual_name"], ctx_id, ver, caller)
         rec["runner"] = asyncio.create_task(_run_task(request.app, scope_from, fwd, rec, key, text))
         out = _tasks.view(rec, ver)
         return JSONResponse({"jsonrpc": "2.0", "id": rid, "result": {"task": out} if ver == a2a.V1 else out})

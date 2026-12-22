@@ -376,6 +376,9 @@ def game_flags(P) -> list:
         return []
 
 
+ACCOUNT_STOP = "wrong Roblox account in Studio"     # projects/roblox/place_rule.ACCOUNT_START
+
+
 def slot_place_env(P, slot) -> dict:
     """v0.181.367: the places a slot's gate may (never) use, for the runner inside the slot
     (place_rule.ENV; `slots run` hands it on): the slot's own place, the project's LIVE and
@@ -388,6 +391,15 @@ def slot_place_env(P, slot) -> dict:
         return {}
     text = RS.format_place_ids(RS.place_ids(prof, slot))
     return {"FOUNDRY_GATE_PLACE_IDS": text} if text else {}
+
+
+def slot_account_env(P, slot) -> dict:
+    """v0.181.371 (plan 8.2 step 7): the Roblox user id the slot's settings record (written by
+    the router: a sign-in, or an admin's "Record account"), for the runner inside the slot.
+    {} when none is recorded: nothing is checked."""
+    from . import slot_pool as SP
+    rid = SP._rid((slot or {}).get("roblox_user"))
+    return {"FOUNDRY_GATE_ROBLOX_USER": str(rid)} if rid else {}
 
 
 def _flags_of(a) -> list:
@@ -1214,12 +1226,13 @@ class StudioCalls:
             if why:
                 self.c._note(P, t, f"scripted Studio gate waits: {why}")
                 return False
-        if sl is not None and sl.get("signin_id"):
+        if sl is not None and (sl.get("signin_id") or sl.get("roblox_user")):
             # v0.181.324: a slot that changed users runs no gate before the new owner's sign-in
+            # v0.181.371: nor one whose recorded account was not the one signed in
             from . import slot_pool as SP
             tm = getattr(self.c, "tracks", None)
             main = tm.main_of(P) if tm is not None else P
-            why = SP.signin_block(self.c.store, main.id, str(sl.get("id") or ""), sl)
+            why = SP.account_block(self.c.store, main.id, str(sl.get("id") or ""), sl)
             if why:
                 self.c._note(P, t, f"scripted Studio gate waits: {why}")
                 return False
@@ -1257,6 +1270,7 @@ class StudioCalls:
                    else shared_lune_env(P.profile, self.c.state_dir))
             if self._slot(P) is not None:
                 env.update(slot_place_env(P, self._slot(P)))
+                env.update(slot_account_env(P, self._slot(P)))
             # v0.181.370: the stored results this run may use (gate_results.py)
             proc = self._spawn(cmd, log, run_id, env,
                                results=GR.allowed(self.store, P, tid, slot=self._slot(P) is not None))
@@ -1675,6 +1689,8 @@ class StudioCalls:
         self.store.event(P.id, tid, "bot_matches_error" if result == "ERROR" else "bot_matches_done",
                          detail={**outcome, "runs": [f"{r.get('label')} {r.get('result')}"
                                                      for r in outcome["runs"]]})
+        if result == "ERROR":
+            self._account_stop(P, outcome["error"])
         if run.get("cli"):
             self.c.store.release(P.id, tid, self._run_locks(P))
             return outcome
@@ -1729,6 +1745,7 @@ class StudioCalls:
             sha, cerr = self._commit(P, t, run, "ERROR")
             outcome["commit"], outcome["commit_error"] = sha, cerr
             self.store.event(P.id, tid, "studio_calls_error", detail=outcome)
+            self._account_stop(P, outcome["error"])
             if run.get("cli") or run.get("track"):
                 # no session to block: the CLI prints it, a track's merge batch retries
                 self.c.store.release(P.id, tid, self._run_locks(P))
@@ -1792,6 +1809,30 @@ class StudioCalls:
             P, cur, head + str(outcome["error"]).split("tooling: ", 1)[-1][:1200],
             f"studio-calls:{run['run_id']}")
         return bool(outcome["sent"])
+
+    def _account_stop(self, P, error) -> None:
+        """v0.181.371: the gate found another Roblox account on the slot: the slot needs its
+        owner's sign-in (gates wait; the retry checks again), as the hourly check does it."""
+        slot = self._slot(P)
+        # the gate's own words come first; a game's text further on never signs a slot out
+        said = re.match(rf"(?:[\w -]{{1,40}}: ){{0,3}}{ACCOUNT_STOP}", str(error or ""))
+        if slot is None or not said or not slot.get("roblox_user"):
+            return
+        from . import slot_pool as SP
+        try:
+            tm = getattr(self.c, "tracks", None)
+            main = tm.main_of(P) if tm is not None else P
+            sid = str(slot.get("id") or "")
+            if (SP.reseeds(self.c.store, main.id).get(sid) or {}).get("state") in SP.NOT_READY:
+                return
+            text = str(error)
+            SP.account_failed(self.c, main, sid,
+                              ["account: " + text[text.index(ACCOUNT_STOP):][:300]],
+                              SP._rid(slot.get("roblox_user")),
+                              str(slot.get("signin_owner") or "")[:80])
+        except Exception as e:                                    # noqa: BLE001
+            self.c.log(f"{P.id}: the slot's account stop was not recorded: "
+                       f"{type(e).__name__}: {e}")
 
     def _tooling(self, P, t: dict, outcome: Optional[dict], run: dict, why: str):
         """A tooling ERROR: the task stops BLOCKED with the reason (auto-heal / lead)."""

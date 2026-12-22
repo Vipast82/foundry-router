@@ -25,6 +25,13 @@ first, and rebuilt on a schedule after the dataset is prepared. Every failure
 degrades to "no recall": an embedding outage must never take down routing, and
 a missing index must never fail a request.
 
+Whose work: each entry keeps its project and the user it belonged to when it was
+done (training_prep.user_test). A request gets only entries of its own user, and
+an admin's request only the admins' (v0.181.371; before, everyone's went into
+everyone's prompts). A call without a key gets none while users are on. Entries
+from before v0.181.371 are not used while users are on until the next build has
+filled in whose they are; that needs no new embedding.
+
 Settings: `recall.*`. Off until it is switched on and built.
 """
 
@@ -243,9 +250,11 @@ def _entry(example: dict) -> Optional[dict]:
             "solution": (msgs[last].get("content") or "").strip()}
 
 
-def _candidates(svc, tiers: tuple, limit: int, have: set, log=print) -> list:
+def _candidates(svc, tiers: tuple, limit: int, have: set, log=print, unowned=(),
+                found_owners: Optional[list] = None) -> list:
     """Entries worth indexing, newest work first, skipping what is already in.
-    Reads the prepared store, so it is called in a thread."""
+    Reads the prepared store, so it is called in a thread. `unowned`: entries that are in
+    but have no owner yet; (owner, project, case_id) of each goes into `found_owners`."""
     from foundry_training import sessions
     from foundry_training.store import TrainingStore
 
@@ -257,6 +266,8 @@ def _candidates(svc, tiers: tuple, limit: int, have: set, log=print) -> list:
     store = TrainingStore(str(root), allow_in_repo=True)
     want = {t for t in tiers if t}
     picked, seen = [], set()
+    whose = training_prep.user_test(svc)
+    unowned = set(unowned)
     for pid in store.projects():
         labels: dict = {}
         for e in store.events(pid, "event_type='router_outcome'"):
@@ -267,13 +278,23 @@ def _candidates(svc, tiers: tuple, limit: int, have: set, log=print) -> list:
                 ex = sessions.build_example(store, last, inside, labels)
                 if not ex:
                     continue
-                if want and (ex.get("meta") or {}).get("tier") not in want:
+                kept_tier = not want or (ex.get("meta") or {}).get("tier") in want
+                if not kept_tier and not unowned:
                     continue
                 en = _entry(ex)
                 if not en or en["case_id"] in seen:
                     continue
+                if not kept_tier and en["case_id"] not in unowned:
+                    continue                 # an older entry still gets its owner below
                 seen.add(en["case_id"])
-                if en["case_id"] in have:
+                who = {whose(pid, (c["facts"] or {}).get("client_id"), c["timestamp"])
+                       for c in [*(c for _, c in inside), last]}
+                # more than one user's work in one conversation: nobody's
+                en["owner"] = who.pop() if len(who) == 1 else "?"
+                en["project"] = pid
+                if en["case_id"] in unowned and found_owners is not None:
+                    found_owners.append((en["owner"], pid, en["case_id"]))
+                if en["case_id"] in have or not kept_tier:
                     continue
                 picked.append(en)
     picked.sort(key=lambda e: e.get("task_id") or "", reverse=True)
@@ -335,6 +356,23 @@ def due(svc, now: Optional[float] = None) -> bool:
     return (now or time.time()) - float(_state.get("finished") or 0) >= hours * 3600
 
 
+OWNER_SLICE = 500
+
+
+def _set_owners(svc, owners: list, unowned: list) -> None:
+    """Whose the entries from before v0.181.371 are. One whose work is no longer in the
+    prepared store is nobody's ("?"): it cannot be told."""
+    known = {c for _, _, c in owners}
+    rows = [*owners, *(("?", "", c) for c in unowned if c not in known)]
+    for i in range(0, len(rows), OWNER_SLICE):        # a slice at a time: requests get between
+        svc.db.executemany("UPDATE recall_entries SET owner=?, project=? WHERE case_id=? AND "
+                           "owner IS NULL", rows[i:i + OWNER_SLICE])
+    if unowned:
+        svc.db.log_event("info", "recall", f"whose work: filled in for {len(known)} of "
+                         f"{len(unowned)} older entries; the rest is used for nobody while "
+                         "users are on")
+
+
 async def build(svc, log_fn=None) -> dict:
     """Index every piece of passed work that is not in yet. Embeds one at a
     time, yielding between, so routing keeps its share of the loop."""
@@ -347,11 +385,19 @@ async def build(svc, log_fn=None) -> dict:
     try:
         have = {r["case_id"] for r in svc.db.query("SELECT case_id FROM recall_entries")}
         room = cap - len(have)
+        unowned = [r["case_id"] for r in svc.db.query(
+            "SELECT case_id FROM recall_entries WHERE owner IS NULL")]
+        owners: list = []
+        if unowned and room <= 0:
+            await asyncio.to_thread(_candidates, svc, tiers, 0, have, say, unowned, owners)
+            await asyncio.to_thread(_set_owners, svc, owners, unowned)
         if room <= 0:
             _state.update({"state": "done", "finished": time.time(),
                            "note": f"the index is full at {len(have)} (raise the limit to add more)"})
             return dict(_state)
-        found, common = await asyncio.to_thread(_candidates, svc, tiers, room, have, say)
+        found, common = await asyncio.to_thread(_candidates, svc, tiers, room, have, say,
+                                                unowned, owners)
+        await asyncio.to_thread(_set_owners, svc, owners, unowned)
         _state["total"] = len(found)
         _state["boilerplate"] = len(common)
         if common:
@@ -371,11 +417,12 @@ async def build(svc, log_fn=None) -> dict:
                 continue
             svc.db.execute(
                 "INSERT OR REPLACE INTO recall_entries (ts, case_id, task_id, tier, tags, "
-                "tools, request, gist, solution, embedding, dim) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                "tools, request, gist, solution, embedding, dim, project, owner) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (utcnow(), en["case_id"], en["task_id"], en["tier"],
                  json.dumps(en["tags"]), json.dumps(en["tools"]), en["request"],
-                 en.get("gist") or "", en["solution"][:20000], _pack(vec), len(vec)))
+                 en.get("gist") or "", en["solution"][:20000], _pack(vec), len(vec),
+                 en["project"], en["owner"]))
             index_words(svc.db, en["case_id"], en.get("gist") or en["request"])
             _state["indexed"] += 1
             if _state["indexed"] % 25 == 0:
@@ -470,13 +517,39 @@ def clear(svc) -> int:
 
 # -- finding it again ---------------------------------------------------------------------
 
+EVERYONE = object()          # an admin looking through the index by hand (the UI's search)
+
+
+def _mine(svc) -> Optional[tuple]:
+    """(SQL condition, its args) for the entries this request may use, ("", ()) for all of
+    them (users are off), None for none."""
+    from . import owners, request_context
+    who = request_context.data_scope()
+    if who is None:
+        if not owners.users_on(svc):
+            return "", ()
+        who = ""                                          # the router's own work: an admin's
+    if who.startswith("?"):
+        return None
+    cond, args = "owner=?", [who]
+    if who:
+        from .client_auth import current
+        projects = [str(p) for p in current().get("projects") or []]
+        if projects:                                      # a key limited to some of them
+            cond += " AND project IN (%s)" % ",".join("?" * len(projects))
+            args += projects
+    return cond, tuple(args)
+
+
 async def search(svc, query: str, top_k: int = 0, min_similarity: Optional[float] = None,
-                 tiers=(), tags=()) -> list:
+                 tiers=(), tags=(), whose=None) -> list:
     """The most similar pieces of passed work, best first. [] on any failure -
     an outage here must never fail a request.
 
     Two channels: the embedding, and the words. Neither is reliably better than
-    the other on this store, so both run and their rankings are fused (`rrf`)."""
+    the other on this store, so both run and their rankings are fused (`rrf`).
+
+    Only the caller's own work (`_mine`), unless `whose` is EVERYONE."""
     cfg = _cfg(svc)
     k = max(1, min(int(top_k or getattr(cfg, "top_k", 3) or 3), 20))
     floor = (float(getattr(cfg, "min_similarity", 0.45) or 0)
@@ -484,6 +557,9 @@ async def search(svc, query: str, top_k: int = 0, min_similarity: Optional[float
     if not (query or "").strip():
         return []
     try:
+        mine = ("", ()) if whose is EVERYONE else _mine(svc)
+        if mine is None:
+            return []
         # the same stripping, against the boilerplate this index found, so a pasted
         # sprint prompt is matched on its task and not on its preamble
         asked = gist(query, boilerplate(svc.db))[:REQUEST_CHARS]
@@ -495,9 +571,12 @@ async def search(svc, query: str, top_k: int = 0, min_similarity: Optional[float
         if want_tiers:
             where.append("tier IN (%s)" % ",".join("?" * len(want_tiers)))
             args += want_tiers
+        if mine[0]:
+            where.append(mine[0])
+            args += mine[1]
         cond = " AND ".join(where)
         pool = max(k * 4, 12)
-        cols = ("case_id, task_id, tier, tags, tools, request, gist, solution")
+        cols = ("case_id, task_id, tier, tags, tools, request, gist, solution, project, owner")
         if getattr(svc.semcache, "_vec_loaded", False):
             rows = svc.db.query(
                 f"SELECT {cols}, 1.0 - vec_distance_cosine(embedding, ?) AS sim "
@@ -518,7 +597,14 @@ async def search(svc, query: str, top_k: int = 0, min_similarity: Optional[float
         # the word channel, and the entries only it found
         lex_order: list = []
         if bool(getattr(cfg, "hybrid", True)):
-            lex_order = lexical(svc.db, asked, pool)
+            # the word index does not know whose an entry is: more of it is read, and only
+            # the caller's own entries keep a rank
+            lex_order = lexical(svc.db, asked, pool * 20 if mine[0] else pool)
+            if mine[0] and lex_order:
+                ok = {r["case_id"] for r in svc.db.query(
+                    "SELECT case_id FROM recall_entries WHERE case_id IN (%s) AND %s"
+                    % (",".join("?" * len(lex_order)), mine[0]), (*lex_order, *mine[1]))}
+                lex_order = [c for c in lex_order if c in ok][:pool]
             missing = [c for c in lex_order if c not in set(dense_order)]
             for i in range(0, len(missing), 200):
                 chunk = missing[i:i + 200]
@@ -549,6 +635,7 @@ async def search(svc, query: str, top_k: int = 0, min_similarity: Optional[float
             out.append({"case_id": r["case_id"], "task_id": r["task_id"], "tier": r["tier"],
                         "tags": r_tags, "tools": r_tools, "request": r["request"],
                         "gist": r.get("gist") or "", "solution": r["solution"],
+                        "project": r.get("project") or "", "owner": r.get("owner") or "",
                         "similarity": round(float(r["sim"]), 4),
                         "found_by": ("both" if r["case_id"] in set(lex_order)
                                      and r["case_id"] in set(dense_order)

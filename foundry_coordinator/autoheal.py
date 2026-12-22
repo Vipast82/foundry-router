@@ -56,6 +56,10 @@ INFRA_SIGNATURES = (
     ("foreign_uncommitted", re.compile(r"UNCOMMITTED, not this sprint's: ")),
     ("studio_edited", re.compile(r"EDITED IN STUDIO: these scripts in Studio are not HEAD's")),
     ("worktree_bytes", re.compile(r"WORKING COPY: these scripts' files differ from HEAD")),
+    #  * v0.181.371: the slot is signed in to another Roblox account than the one recorded
+    #    for it: the slot waits for its owner's sign-in (slot_pool.account_failed), and the
+    #    sprint starts again and waits at its start for it
+    ("wrong_account", re.compile(r"wrong Roblox account in Studio: ", re.I)),
     # v0.181.336 (gap audit, Lead coverage): the Studio gate's own stops that say what is
     # wrong. First, so a later generic pattern never claims them.
     #  * the push left a script this sprint changes alone (the owner hand-edited it in
@@ -181,7 +185,8 @@ VERIFY_CLASSES = ("fast_lane_gate_error", "checks_unknown")
 SESSION_CLASSES = ("session_blocked", "session_needs_human", "session_error")
 # a scripted run that never reached the slot's Studio (the slot's git copy or checkout), or
 # whose process vanished: nothing about the sprint, and nothing to reopen
-SLOT_SIGS = ("slot_push", "slot_checkout", "gate_runner_gone", "slot_moved", "slot_record")
+SLOT_SIGS = ("slot_push", "slot_checkout", "gate_runner_gone", "slot_moved", "slot_record",
+             "wrong_account")
 MAX_BACKOFF = 900
 
 
@@ -901,7 +906,7 @@ def repair(c, P, t: dict, sig: str, action: str) -> list[dict]:
     def add(name, ok, detail=""):
         out.append({"repair": name, "ok": bool(ok), "detail": str(detail)[:300]})
     if sig in OWNER_WAIT_SIGS or sig in OWNER_SIGS or sig in TRANSIENT_SIGS \
-            or sig in ("slot_moved", "slot_record"):
+            or sig in ("slot_moved", "slot_record", "wrong_account"):
         # v0.181.336: nothing on the host to repair (a moved slot serves another project now:
         # its Rojo and Studio are that project's; a record copy is retried by the next run)
         return out

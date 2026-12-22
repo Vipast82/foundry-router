@@ -283,8 +283,11 @@ class Pairwise:
         if not verdict.allowed:
             return None, f"judge denied by guardrail: {verdict.reason}"
         try:
-            result, _ = await self.svc.agent._dispatch_worker(
+            result, backend = await self.svc.agent._dispatch_worker(
                 judge_model, body, max_tokens=512)
+            from .usage import account_alone
+            account_alone(self.svc.db, self.svc.registry, self.svc.pool, judge_model, backend, result,
+                          "judge")
         except Exception as e:                                    # noqa: BLE001
             return None, f"judge call failed: {e}"
         got = parse_verdict(result.content)

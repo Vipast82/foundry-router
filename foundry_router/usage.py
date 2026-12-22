@@ -770,9 +770,113 @@ def estimate_cost_usd(meta: Optional[dict], prompt_tokens: int,
                                   (binfo or {}).get("cache_ttl") or "1h")
     if not meta:
         return 0.0
-    cin = meta.get("cost_per_1k_input") or 0.0
-    cout = meta.get("cost_per_1k_output") or 0.0
+    # a price below 0 says "it varies" (OpenRouter's routers): never money back
+    cin = max(0.0, meta.get("cost_per_1k_input") or 0.0)
+    cout = max(0.0, meta.get("cost_per_1k_output") or 0.0)
     return (prompt_tokens / 1000.0) * cin + (completion_tokens / 1000.0) * cout
+
+
+def flat_rate(binfo) -> bool:
+    """A non-Meridian subscription backend (CLIProxyAPI / ChatGPT Plus): calls cost nothing
+    extra, so they must not add to the metered spend that the dollar caps read. (Meridian
+    keeps its existing cost accounting.)"""
+    b = binfo or {}
+    return bool(b.get("subscription")) and b.get("type") != "anthropic-compatible"
+
+
+def served_info(pool, model: str, backend: str) -> dict:
+    """The backend that served this call: the one with that name among those that have the
+    model, else the first of them."""
+    try:
+        for info in pool.backend_infos(model) or []:
+            if info.get("name") == backend:
+                return info
+    except Exception:                                             # noqa: BLE001
+        pass                                            # a pool without the list
+    return pool.backend_info(model) or {}
+
+
+def account_call(logger, registry, pool, model: str, backend: str, res,
+                 meridian_usage=None, binfo: Optional[dict] = None) -> float:
+    """What one finished model call used (v0.181.371), for every place that makes one: its cost
+    and tokens on the request's row (the dollar caps add those up), and for a subscription its
+    tokens in claude_usage_log (the call budgets count those rows). Returns the cost."""
+    info = binfo if binfo is not None else served_info(pool, model, backend)
+    pt, ct = res.prompt_tokens or 0, res.completion_tokens or 0
+    if info.get("type") == "anthropic-compatible" or info.get("subscription"):
+        log_subscription_usage(registry.db, model, backend, pt, ct)
+    if info.get("type") == "anthropic-compatible" and meridian_usage is not None:
+        meridian_usage.note_successful_call(info.get("url"))
+    cost = 0.0 if flat_rate(info) else estimate_cost_usd(
+        registry.get(model), pt, ct, cached_tokens=getattr(res, "cached_tokens", 0) or 0,
+        binfo=info, model=model)
+    logger.record_model_call(model, backend, pt, ct, cost)
+    return cost
+
+
+# server software that runs models on our own machines: never billed by the token, on any name
+_LOCAL_FLAVORS = ("llamacpp", "vllm", "unsloth", "ollama")
+
+
+def _on_the_lan(url) -> bool:
+    """This machine or the local network: an address of ours, or a name without a public domain."""
+    from ipaddress import ip_address, ip_network
+    from urllib.parse import urlparse
+    host = (urlparse(str(url or "")).hostname or "").lower()
+    try:
+        ip = ip_address(host)
+        # 100.64.0.0/10: a Tailscale address (Python does not count it as private)
+        return ip.is_private or ip.is_loopback or ip.is_link_local \
+            or (ip.version == 4 and ip in ip_network("100.64.0.0/10"))
+    except ValueError:
+        # a Tailscale name (.ts.net) is reached inside the tailnet only
+        return "." not in host or host.endswith((".local", ".lan", ".home", ".internal", ".localhost",
+                                                 ".home.arpa", ".ts.net"))
+
+
+def is_metered_call(backend_info: Optional[dict], meta: Optional[dict]) -> bool:
+    """A call that is billed by the token (v0.181.371). A price says so. So does the backend: an
+    API-key service whose price for this model is not known, or varies, is not a free local model.
+    Never a subscription (its limits are its own)."""
+    info = backend_info or {}
+    kind = info.get("type")
+    if kind == "anthropic-compatible" or info.get("subscription"):
+        return False
+    if kind == "anthropic-api":
+        return True
+    cin, cout = ((meta or {}).get(k) for k in ("cost_per_1k_input", "cost_per_1k_output"))
+    if (cin or 0) > 0 or (cout or 0) > 0:
+        return True
+    known = cin is not None and cout is not None and cin >= 0 and cout >= 0
+    return (kind == "openai-compatible" and info.get("flavor") not in _LOCAL_FLAVORS
+            and not known and not _on_the_lan(info.get("url")))
+
+
+def account_alone(db, registry, pool, model: str, backend: str, res, what: str) -> float:
+    """The same for a call that belongs to no request (a judge, a benchmark, a draft): a metered
+    one gets a request_log row of its own, because the dollar caps read that table. Never raises."""
+    try:
+        logger = _CostOnly()
+        cost = account_call(logger, registry, pool, model, backend, res)
+        if cost > 0:
+            db.execute("INSERT INTO request_log (ts, persona, client_model, mode, summary, models_used, "
+                       "tool_calls, steps, est_cost_usd, status, served_model, served_backend, outcome) "
+                       "VALUES (?,?,?,?,?,?,'[]',1,?,'ok',?,?,'ok')",
+                       (utcnow(), "", model, what, "", json.dumps(logger.models_used),
+                        round(cost, 6), model, backend))
+        return cost
+    except Exception:                                             # noqa: BLE001
+        log.exception("could not record the cost of a %s call to %s", what, model)
+        return 0.0
+
+
+class _CostOnly:
+    def __init__(self):
+        self.models_used: list[dict] = []
+
+    def record_model_call(self, model, backend, pt, ct, cost) -> None:
+        self.models_used.append({"model": model, "backend": backend, "prompt_tokens": pt,
+                                 "completion_tokens": ct, "est_cost_usd": round(cost, 6)})
 
 
 _rates_source = lambda: []                                     # noqa: E731
@@ -908,13 +1012,14 @@ class RequestLogger:
             if len(args_json) > cap:
                 args_json = args_json[:cap] + f"…[truncated at {cap} chars]"
         try:
+            from .request_context import project_owner
             self.db.execute(
                 "INSERT INTO tool_call_log (ts, persona, caller, server, tool, "
-                "ok, duration_ms, error, arguments, executed_code) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                "ok, duration_ms, error, arguments, executed_code, project_id, owner) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 (utcnow(), self.persona, caller, server, tool, int(ok),
                  duration_ms, error[:300] if error else "", args_json,
-                 int(executes_code)))
+                 int(executes_code), *project_owner()))
         except Exception:
             log.exception("failed to write tool_call_log row")
 

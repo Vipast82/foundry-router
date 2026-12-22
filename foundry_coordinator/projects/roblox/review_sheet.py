@@ -242,7 +242,7 @@ def build_sheet(workspace: str, verdict_path: str, references_dir: Optional[str]
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="review_sheet", description="Build the per-sprint UI contact sheet.")
-    ap.add_argument("--workspace", required=True, help="AU checkout")
+    ap.add_argument("--workspace", required=True, help="the game's checkout")
     ap.add_argument("--sprint", required=True)
     ap.add_argument("--verdict", help="verdict JSON (default .plan/tmp/gate/<ID>/latest.json)")
     ap.add_argument("--references", help="reference renders dir")

@@ -20,7 +20,7 @@ from typing import Optional
 from .config import GuardrailsConfig
 from .db import Database
 from .personas import PersonaStore
-from .usage import MeridianUsage, spend_since
+from .usage import MeridianUsage, is_metered_call, spend_since
 
 log = logging.getLogger(__name__)
 
@@ -153,9 +153,7 @@ class GuardrailEngine:
         # An "anthropic-api" backend is metered by definition (an API key billed per
         # token); its price lives in usage.ANTHROPIC_API_PRICES, not the registry row
         # (that row is per model name and shared with Meridian, which is free).
-        is_metered = not is_subscription and (backend_type == "anthropic-api" or bool(
-            model_meta and ((model_meta.get("cost_per_1k_input") or 0) > 0
-                            or (model_meta.get("cost_per_1k_output") or 0) > 0)))
+        is_metered = not is_subscription and is_metered_call(backend_info, model_meta)
         if not is_subscription and not is_metered:
             return Verdict(True)  # local models are free — no checks
 

@@ -93,7 +93,7 @@ def test_the_page_is_wired():
     for needle in ('id="games-line"', 'id="allGames"', 'id="ag-body"',
                    'value="${ALL_GAMES}" ${S.allGames ? "selected" : ""}>All games</option>',
                    "if (S.allGames) { if (!_aqHtml) renderAllQueues(); return; }",
-                   "${gameChip(S.qb.project)}<button", "${gameChip(s.project_id || S.project)}",
+                   "${gameChip(S.qb.project)}${ownerChip(S.qb.project)}<button", "${gameChip(s.project_id || S.project)}",
                    '["game:" + ALL_GAMES, "All games"', 'if (k.startsWith("game:"))',
                    'body[data-allgames="1"][data-view="live"] #composer'):
         assert needle in s, needle

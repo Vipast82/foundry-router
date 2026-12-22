@@ -466,3 +466,28 @@ def test_event_shapes_and_the_task_list():
     assert ts.get(first["id"]) is None and ts.get(busy["id"]) is busy      # a working task is never dropped
     assert ts.get(None) is None
 
+
+
+def test_a_task_and_a_conversation_are_their_callers_only(monkeypatch):
+    """v0.181.371: the id alone was enough to read or stop another caller's task, and to go on
+    with their conversation."""
+    from foundry_router import a2a_routes
+    who = ["one"]
+    monkeypatch.setattr(a2a_routes, "caller_key", lambda: who[0])
+    client, chats = _app()
+    with client:
+        said = _call(client, "SendMessage", {"message": {"parts": [{"text": "a secret"}]}})
+        cid = said["result"]["message"]["contextId"]
+        task = _call(client, "SendMessage", {"message": {"parts": [{"text": "slow"}]},
+                                             "configuration": {"returnImmediately": True}})["result"]["task"]
+        who[0] = "two"
+        for method in ("GetTask", "CancelTask"):
+            assert _call(client, method, {"id": task["id"]})["error"]["code"] == a2a.ERR_TASK_NOT_FOUND
+        other = _call(client, "SendMessage", {"message": {"parts": [{"text": "go on"}], "contextId": cid}})
+        assert other["result"]["message"]["parts"][0]["text"] == "Foundry-Chat heard 1 message(s)"
+        assert "a secret" not in json.dumps(chats[-1][0])
+        who[0] = "one"
+        assert _call(client, "GetTask", {"id": task["id"]})["result"]["id"] == task["id"]
+        assert _call(client, "CancelTask", {"id": task["id"]})["result"]["status"]["state"] == "TASK_STATE_CANCELED"
+        mine = _call(client, "SendMessage", {"message": {"parts": [{"text": "go on"}], "contextId": cid}})
+        assert mine["result"]["message"]["parts"][0]["text"] == "Foundry-Chat heard 3 message(s)"

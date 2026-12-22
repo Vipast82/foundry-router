@@ -201,7 +201,7 @@ The slot is ready. On the first gate, Foundry:
 | check a slot by hand | on the slot, `foundry-slot doctor [--project <id>] [--place-id <n>]`: one ok/FAIL line per check |
 | uninstall a slot from its host | `setup-host.sh --uninstall` with both choices, see **Uninstalling a slot** below |
 | reinstall with a fresh key | **New code**, then run `setup-host.sh` again with it (`--reenrol` asks for one on an enrolled slot); a running slot container is restarted with the new key |
-| revoke a slot (stolen, retired) | **Revoke**: its key stops working now, and the slot deletes its secret files at its next pull |
+| revoke a slot (stolen, retired) | **Revoke**: its key stops working now, and the slot deletes its secret files at its next pull. A code that waits ends too. For a workstation, Revoke also ends its control-center sessions and its hold on projects, takes its ssh key off every slot host, and cancels a waiting code of its Studio slot; a Studio slot that is enrolled keeps its own key, so revoke it as well |
 | remove a slot | **Delete**: removes its key and its settings; the LXC itself is untouched (`pct destroy <id>` on Proxmox) |
 | check from the slot | `docker exec studio-slot slot-secrets --status`, `docker logs studio-slot` |
 
@@ -344,8 +344,8 @@ What a lane on a slot does (v0.181.270):
 - **Here:** the coordinator reads it through a sparse read mirror, `<game>/.lanes/<slot>/<lane>`.
 - **At merge time** it is brought home (`tracks bring-home` does the same by hand) and merges as a
   local track.
-- **Not yet:** Blender on a lane, and Studio on a Windows slot (a Windows slot holds lanes
-  without Studio; see "A Windows slot" below).
+- **Not yet:** Blender on a lane. A Windows slot can run Studio since v0.181.345 (see "A Windows
+  slot" below); do not enrol one yet (the note at the top of this page).
 
 Turn any switch off to go back: new lanes are then made on this machine as before.
 Cut-over steps: `docs/plans/DISTRIBUTED_FOUNDRY_CUTOVER.md`.

@@ -16,7 +16,7 @@ sprint plan declares, the affected regression (GateRunner.run's CALL plan execut
 by this script, bridge + DYNARG + tightBefore handled), GateRunner.tally, a console
 error check, then one verdict JSON and one evidence summary block.
 
-Usage (any cwd; --repo is the AU checkout):
+Usage (any cwd; --repo is the game's checkout):
   py -m foundry_coordinator.projects.animaluprising.studio_gate --repo C:\\Roblox\\AnimalUprising <cmd>
     doctor                                   preflight; exit 0 ready / 2 not ready (prints fixes)
     stories  --sprint ID [--story NAME ...]  Edit-mode stories only (fast loop)
@@ -3368,6 +3368,7 @@ class Gate:
         self.boot_tried = False              # some playtest ran the boot gate (pass or fail)
         self._place_rule = False             # False = not read yet (place_rule())
         self._place_bad = ""                 # why edit() refuses (check_place)
+        self._account_ok = False             # v0.181.371: check_account passed in this run
         self._place_guard = ""               # Luau in front of every edit() (place_rule.guard)
 
     # ---- clients ----------------------------------------------------------------
@@ -3487,11 +3488,52 @@ class Gate:
                               f"{PR.NOTHING}")
         return int(m.group(1))
 
+    def check_account(self, wait: float = 0.0) -> None:
+        """v0.181.371: on a slot whose Roblox account is recorded, Studio must be signed in to it
+        before anything is written or played. Once per run; nothing is read without a record."""
+        if self._account_ok:
+            return
+        try:
+            want = PR.account_wanted()
+        except PR.PlaceRuleError as e:
+            self._place_bad = f"{PR.ACCOUNT_START}: {e}. {PR.NOTHING}"
+            raise GateTooling(self._place_bad) from None
+        if not want:
+            return
+        self._place_bad = f"{PR.ACCOUNT_START}: not checked. {PR.NOTHING}"
+        last, end, k, got = "", time.monotonic() + wait, 0, ""
+        # a Studio that is still starting says 0 or cannot say: asked again until `wait` ends
+        while (not got and (k < 4 or k % 2)) or (got in ("", "0", "?") and time.monotonic() < end):
+            if k and not k % 2:
+                time.sleep(PLACE_RETRY_S)
+            dm = "Server" if k % 2 else "Edit"
+            k += 1
+            nonce = os.urandom(6).hex()
+            try:
+                r = self.official.execute_luau(PR.account_read(nonce), dm,
+                                               timeout=min(self.call_timeout, 60.0))
+                last = str(r.get("text") or "")
+                if not r.get("is_error"):     # an error (Server outside a playtest) keeps the
+                    got = PR.account_said(last, nonce) or got      # last real answer
+            except M.McpError as e:
+                last = str(e)
+        if not got:
+            raise GateTooling("Studio account check: the Studio MCP timed out or did not say "
+                              f"which Roblox account is signed in ({one_line(last, 200)}). "
+                              f"{PR.NOTHING}")
+        why = PR.account_refusal(want, got)
+        self.raw("account check", "", why or f"Roblox user {got}")
+        if why:
+            self._place_bad = why
+            raise GateTooling(why)
+        self._account_ok, self._place_bad = True, ""
+
     def check_place(self, both: bool = False, wait: float = 0.0) -> None:
         """Raise GateTooling unless the open Studio has a place this run may write to and play
         (place_rule.py). `both`: the community server, which plays and captures, must be on the
         same place as the official one, which writes. `wait`: how long a Studio that does not
         answer yet is asked."""
+        self.check_account(wait)
         r = self.place_rule()
         if r is None:
             return
@@ -5581,6 +5623,15 @@ def run_doctor(repo: str, place: Optional[str], out=print, official=None, commun
             need("doctor.community_studio", False, str(e),
                  "the community plugin must be connected to the same single Studio (or pass --place NAME)")
         if studio_ok:
+            try:                                         # v0.181.371
+                g.check_account()
+                if g._account_ok:
+                    need("doctor.account", True, "the slot's recorded Roblox account", "")
+            except (GateTooling, M.McpError) as e:
+                need("doctor.account", False, str(e), "sign in to the recorded account in Studio, or "
+                     "correct the record; every push, gate and playtest stops until then")
+                g._account_ok = True                     # said once; the doctor only reads
+                g._place_bad = ""
             try:                                         # v0.181.367
                 if g.place_rule() is not None:
                     g.check_place(both=True)

@@ -41,9 +41,7 @@ from ..brain.user_intent import parse_confirmation
 from ..guardrails import RequestGuardState
 from ..pool.base import AllBackendsFailed
 from ..pool.protocols import ChatResult
-from ..usage import (RequestLogger, estimate_cost_usd,
-                     log_subscription_usage,
-                     note_subscription_failure)
+from ..usage import RequestLogger, account_call, note_subscription_failure
 from . import translate as tr
 
 log = logging.getLogger(__name__)
@@ -317,6 +315,14 @@ async def _do_embed(svc, body: dict, inputs: list[str]):
     model = _resolve_embed_model(svc, body.get("model") or "")
     if svc.pool.backend_info(model) is None:
         return None, _model_not_found(model)
+    from ..client_auth import persona_allowed
+    from ..request_context import data_scope
+    if data_scope() == "?nokey" and not persona_allowed(model):
+        # v0.181.371: a call without a key gets what is named for it, also here
+        return None, JSONResponse({"error": f"without a client key the embedding model {model} is "
+                                   "not allowed here: send a key, or an admin names the model "
+                                   "under Access -> Users, beside the personas"},
+                                  status_code=403)
     logger = RequestLogger(svc.db, "", model, "embed",
                            (inputs[0] if inputs else "")[:200])
     t0 = time.monotonic_ns()
@@ -1441,7 +1447,8 @@ async def _agent_events_to_chat_chunks(svc, ctx: RequestContext, model_name: str
         cacheable, _why = sem.eligibility(ctx.persona, ctx.messages)
     if cacheable:
         try:
-            hit = await sem.lookup(ctx.persona, _last_user_text(ctx.messages))
+            hit = await sem.lookup(ctx.persona, _last_user_text(ctx.messages),
+                                   sem.scope(ctx.messages))
         except Exception:
             log.exception("semantic cache lookup failed")
             hit = None
@@ -1524,7 +1531,8 @@ async def _agent_events_to_chat_chunks(svc, ctx: RequestContext, model_name: str
     if cacheable and status == "ok" and not ctx.media and any(a.strip() for a in answers):
         try:
             await sem.store(ctx.persona, _last_user_text(ctx.messages),
-                            "\n\n".join(a for a in answers if a.strip()))
+                            "\n\n".join(a for a in answers if a.strip()),
+                            sem.scope(ctx.messages))
         except Exception:
             log.exception("semantic cache store failed")
     used = [u for u in (ctx.logger.models_used or []) if u.get("model")]
@@ -1619,8 +1627,8 @@ async def _fallback_chunks(svc, ctx: RequestContext, model_name: str):
                     continue
                 if chunk.get("done"):
                     res = ChatResult.from_done_frame(chunk)
-                    ctx.logger.record_model_call(fb_model, backend, res.prompt_tokens,
-                                                 res.completion_tokens, 0.0)
+                    account_call(ctx.logger, svc.registry, svc.pool, fb_model, backend, res,
+                                 svc.meridian_usage)
                     telemetry.record_call(
                         svc.db, svc.registry, model=fb_model, backend=backend, result=res,
                         persona=ctx.logger.persona, mode="fallback", ttft_ms=ttft_ms,
@@ -2145,14 +2153,6 @@ def _prompt_accounting(svc, model_id, res, convo, tools, stats: dict,
     return stats
 
 
-def _flat_rate(binfo) -> bool:
-    """A non-Meridian subscription backend (CLIProxyAPI / ChatGPT Plus): calls
-    cost nothing extra, so they must not add to the metered spend that the
-    dollar caps read. (Meridian keeps its existing cost accounting.)"""
-    b = binfo or {}
-    return bool(b.get("subscription")) and b.get("type") != "anthropic-compatible"
-
-
 def _local_down_notes(svc, model_id: str) -> list[str]:
     """When a request lands on Claude because the local backend(s) are marked
     down, say so — otherwise a mid-session switch from local to Sonnet looks
@@ -2558,10 +2558,12 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
         # v0.181.111: rounds spent looking tools up are not task rounds
         tool_cap += tool_finder.FREE_FINDS
     base_convo = prompts.sanitize_history(messages)
+    from .. import mixed_rounds
+    _mixed_scope = mixed_rounds.scope_for(messages)
     if mcp_defs:
         # persona calls of earlier mixed turns go back into their turns (A4)
-        from .. import mixed_rounds
-        base_convo, _n_mixed = mixed_rounds.restore(svc.db, persona["virtual_name"], base_convo)
+        base_convo, _n_mixed = mixed_rounds.restore(svc.db, persona["virtual_name"], base_convo,
+                                                    _mixed_scope)
         if _n_mixed:
             log.debug("restored %d mixed tool round(s) for %s", _n_mixed,
                       persona["virtual_name"])
@@ -2919,7 +2921,6 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
         now (at the round cap they are answered "not run"), hand the client
         calls back unchanged, and save the persona round so later requests'
         history holds it (mixed_rounds). Same return as _assist_after."""
-        from .. import mixed_rounds
         if rnd < tool_cap:
             own_results = await _exec_foundry_tools(own, narrate, convo)
         else:
@@ -2934,7 +2935,7 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
             # the pre-judge left no client call: a plain persona-tool round
             return True, convo + [_assistant_turn(res, own)] + own_results, vis, notes, rest
         mixed_rounds.save(svc.db, persona["virtual_name"], res.tool_calls or [], own_names,
-                          own_results, rest)
+                          own_results, rest, _mixed_scope)
         notes.append(f"🔧 mixed turn: {len(own)} persona tool call(s) run, {len(rest)} client "
                      f"call(s) handed back; the persona results join the next request")
         return False, convo, vis, notes, rest
@@ -2971,18 +2972,8 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
             # Empirical tool-calling reliability: direct dispatch is where worker
             # models actually exercise tool calling (client-supplied tools).
             svc.registry.record_tool_call(model_id, ok=True)
-            binfo = svc.pool.backend_info(model_id)
-            if binfo and (binfo.get("type") == "anthropic-compatible" or binfo.get("subscription")):
-                log_subscription_usage(svc.db, model_id, backend,
-                                       res.prompt_tokens, res.completion_tokens)
-            if binfo and binfo.get("type") == "anthropic-compatible":
-                svc.meridian_usage.note_successful_call(binfo["url"])
-            cost = 0.0 if _flat_rate(binfo) else estimate_cost_usd(
-                svc.registry.get(model_id), res.prompt_tokens, res.completion_tokens,
-                cached_tokens=getattr(res, "cached_tokens", 0) or 0, binfo=binfo,
-                model=model_id)
-            logger.record_model_call(model_id, backend, res.prompt_tokens,
-                                     res.completion_tokens, cost)
+            account_call(logger, svc.registry, svc.pool, model_id, backend, res,
+                         svc.meridian_usage)
             telemetry.record_call(
                 svc.db, svc.registry, model=model_id, backend=backend, result=res,
                 persona=logger.persona, mode=logger.mode,
@@ -3201,7 +3192,6 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
                                                  + f" — failing over to {mid}\n")
                     model_id, options = mid, _opts_for(mid)
                     binfo0 = svc.pool.backend_info(mid) or {}
-                    _btype = binfo0.get("type")
                     backend_name = binfo0.get("name") or mid
                     _refit_for(mid)
                 produced = False         # any output sent -> no failover possible
@@ -3291,17 +3281,9 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
                         res = ChatResult.from_done_frame(final, tool_calls=finals)
                         if not res.content and round_text:
                             res.content = "".join(round_text)
-                        pt, ct = res.prompt_tokens, res.completion_tokens
                         svc.registry.record_tool_call(model_id, ok=True)
-                        if _btype == "anthropic-compatible" or binfo0.get("subscription"):
-                            log_subscription_usage(svc.db, model_id, backend_name, pt, ct)
-                        if _btype == "anthropic-compatible":
-                            svc.meridian_usage.note_successful_call(binfo0.get("url"))
-                        cost = 0.0 if _flat_rate(binfo0) else estimate_cost_usd(
-                            svc.registry.get(model_id), pt, ct,
-                            cached_tokens=getattr(res, "cached_tokens", 0) or 0,
-                            binfo=binfo0, model=model_id)
-                        logger.record_model_call(model_id, backend_name, pt, ct, cost)
+                        account_call(logger, svc.registry, svc.pool, model_id, backend_name, res,
+                                     svc.meridian_usage, binfo=binfo0)
                         # The wait for a backend stream / queue slot is Foundry's
                         # time: sent_at, ttft and wall start at the real send.
                         queue_ms = _slot_shift(_slot, sent)
@@ -3699,11 +3681,8 @@ async def _passthrough_chat(svc, model_name, messages, client_tools, options,
                 return denied
             msg, overflow = tr.client_error(e)
             return JSONResponse({"error": msg}, status_code=400 if overflow else 502)
-        logger.record_model_call(model_name, backend, result.prompt_tokens,
-                                 result.completion_tokens,
-                                 estimate_cost_usd(svc.registry.get(model_name),
-                                                   result.prompt_tokens,
-                                                   result.completion_tokens))
+        account_call(logger, svc.registry, svc.pool, model_name, backend, result,
+                     svc.meridian_usage)
         telemetry.record_call(
             svc.db, svc.registry, model=model_name, backend=backend, result=result,
             persona=logger.persona, mode=logger.mode, wall_ms=logger.elapsed_ms,
@@ -3761,11 +3740,8 @@ async def _passthrough_chat(svc, model_name, messages, client_tools, options,
                 if chunk.get("done"):
                     tools = acc_tools or (chunk.get("tool_calls") or [])
                     final = ChatResult.from_done_frame(chunk, tool_calls=tools)
-                    logger.record_model_call(model_name, backend_name,
-                                             final.prompt_tokens, final.completion_tokens,
-                                             estimate_cost_usd(svc.registry.get(model_name),
-                                                               final.prompt_tokens,
-                                                               final.completion_tokens))
+                    account_call(logger, svc.registry, svc.pool, model_name, backend_name,
+                                 final, svc.meridian_usage)
                     # Perf + spec/cache telemetry on the raw-passthrough path
                     # too, so a model driven by name (not via a persona) still
                     # shows decode/prefill tok/s, draft acceptance and cache

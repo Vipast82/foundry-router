@@ -406,6 +406,7 @@ class Database:
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._init_schema()
         self._migrate()
+        self._fix_negative_costs()
         self._seed_personas()
 
     # -- setup ----------------------------------------------------------------
@@ -415,6 +416,18 @@ class Database:
         with self._lock:
             self._conn.executescript(schema)
             self._conn.commit()
+
+    def _fix_negative_costs(self) -> None:
+        """Once (v0.181.371): a price of "it varies" was stored as a negative one, and a call to
+        such a model took money off the spend that the dollar caps read."""
+        if self.kv_get("negative_costs_fixed"):
+            return
+        self.execute("UPDATE request_log SET est_cost_usd=0 WHERE est_cost_usd<0")
+        # (a table older than the prices has none to fix)
+        if any(r["name"] == "cost_per_1k_input" for r in self.query("PRAGMA table_info(models)")):
+            self.execute("UPDATE models SET cost_per_1k_input=NULL, cost_per_1k_output=NULL, "
+                         "relative_cost_tier=NULL WHERE cost_per_1k_input<0 OR cost_per_1k_output<0")
+        self.kv_set("negative_costs_fixed", "1")
 
     def _migrate(self) -> None:
         """Additive column migrations. schema.sql's CREATE TABLE IF NOT EXISTS
@@ -702,6 +715,11 @@ class Database:
             ("personas", "code_checks", "INTEGER DEFAULT 1"),
             ("personas", "recall", "INTEGER DEFAULT 0"),
             ("recall_entries", "gist", "TEXT DEFAULT ''"),
+            # v0.181.371: whose work an entry is (recall.py; NULL = not known yet: the next
+            # build fills it in) and who a cached answer is for (NULL = served to nobody)
+            ("recall_entries", "project", "TEXT"),
+            ("recall_entries", "owner", "TEXT"),
+            ("semantic_cache", "scope", "TEXT"),
             ("bench_runs", "recall", "INTEGER DEFAULT 0"),
             ("lesson_findings", "gist", "TEXT DEFAULT ''"),
             ("eval_results", "error", "TEXT DEFAULT ''"),
@@ -757,6 +775,12 @@ class Database:
             ("mcp_call_log", "project_id", "TEXT DEFAULT ''"),
             ("mcp_call_log", "owner", "TEXT DEFAULT ''"),
             ("media_jobs", "owner", "TEXT DEFAULT ''"),
+            # v0.181.371: which program without a key made the job (request_context.job_caller)
+            ("media_jobs", "caller", "TEXT DEFAULT ''"),
+            # v0.181.371: the code-execution audit too, for the admin's owner filter
+            ("tool_call_log", "project_id", "TEXT DEFAULT ''"),
+            # no default: a row from before this column has no known owner (owners.row_sql)
+            ("tool_call_log", "owner", "TEXT"),
         ]
         with self._lock:
             for table, column, ddl in added:

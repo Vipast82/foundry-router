@@ -131,7 +131,7 @@ def test_the_heartbeat_declares_slot_pool_and_its_kinds():
     from foundry_coordinator import control as C
     src = inspect.getsource(C.ControlChannel._beat)
     assert "SP.FEATURE" in src and "*SP.KINDS" in src
-    assert SP.FEATURE == "slot_pool" and SP.KINDS == ("slot_release", "slot_assigned")
+    assert SP.FEATURE == "slot_pool" and SP.KINDS == ("slot_release", "slot_assigned", "slot_ask")
 
 
 def test_track_set_slot_refuses_a_released_slot(tmp_path):

@@ -115,6 +115,20 @@ class Activity:
         self._lock = threading.Lock()
         self.seen: dict[str, dict] = {}
         self.rejected: dict[str, dict] = {}
+        self._keyless: dict[tuple, dict] = {}        # media calls without a key, by program
+
+    def keyless_call(self, addr: str, agent: str) -> None:
+        """v0.181.371: a media call without a key (it writes no request row)."""
+        with self._lock:
+            r = self._keyless.setdefault((addr[:80], agent[:200]), {"count": 0})
+            r.update(last_ts=time.time())
+            r["count"] += 1
+            if len(self._keyless) > MAX_REJECTED:
+                self._keyless.pop(min(self._keyless, key=lambda k: self._keyless[k]["last_ts"]))
+
+    def keyless_media(self) -> list:
+        with self._lock:
+            return [{"addr": a, "agent": g, **r} for (a, g), r in self._keyless.items()]
 
     def client_seen(self, name: str, addr: str, agent: str) -> None:
         with self._lock:

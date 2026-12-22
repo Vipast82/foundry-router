@@ -3039,6 +3039,8 @@ def _record(svc, model: str, backend: str, result, wall_ms: float,
     a 60-case run was going against it; the finder path was a second caller and
     did not get it, so every toolflow run was invisible to the Performance tab
     until v0.181.211. One function, so a third path cannot miss it the same way."""
+    from .usage import account_alone
+    account_alone(svc.db, svc.registry, svc.pool, model, backend, result, "bench")
     try:
         from . import telemetry
         telemetry.record_call(

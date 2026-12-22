@@ -528,10 +528,10 @@ def test_two_confirms_of_one_card_at_once_run_it_once(chat, app):
     ran = []
     real = eng._execute
 
-    async def slow_execute(clean, ctx):
+    async def slow_execute(clean, ctx, *rest):
         ran.append(clean["tool"])
         await asyncio.sleep(0.05)
-        return await real(clean, ctx)
+        return await real(clean, ctx, *rest)
     eng._execute = slow_execute
 
     async def both():

@@ -301,13 +301,13 @@ def test_put_into_draft_writes_a_deployed_games_draft(genv, monkeypatch):
     assert c.post("/control/api/newgame", json=game("sonsgame"), headers=h).status_code == 200
     st = genv["svc"].automation
     real = st._latest
-    deployed = {"rev": 3, "doc": {"settings": {"workspace": {"git_hosting": "lan"}}}}
+    deployed = {"rev": 3, "ts": 1.0, "actor": "victor", "doc": {"settings": {"workspace": {"git_hosting": "lan"}}}}
     monkeypatch.setattr(st, "_latest", lambda p: deployed if p == "sonsgame" else real(p))
     _token(genv, "sonsgame")
     r = c.post("/control/api/newgame/sonsgame/mirror", json={
         "remote_url": "https://github.com/son/S.git", "token_secret": "GITHUB_MIRROR_TOKEN"},
         headers=h)
-    assert r.status_code == 200 and r.json()["mirror"]["settings_written"] is False
+    assert r.status_code == 200 and r.json()["mirror"]["settings_written"] is False, r.text
     mid = r.json()["mirror"]["id"]
     r = c.post(f"/control/api/newgame/sonsgame/mirror/{mid}/draft", headers=h)
     assert r.status_code == 200 and r.json()["changed"] is True, r.text

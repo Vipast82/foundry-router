@@ -30,7 +30,7 @@
 # router's report token.
 set -euo pipefail
 
-VERSION="0.181.370"                          # this script's Foundry release
+VERSION="0.181.371"                          # this script's Foundry release
 STATE=/etc/foundry-git                       # git.env (settings), router.env (0600)
 WORK=/var/lib/forgejo                        # Forgejo's WORK_PATH
 CONF=/etc/forgejo/app.ini
@@ -414,7 +414,7 @@ do_backup() {
     host=$(hostname -s 2>/dev/null | tr -cd 'A-Za-z0-9-' || true); host="${host:-forgejo}"
     name="forgejo-dump-$host-$day.zip"     # the host in the name: two servers may share a folder
     stage="$RUNDIR/backup-stage"
-    rm -rf "$stage"; mkdir -p "$RUNDIR"; mkdir -m 700 "$stage"
+    rm -rf "$stage"; mkdir -p "$RUNDIR"; (umask 077; mkdir "$stage")   # 700, made so
     tmp=$(mktemp -d "$WORK/dump.XXXXXX"); chown "$GIT_USER:$GIT_USER" "$tmp"
     out="$tmp/$name"
     fail_backup() {                          # fail_backup <why> <dest> [size]

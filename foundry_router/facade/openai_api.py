@@ -659,10 +659,11 @@ _ITEMS_MAX = 20000
 
 def _remember_items(output: list) -> None:
     import time as _t
-    now = _t.time()
+    from ..request_context import caller_key
+    now, who = _t.time(), caller_key()
     for it in output or []:
         if isinstance(it, dict) and it.get("id"):
-            _ITEMS[it["id"]] = (now, it)
+            _ITEMS[(who, it["id"])] = (now, it)
     if len(_ITEMS) > _ITEMS_MAX:
         for k, (ts, _i) in sorted(_ITEMS.items(), key=lambda kv: kv[1][0])[:len(_ITEMS) - _ITEMS_MAX]:
             _ITEMS.pop(k, None)
@@ -670,7 +671,8 @@ def _remember_items(output: list) -> None:
 
 def _recall_item(item_id: str):
     import time as _t
-    hit = _ITEMS.get(item_id or "")
+    from ..request_context import caller_key
+    hit = _ITEMS.get((caller_key(), item_id or ""))
     if hit is None or _t.time() - hit[0] > _ITEMS_TTL:
         return None
     return hit[1]
