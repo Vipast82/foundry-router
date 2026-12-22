@@ -1479,8 +1479,8 @@ async def _agent_events_to_chat_chunks(svc, ctx: RequestContext, model_name: str
                 yield tr.chat_chunk(model_name, "")      # bytes only, nothing rendered
             elif ev.kind == "answer_delta":
                 deltas.append(ev.text)
-                shown.append(ev.text)
                 yield tr.chat_chunk(model_name, ev.text)
+                shown.append(ev.text)
             elif ev.kind == "think_raw":
                 # A model's own reasoning streamed token by token — verbatim.
                 # (Appending "\n" per event put one token per line.)

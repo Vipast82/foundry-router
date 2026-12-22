@@ -6,8 +6,11 @@ import json
 import pytest
 
 from foundry_router.brain import prompts
+from foundry_router.brain.agent import AgentEvent
+from foundry_router.facade import ollama_api
 from foundry_router.facade import translate as tr
 from foundry_router.pool.protocols import ChatResult
+from tests.test_brain_and_clients import AnswerPool, direct  # noqa: F401 (a fixture)
 from tests.test_thinking_context import CapturePool
 
 CODE = "Here it is:\n\n```html\n<p>one</p>\n$('rRank')."
@@ -105,6 +108,26 @@ def test_a_whole_answer_is_as_before(ask):
     for live in (True, False):
         body = text(frames(ask(Cut(whole, finish="stop"), live=live)))
         assert body.startswith(whole + "\n\n" + VIA) and "⚠️" not in body
+
+
+@pytest.mark.parametrize("kind", ["answer_delta", "answer", "fallback"])
+def test_the_routed_path_closes_the_block_too(direct, client, monkeypatch, kind):     # noqa: F811
+    """A persona with a main model or a routing brain: answer in pieces, whole, or from the fallback."""
+    class Half(AnswerPool):
+        def _res(self):
+            return ChatResult(content=CODE, prompt_tokens=5, completion_tokens=4, finish_reason="stop")
+    direct(Half())
+    direct.svc.personas.upsert("Chat-Agent", enabled=1, route_footer=1, model_allowlist=["local-a"],
+                               pinned_models=["local-a"])
+    if kind != "fallback":                        # the brain cannot be reached here: that is the fallback
+        async def events(svc, ctx):
+            ctx.logger.models_used = [{"model": "local-a", "backend": "o1"}]
+            for at in range(0, len(CODE), 9) if kind == "answer_delta" else [0]:
+                yield AgentEvent(kind, CODE[at:at + 9] if kind == "answer_delta" else CODE)
+        monkeypatch.setattr(ollama_api, "_run_events", events)
+    fr = frames(client.post("/api/chat", json={"model": "Chat-Agent",
+                                               "messages": [{"role": "user", "content": "q"}]}))
+    assert text(fr).startswith(CODE + "\n```\n\n— via local-a @ o1"), text(fr)
 
 
 def test_a_call_that_was_cut_is_still_named(ask):
