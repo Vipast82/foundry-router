@@ -107,7 +107,8 @@ FAKE_PIPELINE = textwrap.dedent('''\
                     "failed": 1 if fail else 0, "unknown": 0, "manual": 1},
          "failures": failures, "manual": [{"row": "S17", "players": 2, "calls": [7],
                                            "why": "needs a 2-player playtest (session runs it with multiplayer_playtest)"}],
-         "rows": {"S51": {"verdict": "PASS"}, "S46": {"verdict": res}},
+         "rows": {"S51": {"verdict": "PASS", "fresh": True}, "S46": {"verdict": res, "fresh": True},
+                  **step.get("rows", {})},
          "evidence": {"verify_pre": "\\n".join(lines[3:5]), "boot": "\\n".join(lines[6:8] + lines[9:11]),
                       "tally": "\\n".join(tally)},
          "raw_results": {"4": "CAPTURE docs/evidence/T1/frame.png runtime=playtest place=1\\nPASS: A10"},
@@ -115,7 +116,8 @@ FAKE_PIPELINE = textwrap.dedent('''\
                     {"id": "regression.S07", "result": "PASS",
                      "detail": "CARRIED from 4339f18e61af (no file it covers changed): SUITE S07"},
                     {"id": "regression.S09", "result": "FAIL", "detail": "CARRIED from x: no"},
-                    {"id": "regression.verdict", "result": "PASS", "detail": "CARRIED from x"}],
+                    {"id": "regression.verdict", "result": "PASS", "detail": "CARRIED from x"}]
+         + step.get("checks", []),
          "summary": [f"GATE {sprint} scripted Studio half {res}"]}
     json.dump(v, open(os.path.join(gd, head[:12] + ".calls.json"), "w"))
     save(phase="done", result=res, stage="done", finish_line=f"GATE {sprint} {res}")

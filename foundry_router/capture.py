@@ -1127,12 +1127,18 @@ class Capture:
 
     def records(self, after_id: int = 0, limit: int = 200, project: str = "", *,
                 backend: str = "", persona: str = "", kind: str = "", since: float = 0.0,
-                db=None, purpose: str = "") -> list[dict]:
-        """Oldest first after `after_id`. With `db` (the router database) each
+                db=None, purpose: str = "", projects: Optional[list] = None) -> list[dict]:
+        """Oldest first after `after_id`, without private work (client_auth.private: only
+        the archive has it). `projects`: only theirs. With `db` (the router database) each
         row also carries `quality`: request outcome, feedback, perf and the
         coordinator's labels (training_quality.attach)."""
-        q = "SELECT * FROM capture_records WHERE id > ?"
+        from .client_auth import PRIVATE_SQL
+        marks = lambda v: ",".join("?" * len(v))                  # noqa: E731
+        q = f"SELECT * FROM capture_records WHERE id > ? AND NOT {PRIVATE_SQL}"
         args: list = [after_id]
+        if projects is not None:
+            q += f" AND project_id IN ({marks(projects)})"
+            args += projects
         for col, v in (("project_id", project), ("backend", backend), ("persona", persona),
                        ("kind", kind)):
             if v:

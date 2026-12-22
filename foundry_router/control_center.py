@@ -907,7 +907,7 @@ class ControlCenter:
             "backoff_s", "errors", "capture_boundary", "event_stream", "monotonic_s",
             "contract", "coordinator_version", "foundry_version", "boot_id", "store_schema",
             "features", "overall", "client_version", "manager_version", "tracks", "prep_queue",
-            "orders", "watch_log", "board", "slot_pool", "studio_edits", "games",
+            "orders", "watch_log", "board", "slot_pool", "studio_edits", "games", "quality",
             # v0.181.337: slots a gate holds or a track is bound to (Access → Machines)
             "slot_use")
             if payload.get(k) is not None})
@@ -2177,7 +2177,7 @@ class ControlCenter:
 
     # per-project blocks of a coordinator heartbeat, cut to the session's projects
     _PER_PROJECT = ("board", "tracks", "orders", "prep_queue", "event_stream", "studio_edits",
-                    "games")
+                    "games", "quality")
     # what a session limited to projects sees of a source besides those (v0.181.317)
     _SAFE_DETAIL = ("contract", "coordinator_version", "foundry_version", "client_version",
                     "manager_version", "features", "overall", "tick", "uptime_s",
@@ -3449,7 +3449,7 @@ class ControlCenter:
                 raise ControlError(f"type 'cancel {tid}' to confirm cancelling for good")
             if task["state"] in ("COMPLETE", "CANCELLED"):
                 raise ControlError(f"{tid} is {task['state']}", "stale_state", 409)
-            payload = {"reason": reason}
+            payload = {"reason": reason, **({"via": "chat"} if body.get("chat") else {})}
         elif kind == "resume":
             if task["state"] != "PAUSED":
                 raise ControlError(f"{tid} is {task['state']}, not PAUSED", "stale_state", 409)
@@ -3459,7 +3459,8 @@ class ControlCenter:
             res = _s(body.get("resolution"), 1000).strip()
             if not res:
                 raise ControlError("say what was fixed (resolution)")
-            payload = {"resolution": res, "reset_attempts": bool(body.get("reset_attempts"))}
+            payload = {"resolution": res, "reset_attempts": bool(body.get("reset_attempts")),
+                       **({"via": "chat"} if body.get("chat") else {})}
         elif kind == "instruction":
             text = str(body.get("text") or "")
             if not text.strip():
@@ -3544,7 +3545,8 @@ class ControlCenter:
             payload = {"decision_id": did, "decision_kind": _s(dec.get("kind"), 60),
                        "answer": answer, "option": option, "note": _s(body.get("note"), 2000),
                        "authority": DECISION_AUTHORITY, "actor": actor, "question_hash": qh,
-                       "revision": _s(body.get("revision") or tdata.get("head_sha"), 64)}
+                       "revision": _s(body.get("revision") or tdata.get("head_sha"), 64),
+                       **({"via": "chat"} if body.get("chat") else {})}
             expected.update(decision_id=did, decision_status="open", question_hash=qh)
         elif kind in LEAD_ACTIONS:
             payload = self._lead_payload(kind, body, tdata, scopes, tid)
@@ -3799,7 +3801,7 @@ class ControlCenter:
                 f" on {slot}" if slot else "")
         if kind == "track_stop":
             reason = _s(body.get("reason"), 500)
-            return {"name": name, "reason": reason}, f"stop track {name}" + (
+            return {"name": name, "reason": reason, **({"via": "chat"} if body.get("chat") else {})}, f"stop track {name}" + (
                 f": {reason}" if reason else "")
         option = _s(body.get("option"), 60)
         p = {"name": name}
@@ -4243,6 +4245,41 @@ class ControlCenter:
             out = {k: v for k, v in out.items() if k == project}
         return {"board": out, "models": {} if projects else self.models_served(),
                 "source": (best or {}).get("source_id"),
+                "age_s": (round(self.clock() - (best.get("last_seen") or 0)) if best else None)}
+
+    def quality_view(self, projects: list, project: str = "") -> dict:
+        """The `quality` block of the coordinator heartbeats, per project: the measures of the
+        newest finished sprints beside those of the sprints before them, and the models that
+        served each role. {on: false} where the project keeps no quality records."""
+        out, best, _by = self._coord_blocks(projects, "quality")
+        rows = lambda x: x if isinstance(x, list) else []          # noqa: E731
+        num = lambda v: (round(float(v), 2) if isinstance(v, (int, float))   # noqa: E731
+                         and not isinstance(v, bool) and abs(v) < 1e15 else None)
+        clean = {}
+        for k, v in out.items():
+            if not isinstance(v, dict) or (projects and k not in projects) \
+                    or (project and k != project):
+                continue
+            ms = [{"key": _s(m.get("key"), 60), "label": _s(m.get("label"), 200),
+                   "unit": _s(m.get("unit"), 12), "better": _s(m.get("better"), 10),
+                   "error": _s(m.get("error"), 80),
+                   **{n: num(m.get(n)) for n in ("value", "of", "before", "before_of")},
+                   "parts": [{"label": _s(p.get("label"), 160), "n": num(p.get("n"))}
+                             for p in rows(m.get("parts"))[:12] if isinstance(p, dict)]}
+                  for m in rows(v.get("measures"))[:60] if isinstance(m, dict)]
+            clean[k] = {"on": bool(v.get("on")), "error": _s(v.get("error"), 200),
+                        "sprints": num(v.get("sprints")), "sprints_before": num(v.get("sprints_before")),
+                        "measures": ms,
+                        "flips": [{**{n: _s(m.get(n), 200) for n in ("row", "file", "owner", "state", "why")},
+                                   **{n: num(m.get(n)) for n in ("times", "passes", "last_ts")},
+                                   "tasks": [_s(x, 80) for x in rows(m.get("tasks"))[:6]]}
+                                  for m in rows(v.get("flips"))[:40] if isinstance(m, dict)],
+                        "models": [{"role": _s(m.get("role"), 60), "model": _s(m.get("model"), 160),
+                                    **{n: num(m.get(n)) for n in (
+                                        "sessions", "counted", "calls", "input", "output", "reasoning",
+                                        "cache_read", "cache_write")}}
+                                   for m in rows(v.get("models"))[:40] if isinstance(m, dict)]}
+        return {"quality": clean, "source": (best or {}).get("source_id"),
                 "age_s": (round(self.clock() - (best.get("last_seen") or 0)) if best else None)}
 
     def models_served(self, limit: int = 100) -> dict:

@@ -14,7 +14,7 @@ import json
 import os
 import re
 
-from . import model_calls
+from . import model_calls, pictures
 from .adapters.foundry import FoundryDenied, FoundryError
 from .profile import matches_any
 
@@ -342,6 +342,17 @@ def _accept_with_notes(c, P, t: dict, revision: str, arts: dict, actor: str, not
         "revision": revision, "why": why, "notes": notes[:20]})
 
 
+def _approve(c, P, t: dict, revision: str, arts: dict, actor: str, note: str) -> None:
+    """The approval, after what the review left to the owner was put to the owner (pictures.rest:
+    nothing, unless picture_review_ends)."""
+    pid, tid = P.id, t["task_id"]
+    left = pictures.rest(c, P, tid, revision)
+    if not left:
+        c.store.add_approval(pid, tid, "visual", revision, arts, actor, note)
+    elif pictures.to_owner(c, P, t, revision, arts, left, str(getattr(spec_of(P, tid), "title", ""))):
+        _accept_with_notes(c, P, t, revision, arts, actor, left, "(the owner decides on these)")
+
+
 def _frames_unchanged_since(P, spec, rule, revision: str) -> bool:
     """HEAD moved past the closeout revision (another sprint or a prep entry landed), but
     no commit since touched a frame the rule names: the bytes on disk are the revision's.
@@ -419,6 +430,9 @@ def _step(c, P, t: dict, spec, rule, revision: str) -> None:
             return _missing_frames(c, P, t, spec, rule, revision, problem)
         c.store.update_task(pid, tid, next_action=f"visual approval: {problem[:350]}")
         return
+    no = pictures.refused(c, P, tid, arts)
+    if no:
+        return _changes(c, P, t, revision, arts, "the owner's no", no, judge=False)
     # B3 / W1.3: frames already judged clean at these exact bytes (this path or the fast
     # lane), or covered by ANY earlier visual approval (approved, carried, accepted with
     # notes), are never sent again; when none is left the record itself is the approval
@@ -429,6 +443,8 @@ def _step(c, P, t: dict, spec, rule, revision: str) -> None:
     if not todo and held["findings"]:
         # every frame of this revision has been looked at: the one complete list goes back
         return _send_held(c, P, t, revision, arts, held, held["actor"] or "model:visual")
+    if not todo and pictures.rest(c, P, tid, revision):
+        return _approve(c, P, t, revision, arts, held["actor"] or "coordinator:vision-memory", "")
     if not todo:
         c.store.add_approval(pid, tid, "visual", revision, arts, "coordinator:vision-memory",
                              f"every required frame was judged clean or accepted at these bytes "
@@ -471,9 +487,9 @@ def _step(c, P, t: dict, spec, rule, revision: str) -> None:
                 return
             if result.get("verdict") == "approve" and not c._valid_approval(
                     P, t, spec, rule, revision):
-                c.store.add_approval(pid, tid, "visual", revision, arts, actor,
-                                     f"recovered recorded model review {result.get('session_id')}; "
-                                     "policy visual_model v1")
+                _approve(c, P, t, revision, arts, actor,
+                         f"recovered recorded model review {result.get('session_id')}; "
+                         "policy visual_model v1")
             elif result.get("verdict") == "changes_required":
                 _changes_or_hold(c, P, t, revision, arts, actor,
                                  list(result.get("findings") or []), frames, todo, partial)
@@ -517,8 +533,11 @@ def _step(c, P, t: dict, spec, rule, revision: str) -> None:
         'object per image with path, sha256, image_seen, subject_present, validity, '
         'observation and findings), and "limitations". ' + FRAME_FIELDS + " "
         "Approve only if every required frame is valid, actually seen and has no visible "
-        f"defect. {ENV_CHROME}\n\nSprint criteria:\n{spec.spec[:10000]}")}]
+        f"defect. {ENV_CHROME}{pictures.look_note(c, P, tid)}\n\nSprint criteria:\n"
+        f"{spec.spec[:10000]}")}]
+    room = BATCH_BYTES - sum(len(b) for _, _, b in frames)
     for rel, mime, blob in frames:
+        room -= pictures.add_earlier(c, P, tid, rel, arts[rel], parts, room)
         parts.append({"type": "text", "text": f"Required frame {rel}, SHA256 {arts[rel]}"})
         parts.append({"type": "image_url", "image_url": {
             "url": f"data:{mime};base64,{base64.b64encode(blob).decode()}"}})
@@ -576,8 +595,8 @@ def _step(c, P, t: dict, spec, rule, revision: str) -> None:
         # the last batch is clean, earlier batches of this revision were not
         _send_held(c, P, t, revision, arts, _held(c, pid, tid, t, revision), actor)
     elif verdict == "approve":
-        c.store.add_approval(pid, tid, "visual", revision, arts, actor,
-                             f"model visual review {sid}; policy visual_model v1")
+        _approve(c, P, t, revision, arts, actor,
+                 f"model visual review {sid}; policy visual_model v1")
     elif verdict == "changes_required":
         _changes_or_hold(c, P, t, revision, arts, actor, findings, frames, todo, partial)
     else:
@@ -622,12 +641,28 @@ def _uncertain(c, P, t: dict, revision: str, arts: dict, actor: str, fingerprint
         c.store.event(pid, tid, "visual_owner_items", detail={
             "revision": revision, "items": ["visual review stayed inconclusive after "
                                             f"{waits} deferred re-reviews"] + findings[:9]})
+    held = _held(c, pid, tid, t, revision)
+    if pictures.on(P):                           # what nobody could judge is the owner's, never taken
+        pictures.keep_rest(c, P, tid, revision, pictures.unjudged(
+            [f[0] for f in frames] or sorted(arts), findings))
+    if partial and pictures.on(P):
+        c.store.merge_data(pid, tid, visual_round={
+            "revision": revision, "judged": sorted(held["judged"] | {arts[f[0]] for f in frames}),
+            "findings": held["findings"], "actor": actor})
+        c.store.event(pid, tid, "visual_approval_batch", detail={
+            "revision": revision, "frames": len(frames), "left": len(todo) - len(frames),
+            "notes": findings[:5], "not_judged": True})
+        return
     if partial:
         remember_clean(c.store, pid, tid, [arts[r] for r, _, _ in frames])
         c.store.event(pid, tid, "visual_approval_batch", detail={
             "revision": revision, "frames": len(frames), "left": len(todo) - len(frames),
             "notes": findings[:5], "accepted_with_notes": True})
         return
+    if held["findings"]:                         # v0.181.373: earlier batches of this revision were
+        return _send_held(c, P, t, revision, arts, held, actor)           # not clean
+    if pictures.on(P):
+        return _approve(c, P, t, revision, arts, actor, "")
     _accept_with_notes(c, P, t, revision, arts, actor,
                        [f"inconclusive after one structured retry: {f}" for f in findings[:10]]
                        or ["inconclusive after one structured retry"],
@@ -819,6 +854,13 @@ FULL_LIST_NOTE = ("COMPLETE LIST: every required frame of this revision was revi
                   "all of them.")
 
 
+def spec_of(P, tid: str):
+    try:
+        return P.adapter.describe(tid)
+    except Exception:                                            # noqa: BLE001 (only its title)
+        return None
+
+
 def _record_fix(c, P, t: dict, revision: str, findings: list, round_no: int) -> None:
     """What this visual round asked for, kept for the clash check (clash.py)."""
     if callable(getattr(c.store, "merge_data", None)):
@@ -827,6 +869,8 @@ def _record_fix(c, P, t: dict, revision: str, findings: list, round_no: int) -> 
 
 
 def _full_after(P) -> int:
+    if pictures.on(P):
+        return 0                                 # every look ends in one complete list
     cfg = P.profile.raw.get("approval") or {}
     try:
         return max(0, int(cfg.get("visual_full_list_after_rounds", FULL_LIST_AFTER)))
@@ -854,6 +898,13 @@ def _changes_or_hold(c, P, t: dict, revision: str, arts: dict, actor: str, findi
     rounds = int(cur.get("visual_changes_rounds") or 0)
     held = _held(c, pid, tid, t, revision)
     left = len(todo) - len(frames)
+    kept = pictures.keep(c, P, tid, findings, revision, arts)
+    if not kept and partial and left > 0:        # only notes: these frames are done
+        remember_clean(c.store, pid, tid, [arts[r] for r, _, _ in frames])
+        return
+    if not kept and held["findings"]:
+        return _send_held(c, P, t, revision, arts, held, actor)
+    findings = kept or findings
     full = rounds >= _full_after(P) and callable(getattr(c.store, "merge_data", None))
     if full and partial and left > 0:
         judged = held["judged"] | {arts[r] for r, _, _ in frames}
@@ -889,7 +940,7 @@ def _send_held(c, P, t: dict, revision: str, arts: dict, held: dict, actor: str)
 
 
 def _changes(c, P, t: dict, revision: str, arts: dict, actor: str, findings: list,
-             lead_in: str = "", sending=None) -> None:
+             lead_in: str = "", sending=None, judge: bool = True) -> None:
     """Vision CHANGES after closeout: back into a fix round (CHANGES_REQUIRED). With
     [approval] visual_rounds_max set, rounds continue until the frames are clean; from
     visual_rounds_before_judge on, a judge model rules on each finding first; at the max
@@ -899,10 +950,30 @@ def _changes(c, P, t: dict, revision: str, arts: dict, actor: str, findings: lis
     cur = dict((_task(c.store, pid, tid, t) or {}).get("data") or {})
     rounds = int(cur.get("visual_changes_rounds") or 0)
     before, hard = _round_limits(P)
+    ends = pictures.ends(c, P, tid, arts)
+    title = str(getattr(spec_of(P, tid), "title", ""))
+    if ends:
+        kept, rest = pictures.keep(c, P, tid, findings, revision, arts), pictures.rest(c, P, tid, revision)
+        if not kept:
+            if rest and not pictures.to_owner(c, P, t, revision, arts, rest, title):
+                return
+            return _accept_with_notes(c, P, t, revision, arts, actor, findings,
+                                      "(nothing left of the agreed list)")
+        findings, rounds, hard = kept, pictures.rounds_done(cur), pictures.ROUNDS
+        before = min(before or hard, hard)
+        if rounds >= hard and not pictures.to_owner(c, P, t, revision, arts, findings + rest, title):
+            return                               # the router did not take them: again next tick
     rulings = None
-    if hard is not None and before <= rounds < hard:
+    if judge and hard is not None and before <= rounds < hard:
         # first: while the judge's answer is out (Pending) nothing may have been written yet
-        rulings = _judge(c, P, t, revision, arts, findings)
+        kept = cur.get("picture_judged") or {}
+        rulings = kept["rulings"] if kept.get("revision") == revision else \
+            _judge(c, P, t, revision, arts, findings)
+        asks = [x["finding"] for x in rulings or [] if x["ruling"] == "owner"]
+        if ends and asks and not any(x["ruling"] == "real" for x in rulings) and not pictures.to_owner(
+                c, P, t, revision, arts, asks + rest, title):
+            c.store.merge_data(pid, tid, picture_judged={"revision": revision, "rulings": rulings})
+            return                               # asked again next tick, the judge is not
     if sending is not None:
         sending()
     if hard is not None:
@@ -910,7 +981,9 @@ def _changes(c, P, t: dict, revision: str, arts: dict, actor: str, findings: lis
             c.store.event(pid, tid, "visual_rounds_exhausted", detail={
                 "revision": revision, "rounds": rounds, "findings": findings[:10]})
             _accept_with_notes(c, P, t, revision, arts, actor, findings,
-                               f"after {rounds} fix round(s): the cap; owner to review")
+                               f"after {rounds} fix round(s): " + (
+                                   "the owner decides on what is left" if ends
+                                   else "the cap; owner to review"))
             return
         if rulings is not None:
             real = [x for x in rulings if x["ruling"] == "real"]
@@ -923,11 +996,15 @@ def _changes(c, P, t: dict, revision: str, arts: dict, actor: str, findings: lis
                                    [f"judge {x['ruling']}: {x['finding']}" for x in rulings],
                                    "(judge: no real defect left)")
                 return
+            if ends and owner:                   # asked when the review ends: these are not fixed now
+                pictures.keep_rest(c, P, tid, owner=[x["finding"] for x in owner])
             findings = [x["finding"] + (f" -- judge: {x['instruction']}"
                                         if x["instruction"] else "") for x in real]
         if callable(getattr(c, "reject_human", None)):
+            pictures.sent_back(c, P, tid, revision, findings, revision, arts)
             if callable(getattr(c.store, "merge_data", None)):
-                c.store.merge_data(pid, tid, visual_changes_rounds=rounds + 1)
+                c.store.merge_data(pid, tid, visual_changes_rounds=int(
+                    cur.get("visual_changes_rounds") or 0) + 1)
             c.store.event(pid, tid, "visual_approval_changes", detail={
                 "revision": revision, "round": rounds + 1, "of": hard,
                 "findings": findings[:10], "complete_list": bool(lead_in)})

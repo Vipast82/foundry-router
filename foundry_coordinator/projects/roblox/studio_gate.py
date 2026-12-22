@@ -618,6 +618,10 @@ def parse_tally(text: str) -> dict:
 # ---- RegressionIndex (pure-data Luau) -> Python -----------------------------------
 class _LuauData:
     """Tiny parser for the pure-data Luau table literals RegressionIndex.lua holds."""
+    # matched at a position: a slice per token copied the rest of a 1.2 MB index each time
+    LONG, COMMENT = re.compile(r"\[(=*)\["), re.compile(r"--\[(=*)\[")
+    NUMBER = re.compile(r"-?(?:0x[0-9a-fA-F]+|\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)")
+    NAME, KEY = re.compile(r"[A-Za-z_]\w*"), re.compile(r"([A-Za-z_]\w*)\s*=(?!=)")
 
     def __init__(self, s: str, pos: int = 0):
         self.s, self.i = s, pos
@@ -628,7 +632,7 @@ class _LuauData:
             if s[self.i].isspace():
                 self.i += 1
             elif s.startswith("--", self.i):
-                m = re.match(r"--\[(=*)\[", s[self.i:])
+                m = self.COMMENT.match(s, self.i)
                 if m:
                     end = s.find("]" + m.group(1) + "]", self.i)
                     self.i = len(s) if end < 0 else end + len(m.group(1)) + 2
@@ -646,19 +650,21 @@ class _LuauData:
             return self.table()
         if c in "\"'":
             return self.string()
-        m = re.match(r"\[(=*)\[", s[i:])
+        m = self.LONG.match(s, i)
         if m:
             close = "]" + m.group(1) + "]"
             end = s.find(close, i)
+            if end < 0:
+                raise ValueError(f"a long string is not closed at {i}")
             body = s[i + len(m.group(0)):end]
             self.i = end + len(close)
             return body[1:] if body.startswith("\n") else body
-        m = re.match(r"-?(?:0x[0-9a-fA-F]+|\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)", s[i:])
+        m = self.NUMBER.match(s, i)
         if m:
             self.i += len(m.group(0))
             t = m.group(0)
             return int(t, 16) if "x" in t.lower() else (float(t) if any(x in t for x in ".eE") else int(t))
-        m = re.match(r"[A-Za-z_]\w*", s[i:])
+        m = self.NAME.match(s, i)
         if m:
             self.i += len(m.group(0))
             return {"true": True, "false": False, "nil": None}.get(m.group(0), m.group(0))
@@ -688,11 +694,11 @@ class _LuauData:
             if self.s[self.i] == "}":
                 self.i += 1
                 break
-            m = re.match(r"([A-Za-z_]\w*)\s*=(?!=)", self.s[self.i:])
+            m = self.KEY.match(self.s, self.i)
             if m:
                 self.i += len(m.group(0))
                 obj[m.group(1)] = self.value()
-            elif self.s[self.i] == "[" and not re.match(r"\[=*\[", self.s[self.i:]):
+            elif self.s[self.i] == "[" and not self.LONG.match(self.s, self.i):
                 self.i += 1
                 k = self.value()
                 self.ws()
@@ -708,14 +714,79 @@ class _LuauData:
         return obj if obj else arr
 
 
-def parse_regression_index(text: str) -> dict:
-    out = {"entries": [], "subsets": {}}
+def parse_regression_index(text: str, beside: Optional[list] = None) -> dict:
+    """`beside` gets the file's other code (without its comment lines)."""
+    out, spans = {"entries": [], "subsets": {}}, []
     for name in ("entries", "subsets"):
         m = re.search(r"local\s+" + name + r"\s*=\s*", text)
         if m:
-            v = _LuauData(text, m.end()).value()
+            p = _LuauData(text, m.end())
+            v = p.value()
+            spans.append((m.end(), p.i))
             out[name] = v if v else ([] if name == "entries" else {})
+    if DECLARED_RE.search(text):
+        out["declared"] = True           # every check names its own PASS lines (M.EXPECTS)
+    if beside is not None:
+        at = 0
+        for a, b in [*sorted(spans), (len(text), len(text))]:
+            beside.append("\n".join(x.strip() for x in text[at:a].splitlines()
+                                    if x.strip() and not x.strip().startswith("--")) + "\n")
+            at = max(at, b)
     return out
+
+
+DECLARED_RE = re.compile(r"^local\s+declaredLists\s*=\s*true\b", re.M)
+EXPECTS_RE = re.compile(r"^\s*(?:\w+\.|local\s+)?EXPECTS\s*=\s*(?=\{)", re.M)
+
+
+def expects_list(text) -> Optional[list]:
+    """The PASS lines a check file says it prints: EXPECTS = { "name", ... }. None = no list."""
+    m = EXPECTS_RE.search(text or "")
+    if not m:
+        return None
+    try:
+        v = _LuauData(text, m.end()).value()
+    except (ValueError, IndexError):
+        return None
+    v = v or []
+    return v if isinstance(v, list) and all(isinstance(x, str) and x.strip() for x in v) else None
+
+
+def declared_problems(repo: str, rev: str, index: dict, rows: list) -> list:
+    """In a game whose index says `declaredLists = true`, expectPass is the length of the check's
+    own list, never what the first run happened to print. Notes the list on each row
+    (`declares`). [] for a game without that line (AU)."""
+    out = []
+    for e in rows if index.get("declared") else []:
+        if e.get("vm") == "offstudio":           # its runner prints no lines here
+            continue
+        path = f"tests/{e.get('file')}.lua"
+        names = expects_list(show_at(repo, rev, path))
+        if names is None:
+            out.append(f"FAIL: GATE index suites - {e['id']}: {path} has no EXPECTS list of the "
+                       f"PASS lines it prints")
+        elif len(set(names)) != len(names):
+            out.append(f"FAIL: GATE index suites - {e['id']}: EXPECTS in {path} names a line twice")
+        elif e.get("expectPass") is not None and len(names) != e["expectPass"]:
+            out.append(f"FAIL: GATE index suites - {e['id']}: expectPass is {e['expectPass']}, but "
+                       f"EXPECTS in {path} names {len(names)} lines")
+        else:
+            e["declares"] = names
+    return out
+
+
+def not_printed(names: list, texts: list) -> list:
+    """The declared lines a run did not print as PASS."""
+    got = [ln.rstrip("\r")[len("PASS: "):] for t in texts for ln in str(t or "").split("\n")
+           if ln.startswith("PASS: ")]
+    out = []
+    for n in sorted(names, key=len, reverse=True):       # one line answers one name
+        hit = next((g for g in got if g == n), None) or next((g for g in got if g.startswith(n + " ")), None)
+        if hit is None:
+            out.append(n)
+        else:
+            got.remove(hit)
+    return [n for n in names if n in out]
 
 
 def _git(repo: str, *args, timeout: float = 60.0) -> tuple:
@@ -4979,6 +5050,10 @@ class Gate:
                      if f.startswith(("src/", "tests/"))}
         for i, v in enumerate(verdicts, 1):
             self.beat(f"carry {i}/{len(verdicts)}")
+            # a check that did not print a line its own list names: the count alone passed
+            unlisted = {str(c.get("id"))[:-len(".list")] for c in v.get("checks") or []
+                        if isinstance(c, dict) and str(c.get("id", "")).endswith(".list")
+                        and c.get("result") != "PASS"}
             changed = self._changed_since(v, head, memo)
             if changed is None:
                 continue
@@ -4997,7 +5072,7 @@ class Gate:
                 cid = str(c.get("id", "")) if isinstance(c, dict) else ""
                 sid = cid[len("regression."):]
                 if cid.startswith("regression.") and c.get("result") == "PASS" \
-                        and c.get("required") and _SUITE_RE.search(str(c.get("detail") or "")) \
+                        and cid not in unlisted and c.get("required") and _SUITE_RE.search(str(c.get("detail") or "")) \
                         and sid in wanted and sid not in hit_ids and sid not in out["suite_from"]:
                     out["suite_from"][sid] = v
             if out["story_from"] is None and v.get("mode", "sprint") == "sprint" \
@@ -5046,10 +5121,29 @@ class Gate:
         else:
             groups = self.suite_groups(mapping, calls, select_entries(index, selection))
             entry_of = {n: e.get("id") for n, (e, _) in mapping.items()}
+        for p in declared_problems(self.repo, self.head or "HEAD", index,
+                                   list({id(e): e for e, _ in (mapping or {}).values()}.values())):
+            self.add(check("regression.lists", "FAIL", p))
         results = self._run_groups(groups, boot, entry_of, bool(mapping))
+        self._declared_lines(mapping or {}, results)
         self.status("tally", "")
         _record_tally(self, selection, self.tally(selection, results))
         self._name_failures(mapping or {}, results)
+
+    def _declared_lines(self, mapping: dict, results: dict) -> None:
+        """A check that names its PASS lines printed exactly those (the count alone would take
+        any other line in place of a missing one)."""
+        rows: dict = {}
+        for n, (e, _) in sorted(mapping.items()):
+            if e.get("declares") and results.get(n):
+                rows.setdefault(id(e), (e, []))[1].append(results[n])
+        for e, texts in rows.values():
+            gone = not_printed(e["declares"], texts)
+            if gone:
+                why = "not printed as PASS, although its EXPECTS list names them: " + one_line(
+                    "; ".join(gone), 500)
+                self.add(check(f"regression.{e['id']}.list", "FAIL", why))
+                self.emit(f"FAIL: GATE suite {e['id']} - {why}")
 
     def _name_failures(self, mapping: dict, results: dict) -> None:
         """What failed, on the rows apply_baseline compares: a suite's failing assertions, and
@@ -6672,6 +6766,7 @@ def _calls_lane(g: "Gate", exec_rows: list, disp: dict, total: int, rows: list,
     entry_of = {n: e.get("id") for n, (e, _) in mapping.items()}
     results = g._run_groups(groups, boot, entry_of, True, run_deadline=run_deadline,
                             run_budget_min=budget_min)
+    g._declared_lines(mapping, results)
     return {"sel": sel, "results": results, "entry_of": entry_of, "mapping": mapping,
             "studio_calls": len(plan["calls"])}
 
@@ -6781,6 +6876,7 @@ def _run_calls(a, sprint, run_id, out, official, community, run_cmd) -> int:
         return _calls_refuse(g, out, problem)
     g.index = load_index(g.repo, head)
     sel = select_gate(g.index, a.regression, a.suites)
+    sel["problems"] += declared_problems(g.repo, head, g.index, sel["rows"])
     if sel["problems"]:
         return _calls_refuse(g, out, "; ".join(sel["problems"])[:800])
     rows = sel["rows"]
@@ -7149,6 +7245,7 @@ def calls_dry_run(a, out=print, run_cmd=default_run_cmd) -> int:
     entries = index.get("entries") or []
     sel = select_gate(index, a.regression, a.suites)
     rows = sel["rows"]
+    sel["problems"] += declared_problems(repo, head or "HEAD", index, rows)
     disp, total = display_numbers(rows)
     out(f"DRY-RUN {sprint} head={head[:12] or '?'} regression={a.regression} "
         f"suites=[{','.join(sel['suites'])}] rerun={a.rerun} tier={a.tier} (no Studio, no locks, "
@@ -7918,6 +8015,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--block-min", dest="block_min", type=float, default=0.0,
                    help="wall budget of the block (default: runs x (run budget + 10))")
     s.add_argument("--poll-s", dest="poll_s", type=float, default=BOT_POLL_S)
+    s = sub.add_parser("walk", help="v0.181.373: a play session driven by one input per stdin line "
+                                    "(the player walk; the coordinator runs it)")
+    s.add_argument("--sprint", required=True)
+    s.add_argument("--reset", default="", help="the game's Luau file that empties the test player's "
+                                               "saved profile (read at HEAD, run in Edit)")
+    s.add_argument("--max-min", dest="max_min", type=float, default=90.0)
     s = sub.add_parser("status")
     s.add_argument("--sprint", required=True)
     s.add_argument("--wait", type=float, nargs="?", const=WAIT_DEFAULT_MINUTES, default=None,
@@ -7984,6 +8087,9 @@ def main(argv=None, out=print, **inject) -> int:
         return run_calls(a, out=out, **inject)
     if a.cmd == "bots":
         return run_bots(a, out=out, **inject)
+    if a.cmd == "walk":
+        from . import studio_walk
+        return studio_walk.run(sys.modules[__name__], a, out=out, **inject)
     if getattr(a, "background", False):
         sprint = a.sprint or f"regression-{re.sub(r'[^A-Za-z0-9]+', '_', a.selection or 'x')}"[:64]
         if not a.sprint:

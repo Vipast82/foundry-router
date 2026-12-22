@@ -308,6 +308,37 @@ def test_accept_and_merge_queue_a_repo_change_and_settle_when_it_lands(game, mon
     assert it2["state"] == "open" and "CONFLICT" in it2["detail"]
 
 
+def test_an_edit_of_a_tracks_unmerged_code_waits_for_its_merge(game, monkeypatch):
+    """Pushed while a merge was tested ([automation] merge_test_first): accept would bring the
+    track's code to main."""
+    main = git(game, "symbolic-ref", "--short", "HEAD")
+    git(game, "checkout", "-q", "-b", "track/art")
+    fake = HashStudio()
+    commit(game, "src/shared/Util.lua", "return {v = 5}\n")
+    sync(game, fake)
+    hand_edit(fake, RUNTIME, "print('mine')\n")
+    sync(game, fake)
+    git(game, "checkout", "-q", main)
+    [it] = SE.open_items(SE.load(str(game)))
+    P = _proj(game)
+    P.profile.branch = main
+    monkeypatch.setattr(prep_queue, "add", lambda *a, **kw: {"id": "pq-0000000001"})
+    c = SimpleNamespace(store=_Store())
+    for choice in ("accept", "merge"):
+        with pytest.raises(SE.EditsError, match="not merged yet"):
+            SE.answer(c, P, it["id"], choice)
+    # the track was put on a newer main: no branch has the old commit any more, main neither
+    old = git(game, "rev-parse", "track/art")
+    git(game, "checkout", "-q", "-B", "track/art", main)
+    commit(game, "src/shared/New.lua", "return 1\n")
+    git(game, "cherry-pick", old)
+    git(game, "checkout", "-q", main)
+    with pytest.raises(SE.EditsError, match="not merged yet"):
+        SE.answer(c, P, it["id"], "accept")
+    git(game, "merge", "-q", "--ff-only", "track/art")
+    assert "queued" in SE.answer(c, P, it["id"], "accept")
+
+
 def test_accept_needs_repo_changes_on(game):
     _f, _r, it = _drift(game)
     with pytest.raises(SE.EditsError, match="Repo changes, which is off"):

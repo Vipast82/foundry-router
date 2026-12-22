@@ -64,6 +64,9 @@ def test_open_routes_hold_no_data(app):
 def test_every_control_center_route_checks_its_session(app):
     """`own` for /control/api is only true while every route there calls control_api._op
     (or is the sign-in itself)."""
+    from foundry_router import player_walk
+    # the helper of the player walk and the pictures: its own first call is _op, with the same word
+    assert "s = _op(request, mutate=mutate)" in inspect.getsource(player_walk._reader)
     bad = []
     for r in app.routes:
         p = getattr(r, "path", "")
@@ -81,14 +84,16 @@ def test_every_control_center_route_checks_its_session(app):
         first = body[0] if body else None
         call = None
         for node in ast.walk(first) if first is not None else ():
-            if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "_op":
+            if isinstance(node, ast.Call) and getattr(node.func, "id", "") in ("_op", "_reader"):
                 call = node
                 break
         writes = set(getattr(r, "methods", ()) or ()) - {"GET", "HEAD", "OPTIONS"}
         if call is None:
             bad.append((p, "the first statement does not call _op"))
         elif writes and not any(k.arg == "mutate" and getattr(k.value, "value", None) is True
-                                for k in call.keywords):
+                                for k in call.keywords) \
+                and not (call.func.id == "_reader" and len(call.args) == 3
+                         and getattr(call.args[2], "value", None) is True):
             bad.append((p, "a write without _op(request, mutate=True)"))
     assert not bad, f"control center routes that do not check the session: {bad}"
 

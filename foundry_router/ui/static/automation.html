@@ -379,6 +379,9 @@
   <button role="tab" id="tab-queue" aria-controls="v-queue" data-view="queue">Queue</button>
   <button role="tab" id="tab-tracks" aria-controls="v-tracks" data-view="tracks" title="Parallel tracks: one git worktree per track, Studio shared at merge time">Tracks</button>
   <button role="tab" id="tab-status" aria-controls="v-status" data-view="status" title="Status: every seat with its sprint or why it is idle, what is stopped and what it holds up, open decisions, what was done">Status</button>
+  <button role="tab" id="tab-quality" aria-controls="v-quality" data-view="quality" title="Quality: what the reviews and checks led to, sessions per sprint, and which models really served each role">Quality</button>
+  <button role="tab" id="tab-walk" aria-controls="v-walk" data-view="walk" title="Player walk: the steps a model plays as a new player, what it saw, and what does not work yet. Building sessions never see this list">Player walk</button>
+  <button role="tab" id="tab-pictures" aria-controls="v-pictures" data-view="pictures" title="Pictures: what a review still did not accept after its last fix round, for you to accept or send back">Pictures</button>
   <button role="tab" id="tab-orders" aria-controls="v-orders" data-view="orders" title="Standing orders: an order that runs as a rule until its end condition is met, and the log of what the coordinator did by itself">Orders</button>
   <button role="tab" id="tab-services" aria-controls="v-services" data-view="services" title="Studio, Blender, audio and other services sprints need">Services</button>
   <button role="tab" id="tab-memory" aria-controls="v-memory" data-view="memory" title="Project memory (docs/memory) and the cross-project playbook: browse, search, add and edit, and the slice each session got">Memory</button>
@@ -399,6 +402,9 @@
   <section id="v-queue" role="tabpanel" aria-labelledby="tab-queue" hidden></section>
   <section id="v-tracks" role="tabpanel" aria-labelledby="tab-tracks" hidden></section>
   <section id="v-status" role="tabpanel" aria-labelledby="tab-status" hidden></section>
+  <section id="v-quality" role="tabpanel" aria-labelledby="tab-quality" hidden></section>
+  <section id="v-walk" role="tabpanel" aria-labelledby="tab-walk" hidden></section>
+  <section id="v-pictures" role="tabpanel" aria-labelledby="tab-pictures" hidden></section>
   <section id="v-orders" role="tabpanel" aria-labelledby="tab-orders" hidden></section>
   <section id="v-services" role="tabpanel" aria-labelledby="tab-services" hidden></section>
   <section id="v-memory" role="tabpanel" aria-labelledby="tab-memory" hidden></section>
@@ -731,7 +737,7 @@ $("#theme-btn").onclick = () => applyTheme(document.documentElement.dataset.them
 applyTheme(store("fr-theme") || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"));
 
 /* ======================================================================== views */
-const VIEWS = ["ask", "routing", "settings", "rules", "queue", "tracks", "status", "orders", "services", "memory", "prep"];
+const VIEWS = ["ask", "routing", "settings", "rules", "queue", "tracks", "status", "quality", "walk", "pictures", "orders", "services", "memory", "prep"];
 function setView(v, push = true) {
   if (!VIEWS.includes(v)) v = "routing";
   if (ownerMode() && ["ask", "routing", "rules", "services", "prep"].includes(v)) v = "settings";
@@ -741,7 +747,7 @@ function setView(v, push = true) {
     b.setAttribute("aria-selected", on ? "true" : "false"); b.tabIndex = on ? 0 : -1;
   }
   for (const x of VIEWS) $("#v-" + x).hidden = x !== v;
-  $("#draftbar").hidden = v === "queue" || v === "ask" || v === "tracks" || v === "status" || v === "orders" || v === "services" || v === "memory" || v === "prep";
+  $("#draftbar").hidden = v === "queue" || v === "ask" || v === "tracks" || v === "status" || v === "quality" || v === "walk" || v === "pictures" || v === "orders" || v === "services" || v === "memory" || v === "prep";
   if (push && location.hash.slice(1) !== v) history.replaceState(null, "", "#" + v);
   closeDrawer();
   renderView();
@@ -760,6 +766,9 @@ function renderView() {
   if (S.view === "tracks") return renderTracks();    // the coordinator's heartbeat, no document
   if (S.view === "orders") return renderOrders();    // standing orders and the watch log
   if (S.view === "status") return renderBoard();     // the status board (heartbeat block)
+  if (S.view === "quality") return renderQuality();  // the quality measures (heartbeat block)
+  if (S.view === "walk") return renderWalk();        // the player walk (its own store)
+  if (S.view === "pictures") return renderPictures();   // the pictures the owner decides on
   if (S.view === "services") { S.svc = null; return renderServices(); }   // nor do the services
   if (S.view === "memory") return renderMemory();    // nor does the memory (the coordinator reports it)
   if (S.view === "prep") return renderPrep();        // nor do the repo changes (heartbeat block)
@@ -772,7 +781,7 @@ function renderView() {
 function renderNotes() {
   const notes = [];
   if (S.loadError) notes.push(`<div class="banner bad"><b>Settings not loaded.</b> ${esc(S.loadError)}</div>`);
-  else if (S.c1 && !S.deployedRevision && !["queue", "tracks", "status", "orders", "services", "memory", "prep"].includes(S.view))
+  else if (S.c1 && !S.deployedRevision && !["queue", "tracks", "status", "quality", "walk", "pictures", "orders", "services", "memory", "prep"].includes(S.view))
     notes.push(`<div class="banner">Nothing is deployed for <b>${esc(S.cfgProject)}</b> yet. Start from the coordinator's own settings with <button class="act" type="button" data-act="import">Import project.toml…</button>, or edit here and deploy the first revision.</div>`);
   $("#notes").innerHTML = notes.join("");
 }
@@ -1213,6 +1222,9 @@ $("#main").addEventListener("click", e => {
   else if (a.startsWith("tr-")) trackClick(a, b);
   else if (a.startsWith("so-")) orderClick(a, b);
   else if (a.startsWith("bd-")) boardClick(a, b);
+  else if (a === "ql-refresh") { S.ql.data = null; renderQuality(); }
+  else if (a.startsWith("pw-")) walkClick(a, b);
+  else if (a.startsWith("pi-")) pictureClick(a, b);
   else if (a.startsWith("pq-")) prepClick(a, b);
   else if (a.startsWith("svc-")) servicesClick(a, b);
   else if (a) queueClick(a, b);
@@ -1496,7 +1508,7 @@ function fieldHtml(f) {
   return `<div class="sf${mod ? " mod" : ""}" data-sf="${esc(f.key)}">
     <label class="k" for="${esc(id)}">${esc(f.label)} <code class="hint" style="margin:0;font-weight:400">${esc(f.key)}</code>${routerDecides(f) ? ` <span class="pill info" title="Agent assignments are enforced (Access → Agent assignments): the router decides how many agents run; this stays a local ceiling only">decided by the router</span>` : ""}${f.locked ? " 🔒" : ""}${f.admin_only && ownerMode() ? ` <span class="pill" title="Only an admin changes this setting">admin only</span>` : ""}${apply}${f.since === "revamp" ? ` <span class="pill ok">new</span>` : ""}${mod ? ` <span class="pill info">changed</span>` : ""}</label>
     <div class="ctl">${ctl}${isDef || ro ? "" : `<button class="ic" type="button" data-act="set-reset" data-key="${esc(f.key)}" title="Back to the default (${esc(dflt)})" aria-label="Reset ${esc(f.label)} to default">↺</button>`}</div>
-    <div class="d" id="${esc(id)}-d">${esc(f.description || "")}${f.role_binding ? ` Also set on the Routing page (${esc(f.role_binding.replace(/_/g, " "))}).` : ""} <span class="hint">Default: ${esc(dflt)}.</span></div>
+    <div class="d" id="${esc(id)}-d">${esc(f.description || "")}${f.role_binding && ROLE_BINDING[f.role_binding] === f.key ? ` Also set on the Routing page (${esc(f.role_binding.replace(/_/g, " "))}).` : ""} <span class="hint">Default: ${esc(dflt)}.</span></div>
     ${storeErr(f.key) ? `<div class="err" role="alert">${esc(storeErr(f.key))}</div>` : `<div class="err" role="alert" hidden></div>`}</div>`;
 }
 function routerDecides(f) { return !!(S.schema && S.schema.agent_leases_enforce) && /^resources\.claude_/.test(f.key); }
@@ -2105,7 +2117,7 @@ function trackCard(t, st) {
       <dt>Sprint</dt><dd>${t.current_sprint ? `<b class="mono">${esc(t.current_sprint)}</b>` : `<span class="hint" style="margin:0">${t.state === "merged" ? "all merged" : "none running"}</span>`}</dd>
       <dt>Needs</dt><dd>${(t.needs || []).map(n => `<span class="pill ${n === "studio" ? "warn" : ""}">${esc(n)}</span>`).join(" ") || "<span class='hint' style='margin:0'>none</span>"}</dd>
       <dt>Worktree</dt><dd class="mono" title="${esc(t.worktree || "")}">${esc((t.worktree || "").split(/[\\/]/).slice(-2).join("/"))} <span class="hint" style="margin:0">on ${esc(t.branch || "")}${t.base ? " from " + esc(t.base) : ""}${t.host ? " · a read copy here; the real worktree is on " + esc(t.host) : ""}</span></dd>
-      ${m.merge_stage ? `<dt>Merge</dt><dd>${esc(m.merge_stage)}${m.merge_wait ? ` <span class="hint" style="margin:0">waiting: ${esc(m.merge_wait)}</span>` : ""}${m.gate && m.gate.result ? ` <span class="pill ${m.gate.result === "PASS" ? "ok" : "bad"}">gate ${esc(m.gate.result)}</span>` : ""}</dd>` : ""}
+      ${m.merge_stage ? `<dt>Merge</dt><dd>${esc(m.merge_stage)}${m.candidate ? ` <span class="hint" style="margin:0">tested before main moves</span>` : ""}${m.merge_wait ? ` <span class="hint" style="margin:0">waiting: ${esc(m.merge_wait)}</span>` : ""}${m.gate && m.gate.result ? ` <span class="pill ${m.gate.result === "PASS" ? "ok" : "bad"}">gate ${esc(m.gate.result)}</span>` : ""}</dd>` : ""}
       ${m.failed ? `<dt>Failed</dt><dd style="color:var(--bad)">${esc(m.failed.why || "")}</dd>` : ""}
       ${m.delivered ? `<dt>On main</dt><dd>${esc(m.delivered.by || "")} said its work is there already</dd>` : ""}
       ${m.stopped ? `<dt>Stopped</dt><dd>${esc(m.stopped.by || "")}${m.stopped.reason ? ": " + esc(m.stopped.reason) : ""}</dd>` : ""}
@@ -2337,6 +2349,193 @@ function boardClick(a, b) {
   S.bd.data = null; renderBoard();
 }
 $("#main").addEventListener("change", e => { const b = e.target.closest("[data-act=bd-project]"); if (b) boardClick("bd-project", b); });
+
+
+/* ===================================================================== quality
+   GET /control/api/quality: the coordinator heartbeat's `quality` block per project: each
+   measure over the newest finished sprints beside the ones before them, and what served
+   each role. On with [automation] quality_records. */
+S.ql = {data: null, project: ""};
+function qlNum(v, unit) { return v === null || v === undefined ? "<span class='hint' style='margin:0'>no data</span>" : `<b>${esc(v)}</b>${esc(unit || "")}`; }
+function qlTrend(m) {
+  if (m.value === null || m.value === undefined || m.before === null || m.before === undefined || m.value === m.before) return "";
+  const up = m.value > m.before, good = up === (m.better === "higher");
+  return m.better ? ` <span class="pill ${good ? "ok" : "warn"}">${good ? "better" : "worse"}</span>` : "";
+}
+async function renderQuality() {
+  const el = $("#v-quality");
+  if (!S.ql.data) {
+    el.innerHTML = `<p class="hint">Loading the quality measures…</p>`;
+    try { S.ql.data = await api("quality"); } catch (e) { el.innerHTML = `<p class="hint">${esc(e.message)}</p>`; return; }
+  }
+  const d = S.ql.data, all = d.quality || {};
+  const projects = Array.from(new Set([...(S.ovProjects || []), ...Object.keys(all)]));
+  if (!projects.includes(S.ql.project)) S.ql.project = Object.keys(all).find(p => all[p].on) || projects[0] || "";
+  const q = all[S.ql.project] || null;
+  const head = `<div class="row" style="margin-top:12px"><label class="fld" for="ql-project">Project</label>
+      <select id="ql-project" data-act="ql-project">${projects.map(p => `<option ${p === S.ql.project ? "selected" : ""}>${esc(p)}</option>`).join("") || "<option value=''>none reported</option>"}</select>
+      <span class="grow"></span><button class="act" type="button" data-act="ql-refresh">Refresh</button></div>`;
+  if (!q) { el.innerHTML = head + `<div class="banner">No coordinator has reported quality measures for this project yet.</div>`; return; }
+  const flips = (q.flips || []).length ? `<h2>Checks that failed and passed at the same code</h2>
+    <table class="jrn"><thead><tr><th>Check</th><th>Belongs to</th><th>Times</th><th>Last</th><th>Now</th></tr></thead><tbody>${q.flips.map(f => `<tr><td class="mono">${esc(f.row)}<div class="hint" style="margin:0">${esc(f.file || "file not known")}; seen in ${esc((f.tasks || []).join(", "))}</div></td><td>${esc(f.owner || "nobody yet")}</td><td class="mono">${esc(f.times || 0)}</td><td>${f.last_ts ? esc(fmtAge(Date.now() / 1000 - f.last_ts)) + " ago" : ""}</td><td>${f.state === "open" ? `<span class="pill warn">flips</span><div class="hint" style="margin:0">passed ${esc(f.passes || 0)} runs since</div>` : `<span class="pill ok">steady</span><div class="hint" style="margin:0">${esc(f.why)}</div>`}</td></tr>`).join("")}</tbody></table>` : "";
+  if (!q.on) { el.innerHTML = head + `<div class="banner">This project keeps no quality records. Turn on <code>quality_records</code> in Settings, Coordinator policy. It changes no decision; it only records what served each session and what became of each review finding.</div>` + flips; return; }
+  const k = v => v ? (v >= 1e6 ? (v / 1e6).toFixed(1) + "M" : v >= 1000 ? Math.round(v / 1000) + "k" : v) : 0;
+  el.innerHTML = head + `
+    <p class="hint">The newest ${esc(q.sprints || 0)} finished sprints beside the ${esc(q.sprints_before || 0)} before them. Reported by ${esc(d.source || "?")} ${fmtAge(d.age_s)} ago; counted again every 10 minutes.${q.error ? ` Not read: ${esc(q.error)}.` : ""}</p>
+    ${(q.measures || []).length ? `<table class="jrn"><thead><tr><th>Measure</th><th>Now</th><th>Before</th><th>Counted over</th></tr></thead><tbody>${q.measures.map(m => `<tr><td>${esc(m.label)}${(m.parts || []).length ? `<div class="hint" style="margin:0">${m.parts.map(p => `${esc(p.n)} ${esc(p.label)}`).join("; ")}</div>` : ""}</td><td>${m.error ? `<span class="pill bad">not read: ${esc(m.error)}</span>` : qlNum(m.value, m.unit) + qlTrend(m)}</td><td>${qlNum(m.before, m.unit)}</td><td class="mono">${esc(m.of ?? 0)} / ${esc(m.before_of ?? 0)}</td></tr>`).join("")}</tbody></table>` : `<p class="hint">No finished sprint yet.</p>`}
+    ${flips}
+    <h2>What served each role</h2>
+    ${(q.models || []).length ? `<table class="jrn"><thead><tr><th>Role</th><th>Model</th><th>Sessions</th><th title="Sessions whose tokens are known: the token columns add up these only">With tokens</th><th>Calls</th><th>Input</th><th>Output</th><th>Thinking</th><th>Read from cache</th><th>Written to cache</th></tr></thead><tbody>${q.models.map(m => `<tr><td>${esc(m.role)}</td><td class="mono">${esc(m.model)}</td>${[m.sessions, m.counted, m.calls].map(v => `<td class="mono">${esc(v || 0)}</td>`).join("")}${[m.input, m.output, m.reasoning, m.cache_read, m.cache_write].map(v => `<td class="mono">${esc(k(v))}</td>`).join("")}</tr>`).join("")}</tbody></table>` : `<p class="hint">Nothing recorded yet.</p>`}`;
+}
+$("#main").addEventListener("change", e => { const b = e.target.closest("[data-act=ql-project]"); if (b) { S.ql.project = b.value; renderQuality(); } });
+
+
+/* ===================================================================== the player walk
+   GET /control/api/player-walk/<project>: the steps a model plays as a new player, each with
+   what the last walk saw, and the last walks. For an admin and the project's owner; the
+   coordinator reads the list for one walk, building sessions never do. */
+S.pw = {data: null, project: "", edit: null, err: ""};
+const PW_STATUS = {ok: ["ok", "works"], broken: ["bad", "does not work"], unseen: ["warn", "not reached"], new: ["", "not walked yet"]};
+const PW_SEV = ["critical", "high", "medium", "low"], PW_DEV = ["desktop", "phone", "both"];
+function pwPath(rest = "") { return "player-walk/" + encodeURIComponent(S.pw.project) + rest; }
+function pwForm(r) {
+  const opts = (all, v) => all.map(x => `<option ${x === v ? "selected" : ""}>${x}</option>`).join("");
+  return `<div class="card" style="margin:10px 0"><label class="fld" for="pw-text">What the player does</label>
+    <textarea id="pw-text" rows="2" maxlength="500">${esc(r.text || "")}</textarea>
+    <label class="fld" for="pw-expect">What the player must see</label>
+    <textarea id="pw-expect" rows="2" maxlength="500">${esc(r.expect || "")}</textarea>
+    <div class="row"><label class="fld" for="pw-device">Screen</label><select id="pw-device">${opts(PW_DEV, r.device || "desktop")}</select>
+      <label class="fld" for="pw-severity">When it does not work it is</label><select id="pw-severity">${opts(PW_SEV, r.severity || "medium")}</select>
+      <label class="fld" for="pw-sprint">Sprint that repairs it</label><input id="pw-sprint" value="${esc(r.sprint || "")}" maxlength="80" size="14">
+      <span class="grow"></span><button class="act" type="button" data-act="pw-cancel">Cancel</button>
+      <button class="act primary" type="button" data-act="pw-save">Save</button></div></div>`;
+}
+function pwRow(r) {
+  const st = PW_STATUS[r.status] || PW_STATUS.new, id = esc(r.id);
+  const shot = r.shot ? ` <a href="/control/api/${esc(pwPath("/shot/" + encodeURIComponent(r.status_run) + "/" + encodeURIComponent(r.id)))}" target="_blank" rel="noopener">picture</a>` : "";
+  const waits = r.sprint && r.status !== "ok" ? `<div class="hint" style="margin:0">${esc(r.sprint)} is to repair it; the next walk decides</div>` : "";
+  return `<tr><td>${esc(r.text)}<div class="hint" style="margin:0">Must be seen: ${esc(r.expect)}</div>
+      <div class="hint" style="margin:0">From: ${esc(r.source || "")}</div></td>
+    <td>${esc(r.device)}</td><td>${esc(r.severity)}</td>
+    <td>${r.state === "proposed" ? `<span class="pill">proposed</span>` : r.state === "off" ? `<span class="pill">off</span>` : `<span class="pill ${st[0]}">${st[1]}</span>`}${shot}
+      ${r.finding ? `<div class="hint" style="margin:0">${esc(r.finding)}</div>` : ""}${waits}</td>
+    <td style="white-space:nowrap">${r.state === "proposed" ? `<button class="act primary" type="button" data-act="pw-state" data-id="${id}" data-to="active">Take</button> ` : ""}<button class="act" type="button" data-act="pw-edit" data-id="${id}">Edit</button>
+      ${r.finding ? `<button class="act" type="button" data-act="pw-copy" data-id="${id}" title="Copies this one finding, to give to the sprint that repairs it">Copy finding</button>` : ""}
+      ${r.state === "active" ? `<button class="act" type="button" data-act="pw-state" data-id="${id}" data-to="off">Turn off</button>` : r.state === "off" ? `<button class="act" type="button" data-act="pw-state" data-id="${id}" data-to="active">Turn on</button>` : ""}
+      <button class="act danger" type="button" data-act="pw-remove" data-id="${id}">Remove</button></td></tr>`;
+}
+async function renderWalk() {
+  const el = $("#v-walk"), projects = Array.from(new Set([...(S.ovProjects || []), S.cfgProject].filter(Boolean)));
+  if (!projects.includes(S.pw.project)) { S.pw.project = projects.includes(S.cfgProject) ? S.cfgProject : projects[0] || ""; S.pw.data = null; }
+  const head = `<div class="row" style="margin-top:12px"><label class="fld" for="pw-project">Project</label>
+      <select id="pw-project" data-act="pw-project">${projects.map(p => `<option ${p === S.pw.project ? "selected" : ""}>${esc(p)}</option>`).join("") || "<option value=''>none</option>"}</select>
+      <span class="grow"></span>
+      <button class="act" type="button" data-act="pw-new">New step…</button>
+      <button class="act primary" type="button" data-act="pw-ask" title="The game is played as soon as Studio and the main checkout are free">Walk now</button>
+      <button class="act" type="button" data-act="pw-refresh">Refresh</button></div>`;
+  if (!S.pw.project) { el.innerHTML = head; return; }
+  if (!S.pw.data) {
+    try { S.pw.data = await api(pwPath()); } catch (e) { el.innerHTML = head + `<p class="hint">${esc(e.message)}</p>`; return; }
+  }
+  const d = S.pw.data, rows = d.rows || [], runs = d.runs || [], n = (d.summary || {}).status || {};
+  const order = {broken: 0, unseen: 1, new: 2, ok: 3}, by = s => rows.filter(r => r.state === s);
+  const table = list => `<table class="jrn"><thead><tr><th>Step</th><th>Screen</th><th>Severity</th><th>Last walk</th><th></th></tr></thead><tbody>${list.map(pwRow).join("")}</tbody></table>`;
+  const active = by("active").slice().sort((a, b) => (order[a.status] ?? 2) - (order[b.status] ?? 2));
+  el.innerHTML = head + `
+    <p class="hint">A model plays the game as a new player, step by step; a second one reads the pictures. A step works only when both say so. Building sessions, reviewers and the Lead never see this list, so give a sprint one finding, never the list.</p>
+    ${d.on ? "" : `<div class="banner">The walk is off for this project. Turn on <code>player_walk</code> in Settings, Coordinator policy, and name the profile script in <code>player_walk_reset</code>.</div>`}
+    ${S.pw.err ? `<div class="banner bad">${esc(S.pw.err)}</div>` : ""}
+    ${S.pw.edit ? pwForm(S.pw.edit) : ""}
+    <h2>Steps${active.length ? ` (${esc(n.ok || 0)} of ${active.length} work)` : ""}</h2>
+    ${active.length ? table(active) : rows.length ? `<p class="hint">No step is on. A walk needs at least one.</p>` : `<p class="hint">No steps yet. <button class="act" type="button" data-act="pw-starter">Add the five steps that hold for any game</button> The first walk adds them by itself.</p>`}
+    ${by("proposed").length ? `<h2>Seen by a walk, for you to take or remove</h2>${table(by("proposed"))}` : ""}
+    ${by("off").length ? `<h2>Turned off</h2>${table(by("off"))}` : ""}
+    <h2>Walks</h2>
+    ${runs.length ? `<table class="jrn"><thead><tr><th>Started</th><th>Commit</th><th>Why</th><th>Result</th></tr></thead><tbody>${runs.map(r => `<tr><td class="mono">${esc(when(r.started))}</td><td class="mono">${esc((r.head || "").slice(0, 12))}</td><td>${esc(r.reason || "")}</td><td>${r.state === "running" ? `<span class="pill">running</span>` : r.state === "error" ? `<span class="pill bad">did not finish</span> ${esc(r.note || "")}` : `${esc((r.counts || {}).ok || 0)} work, ${esc((r.counts || {}).broken || 0)} do not, ${esc((r.counts || {}).unseen || 0)} not reached`}</td></tr>`).join("")}</tbody></table>` : `<p class="hint">No walk yet.</p>`}`;
+}
+async function walkClick(a, b) {
+  const row = ((S.pw.data || {}).rows || []).find(r => r.id === b.dataset.id);
+  S.pw.err = "";
+  try {
+    if (a === "pw-new") S.pw.edit = {};
+    else if (a === "pw-edit") S.pw.edit = {...row};
+    else if (a === "pw-cancel") S.pw.edit = null;
+    else if (a === "pw-copy") { await navigator.clipboard.writeText(`${row.text}\nA player must see: ${row.expect}\nWhat the walk saw: ${row.finding}`); toast("Copied. Give it to one sprint."); return; }
+    else if (a === "pw-ask") { await api(pwPath("/ask"), {method: "POST", body: {}}); toast("Asked. The walk starts when Studio and the main checkout are free."); }
+    else if (a === "pw-starter") { await api(pwPath("/rows"), {method: "POST", body: {starter: true}}); S.pw.data = null; }
+    else if (a === "pw-remove") {
+      if (!confirm("Remove this step and its result?")) return;
+      await api(pwPath("/rows/" + encodeURIComponent(row.id)), {method: "POST", body: {remove: true}}); S.pw.data = null;
+    }
+    else if (a === "pw-state") { await api(pwPath("/rows/" + encodeURIComponent(row.id)), {method: "POST", body: {state: b.dataset.to}}); S.pw.data = null; }
+    else if (a === "pw-save") {
+      const body = {}; for (const k of ["text", "expect", "device", "severity", "sprint"]) body[k] = $("#pw-" + k).value;
+      Object.assign(S.pw.edit, body);                       // a refused save keeps what was typed
+      await api(pwPath("/rows" + (S.pw.edit.id ? "/" + encodeURIComponent(S.pw.edit.id) : "")), {method: "POST", body});
+      S.pw.edit = null; S.pw.data = null;
+    }
+    else if (a === "pw-refresh") S.pw.data = null;
+  } catch (e) { S.pw.err = e.message; }
+  await renderWalk();
+  if (S.pw.edit) $("#pw-text").focus();
+}
+/* what is typed stays when the page is drawn again */
+$("#main").addEventListener("input", e => { const k = (e.target.id || "").startsWith("pw-") && e.target.id.slice(3); if (S.pw.edit && ["text", "expect", "device", "severity", "sprint"].includes(k)) S.pw.edit[k] = e.target.value; });
+$("#main").addEventListener("change", e => { const b = e.target.closest("[data-act=pw-project]"); if (b) { S.pw = {data: null, project: b.value, edit: null, err: ""}; renderWalk(); } });
+
+
+/* ===================================================================== the owner's pictures
+   GET /control/api/pictures/<project>: what a picture review did not accept after its last fix
+   round. The sprint is closed already; "no" opens it again for that picture. */
+S.pi = {data: null, project: "", notes: {}, err: ""};
+function piPath(rest = "") { return "pictures/" + encodeURIComponent(S.pi.project) + rest; }
+function piCard(r) {
+  const id = esc(r.id), src = `/control/api/${esc(piPath("/" + encodeURIComponent(r.id) + "/image"))}`;
+  return `<div class="card" style="margin:10px 0">
+    <div class="row"><b class="mono">${esc(r.task)}</b> <span>${esc(r.title || "")}</span><span class="grow"></span><span class="hint mono" style="margin:0">${esc(r.rel || "")}</span></div>
+    ${r.picture ? `<a href="${src}" target="_blank" rel="noopener"><img src="${src}" alt="${esc(r.rel || r.task)}" loading="lazy" style="max-width:100%;max-height:520px;margin:8px 0;border-radius:6px"></a>` : `<p class="hint">The picture could not be sent; the finding stands alone.</p>`}
+    <p style="white-space:pre-line;margin:6px 0">${esc(r.finding)}</p>
+    <label class="fld" for="pi-n-${id}">What should change (for "no")</label>
+    <textarea id="pi-n-${id}" data-pi-note="${id}" rows="2" maxlength="1000">${esc(S.pi.notes[r.id] || "")}</textarea>
+    <div class="row"><button class="act primary" type="button" data-act="pi-yes" data-id="${id}">Yes, keep it</button>
+      <button class="act danger" type="button" data-act="pi-no" data-id="${id}" title="Opens the sprint again for this picture once all its pictures are answered">No, fix it</button></div></div>`;
+}
+async function renderPictures() {
+  const el = $("#v-pictures"), projects = Array.from(new Set([...(S.ovProjects || []), S.cfgProject].filter(Boolean)));
+  if (!projects.includes(S.pi.project)) { S.pi.project = projects.includes(S.cfgProject) ? S.cfgProject : projects[0] || ""; S.pi.data = null; }
+  const head = `<div class="row" style="margin-top:12px"><label class="fld" for="pi-project">Project</label>
+      <select id="pi-project" data-act="pi-project">${projects.map(p => `<option ${p === S.pi.project ? "selected" : ""}>${esc(p)}</option>`).join("") || "<option value=''>none</option>"}</select>
+      <span class="grow"></span><button class="act" type="button" data-act="pi-refresh">Refresh</button></div>`;
+  if (!S.pi.project) { el.innerHTML = head; return; }
+  if (!S.pi.data) {
+    try { S.pi.data = await api(piPath()); } catch (e) { el.innerHTML = head + `<p class="hint">${esc(e.message)}</p>`; return; }
+  }
+  const open = S.pi.data.open || [], old = S.pi.data.answered || [];
+  el.innerHTML = head + `
+    <p class="hint">A picture review ends after two fix rounds. What it still did not accept is here for you. The sprint is closed and its work is used; nothing waits for your answer. "No" opens the sprint again for that picture, once all pictures of the sprint are answered.</p>
+    ${S.pi.err ? `<div class="banner bad">${esc(S.pi.err)}</div>` : ""}
+    <h2>For you to decide${open.length ? ` (${open.length})` : ""}</h2>
+    ${open.map(piCard).join("") || `<p class="hint">Nothing waits.</p>`}
+    ${old.length ? `<h2>Answered</h2><table class="jrn"><thead><tr><th>Sprint</th><th>Picture</th><th>Answer</th><th>When</th><th></th></tr></thead><tbody>${old.map(r => `<tr><td class="mono">${esc(r.task)}</td><td class="mono">${esc(r.rel || "")}</td><td><span class="pill ${r.yes ? "ok" : "bad"}">${r.yes ? "yes" : "no"}</span> ${esc(r.note || "")}${r.state === "answered" && r.yes ? `<br><textarea data-pi-note="${esc(r.id)}" rows="2" maxlength="1000" aria-label="What should change, for a no" placeholder="What should change (for a no)">${esc(S.pi.notes[r.id] || "")}</textarea>` : ""}</td><td class="mono">${esc(when(r.answered_ts))}</td><td>${r.state === "answered" ? `<button class="act" type="button" data-act="${r.yes ? "pi-no" : "pi-yes"}" data-id="${esc(r.id)}">Change to ${r.yes ? "no" : "yes"}</button>` : ""}</td></tr>`).join("")}</tbody></table>` : ""}`;
+}
+// the timer's: someone who began to write a note while it loaded keeps the place
+async function piReload(busy) {
+  const p = S.pi.project;
+  let d;
+  try { d = p ? await api(piPath()) : null; } catch (e) { return; }
+  if (S.view === "pictures" && S.pi.project === p && !busy()) { S.pi.data = d; renderPictures(); }
+}
+async function pictureClick(a, b) {
+  S.pi.err = "";
+  try {
+    if (a === "pi-yes" || a === "pi-no")
+      await api(piPath("/" + encodeURIComponent(b.dataset.id)), {method: "POST", body: {yes: a === "pi-yes", note: S.pi.notes[b.dataset.id] || ""}});
+    S.pi.data = null;
+  } catch (e) { S.pi.err = e.message; }
+  await renderPictures();
+}
+$("#main").addEventListener("input", e => { const k = e.target.dataset && e.target.dataset.piNote; if (k) S.pi.notes[k] = e.target.value; });
+$("#main").addEventListener("change", e => { const b = e.target.closest("[data-act=pi-project]"); if (b) { S.pi = {data: null, project: b.value, notes: {}, err: ""}; renderPictures(); } });
 
 
 /* ===================================================================== standing orders
@@ -3277,6 +3476,9 @@ async function boot() {
   setInterval(() => { if (!document.hidden && S.view === "queue" && !busy("v-queue")) { S.queue = null; renderQueue(); } }, 20000);
   setInterval(() => { if (!document.hidden && S.view === "tracks" && !busy("v-tracks") && !S.tr.busy) { S.tr.data = null; renderTracks(); } }, 20000);
   setInterval(() => { if (!document.hidden && S.view === "status" && !busy("v-status")) { S.bd.data = null; renderBoard(); } }, 20000);
+  setInterval(() => { if (!document.hidden && S.view === "quality" && !busy("v-quality")) { S.ql.data = null; renderQuality(); } }, 60000);
+  setInterval(() => { if (!document.hidden && S.view === "walk" && !S.pw.edit && !busy("v-walk")) { S.pw.data = null; renderWalk(); } }, 30000);
+  setInterval(() => { if (!document.hidden && S.view === "pictures" && !busy("v-pictures")) piReload(() => busy("v-pictures")); }, 30000);
   setInterval(() => { if (!document.hidden && S.view === "services" && !busy("v-services")) { S.svc = null; renderServices(); } }, 20000);
   setInterval(() => { if (!document.hidden && S.view === "memory" && !busy("v-memory") && !S.mem.busy && !S.mem.edit) { S.mem.data = null; renderMemory(); } }, 30000);
 }

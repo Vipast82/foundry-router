@@ -454,7 +454,7 @@ def test_kilo_state_reads_status_first_and_only_the_newest_messages():
     fake.status = {}
     s = k.state("s1", directory="d", since_ts=1)
     assert s.status == "idle" and s.final_text == "done"
-    assert s.tokens == {"input": 300, "output": 30} and s.context == 270
+    assert s.tokens == {"input": 300, "output": 30, "cache_read": 120} and s.context == 270
     reads = fake.message_reads()
     assert reads[0].get("limit") == 2                         # the newest message first
     assert sum(1 for q in reads if "limit" not in q) == 1     # one full read for the totals

@@ -76,6 +76,9 @@ def test_visual_model_approval_sends_frame_and_records_bound_verdict(tmp_path):
             self.ops = {}
             self.approvals = []
 
+        def task(self, pid, tid):
+            return {"task_id": tid, "data": {}}
+
         def update_task(self, *args, **kwargs):
             pass
 
@@ -146,6 +149,8 @@ def test_a_review_cut_off_by_a_coordinator_restart_is_made_once_more(tmp_path, m
     class Store:
         def __init__(self):
             self.ops, self.approvals = {}, []
+        def task(self, pid, tid):
+            return {"task_id": tid, "data": {}}
         def update_task(self, *a, **k):
             notes.append(k.get("next_action", ""))
         def op_begin(self, key, *a):

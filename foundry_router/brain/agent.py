@@ -32,6 +32,7 @@ from typing import Any, AsyncIterator, Optional, TypedDict
 from langgraph.graph import END, START, StateGraph
 
 from .. import request_context, telemetry
+from ..client_auth import private
 from ..errors import describe_exception
 from ..guardrails import GuardrailEngine, RequestGuardState
 from ..pool.base import AllBackendsFailed, ContextTooLarge
@@ -1584,7 +1585,7 @@ class AgentRunner:
                     "review_model, corrected, verdict, duration_ms) "
                     "VALUES (?,?,?,?,?,?,?)",
                     (utcnow(), persona.get("virtual_name"), trigger, model,
-                     int(corrected), verdict[:500],
+                     int(corrected), "" if private() else verdict[:500],
                      int((time.monotonic() - t0) * 1000)))
             except Exception:
                 log.exception("failed to write review_log row")
@@ -1730,7 +1731,7 @@ class AgentRunner:
         db.log_event("info", "outcome_judge",
                      f"verdict={'adequate' if adequate else 'INADEQUATE'} "
                      f"judge={desc} persona={(ctx.persona or {}).get('virtual_name')}",
-                     reasoning[:500])
+                     "" if private() else reasoning[:500])
         return adequate, reasoning, desc
 
     # -------------------------------------- worker-side tool calling --
@@ -2427,7 +2428,8 @@ class AgentRunner:
                         self.svc.db.log_event(
                             "warning", "tools",
                             f"{worker} wrote tool calls that could not be read",
-                            f"{_why}\n--- the text ---\n{clean.strip()[:600]}")
+                            f"{_why}\n--- the text ---\n"
+                            f"{'(private)' if private() else clean.strip()[:600]}")
                     except Exception:               # never fail the turn to log it
                         log.exception("could not record an unreadable tool call")
                     self.model_registry.record_tool_call(worker, ok=False)

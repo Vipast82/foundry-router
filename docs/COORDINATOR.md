@@ -287,6 +287,24 @@ Victor decided on 2026-10-21.
 | `slot_auto_fill_minutes` | `5` | A slot must have been free this long before something is started on it. |
 | `order_deps_early` | `false` | With `slot_auto_fill`: a sprint may start before a dependency its plan marks `(order)`, when nothing else is ready and the two plans share no file. |
 | `served_model_alert` | `true` | Alert (class `watch`) when a working sprint session is served by a route that is not the first of its persona, with which route of how many and what the router says about the routes above it. One alert per session and route. In a saving budget mode a fall that the mode's cutoff caused is logged, not alerted. |
+| `second_look` | `false` | A second reviewer, neither an author nor the Lead, judges every lowered test expectation before a sprint is approved (see "A second look at lowered expectations"). |
+| `second_look_persona` | `""` | Its persona. Empty: the project's deep reviewer, else its reviewer. |
+| `review_product_only` | `false` | A code review sends a sprint back only for a fault of the product, a change outside the task or a test that proves nothing (see "What a review may send back"). |
+| `blind_review_percent` | `0` | Of 100 approved reviews, how many are reviewed once more by a reviewer that is not told of the approval. |
+| `blind_review_persona` | `""` | Its persona. Empty: the project's own reviewer. |
+| `split_sprints_above` | `0` | Source lines. A sprint planned above it is split before its first session (0 = off; see "Smaller sprints"). |
+| `split_sprints_persona` | `""` | The persona that estimates and splits. Empty: the project's deep reviewer, else its reviewer. |
+| `picture_review_ends` | `false` | A picture review ends after two fix rounds; what is left goes to the owner with yes or no. |
+| `progress_limits` | `false` | A sprint goes on while it makes progress; when nothing moves, or at the ceiling, it asks the owner. |
+| `progress_ceiling_sessions` | `60` | Building sessions after which a sprint asks the owner even when it still moves (0 = never). |
+| `gate_faults` | `false` | Red Studio rows run once more, unchanged; sync faults are repaired first; flipping checks get an owner. |
+| `player_walk` | `false` | A model plays the game as a new player and a second one reads its pictures. |
+| `player_walk_every` | `25` | Finished sprints between two walks (0 = only on request and before a milestone). |
+| `player_walk_milestones` | `[]` | Sprints (ids or patterns) that wait for a walk with no Critical or High step open. |
+| `player_walk_reset` | `""` | The game's Luau file that empties the test player's saved profile. |
+| `player_walk_minutes` | `90` | Play time of one walk at most. |
+| `player_walk_persona`, `player_walk_reader` | `""` | Who plays and who reads. Empty: the project's personas that see pictures. |
+| `quality_records` | `false` | Keep what served each ended session and what became of each review finding, for the Quality tab (see "Quality records"). It changes no decision. |
 | `pause_when_paid_models_out` | `false` | When every paid route of a sprint's persona is out (each account unavailable or at the backend's cutoff), the sprint waits for the earliest reset the router reports instead of running on the local model; no attempt is used. Off = it falls through to the local model as before. |
 | `budget_mode` | `normal` | `normal`, `save_claude` or `save_all`: one switch over the agent caps and the usage cutoffs (see "Model watch and the budget mode"). |
 | `save_claude_agents` | `1` | Saving modes: Claude sprint sessions at once. |
@@ -553,6 +571,282 @@ several projects the lowest cutoff asked for counts. A backend with no entry und
 settings is not touched (the deploy's notes name it). The status board shows a saving mode
 and its numbers; the switch to it and back is an event (`budget_mode_changed`) and a line in
 the watch log.
+
+### Quality records (`quality.py`)
+
+`[automation] quality_records` (off; on for a new Roblox game). Every five minutes, off the
+tick, the coordinator writes down for each ended agent session the model that really served it
+(the router's ledger, never the persona's name), its calls, and its tokens: input, output,
+thinking, read from and written to the cache. For each finding of a code review it writes down
+what became of it once the next review of that role is in:
+
+| Outcome | Meaning |
+|---|---|
+| fixed | code or tests changed, and the next review did not ask again |
+| again | the next review asked for it again |
+| paper | only documents, logs or pictures changed, and the next review did not ask again |
+| dropped | nothing changed, and the next review did not ask again |
+| unchecked | the sprint ended without another review |
+
+A session the router does not know is asked about six times, then stays "not known". It starts
+with the last 30 days. Nothing decides on these records.
+
+Automation -> Quality shows each measure for the newest 25 finished sprints beside the 25 before
+them, with how many cases it counts, and which models served each role. The numbers are counted
+again every ten minutes.
+
+### Smaller sprints (`sizing.py`)
+
+`[automation] split_sprints_above` (0 = off; 1000 for a new Roblox game). Sprints that changed over
+1,000 source lines needed 57 sessions, the others 9. With a limit set, a model reads the plan of a
+sprint once, before its first session, and estimates the source lines it will add or change. Above the
+limit it also names the first parts.
+
+- Each part becomes a sprint of its own: `<ID>-P1`, `<ID>-P2`, ... with a plan, a review and a gate. The
+  coordinator commits the plans and queues the parts before the sprint, on the sprint's track.
+- The sprint itself keeps its whole plan and runs last. It builds what is left and proves every
+  acceptance line. So a split cannot lose or add scope, and what waits for the sprint waits as before.
+- A part changes only files the sprint's plan lists, and its own check file. An answer that breaks this,
+  or leaves a part above the limit, goes back with the reasons, twice at most.
+- Without a usable answer the sprint starts in one piece, with an event that says why. So does one that
+  cannot be cut sensibly.
+- Not sized: tier C sprints (pictures and models), fast lane sprints, a sprint that already ran, a plan
+  with the line `Split: no`, and a sprint that `role_overrides` or `workstation_only_sprints` name (its
+  parts would run without that).
+- The written plans are read back before they are committed: the same tier and risk, the files and the
+  order that were meant, and the sprint's own plan unchanged in all of that. Else it starts in one piece.
+  A plan that changed since the answer is asked about again.
+- After a split the sprint waits in the queue for its parts. A part that is cancelled or fails stops it,
+  as any dependency does. Cancelling the sprint does not cancel its parts; a notice names them.
+
+Events: `sprint_sized`, `sprint_split`, `sprint_not_split`. Automation -> Quality shows the sessions of
+big sprints, each with its parts, split and not.
+
+### What a review may send back (`review_rule.py`)
+
+`[automation] review_product_only` (off; on for a new Roblox game). Many rejections named only
+plans, logs and evidence, and led to no change of the game. With the setting on the reviewer gives
+each finding a kind. Only `product` (wrong, incomplete, unsafe), `scope` (outside the task) and
+`test` (a check that proves nothing, or nothing proves the change works) send a sprint back.
+`evidence` and `paperwork` go to the closing step as notes: into the prompt of a CLOSE session, or
+under the follow-ups of a templated summary. A project whose closing runs no session and writes no
+summary has them in the sprint's events only. Ticks, log lines and evidence files are checked by
+scripts before the review, as before, and those checks still stop a sprint.
+
+A review that asked only for evidence and paperwork is stored as an approval, with what it asked.
+When in doubt it stays a rejection: a finding without a kind, on a source or test file or that names
+code or is called major, an answer that could not be read whole, evidence the ledger misses too, and every repair or
+missing piece of evidence that is about more than a document it names by its path.
+
+`[automation] blind_review_percent` (0; 5 for a new Roblox game). That share of the approvals is
+reviewed once more. The second reviewer gets the sprint's whole diff and no word of the approval or
+of earlier reviews. It is `blind_review_persona`, else the project's reviewer, never an author. The
+approvals are picked by their own id, so nobody can foresee which. A blocker or major finding goes
+back to the sprint as any review does, in place of the approval; smaller ones go to the closing step.
+The sprint waits for the answer, and until then nothing of the approval is recorded. A blind review
+that cannot be made or cannot judge (no independent reviewer, a diff too large for one packet, a call
+that fails, a restart in the middle, an answer BLOCKED) is dropped and never stops a sprint. It does
+not count against the sprint's review budget.
+
+With `review_product_only` a file in Git LFS is listed with the size its pointer gives: a reviewer
+took the 200 bytes of a pointer for an empty picture.
+
+Events: `review_paper_only`, `blind_review`. Automation -> Quality shows how many rejections led to a
+change of code or tests (with both settings off too, as the figure to compare with), and how many
+approvals the blind reviewer would have sent back.
+
+### A second look at lowered expectations (`second_look.py`)
+
+`[automation] second_look` (off; on for a new Roblox game). A sprint can turn green by asking for
+less. With the setting on, an approving code review does not finish the review while the sprint's own
+commits lower what a test expects. The list comes from git, never from what a session says:
+
+- a row of the test index is gone, expects fewer passes, accepts more failures or runs fewer steps
+  (`tests/RegressionIndex.lua` of a Roblox game; a named subset counts as a row too);
+- a check file is deleted, loses lines that check something, or drops names from its own list;
+- a check of another sprint, or test code that several checks share, is changed;
+- any test the Lead approved a change of, or changed itself.
+
+One model call judges the list: old beside new, the plan, and the messages of the commits that
+touched those files. It goes to `second_look_persona`, else to the project's deep reviewer, else to
+its reviewer, and never to a persona that wrote the sprint or to the Lead's. When none is left the
+sprint stops and says so. What it does not accept goes back to the sprint as findings: the
+expectation is put back, or the reason goes into the message of a commit that touches the file, and
+the changed list is judged again. The same list with the same reasons is never judged twice. A call
+that fails four times stops the sprint; it never counts as a yes.
+
+Event: `second_look`. Automation -> Quality counts the lowered expectations per finished sprint.
+
+A game whose `tests/RegressionIndex.lua` has the line `local declaredLists = true` (every new kit
+game) names the PASS lines of each check in the check itself, `M.EXPECTS = { "...", ... }`. The gate
+fails a selected row whose `expectPass` is not the length of that list, a list that names a line
+twice, and a run that did not print one of the named lines. A game without the line is unchanged.
+
+### The player walk (`walk.py`)
+
+`[automation] player_walk` (off; on for a new Roblox game). A model plays the game at main's HEAD as
+a new player: from an empty profile, on a desktop and on a phone-sized screen, one step of a list
+after the other, with a mouse and a keyboard and nothing else. It answers from pictures of the screen.
+A second reader then gets the step, the inputs and the pictures, but not the player's opinion. A
+step works only when both say so; when they do not agree it counts as not working.
+
+**When.** After `player_walk_every` finished sprints, before a sprint of `player_walk_milestones`, and
+when the owner presses "Walk now". A milestone sprint starts only after a walk that began after its
+turn came and left no Critical or High step broken or not reached. A walk takes Studio and the main
+checkout as a merge gate does: main sprints and merges wait, tracks go on. A new main sprint waits for
+a due walk, for two hours a day of a free main line at most; then the line goes on and the owner is
+told. It ends after `player_walk_minutes`; steps left over, a phone pass that never began included,
+count as not reached. One that cannot run is tried again after 30 minutes, then less often; after
+three failures in a row, or six hours in which it could not even be tried, the owner is told why.
+
+**Who sees the list.** The admin and the project's owner, on Automation -> Player walk. The router
+keeps it, for the owner signed in as a person or an admin: a workstation's key does not read it. The
+coordinator gets it only for the walk that runs, into memory, and each time is in the router's event
+log; its store, log, events and notices
+hold numbers only, and there is no agent session and so no transcript on the machine. Building
+sessions, reviewers and the Lead never get it: a session that is to repair a step gets that step's
+finding, from the owner. The walk's own model calls hold the list, so the router keeps them in its
+training archive only: no recall, prompt, training set, records route, request log or export gives
+them back (`client_auth.PRIVATE_WORK`). A program that runs as the coordinator's own system user could
+take the coordinator's key and read the list; nothing hides it from that.
+
+**Where the steps come from.** Five that hold for any game (a new list starts with them), what the
+owner writes, and what the plans of the sprints finished since the last walk promise a player, written
+by the second reader's persona, never by a session that built it. A step from a plan is Medium at
+most, so it holds no milestone until the owner raises it. Other defects the player notices are
+proposals: they count only once the owner takes them.
+
+**The empty profile.** `player_walk_reset` names a Luau file of the game that empties the test
+player's saved entries under their Studio names and answers `PROFILE EMPTY`. Without it no walk runs.
+After it ran, Studio's sources are compared with the commit again, before the play session.
+A new game has `tests/walk/ResetProfile.lua`.
+
+Settings: `player_walk_persona` and `player_walk_reader` (empty: two of the project's personas that see
+pictures). Events: `player_walk_started`, `player_walk`, `player_walk_failed`. Automation -> Quality
+shows how many steps that did not work in one walk work in the next. The runner's half is
+`studio_gate walk` (`projects/roblox/studio_walk.py`), on a Linux slot too. A Windows slot's relay
+passes no mouse or keyboard input, so there is no walk there.
+
+### A picture review that ends (`pictures.py`)
+
+`[automation] picture_review_ends` (off; on for a new Roblox game). It acts where a model judges the
+pictures (`[approval] visual_model`), in the normal flow and in the fast lane, and takes the place of
+`visual_rounds_max`, `visual_full_list_after_rounds` and `max_vision_rounds`.
+
+1. **The list first.** Before the first session of a sprint with a picture approval, the reviewer
+   writes from the plan what the pictures must show (14 points at most). A 3D sprint uses the asset
+   judge's own checklist, written from the reference images. The building session gets the list with
+   its first prompt. A reviewer that does not answer holds the sprint for half an hour at most.
+2. **The first of a family.** A sprint of two or more models makes one, commits its captures and ends
+   its turn with status `FIRST_LOOK`. One call looks at it. The answer goes into the same session, and
+   what it found joins the list for the others.
+3. **Round 1 fixes the list.** Every frame is looked at before one list goes back.
+4. **Later looks check the list and new breakage.** The reviewer sees the earlier picture beside the
+   new one. A finding that is neither on the list nor new breakage is kept as a note and sends nothing
+   back.
+5. **After two fix rounds it ends.** The frames that are still wrong go to Automation -> Pictures, each
+   with the reviewer's words, and the owner is told once. The sprint closes and what waits for it goes
+   on. "Yes" keeps a picture. "No", with a note, opens the sprint again for exactly those pictures,
+   once all of the sprint's pictures are answered and main has its work. The project's owner or an
+   admin answers; no key and no chat can.
+
+A frame nobody could judge, after the retry and any waits, is never taken as good: it goes to the
+owner too. So does a finding the judge leaves to the owner while others are fixed. More than 40
+pictures of one sprint become 40 questions and one that names the rest. A "no" holds until the picture
+is another one, also when the setting is switched off meanwhile; a "no" to a question about no single
+picture sends every picture to the review again. A question is withdrawn when the sprint was opened
+again for another reason and has another picture there now.
+
+If the router does not take the pictures, the sprint waits and sends them again each minute, ten times
+at most. After that, or when the router refuses them (its list is full, or it is an older one), the
+sprint closes, what was found stays with it as notes, and the owner gets a notice that names them.
+Events: `picture_list_agreed`, `picture_first_look`, `pictures_to_owner`, `pictures_answered`,
+`pictures_withdrawn`, `pictures_not_sent`. Automation -> Quality counts the fix rounds per sprint, with
+the setting on or off.
+
+### Limits that watch progress (`progress_limits.py`)
+
+`[automation] progress_limits` (off; on for a new Roblox game). It needs `[lifecycle] obligations`.
+Off, a sprint stops when its sessions, attempts, review calls or minutes are used.
+
+1. **A sprint goes on while it makes progress.** Progress is a new commit with work in the plan's
+   files (read from git; documents, pictures and the coordinator's own commits are none), a plan step,
+   a Studio gate row that was red and passes for the first time, or a review finding the next review no
+   longer asks for. A row counts only when the run played it. Each time a counter runs out and there was progress since the last time,
+   all counters start again, and the minutes are extended. This replaces `budget_renewals_per_day` and
+   the daily limit on extra minutes.
+2. **It stops when nothing moved.** The self-repair and the Lead get that stop first, as they get every
+   other. Where neither takes it, or they gave up and would have parked the sprint in silence, the owner
+   gets one question (`sprint_limit`): go on, or stop the sprint. It says what moved and what is open.
+3. **It stops at `progress_ceiling_sessions` building sessions** (60; 0 = no ceiling) and asks the owner
+   at once. A session the fast lane continues counts each time. A session the coordinator saw die with
+   the tools does not count, up to as many as the ceiling.
+4. **Only the owner answers.** There is no timeout, and no Lead, policy, chat, assistant plan or command
+   line can answer. The Inbox does, with "go on" or "stop" (words beside it go to the next session; an
+   answer that says neither is refused), or Unblock on the sprint in the control center, which means "go
+   on", also after the owner's own "stop". A chat, an assistant plan, a standing order, or a new release
+   of Foundry does not move, cancel or reopen the sprint meanwhile. "Go on" gives a fresh budget; at the ceiling, that many
+   sessions again. The queue goes on meanwhile.
+5. **The same gate row red twice changes the approach.** The session gets the rows, in how many gates
+   they were red without a pass between, and the commits that did not help. It must prove the cause
+   before it changes code again. In the fast lane, the red gates are counted from the last one in which a
+   red row passed for the first time.
+
+Events: `sprint_limit`, `limit_gate`, `budget_renewed`, `time_extended`. Automation -> Quality shows the hours a
+finished sprint stood still, by cause, with the setting on or off.
+
+### Faults of the harness (`gate_faults.py`)
+
+`[automation] gate_faults` (off; on for a new Roblox game). It acts on the scripted Studio gate
+(`[studio_calls]`): a session's request, the automatic run during verification and a merge batch.
+`foundry studio-calls run` runs once, as before.
+
+1. **Studio was not in sync.** When the gate stopped because Studio's scripts were not the sprint's
+   (Rojo, the plugin, the place), auto-heal's repair runs and the gate starts again, twice at most:
+   after 90 seconds, once Studio's reopening has ended. Then the sprint stops as before. With
+   `studio_sync = manual` only its session can copy the scripts again, so it stops at once.
+2. **One unchanged rerun.** A gate with 1 to 8 red rows runs the red ones once more before a session,
+   a repair or a merge hears of them. The second result counts when it played each of those rows
+   itself. A red host half, more red rows, or another red check beside them (boot, the file check) is
+   not run again. When the second run cannot start, breaks off or gets no Studio for 30 minutes, the
+   first result counts.
+3. **A row that flips gets a label and an owner.** A row that was red and passes at the same code
+   belongs to the sprint its check is named after, else to the last sprint whose own commit changed
+   its file. The session is told: its own check is made steady, another sprint's is left alone. In the
+   automatic run during verification, a sprint whose own check flips goes back for it, once per check.
+   A merge batch notes the rows in its result. Automation -> Quality lists a row until it passed 10
+   runs in a row (3 after its check was changed); a red run starts the count again.
+4. **Not covered:** the gates of the fast lane. A run by hand is not run a second time.
+
+Events: `studio_calls_sync_retry`, `studio_calls_again`, `studio_calls_again_failed`,
+`gate_row_flipped`, `gate_row_steady`, `gate_rows_changed_code` (red, then green at other code). The measure is the share of red gate streaks that ended with
+no change of the game; it is counted with `quality_records` too.
+
+### Testing a merge before main moves (`tracks/candidate.py`)
+
+`[automation] merge_test_first` (off; on for a new Roblox game). Off, a finished track moves main
+first and is checked afterwards, so a red check is on main already. On:
+
+1. The track is rebased onto main as before. Main does not move yet.
+2. While the merge gate or the Studio batch runs, the main checkout (the only one Rojo and Studio
+   read) is on the branch `merge-check/<track>`, which holds the merged code. Main sprints, repo
+   changes and other merges wait, as they do for a merge gate without this setting.
+3. Green: main moves to what was tested, only from the commit it was tested on. Its files do not
+   change again.
+4. Red: main never had the code. With `merge_red_repair` the red sprints are opened again on the
+   track with the failing rows, and the merge is tested again; after three rounds the track fails.
+   A sprint whose rows another sprint verifies later is merged as before.
+
+When a check waits (Studio in use, a retry, a question to the owner) the checkout goes back to main
+and main sprints go on. When main moved meanwhile, the track is rebased and tested again; Studio runs
+that passed stay passed when only `docs/` changed. A commit made in the main checkout while it holds
+the merged code (the coordinator's documents, or yours) goes to main and to the track, never lost.
+When the merged code changes `default.project.json`, Rojo is restarted for it, and again when the
+checkout goes back.
+
+Events: `track_candidate`, `track_candidate_checkout`, `track_candidate_again`,
+`track_candidate_red`. Automation -> Quality counts the Studio checks of a merge that were red on
+main.
 
 ### Needs and services (`services.py`, Team Lead piece 5)
 

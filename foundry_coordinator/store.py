@@ -607,7 +607,7 @@ class Store:
 
     def reviews(self, project_id: str, task_id: str, sha: Optional[str] = None) -> list[dict]:
         rows = self.q("SELECT * FROM reviews WHERE project_id=? AND task_id=?"
-                      + (" AND reviewed_sha=?" if sha else "") + " ORDER BY ts",
+                      + (" AND reviewed_sha=?" if sha else "") + " ORDER BY ts, rowid",
                       (project_id, task_id, sha) if sha else (project_id, task_id))
         for r in rows:
             r["result"] = _uj(r["result"], {})

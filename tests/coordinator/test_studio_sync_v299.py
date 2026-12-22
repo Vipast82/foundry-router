@@ -819,6 +819,7 @@ def test_studio_calls_command_adds_the_mode_except_on_a_slot():
             workspace="C:/w", raw={"animaluprising": {"studio_sync": mode}} if mode else {}))
     fake = SimpleNamespace(_slot=lambda P_: None, _pipeline_args=lambda *a: ["pipeline", "x"],
                            _bots_args=lambda *a: ["bots", "y"])
+    fake._wrapped = lambda *a: cls._wrapped(fake, *a)
     assert "--sync" not in cls._command(fake, P(None), "T1", {}, [], "r", "A")
     assert cls._command(fake, P("mcp_push"), "T1", {}, [], "r", "A")[-2:] == ["--sync", "mcp_push"]
     assert cls._command(fake, P("manual"), "T1", {"kind": "bots"}, [], "r", "A")[-2:] == \

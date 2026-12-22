@@ -965,7 +965,8 @@ class RequestLogger:
         self.persona = persona
         self.client_model = client_model
         self.mode = mode
-        self.summary = (user_message or "")[:200]
+        from .client_auth import private
+        self.summary = "" if private() else (user_message or "")[:200]
         self.models_used: list[dict] = []
         self.tool_calls: list[dict] = []
         self.guardrail_events: list[str] = []

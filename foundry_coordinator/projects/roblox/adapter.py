@@ -483,6 +483,40 @@ class RobloxGameAdapter(GenericAdapter):
                               **({"needs": needs} if needs else {}),
                               **({"ref_views": True} if ref_views else {})})
 
+    def plan_text(self, task_id: str) -> str:
+        return self._read(_plan_rel(task_id))
+
+    def split_plans(self, task_id: str, ids: list, size: dict) -> dict:
+        """{plan path: text} for the parts of a split sprint and for the sprint itself (sizing.py)."""
+        from . import split_plan
+        with open(os.path.join(self.p.workspace, _plan_rel(task_id)), encoding="utf-8",
+                  errors="surrogateescape", newline="") as f:
+            text = f.read()
+        spec = self.describe(task_id)
+        tier, high = (spec.data or {}).get("tier") or "A", "risk:high" in spec.tags
+        out = {_plan_rel(i): split_plan.part(text, task_id, ids, n, size, tier, high) for n, i in enumerate(ids)}
+        return {**out, _plan_rel(task_id): split_plan.rest(text, ids, size)}
+
+    def check_split(self, task_id: str, ids: list, size: dict, before: TaskSpec) -> str:
+        """The written plans, read as every later step reads them: '' or what is not as it was meant.
+        `before`: the sprint before its plan was changed."""
+        now = self.describe(task_id)
+        if (now.scope, now.tags, now.deps, now.data) != (before.scope, before.tags, before.deps, before.data):
+            return f"{task_id}'s own plan would be read differently"
+        for n, i in enumerate(ids):
+            s, p = self.describe(i), size["parts"][n]
+            check = f"tests/checks/{re.sub(r'[^A-Za-z0-9]', '_', i)}_check.lua"
+            done = _accept_section(self.plan_text(i))
+            if s.data["tier"] != before.data["tier"] or ("risk:high" in before.tags) > ("risk:high" in s.tags):
+                return f"{i} would have another tier or risk"
+            if set(s.scope) - set(p["files"]) - {check} or check not in s.scope:
+                return f"{i} would have other files"
+            if s.deps != ([ids[n - 1]] if n else before.deps):
+                return f"{i} would wait for {', '.join(s.deps) or 'nothing'}"
+            if not all(f"C{k} {a}" in done for k, a in enumerate(p["acceptance"], 1)):
+                return f"{i} would have other acceptance lines"
+        return ""
+
     _FILES_HEADING = re.compile(r"^#{2,4}\s+Files this sprint may change", re.I)
 
     def grant_scope(self, spec: TaskSpec, path: str, reason: str) -> str:
@@ -2679,6 +2713,34 @@ Change no code or test file in this session; if one needs changing, stop and rep
     def watched_guards(self, spec: TaskSpec, ws=None) -> set:
         """Suite ids the plan names as watched guards (not owed as a PASS)."""
         return _watched_guards(_drop_next(self._plan_text(spec, ws) or ""))
+
+    def expectation_rows(self, path: str, text: str) -> dict | None:
+        """second_look: what each row of the test index expects. None: not the index."""
+        if path != "tests/RegressionIndex.lua":
+            return None
+        from . import studio_gate
+        beside: list = []
+        try:
+            idx = studio_gate.parse_regression_index(text, beside)
+        except (ValueError, IndexError, TypeError, RecursionError):
+            return {}                    # unreadable: every row is gone
+        steps = lambda v: [str(s) for s in (v if isinstance(v, list) else [v] if v else [])]    # noqa: E731
+        known = ("id", "expectPass", "designedFails", "steps", "notes")
+        out = {str(e["id"]): {"expects": e.get("expectPass"), "fails": e.get("designedFails"),
+                              "steps": steps(e.get("steps")),
+                              "rest": {k: v for k, v in e.items() if k not in known}}
+               for e in idx["entries"] if isinstance(e, dict) and e.get("id")}
+        subsets = idx["subsets"] if isinstance(idx["subsets"], dict) else {"(all)": idx["subsets"]}
+        for name, ids in subsets.items():
+            out[f"subset {name}"] = {"expects": None, "fails": None, "steps": steps(ids), "rest": {}}
+        out["(the code beside the tables)"] = {"expects": None, "fails": None, "steps": [],
+                                               "rest": {"code": "".join(beside)}}
+        return out
+
+    def expected_lines(self, path: str, text: str) -> list | None:
+        """second_look: the lines a Studio check says it prints (EXPECTS), None = no list."""
+        from . import studio_gate
+        return studio_gate.expects_list(text) if path.endswith((".lua", ".luau")) else None
 
     def _is_suite(self, sid: str, spec: TaskSpec) -> bool:
         """2026-10-31 AS-D19: a plan line "suites S1-S4" (labels of merge-owed Studio checks)

@@ -219,6 +219,23 @@ def _cut_lines(text: str, n: int) -> str:
     return cut[:i + 1] if i > n // 2 else cut
 
 
+_LFS = re.compile(r"^([+-])version https://git-lfs\.github\.com/spec/v1\s*$", re.M)
+_LFS_SIZE = re.compile(r"^([+-])size (\d+)\s*$", re.M)
+
+
+def lfs_note(patch: str) -> str:
+    """What the diff of a file kept in Git LFS stands for ("" = no such file). Its three pointer
+    lines read as a picture of 200 bytes: 21 majors of 12 sprints said a capture was empty."""
+    if len(patch) > 4000 or not _LFS.search(patch):
+        return ""
+    size = {m.group(1): int(m.group(2)) for m in _LFS_SIZE.finditer(patch)}
+    if "+" in size:
+        return (f"stored in Git LFS: its pointer says {size['+']} bytes"
+                + (f" (before: {size['-']})" if "-" in size else "")
+                + "; the diff shows only its pointer")
+    return "stored in Git LFS; this change removes it" if size else "stored in Git LFS"
+
+
 def _bytes(s: str) -> int:
     return len(s.encode("utf-8", errors="replace"))
 
@@ -307,7 +324,7 @@ def build_packet(*, project_id: str, task_id: str, title: str, spec: str, scope:
                  files: list[dict], patch: Callable[[str], str], priority: Callable[[dict], int],
                  evidence: list[dict], contract: dict, provenance: dict, budget: dict,
                  earlier: Optional[list[dict]] = None, authors: Optional[set] = None,
-                 question: str = "") -> tuple[str, dict]:
+                 question: str = "", lfs_sizes: bool = False) -> tuple[str, dict]:
     """(packet text, info). info["insufficient"] is a reason string when the
     source/test diffs (priority <= 1) can't fit whole, or an essential (priority 0)
     evidence item can't fit even as an excerpt: the packet must not be sent then
@@ -427,7 +444,7 @@ def build_packet(*, project_id: str, task_id: str, title: str, spec: str, scope:
             if avail < MIN_SLICE:
                 continue                                  # omitted; patch not even fetched
             p = patch(f["path"])
-            f["bytes"] = _bytes(p)
+            f["bytes"], f["lfs"] = _bytes(p), lfs_note(p) if lfs_sizes else ""
             if len(p) <= avail:
                 f["patch"], f["state"] = p, "included"
             else:
@@ -464,6 +481,8 @@ def build_packet(*, project_id: str, task_id: str, title: str, spec: str, scope:
             ev_part.append(f"({it.get('shown') or 'no content'})")
 
     def size(f):
+        if f.get("lfs"):
+            return f["lfs"]
         sz = f"{f['bytes']} bytes" if f["bytes"] is not None else "patch not fetched"
         return f"+{f.get('added', 0)}/-{f.get('deleted', 0)} lines, {sz}"
     order = code + sorted(rest, key=lambda f: (f["priority"], f["path"]))
@@ -587,7 +606,8 @@ def validate(text: str, *, project_id: str, task_id: str, head_sha: str,
         line = f.get("line")
         findings.append({"severity": sev, "file": path,
                          "line": line if isinstance(line, int) else None,
-                         "message": str(f.get("message") or "")[:1500]})
+                         "message": str(f.get("message") or "")[:1500],
+                         **({"kind": str(f["kind"])[:20].lower()} if f.get("kind") else {})})
     out = {"sprint_id": task_id, "project_id": project_id, "reviewed_commit_sha": head_sha,
            "verdict": verdict, "findings": findings,
            "evidence_inspected": _strs(d["evidence_inspected"]),
@@ -596,7 +616,7 @@ def validate(text: str, *, project_id: str, task_id: str, head_sha: str,
            "residual_risks": _strs(d["residual_risks"]), "validator_notes": notes}
     blocking = [f for f in findings if f["severity"] in ("blocker", "major")]
     if verdict == "APPROVED" and (blocking or out["missing_evidence"]):
-        out["verdict"] = "CHANGES_REQUIRED"
+        out["verdict"], out["said"] = "CHANGES_REQUIRED", "APPROVED"
         notes.append("APPROVED with blocking findings or missing evidence is not an approval")
     return out
 

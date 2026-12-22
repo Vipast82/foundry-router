@@ -442,6 +442,9 @@ def _keep_going(c, P, o: dict, now: float) -> Optional[dict]:
     did = selfheal._owner_decision_open(c, P, tid)
     if did:
         return wait(f"a decision of yours is open ({did})")
+    from . import progress_limits
+    if progress_limits.waits(c, pid, tid):
+        return wait("you said stop, or were asked whether it goes on: only your own answer moves it")
     if d.get("recovery_case"):
         L = c._lead_any()
         case = L.case(str(d["recovery_case"])) if L is not None else None

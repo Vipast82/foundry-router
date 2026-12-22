@@ -197,6 +197,15 @@ def test_the_hook_keeps_its_executable_mode(tmp_path, kit):
     assert git(g, "ls-tree", branch, "tools/hooks/pre-commit").startswith("100755")
 
 
+def test_no_upgrade_starts_from_a_merge_that_is_being_tested(tmp_path, kit):
+    kd, root = kit
+    g = seed(tmp_path, kd)
+    kit_v11(kd, root)
+    git(g, "checkout", "-q", "-b", "merge-check/art")
+    code, out = run(args(g, kd))
+    assert code == 2 and "merge of track art is being tested" in out and "KIT BRANCH" not in out
+
+
 def test_no_edits_means_no_sprint(tmp_path, kit):
     kd, root = kit
     g = seed(tmp_path, kd)
@@ -338,7 +347,7 @@ def test_the_real_kit_seeds_a_game_that_is_up_to_date(tmp_path):
     assert p["unchanged"] == len(files) and KU.changes(p) == 0 and not p["edited"]
     assert NG.LOCK_REL not in files and "tools/rojo_serve.ps1" not in files
     assert (NG.KIT_DIR / "KIT_VERSION").read_text(encoding="utf-8").strip() == \
-        NG.kit_version() == "1.4.0"                             # v0.181.370: kit 1.4.0
+        NG.kit_version() == "1.6.0"
     assert (NG.KIT_DIR / "template" / "docs" / "runbooks" / "KIT_UPGRADE.md").is_file()
 
 

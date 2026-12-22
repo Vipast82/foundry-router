@@ -227,6 +227,28 @@ function Get-GateIndex([string]$IndexPath) {
     Write-Output $rows
 }
 
+# The PASS lines a check file says it prints: M.EXPECTS = { "...", one per line }. $null = no list.
+function Get-GateExpects([string]$CheckPath) {
+    if (-not (Test-Path -LiteralPath $CheckPath)) { return $null }
+    $names = @()
+    $in = $false
+    foreach ($line in (Get-Content -LiteralPath $CheckPath -Encoding UTF8)) {
+        $t = $line.Trim()
+        if (-not $in) {
+            if ($t -cnotmatch '^(?:\w+\.|local\s+)?EXPECTS\s*=\s*\{(.*)$') { continue }
+            $in = $true
+            $t = $matches[1].Trim()
+        }
+        # only strings and commas count, so a quote in a comment is no name
+        while ($t -match '^(?:"((?:[^"\\]|\\.)*)"|''((?:[^''\\]|\\.)*)'')\s*[,;]?\s*(.*)$') {
+            $names += ([string]$matches[1] + [string]$matches[2])
+            $t = [string]$matches[3]
+        }
+        if ($t.StartsWith('}')) { return , $names }
+    }
+    return $null
+}
+
 # -Regression values: none | subset:<name> | full | a comma/space list of suite ids
 # (the same selection grammar GateRunner.run accepts). Problems go to $script:gateProblems
 # so a failed selection can never be mistaken for a suite list.
@@ -316,6 +338,8 @@ if (-not $Finish) {
         foreach ($r in $selected) { $selectedIds[$r.id] = $true }
         $debt = @()
         $declared = @(Select-String -LiteralPath $indexPath -Pattern '^\s+id = "').Count
+        # local declaredLists = true: expectPass is the length of the check's own EXPECTS list
+        $lists = [bool](Select-String -LiteralPath $indexPath -Pattern '^local declaredLists = true' -Quiet)
         foreach ($f in $Files) {
             # a new check file may live in the tests/checks/ folder mount (tests/checks/<Name>_check.lua)
             if ($f -match '^tests/(?:checks/)?([A-Za-z0-9_]+)_check\.lua$') {
@@ -335,6 +359,12 @@ if (-not $Finish) {
             if (-not $r.PSObject.Properties['expectPass']) { $problems += "FAIL: GATE index suites - row $($r.id) has no expectPass field" }
             elseif ($r.expectPass -eq 'nil') { $problems += "INFO: GATE index suites - $($r.id) expectPass UNPINNED (out of full until its first green run)" }
             $testFile = Join-Path $root ('tests/' + $r.file + '.lua')
+            if ($lists -and $selectedIds.ContainsKey($r.id) -and (Test-Path -LiteralPath $testFile)) {
+                $names = Get-GateExpects $testFile
+                if ($null -eq $names) { $problems += "FAIL: GATE index suites - $($r.id): tests/$($r.file).lua has no EXPECTS list of the PASS lines it prints" }
+                elseif (@($names | Select-Object -Unique).Count -ne $names.Count) { $problems += "FAIL: GATE index suites - $($r.id): EXPECTS in tests/$($r.file).lua names a line twice" }
+                elseif ([string]$r.expectPass -ne 'nil' -and [int]$r.expectPass -ne $names.Count) { $problems += "FAIL: GATE index suites - $($r.id): expectPass is $($r.expectPass), but EXPECTS in tests/$($r.file).lua names $($names.Count) lines" }
+            }
             # A row this run actually selects must exist and be mountable (FAIL). A row it
             # does not select is reported as debt (INFO + the MOUNT-DEBT line); the debt blocks
             # only the runs that select them.

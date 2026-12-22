@@ -102,6 +102,21 @@ def current() -> dict:
     return dict(_client.get() or {"client_id": "anonymous"})
 
 
+# work whose text is for nobody but the call itself: the player walk's list (player_walk.py). Its
+# calls are archived like any other; no page, key, search, prompt or training set gets them back
+PRIVATE_WORK = "PLAYER-WALK"
+PRIVATE_SQL = ("(COALESCE(work_task_id, '') = 'PLAYER-WALK' AND COALESCE(role, '') = 'visual_reviewer' "
+               "AND COALESCE(run_id, '') LIKE 'walk-%')")
+
+
+def private(row: Optional[dict] = None) -> bool:
+    """The walk's own call (this one, or a kept record's), as the coordinator bound it: its task, its
+    role and its run. A sprint that only has the name hides nothing. PRIVATE_SQL says the same."""
+    c = current() if row is None else row
+    return str(c.get("work_task_id") or "") == PRIVATE_WORK and c.get("role") == "visual_reviewer" \
+        and str(c.get("run_id") or "").startswith("walk-")
+
+
 def signed_in(user: str) -> None:
     """v0.181.371: this request comes from a control-center session, which the middleware does
     not read: it acts for `user` ("" = an admin), not as a call without a key. Set after the

@@ -561,6 +561,12 @@ def _backfill_reset(c, P, t: dict, hist: list, before: float) -> list[str]:
     return done
 
 
+def _owners_stop(c, P, tid: str) -> bool:
+    """The owner said stop, or is asked whether it goes on (progress_limits.py)."""
+    from . import progress_limits
+    return bool(progress_limits.waits(c, P.id, tid))
+
+
 def fixed_releases(c, P) -> list[dict]:
     if not _setting(P, "self_heal_reverify_fixed"):
         return []
@@ -569,8 +575,8 @@ def fixed_releases(c, P) -> list[dict]:
         if t["state"] != S.BLOCKED:
             continue
         d = t.get("data") or {}
-        if d.get("auto_heal"):
-            continue                 # a scheduled auto-heal retry owns it
+        if d.get("auto_heal") or _owners_stop(c, P, t["task_id"]):
+            continue                 # a scheduled auto-heal retry owns it, or the owner's word holds
         hist = c.store.history(P.id, t["task_id"])
         block_ts, episode = _episode(hist)
         if not episode:
@@ -776,7 +782,7 @@ def upgrade_reruns(c, P) -> list[dict]:
         if t["state"] != S.BLOCKED:
             continue
         d = t.get("data") or {}
-        if d.get("auto_heal") or d.get("hold"):
+        if d.get("auto_heal") or d.get("hold") or _owners_stop(c, P, t["task_id"]):
             continue
         done = dict(d.get("self_heal_upgrade") or {})
         if v in done or (done and now - max(float(x) for x in done.values())

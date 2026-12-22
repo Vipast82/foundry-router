@@ -13,13 +13,20 @@
 --               The expr is evaluated in that VM with S = the suite module and P1 = the real test
 --               player (server: first player, client: LocalPlayer). A "<" in the expr marks a
 --               DYNARG placeholder (a value pasted from an earlier step's output).
---   expectPass  the PASS lines a green run prints; nil until its first green run (then it stays
---               out of "full" and a gate that selects it fails)
+--   expectPass  how many lines the check's own EXPECTS list names (never the number the first run
+--               happened to print); nil until its first green run (then it stays out of "full" and
+--               a gate that selects it fails)
 --   designedFails  FAIL lines that are expected (the negative control)
 --   mutatesProfile  true when the suite changes saved player data (it must restore it)
 --   notes       one line: what the suite proves
 --   loader      "mounted" = require-able in-VM; "bridge" = run per the suite's header runbook
 --   mounts      optional { <vm> = "<datamodel path>" }; checks/ rows get theirs below
+--
+-- Every check file names the PASS lines it prints, M.EXPECTS = { "...", ... }. With the next line the
+-- gate fails a row whose expectPass is not the length of that list, or whose run misses one of them.
+-- (A game made before kit 1.5.0 takes the line in the change that gives every check its list.)
+local declaredLists = true
+
 local entries = {
     {
         id = "SampleService",
@@ -64,4 +71,4 @@ for _, e in entries do
     end
 end
 
-return { entries = entries, subsets = subsets, checksFolder = CHECKS_FOLDER, checkMounts = checkMounts }
+return { entries = entries, subsets = subsets, declaredLists = declaredLists, checksFolder = CHECKS_FOLDER, checkMounts = checkMounts }

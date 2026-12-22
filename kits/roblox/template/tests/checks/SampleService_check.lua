@@ -12,6 +12,14 @@ local RunService = game:GetService("RunService")
 
 local M = {}
 
+-- Every PASS line a green run prints; expectPass in tests/RegressionIndex.lua is their number.
+M.EXPECTS = {
+    "SampleService c1 bump(3) from 0 gives 3",
+    "SampleService c2 bump(0) is refused and changes nothing",
+    "SampleService c3 the total is capped",
+    "SampleService c4 reset clears the counter",
+}
+
 local FAKE = { UserId = -424242 }
 
 local function check(out, name, ok, why)

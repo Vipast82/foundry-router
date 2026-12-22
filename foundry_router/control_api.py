@@ -451,6 +451,18 @@ async def board(request: Request, project: str = ""):
     return _cc(request).board_view(s["projects"], project)
 
 
+@router.get("/control/api/quality")
+@_guard
+async def quality(request: Request, project: str = ""):
+    """How well the work goes, per project, as the coordinator's heartbeat reports it: each
+    measure for the newest 25 finished sprints and the 25 before them, and the models that
+    served each role with their tokens. Read-only; `[automation] quality_records` turns it on."""
+    s = _op(request)
+    if project and s["projects"] and project not in s["projects"]:
+        raise ControlError("unknown project", "not_found", 404)
+    return _cc(request).quality_view(s["projects"], project)
+
+
 @router.get("/control/api/orders")
 @_guard
 async def orders(request: Request, project: str = ""):

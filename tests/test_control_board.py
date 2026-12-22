@@ -148,7 +148,7 @@ console.log(JSON.stringify({first, second, marked, none: el.innerHTML}));
 def test_the_automation_page_has_the_status_tab_wired():
     html = PAGE.read_text(encoding="utf-8")
     assert 'id="tab-status"' in html and 'id="v-status"' in html
-    assert '"tracks", "status", "orders", "services"' in html
+    assert '"tracks", "status", "quality", "walk", "pictures", "orders", "services"' in html
     assert 'if (S.view === "status") return renderBoard();' in html
     assert 'else if (a.startsWith("bd-")) boardClick(a, b);' in html
     assert 'S.view === "status" && !busy("v-status")' in html      # refreshes itself

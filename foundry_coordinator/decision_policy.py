@@ -84,6 +84,7 @@ CATEGORIES = (PRODUCT, USER_ACTION, AUTOMATION)
 # scope / expectation / policy changes and plan questions (obligation conflicts)
 PRODUCT_KINDS = frozenset({"approval", "scope_change", "scope_request", "expectation_change",
                            "policy", "playbook_promotion", "quarantine_check", "commit_owner",
+                           "sprint_limit",
                            "obligation_conflict", "obligation_phase"})
 # lead escalations that are the lead's own product question (lead.py _route)
 LEAD_PRODUCT_REASONS = frozenset({"lead_asks", "scope_core", "external"})

@@ -101,9 +101,12 @@ def from_db(path: str, after_id: int = 0, unreadable=None) -> Iterator[dict]:
             def q(self, sql, args=()):
                 return [dict(x) for x in c.execute(sql, tuple(args)).fetchall()]
         unpack = BlobStore(_Ro()).unpack
+    from foundry_router.client_auth import private
     try:
         for r in c.execute("SELECT * FROM capture_records WHERE id > ? ORDER BY id", (after_id,)):
             d = dict(r)
+            if private(d):               # the player walk's list is for nobody but the walk
+                continue
             try:
                 d["body"] = unpack(json.loads(d["body"] or "{}"))
                 d["redaction"] = json.loads(d["redaction"] or "{}")

@@ -28,7 +28,7 @@ from . import handoff
 from . import selfheal
 from . import studio_reserve  # noqa: F401  (registers the studio_reserve hold owner)
 from . import crashguard
-from . import build_journal, skills_install
+from . import build_journal, pictures, quality, skills_install
 from .adapters import Project
 from .adapters.clientset import worker_client_of
 from .adapters.base import (FAIL, PASS, UNKNOWN, SessionState, VerificationResult,
@@ -301,17 +301,25 @@ class Coordinator:
         return entry
 
     def repair_reopen(self, project_id: str, task_id: str, deps: list[str], actor: str,
-                      repair_of: str, assignment: str) -> dict:
+                      repair_of: str, assignment: str, track: str = "", base: str = "") -> dict:
         """Put a COMPLETE sprint back on the main queue to repair what a later check found
         (2026-10-30: track rt's merge Studio batch was red for GF-RT1..3, whose code was
         already on master). Fresh attempts; the assignment rides as a Lead assignment so the
-        first session starts from the failing rows."""
+        first session starts from the failing rows. `track`: on that track instead, whose branch
+        was rebased onto main and is at `base` now."""
         t = self.store.task(project_id, task_id)
         if t is None or t["state"] != S.COMPLETE:
             raise ValueError(f"{project_id}/{task_id} is not COMPLETE")
         deps = [d for d in deps if d != task_id and self.store.task(project_id, d)]
         keep = {k: v for k, v in (t.get("data") or {}).items()
                 if k in ("baseline_dirty", "task_base")}
+        if base and keep.get("task_base"):
+            try:
+                kept = self.projects[project_id].ws.is_ancestor(keep["task_base"], base)
+            except Exception:                                     # noqa: BLE001 (rewritten away)
+                kept = False
+            if not kept:
+                keep["task_base"] = base
         keep["repair"] = {"of": repair_of, "by": actor, "ts": self.clock()}
         keep["lead_assignment"] = {
             "case_id": f"repair:{repair_of}"[:120], "assignment": assignment[:4000],
@@ -327,7 +335,7 @@ class Coordinator:
                                    closeout_id=None, next_action=None, started_ts=None,
                                    data=keep)
             entry = self.store.approve(project_id, task_id, deps, actor,
-                                       f"repair: {repair_of}"[:200], track="")
+                                       f"repair: {repair_of}"[:200], track=track)
             self.store.event(project_id, task_id, "repair_reopened", detail={
                 "repair_of": repair_of, "deps": deps, "actor": actor})
         return entry
@@ -492,6 +500,16 @@ class Coordinator:
                 build_journal.sweep(self, P)
             except Exception as e:                                # noqa: BLE001
                 self.log(f"{pid}: build journal sweep failed: {type(e).__name__}: {e}")
+            try:
+                # what served each session and what became of each review finding (the
+                # Quality page; off while [automation] quality_records is off)
+                quality.sweep(self, P)
+                __import__(f"{__package__}.second_look", fromlist=["sweep"]).sweep(self, P)
+                __import__(f"{__package__}.review_rule", fromlist=["sweep"]).sweep(self, P)
+                __import__(f"{__package__}.walk", fromlist=["tick"]).tick(self, P)
+                pictures.sweep(self, P)
+            except Exception as e:                                # noqa: BLE001
+                self.log(f"{pid}: quality records failed: {type(e).__name__}: {e}")
             # Foundry-shipped Kilo skills into the game's local skill folder (gap 7; off
             # while [skills] install is empty; never raises)
             skills_install.tick(self, P)
@@ -501,7 +519,16 @@ class Coordinator:
                 self.log(f"{pid}: Claude usage refresh failed: {type(e).__name__}: {e}")
             # main sprints told this tick to wait for the main checkout (queue order)
             self._lane_yielded[pid] = []
+            # while a merge is tested the main checkout does not hold main: main sprints wait
+            testing = self.tracks.merger.candidate_on(P)
             for t in self.store.tasks(pid):
+                if testing and t["state"] not in S.TERMINAL and \
+                        not self.tracks.is_track(self.tracks.project_for(P, t)):
+                    note = f"waiting for the merge of track {testing} (tested in the main checkout)"
+                    # (a blocked, failed or paused sprint keeps the words that say why)
+                    if t["state"] in S.ACTIVE and t.get("next_action") != note:
+                        self.store.update_task(pid, t["task_id"], next_action=note)
+                    continue
                 # 0.147.0: re-read the row right before its step. An earlier task's
                 # long step (a 13-min verify) left this snapshot stale, and an
                 # operator unblock made meanwhile was overwritten by it (GF-NAME1,
@@ -866,6 +893,18 @@ class Coordinator:
             if fix:
                 return self._note(P, t, f"waiting for {fix}'s fix round (a sprint sent back "
                                         f"by review goes before a new one on this track)")
+            wait = __import__(f"{__package__}.walk", fromlist=["hold"]).hold(self, P, t)
+            if wait:                               # a milestone waits for the player walk
+                return self._note(P, t, wait)
+            from . import sizing                   # a sprint too big for one piece is split first
+            wait = sizing.plan(self, P, t)
+            if not wait and not sizing.pending(self, P, tid):
+                wait = pictures.agree(self, P, t)  # what the pictures must show, before the build
+            if wait:
+                if not self.tracks.is_track(P):    # a later sprint does not take its turn
+                    self._lane_yielded.setdefault(P.id, []).append(tid)
+                return self._note(P, t, wait)
+            t = self.store.task(pid, tid) or t     # with the list: its data is written back below
         lim = P.profile
         free = bool(t["data"].get("free_retry"))
         attempt = t["attempt"] + (0 if free else 1)
@@ -882,6 +921,10 @@ class Coordinator:
             paid = bool(pend0.get("run_id") and pend0.get("attempt") == attempt
                         and self._lc_run_paid(P, tid, pend0["run_id"]))
             if not paid:
+                from . import progress_limits
+                if progress_limits.at_ceiling(self, P, t):
+                    return
+                t = self.store.task(pid, tid) or t
                 charge, stop = self._lc_budget(P, t, free)
                 if stop:
                     return
@@ -904,18 +947,9 @@ class Coordinator:
             return self._stop(P, t, S.FAILED, {
                 "reason": f"{t['sessions']} sessions used (max_sessions_per_task)"},
                 cls="sessions_exhausted")
-        from . import budget_policy, infra
-        minutes = budget_policy.minutes_limit(P, t)       # the project's + this sprint's own
-        if minutes and t["started_ts"]:
-            active = infra.active_seconds(self, t)
-            if active > minutes * 60:
-                # active time only: overnight idle, parked, paused and waiting time is free
-                why = budget_policy.try_extend_time(self, P, t, active)
-                if why:
-                    return self._stop(P, t, S.FAILED, {
-                        "reason": budget_policy.stop_reason(self, P, t, active, why)},
-                        cls="task_minutes")
-                t = self.store.task(pid, tid) or t
+        if self._minutes_used(P, t):
+            return
+        t = self.store.task(pid, tid) or t
         try:
             spec = P.adapter.describe(tid)
         except AdapterError as e:
@@ -1022,6 +1056,12 @@ class Coordinator:
                              writer=True)
         if held:
             return
+        if (t.get("data") or {}).get("size"):
+            from . import sizing
+            if sizing.split(self, P, t):           # its parts are in the queue before it now
+                if not self.tracks.is_track(P):    # no later sprint takes the checkout before them
+                    self._lane_yielded.setdefault(P.id, []).append(tid)
+                return
         if not self.tracks.is_track(P):
             self._mark_lane_yields(P, self.store.task(P.id, t["task_id"]) or t)
         if infra.preflight_blocks(self, P, t, P.profile.persona("implementer", tid)):
@@ -1125,6 +1165,9 @@ class Coordinator:
                                          studio=owner_words(P.profile))
         prompt += self._images_brief(P, spec)
         prompt += self._models3d_brief(P, spec)
+        prompt += pictures.prompt_section(self, P, t, spec, first=not findings)
+        from . import progress_limits
+        prompt += progress_limits.other_way(self, P, tid)
         if inter:
             prompt += ("\n## Intermediate gate outputs\nThese task-owned files are untracked "
                        "intermediate gate output: " + ", ".join(inter[:8]) + ". They do not "
@@ -1431,6 +1474,9 @@ class Coordinator:
             # nothing else touches it (no prompt, no commit) until the run's one result prompt
             self.studio_calls.tick(P, t, s)
             return
+        if pictures.looking(t):          # its first model is being looked at: nothing else
+            pictures.first_look(self, P, t, {})
+            return
         if self._context_wrapup_prompt(P, t):
             return                       # the stopped session commits and reports first
         # W1.4: commit messages without the task prefix are the coordinator's to fix,
@@ -1506,6 +1552,8 @@ class Coordinator:
             if self.studio_calls.on_request(P, self.store.task(pid, tid), s, studio_req):
                 return                   # the scripted Studio half runs (or the block was refused)
             self._memory_notes(P, t, s)
+        if status == "FIRST_LOOK" and pictures.first_look(self, P, self.store.task(pid, tid), rep):
+            return                       # the reviewer looks at the first model of a family
         if self.frontier.on_idle(P, self.store.task(pid, tid), rep):
             return                       # a frontier phase started, continued or handed back
         if not blocked and self.helpers.enabled(P) and \
@@ -1965,6 +2013,9 @@ class Coordinator:
                 prompt = (P.adapter.closeout_prompt(spec, ctx) if phase == "closeout" else
                           P.adapter.repair_prompt(spec, t["data"].get("findings") or [], ctx)
                           if t["data"].get("findings") else P.adapter.implement_prompt(spec, ctx))
+                if phase == "closeout":
+                    from . import review_rule
+                    prompt += review_rule.close_text(review_rule.notes(self.store, pid, t))
                 if phase != "closeout":
                     prompt += self._skills_block(P, tid, spec)
                 if phase != "closeout" and self._lc(P):
@@ -2911,6 +2962,9 @@ class Coordinator:
                                f"before the review"})
         if self._lc(P) and self._lc_resume_continuation(P, t):
             return                       # a pending continuation at this head: never re-reviewed
+        from . import review_rule, second_look
+        if second_look.busy(self, P, t) or review_rule.busy(self, P, t):
+            return                       # the review is in; it is being looked at once more
         # B4: a review started early (while vision ran) for this head is collected, never
         # paid for twice
         early = self.early_review_collect(P, t, head)
@@ -2945,13 +2999,15 @@ class Coordinator:
                          + (f", {ent[1]['persona']}" if ent else "") + ")")
 
     def _review_prepare(self, P: Project, t: dict, head: str,
-                        early: bool = False) -> Optional[dict]:
+                        early: bool = False, blind: str = "") -> Optional[dict]:
         """Everything before the paid review call: reuse, budgets, the reviewer's
         independence, the packet, the journal entry and the binding. None = handled
         here (or, early, not startable now); {"apply": review} = reuse that review;
         else the call context for _review_call / _review_finish. With early=True
         (B4, the fast lane starts the review while vision runs) nothing stops,
-        blocks or moves the task: any such condition only means "not early"."""
+        blocks or moves the task: any such condition only means "not early". `blind` (with
+        early): the id of an approval that is looked at once more, without a word of it, of
+        any earlier review or of a budget (review_rule.py)."""
         pid, tid = P.id, t["task_id"]
         spec, spec_from, spec_notes = self._reviewed_spec(P, tid, head)
         if not P.profile.review.get("required", True):
@@ -2961,7 +3017,7 @@ class Coordinator:
                 "review_id": "policy:review-not-required", "reviewed_commit_sha": head},
                 reviewed_sha=head, review_id="policy:review-not-required")
             return None
-        prior = self.store.reviews(pid, tid, head)
+        prior = [] if blind else self.store.reviews(pid, tid, head)
         # only a review made from the current packet format is this commit's review;
         # one from an older format (possibly truncated, no phase contract) is kept in
         # the audit trail and its findings carried forward, never reused as a verdict
@@ -2999,10 +3055,11 @@ class Coordinator:
             return None
         if self._held(P, t, "review"):
             return None                  # a paused project starts no new paid review
-        all_reviews = self.store.reviews(pid, tid)
+        from . import review_rule
+        all_reviews = [r for r in self.store.reviews(pid, tid) if not review_rule.is_blind(r)]
         cap = P.profile.limit("max_review_calls", 4)
-        lc_calls = self._lc(P, "obligations")
-        if not lc_calls and len(all_reviews) >= cap:
+        lc_calls = self._lc(P, "obligations") and not blind
+        if not lc_calls and not blind and len(all_reviews) >= cap:
             if early:
                 return None
             self.store.release(pid, tid)
@@ -3017,6 +3074,9 @@ class Coordinator:
         if acc.get("head") == head and acc.get("role") in P.profile.roles:
             role = acc["role"]           # audit D: the alternate reviewer after access faults
         persona = P.profile.persona(role, tid)
+        if blind:
+            from .automation import get as auto_get
+            persona = str(auto_get(P, "blind_review_persona") or "").strip() or persona
         authors = (self.helpers.authors(pid, tid) | self.frontier.authors(pid, tid)
                    | self.retry_guidance.authors(t))
         for session in self.store.sessions(pid, tid):
@@ -3039,6 +3099,8 @@ class Coordinator:
                 self._block(P, t, "review needs Foundry ([foundry] url) and none is configured")
             return None
         key = f"review:{pid}:{tid}:{head}:{role}:{n}:p{R.PACKET_VERSION}"
+        if blind:
+            key = f"blind-{key}:{blind}"
         if (self.store.op(key) or {}).get("status") == "done":
             return None
         if lc_calls and not self._lc_charged(P, tid, "review_calls", key):
@@ -3056,9 +3118,10 @@ class Coordinator:
             if lim["remaining"] <= 0:
                 if not early:
                     self.store.release(pid, tid)
-                    self._stop(P, t, S.BLOCKED, {
+                    self._limit_stop(P, t, S.BLOCKED, {
                         "blocker": f"review budget used ({lim['used']}/{lim['max']} review "
-                                   f"calls, budget ledger)"}, cls="review_budget")
+                                   f"calls, budget ledger)"}, "review_budget",
+                        f"its last {lim['base_max']} reviews moved nothing", S.VERIFYING)
                 return None
         base = t["data"].get("task_base") or t["base_sha"]
         ver = self.store.verification(t["verification_id"], pid, tid)
@@ -3083,7 +3146,7 @@ class Coordinator:
                 except Exception:                                 # noqa: BLE001
                     pass
             return R.default_diff_priority(f["path"], spec, f.get("binary", False))
-        earlier = [r for r in self.store.reviews(pid, tid) if r["valid"]
+        earlier = [r for r in ([] if blind else self.store.reviews(pid, tid)) if r["valid"]
                    and r["verdict"] != "APPROVED"
                    and (r["reviewed_sha"] != head or R.packet_version(r) != R.PACKET_VERSION
                         or r["review_id"] in again)]
@@ -3165,7 +3228,7 @@ class Coordinator:
             files=rv_files, patch=lambda rel: self._review_patch(P, rv_mixed, dbase, head, rel),
             priority=priority, evidence=evidence, contract=contract,
             provenance={"spec_from": spec_from, "notes": list(spec_notes or []) + dnotes},
-            budget=budget,
+            budget=budget, lfs_sizes=review_rule.on(P),
             earlier=earlier, authors=authors, question=P.profile.review.get("question") or "")
         split = None
         if info["insufficient"] and not early and \
@@ -3189,7 +3252,7 @@ class Coordinator:
                     priority=priority, evidence=evidence, contract=contract,
                     provenance={"spec_from": spec_from,
                                 "notes": list(spec_notes or []) + dnotes + [snote]},
-                    budget=budget, earlier=earlier, authors=authors,
+                    budget=budget, earlier=earlier, authors=authors, lfs_sizes=review_rule.on(P),
                     question=P.profile.review.get("question") or "")
         if info["insufficient"]:
             if early:
@@ -3205,9 +3268,10 @@ class Coordinator:
                 "reviewed_commit_sha": head, "packet_version": R.PACKET_VERSION,
                 "older": [{"review_id": r["review_id"], "verdict": r["verdict"],
                            "packet_version": R.packet_version(r)} for r in older]})
-        self._settle_stale_review_ops(P, t, key)
-        self.store.op_begin(key, pid, tid, "review")
-        if self._lc(P, "obligations"):
+        if not blind:
+            self._settle_stale_review_ops(P, t, key)
+            self.store.op_begin(key, pid, tid, "review")
+        if lc_calls:
             self._lc_charge(P, t, "review_calls", key)
         cov = info["coverage"]
         meta_packet = {"version": R.PACKET_VERSION, "phase": info["phase"], "spec_from": spec_from,
@@ -3219,8 +3283,9 @@ class Coordinator:
                        "early": bool(early)}
         if split:
             meta_packet["split"] = {"part": split[1] + 1, "of": split[2], "files": len(split[3])}
-        rsid = f"review-{t['run_id']}-{n}"
+        rsid = f"review-{t['run_id']}-{'b-' + blind[-12:] if blind else n}"
         prep = {"key": key, "rsid": rsid, "role": role, "persona": persona, "packet": packet,
+                "words": review_rule.words(P), "rule": review_rule.on(P),
                 "max_tokens": budget["max_tokens"], "meta_packet": meta_packet, "head": head,
                 "scope": spec.scope}
         try:
@@ -3236,12 +3301,13 @@ class Coordinator:
         if prep.get("bind_error") is not None:
             return None, None, prep["bind_error"]
         mt = int(prep["max_tokens"] or 4000)
+        system, schema = prep.get("words") or (R.SYSTEM, R.SCHEMA)
         for _ in range(3):
             try:
                 text, meta = P.foundry.chat(prep["persona"], [
-                    {"role": "system", "content": R.SYSTEM},
+                    {"role": "system", "content": system},
                     {"role": "user", "content": prep["packet"]}],
-                    session_id=prep["rsid"], schema=R.SCHEMA, max_tokens=mt)
+                    session_id=prep["rsid"], schema=schema, max_tokens=mt)
                 return text, meta, None
             except FoundryDenied as e:
                 return None, None, e
@@ -3297,8 +3363,16 @@ class Coordinator:
             return None
         self._end_review_binding(P, rsid, "done")
         try:
+            quality.note_review_call(self, P, t, prep, meta)
+        except Exception as e:                                    # noqa: BLE001 (a record only)
+            self.log(f"{pid}/{tid}: quality record of the review failed: {type(e).__name__}: {e}")
+        try:
             res = R.validate(text, project_id=pid, task_id=tid, head_sha=head, scope=prep["scope"])
             res["packet"] = prep["meta_packet"]
+            from . import review_rule
+            if prep.get("rule"):
+                res = review_rule.settle(self, P, t, res, text)
+            res.pop("said", None)
             rid = self.store.save_review(pid, tid, head, prep["role"], prep["persona"],
                                          res["verdict"], True, "", res, text)
         except R.ReviewInvalid as e:
@@ -3744,6 +3818,16 @@ class Coordinator:
                                         f"part follows")
             rev = self._split_verdict(seen)
         res = rev["result"]
+        if rev["verdict"] == "APPROVED":     # before anything of the approval is recorded
+            from . import review_rule, second_look            # what its tests ask less of now
+            more = second_look.hold(self, P, t, rev) or \
+                review_rule.hold(self, P, self.store.task(pid, tid) or t, rev)
+            if more and "wait" in more:          # still REVIEWING: this review is applied again
+                return self._note(P, t, more["wait"]) if more["wait"] else None
+            if more and more.get("review"):
+                return self._apply_review(P, self.store.task(pid, tid) or t, more["review"])
+            if more:
+                return self._review_changes(P, self.store.task(pid, tid) or t, rev, more["findings"])
         if self._lc(P) and self._lc_apply_review(P, t, rev):
             return
         if rev["verdict"] == "APPROVED":
@@ -3763,16 +3847,20 @@ class Coordinator:
                     review_id=rev["review_id"], blocker=ask,
                     data={**((self.store.task(pid, tid) or t)["data"] or {}),
                           "findings": findings})
-            if self.fast_lane.on(P, tid) and self.fast_lane.review_changes(P, t, rev, findings):
-                return           # B4: the same warm session fixes it (one round, no cold start)
-            return self.store.transition(pid, tid, S.CHANGES_REQUIRED, {
-                "review_id": rev["review_id"], "findings": findings, "verdict": "CHANGES_REQUIRED"},
-                review_id=rev["review_id"], data={**t["data"], "findings": findings})
+            return self._review_changes(P, t, rev, findings)
         self.store.release(pid, tid)
         self._stop(P, t, S.BLOCKED, {
             "blocker": "reviewer: " + ("; ".join(R.findings_for_repair(res)) or "BLOCKED"),
             "review_id": rev["review_id"], "verdict": "BLOCKED"}, cls="review_blocked",
             review_id=rev["review_id"])
+
+    def _review_changes(self, P: Project, t: dict, rev: dict, findings: list) -> None:
+        """What a reviewer asked for goes back to the sprint."""
+        if self.fast_lane.on(P, t["task_id"]) and self.fast_lane.review_changes(P, t, rev, findings):
+            return               # B4: the same warm session fixes it (one round, no cold start)
+        self.store.transition(P.id, t["task_id"], S.CHANGES_REQUIRED, {
+            "review_id": rev["review_id"], "findings": findings, "verdict": "CHANGES_REQUIRED"},
+            review_id=rev["review_id"], data={**t["data"], "findings": findings})
 
     # -- APPROVED / CLOSING ----------------------------------------------------------
 
@@ -3883,8 +3971,11 @@ class Coordinator:
                     self._lc_charge(P, t, "sessions", f"session:{run_id}")
                     self._lc_charge(P, t, "closeout", f"closeout:{run_id}")
                 try:
+                    from . import review_rule
                     sid = self._start_session(P, tid, spec, "closeout", "implementer", run_id,
-                                              t["attempt"], P.adapter.closeout_prompt(spec, ctx),
+                                              t["attempt"], P.adapter.closeout_prompt(spec, ctx)
+                                              + review_rule.close_text(
+                                                  review_rule.notes(self.store, pid, t)),
                                               meta={**(self._lc_session_meta(P, P.ws.head())
                                                        or {}),
                                                     **({"closeout_frontier": True}
@@ -4151,6 +4242,7 @@ class Coordinator:
         except Exception:                                         # noqa: BLE001
             changed, commits = [], []
         rev = self.store.review(t.get("review_id") or "", pid, tid) if t.get("review_id") else None
+        from . import review_rule
         apr = self.store.approvals(pid, tid, "visual")
         fl = (t["data"].get("fast_lane") or {}) if isinstance(t["data"], dict) else {}
         gate = None
@@ -4172,6 +4264,7 @@ class Coordinator:
                 "visual": {"approver": apr[-1]["approver"], "note": apr[-1].get("note"),
                            "revision": apr[-1]["revision"]} if apr else None,
                 "vision_notes": list(fl.get("vision_notes") or [])[:30], "gate": gate,
+                "review_notes": review_rule.notes(self.store, pid, t),
                 "date": time.strftime("%Y-%m-%d", time.localtime(self.clock()))}
 
     def _closeout_retry(self, P: Project, t: dict, why: str, cid: str = "") -> None:
@@ -4543,6 +4636,20 @@ class Coordinator:
             self._training_negative(P, self.store.task(project_id, task_id) or out)
         except Exception as e:                                    # noqa: BLE001
             self.log(f"{project_id}/{task_id}: training manifest failed: {e}")
+        try:
+            from . import progress_limits
+            progress_limits.cancelled(self, project_id, task_id)
+        except Exception as e:                                    # noqa: BLE001 (it is cancelled)
+            self.log(f"{project_id}/{task_id}: its question was not withdrawn: {e}")
+        size = (t.get("data") or {}).get("size") or {}
+        left = [i for i in size.get("ids") or [] if size.get("state") == "split"
+                and (self.store.task(project_id, i) or {}).get("state") not in (None, *S.TERMINAL)]
+        if left:                                 # sizing.py: a cancelled sprint says nothing about its parts
+            self.store.event(project_id, task_id, "operator_notice", detail={
+                "kind": "split_parts_left", "alert_class": "watch", "parts": left,
+                "title": f"{task_id} is cancelled, its parts are not",
+                "text": f"{task_id} was cancelled. Its parts are still in the queue and will be built: "
+                        f"{', '.join(left)}. Cancel them too if you do not want them."})
         return out
 
     def unblock(self, project_id: str, task_id: str, resolution: str, reset_attempts: bool = False,
@@ -5231,7 +5338,7 @@ class Coordinator:
     LC_PENDING = "lc_pending_continuation"
     # decision kinds whose answer may be "stop the task" (Recovery._escalation_answer)
     LC_STOP_KINDS = ("recovery_escalation", "no_progress", "review_access",
-                     "implementer_blocked", "commit_owner")
+                     "implementer_blocked", "commit_owner", "sprint_limit")
     # the control center shows (and hashes) at most this much of a question
     LC_UI_QUESTION_CHARS = 1500
 
@@ -5258,9 +5365,9 @@ class Coordinator:
         return self._obligations
 
     def _renewal_cap(self, project: str) -> int:
-        from .automation import get as auto_get
+        from . import budget_policy
         P = self.projects.get(project)
-        return int(auto_get(P, "budget_renewals_per_day") or 0) if P is not None else 0
+        return budget_policy.renewals_per_day(self, P) if P is not None else 0
 
     def _renewal_ref_ok(self, project: str, task: str, ref: str, counter: str) -> bool:
         from . import budget_policy
@@ -5268,7 +5375,7 @@ class Coordinator:
         return P is not None and budget_policy.renewal_ref_ok(self, P, task, ref)
 
     def extend_time(self, project_id: str, task_id: str, minutes: int, actor: str = "operator",
-                    note: str = "") -> dict:
+                    note: str = "", channel: str = "") -> dict:
         """The owner's own grant of active minutes to one sprint, live (no restart, the
         project's max_task_minutes untouched). A sprint stopped on its minutes goes on."""
         from . import budget_policy
@@ -5281,7 +5388,14 @@ class Coordinator:
             raise ValueError("give between 1 minute and 14 days")
         if not P.profile.limit("max_task_minutes", 0):
             raise ValueError(f"{project_id} has no max_task_minutes: nothing to extend")
+        from . import progress_limits
+        if channel != "control":
+            progress_limits.owner_only(self, project_id, task_id)
         g = budget_policy._grant(self, P, t, minutes, actor, note or "granted by hand")
+        if progress_limits.on(self, P):
+            progress_limits.began(self, P, task_id)
+        stopped = channel == "control" and progress_limits.own_stop(self, project_id, task_id)
+        progress_limits.owner_unblocked(self, project_id, task_id, actor, channel)
         self.store.event(project_id, task_id, "operator_notice", detail={
             "text": f"{task_id}: {minutes} more minutes from {actor} (its own limit is now "
                     f"{budget_policy.minutes_limit(P, self.store.task(project_id, task_id))} "
@@ -5294,7 +5408,7 @@ class Coordinator:
         text = " ".join(str(x or "") for x in (cur.get("blocker"), last.get("reason"),
                                               last.get("blocker")))
         if cur["state"] in (S.BLOCKED, S.FAILED) and (
-                trig == "task_minutes" or "over max_task_minutes" in text):
+                stopped or trig == "task_minutes" or "over max_task_minutes" in text):
             self.unblock(project_id, task_id, f"{minutes} more minutes from {actor}"
                          + (f": {note}" if note else ""), actor=actor)
         return {**g, "limit": budget_policy.minutes_limit(P, self.store.task(project_id, task_id))}
@@ -5320,8 +5434,9 @@ class Coordinator:
             try:
                 from . import visual_approval as VA
                 _, mx = VA._round_limits(P)
-                t = self.store.task(project, task) or {}
-                if mx and int((t.get("data") or {}).get("visual_changes_rounds") or 0) >= mx:
+                d = (self.store.task(project, task) or {}).get("data") or {}
+                if (pictures.rounds_done(d) >= pictures.ROUNDS if pictures.on(P) else
+                        mx and int(d.get("visual_changes_rounds") or 0) >= mx):
                     cap += 1
             except Exception:                                     # noqa: BLE001
                 pass
@@ -5478,7 +5593,8 @@ class Coordinator:
             if int(t.get("sessions") or 0):
                 self.obligations.charge(P.id, tid, "sessions", int(t["sessions"]),
                                         "migrated:sessions", "engine")
-            n = len(self.store.reviews(P.id, tid))
+            from .review_rule import is_blind
+            n = len([r for r in self.store.reviews(P.id, tid) if not is_blind(r)])
             if n:
                 self.obligations.charge(P.id, tid, "review_calls", n, "migrated:reviews",
                                         "engine")
@@ -5529,9 +5645,10 @@ class Coordinator:
         if L["sessions"]["remaining"] <= 0 and budget_policy.try_renew(self, P, t, "sessions"):
             L = self.obligations.effective_limits(P, t)
         if L["sessions"]["remaining"] <= 0:
-            self._stop(P, t, S.FAILED, {
+            self._limit_stop(P, t, S.FAILED, {
                 "reason": f"{L['sessions']['used']} sessions used (max_sessions_per_task "
-                          f"{L['sessions']['max']}, budget ledger)"}, cls="sessions_exhausted")
+                          f"{L['sessions']['max']}, budget ledger)"}, "sessions_exhausted",
+                f"its last {L['sessions']['base_max']} sessions moved nothing")
             return None, True
         if free:
             return None, False
@@ -5546,10 +5663,11 @@ class Coordinator:
         if ((self.store.task(pid, tid).get("data") or {}).get("retry_guidance") or {}).get(
                 "status") == "deferred":
             return None, True             # quota reading may recover; spend no attempt
-        self._stop(P, t, S.FAILED, {
+        self._limit_stop(P, t, S.FAILED, {
             "reason": f"{L['ordinary']['used']} implementation attempts used (max_attempts "
                       f"{L['ordinary']['max']}, guided extra {L['guided_extra']['used']}/"
-                      f"{L['guided_extra']['max']}, budget ledger)"}, cls="attempts_exhausted")
+                      f"{L['guided_extra']['max']}, budget ledger)"}, "attempts_exhausted",
+            f"its last {L['ordinary']['base_max']} attempts moved nothing")
         return None, True
 
     # -- readiness -----------------------------------------------------------------
@@ -5638,6 +5756,9 @@ class Coordinator:
             return
         dw = data.get("decision_wait")
         if not dw:
+            if data.get("lc_stop"):
+                from . import progress_limits
+                progress_limits.resume_parked(self, P, t)
             return
         ids = list(dw.get("ids") or [])
         # Repair the older behavior that treated a transient usage-source 429
@@ -5868,6 +5989,8 @@ class Coordinator:
             "text": (f"{tid}: parked BLOCKED ({str(why)[:200]}); the queue continues"
                      + (f"; waiting on it: {', '.join(waiting[:6])}" if waiting else "")),
             "kind": "sprint_parked", "decision_id": decision_id, "task_id": tid, **extra})
+        from . import progress_limits
+        progress_limits.parked(self, P, t, dec, why)
 
     def _lc_rewait(self, P: Project, t: dict, ids: list) -> None:
         """The task keeps waiting, now on these (current) decision ids."""
@@ -5963,6 +6086,9 @@ class Coordinator:
                     reopened[d["decision_id"]] = self._lc_reopen(
                         P, t, d, f"answer with one of the options: \"{BK.NOT_OURS}\" or "
                                  f"\"{BK.OURS}\"")
+            elif d["kind"] == "sprint_limit":
+                from . import progress_limits
+                progress_limits.answered(self, P, d)
             elif d["kind"] == "obligation_phase" and ans.get("obligation") and ans.get("phase"):
                 try:
                     self.obligations.set_phase(P, t, ans["obligation"], ans["phase"],
@@ -6099,7 +6225,8 @@ class Coordinator:
         if findings and self._lc(P, "recovery") and self._lc(P, "obligations"):
             strategy = ""
             pr = self._lc_progress(P, t, spec)
-            lead_a = self._lead_assignment_text(P, t)
+            from . import progress_limits
+            lead_a = self._lead_assignment_text(P, t) or progress_limits.owner_way(self, P, t)
             if lead_a:
                 # [lead_manager] the lead's diagnosed assignment IS the materially
                 # different strategy for this one start (bounded by the case); the
@@ -6841,7 +6968,16 @@ class Coordinator:
                 typed = None
         if not isinstance(typed, dict):
             typed = None
-        if typed is None and d["kind"] in ("recovery_escalation", "no_progress"):
+        if d["kind"] == "sprint_limit":
+            from . import progress_limits
+            j = typed or {}
+            typed = progress_limits.read(
+                "stop" if j.get("stop") else j.get("option") or option,
+                j.get("strategy") or j.get("reason") or ("" if j else text))
+            if typed is None:
+                raise ValueError("choose \"go on\" or \"stop\"; what you want done differently can "
+                                 "stand beside it")
+        elif typed is None and d["kind"] in ("recovery_escalation", "no_progress"):
             from .recovery import Recovery
             if Recovery._STOP.match(text) or Recovery._STOP.match(option or ""):
                 # "stop the task" (typed or chosen) is a stop, never a strategy
@@ -7095,23 +7231,60 @@ class Coordinator:
         recovery case is opened first and the task waits BLOCKED on it; when
         the lead is off (or the case cannot be opened) the original transition
         is applied unchanged."""
-        if self._lead_on(P):
-            # revamp B9: tooling / infrastructure stops are retried deterministically
-            # (bounded, with backoff) before any paid lead case
-            from . import autoheal
-            healed = autoheal.try_heal(self, P, t, to, evidence, cls, dict(fields))
-            if healed is not None:
-                return healed
-            try:
-                out = self._lead_open(P, t, to, evidence, cls, dict(fields))
-            except Exception as e:                                # noqa: BLE001
-                self.store.event(P.id, t["task_id"], "warning", detail={
-                    "lead_manager": f"open case failed: {type(e).__name__}: {e}"[:400]})
-                self.log(f"{P.id}/{t['task_id']}: lead open_case failed: {e}")
-                out = None
-            if out is not None:
-                return out
-        return self.store.transition(P.id, t["task_id"], to, evidence, **fields)
+        out = self._stop_handled(P, t, to, evidence, cls, fields)
+        return out if out is not None else self.store.transition(P.id, t["task_id"], to, evidence,
+                                                                 **fields)
+
+    def _stop_handled(self, P: Project, t: dict, to: str, evidence: dict, cls: str,
+                      fields: dict) -> Optional[dict]:
+        """The self-repair or a Lead case took the stop; None = nobody did."""
+        if not self._lead_on(P):
+            return None
+        # revamp B9: tooling / infrastructure stops are retried deterministically
+        # (bounded, with backoff) before any paid lead case
+        from . import autoheal
+        healed = autoheal.try_heal(self, P, t, to, evidence, cls, dict(fields))
+        if healed is not None:
+            return healed
+        try:
+            return self._lead_open(P, t, to, evidence, cls, dict(fields))
+        except Exception as e:                                    # noqa: BLE001
+            self.store.event(P.id, t["task_id"], "warning", detail={
+                "lead_manager": f"open case failed: {type(e).__name__}: {e}"[:400]})
+            self.log(f"{P.id}/{t['task_id']}: lead open_case failed: {e}")
+            return None
+
+    def _limit_stop(self, P: Project, t: dict, to: str, evidence: dict, cls: str, asked: str,
+                    resume: str = S.READY, **fields) -> None:
+        """A used-up limit. With `progress_limits` on, what the self-repair and the Lead do not
+        take is the owner's question (progress_limits.ask) in place of the stop."""
+        from . import progress_limits
+        if not progress_limits.on(self, P):
+            self._stop(P, t, to, evidence, cls=cls, **fields)
+        elif self._stop_handled(P, t, to, evidence, cls, fields) is None:
+            progress_limits.ask(self, P, t, progress_limits.STUCK, asked, resume, evidence={
+                k: evidence[k] for k in ("verification_id",) if evidence.get(k)})
+
+    def _minutes_over(self, P: Project, t: dict) -> tuple:
+        """(minutes, active seconds, why no more come by themselves: '' = it is not over them)."""
+        from . import budget_policy, infra
+        minutes = budget_policy.minutes_limit(P, t)       # the project's + this sprint's own
+        active = infra.active_seconds(self, t) if minutes and t["started_ts"] else 0
+        # active time only: overnight idle, parked, paused and waiting time is free
+        return minutes, active, (budget_policy.try_extend_time(self, P, t, active)
+                                 if active > minutes * 60 else "")
+
+    def _minutes_used(self, P: Project, t: dict) -> bool:
+        """Is the sprint over its active minutes, with no more to come by itself? Then it stopped."""
+        from . import budget_policy
+        minutes, active, why = self._minutes_over(P, t)
+        if why:
+            self._limit_stop(P, t, S.FAILED, {
+                "reason": budget_policy.stop_reason(self, P, t, active, why)}, "task_minutes",
+                f"its {minutes} minutes are used and " + (
+                    "Foundry may not add more by itself (task_minutes_auto_extend is off)"
+                    if "switched off" in why else "nothing moved"))
+        return bool(why)
 
     def _lead_recheck(self, P: Project, t: dict) -> dict:
         """Deterministic recovery before a case: recover evidence (lifecycle) and
@@ -7823,6 +7996,9 @@ class Coordinator:
                 with self.store.tx():
                     self.lead.resolve(cid, f"stopped by {by}: {val}"[:300])
                     stop = f"parked: lead recovery stopped by {by} {did}: {val or 'stop'}"
+                    from . import progress_limits
+                    if progress_limits.on(self, P):   # a restart before the summary: it is asked then
+                        data["lc_stop"] = {"decision_id": did, "kind": "lead_escalation"}
                     self.store.update_task(pid, tid, blocker=stop[:1000],
                                            next_action=stop[:500], data=data)
                     self.store.event(pid, tid, "lead_case_stopped", detail={

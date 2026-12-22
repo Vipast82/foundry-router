@@ -1635,6 +1635,8 @@ def _tracks(c: Coordinator, a) -> int:
                 print(f"track {r['name']} {r['state']}: {r['branch']} at {r['worktree']}; "
                       f"sprints {', '.join(r['sprints'])}")
         elif a.tcmd == "stop":
+            from . import progress_limits
+            progress_limits.track_waits(c, P.id, a.name)
             r = tm.stop(P, a.name, a.by, a.reason)
             print(f"track {r['name']} {r['state']}")
         elif a.tcmd == "bring-home":
@@ -1853,6 +1855,8 @@ def _dispatch(a, c: Coordinator) -> int:
     elif a.cmd == "resume":
         c.resume(a.project, a.task)
     elif a.cmd == "cancel":
+        from . import progress_limits
+        progress_limits.owner_only(c, a.project, a.task)
         c.cancel(a.project, a.task, a.reason)
     elif a.cmd == "studio-reserve":
         from . import studio_reserve
@@ -1869,6 +1873,8 @@ def _dispatch(a, c: Coordinator) -> int:
     elif a.cmd == "resume-project":
         s.set_project_paused(a.project, False)
     elif a.cmd == "unblock":
+        from . import progress_limits
+        progress_limits.owner_only(c, a.project, a.task)
         c.unblock(a.project, a.task, a.resolution, reset_attempts=a.reset_attempts)
     elif a.cmd == "extend-time":
         print(json.dumps(c.extend_time(a.project, a.task, a.minutes, actor=a.by, note=a.note),

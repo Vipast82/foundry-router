@@ -129,7 +129,7 @@ DATA_TABLES = ("cc_actions", "cc_alerts", "cc_artifacts", "cc_build_runs", "cc_c
                "cc_transitions", "helper_admissions", "work_sessions", "work_tasks",
                "work_events", "chat_threads", "agent_leases", "training_outcomes",
                "training_episodes", "automation_audit", "automation_applied",
-               "automation_revisions")
+               "automation_revisions", "walk_rows", "picture_asks")
 
 
 def _heartbeat_projects(svc) -> set:

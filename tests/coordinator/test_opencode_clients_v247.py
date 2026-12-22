@@ -185,7 +185,7 @@ def test_2x_state_walks_the_same_lifecycle_as_kilo(oc2):
     fake.finish(sid, 'done\n```coordinator-report\n{"status": "DONE", "summary": "ok"}\n```')
     st = c.state(sid, directory="/w", since_ts=t0)
     assert st.status == "idle" and st.report["status"] == "DONE"
-    assert st.tokens == {"input": 1200, "output": 300} and st.context == 1600
+    assert st.tokens == {"input": 1200, "output": 300, "cache_read": 400} and st.context == 1600
 
 
 def test_2x_compaction_and_failed_runs(oc2):

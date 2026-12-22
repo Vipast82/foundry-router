@@ -243,6 +243,12 @@ class Assistant:
 
     # ------------------------------------------------------------------ run
 
+    def _not_the_owners(self, P, tid: str) -> None:
+        """Refused while only the owner's own answer moves the sprint. Cancel and reopen count: they
+        would start it again with a fresh budget."""
+        from . import progress_limits
+        progress_limits.owner_only(self.c, P.id, tid)
+
     def run(self, P, plan_id: str, picked: Optional[list], actor: str) -> dict:
         plan = self.load(plan_id)
         if plan is None or plan.get("project") != P.id:
@@ -263,15 +269,18 @@ class Assistant:
                 if k == "queue_approve":
                     self.c.approve(P.id, tid, deps, by, note or f"launch assistant {plan_id}")
                 elif k == "reopen":
+                    self._not_the_owners(P, tid)
                     self.c.reopen(P.id, tid, deps, by, note or f"launch assistant {plan_id}")
                 elif k == "resume_task":
                     self.c.resume(P.id, tid, actor=by)
                 elif k == "pause_task":
                     self.c.pause(P.id, tid, note or "launch assistant", actor=by)
                 elif k == "unblock_task":
+                    self._not_the_owners(P, tid)
                     self.c.unblock(P.id, tid, note or "launch assistant", reset_attempts=False,
                                    actor=by)
                 elif k == "cancel_task":
+                    self._not_the_owners(P, tid)
                     self.c.cancel(P.id, tid, note or "launch assistant", actor=by)
                 elif k == "project_resume":
                     self.c.store.set_project_paused(P.id, False)

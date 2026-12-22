@@ -321,6 +321,41 @@ AUTOMATION_DEFAULTS: dict = {
     "kilo_restart_drain_minutes": 60,
     # modelwatch.py: which model serves the sprints, and the pause when the paid ones are out
     "served_model_alert": True,
+    # quality.py: per ended session the model that served it and its tokens; per review finding
+    # what became of it (Automation -> Quality). Off for a game that does not say so
+    "quality_records": False,
+    # second_look.py: an approved review whose sprint lowered what a test expects is judged once
+    # more, by a persona that is neither an author nor the Lead ("" = the deep reviewer's or the
+    # reviewer's)
+    "second_look": False,
+    "second_look_persona": "",
+    # review_rule.py: only product, scope and test findings send a sprint back; a share of the
+    # approvals gets a blind second review (0 = none; "" = the project's own reviewer)
+    "review_product_only": False,
+    "blind_review_percent": 0,
+    "blind_review_persona": "",
+    # sizing.py: a sprint planned above this many source lines is split before its first session
+    # (0 = off; "" = the project's deep reviewer, else its reviewer)
+    "split_sprints_above": 0,
+    "split_sprints_persona": "",
+    # walk.py: a model plays the game at HEAD as a new player, every N finished sprints, before a
+    # milestone sprint and on request; its step list is on the router only (Player walk tab)
+    # pictures.py: a picture review that ends: the list first, two fix rounds, then the owner
+    "picture_review_ends": False,
+    # progress_limits.py: a sprint goes on while it moves; standing still, or at this many building
+    # sessions (0 = no ceiling), it asks the owner
+    "progress_limits": False,
+    "progress_ceiling_sessions": 60,
+    # gate_faults.py: a Studio sync fault is repaired and the gate asked again; red rows run once
+    # more, unchanged; a row that flips gets a label and an owner
+    "gate_faults": False,
+    "player_walk": False,
+    "player_walk_every": 25,
+    "player_walk_milestones": [],
+    "player_walk_reset": "",
+    "player_walk_minutes": 90,
+    "player_walk_persona": "",
+    "player_walk_reader": "",
     "pause_when_paid_models_out": False,
     # pushjob.py, tracks/pins.py, plancheck.py: the repository
     "push_chunk_mb": 1500,
@@ -414,6 +449,9 @@ AUTOMATION_DEFAULTS: dict = {
     # 2026-10-30: a red merge Studio batch reopens each red sprint on the main checkout as
     # a Lead repair ([lead_manager] on); off = the track only fails (the old behaviour)
     "merge_red_repair": True,
+    # v0.181.373: a finished track is tested together with main before main moves (off = main
+    # moves first and is checked afterwards)
+    "merge_test_first": False,
     # 2026-11-02 Victor: the Studio slots are slow (software rendering, ~36 fps); sprints
     # whose Studio checks measure frames or performance run their Studio work on the
     # workstation (main, or an unbound track whose merge runs the Studio batch)
@@ -1119,6 +1157,77 @@ _AUTO_DESC = {
     "scope_auto_approve": "Scope allow-list: harness lines the coordinator adds to a sprint's "
                           "file list itself. Each entry {name, path (glob, {task}), blocks[], "
                           "lines[] (regexes), json_paths_in_plan, reason}.",
+    "quality_records": "Keep, per ended agent session, the model that really served it and its "
+                       "tokens, and per review finding what became of it: fixed, asked again, "
+                       "only documents changed, or dropped. The Quality tab shows the measures. "
+                       "It changes no decision. The router is asked once per ended session.",
+    "second_look": "A second reviewer judges every changed test expectation before a sprint is "
+                   "approved: a lowered expected count, a removed check, another sprint's check "
+                   "or shared test code changed, and each test the Lead changed or allowed. It "
+                   "sees old beside new and the reason in the commit message. What it does not "
+                   "accept goes back to the sprint. One model call for each such change list.",
+    "second_look_persona": "The second reviewer's persona. Empty: the project's deep reviewer, "
+                           "else its reviewer. Never one that wrote the sprint, and never the "
+                           "Lead's; when none is left the sprint stops and asks.",
+    "review_product_only": "A code review sends a sprint back only for a fault of the product, a "
+                           "change outside the task or a test that proves nothing. What it says "
+                           "about ticks, log lines and documents goes to the closing step as "
+                           "notes. Scripts check those already.",
+    "blind_review_percent": "Of 100 approved reviews, how many are reviewed once more by a "
+                            "reviewer that is not told of the approval. A blocker or major "
+                            "finding goes back to the sprint. The Quality tab shows how often "
+                            "that happened. 0 = none.",
+    "blind_review_persona": "The blind reviewer's persona. Empty: the project's own reviewer. "
+                            "Never one that wrote the sprint.",
+    "split_sprints_above": "Source lines (0 = off; 1000 is a good limit). Before a sprint's first "
+                           "session a model reads its plan and estimates the source lines it will "
+                           "add or change. Above this number the first parts become sprints of "
+                           "their own (<ID>-P1, <ID>-P2, ...) and run before it; the sprint keeps "
+                           "its whole plan and runs last. A plan with the line `Split: no` is "
+                           "never split.",
+    "split_sprints_persona": "The persona that estimates and splits. Empty: the project's deep "
+                             "reviewer, else its reviewer.",
+    "picture_review_ends": "Before a sprint with a picture approval starts, the reviewer writes what "
+                           "the pictures must show. Round 1 fixes that list and what it finds; the "
+                           "next look checks only the list and what the fix broke. After two fix "
+                           "rounds the rest goes to you as pictures with yes or no, and the sprint "
+                           "closes meanwhile. A sprint of several models has its first one looked at "
+                           "before the others are made. It replaces visual_rounds_max and "
+                           "max_vision_rounds.",
+    "progress_limits": "A sprint goes on while it makes progress: a new commit, a plan step, a gate row "
+                       "that passes now, a closed review finding. When nothing moves, the self-repair "
+                       "and the Lead get it first, then it asks you to let it go on or to stop it. "
+                       "At progress_ceiling_sessions it asks you at once. Only you can answer. When "
+                       "the same gate row fails twice, its session is told what was tried and to "
+                       "prove the cause first. It replaces budget_renewals_per_day and the daily limit on extra minutes. It needs "
+                       "[lifecycle] obligations.",
+    "progress_ceiling_sessions": "Building sessions after which a sprint asks you even when it still "
+                                 "makes progress, with progress_limits on. \"Go on\" gives it that many "
+                                 "again. 0 = no such limit.",
+    "gate_faults": "A fault of the tools is not a fault of the game. When Studio's scripts were not "
+                   "the sprint's, it is repaired and the gate starts again, twice at most, before the "
+                   "sprint stops. A Studio gate with one to 8 red rows runs those rows once more, "
+                   "unchanged, before anyone works on them; the second result counts. A row that was "
+                   "red and passes at the same code is labelled with the sprint it belongs to and "
+                   "listed under Quality until it passed ten runs in a row (three after its check "
+                   "was changed).",
+    "player_walk": "A model plays the game like a new player, from an empty profile, on a desktop and "
+                   "on a phone-sized screen, one step of a list after the other. A step works only "
+                   "when a second reader of the pictures agrees. The list is on the Player walk tab; "
+                   "building sessions never see it. A walk uses Studio and the main checkout, so "
+                   "main sprints and merges wait for it. It needs player_walk_reset.",
+    "player_walk_every": "Finished sprints between two walks (0 = only before a milestone and when "
+                         "asked for).",
+    "player_walk_milestones": "Sprints (ids, or patterns such as REL-*) that start only after a "
+                              "walk that left no Critical or High step broken or not reached.",
+    "player_walk_reset": "The game's Luau file, in its repository, that empties the test player's "
+                         "saved profile. It runs in Studio's Edit mode before each play session and "
+                         "answers PROFILE EMPTY. Without it no walk runs.",
+    "player_walk_minutes": "Play time of one walk at most; steps left over count as not reached.",
+    "player_walk_persona": "The persona that plays. Empty: the visual reviewer's. Every model behind "
+                           "it must see pictures.",
+    "player_walk_reader": "The second reader's persona. Empty: another persona of the project that "
+                          "sees pictures, else the player's.",
     "auto_commit_task_files": "Tool-written task files ({task} = sprint id) the coordinator "
                               "commits itself when a sprint reaches verification.",
     "landing_drain_minutes": "A finished track's merge or a prep-queue landing that has waited "
@@ -1363,6 +1472,12 @@ _AUTO_DESC = {
                                      "Studio goes before pending main-checkout sprints.",
     "merge_red_repair": "When a track merge's Studio check is red, the Lead reopens each red "
                         "sprint on the main checkout with the failing rows as its assignment.",
+    "merge_test_first": "A finished track is tested before the main branch moves: the main "
+                        "checkout holds the merged code on a branch merge-check/<track> while "
+                        "the merge gate and the Studio batch run, and main moves to it when they "
+                        "are green. A red check never reaches main: its sprints are opened again "
+                        "on the track (merge_red_repair), three rounds at most. Main sprints wait "
+                        "while a check runs, as they do now.",
     "slot_away_minutes": "A lane on a slot whose slot has not answered for this many minutes "
                          "gets one notice naming its last commit here. Nothing is moved by "
                          "itself (0 = no notice).",
@@ -2134,7 +2249,11 @@ FIELDS: list[Field] = [
         item_type=("table" if k == "scope_auto_approve" else "str")
         if isinstance(v, list) else None,
         min=0 if isinstance(v, int) and not isinstance(v, bool) else None,
-        max=65535 if k == "opencode_port" else None, since="revamp")
+        max=65535 if k == "opencode_port" else 100 if k == "blind_review_percent" else None,
+        since="revamp",
+        role_binding="deep_reviewer" if k in ("second_look_persona", "blind_review_persona",
+                                              "split_sprints_persona") else
+        "visual_reviewer" if k in ("player_walk_persona", "player_walk_reader") else None)
       for k, v in AUTOMATION_DEFAULTS.items()],
     # git ------------------------------------------------------------------------
     F("commit.prefix", "str", "{task}:", "Commit message prefix.", "git", "coordinator.git"),

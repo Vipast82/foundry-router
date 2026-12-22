@@ -45,7 +45,8 @@ WRITING = (IMPLEMENTING, CLOSING)
 TRANSITIONS: dict[tuple[str, str], object] = {
     (QUEUED, READY): ("deps_satisfied",),
     # a never-started main sprint moved onto a parallel track re-checks its deps there
-    (READY, QUEUED): ("moved_to_track",),
+    # (also one that was split: it waits for its parts, sizing.py)
+    (READY, QUEUED): [("moved_to_track",), ("parts_first",)],
     (QUEUED, BLOCKED): ("blocker",),
     (READY, IMPLEMENTING): ("session_id", "base_sha", "run_id"),
     (READY, BLOCKED): ("blocker",),

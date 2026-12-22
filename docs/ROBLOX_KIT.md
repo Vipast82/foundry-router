@@ -9,7 +9,7 @@ AU keeps its own repo and its AU adapter shim.
 | Path | What |
 |---|---|
 | `kits/roblox/kit.toml` | Kit name and version. File lists: `rojo_only` (Rojo games only), `asset_pack` (kept with `--assets on`), `verbatim` (copied byte for byte). |
-| `kits/roblox/KIT_VERSION` | The kit version. Read the file for the current one (v0.181.334 made it 1.1.0, v0.181.340 1.2.0, v0.181.341 1.3.0, v0.181.370 1.4.0; later releases raise it). |
+| `kits/roblox/KIT_VERSION` | The kit version. Read the file for the current one (v0.181.334 made it 1.1.0, v0.181.340 1.2.0, v0.181.341 1.3.0, v0.181.370 1.4.0, v0.181.373 1.5.0, v0.181.373 1.6.0; later releases raise it). |
 | `kits/roblox/template/` | The game repo. Every file is neutral; the gate is green on day one with one sample service, three Lune specs (the sample service, the environment rule and the visual harness's VisDiff), one Studio check and one regression row. |
 | (removed in v0.181.340) `kits/roblox/agent_config.template.jsonc` | Nothing ever read it: a game's Kilo or OpenCode config comes from the router's settings (`foundry_coordinator/kilo_config.py`, `agent_config.py`). |
 | `contrib/skills/roblox-fast-lane`, `roblox-runtime-gate`, `roblox-sprint-resume`, `roblox-blender-asset` | The kit's core skills. A track never hides them. |
@@ -88,11 +88,24 @@ No secret is read or written.
 
 ### What a new game starts with (v0.181.367)
 
-The settings draft of `new-game` and of the New Roblox game page has AnimalUprising's automation without AU's own values: the Lead, helpers, lanes, the fast lane, the sprint lifecycle, the frontier hand-off, retry guidance and training capture. Foundry installs the kit's skills (`skills.install`). OpenCode sessions get the Studio MCP servers (`automation.opencode_mcp_studio`).
+The settings draft of `new-game` and of the New Roblox game page has AnimalUprising's automation without AU's own values: the Lead, helpers, lanes, the fast lane, the sprint lifecycle, the frontier hand-off, retry guidance and training capture. Foundry installs the kit's skills (`skills.install`). OpenCode sessions get the Studio MCP servers (`automation.opencode_mcp_studio`). The Quality tab's records are kept (`automation.quality_records`).
 
 Off, as in AU's example: `studio_calls` (Foundry runs the Studio half of each gate by script; a Studio slot needs it) and `approval.visual_model` (a vision model approves pictures instead of the owner).
 
 Both the command and the page list what is on and what is still to set: the place ids, the personas, the helpers' backend names, `fast_lane.tasks`.
+
+From v0.181.373 a new game also starts with the switches that keep the work moving and honest. Each has its measure on Automation -> Quality and its section in COORDINATOR.md:
+
+| Setting in `[automation]` | What it does |
+| --- | --- |
+| `merge_test_first` | A finished track is tested together with main before main moves. |
+| `second_look` | A second reviewer judges every lowered test expectation. |
+| `player_walk` | A model plays the game as a new player after every 25 sprints. `player_walk_reset` names the script that empties its profile (`tests/walk/ResetProfile.lua`). |
+| `picture_review_ends` | Two fix rounds for pictures, then you answer yes or no. |
+| `progress_limits` | A sprint stops when nothing moves, not when a counter runs out, and asks you. |
+| `gate_faults` | A few red Studio rows run once more, unchanged, before anyone works on them. |
+| `review_product_only`, `blind_review_percent` | A review sends back faults, not paperwork. 5 of 100 approvals are reviewed again, blind. |
+| `split_sprints_above` | A sprint above about 1,000 source lines is split before it starts. |
 
 ### The first sprint queue (v0.181.371)
 

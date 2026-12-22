@@ -20,6 +20,15 @@ local isServer = RunService:IsServer()
 
 local M = {}
 
+-- Every PASS line a green run prints, written from the acceptance lines BEFORE the first run. The
+-- row's expectPass is their number; the gate fails when a run misses one of them.
+M.EXPECTS = {
+    "boot: <N> server services loaded",
+    "C1 <criterion text from the sprint block>",
+    "C<n> client shows <thing>",
+    "teardown: profile restored byte-identically",
+}
+
 local function check(out, name, ok, why)
     local line = (ok and "PASS: " or "FAIL: ") .. name .. (ok and "" or (" — " .. tostring(why)))
     table.insert(out, line)

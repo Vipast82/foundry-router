@@ -55,7 +55,8 @@ async def inject(svc: Any, persona: Optional[dict], messages: list,
     attribute reads.
     """
     notes: list[str] = []
-    if svc is None or not persona:
+    from . import client_auth
+    if svc is None or not persona or client_auth.private():
         return notes
     from . import lessons, recall
 

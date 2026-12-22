@@ -158,6 +158,13 @@ class Workspace:
         rc, out, _ = self._proc(["show", f"{revision}:{rel}"], timeout=120, env=git_env())
         return out if rc == 0 else None
 
+    def bytes_at(self, revision: str, rel: str) -> Optional[bytes]:
+        """The file's bytes at `revision`, or None. On this machine: a slot lane's come from its
+        read mirror here."""
+        r = procjob.run_tree(["git", "-C", getattr(self, "mirror", "") or self.path, "show",
+                              f"{revision}:{rel}"], timeout=120, env=git_env())
+        return r.stdout if r.returncode == 0 else None
+
     def blob_at(self, revision: str, rel: str) -> Optional[str]:
         """The git blob id of the file at `revision` (provenance), or None."""
         rc, out, _ = self._proc(["rev-parse", f"{revision}:{rel}"], timeout=60, env=git_env())
@@ -330,6 +337,9 @@ class Workspace:
 
     def push(self, remote: str, branch: str) -> str:
         """One plain push of the current branch (never --force, never tags)."""
+        if self.branch().startswith("merge-check/"):
+            raise GitError(f"not pushed: the checkout holds {self.branch()}, a merge that is "
+                           f"being tested, not {branch}")
         out = self.run("push", remote, f"HEAD:refs/heads/{branch}", timeout=300)
         note_push(self.path, branch)
         return out

@@ -51,6 +51,7 @@ import sys
 import time
 from typing import Callable, Optional
 
+from . import gate_faults as GF
 from . import gate_results as GR
 from . import states as S
 from .adapters.base import evidence_dir
@@ -770,7 +771,36 @@ def _pipeline_parser() -> argparse.ArgumentParser:
     p.add_argument("--block-min", dest="block_min", type=float, default=600.0)
     p.add_argument("--sync", default="rojo", choices=["rojo", "mcp_push", "manual"])
     p.add_argument("--game-flags", dest="game_flags", default="")
+    p = sub.add_parser("walk", help="the player walk's play session (walk.py runs it)")
+    p.add_argument("--repo", required=True)
+    p.add_argument("--sprint", required=True)
+    p.add_argument("--run-id", dest="run_id", required=True)
+    p.add_argument("--reset", default="")
+    p.add_argument("--max-min", dest="max_min", type=float, default=90.0)
+    p.add_argument("--runner", default="foundry_coordinator.projects.animaluprising.studio_gate")
+    p.add_argument("--call-timeout", dest="call_timeout", type=float, default=120.0)
+    p.add_argument("--sync", default="rojo", choices=["rojo", "mcp_push", "manual"])
+    p.add_argument("--game-flags", dest="game_flags", default="")
     return ap
+
+
+def run_walk(a) -> int:
+    """The runner's `walk` with this process's own stdin and stdout: the coordinator (or, inside a
+    slot, `slots run`) speaks with it through them."""
+    cmd = _module_cmd(a.runner) + ["--repo", os.path.abspath(a.repo)] + _flags_of(a) + [
+        "--run-id", a.run_id, "--timeout", str(a.call_timeout)]
+    place = gate_place()
+    if place:
+        cmd += ["--place", place]
+    if a.sync != "rojo":
+        cmd += ["--sync", a.sync]
+    cmd += ["walk", "--sprint", a.sprint, "--reset", a.reset, "--max-min", str(a.max_min)]
+    env = dict(os.environ, FOUNDRY_GATE_RUN_ID=a.run_id, PYTHONIOENCODING="utf-8",
+               PYTHONPATH=ROUTER_ROOT + (os.pathsep + os.environ["PYTHONPATH"]
+                                         if os.environ.get("PYTHONPATH") else ""))
+    # named: with CREATE_NO_WINDOW Windows gives a child none of this process's own three
+    return subprocess.run(cmd, cwd=ROUTER_ROOT, env=env, stdin=sys.stdin, stdout=sys.stdout,
+                          stderr=subprocess.STDOUT, creationflags=_NO_WINDOW).returncode
 
 
 def main(argv=None) -> int:
@@ -788,6 +818,8 @@ def main(argv=None) -> int:
               flush=True)
         print(GR.line(a.run_id, st), flush=True)
         return {"PASS": 0, "FAIL": 1}.get(str(st.get("result")), 2)
+    if a.cmd == "walk":
+        return run_walk(a)
     st = run_pipeline(a, log=lambda s: print(s, flush=True))
     print(f"PIPELINE {a.sprint} {st.get('result')} stage={st.get('stage')} "
           f"{st.get('finish_line') or st.get('error') or ''}".rstrip(), flush=True)
@@ -929,7 +961,15 @@ class StudioCalls:
         if d.get("run"):
             return self._poll(P, t, s, d["run"])
         if d.get("pending"):
+            if GF.sync_waits(self.c, P, d["pending"]):
+                self.c._note(P, t, "scripted Studio gate waits: Studio's scripts were not HEAD's; it "
+                                   "was repaired and the gate starts again soon")
+                return None
             self._start(P, t, d["pending"])
+            pend = self._d(P, tid).get("pending") or {}
+            if pend.get("again") and self.clock() - float(pend["again"].get("since") or 0) > GF.AGAIN_WAIT_S \
+                    and not self.c._held(P, t, "scripted Studio gate start"):
+                return self._first_counts(P, t, pend, "Studio was not free for it")
         return None
 
     # ---------------------------------------------------------------- start
@@ -1055,8 +1095,31 @@ class StudioCalls:
 
     def _command(self, P, tid: str, req: dict, files: list, run_id: str, tier: str,
                  head: str = "") -> list:
-        args = (self._bots_args(P, tid, req, run_id) if req.get("kind") == "bots"
-                else self._pipeline_args(P, tid, req, files, run_id, tier))
+        return self._wrapped(P, tid, self._bots_args(P, tid, req, run_id)
+                             if req.get("kind") == "bots" else
+                             self._pipeline_args(P, tid, req, files, run_id, tier), head)
+
+    def walk_command(self, P, tid: str, run_id: str, reset: str, minutes: float,
+                     head: str) -> tuple:
+        """The player walk's runner (walk.py): (command, environment, folder, Popen keywords)."""
+        from . import walk
+        s, slot = settings(P), self._slot(P)
+        cmd = self._wrapped(P, tid, [
+            "walk", "--repo", P.profile.workspace, "--sprint", tid, "--run-id", run_id,
+            "--reset", reset, "--max-min", f"{minutes + walk.SPARE_MIN:g}", "--runner", s["runner_module"],
+            "--call-timeout", str(s["call_timeout_seconds"])], head)
+        env = {**os.environ, "PYTHONIOENCODING": "utf-8", "FOUNDRY_GATE_RUN_ID": run_id,
+               "PYTHONPATH": ROUTER_ROOT + (os.pathsep + os.environ["PYTHONPATH"]
+                                            if os.environ.get("PYTHONPATH") else "")}
+        if slot is not None:
+            env.update({"FOUNDRY_SLOT_PROJECT": P.id, **slot_place_env(P, slot),
+                        **slot_account_env(P, slot)})
+        kw = ({"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | _NO_WINDOW}
+              if _plat.is_windows() else {"start_new_session": True})
+        return cmd, env, ROUTER_ROOT, kw
+
+    def _wrapped(self, P, tid: str, args: list, head: str = "") -> list:
+        """studio_calls' arguments as the command that runs them: here, or inside the slot."""
         slot = self._slot(P)
         if slot is not None:
             # 2026-10-31: a slot-bound track's gate runs inside the slot (checkout -> pipeline
@@ -1189,6 +1252,9 @@ class StudioCalls:
     def _refused(self, P, t: dict, pend: dict, why: str) -> bool:
         """A run that cannot start: its request ends as an ERROR with the reason."""
         tid = t["task_id"]
+        if pend.get("again"):
+            self._first_counts(P, t, pend, why)
+            return False
         d = self._d(P, tid)
         d.pop("pending", None)
         why = f"the scripted Studio gate could not start: {why}"[:900]
@@ -1283,6 +1349,9 @@ class StudioCalls:
             proc = self._spawn(cmd, log, run_id, env,
                                results=GR.allowed(self.store, P, tid, slot=self._slot(P) is not None))
         except OSError as e:
+            if pend.get("again"):
+                self._first_counts(P, t, pend, str(e))
+                return False
             d = self._d(P, tid)
             d.pop("pending", None)
             why = f"the scripted Studio gate could not start: {e}"
@@ -1305,7 +1374,8 @@ class StudioCalls:
                     "limit_s": self._limit_s(P, req), "cmd": [str(x)[:200] for x in cmd[:24]],
                     "signed": self._slot(P) is not None or not settings(P)[
                         "pipeline_module"].strip().endswith(".py"),
-                    "slot": self._slot(P) is not None}
+                    "slot": self._slot(P) is not None,
+                    **{k: pend[k] for k in ("again", "sync_tries") if pend.get(k)}}
         d["runs"] = int(d.get("runs") or 0) + 1
         self._save(P, tid, d)
         self.store.event(P.id, tid, "studio_calls_started", session_id=pend.get("session_id") or "",
@@ -1745,6 +1815,16 @@ class StudioCalls:
             self.c._memory_notes(P, t, s)            # deferred while the run held HEAD
         d = self._d(P, tid)
         d.pop("run", None)
+        before, again = d.get("last"), run.get("again") or {}
+        if result == "ERROR":
+            pend = GF.sync_again(self.c, P, t, run, outcome["error"])
+            if pend is not None:
+                self._commit(P, t, run, "ERROR")
+                d["pending"] = pend
+                self._save(P, tid, d)
+                return None
+            if again:
+                return self._first_counts(P, t, run, outcome["error"])
         d["last"] = outcome
         self._save(P, tid, d)
         if result == "ERROR":
@@ -1763,21 +1843,83 @@ class StudioCalls:
                 return outcome
             return self._tooling(P, t, outcome, run, f"scripted Studio gate: {outcome['error']}"
                                  or "scripted Studio gate ERROR") or outcome
+        flips = []
+        if GF.on(P):
+            d = self._d(P, tid)
+            flips, reds = GF.note(self.c, P, t, d.get("reds") or {}, outcome, v)
+            self._save(P, tid, {**d, "reds": reds})
+        if again and not GF.replayed(again, v):
+            return self._first_counts(P, t, run, "it did not play every red row again", result, flips)
         lines_sha = self._lines_sha(P, tid)
         outcome["records"] = self._record(P, t, run, pj, v, lines_sha)
         sha, cerr = self._commit(P, t, run, result)
         outcome["commit"], outcome["commit_error"] = sha, cerr
         text = prompt_text(tid, pj, v, run, sha, settings(P))
+        pend = GF.once_more(self.c, P, t, run, outcome, text, v, flips)
+        if pend is not None:
+            d = self._d(P, tid)              # this result is not the last word yet
+            d.update(last=before, pending=pend)
+            # a row that gave no verdict and gives one now flipped as well
+            d["reds"] = {**(d.get("reds") or {}), **{x: {"head": run["head"], "run_id": run["run_id"]}
+                                                     for x in GF.red(outcome)}}
+            self._save(P, tid, {k: x for k, x in d.items() if x is not None})
+            return None
+        if GF.on(P):
+            outcome["flips"] = list(again.get("flips") or []) + flips
+            text += GF.text(tid, outcome["flips"])
+            if again:
+                text += GF.other_code(self.c, P, tid, again, run["head"], v)
+        return self._hand_back(P, t, run, outcome, text, GF.merged(again, v) if again else v)
+
+    def _first_counts(self, P, t: dict, run: dict, error: str, result: str = "ERROR",
+                      flips: list = ()) -> dict:
+        """The unchanged second run of red rows did not start, broke off or did not play them
+        (`run` = it, or its request): the first result is the result."""
+        tid, first = t["task_id"], run["again"]
+        out = dict(first["outcome"])
+        if result == "PASS":
+            # the project's own checks take the last verdict in the evidence log
+            with open(os.path.join(P.profile.workspace, "docs", "progress", f"{tid}_EVIDENCE_RAW.log"),
+                      "a", encoding="utf-8", newline="\n") as f:
+                f.write(f"GATE {tid} {out['result']} (run {out.get('run_id')} counts: {error})\n")
+        if run.get("run_id"):
+            self._commit(P, t, run, result)
+        self._account_stop(P, error)
+        self.store.event(P.id, tid, "studio_calls_again_failed", detail={
+            "run_id": run.get("run_id") or "", "first": out.get("run_id"), "error": str(error)[:400]})
+        d = self._d(P, tid)
+        d.pop("run", None)
+        d.pop("pending", None)
+        self._save(P, tid, d)
+        text = first["text"] + (f"\nThe red rows were to run a second time, unchanged; that gave no answer "
+                                f"({str(error)[:300]}), so this result counts.")
+        if run.get("run_id") and out.get("commit"):
+            text += (f" Its lines are in commit {str(out['commit'])[:12]}: `git show {str(out['commit'])[:12]}:"
+                     f"docs/progress/{tid}_studio_lines.txt`.")
+        out["flips"] = list(first.get("flips") or []) + list(flips)
+        return self._hand_back(P, t, {**run, "run_id": out.get("run_id"), "head": out.get("head") or ""},
+                               out, text + "\n" + GF.text(tid, out["flips"]), first.get("v") or {})
+
+    def _hand_back(self, P, t: dict, run: dict, outcome: dict, text: str, v=None) -> dict:
+        """A gate's result, to whoever asked for it."""
+        tid, result = t["task_id"], outcome["result"]
         outcome["prompt"] = text
         d = self._d(P, tid)
         d["last"] = {k: x for k, x in outcome.items() if k != "prompt"}
         self._save(P, tid, d)
         self.store.event(P.id, tid, "studio_calls_done", detail={
             k: x for k, x in outcome.items() if k != "prompt"})
+        from . import progress_limits
+        if not run.get("track"):
+            progress_limits.note_gate(self.c, P, tid, run["head"], v)
+        try:
+            GF.streak(self.c, P, tid, outcome)
+        except Exception as e:                                    # noqa: BLE001 (a count only)
+            self.c.log(f"{P.id}/{tid}: the gate streak was not counted: {type(e).__name__}: {e}")
         if run.get("cli") or run.get("track"):
-            return self._after_cli(P, t, outcome)
+            return self._after_cli(P, t, outcome, v)
         if run.get("auto"):
-            return self._after_verify(P, t, outcome)
+            return self._after_verify(P, t, outcome, v)
         cur = self.store.task(P.id, tid) or t
         if cur.get("session_id"):
             spec = None
@@ -1789,7 +1931,9 @@ class StudioCalls:
             if spec is not None and callable(getattr(P.adapter, "continue_prompt", None)):
                 head_txt = P.adapter.continue_prompt(
                     spec, f"the scripted Studio gate {result} at {run['head'][:12]}") + "\n\n"
-            outcome["sent"] = self._prompt(P, cur, head_txt + text, f"studio-calls:{run['run_id']}")
+            outcome["sent"] = self._prompt(
+                P, cur, head_txt + text + progress_limits.other_way(self.c, P, tid),
+                f"studio-calls:{run['run_id']}")
         return outcome
 
     def _prompt(self, P, t: dict, text: str, key: str) -> bool:
@@ -1857,24 +2001,38 @@ class StudioCalls:
         return outcome
 
     # ---------------------------------------------------------------- no-session paths
-    def _after_cli(self, P, t: dict, outcome: dict) -> dict:
+    def _after_cli(self, P, t: dict, outcome: dict, v=None) -> dict:
         """`studio-calls run`: the failing rows become the task's findings (the next
         BUILD session gets only those); Studio is released."""
         tid = t["task_id"]
         self.c.store.release(P.id, tid, self._run_locks(P))
+        findings = []
         if outcome["result"] != "PASS":
-            findings = findings_lines(outcome, self._calls_verdict(P, tid, outcome) or {})
+            findings = findings_lines(outcome, v or self._calls_verdict(P, tid, outcome) or {})
+        elif not outcome.get("track"):
+            findings = GF.findings(tid, [f for f in outcome.get("flips") or [] if f["owner"] == tid])
+        if findings:
             self.store.merge_data(P.id, tid, findings=findings)
             self.store.event(P.id, tid, "studio_calls_findings", detail={"findings": findings[:20]})
         return outcome
 
-    def _after_verify(self, P, t: dict, outcome: dict) -> dict:
+    def _after_verify(self, P, t: dict, outcome: dict, v=None) -> dict:
         """auto_verify: PASS -> the outputs commit moved HEAD; VERIFYING re-runs at the new
-        head and finds the gate fresh. FAIL -> CHANGES_REQUIRED with the failing rows."""
+        head and finds the gate fresh. FAIL -> CHANGES_REQUIRED with the failing rows; so is a
+        PASS with a check of this sprint's own that flipped, once per check (gate_faults.py)."""
         tid = t["task_id"]
         self.c._release_session(P, t)
+        d = self._d(P, tid)
+        own = [f for f in outcome.get("flips") or [] if f["owner"] == tid
+               and f["row"] not in (d.get("flips_sent") or [])]
         if outcome["result"] != "PASS":
-            findings = findings_lines(outcome, self._calls_verdict(P, tid, outcome) or {})
+            findings = findings_lines(outcome, v or self._calls_verdict(P, tid, outcome) or {})
+        else:
+            findings = GF.findings(tid, own)
+        if own:
+            d["flips_sent"] = (list(d.get("flips_sent") or []) + [f["row"] for f in own])[-60:]
+            self._save(P, tid, d)
+        if findings:
             cur = self.store.task(P.id, tid) or t
             # 2026-10-28 AS-P5: VERIFYING -> CHANGES_REQUIRED needs a verification_id; without
             # it the transition was refused (swallowed), the task stayed VERIFYING, the run's
@@ -2150,7 +2308,7 @@ def findings_lines(outcome: dict, v: dict) -> list:
                                                                        f.get("fail_lines") or []][:5]))
     for m in (v or {}).get("manual") or []:
         out.append(f"row {m.get('row')} MANUAL: {m.get('why')}")
-    return out
+    return out + GF.findings(tid, outcome.get("flips") or [])
 
 
 def bots_prompt_text(tid: str, o: dict) -> str:

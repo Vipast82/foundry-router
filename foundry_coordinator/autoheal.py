@@ -1150,6 +1150,13 @@ def _outage_notice(c, P, fam: str, sig: str, why: str, since: float) -> None:
         "signature": sig, "waiting": waiting})
 
 
+def studio_job_runs(c, jid: str, since: float) -> bool:
+    """Does the client's Studio reopen job `jid`, asked for at `since`, still run?"""
+    from . import client_api
+    return (client_api.studio_job(str(jid)) or {}).get("state") == "running" \
+        and c.clock() - float(since or 0) < REOPEN_JOB_MAX_S
+
+
 def _studio_job_settled(c, P, t: dict, data: dict, ah: dict) -> bool:
     """False while the client's Studio reopen job runs; True once it ended (done,
     failed or lost), journaled once. The retry goes ahead either way: a reopen that

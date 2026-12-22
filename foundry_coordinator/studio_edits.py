@@ -1024,6 +1024,17 @@ def for_slot(d: dict, sid: str) -> dict:
                if isinstance(d.get("import"), dict) else {})}
 
 
+def _track_only(P, repo: str, sha: str) -> bool:
+    """The commit brings changes main does not have: a merge was being tested when it was pushed.
+    By content, so a commit main has under another id counts as main's, and a track that was
+    rebased since does not hide the old one."""
+    main = f"refs/heads/{getattr(P.profile, 'branch', '') or 'main'}"
+    if _git(repo, "merge-base", "--is-ancestor", sha, main).returncode != 1:
+        return False
+    r = _git(repo, "cherry", main, sha)
+    return r.returncode != 0 or any(x.startswith(b"+") for x in r.stdout.splitlines())
+
+
 def answer(c, P, item_id: str, choice: str, confirm=None, actor: str = "operator") -> str:
     """The owner's answer. Returns what was done (raises EditsError when refused)."""
     if choice not in CHOICES:
@@ -1046,6 +1057,10 @@ def answer(c, P, item_id: str, choice: str, confirm=None, actor: str = "operator
                          "is not on HEAD), so accept or merge could undo HEAD's own changes. "
                          f"Compare branch {it['branch']} by hand and commit what you keep, or "
                          "discard")
+    if choice != "discard" and it.get("base") and _track_only(P, repo, it["base"]):
+        raise EditsError("these scripts were pushed from a track's code that is not merged yet: "
+                         "accept or merge would bring that code along. Answer again when the "
+                         f"track is merged, compare branch {it['branch']} by hand, or discard")
     if choice == "discard":
         # the confirm names the scripts: a stale page never discards a newer edit
         if sorted(confirm or []) != sorted(paths):

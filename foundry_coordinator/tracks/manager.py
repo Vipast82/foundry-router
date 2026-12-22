@@ -1243,6 +1243,8 @@ class TrackManager:
     def tick(self, P) -> None:
         if self.is_track(P):
             return
+        from . import candidate
+        candidate.settle(self.merger, P)
         rows = [r for r in self.store.tracks(P.id) if r["state"] in LIVE_STATES]
         if not rows:
             return
@@ -1313,7 +1315,7 @@ class TrackManager:
             return False
         if (row.get("data") or {}).get("delivered"):
             return True                                   # the owner said so (mark_delivered)
-        head = P.ws.head()
+        head = self.base_sha(P)                  # main itself, also while a merge is tested
         for sha in ((row.get("data") or {}).get("merge_head"), t.get("head_sha")):
             if not sha:
                 continue
@@ -1341,6 +1343,8 @@ class TrackManager:
                 if t["state"] in self.QUIET_BLOCKERS]
         if busy:
             return False, "main sprint busy: " + ", ".join(busy[:4])
+        if P.id in getattr(self.c, "_walks", {}):
+            return False, "the player walk uses the main checkout"
         return True, ""
 
     def main_running_sprint(self, P) -> str:
@@ -1461,6 +1465,7 @@ class TrackManager:
                                                          "decision", "gate", "merged_files",
                                                          "merge_head", "merge_base", "failed",
                                                          "stopped", "merge_requested_by",
+                                                         "candidate",
                                                          "delivered")
                                    if d.get(k) is not None},
                          "kilo_config": d.get("kilo_config") or "",

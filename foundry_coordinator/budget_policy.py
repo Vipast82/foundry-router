@@ -34,7 +34,6 @@ from __future__ import annotations
 
 import json
 import math
-from typing import Optional
 
 from .automation import get as auto_get
 
@@ -73,6 +72,18 @@ def steps_since(c, pid: str, tid: str, since: float) -> list[str]:
     return out
 
 
+def moved(c, P, tid: str, since: float) -> list[str]:
+    """What a renewal or an extension stands on: ticked plan steps, or with `progress_limits` on
+    everything progress_limits.gains counts."""
+    from . import progress_limits as PL
+    return PL.gains(c, P, tid, since) if PL.on(c, P) else steps_since(c, P.id, tid, since)
+
+
+def renewals_per_day(c, P) -> int:
+    from . import progress_limits as PL
+    return PL.RENEWALS if PL.on(c, P) else int(auto_get(P, "budget_renewals_per_day") or 0)
+
+
 # ---------------------------------------------------------------------------- renewal
 
 def renewal_keys(c, pid: str, tid: str, since: float = 0.0) -> dict:
@@ -106,7 +117,7 @@ def renewal_ref_ok(c, P, tid: str, ref: str) -> bool:
     plan step since its last renewal?"""
     t = c.store.task(P.id, tid)
     key = ref.split(":", 2)[2] if ref.count(":") >= 2 else ""
-    return bool(t and key and steps_since(c, P.id, tid, progress_floor(c, t, key)))
+    return bool(t and key and moved(c, P, tid, progress_floor(c, t, key)))
 
 
 def try_renew(c, P, t: dict, counter: str) -> bool:
@@ -114,15 +125,18 @@ def try_renew(c, P, t: dict, counter: str) -> bool:
     and goes on); False = not this time (the caller stops as before)."""
     from .obligations import RENEWAL_ACTOR, RENEWAL_REF, LedgerRefused
     pid, tid = P.id, t["task_id"]
-    cap = int(auto_get(P, "budget_renewals_per_day") or 0)
+    cap = renewals_per_day(c, P)
     if cap <= 0 or not c._lc(P, "obligations"):
         return False
     now = c.clock()
-    steps = steps_since(c, pid, tid, progress_floor(c, t))
+    steps = moved(c, P, tid, progress_floor(c, t))
+    watched = cap > 10 ** 5                      # progress_limits
+    what = "progress" if watched else "plan step was ticked"
+    many = f"{len(steps)} sign(s) of progress" if watched else f"{len(steps)} plan step(s) were ticked"
     today = renewal_keys(c, pid, tid, now - DAY_S)
     why = ""
     if not steps:
-        why = "no plan step was ticked since the last renewal"
+        why = f"no {what} since the last renewal"
     elif len(today) >= cap:
         why = f"{len(today)}/{cap} renewals in the last day"
     if why:
@@ -139,8 +153,8 @@ def try_renew(c, P, t: dict, counter: str) -> bool:
         if n <= 0:
             continue
         try:
-            c.obligations.reset(P, t, ctr, f"renewal: {len(steps)} plan step(s) ticked since "
-                                           f"the last one; {counter} ran out",
+            c.obligations.reset(P, t, ctr, f"renewal: {many} since the last one; {counter} "
+                                           f"ran out",
                                 RENEWAL_ACTOR, f"{RENEWAL_REF}{ctr}:{key}")
         except LedgerRefused as e:
             if ctr == counter:
@@ -151,13 +165,16 @@ def try_renew(c, P, t: dict, counter: str) -> bool:
         got[ctr] = n
     if counter not in got:
         return False
+    from . import progress_limits as PL
+    if watched:
+        PL.began(c, P, tid)
     text = (f"{tid}: budget renewed by itself ({', '.join(f'+{n} {k}' for k, n in got.items())}"
-            f"): {counter} ran out and {len(steps)} plan step(s) were ticked since the last "
-            f"renewal ({'; '.join(steps[:3])}). Renewal {len(today) + 1} of {cap} in a day.")
+            f"): {counter} ran out and {many} since the last renewal ({'; '.join(steps[:3])}). "
+            f"Renewal {len(today) + 1}" + ("" if watched else f" of {cap}") + " in a day.")
     c.store.event(pid, tid, "operator_notice", detail={
         "text": text[:900], "kind": "budget_renewed", "digest": True, "counters": got,
         "ran_out": counter, "steps": steps[:12], "renewals_today": len(today) + 1,
-        "per_day": cap})
+        "per_day": 0 if watched else cap})
     return True
 
 
@@ -233,30 +250,36 @@ def try_extend_time(c, P, t: dict, active_s: float) -> str:
     base = int(P.profile.limit("max_task_minutes", 0) or 0)
     if not base:
         return "no limit"
-    if not auto_get(P, "task_minutes_auto_extend"):
-        return "extending by itself is switched off (task_minutes_auto_extend)"
+    from . import progress_limits as PL
+    watched = PL.on(c, P)
     now = c.clock()
     grants = _grants(t)
+    if not auto_get(P, "task_minutes_auto_extend") and not (watched and PL.said_go(
+            c, pid, tid, max([float(g.get("ts") or 0) for g in grants] + [0.0]))):
+        return "extending by itself is switched off (task_minutes_auto_extend)"
     auto = [g for g in grants if g.get("by") == "policy"]
     today = sum(int(g.get("minutes") or 0) for g in auto if now - float(g.get("ts") or 0) < DAY_S)
     since = max([float(g.get("ts") or 0) for g in grants] + [float(t.get("started_ts") or 0)])
-    steps = steps_since(c, pid, tid, since)
+    steps = moved(c, P, tid, since)
     want, basis = suggest_minutes(c, P, t, active_s)
     why = ""
     if not steps:
-        why = "no plan step was ticked since the last extension"
-    elif base - today < MIN_EXTENSION:
+        why = f"no {'progress' if watched else 'plan step was ticked'} since the last extension"
+    elif not watched and base - today < MIN_EXTENSION:
         why = f"{today} of {base} extra minutes already granted in the last day"
     if why:
         _once(c, pid, tid, "time_extension_skipped", why, {
             "why": why, "suggested_minutes": want, "basis": basis})
         return why
-    add = min(want, base - today)
-    g = _grant(c, P, t, add, "policy", f"{len(steps)} plan step(s) ticked; {basis}")
+    add = want if watched else min(want, base - today)
+    many = f"{len(steps)} sign(s) of progress" if watched else f"{len(steps)} plan step(s) were ticked"
+    g = _grant(c, P, t, add, "policy", f"{many}; {basis}")
+    if watched:
+        PL.began(c, P, tid)
     c.store.event(pid, tid, "operator_notice", detail={
         "text": (f"{tid}: {add} more minutes by itself (its own limit is now "
                  f"{base + g['extra']} active minutes; the project's stays {base}). "
-                 f"{len(steps)} plan step(s) were ticked since the last extension; {basis}."
+                 f"{many} since the last extension; {basis}."
                  )[:900],
         "kind": "time_extended", "digest": True, "minutes": add, "limit": base + g["extra"],
         "base": base, "steps": steps[:12], "basis": basis, "granted_today": today + add})

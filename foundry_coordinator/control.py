@@ -350,6 +350,8 @@ class ControlChannel:
                 "games": self._games_status(),
                 # the status board per project (Automation -> Status)
                 "board": self._board_status(),
+                # the Quality page's measures per project (quality.py; {on: false} while off)
+                "quality": self._quality_status(),
                 # 2026-10-27: the project checks running in the background (verify /
                 # closeout), per check, for the control center's activity view
                 "checks": self._checks_running(),
@@ -644,6 +646,9 @@ class ControlChannel:
                     {"tracks": [{k: r[k] for k in ("name", "state", "branch", "worktree",
                                                    "sprints", "needs")} for r in rows]})
             if kind == "track_stop":
+                if p.get("via") == "chat":
+                    from . import progress_limits
+                    progress_limits.track_waits(self.c, P.id, str(p.get("name") or ""))
                 r = tm.stop(P, str(p.get("name") or ""), actor, str(p.get("reason") or ""))
                 return self._report(a, "applied", f"track {r['name']} stopped",
                                     {"name": r["name"], "state": r["state"]})
@@ -702,6 +707,10 @@ class ControlChannel:
             except Exception as e:                               # noqa: BLE001
                 out[pid] = {"errors": {"board": f"{type(e).__name__}: {e}"[:200]}}
         return out
+
+    def _quality_status(self) -> dict:
+        from . import quality
+        return quality.status(self.c)
 
     def _watch_log(self) -> list:
         try:
@@ -941,7 +950,7 @@ class ControlChannel:
             if kind == "extend_time":
                 out = self.c.extend_time(pid, str(p.get("task") or a.get("task_id") or ""),
                                          int(p.get("minutes") or 0), actor=actor,
-                                         note=str(p.get("note") or ""))
+                                         note=str(p.get("note") or ""), channel="control")
                 return self._report(a, "applied", f"{out['minutes']} more minutes; its own limit "
                                     f"is now {out['limit']} active minutes", out)
         except (O.OrderError, ValueError, KeyError) as e:
@@ -1335,6 +1344,11 @@ class ControlChannel:
     def _do_cancel(self, a, t, actor):
         if t["state"] in S.TERMINAL:
             return self._report(a, "rejected", f"{a['task_id']} is {t['state']}")
+        from . import progress_limits
+        if (a.get("payload") or {}).get("via") == "chat" and \
+                progress_limits.waits(self.c, a["project_id"], a["task_id"]):
+            return self._report(a, "rejected", f"{a['task_id']}: " + progress_limits.ONLY_YOU.format(
+                progress_limits.waits(self.c, a["project_id"], a["task_id"])))
         after = self.c.cancel(a["project_id"], a["task_id"],
                               (a.get("payload") or {}).get("reason") or "operator", actor=actor)
         return self._report(a, "applied", "cancelled; locks released", {"task_state": after["state"]})
@@ -1343,6 +1357,11 @@ class ControlChannel:
         if t["state"] not in (S.BLOCKED, S.FAILED):
             return self._report(a, "rejected", f"{a['task_id']} is {t['state']}")
         p = a.get("payload") or {}
+        from . import progress_limits
+        if p.get("via") == "chat" and progress_limits.waits(self.c, a["project_id"], a["task_id"]):
+            return self._report(a, "rejected", f"{a['task_id']}: " + progress_limits.ONLY_YOU.format(
+                progress_limits.waits(self.c, a["project_id"], a["task_id"])))
+        progress_limits.owner_unblocked(self.c, a["project_id"], a["task_id"], actor, "control")
         after = self.c.unblock(a["project_id"], a["task_id"], p.get("resolution") or "",
                                reset_attempts=bool(p.get("reset_attempts")), actor=actor)
         return self._report(a, "applied", "back to READY", {"task_state": after["state"]})
@@ -1360,6 +1379,10 @@ class ControlChannel:
         did = str(p.get("decision_id") or "")
         if not did:
             return self._report(a, "rejected", "no decision_id given")
+        from . import progress_limits
+        if p.get("via") == "chat" and (self.c.obligations.decision(did) or {}).get("kind") == progress_limits.KIND:
+            return self._report(a, "rejected", f"{a['task_id']}: " + progress_limits.ONLY_YOU.format(did),
+                                {"decision_id": did})
         try:
             res = self.c.decision_answer(a["project_id"], a["task_id"], did,
                                          p.get("answer"), option=p.get("option") or "",

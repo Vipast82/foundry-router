@@ -59,7 +59,9 @@ def summary(spec, ctx: dict, template) -> str:
                                       if vis else "n/a"),
             f"- Commits: {len(ctx.get('commits') or [])} from {str(ctx.get('base') or '')[:12]} "
             f"to {str(ctx.get('head') or '')[:12]}"],
-        "followups": [f"- {n}" for n in (ctx.get("vision_notes") or [])[:20]] or ["- none"],
+        "followups": [f"- {' '.join(str(n).split())[:400]}" if n in (ctx.get("review_notes") or [])
+                      else f"- {n}" for n in [*(ctx.get("vision_notes") or [])[:20],
+                                              *(ctx.get("review_notes") or [])]] or ["- none"],
     }
     body = [f"# {t} — {spec.title}", "", *facts["status"], "",
             f"Closed by the coordinator on {ctx.get('date')} from the task record "
@@ -80,6 +82,8 @@ def summary(spec, ctx: dict, template) -> str:
         else:
             body.append("- see the evidence log and the coordinator's task record")
         body.append("")
+    if ctx.get("review_notes") and not any(x in body for x in facts["followups"]):
+        body += ["## Follow-ups", *facts["followups"], ""]      # no heading of its own for them
     return "\n".join(body).rstrip() + "\n"
 
 

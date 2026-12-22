@@ -359,7 +359,8 @@ def test_every_finding_of_a_review_is_on_record_for_the_next_tick(tmp_path, monk
     store = SimpleNamespace(
         op_begin=begin, op_update=lambda k, s, r: ops.__setitem__(k, {
             "status": s, "result": r, "created_ts": 50.0}), session=nothing, add_session=nothing,
-        update_session=nothing, event=nothing, update_task=nothing, add_approval=nothing)
+        update_session=nothing, event=nothing, update_task=nothing, add_approval=nothing,
+        task=lambda pid, tid: {"task_id": tid, "data": {}})
     c = SimpleNamespace(store=store, clock=lambda: 100.0, _valid_approval=lambda *a: None)
     monkeypatch.setattr(VA, "_changes_or_hold", lambda c, P, t, rev, arts, actor, findings, *a:
                         seen.append(list(findings)))

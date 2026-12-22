@@ -57,7 +57,8 @@ AUTHORITIES = ("operator", "delegated_policy", "lead_policy", "timeout_default")
 LEAD_ACTOR_PREFIX = "lead_manager:"
 # A delegated policy may never answer these (they need the operator).
 OPERATOR_ONLY_KINDS = frozenset({"scope_change", "approval", "expectation_change",
-                                 "quarantine_check", "policy", "playbook_promotion"})
+                                 "quarantine_check", "policy", "playbook_promotion",
+                                 "sprint_limit"})
 # An extra layer only: operator authority is a POSITIVE rule (the control
 # channel or an operator allowlist, see Obligations._check_authority).
 MODEL_ACTOR_PREFIXES = ("model", "session", "helper", "assistant", "persona", "kilo",
@@ -71,7 +72,7 @@ OPERATOR_CHANNEL = "control"
 DECISION_KINDS = ("budget_extension", "reset", "obligation_phase", "obligation_conflict",
                   "recovery_escalation", "no_progress", "review_access", "scope_change",
                   "approval", "expectation_change", "quarantine_check", "policy", "flaky_check",
-                  "implementer_blocked", "commit_owner")
+                  "implementer_blocked", "commit_owner", "sprint_limit")
 BUDGET_KINDS = ("budget_extension", "reset")
 
 # Ledger counters (raw usage, only ever charged upward).
@@ -191,7 +192,7 @@ class DecisionConflict(ValueError):
 #   accumulate: each approves its own subject (one test file); all stay active
 #   newest_wins: each describes the situation now; the newer answer supersedes
 ACCUMULATING_KINDS = frozenset({"lead_test_change", "commit_owner"})
-NEWEST_WINS_KINDS = frozenset({"implementer_blocked"})
+NEWEST_WINS_KINDS = frozenset({"implementer_blocked", "sprint_limit"})
 
 
 class PhaseLocked(ValueError):
@@ -245,7 +246,8 @@ def visual_round_allowance(P, trow) -> int:
     try:
         rounds = max(0, int(d.get("visual_changes_rounds") or 0))
         cfg = (getattr(getattr(P, "profile", None), "raw", None) or {}).get("approval") or {}
-        cap = int(cfg.get("visual_rounds_max") or 0)
+        from . import pictures
+        cap = pictures.ROUNDS if pictures.on(P) else int(cfg.get("visual_rounds_max") or 0)
     except (TypeError, ValueError):
         return 0
     return min(rounds, cap) if cap else 0

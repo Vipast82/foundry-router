@@ -557,6 +557,37 @@ def _branch_own_diff(ws: str, ref: str, out: str):
     return _git(ws, *write, f"HEAD...{ref}", "--")
 
 
+def open_session(c, P, tasks: Optional[list] = None, cfg: Optional[dict] = None) -> str:
+    """The session that may still write to the main checkout, as a reason to wait ("" = none)."""
+    tasks = _main_tasks(c, P) if tasks is None else tasks
+    cfg = cfg or settings(P)
+    pid, block = P.id, set(cfg["block_states"])
+    main_ids = {t["task_id"] for t in tasks}
+    horizon = c.clock() - cfg["live_session_max_age_minutes"] * 60
+    for s in c.store.q("SELECT session_id, task_id, role, status, created_ts FROM sessions "
+                       "WHERE project_id=? AND ended_ts IS NULL AND created_ts>=?",
+                       (pid, horizon)):
+        if s["task_id"] in main_ids:
+            t = next(x for x in tasks if x["task_id"] == s["task_id"])
+            # 2026-10-29: a COMPLETE / CANCELLED sprint's leftover session (GF-FX5's helper,
+            # never marked ended after its track merged) held every landing for 45 minutes
+            if t.get("state") in ("COMPLETE", "CANCELLED"):
+                continue
+            # ... and a sprint that is not mid-sprint (READY / BLOCKED / CHANGES_REQUIRED /
+            # QUEUED) only blocks while Kilo reports that session busy (MV2-0's helper from
+            # its earlier track run held the landing the same way)
+            if (t.get("state") not in block and t.get("state") != "PAUSED"
+                    and not _session_busy(c, P, t, s["session_id"])):
+                continue
+            # a paused task whose session finished its turn is not working in the
+            # checkout (2026-10-28: paused GF-GATE1 stalled the queue this way)
+            if _paused_idle(c, P, t):
+                continue
+            return f"session {s['session_id']} ({s['role'] or 'session'}) of " \
+                   f"{s['task_id']} is open"
+    return ""
+
+
 def safe_point(c, P, cfg: Optional[dict] = None) -> tuple[bool, str]:
     """(True, "") when the main checkout is quiet and clean, else (False, why)."""
     cfg = cfg or settings(P)
@@ -585,29 +616,9 @@ def safe_point(c, P, cfg: Optional[dict] = None) -> tuple[bool, str]:
             if t["state"] == "CLOSING" and not (t.get("data") or {}).get("closeout_session")                     and t["task_id"] not in held_ws:
                 continue
             return False, f"{t['task_id']} is {t['state']} (mid-sprint)"
-    main_ids = {t["task_id"] for t in tasks}
-    horizon = c.clock() - cfg["live_session_max_age_minutes"] * 60
-    for s in c.store.q("SELECT session_id, task_id, role, status, created_ts FROM sessions "
-                       "WHERE project_id=? AND ended_ts IS NULL AND created_ts>=?",
-                       (pid, horizon)):
-        if s["task_id"] in main_ids:
-            t = next(x for x in tasks if x["task_id"] == s["task_id"])
-            # 2026-10-29: a COMPLETE / CANCELLED sprint's leftover session (GF-FX5's helper,
-            # never marked ended after its track merged) held every landing for 45 minutes
-            if t.get("state") in ("COMPLETE", "CANCELLED"):
-                continue
-            # ... and a sprint that is not mid-sprint (READY / BLOCKED / CHANGES_REQUIRED /
-            # QUEUED) only blocks while Kilo reports that session busy (MV2-0's helper from
-            # its earlier track run held the landing the same way)
-            if (t.get("state") not in block and t.get("state") != "PAUSED"
-                    and not _session_busy(c, P, t, s["session_id"])):
-                continue
-            # a paused task whose session finished its turn is not working in the
-            # checkout (2026-10-28: paused GF-GATE1 stalled the queue this way)
-            if _paused_idle(c, P, t):
-                continue
-            return False, f"session {s['session_id']} ({s['role'] or 'session'}) of " \
-                          f"{s['task_id']} is open"
+    why = open_session(c, P, tasks, cfg)
+    if why:
+        return False, why
     try:
         for j in c.bg_checks.running():
             k = j.get("key") or ()

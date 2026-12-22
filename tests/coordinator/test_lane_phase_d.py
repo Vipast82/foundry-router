@@ -62,7 +62,7 @@ def test_merging_brings_a_remote_lane_home_first():
             "ok": False, "detail": "slot-4: its last commits are not here yet"})
     mm.store = types.SimpleNamespace(track=lambda pid, name: rows[name])
     mm._wait = lambda P, row, why: waits.append(why)
-    mm.step(types.SimpleNamespace(id="pilot"), rows["l1"])
+    mm._step(types.SimpleNamespace(id="pilot"), rows["l1"])
     assert calls == [("l1", "merge")] and "not here yet" in waits[0]
 
 

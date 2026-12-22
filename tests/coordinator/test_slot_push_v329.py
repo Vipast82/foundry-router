@@ -80,6 +80,7 @@ def test_studio_calls_passes_the_project_mode_to_a_slot():
     fake = SimpleNamespace(_slot=lambda P_: dict(LOCAL),
                            _pipeline_args=lambda *a: ["pipeline", "--repo", "C:/w"],
                            _bots_args=lambda *a: ["bots"])
+    fake._wrapped = lambda *a: cls._wrapped(fake, *a)
     for mode, want in ((None, False), ("rojo", False), ("manual", False), ("mcp_push", True)):
         cmd = cls._command(fake, P(mode), "T1", {}, [], "r", "A", head="abc")
         assert ("--sync" in cmd[:cmd.index("--")]) is want, mode

@@ -995,6 +995,10 @@ def create_app(config_path: Optional[Path] = None,
     app.include_router(owners_router)
     from .owner_settings import router as owner_settings_router       # v0.181.318
     app.include_router(owner_settings_router)
+    from .player_walk import router as player_walk_router             # v0.181.373
+    app.include_router(player_walk_router)
+    from .pictures import router as pictures_router                   # v0.181.373
+    app.include_router(pictures_router)
     from .account import router as account_router                     # v0.181.319
     app.include_router(account_router)
     from .my_machines import router as my_machines_router             # v0.181.323

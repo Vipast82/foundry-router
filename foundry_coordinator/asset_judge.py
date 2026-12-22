@@ -507,61 +507,20 @@ def _op(c, key: str, pid: str, tid: str, kind: str):
     return prior, False
 
 
-def step(c, P, t: dict, spec, rule, revision: str) -> None:
-    """One fail-closed asset-judge attempt (called from visual_approval.step)."""
-    from . import visual_approval as VA
-    pid, tid = P.id, t["task_id"]
-    ok, assets, ref_rels, why = applies(P, spec, rule)
-    if not ok:
-        c.store.update_task(pid, tid, next_action=f"asset judge: {why}"[:500])
-        return
-    dirty = {path for _, path in P.ws.status()}
-    if P.ws.head() != revision and not VA._frames_unchanged_since(P, spec, rule, revision):
-        c.store.update_task(pid, tid, next_action="asset judge waits for the exact clean "
-                            "closeout revision")
-        return
-    arts = P.adapter.approval_artifacts(spec, rule.artifacts)
-    if any(path in dirty for path in arts):
-        c.store.update_task(pid, tid, next_action="asset judge waits for committed images")
-        return
-    max_frames = int(getattr(rule, "max_frames", 0) or DEFAULT_MAX_FRAMES)
-    frames, left = pick_frames(P, arts, max_frames)
-    if not frames:
-        return VA._missing_frames(c, P, t, spec, rule, revision,
-                                  "no readable model image (render or capture) matches "
-                                  f"{list(rule.artifacts)}")
-    mem = VA.accepted_hashes(c.store, pid, tid, t)
-    if all(arts[rel] in mem for rel in arts):
-        c.store.add_approval(pid, tid, "visual", revision, arts, "coordinator:vision-memory",
-                             f"every model image was judged or accepted at these bytes earlier "
-                             f"({len(arts)} image(s)); no model call; {POLICY}")
-        c.store.event(pid, tid, "visual_approval_from_memory", detail={
-            "revision": revision, "frames": len(arts), "rubric": "asset"})
-        return
-    refs = [(r, *img) for r in ref_rels for img in [_image(P, r)] if img]
-    if not refs:
-        c.store.update_task(pid, tid, next_action="asset judge: the reference images are not "
-                            "readable PNG/JPEG files")
-        return
-    persona = P.profile.persona("visual_reviewer", tid)
-    routes, why = _route_ok(P, persona)
-    if routes is None:
-        c.store.update_task(pid, tid, next_action=why[:500])
-        return
-    notes = notes_text(P, rule, assets)
-    criteria = str(getattr(spec, "spec", "") or "")[:6000]
-    ref_fp = hashlib.sha256(json.dumps(
+def _ref_fp(refs: list, notes: str) -> str:
+    return hashlib.sha256(json.dumps(
         [[r, hashlib.sha256(b).hexdigest()] for r, _, b in refs] +
         [hashlib.sha256(notes.encode()).hexdigest()], sort_keys=True).encode()).hexdigest()
-    fingerprint = hashlib.sha256(json.dumps([revision, arts, ref_fp], sort_keys=True)
-                                 .encode()).hexdigest()
-    data0 = dict((VA._task(c.store, pid, tid, t) or {}).get("data") or {})
-    tries = int((data0.get("visual_uncertain") or {}).get(fingerprint[:16]) or 0)
-    sfx = f":retry{tries}" if tries else ""
-    retry_note = ("This is the one retry of an answer that could not be verified: answer with "
-                  "exactly the JSON shape asked for. " if tries else "")
 
-    # -- 1. the judge's own checklist, from the design only -----------------------------
+
+PRE = ":pre"                            # a checklist asked for before the build, and its try
+
+
+def _checklist(c, P, t, assets: list, refs: list, notes: str, criteria: str, ref_fp: str,
+               persona: str, routes, revision: str, sfx: str, retry_note: str) -> tuple:
+    """(the checklist, "", who) | (None, what was wrong with the answer, who) | (None, "", who):
+    not there yet. Kept per set of references, so every later look scores the same list."""
+    pid, tid = P.id, t["task_id"]
     base_ckey = f"asset-checklist:{pid}:{tid}:{ref_fp}"
     getter = getattr(c.store, "op", None)
     base = getter(base_ckey) if callable(getter) else None
@@ -578,14 +537,12 @@ def step(c, P, t: dict, spec, rule, revision: str) -> None:
     elif prior and prior["status"] == "done":
         checklist = (prior.get("result") or {}).get("checklist") or None
         if not checklist:
-            return VA._uncertain(c, P, t, revision, arts, f"model:{persona}", fingerprint,
-                                 tries, [f"no valid checklist: "
-                                         f"{(prior.get('result') or {}).get('error', '')}"])
+            return None, str((prior.get("result") or {}).get("error") or "none"), persona
     elif not go:
         if prior and prior["status"] == "calling":
             c.store.update_task(pid, tid, next_action="asset judge checklist call outcome "
                                 "uncertain after restart; paid call not repeated")
-        return
+        return None, "", persona
     if checklist is None:
         parts = [{"type": "text", "text": retry_note + (
             f"Project {pid}, task {tid}: a 3D model of {', '.join(assets)} is being built. You "
@@ -602,7 +559,7 @@ def step(c, P, t: dict, spec, rule, revision: str) -> None:
         raw, served = _call(c, P, t, ckey, f"asset-checklist-{ref_fp[:20]}{sfx.replace(':', '-')}",
                             persona, routes, parts, revision, "asset_checklist")
         if raw is None:
-            return
+            return None, "", persona
         items, err = valid_checklist(_answer(raw))
         if not served:
             items, err = [], "the serving model was not verified as vision-capable"
@@ -614,9 +571,96 @@ def step(c, P, t: dict, spec, rule, revision: str) -> None:
             "assets": assets, "references": [r for r, _, _ in refs], "items": len(items),
             "error": err, "served_model": served})
         if not items:
-            return VA._uncertain(c, P, t, revision, arts, f"model:{persona}/{served}",
-                                 fingerprint, tries, [f"no valid checklist: {err}"])
+            return None, err or "none", f"{persona}/{served}"
         checklist = items
+        if sfx.startswith(PRE):                  # the one every look after the build scores
+            c.store.op_begin(base_ckey, pid, tid, "asset_checklist")
+            c.store.op_update(base_ckey, "done", {"checklist": items, "error": "",
+                                                  "served_model": served})
+    return checklist, "", persona
+
+
+def checklist(c, P, t: dict, spec, rule, tries: int = 0) -> tuple:
+    """pictures.agree: the same checklist, asked for before the build. ("ok", items, "") |
+    ("wait", [], "") | ("bad", [], why). model_calls.Pending while the call is out."""
+    ok, assets, ref_rels, why = applies(P, spec, rule)
+    refs = [(r, *img) for r in ref_rels for img in [_image(P, r)] if img] if ok else []
+    persona = P.profile.persona("visual_reviewer", t["task_id"])
+    routes, no_route = _route_ok(P, persona)
+    if not refs or routes is None:
+        return "bad", [], why or no_route or "the reference images are not readable"
+    notes = notes_text(P, rule, assets)
+    items, err, _ = _checklist(c, P, {**t, "run_id": t.get("run_id") or "before-the-build"}, assets,
+                               refs, notes, str(getattr(spec, "spec", "") or "")[:6000],
+                               _ref_fp(refs, notes), persona, routes, "", f"{PRE}{tries}", "")
+    return ("ok", items, "") if items else ("bad", [], err) if err else ("wait", [], "")
+
+
+def step(c, P, t: dict, spec, rule, revision: str) -> None:
+    """One fail-closed asset-judge attempt (called from visual_approval.step)."""
+    from . import pictures as PIC
+    from . import visual_approval as VA
+    pid, tid = P.id, t["task_id"]
+    ok, assets, ref_rels, why = applies(P, spec, rule)
+    if not ok:
+        c.store.update_task(pid, tid, next_action=f"asset judge: {why}"[:500])
+        return
+    dirty = {path for _, path in P.ws.status()}
+    if P.ws.head() != revision and not VA._frames_unchanged_since(P, spec, rule, revision):
+        c.store.update_task(pid, tid, next_action="asset judge waits for the exact clean "
+                            "closeout revision")
+        return
+    arts = P.adapter.approval_artifacts(spec, rule.artifacts)
+    if any(path in dirty for path in arts):
+        c.store.update_task(pid, tid, next_action="asset judge waits for committed images")
+        return
+    no = PIC.refused(c, P, tid, arts)
+    if no:
+        return VA._changes(c, P, t, revision, arts, "the owner's no", no, judge=False)
+    max_frames = int(getattr(rule, "max_frames", 0) or DEFAULT_MAX_FRAMES)
+    frames, left = pick_frames(P, arts, max_frames)
+    if not frames:
+        return VA._missing_frames(c, P, t, spec, rule, revision,
+                                  "no readable model image (render or capture) matches "
+                                  f"{list(rule.artifacts)}")
+    mem = VA.accepted_hashes(c.store, pid, tid, t)
+    if all(arts[rel] in mem for rel in arts):
+        VA._approve(c, P, t, revision, arts, "coordinator:vision-memory",
+                    f"every model image was judged or accepted at these bytes earlier "
+                    f"({len(arts)} image(s)); no model call; {POLICY}")
+        c.store.event(pid, tid, "visual_approval_from_memory", detail={
+            "revision": revision, "frames": len(arts), "rubric": "asset"})
+        return
+    refs = [(r, *img) for r in ref_rels for img in [_image(P, r)] if img]
+    if not refs:
+        c.store.update_task(pid, tid, next_action="asset judge: the reference images are not "
+                            "readable PNG/JPEG files")
+        return
+    persona = P.profile.persona("visual_reviewer", tid)
+    routes, why = _route_ok(P, persona)
+    if routes is None:
+        c.store.update_task(pid, tid, next_action=why[:500])
+        return
+    notes = notes_text(P, rule, assets)
+    criteria = str(getattr(spec, "spec", "") or "")[:6000]
+    ref_fp = _ref_fp(refs, notes)
+    fingerprint = hashlib.sha256(json.dumps([revision, arts, ref_fp], sort_keys=True)
+                                 .encode()).hexdigest()
+    data0 = dict((VA._task(c.store, pid, tid, t) or {}).get("data") or {})
+    tries = int((data0.get("visual_uncertain") or {}).get(fingerprint[:16]) or 0)
+    sfx = f":retry{tries}" if tries else ""
+    retry_note = ("This is the one retry of an answer that could not be verified: answer with "
+                  "exactly the JSON shape asked for. " if tries else "")
+
+    # -- 1. the judge's own checklist, from the design only -----------------------------
+    checklist, err, who = _checklist(c, P, t, assets, refs, notes, criteria, ref_fp, persona,
+                                     routes, revision, sfx, retry_note)
+    if checklist is None:
+        if err:
+            VA._uncertain(c, P, t, revision, arts, f"model:{who}", fingerprint, tries,
+                          [f"no valid checklist: {err}"])
+        return
+    retry_note += PIC.look_note(c, P, tid, blind=tuple(arts))
 
     # -- 2. score the model images, blind -----------------------------------------------
     cands = candidate_sets(spec, rule, arts)
@@ -630,9 +674,9 @@ def step(c, P, t: dict, spec, rule, revision: str) -> None:
         res = prior.get("result") or {}
         actor = f"model:{persona}/{res.get('served_model') or 'unknown'}"
         if res.get("verdict") == "approve" and not c._valid_approval(P, t, spec, rule, revision):
-            c.store.add_approval(pid, tid, "visual", revision, arts, actor,
-                                 f"recovered asset judge {res.get('session_id')}; score "
-                                 f"{res.get('score')}; {POLICY}")
+            VA._approve(c, P, t, revision, arts, actor,
+                        f"recovered asset judge {res.get('session_id')}; score "
+                        f"{res.get('score')}; {POLICY}")
         elif res.get("verdict") == "changes_required":
             VA._changes(c, P, t, revision, arts, actor, list(res.get("findings") or []))
         else:
@@ -676,8 +720,8 @@ def step(c, P, t: dict, spec, rule, revision: str) -> None:
     actor = f"model:{persona}/{served}"
     extra = f"; {len(left)} image(s) over max_frames not shown" if left else ""
     if res["verdict"] == "approve":
-        c.store.add_approval(pid, tid, "visual", revision, arts, actor,
-                             f"asset judge {sid}; score {res['score']}{extra}; {POLICY}")
+        VA._approve(c, P, t, revision, arts, actor,
+                    f"asset judge {sid}; score {res['score']}{extra}; {POLICY}")
     elif res["verdict"] == "changes_required":
         VA._changes(c, P, t, revision, arts, actor, res["findings"])
     else:
@@ -751,8 +795,8 @@ def _step_candidates(c, P, t, spec, rule, revision, arts, cands, checklist, refs
     if best.get("verdict") == "approve":
         VA.remember_clean(c.store, pid, tid, [arts[r] for r in best.get("clean") or []
                                               if r in arts])
-        c.store.add_approval(pid, tid, "visual", revision, arts, actor,
-                             f"asset judge candidates ({summary}); best {best_label}; {POLICY}")
+        VA._approve(c, P, t, revision, arts, actor,
+                    f"asset judge candidates ({summary}); best {best_label}; {POLICY}")
     elif best.get("verdict") == "changes_required":
         VA._changes(c, P, t, revision, arts, actor,
                     [f"candidate {best_label} (the best of {len(table)}: {summary}): {f}"

@@ -519,6 +519,10 @@ async def capture_records(request: Request, after_id: int = 0, limit: int = 200,
         if not project or project not in lim:
             return PL.forbidden("a user's key reads the records of one of its projects: "
                                 "name it (project=)")
+    # a key limited to some projects (an enrolled workstation's) reads those projects' records
+    only = PL.limit(svc)
+    if only is not None and project and project not in only:
+        return PL.forbidden("this key's projects do not include that one")
     from ..owners import users_on
     if include_users and users_on(svc):
         # v0.181.338 (D50, Victor: "admin keys only"): while users are on, reading the users'
@@ -571,7 +575,8 @@ async def capture_records(request: Request, after_id: int = 0, limit: int = 200,
                     return rows[:i], True
             return rows, False
         rows, stop = before_at(cap.records(after_id, limit, project, backend=backend,
-                                           persona=persona, purpose=purpose, db=svc.db))
+                                           persona=persona, purpose=purpose, db=svc.db,
+                                           projects=only))
         nxt = rows[-1]["id"] if rows else after_id      # the cursor moves past left-out rows
         bnd = rows[0]["boundary"] if rows else None
         if users_row is not None:
@@ -581,7 +586,8 @@ async def capture_records(request: Request, after_id: int = 0, limit: int = 200,
             # an empty page never stops there for good (at most 20 pages per request)
             while rows and not stop and len(kept) < limit and pages < 20:
                 rows, stop = before_at(cap.records(nxt, limit, project, backend=backend,
-                                                   persona=persona, purpose=purpose, db=svc.db))
+                                                   persona=persona, purpose=purpose, db=svc.db,
+                                                   projects=only))
                 if not rows:
                     break
                 pages += 1

@@ -1,3 +1,69 @@
+## v0.181.373 - Nine switches for a Roblox game: tested merges, a player walk, reviews and limits that end, and a Quality tab that measures them
+
+The first items of the improvement plan. **Each one is a switch, and each is off for a deployed game until its owner turns it on**, so AU's settings and behaviour do not change. The kit's example for a new Roblox game has them on. All are in Automation -> Settings, Coordinator policy. No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md.
+
+**1. A Quality tab** (`quality_records`). It records; it decides nothing.
+- Each ended agent session: the models and backends that really served it, from the router's own ledger, its calls, its errors and every kind of token.
+- Each finding of a code review: what became of it once the next review is in (fixed, again, paper, dropped, unchecked).
+- Automation -> Quality shows each measure for the newest 25 finished sprints beside the 25 before. Every switch below has its measure there.
+
+**2. A finished track is tested together with main before main moves** (`merge_test_first`). 42 of 101 merges were red on main, after main had moved.
+- While the merge gate and the Studio batch run, the main checkout holds the merged code on a branch `merge-check/<track>`. Green: main moves to exactly the commit that was tested. Red: main never had the code, and the red sprints are opened again on the track, three rounds at most.
+- A check that has to wait gives the checkout back to main. A commit made meanwhile goes to main and to the track, or is kept on a branch with a notice.
+
+**3. A second reviewer for every lowered test expectation** (`second_look`).
+- After a code review approves, Foundry lists from git what the sprint's own commits ask less of: a test row that is gone or expects less, a check that lost lines, another sprint's check that was changed, any test the Lead changed.
+- One model call judges the list. It goes to a persona that neither wrote the sprint nor is the Lead's. What it does not accept goes back to the sprint. A sprint that lowers nothing costs no call.
+- Kit 1.5.0: each Studio check lists the PASS lines it prints (`M.EXPECTS`), and both gates compare them. A game without the line `local declaredLists = true` in its test index is unchanged.
+
+**4. A player walk** (`player_walk`; new tab Automation -> Player walk).
+- A model plays the game as a new player, from an empty profile, on a desktop and on a phone-sized screen, with only a mouse and a keyboard. A second reader judges each step from the pictures. A step works only when both say so.
+- After every 25 finished sprints, before the milestone sprints you name, and on "Walk now". A milestone waits while a Critical or High step is broken.
+- Only the owner and an admin see the list of steps. The sessions that build the game never get it.
+- It needs a Luau file of the game that empties the test player's profile (`player_walk_reset`). A new game has one. Without it no walk runs.
+
+**5. A picture review that ends** (`picture_review_ends`; new tab Automation -> Pictures).
+- The reviewer writes what the pictures must show before the first session. A sprint of several models shows one first. Round 1 looks at every picture before one list goes back; later looks check that list and new breakage.
+- After two fix rounds the pictures that are still wrong go to you, each with a yes or no. The sprint's other work goes on. A "no" with a note opens the sprint again for exactly those pictures.
+
+**6. Limits that watch progress** (`progress_limits`, `progress_ceiling_sessions`).
+- A sprint goes on while it makes progress: a commit with work, a plan step, a red test row that passes for the first time, a review finding that is closed. It stops when nothing moved, or at 60 building sessions, and asks you one question: go on, or stop.
+- Only your own answer moves it, from the Inbox or with Unblock on the sprint. No Lead, policy, chat, standing order or new release can.
+- A gate row that is red twice changes the approach: the session gets what was tried and must prove the cause first.
+
+**7. A fault of the test harness is not a fault of the game** (`gate_faults`).
+- A gate that stopped because Studio was not in sync is repaired and started again, twice at most.
+- A few red rows are run once more, unchanged, before a session, a repair or a merge hears of them. A row that was red and passes at the same code is never silent: it gets a label and an owner, and stays on the Quality tab until it passed 10 runs in a row.
+
+**8. Reviews send back faults, not paperwork** (`review_product_only`, `blind_review_percent`). 307 of 527 rejections named only plans, logs and evidence.
+- Only a fault of the product, a change outside the task or a test that proves nothing sends a sprint back. What a review asks of the documents goes to the closing step. In doubt it stays a rejection.
+- 5 of 100 approvals are reviewed once more by a reviewer that is not told of the approval. What it finds takes the place of the approval.
+
+**9. Smaller sprints** (`split_sprints_above`). Sprints above about 1,000 new source lines needed 57 sessions, others 9.
+- Before the first session of a sprint, one model call estimates its size. Above the limit Foundry writes plans for up to five parts, commits them and queues them in order. The sprint itself keeps its whole plan and runs last, so every check and approval of it still happens.
+- Not split: a Tier C sprint, a fast-lane sprint, one that has started, a sprint that `role_overrides` or `workstation_only_sprints` name, and a plan with the line `Split: no`.
+
+The Settings page said of some persona fields that they are "also set on the Routing page" when they are not. Fixed.
+
+Docs: COORDINATOR.md (a section for each), ROBLOX_KIT.md, the kit's COORDINATOR_GUIDE.md and check template.
+
+Owner steps: none. To have one of these in a deployed game: Automation -> Settings, Coordinator policy, turn it on, then deploy. The player walk also needs the reset file.
+
+Known:
+- "Fixed" on the Quality tab means that code or tests changed between two reviews and the second did not ask again. It does not prove that this change was for this finding.
+- Main sprints wait for the whole Studio batch of a merge, as they do today.
+- A check that was replaced by a weaker one with as many checking lines is not found by the second reviewer's list. The code review sees it.
+- There is no player walk on a Windows slot: its relay passes no mouse or keyboard input.
+- A program that runs as the coordinator's own system user could read the walk's list with the coordinator's key.
+- Cancelling a split sprint does not cancel its parts. A notice names them.
+- A session that the fast lane continues counts as a new one for the 60. Reviews and helpers do not count.
+- The gates of the fast lane are not run a second time, and neither is a gate started by hand.
+- A kit game made before kit 1.5.0 that edited its test index gets the lists of PASS lines as an upgrade sprint.
+
+Independent review: each switch was reviewed twice by readers that did not write it (correctness and what the Lead covers), its fixes were checked by a third, and the whole change had a security review, which found nothing. Fixed before this release, among others: a commit of main that a tested merge did not know; a finding that counted as fixed because a document changed; the walk's list in logs and imports; a picture's "no" that bound nothing; a limit that a new release or a cancelled track got around; a red row that counted as passed at other code; a repair of the product that passed as paperwork; a split sprint that a later one overtook, and a part that lost its deep review.
+
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7 and Chrome, in Docker; without Node, whose page tests ran on Windows): 11849 passed, 439 skipped, in 17 min 17 s. On Windows, in four parts, the 488 test files that name a changed file or use a helper that does: 8776 passed, 9 skipped. The nine items were built one after the other and tested together, not one by one. After these runs only one test file changed (tests/client/test_client_systemd_v372.py, 3 passed under a real systemd). Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.373
+
 ## v0.181.372 - Correctness and staying up: a parallel track's work is never lost or merged twice, an update that fails puts the old client back, heavy reads no longer hold the router, and benchmark, judge and training figures count only what really ran
 
 List C of the review of 2026-12-21, the last of its four lists except the low findings. AU's settings, personas and routes do not change.

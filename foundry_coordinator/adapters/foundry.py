@@ -270,6 +270,35 @@ class FoundryClient:
             f"/v1/foundry/personas/{urllib.parse.quote(persona, safe='')}/routes",
             {"client": client} if client else None)
 
+    # -- the player walk (router: player_walk.py; coordinator: walk.py) -------------------
+
+    def walk_info(self, project_id: str, run_id: str = "") -> dict:
+        """The walk's numbers; for the walk that runs now, its list of steps too."""
+        return self._req("GET", "/v1/foundry/control/walk", query={
+            "project": project_id, **({"run_id": run_id} if run_id else {})}, timeout=20)[0]
+
+    def walk_post(self, what: str, **body) -> dict:
+        """what: run (its state), result (one step's), rows (new steps)."""
+        return self._req("POST", f"/v1/foundry/control/walk/{what}", body, timeout=60)[0]
+
+    # -- the pictures the owner decides on (router: pictures.py; coordinator: pictures.py) ---
+
+    def pictures_ask(self, project_id: str, items: list) -> dict:
+        return self._req("POST", "/v1/foundry/control/pictures/ask",
+                         {"project": project_id, "items": items}, timeout=60)[0]
+
+    def pictures_answers(self, project_id: str) -> dict:
+        return self._req("GET", "/v1/foundry/control/pictures",
+                         query={"project": project_id}, timeout=20)[0]
+
+    def pictures_taken(self, project_id: str, answers: list) -> dict:
+        return self._req("POST", "/v1/foundry/control/pictures/taken",
+                         {"project": project_id, "answers": answers}, timeout=20)[0]
+
+    def pictures_withdraw(self, project_id: str, ids: list) -> dict:
+        return self._req("POST", "/v1/foundry/control/pictures/withdraw",
+                         {"project": project_id, "ids": ids}, timeout=20)[0]
+
     # -- control center (control_api.py) ----------------------------------------------
 
     def telemetry(self, batch: dict) -> dict:

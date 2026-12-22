@@ -739,6 +739,10 @@ def run(a, out=print, queue=None) -> int:
             raise KitError(f"{repo} is not the top folder of a git checkout")
         if not has_head(repo):
             raise KitError(f"{repo} has no commits")
+        cur = _git(repo, "symbolic-ref", "-q", "--short", "HEAD").stdout.decode("utf-8", "replace").strip()
+        if cur.startswith("merge-check/"):       # a branch from here would carry unmerged work
+            raise KitError(f"the merge of track {cur.partition('/')[2]} is being tested in {repo}; "
+                           "try again when it ended")
         base = _ok(_git(repo, "rev-parse", "--verify", "HEAD^{commit}"), "rev-parse")
         p = plan(repo, kit_dir, base)
     except (KitError, OSError, subprocess.TimeoutExpired) as e:

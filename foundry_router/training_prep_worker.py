@@ -32,6 +32,8 @@ def capture_rows(path: str, after_id: int, pause: float, should_stop, unreadable
     """Capture records after `after_id`, oldest first, PAGE at a time: each page is
     its own short read, so the router's store is never held open for the run."""
     from foundry_training.blobs import BlobStore
+
+    from .client_auth import private
     while not should_stop():
         c = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=30)
         c.row_factory = sqlite3.Row
@@ -48,6 +50,8 @@ def capture_rows(path: str, after_id: int, pause: float, should_stop, unreadable
                 unpack = BlobStore(_Ro()).unpack
             good = []
             for d in rows:
+                if private(d):
+                    continue                 # recall and the training sets read this store
                 # v0.181.372 (05/T7): one record that cannot be read is counted and passed over;
                 # before, it stopped this build and every later one at the same place
                 try:

@@ -32,8 +32,8 @@ def test_the_kit_version_of_a_checkout(tmp_path):
     assert KU.version_on_disk(repo) == ""              # AU: not on the kit
     _lock(repo, json.dumps({"version": "1.4.0"}))
     assert KU.version_on_disk(repo) == "1.4.0"
-    _lock(repo, json.dumps({"version": "1.5.0"}))
-    assert KU.version_on_disk(repo) == "1.5.0"         # read again once it changed
+    _lock(repo, json.dumps({"version": "1.6.0"}))
+    assert KU.version_on_disk(repo) == "1.6.0"         # read again once it changed
     for bad in ("{", json.dumps({"version": "x y"}), json.dumps({})):
         _lock(repo, bad)
         with pytest.raises(Exception):

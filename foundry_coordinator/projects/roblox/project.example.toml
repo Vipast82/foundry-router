@@ -196,6 +196,17 @@ media_gen_3d = "allow"                       # a 3D sprint may call Media_Gen's 
 # OpenCode reads its MCP servers per project: its sessions need the Studio ones for their gate
 # and checks. A Kilo game has them from Kilo's own settings.
 opencode_mcp_studio = true
+quality_records = true                       # the Quality tab: served models, what findings led to
+merge_test_first = true                      # a finished track is tested before main moves
+review_product_only = true                   # a review sends back faults, not paperwork
+split_sprints_above = 1000                   # a sprint planned above it is split first (source lines)
+blind_review_percent = 5                     # of 100 approvals, five are reviewed once more, blind
+second_look = true                           # a lowered test expectation needs a second reviewer
+picture_review_ends = true                   # two picture fix rounds, then the owner decides
+progress_limits = true                       # a sprint goes on while it moves, else it asks you
+gate_faults = true                           # red Studio rows run once more, unchanged; flips are listed
+player_walk = true                           # a model plays the game as a new player every 25 sprints
+player_walk_reset = "tests/walk/ResetProfile.lua"
 
 [lanes]
 enabled = true

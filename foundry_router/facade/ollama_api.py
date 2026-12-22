@@ -1440,10 +1440,11 @@ async def _agent_events_to_chat_chunks(svc, ctx: RequestContext, model_name: str
     # skips the whole routing loop — served with a visible ⚡ badge, logged as
     # mode "cache". Eligibility is narrow (single-turn, non-agent persona);
     # any cache failure degrades to a normal routed request.
+    from .. import client_auth
     from ..semcache import cache_badge
     sem = getattr(svc, "semcache", None)
     cacheable = False
-    if sem is not None and ctx.persona is not None:
+    if sem is not None and ctx.persona is not None and not client_auth.private():
         cacheable, _why = sem.eligibility(ctx.persona, ctx.messages)
     if cacheable:
         try:

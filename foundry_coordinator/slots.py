@@ -1340,8 +1340,10 @@ def _run_gate(a, slot: dict) -> int:
               + " ".join(shlex.quote(x) for x in args))
     listed = os.environ.get("FOUNDRY_GATE_RESULTS") or ""
     print("SLOT run: " + (script.replace(listed, "...") if listed else script)[:400], flush=True)
-    p = subprocess.Popen(exec_argv(c, ["bash", "-lc", script]), stdin=subprocess.DEVNULL,
-                         stdout=sys.stdout, stderr=subprocess.STDOUT, creationflags=_NO_WINDOW)
+    # v0.181.373: the player walk is driven through this process's stdin; no other run reads it
+    walk = args[:1] == ["walk"]
+    p = subprocess.Popen(exec_argv(c, ["bash", "-lc", script], interactive=walk),
+                         stdin=None if walk else subprocess.DEVNULL, stdout=sys.stdout, stderr=subprocess.STDOUT, creationflags=_NO_WINDOW)
     rc = p.wait()
     if push:
         try:

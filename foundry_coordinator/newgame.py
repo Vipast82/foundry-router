@@ -517,7 +517,7 @@ Rules:
 - If the notes leave out something you need, ask me up to five questions, then wait.
 - Work in a git worktree: git worktree add ../{project_id}-queue -b queue/first
 - Change only docs/SPRINTS.md and docs/MASTER_ORDER.md. Take out the sample sprint.
-- 5 to 12 small sprints. Each is one session of work with a result you can test. The first one makes the smallest playable loop.
+- 5 to 12 small sprints. Each is one session of work with a result you can test, never above about 1,000 new source lines. The first one makes the smallest playable loop.
 - Never put a LIVE place or universe id, a key or a password in these files.
 
 Each sprint in docs/SPRINTS.md:

@@ -36,6 +36,11 @@ class ModelCalls:
             return any(k[:len(prefix)] == prefix and not f.done()
                        for k, f in self._calls.items())
 
+    def has(self, *prefix) -> bool:
+        """Is there a call whose key starts with `prefix`, running or with its answer unread?"""
+        with self._lock:
+            return any(k[:len(prefix)] == prefix for k in self._calls)
+
     def started(self, key: tuple) -> bool:
         """Was this call made by this process, and its answer not dropped yet?"""
         with self._lock:

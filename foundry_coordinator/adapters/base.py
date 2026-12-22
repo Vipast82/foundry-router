@@ -151,6 +151,20 @@ class CodingClient:
 _REPORT_RE = re.compile(r"```" + REPORT_FENCE + r"\s*\n(.*?)```", re.S)
 
 
+def sum_tokens(messages: list) -> dict:
+    """{input, output} over the messages, and reasoning, cache_read and cache_write where
+    there were any (the agent server counts them apart from the input)."""
+    got = {"input": 0, "output": 0, "reasoning": 0, "cache_read": 0, "cache_write": 0}
+    for m in messages or []:
+        t = (m.get("info") or {}).get("tokens") or {}
+        cache = t.get("cache") if isinstance(t.get("cache"), dict) else {}
+        for k, v in (("input", t.get("input")), ("output", t.get("output")),
+                     ("reasoning", t.get("reasoning")), ("cache_read", cache.get("read")),
+                     ("cache_write", cache.get("write"))):
+            got[k] += int(v or 0)
+    return {k: v for k, v in got.items() if v or k in ("input", "output")}
+
+
 def parse_report(text: str) -> Optional[dict]:
     """The model's own end-of-session report (a fenced JSON block). Advisory:
     stored, shown, used to notice a declared blocker, never to advance."""

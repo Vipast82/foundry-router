@@ -33,6 +33,9 @@ recorded in the track's data (`merge_stage`) so a restart resumes:
 
 A red gate leaves the merged commits on master and the track `failed` with the
 findings: the operator (or the chat) decides; nothing is reverted by itself.
+
+With [automation] merge_test_first (candidate.py) the ff step moves nothing: the gate and the
+Studio batch run on the merged code first, and master moves in _finish, when they are green.
 """
 
 from __future__ import annotations
@@ -47,6 +50,7 @@ from .. import states as S
 from ..adapters.base import FAIL, PASS, UNKNOWN
 from ..adapters.git import GitError
 from ..adapters.project import failed_findings
+from . import candidate as CD
 from .manager import TrackError, _git
 
 
@@ -353,12 +357,14 @@ class MergeManager:
         # lease) ends before a new one starts
         self.abort(P, row, f"merge re-requested by {actor}")
         self.tm.resources.release_studio(P, name, "merge re-requested")
+        CD.drop(self, P, self.store.track(P.id, name))
         row = self.store.track(P.id, name)
         data = {k: v for k, v in row["data"].items()
                 if k not in ("conflict", "decision", "gate", "failed", "merge_wait",
                              "gate_retries", "gate_retry_at", "gate_wait", "gate_told", "merge_bg",
                              "studio_batch", "timeout_retries", "stopped", "ff_blocked",
-                             "merge_wait_since", "delivered", "main_dirty")}
+                             "merge_wait_since", "delivered", "main_dirty", "tested",
+                             "candidate_rounds", "candidate_again", "batch_faults")}
         data.update(merge_stage="wait", merge_requested_by=actor)
         row = self.store.update_track(P.id, name, state="merging", data=data)
         self.store.event(P.id, "", "track_merge_requested", detail={"track": name, "actor": actor})
@@ -404,6 +410,12 @@ class MergeManager:
 
     def step(self, P, row: dict) -> None:
         P = self.tm.main_of(P)
+        try:
+            self._step(P, row)
+        finally:
+            CD.settle(self, P)
+
+    def _step(self, P, row: dict) -> None:
         if not row or row.get("state") != "merging":
             return
         data = dict(row.get("data") or {})
@@ -423,6 +435,8 @@ class MergeManager:
             return
         if data.get("decision") and data["decision"].get("status") == "open":
             return                                 # waiting on the conflict decision
+        if stage in ("wait", "ff") and self._other_checks(P, row):
+            return
         if stage == "wait":
             quiet, why = self.tm.main_quiescent(P)
             if not quiet:
@@ -472,6 +486,15 @@ class MergeManager:
             self._batch_step(P, row)
         elif stage == "done":
             self._finish(P, row)
+
+    def _other_checks(self, P, row: dict) -> bool:
+        """Another track's merge is checked in the main checkout now: main stays where it is."""
+        if not CD.on(self, P) and not self.candidate_on(P):
+            return False                       # as before merge_test_first
+        busy = self.checks_busy(P, but=row["name"])
+        if busy:
+            self._wait(P, row, f"track {busy}'s merge is being checked in the main checkout")
+        return bool(busy)
 
     def _set(self, P, row: dict, **kv) -> dict:
         if "merge_wait" in kv and kv["merge_wait"] is None:
@@ -835,7 +858,11 @@ class MergeManager:
         if spans != data.get("ff_spans"):
             self._set(P, row, ff_spans=spans)
             row = self.store.track(P.id, row["name"]) or row
-        r = _git(main, "merge", "--ff-only", f"refs/heads/{row['branch']}", check=False)
+        cand = CD.start(self, P, {**row, "data": data}, pre, tip)
+        if cand:                                  # tested first: main moves when it is green
+            r = _git(main, "rev-parse", "HEAD", check=False)
+        else:
+            r = _git(main, "merge", "--ff-only", f"refs/heads/{row['branch']}", check=False)
         if r.returncode != 0 and tip and P.ws.head() == pre and P.ws.is_ancestor(pre, tip):
             # main did not move, so a rebase changes nothing: something else is in the way
             # (an untracked file the track adds). The same step is tried again, and a person
@@ -851,7 +878,7 @@ class MergeManager:
             self.store.event(P.id, "", "track_ff_retry", detail={
                 "track": row["name"], "error": (r.stderr or r.stdout)[-300:]})
             return
-        post = P.ws.head()
+        post = tip if cand else P.ws.head()
         try:
             # 2026-10-29 mv2-1: a merge re-requested after a red Studio batch found its commits
             # already on master, saw 0 files and passed "no code files": all steps count
@@ -861,7 +888,8 @@ class MergeManager:
             self._tooling_fault(P, row, "the merged commits could not be read: "
                                         f"{type(e).__name__}: {e}"[:300], stage="ff")
             return
-        self._exempt_for_main(P, shas)
+        if not cand:
+            self._exempt_for_main(P, shas)
         if spans:
             # the first step: a red gate and a small fix after it are checked together, and
             # nothing new landed when the merge was asked for again (v0.181.372)
@@ -869,10 +897,20 @@ class MergeManager:
         # merged_files is for the page and is cut; _merged_files reads the whole list
         self._set(P, row, merge_stage="gate", merge_base=pre, merge_head=post,
                   ff_blocked=None, merge_wait=None,
-                  merged_files=files[:400], merged_total=len(files), merged_commits=shas[:200])
-        self.store.event(P.id, "", "track_fast_forwarded", detail={
-            "track": row["name"], "from": pre[:12], "to": post[:12], "files": len(files),
-            "commits": len(shas)})
+                  merged_files=files[:400], merged_total=len(files), merged_commits=shas[:200],
+                  **({"candidate": cand} if cand else {}))
+        if cand:
+            self.store.event(P.id, "", "track_candidate", detail={
+                "track": row["name"], "main": cand["base"][:12], "tip": tip[:12],
+                "files": len(files), "commits": len(shas)})
+            more = CD.go_on(self, P, self.store.track(P.id, row["name"]))
+            self._set(P, row, tested=None, **more)
+            if more:
+                return
+        else:
+            self.store.event(P.id, "", "track_fast_forwarded", detail={
+                "track": row["name"], "from": pre[:12], "to": post[:12], "files": len(files),
+                "commits": len(shas)})
         self._gate(P, self.store.track(P.id, row["name"]))
 
     def _ff_blocked(self, P, row: dict, error: str) -> None:
@@ -985,10 +1023,19 @@ class MergeManager:
                 self._wait_dirty(P, row, dirty)
                 return
             self._not_dirty(P, row)
+            if self._other_checks(P, row):
+                return
         if self._studio_gate(P, row):
             ok, why = self.tm.resources.admit_studio(P, row["name"], "merge gate")
             if not ok:
                 self._wait(P, row, f"Studio: {why}")
+                return
+            if not CD.enter(self, P, row):
+                if not CD.of(self.store.track(P.id, row["name"])).get("hold_until"):
+                    self.tm.resources.release_studio(P, row["name"], "merge gate waits")
+                return
+            spec = self._merged_spec(P, row, spec)
+            if spec is None:
                 return
             run_id = f"{row['name']}-{head[:12]}-{secrets.token_hex(6)}"
             fl = self.c.fast_lane
@@ -1012,8 +1059,16 @@ class MergeManager:
             return
         # no Studio: the adapter's checks on the merged head, in the background
         # (E, 2026-10-28: bg_checks kind "merge"; the tick goes on, main sessions wait)
-        st, val = self._bg_verify(P, row, spec, head, base)
-        if st != "done":
+        if data.get("merge_bg") and self._left_candidate(P, row):
+            return
+        if not data.get("merge_bg"):
+            if not CD.enter(self, P, row):
+                return
+            spec = self._merged_spec(P, row, spec)
+            if spec is None:
+                return
+        st, val = self._bg_verify(P, self.store.track(P.id, row["name"]) or row, spec, head, base)
+        if st != "done" or self._left_candidate(P, row):
             return
         if isinstance(val, BaseException):
             self._tooling_fault(P, self.store.track(P.id, row["name"]) or row,
@@ -1048,13 +1103,13 @@ class MergeManager:
                                     if r.detail else r.check for r in bad[:3]))
             return
         if bad:
-            self._set(P, row, gate=rec, merge_stage=None)
-            self.tm.fail(P, self.store.track(P.id, row["name"]),
-                         "merge gate red: " + "; ".join(rec["findings"][:3] or [
-                             f"{r.check} {r.result}" for r in bad[:3]]))
+            self._gate_red(P, row, rec, rec["findings"][:3] or [
+                f"{r.check} {r.result}" for r in bad[:3]])
             return
         if plan:
-            self._set(P, row, merge_stage="studio_batch", gate=rec, gate_retries=0,
+            # a merge tested again after main moved keeps the count of its Studio faults
+            self._set(P, row, merge_stage="studio_batch", gate=rec,
+                      gate_retries=int(data.get("batch_faults") or 0) if CD.of(row) else 0,
                       gate_retry_at=None,
                       studio_batch={"sprints": plan, "results": [], "current": None,
                                     "leased": False, "head": head})
@@ -1064,6 +1119,41 @@ class MergeManager:
             return
         self._set(P, row, merge_stage="done", gate=rec)
         self._finish(P, self.store.track(P.id, row["name"]))
+
+    def _merged_spec(self, P, row: dict, spec):
+        """The merged plan's sprint, not the one main still has. None: it cannot be read, and
+        the track failed."""
+        if not CD.of(row):
+            return spec
+        try:
+            return self._spec(P, row)
+        except Exception as e:                                    # noqa: BLE001
+            self.tm.resources.release_studio(P, row["name"], "no plan to check")
+            self.tm.fail(P, row, f"merge gate: the merged plan has no readable "
+                                 f"{row['sprints'][-1]}: {type(e).__name__}: {e}"[:400])
+            return None
+
+    def _left_candidate(self, P, row: dict) -> bool:
+        """Someone took the main checkout off the candidate while its checks ran: they read other
+        files, so what they say is thrown away and they start again."""
+        row = self.store.track(P.id, row["name"]) or row
+        cand = CD.of(row)
+        if not cand or CD.current(P) == cand["branch"]:
+            return False
+        self.c.bg_checks.drop(lambda k: tuple(k[:3]) != (P.id, f"track:{row['name']}", "merge"))
+        self._set(P, row, merge_bg=None)
+        self._wait(P, self.store.track(P.id, row["name"]) or row,
+                   f"the main checkout left {cand['branch']} while its checks ran: they start again")
+        return True
+
+    def _gate_red(self, P, row: dict, rec: dict, said: list) -> None:
+        self._set(P, row, gate=rec, merge_stage=None, merge_bg=None)
+        row = self.store.track(P.id, row["name"])
+        if CD.of(row) and CD.reopen(self, P, row, [{
+                "sprint": row["sprints"][-1], "result": FAIL, "failures": rec["findings"] or said}]):
+            return
+        self.tm.fail(P, row, "merge gate red: " + "; ".join(said)
+                     + (" (main does not have this code)" if CD.of(row) else ""))
 
     def _carried(self, P, row: dict, spec, head: str) -> bool:
         """The last sprint's own green gate still describes the merged head (master
@@ -1127,9 +1217,7 @@ class MergeManager:
         rec = {**run, "result": res, "finished": self.clock(),
                "findings": failed_check_lines(v)[:20] if res != PASS else []}
         if res != PASS:
-            self._set(P, row, gate=rec, merge_stage=None)
-            self.tm.fail(P, self.store.track(P.id, row["name"]),
-                         "merge gate red: " + "; ".join(rec["findings"][:3]))
+            self._gate_red(P, row, rec, rec["findings"][:3])
             return
         self._set(P, row, gate=rec, merge_stage="done")
         self.store.event(P.id, "", "track_gate_green", detail={"track": row["name"],
@@ -1240,10 +1328,20 @@ class MergeManager:
             self._batch_end(P, row, batch)
             return
         sc = self.c.studio_calls
+        if not batch.get("leased") and self._other_checks(P, row):
+            return
         ok, why = self.tm.resources.admit_studio(P, name, "merge Studio batch",
                                                  minutes=self._batch_minutes(P, len(plan)))
         if not ok:
             self._wait(P, row, f"Studio: {why}")
+            return
+        if not CD.enter(self, P, row):
+            # the merged code cannot be checked out yet: Studio is free for main meanwhile
+            now = self.store.track(P.id, name) or row
+            if not CD.of(now).get("hold_until"):
+                self.tm.resources.release_studio(P, name, "merge Studio batch waits")
+                if ((now.get("data") or {}).get("studio_batch") or {}).get("leased"):
+                    self._batch_set(P, now, {**now["data"]["studio_batch"], "leased": False})
             return
         if not batch.get("leased"):
             batch.update(leased=True, lease_started=self.clock())
@@ -1318,8 +1416,9 @@ class MergeManager:
     def _batch_of_now(self, P, row: dict, batch: dict) -> dict:
         """The batch without the runs that main's code has left behind: a check that waited (for
         the owner, for Studio) gave main back, and what was committed since was not played."""
-        try:
-            head = P.ws.head()
+        cand = CD.of(row)
+        try:                             # a candidate that waits is not in the checkout
+            head = cand["tip"] if cand and CD.current(P) != cand["branch"] else P.ws.head()
         except Exception:                                        # noqa: BLE001 (looked at again)
             return batch
         res, old, seen = batch.get("results") or [], [], {head: False, "": False}
@@ -1383,10 +1482,11 @@ class MergeManager:
                "result": res, "run_id": outcome.get("run_id"),
                "head": outcome.get("head"), "counts": outcome.get("counts") or {},
                "failures": failing[:20], "stage": outcome.get("stage"),
-               "finish_line": outcome.get("finish_line") or "", "commit": outcome.get("commit")}
+               "finish_line": outcome.get("finish_line") or "", "commit": outcome.get("commit"),
+               **({"flips": [f["row"] for f in outcome["flips"]]} if outcome.get("flips") else {})}
         batch["results"] = list(batch.get("results") or []) + [rec]
         batch["current"] = None
-        self._batch_set(P, row, batch)
+        self._batch_set(P, row, batch, **({"batch_faults": None} if CD.of(row) else {}))
         self.store.event(P.id, sid, "track_studio_batch_result", detail={
             "track": name, **{k: v for k, v in rec.items() if k != "counts"}})
         self._batch_step(P, self.store.track(P.id, name))
@@ -1400,8 +1500,15 @@ class MergeManager:
         gate = dict((row.get("data") or {}).get("gate") or {})
         gate.update(studio=True, studio_batch=[{k: r.get(k) for k in
                                                 ("sprint", "key", "covers", "result", "run_id",
-                                                 "failures")}
+                                                 "failures") + (("flips",) if r.get("flips") else ())}
                                                for r in results])
+        cand = CD.of(row)
+        mine = [r for r in red if not self._owed(P, r)]
+        if red and cand and not mine:
+            # another sprint verifies these rows later: it needs the code on main
+            if not CD.land(self, P, self.store.track(P.id, name)):
+                return
+            row, cand = self.store.track(P.id, name), {}
         if red:
             findings = [(f"{', '.join(r.get('covers') or [r['sprint']])} (full regression, run "
                          f"as {r['sprint']})" if r.get("key") == "regression" else r["sprint"])
@@ -1411,10 +1518,13 @@ class MergeManager:
             self._set(P, row, studio_batch=batch, gate=gate, merge_stage=None)
             self.store.event(P.id, "", "track_studio_batch_red", detail={
                 "track": name, "sprints": sorted({c for r in red for c in r.get("covers") or [r["sprint"]]}),
-                "findings": findings[:10]})
-            repaired = self._repair_red(P, row, red)
+                "on_main": not cand, "findings": findings[:10]})
+            if cand and CD.reopen(self, P, self.store.track(P.id, name), mine):
+                return
+            repaired = [] if cand else self._repair_red(P, row, red)
             self.tm.fail(P, self.store.track(P.id, name),
                          "merge Studio batch red: " + " | ".join(findings[:4])
+                         + (" (main does not have this code)" if cand else "")
                          + (f" (Lead repair on main: {', '.join(repaired)})" if repaired else ""))
             return
         gate.update(result=PASS)
@@ -1422,6 +1532,14 @@ class MergeManager:
         self.store.event(P.id, "", "track_studio_batch_green", detail={
             "track": name, "sprints": [r["sprint"] for r in results]})
         self._finish(P, self.store.track(P.id, name))
+
+    def _owed(self, P, r: dict) -> bool:
+        """Another sprint verifies this red one later (its plan says so)."""
+        fn = getattr(P.adapter, "verification_owner", None)
+        try:
+            return callable(fn) and bool(fn(str(r.get("sprint") or "")))
+        except Exception:                                         # noqa: BLE001
+            return False
 
     def _repair_red(self, P, row: dict, red: list) -> list:
         """2026-10-30 (Victor: "Build Lead repair"): a red merge Studio batch left GF-RT1..3
@@ -1506,22 +1624,22 @@ class MergeManager:
                    f"background at {head[:12]}")
         return st, val
 
-    def checks_busy(self, P) -> str:
+    def candidate_on(self, P) -> str:
+        """The track whose merged code the main checkout holds instead of main ('' = none)."""
+        return CD.testing(P) or next((r["name"] for r in self.store.tracks(P.id)
+                                      if CD.of(r) and CD.using(r)), "")
+
+    def checks_busy(self, P, but: str = "") -> str:
         """The track whose merge gate runs on P's main checkout now ('' = none): main stays
         where it is until it ended (v0.181.372: a gate in Studio too). Main sessions and repo
         changes wait for it. The coordinator's own commits of docs (memory, plan, progress) do
         not: no gate reads them, and the runner allows them."""
         try:
             P = self.tm.main_of(P)
+            if CD.testing(P) not in ("", but):
+                return CD.testing(P)
             for r in self.store.tracks(P.id):
-                d = r.get("data") or {}
-                if r["state"] == "merging" and d.get("merge_bg") and \
-                        d.get("merge_stage") == "gate":
-                    return r["name"]
-                if r["state"] == "merging" and d.get("merge_stage") == "gate_running":
-                    return r["name"]
-                if r["state"] == "merging" and d.get("merge_stage") == "studio_batch" and \
-                        (d.get("studio_batch") or {}).get("leased"):
+                if r["name"] != but and CD.using(r):
                     return r["name"]          # its scripted Studio runs need HEAD to stay put
         except Exception:                                         # noqa: BLE001
             return ""
@@ -1594,7 +1712,8 @@ class MergeManager:
                              "implementer copied; the new files must be copied into Studio "
                              "before the retry can pass")
         self._set(P, row, merge_stage=stage, merge_bg=None, gate_retries=n + 1,
-                  gate_retry_at=self.clock() + delay, gate_last_fault=why[:400])
+                  gate_retry_at=self.clock() + delay, gate_last_fault=why[:400],
+                  **({"batch_faults": n + 1} if stage == "studio_batch" and CD.of(row) else {}))
         self.store.event(P.id, "", "track_gate_retry", detail={
             "track": row["name"], "retry": n + 1, "of": GATE_TOOLING_RETRIES,
             "in_s": delay, "why": why[:400], "runner_lock_cleared": cleared,
@@ -1646,9 +1765,12 @@ class MergeManager:
     # ------------------------------------------------------------------ done
 
     def _finish(self, P, row: dict) -> None:
+        self.tm.resources.release_studio(P, row["name"], "merged")
+        if not CD.land(self, P, row):
+            return
+        row = self.store.track(P.id, row["name"]) or row
         data = row.get("data") or {}
         head = data.get("merge_head") or P.ws.head()
-        self.tm.resources.release_studio(P, row["name"], "merged")
         data = {k: v for k, v in data.items() if k not in ("merge_bg", "gate_retry_at")}
         self.tm.resources.release_for_track(P, row["name"])
         removed = self.tm.remove_worktree(P, row, "merged")

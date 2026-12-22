@@ -36,6 +36,7 @@ Hard rules enforced here (docs/LEAD_SPRINT_MANAGER.md, the v0.123 contract):
 """
 
 from __future__ import annotations
+from . import second_look
 from .adapters.laneclient import lane_host_meta
 
 import fnmatch
@@ -2116,6 +2117,10 @@ class LeadManager:
             "root cause.",
             ("Current project recovery policy (higher priority than historical plan notes): "
              + policy) if policy else "",
+            *(["This project has a second reviewer: a test change you make or approve is judged "
+             "again before the sprint passes. The commit message must say why the old expectation "
+             "was wrong; without that it comes back, and approving it once more changes nothing."]
+              if second_look.on(P) else []),
             self._slot_text(P, t),
             self._memory_text(P, t),
             report_contract(bool(self.settings(P).get("full_authority")),
