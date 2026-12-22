@@ -22,6 +22,7 @@ import yaml
 
 from foundry_platform import sshsig as S
 from foundry_router import release_source as RS
+from tests import ci_part
 from tests.test_sshsig_r2a_v358 import KG, kg_fp, kg_key, kg_verify
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -310,7 +311,20 @@ def test_nothing_is_signed_before_the_whole_suite_passed_on_the_tags_commit():
     (job,) = wf["jobs"].values()
     assert "continue-on-error" not in job and "if" not in job
     run = [s for s in job["steps"] if "pytest" in str(s.get("run"))]
-    assert len(run) == 1 and run[0]["run"].split()[-1] == "tests"      # all of tests/
+    # all of tests/: the parts of the matrix are every part there is, and none can be left out
+    assert len(run) == 1 and run[0]["env"]["PARTS"] == "${{ strategy.job-total }}"
+    assert run[0]["env"]["PART"] == "${{ matrix.part }}" and run[0]["shell"] == "bash"
+    assert run[0]["run"].splitlines() == [
+        'python tests/ci_part.py "$PART" "$PARTS" > "$RUNNER_TEMP/part.txt"',
+        'wc -l "$RUNNER_TEMP/part.txt"',
+        'xargs -a "$RUNNER_TEMP/part.txt" -x python -m pytest -q -n auto']
+    assert set(job["strategy"]) == {"fail-fast", "matrix"} and list(job["strategy"]["matrix"]) == ["part"]
+    n = len(job["strategy"]["matrix"]["part"])
+    assert job["strategy"]["matrix"]["part"] == list(range(1, n + 1)) and n > 1
+    listed = [f for k in range(1, n + 1) for f in ci_part.part(k, n)]
+    there = {p.relative_to(ROOT).as_posix() for p in (ROOT / "tests").rglob("*.py")
+             if p.name.startswith("test_") or p.name.endswith("_test.py")}
+    assert len(listed) == len(set(listed)) and set(listed) == there and len(there) > 700
     assert "continue-on-error" not in run[0] and "if" not in run[0]
     # what it checks out is the tag's own commit: no `ref` of its own
     out = [s for s in job["steps"] if "actions/checkout" in str(s.get("uses"))]

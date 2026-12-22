@@ -1,7 +1,8 @@
 # The test suite on Linux (docs/plans/LINUX_WORKSTATION_PLAN.md W1): Foundry is developed on
 # Windows, and this keeps the router, coordinator and client working on Linux too, for a Linux
 # main workstation. Weekly and on demand (Actions → Tests on Linux → Run workflow), not on every
-# push: the suite takes ~15 minutes. v0.181.368: also on every release tag, called by
+# push. The suite outgrew one job's 45 minutes (v0.181.378), so three jobs share its files
+# (tests/ci_part.py) and all three must pass. v0.181.368: also on every release tag, called by
 # client-release.yml, which signs nothing until it passed.
 name: Tests on Linux
 
@@ -18,6 +19,10 @@ jobs:
   pytest:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    strategy:
+      fail-fast: false            # one failure must not hide those of the other parts
+      matrix:
+        part: [1, 2, 3]
     # the router's data folder defaults to /data (its Docker volume): not writable on a runner
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
@@ -36,4 +41,10 @@ jobs:
       - name: Tests
         env:
           FOUNDRY_TESTS_NEED: node bash git curl ssh-keygen pwsh    # a missing one would only skip its tests
-        run: python -m pytest -q -n auto tests
+          PART: ${{ matrix.part }}
+          PARTS: ${{ strategy.job-total }}
+        shell: bash                 # with pipefail: a list that cannot be made fails the job
+        run: |
+          python tests/ci_part.py "$PART" "$PARTS" > "$RUNNER_TEMP/part.txt"
+          wc -l "$RUNNER_TEMP/part.txt"
+          xargs -a "$RUNNER_TEMP/part.txt" -x python -m pytest -q -n auto
