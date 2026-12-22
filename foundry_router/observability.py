@@ -14,6 +14,7 @@ live             in-flight backend calls and brain calls with who asked
 
 from __future__ import annotations
 
+import contextlib
 import json
 import time
 from datetime import datetime, timedelta, timezone
@@ -155,8 +156,10 @@ def live(svc) -> dict:
 def clients_activity(svc, hours: float = 24, buckets: int = 24) -> dict:
     hours = max(0.05, min(24 * 30.0, float(hours)))
     cfg = svc.config_store.config
-    # on a worker thread and the second connection: every row of up to 30 days
-    rows = svc.db.reader().query(
+    # on a worker thread and a connection of its own: every row of up to 30 days, a few at a time.
+    # v0.181.377: with all of them in memory one garbage collection walked every row and stopped
+    # the event loop with it (up to 0.36 s for 200,000 rows on a busy machine)
+    rows = svc.db.ro_iter(
         "SELECT ts, client_id, client_addr, user_agent, persona, served_model, served_backend, "
         "status, outcome, duration_ms, models_used FROM request_log WHERE ts >= ? ORDER BY id",
         (_since(hours),))
@@ -169,28 +172,32 @@ def clients_activity(svc, hours: float = 24, buckets: int = 24) -> dict:
             "errors": 0, "input_tokens": 0, "output_tokens": 0, "last_seen": None,
             "addrs": {}, "agents": {}, "personas": {}, "models": {}, "durations": [],
             "series": [0] * len(labels), "live": 0})
-    for r in rows:
-        label = client_label(r["client_id"], r["client_addr"])
-        e = entry(label)
-        e["requests"] += 1
-        e["errors"] += int((r["outcome"] or r["status"] or "ok") in ("error", "timeout"))
-        try:
-            used = json.loads(r["models_used"] or "[]")
-        except ValueError:
-            used = []
-        e["input_tokens"] += sum(int(u.get("prompt_tokens") or 0) for u in used
-                                 if isinstance(u, dict))
-        e["output_tokens"] += sum(int(u.get("completion_tokens") or 0) for u in used
-                                  if isinstance(u, dict))
-        e["last_seen"] = r["ts"]
-        for k, v in (("addrs", r["client_addr"]), ("agents", r["user_agent"]),
-                     ("personas", r["persona"]), ("models", r["served_model"])):
-            if v:
-                e[k][v] = e[k].get(v, 0) + 1
-        e["durations"].append(r["duration_ms"])
-        i = _bucket_of(r["ts"], start, step)
-        if 0 <= i < len(labels):
-            e["series"][i] += 1
+    total = 0
+    with contextlib.closing(rows):          # its connection, also when a row is not as expected
+        for r in rows:
+            total += 1
+            label = client_label(r["client_id"], r["client_addr"])
+            e = entry(label)
+            e["requests"] += 1
+            e["errors"] += int((r["outcome"] or r["status"] or "ok") in ("error", "timeout"))
+            try:
+                used = json.loads(r["models_used"] or "[]")
+            except ValueError:
+                used = []
+            used = used if isinstance(used, list) else []
+            e["input_tokens"] += sum(int(u.get("prompt_tokens") or 0) for u in used
+                                     if isinstance(u, dict))
+            e["output_tokens"] += sum(int(u.get("completion_tokens") or 0) for u in used
+                                      if isinstance(u, dict))
+            e["last_seen"] = r["ts"]
+            for k, v in (("addrs", r["client_addr"]), ("agents", r["user_agent"]),
+                         ("personas", r["persona"]), ("models", r["served_model"])):
+                if v:
+                    e[k][v] = e[k].get(v, 0) + 1
+            e["durations"].append(r["duration_ms"])
+            i = _bucket_of(r["ts"], start, step)
+            if 0 <= i < len(labels):
+                e["series"][i] += 1
     for c in live(svc)["calls"]:
         entry(c["client_label"])["live"] += 1
     # configured keys that haven't called in the window still show (count 0)
@@ -222,4 +229,4 @@ def clients_activity(svc, hours: float = 24, buckets: int = 24) -> dict:
     clients.sort(key=lambda e: (-e["live"], -e["requests"], e["client"]))
     return {"hours": hours, "buckets": labels, "clients": clients,
             "untracked": sum(1 for e in clients if not e["tracked"]),
-            "total_requests": len(rows)}
+            "total_requests": total}

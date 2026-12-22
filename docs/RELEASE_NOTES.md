@@ -1,3 +1,18 @@
+## v0.181.377 - The Active Use page no longer stops the router for a moment on a busy log, and the test that measures it judges its best round
+
+- **Monitor → Active Use.** The page reloads every 10 seconds. Its figures read every request of the time shown into memory at once. The read ran beside the router's other work, but while so many rows were there, Python's memory clean-up stopped everything for as long as it walked them: up to 0.36 s, more than once per load, for 200,000 requests on a loaded Linux machine. The rows are now read a few at a time and the longest wait there was 0.07 s. The page shows the same figures.
+- **Data → Export.** The temporary file of an export was deleted in the router's main loop once it was sent. That stopped everything for 0.06 s for a file of 130 MB on the same machine, and longer for a larger one. It is now deleted beside it, also when the browser went away.
+- The other long reads for pages keep less in memory while they read, and a row that cannot be read leaves no read open.
+- **The test of large reads** failed now and then on a busy test machine and could hold up a release's signing. What it measured was partly the first fault above and partly how busy the machine was. It now repeats a slow round, three at most, and judges the best one. It is also stricter: the router may never wait for half of the job's own time, and no such read may take more than 1,000 rows at once under the lock that every request uses. A new test shows that a read in the wrong place still fails every round.
+
+AU's settings, personas, routes and packets do not change. No owner step beyond the update of the router.
+
+Tests: the corrected test ran in Docker on two processors beside eight busy processes; the old and the new page were measured there side by side. The control cases (a read in the main loop, a read under the shared lock) fail in every round, on Linux and on Windows. New tests cover the memory a read takes, reads in slices, rows that cannot be read, and an export's file that is deleted although nobody waits for it. v0.181.377
+
+Independent review (correctness and security in one pass, then a check of the fixes). Found and fixed before release: a large read under the shared lock that the test did not see, an error in a repeated round that it did not show, reads left open after an error, and two sentences of these notes. No security finding. v0.181.377
+
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker): 12485 passed, 330 skipped, in 18 min 48 s. On Windows, in two parts, the test files that name a changed file or use a helper that does: 3764 passed, 2 skipped. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.377
+
 ## v0.181.376 - The low findings: smaller faults in the pages, the router, the coordinator, the client, the installers, the benchmark and the Roblox kit
 
 The last list of the review of 2026-12-21. AU's settings, personas, routes and packets do not change.

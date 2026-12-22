@@ -1085,16 +1085,22 @@ class Database:
         """A read on a second, read-only connection, for slow reads made off the event
         loop (table sizes, exports): it does not hold the lock the request path uses,
         and WAL lets it read while the main connection writes. It sees committed data.
-        An in-memory database has only the one connection."""
+        An in-memory database has only the one connection. The rows come in slices: fewer
+        objects in memory, so a garbage collection stops every thread for a shorter time. A caller
+        that needs each row once takes `ro_iter`."""
         if self.path == ":memory:" or self.path.startswith("file:"):
             return self.query(sql, params)
+        out: list[dict] = []
         with self._ro_lock:
             if self._ro is None:
                 self._ro = sqlite3.connect(Path(self.path).resolve().as_uri() + "?mode=ro",
                                            uri=True, check_same_thread=False, timeout=30)
                 self._ro.row_factory = sqlite3.Row
-            rows = self._ro.execute(sql, tuple(params)).fetchall()
-        return [dict(r) for r in rows]
+            # closed also when a row cannot be read: an open one would keep an old view of the data
+            with contextlib.closing(self._ro.execute(sql, tuple(params))) as cur:
+                while rows := cur.fetchmany(500):
+                    out.extend([dict(r) for r in rows])
+        return out
 
     def ro_iter(self, sql: str, params: Iterable[Any] = (), size: int = 500):
         """The rows of a long read, `size` at a time, on a connection of its own (exports): it
