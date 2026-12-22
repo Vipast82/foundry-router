@@ -88,8 +88,8 @@ def key_lines(lines: list) -> list:
 
 
 def pick_renders(paths: list, n: int) -> list:
-    """PNG paths, render views first (by name), at most n, in a stable order."""
-    pngs = [p for p in paths if str(p).lower().endswith(".png")]
+    """Picture paths (PNG, WebP), render views first (by name), at most n, in a stable order."""
+    pngs = [p for p in paths if str(p).lower().endswith((".png", ".webp"))]
     pngs.sort(key=lambda p: (0 if _VIEW.search(os.path.basename(str(p))) else 1, str(p)))
     return pngs[:max(0, int(n))]
 
@@ -457,7 +457,7 @@ def renders_in_window(ws: str, args: list, task_id: str, start: float, end: floa
                 seen += 1
                 if seen > WALK_CAP:
                     return found
-                if not f.lower().endswith(".png"):
+                if not f.lower().endswith((".png", ".webp")):
                     continue
                 p = os.path.join(root, f)
                 try:

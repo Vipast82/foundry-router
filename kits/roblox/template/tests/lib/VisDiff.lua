@@ -23,7 +23,7 @@ pair adds to the noise. Everything else is `after` held against `quietB`.
     VisDiff.verdict(row, d) -> ok, "PASS: VIS <id> ..." | "FAIL: VIS <id> ..."   the row's one assert line
     VisDiff.phases(row) -> { "before", "after" [, "later"] }
     VisDiff.caption(row, phase, sprint?) -> "<sprint> | <id> | 2 after +0.5 s | EXPECT: <expect>"   (<= 200 characters)
-    VisDiff.frameName(row, phase) -> "<id>__<n>_<phase>_1920x1080.png"   (row.size, e.g. "390x844", replaces the size)
+    VisDiff.frameName(row, phase) -> "<id>__<n>_<phase>_1920x1080.webp"   (row.size, e.g. "390x844", replaces the size)
     VisDiff.framePath(row, phase, sprint?) -> "<VisDiff.EVIDENCE>/<sprint>/<group>/<frame name>"
 
 The sprint is the `sprint` argument, else row.sprint, else read from the row's suite id
@@ -321,7 +321,7 @@ function VisDiff.caption(row, phase, sprint)
 end
 
 function VisDiff.frameName(row, phase)
-    return string.format("%s__%d_%s_%s.png", row.id, phaseOf(phase).n, phase, row.size or VisDiff.FRAME_SIZE)
+    return string.format("%s__%d_%s_%s.webp", row.id, phaseOf(phase).n, phase, row.size or VisDiff.FRAME_SIZE)
 end
 
 function VisDiff.framePath(row, phase, sprint)

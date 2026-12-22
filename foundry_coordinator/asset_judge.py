@@ -41,6 +41,7 @@ import json
 import os
 import re
 
+from . import evidence_images
 from . import model_calls
 from .adapters.foundry import FoundryDenied, FoundryError
 from .profile import matches_any
@@ -167,8 +168,7 @@ def _image(P, rel: str):
         return None
     if not blob or len(blob) > MAX_IMAGE_BYTES:
         return None
-    mime = "image/png" if blob.startswith(b"\x89PNG\r\n\x1a\n") else \
-        "image/jpeg" if blob.startswith(b"\xff\xd8\xff") else ""
+    mime, blob = evidence_images.for_model(blob)
     return (mime, blob) if mime else None
 
 

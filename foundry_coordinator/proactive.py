@@ -23,6 +23,7 @@ from typing import Optional
 from . import lanes as L
 from .artifacts import ArtifactStore
 from .advisory import AdvisoryMixin
+from .profile import _frame_globs
 from .store import _uj, fit_json
 from .visual import STALE_IMAGE_NOTE, VisualMixin, visual_identity_mismatch
 
@@ -165,7 +166,7 @@ class Proactive(VisualMixin, AdvisoryMixin):
             v = ls["lanes"]["visual"]
             for r in self.artifacts.scan(project_id=P.id, task_id=t["task_id"], run_id=t["run_id"],
                                          session_id=sid, workspace=P.profile.workspace,
-                                         allowed=v["capture_globs"],
+                                         allowed=_frame_globs(v["capture_globs"]),
                                          debounce_s=float(v["debounce_seconds"]), revision=head,
                                          max_bytes=int(v["max_image_bytes"])):
                 if r["status"] == "recorded":
@@ -205,7 +206,7 @@ class Proactive(VisualMixin, AdvisoryMixin):
                 r = self.artifacts.record(project_id=P.id, task_id=t["task_id"],
                                           run_id=t["run_id"], session_id=sid,
                                           workspace=P.profile.workspace,
-                                          path=rec.get("path") or "", allowed=v["capture_globs"],
+                                          path=rec.get("path") or "", allowed=_frame_globs(v["capture_globs"]),
                                           source="tool_result", revision=head, record=rec,
                                           max_bytes=int(v["max_image_bytes"]))
             except OSError as e:
@@ -422,7 +423,7 @@ class Proactive(VisualMixin, AdvisoryMixin):
                                               run_id=t["run_id"], workspace=P.profile.workspace,
                                               max_bytes=ls["snapshot_max_bytes"],
                                               patterns=[s for s in spec.scope if not s.lower()
-                                                        .endswith((".png", ".jpg", ".jpeg"))
+                                                        .endswith((".png", ".jpg", ".jpeg", ".webp"))
                                                         and "evidence" not in s.lower()])
 
     def _done_event(self, ev, uid, how):

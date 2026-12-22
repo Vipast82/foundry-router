@@ -29,3 +29,4 @@ open_cloud_key = "ROBLOX_OPEN_CLOUD_KEY"   # a secret-store NAME (in the game's 
 devices = [["{{ENV_PREFIX}}_1920x1080", 1920, 1080], ["{{ENV_PREFIX}}_1366x768", 1366, 768], ["{{ENV_PREFIX}}_1024x768", 1024, 768], ["{{ENV_PREFIX}}_844x390", 844, 390], ["{{ENV_PREFIX}}_390x844", 390, 844]]
 run_last_suites = []
 evidence_folder = "docs/evidence/{task}"
+picture_format = "webp"                    # new evidence pictures: lossless WebP (about half a PNG's size) or "png"

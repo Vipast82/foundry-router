@@ -277,13 +277,13 @@ def matches_any(path: str, patterns: list[str]) -> bool:
 
 
 def _frame_globs(globs: list) -> list:
-    """An approval rule's frame globs: a `*.png` glob also takes `*.jpg`/`*.jpeg` (2026-10-30
+    """An approval rule's frame globs: a `*.png` glob also takes `*.jpg`/`*.jpeg`/`*.webp` (2026-10-30
     GF-LOOP1: its plan's frame was results_nextmatch_desktop.jpg; the visual approval found
     "no required visual frames" and sent a closed, published sprint back)."""
     out = [str(g) for g in globs]
     for g in list(out):
         if g.lower().endswith("*.png"):
-            for ext in (".jpg", ".jpeg"):
+            for ext in (".jpg", ".jpeg", ".webp"):
                 alt = g[:-4] + ext
                 if alt not in out:
                     out.append(alt)

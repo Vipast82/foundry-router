@@ -284,7 +284,7 @@ def check(sid, tier_arg, skip=(), phase="close"):
             t = tok.strip().rstrip(".,;:")
             if "/" not in t or "<" in t or "*" in t or t.startswith("http") or "(" in t:
                 continue
-            if not re.search(r"\.(lua|luau|md|py|ps1|json|txt|log|png|csv|toml|html|ogg|lua\.txt)$", t):
+            if not re.search(r"\.(lua|luau|md|py|ps1|json|txt|log|png|webp|csv|toml|html|ogg|lua\.txt)$", t):
                 continue
             if t.startswith("docs/progress/" + sid) or t.startswith("tmp/") or t.startswith("C:"):
                 continue

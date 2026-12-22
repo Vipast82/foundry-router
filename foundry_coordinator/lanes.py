@@ -84,7 +84,7 @@ LANE_DEFAULTS = {
                 "context_pct": 90},
     "visual": {"max_per_task": 6, "max_running": 1, "debounce_seconds": 20,
                "persona": "Foundry-Kilo-Visual-Review",
-               "capture_globs": ["docs/evidence/{task}/*.png", "docs/evidence/{task}/*.jpg"],
+               "capture_globs": ["docs/evidence/{task}/*.png", "docs/evidence/{task}/*.jpg", "docs/evidence/{task}/*.webp"],
                "reference_globs": [], "max_image_bytes": 8_000_000, "fs_fallback": False,
                "min_confidence": 0.75, "min_severity": "medium", "propose": True,
                "skills": ["au-ui-review"], "max_tokens": 3000, "viewport": "",

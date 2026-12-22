@@ -53,6 +53,7 @@ import sys
 import time
 from typing import Optional
 
+from . import evidence_images
 from . import gate_results as GR
 from . import model_calls, picture_labels, pictures
 from . import states as S
@@ -1168,12 +1169,11 @@ class FastLane:
                 return [], {}, f"cannot read capture {rel}: {e}"
             if not blob or len(blob) > 8_000_000:
                 return [], {}, f"capture {rel} is empty or over the 8 MB review limit"
-            mime = "image/png" if blob.startswith(b"\x89PNG\r\n\x1a\n") else \
-                "image/jpeg" if blob.startswith(b"\xff\xd8\xff") else ""
-            if not mime:
-                return [], {}, f"capture {rel} is not a readable PNG/JPEG frame"
-            frames.append((rel, mime, blob))
             arts[rel] = hashlib.sha256(blob).hexdigest()
+            mime = evidence_images.readable(blob)
+            if not mime:
+                return [], {}, f"capture {rel} is not a readable PNG, JPEG or WebP frame"
+            frames.append((rel, mime, blob))       # the file: only what is sent is unpacked (as_sent)
         return frames, arts, ""
 
     def _vision(self, P, t: dict, spec, head: str, run: dict, v: dict,
@@ -1275,9 +1275,12 @@ class FastLane:
             if pending and _pass == 0:
                 if self.c._held(P, t, "vision review"):
                     return None
-                if not self._vision_calls(P, t, spec, head, run, v, persona, routes, pending,
-                                          tries, results_b, len(batches), total, arts):
-                    return None
+                try:
+                    if not self._vision_calls(P, t, spec, head, run, v, persona, routes, pending,
+                                              tries, results_b, len(batches), total, arts):
+                        return None
+                except evidence_images.Unreadable as e:
+                    return self._error(P, t, head, results, f"vision approval: capture {e}")
                 continue
             break
         if pending or waiting:
@@ -1590,7 +1593,8 @@ class FastLane:
         from concurrent.futures import ThreadPoolExecutor
         tid = t["task_id"]
         par = max(1, int(settings(P).get("vision_parallel") or 1))
-        units = pending[:par]
+        # (before anything is written down about a call)
+        units = [{**u, "sent": evidence_images.as_sent(u["chunk"])} for u in pending[:par]]
         prev = self._fl(P, tid).get("live") or {}
         so_far = [str(f) for r in results_b if r.get("verdict") != "approve"
                   for f in (r.get("findings") or [])]
@@ -1657,7 +1661,7 @@ class FastLane:
         from . import visual_approval as VA
         tid = t["task_id"]
         key = u["key"]
-        frames, arts = u["chunk"], u["arts"]
+        frames, arts = u["sent"], u["arts"]
         sid = f"fast-lane-vision-{key.rsplit(':', 2)[-2][:16]}-{key.rsplit(':', 1)[-1]}"
         if not self.store.session(sid):
             self.store.add_session(sid, P.id, tid, t["run_id"], "visual_reviewer",

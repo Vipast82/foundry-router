@@ -80,6 +80,9 @@ def test_the_values_are_aus_and_nothing_of_aus_own_is_there():
                        "review") or k in AU_ONLY:
             continue
         got = mine.get(k, fields[k].default if k in fields else None)
+        if k.endswith("capture_globs"):                  # v0.181.379: a new game may write its pictures as WebP
+            assert [x for x in got if x.endswith(".webp")]
+            got = [x for x in got if not x.endswith(".webp")]
         assert got == v, (k, got, v)
     text = json.dumps(raw_of()).lower()
     for word in ("animaluprising", "animal uprising", "au-helper", "au-v1", "victor", "ui-0",

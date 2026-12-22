@@ -2061,6 +2061,7 @@ class TelemetryBridge:
 
     def _build_thumbs(self, state: str, r: dict, entry: dict) -> list:
         from .build_journal import run_dir
+        from .evidence_images import mime as kind
         d = run_dir(state, r["project_id"], r["task_id"], r["run_id"])
         out = []
         for x in (entry.get("renders") or [])[:self.BUILD_THUMBS]:
@@ -2074,7 +2075,7 @@ class TelemetryBridge:
                 continue
             if len(raw) > self.BUILD_THUMB_BYTES:
                 continue
-            mime = "image/png" if raw[1:4] == b"PNG" else "image/jpeg"
+            mime = kind(raw) or "image/jpeg"
             out.append({"name": name, "mime": mime, "b64": base64.b64encode(raw).decode()})
         return out
 

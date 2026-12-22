@@ -93,6 +93,7 @@ import urllib.parse
 import urllib.request
 from typing import Callable, Optional
 
+from ... import evidence_images
 from ... import gate_results as GR
 from ... import mcp_stdio as M
 from . import place_rule as PR
@@ -106,6 +107,7 @@ DEVICES = [(f"{ENV_PREFIX}_{w}x{h}", w, h) for w, h in DEVICE_SIZES]
 SIZE_NAMES = [f"{w}x{h}" for _, w, h in DEVICES]
 DESKTOP_DEVICE = DEVICES[0][0]
 EVIDENCE_FOLDER = "docs/evidence/{task}"
+PICTURE_EXT = ".png"              # a story's picture; game.toml [gate] picture_format = "webp" (new games have it)
 LOCK_ENV = ("GAME_LOCK_DIR",)
 LOCK_DEFAULT = ""                 # "" = <source root>/_scratch/<project id> (game.toml)
 PROJECT_ID = ""
@@ -286,7 +288,7 @@ def capture_size(relp: str, rest: str = "") -> Optional[tuple]:
     """The size a CAPTURE_READY frame asks for: `viewport=WxH` on its line, else a `_WxH`
     file-name suffix (lunchbox_390x844.png); None when it names none or an absurd one."""
     m = re.search(r"\bviewport=(\d{3,4})x(\d{3,4})\b", rest or "", re.I) or \
-        re.search(r"_(\d{3,4})x(\d{3,4})\.(?:png|jpe?g)$", relp or "", re.I)
+        re.search(r"_(\d{3,4})x(\d{3,4})\.(?:png|jpe?g|webp)$", relp or "", re.I)
     if not m:
         return None
     w, h = int(m.group(1)), int(m.group(2))
@@ -338,19 +340,20 @@ def glob_regex(pat: str):
 
 def plan_capture_glob(plan_text: str, relp: str) -> Optional[str]:
     """2026-11-30 FIN-6s2: the image glob of the sprint's own plan (`## Files this sprint may
-    change`, under docs/evidence/, ending .png/.jpg/.jpeg) that a capture path matches, or
-    None. A sprint that re-shoots another sprint's frames (VIS-1a/b/c, whose paths the test
+    change`, under docs/evidence/, ending .png/.jpg/.jpeg/.webp) that a capture path matches, or
+    None; a `*.png` glob also takes .webp frames, as an approval rule's does (profile._frame_globs). A sprint that re-shoots another sprint's frames (VIS-1a/b/c, whose paths the test
     library fixes) lists those folders' images; only those are let through."""
     parts = relp.split("/")
     if ".." in parts or "." in parts or not relp.startswith("docs/evidence/") \
-            or not re.search(r"\.(?:png|jpe?g)$", relp, re.I):
+            or not re.search(r"\.(?:png|jpe?g|webp)$", relp, re.I):
         return None
     for g in plan_files(plan_text):
         g = g.replace("\\", "/")
         if (not g.startswith("docs/evidence/") or ".." in g.split("/")
-                or not re.search(r"\.(?:png|jpe?g)$", g, re.I)):
+                or not re.search(r"\.(?:png|jpe?g|webp)$", g, re.I)):
             continue
-        if glob_regex(g).match(relp):
+        if glob_regex(g).match(relp) or (g.lower().endswith("*.png") and relp.lower().endswith(".webp")
+                                         and glob_regex(g[:-4] + relp[-5:]).match(relp)):
             return g
     return None
 
@@ -1598,7 +1601,7 @@ _build_snippets()
 
 
 def apply_profile(*, module: Optional[str] = None, env_prefix: Optional[str] = None,
-                  devices=None, run_last=None, evidence_folder: Optional[str] = None,
+                  devices=None, run_last=None, evidence_folder: Optional[str] = None, picture_ext: str = "",
                   lock_env=None, lock_default: Optional[str] = None,
                   project_id: Optional[str] = None, place_word: Optional[str] = None,
                   place_test_only: Optional[bool] = None) -> None:
@@ -1631,6 +1634,8 @@ def apply_profile(*, module: Optional[str] = None, env_prefix: Optional[str] = N
         g["RUN_LAST"] = {str(x) for x in run_last if str(x).strip()}
     if evidence_folder:
         g["EVIDENCE_FOLDER"] = str(evidence_folder).strip().strip("/")
+    if picture_ext:
+        g["PICTURE_EXT"] = str(picture_ext)
     if lock_env is not None:
         g["LOCK_ENV"] = tuple(lock_env)
     if lock_default is not None:
@@ -1645,7 +1650,7 @@ def apply_profile(*, module: Optional[str] = None, env_prefix: Optional[str] = N
 
 
 AU_PROFILE = dict(module=AU_MODULE, env_prefix="AU", devices=None, run_last=["S46"],
-                  evidence_folder="docs/evidence/UI-v3/{task}", lock_env=("AU_LOCK_DIR",),
+                  evidence_folder="docs/evidence/UI-v3/{task}", picture_ext=".png", lock_env=("AU_LOCK_DIR",),
                   lock_default="C:/Roblox/_scratch", project_id="animaluprising",
                   place_word="AU", place_test_only=False)
 
@@ -1680,6 +1685,13 @@ def read_game_toml(repo: str) -> dict:
         return {}
 
 
+def picture_ext(repo: str) -> str:
+    """The game's own choice for new story pictures: ".webp" or ".png". A game that says nothing keeps
+    PNG, since its rules and tests may name such files."""
+    gate = read_game_toml(repo).get("gate")
+    return ".webp" if isinstance(gate, dict) and str(gate.get("picture_format")).lower() == "webp" else ".png"
+
+
 def configure_from(repo: str, a=None) -> None:
     """The profile for this run: game.toml in the repo, then the command line flags."""
     gt = read_game_toml(repo)
@@ -1697,6 +1709,7 @@ def configure_from(repo: str, a=None) -> None:
         kw["run_last"] = gate["run_last_suites"]
     if gate.get("evidence_folder"):
         kw["evidence_folder"] = gate["evidence_folder"]
+    kw["picture_ext"] = picture_ext(repo)
     port = (gt.get("ports") or {}).get("push_bridge")
     if port and not os.environ.get("FOUNDRY_GATE_BRIDGE_PORT"):
         os.environ["FOUNDRY_GATE_BRIDGE_PORT"] = str(int(port))
@@ -3740,7 +3753,7 @@ class Gate:
         `CAPTURE <path> runtime=...` + `PASS:`/`FAIL: CAPTURE ...` in the lines file and the
         run's capture log (never in the suite's own text: its PASS count is the tally's)."""
         # 2026-10-30 GF-LOOP1: plans also name .jpg frames; the PNG is converted (Pillow)
-        for m in re.finditer(r"^CAPTURE_READY\s+(\S+\.(?:png|jpe?g))\b(.*)$", text, re.M | re.I):
+        for m in re.finditer(r"^CAPTURE_READY\s+(\S+\.(?:png|jpe?g|webp))\b(.*)$", text, re.M | re.I):
             relp, rest = m.group(1).replace("\\", "/"), m.group(2).strip()
             out = []
             want = f"docs/evidence/{self.sprint}/"
@@ -3810,7 +3823,12 @@ class Gate:
                 if png is not None:
                     size = f"{got[0]}x{got[1]}" if got else "?"
                     data, why = png, ""
-                    if not relp.lower().endswith(".png"):
+                    if relp.lower().endswith(".webp"):            # v0.181.379: half the room, every pixel
+                        try:
+                            data = evidence_images.to_webp(png)
+                        except Exception as e:                    # noqa: BLE001
+                            data, why = None, f"{type(e).__name__}: {e}"[:200]
+                    elif not relp.lower().endswith(".png"):
                         try:
                             import io
                             from PIL import Image
@@ -3821,7 +3839,8 @@ class Gate:
                         except Exception as e:                    # noqa: BLE001
                             data, why = None, f"{type(e).__name__}: {e}"[:200]
                 if png is not None and data is None:
-                    out.append(f"FAIL: CAPTURE {relp} - JPEG conversion failed: {why}")
+                    out.append(f"FAIL: CAPTURE {relp} - "
+                               f"{'WebP' if relp.lower().endswith('.webp') else 'JPEG'} conversion failed: {why}")
                 elif png is not None:
                     os.makedirs(os.path.dirname(path), exist_ok=True)
                     with open(path, "wb") as f:
@@ -4337,11 +4356,17 @@ class Gate:
             unknown = True
             problems.append("no PNG captured: " + r["text"][:120])
         else:
-            path = os.path.join(ev_dir, f"{name}@{size}.png")
+            data, ext = png, ".png"
+            if PICTURE_EXT == ".webp":
+                try:
+                    data, ext = evidence_images.to_webp(png), ".webp"
+                except Exception as e:                            # noqa: BLE001 (it stays a PNG)
+                    self.raw(f"capture {name}@{size}", "kept as PNG", f"{type(e).__name__}: {e}"[:200])
+            path = os.path.join(ev_dir, f"{name}@{size}{ext}")
             if os.path.dirname(os.path.abspath(path)) != os.path.abspath(ev_dir):   # belt and braces
                 raise RuntimeError(f"capture path escapes the evidence dir: {path}")
             with open(path, "wb") as f:
-                f.write(png)
+                f.write(data)
             cap["path"] = rel(self.repo, path)
             got = png_size(png)
             cap["capture_size"] = f"{got[0]}x{got[1]}" if got else None

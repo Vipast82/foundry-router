@@ -53,7 +53,7 @@ from ...adapters.base import (FAIL, PASS, UNKNOWN, EVIDENCE_ITEM_CHARS, TaskSpec
 from ...adapters.git import GitError
 from ...adapters.project import AdapterError, GenericAdapter
 from ...profile import matches_any
-from ... import check_cache, procjob
+from ... import check_cache, evidence_images, procjob
 from . import lune_cache
 
 # a cached Lune PASS counts only when stored under this rule (2: the runner's last summary line
@@ -199,6 +199,12 @@ class RobloxGameAdapter(GenericAdapter):
     def _evidence_folder(self, task: str) -> str:
         return str(self._rb("evidence_folder", self.EVIDENCE_FOLDER)).strip("/").replace(
             "{task}", task)
+
+    @property
+    def picture_ext(self) -> str:
+        """What a new frame is called in a hint: game.toml [gate] picture_format, PNG without one."""
+        from .studio_gate import picture_ext
+        return picture_ext(self.p.workspace)
 
     def _lock_dir(self) -> str:
         v = self.cfg.get("lock_dir")
@@ -424,8 +430,8 @@ class RobloxGameAdapter(GenericAdapter):
             return False
         import glob as _glob
         base = os.path.join(self.p.workspace, "docs", "evidence", task_id)
-        return any(_glob.iglob(os.path.join(base, "**", "*.png"), recursive=True)) or any(
-            _glob.iglob(os.path.join(base, "**", "*.jpg"), recursive=True))
+        return any(next(_glob.iglob(os.path.join(base, "**", "*" + x), recursive=True), None)
+                   for x in evidence_images.EXT)
 
     def _parse_plan(self, task_id: str, rel: str, plan: str) -> TaskSpec:
         """The plan text -> TaskSpec (done_check.py's own scope/tier parsing)."""
@@ -437,7 +443,7 @@ class RobloxGameAdapter(GenericAdapter):
         # captures in its file list, or its acceptance lines end at visual review.
         # Tier B alone isn't visual (HK-G2 was tier B and closed DONE).
         visual = (any(s.startswith(f"docs/evidence/{task_id}/") and
-                      s.lower().endswith((".png", ".jpg")) for s in scope)
+                      s.lower().endswith(evidence_images.EXT) for s in scope)
                   or "COMPLETE-PENDING-VISUAL-REVIEW" in _accept_section(plan)
                   or self._evidence_images(task_id, scope))
         if visual:
@@ -1536,8 +1542,8 @@ Change no code or test file in this session; if one needs changing, stop and rep
         binding check and the review/submission evidence check (2026-10-29 AS-P5: the two
         lists drifted; the frame fix reached one, the other sent the sprint back)."""
         t = spec.task_id
-        return (self.exempt_paths(spec) + [f"docs/progress/{t}_*", f"docs/evidence/{t}/*.png",
-                                           f"docs/evidence/{t}/*.jpg", f"docs/evidence/{t}/*.jpeg",
+        kinds = [x for x in evidence_images.EXT if x != ".webp" or self.picture_ext == ".webp"]
+        return (self.exempt_paths(spec) + [f"docs/progress/{t}_*", *(f"docs/evidence/{t}/*{x}" for x in kinds),
                                            f"{self._evidence_folder(t)}/**"]
                 + list(GATE_NONCODE_PATHS))
 
@@ -2166,10 +2172,10 @@ Change no code or test file in this session; if one needs changing, stop and rep
         d = f"docs/evidence/{t}"
         present = dict(ws.ls_tree_at(revision, d))
         required = [s for s in spec.scope if s.startswith(d + "/") and not _is_glob(s)
-                    and s.lower().endswith((".png", ".jpg", ".jpeg"))]
+                    and s.lower().endswith(evidence_images.EXT)]
         globs = [s for s in spec.scope if s.startswith(d + "/") and _is_glob(s)]
         if plan:
-            for m in re.finditer(r"docs/evidence/%s/[\w./-]+\.(?:png|jpe?g)" % re.escape(t),
+            for m in re.finditer(r"docs/evidence/%s/[\w./-]+\.(?:png|jpe?g|webp)" % re.escape(t),
                                  _accept_section(plan), re.I):
                 if m.group(0) not in required:
                     required.append(m.group(0))
@@ -2192,7 +2198,7 @@ Change no code or test file in this session; if one needs changing, stop and rep
                 # it as nothing missing and the Lead was called. Say what is needed.
                 notes.insert(0, f"VISUAL SPRINT WITH NO CAPTURE: commit at least one screenshot "
                                 f"under {d}/ of the screen(s) the acceptance lines describe "
-                                f"(the check prints `CAPTURE_READY {d}/<name>_<WxH>.png "
+                                f"(the check prints `CAPTURE_READY {d}/<name>_<WxH>{self.picture_ext} "
                                 f"runtime=playtest`); the plan names no frame file, so any "
                                 f"name is accepted, but none may be absent")
         out = [evidence_item(f"{t} evidence captures", path=d + "/", revision=revision,
@@ -2804,8 +2810,8 @@ Change no code or test file in this session; if one needs changing, stop and rep
         t = spec.task_id
         d = f"docs/evidence/{t}"
         out = [s for s in spec.scope if s.startswith(d + "/") and not _is_glob(s)
-               and s.lower().endswith((".png", ".jpg", ".jpeg"))]
-        for m in re.finditer(r"docs/evidence/%s/[\w./-]+\.(?:png|jpe?g)" % re.escape(t),
+               and s.lower().endswith(evidence_images.EXT)]
+        for m in re.finditer(r"docs/evidence/%s/[\w./-]+\.(?:png|jpe?g|webp)" % re.escape(t),
                              _accept_section(plan_body), re.I):
             if m.group(0) not in out:
                 out.append(m.group(0))
@@ -3720,7 +3726,7 @@ _GATE_HEAD = re.compile(r"^PASS: GATE HEAD ([0-9a-f]{7,40})")
 _BOOT = re.compile(r"^BOOT\((server|client)\)\s+loaded=(\d+)\s+errors=(\d+)")
 # a capture a GateRunner check took in the playtest: "CAPTURE <path> runtime=playtest ..."
 # (no WxH: that form is capture-window.ps1's, parsed by artifacts.parse_capture_output)
-_GATE_CAPTURE = re.compile(r"^CAPTURE\s+(\S+\.(?:png|jpe?g))\s+runtime=(\S+)", re.I)
+_GATE_CAPTURE = re.compile(r"^CAPTURE\s+(\S+\.(?:png|jpe?g|webp))\s+runtime=(\S+)", re.I)
 _STEP_RESULT = re.compile(r"^(PASS|FAIL):")
 _BOOT_VERDICT = re.compile(r"^(PASS|FAIL):\s+BOOT\b.*?\((server|client)\b")
 _VERIFY_LIVE = re.compile(r"^VERIFY\s+matched=(\d+)/(\d+)\s+mismatched=(\d+)\s+unresolved=(\d+)"

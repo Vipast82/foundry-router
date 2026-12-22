@@ -31,6 +31,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
+from . import evidence_images
 from . import lanes as L
 from .store import fit_json
 from .adapters.foundry import FoundryDenied, FoundryError, admitted_routes, pinned_meta
@@ -235,6 +236,7 @@ class VisualMixin:
     def build_visual_messages(self, P, spec, u: dict, pk: dict, ls: dict) -> tuple:
         a = self.artifacts.get(pk["artifact"])
         img = self.artifacts.read_bytes(a)
+        mime, shown = evidence_images.for_model(img)
         parts = []
         sent = [{"artifact": a["artifact_id"], "sha256": a["sha256"], "bytes": len(img),
                  "role": "capture"}]
@@ -252,18 +254,29 @@ class VisualMixin:
                    if pk.get("reference_notes") else "")
                 + (f"\n\nSkills NOT available to you: {', '.join(missing)}" if missing else ""))
         parts.append({"type": "text", "text": text})
-        parts.append({"type": "text", "text": "Image 1: the capture under review."})
-        parts.append({"type": "image_url", "image_url": {
-            "url": f"data:{a['mime']};base64," + base64.b64encode(img).decode()}})
+        # a WebP file that cannot be unpacked here is not sent: not every model server reads one
+        if shown or a["mime"] != "image/webp":
+            parts.append({"type": "text", "text": "Image 1: the capture under review."})
+            parts.append({"type": "image_url", "image_url": {
+                "url": f"data:{mime or a['mime']};base64," + base64.b64encode(shown or img).decode()}})
+        else:
+            sent[0]["not_sent"] = "the WebP file could not be read"
+            parts.append({"type": "text", "text": "The capture under review could not be read and is NOT attached: "
+                                                  "say that you did not see it."})
         for rid in pk.get("references") or []:
             r = self.artifacts.get(rid)
             if not r:
                 continue
             rb = self.artifacts.read_bytes(r)
+            mime, shown = evidence_images.for_model(rb)
+            if not shown and r["mime"] == "image/webp":
+                parts.append({"type": "text", "text": f"Approved design reference {r['rel_path']} could not be read "
+                                                      "and is NOT attached."})
+                continue
             parts.append({"type": "text", "text": f"Approved design reference: {r['rel_path']} "
                                                   f"(sha256 {r['sha256'][:16]})."})
             parts.append({"type": "image_url", "image_url": {
-                "url": f"data:{r['mime']};base64," + base64.b64encode(rb).decode()}})
+                "url": f"data:{mime or r['mime']};base64," + base64.b64encode(shown or rb).decode()}})
             sent.append({"artifact": rid, "sha256": r["sha256"], "bytes": len(rb),
                          "role": "reference"})
         system = OBSERVER_SYSTEM + ("\n\n## Project skills (loaded by the coordinator)\n"

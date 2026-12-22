@@ -50,6 +50,7 @@ import uuid
 import zlib
 from typing import Optional
 
+from . import evidence_images
 from . import states as S
 from .profile import matches_any
 from .store import add_column
@@ -77,13 +78,13 @@ from foundry_automation.role_rules import SECRET_NAME_GLOBS as _SECRET_NAMES  # 
 
 DENY = ["_secrets/*", "*/_secrets/*", ".git/*", "*/.git/*", ".env", "*.env", "*.key", "*.pem",
         "*credential*", *_SECRET_NAMES, "*.kdbx"]
-IMAGE_EXT = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
+IMAGE_EXT = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
 
 
 # --------------------------------------------------------------------------- images
 
 def inspect_image(data: bytes) -> dict:
-    """Structural completeness of PNG/JPEG bytes (no decoding library).
+    """Structural completeness of PNG/JPEG/WebP bytes (no decoding library).
     {mime, width, height, complete, reason}."""
     if data[:8] == b"\x89PNG\r\n\x1a\n":
         pos, w, h, seen_end = 8, None, None, False
@@ -133,8 +134,10 @@ def inspect_image(data: bytes) -> dict:
         return {"mime": "image/jpeg", "width": w, "height": h, "complete": bool(ok and w and h),
                 "reason": "" if ok and w and h else ("no EOI marker (partial write)" if not ok
                                                      else "no frame dimensions")}
+    if evidence_images.mime(data) == "image/webp":
+        return {"mime": "image/webp", **evidence_images.webp_info(data)}
     return {"mime": "", "width": None, "height": None, "complete": False,
-            "reason": "not a PNG or JPEG"}
+            "reason": "not a PNG, JPEG or WebP"}
 
 
 # --------------------------------------------------------------------------- capture records
@@ -336,7 +339,7 @@ class ArtifactStore:
             return {"status": "recorded", "artifact": self.get(back["artifact_id"]), "path": rel,
                     "superseded": [p["artifact_id"] for p in cur],
                     "reason": "reverted to an earlier image (now the newest generation)"}
-        ext = os.path.splitext(rel)[1].lower() or (".png" if img["mime"] == "image/png" else ".jpg")
+        ext = os.path.splitext(rel)[1].lower() or {"image/png": ".png", "image/webp": ".webp"}.get(img["mime"], ".jpg")
         # short names keep deep state dirs under Windows MAX_PATH; the full sha256
         # is in the row and re-checked on every read
         dest = os.path.join(self._dir(project_id, task_id), sha[:24] + ext)

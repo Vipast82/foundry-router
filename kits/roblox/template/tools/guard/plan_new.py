@@ -27,7 +27,7 @@ import guardlib as G  # noqa: E402
 
 LABEL_RE = re.compile(r"\*\*([A-Z][A-Za-z /()\-]{1,40}?):\*\*")
 PATH_RE = re.compile(r"`([^`\s]+)`")
-PATH_EXT = re.compile(r"\.(lua|luau|md|py|ps1|json|txt|png|csv|toml|html|ogg|wav|rbxm|fbx|blend)$")
+PATH_EXT = re.compile(r"\.(lua|luau|md|py|ps1|json|txt|png|webp|csv|toml|html|ogg|wav|rbxm|fbx|blend)$")
 
 
 def fields(block):

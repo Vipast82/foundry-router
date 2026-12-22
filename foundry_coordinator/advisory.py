@@ -156,7 +156,7 @@ class AdvisoryMixin:
         claimed = (gate_line.split()[2:3] == ["PASS"]) or verdicts[-1:] == ["PASS"]
         if claimed and open_items:
             problems.append(f"gate PASS while {len(open_items)} checklist item(s) are unticked")
-        if "visual" in spec.tags and not [f for f in files if f.lower().endswith((".png", ".jpg"))
+        if "visual" in spec.tags and not [f for f in files if f.lower().endswith((".png", ".jpg", ".jpeg", ".webp"))
                                           and "_INVALID" not in f]:
             problems.append("visual task without a valid evidence image")
         return {"head": head, "checklist": items, "evidence_files": files[:60],

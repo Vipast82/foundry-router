@@ -430,7 +430,7 @@ def _ob_categories(ob: dict) -> set[str]:
                      " ".join(str(e.get("ref", "")) for e in ob.get("required_evidence") or [])]
                     ).lower()
     cats = set()
-    if any(w in blob for w in ("cap-", "capture", "screenshot", "frame", ".png", ".jpg",
+    if any(w in blob for w in ("cap-", "capture", "screenshot", "frame", ".png", ".jpg", ".webp",
                                "docs/evidence/")):
         cats.add("capture")
     kinds = {e.get("kind") for e in ob.get("required_evidence") or []}

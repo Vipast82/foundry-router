@@ -5,12 +5,21 @@ check a UI sprint needs against Roblox Studio and writes one JSON verdict.
 
 **Which game it runs for (v0.181.304).** The runner moved from projects/animaluprising to the
 Roblox kit. Its game values come from the game repo's `game.toml` ([game] env_prefix,
-project_id, name; [gate] devices, run_last_suites, evidence_folder; [ports] push_bridge), then
+project_id, name; [gate] devices, run_last_suites, evidence_folder, picture_format; [ports] push_bridge), then
 from the flags `--env-prefix`, `--devices`, `--run-last`, `--evidence-folder` and `--lock-dir`.
 Without them it uses the kit's defaults: devices GAME_<W>x<H>, no last suites, evidence in
 `docs/evidence/{task}`, the lock in the first of `<PREFIX>_LOCK_DIR` and `GAME_LOCK_DIR` that is
 set, else `<source root>/_scratch/<project id>` (source root: `C:/Roblox` on Windows,
 `~/.foundry` elsewhere).
+
+**Picture format (v0.181.379).** `picture_format = "webp"` in [gate] saves story captures as lossless
+WebP: every pixel is the same as in the PNG, in about half the room. New games start with it; a game
+without the line keeps PNG. A suite's own frame has the format of the name it asks for
+(`CAPTURE_READY docs/evidence/<ID>/shop.webp`). The WebP file is read back and compared before it
+counts. Reviews are sent a PNG made from it, so no model needs to read WebP. Old pictures stay as
+they are. To change a running game: add the line, and check that its own tools, tests and plans do
+not name `.png` frames; approval rules that name `*.png` take `*.webp` too.
+
 AnimalUprising keeps `py -m foundry_coordinator.projects.animaluprising.studio_gate`: that old
 path sets AU's values (AU_* devices, S46 last, `docs/evidence/UI-v3/{task}`, `AU_LOCK_DIR` or
 `C:/Roblox/_scratch`), so every AU command below works as before. It
@@ -670,7 +679,7 @@ All under the AU repo:
 | `.plan/tmp/gate/runner.lock` | held while a runner drives Studio | no |
 | `.plan/tmp/gate/<ID>/run.log` | stdout of a `--background` run | no |
 | `.plan/tmp/gate/<ID>/gate_expect.json`, `gate_expect_full.json` | FNV hash maps | no |
-| `docs/evidence/UI-v3/<ID>/<story>@<WxH>.png` | captures | yes, committed by the session |
+| `docs/evidence/UI-v3/<ID>/<story>@<WxH>.png` (`.webp` with `picture_format = "webp"`) | captures | yes, committed by the session |
 | `docs/progress/<ID>_EVIDENCE_RAW.log` | one `=== GATE studio_gate (sprint) ===` block per `sprint` run, one line per check, `VERDICT JSON <path>`, ending `GATE <ID> PASS\|FAIL` | yes |
 
 **Reference renders and contact sheet** (separate commands, stdlib only):

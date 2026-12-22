@@ -14,6 +14,7 @@ import json
 import os
 import re
 
+from . import evidence_images
 from . import model_calls, picture_labels, pictures
 from .adapters.foundry import FoundryDenied, FoundryError
 from .profile import matches_any
@@ -47,7 +48,7 @@ def _answer(text: str) -> dict:
 
 def _required(P, spec, rule, arts: dict) -> tuple[list[tuple[str, str, bytes]], str]:
     pats = [p.replace("{task}", spec.task_id) for p in rule.artifacts]
-    img = (".png", ".jpg", ".jpeg")
+    img = evidence_images.EXT
     named_set = set()
     for p in spec.scope:
         p = p.replace("\\", "/")
@@ -91,13 +92,12 @@ def _required(P, spec, rule, arts: dict) -> tuple[list[tuple[str, str, bytes]], 
             return [], f"cannot read {rel}: {e}"
         if len(blob) > 8_000_000 or not blob:
             return [], f"{rel} is empty or over the 8 MB review limit"
-        mime = "image/png" if blob.startswith(b"\x89PNG\r\n\x1a\n") else \
-            "image/jpeg" if blob.startswith(b"\xff\xd8\xff") else ""
-        if not mime:
-            return [], f"{rel} is not a readable PNG/JPEG frame"
-        if hashlib.sha256(blob).hexdigest() != arts[rel]:
+        if hashlib.sha256(blob).hexdigest() != arts[rel] and evidence_images.mime(blob):
             return [], f"{rel} changed while preparing visual review"
-        frames.append((rel, mime, blob))
+        mime = evidence_images.readable(blob)
+        if not mime:
+            return [], f"{rel} is not a readable PNG, JPEG or WebP frame"
+        frames.append((rel, mime, blob))           # the file: only what is sent is unpacked (as_sent)
     return frames, ""
 
 
@@ -365,7 +365,7 @@ def _frames_unchanged_since(P, spec, rule, revision: str) -> bool:
         return False
     pats = [p.replace("{task}", spec.task_id) for p in (rule.artifacts or [])]
     named = {p.replace("\\", "/") for p in spec.scope
-             if p.lower().endswith((".png", ".jpg", ".jpeg"))}
+             if p.lower().endswith(evidence_images.EXT)}
     return not any(path in named or (pats and matches_any(path, pats)) for path in changed)
 
 
@@ -386,10 +386,10 @@ def _batch(P, todo: list) -> tuple:
         n, cap = BATCH_FRAMES, BATCH_BYTES
     out, size = [], 0
     for f in todo:
-        if out and (len(out) >= n or size + len(f[2]) > cap):
+        if out and (len(out) >= n or size + evidence_images.weight(f[2]) > cap):
             break
         out.append(f)
-        size += len(f[2])
+        size += evidence_images.weight(f[2])
     return out, len(out) < len(todo)
 
 
@@ -504,6 +504,8 @@ def _step(c, P, t: dict, spec, rule, revision: str) -> None:
         if prior["status"] == "deferred" and c.clock() >= float(
                 result.get("retry_at") or 0):
             pass
+        elif prior["status"] == "started":
+            pass                       # it broke off before the call: nothing was sent yet
         elif prior["status"] == "calling" and not result.get("restart_retry")                 and float(prior.get("created_ts") or 0) < PROCESS_START:
             # 2026-11-16 FIN-3a: a coordinator restart cut the 09:23 review off and the sprint
             # sat "outcome uncertain after restart" for good. As in asset_judge (VR-AS33): a
@@ -519,6 +521,13 @@ def _step(c, P, t: dict, spec, rule, revision: str) -> None:
                 from .asset_judge import tell_uncertain
                 tell_uncertain(c, pid, tid, key)
             return  # an in-flight/finished call is never paid for twice
+    if not asked:
+        try:
+            frames = evidence_images.as_sent(frames)
+        except evidence_images.Unreadable as e:
+            c.store.op_update(key, "deferred", {"retry_at": c.clock() + 300, "reason": str(e)[:300]})
+            c.store.update_task(pid, tid, next_action=f"visual approval: {e}"[:350])
+            return
     sid = f"visual-approval-{fingerprint[:20]}"
     if not c.store.session(sid):
         c.store.add_session(sid, pid, tid, t["run_id"], "visual_reviewer", "visual_approval",
@@ -540,7 +549,7 @@ def _step(c, P, t: dict, spec, rule, revision: str) -> None:
         f"defect. {ENV_CHROME}{pictures.look_note(c, P, tid)}\n\nSprint criteria:\n"
         f"{spec.spec[:10000]}")}]
     room = BATCH_BYTES - sum(len(b) for _, _, b in frames)
-    for rel, mime, blob in frames:
+    for rel, mime, blob in ([] if asked else frames):      # (its call was made with them)
         room -= pictures.add_earlier(c, P, tid, rel, arts[rel], parts, room)
         parts.append({"type": "text", "text": f"Required frame {rel}, SHA256 {arts[rel]}"})
         parts.append({"type": "image_url", "image_url": {
@@ -779,13 +788,21 @@ def _judge(c, P, t: dict, revision: str, arts: dict, findings: list):
             "ruling per finding, in order.\n\nFindings:\n"
             + "\n".join(f"- {f}" for f in sent))
     parts = [{"type": "text", "text": head}]
-    for rel in named:
+    calls = model_calls.of(c)
+    call = (pid, tid, "visual-judge:" + hashlib.sha256(
+        json.dumps([revision, findings, personas]).encode()).hexdigest())
+    for rel in ([] if calls.started(call) else named):     # (a call that was made has its frames)
         try:
             with open(os.path.join(P.profile.workspace, rel), "rb") as fh:
                 blob = fh.read()
         except OSError:
             continue
-        mime = "image/png" if rel.lower().endswith(".png") else "image/jpeg"
+        if rel.lower().endswith(".webp"):
+            mime, blob = evidence_images.for_model(blob)
+            if not mime:
+                continue
+        else:
+            mime = "image/png" if rel.lower().endswith(".png") else "image/jpeg"
         parts.append({"type": "text", "text": f"Frame {rel}"})
         parts.append({"type": "image_url", "image_url": {
             "url": f"data:{mime};base64,{base64.b64encode(blob).decode()}"}})
@@ -816,9 +833,6 @@ def _judge(c, P, t: dict, revision: str, arts: dict, findings: list):
             except Exception as e:                               # noqa: BLE001
                 problems.append((persona, str(e)[:300]))
         return None, None, "", problems
-    calls = model_calls.of(c)
-    call = (pid, tid, "visual-judge:" + hashlib.sha256(
-        json.dumps([revision, findings, personas]).encode()).hexdigest())
     raw, meta, persona, problems = calls.get(call, ask)
     calls.done(call)
     for name, why in problems:

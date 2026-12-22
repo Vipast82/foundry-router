@@ -106,7 +106,7 @@ def paper(path: str) -> bool:
     p = str(path or "").replace("\\", "/").lower()
     if p.startswith(("src/", "tests/")):
         return False
-    return p.startswith(("docs/", ".plan/")) or p.endswith((".md", ".log", ".txt", ".png", ".jpg"))
+    return p.startswith(("docs/", ".plan/")) or p.endswith((".md", ".log", ".txt", ".png", ".jpg", ".jpeg", ".webp"))
 
 
 def _since(store, P) -> float:

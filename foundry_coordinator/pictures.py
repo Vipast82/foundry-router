@@ -26,6 +26,7 @@ import hashlib
 import json
 import re
 
+from . import evidence_images
 from . import model_calls as MC
 from . import states as S
 from .adapters.foundry import FoundryDenied, FoundryError
@@ -410,9 +411,8 @@ def earlier(c, P, tid: str, rel: str, sha: str):
         return None
     if not blob or hashlib.sha256(blob).hexdigest() == sha or len(blob) > MAX_BYTES:
         return None
-    mime = "image/png" if blob.startswith(b"\x89PNG") else "image/jpeg" if \
-        blob.startswith(b"\xff\xd8\xff") else ""
-    return (mime, blob) if mime else None
+    mime, blob = evidence_images.for_model(blob)
+    return (mime, blob) if mime and len(blob) <= MAX_BYTES else None
 
 
 def add_earlier(c, P, tid: str, rel: str, sha: str, parts: list, room: int) -> int:
@@ -520,6 +520,7 @@ def refused(c, P, tid: str, arts: dict) -> list:
 # ---------------------------------------------------------------------- 5. the rest: the owner
 
 def _shrink(blob: bytes) -> bytes:
+    blob = evidence_images.for_model(blob)[1] or blob
     if len(blob) <= SEND_BYTES:
         return blob
     try:

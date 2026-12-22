@@ -116,14 +116,14 @@ asset_judge = true
 match = "visual"
 kind = "visual"
 stage = "after_close"
-artifacts = ["docs/evidence/{task}/*.png", "docs/evidence/{task}/*.jpg", "docs/evidence/{task}/*.jpeg"]
+artifacts = ["docs/evidence/{task}/*.webp", "docs/evidence/{task}/*.png", "docs/evidence/{task}/*.jpg", "docs/evidence/{task}/*.jpeg"]
 
 [[approval.rules]]
 match = "tier:*"
 kind = "visual"
 stage = "after_close"
 rubric = "asset"
-artifacts = ["docs/evidence/{task}/**/*.png"]
+artifacts = ["docs/evidence/{task}/**/*.webp", "docs/evidence/{task}/**/*.png"]
 # only sprints whose plan lists a model file, and the asset id in that path
 scope_any = ["assets/source/*.blend", "assets/exports/*.fbx"]
 asset_from = ['^assets/source/[^/]+/([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+)/',
@@ -227,7 +227,7 @@ enabled = true
 [lanes.visual]
 enabled = true
 persona = "Foundry-Kilo-Visual-Review"
-capture_globs = ["docs/evidence/{task}/*.png", "docs/evidence/{task}/*.jpg"]
+capture_globs = ["docs/evidence/{task}/*.webp", "docs/evidence/{task}/*.png", "docs/evidence/{task}/*.jpg"]
 fs_fallback = false
 propose = true
 [lanes.proposer]
