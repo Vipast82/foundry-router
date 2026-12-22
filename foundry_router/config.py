@@ -870,9 +870,37 @@ class SecretsConfig(BaseModel):
     https_port: int = Field(default=11436, ge=1, le=65535)
     # Days of pull log kept (0 = forever).
     pull_log_days: int = Field(default=180, ge=0, le=3650)
+    # The reverse proxy in front of the router (proxy_trust.py): only from these addresses do
+    # X-Forwarded-Proto and X-Forwarded-For count. Empty = nobody.
+    trusted_proxies: list[str] = Field(default_factory=list)
+    # The https address browsers reach the router at through that proxy; used only while one is
+    # trusted. Machines are set up on the router's own address.
+    public_url: str = ""
     # Raise a control-center alert when a key is given the secrets scope and on
     # a key's first pull (always on while the web UI is unprotected).
     alert_on_new_access: bool = True
+
+    @field_validator("trusted_proxies", "public_url", mode="before")
+    @classmethod
+    def _proxy(cls, v, info):
+        """A value the settings page would refuse (a hand edit) is left out, never a reason not
+        to start."""
+        import logging as _logging
+        from . import proxy_trust as P
+        warn = _logging.getLogger("foundry.config").warning
+        if info.field_name == "public_url":
+            try:
+                return P.parse_public_url(v)
+            except ValueError as e:
+                warn("secrets.public_url left out: %s", e)
+                return ""
+        out = []
+        for x in [v] if isinstance(v, str) else v if isinstance(v, list) else []:
+            try:
+                out += [p for p in P.parse_proxies(str(x)) if p not in out]
+            except ValueError as e:
+                warn("secrets.trusted_proxies: left out: %s", e)
+        return out[:P.MAX_PROXIES]
 
 
 class MachinesConfig(BaseModel):

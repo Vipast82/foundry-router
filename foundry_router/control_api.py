@@ -27,7 +27,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
-from . import client_auth
+from . import client_auth, proxy_trust
 from .control_center import CONTRACT, ControlError
 
 router = APIRouter()
@@ -54,7 +54,7 @@ def _user_session(request: Request):
     if not getattr(getattr(cfg, "users_auth", None), "enabled", False):
         return None
     from . import users as U
-    u = U.store(request).session(U.token_of(request.cookies, request.url.scheme))
+    u = U.store(request).session(U.token_of(request.cookies, proxy_trust.scheme_of(request)))
     if not u:
         return None
     actor = u["user"] if str(u["user"]).startswith("key:") else f"user:{u['user']}"
@@ -147,7 +147,9 @@ def _op(request: Request, mutate: bool = False) -> dict:
         origin = request.headers.get("origin") or request.headers.get("referer") or ""
         if origin:
             host = request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
-            if urlsplit(origin).netloc.lower() != host.lower():
+            o = urlsplit(origin)
+            if o.netloc.lower() != host.lower() and \
+                    f"{o.scheme}://{o.netloc}".lower() != (proxy_trust.own_origin(request) or None):
                 raise ControlError("cross-origin request refused", "csrf", 403)
         if request.headers.get("sec-fetch-site", "same-origin") not in ("same-origin", "none"):
             raise ControlError("cross-site request refused", "csrf", 403)
@@ -213,7 +215,7 @@ async def login(request: Request):
     cfg = request.app.state.services.config_store.config
     # the pages' own sign-in counts the wrong tries of an address, for both
     from . import users as U
-    users, tries = U.store(request), (f"a:{U.peer(request)}",)
+    users, tries = U.store(request), (f"a:{U.limit_key(U.peer(request))}",)
     try:
         mark = users._begin(tries)
     except U.UserError as e:
@@ -227,7 +229,8 @@ async def login(request: Request):
     out = _cc(request).login(key, client,
                              key_ref=_key_ref(request, client["client_id"]) if client else "")
     users._ok(tries, mark)
-    secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+    # (the bare header only ever adds the Secure flag to the caller's own cookie)
+    secure = proxy_trust.is_https(request) or request.headers.get("x-forwarded-proto") == "https"
     resp = JSONResponse({k: v for k, v in out.items() if k != "token"})
     resp.set_cookie(COOKIE, out["token"], httponly=True, samesite="strict", secure=secure,
                     path="/control", max_age=int(out["expires_ts"] - _cc(request).clock()))
@@ -292,7 +295,7 @@ async def logout(request: Request):
     resp.delete_cookie(COOKIE, path="/control")
     # v0.181.315: signing out here ends the pages' session too (one sign-in for both)
     from . import users as U
-    tok = U.token_of(request.cookies, request.url.scheme)
+    tok = U.token_of(request.cookies, proxy_trust.scheme_of(request))
     if tok:
         U.store(request).logout(tok)
         for name in (U.COOKIE, U.CSRF_COOKIE):
@@ -985,7 +988,7 @@ async def telemetry_heartbeat(request: Request):
     if c.get("owner_limited") and (b.get("source") or {}).get("kind") == "client":
         raise ControlError("a user's key never reports as the Foundry Client", "forbidden", 403)
     # v0.181.354 (fix R354-3): how this source reached the router (the socket's own scheme and
-    # peer, never a forwarding header): a Windows slot's move to another user reads it
+    # peer, or a trusted proxy's word): a Windows slot's move to another user reads it
     from .slot_pool import transport_facts
     out = _cc(request).heartbeat(b, c, transport=transport_facts(request))
     if (b.get("source") or {}).get("kind") == "coordinator" and isinstance(b.get("pushes"), dict):

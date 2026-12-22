@@ -416,7 +416,7 @@ function setupStep1(el, head, st) {
       <label for="su-root">Folder for Foundry's files (the release, its Python environment and the game)</label><input type="text" id="su-root" value="${esc(st.root || "")}">
       <div id="su-fp"></div>
       <div class="row"><button class="act primary" id="su-enrol">Enrol this PC</button>${st.enrolled ? '<button class="act" id="su-skip">Keep the enrolment, next</button>' : ""}</div></fieldset>`;
-  const showFp = () => { $("#su-fp").innerHTML = W.fp ? `<div class="banner warn">The router's certificate fingerprint is<br><code>${esc(W.fp)}</code><br>Check it matches <b>Access → Secrets → Transport</b> on the router, then press Enrol again.</div>` : ""; };
+  const showFp = () => { $("#su-fp").innerHTML = W.fp ? `<div class="banner warn">The router's certificate fingerprint is<br><code>${esc(W.fp)}</code><br>Check it matches <b>Access → Secrets → Transport</b> on the router, then press Enrol again.<br>If this is your reverse proxy's name, stop: use <code>https://&lt;router&gt;:11436</code>. A proxy's certificate is renewed and this machine would then be cut off.</div>` : ""; };
   showFp();
   $("#su-enrol").onclick = async () => {
     const router = $("#su-router").value.trim(), code = $("#su-code").value.trim(), root = $("#su-root").value.trim();

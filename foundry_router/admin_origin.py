@@ -21,6 +21,8 @@ from __future__ import annotations
 import json
 from urllib.parse import urlsplit
 
+from .proxy_trust import own_origin
+
 PROTECTED = ("/admin", "/auth", "/control", "/hooks", "/ui", "/v1/foundry")
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
@@ -29,14 +31,17 @@ def protected(path: str) -> bool:
     return any(path == p or path.startswith(p + "/") for p in PROTECTED)
 
 
-def cross_site(method: str, headers: dict) -> str:
+def cross_site(method: str, headers: dict, own: str = "") -> str:
     """Why a request to an operator path must be refused, or "" to let it through.
-    `headers` is lower-cased name -> value."""
+    `headers` is lower-cased name -> value. `own`: the public address the request came in on
+    (proxy_trust.own_origin), also this server's when the proxy sent another Host."""
     if method.upper() in SAFE_METHODS:
         return ""
     if headers.get("sec-fetch-site", "").lower() == "cross-site":
         return "cross-site request refused"
     origin = headers.get("origin", "")
+    if own and origin.lower() == own:
+        return ""
     if origin and origin.lower() != "null":
         netloc = urlsplit(origin).netloc.lower()
         hosts = {h.strip().lower() for h in (headers.get("host", ""),
@@ -67,7 +72,7 @@ class ScopedCORS:
             return await self.cors(scope, receive, send)
         headers = {k.decode("latin-1").lower(): v.decode("latin-1")
                    for k, v in scope.get("headers") or []}
-        why = cross_site(scope.get("method") or "GET", headers)
+        why = cross_site(scope.get("method") or "GET", headers, own_origin(scope))
         if why:
             body = json.dumps({"error": {"message": why, "type": "forbidden",
                                          "code": "cross_site"}}).encode()

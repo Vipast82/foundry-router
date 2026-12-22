@@ -719,6 +719,7 @@ if cmd == "enroll":
                 sys.exit(f"\n✗ the router's certificate is {got}, not the one expected: stopped")
             if not fp:
                 print(f"   router certificate SHA-256: {got}")
+                print("   If this is your reverse proxy's name, stop: use https://<router>:11436.\n   A proxy's certificate is renewed and this machine would then be cut off.")
                 if input("   Same as Access → Secrets → Transport shows? [y/N] ").strip().lower() != "y":
                     sys.exit("\n✗ stopped: certificate not confirmed")
         else:

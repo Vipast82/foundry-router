@@ -292,11 +292,11 @@ async function loadMachines() {
 }
 function showCode(r) {
   const i = r.install || {}, box = $("#mc-once"); box.hidden = false;
-  box.textContent = `Code: ${r.code} (until ${r.code_expires})\n\nWindows, in PowerShell as yourself (not as administrator):\n${i.windows || ""}\n\nLinux (Debian or Ubuntu), as root:\n${i.inside_lxc || ""}\n\nThe installer asks for the code.`;
+  box.textContent = `Code: ${r.code} (until ${r.code_expires})\n\nWindows, in PowerShell as yourself (not as administrator):\n${i.windows || ""}\n\nLinux (Debian or Ubuntu), as root:\n${i.inside_lxc || ""}\n\nThe installer asks for the code.${i.router_note ? "\n\n" + i.router_note : ""}`;
 }
 function showSlotCode(r) {
   const i = r.install || {}, box = $("#sl-once"); box.hidden = false;
-  box.textContent = `Code: ${r.code} (until ${r.code_expires})\n\nOn a Proxmox host, as root (makes the container):\n${i.proxmox_host || ""}\n\nOr inside a Debian 13 machine, as root:\n${i.inside_lxc || ""}\n\nThe installer asks for the code.`;
+  box.textContent = `Code: ${r.code} (until ${r.code_expires})\n\nOn a Proxmox host, as root (makes the container):\n${i.proxmox_host || ""}\n\nOr inside a Debian 13 machine, as root:\n${i.inside_lxc || ""}\n\nThe installer asks for the code.${i.router_note ? "\n\n" + i.router_note : ""}`;
 }
 $("#f-slot").addEventListener("submit", async e => {
   e.preventDefault();

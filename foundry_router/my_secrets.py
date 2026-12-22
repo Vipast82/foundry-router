@@ -22,6 +22,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .account import AccountError, _body, _guard, _me, _svc
 from .my_slots import _own_projects
+from .proxy_trust import is_https
 from .secret_store import (MAX_VALUE, SHARED, SecretStoreError, check_file, check_group,
                            check_name, default_file)
 
@@ -75,7 +76,7 @@ async def my_secrets(request: Request):
         st = svc.secret_store.status()
         return {"projects": [{"project": p, "secrets": rows[p]} for p in own],
                 "store": st.get("state") if isinstance(st, dict) else str(st),
-                "https": request.scope.get("scheme") == "https"
+                "https": is_https(request)
                 or bool(svc.config_store.config.secrets.allow_http)}
     return _no_store(await run_in_threadpool(read))
 

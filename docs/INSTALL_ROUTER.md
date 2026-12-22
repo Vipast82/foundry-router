@@ -169,6 +169,133 @@ going back:
   (CLIENT_MANAGER.md, "Rolling back an update"). Going back to a release before v0.181.365, the first
   signed one: RELEASE_SIGNING.md, "Going back", says what each machine needs.
 
+## 6. Behind a reverse proxy (optional)
+
+You can reach the router at a name of your own, for example `https://foundry.example.com`, through a
+reverse proxy that ends HTTPS and passes the requests on. The router's own ports keep working beside it.
+
+- **The name is for browsers in this release.** Workstations, slots and git servers are set up on the
+  router's own address: the install commands on Access → Machines and Access → Git servers name it, as
+  without a proxy. An installer that wants HTTPS takes `https://<router>:11436` (with the HTTPS listener
+  on), and shows the router's own certificate, whose fingerprint is on the Transport page. Never give an
+  installer the proxy's name: a machine keeps to the one certificate it was given, the proxy's is
+  renewed every few weeks or months, and the machine would then be cut off.
+- **Before the router can be reached from outside your network, turn users on** (Access → Users), or put a
+  sign-in on the proxy. Without either, anybody who finds the name has your admin pages.
+
+Fill in both fields on **Access → Secrets → Transport**, as an admin:
+
+| Field | What to write |
+|---|---|
+| trusted proxy address | the address the proxy calls the router from, e.g. `192.0.2.10`. Open the page through the proxy: it shows that address. A network may be at most `/24` (IPv6: `/64`) |
+| public address | `https://foundry.example.com`, with a port when it is not 443, and no path. The host name check, the origin check and links use it, while a trusted proxy is set |
+
+Both are empty by default, and then nothing changes. When the page asks for it, restart the router once;
+until then neither is used. (With users on they work at once.) Do that before you turn users on through
+the proxy. A change that would shut out the page you save it from is refused: save it on the router's own
+address then. A restore of an older configuration and an import never change the two fields.
+
+**What the proxy must send**
+
+- `X-Forwarded-Proto`: `https` when the browser came over HTTPS. The proxy sets it itself and never
+  passes on what the caller sent.
+- `X-Forwarded-For`: the proxy adds the caller's address at the end. While users are on, the address
+  allow-list and the sign-in limits use it. Without it the allow-list refuses everybody behind the proxy.
+- `Host`: best left as the browser sent it.
+- `X-Forwarded-Host`: the same name, set by the proxy, so that what the caller wrote there is not
+  passed on.
+
+nginx, on a machine at `192.0.2.10`, with the router at `192.0.2.20`:
+
+    server {
+        listen 443 ssl;
+        server_name foundry.example.com;
+        ssl_certificate     /etc/ssl/foundry.example.com.crt;
+        ssl_certificate_key /etc/ssl/foundry.example.com.key;
+        client_max_body_size 0;
+        location / {
+            proxy_pass http://192.0.2.20:11435;
+            proxy_http_version 1.1;
+            proxy_set_header Host $http_host;
+            proxy_set_header X-Forwarded-Host $http_host;
+            proxy_set_header X-Forwarded-Proto $scheme;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_buffering off;
+            proxy_read_timeout 1h;
+        }
+    }
+
+Caddy sends these headers by itself: `reverse_proxy 192.0.2.20:11435` is enough.
+
+Traefik (file provider) sends them by itself too. It drops the ones a caller wrote, as long as you do not
+set `forwardedHeaders.insecure`; list an address in `forwardedHeaders.trustedIPs` only when another
+proxy of yours stands before Traefik (then name both as trusted here). The longer `readTimeout` is for
+large uploads: Traefik stops a request that takes over 60 seconds to come in.
+
+    # traefik.yml
+    entryPoints:
+      websecure:
+        address: ":443"
+        transport:
+          respondingTimeouts:
+            readTimeout: 1h
+    providers:
+      file:
+        filename: /etc/traefik/foundry.yml
+
+    # /etc/traefik/foundry.yml
+    http:
+      routers:
+        foundry:
+          rule: "Host(`foundry.example.com`)"
+          entryPoints: [websecure]
+          service: foundry
+          tls: {}
+      services:
+        foundry:
+          loadBalancer:
+            servers:
+              - url: "http://192.0.2.20:11435"
+    tls:
+      certificates:
+        - certFile: /etc/ssl/foundry.example.com.crt
+          keyFile: /etc/ssl/foundry.example.com.key
+
+**Good to know**
+
+- Only the trusted address may say that a request came over HTTPS, and for whom. The same headers from
+  any other machine change nothing, and `X-Forwarded-Host` from it neither. Trust the proxy alone, not
+  the network your computers are on.
+- The way from the proxy to the router is plain HTTP, and passwords and keys travel on it. Keep both on
+  one machine or on a network you trust, or let the proxy call the router's HTTPS port.
+- **A router in Docker** (the usual install) can see every client as Docker's gateway, for example
+  `172.18.0.1`. Trusting that address would trust everybody, so the page refuses it. When the page shows
+  the gateway instead of your proxy, put the proxy on the router's Docker network and use the proxy
+  container's own address, or run the router with the host's network. The router knows a bridge network
+  by its link (`veth`); with an address of its own on your LAN (`macvlan`, `ipvlan`) the gateway is your
+  LAN's router and nothing is refused. When it cannot tell, it takes the address and the page warns.
+  A visitor reported with that address then still counts as a home address.
+- **A proxy in Docker needs a fixed address.** Docker gives out a new one when containers start in another
+  order, and another container could then get the one you trust. In a compose file:
+  `networks: {proxy: {ipv4_address: 172.18.0.10}}`, on a network with its own `subnet`.
+- **A proxy in Docker can itself see every visitor as its own gateway**, and then says so to the router. The
+  gateway of the router's own Docker networks counts as "address unknown", and the allow-list refuses it. For a
+  proxy on another Docker host or network the router cannot tell: everybody would look like one address on
+  your network. Check the address on the Transport page from a phone that is not on your network, and give the
+  proxy the host's network (`network_mode: host`) when it is wrong.
+- A program on the proxy's own machine that calls the router directly, without these headers, is treated
+  as before.
+- **Install commands** name the router's own address, as without a proxy. On a page opened through the proxy
+  the router cannot see that address, so the commands say `ROUTER-ADDRESS.invalid`, a name that never
+  resolves: write the router's address on your network there. An installer that gets an https address
+  without a fingerprint shows the certificate it finds and asks about it: it must be the one on the
+  Transport page. The question also says not to use a proxy's name; the Windows slot installer (`slot.ps1`) has no such note yet.
+- **Users and the HTTPS listener.** With no machine on the router, users can be turned on through the proxy
+  over HTTPS while the router's own HTTPS listener is off. With machines the listener must be on, as before.
+- Wrong sign-in tries are counted per address, a global IPv6 address by its `/64`
+  network: devices with global IPv6 addresses in one `/64` (usually everybody in one home) share a count.
+  A device's local IPv6 address (`fe80::`, `fc00::/7`) counts by itself.
+
 ## Troubleshooting
 
 | Message | Fix |
@@ -178,4 +305,6 @@ going back:
 | "wrong passphrase for this backup" | the BACKUP passphrase (typed when the backup was made), not the secret store's |
 | "this backup is from router vX, newer than this router" | `router.sh --upgrade --version X`, then restore |
 | the wizard does not open | it opens only on a new router; the **Setup** button in the full UI opens it any time |
+| "sign in over HTTPS" at the public address | the proxy's address is not the trusted one, or it does not send `X-Forwarded-Proto: https`: Access → Secrets → Transport shows what the router sees (section 6) |
+| "the reverse proxy did not say which address this one comes from" | the proxy does not send `X-Forwarded-For` (section 6) |
 | a restore went wrong | the replaced files are in `data/restore/previous/`: stop the router, copy them back, start it |

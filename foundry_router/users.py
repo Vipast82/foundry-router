@@ -18,7 +18,7 @@ exports" (D15). Users live in the router database (`users`), never in the config
   * a client address allow-list (D13): only private ranges (and loopback) reach the router,
     or the ranges the admin lists; the address of the admin who saved the list is always kept,
     so the admin can never lock themselves out. The socket's own peer address counts, never
-    X-Forwarded-For (a header anyone can send).
+    X-Forwarded-For (a header anyone can send), unless a trusted proxy wrote it (proxy_trust.py).
 
 Only an admin user may use the admin pages. A `user` gets their own pages (My account, the New
 Roblox game page) and the control center for the projects they own (owners and data filters,
@@ -45,6 +45,8 @@ from typing import Optional
 
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse
+
+from . import proxy_trust
 
 COOKIE = "fr_ui"
 CSRF_COOKIE = "fr_csrf"
@@ -289,19 +291,20 @@ def note_host(header, client: str) -> None:
     _HOSTS_SEEN[h] = (time.time(), str(client or "")[:80])
 
 
-def hosts_refused(ua, names=None) -> list:
+def hosts_refused(ua, names=None, public: str = "") -> list:
     """Host names clients used in the last day that the check would refuse."""
     probe = type("UA", (), {"host_check": True,
                             "host_names": list(names if names is not None else
                                                getattr(ua, "host_names", None) or [])})()
     now = time.time()
     return [{"host": h, "client": c} for h, (t, c) in sorted(_HOSTS_SEEN.items())
-            if now - t < 86400 and not host_allowed(h, probe)][:20]
+            if now - t < 86400 and not host_allowed(h, probe, public)][:20]
 
 
-def host_allowed(header, ua) -> bool:
+def host_allowed(header, ua, public: str = "") -> bool:
     """The Host header passes the host name check (or the check is off). An address is always
-    allowed (rebinding needs a name), and so is a request without a Host header."""
+    allowed (rebinding needs a name), and so is a request without a Host header, and `public`,
+    the name in the router's public address (proxy_trust.public_host)."""
     if not getattr(ua, "host_check", False):
         return True
     h = host_only(header)
@@ -315,7 +318,7 @@ def host_allowed(header, ua) -> bool:
     if h == "localhost" or h.endswith(".localhost"):
         return True
     names = set(own_host_names()) | set(getattr(ua, "host_names", None) or [])
-    if h in names:
+    if h in names or (public and h == public):
         return True
     return any(n.startswith("*.") and h.endswith(n[1:]) and len(h) > len(n) - 1
                for n in names)
@@ -597,7 +600,7 @@ class Users:
     # --- sessions
     def login(self, name: str, password: str, addr: str, hours: float) -> dict:
         name = str(name or "").strip().lower()[:64]
-        keys = (self.name_key(name), f"a:{addr}")
+        keys = (self.name_key(name), f"a:{limit_key(addr)}")
         mark = self._begin(keys)
         r = self.db.query_one("SELECT * FROM users WHERE name=?", (name,)) \
             if NAME_RE.match(name) else None
@@ -771,10 +774,36 @@ def token_of(cookies, scheme: str) -> str:
 
 
 def peer(scope_or_request) -> str:
-    """The socket's own peer address (never a forwarding header)."""
+    """The client's address: the socket's own peer, or the one a trusted proxy reported
+    (proxy_trust.py). Never a header somebody else wrote."""
     scope = getattr(scope_or_request, "scope", scope_or_request)
     c = scope.get("client") if isinstance(scope, dict) else None
     return str((c or ("", 0))[0] or "")
+
+
+_UNIQUE_LOCAL = ipaddress.ip_network("fc00::/7")
+
+
+def limit_key(addr: str) -> str:
+    """The address wrong tries are counted under. For a global IPv6 address its /64, any address of
+    which one caller can take; a home device's own (fe80::/10, fc00::/7) each by itself."""
+    try:
+        ip = ipaddress.ip_address(str(addr or "").split("%")[0])
+    except ValueError:
+        return str(addr or "")
+    if ip.version == 4 or ip.is_loopback:
+        return str(addr)
+    if ip.ipv4_mapped:
+        return str(ip.ipv4_mapped)
+    if ip.is_link_local or ip in _UNIQUE_LOCAL:
+        return str(ip).split("%")[0]
+    return str(ipaddress.ip_network(f"{ip}/64", strict=False))
+
+
+def known_peer(scope_or_request) -> str:
+    """peer(), but "" for a request through a trusted proxy that did not say for whom: the
+    proxy's own address is no reason to let a stranger in."""
+    return "" if proxy_trust.client_unknown(scope_or_request) else peer(scope_or_request)
 
 
 def _cfg(request: Request):
@@ -793,13 +822,13 @@ def _err(e: UserError) -> JSONResponse:
 
 
 def _secure(request: Request) -> bool:
-    return request.scope.get("scheme") == "https"
+    return proxy_trust.is_https(request)
 
 
 def _set_cookies(resp, request: Request, out: dict) -> None:
     age = max(60, int(out["expires_ts"] - time.time()))
     sec = _secure(request)
-    ck, cc = cookie_names(request.scope.get("scheme") or "http")
+    ck, cc = cookie_names(proxy_trust.scheme_of(request))
     resp.set_cookie(ck, out["token"], httponly=True, samesite="strict", secure=sec,
                     path="/", max_age=age)
     resp.set_cookie(cc, out["csrf"], httponly=False, samesite="strict", secure=sec,
@@ -810,7 +839,7 @@ def _set_cookies(resp, request: Request, out: dict) -> None:
 
 
 def _token(request: Request) -> str:
-    return token_of(request.cookies, request.scope.get("scheme") or "http")
+    return token_of(request.cookies, proxy_trust.scheme_of(request))
 
 
 def _admin(request: Request) -> dict:
@@ -864,15 +893,17 @@ async def login(request: Request):
             raise UserError("users are off on this router: the pages use an admin key",
                             "users_off", 409)
         hdrs = {k.lower(): v for k, v in request.headers.items()}
-        why = cross_site("POST", hdrs)
+        why = cross_site("POST", hdrs, proxy_trust.own_origin(request))
         if why:
             raise UserError(why, "csrf", 403)
         if not _secure(request) and not ua.allow_http_login:
             sec = _cfg(request).secrets
             host = (request.headers.get("host") or "").rsplit(":", 1)[0]
+            base = proxy_trust.public_url(_cfg(request), request.app) \
+                or (f"https://{host}:{sec.https_port}" if host else "")
             raise UserError("sign in over HTTPS: this router does not take passwords over plain "
                             "HTTP", "https_only", 403,
-                            https_url=f"https://{host}:{sec.https_port}/ui/login" if host else "")
+                            https_url=f"{base}/ui/login" if base else "")
         try:
             size = int(request.headers.get("content-length") or 0)
         except ValueError:
@@ -894,13 +925,14 @@ async def login(request: Request):
         addr = peer(request)
         if b.get("key"):
             from .client_auth import identify
-            mark = users._begin((f"a:{addr}",))
+            tries = (f"a:{limit_key(addr)}",)
+            mark = users._begin(tries)
             client, _ = identify(_cfg(request),
                                  {"authorization": f"Bearer {str(b['key']).strip()[:512]}"})
             if not client:
                 raise UserError("that key matches no client", "bad_login", 401)
             out = users.key_session(client, addr, ua.session_hours)
-            users._ok((f"a:{addr}",), mark)   # this try only: never clears earlier ones
+            users._ok(tries, mark)   # this try only: never clears earlier ones
         else:
             async with _login_slots():
                 out = await run_sync(users.login, b.get("username") or b.get("name") or "",
@@ -950,7 +982,8 @@ async def session_info(request: Request):
 @router.post("/auth/logout")
 async def logout(request: Request):
     from .admin_origin import cross_site
-    why = cross_site("POST", {k.lower(): v for k, v in request.headers.items()})
+    why = cross_site("POST", {k.lower(): v for k, v in request.headers.items()},
+                     proxy_trust.own_origin(request))
     if why:
         return _err(UserError(why, "csrf", 403))
     tok = _token(request)
@@ -976,7 +1009,7 @@ def _settings_out(request: Request) -> dict:
             "allowlist": list(ua.allowlist), "pinned": store(request).pinned(),
             "host_check": bool(ua.host_check), "host_names": list(ua.host_names),
             "own_host_names": own_host_names(), "your_host": host_only(request.headers.get("host")),
-            "hosts_refused": hosts_refused(ua),
+            "hosts_refused": hosts_refused(ua, public=proxy_trust.public_host(_cfg(request), request.app)),
             "private_ranges": list(PRIVATE), "https_enabled": bool(sec.https_enabled),
             "https_running": _tls_running(request),
             "restart_needed": bool(ua.enabled and getattr(request.app.state, "proxy_headers",
@@ -1024,6 +1057,51 @@ def keyless_seen(svc) -> list:
         x["calls"] += int(m["count"])
         x["kinds"].append("media")
     return sorted(out.values(), key=lambda x: str(x["last"]), reverse=True)[:20]
+
+
+def _machine_count(svc) -> int:
+    """Workstations, slots and git servers on this router, those with an open code included."""
+    from .git_servers import store_svc
+    ms = getattr(svc, "machines", None)
+    return (len(ms.list()) if ms else 0) + len(store_svc(svc).list())
+
+
+OTHER_SITE = "this page could then change nothing: the router would take it for another site"
+
+
+def lockout(request: Request, new) -> str:
+    """Why the admin who sends this request could not come back the same way once the config `new`
+    is in use, or "". (Access → Secrets asks before it saves the reverse proxy.)"""
+    ua = new.users_auth
+    seen = proxy_trust.seen_as(request, new)
+    # the origin check of every page, with users off too
+    from .admin_origin import cross_site
+    hdrs = {k.decode("latin-1").lower(): v.decode("latin-1")
+            for k, v in proxy_trust.asked(request)["headers"]}
+    if not seen["via"] and proxy_trust.networks(new):
+        hdrs.pop("x-forwarded-host", None)
+    foreign = cross_site("POST", hdrs, proxy_trust.public_url(new) if seen["via"] else "")
+    if foreign and not ua.enabled:
+        return OTHER_SITE
+    if not ua.enabled:
+        return ""
+    if ua.allowlist_enabled and not address_allowed("" if seen["unknown"] else seen["client"], ua,
+                                                    store(request).pinned()):
+        return ("this proxy does not say which address you come from (X-Forwarded-For), so the "
+                "address allow-list (Access → Users) would refuse everybody behind it: set that "
+                "header on the proxy first" if seen["unknown"] else
+                f"you would come from {seen['client']}, which the address allow-list (Access → "
+                "Users) does not let in: add it there first")
+    host = request.headers.get("host")
+    if not host_allowed(host, ua, proxy_trust.public_host(new)):
+        return (f"this page is open as {host_only(host)!r}, which the host name check (Access → "
+                "Users) would then refuse: add it to the host names there first")
+    if foreign:
+        return OTHER_SITE
+    if not ua.allow_http_login and proxy_trust.is_https(request) and not seen["https"]:
+        return ("this page would then count as plain HTTP, and signing in over HTTP is off, so you "
+                "could not sign in here again")
+    return ""
 
 
 def _tls_running(request: Request) -> bool:
@@ -1152,7 +1230,7 @@ async def pin_remove(request: Request):
         b = await _body(request)
         addr = str(b.get("addr") or "")
         users = store(request)
-        me = peer(request)
+        me = known_peer(request)
 
         def _remove():
             # v0.181.335: never the address this admin is signed in from, when nothing else
@@ -1254,9 +1332,19 @@ async def save_settings(request: Request):
                 raise UserError("make an admin user with a password first (below), then turn "
                                 "users on", "no_admin", 409)
             if not _tls_running(request) and not ua.allow_http_login:
-                raise UserError("the HTTPS listener is not running: turn it on (Access → "
-                                "Secrets, then restart the router), or allow sign-in over HTTP",
-                                "https_needed", 409)
+                if not proxy_trust.said_https(request):
+                    raise UserError("the HTTPS listener is not running: turn it on (Access → "
+                                    "Secrets, then restart the router), or allow sign-in over HTTP"
+                                    + (", or do this on the page opened over HTTPS through your "
+                                       "reverse proxy" if proxy_trust.trusting(request) else ""),
+                                    "https_needed", 409)
+                # the proxy's HTTPS is for browsers: a machine is set up on the router's own
+                n = _machine_count(svc)
+                if n:
+                    raise UserError(f"{n} machine{'s are' if n > 1 else ' is'} set up on this "
+                                    "router, and machines use the router's own HTTPS address, not "
+                                    "the reverse proxy's: turn the HTTPS listener on first (Access "
+                                    "→ Secrets, then restart the router)", "https_needed", 409)
             agg = _cfg(request).mcp_aggregator
             if agg.enabled and not str(agg.token or "").strip():
                 # v0.181.338 (D51): an empty Foundry-MCP token leaves /mcp open to the LAN,
@@ -1264,16 +1352,28 @@ async def save_settings(request: Request):
                 raise UserError("Foundry-MCP (/mcp) has no token, so anyone on the network can "
                                 "use its tools: set a token on the Foundry-MCP aggregator card first, "
                                 "then turn users on", "mcp_token_needed", 409)
-        if ua.host_check and not host_allowed(request.headers.get("host"), ua):
+        if ua.host_check and not host_allowed(request.headers.get("host"), ua,
+                                              proxy_trust.public_host(_cfg(request), request.app)):
             # never a setting that refuses the page saving it
             raise UserError(f"this page reached the router as {host_only(request.headers.get('host'))!r}, "
                             "which the host name check would refuse: add it to the host names "
                             "first", "host_refused", 409)
         gate = ua.enabled and (not cur.enabled or ua.allowlist != cur.allowlist
                                or ua.allowlist_enabled != cur.allowlist_enabled)
+        if gate and proxy_trust.networks(_cfg(request)) \
+                and proxy_trust.rewritten_by_server(request.app) \
+                and proxy_trust.seen_as(request, _cfg(request))["via"]:
+            raise UserError("the trusted proxy is not used until the router restarts, so it cannot "
+                            "tell yet which address you come from: restart the router, then do "
+                            "this again", "restart_first", 409)
         if gate:
             users = store(request)
-            me = peer(request)
+            me = known_peer(request)
+            if ua.allowlist_enabled and proxy_trust.client_unknown(request):
+                raise UserError("the reverse proxy did not say which address you come from "
+                                "(X-Forwarded-For), so the allow-list would lock you out: set "
+                                "that header on the proxy, or do this on the router's own "
+                                "address", "client_unknown", 409)
             if me and networks([me]) and me not in users.pinned() \
                     and len(users.pinned()) >= MAX_PINS:
                 raise UserError(f"{MAX_PINS} addresses are kept already: remove one first",
@@ -1292,7 +1392,7 @@ async def save_settings(request: Request):
             raw.pop("users_auth", None)
     await run_in_threadpool(svc.config_store.save, mutate)
     if gate:
-        store(request).pin(peer(request))                # the admin who saved it stays in
+        store(request).pin(known_peer(request))          # the admin who saved it stays in
     if cur.enabled and not ua.enabled:
         store(request).end_all()                         # turned off: every session ends
     svc.db.log_event("warning" if ua.enabled != cur.enabled else "info", "users",

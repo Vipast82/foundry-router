@@ -55,6 +55,7 @@ from typing import Optional
 from . import client_auth
 from . import git_repos as GR
 from . import git_servers as GS
+from . import proxy_trust
 from . import release_copy as RCP
 from . import release_source as RS
 from .git_servers import GitServerError
@@ -1166,11 +1167,13 @@ def view(svc) -> dict:
 
 def on_tls(request) -> bool:
     """The request came over the router's own TLS: the socket's scheme, and no forwarding header.
-    With one, something stands between (or uvicorn took the scheme from it)."""
-    if request is None or request.scope.get("scheme") != "https":
+    With one, something stands between (or uvicorn took the scheme from it). The one exception is
+    the trusted proxy that itself says https (proxy_trust.py): secrets and keys go that way too."""
+    if request is None or not proxy_trust.is_https(request):
         return False
-    return not any(h in ("forwarded", "via", "x-real-ip") or h.startswith("x-forwarded-")
-                   for h in (k.lower() for k in request.headers.keys()))
+    if proxy_trust.via_proxy(request):
+        return proxy_trust.said_https(request)
+    return not proxy_trust.has_forwarding(request)
 
 
 def _chat() -> bool:

@@ -50,7 +50,7 @@ from typing import Optional
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from . import client_auth, client_keys
+from . import client_auth, client_keys, proxy_trust
 
 router = APIRouter()
 A = "/admin/api/machines"
@@ -272,7 +272,8 @@ class Machines:
         return code, exp
 
     def fail_check(self, addr: str) -> None:
-        now = self.clock()
+        from .users import limit_key
+        addr, now = limit_key(addr), self.clock()
         with self._lock:
             xs = [t for t in self._fails.get(addr, []) if now - t < FAIL_WINDOW_S]
             self._fails[addr] = xs
@@ -281,7 +282,8 @@ class Machines:
                                    "10 minutes", "rate_limited", 429)
 
     def failed(self, addr: str) -> None:
-        now = self.clock()
+        from .users import limit_key
+        addr, now = limit_key(addr), self.clock()
         with self._lock:
             self._fails = {a: xs for a, xs in self._fails.items() if xs and now - xs[-1] < FAIL_WINDOW_S}
             self._fails.setdefault(addr, []).append(now)
@@ -726,7 +728,8 @@ def _studio_sync(svc, project: str) -> str:
 def _install_commands(request: Request, m: dict, code: str) -> dict:
     """What to run where (shown with the code)."""
     from . import __version__
-    host = (request.headers.get("host") or "").split(":")[0]
+    host = proxy_trust.machine_host(request, _cfg(request),
+                                    (request.headers.get("host") or "").split(":")[0])
     url = f"http://{host}:{_cfg(request).server.port}" if host else ""
     # v0.181.357 (R1): every URL a machine is told to run comes from the release source (Fleet →
     # Setup → Releases); with the default config the same bytes as before (no trailing slash)
@@ -735,6 +738,7 @@ def _install_commands(request: Request, m: dict, code: str) -> dict:
     # v0.181.363 (R5b): the first script always from GitHub (the LAN copy needs a sign-in, and no
     # account goes into a command); what it downloads after the enrolment follows the setting
     cfg = _cfg(request)
+    asks = host == proxy_trust.OWN_ADDRESS      # the page came through the reverse proxy
     src = release_source.github_source(cfg)
     raw = src.raw_url(__version__, "contrib/studio-slot/proxmox")
     inst = src.raw_url(__version__, "install")
@@ -743,11 +747,13 @@ def _install_commands(request: Request, m: dict, code: str) -> dict:
     args = f" --router {url}" if url else ""
     tls = _tls(request)
     fp = ""
-    if url and release_source.mode(cfg) != "github" and tls_running(request):
+    if url and (asks or release_source.mode(cfg) != "github") and tls_running(request):
         # the LAN copy counts only in an answer read over https with this certificate pinned
         url, fp = f"https://{host}:{tls['port']}", tls["fingerprint"]
         args = f" --router {url} --fingerprint {fp}"
     more = {"router_fingerprint": fp} if fp else {}
+    if asks:
+        more["router_note"] = proxy_trust.OWN_NOTE
     if m.get("kind") == "workstation":
         return {
             "router_url": url, **more,
@@ -804,7 +810,8 @@ def _windows_command(request: Request, inst: str, script: str, url: str) -> str:
     router, fp = url, ""
     from . import release_source
     from .releases import tls_running
-    pin = tls_running(request) and release_source.mode(_cfg(request)) != "github"
+    pin = tls_running(request) and (release_source.mode(_cfg(request)) != "github"
+                                    or proxy_trust.OWN_ADDRESS in url)
     if tls["enabled"] and (pin or not tls["allow_http"]) and url:
         host = url.split("://", 1)[-1].rsplit(":", 1)[0]
         router, fp = f"https://{host}:{tls['port']}", tls["fingerprint"]
@@ -1344,7 +1351,9 @@ def _ws_answer(request: Request, svc, m: dict, project: str, keys: dict, addr: s
     repo_key, repo_why = _ws_repo_key(svc, project, addr, name) if repo else (None, "")
     from . import __version__
     host = (request.headers.get("host") or "").split(":")[0]
-    router_http = f"http://{host}:{svc.config_store.config.server.port}" if host else ""
+    # enrolled through the trusted proxy after all: the address it came in on, which answers it
+    router_http = proxy_trust.own_origin(request) \
+        or (f"http://{host}:{svc.config_store.config.server.port}" if host else "")
     try:
         from .ui.routes import kilo_block
         kilo, _ = kilo_block(svc, router_http or "http://FOUNDRY_HOST:11435")
@@ -1833,9 +1842,10 @@ async def enroll(request: Request):
     svc = _svc(request)
     cfg = svc.config_store.config
     addr = str(getattr(request.client, "host", "") or "")   # never a header the caller wrote
+    # (a trusted proxy's report of it: proxy_trust.py)
     try:
         svc.machines.fail_check(addr)
-        if request.scope.get("scheme") != "https" and not cfg.secrets.allow_http:
+        if not proxy_trust.is_https(request) and not cfg.secrets.allow_http:
             raise MachineError("this router hands out keys only over HTTPS: use the HTTPS port "
                                f"{cfg.secrets.https_port}", "https_only", 403)
         b = await _body(request)
@@ -2228,7 +2238,7 @@ async def workstation_enrollment(request: Request, project: str = "", repo_key: 
                                  "to the workstation on Access → Machines and use its code",
                                  "forbidden", 403))
     cfg = _cfg(request)
-    if repo_key and request.scope.get("scheme") != "https" and not cfg.secrets.allow_http:
+    if repo_key and not proxy_trust.is_https(request) and not cfg.secrets.allow_http:
         return _err(MachineError("this router hands out keys only over HTTPS: use the HTTPS port "
                                  f"{cfg.secrets.https_port}", "https_only", 403))
     svc.machines.event(m["name"], "repair_read", _addr(), project)
@@ -2432,7 +2442,7 @@ async def slot_lanes_key(request: Request):
     cfg = _cfg(request)
     try:
         m = _slot_caller(svc)
-        if request.scope.get("scheme") != "https" and not cfg.secrets.allow_http:
+        if not proxy_trust.is_https(request) and not cfg.secrets.allow_http:
             raise MachineError("this router hands out keys only over HTTPS: use the HTTPS port "
                                f"{cfg.secrets.https_port}", "https_only", 403)
         if (m.get("os") or "linux") != "windows":

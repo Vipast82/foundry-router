@@ -341,7 +341,7 @@ in Forgejo the same way.
 | "...is not signed, or its signature could not be read" | the release files are not up yet (they come about half an hour after the tag), or the release's signing failed: docs/RELEASE_SIGNING.md, "When the signing fails" |
 | "cannot download git-server.sh for v..." or "cannot read v...'s SHA256SUMS" | the release is not pushed, or its files are not up yet: push it, wait half an hour, run again |
 | "the git server enrols over HTTPS only" | use the router's HTTPS address (Access → Secrets → Transport) |
-| "the router's certificate is not the one pinned" | the fingerprint does not match the router: check Access → Secrets → Transport |
+| "the router's certificate is not the one pinned" | the fingerprint does not match the router: check Access → Secrets → Transport. A reverse proxy's name does not work here: use `https://<router>:11436` ([INSTALL_ROUTER.md](INSTALL_ROUTER.md), section 6) |
 | "the router refused the enrolment: ...secret store is locked" | unlock it on Access → Secrets and run again (the code still works) |
 | "unknown, used or expired enrollment code" | **New code (install again)** on the server's card |
 | "not enrolled (Forgejo runs; ...)" | fix the reason and run `install` again, with a new code if it was spent. The token made for that try stays in Forgejo: remove it (section 8) |

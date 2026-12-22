@@ -831,6 +831,8 @@ do_install() {
         FINGERPRINT="$(router_fp "$ROUTER" || true)"
         [ -n "$FINGERPRINT" ] || die "cannot read the router's certificate at $ROUTER"
         say "   router certificate SHA-256: $(printf '%s' "$FINGERPRINT" | sed 's/../&:/g; s/:$//')"
+        say "   If this is your reverse proxy's name, stop: use https://<router>:11436."
+        say "   A proxy's certificate is renewed and this machine would then be cut off."
         local yn=""
         read -r -p "   Same as Access → Secrets → Transport shows? [y/N] " yn || true
         [ "$yn" = y ] || [ "$yn" = Y ] || die "stopped: the router's certificate was not confirmed"

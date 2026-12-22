@@ -227,7 +227,9 @@ class SetupService:
         if router.startswith("https://") and not fingerprint:
             got = self.peer_fingerprint(router)
             raise SetupError(409, "check the router's certificate: is this the fingerprint "
-                                  "Access -> Secrets -> Transport shows on the router?",
+                                  "Access -> Secrets -> Transport shows on the router? If this is your "
+                                  "reverse proxy's name, stop: use https://<router>:11436. A proxy's "
+                                  "certificate is renewed and this machine would then be cut off.",
                              fingerprint_needed=got)
         connect = self.connect or workstation._connect               # noqa: SLF001
         try:

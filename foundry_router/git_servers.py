@@ -36,6 +36,8 @@ from typing import Optional
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from . import proxy_trust
+
 router = APIRouter()
 
 A = "/admin/api/git-servers"
@@ -159,7 +161,8 @@ class GitServers:
         return code, exp
 
     def fail_check(self, addr: str) -> None:
-        now = self.clock()
+        from .users import limit_key
+        addr, now = limit_key(addr), self.clock()
         with self._lock:
             xs = [t for t in self._fails.get(addr, []) if now - t < FAIL_WINDOW_S]
             self._fails[addr] = xs
@@ -168,8 +171,9 @@ class GitServers:
                                      "10 minutes", "rate_limited", 429)
 
     def failed(self, addr: str) -> None:
+        from .users import limit_key
         with self._lock:
-            self._fails.setdefault(addr, []).append(self.clock())
+            self._fails.setdefault(limit_key(addr), []).append(self.clock())
 
     def peek(self, code: str) -> Optional[dict]:
         from .machines import code_hash
@@ -500,7 +504,7 @@ def _github_source(cfg):
 def install_commands(request: Request, name: str, code: str) -> dict:
     from . import __version__
     cfg = request.app.state.services.config_store.config
-    host = request.url.hostname or ""
+    host = proxy_trust.machine_host(request, cfg, request.url.hostname or "")
     if ":" in host:
         host = f"[{host}]"
     url = f"https://{host}:{cfg.secrets.https_port}" if host else ""
@@ -510,7 +514,8 @@ def install_commands(request: Request, name: str, code: str) -> dict:
             "inside_lxc": (f"apt-get update -qq && apt-get install -y -qq curl && "
                            f"curl -fsSLO {inst}/git-server.sh && bash git-server.sh install"
                            + (f" --router {url}" if url else "")),
-            "code": code, "server": name}
+            "code": code, "server": name,
+            **({"router_note": proxy_trust.OWN_NOTE} if host == proxy_trust.OWN_ADDRESS else {})}
 
 
 # ----------------------------------------------------------------------------- the hourly check
@@ -899,7 +904,7 @@ async def enroll(request: Request):
     addr = _addr(request)
     try:
         g.fail_check(addr)
-        if request.scope.get("scheme") != "https" and not cfg.secrets.allow_http:
+        if not proxy_trust.is_https(request) and not cfg.secrets.allow_http:
             raise GitServerError("this router takes a git server's admin token only over HTTPS: "
                                  f"use the HTTPS port {cfg.secrets.https_port}", "https_only", 403)
         b = await _body(request)

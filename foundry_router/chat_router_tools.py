@@ -419,7 +419,12 @@ async def admin_request(eng, method: str, path: str, query: Optional[dict] = Non
     base = "http://foundry.internal"
     if admin is not None:
         headers[INTERNAL_ACTOR_HEADER] = admin["client_id"]
-        transport = httpx.ASGITransport(app=eng.app, client=tuple(admin["peer"]))
+        from .proxy_trust import ASKED
+
+        async def app(scope, receive, send):       # it came through a reverse proxy, or it did not
+            await eng.app({**scope, ASKED: admin["asked"]} if admin.get("asked") else scope,
+                          receive, send)
+        transport = httpx.ASGITransport(app=app, client=tuple(admin["peer"]))
         base = admin["base"]
     async with httpx.AsyncClient(transport=transport, base_url=base, headers=headers,
                                  timeout=httpx.Timeout(120.0, connect=10.0)) as client:

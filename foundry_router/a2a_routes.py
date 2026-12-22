@@ -23,6 +23,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from . import __version__, a2a
 from .errors import describe_exception
+from .proxy_trust import base_url
 from .request_context import caller_key
 
 router = APIRouter()
@@ -56,7 +57,7 @@ def _persona(svc, cfg, name: Optional[str]):
 
 
 def _base(request: Request, cfg) -> str:
-    return (cfg.public_url or str(request.base_url)).rstrip("/")
+    return (cfg.public_url or base_url(request)).rstrip("/")
 
 
 def _off():

@@ -65,8 +65,11 @@ ok "router v$VERSION"
 FP=""
 if [[ "$ROUTER" == https://* ]]; then
     hp="${ROUTER#https://}"; hp="${hp%%/*}"
+    case "$hp" in *:*) ;; *) hp="$hp:443" ;; esac
     FP=$(echo | openssl s_client -connect "$hp" 2>/dev/null | openssl x509 -noout -fingerprint -sha256 | cut -d= -f2)
     echo "   router certificate SHA-256: $FP"
+    echo "   If this is your reverse proxy's name, stop: use https://<router>:11436."
+    echo "   A proxy's certificate is renewed and this machine would then be cut off."
     [ "$(ask "Same as Access → Secrets → Transport shows? y/n" "n")" = y ] || die "stopped: certificate not confirmed"
 fi
 # v0.181.356 (sums): the downloaded installer is checked against the release's SHA256SUMS

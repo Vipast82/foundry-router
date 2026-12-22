@@ -79,6 +79,8 @@ import threading
 import time
 from typing import Optional
 
+from . import proxy_trust
+
 log = logging.getLogger(__name__)
 STUDIO_RESET_FEATURE = "studio_reset"   # v0.181.348 (D61): resets a Windows slot's Studio account
 # v0.181.348 (Victor, 2026-12-17: "A"): a Windows slot's move to another user stayed refused
@@ -2325,7 +2327,7 @@ def _key_transport_ok(request: Request) -> bool:
     """v0.181.354 (D62, fix): may a slot key go out in this answer? As the lanes-key route
     (machines.slot_lanes_key) hands out keys: over https, or with secrets.allow_http; and to a
     loopback caller (the coordinator on the router's own PC: nothing on the LAN sees it). The
-    socket's own peer decides, never a forwarding header."""
+    socket's own peer decides, or what a trusted proxy says (proxy_trust.py)."""
     t = transport_facts(request)
     if t["scheme"] == "https":
         return True
@@ -2339,16 +2341,17 @@ def _key_transport_ok(request: Request) -> bool:
 
 def transport_facts(request) -> dict:
     """v0.181.354 (fix R354-3): {scheme: https|http, loopback: bool} of a request as the socket
-    shows it (the ASGI scheme and the socket's own peer, never a forwarding header): the rule
+    shows it, or as a trusted proxy says (proxy_trust.py; never loopback through one): the rule
     of _key_transport_ok, kept on a coordinator's source by its heartbeat route."""
     import ipaddress
     from .users import peer
-    https = request.scope.get("scheme") == "https"
     try:
         loop = ipaddress.ip_address(peer(request).split("%")[0]).is_loopback
     except ValueError:
         loop = False
-    return {"scheme": "https" if https else "http", "loopback": bool(loop)}
+    # a proxy on this machine is loopback, the caller behind it is not
+    return {"scheme": proxy_trust.scheme_of(request),
+            "loopback": bool(loop) and not proxy_trust.via_proxy(request)}
 
 
 def key_transport_refusal(svc, project: str, fresh: list) -> str:

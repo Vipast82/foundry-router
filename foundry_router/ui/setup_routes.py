@@ -18,7 +18,7 @@ from typing import Optional
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from .. import client_auth, client_keys
+from .. import client_auth, client_keys, proxy_trust
 from ..kilo_roles import CANONICAL, COORDINATOR_DIRECT_ROLES, coordinator_role_gaps
 
 router = APIRouter()
@@ -66,7 +66,9 @@ def _err(msg: str, status: int = 400):
 def _base_url(request: Request) -> str:
     proto = request.headers.get("x-forwarded-proto") or request.url.scheme
     host = request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
-    return f"{proto}://{host}".rstrip("/")
+    if proxy_trust.via_proxy(request):
+        proto = proxy_trust.scheme_of(request)
+    return proxy_trust.own_origin(request) or f"{proto}://{host}".rstrip("/")
 
 
 def _usage(svc) -> dict:

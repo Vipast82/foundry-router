@@ -19,8 +19,10 @@ def run() -> None:
     port = int(os.environ.get("FOUNDRY_PORT") or cfg.server.port)
     sec = cfg.secrets
     # v0.181.315: while users are on, the socket's own address decides (the allow-list and
-    # the try limits), so no forwarding header from loopback is believed
-    proxy = not bool(getattr(getattr(cfg, "users_auth", None), "enabled", False))
+    # the try limits), so no forwarding header from loopback is believed. With a trusted proxy
+    # set, proxy_trust.py reads those headers and needs the socket's own address
+    proxy = not (bool(getattr(getattr(cfg, "users_auth", None), "enabled", False))
+                 or bool(sec.trusted_proxies))
     app.state.proxy_headers = proxy        # Access → Users says a restart is still needed
     if not sec.https_enabled:
         uvicorn.run(app, host=host, port=port, log_level="info", proxy_headers=proxy)

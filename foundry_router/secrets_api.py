@@ -28,7 +28,7 @@ import json
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 
-from . import client_auth
+from . import client_auth, proxy_trust
 from .secret_store import SHARED, GROUP_RE, SecretStoreError, check_group
 
 router = APIRouter()
@@ -53,7 +53,7 @@ def _err(e: SecretStoreError) -> JSONResponse:
 
 
 def _transport(request: Request) -> str:
-    return "https" if request.scope.get("scheme") == "https" else "http"
+    return proxy_trust.scheme_of(request)
 
 
 def _need_transport(request: Request) -> None:
@@ -62,6 +62,9 @@ def _need_transport(request: Request) -> None:
     if _transport(request) == "http" and not sec.allow_http:
         where = (f"the HTTPS port {sec.https_port}" if sec.https_enabled
                  else "HTTPS (turn the HTTPS listener on first)")
+        pub = proxy_trust.public_url(_cfg(request), request.app)
+        if pub and not request.url.path.startswith("/v1/"):       # a machine keeps to the port
+            where = f"{pub} or the HTTPS port {sec.https_port}" if sec.https_enabled else pub
         raise SecretStoreError(f"this router serves secrets only over HTTPS: use {where}",
                                "https_only", 403)
 
@@ -300,7 +303,27 @@ async def overview(request: Request):
         "groups": [SHARED] + [p for p in sorted(set(_projects(svc)) | set(store.groups()))
                               if p != SHARED],
         "protect_admin": bool(cfg.client_auth.protect_admin),
-        "transport": _transport(request), "tls": tls}, headers={"Cache-Control": "no-store"})
+        "transport": _transport(request), "tls": tls, "proxy": _proxy_view(request)},
+        headers={"Cache-Control": "no-store"})
+
+
+def _proxy_view(request: Request) -> dict:
+    """What an admin needs to fill in the trusted proxy: where this request came from."""
+    from .users import peer
+    cfg, app = _cfg(request), request.app
+    socket = proxy_trust.socket_peer(request)
+    hidden = proxy_trust.server_rewrote(request)
+    return {"socket_address": "" if hidden else socket, "client_address": peer(request),
+            "hidden": hidden,
+            "via": proxy_trust.via_proxy(request),
+            "client_unknown": proxy_trust.client_unknown(request),
+            "forwarded": proxy_trust.has_forwarding(request),
+            "public": proxy_trust.public_url(cfg, app),
+            "docker_gateways": list(proxy_trust.docker_gateways()),
+            "unsure_gateways": list(proxy_trust.unsure_gateways()),
+            "socket_is_gateway": bool(proxy_trust.gateway_of(socket)),
+            "restart_needed": bool(cfg.secrets.trusted_proxies
+                                   and proxy_trust.rewritten_by_server(app))}
 
 
 @router.post(A + "/init")
@@ -413,7 +436,39 @@ async def pulls(request: Request, limit: int = 100, client: str = "", project: s
 
 
 SETTINGS = {"allow_http": bool, "https_enabled": bool, "https_port": int,
-            "pull_log_days": int, "alert_on_new_access": bool}
+            "pull_log_days": int, "alert_on_new_access": bool,
+            "trusted_proxies": list, "public_url": str}
+
+
+def _proxy_settings(request: Request, b: dict) -> dict:
+    """The trusted proxy and the public address of a settings save, checked."""
+    out = {}
+    try:
+        if "public_url" in b:
+            out["public_url"] = proxy_trust.parse_public_url(b["public_url"])
+        if "trusted_proxies" in b:
+            v = out["trusted_proxies"] = proxy_trust.parse_proxies(b["trusted_proxies"])
+            g = proxy_trust.gateway_in(v)
+            if g:
+                raise ValueError(proxy_trust.gateway_refusal(g))
+    except ValueError as e:
+        raise SecretStoreError(str(e), "invalid_setting")
+    return out
+
+
+def _proxy_lockout(request: Request, cfg, sec) -> None:
+    """Refuse a trusted proxy or public address that would shut out the admin who saves it."""
+    from . import users as U
+    ua, new = cfg.users_auth, cfg.model_copy(update={"secrets": sec})
+    why = U.lockout(request, new)
+    if why:
+        raise SecretStoreError(f"{why}, or save this on the router's own address",
+                               "own_address", 409)
+    if ua.enabled and not ua.allow_http_login and proxy_trust.networks(cfg) \
+            and not proxy_trust.networks(new) and not U._tls_running(request):
+        raise SecretStoreError("without a trusted proxy nobody could sign in: signing in over HTTP "
+                               "is off and the router's own HTTPS listener is not running. Turn the "
+                               "listener on and restart the router first", "https_needed", 409)
 
 
 @router.post(A + "/settings")
@@ -423,13 +478,14 @@ async def settings(request: Request):
     svc = _svc(request)
     upd = {}
     for k, t in SETTINGS.items():
-        if k in b:
+        if k in b and t in (bool, int):            # the other two: _proxy_settings
             try:
                 if t is bool and not isinstance(b[k], bool):     # "false" is a text, not a no
                     raise TypeError
                 upd[k] = t(b[k])
             except (TypeError, ValueError, OverflowError):
                 raise SecretStoreError(f"{k}: expected {t.__name__}", "invalid_setting")
+    upd.update(_proxy_settings(request, b))
     cur = svc.config_store.config.secrets
     new = cur.model_copy(update=upd)
     if not new.allow_http and not new.https_enabled:
@@ -440,17 +496,27 @@ async def settings(request: Request):
         SecretsConfig(**new.model_dump())
     except Exception as e:                                       # noqa: BLE001
         raise SecretStoreError(str(e).splitlines()[0], "invalid_setting")
+    if (new.trusted_proxies, new.public_url) != (cur.trusted_proxies, cur.public_url):
+        _proxy_lockout(request, svc.config_store.config, new)
 
     def mutate(raw):
         raw.setdefault("secrets", {})
+        for k in ("trusted_proxies", "public_url"):       # empty and never set: not written
+            if k in upd and not upd[k] and k not in (raw["secrets"] or {}):
+                del upd[k]
         if raw["secrets"] is None:
             raw["secrets"] = {}
         raw["secrets"].update(upd)
     svc.config_store.save(mutate)
     restart = any(k in upd and upd[k] != getattr(cur, k) for k in ("https_enabled", "https_port"))
-    return {"ok": True, "restart_needed": restart,
-            "note": "Restart the router (docker compose up -d) to start or move the HTTPS "
-                    "listener." if restart else ""}
+    note = "Restart the router (docker compose up -d) to start or move the HTTPS " \
+           "listener." if restart else ""
+    if new.trusted_proxies != cur.trusted_proxies:
+        if new.trusted_proxies and proxy_trust.rewritten_by_server(request.app):
+            restart = True
+            note = (note + " Restart the router once: until then the trusted proxy setting is "
+                           "not used.").strip()
+    return {"ok": True, "restart_needed": restart, "note": note}
 
 
 def new_access_alert(svc, client_name: str, how: str) -> None:

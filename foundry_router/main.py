@@ -193,7 +193,8 @@ class Services:
         self.health = HealthMonitor(self)
         from .configops import ConfigHistory
         self.config_history = ConfigHistory(self)
-        from . import training_prep                   # v0.181.326 (D15): users' keys noted
+        from . import proxy_trust, training_prep      # v0.181.326 (D15): users' keys noted
+        proxy_trust.watch(self)
         training_prep.install(self)
         from .orchestration import WorkRegistry, set_registry
         self.work = WorkRegistry(db)
@@ -939,6 +940,10 @@ def create_app(config_path: Optional[Path] = None,
     app.add_middleware(ClientAuthMiddleware, get_config=lambda: config_store.config,
                        get_agent_tokens=lambda: dict(_rc._agent_tokens))
     app.add_middleware(RequestIdMiddleware)
+    # Added last = outermost: everything below sees the address and scheme a trusted reverse
+    # proxy reports (Access → Secrets → Transport); nothing changes while none is set.
+    from .proxy_trust import ProxyTrustMiddleware
+    app.add_middleware(ProxyTrustMiddleware, get_config=lambda: config_store.config)
 
     @app.exception_handler(Exception)
     async def _unhandled(request, exc):

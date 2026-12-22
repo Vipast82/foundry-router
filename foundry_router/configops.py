@@ -54,6 +54,8 @@ _URL_SECRETS = (
     re.compile(r"([?&](?:[\w.-]*[_.-])?(?:api_?key|auth_?key|key|access_?token|token|secret|"
                r"password|passwd|auth|sig|signature)=)(?!\$\{)([^&#\s\"']+)", re.I))
 ACCESS_SECTIONS = ("clients", "client_auth", "users_auth")    # a restore never changes these
+# nor these, and neither does an import: whose word counts for an address and for https
+PROXY_KEYS = ("trusted_proxies", "public_url")                # under secrets:
 KEEP_VERSIONS = 500                     # saved config versions kept; older ones go
 
 
@@ -305,7 +307,7 @@ class ConfigHistory:
         lost = [p for p in lost if not p.startswith(ACCESS_SECTIONS)]
         out = await apply_raw(self.svc, target, source=f"restore of version {vid}")
         if kept:
-            out["access_kept"] = kept
+            out["access_kept"] = kept + out.get("access_kept", [])
         if lost:                        # not in the config any more: to be entered again
             out["secrets_missing"] = lost
         return out
@@ -326,10 +328,18 @@ async def apply_raw(svc, new_raw: dict, source: str) -> dict:
     if (new_raw.get("releases") or None) != (before.get("releases") or None):
         kept = ("releases: kept as it is (a restore or an import never changes the release "
                 "source; change it on Fleet → Setup → Releases)")
+    here = before.get("secrets") if isinstance(before.get("secrets"), dict) else {}
+    there = new_raw.get("secrets") if isinstance(new_raw.get("secrets"), dict) else {}
+    access_kept = [f"secrets.{k}" for k in PROXY_KEYS
+                   if (there.get(k) or None) != (here.get(k) or None)]
     try:
         def mutate(raw):
             raw.clear()
             raw.update(copy.deepcopy(new_raw))
+            if access_kept:
+                sec = {k: v for k, v in there.items() if k not in PROXY_KEYS}
+                sec.update({k: copy.deepcopy(here[k]) for k in PROXY_KEYS if k in here})
+                raw["secrets"] = sec
             if before.get("releases") is not None:
                 raw["releases"] = copy.deepcopy(before["releases"])
             else:
@@ -350,6 +360,8 @@ async def apply_raw(svc, new_raw: dict, source: str) -> dict:
     out = {"sections": secs, "applied": applied, "restart_needed": restart}
     if kept:
         out["releases_kept"] = kept
+    if access_kept:
+        out["access_kept"] = access_kept
     return out
 
 

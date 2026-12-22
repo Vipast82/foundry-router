@@ -126,6 +126,11 @@ Every answer, refusals included, is in the pull log.
 - With HTTP off, every secret value travels only over HTTPS. Open the Secrets page itself on
   `https://<router>:11436/ui` to set values or unlock. Plain HTTP can't be turned off until the
   HTTPS listener is on.
+- **Behind a reverse proxy** (`trusted_proxies`, `public_url`, both empty by default): a request that
+  comes through the trusted proxy counts as HTTPS when the proxy says so (`X-Forwarded-Proto`), and the
+  pull log shows the address the proxy reports. The same header from anybody else changes nothing.
+  Machines keep to the router's own address; the proxy's name is for browsers.
+  How to set it up: [INSTALL_ROUTER.md](INSTALL_ROUTER.md), section 6.
 
 ## Slots (contrib/studio-slot)
 

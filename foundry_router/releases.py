@@ -41,6 +41,7 @@ import urllib.parse
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from . import proxy_trust
 from . import release_source as RS
 
 log = logging.getLogger(__name__)
@@ -265,8 +266,8 @@ def note_change(svc, old: dict, new: dict, via: str, request: Request = None) ->
 
 def caller_from(request) -> str:
     """" from <socket peer>" (the socket's own address, as the .354 transport check reads it,
-    never a forwarding header), plus a forwarding header beside it as claimed; "" without a
-    request (a restore or an import)."""
+    never a forwarding header), plus a forwarding header beside it as claimed; through a trusted
+    proxy the address it reports, and the proxy; "" without a request (a restore or an import)."""
     if request is None:
         return ""
     from .users import peer
@@ -276,6 +277,8 @@ def caller_from(request) -> str:
         own = "?"
     fwd = (request.headers.get("x-forwarded-for") or request.headers.get("x-real-ip") or "")
     fwd = "".join(ch for ch in fwd if ch.isprintable())[:120].strip()
+    if proxy_trust.via_proxy(request):
+        return f" from {own} (through the proxy {proxy_trust.socket_peer(request)})"
     return f" from {own}" + (f" (forwarded-for (claimed) {fwd})" if fwd else "")
 
 

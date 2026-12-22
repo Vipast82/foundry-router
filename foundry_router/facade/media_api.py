@@ -34,6 +34,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 from .. import client_auth
 from ..media import MediaError
+from ..proxy_trust import base_url
 
 router = APIRouter()
 
@@ -45,7 +46,7 @@ def _media(request: Request):
 
 
 def _base(request: Request) -> str:
-    return str(request.base_url).rstrip("/")
+    return base_url(request)
 
 
 def _err(e: MediaError) -> JSONResponse:

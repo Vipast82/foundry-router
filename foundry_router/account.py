@@ -47,7 +47,9 @@ def _me(request: Request, write: bool = False) -> dict:
         raise AccountError("users are off on this router", "users_off", 409)
     if write:
         from .admin_origin import cross_site
-        why = cross_site("POST", {k.lower(): v for k, v in request.headers.items()})
+        from .proxy_trust import own_origin
+        why = cross_site("POST", {k.lower(): v for k, v in request.headers.items()},
+                         own_origin(request))
         if why:
             raise AccountError(why, "csrf", 403)
     s = U.store(request).session(U._token(request))

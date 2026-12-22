@@ -597,6 +597,8 @@ def conn(router, fp):
         # v0.181.365: on the console (stderr), never on stdout, which Invoke-Helper captures: the
         # question and the fingerprint are seen before an answer is read (slot.ps1 does the same)
         sys.stderr.write(f"   router certificate SHA-256: {got}\n"
+                         "   If this is your reverse proxy's name, stop: use https://<router>:11436.\n"
+                         "   A proxy's certificate is renewed and this machine would then be cut off.\n"
                          "   Same as Access -> Secrets -> Transport shows? [y/N] ")
         sys.stderr.flush()
         if sys.stdin.readline().strip().lower() != "y":

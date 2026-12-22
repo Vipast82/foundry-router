@@ -6139,6 +6139,7 @@ function installHtml(r, os) {
   }
   return `<p>Enrollment code (works once, until ${when(r.code_expires)}):</p>
     <div class="row"><code style="font-size:20px;letter-spacing:1px">${esc(r.code)}</code> ${copyBtn(r.code)}</div>
+    ${i.router_note ? `<p><span class="pill warn">fill in the address</span> ${esc(i.router_note)}</p>` : ""}
     ${cmds}
     <p class="hint">${kind === "workstation"
       ? "The installer stores the keys, clones Foundry and the game, starts the Foundry Client as a service and runs doctor. With a Studio here it also builds the Studio container (20-40 min) and prints how to sign Studio in once. From then on, on that machine: <code>foundry-workstation update | repair | status | uninstall</code>. Moving the work over: docs/INSTALL_WORKSTATION.md."
@@ -6730,7 +6731,7 @@ function relCopyHtml(cp) {
 // Values go in (typed or from a file) and are never shown back.
 async function tabSecrets() {
   const d = await api("secrets");
-  const st = d.status, s = d.settings, tls = d.tls;
+  const st = d.status, s = d.settings, tls = d.tls, px = d.proxy || {};
   const when = ts => ts ? esc(_tsText(ts)) : "";
   const pill = (t, cls = "") => `<span class="pill ${cls}">${esc(t)}</span>`;
   const stPill = {unlocked: pill("unlocked", "ok"), locked: pill("locked", "bad"),
@@ -6750,7 +6751,7 @@ async function tabSecrets() {
       router can make a client key with the secrets scope and pull these values. You get an alert when a key gets secrets access or pulls for the
       first time. Turn on “protect the web UI” on Access → Clients &amp; Keys to require your admin key.</div>`;
   const httpNote = d.transport === "http" && !s.allow_http ? `<div class="card"><span class="pill bad">HTTPS only</span> This page is open over plain HTTP,
-      which this router refuses for secret values. Open it on the HTTPS port${tls ? " " + esc(tls.port) : ""} to set values or unlock.</div>` : "";
+      which this router refuses for secret values. Open it on ${px.public ? `<code>${esc(px.public)}</code> or ` : ""}the HTTPS port${tls ? " " + esc(tls.port) : ""} to set values or unlock.</div>` : "";
   const groups = d.groups;
   const rows = d.secrets.map(x => `<tr>
       <td class="nw"><b>${esc(x.name)}</b><div class="hint">${esc(x.description || "")}</div></td>
@@ -6791,8 +6792,31 @@ async function tabSecrets() {
         <label title="A second, HTTPS-only port with a self-signed certificate the router makes. Clients pin its fingerprint. Restart the router after changing this."><input type="checkbox" id="sx-https" ${s.https_enabled ? "checked" : ""}> HTTPS listener</label>
         <label>port</label><input type="number" id="sx-port" min="1" max="65535" value="${esc(s.https_port)}" style="width:90px"></div>
       <div class="row"><label title="Days of pull log kept (0 = forever)">pull log days</label><input type="number" id="sx-days" min="0" max="3650" value="${esc(s.pull_log_days)}" style="width:90px">
-        <label title="A control-center alert when a key gets the secrets scope and on a key's first pull."><input type="checkbox" id="sx-alert" ${s.alert_on_new_access ? "checked" : ""}> alert on new secret access</label>
-        <button class="act primary" id="sx-save">Save</button></div>
+        <label title="A control-center alert when a key gets the secrets scope and on a key's first pull."><input type="checkbox" id="sx-alert" ${s.alert_on_new_access ? "checked" : ""}> alert on new secret access</label></div>
+      <h4>Behind a reverse proxy</h4>
+      <p class="hint">For a proxy that ends HTTPS under a name of your own and passes requests on to this router. Leave both empty without one.
+        The proxy must set <code>X-Forwarded-Proto</code>, and add the client's address to <code>X-Forwarded-For</code>. This router's own ports keep working beside it.
+        Before the router can be reached from outside, turn users on (Access → Users) or protect the page at the proxy.</p>
+      <div class="row"><label for="sx-proxy" title="Only requests from this address may say they came over HTTPS, and for whom. Use the proxy's own address, or a small network (at most /24, or /64 for IPv6). Separate more than one with commas. Empty = nobody.">trusted proxy address</label>
+        <input id="sx-proxy" style="min-width:240px" value="${esc((s.trusted_proxies || []).join(", "))}" placeholder="e.g. 192.0.2.10">
+        <label for="sx-public" title="The HTTPS address people open in a browser to reach this router through the proxy. It is used for the host name check, the origin check and links, and only while a trusted proxy is set. Machines do not use it.">public address</label>
+        <input id="sx-public" style="min-width:280px" value="${esc(s.public_url || "")}" placeholder="https://foundry.example.com"></div>
+      <p class="hint" id="sx-from">${px.hidden ? `This request came through a proxy whose own address the router cannot show until it restarts with this setting. For a proxy on the router's own machine it is <code>127.0.0.1</code>.`
+          : `This request reached the router from <code>${esc(px.socket_address || "?")}</code>` + (px.via
+          ? (px.client_unknown ? `, a trusted proxy that did not say for whom: it must set <code>X-Forwarded-For</code>.` : `, a trusted proxy, for <code>${esc(px.client_address)}</code>.`)
+          : px.socket_is_gateway ? `. That is Docker's gateway, not your proxy: do not fill it in.`
+          : px.forwarded ? `, through a proxy that is not trusted. If that is your proxy, this is the address to fill in.`
+          : `. Open this page through the proxy to see the proxy's address here.`)}
+        ${px.restart_needed ? pill("restart the router: the trusted proxy is not used until then", "warn") : ""}
+        ${s.public_url && !(s.trusted_proxies || []).length ? pill("the public address is not used until a trusted proxy is set", "warn") : ""}</p>
+      ${(px.docker_gateways || []).length ? `<p class="hint" id="sx-docker">${px.socket_is_gateway ? `<span class="pill bad">not the proxy</span> ` : "This router runs in a container. "}Docker
+        can show every client as its gateway (${px.docker_gateways.map(g => `<code>${esc(g)}</code>`).join(", ")}), so trusting that address would trust everybody, and it is refused here.
+        Put the proxy on the router's Docker network with a fixed address and use that one, or run the router with the host's network.</p>` : ""}
+      ${(px.unsure_gateways || []).length ? `<p class="hint" id="sx-unsure"><span class="pill warn">check this</span> The router cannot tell whether ${px.unsure_gateways.map(g => `<code>${esc(g)}</code>`).join(", ")} is Docker's gateway.
+        If it is, Docker can show every client as that address, and trusting it would trust everybody. Trust it only when it is your proxy.</p>` : ""}
+      <p class="hint" id="sx-machines"><b>Workstations, slots and git servers do not use the public address.</b> The install commands (Access → Machines, Access → Git servers) name the router's own address. Never give an installer the proxy's name:
+        a machine keeps to the one certificate it was given, and a proxy's certificate is renewed, so the machine would then be cut off. When an installer shows a certificate, it must be the one below. In this release the proxy's name is for browsers.</p>
+      <div class="row"><button class="act primary" id="sx-save">Save</button></div>
       <p class="hint">This page: <b>${esc(d.transport.toUpperCase())}</b>.
         ${tls ? `HTTPS port ${esc(tls.port)} ${tls.listening ? pill("listening", "ok") : pill("not running: restart the router", "warn")}
           ${tls.fingerprint ? `<br>Certificate SHA-256: <code style="overflow-wrap:anywhere">${esc(tls.fingerprint)}</code> (a slot's <code>FOUNDRY_TLS_FINGERPRINT</code>)` : ""}` : "HTTPS listener off."}
@@ -6823,7 +6847,8 @@ async function tabSecrets() {
     name: val("sx-n").trim(), file: val("sx-f").trim(), description: val("sx-desc")}}));
   $("#sx-save").onclick = () => api("secrets/settings", {method: "POST", body: {allow_http: $("#sx-http").checked,
     https_enabled: $("#sx-https").checked, https_port: Number(val("sx-port")), pull_log_days: Number(val("sx-days")),
-    alert_on_new_access: $("#sx-alert").checked}})
+    alert_on_new_access: $("#sx-alert").checked,
+    trusted_proxies: val("sx-proxy").split(/[,\s]+/).filter(Boolean), public_url: val("sx-public").trim()}})
     .then(r => { toast(r.note || "Saved", !!r.restart_needed); render(); }).catch(e => toast(e.message, true));
   const path = gn => gn.split("/").map(encodeURIComponent).join("/");
   document.querySelectorAll("[data-sx-set]").forEach(b => b.onclick = () => {
@@ -7038,7 +7063,8 @@ async function tabUsers() {
       <p class="hint">Off: the pages use an admin key, as before. On: every page asks for a name and password (or an admin key) at
         <code>/ui/login</code>, a session is an HttpOnly cookie, and only an <b>admin</b> user reaches the admin pages. A
         <b>user</b> gets My account (their keys, machines and slots), the New Roblox game page and the control center for the projects they own. Turning it on needs an admin user with a password (below)
-        and the HTTPS listener (Access → Secrets → Transport, then a router restart), unless you allow sign-in over HTTP.</p>
+        and the HTTPS listener (Access → Secrets → Transport, then a router restart), unless you allow sign-in over HTTP.
+        A trusted reverse proxy that this page is open through over HTTPS does as well, while no machine is set up on this router.</p>
       <div class="row"><label class="sw"><input type="checkbox" id="ua-enabled"${st.enabled ? " checked" : ""}>Users on</label>
         <label class="sw" title="Off: passwords only over the HTTPS listener (port ${esc(st.https_port)})"><input type="checkbox" id="ua-http"${st.allow_http_login ? " checked" : ""}>Allow sign-in over HTTP</label>
         <label for="ua-hours">session hours</label><input type="number" id="ua-hours" min="0.25" max="720" step="0.25" value="${esc(st.session_hours)}" style="width:80px">
@@ -7225,6 +7251,7 @@ async function tabGitServers() {
     const pre = c => `<pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(c)}</pre><div class="row">${copyBtn(c)}</div>`;
     bindCopy(openModal(title, `<p>Enrollment code (works once, until ${esc(_tsText(r.code_expires))}):</p>
       <div class="row"><code style="font-size:20px;letter-spacing:1px">${esc(r.code)}</code> ${copyBtn(r.code)}</div>
+      ${i.router_note ? `<p><span class="pill warn">fill in the address</span> ${esc(i.router_note)}</p>` : ""}
       <h4>Easiest: create the LXC and install in one go</h4>
       <p class="hint">In the Proxmox <b>host</b> shell. It asks for the IP, sizes, the router's HTTPS address (<code>${esc(i.router_url || "")}</code>) and this code.</p>
       ${pre(i.proxmox_host || "")}
@@ -10117,7 +10144,7 @@ function bindOpsCards() {
     try {
       const r = await api("import", {method: "POST", body: {bundle, sections, persona_mode: $("#im-mode").value}});
       const c = r.config || {};
-      toast(`Imported. ${r.personas ? `Personas: ${r.personas.added} added, ${r.personas.updated} updated. ` : ""}${(c.restart_needed || []).length ? "Restart to apply: " + c.restart_needed.join(", ") : ""}`);
+      toast(`Imported. ${r.personas ? `Personas: ${r.personas.added} added, ${r.personas.updated} updated. ` : ""}${accessKept(c) ? accessKept(c).slice(2) + ". " : ""}${(c.restart_needed || []).length ? "Restart to apply: " + c.restart_needed.join(", ") : ""}`);
       render();
     } catch (e) { toast(e.message, true); }
   };
@@ -10131,11 +10158,18 @@ window.showConfigVersion = async id => {
   el.scrollIntoView({behavior: "smooth", block: "nearest"});
 };
 
+// what a restore or an import left as it was
+function accessKept(r) {
+  const k = r.access_kept || [], px = k.some(x => x.startsWith("secrets."));
+  const what = [k.some(x => !x.startsWith("secrets.")) ? "the client keys and sign-in settings" : "", px ? "the trusted proxy and public address" : ""].filter(Boolean);
+  return what.length ? `. Kept as they are now: ${what.join(", ")}` : "";
+}
+
 window.restoreConfigVersion = async id => {
   if (!confirm(`Restore config version #${id}? The current config stays in the history, so this can be undone.`)) return;
   try {
     const r = await api(`config/versions/${id}/restore`, {method: "POST"});
-    toast(`Restored #${id}. Applied: ${r.applied.join(", ") || "—"}${r.restart_needed.length ? ". Restart to apply: " + r.restart_needed.join(", ") : ""}${(r.access_kept || []).length ? ". Kept as they are now: the client keys and sign-in settings" : ""}${(r.secrets_missing || []).length ? ". Enter again: " + r.secrets_missing.join(", ") : ""}`, !!r.restart_needed.length || !!(r.secrets_missing || []).length);
+    toast(`Restored #${id}. Applied: ${r.applied.join(", ") || "—"}${r.restart_needed.length ? ". Restart to apply: " + r.restart_needed.join(", ") : ""}${accessKept(r)}${(r.secrets_missing || []).length ? ". Enter again: " + r.secrets_missing.join(", ") : ""}`, !!r.restart_needed.length || !!(r.secrets_missing || []).length);
     render();
   } catch (e) { toast(e.message, true); }
 };

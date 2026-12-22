@@ -169,11 +169,12 @@ def capture(headers) -> None:
     _client_headers.set(picked)
     _request_id.set(rid or uuid.uuid4().hex)
     _agent_caller.set(agent_caller_from(headers) or "")
-    origin = _origin_from(headers)
+    proxied = _proxied_origins()
+    origin, shared = proxied if proxied else (_origin_from(headers),) * 2
     _origin.set(origin)
-    if origin:
+    if shared:
         global _last_origin
-        _last_origin = origin
+        _last_origin = shared
 
 
 def session_fallback(value) -> None:
@@ -204,6 +205,14 @@ def _origin_from(headers) -> str:
     if not host or not _HOST_RE.match(host) or proto not in ("http", "https"):
         return ""
     return f"{proto}://{host}"
+
+
+def _proxied_origins():
+    """(its own origin, the one for _last_origin) of a request that came through the trusted
+    proxy (client_auth.py), else None."""
+    from .client_auth import current
+    c = current()
+    return (c["origin"], c.get("origin_shared") or "") if c.get("origin") else None
 
 
 _last_origin = ""     # the most recent chat request's origin (MCP calls have none)

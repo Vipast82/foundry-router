@@ -135,8 +135,12 @@ Two more settings on the Users card, both for while users are on:
   421. This stops a web page from trying passwords through DNS rebinding. Saving it is refused
   when it would refuse the page doing the save, and the card lists the names clients used in
   the last day that it would refuse: add them first (a router in Docker knows itself only by
-  its container id, so add its LAN name). A wildcard needs two labels after `*.`.
+  its container id, so add its LAN name). A wildcard needs two labels after `*.`. The name in the
+  router's public address (Access → Secrets → Transport) is answered while a trusted proxy is set.
 - **Foundry-MCP token:** users cannot be turned on while the aggregator is on with no token.
+
+Behind a reverse proxy the address allow-list and the sign-in limits use the client's own address, once
+the proxy is named as trusted: [INSTALL_ROUTER.md](INSTALL_ROUTER.md), section 6.
 
 ## Correlation ids
 

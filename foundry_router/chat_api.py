@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse
 from .chat_engine import CLASS_LABEL, CONFIRM_CLASSES, ChatError
 from .control_api import _body, _not_for_users, _op
 from .control_center import ControlError
+from .proxy_trust import asked, client_unknown
 
 router = APIRouter()
 
@@ -34,8 +35,10 @@ def _admin_of(request: Request, s: dict) -> Optional[dict]:
                 or getattr(c, "projects", None):
             return None
     peer = request.client
+    if client_unknown(request):       # never the proxy's address in the caller's place
+        peer = None
     return {"client_id": cid, "base": str(request.base_url).rstrip("/"),
-            "peer": (peer.host, peer.port) if peer else ("", 0)}
+            "peer": (peer.host, peer.port) if peer else ("", 0), "asked": asked(request)}
 
 
 P = "/control/api/chat"

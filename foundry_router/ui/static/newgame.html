@@ -235,7 +235,7 @@ function bindDone(r) {
       m.className = "msg ok"; m.textContent = "Code made. It works once.";
       $("#dw-out").innerHTML = `<div>Code: <b>${esc(x.code)}</b> <span class="hint">(until ${esc(x.code_expires)}; a new one is on My account)</span></div>
         <p class="hint">${os === "linux" ? "On that machine, as root:" : "In PowerShell on that PC, as yourself (not as administrator):"}</p>
-        <div class="cmd">${esc(os === "linux" ? i.inside_lxc : i.windows)}</div>`;
+        <div class="cmd">${esc(os === "linux" ? i.inside_lxc : i.windows)}</div>${i.router_note ? `<p class="hint">${esc(i.router_note)}</p>` : ""}`;
     } catch (e) { m.className = "msg bad"; m.textContent = e.message; wg.disabled = false; }
   };
 }

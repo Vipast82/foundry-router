@@ -56,6 +56,8 @@ import json
 import secrets
 from typing import Callable, Optional
 
+from . import proxy_trust
+
 _client: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar(
     "foundry_client", default=None)
 
@@ -360,12 +362,12 @@ class ClientAuthMiddleware:
             need = "admin"             # v0.181.316: the API map, for admins only with users on
         if users_on:
             from . import users as U
-            peer_addr = U.peer(scope)
+            peer_addr = U.known_peer(scope)
             try:
                 pinned = U.store(scope["app"]).pinned() if scope.get("app") is not None else []
             except Exception:                                    # noqa: BLE001
                 pinned = []
-            if not U.host_allowed(headers.get("host"), ua):
+            if not U.host_allowed(headers.get("host"), ua, proxy_trust.public_host(cfg, scope.get("app"))):
                 # v0.181.338 (item 29): a name the router does not answer to (DNS rebinding)
                 status, body = _deny(421, "this router does not answer to that host name "
                                           "(Access → Users → host name check)", "host_not_allowed")
@@ -375,7 +377,10 @@ class ClientAuthMiddleware:
                 return
             if not U.address_allowed(peer_addr, ua, pinned):
                 status, body = _deny(403, "this router takes requests from the home network only "
-                                          "(Access → Users → address allow-list)",
+                                          "(Access → Users → address allow-list)"
+                                          + ("; the reverse proxy did not say which address this "
+                                             "one comes from (X-Forwarded-For)"
+                                             if proxy_trust.client_unknown(scope) else ""),
                                      "address_not_allowed")
                 await send({"type": "http.response.start", "status": status,
                             "headers": [(b"content-type", b"application/json")]})
@@ -404,6 +409,9 @@ class ClientAuthMiddleware:
         from .client_keys import activity
         addr = (headers.get("x-forwarded-for", "").split(",")[0].strip()
                 or headers.get("x-real-ip", "") or (scope.get("client") or ("", 0))[0] or "")
+        if proxy_trust.trusting(scope):
+            # a trusted proxy is named, so nobody else's word is taken for an address
+            addr = str((scope.get("client") or ("",))[0] or "")
         agent = headers.get("user-agent", "")
         if client is not None and need:
             activity.client_seen(client["client_id"], addr, agent)
@@ -492,7 +500,8 @@ class ClientAuthMiddleware:
                     not in ("GET", "HEAD", "OPTIONS"):
                 from .admin_origin import cross_site
                 tok = headers.get("x-foundry-csrf", "")
-                why = cross_site(scope.get("method") or "POST", headers)
+                why = cross_site(scope.get("method") or "POST", headers,
+                                 proxy_trust.own_origin(scope))
                 if why or not tok or not hmac.compare_digest(
                         tok.encode(), str(client.get("csrf") or "").encode()):
                     problem = _deny(403, why or "missing or wrong CSRF token (reload the page)",
@@ -507,6 +516,13 @@ class ClientAuthMiddleware:
         info = {**(client or {"client_id": "anonymous", "scopes": [], "personas": []}), **corr,
                 "client_addr": addr[:80], "user_agent": agent[:200],
                 "peer": str((scope.get("client") or ("",))[0] or "")[:80]}
+        if proxy_trust.via_proxy(scope):
+            from .request_context import _origin_from
+            own, said = proxy_trust.own_origin(scope), {
+                **headers, "x-forwarded-proto": proxy_trust.scheme_of(scope)}
+            info["origin"] = own or _origin_from(said)
+            # the one others may be given: only the Host went through the host name check
+            info["origin_shared"] = own or _origin_from({**said, "x-forwarded-host": ""})
         if users_on:
             info["users_on"] = True            # request_context.data_scope
         if keyless:
@@ -533,7 +549,7 @@ def _cookie_client(scope, headers: dict) -> Optional[dict]:
     if U.COOKIE not in raw:
         return None
     try:          # the same parser as request.cookies (/auth and the control center)
-        tok = U.token_of(cookie_parser(raw), scope.get("scheme") or "http")
+        tok = U.token_of(cookie_parser(raw), proxy_trust.scheme_of(scope))
     except Exception:                                            # noqa: BLE001
         return None
     if not tok:

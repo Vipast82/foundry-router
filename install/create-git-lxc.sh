@@ -66,6 +66,8 @@ case "$hp" in *:*) ;; *) hp="$hp:443" ;; esac
 FP=$(echo | openssl s_client -connect "$hp" 2>/dev/null | openssl x509 -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2 || true)
 [ -n "$FP" ] || die "cannot read the router's certificate at $hp"
 echo "   router certificate SHA-256: $FP"
+echo "   If this is your reverse proxy's name, stop: use https://<router>:11436."
+echo "   A proxy's certificate is renewed and this machine would then be cut off."
 [ "$(ask "Same as Access → Secrets → Transport shows? y/n" "n")" = y ] || die "stopped: certificate not confirmed"
 # the version names the release to download: read it only with the confirmed certificate pinned
 VERSION=$(python3 - "$hp" "$FP" <<'PY' || true
