@@ -17,6 +17,8 @@ pre-commit stage (python tools/hooks/precommit_check.py pre-commit)
   BLOCK  selene errors on staged .lua/.luau under src/ (warnings are printed, not blocking)
   BLOCK  staged .py does not compile; staged .json does not parse
   BLOCK  docs/design/ASSET_LEDGER.md staged and `ledger.py check` fails (asset pipeline only)
+  BLOCK  a checker changed (tools/guard, hooks, coord, hash_fnv.py) and tools/guard/known_bad.py finds one
+         that no longer refuses its known-bad sample                          AGENT_RULES §32
   WARN   stylua / selene not installed (run `rokit install`) — reported, not blocking
 commit-msg stage (python tools/hooks/precommit_check.py commit-msg <msgfile>)
   BLOCK  message starts with "<SPRINT-ID>:" and docs/progress/<ID>_PLAN.md has a
@@ -79,6 +81,8 @@ SECRETS = [
     (re.compile(r"AKIA[0-9A-Z]{16}"), "AWS access key"),
     (re.compile(r"sk-[A-Za-z0-9]{32,}"), "API secret key"),
 ]
+# the same list as tools/guard/known_bad.py CHECKERS
+CHECKERS = ("tools/guard/", "tools/hooks/", "tools/coord/", "tools/hash_fnv.py", "tools/game_config.py")
 BIG_WARN, BIG_BLOCK = 5 * 1024 * 1024, 25 * 1024 * 1024
 
 
@@ -185,7 +189,7 @@ def pre_commit():
             total = max(1, hc + hl)
             if (hc > hl and sl > sc and abs(sl - hl) > 0.5 * total) or (hl > hc and sc > sl and abs(sc - hc) > 0.5 * total):
                 problems.append(f"{p}: line endings flipped for the whole file (HEAD crlf={hc} lf={hl} -> staged crlf={sc} lf={sl}); "
-                                "edit only the intended lines (AGENT_RULES §16). Approved renormalize: " + PFX + "_ALLOW_EOL")
+                                "edit only the intended lines (AGENT_RULES §24). Approved renormalize: " + PFX + "_ALLOW_EOL")
         if p.endswith((".lua", ".luau")) and p.startswith(STUDIO):
             # the owner's code as Studio holds it: never formatted or linted here (an import of
             # thousands of scripts would also run past the commit's time limit)
@@ -259,6 +263,15 @@ def pre_commit():
             r = subprocess.run([sys.executable, tool, "check", "--file", led], capture_output=True, text=True)
             if r.returncode != 0:
                 problems.append("docs/design/ASSET_LEDGER.md: ledger.py check fails:\n      " + "\n      ".join(r.stdout.strip().splitlines()[-6:]))
+    known = os.path.join(ROOT, "tools", "guard", "known_bad.py")
+    gone = git("diff", "--cached", "--name-only", "--diff-filter=D", "-z").split("\0")
+    if os.path.exists(known) and any(p.endswith(".py") and p.startswith(CHECKERS) for p in [*paths, *gone]):
+        r = subprocess.run([sys.executable, known], cwd=ROOT, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace")
+        if r.returncode != 0:
+            missed = [ln for ln in (r.stdout + r.stderr).splitlines() if "MISSED" in ln or "Error" in ln]
+            problems.append("tools/guard/known_bad.py: a checker lets a known-bad sample pass:\n      "
+                            + "\n      ".join(missed[:8] or ["it did not finish"]))
     shutil.rmtree(tmpdir, ignore_errors=True)
     return report("pre-commit", paths, problems, warnings)
 

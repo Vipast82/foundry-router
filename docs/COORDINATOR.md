@@ -304,6 +304,11 @@ Victor decided on 2026-10-21.
 | `player_walk_reset` | `""` | The game's Luau file that empties the test player's saved profile. |
 | `player_walk_minutes` | `90` | Play time of one walk at most. |
 | `player_walk_persona`, `player_walk_reader` | `""` | Who plays and who reads. Empty: the project's personas that see pictures. |
+| `replay_set` | `false` | Keeps past reviews with a known fault, to compare two personas or two sets of rules (see "The replay set"). |
+| `replay_cases`, `replay_runs` | `30`, `3` | How many cases it holds (3 to 100), and how often each side answers each case (1 to 10). |
+| `short_rules` | `false` | The sessions read `docs/rules/short/` in place of the long rule files of the same name (see "Short rules"). |
+| `broken_lines` | `0` | Lines of a finished sprint broken in a copy, to see whether a fast test notices (0 = off, at most 10; see "Testing the testers"). |
+| `picture_labels` | `0` | Past judged pictures you label, to learn how often the picture reviewer is right (0 = off, at most 300). |
 | `quality_records` | `false` | Keep what served each ended session and what became of each review finding, for the Quality tab (see "Quality records"). It changes no decision. |
 | `pause_when_paid_models_out` | `false` | When every paid route of a sprint's persona is out (each account unavailable or at the backend's cutoff), the sprint waits for the earliest reset the router reports instead of running on the local model; no attempt is used. Off = it falls through to the local model as before. |
 | `budget_mode` | `normal` | `normal`, `save_claude` or `save_all`: one switch over the agent caps and the usage cutoffs (see "Model watch and the budget mode"). |
@@ -821,6 +826,54 @@ finished sprint stood still, by cause, with the setting on or off.
 Events: `studio_calls_sync_retry`, `studio_calls_again`, `studio_calls_again_failed`,
 `gate_row_flipped`, `gate_row_steady`, `gate_rows_changed_code` (red, then green at other code). The measure is the share of red gate streaks that ended with
 no change of the game; it is counted with `quality_records` too.
+
+### The replay set (`replayset.py`)
+
+`[automation] replay_set` (off; on for a new Roblox game). Changing a persona, its prompt or its model
+order used to be judged by how the next sprints went. The replay set asks past work again instead.
+
+1. **Cases.** "Collect cases" on Automation -> Quality takes finished sprints whose review found a real
+   fault that was then changed, and some that were clean. The packet for the reviewer is built again
+   for that commit, without the project's memory. Two thirds have a known fault. A case can be left out.
+2. **Compare.** Two personas, or the same one with the long and the short rules, answer every case
+   `replay_runs` times. "Who reviews": is the known fault found (its file, and its place or its
+   words), is the clean one approved? "Who builds": the answer is judged by the project's reviewer, who is not told which side wrote it.
+3. **The result** says better, worse or "no difference shown". It counts the difference per case and
+   shows the margin a difference must pass, so that luck is not taken for a result.
+   The cases are what the reviewer of that time found or passed. A new reviewer that finds a real
+   fault in a "clean" case counts as wrong there, so look at such a case before you decide.
+
+Nothing starts by itself and nothing is changed by it. "Who reviews" costs cases x times x 2 model
+calls, "who builds" twice as many (each answer is built, then judged), two at a time. It waits when a
+budget is used up, when the project is paused or while the router does not answer, and a finished build
+is kept meanwhile. It stops when one side fails six times in a row, or when the switch goes off. Sprints
+whose files are too big for one answer are left out of "who builds". Only an admin starts or stops one.
+
+### Short rules (`docs/rules/short/`)
+
+`[automation] short_rules` (off). A game made from kit 1.7.0 or newer has a short version of its two
+longest rule files. With the switch on, the sessions are told to read those. The long files stay, and
+stay the reference. Compare both with the replay set before you turn it on: fewer words are only
+better when the faults do not rise.
+
+### Testing the testers (`broken_lines.py`, `picture_labels.py`)
+
+A checker that lets everything pass looks like a clean game. Three things keep watch:
+
+1. **Known-bad samples.** `tools/guard/known_bad.py` in a kit game gives every checker a sample it must
+   refuse: a key in a commit, a flipped file, broken JSON. The commit hook runs it when a commit
+   changes a checker.
+2. **`broken_lines`** (0 = off; 3 for a new Roblox game). After a sprint is done, that many of the
+   lines it changed are broken one after the other in a scratch copy (`==` for `~=`, `and` for `or`, a
+   number one higher), and the Lune specs run on each. The Quality tab shows the share a test noticed,
+   the files no fast test reads at all, the lines whose break nobody noticed, and why a sprint could
+   not be tried. A run that never ends, or that fails only now and then, is not counted. It runs one sprint
+   at a time, only while no check runs, on the coordinator's computer. No sprint waits for it. Rows
+   only Studio plays are not covered.
+3. **`picture_labels`** (0 = off). Automation -> Pictures shows you past pictures without what the
+   picture reviewer said of them; you answer "looks right" or "has a fault". Half are pictures it
+   passed, half are pictures it sent back. The Quality tab counts both kinds of mistake, per model.
+   What the reviewer said stays in the coordinator until then. 100 labels give a useful number.
 
 ### Testing a merge before main moves (`tracks/candidate.py`)
 

@@ -334,6 +334,19 @@ AUTOMATION_DEFAULTS: dict = {
     "review_product_only": False,
     "blind_review_percent": 0,
     "blind_review_persona": "",
+    # replayset.py: past reviews with a known fault, asked again to compare two personas or two
+    # sets of rules before one is changed; nothing starts by itself
+    "replay_set": False,
+    "replay_cases": 30,
+    "replay_runs": 3,
+    # broken_lines.py: lines of a finished sprint broken on purpose in a scratch copy, to see whether
+    # a fast test notices (0 = off)
+    "broken_lines": 0,
+    # picture_labels.py: past judged pictures the owner labels, to learn how often the picture
+    # reviewer is right (0 = off)
+    "picture_labels": 0,
+    # the sessions read docs/rules/short/ where it has a file of the rules (the kit has one)
+    "short_rules": False,
     # sizing.py: a sprint planned above this many source lines is split before its first session
     # (0 = off; "" = the project's deep reviewer, else its reviewer)
     "split_sprints_above": 0,
@@ -1179,6 +1192,26 @@ _AUTO_DESC = {
                             "that happened. 0 = none.",
     "blind_review_persona": "The blind reviewer's persona. Empty: the project's own reviewer. "
                             "Never one that wrote the sprint.",
+    "replay_set": "Keeps past sprints of this game whose review found a real fault, and some that "
+                  "were clean, as the reviewer gets them. Automation -> Quality can then "
+                  "ask two personas (or two sets of rules) the same cases and show which does "
+                  "better, before you change one. Nothing starts by itself. Comparing reviewers "
+                  "costs cases x times x 2 model calls, comparing builders twice that.",
+    "replay_cases": "How many cases the replay set holds (3 to 100): two thirds with a known "
+                    "fault, one third without.",
+    "replay_runs": "How often each side answers each case in one comparison (1 to 10). One answer "
+                   "says little: a model does not answer twice the same.",
+    "broken_lines": "After a sprint is done, this many of the lines it changed (0 = off, at most 10) "
+                    "are broken one after the other in a copy, and the fast tests run on each. The "
+                    "Quality tab shows how many a test noticed and lists those none did. No sprint "
+                    "waits for it. It uses the coordinator's computer, only while no check runs.",
+    "picture_labels": "How many past pictures you want to label (0 = off, at most 300; 100 gives a "
+                      "useful number). Automation -> Pictures shows them without the picture "
+                      "reviewer's answer; you say whether each looks right. The Quality tab then "
+                      "shows how often the reviewer was right, per model.",
+    "short_rules": "The sessions read the short rules in docs/rules/short/ in place of the long "
+                   "files of the same name. A game made from kit 1.7.0 or newer has them. Compare "
+                   "both with the replay set first.",
     "split_sprints_above": "Source lines (0 = off; 1000 is a good limit). Before a sprint's first "
                            "session a model reads its plan and estimates the source lines it will "
                            "add or change. Above this number the first parts become sprints of "
@@ -2249,7 +2282,8 @@ FIELDS: list[Field] = [
         item_type=("table" if k == "scope_auto_approve" else "str")
         if isinstance(v, list) else None,
         min=0 if isinstance(v, int) and not isinstance(v, bool) else None,
-        max=65535 if k == "opencode_port" else 100 if k == "blind_review_percent" else None,
+        max={"opencode_port": 65535, "blind_review_percent": 100, "broken_lines": 10,
+             "picture_labels": 300}.get(k),
         since="revamp",
         role_binding="deep_reviewer" if k in ("second_look_persona", "blind_review_persona",
                                               "split_sprints_persona") else

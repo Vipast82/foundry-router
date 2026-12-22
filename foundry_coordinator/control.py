@@ -111,6 +111,11 @@ EDITS_KINDS = ("studio_edits_answer",)
 # reports what `kit status` reports; kit_upgrade {} runs `kit upgrade` and queues its branch
 # as a Repo change (it lands at a safe point through the game's hooks; nothing is pushed)
 KIT_KINDS = ("kit_status", "kit_upgrade")
+# v0.181.374 (replayset.py): the Quality tab's replay set, an admin's. replay {op: collect |
+# start | stop | case, ...}: start {mode review|build, now {persona, rules?}, new {...}};
+# case {case_id, state on|off}
+REPLAY_KINDS = ("replay",)
+REPLAY_FEATURE = "replay_set"
 KIT_FEATURE = "kit"
 # v0.181.368: checks a repo change of a user who is not an admin (prep_queue.limited_problem)
 PREP_LIMITED_FEATURE = "prep_limited"
@@ -308,7 +313,7 @@ class ControlChannel:
                                            "decision_answer", "build_rerun",
                                            *PROJECT_KINDS, *ASSISTANT_KINDS,
                                            *TRACK_KINDS, *QUEUE_KINDS, *PREP_KINDS,
-                                           *ORDER_KINDS, *SP.KINDS, *EDITS_KINDS, *KIT_KINDS,
+                                           *ORDER_KINDS, *SP.KINDS, *EDITS_KINDS, *KIT_KINDS, *REPLAY_KINDS,
                                            *(LEAD_KINDS if lead_on else ()),
                                            *(MEMORY_KINDS if mem_on else ()),
                                            *(PLAYBOOK_KINDS if pb_on else ())]}},
@@ -322,7 +327,7 @@ class ControlChannel:
                              ["decision_answer"] if lead_on else [])
                 + ["project_pause", "tracks", TRACK_LANES_FEATURE, "queue", "prep_queue",
                    "build_rerun", "orders", SP.FEATURE, SP.SIGNIN_FEATURE, SP.ASK_FEATURE,
-                   "studio_edits", KIT_FEATURE, PREP_LIMITED_FEATURE, SP.STUDIO_RESET_FEATURE,
+                   "studio_edits", KIT_FEATURE, REPLAY_FEATURE, PREP_LIMITED_FEATURE, SP.STUDIO_RESET_FEATURE,
                    # v0.181.354 (D62): a Windows slot's change of user resets both profiles
                    # (the router moves a Windows slot to another user only with it)
                    SP.PROFILE_RESET_FEATURE]
@@ -453,6 +458,8 @@ class ControlChannel:
             return self._edits_action(a, f"{a.get('actor') or 'operator'} (control center)")
         if a["kind"] in KIT_KINDS:
             return self._kit_action(a, f"{a.get('actor') or 'operator'} (control center)")
+        if a["kind"] in REPLAY_KINDS:
+            return self._replay_action(a, f"{a.get('actor') or 'operator'} (control center)")
         t = self.store.task(pid, tid)
         if not t:
             return self._report(a, "rejected", f"{pid}/{tid} is not on this coordinator's queue")
@@ -841,6 +848,32 @@ class ControlChannel:
         if rc != 0:
             return self._report(a, "rejected", last[:500] or "kit: not done", res)
         return self._report(a, "applied", (last or "kit: done")[:500], res)
+
+    def _replay_action(self, a, actor):
+        """replay {op, ...} (replayset.py)."""
+        from . import quality, replayset
+        P, p = self.c.projects.get(a.get("project_id") or ""), a.get("payload") or {}
+        if P is None:
+            return self._report(a, "rejected", "unknown project")
+        side = lambda k: p.get(k) if isinstance(p.get(k), dict) else {}      # noqa: E731
+        try:
+            if not replayset.on(P):
+                raise ValueError(f"the replay set is off for this project (Settings, {replayset.SETTING})")
+            op = str(p.get("op") or "")
+            if op == "collect":
+                said = replayset.collect(self.c, P)
+            elif op == "start":
+                said = replayset.start(self.c, P, str(p.get("mode") or "review"), side("now"), side("new"), actor)
+            elif op == "stop":
+                said = replayset.stop(self.c, P, f"stopped by {actor}")
+            elif op == "case":
+                said = replayset.set_case(self.c, P, str(p.get("case_id") or ""), str(p.get("state") or ""))
+            else:
+                raise ValueError(f"unknown op {op!r}")
+        except ValueError as e:
+            return self._report(a, "rejected", str(e)[:500])
+        quality._mem(self.c).pop(("replay", P.id), None)         # the page shows it with the next heartbeat
+        return self._report(a, "applied", said[:500])
 
     def _edits_action(self, a, actor):
         """studio_edits_answer {id, choice accept|merge|discard, confirm: [paths]}

@@ -15,7 +15,7 @@
 ---
 
 ## 1. Start of a session
-1. Plan exists? `docs/progress/<ID>_PLAN.md` → read it, do its STEP 0. Missing → `python tools/guard/plan_new.py <ID> --check`, then fix every `<FILL>` from the sprint block (one read of the block).
+1. Plan exists? `docs/progress/<ID>_PLAN.md` → read it, do its STEP 0. Missing → `python tools/guard/plan_new.py <ID> --check`, then fix every `<FILL>` from the sprint block (one read of the block). The file list takes only files the block names; another file is a `SCOPE_REQUEST` (SESSION_CORE §3).
 2. Resuming a sprint (new chat, or after compaction)? Read the plan's Steps + Notes + STUCK log and the last 40 lines of the evidence log (`outline.py docs/progress/<ID>_EVIDENCE_RAW.log --range <n-40>:<n>`). Do not redo `[x]` steps.
 3. Check the checkpoint once (`.plan/tmp/kilo_checkpoint.txt`), so you know the session is clean.
 
@@ -88,4 +88,5 @@ Each starts with a small context, and the CLOSE session can't "remember" a passi
 | `tools/guard/outline.py <file> [--range a:b] [--grep re] [--exact text]` | cheap reads + edit-anchor check |
 | `tools/guard/run.py --name n -- <cmd>` / `--last` / `--bg` / `--wait <log>` | command with log + EXIT code on disk |
 | `tools/guard/done_check.py <ID> [--phase build] [--tier C] [--skip-rows GATE,BOOT,EVIDENCE]` | mechanical closeout gate |
+| `tools/guard/known_bad.py` | every checker still refuses its known-bad sample (the hook runs it when a checker changes) |
 | `tools/guard/eol.py` / `--fix-all` | finds / undoes whole-file line-ending flips vs HEAD (keeps your edits) |

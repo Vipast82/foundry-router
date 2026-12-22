@@ -507,7 +507,10 @@ class Coordinator:
                 __import__(f"{__package__}.second_look", fromlist=["sweep"]).sweep(self, P)
                 __import__(f"{__package__}.review_rule", fromlist=["sweep"]).sweep(self, P)
                 __import__(f"{__package__}.walk", fromlist=["tick"]).tick(self, P)
+                __import__(f"{__package__}.replayset", fromlist=["tick"]).tick(self, P)
                 pictures.sweep(self, P)
+                __import__(f"{__package__}.broken_lines", fromlist=["tick"]).tick(self, P)
+                __import__(f"{__package__}.picture_labels", fromlist=["tick"]).tick(self, P)
             except Exception as e:                                # noqa: BLE001
                 self.log(f"{pid}: quality records failed: {type(e).__name__}: {e}")
             # Foundry-shipped Kilo skills into the game's local skill folder (gap 7; off
@@ -3200,7 +3203,7 @@ class Coordinator:
         if dropped:
             dnotes.append(f"{dropped} lower-priority evidence item(s) left out ([review] "
                           f"max_evidence_items)")
-        mem_note = self._memory_review_note(P, spec)
+        mem_note = "" if blind == "replay" else self._memory_review_note(P, spec)
         if mem_note:
             dnotes.append(mem_note)
         if self.tracks.studio_less(P):

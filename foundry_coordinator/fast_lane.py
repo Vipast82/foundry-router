@@ -54,7 +54,7 @@ import time
 from typing import Optional
 
 from . import gate_results as GR
-from . import model_calls, pictures
+from . import model_calls, picture_labels, pictures
 from . import states as S
 from .adapters.base import FAIL, PASS, UNKNOWN, VerificationResult, evidence_dir
 from .autoheal import pid_alive
@@ -1727,4 +1727,5 @@ class FastLane:
         self.store.update_session(sid, status="ended", outcome=verdict, ended_ts=self.clock())
         self.store.event(P.id, tid, "model_visual_review", session_id=sid, detail={
             "verdict": verdict, "persona": persona, "served_model": served, "revision": head,
-            "fast_lane": True, "artifacts": u["arts"], "findings": findings[:10]})
+            "fast_lane": True, "artifacts": u["arts"], "findings": findings[:10],
+            "frames": picture_labels.frames_of(verdict, findings, [f[0] for f in u["chunk"]])})

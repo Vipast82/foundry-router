@@ -10,6 +10,8 @@ import re
 import subprocess
 import sys
 
+# how a printed hint calls Python: the Windows launcher, or a Linux slot's python3
+PY = "py -3" if os.name == "nt" else "python3"
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 
 # Track files that hold sprint blocks: docs/SPRINTS*.md and docs/design/SPRINTS*.md (a game may add

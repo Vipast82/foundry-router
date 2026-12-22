@@ -119,6 +119,48 @@ def _disk_hash(path: str) -> str | None:
     return "disk:" + h.hexdigest()
 
 
+def inputs(ws: str, rev: str) -> dict:
+    """{path: git object id, "disk:<hash>" (an ignored or untracked input) or "-" (absent)}: what the
+    Lune suite can read at this commit. RuntimeError with the reason when it cannot be told."""
+    r = _git(ws, "ls-tree", "--name-only", rev)
+    if r.returncode != 0:
+        raise RuntimeError("git ls-tree failed")
+    try:
+        disk_tops = os.listdir(ws)
+    except OSError:
+        disk_tops = []
+    tops = sorted(set(r.stdout.split()) | set(disk_tops))
+    wanted = {_norm(p) for p in (*FIXED_INPUTS, *_project_paths(ws, rev),
+                                 *_literal_paths(ws, rev, tops))}
+    wanted = {p for p in wanted if p and ".." not in p.split("/")}
+    cands = sorted({x for p in wanted for x in _prefixes(p)})
+    r = _git(ws, "cat-file", "--batch-check", input="".join(f"{rev}:{c}\n" for c in cands))
+    lines = r.stdout.splitlines()
+    if r.returncode != 0 or len(lines) != len(cands):
+        raise RuntimeError("git cat-file failed")
+    oid = {c: ln.split()[0] for c, ln in zip(cands, lines) if not ln.endswith(" missing")}
+    chosen: dict[str, str] = {}
+    for p in sorted(wanted):
+        hit = next((x for x in _prefixes(p) if x in oid), None)
+        if hit is not None:
+            chosen[hit] = oid[hit]
+            continue
+        # not in the commit: an ignored/untracked input (Packages) or absent
+        disk = next((x for x in _prefixes(p) if os.path.exists(os.path.join(ws, x))), None)
+        if disk is None:
+            chosen[p] = "-"
+        else:
+            d = _disk_hash(os.path.join(ws, disk))
+            if d is None:
+                raise RuntimeError(f"{disk} is too large to hash")
+            chosen[disk] = d
+    # a path inside another chosen tree path adds nothing
+    keys = sorted(chosen)
+    return {k: v for k, v in chosen.items()
+            if not any(k.startswith(o + "/") and not chosen[o].startswith(("disk:", "-"))
+                       for o in keys if o != k)}
+
+
 def input_key(ws: str, revision: str, lune_version: str) -> dict:
     """{"key", "paths", "clean", "why"}; key is None when the inputs can't be read
     or the working tree doesn't match the revision for them."""
@@ -132,47 +174,7 @@ def input_key(ws: str, revision: str, lune_version: str) -> dict:
         if head != rev:
             res["why"] = f"workspace HEAD {head[:12]} is not {rev[:12]}"
             return res
-        r = _git(ws, "ls-tree", "--name-only", rev)
-        if r.returncode != 0:
-            res["why"] = "git ls-tree failed"
-            return res
-        tree_tops = r.stdout.split()
-        try:
-            disk_tops = os.listdir(ws)
-        except OSError:
-            disk_tops = []
-        tops = sorted(set(tree_tops) | set(disk_tops))
-        wanted = {_norm(p) for p in (*FIXED_INPUTS, *_project_paths(ws, rev),
-                                     *_literal_paths(ws, rev, tops))}
-        wanted = {p for p in wanted if p and ".." not in p.split("/")}
-        cands = sorted({x for p in wanted for x in _prefixes(p)})
-        r = _git(ws, "cat-file", "--batch-check", input="".join(f"{rev}:{c}\n" for c in cands))
-        lines = r.stdout.splitlines()
-        if r.returncode != 0 or len(lines) != len(cands):
-            res["why"] = "git cat-file failed"
-            return res
-        oid = {c: ln.split()[0] for c, ln in zip(cands, lines) if not ln.endswith(" missing")}
-        chosen: dict[str, str] = {}
-        for p in sorted(wanted):
-            hit = next((x for x in _prefixes(p) if x in oid), None)
-            if hit is not None:
-                chosen[hit] = oid[hit]
-                continue
-            # not in the commit: an ignored/untracked input (Packages) or absent
-            disk = next((x for x in _prefixes(p) if os.path.exists(os.path.join(ws, x))), None)
-            if disk is None:
-                chosen[p] = "-"
-            else:
-                d = _disk_hash(os.path.join(ws, disk))
-                if d is None:
-                    res["why"] = f"{disk} is too large to hash"
-                    return res
-                chosen[disk] = d
-        # a path inside another chosen tree path adds nothing
-        keys = sorted(chosen)
-        paths = {k: v for k, v in chosen.items()
-                 if not any(k.startswith(o + "/") and not chosen[o].startswith(("disk:", "-"))
-                            for o in keys if o != k)}
+        paths = inputs(ws, rev)
         res["paths"] = paths
         tracked = [k for k, v in paths.items() if not v.startswith(("disk:", "-"))]
         st = _git(ws, "status", "--porcelain", "--untracked-files=all", "--", *tracked)

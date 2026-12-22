@@ -30,7 +30,7 @@
 # router's report token.
 set -euo pipefail
 
-VERSION="0.181.373"                          # this script's Foundry release
+VERSION="0.181.374"                          # this script's Foundry release
 STATE=/etc/foundry-git                       # git.env (settings), router.env (0600)
 WORK=/var/lib/forgejo                        # Forgejo's WORK_PATH
 CONF=/etc/forgejo/app.ini

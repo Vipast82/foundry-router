@@ -225,7 +225,7 @@ ACTION_KINDS = ("answer_question", "reply_permission", "approve_review", "reject
                 "prep_add", "prep_remove", "prep_reorder", "prep_run_now",
                 "build_rerun",
                 "order_add", "order_cancel", "extend_time",
-                "studio_edits_answer", "kit_status", "kit_upgrade")
+                "studio_edits_answer", "kit_status", "kit_upgrade", "replay")
 # v0.181.368: what a caller who is not an admin may send for their own project: {kind: fields},
 # None = every field the kind has. Being the project's owner says which project, not what an
 # action may hold: what runs a command, reads a path of the coordinator's machine, or changes
@@ -249,7 +249,7 @@ USER_ACTIONS: dict = {
                             "per_day")),
 }
 ADMIN_ACTIONS = ("client_restart", "client_reload_kilo_config", "client_service_enable",
-                 "playbook_add", "playbook_edit", "set_max_agents")
+                 "playbook_add", "playbook_edit", "set_max_agents", "replay")
 USER_PREP_KINDS = ("patch", "branch")
 USER_AFTER_ACTIONS = ("kilo_config_apply",)
 USER_AFTER_PREFIX = ("resume:", "release_hold:")
@@ -312,6 +312,11 @@ EDITS_FEATURE = "studio_edits"
 # project-scoped operator actions, the owner's or an admin's, for a coordinator with `kit`
 KIT_ACTIONS = ("kit_status", "kit_upgrade")
 KIT_FEATURE = "kit"
+# v0.181.374: the Quality tab's replay set (foundry_coordinator/replayset.py): replay {op}. An
+# admin's: it may ask any persona, many times
+REPLAY_ACTIONS = ("replay",)
+REPLAY_FEATURE = "replay_set"
+REPLAY_OPS = ("collect", "start", "stop", "case")
 PREP_LIMITED_FEATURE = "prep_limited"
 ORDER_KINDS = ("keep_going", "pause_all", "claude_agents")
 ORDER_ID_RE = re.compile(r"^so-[0-9a-f]{10}$")
@@ -474,6 +479,7 @@ FEATURE_GATED_ACTIONS = {"decision_answer": "decision_answer", "project_pause": 
                          "slot_ask": SLOT_ASK_FEATURE,
                          **{k: EDITS_FEATURE for k in EDITS_ACTIONS},
                          **{k: KIT_FEATURE for k in KIT_ACTIONS},
+                         **{k: REPLAY_FEATURE for k in REPLAY_ACTIONS},
                          # build replay R4: re-run a journal entry on a slot
                          "build_rerun": "build_rerun"}
 # observation types that only make sense inside a project: an empty project_id
@@ -3352,7 +3358,10 @@ class ControlCenter:
             raise ControlError(f"{pid}'s coordinator is older than v0.181.342 and cannot run "
                                "the kit from here; update it, or run kit status / kit upgrade "
                                "on its machine", "no_kit_feature", 409)
-        if kind in PREP_ACTIONS or kind in KIT_ACTIONS:
+        if kind in REPLAY_ACTIONS and pid and not self.coordinator_online(pid, REPLAY_FEATURE):
+            raise ControlError(f"{pid}'s coordinator does not run, or is older than v0.181.374 and has "
+                               "no replay set", "no_replay_feature", 409)
+        if kind in PREP_ACTIONS or kind in KIT_ACTIONS or kind in REPLAY_ACTIONS:
             return self._create_prep_action(actor, projects, body, scopes, kind, idem, pid,
                                             limited)
         if kind in ORDER_ACTIONS:
@@ -3853,6 +3862,21 @@ class ControlCenter:
         files, task ids, after-action syntax); ControlError otherwise."""
         if kind == "prep_run_now" or kind in KIT_ACTIONS:
             return {}
+        if kind in REPLAY_ACTIONS:
+            op = _s(body.get("op"), 10)
+            if op not in REPLAY_OPS:
+                raise ControlError(f"op must be one of {', '.join(REPLAY_OPS)}")
+            if op == "case":
+                return {"op": op, "case_id": _s(body.get("case_id"), 40), "state": _s(body.get("state"), 5)}
+            if op != "start":
+                return {"op": op}
+            sides = {}
+            for k in ("now", "new"):
+                v = body.get(k)
+                if not isinstance(v, dict):
+                    raise ControlError(f"{k} must be {{persona, rules}}")
+                sides[k] = {"persona": _s(v.get("persona"), 120).strip(), "rules": _s(v.get("rules"), 10) or "full"}
+            return {"op": op, "mode": _s(body.get("mode"), 10), **sides}
         if kind in ("prep_remove", "prep_reorder"):
             eid = _s(body.get("id"), 20)
             if not PREP_ID_RE.match(eid):
@@ -4278,9 +4302,57 @@ class ControlCenter:
                                     **{n: num(m.get(n)) for n in (
                                         "sessions", "counted", "calls", "input", "output", "reasoning",
                                         "cache_read", "cache_write")}}
-                                   for m in rows(v.get("models"))[:40] if isinstance(m, dict)]}
+                                   for m in rows(v.get("models"))[:40] if isinstance(m, dict)],
+                        "replay": self._replay_view(v.get("replay")),
+                        "broken_on": v.get("broken_on") is True,
+                        "broken": [{**{n: _s(m.get(n), 200) for n in ("task", "path", "was", "now")},
+                                    **{n: num(m.get(n)) for n in ("line", "ts")}}
+                                   for m in rows(v.get("broken"))[:20] if isinstance(m, dict)],
+                        "labels": self._labels_view(v.get("labels"))}
         return {"quality": clean, "source": (best or {}).get("source_id"),
                 "age_s": (round(self.clock() - (best.get("last_seen") or 0)) if best else None)}
+
+    @staticmethod
+    def _labels_view(r) -> dict:
+        """How often the picture reviewer was right (picture_labels.status), typed."""
+        r = r if isinstance(r, dict) else {}
+        num = lambda v: int(v) if isinstance(v, (int, float)) and abs(v) < 1e9 else 0   # noqa: E731
+        ms = r.get("models") if isinstance(r.get("models"), list) else []
+        return {**{n: num(r.get(n)) for n in ("want", "asked", "answered")}, "models": [
+            {"model": _s(m.get("model"), 160), "persona": _s(m.get("persona"), 160),
+             **{n: num(m.get(n)) for n in ("passed", "passed_wrong", "faulted", "faulted_wrong")}}
+            for m in ms[:20] if isinstance(m, dict)]}
+
+    @staticmethod
+    def _replay_view(r) -> dict:
+        """The replay set of a project (replayset.status), every value cut and typed."""
+        r = r if isinstance(r, dict) else {}
+        rows = lambda x: [y for y in x if isinstance(y, dict)] if isinstance(x, list) else []   # noqa: E731
+        some = lambda x: x if isinstance(x, list) else []          # noqa: E731
+        obj = lambda x: x if isinstance(x, dict) else {}           # noqa: E731
+        num = lambda v: (round(float(v), 1) if isinstance(v, (int, float))   # noqa: E731
+                         and not isinstance(v, bool) and abs(v) < 1e15 else None)
+        side = lambda x: {k: _s(obj(x).get(k), 120) for k in ("persona", "rules")}   # noqa: E731
+        two = lambda x: {k: num(obj(x).get(k)) for k in ("now", "new")}   # noqa: E731
+        part = lambda x: {k: num(obj(x).get(k)) for k in ("of", "now", "new", "diff", "margin")}   # noqa: E731
+
+        def outcome(x) -> dict:
+            x = obj(x)
+            return {**part(x), "says": _s(x.get("says"), 40), "fault": part(x.get("fault")), "clean": part(x.get("clean")),
+                    "errors": two(x.get("errors")), "tokens": two(x.get("tokens")),
+                    "models": {k: [_s(m, 120) for m in some(obj(x.get("models")).get(k))[:5]] for k in ("now", "new")},
+                    "answers": [num(n) for n in some(x.get("answers"))[:2]]}
+        return {"on": bool(r.get("on")), "error": _s(r.get("error"), 200),
+                **{k: num(r.get(k)) for k in ("collecting", "left_out", "times")},
+                "rules": [_s(x, 10) for x in some(r.get("rules"))[:4]],
+                "personas": {k: _s(obj(r.get("personas")).get(k), 120) for k in ("reviewer", "implementer")},
+                "cases": [{**{k: _s(x.get(k), 200) for k in ("case_id", "task_id", "kind", "title", "state")},
+                           "sha": _s(x.get("sha"), 12), "chars": num(x.get("chars")),
+                           "faults": [_s(f, 300) for f in some(x.get("faults"))[:3]]} for x in rows(r.get("cases"))[:100]],
+                "runs": [{**{k: _s(x.get(k), 300) for k in ("run_id", "mode", "grader", "state", "note")},
+                          **{k: num(x.get(k)) for k in ("times", "cases", "started", "ended")},
+                          "now_side": side(x.get("now_side")), "new_side": side(x.get("new_side")),
+                          "result": outcome(x.get("result"))} for x in rows(r.get("runs"))[:8]]}
 
     def models_served(self, limit: int = 100) -> dict:
         """{requests, served: {model: n}, fallbacks} over the last `limit` requests the
@@ -4894,6 +4966,10 @@ class ControlCenter:
             return f"move repo change {p.get('id')} to position {p.get('position')} ({tid})"
         if kind == "prep_run_now":
             return f"land repo changes in {tid} at the next safe point (retry failed)"
+        if kind == "replay":
+            return f"replay set: {p.get('op')}" + (
+                f" ({p.get('mode')}: {p['now']['persona'] or 'as now'} against {p['new']['persona'] or 'as now'})"
+                if p.get("op") == "start" else "") + f" ({tid})"
         if kind == "kit_status":
             return f"check {tid}'s kit (kit status)"
         if kind == "kit_upgrade":

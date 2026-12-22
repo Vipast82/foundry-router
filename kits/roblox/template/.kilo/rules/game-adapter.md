@@ -14,6 +14,6 @@
 ## Tools in a Kilo session
 - MCP servers are set by the coordinator from the plan's `## Needs`; never switch servers, profiles or `kilo.jsonc`.
 - No `question` tool, no web tools; `git push*` and `git tag*` are denied.
-- Checkpoint: `.plan/tmp/kilo_checkpoint.txt` (SESSION_CORE §7); never call the Kilo server or run the checkpoint tool yourself.
+- Checkpoint: `.plan/tmp/kilo_checkpoint.txt` (SESSION_CORE §7); never call the Kilo server yourself. `python tools/guard/checkpoint.py` only prints that file's verdict and the context zone.
 - Guard tools (`outline.py`, `run.py`, `eol.py`, `plan_new.py`, `done_check.py`) are in `tools/guard/`; call them with `python` (on Windows it may be `py -3`) from your workspace.
 - Studio sync follows `docs/STUDIO_SYNC.md`; code reaches Studio only through it.

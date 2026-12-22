@@ -1223,6 +1223,7 @@ $("#main").addEventListener("click", e => {
   else if (a.startsWith("so-")) orderClick(a, b);
   else if (a.startsWith("bd-")) boardClick(a, b);
   else if (a === "ql-refresh") { S.ql.data = null; renderQuality(); }
+  else if (a.startsWith("rp-")) replayClick(a, b);
   else if (a.startsWith("pw-")) walkClick(a, b);
   else if (a.startsWith("pi-")) pictureClick(a, b);
   else if (a.startsWith("pq-")) prepClick(a, b);
@@ -2378,14 +2379,79 @@ async function renderQuality() {
   if (!q) { el.innerHTML = head + `<div class="banner">No coordinator has reported quality measures for this project yet.</div>`; return; }
   const flips = (q.flips || []).length ? `<h2>Checks that failed and passed at the same code</h2>
     <table class="jrn"><thead><tr><th>Check</th><th>Belongs to</th><th>Times</th><th>Last</th><th>Now</th></tr></thead><tbody>${q.flips.map(f => `<tr><td class="mono">${esc(f.row)}<div class="hint" style="margin:0">${esc(f.file || "file not known")}; seen in ${esc((f.tasks || []).join(", "))}</div></td><td>${esc(f.owner || "nobody yet")}</td><td class="mono">${esc(f.times || 0)}</td><td>${f.last_ts ? esc(fmtAge(Date.now() / 1000 - f.last_ts)) + " ago" : ""}</td><td>${f.state === "open" ? `<span class="pill warn">flips</span><div class="hint" style="margin:0">passed ${esc(f.passes || 0)} runs since</div>` : `<span class="pill ok">steady</span><div class="hint" style="margin:0">${esc(f.why)}</div>`}</td></tr>`).join("")}</tbody></table>` : "";
-  if (!q.on) { el.innerHTML = head + `<div class="banner">This project keeps no quality records. Turn on <code>quality_records</code> in Settings, Coordinator policy. It changes no decision; it only records what served each session and what became of each review finding.</div>` + flips; return; }
+  const replay = tsSection(q) + rpSection(q.replay || {});
+  if (!q.on) { el.innerHTML = head + `<div class="banner">This project keeps no quality records. Turn on <code>quality_records</code> in Settings, Coordinator policy. It changes no decision; it only records what served each session and what became of each review finding.</div>` + flips + replay; return; }
   const k = v => v ? (v >= 1e6 ? (v / 1e6).toFixed(1) + "M" : v >= 1000 ? Math.round(v / 1000) + "k" : v) : 0;
   el.innerHTML = head + `
     <p class="hint">The newest ${esc(q.sprints || 0)} finished sprints beside the ${esc(q.sprints_before || 0)} before them. Reported by ${esc(d.source || "?")} ${fmtAge(d.age_s)} ago; counted again every 10 minutes.${q.error ? ` Not read: ${esc(q.error)}.` : ""}</p>
     ${(q.measures || []).length ? `<table class="jrn"><thead><tr><th>Measure</th><th>Now</th><th>Before</th><th>Counted over</th></tr></thead><tbody>${q.measures.map(m => `<tr><td>${esc(m.label)}${(m.parts || []).length ? `<div class="hint" style="margin:0">${m.parts.map(p => `${esc(p.n)} ${esc(p.label)}`).join("; ")}</div>` : ""}</td><td>${m.error ? `<span class="pill bad">not read: ${esc(m.error)}</span>` : qlNum(m.value, m.unit) + qlTrend(m)}</td><td>${qlNum(m.before, m.unit)}</td><td class="mono">${esc(m.of ?? 0)} / ${esc(m.before_of ?? 0)}</td></tr>`).join("")}</tbody></table>` : `<p class="hint">No finished sprint yet.</p>`}
     ${flips}
+    ${replay}
     <h2>What served each role</h2>
     ${(q.models || []).length ? `<table class="jrn"><thead><tr><th>Role</th><th>Model</th><th>Sessions</th><th title="Sessions whose tokens are known: the token columns add up these only">With tokens</th><th>Calls</th><th>Input</th><th>Output</th><th>Thinking</th><th>Read from cache</th><th>Written to cache</th></tr></thead><tbody>${q.models.map(m => `<tr><td>${esc(m.role)}</td><td class="mono">${esc(m.model)}</td>${[m.sessions, m.counted, m.calls].map(v => `<td class="mono">${esc(v || 0)}</td>`).join("")}${[m.input, m.output, m.reasoning, m.cache_read, m.cache_write].map(v => `<td class="mono">${esc(k(v))}</td>`).join("")}</tr>`).join("")}</tbody></table>` : `<p class="hint">Nothing recorded yet.</p>`}`;
+}
+/* the testers themselves: lines broken on purpose that no test noticed (broken_lines.py), and how
+   often the picture reviewer was right against the owner's labels (picture_labels.py) */
+function tsSection(q) {
+  const l = q.labels || {}, of = (n, all) => all ? `${esc(n)} of ${esc(all)}` : "none labelled";
+  return `<h2>Are the testers right?</h2>
+    ${(q.broken || []).length ? `<p class="hint">These lines were broken on purpose in a copy, and every fast test still passed. A mistake there would not be seen before Studio.</p><table class="jrn"><thead><tr><th>Sprint</th><th>Line</th><th>As it is</th><th>As it was broken</th></tr></thead><tbody>${q.broken.map(b => `<tr><td class="mono">${esc(b.task)}</td><td class="mono">${esc(b.path)}:${esc(b.line)}</td><td class="mono">${esc(b.was)}</td><td class="mono">${esc(b.now)}</td></tr>`).join("")}</tbody></table>` : `<p class="hint">${q.broken_on ? "No broken line has gone unnoticed yet." : "Turn on <code>broken_lines</code> in Settings, Coordinator policy, to see whether the fast tests notice a wrong line."}</p>`}
+    ${l.asked ? `<p class="hint">The picture reviewer against your labels: ${esc(l.answered)} of ${esc(l.asked)} pictures labelled (the rest wait on the Pictures tab).</p>${(l.models || []).length ? `<table class="jrn"><thead><tr><th>Model</th><th>It passed, you see a fault</th><th>It found a fault, you see none</th></tr></thead><tbody>${l.models.map(m => `<tr><td class="mono">${esc(m.model || m.persona)}</td><td>${of(m.passed_wrong, m.passed)}</td><td>${of(m.faulted_wrong, m.faulted)}</td></tr>`).join("")}</tbody></table>` : ""}` : `<p class="hint">${l.want ? "No judged picture to label yet." : "Set <code>picture_labels</code> in Settings, Coordinator policy, to 100 to learn how often the picture reviewer is right."}</p>`}`;
+}
+/* the replay set: past reviews with a known fault, asked again to compare two personas or two sets
+   of rules (foundry_coordinator/replayset.py). Admin actions: replay {op: collect|start|stop|case} */
+const RP_SAYS = {better: ["ok", "better"], worse: ["bad", "worse"], "no difference shown": ["", "no difference shown"], "too few cases": ["warn", "too few cases"]};
+const RP_MODE = {review: "Who reviews", build: "Who builds, or with which rules"};
+function rpSide(s) { return `${esc(s.persona || "")}${s.rules ? `, ${esc(s.rules)} rules` : ""}`; }
+function rpPct(x) { return x && x.of ? `${esc(x.now)}% → ${esc(x.new)}%` : "none yet"; }
+function rpRun(r) {
+  const x = r.result || {}, s = RP_SAYS[x.says] || ["", x.says || ""], sum = o => ((o || {}).now || 0) + ((o || {}).new || 0);
+  const parts = r.mode === "review" ? `<div class="hint" style="margin:0">Known fault found: ${rpPct(x.fault)} of ${esc((x.fault || {}).of || 0)} cases; clean one approved: ${rpPct(x.clean)} of ${esc((x.clean || {}).of || 0)}</div>` : `<div class="hint" style="margin:0">Built without a blocker or major fault, judged by ${esc(r.grader)}</div>`;
+  const models = ["now", "new"].map(k => ((x.models || {})[k] || []).join(", ")).filter(Boolean).join(" / ");
+  return `<tr><td>${esc(RP_MODE[r.mode] || r.mode)}<div class="hint" style="margin:0">${rpSide(r.now_side || {})}<br>against ${rpSide(r.new_side || {})}</div>${models ? `<div class="hint" style="margin:0">Served by ${esc(models)}</div>` : ""}</td>
+    <td>${rpPct(x)}${parts}</td>
+    <td>${r.state === "running" ? `<span class="pill">runs: ${esc((x.answers || [0])[0] || 0)} of ${esc((x.answers || [0, 0])[1] || 0)}</span>` : r.state === "stopped" ? `<span class="pill warn">stopped</span>` : `<span class="pill ${s[0]}">${esc(s[1])}</span>`}
+      ${x.of ? `<div class="hint" style="margin:0">Difference ${esc(x.diff)} points; it counts above ${esc(x.margin)}</div>` : ""}${r.note ? `<div class="hint" style="margin:0">${esc(r.note)}</div>` : ""}${sum(x.errors) ? `<div class="hint" style="margin:0">${esc(sum(x.errors))} answer(s) failed and are not counted</div>` : ""}</td>
+    <td class="mono">${esc(Math.round(sum(x.tokens) / 1000))}k</td><td>${r.started ? esc(fmtAge(Date.now() / 1000 - r.started)) + " ago" : ""}</td></tr>`;
+}
+function rpSection(r) {
+  const head = `<h2>Replay set</h2><p class="hint">Past sprints of this game, as the reviewer gets them: some with a fault the review found and the sprint then fixed, some clean. Ask two personas the same cases before you change a persona, its prompt or its model order. Keep the present one, and make a copy with the change under another name.</p>`;
+  if (r.error) return head + `<div class="banner">Not read: ${esc(r.error)}</div>`;
+  if (!r.on) return head + `<div class="banner">Off for this project. Turn on <code>replay_set</code> in Settings, Coordinator policy. It keeps the cases; nothing runs by itself.</div>`;
+  const cases = r.cases || [], live = cases.filter(c => c.state === "on"), run = (r.runs || []).find(x => x.state === "running");
+  const n = k => live.filter(c => c.kind === k).length;
+  return head + `<div class="row"><span>${esc(n("fault"))} cases with a known fault, ${esc(n("clean"))} clean${r.collecting ? `; ${esc(r.collecting)} past sprints still to look at` : ""}</span><span class="grow"></span>
+      <button class="act" type="button" data-act="rp-collect" ${r.collecting ? "disabled" : ""}>Collect cases</button>
+      ${run ? `<button class="act danger" type="button" data-act="rp-stop">Stop the comparison</button>` : `<button class="act primary" type="button" data-act="rp-start" ${live.length && !r.collecting ? "" : "disabled"}>Compare…</button>`}</div>
+    ${(r.runs || []).length ? `<table class="jrn"><thead><tr><th>Compared</th><th>Good answers</th><th>Result</th><th>Tokens</th><th>Started</th></tr></thead><tbody>${r.runs.map(rpRun).join("")}</tbody></table>` : `<p class="hint">No comparison yet.</p>`}
+    ${cases.length ? `<details><summary>The cases</summary><table class="jrn"><thead><tr><th>Sprint</th><th>Known fault</th><th>Size</th><th></th></tr></thead><tbody>${cases.map(c => `<tr><td>${esc(c.task_id)}<div class="hint" style="margin:0">${esc(c.title)} · ${esc(c.sha)}</div></td><td>${c.kind === "clean" ? "none: it must be approved" : (c.faults || []).map(esc).join("<br>")}</td><td class="mono">${esc(Math.round((c.chars || 0) / 1000))}k</td><td><button class="act" type="button" data-act="rp-case" data-id="${esc(c.case_id)}" data-to="${c.state === "on" ? "off" : "on"}">${c.state === "on" ? "Leave out" : "Take back"}</button></td></tr>`).join("")}</tbody></table></details>` : ""}`;
+}
+async function replayAction(body, okText) {
+  const r = await api("actions", {method: "POST", body: {kind: "replay", project_id: S.ql.project, idempotency_key: idem(), ...body}});
+  toast(okText);
+  const done = await waitAction(r.action_id, 30000);
+  if (done.status === "rejected" || done.status === "failed") toast(`${done.status}: ${done.status_detail || ""}`, true);
+  S.ql.data = null; renderQuality();
+}
+async function replayClick(a, b) {
+  const r = (((S.ql.data || {}).quality || {})[S.ql.project] || {}).replay || {};
+  try {
+    if (a === "rp-collect") return await replayAction({op: "collect"}, "Asked. The coordinator looks at one past sprint per tick.");
+    if (a === "rp-stop") { if (confirm("Stop this comparison? What was answered stays.")) await replayAction({op: "stop"}, "Asked to stop."); return; }
+    if (a === "rp-case") return await replayAction({op: "case", case_id: b.dataset.id, state: b.dataset.to}, "Asked.");
+    if (a !== "rp-start") return;
+    const live = (r.cases || []).filter(c => c.state === "on"), p = r.personas || {}, rules = r.rules || [];
+    const calls = live.length * (r.times || 1) * 2, size = Math.round(live.reduce((x, c) => x + (c.chars || 0), 0) / 3.5 * (r.times || 1) * 2 / 1e6 * 10) / 10;
+    const names = `<datalist id="rp-names">${personaNames().map(x => `<option value="${esc(x)}">`).join("")}</datalist>`;
+    const pick = (k, label) => `<label class="fld" for="f-${k}" style="margin-top:8px">${label}</label><input id="f-${k}" name="${k}" list="rp-names" style="width:100%" placeholder="${esc(p.reviewer || "")} (review) or ${esc(p.implementer || "")} (build)">
+      ${rules.length > 1 ? `<label class="fld" for="f-${k}-rules">Its rules (build only)</label><select id="f-${k}-rules" name="${k}-rules">${rules.map(x => `<option>${esc(x)}</option>`).join("")}</select>` : ""}`;
+    formModal("Compare two sides on the replay set", `${names}<label class="fld" for="f-mode">What is compared</label><select id="f-mode" name="mode" style="width:100%"><option value="review">${RP_MODE.review}</option>${rules.length ? `<option value="build">${RP_MODE.build}</option>` : ""}</select>
+      ${pick("now", "Now (empty: the persona this project uses)")}${pick("new", "The other one")}
+      <p class="hint">${esc(live.length)} cases, ${esc(r.times)} times each: ${esc(calls)} model calls (a build has a second call that judges it), about ${esc(size)} million tokens read. It runs two at a time beside the sprints and counts toward the same usage limits.</p>`, "Start", async f => {
+      const side = k => ({persona: String(f.get(k) || "").trim(), rules: String(f.get(k + "-rules") || "full")});
+      await replayAction({op: "start", mode: String(f.get("mode")), now: side("now"), new: side("new")}, "Asked. The first answers come in a few minutes.");
+    });
+  } catch (e) { toast(e.message, true); }
 }
 $("#main").addEventListener("change", e => { const b = e.target.closest("[data-act=ql-project]"); if (b) { S.ql.project = b.value; renderQuality(); } });
 
@@ -2500,6 +2566,18 @@ function piCard(r) {
     <div class="row"><button class="act primary" type="button" data-act="pi-yes" data-id="${id}">Yes, keep it</button>
       <button class="act danger" type="button" data-act="pi-no" data-id="${id}" title="Opens the sprint again for this picture once all its pictures are answered">No, fix it</button></div></div>`;
 }
+/* past pictures without the reviewer's answer: is the reviewer right? */
+function piLabels(l) {
+  if (!l || !(l.open || l.answered)) return "";
+  return `<h2>Check the picture reviewer${l.open ? ` (${esc(l.open)} left)` : ""}</h2>
+    <p class="hint">Past pictures of this game. Say what you see; what the reviewer said is not shown, so that it does not steer you. Nothing changes in the game. ${esc(l.answered)} labelled so far; the result is on the Quality tab.</p>
+    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:12px">${(l.rows || []).map(r => {
+      const id = esc(r.id), src = `/control/api/${esc(piPath("/" + encodeURIComponent(r.id) + "/image"))}`;
+      return `<div class="card"><a href="${src}" target="_blank" rel="noopener"><img src="${src}" alt="${esc(r.rel)}" loading="lazy" style="width:100%;max-height:260px;object-fit:contain;border-radius:6px"></a>
+        <div class="hint mono" style="margin:4px 0;word-break:break-all">${esc(r.task)}: ${esc(r.rel)}</div>
+        <div class="row"><button class="act" type="button" data-act="pi-yes" data-id="${id}">Looks right</button>
+        <button class="act" type="button" data-act="pi-no" data-id="${id}">Has a fault</button></div></div>`; }).join("")}</div>`;
+}
 async function renderPictures() {
   const el = $("#v-pictures"), projects = Array.from(new Set([...(S.ovProjects || []), S.cfgProject].filter(Boolean)));
   if (!projects.includes(S.pi.project)) { S.pi.project = projects.includes(S.cfgProject) ? S.cfgProject : projects[0] || ""; S.pi.data = null; }
@@ -2516,6 +2594,7 @@ async function renderPictures() {
     ${S.pi.err ? `<div class="banner bad">${esc(S.pi.err)}</div>` : ""}
     <h2>For you to decide${open.length ? ` (${open.length})` : ""}</h2>
     ${open.map(piCard).join("") || `<p class="hint">Nothing waits.</p>`}
+    ${piLabels(S.pi.data.labels)}
     ${old.length ? `<h2>Answered</h2><table class="jrn"><thead><tr><th>Sprint</th><th>Picture</th><th>Answer</th><th>When</th><th></th></tr></thead><tbody>${old.map(r => `<tr><td class="mono">${esc(r.task)}</td><td class="mono">${esc(r.rel || "")}</td><td><span class="pill ${r.yes ? "ok" : "bad"}">${r.yes ? "yes" : "no"}</span> ${esc(r.note || "")}${r.state === "answered" && r.yes ? `<br><textarea data-pi-note="${esc(r.id)}" rows="2" maxlength="1000" aria-label="What should change, for a no" placeholder="What should change (for a no)">${esc(S.pi.notes[r.id] || "")}</textarea>` : ""}</td><td class="mono">${esc(when(r.answered_ts))}</td><td>${r.state === "answered" ? `<button class="act" type="button" data-act="${r.yes ? "pi-no" : "pi-yes"}" data-id="${esc(r.id)}">Change to ${r.yes ? "no" : "yes"}</button>` : ""}</td></tr>`).join("")}</tbody></table>` : ""}`;
 }
 // the timer's: someone who began to write a note while it loaded keeps the place

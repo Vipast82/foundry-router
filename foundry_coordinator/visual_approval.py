@@ -14,7 +14,7 @@ import json
 import os
 import re
 
-from . import model_calls, pictures
+from . import model_calls, picture_labels, pictures
 from .adapters.foundry import FoundryDenied, FoundryError
 from .profile import matches_any
 
@@ -575,7 +575,8 @@ def _step(c, P, t: dict, spec, rule, revision: str) -> None:
     c.store.update_session(sid, status="ended", outcome=verdict, ended_ts=c.clock())
     c.store.event(pid, tid, "model_visual_review", session_id=sid, detail={
         "verdict": verdict, "persona": persona, "served_model": served,
-        "revision": revision, "artifacts": arts, "findings": findings[:10]})
+        "revision": revision, "artifacts": arts, "findings": findings[:10],
+        "frames": picture_labels.frames_of(verdict, findings, [rel for rel, _, _ in frames])})
     remember_clean(c.store, pid, tid, [arts[r] for r in clean_frames(
         verdict, findings, [rel for rel, _, _ in frames])])
     if ((P.ws.head() != revision and not _frames_unchanged_since(P, spec, rule, revision)) or

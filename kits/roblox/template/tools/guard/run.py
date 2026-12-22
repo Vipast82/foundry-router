@@ -266,7 +266,7 @@ def start_bg(a, cmd):
     with open(path + ".pid", "w", encoding="utf-8") as f:
         f.write("%d\n" % p.pid)
     print("LOG %s" % G.rel(path))
-    print("BG started (runner pid %d). Result: py -3 tools\\guard\\run.py --wait %s" % (p.pid, G.rel(path)))
+    print("BG started (runner pid %d). Result: %s tools/guard/run.py --wait %s" % (p.pid, G.PY, G.rel(path)))
     return 0
 
 

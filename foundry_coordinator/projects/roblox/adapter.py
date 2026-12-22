@@ -778,6 +778,8 @@ class RobloxGameAdapter(GenericAdapter):
 
     def _done_check_cmd(self, task_id: str, skip: tuple = ()) -> str:
         flag = f" {self.SKIP_ROWS_FLAG} {','.join(skip)}" if skip else ""
+        if os.path.isfile(os.path.join(self.p.workspace, ".foundry", "kit.lock")):
+            return f"python tools/guard/done_check.py {task_id}{flag}"      # a kit game's own words
         return f"py -3 tools\\guard\\done_check.py {task_id}{flag}"
 
     def _prework_on(self, task_id: str) -> bool:
@@ -789,6 +791,37 @@ class RobloxGameAdapter(GenericAdapter):
             return lane_on(settings(SimpleNamespace(profile=self.p), task_id), "prework")
         except Exception:                                         # noqa: BLE001
             return False
+
+    SHORT_RULES = "docs/rules/short/"
+    RULE_FILES = ("docs/rules/SESSION_CORE.md", "AGENT_RULES.md", "docs/playbooks/PB1_WORKFLOW.md")
+
+    def short_files(self) -> list:
+        """The rule files that have a short version in this game."""
+        return [f for f in self.RULE_FILES if os.path.isfile(os.path.join(
+            self.p.workspace, *self.SHORT_RULES.split("/")[:-1], f.split("/")[-1]))]
+
+    def rule_texts(self, which: str = "full") -> str:
+        """The rules a building session goes by, as one text (replayset.py): the long files, or
+        the short ones where there are any ("" = this game has none)."""
+        short = self.short_files()
+        if which == "short" and not short:
+            return ""
+        out = []
+        for f in self.RULE_FILES:
+            rel = self.SHORT_RULES + f.split("/")[-1] if which == "short" and f in short else f
+            if os.path.isfile(os.path.join(self.p.workspace, *rel.split("/"))):
+                out.append(f"<!-- {f} -->\n" + self._read(rel))
+        return "\n\n".join(out)
+
+    def _short_rules(self) -> str:
+        """[automation] short_rules: which files are read in their short version."""
+        from types import SimpleNamespace
+        from ...automation import get
+        short = self.short_files() if get(SimpleNamespace(profile=self.p), "short_rules") else []
+        return "" if not short else (
+            " This game goes by the short rules: wherever a document names "
+            + ", ".join(short) + f", read the file of the same name in {self.SHORT_RULES} instead, "
+            "never the long one.")
 
     def rules_text(self, spec: TaskSpec) -> str:
         ws = self.p.workspace
@@ -802,7 +835,7 @@ class RobloxGameAdapter(GenericAdapter):
             core = ("Project rules: the Kilo-loaded core (docs/rules/CLINERULES_CORE.md, "
                     ".kilo/rules); AGENT_RULES.md is reference: read only the sections you "
                     "need.")
-        return (f"{core} The coordinator amendment (marker {AMENDMENT_MARKER}) applies. You run "
+        return (f"{core}{self._short_rules()} The coordinator amendment (marker {AMENDMENT_MARKER}) applies. You run "
                 f"exactly one sprint in this session: {spec.task_id}. {where}")
 
     # -- fast lane (UI-T0, [fast_lane] in the profile) ---------------------------------
@@ -1681,6 +1714,11 @@ Change no code or test file in this session; if one needs changing, stop and rep
         if any(t[5] for t in todo):
             self._lune_store(todo, out, info, cpath, revision, version)
         return out
+
+    def try_broken_lines(self, base: str, head: str, files: list, count: int) -> dict:
+        """[automation] broken_lines: would the Lune specs notice a wrong line? (broken_lines.py)"""
+        from . import broken_lines
+        return broken_lines.try_lines(self, base, head, files, count)
 
     def _lune_version(self, lune: str) -> str:
         try:

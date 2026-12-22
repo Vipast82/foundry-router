@@ -5,6 +5,10 @@ A sprint's picture review ends after two fix rounds. What is left comes here as 
 picture with what the reviewer still says about it. The sprint closes meanwhile. "Yes" keeps the
 picture; "no", with the owner's words, opens the sprint again for it. A signed-in admin or the
 project's owner answers (Automation -> Pictures); no key and no chat answers for them.
+
+v0.181.374, the label rows: past pictures the owner says "looks right" or "has a fault" of, to learn how
+often the picture reviewer is right (foundry_coordinator/picture_labels.py). What the reviewer said is
+not in the row, so the page cannot show it.
 """
 
 from __future__ import annotations
@@ -29,6 +33,11 @@ DDL = """CREATE TABLE IF NOT EXISTS picture_asks (
       mime TEXT, blob BLOB, state TEXT, yes INTEGER, note TEXT, by TEXT, asked_ts REAL,
       answered_ts REAL,
       PRIMARY KEY (project, id))"""
+DDL_LABELS = """CREATE TABLE IF NOT EXISTS picture_labels (
+      project TEXT, id TEXT, task TEXT, rel TEXT, mime TEXT, blob BLOB, state TEXT, good INTEGER,
+      by TEXT, asked_ts REAL, answered_ts REAL,
+      PRIMARY KEY (project, id))"""
+LABELS_SHOWN = 12
 MAX_IMAGE = 6_000_000
 MAX_OPEN = 300                            # of a project
 KEEP = 100                                # answered ones shown on the page
@@ -39,6 +48,7 @@ def _db(request: Request):
     svc = request.app.state.services
     if not getattr(svc, "_pictures_ddl", False):
         svc.db.execute(DDL)
+        svc.db.execute(DDL_LABELS)
         svc._pictures_ddl = True
     return svc.db
 
@@ -56,7 +66,12 @@ async def page(request: Request, project: str):
 
     def read():
         db = _db(request)
+        lab = {r["state"]: r["n"] for r in db.query(
+            "SELECT state, COUNT(*) AS n FROM picture_labels WHERE project=? GROUP BY state", (p,))}
         return {"project": p,
+                "labels": {"open": lab.get("open", 0), "answered": sum(lab.values()) - lab.get("open", 0),
+                           "rows": db.query("SELECT id, task, rel FROM picture_labels WHERE project=? AND "
+                                            "state='open' ORDER BY id LIMIT ?", (p, LABELS_SHOWN))},
                 "open": db.query(f"SELECT {ROW} FROM picture_asks WHERE project=? AND state='open' "
                                  "ORDER BY task, rel", (p,)),
                 "answered": db.query(f"SELECT {ROW} FROM picture_asks WHERE project=? AND state!='open' "
@@ -68,8 +83,9 @@ async def page(request: Request, project: str):
 @_guard
 async def image(request: Request, project: str, ask: str):
     _, p = _reader(request, project)
-    r = await run_in_threadpool(lambda: _db(request).query_one(
-        "SELECT mime, blob FROM picture_asks WHERE project=? AND id=? AND mime!=''", (p, ask)))
+    r = await run_in_threadpool(lambda: next(filter(None, (_db(request).query_one(
+        f"SELECT mime, blob FROM {t} WHERE project=? AND id=? AND mime!=''", (p, ask))
+        for t in ("picture_asks", "picture_labels"))), None))
     if not r:
         raise ControlError("no picture", "not_found", 404)
     return Response(bytes(r["blob"]), media_type=r["mime"],
@@ -80,7 +96,8 @@ async def image(request: Request, project: str, ask: str):
 @router.post(C + "/{project}/{ask}")
 @_guard
 async def answer(request: Request, project: str, ask: str):
-    """{yes: true | false, note}. An answer may be changed until the coordinator took it."""
+    """{yes: true | false, note}, of a label row: does it look right. An answer may be changed until
+    the coordinator took it."""
     s, p = _reader(request, project, True)
     b = await _body(request)
     if not isinstance(b.get("yes"), bool):
@@ -91,7 +108,9 @@ async def answer(request: Request, project: str, ask: str):
         n = _db(request).execute_count(
             "UPDATE picture_asks SET state='answered', yes=?, note=?, by=?, answered_ts=? WHERE "
             "project=? AND id=? AND state!='done'",
-            (int(b["yes"]), note, _who(s)[:80], time.time(), p, ask))
+            (int(b["yes"]), note, _who(s)[:80], time.time(), p, ask)) or _db(request).execute_count(
+            "UPDATE picture_labels SET state='answered', good=?, by=?, answered_ts=? WHERE project=? AND "
+            "id=? AND state!='done'", (int(b["yes"]), _who(s)[:80], time.time(), p, ask))
         if not n:
             raise ControlError("this picture is no longer asked about", "not_found", 404)
         return {"ok": True}
@@ -100,16 +119,12 @@ async def answer(request: Request, project: str, ask: str):
 
 # ---------------------------------------------------------------------------- the coordinator
 
-@router.post(W + "/ask")
-@_guard
-async def asked(request: Request):
-    """{project, items: [{id, task, title, rel, sha, revision, finding, image: base64}]}. Sent
-    again it changes nothing; a newer picture of the same frame takes the older one's place."""
-    b = await _body(request)
-    p = _coord(request, b.get("project"))
-    items = [x for x in (b.get("items") if isinstance(b.get("items"), list) else []) if isinstance(x, dict)]
-    rows = []
-    for x in items[:20]:
+def _items(b: dict) -> list:
+    """[(item, mime, bytes)] of a coordinator's pictures; what is no picture has no bytes."""
+    out = []
+    for x in (b.get("items") if isinstance(b.get("items"), list) else [])[:20]:
+        if not isinstance(x, dict):
+            continue
         try:
             blob = base64.b64decode(str(x.get("image") or ""), validate=True)
         except (binascii.Error, ValueError):
@@ -117,10 +132,23 @@ async def asked(request: Request):
         if len(blob) > MAX_IMAGE:
             raise ControlError(f"a picture is at most {MAX_IMAGE} bytes")
         mime = next((m for k, m in SHOT_MIME.items() if blob.startswith(k)), "")
+        out.append((x, mime, blob if mime else b""))
+    return out
+
+
+@router.post(W + "/ask")
+@_guard
+async def asked(request: Request):
+    """{project, items: [{id, task, title, rel, sha, revision, finding, image: base64}]}. Sent
+    again it changes nothing; a newer picture of the same frame takes the older one's place."""
+    b = await _body(request)
+    p = _coord(request, b.get("project"))
+    rows = []
+    for x, mime, blob in _items(b):
         rows.append((_text(x.get("id"), 64, "id"), _text(x.get("task"), 80, "task"),
                      str(x.get("title") or "")[:200], str(x.get("rel") or "")[:300],
                      str(x.get("sha") or "")[:64], str(x.get("revision") or "")[:64],
-                     str(x.get("finding") or "")[:2000], mime, blob if mime else b""))
+                     str(x.get("finding") or "")[:2000], mime, blob))
 
     def write():
         db, new = _db(request), 0
@@ -159,6 +187,48 @@ async def answers(request: Request, project: str = ""):
     return await run_in_threadpool(read)
 
 
+@router.post(W + "/labels")
+@_guard
+async def labels_asked(request: Request):
+    """{project, items: [{id, task, rel, image: base64}]}. Sent again it changes nothing."""
+    b = await _body(request)
+    p = _coord(request, b.get("project"))
+    rows = [(_text(x.get("id"), 64, "id"), str(x.get("task") or "")[:80], str(x.get("rel") or "")[:300], m, blob)
+            for x, m, blob in _items(b)]
+    if not all(r[3] for r in rows):
+        raise ControlError("an item is not a picture")
+
+    def write():
+        db, new = _db(request), 0
+        for r in rows:
+            if db.query_one("SELECT COUNT(*) AS n FROM picture_labels WHERE project=? AND state='open'",
+                            (p,))["n"] >= MAX_OPEN:
+                raise ControlError(f"{MAX_OPEN} pictures of this project wait for a label already", "full", 409)
+            new += db.execute_count(
+                "INSERT OR IGNORE INTO picture_labels (project, id, task, rel, mime, blob, state, good, by, "
+                "asked_ts, answered_ts) VALUES (?,?,?,?,?,?,'open',NULL,'',?,0)", (p, *r, time.time()))
+        return {"ok": True, "new": new}
+    return await run_in_threadpool(write)
+
+
+@router.get(W + "/labels")
+@_guard
+async def labels(request: Request, project: str = ""):
+    """The labels the coordinator has not taken yet."""
+    p = _coord(request, project)
+    rows = await run_in_threadpool(lambda: _db(request).query(
+        "SELECT id, good, answered_ts AS at FROM picture_labels WHERE project=? AND state='answered' ORDER BY id",
+        (p,)))
+    return {"answers": [{**r, "good": bool(r["good"])} for r in rows]}
+
+
+@router.post(W + "/labels/taken")
+@_guard
+async def labels_taken(request: Request):
+    """{project, answers: [[id, at]]}: counted. The picture goes, the row stays."""
+    return await _taken(request, "picture_labels")
+
+
 @router.post(W + "/withdraw")
 @_guard
 async def withdraw(request: Request):
@@ -179,6 +249,10 @@ async def withdraw(request: Request):
 async def taken(request: Request):
     """{project, answers: [[id, at]]}: acted on. The picture itself goes, the row stays to be
     read. An answer changed since it was read is not taken: it comes again."""
+    return await _taken(request, "picture_asks")
+
+
+async def _taken(request: Request, table: str):
     b = await _body(request)
     p = _coord(request, b.get("project"))
     got = [x for x in (b.get("answers") if isinstance(b.get("answers"), list) else [])
@@ -187,7 +261,7 @@ async def taken(request: Request):
     def write():
         db = _db(request)
         for i, at in got:
-            db.execute("UPDATE picture_asks SET state='done', mime='', blob=x'' WHERE project=? AND "
+            db.execute(f"UPDATE {table} SET state='done', mime='', blob=x'' WHERE project=? AND "
                        "id=? AND state='answered' AND answered_ts=?", (p, str(i), float(at)))
         return {"ok": True}
     return await run_in_threadpool(write)

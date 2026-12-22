@@ -1,3 +1,40 @@
+## v0.181.374 - Test a change before it ships: past sprints asked again, testers that are tested, and shorter rules behind a switch
+
+The last items of the improvement plan. Each one is a switch and is off for a deployed game, so AU's settings and behaviour do not change. All are in Automation -> Settings, Coordinator policy. No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md.
+
+**1. A replay set** (`replay_set`, `replay_cases`, `replay_runs`; on for a new Roblox game).
+- It keeps finished sprints whose review found a real fault that was then fixed, and some that were clean, as the reviewer gets them (without the project's memory, which may name the fault).
+- On Automation -> Quality an admin compares two personas, or the long rules with the short ones, on the same cases, several times each. The page says better, worse or "no difference shown", with the margin a difference must pass.
+- Nothing starts by itself, and no persona, prompt or model order is changed by it. Comparing reviewers costs cases x times x 2 model calls, comparing builders twice that. Two run at a time. A used-up budget, a pause or a router that does not answer only makes it wait.
+
+**2. The testers are tested.**
+- **Known-bad samples.** Every checker of a kit game must refuse a sample that is known to be bad. `tools/guard/known_bad.py` runs them; the commit hook starts it when a commit changes a checker, and blocks the commit when one lets its sample pass. Foundry's own tests do the same for each step of the gate's host half and for the release build check.
+- **`broken_lines`** (lines per finished sprint; 0 = off, 3 for a new Roblox game). After a sprint is done, some of the lines it changed are broken on purpose in a scratch copy, and the Lune specs run on each. The Quality tab shows how many a test noticed, the files no fast test reads, the lines whose break nobody noticed, and why a sprint could not be tried. No sprint waits for it.
+- **`picture_labels`** (0 = off). Automation -> Pictures shows past pictures without what the picture reviewer said; you answer "looks right" or "has a fault". The Quality tab then shows both kinds of mistake, per model.
+
+**3. Shorter rules** (`short_rules`; off, also for a new game).
+- The kit has a short version of its two longest rule files, in `docs/rules/short/`: 2,448 words in place of 8,334. With the switch on, the sessions read those. The long files stay the reference.
+- Not compared yet: that needs the replay set of a running game. Compare the two before you turn it on.
+- Four places where the kit's rules contradicted each other or its own tools are fixed in the long files too, and the guard scripts' own texts use the same words on Windows and Linux.
+
+Kit 1.7.0. An existing kit game gets it with `foundry-coordinator kit upgrade`.
+
+Docs: COORDINATOR.md ("The replay set", "Short rules", "Testing the testers"), ROBLOX_KIT.md, PB9_GUARDRAILS.md.
+
+Owner steps: none. When you want them: collect the cases of the replay set once (Quality tab), and set `picture_labels` to 100 and answer the pictures.
+
+Known:
+- Broken lines cover what the Lune specs can read. What only Studio plays is not covered; such files are counted as "no fast test reads".
+- A broken line that changes nothing (a log, a limit nobody reaches) counts as not noticed. The figure is a trend, not a grade.
+- The replay set's cases are what the reviewer of that time found or passed. A new reviewer that finds a real fault in a "clean" case counts as wrong there: look at such a case before you decide.
+- Pictures judged before this release count only where the record says for certain what was said about that picture.
+- The known-bad samples test the checkers as they are in the folder, not as they are staged.
+- The known-bad samples take about 20 seconds in a commit that changes a checker.
+
+Independent review: two passes (security; correctness and Lead coverage), fixes, a code review and a check of the fixes. Security, all low: the page showed parts of an answer without a type check, a link in the scratch copy was followed, a label row could be of a sprint whose reviewer's words the page already shows. Correctness: a finished build was paid for again when only its review was refused, two big sprints ended a comparison, a short router outage ended it too, a persona that never answers went on being compared, a run that never ended counted as noticed, a switch turned off in mid-run blocked the other games' broken lines, a paused project lost its cases, old picture reviews named pictures they had not looked at, a build without a needed file could count as good, a fault counted as found when only its file was named, and the short rules left out seven lines and pointed back to the long file. The check of the fixes: an outage at the moment a call is registered still ended a comparison, and a slow but healthy run could count as one that never ended. All fixed.
+
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7 and Chrome, in Docker; without Node, whose page tests ran on Windows): 11904 passed, 456 skipped, in 19 min 18 s; one test, here and on Windows, still expected an older text, was corrected and passed. On Windows, in three parts, the test files that name a changed file or use a helper that does: 5188 passed, 6 skipped. After these runs only test files changed. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.374
+
 ## v0.181.373 - Nine switches for a Roblox game: tested merges, a player walk, reviews and limits that end, and a Quality tab that measures them
 
 The first items of the improvement plan. **Each one is a switch, and each is off for a deployed game until its owner turns it on**, so AU's settings and behaviour do not change. The kit's example for a new Roblox game has them on. All are in Automation -> Settings, Coordinator policy. No Windows slot is enrolled on this router, and the "do not enrol a Windows slot yet" line stays at the top of WINDOWS_SLOT_RUNBOOK.md and INSTALL_SLOTS.md.

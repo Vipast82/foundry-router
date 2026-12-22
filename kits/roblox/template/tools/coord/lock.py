@@ -190,7 +190,8 @@ def acquire(kind, sprint, what, owner, wait_min, poll=10.0, stale_min=STALE_MIN,
             if holder != last:
                 print("held by: %s" % describe(holder, stale_min), flush=True)
                 if holder and stale_state(holder, stale_min)[0]:
-                    print("STALE: the owner is gone; `py -3 tools\\coord\\lock.py break-stale %s` frees it" % kind)
+                    print("STALE: the owner is gone; `%s tools/coord/lock.py break-stale %s` frees it"
+                          % ("py -3" if os.name == "nt" else "python3", kind))
                 last = holder
         if time.time() >= deadline:
             holder = read(p)

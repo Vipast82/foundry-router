@@ -23,6 +23,8 @@ from . import model_calls as MC
 from .adapters.base import sum_tokens
 
 SWEEP_EVERY_S = 300
+TESTERS_EVERY_S = 60
+REPLAY_EVERY_S = 20                      # the replay set's part of the page
 SHOW_EVERY_S = 600                       # the measures are counted again this often
 BACK_DAYS = 30
 SESSIONS_A_SWEEP = 20
@@ -619,6 +621,12 @@ def gate_no_product(store, P, tasks):
     return gate_faults.measure(store, P, tasks)
 
 
+@measure
+def lines_broken(store, P, tasks):
+    from . import broken_lines
+    return broken_lines.measure(store, P, tasks)
+
+
 def models(store, P, tasks: list) -> list:
     """Per role and served model: sessions, calls and tokens."""
     agg: dict = {}
@@ -671,6 +679,16 @@ def build(store, P) -> dict:
     return out
 
 
+def testers(store, P) -> dict:
+    """What is known about the tests and the picture reviewer themselves."""
+    from . import broken_lines, picture_labels
+    try:
+        return {"broken": broken_lines.missed(store, P), "broken_on": broken_lines.count(P) > 0,
+                "labels": picture_labels.status(store, P)}
+    except Exception:                                            # noqa: BLE001 (not the page)
+        return {}
+
+
 def status(c) -> dict:
     """The heartbeat's `quality` block, counted again every SHOW_EVERY_S."""
     out, mem = {}, _mem(c)
@@ -683,5 +701,17 @@ def status(c) -> dict:
             except Exception as e:                               # noqa: BLE001
                 block = {"on": on(P), "error": f"{type(e).__name__}: {e}"[:200]}
             mem[("shown", pid)] = (now, block)
-        out[pid] = block
+        at, rep = mem.get(("replay", pid), (None, None))
+        if rep is None or now - at >= REPLAY_EVERY_S:
+            from . import replayset
+            try:
+                rep = replayset.status(c, P)
+            except Exception as e:                               # noqa: BLE001
+                rep = {"on": replayset.on(P), "error": f"{type(e).__name__}: {e}"[:200]}
+            mem[("replay", pid)] = (now, rep)
+        at, tst = mem.get(("testers", pid), (None, None))
+        if tst is None or now - at >= TESTERS_EVERY_S:
+            tst = testers(c.store, P)
+            mem[("testers", pid)] = (now, tst)
+        out[pid] = {**block, "replay": rep, **tst}
     return out

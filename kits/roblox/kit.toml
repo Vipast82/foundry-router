@@ -4,7 +4,7 @@
 
 [kit]
 name = "roblox"
-version = "1.6.0"
+version = "1.7.0"
 
 [files]
 # Files that exist only in a Rojo game (studio_sync = "rojo").

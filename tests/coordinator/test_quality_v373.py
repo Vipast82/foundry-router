@@ -87,7 +87,8 @@ def test_off_asks_nobody_and_writes_nothing(tmp_path):
     c, P, f, clk, _ = world(tmp_path, on=False)
     ended(c, "s1")
     assert not Q.on(P) and Q.sweep(c, P) == 0 and f.asked == []
-    assert Q.status(c) == {"game": {"on": False}}
+    st = Q.status(c)["game"]
+    assert st["on"] is st["broken_on"] is False and not st["broken"] and not st["labels"]["asked"]
     assert not c.store.q("SELECT name FROM sqlite_master WHERE name='session_facts'")
     automation.set_live(P, "quality_records", True)
     assert Q.on(P)

@@ -224,9 +224,9 @@ def audit(calls, msgs, window):
         lvl = 2 if n >= 3 else 1 if n >= 2 else 0
         if lvl:
             findings.append((lvl, "EDIT FAILS: %d failed edits on %s" % (n, path),
-                             "Read just the target range fresh (py -3 tools\\guard\\outline.py %s --grep \"<anchor>\"), "
+                             "Read just the target range fresh (%s tools/guard/outline.py %s --grep \"<anchor>\"), "
                              "copy old_text from that output exactly, edit one hunk <= 60 lines. Never retype "
-                             "old_text from memory. CRLF files: anchor on a single line." % path))
+                             "old_text from memory. CRLF files: anchor on a single line." % (G.PY, path)))
 
     # --- oversized edits/writes
     big = [c for c in recent if c["name"] in ("editor", "write_to_file")
@@ -240,8 +240,8 @@ def audit(calls, msgs, window):
     if unobs:
         findings.append((1 if len(unobs) < 3 else 2,
                          "TERMINAL: %d commands whose completion was not observed" % len(unobs),
-                         "Never re-run them blind. Run through the logger: py -3 tools\\guard\\run.py --name <n> -- <command>, "
-                         "then read the log it prints (tmp\\guard\\cmd\\...). EXIT= in the log is the truth."))
+                         "Never re-run them blind. Run through the logger: %s tools/guard/run.py --name <n> -- <command>, "
+                         "then read the log it prints (tmp/guard/cmd/...). EXIT= in the log is the truth." % G.PY))
 
     # --- re-reads of unchanged files
     reads = collections.defaultdict(list)  # path -> [(ts, ranged)]
@@ -301,7 +301,7 @@ def audit(calls, msgs, window):
                          "%d lines, %d KB)" % (len(bigreads), BIG_FILE_LINES, BIG_FILE_BYTES // 1000,
                                                sum(b[0] for b in bigreads) // 1000, bigreads[0][2], bigreads[0][1],
                                                bigreads[0][0] // 1000),
-                         "Outline first: py -3 tools\\guard\\outline.py <file>, then --range a:b."))
+                         "Outline first: %s tools/guard/outline.py <file>, then --range a:b." % G.PY))
 
     # --- whole-file line-ending flips in the working tree (hook blocks these at commit)
     try:
@@ -312,8 +312,8 @@ def audit(calls, msgs, window):
         if fl:
             findings.append((1, "EOL FLIP: %d file(s) changed line endings wholesale vs HEAD (%s)"
                              % (len(fl), ", ".join("%s %s->%s" % (p, h, w) for p, h, w in fl[:3])),
-                             "Your write path converted the whole file. Run py -3 tools\\guard\\eol.py --fix-all "
-                             "now (keeps your edits), and use the editor tool, not Set-Content/Out-File, for these files."))
+                             "Your write path converted the whole file. Run %s tools/guard/eol.py --fix-all "
+                             "now (keeps your edits), and use the editor tool, not Set-Content/Out-File, for these files." % G.PY))
     except Exception:
         pass
 

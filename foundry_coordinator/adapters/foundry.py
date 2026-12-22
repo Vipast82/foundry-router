@@ -299,6 +299,18 @@ class FoundryClient:
         return self._req("POST", "/v1/foundry/control/pictures/withdraw",
                          {"project": project_id, "ids": ids}, timeout=20)[0]
 
+    def labels_ask(self, project_id: str, items: list) -> dict:
+        return self._req("POST", "/v1/foundry/control/pictures/labels",
+                         {"project": project_id, "items": items}, timeout=60)[0]
+
+    def labels_answers(self, project_id: str) -> dict:
+        return self._req("GET", "/v1/foundry/control/pictures/labels",
+                         query={"project": project_id}, timeout=20)[0]
+
+    def labels_taken(self, project_id: str, answers: list) -> dict:
+        return self._req("POST", "/v1/foundry/control/pictures/labels/taken",
+                         {"project": project_id, "answers": answers}, timeout=20)[0]
+
     # -- control center (control_api.py) ----------------------------------------------
 
     def telemetry(self, batch: dict) -> dict:

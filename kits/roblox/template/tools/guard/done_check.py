@@ -173,7 +173,7 @@ def check(sid, tier_arg, skip=(), phase="close"):
             rep.add("NOTE", "PLAN", "%d STUCK note(s) in the plan - name them in the summary's Blocked / Issues" % len(stuck))
     else:
         tier = tier_arg or "A"
-        rep.add("FAIL", "PLAN", "missing docs/progress/%s_PLAN.md (py -3 tools\\guard\\plan_new.py %s)" % (sid, sid))
+        rep.add("FAIL", "PLAN", "missing docs/progress/%s_PLAN.md (%s tools/guard/plan_new.py %s)" % (sid, G.PY, sid))
     rep.add("NOTE", "TIER", tier)
 
     # COMMITS

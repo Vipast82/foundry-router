@@ -2,7 +2,7 @@
 
 The one rule file every session needs. The coding client loads it for every session. Every line is binding. `AGENT_RULES.md` is the reference behind it: read a section only when the trigger table (§13), a skill or the plan names it. Where they differ, this file wins; report the mismatch in the summary. The game's own rules are in `docs/rules/GAME_RULES.md`. Fast-lane tasks also follow `docs/rules/FAST_LANE_RULES.md` and the `roblox-fast-lane` skill.
 
-The game's identity (name, ids, env prefix, Studio sync mode, ports) is in `game.toml`. On Windows, `python` below may be `py -3`.
+The game's identity (name, ids, env prefix, Studio sync mode, ports) is in `game.toml`. `python` below may be `py -3` on Windows and is `python3` on a Linux slot.
 
 ## 1. Run
 - The Foundry coordinator runs this session: **one sprint**, named in the kickoff. Never start, chain or "get a head start on" another (AGENT_RULES §1, §1a).
@@ -18,7 +18,7 @@ The game's identity (name, ids, env prefix, Studio sync mode, ports) is in `game
 
 ## 3. The plan is your memory
 - `docs/progress/<ID>_PLAN.md` is written by the coordinator (or `python tools/guard/plan_new.py <ID>` when none exists). Do its STEP 0 in the first session only. Keep one `NEXT:` line and change it only with `python tools/guard/plan_new.py <ID> --set-next "<text>"` (the old line moves to `docs/progress/<ID>_PLAN_HISTORY.md`). Tick `- [x]` with the commit sha / evidence line as each step finishes, and write verified facts under Notes as `path:line — fact`. In a fresh session, resume from the plan, never from recollection.
-- **Scope:** touch only the plan's "Files this sprint may change" (plus closeout files). Never create or widen that list. A needed file outside it is a `SCOPE_REQUEST` (§6), never an edit. No refactors, renames or cleanup of earlier code (AGENT_RULES §3).
+- **Scope:** touch only the plan's "Files this sprint may change" (plus closeout files). Never create or widen that list; in a plan `plan_new.py` scaffolded, fill its gaps only with files the sprint block names. A needed file outside it is a `SCOPE_REQUEST` (§6), never an edit. No refactors, renames or cleanup of earlier code (AGENT_RULES §3).
 - `## Needs` lists the services the sprint uses (`none`, `audio`, `images`, …); the coordinator turns tools on from it.
 
 ## 4. Code and tests

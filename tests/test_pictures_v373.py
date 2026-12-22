@@ -135,6 +135,7 @@ const toast = () => {}; const vals = {};
 """, encoding="utf-8")
     r = subprocess.run(["node", str(f)], capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr[:3000]
+    assert "Check the picture reviewer" not in r.stdout                  # nothing to label: no section
     o = json.loads(r.stdout.strip().splitlines()[-1])
     h = o["first"]
     for x in ("<b>Menu", "<i>gone", "<u>five"):
@@ -151,3 +152,57 @@ def test_the_page_has_the_tab_wired():
     assert 'id="tab-pictures"' in html and 'id="v-pictures"' in html
     assert 'if (S.view === "pictures") return renderPictures();' in html
     assert 'else if (a.startsWith("pi-")) pictureClick(a, b);' in html
+
+
+# ------------------------------------------------------------------ v0.181.374: is the reviewer right?
+
+def test_the_owner_labels_past_pictures_and_is_not_told_what_was_said(env):  # noqa: F811
+    son, sh = _son(env)
+    c, k = env["c"], {"Authorization": "Bearer c-key"}
+    env["svc"].config_store.config.clients.append(
+        ClientConfig(name="coordinator-2", key="c-key", scopes=["orchestration"]))
+    it = {"id": "l1", "task": "A-1", "rel": "docs/evidence/A-1/menu.png", "image": base64.b64encode(PNG).decode(),
+          "fault": True, "finding": "the button is cut off"}
+    send = lambda *x: c.post(W + "/labels", headers=k, json={"project": "sonsgame", "items": list(x)})   # noqa: E731
+    assert send(it, {**it, "id": "l2"}).json()["new"] == 2 and send(it).json()["new"] == 0
+    assert send({**it, "id": "l3", "image": base64.b64encode(b"text").decode()}).status_code == 400
+    d = son.get(P + "sonsgame").json()
+    assert d["labels"] == {"open": 2, "answered": 0, "rows": [
+        {"id": "l1", "task": "A-1", "rel": it["rel"]}, {"id": "l2", "task": "A-1", "rel": it["rel"]}]}
+    assert not d["open"] and "cut off" not in json.dumps(d)
+    assert son.get(P + "sonsgame/l1/image").content == PNG
+    # a label is no answer to a question: it waits for nobody and opens nothing
+    assert son.post(P + "sonsgame/l1", json={"yes": True}).status_code == 403
+    assert son.post(P + "sonsgame/l1", headers=sh, json={"yes": False}).status_code == 200
+    got = c.get(W + "?project=sonsgame", headers=k).json()
+    assert got["answers"] == [] and got["open_tasks"] == []
+    [a] = c.get(W + "/labels?project=sonsgame", headers=k).json()["answers"]
+    assert (a["id"], a["good"]) == ("l1", False)
+    for body in ([["l1", a["at"] - 1]], [["l1", a["at"]]]):                      # changed meanwhile: comes again
+        assert c.post(W + "/labels/taken", headers=k, json={"project": "sonsgame", "answers": body}).status_code == 200
+        left = c.get(W + "/labels?project=sonsgame", headers=k).json()["answers"]
+        assert len(left) == (body[0][1] != a["at"])
+    assert son.get(P + "sonsgame/l1/image").status_code == 404
+    assert son.post(P + "sonsgame/l1", headers=sh, json={"yes": True}).status_code == 404
+    assert son.get(P + "sonsgame").json()["labels"]["answered"] == 1
+    for key in (INF_KEY, BRIDGE_A_KEY):
+        bad = {"Authorization": f"Bearer {key}"}
+        assert c.get(W + "/labels?project=sonsgame", headers=bad).status_code in (401, 403)
+        assert c.post(W + "/labels", headers=bad, json={"project": "sonsgame", "items": [it]}).status_code in (401, 403)
+        assert c.post(W + "/labels/taken", headers=bad, json={"project": "sonsgame", "answers": []}).status_code in (401, 403)
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node not installed")
+def test_the_tab_shows_the_pictures_to_label(tmp_path):
+    f = tmp_path / "t.js"
+    d = {"open": [], "answered": [], "labels": {"open": 40, "answered": 60, "rows": [
+        {"id": "l<1>", "task": "A-1", "rel": "docs/<b>.png"}]}}
+    f.write_text(PRELUDE + _js() + "\nreply = " + json.dumps(d) + """;
+renderPictures().then(() => console.log(JSON.stringify(el.innerHTML))).catch(e => { console.error(e); process.exit(1); });
+""", encoding="utf-8")
+    r = subprocess.run(["node", str(f)], capture_output=True, text=True, encoding="utf-8")
+    assert r.returncode == 0, r.stderr[:3000]
+    h = json.loads(r.stdout.strip().splitlines()[-1])
+    assert "Check the picture reviewer (40 left)" in h and "60 labelled so far" in h
+    assert "docs/&lt;b&gt;.png" in h and "l<1>" not in h and "Looks right" in h and "Has a fault" in h
+    assert "pictures/proj/l%3C1%3E/image" in h

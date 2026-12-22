@@ -111,7 +111,7 @@ def main(argv=None):
         print("EOL OK: no whole-file line-ending flips against HEAD")
         return 0
     for p, hs, ws in found:
-        print("EOL FLIP %s HEAD=%s now=%s  -> py -3 tools\\guard\\eol.py --fix %s" % (p, hs, ws, p))
+        print("EOL FLIP %s HEAD=%s now=%s  -> %s tools/guard/eol.py --fix %s" % (p, hs, ws, G.PY, p))
     return 1
 
 

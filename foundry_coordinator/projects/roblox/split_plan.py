@@ -51,9 +51,9 @@ def part(text: str, tid: str, ids: list, n: int, size: dict, tier: str, high: bo
         f"- [ ] Gate: `tools\\gate.ps1 -Sprint {sid} -Files <...> -Suites {fid}_check -Tier {tier}` ... `-Finish` "
         f"-> `GATE {sid} PASS`",
         f"- [ ] Commit by explicit paths `{sid}: <title>`; check `git show --stat` + `git status --porcelain`",
-        f"- [ ] `py -3 tools\\guard\\done_check.py {sid} --phase build` -> PASS (BUILD ends here)",
+        f"- [ ] `python tools/guard/done_check.py {sid} --phase build` -> PASS (BUILD ends here)",
         f"- [ ] (CLOSE) summary from shipped code + STATE row, committed as `{sid}: closeout`",
-        f"- [ ] (CLOSE) `py -3 tools\\guard\\done_check.py {sid}` -> `DONE-CHECK {sid} PASS`", "",
+        f"- [ ] (CLOSE) `python tools/guard/done_check.py {sid}` -> `DONE-CHECK {sid} PASS`", "",
         _section(text, KEPT[3]) or "## Stop conditions\n- A file outside the list above -> a SCOPE_REQUEST, "
         "never an edit (§3).\n",
         "## Notes (facts verified this session, file:line - write here instead of re-reading)", "",

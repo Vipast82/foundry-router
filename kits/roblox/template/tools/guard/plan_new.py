@@ -109,7 +109,7 @@ def build_plan(sid, tf, line_no, block):
     L = []
     L.append("# %s — PLAN" % title)
     L.append("")
-    L.append("**SCAFFOLDED by `tools/guard/plan_new.py` %s at HEAD %s from `%s` line %d.** A coordinator plan always wins over this. Fix every `<FILL>` in STEP 0." % (today, head, tf, line_no))
+    L.append("**SCAFFOLDED by `tools/guard/plan_new.py` %s at HEAD %s from `%s` line %d.** A coordinator plan always wins over this. Fix every `<FILL>` in STEP 0 from the sprint block; the file list takes only files the block names (another file is a SCOPE_REQUEST, §3)." % (today, head, tf, line_no))
     L.append("**Tier:** %s · **Depends on:** %s" % (tier, get(f, "depends on") or "<FILL>"))
     L.append("")
     L.append("## Goal")
@@ -118,7 +118,7 @@ def build_plan(sid, tf, line_no, block):
     L.append("## Files this sprint may change")
     named = [p for p in paths if p not in ("tests/checks/%s_check.lua" % fid, "default.project.json")]
     if not named:
-        L.append("- `<FILL: every src/ file the Deliverables name - the block gave no explicit paths>`")
+        L.append("- `<FILL: only the src/ files the Deliverables name; none named = a SCOPE_REQUEST>`")
     for p in paths:
         note = "  <- only if the test needs a Rojo mount; delete otherwise" if p == "default.project.json" else ""
         L.append("- `%s`%s" % (p, note))
@@ -133,7 +133,7 @@ def build_plan(sid, tf, line_no, block):
     bf = big_files(get(f, "read first"))
     if bf:
         L.append("")
-        L.append("Over 300 lines - outline first, then read ranges (`py -3 tools\\guard\\outline.py <file>`):")
+        L.append("Over 300 lines - outline first, then read ranges (`python tools/guard/outline.py <file>`):")
         for p, n in bf:
             L.append("- `%s` (%d lines)" % (p, n))
     L.append("")
@@ -149,20 +149,20 @@ def build_plan(sid, tf, line_no, block):
         L.append("%d. C%d %s" % (i, i, a))
     L.append("")
     L.append("## Steps (tick `[x]` + commit sha / evidence line as each finishes - after compaction this list IS your memory)")
-    L.append("- [ ] STEP 0 (first session only): one read of each Read-first item; log `DRIFT:` lines in `docs/progress/%s_EVIDENCE_RAW.log`; fix every `<FILL>` here" % sid)
+    L.append("- [ ] STEP 0 (first session only): one read of each Read-first item; log `DRIFT:` lines in `docs/progress/%s_EVIDENCE_RAW.log`; fix every `<FILL>` here from the block (never a file it does not name)" % sid)
     for d in del_items:
         L.append("- [ ] %s" % d[:220])
     if tier in ("A", "B"):
         L.append("- [ ] `tests/checks/%s_check.lua` (folder mount: no project-file change, no Rojo restart): one function per acceptance line + `negativeControl` (must FAIL) - write the test before or with the code (§8)" % fid)
         L.append("- [ ] Lune specs for any pure module touched (`lune run tests/lune/run.luau`), §32")
-        L.append("- [ ] Gate: `tools\\gate.ps1 -Sprint %s -Files <...> -Suites %s_check -Tier %s` ... `-Finish` -> `GATE %s PASS`" % (sid, fid, tier, sid))
+        L.append("- [ ] Gate: `tools/gate.ps1 -Sprint %s -Files <...> -Suites %s_check -Tier %s` ... `-Finish` -> `GATE %s PASS`" % (sid, fid, tier, sid))
     else:
         L.append("- [ ] Must-pass checklist + numbers per asset (Tier C test), `git diff --stat -- src tests` quoted empty")
     L.append("- [ ] Commit by explicit paths `%s: <title>`; check `git show --stat` + `git status --porcelain` (report sha + files, §18)" % sid)
-    L.append("- [ ] `py -3 tools\\guard\\done_check.py %s --phase build` -> PASS (BUILD ends here: NOT DONE, `NEXT: CLOSE`)" % sid)
+    L.append("- [ ] `python tools/guard/done_check.py %s --phase build` -> PASS (BUILD ends here: NOT DONE, `NEXT: CLOSE`)" % sid)
     L.append("- [ ] (CLOSE) summary FROM SHIPPED CODE + STATE row (<= 600 chars), committed as `%s: closeout`" % sid)
     L.append("- [ ] (CLOSE) New API, decisions, known issues: `MEMORY_NOTE` lines (<= 400 chars each) in the final report (never edit docs/memory or docs/progress/state)")
-    L.append("- [ ] (CLOSE) `py -3 tools\\guard\\done_check.py %s` -> `DONE-CHECK %s PASS`; paste it in the final report (sessions never push)" % (sid, sid))
+    L.append("- [ ] (CLOSE) `python tools/guard/done_check.py %s` -> `DONE-CHECK %s PASS`; paste it in the final report (sessions never push)" % (sid, sid))
     L.append("")
     L.append("## Stop conditions")
     L.append("- A file outside the list above -> a SCOPE_REQUEST, never an edit (§3).")
