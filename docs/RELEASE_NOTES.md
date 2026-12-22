@@ -1,3 +1,41 @@
+## v0.181.378 - An idle Studio slot cleans itself up, and the router works behind your own reverse proxy
+
+### The clean-up of an idle slot
+
+- **What it is.** A slot's disk filled with the game's whole history, the branches of finished sprints and old evidence pictures. The coordinator now clears an idle remote slot (Linux or Windows) once a day and after a sprint on it ended. The first slot of a project is cleaned alone, the others a day later.
+- **Nothing is removed before the copy on your machine is checked.** Changed and untracked files go to `slot-saves` there and are compared by number, size and hash. Every commit on the slot must be there with its whole history; one that the main branch does not hold goes into a backup file first, which is read back. That includes commits nothing leads to any more, such as a branch that was pushed over or a dropped stash.
+- **What goes:** branches of finished sprints, old evidence in the slot's checkouts, the scratch folders `.plan/tmp` and `tmp` (these two are not saved), and history older than 21 days. Never less history than back to the first start of every open sprint. The full copy on your machine keeps everything; the clean-up only reads it.
+- **The new copy is made beside the old one and checked by git before the old one goes.** Cut off at any point, the slot's copy is whole. Without room for both, the other steps are done and the board says how much is missing.
+- **A branch from before the cut still works.** The coordinator sees that the slot lacks its older commits and sends them along; no gate stops for it.
+- **It gives way** to a sprint, a gate or a Blender job that needs the slot, between two steps. When the connection breaks, the slot stays locked until nothing of the clean-up runs there any more.
+- **What a slot answers is checked** like any input: full commit ids only, limits on what it may send, ordinary file names in what is saved, and no commit goes into the slot's copy that the slot's checkouts did not send in full. It sends only what your machine lacks.
+- **The backup files belong together.** `slot-saves/<slot>` holds them, with a list beside each. A new one holds only new commits, and each is checked by its hash before it counts. When 40 GB are full, move the slot's whole folder; the next clean-up starts a new one.
+- **The status board** says when a slot was cleaned and how much that freed, or at which step it stopped and why. After a failed step the slot works as before; it is tried again a day later, with a notice to the Lead.
+- **Settings** (project settings, Automation): `slot_cleanup` (on) and `slot_history_days` (21). To choose the moment of the first clean-up, turn the first one off before the update. By hand: `slot-keep <project> clean --slot <id> --yes`.
+- **A user's own slots** are cleaned by that user's coordinator and saved on their machine. The slot's host needs this release's scripts once: `setup-host.sh --repair`.
+- The slot image changed (its start script reads a shortened history). Fleet names slots with an older image; the image update is the usual one.
+- A script edited by hand in Studio keeps its "accept" and "merge" answers when it was last pushed before the slot's history starts.
+- A test of the review evidence failed about once in a thousand runs, when a commit's short id held no digit. The test now makes one that does.
+
+### The router behind your own reverse proxy
+
+- **What it is.** The router can be reached under your own DNS name with https, through your reverse proxy, as well as on its own port 11436. Signing in, secrets and the address allow-list then work through it as they do in your network.
+- **Two new fields** on Access → Secrets → Transport: the trusted proxy's address and the router's public https address. Both are empty by default, and then nothing changes. docs/INSTALL_ROUTER.md, section 6, has the settings for nginx, Caddy and Traefik.
+- **Only the trusted proxy may say** that a request came over https, and from whom. Broad address ranges and Docker's own gateway are refused, with the reason.
+- **The public address is for browsers.** The install commands for workstations, slots and git servers name the router's own address, as before. On a page opened through the proxy they say `ROUTER-ADDRESS.invalid`: write the router's address there. The installers say so when they show a certificate (the Windows slot installer does not yet).
+- **Before the router can be reached from outside your network, turn users on.**
+- A change that would shut out the page you save it from is refused, with the reason, also in the Full admin chat. A restore or an import never changes the two fields, and every change of them is logged.
+- Wrong sign-in tries and wrong enrolment codes are counted per `/64` network for public IPv6 addresses. Devices with home addresses (`fe80::`, `fd..`) count one by one, as before.
+- The workstation and slot container scripts accept an https router address without a port.
+
+AU's personas, routes and packets do not change. Its slots are cleaned from this release on, unless `slot_cleanup` is off.
+
+Tests: the clean-up ran with the real scripts and the real git on throwaway repositories, on Linux and on Windows: stopped at every step, with a full disk, a push in the middle, damaged and deleted backup files, and in 256 clean-ups of random histories. It has not run on a real slot yet, nor on a copy as big as a real game. The proxy settings were tested at each route that asks whether a request came over https, and about 58,000 requests to the old and the new version with both fields empty gave the same answers. No real nginx, Caddy or Traefik was used. v0.181.378
+
+Independent review: the clean-up in one pass for security and five for the safety of the data, the last of which found no lost data; the proxy in two passes for security. Found and fixed before release, among others: commits nothing leads to that would have gone without a backup, a store of the agent lanes that would have lost files it borrows, a slot that sent the whole game when only one commit was new, a damaged backup file that counted as good, and a setting that could shut out the page it was saved from. The fixes of the last pass of each were tested, not reviewed again. v0.181.378
+
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker): 12773 passed, 330 skipped, in 33 min 26 s. On Windows, in four parts, the test files that name a changed file or use a helper that does: 10039 passed, 82 skipped. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.378
+
 ## v0.181.377 - The Active Use page no longer stops the router for a moment on a busy log, and the test that measures it judges its best round
 
 - **Monitor → Active Use.** The page reloads every 10 seconds. Its figures read every request of the time shown into memory at once. The read ran beside the router's other work, but while so many rows were there, Python's memory clean-up stopped everything for as long as it walked them: up to 0.36 s, more than once per load, for 200,000 requests on a loaded Linux machine. The rows are now read a few at a time and the longest wait there was 0.07 s. The page shows the same figures.

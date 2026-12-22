@@ -396,19 +396,20 @@ _WRITING = {("unblock", None), ("extend-time", None), ("approve", None), ("rejec
             ("memory", "reindex"), ("playbook", "init"), ("playbook", "add"),
             ("playbook", "reindex"),
             *(("slot-keep", k) for k in ("push", "save-dirty", "sparse", "repack", "foundry",
-                                         "image", "lane-keys", "upgrade"))}
+                                         "image", "lane-keys", "upgrade", "clean"))}
 # (a new command is entered here, or in the list of reading ones in the tests)
 
 
 def _slot_keep_cmd(c, a) -> int:
     """slot-keep PROJECT status | push | save-dirty | sparse | repack | foundry | image
-    | lane-keys | upgrade [--slot ID] [--yes] [--version X.Y.Z]: the slot upkeep of slotkeep.py by hand. `sparse`,
+    | lane-keys | upgrade | clean [--slot ID] [--yes] [--version X.Y.Z]: the slot upkeep of slotkeep.py by hand. `sparse`,
     `repack` and `image` change files on the slot and need --yes; `sparse` saves each
     checkout's dirty files to the workstation first. `foundry` and `image` (v0.181.300) run only
     on an idle slot: the deployed Foundry now, or the slot image of a release
     (`ssh <slot> foundry-slot update`, which switches the container only while idle).
     `upgrade` (v0.181.355): a remote Windows slot's `foundry-slot upgrade` now, whatever
-    slot_auto_upgrade says (the idle checks still apply); prints the slot's answer."""
+    slot_auto_upgrade says (the idle checks still apply); prints the slot's answer.
+    `clean` (v0.181.378): the clean-up of slot_clean.py on one idle slot now; needs --slot and --yes."""
     from . import slotkeep as K
     from . import slots as SL
     P = c.projects.get(a.project)
@@ -425,6 +426,10 @@ def _slot_keep_cmd(c, a) -> int:
         print(f"{a.kcmd} changes files on {', '.join(ids)}; add --yes to run it"
               + (" (it builds the slot image and switches the container when the slot is idle: "
                  "Studio restarts)" if a.kcmd == "image" else ""))
+        return 2
+    if a.kcmd == "clean" and not (getattr(a, "slot", "") and getattr(a, "yes", False)):
+        print("clean saves a slot's own files and commits here, then removes finished branches, old evidence, scratch "
+              "files and old history on it: name the slot with --slot and add --yes")
         return 2
     rc = 0
     stamp = time.strftime("%Y%m%d-%H%M%S")
@@ -470,6 +475,9 @@ def _slot_keep_cmd(c, a) -> int:
                           + f"; list {got['list']}")
                     if a.kcmd == "sparse":
                         print(f"{sid}: {co}: sparse without docs/evidence, now {K.sparse(slot, co)}")
+            elif a.kcmd == "clean":
+                from . import slot_clean
+                rc = rc or slot_clean.by_hand(c, P, sid, slot)
             elif a.kcmd == "repack":
                 print(f"{sid}: bare copy repacked, now {K.repack(slot)}")
             elif a.kcmd == "lane-keys":
@@ -1284,17 +1292,18 @@ def main(argv=None, clients=None, foundry=None) -> int:
                                          "checkouts, repack the bare copy")
     x.add_argument("project")
     x.add_argument("kcmd", choices=["status", "push", "save-dirty", "sparse", "repack", "foundry",
-                                    "image", "lane-keys", "upgrade"],
+                                    "image", "lane-keys", "upgrade", "clean"],
                    help="foundry: send the deployed Foundry to an idle slot now; image: build the "
                         "slot image of this release on the slot (foundry-slot update) and switch "
                         "to it when the slot is idle; lane-keys: write the lanes' model keys "
                         "again on an idle Windows slot (what the upkeep does hourly while "
                         "account-setup's warnings stand); upgrade: start an idle Windows "
                         "slot's installer -Repair on it now (what the upkeep does with "
-                        "slot_auto_upgrade on)")
+                        "slot_auto_upgrade on); clean: clean up one idle slot now (what the "
+                        "upkeep does with slot_cleanup on)")
     x.add_argument("--slot", default="", help="one slot (default: every enabled slot)")
     x.add_argument("--yes", action="store_true",
-                   help="sparse / repack / image: really change the slot")
+                   help="sparse / repack / image / clean: really change the slot")
     x.add_argument("--version", default="",
                    help="image: the release to build (default: this coordinator's)")
     pqp = sub.add_parser("prep", help="pending repo changes (self-driving part 3): patches, "

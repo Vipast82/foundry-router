@@ -225,6 +225,29 @@ def base_of(repo: str, tag: str, head: str) -> str:
     return sha
 
 
+def oldest_kept(repo: str, tag: str, head: str) -> list:
+    """v0.181.378: a slot keeps the recent history only (slot_clean.py). When `tag` names a commit
+    from before that, the oldest commits the slot has under `head`, newest first; else []."""
+    tag = str(tag or "").strip().lower()
+    if not head or not _SHA.fullmatch(tag) or _git(
+            repo, "rev-parse", "--is-shallow-repository").stdout.strip() != b"true" or _git(
+            repo, "rev-parse", "--verify", "--quiet", f"{tag}^{{commit}}").returncode == 0:
+        return []
+    return _git(repo, "rev-list", "--max-parents=0", "-n", "20", head).stdout.decode().split()
+
+
+def _pushed_from(repo: str, e: dict, head: str) -> str:
+    """base_of an edit, or, when the slot no longer has that commit, the oldest one it has whose copy
+    of the script is the one that was pushed (`was`, its hash): the edit made on it is the same."""
+    from .projects.roblox.studio_gate import fnv1a32_hex
+    tag, was = e.get("tag") or "", str(e.get("was") or "")
+    for sha in oldest_kept(repo, tag, head) if was else []:
+        r = _git(repo, "cat-file", "blob", f"{sha}:{e['path']}")
+        if r.returncode == 0 and fnv1a32_hex(r.stdout) == was:
+            return sha
+    return base_of(repo, tag, head)
+
+
 def reconcile(repo: str, current: dict) -> None:
     """Close open items Studio no longer holds: a script whose Studio hash (current: {path:
     hash}) is no longer the recorded one was edited again (a newer item holds it) or put
@@ -303,7 +326,7 @@ def export(repo: str, edits: list, head: str) -> list:
         new = [e for e in edits if (e["path"], e["hash"]) not in have]
         groups: dict = {}
         for e in new:
-            groups.setdefault(base_of(repo, e.get("tag") or "", head), []).append(e)
+            groups.setdefault(_pushed_from(repo, e, head), []).append(e)
         for base, rows in sorted(groups.items()):
             for k in range(0, len(rows), MAX_PER_ITEM):
                 chunk = rows[k:k + MAX_PER_ITEM]

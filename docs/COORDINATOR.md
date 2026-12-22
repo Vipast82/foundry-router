@@ -283,6 +283,8 @@ Victor decided on 2026-10-21.
 | `plan_check` | `warn` | `warn`, `block` or `off`: the plan check before a sprint's session starts. |
 | `slot_keep_fresh_hours` | `4` | While a remote Studio slot is idle, the main branch is pushed to its bare copy this often, in the background, so a lane's first push only sends what the lane added. `0` = never. |
 | `slot_disk_alert_pct` | `80` | Alert once a day per slot when its disk is this full (read every ten minutes, in the background). `0` = no alert. |
+| `slot_cleanup` | `true` | An idle remote slot is cleaned up once a day and after a sprint on it ended (see "The clean-up of an idle slot"). Off = nothing is removed. |
+| `slot_history_days` | `21` | Days of history a slot keeps when the clean-up shortens it (at least 1), never less than back to the start of every open sprint. |
 | `slot_auto_fill` | `false` | A free Studio slot starts work by itself (see "Keeping the slots busy"). Off = the status board only says what would start. |
 | `slot_auto_fill_minutes` | `5` | A slot must have been free this long before something is started on it. |
 | `order_deps_early` | `false` | With `slot_auto_fill`: a sprint may start before a dependency its plan marks `(order)`, when nothing else is ready and the two plans share no file. |
@@ -509,9 +511,59 @@ outside the code packages (state, notes) are never sent; the gate's push line co
 | `save-dirty` | list each checkout's modified and untracked files and copy them to `<state>/slot-saves/<slot>/<time>/` on the workstation; changes nothing on the slot |
 | `sparse --yes` | `save-dirty` for the Blender checkouts, then set them to a sparse checkout without `docs/evidence` |
 | `repack --yes` | `git gc` on the slot's bare copy |
+| `clean --slot ID --yes` | the clean-up below on one idle slot now, step by step on the screen |
 
-`sparse` and `repack` change files on the slot, so they are commands and not automatic
-steps: watch the first run on one slot.
+### The clean-up of an idle slot (`slot_clean.py`)
+
+With `slot_cleanup` on, the coordinator cleans up a remote slot (Linux or Windows) by itself:
+once a day, and after a sprint on it ended (at most once an hour). Only while no lane is bound
+to it, nothing holds it, and its host says that nothing runs there. The first slot of a project
+is cleaned alone; the others follow a day later. One slot at a time.
+
+The steps, in this order. **The first that fails ends it**: the slot stays usable, and the status
+board says which step it was and why.
+
+| Step | What it does |
+|---|---|
+| `look` | reads the branches, checkouts and sizes on the slot |
+| `save` | copies every changed or untracked file of every checkout to `<state>/slot-saves/<slot>/<time>/` on this machine and checks the copy by number, size and hash; a file already saved is not sent again |
+| `prove` | every commit on the slot is on this machine with all its history; those that the main branch here does not hold go into a backup file first, also the ones of a sprint's branch, which may go one day (`commits.bundle`, read back before it counts; a later file holds the new commits only, and `commits.txt` beside it names the files to read first). Also the ones nothing on the slot leads to any more: a branch that was pushed over, a dropped stash |
+| `branches` | removes `slot/<sprint>` of finished sprints and `blender/<worktree>` of worktrees that are gone; never `slot/_keep`, never an open sprint's |
+| `evidence` | the checkouts drop `docs/evidence`, except the open sprints' folders; a gate gets its own sprint's folder back |
+| `scratch` | empties `.plan/tmp` and `tmp` **without saving them** (git ignores both), except the open sprints' files, the recent gate results whose passes a later gate may carry, and a git repository made in there |
+| `pack` | makes the copy with the shorter history beside the old one and has git check it; nothing of the old one has changed yet |
+| `cut` | tells the checkouts where the history ends, then puts the checked copy in place and removes the old one |
+| `check` | git's own check of the copy and of every checkout, the changes in each compared with before, one push and one fetch |
+
+- **How far back.** `slot_history_days`, or the first start of the oldest open sprint and the commit
+  it started from when that is earlier (a sprint that was reset or opened again counts from its
+  first attempt). The commits the checkouts are on always stay, and so does every stash.
+- **This machine's copy keeps everything.** The clean-up only reads it.
+- **A branch from before the cut** is still accepted: the coordinator sees that the slot lacks
+  its older commits and sends them with it. No gate stops for it.
+- **Room.** The new copy needs its own size free beside the old one. With less, all other steps
+  are done, the history stays and the board says how much is missing.
+- **It gives way.** A lane started on the slot, a gate or a Blender job that waits for it gets it
+  between two steps, up to the end of `pack` (a job that waits meanwhile may give up and be tried again); the clean-up is tried again half an hour later. After a failure it is tried
+  again a day later, with a notice to the Lead. After one that failed while the history was being
+  changed, no other slot is cleaned until this one worked; after three of them in a row it holds
+  only itself back.
+- **When the connection breaks**, or the coordinator restarts, a step may go on on the slot. The slot
+  stays locked until none runs there any more, and a half-made copy is removed.
+- **A lane store the container does not show** (the slot's lanes were switched off) reads the
+  copy's old commits. The history then stays, and the board names the store: switch the lanes on, or
+  delete it when nothing in it is needed.
+- **Names.** A saved file whose name not every machine allows (`C:/...`, `\`, `?`) has these signs as
+  `%XX` in the tar. The `.txt` file beside it has the real names.
+- **Limits.** One checkout may send 8 GB, `slot-saves/<slot>` may hold 40 GB, and 2 GB of this
+  machine's disk stay free. Beyond that the clean-up stops and says so. Old folders in `slot-saves`
+  are never deleted by themselves. When it is full, move the slot's whole folder: its backup files are
+  read together. The next clean-up starts a new one.
+- **History that is gone.** When a commit's older history is neither on the slot nor in a backup file
+  any more (somebody deleted one), what is left is saved, and the status board says so once.
+- **Other repositories** in the container's `work` folder are not touched.
+- **Another user's slots** are cleaned by that user's own coordinator and saved on their machine.
+  Their slot's host needs v0.181.378's scripts once: `setup-host.sh --repair`.
 
 ### Keeping the slots busy (`slotfill.py`)
 

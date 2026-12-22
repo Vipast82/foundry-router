@@ -266,6 +266,11 @@ def test_a_measured_baseline_that_is_not_an_ancestor_is_stale(repo):
     git(ws, "checkout", "-q", "-b", "side", repo["base"])
     _write(ws, "src/client/Kit.lua", "return {side = true}\n")
     side = _commit(ws, "side work")
+    n = 0
+    while not any(ch.isdigit() for ch in side[:7]):     # a short id of letters only is no commit id to the adapter
+        n += 1
+        _write(ws, "src/client/Kit.lua", f"return {{side = true}} -- {n}\n")
+        side = _commit(ws, f"side work {n}")
     git(ws, "checkout", "-q", "master")
     _write(ws, LOG_REL, _log(repo["code"][:10], extra_block=f"measured source baseline {side[:7]}"))
     rev = _commit(ws, f"{T}: gate with baseline")

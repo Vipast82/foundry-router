@@ -155,6 +155,25 @@ def test_what_the_gates_need_runs(host):
 
 
 @linux
+def test_the_clean_ups_question_is_for_this_slots_copy_only(host):
+    """v0.181.378: `trim` runs the script setup-host.sh put beside the program, never one that was sent."""
+    import json
+    R = str(host.root)
+    ask = {"op": "look", "side": "box", "bare": "/etc", "repo": "/", "project": "sonsgame"}
+    rc, out, err = host(f"foundry-slot-access trim --root {R}", stdin=json.dumps(ask).encode())
+    assert rc != 0 and "not one of Foundry's slot commands" in out + err            # an older host
+    trim = Path(__file__).resolve().parents[1] / "foundry_coordinator" / "slot_trim.py"
+    (Path(host.keys.GATE).parent / "slot-trim.py").write_bytes(trim.read_bytes())
+    rc, out, err = host(f"foundry-slot-access trim --root {R}", stdin=json.dumps(ask).encode())
+    got = json.loads(out.split("FOUNDRY-TRIM ", 1)[1])
+    assert rc == 0 and got["refs"] == [] and got["bytes"] >= 0, err
+    assert host(f"foundry-slot-access trim --root {host.other}", stdin=json.dumps(ask).encode())[0] != 0
+    for op in ("files", "cut", "scratch"):                                          # the container's steps
+        rc, out, _ = host(f"foundry-slot-access trim --root {R}", stdin=json.dumps({**ask, "op": op}).encode())
+        assert rc == 1 and "KeyError" in out
+
+
+@linux
 def test_a_gates_mark_makes_the_slot_busy(host):
     R = str(host.root)
     assert host(f"foundry-slot-access mark --wait --root {R} --name slot-busy.gate.S1-1-1 --by 'gate S1' "

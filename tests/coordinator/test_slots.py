@@ -249,7 +249,7 @@ def test_a_remote_run_pushes_the_track_commit_and_the_deployed_foundry_before_ch
     argv = SL.wrap_pipeline(REMOTE, ["pipeline", "--repo", "C:/t"], "C:/t", "AS-J05", "abc123")
     assert SL.main(argv[argv.index("run"):]) == 0
     flat = [" ".join(c) for c in calls]
-    au = next(i for i, c in enumerate(flat) if "AnimalUprising.git" in c)
+    au = next(i for i, c in enumerate(flat) if "AnimalUprising.git" in c and " push " in c)
     fd = next(i for i, c in enumerate(flat) if "foundry.git" in c and "push" in c)
     co = next(i for i, c in enumerate(flat) if "slot-checkout" in c)
     assert au < co and fd < co

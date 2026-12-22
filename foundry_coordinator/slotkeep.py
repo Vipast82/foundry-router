@@ -38,8 +38,9 @@ None of it runs on the tick thread: a slot behind ssh can take 15 s to refuse an
 hour. `tick` starts one worker thread per slot at a time, which only runs commands and keeps
 its result in memory; the next tick writes the events. The worker never touches the store.
 
-The three operations that change files on a slot are commands, not automatic steps
-(`python -m foundry_coordinator slot-keep ...`), so the first run on a slot can be watched:
+The clean-up of an idle slot (v0.181.378) is slot_clean.py's; the tick here starts it.
+
+By hand (`python -m foundry_coordinator slot-keep ...`) there are its parts, for one slot:
 
   save-dirty   list a checkout's modified and untracked files and copy them to the
                workstation (<state>/slot-saves/<slot>/<time>/), before any clean-up;
@@ -688,8 +689,7 @@ def keep_fresh(slot: dict, workspace: str, branch: str) -> dict:
     if rc != 0 or not re.fullmatch(r"[0-9a-f]{40}", head):
         return {"ok": False, "head": "", "seconds": 0, "detail": f"no commit for {branch}"}
     try:
-        r = SL._git(workspace, "push", "-q", "--force", url, f"{head}:{KEEP_REF}",
-                    env=SL.git_ssh_env(slot), timeout=SL.SLOT_PUSH_TIMEOUT_S)
+        r = SL.push_game(slot, workspace, head, KEEP_REF)
     except subprocess.TimeoutExpired:
         return {"ok": False, "head": head, "seconds": int(time.time() - t0),
                 "detail": f"timed out after {int(SL.SLOT_PUSH_TIMEOUT_S)} s"}
@@ -809,6 +809,7 @@ def tick(c, P, start=None) -> list:
             return out
         state = c.__dict__.setdefault("_slotkeep", {}).setdefault(P.id, {})
         now = c.clock()
+        from . import slot_clean as SC
         from . import slot_pool as SP
         SL.bind_store(c.store)          # v0.181.351: the lanes checks kept in the store
         pending = SP.reseeds(c.store, P.id)
@@ -838,9 +839,14 @@ def tick(c, P, start=None) -> list:
                     continue                                     # still working
                 out += _collect(c, P, sid, st, box, now)
                 st.pop("box", None)
+                box = None
                 if slot.get("os") == "windows" and _remote(slot):
                     # v0.181.355 (fix355): a slot that stopped answering while its upgrade ran
                     out += _upgrade_lost(c, P, sid, st, now)
+            # v0.181.378: the clean-up of an idle slot, in a thread of its own; while it runs it
+            # holds the slot's lock, and the rounds below keep the host's lease
+            if _remote(slot):
+                out += SC.tick(c, P, sid, slot, st, now, start)
             if now - st["at"] < CHECK_EVERY_S:
                 continue
             st["at"] = now
@@ -1927,7 +1933,8 @@ def _collect(c, P, sid: str, st: dict, box: dict, now: float) -> list:
                  "text": (f"{sid}: its disk is {pct}% full ({disk.get('free_gb')} GB free of "
                           f"{disk.get('total_gb')} GB; alert at {limit}%). The bare game copy, "
                           f"the Studio checkout and the Blender checkouts are the big parts: "
-                          f"`slot-keep save-dirty`, then `sparse` and `repack`, free space.")}
+                          f"the daily clean-up of an idle slot (slot_cleanup) frees them, or now "
+                          f"`slot-keep {pid} clean --slot {sid} --yes`.")}
             c.store.event(pid, "", "operator_notice", detail=d)
             out.append(d)
     elif pct is not None and limit and pct < limit - 5:
@@ -2027,6 +2034,13 @@ def view(c, P) -> dict:
             last = 0.0
         if last:
             row["fresh_hours"] = round(max(0.0, now - last) / 3600, 1)
+        try:
+            from . import slot_clean as SC
+            said = SC.view(c, P, sid, st, now)                   # v0.181.378
+        except Exception:                                        # noqa: BLE001
+            said = ""
+        if said:
+            row["clean"] = said[:400]
         if row:
             out[sid] = row
     return out
@@ -2089,6 +2103,8 @@ def words(row: dict) -> str:
                        if row.get("image_pending") else ""))
     if row.get("fresh_hours") is not None:
         bits.append(f"copy refreshed {row['fresh_hours']} h ago")
+    if row.get("clean"):
+        bits.append(row["clean"])                   # v0.181.378: the last clean-up of the slot
     # v0.181.349 (D49 W4): a Windows slot's Studio and scripts (the board and the Lead see them)
     if row.get("studio_version"):
         bits.append(f"Studio {row['studio_version']}")

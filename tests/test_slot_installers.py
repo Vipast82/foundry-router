@@ -447,7 +447,7 @@ def test_setup_host_uninstall_never_runs_without_both_explicit_choices():
     assert "The router was not told: Access → Machines → Revoke (or Delete) $S." in t
     assert "sed -i '/^# >>> foundry-managed keys/,/^# <<< foundry-managed keys/d'" in t
     block = t[t.index('if [ "$MODE" = uninstall ]; then\n    [ -n "$ENR_ROOT" ]'):t.index("exit 0\nfi\n", t.index("Uninstalling Studio slot"))]
-    assert "py " not in block and "curl" not in block                    # no router call
+    assert not re.search(r"(?<![.\w-])py ", block) and "curl" not in block                    # no router call
     assert 'if [ "$UN_STATE" = delete-state ]; then' in block and 'if [ "$UN_GAME" = delete-game ]' in block
 
 
@@ -733,8 +733,8 @@ def test_the_dockerfile_labels_the_release_and_keeps_the_pinned_args():
 
 # the files that go into the slot image, hashed; when they change, fleet.SLOT_IMAGE_RELEASE moves
 # to the release that changes them (Fleet then warns about every slot whose image is older)
-SLOT_IMAGE_INPUTS_SHA256 = "bdbcab5de50e849ffaf7d98db62dee5fefbae59d3e7847b2c6d897768807d0a7"
-SLOT_IMAGE_INPUTS_RELEASE = "0.181.372"
+SLOT_IMAGE_INPUTS_SHA256 = "d1b4cdf6828365520e197f78b1c3153d247457d1d25b385a70424755d0f383fa"
+SLOT_IMAGE_INPUTS_RELEASE = "0.181.378"
 
 
 def slot_image_inputs_sha256() -> str:

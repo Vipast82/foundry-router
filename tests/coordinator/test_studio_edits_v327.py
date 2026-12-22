@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 from types import SimpleNamespace
 
@@ -152,6 +153,36 @@ def test_a_hand_edit_is_left_alone_exported_and_recorded(game):
     again = sync(game, fake)
     assert again["hand_edits"] == ["src/server/Runtime.server.lua"]
     assert len(SE.load(str(game))["items"]) == 1
+
+
+def test_an_edit_of_a_script_pushed_before_the_slots_history_starts_keeps_its_base(game, tmp_path):
+    """v0.181.378: a cleaned slot has the recent history only (slot_clean.py)."""
+    fake = HashStudio()
+    sync(game, fake)                                        # both scripts are tagged with this commit
+    commit(game, "docs/a.md", "1")
+    commit(game, "src/shared/Util.lua", "return {v = 2}\n")
+    start = git(game, "rev-parse", "HEAD")
+    commit(game, "docs/a.md", "2")
+    slot = tmp_path / "slot"
+    subprocess.run(["git", "clone", "-q", "--depth", "2", game.as_uri(), str(slot)], check=True)
+    git(slot, "config", "core.autocrlf", "false")
+    git(slot, "config", "user.name", "t")
+    git(slot, "config", "user.email", "t@t")
+    git(slot, "checkout", "-q", "--force", "HEAD")
+    for d in ("Packages", "ServerPackages"):                # installed, not committed
+        if (game / d).is_dir():
+            shutil.copytree(game / d, slot / d, dirs_exist_ok=True)
+    hand_edit(fake, RUNTIME, "print('mine')\n")
+    hand_edit(fake, UTIL, "return 'mine'\n")
+    res = sync(slot, fake)
+    assert sorted(res["hand_edits"]) == ["src/server/Runtime.server.lua", "src/shared/Util.lua"]
+    items = {i["scripts"][0]["path"]: i for i in SE.load(str(slot))["items"]}
+    # the first is unchanged since it was pushed: the edit is based on the oldest commit there
+    it = items["src/server/Runtime.server.lua"]
+    assert it["based"] is True and it["base"] == start
+    assert git(slot, "diff", "--name-only", start, it["branch"]) == "src/server/Runtime.server.lua"
+    # the other one changed since: an edit based there would take that change back
+    assert items["src/shared/Util.lua"]["based"] is False
 
 
 def test_heads_own_change_is_pushed_and_scripts_from_before_327_get_their_hash(game):

@@ -143,7 +143,8 @@ def test_facts_name_no_secrets():
 
 # OS questions in the coordinator and the client go through foundry_platform. A value that is
 # only RECORDED (not branched on) is allowed by file:line-free name here.
-ALLOWED = {("foundry_client/move.py", "sys.platform")}
+ALLOWED = {("foundry_client/move.py", "sys.platform"),
+           ("foundry_coordinator/slot_trim.py", "os.name")}          # sent to a slot, where there is no foundry_platform
 
 
 def _os_checks(path: pathlib.Path) -> list:

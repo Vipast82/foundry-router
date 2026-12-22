@@ -83,12 +83,34 @@ for d in "$AU_SOURCE" "$AU_SOURCE/.git"; do
     git config --global --get-all safe.directory | grep -qxF "$d" || \
         git config --global --add safe.directory "$d"
 done
+# (slot_blender.py EDGE_FN) a checkout that borrows from a mirror whose history was shortened: au_new
+# makes one, au_edge tells it where the history ends
+au_new() {
+    objs="$(git -C "$2" rev-parse --path-format=absolute --git-common-dir)/objects" || return 1
+    mkdir -p "$1" && git init -q "$1" && git -C "$1" remote add origin "$2" \
+        && mkdir -p "$1/.git/objects/info" && echo "$objs" > "$1/.git/objects/info/alternates"
+}
+au_edge() {
+    [ -s "$2/shallow" ] && [ -d "$1/.git" ] || return 0
+    touch "$1/.git/shallow" && sort -u "$2/shallow" "$1/.git/shallow" > "$1/.git/shallow.new" || return 1
+    if cmp -s "$1/.git/shallow.new" "$1/.git/shallow"; then rm -f "$1/.git/shallow.new"; return 0; fi
+    mv -f "$1/.git/shallow.new" "$1/.git/shallow"
+    rm -rf "$1/.git/objects/info/commit-graph" "$1/.git/objects/info/commit-graphs"
+}
 # AU_SOURCE is a working checkout (this PC: the mounted workstation folder) or a bare mirror
 # (a Proxmox slot host: /srv/studio-slot/AnimalUprising.git, which Foundry pushes track commits to)
 if [ ! -d "$AU_CHECKOUT/.git" ] && git -C "$AU_SOURCE" rev-parse --git-dir >/dev/null 2>&1 \
         && git -C "$AU_SOURCE" rev-parse -q --verify HEAD >/dev/null 2>&1; then
     mkdir -p "$(dirname "$AU_CHECKOUT")"
-    git clone -q --shared "$AU_SOURCE" "$AU_CHECKOUT" >"$HOME/checkout.log" 2>&1
+    # v0.181.378: a clone of a mirror whose history was shortened would copy all of it
+    if [ -s "$AU_SOURCE/shallow" ]; then
+        { au_new "$AU_CHECKOUT" "$AU_SOURCE" && au_edge "$AU_CHECKOUT" "$AU_SOURCE" \
+            && git -C "$AU_CHECKOUT" fetch -q origin \
+            && git -C "$AU_CHECKOUT" -c advice.detachedHead=false checkout -q --force --detach \
+                "$(git -C "$AU_SOURCE" rev-parse HEAD)"; } >"$HOME/checkout.log" 2>&1
+    else
+        git clone -q --shared "$AU_SOURCE" "$AU_CHECKOUT" >"$HOME/checkout.log" 2>&1
+    fi
 fi
 # 2026-11-11: a plain clone from the mounted mirror copies the whole history (12 GB for AU);
 # slot-3's three copies filled its disk and it went read-only mid gate. The copy borrows the
@@ -110,6 +132,7 @@ au_share() {
     echo "slot: $co now shares $objs" >>"$HOME/checkout.log"
 }
 [ -d "$AU_CHECKOUT/.git" ] && { au_share "$AU_CHECKOUT" "$AU_SOURCE" >>"$HOME/checkout.log" 2>&1 || true; }
+au_edge "$AU_CHECKOUT" "$AU_SOURCE" >>"$HOME/checkout.log" 2>&1 || true
 [ -d "$AU_CHECKOUT/.git" ] && git -C "$AU_CHECKOUT" fetch -q origin >>"$HOME/checkout.log" 2>&1
 
 # AU's toolchain (lune, selene, stylua, wally) from its rokit.toml, then its wally

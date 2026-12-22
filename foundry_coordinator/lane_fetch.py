@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import subprocess
 import time
 from typing import Callable, Optional
@@ -88,6 +89,25 @@ def _git(cwd: str, args: list, slot: dict, timeout: float) -> tuple:
     return r.returncode, r.stdout or "", r.stderr or ""
 
 
+def _store_ends(slot: dict, project: str) -> None:
+    """v0.181.378: the store borrows from the slot's bare copy of the game, whose history may have got
+    another end since the last lane (a branch from before the cut). Without it a lane cannot be read."""
+    source = SL.source_in_slot(slot)
+    if not source:
+        return
+    try:
+        SL._docker(SL.lanes_slot(slot), f"""S={shlex.quote(source)}/shallow; D={shlex.quote(store_path(slot, project))}
+[ -s "$S" ] && [ -d "$D/objects" ] || exit 0
+touch "$D/shallow" && sort -u "$S" "$D/shallow" > "$D/shallow.new" || exit 1
+if cmp -s "$D/shallow.new" "$D/shallow"; then rm -f "$D/shallow.new"; exit 0; fi
+mv -f "$D/shallow.new" "$D/shallow"
+git -C "$D" config receive.shallowUpdate true
+rm -rf "$D/objects/info/commit-graph" "$D/objects/info/commit-graphs"
+""", timeout=300)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        pass                                # the push says what is wrong
+
+
 def push_base(workspace: str, slot: dict, project: str, lane: str, base: str) -> dict:
     if not _LANE_RE.match(lane or "") or not re.fullmatch(r"[0-9a-f]{40}", base or ""):
         return {"ok": False, "detail": f"bad lane {lane!r} or base {base!r}"}
@@ -96,8 +116,18 @@ def push_base(workspace: str, slot: dict, project: str, lane: str, base: str) ->
         return {"ok": False, "detail": why}
     ref = f"refs/heads/slot/_base/{lane}"
     t0 = time.time()
+    _store_ends(slot, project)
     rc, out, err = _git(workspace, ["push", "-q", store_url(slot, project), f"{base}:{ref}"],
                         slot, PUSH_TIMEOUT_S)
+    if rc != 0 and SL.HISTORY_CUT.search(err + out):
+        # v0.181.378: the store keeps the recent history only and the lane starts before it
+        try:
+            r = SL._push_older(slot, workspace, base, ref, store_url(slot, project), store_path(slot, project),
+                               git_env(slot))
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            r, err = None, f"{err}\n{type(e).__name__}: {e}"
+        if r is not None:
+            rc, out, err = r.returncode, (r.stdout or b"").decode("utf-8", "replace"), ""
     if rc != 0:
         return {"ok": False, "detail": f"base push to the lane store: {(err or out).strip()[-300:]}"}
     return {"ok": True, "seconds": int(time.time() - t0), "detail": f"{base[:12]} -> {ref}"}

@@ -114,6 +114,22 @@ SHARE_FN = r"""au_share() {
     echo "foundry-blender: $co now shares $objs" >&2
 }
 """
+# v0.181.378: a bare copy whose history was shortened (slot_clean.py). `git clone --shared` would
+# copy all of it, so au_new makes the borrowing checkout itself; au_edge tells a checkout where
+# the history ends, which git does not do for one that borrows. entrypoint.sh carries both.
+EDGE_FN = r"""au_new() {
+    objs="$(git -C "$2" rev-parse --path-format=absolute --git-common-dir)/objects" || return 1
+    mkdir -p "$1" && git init -q "$1" && git -C "$1" remote add origin "$2" \
+        && mkdir -p "$1/.git/objects/info" && echo "$objs" > "$1/.git/objects/info/alternates"
+}
+au_edge() {
+    [ -s "$2/shallow" ] && [ -d "$1/.git" ] || return 0
+    touch "$1/.git/shallow" && sort -u "$2/shallow" "$1/.git/shallow" > "$1/.git/shallow.new" || return 1
+    if cmp -s "$1/.git/shallow.new" "$1/.git/shallow"; then rm -f "$1/.git/shallow.new"; return 0; fi
+    mv -f "$1/.git/shallow.new" "$1/.git/shallow"
+    rm -rf "$1/.git/objects/info/commit-graph" "$1/.git/objects/info/commit-graphs"
+}
+"""
 LIB_DIR = "$HOME/assetlib"                 # in the slot container's persistent home volume
 _LIB_MANIFEST, _LIB_HASH, _LIB_DELETE = ".foundry-manifest.json", ".foundry-manifest.sha", \
     ".foundry-delete"
@@ -261,11 +277,13 @@ if ! flock -s -w {int(wait)} 8; then
 fi
 SFX=""; [ "$J" = 1 ] || SFX="-$J"
 W="$HOME/work/blender$SFX"
-{SHARE_FN}if [ ! -d "$W/.git" ]; then git clone -q --shared {shlex.quote(source)} "$W" >&2 || exit 70; fi
+{SHARE_FN}{EDGE_FN}if [ ! -d "$W/.git" ] && [ -s {shlex.quote(source)}/shallow ]; then au_new "$W" {shlex.quote(source)} >&2 || exit 70; fi
+if [ ! -d "$W/.git" ]; then git clone -q --shared {shlex.quote(source)} "$W" >&2 || exit 70; fi
 # a run cut off mid checkout (slot-3, 2026-11-11: the disk went read-only) left its lock; this
 # job holds the copy's flock, so no other git runs in it
 rm -f "$W/.git/index.lock"
 au_share "$W" {shlex.quote(source)} || true
+au_edge "$W" {shlex.quote(source)} >&2 || exit 70
 git -C "$W" fetch -q origin "refs/heads/blender/{run_id}" >&2 || exit 70
 git -C "$W" -c advice.detachedHead=false checkout -q --force --detach FETCH_HEAD >&2 || exit 70
 git -C "$W" clean -q -fd >&2
@@ -565,6 +583,27 @@ def _last_path(cfg_path: str) -> str:
     return cfg_path + ".last"
 
 
+def _wanted_file(worker: str) -> str:
+    return os.path.join(local_lock_dir(), (re.sub(r"[^A-Za-z0-9._-]", "-", worker) or "w") + ".wanted")
+
+
+def want(worker: str) -> None:
+    """A run waits for this slot: a clean-up that holds it (slot_clean.py) ends after its step."""
+    try:
+        os.makedirs(local_lock_dir(), exist_ok=True)
+        with open(_wanted_file(worker), "w", encoding="utf-8") as f:
+            f.write(str(os.getpid()))
+    except OSError:
+        pass
+
+
+def wanted_since(worker: str, since: float) -> bool:
+    try:
+        return os.path.getmtime(_wanted_file(worker)) > since + 1
+    except OSError:
+        return False
+
+
 def choose_worker(cfg: dict, cfg_path: str, wait: int, clock=time.time, sleep=time.sleep,
                   slot_probe=None, local_probe=None):
     """D-P4: the worker this worktree used last when it is free, else the pool's order (slots
@@ -594,6 +633,9 @@ def choose_worker(cfg: dict, cfg_path: str, wait: int, clock=time.time, sleep=ti
                     _remember(cfg_path, w["id"])
                     log(f"pool: {w['id']} (job {got[0]} of {w.get('jobs') or 1})")
                     return "slot", w, got
+        for w in order:
+            if w["id"] != LOCAL:
+                want(w["id"])
         if clock() >= t_end:
             return None
         if not noted:
@@ -646,6 +688,12 @@ def _written_since(repo: str, args: list, since: float) -> list:
     return renders_in_window(repo, args, "", since, time.time())
 
 
+def run_name(worktree: str) -> str:
+    """The branch name a worktree's runs use on a slot (blender/<name>)."""
+    base = re.split(r"[\\/]+", str(worktree).rstrip("\\/"))[-1]
+    return re.sub(r"[^A-Za-z0-9._-]", "-", base)[:64].strip("-.") or "run"
+
+
 def _run_slot(a, cfg: dict, repo: str, blender_args: list, slot: dict, job: int,
               jobs: int) -> int:
     from . import slots
@@ -658,8 +706,7 @@ def _run_slot(a, cfg: dict, repo: str, blender_args: list, slot: dict, job: int,
     url = slots.game_push_url(slot) or f"ssh://{host}{slots.HOST_ROOT}/{game}.git"
     # one branch per worktree, overwritten each run and kept: a push then sends only what is new.
     # (Deleting it left the mirror without branches, and every push sent all 2.5 GB again.)
-    run_id = a.id or os.path.basename(repo)
-    run_id = re.sub(r"[^A-Za-z0-9._-]", "-", run_id)[:64].strip("-.") or "run"
+    run_id = run_name(a.id or repo)
     if not _ID_RE.fullmatch(run_id):
         log(f"bad run id {run_id!r}")
         return 2
@@ -675,8 +722,7 @@ def _run_slot(a, cfg: dict, repo: str, blender_args: list, slot: dict, job: int,
     log(f"{cfg.get('slot') or host}: {head[:12]} + {len(files)} changed, {len(deleted)} deleted "
         f"file(s) -> the slot")
     for attempt in range(3):
-        r = _git(repo, "push", "-q", "--force", url, f"{head}:refs/heads/blender/{run_id}",
-                 timeout=300, env=slots.git_ssh_env(slot))
+        r = slots.push_game(slot, repo, head, f"refs/heads/blender/{run_id}", url=url, timeout=300)
         if r.returncode == 0:
             break
         # builds started together from one worktree push the same branch at once; the loser

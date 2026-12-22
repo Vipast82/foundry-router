@@ -377,6 +377,9 @@ AUTOMATION_DEFAULTS: dict = {
     # slotkeep.py: the slots' copies, disks and versions
     "slot_keep_fresh_hours": 4,
     "slot_disk_alert_pct": 80,
+    # v0.181.378 (slot_clean.py): an idle slot's old files, branches and history
+    "slot_cleanup": True,
+    "slot_history_days": 21,
     # v0.181.355 (slot upgrade): an idle Windows slot whose scripts are behind runs its
     # installer's -Repair itself (foundry-slot upgrade); ships off
     "slot_auto_upgrade": False,
@@ -1333,6 +1336,17 @@ _AUTO_DESC = {
                              "lane added. 0 = never.",
     "slot_disk_alert_pct": "Alert (once a day per slot) when a Studio slot's disk is this "
                            "full. Read every ten minutes in the background. 0 = no alert.",
+    "slot_cleanup": "An idle remote Studio slot is cleaned up by itself, once a day and after a "
+                    "sprint on it ended: its changed files and its own commits are saved on "
+                    "this machine and checked there, then finished branches, old evidence, "
+                    "scratch files and history older than slot_history_days are removed from "
+                    "the slot. The full history stays on this machine. A step that fails ends "
+                    "it, leaves the slot usable and is told on the status board. Off = nothing "
+                    "is removed.",
+    "slot_history_days": "How many days of history a slot keeps when slot_cleanup shortens it "
+                         "(at least 1). Never less than back to the start of every open "
+                         "sprint. The slot's disk needs room for the new copy beside the old "
+                         "one; with less, the history stays and the board says so.",
     "slot_auto_upgrade": "A remote Windows slot whose scripts are older than this "
                          "coordinator needs upgrades itself while it is idle: the upkeep runs "
                          "`foundry-slot upgrade` as its administrator, which runs the slot's "

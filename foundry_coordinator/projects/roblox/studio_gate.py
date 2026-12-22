@@ -2842,7 +2842,8 @@ def sync_head(g, *, dry_run: bool = False, under_test=(), emit=None,
                    # an imported script's base is the commit the import landed as; a script
                    # that stayed in the place has none (only discard is offered)
                    "tag": imp_sha if k in iset else "" if k in oset
-                   else str(live[k].get("g") or "")}
+                   else str(live[k].get("g") or ""),
+                   "was": str(live[k].get("p") or "")}
                   for k in drift]
     drift_rows += imp_gone_drift
     unmapped: list = []
@@ -2852,7 +2853,8 @@ def sync_head(g, *, dry_run: bool = False, under_test=(), emit=None,
             x = by_names[n]
             if n in found:
                 drift_rows.append({"path": found[n], "names": list(n), "hash": x["h"],
-                                   "tag": str(x.get("g") or ""), "gone": True})
+                                   "tag": str(x.get("g") or ""), "gone": True,
+                                   "was": str(x.get("p") or "")})
             else:
                 unmapped.append(_names(list(n)))
     res = {"head": head, "targets": len(targets), "differ": len(todo), "missing": missing,
@@ -2987,7 +2989,7 @@ def sync_head(g, *, dry_run: bool = False, under_test=(), emit=None,
                     return imp_sha if tuple(targets[k]["names"]) in imp_hash else ""
                 return str(live[k].get("g") or "")
             rows = [{"path": targets[k]["path"], "names": list(targets[k]["names"]),
-                     "hash": x.get("h"), "tag": base_of(k)}
+                     "hash": x.get("h"), "tag": base_of(k), "was": str(live[k].get("p") or "")}
                     for k, x in zip(during, sc) if x.get("h") not in ("missing", "", None)
                     and x.get("h") != live[k].get("h")]
             # (the same hash as the scan read: an editor draft differs, not Studio's source;
@@ -3056,7 +3058,8 @@ def _gone_paths(g, rows: list, head: str) -> dict:
     out: dict = {}
     plans: dict = {}
     for x in rows:
-        base = SE.base_of(g.repo, str(x.get("g") or ""), head)
+        tag = str(x.get("g") or "")
+        base = SE.base_of(g.repo, tag, head) or next(iter(SE.oldest_kept(g.repo, tag, head)), "")
         if not base:
             continue
         if base not in plans:

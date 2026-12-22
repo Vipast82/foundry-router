@@ -321,6 +321,15 @@ def _no_live_client_toml(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_slot_clean_up(monkeypatch):
+    """v0.181.378: slot_cleanup is on by default, and a test that moves its clock a day on would
+    clean up whatever slot its settings name. tests/coordinator/test_slot_clean_v378.py turns it
+    on for its own make-believe slot."""
+    from foundry_coordinator import slot_clean
+    monkeypatch.setattr(slot_clean, "_on", lambda P: False)
+
+
+@pytest.fixture(autouse=True)
 def _no_live_services(monkeypatch):
     """No test may depend on which services happen to run on this machine. The
     coordinator's service probe (a sprint's `needs`) read the real global Kilo

@@ -30,7 +30,7 @@ from . import handoff
 from . import selfheal
 from . import studio_reserve  # noqa: F401  (registers the studio_reserve hold owner)
 from . import crashguard
-from . import build_journal, pictures, quality, skills_install
+from . import build_journal, pictures, quality, skills_install, slot_clean
 from .adapters import Project
 from .adapters.clientset import worker_client_of
 from .adapters.base import (FAIL, PASS, UNKNOWN, SessionState, VerificationResult,
@@ -8763,6 +8763,7 @@ class Coordinator:
         if held and self._stale_fallback_gpu(P, held):
             held = self.store.acquire(resources, pid, tid)
         if held:
+            slot_clean.wanted(self, held)           # a clean-up of an idle slot gives way
             self._note(P, t, f"waiting for {held['resource']} (held by "
                              f"{held['project_id']}/{held['task_id']})")
             return held

@@ -375,8 +375,18 @@ def w_repack(s, a):
     return rc
 
 
+def w_trim(s, a):
+    """The host's part of the slot clean-up (foundry_coordinator/slot_trim.py, installed beside this
+    file): one question as JSON on stdin, for the one copy named here."""
+    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "slot-trim.py")
+    if not os.path.isfile(p):
+        raise Refused("trim: not one of Foundry's slot commands on this host yet (setup-host.sh --repair)")
+    return run("/usr/bin/python3", "-I", p, "--bare", f"{s['root']}/{repo_name(s['project'])}.git")
+
+
 WORDS = {"disk": w_disk, "foundry": w_foundry, "image": w_image, "specs": w_specs, "busy": w_busy,
-         "checkout": w_checkout, "mark": w_mark, "lease": w_lease, "unmark": w_unmark, "repack": w_repack}
+         "checkout": w_checkout, "mark": w_mark, "lease": w_lease, "unmark": w_unmark, "repack": w_repack,
+         "trim": w_trim}
 
 
 def word(name: str, args: list, have: list) -> int:

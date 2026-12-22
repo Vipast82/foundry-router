@@ -51,7 +51,8 @@ LIVE_TRACK_STATES = ("planned", "running", "merging", "failed")
 # v0.181.325: entrypoint.sh keeps the desktop closed when a VNC password is required and none is set
 # v0.181.329: slot-checkout --sync mcp_push and the entrypoint's Rojo loop leave Rojo stopped while the project pushes (plan 11 R1)
 # v0.181.337: slot-checkout and studio-reopen check the project wherever --expect-project stands, and an empty SLOT_PROJECT means animaluprising (D44)
-SLOT_IMAGE_RELEASE = "0.181.372"
+# v0.181.378: the entrypoint makes the checkout from a copy that keeps the recent history only
+SLOT_IMAGE_RELEASE = "0.181.378"
 DISK_WARN_PCT = 85
 
 
@@ -723,9 +724,9 @@ def _warnings(rows: list, projects: list, rv: str, now: Optional[float] = None) 
         if pct is not None and pct >= DISK_WARN_PCT:
             out.append({"kind": "disk_full", "machine": r["name"], "pct": pct,
                         "text": f"{r['name']}'s disk is {pct}% full. "
-                                + ("Free space on the slot (on the workstation: `python -m "
-                                   "foundry_coordinator slot-keep <project> save-dirty`, then "
-                                   "`sparse --yes` and `repack --yes`) or give its LXC a bigger "
+                                + ("An idle slot is cleaned once a day (slot_cleanup), or now with (on "
+                                   "the workstation) `python -m foundry_coordinator slot-keep <project> "
+                                   "clean --slot <id> --yes`. If that is not enough, give its LXC a bigger "
                                    "disk; an image update needs about 5 GB free."
                                    if r["kind"] == "slot" else
                                    "Free space on it: builds, worktrees and evidence fill it.")})

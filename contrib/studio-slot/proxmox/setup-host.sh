@@ -263,7 +263,7 @@ if [ "$MODE" = uninstall ]; then
             ok "the workstations' ssh keys removed from $AK (keys you added by hand stay)"
         fi
         rm -f /usr/local/sbin/foundry-slot-keys /usr/local/bin/foundry-slot
-        rm -f /usr/local/lib/foundry-slot/slot-access.py
+        rm -f /usr/local/lib/foundry-slot/slot-access.py /usr/local/lib/foundry-slot/slot-trim.py
         rmdir /usr/local/lib/foundry-slot 2>/dev/null || true
         rmdir /var/lib/foundry-slot 2>/dev/null || true
     fi
@@ -1173,6 +1173,9 @@ install -d -m 755 /usr/local/lib/foundry-slot
 # (a release before v0.181.375 has none, and its router names no user's key)
 [ ! -f "$IMG_SRC/contrib/studio-slot/proxmox/slot-access.py" ] \
     || install -m 644 "$IMG_SRC/contrib/studio-slot/proxmox/slot-access.py" /usr/local/lib/foundry-slot/slot-access.py
+# v0.181.378: what `foundry-slot-access trim` runs (the slot clean-up of a user's own workstation)
+[ ! -f "$IMG_SRC/foundry_coordinator/slot_trim.py" ] \
+    || install -m 644 "$IMG_SRC/foundry_coordinator/slot_trim.py" /usr/local/lib/foundry-slot/slot-trim.py
 if ! /usr/local/sbin/foundry-slot-keys --root "$ROOT" --router "$(py get router)" --fingerprint "$(py get tls_pinned)"; then
     warn "could not sync the ssh keys with the router now; the timer retries every 5 minutes"
 fi

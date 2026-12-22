@@ -739,6 +739,123 @@ def _git(cwd: str, *args, timeout: float = 300, env: Optional[dict] = None
                           creationflags=_NO_WINDOW, env=env)
 
 
+# What a slot's copy with a shortened history (slot_clean.py) answers when a branch started before
+# the cut: git sent only what the full history here says is missing there.
+HISTORY_CUT = re.compile(r"missing necessary objects|unpacker error|unresolved deltas|remote unpack failed|"
+                         r"did not receive expected object|shallow update not allowed", re.I)
+
+
+def source_in_slot(slot: dict, project: str = "") -> str:
+    """The slot's bare copy of the game, as its checkouts see it ('' for a slot on this machine)."""
+    url = game_push_url(slot)
+    if not url or not str(slot.get("host") or "").strip():
+        return ""
+    if slot.get("os") == "windows":
+        from .slotkeep import bare_path
+        return bare_path(slot)
+    return "/work/" + game_folder(project, url)
+
+
+def push_game(slot: dict, repo: str, commit: str, ref: str, url: str = "",
+              timeout: float = 0) -> subprocess.CompletedProcess:
+    """`commit` of `repo` to `ref` of the slot's bare copy of the game, over whatever is there. When
+    the slot refuses it because its history was shortened (slot_clean.py) and the branch started
+    before that, the commits it lacks go with it."""
+    url, timeout = url or game_push_url(slot), timeout or SLOT_PUSH_TIMEOUT_S
+    if not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z._/-]*", commit) or not re.fullmatch(r"refs/[0-9A-Za-z._/-]+", ref):
+        raise ValueError(f"{commit[:60]!r} to {ref[:60]!r} is no push")
+    r = _git(repo, "push", "-q", "--force", "--", url, f"{commit}:{ref}", env=git_ssh_env(slot), timeout=timeout)
+    if r.returncode == 0 or not HISTORY_CUT.search((r.stdout or b"").decode("utf-8", "replace")):
+        return r
+    try:
+        again = _push_older(slot, repo, commit, ref, url)
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        r.stdout = (r.stdout or b"") + f"\nsending the older history too: {type(e).__name__}: {e}"[:300].encode()
+        return r
+    return again or r
+
+
+def _push_older(slot: dict, repo: str, commit: str, ref: str, url: str, source: str = "",
+                env: Optional[dict] = None) -> Optional[subprocess.CompletedProcess]:
+    """The push again, from a repository that knows where the slot's history ends. It borrows this
+    one's commits and names two kinds of ends: the slot's own, and the commits the new ones start
+    from, which the slot then keeps as further ends. None when the slot's history is whole."""
+    import tempfile
+    lanes, source, env = bool(source), source or source_in_slot(slot), env or git_ssh_env(slot)
+    if not source:
+        return None
+    r = _docker(slot, f"cat {shlex.quote(source + '/shallow')}", timeout=120)
+    ends = set(re.findall(r"^[0-9a-f]{40}$", (r.stdout or b"").decode("ascii", "replace"), re.M))
+    if not ends:
+        return None
+    if not lanes and not limited(slot):                      # a copy shortened by hand may not take new ends yet
+        from .slotkeep import bare_path
+        subprocess.run(host_argv(slot, ["git", "-C", bare_path(slot), "config", "receive.shallowUpdate", "true"]),
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=120, creationflags=_NO_WINDOW)
+
+    def git(cwd: str, *args, inp: str = "") -> list:
+        r = subprocess.run(["git", "-C", cwd, *args], input=inp.encode(), stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, timeout=900, creationflags=_NO_WINDOW)
+        if r.returncode:
+            raise ValueError(f"git {args[0]}: " + r.stderr.decode("utf-8", "replace").strip()[-200:])
+        return r.stdout.decode("utf-8", "replace").splitlines()
+
+    r = subprocess.run(["git", "-C", repo, "ls-remote", "--", url], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE, timeout=300, env=env, creationflags=_NO_WINDOW)
+    if r.returncode:
+        raise ValueError("ls-remote: " + r.stderr.decode("utf-8", "replace").strip()[-200:])
+    named = {x.split()[0] for x in r.stdout.decode("ascii", "replace").splitlines()
+             if re.match(r"[0-9a-f]{40}\s", x)} | ends
+    here = {x.split()[0] for x in git(repo, "cat-file", "--batch-check=%(objectname) %(objecttype)",
+                                      inp="\n".join(sorted(named)) + "\n") if x.endswith(" commit")}
+    tips = sorted((named - ends) & here)
+    # with the whole history: what is new since anything the slot was ever sent
+    new = {x.split()[0]: x.split()[1:] for x in git(
+        repo, "rev-list", "--parents", "--stdin", inp="\n".join([commit] + ["^" + t for t in tips]) + "\n")}
+    with tempfile.TemporaryDirectory(prefix="foundry-push-", ignore_cleanup_errors=True) as tmp:
+        from .slot_clean import beside
+        mid = beside(repo, os.path.join(tmp, "p.git"))
+
+        # a repository that is itself short (slot_clean.prove, when old history is nowhere any more)
+        own = git(repo, "rev-parse", "--path-format=absolute", "--git-path", "shallow")[0]
+        mine = set(open(own, encoding="ascii").read().split()) if os.path.exists(own) else set()
+
+        def shallow(oids) -> None:
+            with open(os.path.join(mid, "shallow"), "w", encoding="ascii", newline="\n") as f:
+                f.write("".join(o + "\n" for o in sorted(set(oids) | mine)))
+        shallow(ends & here)
+        there = set(git(mid, "rev-list", "--stdin", inp="\n".join(tips) + "\n")) if tips else set()
+        edge = {p for ps in new.values() for p in ps if p not in new and p not in there}
+        if not new and commit not in there:
+            edge = {commit}
+        shallow((ends & here) | edge)
+        git(mid, "update-ref", "refs/heads/p", commit)
+        return _git(mid, "push", "-q", "--force", "--", url, f"refs/heads/p:{ref}", env=env,
+                    timeout=SLOT_PUSH_TIMEOUT_S)
+
+
+def history_ready(slot: dict, checkout: str, task: str = "") -> str:
+    """Before slot-checkout, the slot's checkout is told where the history of the bare copy it borrows
+    from ends (a push may have added an end), a missing one is made so that it borrows, and the
+    task's own evidence folder is there although the clean-up left the others out. What was said."""
+    from .slot_blender import EDGE_FN, SHARE_FN
+    source = source_in_slot(slot)
+    if not source or not checkout:
+        return ""
+    own = f"/docs/evidence/{task}/" if _TASK_RE.fullmatch(task or "") else ""
+    r = _docker(slot, f"""CO={shlex.quote(checkout)}; SRC={shlex.quote(source)}; OWN={shlex.quote(own)}
+{SHARE_FN}{EDGE_FN}if [ -s "$SRC/shallow" ]; then
+    [ -d "$CO/.git" ] || au_new "$CO" "$SRC" || exit 1
+    au_edge "$CO" "$SRC" || exit 1
+fi
+[ -n "$OWN" ] && [ "$(git -C "$CO" config --get core.sparseCheckout 2>/dev/null)" = true ] || exit 0
+git -C "$CO" sparse-checkout list | grep -qxF -- "$OWN" || echo "$OWN" | git -C "$CO" sparse-checkout add --stdin
+""", timeout=1800)
+    said = (r.stdout or b"").decode("utf-8", "replace").strip()[-400:]
+    return said or ("" if r.returncode == 0 else f"exit {r.returncode}")
+
+
 def push_sources(slot: dict, worktree: str, task: str, head: str) -> tuple:
     """A remote slot's sources, before its gate run: the track's commit -> the host's bare game
     mirror as `slot/<task>` (the slot's origin), and the deployed Foundry's HEAD -> the host's
@@ -755,8 +872,7 @@ def push_sources(slot: dict, worktree: str, task: str, head: str) -> tuple:
         # committed since the slot's last lane; FIN-4a's (slot-3) and BAL-2e3's (slot-1) ran
         # far past the 300 s default, and the gate died before it reached Studio
         try:
-            r = _git(worktree, "push", "-q", "--force", url, f"{head}:refs/heads/slot/{task}",
-                     env=git_ssh_env(slot), timeout=SLOT_PUSH_TIMEOUT_S)
+            r = push_game(slot, worktree, head, f"refs/heads/slot/{task}")
         except subprocess.TimeoutExpired:
             # 2026-11-20 FIN-4a: the timeout was not caught, the wrapper died with a
             # traceback and nothing could tell a slow push from a broken gate
@@ -1290,6 +1406,12 @@ def _run_gate(a, slot: dict) -> int:
         if not ok:
             print("SLOT FAIL: could not push the sources to the slot host", flush=True)
             return 3
+        try:
+            said = history_ready(slot, repo, a.task)
+        except (OSError, subprocess.SubprocessError) as e:
+            said = f"{type(e).__name__}: {e}"[:300]
+        if said:                                  # slot-checkout says what is really wrong
+            print(f"SLOT checkout: {said}", flush=True)
     print(f"SLOT {a.container}{' @ ' + slot['host'] if slot['host'] else ''}: "
           f"slot-checkout {a.head[:12]} (task {a.task})", flush=True)
     # v0.181.308: the project the gate is for (studio_calls sets it); slot-checkout refuses

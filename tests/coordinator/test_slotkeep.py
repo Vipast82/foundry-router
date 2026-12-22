@@ -108,7 +108,7 @@ def test_an_idle_remote_slot_gets_the_main_branch_every_few_hours(tmp_path, monk
     assert args[:3] == ["push", "-q", "--force"] and args[-1] == "a" * 40 + ":refs/heads/slot/_keep"
     # v0.181.306: the game's own mirror (this test project's id is "game"; AU's stays
     # AnimalUprising.git)
-    assert args[3] == "ssh://studio@192.168.0.117/srv/studio-slot/game.git"
+    assert args[3:5] == ["--", "ssh://studio@192.168.0.117/srv/studio-slot/game.git"]
     [e] = events(c, "slot_kept_fresh")
     assert e["slot"] == "slot-3" and e["head"] == "a" * 12 and "while it was idle" in e["text"]
     # not again until slot_keep_fresh_hours have passed
