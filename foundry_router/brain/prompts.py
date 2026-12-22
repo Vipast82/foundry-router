@@ -210,6 +210,8 @@ _ROUTER_CONTENT_RE = re.compile(
     r"|\[router: [^\n]*|\[foundry-router\][^\n]*"           # in-band router errors
     r"|Still working —[^\n]*"
     r"|⏳ [^\n]* — still working · [^\n]*"                    # keepalive.still_line
+    # the note under a cut answer (ollama_api._truncation_note)
+    r"|⚠️ reply cut at (?:the )?[0-9,]+[- ](?:token|output tokens)[^\n]*"
     r")[ \t]*(?:\n|$)", re.MULTILINE)
 _KEEP_RE = re.compile(r"```.*?(?:```|\Z)|<([A-Za-z_][\w-]*)(?:\s[^>]*)?>.*?</\1>", re.DOTALL)
 

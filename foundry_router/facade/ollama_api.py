@@ -1471,6 +1471,7 @@ async def _agent_events_to_chat_chunks(svc, ctx: RequestContext, model_name: str
     status, error = "ok", ""
     answers: list[str] = []
     deltas: list[str] = []          # v0.181.141: answer text streamed word by word
+    shown: list[str] = []           # every answer text sent, for what is added below it
     fell_back = False
     try:
         async for ev in _run_events(svc, ctx):
@@ -1478,6 +1479,7 @@ async def _agent_events_to_chat_chunks(svc, ctx: RequestContext, model_name: str
                 yield tr.chat_chunk(model_name, "")      # bytes only, nothing rendered
             elif ev.kind == "answer_delta":
                 deltas.append(ev.text)
+                shown.append(ev.text)
                 yield tr.chat_chunk(model_name, ev.text)
             elif ev.kind == "think_raw":
                 # A model's own reasoning streamed token by token — verbatim.
@@ -1494,6 +1496,7 @@ async def _agent_events_to_chat_chunks(svc, ctx: RequestContext, model_name: str
                 if reasoning:
                     yield tr.chat_chunk(model_name, "", thinking=reasoning + "\n")
                 answers.append(clean)
+                shown.append(clean)
                 for piece in tr.chunk_text(clean):
                     yield tr.chat_chunk(model_name, piece)
             elif ev.kind == "ask_user":
@@ -1509,6 +1512,7 @@ async def _agent_events_to_chat_chunks(svc, ctx: RequestContext, model_name: str
                 svc.db.log_event("error", "brain",
                                  "brain unreachable — static fallback engaged", ev.text)
                 async for chunk in _fallback_chunks(svc, ctx, model_name):
+                    shown.append((json.loads(chunk).get("message") or {}).get("content") or "")
                     yield chunk
                 fell_back = True
             elif ev.kind == "error":
@@ -1524,8 +1528,10 @@ async def _agent_events_to_chat_chunks(svc, ctx: RequestContext, model_name: str
         answers.insert(0, "".join(deltas))
     # Images/audio persona tools made: links after the answer (tool_media.py).
     media_md = _media_footer(svc, ctx.media)
+    end = tr.fence_end("".join(shown))          # the first thing below the answer closes its code block
     if media_md:
-        yield tr.chat_chunk(model_name, media_md)
+        yield tr.chat_chunk(model_name, end + media_md)
+        end = ""
     # Store a clean routed answer for future hits (only status ok — never an
     # error apology or an ask_user question; never one with media links,
     # which expire). Store failures are non-fatal.
@@ -1541,8 +1547,8 @@ async def _agent_events_to_chat_chunks(svc, ctx: RequestContext, model_name: str
             and route_visible(svc, ctx.persona)):
         last = used[-1]
         brain = "" if ctx.logger.mode in ("fallback", "cache", "main") else getattr(svc.brain, "model", "")
-        yield tr.chat_chunk(model_name, route_footer(svc, last["model"], last.get("backend") or "",
-                                                     len(used), brain))
+        yield tr.chat_chunk(model_name, end + route_footer(
+            svc, last["model"], last.get("backend") or "", len(used), brain))
     yield tr.chat_chunk(model_name, "", done=True,
                         stats=_logger_stats(ctx.logger, time.monotonic_ns() - t0))
 
@@ -1949,7 +1955,8 @@ def _truncation_note(res, cap: int, persona, svc=None, model_id: str = "",
              else "Global settings → worker_max_tokens")
     incomplete = (f" — the call to {res.cut_call} was incomplete, so it did not run"
                   if getattr(res, "cut_call", "") else
-                  " — the tool call was incomplete" if not getattr(res, "tool_calls", None) else "")
+                  " — before any answer was written"
+                  if not (getattr(res, "tool_calls", None) or (res.content or "").strip()) else "")
     if client_cap > 0:
         cap = client_cap
         where = "the client's own max tokens"
@@ -3054,7 +3061,7 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
                                conv_key, turn_think, bool(_guard_note))
                 res.tool_calls = rest          # never hand Foundry-owned calls to the client
                 if own and wrapping:
-                    res.content = (res.content or "") + _cap_note(tool_cap)
+                    res.content = tr.add_below(res.content, _cap_note(tool_cap))
                 # Keep what the model said / reasoned in earlier tool rounds
                 # (live streaming shows it as it happens; buffered must too).
                 if said:
@@ -3063,7 +3070,7 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
                     res.thinking = "\n".join(thought + [res.thinking or ""]).strip()
                 media_md = _media_footer(svc, media_sink)
                 if media_md:
-                    res.content = (res.content or "") + media_md
+                    res.content = tr.add_below(res.content, media_md)
                 logger.finish("ok")
                 return res
             if (res.content or "").strip():
@@ -3215,6 +3222,7 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
                     _refit_for(mid)
                 produced = False         # any output sent -> no failover possible
                 text_chars = think_chars = 0
+                shown: list[str] = []            # the text of every round, as the client has it
                 convo = list(base_convo)
                 err = None
                 wrapping = False     # the extra round after the cap (answer, no tools)
@@ -3292,6 +3300,7 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
                                 produced = True
                                 text_chars += len(c)
                                 round_text.append(c)
+                                shown.append(c)
                                 think_chars += len(th)
                                 yield tr.chat_chunk(model_name, c, done=False,
                                                     thinking=th or None)
@@ -3429,21 +3438,31 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
                             logger.record_guardrail(
                                 f"persona tool loop hit the {tool_cap}-round cap"
                                 + ("; still no final answer" if wrapping else ""))
-                            if wrapping:
-                                yield tr.chat_chunk(model_name, _cap_note(tool_cap), done=False)
-                        media_md = _media_footer(svc, media_sink)
-                        if media_md:
-                            yield tr.chat_chunk(model_name, media_md, done=False)
-                        if (not rest and text_chars and client_format is None and not summary_req
-                                and route_visible(svc, persona)):
-                            yield tr.chat_chunk(model_name, route_footer(
-                                svc, model_id, backend_name, len(logger.models_used)), done=False)
+                        res.tool_calls = rest
+                        _tn = _truncation_note(res, out_cap, persona, svc, model_id, options)
+                        foot = (not rest and text_chars and client_format is None
+                                and not summary_req and route_visible(svc, persona))
+                        below = []
+                        if own and wrapping:
+                            below.append(_cap_note(tool_cap))
+                        if _tn and foot:
+                            # Under the answer, as text: reasoning after the answer's end
+                            # shows as a stray <think> in the clients that need the route line.
+                            below.append("\n\n" + _tn.rstrip("\n"))
+                            _tn = ""
+                        below.append(_media_footer(svc, media_sink))
+                        if foot:
+                            below.append(route_footer(svc, model_id, backend_name,
+                                                      len(logger.models_used)))
+                        below = [b for b in below if b]
+                        if below:
+                            below[0] = tr.fence_end("".join(shown)) + below[0]
+                        for b in below:
+                            yield tr.chat_chunk(model_name, b, done=False)
                         logger.finish("ok")
                         tcs_out = [{**({"id": t["id"]} if t.get("id") else {}),
                                     "function": {"name": t["name"], "arguments": t["arguments"]}}
                                    for t in rest] or None
-                        res.tool_calls = rest
-                        _tn = _truncation_note(res, out_cap, persona, svc, model_id, options)
                         if _tn:
                             yield tr.chat_chunk(model_name, "", done=False, thinking=_tn)
                         yield tr.chat_chunk(
@@ -3517,8 +3536,8 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
         if route_visible(svc, persona) and not summary_req:
             msg["thinking"] = route_reasoning(svc, model_id, last_backend) + (msg.get("thinking") or "")
             if result.content and not tool_calls and client_format is None:
-                msg["content"] = result.content + route_footer(
-                    svc, model_id, last_backend, len(logger.models_used))
+                msg["content"] = tr.add_below(result.content, route_footer(
+                    svc, model_id, last_backend, len(logger.models_used)))
         if tool_calls:
             msg["tool_calls"] = tool_calls
         return JSONResponse({"model": model_name, "created_at": tr.now_iso(),
@@ -3594,8 +3613,8 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
                     yield tr.chat_chunk(model_name, "", thinking=route_reasoning(
                         svc, model_id, last_backend))
                 if _content and not tool_calls and client_format is None:
-                    _content += route_footer(svc, model_id, last_backend,
-                                             len(logger.models_used))
+                    _content = tr.add_below(_content, route_footer(
+                        svc, model_id, last_backend, len(logger.models_used)))
             yield tr.chat_chunk(model_name, _content, tool_calls=tool_calls)
             yield tr.chat_chunk(model_name, "", done=True, stats=stats)
         finally:

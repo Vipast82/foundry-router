@@ -200,7 +200,7 @@ def test_persona_output_cap_reaches_backend_and_truncation_is_explained(app, cli
             lines = [json.loads(x) for x in r.text.splitlines() if x.strip()]
             thinking = "".join(l["message"].get("thinking") or "" for l in lines)
             assert "cut at the 32,768-token output limit" in thinking
-            assert "tool call was incomplete" in thinking
+            assert "tool call" not in thinking          # it wrote text; no call was begun
             assert lines[-1]["done_reason"] == "length"
     finally:
         svc.pool = real

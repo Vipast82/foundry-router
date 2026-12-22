@@ -67,6 +67,31 @@ def error_chunk(message: str) -> bytes:
     return _line({"error": message})
 
 
+_FENCE_RE = re.compile(r"\s*(`{3,}|~{3,})(.*)")
+
+
+def fence_end(text: str) -> str:
+    """What closes a code block the text leaves open ("" when none is). A reply cut at its
+    output limit ends inside one, and what Foundry adds below it then showed as code."""
+    mark = ""
+    for line in (text or "").split("\n"):
+        m = _FENCE_RE.match(line)
+        if not m:
+            continue
+        run, rest = m.groups()
+        if mark:
+            if run[0] == mark[0] and len(run) >= len(mark) and not rest.strip():
+                mark = ""
+        elif run[0] == "~" or "`" not in rest:         # ```x``` on one line is no block
+            mark = run
+    return (("" if text.endswith("\n") else "\n") + mark) if mark else ""
+
+
+def add_below(text: str, extra: str) -> str:
+    """The text with Foundry's own `extra` under it, outside any code block."""
+    return (text or "") + fence_end(text) + extra if extra else (text or "")
+
+
 def generate_chunk(model: str, response: str = "", done: bool = False,
                    stats: Optional[dict] = None,
                    thinking: Optional[str] = None) -> bytes:
