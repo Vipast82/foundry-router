@@ -45,6 +45,7 @@
 </nav>
 <main>
   <h1>New Roblox game</h1>
+  <section id="s-err" class="msg bad" role="alert" hidden></section>
   <section id="s-login" hidden><p>Sign in to the <a href="/ui/control">control center</a> first, then come back here.</p></section>
   <section id="s-ro" hidden><p class="hint">This sign-in only reads. A new game is made by an admin or a signed-in user.</p></section>
   <section aria-labelledby="h-form" id="s-form" hidden>
@@ -370,6 +371,9 @@ async function load() {
   }
   $("#f").onsubmit = async ev => {
     ev.preventDefault();
+    const go = $("#f").querySelector("button[type=submit]");
+    if (go.disabled) return;
+    go.disabled = true;
     const m = $("#m"); m.className = "msg"; m.textContent = "Making...";
     const num = id => $(id).value === "" ? "" : $(id).value;
     const body = {id: $("#id").value.trim(), name: $("#name").value.trim(), repo: $("#repo").value.trim(),
@@ -412,6 +416,7 @@ async function load() {
       } catch (e) { /* a key's session, or users are off: an admin adds it */ }
       const g = await call("/control/api/newgame"); GAMES = g.games || []; $("#games").innerHTML = gamesHtml(g.games);
     } catch (e) { m.className = "msg bad"; m.textContent = e.message; }
+    finally { go.disabled = false; }
   };
 }
 // v0.181.341 (plan 7.2): each role's persona, from the personas the game's owner may use
@@ -425,7 +430,7 @@ function fillRoles(d, list) {
   $("#roles").innerHTML = `<div class="row" style="flex-wrap:wrap">${rl.map(([r, dflt]) => `<div><label for="role-${esc(r)}">${esc(r.replace(/_/g, " "))}</label>
     <select id="role-${esc(r)}" data-role="${esc(r)}"><option value="">default${dflt ? ` (${esc(dflt)})` : ""}</option>${names.map(n => `<option${was[r] === n ? " selected" : ""}>${esc(n)}</option>`).join("")}</select></div>`).join("")}</div>`;
 }
-load();
+load().catch(e => { $("#s-err").hidden = false; $("#s-err").textContent = `This page could not be loaded: ${e.message}. Reload it to try again.`; });
 </script>
 </body>
 </html>

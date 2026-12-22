@@ -404,6 +404,7 @@ def _owner_stop(c, P, t: dict, evidence: dict, cls: str, sig: str, action: str, 
     c.store.release(pid, tid)
     out = c.store.transition(
         pid, tid, S.BLOCKED, ev, blocker=blocker, data=data,
+        data_was=None if fields.get("data") else cur.get("data"),
         next_action=(f"the owner {does}; {what.lower()} is checked every "
                      f"{OWNER_RECHECK_S // 60} min and the sprint runs again by itself"
                      if check else f"{OWNER_FIX.get(sig, 'the owner fixes it in Studio')}, "
@@ -469,12 +470,11 @@ def sweep_checks(c) -> None:
 def _files_left(P, sig: str, reason: str) -> Optional[list]:
     """The files an owner's stop named that are still as they were (OWNER_LOOK_SIGS): not
     committed, or other bytes than HEAD's. None: git or the disk could not say."""
-    from .adapters.git import unquote
     from .studio_calls import CAN_RUN
     names = reason.partition(CAN_RUN)[2].split("; ", 1)[0].split(" (+", 1)[0].strip()
     try:
         if sig == "foreign_uncommitted":
-            dirty = [unquote(f'"{p}"') if "\\" in p else p for _, p in P.ws.status()]
+            dirty = [p for _, p in P.ws.status()]
             return [p for p in dirty if f", {p}, " in f", {names}, "]
         left = []
         for p in [x.strip() for x in names.split(", ") if x.strip()]:
@@ -510,7 +510,7 @@ def _owner_check(c, P, t: dict, data: dict, ah: dict) -> bool:
         ah["last_check"] = ("git could not say" if left is None
                             else "still there: " + ", ".join(left[:6]))[:300]
         data["auto_heal"] = ah
-        c.store.update_task(pid, tid, data=data)
+        c.store.merge_data(pid, tid, auto_heal=ah)
         return True
     if ah.get("check_ts"):
         procs = c.__dict__.setdefault("_place_checks", {})
@@ -541,7 +541,7 @@ def _owner_check(c, P, t: dict, data: dict, ah: dict) -> bool:
             ah.pop(k, None)
         if last.startswith("PLACE CHECK OK"):
             data["auto_heal"] = ah
-            c.store.update_task(pid, tid, data=data)     # the check is over, whatever follows
+            c.store.merge_data(pid, tid, auto_heal=ah)   # the check is over, whatever follows
             c.store.event(pid, tid, "owner_fixed", detail={"signature": ah.get("signature"),
                                                            "check": last[:300]})
             return False
@@ -549,7 +549,7 @@ def _owner_check(c, P, t: dict, data: dict, ah: dict) -> bool:
                                 else OWNER_RECHECK_S)
         ah["last_check"] = (last or "no answer from place-check")[:300]
         data["auto_heal"] = ah
-        c.store.update_task(pid, tid, data=data)
+        c.store.merge_data(pid, tid, auto_heal=ah)
         return True
     busy = studio_guard(c, P, t)
     leases = _studio_leases(c, P)
@@ -561,7 +561,7 @@ def _owner_check(c, P, t: dict, data: dict, ah: dict) -> bool:
         ah["retry_at"] = now + OWNER_BUSY_S
         ah["last_check"] = f"not checked: {busy}"[:300]
         data["auto_heal"] = ah
-        c.store.update_task(pid, tid, data=data)
+        c.store.merge_data(pid, tid, auto_heal=ah)
         return True
     try:
         from .fast_lane import ROUTER_ROOT, settings
@@ -585,7 +585,7 @@ def _owner_check(c, P, t: dict, data: dict, ah: dict) -> bool:
             except Exception:                                    # noqa: BLE001
                 pass
     data["auto_heal"] = ah
-    c.store.update_task(pid, tid, data=data)
+    c.store.merge_data(pid, tid, auto_heal=ah)
     return True
 
 
@@ -675,6 +675,7 @@ def try_heal(c, P, t: dict, to: str, evidence: dict, cls: str, fields: dict) -> 
     extra = {k: fields[k] for k in ("verification_id", "head_sha") if fields.get(k)}
     c.store.release(pid, tid)
     out = c.store.transition(pid, tid, S.BLOCKED, ev, blocker=blocker, data=data,
+                             data_was=None if fields.get("data") else cur.get("data"),
                              next_action=blocker[:500], **extra)
     if action == "restart" and not recopy:
         _mark_infra_session(c, P, cur, sig, key)

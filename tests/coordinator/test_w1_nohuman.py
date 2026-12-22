@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import textwrap
 import time
 from types import SimpleNamespace
@@ -760,7 +761,7 @@ def test_repairs_restart_rojo_through_the_client_and_are_journaled(tmp_path, mon
 def test_client_api_discovery_and_restart(tmp_path, monkeypatch):
     from foundry_coordinator import client_api
     monkeypatch.setenv("APPDATA", str(tmp_path))
-    monkeypatch.setattr(client_api.sys, "platform", "win32")
+    monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.delenv("FOUNDRY_CLIENT_CONFIG", raising=False)
     assert client_api.discover() is None
     d = tmp_path / "FoundryClient"

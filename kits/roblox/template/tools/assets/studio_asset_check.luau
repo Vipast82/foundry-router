@@ -19,6 +19,7 @@ CFG fields
   assetId    the Model asset id from roblox_cloud.py upload (type model)
   name       the Model name inside the asset = the FBX file stem, e.g. "PRP-CRATE"
   primary    MeshPart that becomes PrimaryPart (default "Body")
+  piecePivot true = several meshes, each with its origin at its own base (mesh_report.py --piece-pivot): S4 only prints
   faceImage  the IMAGE id (not the Decal id) for the Face part, e.g. "rbxassetid://1234567890"; nil = no face
   target     {x = width, y = height, z = length} in studs, Roblox axes (Blender X, Z, Y); tol = 0.10 default
   heroRatio  {lo, hi} for model height / R15 height (e.g. 0.7x: {0.63, 0.77}); nil = print only
@@ -118,6 +119,16 @@ if CFG.mode == "prep" then
         )
     )
 
+    -- S4b the tilt as imported (INFO: the importer always leaves one, and the loop below drops it)
+    local tilted = 0
+    for _, p in ipairs(parts) do
+        local x, y, z = p.PivotOffset:ToOrientation()
+        if math.abs(x) > 1e-3 or math.abs(y) > 1e-3 or math.abs(z) > 1e-3 then
+            tilted += 1
+        end
+    end
+    say(nil, "S4b", ("%d of %d PivotOffset(s) tilted as imported; prep drops the rotation"):format(tilted, #parts))
+
     -- flags + Box collision (CreateMeshPartAsync + ApplyMesh), then the pivot rotation fix
     for _, p in ipairs(parts) do
         p.Anchored = true -- edit-time only; VisualFactory.attach unanchors
@@ -161,7 +172,17 @@ if CFG.mode == "prep" then
         end
     end
     local cf, size = m:GetBoundingBox()
-    primary.PivotOffset = primary.CFrame:ToObjectSpace(cf * CFrame.new(0, -size.Y / 2, 0))
+    -- S4 pivot = base centre, measured on the imported position (register_model.luau keeps it) before
+    -- the next line puts it right for this check only; same 5 % as mesh_report.py
+    local base = cf * CFrame.new(0, -size.Y / 2, 0)
+    local off = ((primary.CFrame * primary.PivotOffset).Position - base.Position).Magnitude
+    local slack = math.max(0.05, 0.05 * math.max(size.X, size.Y, size.Z))
+    local ok = nil
+    if not CFG.piecePivot then
+        ok = off <= slack
+    end
+    say(ok, "S4", ("imported pivot %.3f studs from the base centre (max %.3f)"):format(off, slack))
+    primary.PivotOffset = primary.CFrame:ToObjectSpace(base)
     m:SetAttribute("BibleId", CFG.id)
     local at = CFG.at or Vector3.new(0, 0, -150)
     m:PivotTo(CFrame.new(at))
@@ -200,30 +221,8 @@ if CFG.mode == "prep" then
     else
         say(nil, "S3", "extents " .. f3(ext))
     end
-    -- S4 pivot = base centre
     local bcf, bsz = m:GetBoundingBox()
-    local piv = m:GetPivot().Position
     local bottom = bcf.Position.Y - bsz.Y / 2
-    say(
-        math.abs(piv.Y - bottom) <= 0.05
-            and math.abs(piv.X - bcf.Position.X) <= 0.05
-            and math.abs(piv.Z - bcf.Position.Z) <= 0.05,
-        "S4",
-        ("pivot %s, bbox centre %s, bottom y %.4f"):format(f3(piv), f3(bcf.Position), bottom)
-    )
-    -- S4b no tilted pivot after prep: every part's PivotOffset and the model pivot are rotation-free
-    local tilted = 0
-    for _, p in ipairs(parts) do
-        local x, y, z = p.PivotOffset:ToOrientation()
-        if math.abs(x) > 1e-3 or math.abs(y) > 1e-3 or math.abs(z) > 1e-3 then
-            tilted += 1
-        end
-    end
-    local mx, my, mz = m:GetPivot():ToOrientation()
-    if math.abs(mx) > 1e-3 or math.abs(my) > 1e-3 or math.abs(mz) > 1e-3 then
-        tilted += 1
-    end
-    say(tilted == 0, "S4b", ("%d tilted pivot(s) after prep (PivotOffset rotation must be identity)"):format(tilted))
     -- S5 facing: the front-most vertex of the primary mesh (Roblox Front = -Z)
     local okEm, em = pcall(function()
         return AS:CreateEditableMeshAsync(Content.fromUri(primary.MeshId))

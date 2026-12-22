@@ -17,13 +17,13 @@ import hashlib
 import json
 import re
 import os
-import time
 import uuid
 from typing import Optional
 
 from . import lanes as L
 from .artifacts import ArtifactStore
 from .advisory import AdvisoryMixin
+from .store import _uj, fit_json
 from .visual import STALE_IMAGE_NOTE, VisualMixin, visual_identity_mismatch
 
 
@@ -81,7 +81,7 @@ class Proactive(VisualMixin, AdvisoryMixin):
                          "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                          (f"{P.id}:{t['task_id']}:{ev['key']}", P.id, t["task_id"], t["run_id"],
                           sid, ev["kind"], ev.get("signature") or "",
-                          json.dumps(ev.get("detail") or {}, default=str)[:20000],
+                          fit_json(json.dumps(ev.get("detail") or {}, default=str), 20000),
                           ev.get("part_id") or "", "new", now, now))
         return bool(n)
 
@@ -95,14 +95,14 @@ class Proactive(VisualMixin, AdvisoryMixin):
             args.append(status)
         rows = self.store.q(sql + " ORDER BY ts, rowid", args)
         for r in rows:
-            r["detail"] = json.loads(r["detail"] or "{}")
+            r["detail"] = _uj(r["detail"], {})
         return rows
 
     def _set_event(self, key: str, status: str, unit_id: str = "", detail: Optional[dict] = None):
         self.store.x("UPDATE lane_events SET status=?, unit_id=COALESCE(NULLIF(?,''), unit_id), "
                      "detail=COALESCE(?, detail), tries=tries+1, updated_ts=? WHERE event_key=?",
-                     (status, unit_id, json.dumps(detail, default=str)[:20000] if detail is not None
-                      else None, self.clock(), key))
+                     (status, unit_id, fit_json(json.dumps(detail, default=str), 20000)
+                      if detail is not None else None, self.clock(), key))
 
     def ingest(self, P, t: dict, spec, ls: dict, force: bool = False) -> int:
         """New durable events from the primary session of this run."""
@@ -354,7 +354,7 @@ class Proactive(VisualMixin, AdvisoryMixin):
                          [str(f) for f in (files or [])][:30]), "lane", "pending", now, now, 0,
                       lane, prio if priority is None else priority, parent_unit or None, depth,
                       artifact_id or None, snapshot_id or None, mode, event_key or None,
-                      json.dumps(packet, default=str)[:60000], t.get("session_id"),resp))
+                      fit_json(json.dumps(packet, default=str), 60000), t.get("session_id"),resp))
         self.store.x("UPDATE helper_units SET consumer=? WHERE unit_id=?",
                      (f"primary:{t.get('session_id') or ''} (proactive {lane} lane)", uid))
         self.store.event(pid, tid, "helper_unit", detail={"unit": uid, "kind": kind, "lane": lane,
@@ -889,7 +889,7 @@ class Proactive(VisualMixin, AdvisoryMixin):
         envelope = {**env, "checks": checks}
         self.store.x("UPDATE helper_units SET envelope=?, skills=?, tokens=?, served_model=?, "
                      "feedback=?, feedback_detail=? WHERE unit_id=?",
-                     (json.dumps(envelope, default=str)[:80000],
+                     (fit_json(json.dumps(envelope, default=str), 80000),
                       json.dumps({"observed": observed, "claimed": env.get("skills_used") or []}),
                       (int((tokens or {}).get("input") or 0) + int((tokens or {}).get("output") or 0))
                       or None, meta.get("served_model"), feedback,
@@ -1032,7 +1032,7 @@ class Proactive(VisualMixin, AdvisoryMixin):
             {k: v for k, v in env.items() if k != "stale_image"}
         u["envelope"] = json.dumps(env, default=str)
         self.store.x("UPDATE helper_units SET envelope=? WHERE unit_id=?",
-                     (u["envelope"][:80000], u["unit_id"]))
+                     (fit_json(u["envelope"], 80000), u["unit_id"]))
         return env
 
     def _display_only(self, u: dict, why: str, feedback: str = "display_only") -> None:
@@ -1056,7 +1056,7 @@ class Proactive(VisualMixin, AdvisoryMixin):
                  "\"status\": \"integrated | rejected | deferred\", \"note\": \"<why / what you "
                  "verified>\"}]."]
         for u in units:
-            env = json.loads(u.get("envelope") or "{}")
+            env = _uj(u.get("envelope"), {})
             chk = env.get("checks") or {}
             fs = env.get("findings") or []
             top = max([f.get("severity", "info") for f in fs] or ["info"],
@@ -1073,7 +1073,7 @@ class Proactive(VisualMixin, AdvisoryMixin):
             if env.get("summary"):
                 lines.append(env["summary"])
             if u["lane"] == "proposer":
-                pk = json.loads(u.get("packet") or "{}")
+                pk = _uj(u.get("packet"), {})
                 if pk.get("evidence"):
                     lines.append("Visual evidence: " + str(pk["evidence"])[:800])
             for f in sorted(fs, key=lambda f: -L.SEVERITY.get(f.get("severity"), 0))[:8]:

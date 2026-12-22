@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import logging
 from pathlib import Path
@@ -289,10 +290,17 @@ async def set_backends(request: Request):
                 if _is_masked(b.get(k)):
                     # The editor shows keys masked; keep the stored value (as
                     # written in config.yaml, ${VAR} reference included) for an
-                    # unchanged one.
-                    b[k] = (stored.get(b.get("name")) or {}).get(k)
+                    # unchanged one. Under a new name there is none: never saved as empty.
+                    had = (stored.get(b.get("name")) or {}).get(k)
+                    if not had:
+                        raise ValueError(f"backend {b.get('name')!r}: its {k} is masked and no backend of that "
+                                         "name has one stored: type the key, or its ${NAME}, again")
+                    b[k] = had
         internal["backends"] = backends
-    svc.config_store.save(mutate)
+    try:
+        svc.config_store.save(mutate)
+    except ValueError as e:
+        return JSONResponse({"error": str(e)[:600]}, status_code=400)
     await svc.rebuild_pool()
     return {"ok": True, "backends": svc.pool.backend_status()}
 
@@ -1133,8 +1141,8 @@ async def cost_compare(request: Request):
             return default
     hours = max(0.5, min(_f("hours", 72), 24 * 30))
 
-    def _kind(model_id):
-        info = svc.pool.backend_info(model_id) or {}
+    def _kind(model_id, info=None):
+        info = info or svc.pool.backend_info(model_id) or {}
         t = info.get("type") or ""
         if t == "openai-compatible" and info.get("flavor") in ("llamacpp", "vllm", "unsloth"):
             return "openai-compatible-local"
@@ -1147,7 +1155,10 @@ async def cost_compare(request: Request):
         kwh_rate=max(0.0, _f("kwh", pricing.DEFAULT_KWH_RATE)),
         backend=(q.get("backend") or None),
         run_label=(q.get("run_label") if "run_label" in q else None),
-        backend_type=_kind)
+        backend_type=_kind,
+        backends={b.name: _kind("", {"type": b.type, "flavor": b.flavor,
+                                     "subscription": b.is_subscription})
+                  for b in svc.config_store.config.backend_pool.internal.backends})
     try:
         d["head_to_head"] = pricing.head_to_head(svc.db, svc.registry, d,
                                                  category=q.get("category") or "coding")
@@ -1215,6 +1226,13 @@ async def set_guardrails(request: Request):
     allowed = {"authority", "max_steps_per_request", "max_paid_calls_per_request",
                "daily_spend_cap_usd", "weekly_spend_cap_usd"}
     updates = {k: v for k, v in body.items() if k in allowed}
+    for k in allowed - {"authority"}:
+        v = updates.get(k)
+        if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float))
+                              or not math.isfinite(v) or v < 0):
+            return JSONResponse({"error": f"{k} must be a number of 0 or more"}, status_code=400)
+        if v is not None and k.startswith("max_") and v != int(v):
+            return JSONResponse({"error": f"{k} must be a whole number"}, status_code=400)
 
     def mutate(raw):
         raw.setdefault("guardrails", {}).update(updates)
@@ -1742,7 +1760,10 @@ async def training_capture_set(request: Request):
         return JSONResponse({"error": describe_exception(e)}, status_code=400)
     svc.db.log_event("info", "admin", "training capture settings changed: "
                      + ", ".join(sorted(updates)) if updates else "training capture saved")
-    return {"ok": True, "training_capture": cfg.training_capture.model_dump(),
+    out = cfg.training_capture.model_dump()
+    if out.get("archive_smb_password"):
+        out["archive_smb_password"] = _mask(out["archive_smb_password"])
+    return {"ok": True, "training_capture": out,
             "capture": await asyncio.to_thread(svc.capture.status, False)}
 
 
@@ -2552,6 +2573,12 @@ async def set_meridian(request: Request):
                "conserve_strong_at", "conserve_fable_at", "usage_credits",
                "confirm_user_paid_at", "quota_poll_seconds", "usage_profile"}
     updates = {k: v for k, v in body.items() if k in allowed}
+    for k in allowed - {"quota_path", "usage_credits", "usage_profile"}:
+        v, poll = updates.get(k), k == "quota_poll_seconds"
+        if k in updates and (isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)
+                             or v < 0 or (v != int(v) if poll else v > 1)):
+            return JSONResponse({"error": f"{k} must be " + ("a whole number of seconds" if poll else
+                                 "from 0 to 1 (0.75 is 75 %)")}, status_code=400)
 
     def mutate(raw):
         raw.setdefault("meridian", {}).update(updates)
@@ -2840,7 +2867,7 @@ async def list_interventions(request: Request, hours: float = 24, limit: int = 2
     if conversation:
         q += " AND conversation_key = ?"
         args.append(conversation)
-    rows = _svc(request).db.query(q + " ORDER BY id DESC LIMIT ?", (*args, int(limit)))
+    rows = _svc(request).db.query(q + " ORDER BY id DESC LIMIT ?", (*args, max(1, min(int(limit), 2000))))
     return {"interventions": rows}
 
 
@@ -4832,11 +4859,16 @@ async def semcache_test(request: Request):
     import asyncio
     svc = _svc(request)
     b = await request.json()
+    key, url = str(b.get("embed_api_key") or ""), b.get("embed_url")
+    if not key or key.endswith("***"):
+        # the saved key goes to the saved address only
+        saved = url is None or str(url).rstrip("/") == str(svc.semcache.cfg.embed_url or "").rstrip("/")
+        key = None if saved else ""
     try:
         return await asyncio.wait_for(
-            svc.semcache.test_embed(url=b.get("embed_url"),
+            svc.semcache.test_embed(url=url,
                                     model=b.get("embed_model"),
-                                    api_key=b.get("embed_api_key")),
+                                    api_key=key),
             timeout=25)
     except asyncio.TimeoutError:
         return {"ok": False, "error": "timed out after 25s",
@@ -4894,7 +4926,7 @@ async def devlog(request: Request, after: int = 0, level: str = "",
     if buf is None:
         return {"records": [], "max_id": 0, "log_level": saved}
     recs = buf.snapshot(after=after, level=level or None, q=q or None,
-                        limit=min(limit, 1000))
+                        limit=max(1, min(limit, 1000)))
     return {"records": recs, "max_id": buf.max_id(), "log_level": saved}
 
 

@@ -17,7 +17,7 @@ from __future__ import annotations
 import fnmatch
 import hashlib
 import re
-from typing import Iterable, Optional
+from typing import Iterable
 
 from . import layout
 from .index import NEEDS_WORDS, path_tags, sprint_ids, tokens

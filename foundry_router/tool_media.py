@@ -67,7 +67,7 @@ import re
 import secrets
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional
+from typing import Callable, Optional
 from urllib.parse import parse_qsl, urlsplit
 
 log = logging.getLogger(__name__)
@@ -692,12 +692,13 @@ async def _collect(svc, server: str, tool: str, rich,
     return found, notes, links
 
 
-def forget_deleted(svc, text: str) -> list[str]:
+def forget_deleted(svc, text: str, server: Optional[str] = None) -> list[str]:
     """Media_Gen 5.20.1: a check reply says files of a job were deleted from its
     library ("Deleted from the library since this job ran ...: png, glb." or
     "FILES DELETED: every file of this job ..."). Foundry's copies of those files
     are deleted too, so a /media/a link given earlier stops working (bare 404),
     and the model gets a note not to show earlier links. Returns the notes.
+    With `server` (whose text it is): only the files that server made.
     Training-capture records hold hashes only and are kept."""
     if not text or "job_id" not in text:
         return []
@@ -715,8 +716,13 @@ def forget_deleted(svc, text: str) -> list[str]:
     if media is not None:
         try:
             rows = svc.db.query(
-                "SELECT id, artifacts FROM media_jobs WHERE op IN ('tool','tool_job') "
+                "SELECT id, artifacts, backend FROM media_jobs WHERE op IN ('tool','tool_job') "
                 "AND artifacts LIKE ?", (f'%"source_job": "{jid}"%',))
+            if server is not None:
+                own = [r for r in rows if r["backend"] == "mcp:" + server]
+                if rows and not own:
+                    return []                    # another server's job: not this one's to say
+                rows = own
             for row in rows:
                 for a in _jl(row.get("artifacts"), []):
                     if a.get("source_job") != jid or (
@@ -756,7 +762,7 @@ async def store_result(svc, server: str, tool: str, args: Optional[dict], rich, 
     if media is None:
         return out
     # before anything else, and also with tool_outputs off: copies made earlier go
-    gone = forget_deleted(svc, getattr(rich, "text", "") or "")
+    gone = forget_deleted(svc, getattr(rich, "text", "") or "", server)
     if not svc.config_store.config.media.tool_outputs:
         out.notes = gone
         return out
@@ -1277,8 +1283,8 @@ async def wait_for_queued(svc, mcp, server: str, tool: str, rich, sink: list,
     broken = False
     while len(reports) < len(ids) and not broken:
         left = wait - (time.monotonic() - t0)
-        if left <= 0:
-            break
+        if left <= 0.02:                      # a sleep may end a moment early (uvloop): not a burst
+            break                             # of checks in the last milliseconds
         if not long_poll or early:
             # a long-poll that came back early with the job still running (a STOP line, or
             # a server that ignores wait_seconds) is not repeated at once: never a tight loop

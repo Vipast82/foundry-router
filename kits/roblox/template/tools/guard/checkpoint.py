@@ -283,7 +283,9 @@ def audit(calls, msgs, window):
         if c["name"] != "read_files":
             continue
         for f in c["input"].get("files") or []:
-            if "start_line" in f or "end_line" in f:
+            if isinstance(f, str):
+                f = {"path": f}
+            if not isinstance(f, dict) or "start_line" in f or "end_line" in f:
                 continue
             p = f.get("path") or ""
             local = p if os.path.isabs(p) else os.path.join(G.ROOT, p)

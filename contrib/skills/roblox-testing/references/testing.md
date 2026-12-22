@@ -120,7 +120,7 @@ end)
 | **Open Cloud Luau Execution** | Headless CI: runs a script in a real Roblox server for a published place version. |
 | Lune | Pure-Luau modules with no Roblox API dependencies (fast, runs anywhere). |
 
-Open Cloud Luau Execution flow (details and a script: [references/cloud-test-runner.md](references/cloud-test-runner.md)):
+Open Cloud Luau Execution flow (details and a script: [testing-cloud-test-runner.md](testing-cloud-test-runner.md)):
 1. Build the test place (`rojo build test.project.json -o test.rbxl`) and upload it as a **Saved** version
    of a dedicated test place.
 2. `POST /cloud/v2/universes/{u}/places/{p}/versions/{v}/luau-execution-session-tasks` with `{ "script": ... }`

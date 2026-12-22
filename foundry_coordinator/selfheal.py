@@ -59,6 +59,7 @@ check only expires.
 
 from __future__ import annotations
 
+import json as _json
 import os
 import re
 import time
@@ -304,7 +305,6 @@ def pending_aborts(c, P) -> list[dict]:
     """v0.181.115: retry each Kilo abort a pause / cancel could not get confirmed (a CLI
     has no Kilo password). Done once Kilo confirms or no longer has the session; given up
     after ABORT_TRIES sweeps."""
-    import json as _json
     out = []
     rows = c.store.q("SELECT key, value FROM meta WHERE key LIKE 'abort_pending:%'")
     for r in rows:
@@ -356,20 +356,25 @@ def _orphan_session(c, P, t: dict, sess: dict, now: float) -> Optional[dict]:
     if quiet < max(ORPHAN_QUIET_S, grace) or not _allowed(c, P, tid):
         return None
     Pt = c.tracks.project_for(P, t)
-    aborted = []
+    aborted = False
     for d in dict.fromkeys([Pt.profile.workspace, P.profile.workspace]):
         try:
-            P.client.abort(sid, directory=d)
-            aborted.append(d)
-            break
+            if P.client.abort(sid, directory=d):
+                aborted = True
+                break
         except Exception:                                        # noqa: BLE001
             continue
+    if not aborted:                              # pending_aborts() goes on trying
+        c.store.set_meta(f"abort_pending:{sid}", _json.dumps(
+            {"project": P.id, "task": tid, "directory": Pt.profile.workspace,
+             "why": "self_heal_orphan", "ts": now, "tries": 0}))
     c._end_session(Pt, sid, "self_heal_orphan")
     return _record(c, P, tid, "orphan_session",
-                   "ended an implementer session the task no longer follows (aborted in Kilo)",
+                   "ended an implementer session the task no longer follows ("
+                   + ("aborted in Kilo)" if aborted else "not aborted yet: the stop is tried again)"),
                    {"session_id": sid, "task_state": t["state"],
                     "task_session": t.get("session_id") or "", "store_status": sess["status"],
-                    "quiet_min": int(quiet // 60), "aborted": bool(aborted)})
+                    "quiet_min": int(quiet // 60), "aborted": aborted})
 
 
 # ------------------------------------------------------------------ 2 stuck Lead cases
@@ -643,7 +648,7 @@ def _reverify(c, P, t: dict, sig: str, hist: list, block_ts: float) -> Optional[
     if target == S.VERIFYING:
         ev["decision_id"] = f"self_heal:{sig}"
     c.store.transition(pid, tid, target, ev, actor="self_heal", data=data,
-                       next_action=res[:500])
+                       data_was=t.get("data"), next_action=res[:500])
     return _record(c, P, tid, "fixed_release", f"re-verify ({target})",
                    {"signature": sig, "fixed_in": fixed_in, "running": _running_version(),
                     "blocked_ts": block_ts, "blocker": str(t.get("blocker") or "")[:300],
@@ -764,7 +769,7 @@ def _rerun(c, P, t: dict, why: str, mark: dict, ref: str,
     if target == S.VERIFYING:
         ev["decision_id"] = f"self_heal:{ref}"
     c.store.transition(pid, tid, target, ev, actor="self_heal", data=data,
-                       next_action=res[:500])
+                       data_was=t.get("data"), next_action=res[:500])
     return target, str(case_id or "")
 
 

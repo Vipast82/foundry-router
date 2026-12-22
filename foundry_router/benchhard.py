@@ -28,7 +28,6 @@ module's own code, run once at build time to get their answers.
 from __future__ import annotations
 
 import random
-from typing import Optional
 
 FINAL_RULE = ("You may work it out step by step first. End your reply with one line of "
               "the form `ANSWER: <value>` - only that line is read.")

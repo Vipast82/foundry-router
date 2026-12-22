@@ -65,6 +65,17 @@ def test_the_runner_empties_the_profile_plays_and_stops(fakes, repo, monkeypatch
     assert not (repo / ".plan" / "tmp" / "gate" / ".lock").exists()
 
 
+def test_the_runner_says_when_studio_did_not_take_an_input(fakes, repo, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(SW, "SETTLE_S", 0)
+    set_rules, _ = fakes
+    set_rules([EMPTY, {"tool": "simulate_mouse_input", "text": '{"success": false}'}], [PLAYER, {
+        "tool": "simulate_mouse_input", "text": '{"success": false}'}])
+    rc, said = _runner(repo, [{"do": "begin", "device": "desktop"}, {"do": "click", "x": 1, "y": 1},
+                              {"do": "key", "key": "no such key"}, {"do": "end"}])
+    assert rc == 0, said
+    assert [(x["ok"], x.get("fault")) for x in said[2:4]] == [(False, True), (False, False)], said
+
+
 def test_no_walk_without_a_profile_script_or_with_one_that_fails(fakes, repo):  # noqa: F811
     set_rules, calls = fakes
     rc, said = _runner(repo, [{"do": "end"}], reset="tests/walk/None.lua")
@@ -99,7 +110,7 @@ for ln in sys.stdin:
     if c["do"] == "end": break
     n += 1
     if mode == "die" and n == 2: sys.exit(1)
-    say(ok=c["do"] != "scroll", error="nothing to scroll", image="aW1n", size=[844, 390] if c.get("device") == "phone" else [1920, 1080])
+    say(ok=c["do"] not in ("scroll", "drag"), error="nothing to scroll", fault=c["do"] == "drag", image="aW1n", size=[844, 390] if c.get("device") == "phone" else [1920, 1080])
 say(ok=True, end=True)
 '''
 STEPS = [
@@ -260,14 +271,126 @@ def test_the_player_acts_and_gives_up_after_its_inputs(tmp_path, monkeypatch):
     c, P, _ = world(tmp_path, monkeypatch, f)
     f.asked = 1.0
     d = walked(c, P)["detail"]
-    assert (d["broken"], d["unseen"]) == (1, 1)
-    a = results(f)["a"]
-    assert a["status"] == "broken" and "not done after 4 inputs" in a["finding"]
-    [reader] = [t for t in f.turns if t[2] == "reader"]
-    assert "click at 5, 6" in reader[3] and "scroll 2 at 1, 1 -> did not work" in reader[3]
+    assert (d["broken"], d["unseen"]) == (0, 2)                      # it never scrolled: that says nothing
+    assert "an input was not made: scroll (nothing to scroll)" in results(f)["a"]["finding"]
+    assert not [t for t in f.turns if t[2] == "reader"]
     assert [b["rows"][0]["text"] for w, b in f.posts if w == "rows"] == [
         "Look for this defect (desktop): SECRET2 the sky is pink"]
     assert "SECRET2" not in dump(c, tmp_path)
+
+
+def test_inputs_that_all_worked_and_led_nowhere_are_a_broken_step(tmp_path, monkeypatch):
+    monkeypatch.setattr(WK, "STEP_ACTS", 4)
+    f = Router(player=lambda n, text: {"do": "click", "x": 5, "y": 6},
+               reader=lambda t: {"result": "broken", "why": "still shut", "saw": ""})
+    f.steps = [STEPS[0]]
+    c, P, _ = world(tmp_path, monkeypatch, f)
+    f.asked = 1.0
+    assert walked(c, P)["detail"]["broken"] == 1
+    assert "not done after 4 inputs" in results(f)["a"]["finding"]
+    [reader] = [t for t in f.turns if t[2] == "reader"]
+    assert "click at 5, 6" in reader[3]
+
+
+def test_a_fault_of_the_harness_neither_fails_nor_repairs_a_step(tmp_path, monkeypatch):
+    """An input Studio did not take, or a picture the reader cannot read: not walked."""
+    def player(n, text):
+        if "-> did not work" in text:
+            return {"do": "finished", "result": "broken", "why": "nothing opened"}
+        return {"do": "drag", "x": 1, "y": 1, "to_x": 5, "to_y": 5}
+    f = Router(player=player)
+    f.steps = [{**STEPS[0], "fails": 2, "sprint": "FIX-1"}]
+    c, P, _ = world(tmp_path, monkeypatch, f)
+    f.asked = 1.0
+    d = walked(c, P)["detail"]
+    assert (d["ok"], d["broken"], d["unseen"], d["was_broken"], d["fixed"], d["split"]) == (0, 0, 1, 1, 0, 0)
+    a = results(f)["a"]
+    assert a["status"] == "unseen" and "an input was not made: drag" in a["finding"]
+    assert not any(t[2] == "reader" for t in f.turns)
+    [n] = events(c, "operator_notice")
+    assert "could not walk 1 step(s)" in n["detail"]["title"]
+    # the same kind of input was taken later: what the player saw counts again
+    f.player = lambda n, text: ({"do": "finished", "result": "broken", "why": "shut"} if "click at" in text
+                                else {"do": "click", "x": 1, "y": 1} if "-> did not" in text
+                                else {"do": "drag", "x": 1, "y": 1, "to_x": 5, "to_y": 5})
+    for reads, status in (("cannot_tell", "unseen"), ("broken", "unseen")):
+        f.reader = lambda t, reads=reads: {"result": reads, "why": "too dark", "saw": ""}
+        f.asked += 1
+        walked(c, P)
+        assert results(f)["a"]["status"] == status       # the drag was never taken
+    f.player = lambda n, text: {"do": "finished", "result": "works", "why": "seen"}
+    f.reader = lambda t: {"result": "cannot_tell", "why": "too dark", "saw": ""}
+    f.asked += 1
+    d = walked(c, P)["detail"]
+    assert d["unseen"] == 1 and d["split"] == 0 and "the pictures do not show it" in results(f)["a"]["finding"]
+
+
+def test_an_input_that_was_not_made_leaves_the_readers_nothing_to_differ_on(tmp_path, monkeypatch):
+    f = Router(player=lambda n, text: {"do": "finished", "result": "works", "why": "I think"} if "-> did not" in text
+               else {"do": "scroll", "amount": 1}, reader=lambda t: {"result": "broken", "why": "shut", "saw": ""})
+    f.steps = [STEPS[0]]
+    c, P, _ = world(tmp_path, monkeypatch, f)
+    f.asked = 1.0
+    d = walked(c, P)["detail"]
+    assert (d["broken"], d["unseen"], d["split"]) == (0, 1, 0)
+    said = [t[3] if len(t) > 3 else str(t) for t in f.turns]
+    assert any("The last input was not made: nothing to scroll" in x for x in map(str, f.turns)), said[:2]
+
+
+def _both(tmp_path, monkeypatch, phone):
+    """One step for both screens; `phone`: what happens on the second one."""
+    f = Router(player=lambda n, t: {"do": "finished", "result": "works", "why": "seen"})
+    f.steps = [{**STEPS[1], "device": "both", "severity": "high", "fails": 1}]
+    f.reader = lambda t: ({"result": "works", "why": "open", "saw": ""} if "desktop" in t else phone())
+    c, P, _ = world(tmp_path, monkeypatch, f)
+    f.asked = 1.0
+    return f, c, P
+
+
+def test_a_walk_that_ends_after_one_screen_leaves_the_step_not_walked(tmp_path, monkeypatch):
+    def dies():
+        raise WK.WalkError("no answer")
+    f, c, P = _both(tmp_path, monkeypatch, dies)
+    WK.tick(c, P)
+    posts = []
+    real = f.walk_post
+    monkeypatch.setattr(f, "walk_post", lambda what, **b: (posts.append((what, b)), real(what, **b))[1])
+    for _ in range(200):
+        WK.tick(c, P)
+        if any(w == "run" and b["state"] == "error" for w, b in posts):
+            break
+        time.sleep(0.05)
+    assert results(f)["b"]["status"] == "unseen" and "other screen was not walked" in results(f)["b"]["finding"]
+
+
+def test_the_owner_decides_only_where_nothing_else_is_wrong(tmp_path, monkeypatch):
+    f, c, P = _both(tmp_path, monkeypatch, lambda: {"result": "works", "why": "open", "saw": ""})
+    assert walked(c, P)["detail"]["ok"] == 1 and results(f)["b"]["split"] is False
+    f.reader = lambda t: {"result": "broken" if "desktop" in t else "works", "why": "x", "saw": ""}
+    f.asked += 1
+    assert walked(c, P)["detail"]["split"] == 1 and results(f)["b"]["split"] is True
+    f.reader = lambda t: {"result": "broken" if "desktop" in t else "cannot_tell", "why": "x", "saw": ""}
+    f.asked += 1
+    assert walked(c, P)["detail"]["split"] == 1                       # counted, but not the owner's to decide
+    assert results(f)["b"]["split"] is False and results(f)["b"]["status"] == "broken"
+
+
+def test_the_owner_is_told_of_a_step_that_two_repairs_did_not_help(tmp_path, monkeypatch):
+    f = Router(reader=lambda t: {"result": "works", "why": "open", "saw": ""},
+               player=lambda n, t: {"do": "finished", "result": "broken", "why": "shut"})
+    f.steps = [{**STEPS[0], "fails": 2, "sprint": "A-1"}, {**STEPS[1], "device": "phone", "sprint": "OTHER"}]
+    c, P, _ = world(tmp_path, monkeypatch, f)
+    monkeypatch.setattr(WK, "finished_since", lambda c, P, ts: ["A-1"] if ts == 0 else [])
+    WK._save(c, P, began=1.0)                                        # A-1 finished before the last walk
+    real = f.walk_post
+    monkeypatch.setattr(f, "walk_post", lambda what, **b: {**real(what, **b), "stuck": 1})
+    f.asked = 1.0
+    d = walked(c, P)["detail"]
+    assert d["split"] == 2 and results(f)["a"]["split"] is True
+    assert results(f)["a"]["claimed"] is True and results(f)["b"]["claimed"] is False
+    [n] = events(c, "operator_notice")
+    assert "1 step(s) still do not work at two walks" in n["detail"]["text"]
+    assert "On 2 the two readers said the opposite" in n["detail"]["text"]
 
 
 @pytest.mark.parametrize("mode, what, why", [
@@ -344,6 +467,20 @@ def test_hold_and_due(tmp_path, monkeypatch):
     assert "REL-1 waits" in WK.due(c, P, {"status": {"new": 1}})             # the owner changed a step
     WK._save(c, P, high_open=0)
     assert WK.hold(c, P, rel) == ""
+    # the owner lets it start with steps open, or with no walk at all
+    WK._save(c, P, high_open=2, began=0, opened=["REL-1"])
+    assert WK.hold(c, P, rel) == "" and WK.due(c, P, {"status": {"new": 1}}) == ""
+    WK._save(c, P, opened=["REL-2"])
+    assert WK.hold(c, P, rel) and WK.due(c, P, {})
+
+
+def test_the_owners_word_reaches_the_coordinator(tmp_path, monkeypatch):
+    f = Router()
+    c, P, _ = world(tmp_path, monkeypatch, f)
+    real = f.walk_info
+    monkeypatch.setattr(f, "walk_info", lambda *a, **k: {**real(*a, **k), "opened": ["REL-1"]})
+    WK.tick(c, P)
+    assert WK._state(c, P)["opened"] == ["REL-1"]
 
 
 def test_a_due_walk_keeps_new_main_sprints_waiting_for_two_free_hours(tmp_path, monkeypatch):
@@ -407,7 +544,7 @@ def test_what_the_time_did_not_allow_is_not_reached(tmp_path, monkeypatch):
     f.asked = 1.0
     d = walked(c, P)["detail"]
     assert (d["steps"], d["ok"], d["unseen"]) == (2, 1, 1)
-    assert "phone: not reached" in results(f)["b"]["finding"]
+    assert "phone: not walked" in results(f)["b"]["finding"]
 
 
 def test_an_empty_list_is_no_walk(tmp_path, monkeypatch):

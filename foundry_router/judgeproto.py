@@ -154,10 +154,22 @@ def _norm_model(m: str) -> str:
 # --------------------------------------------------------------------------- #
 
 _SIGNATURE_WORDS = (
-    "qwen", "llama", "mistral", "gemma", "phi", "deepseek", "claude",
-    "opus", "sonnet", "haiku", "gpt", "chatgpt", "openai", "anthropic",
-    "gemini", "foundry", "kilo", "strata",
+    "qwen", "llama", "mistral", "gemma", "deepseek", "claude",
+    "gpt", "chatgpt", "openai", "anthropic", "gemini",
 )
+# Names that are also ordinary words, or how one begins (philosophy, kilobytes, a sonnet, a
+# foundry): a signature only with a capital, a version or a hyphen, never inside a word.
+_ORDINARY_NAMES = ("phi", "opus", "sonnet", "haiku", "foundry", "kilo", "strata")
+# a version written as words of its own: "5.5", "4 mini", "4" before a stop
+_VERSION = (r"(?: v?\d+\.\d+\b| [1-9](?= (?i:mini|medium|small|large|pro|max|turbo|flash|instruct)\b)"
+            r"| [1-9](?=[,.;:!?)]|$))")
+_SIZE = r"(?i: (?:mini|medium|small|large|pro|max|turbo|flash|instruct)\b)"
+
+
+def _ordinary_re(w: str) -> str:
+    c, u = w.capitalize(), w.upper()
+    return (rf"\b(?:{c}(?![a-z])|{u}(?![A-Za-z])|(?i:{w})(?=[-_.]?\d)|(?i:{w})(?=[-_][A-Za-z])"
+            rf"|(?i:{w})(?={_VERSION}))[\w.\-]*(?:{_VERSION}{_SIZE}?)?")
 
 
 def blind(text: str, names=()) -> str:
@@ -170,10 +182,15 @@ def blind(text: str, names=()) -> str:
     for n in sorted({str(x) for x in names if x}, key=len, reverse=True):
         for piece in {n, _norm_model(n)}:
             if len(piece) >= 3:
-                out = re.sub(re.escape(piece), "the author", out,
-                             flags=re.IGNORECASE)
+                out = re.sub(rf"(?<![A-Za-z0-9]){re.escape(piece)}(?![A-Za-z0-9])",
+                             "the author", out, flags=re.IGNORECASE)
+    out = re.sub(r"\bclaude(?:\s+\d[\d.]*)?\s+(?:opus|sonnet|haiku)\b", "claude", out,
+                 flags=re.IGNORECASE)
+    out = re.sub(r"\b(?:kilo\s+code|foundry\s+router)\b", "the author", out, flags=re.IGNORECASE)
     for w in _SIGNATURE_WORDS:
-        out = re.sub(rf"\b{w}[\w.\-]*", "the author", out, flags=re.IGNORECASE)
+        out = re.sub(rf"\b(?i:{w})[\w.\-]*(?:{_VERSION}{_SIZE}?)?", "the author", out)
+    for w in _ORDINARY_NAMES:
+        out = re.sub(_ordinary_re(w), "the author", out)
     return out
 
 
@@ -817,12 +834,14 @@ async def calibrate(svc, judge_model: str, suite: str = "codereason",
         if not got:
             continue
         decided = [p for p in got if p["picked"] in ("right", "wrong")]
+        flips = sum(1 for p in got if p["flip"])
         out["by_kind"][kind] = {
             "pairs": len(got), "decided": len(decided),
             "agreed": sum(1 for p in got if p["agreed"]),
-            "rate": round(sum(1 for p in got if p["agreed"]) / len(decided), 3)
+            # a pair the judge took back when the sides were swapped is one it did not agree on
+            "rate": round(sum(1 for p in got if p["agreed"]) / (len(decided) + flips), 3)
             if decided else None,
-            "flips": sum(1 for p in got if p["flip"]),
+            "flips": flips,
         }
     out["verdict"] = _verdict(out["by_kind"])
     return out
@@ -865,7 +884,6 @@ def start_check(svc, judge_model: str, suite: str = "codereason",
                          "suite": suite, "started": time.time()})
 
     def go():
-        import asyncio
         try:
             from .loopclient import run_on_own_loop
             out = run_on_own_loop(svc, calibrate(svc, judge_model, suite, limit))
@@ -932,6 +950,12 @@ FLOOR_OTHER = 0.9
 FLOOR_NEAR = 0.8
 
 
+def _of(k: dict) -> str:
+    flips = k.get("flips") or 0
+    return f"{k['agreed']} of {k['decided'] + flips} " + ("decided or flipped" if flips else
+                                                          "decided")
+
+
 def _verdict(by_kind: dict) -> str:
     """Plain words, because a rate on its own invites the wrong reading."""
     o, n = by_kind.get("other") or {}, by_kind.get("near") or {}
@@ -941,10 +965,10 @@ def _verdict(by_kind: dict) -> str:
                 "calibrated - treat it as unusable rather than neutral")
     if o.get("rate") is not None:
         bits.append(f"{round(o['rate'] * 100)}% against an answer to another "
-                    f"question ({o['agreed']} of {o['decided']} decided)")
+                    f"question ({_of(o)})")
     if n.get("rate") is not None:
         bits.append(f"{round(n['rate'] * 100)}% against a near miss "
-                    f"({n['agreed']} of {n['decided']} decided)")
+                    f"({_of(n)})")
     flips = (o.get("flips") or 0) + (n.get("flips") or 0)
     total = (o.get("pairs") or 0) + (n.get("pairs") or 0)
     if flips:

@@ -89,4 +89,42 @@ return function(T, L)
         local found = U.offScreen(frame.kids[20], panel, small, 1)
         T.ok(found ~= nil and found.what == frame, "the list")
     end)
+
+    -- a ScreenGui with two panels; the lower one holds a button of a high ZIndex
+    local function stacked(behavior)
+        local screen = gui({ "LayerCollector", "ScreenGui" }, "Screen", nil, 0, 0, 400, 600)
+        screen.ZIndexBehavior = { Name = behavior }
+        local low = gui({ "GuiObject", "Frame" }, "Low", screen, 0, 0, 400, 600)
+        local high = gui({ "GuiObject", "Frame" }, "High", screen, 0, 0, 400, 600)
+        local deep = gui({ "GuiObject", "GuiButton" }, "Deep", low, 0, 0, 50, 50)
+        local plain = gui({ "GuiObject", "GuiButton" }, "Plain", high, 0, 0, 50, 50)
+        low.ZIndex, high.ZIndex, deep.ZIndex, plain.ZIndex = 1, 2, 50, 1
+        return low, deep, plain
+    end
+
+    T.test("paintOrder: Sibling goes by the branches, whatever is inside them", function()
+        local low, deep, plain = stacked("Sibling")
+        local a, b = U.paintOrder(deep, plain)
+        T.ok(a < b, "the higher panel covers a ZIndex 50 inside the lower one")
+        b, a = U.paintOrder(plain, deep)
+        T.ok(a < b, "in either order")
+        a, b = U.paintOrder(low, deep)
+        T.ok(a < b, "a child is over its parent")
+    end)
+
+    T.test("paintOrder: of two equal branches the later one is on top", function()
+        local low, deep, plain = stacked("Sibling")
+        plain.Parent.ZIndex = low.ZIndex
+        local a, b = U.paintOrder(plain, deep)
+        T.ok(a > b, "a caption in the window drawn after its backdrop")
+        a, b = U.paintOrder(deep, plain)
+        T.ok(a < b, "and what is in the backdrop is under it")
+    end)
+
+    T.test("paintOrder: Global goes by each element's own ZIndex", function()
+        local _, deep, plain = stacked("Global")
+        local a, b = U.paintOrder(deep, plain)
+        T.eq(a, 50)
+        T.eq(b, 1)
+    end)
 end

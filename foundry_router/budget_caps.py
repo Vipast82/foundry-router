@@ -36,9 +36,10 @@ def _pct(v) -> Optional[float]:
     return f if 1.0 <= f <= 100.0 else None
 
 
-def modes(store) -> dict:
+def modes(store, unread: Optional[list] = None) -> dict:
     """{project: {"mode", "claude", "other"}} for each deployed project document that is in
-    a saving mode (cutoffs None where the mode sets none)."""
+    a saving mode (cutoffs None where the mode sets none). A document that cannot be read
+    is named in `unread`."""
     out: dict = {}
     for row in store.projects():
         p = row["project"]
@@ -47,7 +48,9 @@ def modes(store) -> dict:
         try:
             a = (((store.deployed(p) or {}).get("doc") or {}).get("settings") or {}).get(
                 "automation") or {}
-        except Exception:                                        # noqa: BLE001
+        except Exception as e:                                   # noqa: BLE001
+            if unread is not None:
+                unread.append(f"{p}: {type(e).__name__}: {e}"[:200])
             continue
         mode = str(a.get("budget_mode") or "normal")
         if mode not in MODES or mode == "normal":
@@ -59,14 +62,15 @@ def modes(store) -> dict:
 
 def caps(store) -> dict:
     """The lowest cutoff any project's mode asks for: {"claude": pct|None, "other": pct|None,
-    "by": {project: mode}}."""
-    ms = modes(store)
+    "by": {project: mode}}, and "unread" when a project's document could not be read."""
+    unread: list = []
+    ms = modes(store, unread)
 
     def low(key):
         vals = [m[key] for m in ms.values() if m[key] is not None]
         return min(vals) if vals else None
     return {"claude": low("claude"), "other": low("other"),
-            "by": {p: m["mode"] for p, m in ms.items()}}
+            "by": {p: m["mode"] for p, m in ms.items()}, **({"unread": unread} if unread else {})}
 
 
 def plan(config, raw_backends: list, want: dict, cap: dict) -> tuple:
@@ -121,9 +125,12 @@ async def apply(svc, doc: Optional[dict] = None) -> list:
         cap = caps(store)
     except Exception as e:                                       # noqa: BLE001
         cap = {"claude": None, "other": None, "by": {}}
-        extra = [f"budget modes not read: {type(e).__name__}: {e}"]
+        extra = [f"budget modes not read, so no cutoff is lowered: {type(e).__name__}: {e}"]
     else:
-        extra = []
+        extra = [f"budget mode not read, so it lowers no cutoff: {x}"
+                 for x in cap.get("unread") or []]
+    if extra:
+        svc.db.log_event("warning", "budget", "; ".join(extra))
     notes: list = []
     changed: list = []
 

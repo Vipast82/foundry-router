@@ -224,7 +224,17 @@ if os.environ.get("FOUNDRY_TEST_NETWORK") != "1":
     _sp2.Popen.__init__ = _net_popen_init
 
 
+def missing_tools(want: str) -> list:
+    import shutil
+    return [t for t in want.replace(",", " ").split() if not shutil.which(t)]
+
+
 def pytest_configure(config):
+    # a test whose tool is missing skips; where the tools must be there (the release's run),
+    # FOUNDRY_TESTS_NEED names them and the run does not start without one
+    gone = missing_tools(os.environ.get("FOUNDRY_TESTS_NEED", ""))
+    if gone:
+        raise pytest.UsageError(f"not installed here: {', '.join(gone)} (FOUNDRY_TESTS_NEED)")
     config.addinivalue_line(
         "markers", "network_ok: the test may reach a public host (tests/conftest.py's guard)")
 

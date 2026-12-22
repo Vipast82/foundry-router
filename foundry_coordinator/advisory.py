@@ -30,6 +30,7 @@ import re
 import time
 
 from . import lanes as L
+from .store import fit_json
 
 OFFICIAL = ("https://create.roblox.com/", "https://luau.org/", "https://luau-lang.org/",
             "https://www.luau.org/", "https://rfcs.luau.org/")
@@ -75,8 +76,9 @@ class AdvisoryMixin:
             return self._set_event(ev["event_key"], "ignored")
         sym = ev["signature"]
         hours = float(ls["lanes"]["research"].get("cache_hours") or 168)
-        hit = self.store.q("SELECT * FROM lane_cache WHERE cache_key=? AND project_id=? AND ts >= ?",
-                           (f"research:{sym}", P.id, self.clock() - hours * 3600))
+        hit = self.store.q("SELECT * FROM lane_cache WHERE cache_key IN (?,?) AND project_id=? AND "
+                           "ts >= ? ORDER BY ts DESC",      # (the second key: older rows)
+                           (f"research:{P.id}:{sym}", f"research:{sym}", P.id, self.clock() - hours * 3600))
         if hit:
             uid, how = self.add(P, t, "research", sym, {"symbol": sym, "cached_from": hit[0]["unit_id"],
                                                          "question": ev["detail"].get("line")}, ls)
@@ -112,13 +114,13 @@ class AdvisoryMixin:
             cur["limitations"] = ((cur.get("limitations") or "") + " No official Roblox/Luau "
                                   "documentation source was cited: treat as unverified.").strip()
         self.store.x("UPDATE helper_units SET envelope=? WHERE unit_id=?",
-                     (json.dumps(cur, default=str)[:80000], u["unit_id"]))
+                     (fit_json(json.dumps(cur, default=str), 80000), u["unit_id"]))
         if official:
             sym = json.loads(u.get("packet") or "{}").get("symbol") or ""
             self.store.x("INSERT INTO lane_cache (cache_key, project_id, lane, unit_id, result, ts) "
                          "VALUES (?,?,?,?,?,?) ON CONFLICT(cache_key) DO UPDATE SET "
                          "unit_id=excluded.unit_id, result=excluded.result, ts=excluded.ts",
-                         (f"research:{sym}", P.id, "research", u["unit_id"],
+                         (f"research:{P.id}:{sym}", P.id, "research", u["unit_id"],
                           json.dumps({k: cur.get(k) for k in ("summary", "findings", "sources",
                                                               "next_action", "limitations",
                                                               "structured")}), self.clock()))

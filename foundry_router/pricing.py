@@ -15,7 +15,7 @@ rate, which is an approximation (a paid API caches differently) but a useful one
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Optional
 
 from .db import Database, since, utcnow
 
@@ -113,7 +113,7 @@ def compute_costs(db: Database, *, hours: float = 72, model: Optional[str] = Non
                   kwh_rate: float = DEFAULT_KWH_RATE,
                   backend: Optional[str] = None,
                   run_label: Optional[str] = None,
-                  backend_type=None) -> dict:
+                  backend_type=None, backends: Optional[dict] = None) -> dict:
     """Total the window's tokens and price them against every enabled service,
     plus a rough self-hosting electricity cost, so the two are directly
     comparable. `model=None` spans the whole fleet."""
@@ -171,9 +171,6 @@ def compute_costs(db: Database, *, hours: float = 72, model: Optional[str] = Non
         })
     services.sort(key=lambda x: x["cost"])
 
-    active_hours = (agg.get("wall_ms") or 0) / 3.6e6      # sum of per-call wall time
-    local_cost = round(watts / 1000.0 * active_hours * kwh_rate, 4)
-
     # Where the window's tokens actually went, per model: local (free, costs
     # electricity), Claude subscription (Meridian — counts against the plan
     # window, not dollars) or metered API. The comparison above prices ALL of
@@ -185,12 +182,27 @@ def compute_costs(db: Database, *, hours: float = 72, model: Optional[str] = Non
         f"FROM perf_samples WHERE {clause} GROUP BY model, backend "
         "ORDER BY input + output DESC", tuple(params))
     for r in by_model:
-        t = backend_type(r["model"]) if backend_type else ""
+        # the backend that answered, as it is configured; else who serves the model now
+        t = (backends or {}).get(r["backend"]) or (backend_type(r["model"]) if backend_type else "")
         r["kind"] = ("subscription" if t in ("anthropic-compatible",
                                               "openai-compatible-subscription")
                      else "local" if t in ("ollama", "openai-compatible-local")
                      else "metered" if t == "openai-compatible" else (t or "unknown"))
         r["share_pct"] = round(100.0 * (r["input"] + r["output"]) / (inp + out), 1) if inp + out else 0
+
+    # Power is drawn by this machine's own calls only, and once while several run side by
+    # side. A model no backend serves any more counts when its backend still serves a local
+    # one. Without `backend_type` nothing says which calls were local: all are summed.
+    active_ms = agg.get("wall_ms") or 0
+    if backend_type:
+        here = {r["backend"] for r in by_model if r["kind"] == "local"}
+        local = {(r["model"], r["backend"]) for r in by_model if r["kind"] == "local"
+                 or (r["kind"] == "unknown" and r["backend"] in here)}
+        active_ms = _busy_ms(r for r in db.query(
+            f"SELECT model, backend, ts, wall_ms FROM perf_samples WHERE {clause} "
+            "AND wall_ms > 0", tuple(params)) if (r["model"], r["backend"]) in local)
+    active_hours = active_ms / 3.6e6
+    local_cost = round(watts / 1000.0 * active_hours * kwh_rate, 4)
 
     return {
         "hours": hours, "model": model or "", "span_hours": round(span_hours, 2),
@@ -203,6 +215,24 @@ def compute_costs(db: Database, *, hours: float = 72, model: Optional[str] = Non
                   "per_month": round(local_cost / span_hours * 720, 2) if span_hours else None},
         "services": services,
     }
+
+
+def _busy_ms(rows) -> float:
+    """The time at least one of these calls was running (`ts` is when a call ended)."""
+    import datetime as dt
+    spans = []
+    for r in rows:
+        try:
+            t = dt.datetime.fromisoformat(str(r["ts"]).replace(" ", "T"))
+        except ValueError:
+            continue
+        end = (t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)).timestamp() * 1000.0
+        spans.append((end - r["wall_ms"], end))
+    total, upto = 0.0, float("-inf")
+    for a, b in sorted(spans):
+        total += max(0.0, b - max(a, upto))
+        upto = max(upto, b)
+    return total
 
 
 # -- head to head: the local model against each paid service (v0.181.119) -------------

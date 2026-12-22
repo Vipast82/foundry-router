@@ -322,7 +322,7 @@ def test_old_snapshots_are_pruned_without_reading_every_snapshot(app):
     assert cc._prune_snapshots(cut) == 0
     db.execute("DELETE FROM cc_snapshots")
     assert cc._prune_snapshots(cut) == 0                      # an empty table
-    assert cc.prune() >= 0
+    assert cc.prune() == 0
 
 
 def test_the_ends_of_a_table_are_asked_for_one_at_a_time(tmp_path):

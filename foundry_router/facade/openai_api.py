@@ -39,9 +39,11 @@ async def feedback(request: Request) -> JSONResponse:
     Clients don't push thumbs to an Ollama/OpenAI-compatible backend natively,
     so this is the wire-in point for anything that CAN call out (an Open WebUI
     Function/filter, a script, curl). Body: {"rating": "up"|"down"|+1|-1,
+    "request_id"?: str (the X-Request-Id of the answer; the exact match),
     "persona"?: str, "message"?: str (the user prompt, for request matching),
-    "comment"?: str}. Matching to a logged request is best-effort — unmatched
-    feedback still counts toward the persona's trend."""
+    "comment"?: str}. Only a request the caller made itself is matched. Matching is
+    best-effort — unmatched feedback still counts toward the persona's trend."""
+    from ..client_auth import current
     body = await request.json()
     rating = normalize_rating(body.get("rating"))
     if rating is None:
@@ -53,7 +55,8 @@ async def feedback(request: Request) -> JSONResponse:
         _svc(request).db, rating,
         persona=(body.get("persona") or body.get("model") or None),
         comment=str(body.get("comment") or ""),
-        message=body.get("message"), source="api")
+        message=body.get("message"), source="api",
+        request_id=body.get("request_id"), caller=current())
     return JSONResponse({"ok": True, **out})
 
 
@@ -143,7 +146,7 @@ async def retrieve_model(request: Request, model: str):
     svc = _svc(request)
     if model in embedding_models(svc):
         return _embedding_entry(svc, model, _now())
-    persona = svc.personas.get(model)
+    persona = svc.personas.resolve(model)
     if persona is None or persona["virtual_name"] not in {
             p["virtual_name"] for p in _visible_personas(svc)}:
         return _not_found(model)
@@ -395,7 +398,6 @@ def _error_envelope(resp) -> JSONResponse:
 async def chat_completions(request: Request):
     svc = _svc(request)
     from .. import request_context
-    from .ollama_api import _chat_dispatch
     request_context.capture(request.headers)
     body = await request.json()
     if isinstance(body, dict):
@@ -837,7 +839,6 @@ async def responses(request: Request):
     reasoning_summary_text.delta / function_call_arguments.* / completed."""
     svc = _svc(request)
     from .. import request_context
-    from .ollama_api import _chat_dispatch
     request_context.capture(request.headers)
     body = await request.json()
     if isinstance(body, dict):

@@ -53,6 +53,7 @@ import uuid
 from typing import Callable, Iterable, Optional
 
 from .adapters.base import evidence_item
+from .store import fit_json
 
 TIERS = ("claim", "observed", "verified", "reviewed", "approved")
 _RANK = {t: i for i, t in enumerate(TIERS)}
@@ -67,6 +68,7 @@ _MODEL_ACTOR = re.compile(r"^(?:model|agent|assistant|llm|repo|plan|helper|revie
 # tiers a record may carry when it is first written; reviewed/approved only via promote()
 _RECORD_TIERS = ("claim", "observed", "verified")
 _MANIFEST_LRU = 256
+PART_TRIES = 3            # one part of a transcript that cannot be read, before it is stepped over
 MEMORY_MAX_ENTRIES = 20
 MEMORY_ENTRY_CHARS = 1000
 EXCERPT_CHARS = 2000
@@ -290,7 +292,7 @@ class EvidenceLedger:
 
     def put_blob(self, data: bytes, *, project_id: str = "", mime: str = "text/plain") -> str:
         if isinstance(data, str):
-            data = data.encode("utf-8")
+            data = data.encode("utf-8", "replace")        # (a tool may print half an emoji)
         sha = hashlib.sha256(data).hexdigest()
         dest = self._blob_path(sha)
         ok = False
@@ -358,7 +360,7 @@ class EvidenceLedger:
                 f[k] = _j(f[k])
         sha, nbytes = None, None
         if output is not None:
-            data = output.encode("utf-8") if isinstance(output, str) else bytes(output)
+            data = output.encode("utf-8", "replace") if isinstance(output, str) else bytes(output)
             sha = self.put_blob(data, project_id=project_id, mime=mime)
             nbytes = len(data)
             if "excerpt" not in f:
@@ -493,7 +495,7 @@ class EvidenceLedger:
             self.store.x("INSERT OR IGNORE INTO ev_runtimes (project_id, runtime_id, kind, "
                          "loaded_fp, detail, first_seen) VALUES (?,?,?,?,?,?)",
                          (P.id, key, str(ident.get("kind") or ""),
-                          str(ident.get("loaded_fp") or ""), _j(detail)[:20000],
+                          str(ident.get("loaded_fp") or ""), fit_json(_j(detail), 20000),
                           self.clock()))
         return key
 
@@ -605,8 +607,8 @@ class EvidenceLedger:
                         break
                     tv = tool_view(p, session_id=sid, message_id=mid) if isinstance(p, dict) \
                         else None
-                    size = len((tv or {}).get("output", "").encode("utf-8")) if tv else \
-                        len(str((p or {}).get("text") or "").encode("utf-8"))
+                    size = len((tv or {}).get("output", "").encode("utf-8", "replace")) if tv else \
+                        len(str((p or {}).get("text") or "").encode("utf-8", "replace"))
                     if rep["bytes"] and rep["bytes"] + size > max_bytes:
                         rep["stopped"] = "max_bytes"
                         stop = True
@@ -621,9 +623,10 @@ class EvidenceLedger:
                                                 aborted_msg, classify, runtime_id, rep)
                     except Exception as e:                        # noqa: BLE001
                         rep["errors"].append(f"{sid}/{mid}/{pi}: {type(e).__name__}: {e}"[:300])
-                        srep["status"] = "error"
-                        stop = True
-                        break
+                        if not self._part_given_up(P, tid, sid, f"{mid}/{pi}", e):
+                            srep["status"] = "error"
+                            stop = True
+                            break
                     rep["scanned"] += 1
                     rep["bytes"] += size
                     srep["parts"] += 1
@@ -655,6 +658,21 @@ class EvidenceLedger:
         for v in rep["checks"].values():
             v.pop("_k", None)
         return rep
+
+    def _part_given_up(self, P, tid: str, sid: str, at: str, e: Exception) -> bool:
+        """The third time the same part's content cannot be read it is stepped over, with an
+        event: the evidence after it still counts."""
+        if not isinstance(e, (ValueError, TypeError, LookupError, AttributeError)):
+            return False                             # a busy database, git: only later
+        key = f"ev_part_failed:{sid}"
+        was = _uj(self.store.meta(key), {}) or {}
+        n = int(was.get("n") or 0) + 1 if was.get("at") == at else 1
+        self.store.set_meta(key, _j({"at": at, "n": n}))
+        if n < PART_TRIES:
+            return False
+        self.store.event(P.id, tid, "evidence_part_skipped", session_id=sid, detail={
+            "part": at, "tries": n, "error": f"{type(e).__name__}: {e}"[:300]})
+        return True
 
     def _part(self, P, t, tv, p, info, sid, mid, srow, ended, aborted_msg, classify,
               runtime_id, rep) -> str:
@@ -729,7 +747,7 @@ class EvidenceLedger:
                             "AND session_id=? AND call_id=? AND check_id=? AND "
                             "exec_status<>'excluded'", (P.id, tid, sid, tv["call_id"], cid))
                     if not dup and rid_hint and src_rev:
-                        sha = hashlib.sha256(tv["output"].encode("utf-8")).hexdigest()
+                        sha = hashlib.sha256(tv["output"].encode("utf-8", "replace")).hexdigest()
                         dup = self.store.q(
                             "SELECT record_id FROM ev_records WHERE project_id=? AND task_id=? "
                             "AND session_id=? AND check_id=? AND runtime_id=? AND output_sha=? "

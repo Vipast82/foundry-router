@@ -99,7 +99,8 @@ SUMMARY = {"keys_changed": True, "secret_store": "file", "secrets_stored": [], "
 IMAGE = {"contrib/studio-slot/Dockerfile": "FROM scratch\n",
          "contrib/studio-slot/proxmox/docker-compose.yml": "services: {}\n",
          "contrib/studio-slot/proxmox/foundry-slot.sh": "#!/bin/bash\nexit 0\n",
-         "contrib/studio-slot/proxmox/slot-keys.py": "#!/usr/bin/bash\nexit 0\n"}
+         "contrib/studio-slot/proxmox/slot-keys.py": "#!/usr/bin/bash\nexit 0\n",
+         "contrib/studio-slot/proxmox/slot-access.py": "# the forced command\n"}
 
 
 def posix(p) -> str:
@@ -731,7 +732,9 @@ def test_sh_golden_commands_text_and_slot_env_with_the_default_list(host, state,
         got.append((r.plain(r.out), r.plain(r.err), env_of(host)))
     assert r.block() == [("studio", REL, "no")]
     same_text(got[0][:2], got[1][:2], sources == "untrusted")
-    assert got[1][2] == got[0][2]
+    # a slot that has an image keeps its name until foundry-slot update (a stand-in here) built one
+    kept = {} if state == "new" else {"SLOT_IMAGE_TAG": f"v{OLD}", "SLOT_IMAGE_RELEASE": OLD}
+    assert got[1][2] == {**got[0][2], **kept}
 
 
 @pytest.mark.parametrize("order", [("github", "local"), ("local", "github")])

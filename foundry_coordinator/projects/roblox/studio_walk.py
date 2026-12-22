@@ -46,6 +46,10 @@ JPEG_QUALITY = 70
 RESET_OK = "PROFILE EMPTY"
 
 
+class ToolFault(ValueError):
+    """Studio did not take the input or give the picture: says nothing of the game."""
+
+
 def say(out, run_id: str, **kw) -> None:
     out(f"{MARK} {run_id} " + json.dumps(kw, separators=(",", ":")))
 
@@ -76,7 +80,7 @@ def picture(g) -> dict:
                               timeout=g.call_timeout)
     img = None if r["is_error"] else next((b for mime, b in r["images"] if "image" in mime), None)
     if not img:
-        raise ValueError("no picture: " + " ".join(str(r.get("text") or "").split())[:200])
+        raise ToolFault("no picture: " + " ".join(str(r.get("text") or "").split())[:200])
     return {"image": base64.b64encode(img).decode("ascii")}
 
 
@@ -86,7 +90,7 @@ def _tool(g, name: str, args: dict) -> None:
     # never the input or the tool's words, which may repeat it: this log is in the checkout
     g.raw(f"walk {name}", "", "failed" if bad else "ok")
     if bad:
-        raise ValueError(f"{name}: " + ("the text was not taken" if "text" in args else
+        raise ToolFault(f"{name}: " + ("the text was not taken" if "text" in args else
                                         " ".join(r["text"].split())[:200]))
 
 
@@ -184,7 +188,8 @@ def loop(G, g, a, code: str, out, stdin) -> None:
                     time.sleep(SETTLE_S)
             say(out, a.run_id, ok=True, size=list(size), **picture(g))
         except (ValueError, G.M.McpError) as e:
-            say(out, a.run_id, ok=False, error=f"{type(e).__name__}: {e}"[:300])
+            say(out, a.run_id, ok=False, error=f"{type(e).__name__}: {e}"[:300],
+                fault=isinstance(e, (ToolFault, G.M.McpError)))
 
 
 def run(G, a, out=print, stdin=None, official=None, community=None, run_cmd=None) -> int:

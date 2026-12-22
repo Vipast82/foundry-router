@@ -155,7 +155,7 @@ return think
 ```
 
 For complex AI (many behaviors, priorities), use a behavior tree or utility AI; keep the same "think
-at a fixed rate, act through small primitives" structure. See [references/scaling-npcs.md](references/scaling-npcs.md)
+at a fixed rate, act through small primitives" structure. See [npc-ai-scaling-npcs.md](npc-ai-scaling-npcs.md)
 for spawning, pooling, and performance with hundreds of NPCs.
 
 ## Perception tips
@@ -168,5 +168,5 @@ for spawning, pooling, and performance with hundreds of NPCs.
 
 ## Related skills
 
-`roblox-characters-animation` (humanoids, animation), `roblox-physics` (ownership, raycasts),
+`roblox-animation-vfx` (humanoids, animation), `roblox-physics` (ownership, raycasts),
 `roblox-performance` (profiling, parallel Luau), `roblox-game-systems` (waves, combat, drops).

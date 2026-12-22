@@ -29,7 +29,7 @@ All materials have a default cost of 1. Set `math.huge` to make a material compl
 
 ### Computing and Following a Path
 
-From the official Roblox pathfinding docs:
+Based on the official Roblox pathfinding docs:
 
 ```luau
 local PathfindingService = game:GetService("PathfindingService")
@@ -43,10 +43,10 @@ local character = script.Parent
 local humanoid = character:WaitForChild("Humanoid")
 
 local function followPath(destination: Vector3)
-    path:ComputeAsync(humanoid.RootPart.Position, destination)
+    local ok, err = pcall(path.ComputeAsync, path, humanoid.RootPart.Position, destination)
 
-    if path.Status ~= Enum.PathStatus.Success then
-        warn("Path failed:", path.Status)
+    if not ok or path.Status ~= Enum.PathStatus.Success then
+        warn("Path failed:", if ok then path.Status else err)
         return false
     end
 
@@ -400,7 +400,8 @@ For classic replication, decide deliberately whether an unanchored NPC assembly 
 ```luau
 local function setServerOwned(model: Model)
     for _, part in model:GetDescendants() do
-        if part:IsA("BasePart") then
+        -- SetNetworkOwner errors on a part that is anchored, or welded to one that is
+        if part:IsA("BasePart") and part:CanSetNetworkOwnership() then
             part:SetNetworkOwner(nil)
         end
     end

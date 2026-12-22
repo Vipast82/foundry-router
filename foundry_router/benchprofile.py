@@ -301,7 +301,6 @@ def start(svc, model: str, suites=(), label: str = "", repeats: int = 1,
                "reuse": bool(reuse and target)})
 
     def go():
-        import asyncio
         try:
             from .loopclient import run_on_own_loop
             run_on_own_loop(svc, _run(svc, pid, model, names, label, reps, limit,

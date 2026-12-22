@@ -23,7 +23,6 @@ from __future__ import annotations
 import getpass
 import json
 import ntpath
-import os
 import posixpath
 import re
 import time
@@ -730,15 +729,15 @@ class Context:
                       "apt-get install (libraries)", env=env)
         tmp = self._fetch(comp, r)
         dest = self.expand(r["dest"], comp, r)
-        if r.get("clean") and self.r.exists(dest):
-            if self.P.normpath(dest) in SHARED_DIRS:
-                raise StepFailed(f"refusing to empty {dest}")
-            self.r.remove(dest)
+        clean = {"clean": True} if r.get("clean") else {}
+        if clean and self.P.normpath(dest) in SHARED_DIRS:
+            raise StepFailed(f"refusing to empty {dest}")
         arch = r.get("archive", "file")
         if arch == "file":
             self.r.copy(tmp, dest)
         else:
-            self.r.extract(tmp, dest, arch, int(r.get("strip") or 0), r.get("members"))
+            self.r.extract(tmp, dest, arch, int(r.get("strip") or 0), r.get("members"),
+                           **clean)
         for b in r.get("bins") or []:
             self.r.chmod_x(self.expand(b, comp, r))
         for link, target in (r.get("links") or {}).items():

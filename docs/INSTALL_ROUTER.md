@@ -108,6 +108,28 @@ A restore keeps the files it replaced in `data/restore/previous/`, until the nex
 It fetches the newest release (or `--version X.Y.Z`), rebuilds and restarts; config and data are
 kept. Make a backup first (Logs -> Data -> Backup).
 
+From v0.181.376 on it also protects you from a release that does not start:
+
+- Before the new version starts, it copies the databases and settings to
+  `/opt/foundry-router/before-upgrade`. The router is stopped while it copies. There must be room for
+  the copy; without room nothing is upgraded.
+- When the new version does not start, it puts that copy and the version before back by itself, and
+  says why in `/opt/foundry-router/upgrade-failed.log`. A version that is still busy converting its
+  databases is waited for, up to half an hour.
+- **Not in the copy:** the training records in `data/training`. They can be very large.
+- One copy is kept until the next upgrade has made its own, so that upgrade needs room for a second
+  one. Delete the folder first when the router has run well and room is short.
+- `--no-backup` leaves the copy out. The run then does not go back by itself.
+
+If going back fails too, or the run was broken off before the new version answered, the next upgrade
+stops and names the folder, because it may hold the only good copy. (When the new version answers by
+then, the upgrade simply goes on, unless the run ended while the databases were being put back.) To put it back by hand, stop the router (`docker compose down` in
+`/opt/foundry-router/app`), delete the `*.sqlite*` files that lie directly in
+`/opt/foundry-router/data`, copy the files from `before-upgrade/data` there and those from
+`before-upgrade/config` to `/opt/foundry-router/config`, and run
+`chown -R 1000:1000 /opt/foundry-router/data /opt/foundry-router/config`. Then delete
+`before-upgrade/needed` and run the installer with `--upgrade --version <the version before>`.
+
 From v0.181.372 on it takes a release only when its `SHA256SUMS` is signed by the release key
 (RELEASE_SIGNING.md) and the tag is the commit that file names. When it stops there, nothing has
 changed. A release's files appear a few minutes after its tag: "could not be read" right after a

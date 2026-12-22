@@ -18,7 +18,8 @@
            background: #3d7cf2; color: #fff; font-size: 15px; cursor: pointer; }
   button:disabled { opacity: .6; }
   .err { color: #ff8a80; font-size: 13px; margin-top: 12px; min-height: 1em; }
-  .alt { font-size: 13px; color: #8a93a6; margin-top: 14px; cursor: pointer; text-decoration: underline; }
+  button.alt { font-size: 13px; color: #8a93a6; margin-top: 14px; padding: 0; width: auto; background: none;
+               text-decoration: underline; }
   a { color: #8ab4ff; }
 </style>
 </head>
@@ -34,7 +35,7 @@
   </div>
   <button id="go" type="submit">Sign in</button>
   <div class="err" id="err" role="alert"></div>
-  <div class="alt" id="alt" tabindex="0">Use an admin API key instead</div>
+  <button type="button" class="alt" id="alt">Use an admin API key instead</button>
 </form>
 <script>
 "use strict";

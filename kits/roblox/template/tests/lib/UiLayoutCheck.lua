@@ -293,10 +293,10 @@ function UiLayoutCheck.clipRect(subject, clippers)
 end
 
 -- The OVER-COMPONENT decision as pure maths: one caption's painted strip against one
--- interactive's rect. `zText`/`zTarget` are effective ZIndexes, `targetAlpha` is
+-- interactive's rect. `zText`/`zTarget` are the pair from paintOrder, `targetAlpha` is
 -- 1 - BackgroundTransparency.
 --   "clear" no real overlap (a hit of <= 1 px^2 is a hairline, not a collision)
---   "over"  the target is painted on the strip (its effective z >= the label's)
+--   "over"  the target is painted on the strip (its z >= the label's)
 --   "cover" ... and it is opaque and hides at least COVER_FRACTION of the strip
 --   "under" the label is painted over the target (legible only by contrast)
 function UiLayoutCheck.overComponent(text, target, zText, zTarget, targetAlpha)
@@ -374,21 +374,49 @@ function UiLayoutCheck.measurable(gui)
     return true
 end
 
-function UiLayoutCheck.effectiveZIndex(gui)
-    local total = 0
-    local node = gui
+-- The two ZIndexes that decide which of `a` and `b` is painted on top. ZIndexBehavior.Sibling: a
+-- ZIndex only orders children of one parent, so it is that of the two branches where the paths part
+-- (a descendant is painted over its ancestor; of two equal ones the later child is on top). Global: each element's own. Only GuiObjects carry
+-- ZIndex; a LayerCollector (ScreenGui) has none and reading it there is an error.
+function UiLayoutCheck.paintOrder(a, b)
+    local seen, branch = {}, nil
+    local layer = nil
+    local node = a
     while node ~= nil do
-        -- Only GuiObjects carry ZIndex. A LayerCollector (ScreenGui / ViewportFrame)
-        -- is a GuiBase2d WITHOUT the property - it stacks by DisplayOrder instead -
-        -- so it contributes 0 here. Reading .ZIndex on a GuiBase2d root threw in the
-        -- live run ("ZIndex is not a valid member of ScreenGui"), because the
-        -- Lune specs stub Frame roots and never reach a LayerCollector.
+        seen[node] = branch or false -- the GuiObject just below `node` on a's path
         if node:IsA("GuiObject") then
-            total += node.ZIndex
+            branch = node
+        elseif layer == nil and node:IsA("LayerCollector") then
+            layer = node
         end
         node = node.Parent
     end
-    return total
+    if layer ~= nil and layer.ZIndexBehavior.Name == "Global" then
+        return a.ZIndex, b.ZIndex
+    end
+    local below = nil
+    node = b
+    while node ~= nil and seen[node] == nil do
+        if node:IsA("GuiObject") then
+            below = node
+        end
+        node = node.Parent
+    end
+    local above = node ~= nil and seen[node] or nil
+    if above and below then
+        if above.ZIndex ~= below.ZIndex then
+            return above.ZIndex, below.ZIndex
+        end
+        local children = node:GetChildren()
+        local function place(child)
+            while child.Parent ~= node do
+                child = child.Parent
+            end
+            return table.find(children, child) or 0
+        end
+        return place(above), place(below)
+    end
+    return above and 1 or 0, below and 1 or 0
 end
 
 -- The nearest opaque backing an element's text sits on: walk up, collect every
@@ -1031,7 +1059,7 @@ function UiLayoutCheck.runChecks(panelName, root, ctx, opts)
                         "INFO"
                     )
                 else
-                    local za, zb = UiLayoutCheck.effectiveZIndex(a), UiLayoutCheck.effectiveZIndex(b)
+                    local za, zb = UiLayoutCheck.paintOrder(a, b)
                     local upper, lowerRect = a, rb
                     if za < zb then
                         upper, lowerRect = b, ra
@@ -1156,11 +1184,10 @@ function UiLayoutCheck.runChecks(panelName, root, ctx, opts)
                 -- OVER-COMPONENT: every visible interactive that is not this label, an
                 -- ancestor of it, or a descendant of it - a button's own caption is the
                 -- legit case (and interactivesUnder already collapsed nested buttons).
-                local zText = UiLayoutCheck.effectiveZIndex(label)
                 for _, target in ipairs(interactives) do
                     if target ~= label and not label:IsDescendantOf(target) and not target:IsDescendantOf(label) then
                         local alpha = 1 - target.BackgroundTransparency
-                        local zTarget = UiLayoutCheck.effectiveZIndex(target)
+                        local zText, zTarget = UiLayoutCheck.paintOrder(label, target)
                         local verdict, covered, hitArea =
                             UiLayoutCheck.overComponent(strip, UiLayoutCheck.readRect(target), zText, zTarget, alpha)
                         if verdict ~= "clear" then
@@ -1256,7 +1283,7 @@ function UiLayoutCheck.runChecks(panelName, root, ctx, opts)
                         and not ornament:IsDescendantOf(label)
                     then
                         local ornamentRect = UiLayoutCheck.readRect(ornament)
-                        local zOrnament = UiLayoutCheck.effectiveZIndex(ornament)
+                        local zText, zOrnament = UiLayoutCheck.paintOrder(label, ornament)
                         local alpha = 1 - ornament.BackgroundTransparency
                         local collides, hitArea, ornamentShare, stripShare =
                             UiLayoutCheck.ornamentCollision(strip, ornamentRect, alpha)
@@ -1318,7 +1345,7 @@ function UiLayoutCheck.runChecks(panelName, root, ctx, opts)
                                 second.TextYAlignment.Name
                             )
                             if UiLayoutCheck.area(secondStrip) > 0 then
-                                local zSecond = UiLayoutCheck.effectiveZIndex(second)
+                                local zText, zSecond = UiLayoutCheck.paintOrder(label, second)
                                 local secondAlpha = math.max(0, 1 - second.TextTransparency)
                                 local verdict, covered, hitArea =
                                     UiLayoutCheck.overComponent(strip, secondStrip, zText, zSecond, secondAlpha)

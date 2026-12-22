@@ -373,12 +373,36 @@ class TrainingStore:
             self.cur.x("UPDATE datasets SET status='contains-deleted' WHERE dataset_id=?", (ds,))
         return {"episode_id": episode_id, "affected_datasets": affected, "removed": removed}
 
-    def retention(self, raw_days: int, normalized_days: int) -> dict:
+    def _archived(self, archive: str, db: str, table: str, cols: str) -> set:
+        """The records an archive copy of this store holds. The text they refer to is in
+        blobs.sqlite, so a copy without it is none (this store's own texts stay here)."""
+        root = Path(os.path.expanduser(archive)).resolve()
+        if root == self.root:
+            raise StoreError("the archive is this store itself")
+        for name in (db, "blobs.sqlite"):
+            if not (root / name).is_file():
+                raise StoreError(f"the archive has no {name}: {root}")
+        c = sqlite3.connect((root / db).as_uri() + "?mode=ro", uri=True)
+        try:
+            return {tuple(r) for r in c.execute(f"SELECT {cols} FROM {table} WHERE deleted=0")}
+        finally:
+            c.close()
+
+    def retention(self, raw_days: int, normalized_days: int, archive: str = "") -> dict:
+        """Old records. They are deleted only when `archive`, a folder with a copy of this
+        store, holds them too; without one they are counted and kept."""
         now = time.time()
-        out = {}
+        out = {"archive": archive or "none: nothing is deleted"}
         if raw_days > 0:
-            out["raw"] = self.raw.x("DELETE FROM raw_records WHERE ingested_ts < ?",
-                                    (now - raw_days * 86400,))
+            cols = "source_adapter, source_record_id, payload_sha"
+            old = self.raw.q(f"SELECT id, {cols} FROM raw_records WHERE ingested_ts < ?",
+                             (now - raw_days * 86400,))
+            have = self._archived(archive, "raw/raw.sqlite", "raw_records", cols) \
+                if archive and old else set()
+            drop = [r["id"] for r in old if tuple(r[k] for k in cols.split(", ")) in have]
+            for rid in drop:
+                self.raw.x("DELETE FROM raw_records WHERE id=?", (rid,))
+            out["raw"], out["raw_kept"] = len(drop), len(old) - len(drop)
         if normalized_days > 0:
             # events still referenced by a live episode are kept (lineage)
             live = set()
@@ -386,9 +410,12 @@ class TrainingStore:
                 live.update(json.loads(r["event_ids"] or "[]"))
             old = self.norm.q("SELECT event_id FROM events WHERE ingested_ts < ?",
                               (now - normalized_days * 86400,))
-            drop = [r["event_id"] for r in old if r["event_id"] not in live]
+            free = [r["event_id"] for r in old if r["event_id"] not in live]
+            have = self._archived(archive, "normalized.sqlite", "events", "event_id") \
+                if archive and free else set()
+            drop = [e for e in free if (e,) in have]
             for eid in drop:
                 self.norm.x("DELETE FROM events WHERE event_id=?", (eid,))
-            out["normalized"] = len(drop)
-            out["kept_for_lineage"] = len(old) - len(drop)
+            out["normalized"], out["normalized_kept"] = len(drop), len(free) - len(drop)
+            out["kept_for_lineage"] = len(old) - len(free)
         return out

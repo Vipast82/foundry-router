@@ -411,7 +411,7 @@ def test_a_user_sets_and_clears_their_own_secrets(senv, monkeypatch):
     assert not any(s["name"] == "EMPTY_ONE" for s in store.list())
     store.set_value("shared", "SHARED_ONE", "x", "test")
     r = c.put("/auth/me/secrets/sonsgame/SHARED_ONE", json=body, headers=h)
-    assert r.status_code == 409 and r.json()["error"]["code"] == "shared_name"
+    assert r.status_code == 409 and r.json()["error"]["code"] == "name_taken"
     r = c.put("/auth/me/secrets/sonsgame/OTHER", json={**body, "file": "open_cloud_key.txt"},
               headers=h)
     assert r.status_code == 409 and r.json()["error"]["code"] == "file_taken"

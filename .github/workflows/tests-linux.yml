@@ -34,4 +34,6 @@ jobs:
           pip install -r requirements-dev.txt
           pip install -e ".[client]"
       - name: Tests
+        env:
+          FOUNDRY_TESTS_NEED: node bash git curl ssh-keygen pwsh    # a missing one would only skip its tests
         run: python -m pytest -q -n auto tests

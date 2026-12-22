@@ -34,7 +34,7 @@ from typing import Callable, Optional
 
 from .. import states as S
 from ..adapters import Project, load_adapter
-from ..adapters.git import GitError, Workspace
+from ..adapters.git import Workspace
 from . import analysis as AN
 from .resources import OBSERVE_EVERY_S, ResourceManager, needs_locks
 

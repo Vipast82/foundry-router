@@ -146,7 +146,9 @@ DriveRemote.Name = "Drive"
 DriveRemote.Parent = ReplicatedStorage
 
 DriveRemote.OnServerEvent:Connect(function(player, throttle: number, steer: number)
-    -- Validate
+    -- Validate: a client can send any type, and NaN goes through math.clamp unchanged
+    if type(throttle) ~= "number" or throttle ~= throttle then return end
+    if type(steer) ~= "number" or steer ~= steer then return end
     throttle = math.clamp(throttle, -1, 1)
     steer = math.clamp(steer, -1, 1)
 

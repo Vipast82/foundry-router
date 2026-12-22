@@ -197,30 +197,47 @@ class TunnelManager:
                     self._close(t)
                     self._tunnels[sid] = Tunnel(sid, dict(s))
         if start_thread and slots and self._thread is None:
-            self._thread = threading.Thread(target=self._loop, daemon=True, name="lane-tunnels")
+            self._stop = threading.Event()
+            self._thread = threading.Thread(target=self._loop, args=(self._stop,), daemon=True,
+                                            name="lane-tunnels")
             self._thread.start()
 
-    def _loop(self) -> None:
-        while not self._stop.is_set():
+    def _loop(self, stop: threading.Event) -> None:
+        while not stop.is_set():
             try:
                 self.poll()
             except Exception:                                    # noqa: BLE001
                 pass
-            self._stop.wait(CHECK_EVERY_S)
+            stop.wait(CHECK_EVERY_S)
 
     def stop(self) -> None:
-        self._stop.set()
+        """Close every tunnel and forget it (one that is just starting is closed by its start)."""
         with self._lock:
-            for t in self._tunnels.values():
-                self._close(t)
+            self._stop.set()
+            self._thread = None
+            for sid in list(self._tunnels):
+                self._close(self._tunnels.pop(sid))
 
     # ------------------------------------------------------------------ the check
 
     def poll(self) -> None:
         with self._lock:
             tunnels = list(self._tunnels.values())
-        for t in tunnels:
-            self._check(t)
+        if len(tunnels) < 2:
+            for t in tunnels:
+                self._check(t)
+            return
+        # side by side: a slot that does not answer holds up no other one
+        def check(t):
+            try:
+                self._check(t)
+            except Exception:                                    # noqa: BLE001
+                pass
+        ths = [threading.Thread(target=check, args=(t,), daemon=True) for t in tunnels]
+        for th in ths:
+            th.start()
+        for th in ths:
+            th.join()
 
     def _check(self, t: Tunnel) -> None:
         now = self.clock()
@@ -299,7 +316,7 @@ class TunnelManager:
             local = {k: self.pick_port() for k in PORTS}
             log, start = self._open_log(t.sid)
             try:
-                t.proc = self.popen(tunnel_argv(t.slot, local), stdin=subprocess.DEVNULL,
+                proc = self.popen(tunnel_argv(t.slot, local), stdin=subprocess.DEVNULL,
                                     stdout=subprocess.DEVNULL,
                                     stderr=log if log is not None else subprocess.DEVNULL,
                                     **_plat.no_window_kw())
@@ -309,9 +326,14 @@ class TunnelManager:
             finally:
                 if log is not None:
                     log.close()                 # ssh holds its own handle
+            with self._lock:
+                t.proc = proc
+                if self._tunnels.get(t.sid) is not t:       # removed or changed meanwhile
+                    self._close(t)
+                    return
             waited = 0.0
             while waited < READY_WAIT_S and not self.is_open(local["agent"]):
-                if t.proc.poll() is not None:
+                if proc.poll() is not None:
                     self._fail(t, "ssh: " + self._log_tail(t.sid, start))
                     return
                 self.sleep(0.25)
@@ -325,6 +347,9 @@ class TunnelManager:
                 self._fail(t, f"no lane agent on 127.0.0.1:{local['agent']}")
                 return
         with self._lock:
+            if self._tunnels.get(t.sid) is not t:
+                self._close(t)
+                return
             t.local, t.secrets = local, secrets
             t.state, t.since, t.failures, t.error = "up", self.clock(), 0, ""
             t.probed, t.misses = self.clock(), 0

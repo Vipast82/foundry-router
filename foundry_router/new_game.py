@@ -129,7 +129,7 @@ DATA_TABLES = ("cc_actions", "cc_alerts", "cc_artifacts", "cc_build_runs", "cc_c
                "cc_transitions", "helper_admissions", "work_sessions", "work_tasks",
                "work_events", "chat_threads", "agent_leases", "training_outcomes",
                "training_episodes", "automation_audit", "automation_applied",
-               "automation_revisions", "walk_rows", "picture_asks",
+               "automation_revisions", "walk_rows", "walk_log", "picture_asks",
                "picture_labels")
 
 
@@ -1079,7 +1079,6 @@ async def newgame_mirror(request: Request, project: str):
     makes a copy of the game's own GitHub repo on the LAN server, under the owner's Forgejo
     user. The other end is the repo the game was made with, never an address from here."""
     from . import git_repos as GR
-    from .owners import owner_of
     s = _op(request, mutate=True)
     svc = _svc(request)
     kind = _may_make(request, s)
@@ -1136,7 +1135,6 @@ async def newgame_mirror_draft(request: Request, project: str, mid: int):
     game's draft ("Put into draft"); a deployed game's settings change only when it deploys."""
     from . import git_repos as GR
     from .git_servers import GitServerError
-    from .owners import owner_of
     s = _op(request, mutate=True)
     svc = _svc(request)
     kind = _may_make(request, s)
@@ -1154,7 +1152,6 @@ async def newgame_mirror_draft(request: Request, project: str, mid: int):
 async def newgame_mirror_stop(request: Request, project: str, mid: int):
     """v0.181.333: the game's owner (or an admin) stops one of the game's mirrors."""
     from . import git_repos as GR
-    from .owners import owner_of
     s = _op(request, mutate=True)
     svc = _svc(request)
     kind = _may_make(request, s)

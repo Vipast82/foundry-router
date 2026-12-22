@@ -17,9 +17,10 @@ these ask more of the whole context at once:
 Each task and seed is a ladder over the lengths, so a run stops climbing it
 after two misses in a row. A case scores the share of the wanted items its
 answer names; vartrack also loses half when it names a variable of the other
-chain. Nothing here is read from the corpus: the filler is RULER's plain
-noise sentences, the words are made up from syllables, so no model has seen
-any of it."""
+chain. A reply that lists far more numbers or words than were asked for has not
+picked any out: only the last paragraph with one in it counts. Nothing here is
+read from the corpus: the filler is RULER's plain noise sentences, the words are
+made up from syllables, so no model has seen any of it."""
 from __future__ import annotations
 
 import random
@@ -200,12 +201,38 @@ def _found(text: str, item: str) -> bool:
         is not None
 
 
+_MADE_WORD = re.compile(rf"(?<![A-Za-z])(?:{'|'.join(_SYL)}){{3,4}}(?![A-Za-z])", re.I)
+
+
+def _named(text: str, want: list) -> set:
+    """The numbers, or the made-up words, a text names."""
+    if all(re.fullmatch(r"\d+", w) for w in want):
+        return set(re.findall(r"(?<!\d)\d{7}(?!\d)", text))
+    return {w.lower() for w in _MADE_WORD.findall(text)}
+
+
+def _picked(text: str, want: list) -> str:
+    """The text, or its last paragraph that names one when it repeats the long text ("" when
+    that paragraph does too). A tally or a closing word beside the answer is no such list."""
+    # (a number task's text holds 16 to 19 numbers, whatever its length)
+    numbers = all(re.fullmatch(r"\d+", w) for w in want)
+    limit = 7 if numbers else 5 * max(3, len(want))
+
+    def many(t):
+        return len(_named(t, want) - {w.lower() for w in want}) > limit
+    if not want or not many(text):
+        return text
+    last = next((x for x in reversed(re.split(r"\n\s*\n", text)) if _named(x, want)), "")
+    return "" if many(last) else last
+
+
 def ruler_score(text: str, ref: dict) -> dict:
     """{score, got, total, wrong, detail}"""
     t = str(text or "")
     want = list(ref.get("want") or [])
     avoid = list(ref.get("avoid") or [])
-    got = sum(1 for w in want if _found(t, w))
+    said = t if avoid else _picked(t, want)
+    got = sum(1 for w in want if _found(said, w))
     wrong = sum(1 for w in avoid if _found(t, w))
     score = 100.0 * got / len(want) if want else 0.0
     if wrong:
@@ -213,6 +240,8 @@ def ruler_score(text: str, ref: dict) -> dict:
     det = f"found={got}/{len(want)}"
     if wrong:
         det += f" other_chain={wrong}"
+    if said != t:
+        det += " listed=many"
     if not t.strip():
         det += " why=nothing"
     return {"score": round(score, 1), "got": got, "total": len(want), "wrong": wrong,

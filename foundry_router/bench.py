@@ -26,6 +26,7 @@ restart. Judging by a frontier model comes later: everything here is measured.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import re
 import logging
@@ -48,6 +49,8 @@ SAMPLING = {"temperature": 0.0, "top_p": 1.0, "top_k": 1, "seed": 7, "repeat_pen
 # lined up against one scored the new way as if they measured the same thing.
 # 2 (v0.181.211): the finder suite no longer ends a case at the first call,
 # and a decoy in a needle case scores 0 when the answer names it.
+# Not bumped for a fix that only a stray reply meets ("ab ab cd" for "ab", "1,234" for
+# 1234, a list of exceptions, the whole prompt repeated): every card would need a new run.
 SCORER_VERSION = "2"
 KEEP_ANSWER = 2000             # characters of each answer kept for reading a failure
 MIN_CONTEXT = 1                # one user turn is context enough: ask, then act
@@ -744,6 +747,8 @@ def exact_score(text: str, must_include, must_exclude=None) -> Optional[float]:
     if any(_contains(body, _norm(x)) for x in (must_exclude or [])
            if str(x or "").strip()):
         return 0.0
+    if len(want) == 1 and _hedged(text, str(want[0]).strip()):
+        return 0.0
     hit = sum(1 for w in want if _contains(body, _norm(w)))
     return round(hit / len(want), 3)
 
@@ -760,13 +765,31 @@ def _contains(body: str, want: str) -> bool:
     return want in body
 
 
+_EXC_NAME = r"[A-Z]\w*(?:Error|Exception|Exit|Interrupt|Iteration|Warning)"
+
+
+def _hedged(text: str, want: str) -> bool:
+    """An exception's name offered as one of several ("KeyError or IndexError"). A name that
+    is only ruled out or explained beside it ("KeyError, not IndexError") is no list."""
+    if not re.fullmatch(_EXC_NAME, want):
+        return False
+    t = re.sub(r"[`*'\"]", "", str(text or ""))
+    last = next((x for x in reversed(t.splitlines()) if x.strip()), "")
+    if set(re.findall(rf"\b{_EXC_NAME}\b", last)) == {want}:
+        return False                             # it settled on this one
+    # ("KeyError, a LookupError" says what it is: a bare comma before an article is no list)
+    sep = r"\s*(?:(?:,\s*or\b|\bor\b|/|\|)\s*(?:an?\s+)?|,\s*)"
+    other, w = rf"(?!{want}\b){_EXC_NAME}\b", rf"\b{want}\b"
+    return bool(re.search(rf"{w}{sep}{other}|\b{other}{sep}{w}", t))
+
+
 def _literals_in(text: str) -> list:
     """Candidate Python literals inside an answer, longest first.
 
     A model may reply with the value alone or wrap it in a sentence; both are
     correct answers to "reply with the value"."""
     t = (text or "").strip()
-    out = [t]
+    out = [t, t.strip("*_")] if t[:2] in ("**", "__") else [t]
     # fenced or inline code first: a model often puts the value in backticks
     import re as _re
     for m in _re.finditer(r"`+([^`]+)`+", t):
@@ -781,7 +804,7 @@ def _literals_in(text: str) -> list:
     # a bare trailing token ("the value is 4.")
     tail = t.rstrip(".").split()
     if tail:
-        out.append(tail[-1].strip(".,;:"))
+        out.append(tail[-1].strip(".,;:*"))
     seen, uniq = set(), []
     for c in out:
         if c and c not in seen:
@@ -815,12 +838,33 @@ def value_score(text: str, want_repr: str) -> Optional[float]:
         # True == 1 in Python; a benchmark must not accept one for the other
         if got == want and isinstance(got, bool) == isinstance(want, bool):
             return 1.0
+    if isinstance(want, (int, float)) and not isinstance(want, bool):
+        # "1,234" is the number 1234; `(1, 234)` stays two numbers
+        for cand in _literals_in(text):
+            if re.fullmatch(r"-?\d{1,3}(?:,\d{3})+(?:\.\d+)?", cand) \
+                    and float(cand.replace(",", "")) == want:
+                return 1.0
     # a string answer may reasonably be written without its quotes
     if isinstance(want, str):
         body = _norm(text)
-        if body == _norm(want) or _contains(body, _norm(want)):
+        if body == _norm(want) or _contains(body, _norm(want)) \
+                and not _more_than(body, _norm(want)):
             return 1.0
     return 0.0
+
+
+_SAYS = re.compile(r"[a-z]{3,}|\b(?:is|it|so|ok|we|as|by|to)\b|[=:]|->|[\u2192\u21d2]")
+
+
+def _more_than(body: str, want: str) -> bool:
+    """A bare value with more to it than `want` ("ab ab cd" for "ab"): the wanted value stands
+    beside other words and nothing in the reply is prose around it. A list number before it
+    or a remark in brackets behind it is not more."""
+    body = re.sub(r"^\d+[.)]\s+(?=\S)", "", body)
+    if want in (cut := re.sub(r"\s*\([^()]*\)[.\s]*$", "", body)):
+        body = cut
+    rest = re.sub(rf"(?<![0-9a-z]){re.escape(want)}(?![0-9a-z])", " ", body)
+    return bool(re.search(r"[0-9a-z]", rest)) and not _SAYS.search(rest)
 
 
 _FINAL_RE = re.compile(r"(?im)^[^\w\n]*answer\s*:\s*(.*)$")
@@ -3861,6 +3905,30 @@ def _replay(db, run_id: int, items: list, totals: dict, streak: dict, closed: di
     return seen
 
 
+def _interrupted_when_it_raises(run):
+    """A run that raises is interrupted, not "running" for good: Resume carries on at the
+    case it stopped at."""
+    @functools.wraps(run)
+    async def wrapper(svc, *a, slot: str = "", **kw):
+        try:
+            return await run(svc, *a, slot=slot, **kw)
+        except BaseException as e:
+            from .errors import describe_exception
+            st = _slot(slot)
+            try:
+                svc.db.execute(
+                    "UPDATE bench_runs SET status='interrupted', note=? WHERE id=? AND "
+                    "status='running'",
+                    (f"stopped by an error after case {int(st.get('done') or 0)} of "
+                     f"{int(st.get('cases') or 0)}: {describe_exception(e)}"[:300],
+                     int(st.get("run_id") or 0)))
+            except Exception:                                     # noqa: BLE001
+                log.exception("could not mark the benchmark run as interrupted")
+            raise
+    return wrapper
+
+
+@_interrupted_when_it_raises
 async def _run(svc, suite: str, model: str, label: str, limit: int,
                use_recall: bool = False, use_lessons: bool = False,
                resume: int = 0, slot: str = "", reuse: bool = False) -> dict:
@@ -4315,19 +4383,23 @@ def results(db, run_id: int, limit: int = 500) -> list:
 
 
 def compare(db, a: int, b: int) -> dict:
-    """Two runs, case by case: what got better, what got worse."""
+    """Two runs, case by case: what got better, what got worse. A case one of them has no
+    score for (not sent, not checked) is no change: it is counted as `unscored`."""
     ra = {r["case_id"]: r for r in results(db, a)}
     rb = {r["case_id"]: r for r in results(db, b)}
-    rows = []
+    rows, unscored = [], 0
     for cid in sorted(set(ra) & set(rb)):
         x, y = ra[cid], rb[cid]
+        if x.get("score") is None or y.get("score") is None:
+            unscored += 1
+            continue
         rows.append({"case_id": cid, "task_id": x.get("task_id") or "",
-                     "a": x.get("score") or 0, "b": y.get("score") or 0,
-                     "change": round((y.get("score") or 0) - (x.get("score") or 0), 1)})
+                     "a": x["score"], "b": y["score"],
+                     "change": round(y["score"] - x["score"], 1)})
     rows.sort(key=lambda r: r["change"])
     head = {r["id"]: r for r in db.query(
         "SELECT * FROM bench_runs WHERE id IN (?,?)", (a, b))}
-    return {"a": head.get(a), "b": head.get(b), "shared": len(rows),
+    return {"a": head.get(a), "b": head.get(b), "shared": len(rows), "unscored": unscored,
             "better": sum(1 for r in rows if r["change"] > 0),
             "worse": sum(1 for r in rows if r["change"] < 0),
             "cases": rows[:40] + ([] if len(rows) <= 80 else []) + rows[-40:] if len(rows) > 80 else rows}

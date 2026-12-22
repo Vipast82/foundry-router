@@ -127,6 +127,9 @@ function FakeBash { Rec "bash $($args -join ' ')"; $global:LASTEXITCODE = 0 }
 function Stop-SignInClient([string]$Venv, [string]$Sid = '') { Rec "stop-signin $Sid$(Fetched)"; return $true }
 function Stop-SignInClientOf([string]$Venv, [string]$Sid) { Rec "stop-client $Sid"; return $true }
 function Stop-ScheduledTask { param([string]$TaskName) Rec "stop-task $TaskName" }
+# (a stand-in here too: the real one loads Windows' module, whose Stop-ScheduledTask takes the place of the one above)
+function Get-ScheduledTask { param([string]$TaskName) return @{ State = $(if ($env:T_RUNNING) { 'Running' } else { 'Ready' }) } }
+$StoppedTasks = New-Object System.Collections.ArrayList
 function Invoke-WebRequest {
     param([switch]$UseBasicParsing, [int]$TimeoutSec, [Parameter(Position = 0)][string]$Uri)
     if (-not $env:T_RUNNING) { throw 'refused' }

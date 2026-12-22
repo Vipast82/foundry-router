@@ -1716,7 +1716,8 @@ class ChatEngine:
             else:
                 notes = await eng._apply_router_doc()
             return {"result": {**out, "router_notes": notes},
-                    "changed": [f"{a['project']}: rolled back to {a['rev']} as revision {out['rev']}"]}
+                    "changed": ([] if out.get("unchanged") else
+                                [f"{a['project']}: rolled back to {a['rev']} as revision {out['rev']}"])}
 
         # ---- personas / cutoffs ----------------------------------------------
         @self._add("list_personas", "Every persona with its routes (ordered models, which are on), "

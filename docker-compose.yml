@@ -5,7 +5,8 @@
 # homelab hosts sit entirely on a LAN. If this host has ANY internet-facing
 # interface, pin the mapping to the LAN IP instead, e.g.:
 #     - "192.168.1.50:11435:11435"
-# There is no auth on the API or admin UI — do not expose it to the internet.
+# The admin UI is open until an admin key is set (Access), and the API is made for a LAN:
+# do not expose it to the internet.
 
 services:
   foundry-router:

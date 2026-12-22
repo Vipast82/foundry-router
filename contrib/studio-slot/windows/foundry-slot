@@ -169,6 +169,10 @@ bad()  { printf 'foundry-slot: %s (see --help)\n' "$*" >&2; exit 2; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
+        --project|--game|--place-id|--place-ids|--roblox-user|--sync|--slots|--slot|--root)
+            [ $# -ge 2 ] || bad "$1 needs a value" ;;       # (a "shift 2" would shift nothing)
+    esac
+    case "$1" in
         status|idle|reseed|doctor|push-check|spec-check|lane-keys|upgrade) CMD="$1"; shift ;;
         update|switch-if-idle)
             die "$1: a Windows slot has no image (run install/slot.ps1 on it to update it)" ;;

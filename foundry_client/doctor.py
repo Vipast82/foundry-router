@@ -11,9 +11,9 @@ import subprocess
 import sys
 
 from . import secrets
-from .components import (find_binary, kilo_config_path, kilo_health, port_open, project_ids)
-from .config import COMPONENTS, expand
-from .probe import NO_WINDOW, get_json, port_owner_pid
+from .components import (kilo_config_path, kilo_health, port_open, project_ids)
+from .config import expand
+from .probe import NO_WINDOW, port_owner_pid
 
 ADAPTER_MARKERS = ("foundry_media_mcp", "foundry-media")
 SCRIPT_EXTS = (".py", ".ps1", ".cmd", ".bat", ".sh")

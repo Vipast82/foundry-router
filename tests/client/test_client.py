@@ -231,7 +231,7 @@ def test_coordinator_restart_never_kills_the_detached_runner_tree(cfg, tmp_path,
     monkeypatch.setattr(M.Manager, "_kill_pid", M.REAL_KILL_PID)
     m = Manager(cfg, popen=lambda argv, **kw: FakeProc(argv))
     # Windows from here on: set before the Manager, Linux's shutil.which took Windows' path
-    monkeypatch.setattr(M.sys, "platform", "win32")
+    monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(M.subprocess, "run", lambda argv, **kw: calls.append(argv))
     for name in ("coordinator", "kilo"):
         pr = m.procs[name]

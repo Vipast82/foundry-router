@@ -475,6 +475,7 @@ def _step(c, P, t: dict, spec, rule, revision: str) -> None:
     prior = c.store.op_begin(key, pid, tid, "visual_approval")
     calls, call = model_calls.of(c), (pid, tid, key)
     asked = calls.started(call)                  # made on an earlier tick: only its answer
+    result: dict = {}
     if prior and not asked:
         result = prior.get("result") or {}
         if prior["status"] == "done":
@@ -508,12 +509,15 @@ def _step(c, P, t: dict, spec, rule, revision: str) -> None:
             # sat "outcome uncertain after restart" for good. As in asset_judge (VR-AS33): a
             # review has no side effect but its cost, so a call this process never made is
             # made once more; a second restart mid-call still waits for a human.
-            c.store.op_update(key, "calling", {**result, "restart_retry": True})
+            result = {**result, "restart_retry": True}
+            c.store.op_update(key, "calling", result)
             c.store.event(pid, tid, "visual_approval_restart_retry", detail={"key": key[:120]})
         else:
             if prior["status"] == "calling":
                 c.store.update_task(pid, tid, next_action="visual review call outcome "
                                     "uncertain after restart; paid call not repeated")
+                from .asset_judge import tell_uncertain
+                tell_uncertain(c, pid, tid, key)
             return  # an in-flight/finished call is never paid for twice
     sid = f"visual-approval-{fingerprint[:20]}"
     if not c.store.session(sid):
@@ -545,7 +549,8 @@ def _step(c, P, t: dict, spec, rule, revision: str) -> None:
         if not asked:
             P.foundry.bind(sid, pid, tid, t["run_id"], "visual_reviewer", persona,
                            parent=t.get("session_id") or "", purpose="review")
-            c.store.op_update(key, "calling", {"session_id": sid})
+            c.store.op_update(key, "calling", {"session_id": sid, **(
+                {"restart_retry": True} if result.get("restart_retry") else {})})
         kw = {"schema": VISION_SCHEMA} if tries else {}
         raw, meta = calls.get(call, lambda: P.foundry.chat(persona, [
             {"role": "system", "content": "You are a read-only, independent vision reviewer. "

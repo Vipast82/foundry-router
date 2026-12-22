@@ -9,7 +9,6 @@ import foundry_platform as _plat
 import json
 import os
 import subprocess
-import sys
 import threading
 from typing import Optional
 
@@ -43,17 +42,30 @@ def secrets_file() -> str:
     return str(config_dir() / "secrets.json")
 
 
+class SecretsUnreadable(RuntimeError):
+    """The secrets file is there but cannot be read: a save would lose what it holds."""
+
+
 class _FileKeyring:
     """keyring's three calls over one JSON file, mode 600 (only this user can read it)."""
 
     @staticmethod
-    def _read() -> dict:
+    def _read(to_change: bool = False) -> dict:
+        path, why = secrets_file(), "it is not a table of secrets"
         try:
-            with open(secrets_file(), encoding="utf-8") as f:
-                d = json.load(f)
-            return d if isinstance(d, dict) else {}
-        except (OSError, ValueError):
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+            d = json.loads(text) if text.strip() else {}
+            if isinstance(d, dict):
+                return d
+        except FileNotFoundError:
             return {}
+        except (OSError, ValueError) as e:
+            why = type(e).__name__                    # never its text: that can quote the file
+        if to_change:
+            raise SecretsUnreadable(f"{path} cannot be read ({why}), so nothing was saved: "
+                                    f"repair it, or move it away and set every secret again")
+        return {}
 
     @staticmethod
     def _write(d: dict) -> None:
@@ -74,13 +86,13 @@ class _FileKeyring:
 
     def set_password(self, service: str, name: str, value: str) -> None:
         with _flock:
-            d = self._read()
+            d = self._read(to_change=True)
             d.setdefault(service, {})[name] = value
             self._write(d)
 
     def delete_password(self, service: str, name: str) -> None:
         with _flock:
-            d = self._read()
+            d = self._read(to_change=True)
             if (d.get(service) or {}).pop(name, None) is not None:
                 self._write(d)
 
@@ -130,6 +142,8 @@ def set_secret(name: str, value: str) -> None:
     else:
         try:
             kr.delete_password(SERVICE, name)
+        except SecretsUnreadable:
+            raise
         except Exception:                                        # noqa: BLE001
             pass
 

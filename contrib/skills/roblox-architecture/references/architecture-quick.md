@@ -107,7 +107,7 @@ local function onCharacterAdded(player: Player, character: Model)
 end
 
 local function onPlayerAdded(player: Player)
-	-- Load data first (see roblox-data-stores), then set up character handling.
+	-- Load data first (see roblox-data), then set up character handling.
 	if player.Character then
 		task.spawn(onCharacterAdded, player, player.Character)
 	end
@@ -191,7 +191,7 @@ server → client, are cheaper, and show in the Properties panel.
 | Events and requests | `RemoteEvent` / `UnreliableRemoteEvent` (see `roblox-networking`). |
 | Large or per-player private state (inventory, quests) | Server-owned tables + remotes that send snapshots/diffs to that player only. |
 | Same-side communication | Module function calls or a typed Signal module — not `BindableEvent`, `_G`, or `shared`. |
-| Persistent data | `roblox-data-stores`. Cross-server: MessagingService / MemoryStore. |
+| Persistent data | `roblox-data`. Cross-server: MessagingService / MemoryStore. |
 
 ## Streaming (on by default for new places)
 
@@ -205,7 +205,7 @@ With `Workspace.StreamingEnabled`, clients only have nearby parts. Client code m
 - Scopes, racing, free cameras: `player.FrustumStreaming = Enum.FrustumStreamingMode.Automatic` streams what
   the camera sees instead of raising the radius.
 
-Full pattern catalog and recommended Workspace settings: [references/streaming.md](references/streaming.md).
+Full pattern catalog and recommended Workspace settings: [architecture-streaming.md](architecture-streaming.md).
 
 ## Anti-patterns
 
@@ -216,8 +216,8 @@ Full pattern catalog and recommended Workspace settings: [references/streaming.m
 - Cloning maps into `Workspace` from the client (client-only copies never get server updates).
 - Storing per-player data in the character (it's destroyed on death).
 
-Library ecosystem (signals, cleanup, networking, UI, ECS, data): [references/ecosystem.md](references/ecosystem.md).
+Library ecosystem (signals, cleanup, networking, UI, ECS, data): [architecture-ecosystem.md](architecture-ecosystem.md).
 
 ## Related skills
 
-`roblox-networking`, `roblox-security`, `roblox-data-stores`, `roblox-tooling`, `roblox-performance`, `roblox-game-systems`.
+`roblox-networking`, `roblox-security`, `roblox-data`, `roblox-tooling`, `roblox-performance`, `roblox-game-systems`.

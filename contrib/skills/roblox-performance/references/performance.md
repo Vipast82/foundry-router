@@ -89,7 +89,7 @@ caching method/library locals unproductive and discourage it. The habit that *do
 mutable globals cannot use the same load-time import assumption; their accesses can still be inline-cached. Keep per-script mutable state in locals or module-locals for clear ownership.
 
 **Environment impurity disables imports.** Calling `getfenv`, `setfenv`, or `loadstring` marks the affected environment *impure*, disabling import optimizations for functions using it
-— even read-only `getfenv` use, per the docs. `roblox-luau-core` flags these as isolation hazards;
+— even read-only `getfenv` use, per the docs. `roblox-luau` (`luau-core.md`) flags these as isolation hazards;
 the performance reason to avoid them is that they deoptimize the whole module's global access and
 also disable `--!optimize 2` inlining entirely. Avoiding them is not style; it is keeping the
 compiler's optimizations armed.
@@ -314,7 +314,7 @@ A replay system stores compact per-delta state changes rather than full frames: 
 
 Code-level micro-optimizations (object pooling, throttled updates,
 distance-based relevance filtering, lazy loading) now live in
-`roblox-luau-patterns` §10. Apply them only where the profiler shows cost.
+`roblox-luau` (`luau-patterns.md`) §10. Apply them only where the profiler shows cost.
 The engine-side counterparts stay in this skill: StreamingEnabled tuning and
 detect-platform guidance are under Mobile-Specific Optimization below.
 

@@ -338,7 +338,7 @@ def test_the_watch_log_says_what_was_done_and_why_with_the_orders_and_their_scop
     assert watchlog.tick(c) == 0                                              # once a minute
     # a broken store never breaks the tick
     c.store.set_meta(watchlog.EV_CURSOR, "not a number")
-    assert watchlog.tick(c, force=True) >= 0
+    assert watchlog.tick(c, force=True) > 0                       # the last day is read again
 
 
 def test_the_engine_tick_runs_the_orders_and_writes_the_log(tmp_path):

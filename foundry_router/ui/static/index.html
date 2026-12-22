@@ -1088,8 +1088,9 @@ function _authHeaders() {
   return h;
 }
 function _toLogin() { location.href = "/ui/login?next=" + encodeURIComponent(location.pathname + location.search + location.hash); }
+let _keyAskedAt = 0;             // several refused requests at once ask for the key once
 async function api(path, opts={}) {
-  const seq = _renderSeq;
+  const seq = _renderSeq, sentKey = _adminKey();
   const headers = {"Content-Type": "application/json", ...(opts.headers || {}), ..._authHeaders()};
   const r = await fetch("/admin/api/" + path, {
     ...opts, headers,
@@ -1104,11 +1105,17 @@ async function api(path, opts={}) {
   }
   if (r.status === 401 && (data.error || {}).code === "login_required") { _toLogin(); throw new Error("sign in first"); }
   if (r.status === 401 || (r.status === 403 && (data.error || {}).code === "admin_key_required")) {
-    // client_auth.protect_admin is on: ask once for an admin-scoped client key.
-    const entered = prompt("This Foundry's admin UI needs an admin client key (clients[] with the 'admin' scope):");
-    if (entered) {
-      try { localStorage.setItem("foundryAdminKey", entered.trim()); } catch (e) {}
-      return api(path, opts);
+    // client_auth.protect_admin is on: ask once for an admin-scoped client key, try once with it.
+    if (!opts.again) {
+      if (_adminKey() !== sentKey) return api(path, {...opts, again: true});
+      if (Date.now() - _keyAskedAt > 5000) {
+        const entered = prompt("This Foundry's admin UI needs an admin client key (clients[] with the 'admin' scope):");
+        _keyAskedAt = Date.now();
+        if (entered) {
+          try { localStorage.setItem("foundryAdminKey", entered.trim()); } catch (e) {}
+          return api(path, {...opts, again: true});
+        }
+      }
     }
   }
   if (!r.ok) {
@@ -1123,6 +1130,16 @@ async function api(path, opts={}) {
     throw err;
   }
   return data;
+}
+// a number field as a number; a typo stops the save instead of being sent as "nothing"
+function numOf(sel, {min = 0, max = Infinity, empty, whole = false} = {}) {
+  const el = $(sel), t = el.value.trim(), v = Number(t);
+  if (t === "" && !(el.validity && el.validity.badInput) && empty !== undefined) return empty;
+  if (t === "" || !Number.isFinite(v) || v < min || v > max || (whole && !Number.isInteger(v))) {
+    const lab = el.previousElementSibling;
+    throw new Error(`${lab && lab.tagName === "LABEL" ? lab.firstChild.textContent.trim() : sel}: type a ${whole ? "whole " : ""}number${max < Infinity ? ` from ${min} to ${max}` : ` of ${min} or more`}${empty !== undefined ? ", or leave it empty" : ""}, like ${whole ? 12 : max <= 1 ? 0.75 : 12.5}`);
+  }
+  return v;
 }
 function toast(msg, isErr=false) {
   // errors are announced at once (role=alert) and stay 8 s, long enough to read
@@ -3151,8 +3168,8 @@ function judgeCheckView(d) {
   const bad = /^NOT usable|^weak|cannot be calibrated/.test(d.verdict || "");
   const rows = Object.entries(d.by_kind || {}).map(([kind, k]) => `<tr>
     <td>${kind === "near" ? "near miss" : "another question's answer"}</td>
-    <td class="mono">${k.agreed}/${k.decided}</td>
-    <td class="mono">${k.rate == null ? "—" : Math.round(k.rate * 100) + "%"}</td>
+    <td class="mono">${k.agreed}/${k.decided + (k.flips || 0)}</td>
+    <td class="mono">${k.decided ? Math.round(100 * k.agreed / (k.decided + (k.flips || 0))) + "%" : "—"}</td>
     <td class="mono">${k.flips}</td></tr>`).join("");
   const wrong = (d.pairs || []).filter(p => !p.agreed).slice(0, 8).map(p =>
     `<tr><td class="mono">${esc(p.task_id)}</td><td>${esc(p.kind)}</td>
@@ -4154,7 +4171,7 @@ async function tabAgents() {
       <td class="nw">${a.caller_token ? '<span class="pill ok" title="Loop protection armed">caller token</span>' : '<span class="pill warn" title="No caller token: if this agent uses Foundry as its model provider, set one so its requests are never routed back into an agent">no caller token</span>'}</td>
       <td class="nw"><button class="act" onclick='probeAgent(${jsq(a.name)})'>test</button>
         <button class="act" onclick='editAgent(${jsq(a.name)})'>edit</button>
-        <button class="act" onclick='if(confirm("Remove agent ${esc(a.name)}?"))run(api("agents/delete",{method:"POST",body:{name:${jsq(a.name)}}}), "Agent removed")'>remove</button></td></tr>`;
+        <button class="act" onclick='if(confirm("Remove agent "+${jsq(a.name)}+"?"))run(api("agents/delete",{method:"POST",body:{name:${jsq(a.name)}}}), "Agent removed")'>remove</button></td></tr>`;
   }).join("");
   const g = runs.groups || [];
   const active = runs.active || d.active || [];
@@ -4604,10 +4621,13 @@ async function tabLive() {
       <div id="live-advisor" class="hint" style="margin-top:8px">…</div></details>`;
   $("#live-clear").onclick = () => openClearDialog({});
   if (window._liveTimer) clearInterval(window._liveTimer);
+  let loading = false;
   const paint = async () => {
     if (!$("#live-models")) { clearInterval(window._liveTimer); return; }  // tab changed → self-clean
+    if (loading || document.hidden) return;
     let a;
-    try { a = await api("activity"); } catch (e) { return; }
+    loading = true;
+    try { a = await api("activity"); } catch (e) { return; } finally { loading = false; }
     if (!$("#live-models")) return;
     $("#live-ts").textContent = "· updated " + new Date().toLocaleTimeString();
     $("#live-run").innerHTML = a.run_label
@@ -4866,8 +4886,11 @@ async function tabCompare() {
 window._workOpts = window._workOpts || {project: "", hours: 72};
 async function tabWork() {
   const o = window._workOpts;
+  if (window._workTimer) clearTimeout(window._workTimer);
+  // started again by each load, so a slow one is never overtaken by the next
+  const next = () => { window._workTimer = setTimeout(() => { if (current !== "Work") return; if (document.hidden) next(); else render(); }, 15000); };
   const [w, sc] = await Promise.all([
-    api(`work?hours=${o.hours}&project=${encodeURIComponent(o.project)}`),
+    api(`work?hours=${o.hours}&project=${encodeURIComponent(o.project)}`).catch(e => { if (!e.stale) next(); throw e; }),
     api(`work/scorecard?hours=${o.hours}&project=${encodeURIComponent(o.project)}`).catch(e => { if (e.stale) throw e; return {sprints: [], totals: {}}; })]);
   const stCls = {COMPLETE: "ok", APPROVED: "ok", BLOCKED: "bad", FAILED: "bad", CANCELLED: "",
     AWAITING_HUMAN: "warn", PAUSED: "warn", CHANGES_REQUIRED: "warn"};
@@ -4938,8 +4961,7 @@ async function tabWork() {
     <p class="hint">${esc(w.note)}</p>`;
   $("#wk-proj").onchange = e => { o.project = e.target.value; render(); };
   $("#wk-hours").onchange = e => { o.hours = +e.target.value; render(); };
-  if (window._workTimer) clearInterval(window._workTimer);
-  window._workTimer = setInterval(() => { if (current !== "Work") return clearInterval(window._workTimer); render(); }, 15000);
+  next();
 }
 
 // Training (capture.py + foundry_training): Foundry's own opt-in inference
@@ -7053,6 +7075,16 @@ async function tabUsers() {
       <div class="tscroll"><table><tr><th>user</th><th>role</th><th>by</th><th>address</th><th>last seen</th><th>expires</th><th></th></tr>
         ${sess || '<tr><td colspan="7" class="hint">Nobody is signed in.</td></tr>'}</table></div></div>`;
   const val = (name, f) => { const el = document.querySelector(`[data-u="${CSS.escape(name)}"][data-f="${f}"]`); return el ? (el.type === "checkbox" ? el.checked : el.value) : undefined; };
+  document.querySelectorAll("[data-u]").forEach(el => ["input", "change"].forEach(ev => el.addEventListener(ev, () => { el.dataset.touched = "1"; })));
+  // after a save: draw the page again, unless another page is open now or another user's row has
+  // edits that are not saved yet
+  const again = (user = "", row = null) => {
+    if (current !== "Users") return;
+    document.querySelectorAll("[data-u][data-touched]").forEach(el => { if (el.dataset.u === user) { delete el.dataset.touched; if (el.type === "password") el.value = ""; } });
+    if (!document.querySelector("[data-u][data-touched]")) return render();
+    if (row) row.remove();
+    toast("The list is drawn again once your other edits are saved");
+  };
   document.querySelectorAll("[data-u-save]").forEach(b => b.onclick = async () => {
     const name = b.dataset.uSave, body = {name, role: val(name, "role"), enabled: val(name, "enabled"),
       training_include: val(name, "training_include"), roblox_user_id: val(name, "roblox_user_id") || null};
@@ -7060,30 +7092,30 @@ async function tabUsers() {
     const pel = document.querySelector(`[data-u="${CSS.escape(name)}"][data-f="personas"]`);
     if (pel && pel.dataset.edited) body.personas = pel.value.split(",").map(x => x.trim()).filter(Boolean);
     const pw = val(name, "password"); if (pw) body.password = pw;
-    try { await api("users", {method: "POST", body}); toast(`Saved ${name}`); tabUsers(); } catch (e) { toast(e.message, true); }
+    try { await api("users", {method: "POST", body}); toast(`Saved ${name}`); again(name); } catch (e) { toast(e.message, true); }
   });
   document.querySelectorAll("[data-u-del]").forEach(b => b.onclick = async () => {
     if (!confirm(`Delete the user ${b.dataset.uDel}? Their sessions end.`)) return;
-    try { await api(`users/${encodeURIComponent(b.dataset.uDel)}/delete`, {method: "POST"}); toast("Deleted"); tabUsers(); } catch (e) { toast(e.message, true); }
+    try { await api(`users/${encodeURIComponent(b.dataset.uDel)}/delete`, {method: "POST"}); toast("Deleted"); again(b.dataset.uDel, b.closest("tr")); } catch (e) { toast(e.message, true); }
   });
   document.querySelectorAll("[data-pin-del]").forEach(b => b.onclick = async () => {
     if (!confirm(`Stop keeping ${b.dataset.pinDel} allowed? If that is your own address and it is outside the list, the next page load is refused.`)) return;
-    try { await api("users/pins/remove", {method: "POST", body: {addr: b.dataset.pinDel}}); toast("Removed"); tabUsers(); } catch (e) { toast(e.message, true); }
+    try { await api("users/pins/remove", {method: "POST", body: {addr: b.dataset.pinDel}}); toast("Removed"); again("", b.closest("tr")); } catch (e) { toast(e.message, true); }
   });
   document.querySelectorAll("[data-own-kind]").forEach(sel => sel.onchange = async () => {
-    try { await api("owners", {method: "POST", body: {kind: sel.dataset.ownKind, name: sel.dataset.ownName, owner: sel.value}}); toast("Owner saved"); tabUsers(); }
-    catch (e) { toast(e.message, true); tabUsers(); }
+    try { await api("owners", {method: "POST", body: {kind: sel.dataset.ownKind, name: sel.dataset.ownName, owner: sel.value}}); toast("Owner saved"); again(); }
+    catch (e) { toast(e.message, true); again(); }
   });
   if ($("#ua-signout")) $("#ua-signout").onclick = async () => {
     try { await fetch("/auth/logout", {method: "POST", headers: _authHeaders()}); } catch (e) {}
     _toLogin();
   };
   document.querySelectorAll("[data-s-end]").forEach(b => b.onclick = async () => {
-    try { await api(`users/sessions/${encodeURIComponent(b.dataset.sEnd)}/end`, {method: "POST"}); toast("Session ended"); tabUsers(); } catch (e) { toast(e.message, true); }
+    try { await api(`users/sessions/${encodeURIComponent(b.dataset.sEnd)}/end`, {method: "POST"}); toast("Session ended"); again("", b.closest("tr")); } catch (e) { toast(e.message, true); }
   });
   $("#nu-add").onclick = async () => {
     const body = {name: $("#nu-name").value.trim(), role: $("#nu-role").value, password: $("#nu-pw").value, enabled: true};
-    try { await api("users", {method: "POST", body}); toast(`Added ${body.name}`); tabUsers(); } catch (e) { toast(e.message, true); }
+    try { await api("users", {method: "POST", body}); toast(`Added ${body.name}`); again(); } catch (e) { toast(e.message, true); }
   };
   $("#ua-save").onclick = async () => {
     const ranges = $("#ua-ranges").value.split(",").map(x => x.trim()).filter(Boolean);
@@ -7096,7 +7128,7 @@ async function tabUsers() {
     const nokey = (st.keyless_seen || []).filter(k => (kinds(k).includes("media") && !body.keyless_media) || (kinds(k).includes("inference") && (!(k.personas || []).length || k.personas.some(p => !named.includes(String(p).toLowerCase())))));
     const cut = nokey.length ? ` ${nokey.length} program(s) that called without a key in the last week will be refused (listed on this page).` : "";
     if (body.enabled && !st.enabled && !confirm(`Turn users on? Every page then asks you to sign in.${cut} Admin users who can sign in: ${admins || "none"}. Check that you know each of them. Keep this browser tab open until you have signed in once in another tab.`)) return;
-    try { await api("config/users_auth", {method: "POST", body}); toast("Saved"); tabUsers(); } catch (e) { toast(e.message, true); }
+    try { await api("config/users_auth", {method: "POST", body}); toast("Saved"); again(); } catch (e) { toast(e.message, true); }
   };
 }
 // v0.181.316 (owners.py): who owns each project, key and machine. Empty = the first admin, so
@@ -9775,7 +9807,7 @@ async function tabGuardrails() {
     try {
       const r = await api("semcache/test", {method: "POST", body: {
         embed_url: $("#sc-url").value.trim(),
-        embed_model: $("#sc-model").value.trim()}});
+        embed_model: $("#sc-model").value.trim(), embed_api_key: $("#sc-key").value}});
       const vec = r.sqlite_vec ? "sqlite-vec" : "python fallback";
       out.innerHTML = r.ok
         ? `<span class="pill ok">OK</span> reachable via <span class="mono">${esc(r.endpoint)}</span>,
@@ -9791,21 +9823,22 @@ async function tabGuardrails() {
     try { await api("semcache/clear", {method: "POST"}); toast("Cache cleared"); render(); }
     catch (e) { toast(e.message, true); }
   };
-  $("#m-save").onclick = () => run(api("config/meridian", {method: "POST", body: {
-    conserve_premium_at: +$("#m-prem").value,
-    conserve_strong_at: +$("#m-strong").value,
-    conserve_fable_at: +$("#m-fable").value,
-    confirm_user_paid_at: +$("#m-confirm").value,
-    usage_credits: $("#m-credits").value,
-    min_window_fraction: +$("#m-min").value,
-    quota_path: $("#m-path").value,
-    quota_poll_seconds: +$("#m-poll").value}}));
-  $("#g-save").onclick = () => run(api("config/guardrails", {method: "POST", body: {
-    authority: $("#g-auth").value,
-    max_steps_per_request: +$("#g-steps").value,
-    max_paid_calls_per_request: +$("#g-paid").value,
-    daily_spend_cap_usd: $("#g-daily").value === "" ? null : +$("#g-daily").value,
-    weekly_spend_cap_usd: $("#g-weekly").value === "" ? null : +$("#g-weekly").value}}));
+  const checked = make => { let body; try { body = make(); } catch (e) { toast(e.message, true); } return body; };
+  $("#m-save").onclick = () => {
+    const body = checked(() => ({
+      conserve_premium_at: numOf("#m-prem", {max: 1}), conserve_strong_at: numOf("#m-strong", {max: 1}),
+      conserve_fable_at: numOf("#m-fable", {max: 1}), confirm_user_paid_at: numOf("#m-confirm", {max: 1}),
+      usage_credits: $("#m-credits").value, min_window_fraction: numOf("#m-min", {max: 1}),
+      quota_path: $("#m-path").value, quota_poll_seconds: numOf("#m-poll", {whole: true})}));
+    if (body) run(api("config/meridian", {method: "POST", body}));
+  };
+  $("#g-save").onclick = () => {
+    const body = checked(() => ({
+      authority: $("#g-auth").value, max_steps_per_request: numOf("#g-steps", {whole: true}),
+      max_paid_calls_per_request: numOf("#g-paid", {whole: true}),
+      daily_spend_cap_usd: numOf("#g-daily", {empty: null}), weekly_spend_cap_usd: numOf("#g-weekly", {empty: null})}));
+    if (body) run(api("config/guardrails", {method: "POST", body}));
+  };
   await renderTurnAssistCard();
 }
 
@@ -10102,7 +10135,7 @@ window.restoreConfigVersion = async id => {
   if (!confirm(`Restore config version #${id}? The current config stays in the history, so this can be undone.`)) return;
   try {
     const r = await api(`config/versions/${id}/restore`, {method: "POST"});
-    toast(`Restored #${id}. Applied: ${r.applied.join(", ") || "—"}${r.restart_needed.length ? ". Restart to apply: " + r.restart_needed.join(", ") : ""}`, !!r.restart_needed.length);
+    toast(`Restored #${id}. Applied: ${r.applied.join(", ") || "—"}${r.restart_needed.length ? ". Restart to apply: " + r.restart_needed.join(", ") : ""}${(r.access_kept || []).length ? ". Kept as they are now: the client keys and sign-in settings" : ""}${(r.secrets_missing || []).length ? ". Enter again: " + r.secrets_missing.join(", ") : ""}`, !!r.restart_needed.length || !!(r.secrets_missing || []).length);
     render();
   } catch (e) { toast(e.message, true); }
 };
@@ -11650,7 +11683,7 @@ window.saveBudgetRules = async () => {
   try { rules = JSON.parse($("#bg-rules").value || "[]"); } catch (e) { toast("Rules are not valid JSON: " + e.message, true); return; }
   try {
     await api("config/budgets", {method: "POST", body: {rules, enabled: $("#bg-enabled").checked,
-      retention_days: parseInt($("#bg-retention").value, 10)}});
+      retention_days: Math.round(numOf("#bg-retention", {min: 1, max: 3650}))}});
     toast("Budget rules saved"); render();
   } catch (e) { toast(e.message, true); }
 };
@@ -13526,7 +13559,7 @@ async function tabBench() {
       <td class="nw">${n(x.a)}</td><td class="nw">${n(x.b)}</td>
       <td class="nw"><span class="pill ${x.change > 0 ? "ok" : x.change < 0 ? "bad" : ""}">${x.change > 0 ? "+" : ""}${n(x.change)}</span></td></tr>`;
     $("#bench-detail").innerHTML = `<div class="card"><div class="card-h">Run ${a} → run ${b}</div>
-      <p class="hint">${c.shared} case(s) in both · ${c.better} better · ${c.worse} worse ·
+      <p class="hint">${c.shared} case(s) in both${c.unscored ? ` (${c.unscored} more without a score in one of them)` : ""} · ${c.better} better · ${c.worse} worse ·
         ${esc((c.a || {}).model || "")} ${n((c.a || {}).score)} → ${esc((c.b || {}).model || "")} ${n((c.b || {}).score)}</p>
       <table><tr><th>case</th><th>task</th><th>before</th><th>after</th><th>change</th></tr>
         ${(c.cases || []).map(row).join("")}</table></div>`;

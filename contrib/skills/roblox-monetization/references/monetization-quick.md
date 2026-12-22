@@ -191,9 +191,9 @@ with what each granted so a refund can be reversed.
 - Respect age/region restrictions returned by `PolicyService` for ads, social links, and trading.
 
 Rewarded video ads, commerce products, Premium/Roblox Plus hooks, US 18+ DevEx rate and age checks:
-[references/ads-and-extras.md](references/ads-and-extras.md).
+[monetization-ads-and-extras.md](monetization-ads-and-extras.md).
 
 ## Related skills
 
-`roblox-data-stores` (persisting grants), `roblox-security` (economy exploits), `roblox-ui` (shop UI),
+`roblox-data` (persisting grants), `roblox-security` (economy exploits), `roblox-ui` (shop UI),
 `roblox-analytics-liveops` (economy events, funnels, experiments).

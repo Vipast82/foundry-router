@@ -41,6 +41,7 @@ import logging
 import math
 import re
 import secrets
+import sqlite3
 import threading
 import time
 import uuid
@@ -493,6 +494,8 @@ BATCH_MEMORY = 200                                # batch ids kept per source
 # ownership, deps; "tools" kept for older adapters)
 ENV_BLOCKER_CLASSES = ("environment", "runtime_sync", "ownership", "tools", "tooling",
                        "capability", "scope", "credentials", "model", "tests", "deps")
+# an alert key that starts with ?1 (LIKE would read the "_" in an id as any character)
+_KEY_STARTS = "substr(dedupe_key, 1, length(?1)) = ?1"
 LIVE_ACTION = ("accepted", "claimed", "queued", "delivered")
 FINAL_ACTION = ("applied", "rejected", "failed", "expired", "cancelled")
 ACTION_STATUSES = LIVE_ACTION + FINAL_ACTION
@@ -860,11 +863,12 @@ class ControlCenter:
             if k not in DEFAULTS:
                 raise ControlError(f"unknown setting {k!r}")
             if isinstance(DEFAULTS[k], bool):
-                v = bool(v)
+                if not isinstance(v, bool):              # "false" is a text, not a no
+                    raise ControlError(f"{k} must be true or false")
             else:
                 try:
                     v = int(v)
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     raise ControlError(f"{k} must be a number") from None
                 lo, hi = SETTING_LIMITS.get(k, (0, 10 ** 9))
                 if not lo <= v <= hi:
@@ -1191,12 +1195,19 @@ class ControlCenter:
                 if user_key and self._foreign(c, str(t).replace("-", "_"), o):
                     skipped["project_mismatch"] = skipped.get("project_mismatch", 0) + 1
                     continue
+                # one observation the code cannot take leaves nothing half-written and stops no
+                # other; a database that cannot write is another matter
+                c.execute("SAVEPOINT observation")
                 try:
                     d = fn(c, o, st, now, src)
-                except (TypeError, ValueError, KeyError) as e:
+                except sqlite3.OperationalError:
+                    raise
+                except Exception:                                # noqa: BLE001
+                    c.execute("ROLLBACK TO observation")
+                    c.execute("RELEASE observation")
                     skipped[f"invalid:{t}"] = skipped.get(f"invalid:{t}", 0) + 1
-                    _ = e
                     continue
+                c.execute("RELEASE observation")
                 if d:
                     derived.extend(d)
                 counts[t] = counts.get(t, 0) + 1
@@ -1523,9 +1534,9 @@ class ControlCenter:
         human = sit is None or sit.get("who") == "human"
         if not human:
             for pre in ("approval", "blocked"):
-                for a in self._rows(c, "SELECT dedupe_key FROM cc_alerts WHERE dedupe_key LIKE ? "
+                for a in self._rows(c, f"SELECT dedupe_key FROM cc_alerts WHERE {_KEY_STARTS} "
                                        "AND status IN ('new','acknowledged')",
-                                    (f"{pre}:{pid}:{tid}:%",)):
+                                    (f"{pre}:{pid}:{tid}:",)):
                     out.append(("resolve", a["dedupe_key"],
                                 f"no action needed: {_s(sit.get('label'), 120)}", "resolved"))
         if human and state == "AWAITING_HUMAN" and (o.get("approval") or {}).get("kinds"):
@@ -1558,8 +1569,8 @@ class ControlCenter:
                         f"{tid}: decision needed ({_s(dcn.get('kind'), 40) or 'decision'})",
                         _s(dcn.get("question"), 600), ref))
         if o.get("decisions") is not None:
-            for a in self._rows(c, "SELECT dedupe_key FROM cc_alerts WHERE dedupe_key LIKE ? AND "
-                                   "status IN ('new','acknowledged')", (f"decision:{pid}:{tid}:%",)):
+            for a in self._rows(c, f"SELECT dedupe_key FROM cc_alerts WHERE {_KEY_STARTS} AND "
+                                   "status IN ('new','acknowledged')", (f"decision:{pid}:{tid}:",)):
                 if a["dedupe_key"].split(":", 3)[3] not in open_dec:
                     out.append(("resolve", a["dedupe_key"], "decision no longer open "
                                 "(answered, superseded or withdrawn)", "answered"))
@@ -1576,9 +1587,9 @@ class ControlCenter:
                                                    _s(lead.get("trigger"), 300),
                                                    _s(lead.get("outcome"), 300)) if x)
                             or f"case {needs}", ref))
-            for a in self._rows(c, "SELECT dedupe_key FROM cc_alerts WHERE dedupe_key LIKE ? AND "
+            for a in self._rows(c, f"SELECT dedupe_key FROM cc_alerts WHERE {_KEY_STARTS} AND "
                                    "status IN ('new','acknowledged')",
-                                (f"lead_needs_victor:{pid}:{tid}:%",)):
+                                (f"lead_needs_victor:{pid}:{tid}:",)):
                 old_case = a["dedupe_key"].split(":", 3)[3]
                 if old_case != needs:
                     out.append(("resolve", a["dedupe_key"],
@@ -1598,9 +1609,9 @@ class ControlCenter:
         prefix = {"BLOCKED": "blocked", "FAILED": "failed", "AWAITING_HUMAN": "approval",
                   "PAUSED": "budget_wait"}.get(prev)
         if prev != state and prefix:
-            for a in self._rows(c, "SELECT dedupe_key FROM cc_alerts WHERE dedupe_key LIKE ? "
+            for a in self._rows(c, f"SELECT dedupe_key FROM cc_alerts WHERE {_KEY_STARTS} "
                                    "AND status IN ('new','acknowledged')",
-                                (f"{prefix}:{pid}:{tid}:%",)):
+                                (f"{prefix}:{pid}:{tid}:",)):
                 out.append(("resolve", a["dedupe_key"], f"task moved from {prev} to {state}",
                             "resolved"))
         if o.get("queue_exhausted"):
@@ -2154,6 +2165,15 @@ class ControlCenter:
                                ") AND expires_ts < ?", (now,)):
             self._set_action(a["action_id"], "expired", "foundry",
                              "not claimed by the coordinator before it expired; nothing was sent")
+        # claimed by a source that has been gone longer than the action was to live: only that
+        # source would be offered it again, so without this it blocks the next one for ever
+        for a in self.db.query("SELECT a.action_id, a.claimed_by FROM cc_actions a LEFT JOIN "
+                               "cc_sources s ON s.source_id=a.claimed_by WHERE a.status='claimed' "
+                               "AND a.expires_ts < ? AND COALESCE(s.last_seen, a.claimed_ts, 0) < "
+                               "? - (a.expires_ts - a.created_ts)", (now, now)):
+            self._set_action(a["action_id"], "expired", "foundry",
+                             f"{a['claimed_by']} took it and has not been seen since; whether it "
+                             "was carried out is not known")
         # alerts whose condition is gone resolve themselves (not part of `out`:
         # that lists the stale sources this pass raised)
         try:
@@ -2867,9 +2887,9 @@ class ControlCenter:
     def _check_lineage(self, nodes: dict, edge, projects: list, project: str = "",
                        task: str = "") -> None:
         """The coordinator's background checks (verify / closeout: done_check, gate
-        binding, the Lune suite...) from the freshest coordinator heartbeat, so the
+        binding, the Lune suite...) from the live coordinators' heartbeats, so the
         activity view never says "nothing running" while they run (2026-10-27)."""
-        best, users = None, []
+        admins, users = [], []
         for src in self.sources(projects):
             if src.get("kind") != "coordinator":
                 continue
@@ -2877,12 +2897,14 @@ class ControlCenter:
                 _uj(src.get("detail"), {})
             if (dd or {}).get("user_key"):
                 users.append(dd)                 # a user's coordinator: its own projects' checks
-            elif best is None or (src.get("last_seen") or 0) > (best[0].get("last_seen") or 0):
-                best = (src, dd)
-        if best is None and not users:
+            else:
+                admins.append((src.get("last_seen") or 0, bool(src.get("fresh")), dd))
+        if not admins and not users:
             return
+        # every live one (several workstations), the newest last: it wins for a task both report
+        admins.sort(key=lambda x: x[0])
         checks = []
-        for dd in ([best[1]] if best else []) + users:
+        for dd in ([x[2] for x in admins if x[1]] or [admins[-1][2]] if admins else []) + users:
             checks += [x for x in ((dd or {}).get("checks") or []) if isinstance(x, dict)]
         d = {"checks": checks}
         state_of = {"running": "active", "PASS": "completed", "PASS (reused)": "completed",
@@ -3026,7 +3048,7 @@ class ControlCenter:
         self._check_lineage(nodes, edge, projects, project, task)
         unassoc = self.db.query("SELECT id, op, status, backend, created_ts FROM media_jobs WHERE "
                                 "(session_id IS NULL OR session_id='') AND created_ts >= ? LIMIT 20",
-                                (since,))
+                                (since,)) if not projects else []     # they name no project
         return {"nodes": list(nodes.values()), "edges": list(edges.values()), "server_ts": now,
                 "window_min": minutes, "unassociated_media": unassoc,
                 "note": "Inference edges come from Foundry's request_log / usage_events joined by "
@@ -5209,17 +5231,19 @@ class ControlCenter:
         if not a or a["claimed_by"] != source_id:
             raise ControlError("unknown action for this source", "not_found", 404)
         v = self._set_action(action_id, status, source_id, detail or status, result=result or {})
-        if status == "applied" and a["request_id"]:
+        # reported again: an alert raised since is about something newer
+        applied = status == "applied" and a["status"] != "applied"
+        if applied and a["request_id"]:
             self._resolve(f"pending:{a['request_id']}", f"answered by {a['actor']}", "answered")
-        if status == "applied" and a["kind"] == "decision_answer":
+        if applied and a["kind"] == "decision_answer":
             did = (_uj(a.get("payload"), {}) or {}).get("decision_id")
             if did:
                 self._resolve(f"decision:{a['project_id']}:{a['task_id']}:{did}",
                               f"answered by {a['actor']} (operator)", "answered")
-        if status == "applied" and a["kind"] in ("approve_review", "reject_review"):
-            for al in self.db.query("SELECT dedupe_key FROM cc_alerts WHERE dedupe_key LIKE ? AND "
+        if applied and a["kind"] in ("approve_review", "reject_review"):
+            for al in self.db.query(f"SELECT dedupe_key FROM cc_alerts WHERE {_KEY_STARTS} AND "
                                     "status IN ('new','acknowledged')",
-                                    (f"approval:{a['project_id']}:{a['task_id']}:%",)):
+                                    (f"approval:{a['project_id']}:{a['task_id']}:",)):
                 self._resolve(al["dedupe_key"], f"decided by {a['actor']}", "answered")
         for fn in list(self._report_hooks):
             try:
@@ -5243,6 +5267,12 @@ class ControlCenter:
         cut = self.clock() - st["retention_days"] * 86400
         acut = self.clock() - st["action_retention_days"] * 86400
         n = 0
+        # a source not seen for that long is gone: it raises no "stale" alert any more
+        for s in self.db.query("SELECT source_id FROM cc_sources WHERE last_seen < ?", (acut,)):
+            self.db.execute("DELETE FROM cc_sources WHERE source_id=? AND last_seen < ?",
+                            (s["source_id"], acut))
+            n += 1
+            self._resolve(f"stale:{s['source_id']}", "the source has been gone too long: removed")
         # v0.181.282: parts, Blender runs and coordinator events go by their own time
         # too, not only when they last arrived (_past_retention: re-sent history)
         own = "((ts > 0 AND ts < ?) OR received_ts < ?)"

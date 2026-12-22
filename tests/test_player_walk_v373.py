@@ -135,14 +135,108 @@ def test_what_a_walk_adds_is_not_added_twice_and_a_changed_step_is_new(env):  # 
     assert r.status_code == 200
     row = son.get(P + "sonsgame").json()["rows"][0]
     assert (row["status"], row["sprint"], row["severity"]) == ("broken", "SHOP-2", "high")
-    son.post(P + f"sonsgame/rows/{rid}", headers=sh, json={"expect": "It opens and shows prices"})
+    son.post(P + f"sonsgame/rows/{rid}", headers=sh, json={"expect": "It opens and shows prices", "reason": "prices came"})
     row = son.get(P + "sonsgame").json()["rows"][0]
     assert (row["status"], row["finding"]) == ("new", "")
     for bad in ({"device": "tv"}, {"text": " "}, {"text": "x" * 501}):
         assert son.post(P + f"sonsgame/rows/{rid}", headers=sh, json=bad).status_code == 400, bad
     assert son.post(P + "sonsgame/rows/none", headers=sh, json={"remove": True}).status_code == 404
-    assert son.post(P + f"sonsgame/rows/{rid}", headers=sh, json={"remove": True}).status_code == 200
+    assert son.post(P + f"sonsgame/rows/{rid}", headers=sh, json={"remove": True}).status_code == 400
+    assert son.post(P + f"sonsgame/rows/{rid}", headers=sh, json={"remove": True, "reason": "not in this game"}).status_code == 200
     assert son.get(P + "sonsgame").json()["rows"] == []
+
+
+def test_a_step_that_is_on_changes_only_with_a_reason_that_stays(env):  # noqa: F811
+    from foundry_router import player_walk as PW
+    son, sh = _son(env)
+    db = env["svc"].db
+    son.get(P + "sonsgame")
+    rid = PW.add_row(db, "sonsgame", {"text": "Open the shop", "expect": "It opens", "severity": "high"}, "x")
+
+    def send(where=f"rows/{rid}", who=son, **b):
+        return who.post(P + "sonsgame/" + where, headers=sh, json=b)
+    for b in ({"text": "Look at the shop"}, {"device": "phone"}, {"severity": "low"}, {"state": "off"},
+              {"remove": True}, {"remove": True, "reason": "  "}):
+        r = send(**b)
+        assert r.status_code == 400 and r.json()["code"] == "reason_needed", b
+    assert send(severity="critical", sprint="SHOP-2").status_code == 200          # not less than before
+    assert send(severity="high", reason="only slow").status_code == 200
+    assert send(state="off", reason="the shop is out").status_code == 200
+    assert send(text="Look at the shop").status_code == 200                       # it is off: no reason
+    assert send(state="active").status_code == 200
+    assert send(remove=True, reason="gone for good").status_code == 200
+    assert send("open", sprint="REL-1").status_code == 400
+    assert send("open", sprint="REL-1", reason="a demo for the family").status_code == 200
+    d = son.get(P + "sonsgame").json()
+    assert [(x["what"], x["reason"]) for x in d["log"]] == [
+        ("open", "a demo for the family"), ("drop", "gone for good"), ("off", "the shop is out"),
+        ("lower", "only slow")]
+    assert d["log"][3]["was"].endswith("critical") and d["log"][3]["now"].endswith("high")
+    assert d["summary"]["opened"] == ["REL-1"] and all(x["who"] for x in d["log"])
+
+
+def test_nobody_but_a_person_opens_a_milestone_or_drops_a_step(client, cc):  # noqa: F811
+    a = _steps(client)[0]
+    for where in ("open", f"rows/{a['id']}"):
+        r = client.post(P + "proj/" + where, headers=COORD, json={"remove": True, "sprint": "R", "reason": "x"})
+        assert r.status_code in (401, 403), r.text
+    assert client.post(W + "/open", headers=COORD, json={"project": "proj"}).status_code in (404, 405)
+    assert "opened" in client.get(W + "?project=proj", headers=COORD).json()
+
+
+def test_how_often_a_step_failed_and_what_the_owner_decides(client, cc):  # noqa: F811
+    a = _steps(client)[0]
+    db = client.app.state.services.db
+
+    def walk(run, status, **b):
+        _post(client, "/run", run_id=run, state="running")
+        for _ in range(2):                       # a step of both screens is posted twice
+            _post(client, "/result", run_id=run, row=a["id"], status=status, **b)
+        for _ in range(2):                       # the end said twice counts once
+            out = _post(client, "/run", run_id=run, state="done", split=int(bool(b.get("split"))))
+        r = db.query_one("SELECT fails, tries, split FROM walk_rows WHERE id=?", (a["id"],))
+        return (r["fails"], r["tries"], r["split"]), out["stuck"]
+    assert walk("w1", "broken") == ((1, 0, 0), 0)
+    assert walk("w2", "broken", claimed=True) == ((2, 1, 0), 0)
+    assert walk("w3", "unseen", claimed=True) == ((2, 1, 0), 0)                    # neither
+    assert _steps(client, "w4")[0]["fails"] == 2
+    assert walk("w5", "broken", claimed=True, split=True) == ((3, 2, 1), 1)
+    assert json.loads(db.query_one("SELECT counts FROM walk_runs WHERE run_id='w5'")["counts"])["split"] == 1
+    assert db.kv_get("player_walk_split:proj") == "1"
+    assert walk("w6", "ok") == ((0, 0, 0), 0)
+
+
+def test_the_owner_decides_where_the_readers_differ(env):  # noqa: F811
+    from foundry_router import player_walk as PW
+    son, sh = _son(env)
+    db = env["svc"].db
+    son.get(P + "sonsgame")
+    rid = PW.add_row(db, "sonsgame", {"text": "Open the shop", "expect": "It opens", "severity": "high"}, "x")
+    url = P + f"sonsgame/rows/{rid}"
+    assert son.post(url, headers=sh, json={"decide": "ok"}).status_code == 409
+    for word, left in (("broken", 1), ("ok", 0)):
+        db.execute("UPDATE walk_rows SET status='broken', split=1, fails=2, tries=2")
+        assert son.post(url, headers=sh, json={"decide": "maybe"}).status_code == 400
+        assert son.post(url, headers=sh, json={"decide": word}).status_code == 200
+        d = son.get(P + "sonsgame").json()
+        assert d["summary"]["high_open"] == left and d["rows"][0]["split"] == 0
+    assert (d["readers"]["ok"], d["readers"]["broken"], d["rows"][0]["fails"]) == (1, 1, 0)
+
+
+def test_a_list_made_by_v373_gets_the_new_columns(tmp_path):
+    from types import SimpleNamespace
+
+    from foundry_router import player_walk as PW
+    from foundry_router.db import Database
+    db = Database(tmp_path / "f.sqlite")
+    for q in PW.DDL[:3]:
+        db.execute(q)
+    rid = PW.add_row(db, "g", {"text": "a", "expect": "b"}, "x")
+    db.execute("UPDATE walk_rows SET status='broken'")
+    svc = SimpleNamespace(db=db)
+    PW._db(SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(services=svc))))
+    r = PW.rows_of(db, "g")[0]
+    assert r["id"] == rid and [r[k] for k in PW.COLUMNS] == [1, 0, 0, 0]
 
 
 def test_the_same_step_is_added_once(client, cc):  # noqa: F811
@@ -241,8 +335,10 @@ def _js() -> str:
 def test_the_tab_draws_the_steps_escaped_and_saves_an_edit(tmp_path):
     row = {"id": "r1", "text": "<b>Open</b>", "expect": "It opens", "device": "phone", "severity": "high",
            "source": "the owner", "state": "active", "sprint": "SHOP-2", "status": "broken",
-           "finding": "<i>shut</i>", "status_run": "w1", "shot": True}
-    d = {"on": False, "summary": {"status": {"ok": 0}}, "rows": [row, {
+           "finding": "<i>shut</i>", "status_run": "w1", "shot": True, "fails": 3, "tries": 2, "split": 1}
+    d = {"on": False, "stuck_at": 2, "readers": {"split": 4, "ok": 1, "broken": 2},
+         "log": [{"ts": 5, "who": "son", "what": "drop", "row_id": "x", "was": "<u>old", "now": "",
+                  "reason": "<s>gone"}], "summary": {"status": {"ok": 0}}, "rows": [row, {
         **row, "id": "r2", "state": "proposed", "status": "new", "finding": "", "shot": False}],
          "runs": [{"run_id": "w1", "started": 5, "head": "abc", "reason": "asked", "state": "error",
                    "note": "<no>", "counts": {}}]}
@@ -250,7 +346,8 @@ def test_the_tab_draws_the_steps_escaped_and_saves_an_edit(tmp_path):
     f.write_text(PRELUDE.replace("async function api() { return reply; }", "") + r"""
 const calls = []; let refuse = "";
 async function api(p, o) { if (o) { calls.push([p, o.body]); if (refuse) throw new Error(refuse); } return reply; }
-const toast = () => {}; const vals = {};
+const toast = () => {}; const vals = {}; let say = "";
+globalThis.prompt = () => say;
 """ + _js() + "\nreply = " + json.dumps(d) + r""";
 (async () => {
   el.focus = () => {}; el.value = "typed";
@@ -260,7 +357,13 @@ const toast = () => {}; const vals = {};
   refuse = ""; await walkClick("pw-save", {dataset: {}});
   await walkClick("pw-state", {dataset: {id: "r2", to: "active"}});
   await walkClick("pw-ask", {dataset: {}});
-  console.log(JSON.stringify({first, form, refused, last: el.innerHTML, calls}));
+  const at = calls.length;
+  await walkClick("pw-remove", {dataset: {id: "r1"}}); await walkClick("pw-state", {dataset: {id: "r1", to: "off"}});
+  const silent = calls.length === at;                     // no reason, nothing sent
+  say = "out of the game"; await walkClick("pw-remove", {dataset: {id: "r1"}});
+  await walkClick("pw-decide", {dataset: {id: "r1", to: "ok"}});
+  await walkClick("pw-open", {dataset: {}});
+  console.log(JSON.stringify({first, form, refused, last: el.innerHTML, calls, silent}));
 })().catch(e => { console.error(e); process.exit(1); });
 """, encoding="utf-8")
     r = subprocess.run(["node", str(f)], capture_output=True, text=True, encoding="utf-8")
@@ -273,8 +376,13 @@ const toast = () => {}; const vals = {};
     assert "pw-save" in o["form"] and "too long" in o["refused"] and "typed" in o["refused"]
     assert "pw-save" not in o["last"]
     assert [c[0] for c in o["calls"]] == ["player-walk/proj/rows/r1"] * 2 + [
-        "player-walk/proj/rows/r2", "player-walk/proj/ask"]
-    assert o["calls"][1][1]["sprint"] == "typed" and o["calls"][2][1] == {"state": "active"}
+        "player-walk/proj/rows/r2", "player-walk/proj/ask"] + ["player-walk/proj/rows/r1"] * 2 + [
+        "player-walk/proj/open"]
+    assert o["silent"] and [c[1] for c in o["calls"][4:]] == [
+        {"remove": True, "reason": "out of the game"}, {"decide": "ok"}, {"sprint": "typed", "reason": "typed"}]
+    assert "3 walk(s) in a row, 2 of them after SHOP-2" in h and "said the opposite 4 time(s)" in h
+    assert "&lt;u&gt;old" in h and "&lt;s&gt;gone" in h and "<s>" not in h and "pw-reason" in o["form"]
+    assert o["calls"][1][1]["sprint"] == "typed" and o["calls"][2][1] == {"state": "active", "reason": ""}
 
 
 def test_the_page_has_the_tab_wired():

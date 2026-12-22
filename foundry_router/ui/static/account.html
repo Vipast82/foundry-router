@@ -27,6 +27,7 @@
   button.danger { background: #8c2f2f; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #2a2e39; }
+  .tscroll { overflow-x: auto; }
   .hint { color: #8a93a6; font-size: 13px; }
   .msg { font-size: 13px; margin-top: 10px; min-height: 1em; }
   .msg.bad { color: #ff8a80; } .msg.ok { color: #9be39b; }
@@ -75,13 +76,13 @@
   </section>
   <section aria-labelledby="h-ses">
     <h2 id="h-ses">Where you are signed in</h2>
-    <table><thead><tr><th>Since</th><th>Last seen</th><th>Address</th><th></th></tr></thead><tbody id="ses"></tbody></table>
+    <div class="tscroll"><table><thead><tr><th>Since</th><th>Last seen</th><th>Address</th><th></th></tr></thead><tbody id="ses"></tbody></table></div>
     <div class="msg" id="m-ses" role="status"></div>
   </section>
   <section aria-labelledby="h-keys">
     <h2 id="h-keys">My keys</h2>
     <p class="hint">Keys for your own tools (Kilo, Cline, scripts). A key works only on your projects and is never an admin key. Foundry shows a key once; it keeps only its hash.</p>
-    <table><thead><tr><th>Name</th><th>Scopes</th><th>Key</th><th>Made</th><th></th></tr></thead><tbody id="keys"></tbody></table>
+    <div class="tscroll"><table><thead><tr><th>Name</th><th>Scopes</th><th>Key</th><th>Made</th><th></th></tr></thead><tbody id="keys"></tbody></table></div>
     <form id="f-key">
       <label for="k-name">New key's name</label><input id="k-name" type="text" maxlength="40" required placeholder="e.g. my-kilo">
       <div class="scopes" id="k-scopes" role="group" aria-label="Scopes"></div>
@@ -93,7 +94,7 @@
   <section aria-labelledby="h-mach">
     <h2 id="h-mach">My machines</h2>
     <p class="hint">Your own PCs that run a workstation for one of your projects. Make a code here, then run the installer on that PC. Its keys work only on your projects. One person per PC: a PC that already runs someone else's workstation refuses your code. A Studio slot is given by an admin.</p>
-    <table><thead><tr><th>Name</th><th>Projects</th><th>State</th><th></th></tr></thead><tbody id="mach"></tbody></table>
+    <div class="tscroll"><table><thead><tr><th>Name</th><th>Projects</th><th>State</th><th></th></tr></thead><tbody id="mach"></tbody></table></div>
     <form id="f-mach">
       <label for="mc-name">PC name</label><input id="mc-name" type="text" maxlength="40" required placeholder="e.g. my-desktop">
       <label for="mc-proj">Project</label><select id="mc-proj" required></select>
@@ -106,7 +107,7 @@
   <section aria-labelledby="h-slots">
     <h2 id="h-slots">My slots</h2>
     <p class="hint">Studio slots an admin gave to your projects. Move one between your own projects here: its old project lets it go, the new one gets it ready. A slot that still needs your Roblox sign-in (Inbox) moves once that is done.</p>
-    <table><thead><tr><th>Slot</th><th>Project</th><th>State</th><th>Move to</th></tr></thead><tbody id="slots"></tbody></table>
+    <div class="tscroll"><table><thead><tr><th>Slot</th><th>Project</th><th>State</th><th>Move to</th></tr></thead><tbody id="slots"></tbody></table></div>
     <div class="msg" id="m-slots" role="status"></div>
     <form id="f-slot" hidden>
       <p class="hint">A slot host of your own: a Linux machine (or a Proxmox container) at home that runs Studio for one of your projects. It stays yours. The admin's workstation can reach it too, as every slot here.</p>
@@ -120,7 +121,7 @@
   <section aria-labelledby="h-secrets">
     <h2 id="h-secrets">My secrets</h2>
     <p class="hint">The secrets of your own projects (each project's group), for your slots and machines to pull. A value is never shown again once saved: set it again to rotate it. The shared group and other users' projects are an admin's.</p>
-    <table><thead><tr><th>Project</th><th>Name</th><th>File</th><th>Value</th><th></th></tr></thead><tbody id="secrets"></tbody></table>
+    <div class="tscroll"><table><thead><tr><th>Project</th><th>Name</th><th>File</th><th>Value</th><th></th></tr></thead><tbody id="secrets"></tbody></table></div>
     <form id="f-secret" autocomplete="off">
       <label for="se-proj">Project</label><select id="se-proj" required></select>
       <label for="se-name">Name</label><input id="se-name" required maxlength="64" placeholder="OPEN_CLOUD_KEY">
@@ -132,7 +133,7 @@
   <section aria-labelledby="h-agents">
     <h2 id="h-agents">My agents</h2>
     <p class="hint">The agents an admin gave you, and how you split them between your projects. A project with no share of its own draws from your total. A share never adds agents: your total stays what the admin gave you, and a share counts only while you have agents in that group. A row an admin set for one of your projects stays the admin's.</p>
-    <table><thead><tr><th>Group</th><th>Your total</th><th>Shares per project</th></tr></thead><tbody id="agents"></tbody></table>
+    <div class="tscroll"><table><thead><tr><th>Group</th><th>Your total</th><th>Shares per project</th></tr></thead><tbody id="agents"></tbody></table></div>
     <form id="f-share">
       <label for="sh-proj">Project</label><select id="sh-proj" required></select>
       <label for="sh-group">Group</label><select id="sh-group" required></select>
@@ -145,14 +146,14 @@
     <h2 id="h-usage">My usage</h2>
     <p class="hint">Your own projects and keys only. The shared subscriptions show as one status: ok, or tight when they are near their limits (work may wait or go to local models). Nobody's account details or other users' numbers are shown here.</p>
     <p>Shared subscriptions: <strong id="u-shared">…</strong></p>
-    <table><thead><tr><th>Period</th><th>Calls</th><th>Tokens in / out</th><th>Metered cost</th><th>By kind</th></tr></thead><tbody id="usage"></tbody></table>
-    <table><thead><tr><th>Agent group</th><th>In use now</th><th>Given to you</th></tr></thead><tbody id="u-agents"></tbody></table>
+    <div class="tscroll"><table><thead><tr><th>Period</th><th>Calls</th><th>Tokens in / out</th><th>Metered cost</th><th>By kind</th></tr></thead><tbody id="usage"></tbody></table></div>
+    <div class="tscroll"><table><thead><tr><th>Agent group</th><th>In use now</th><th>Given to you</th></tr></thead><tbody id="u-agents"></tbody></table></div>
     <div class="msg" id="m-usage" role="status"></div>
   </section>
   <section aria-labelledby="h-req">
     <h2 id="h-req">My requests</h2>
     <p class="hint">The calls made with your own keys, newest first. What Foundry's coordinator does for your games with an admin's key is in My usage above, not here.</p>
-    <table><thead><tr><th>When</th><th>Key</th><th>Project</th><th>Persona</th><th>Question</th><th>Tokens in / out</th><th>Time</th><th>Cost</th><th>Result</th></tr></thead><tbody id="reqs"></tbody></table>
+    <div class="tscroll"><table><thead><tr><th>When</th><th>Key</th><th>Project</th><th>Persona</th><th>Question</th><th>Tokens in / out</th><th>Time</th><th>Cost</th><th>Result</th></tr></thead><tbody id="reqs"></tbody></table></div>
     <button class="quiet" type="button" id="req-more" hidden>Show older</button>
     <div class="msg" id="m-req" role="status"></div>
   </section>

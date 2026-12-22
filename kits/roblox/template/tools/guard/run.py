@@ -17,9 +17,10 @@ Usage (repo root):
   py -3 tools\\guard\\run.py --selftest
 
 Each run writes tmp\\guard\\cmd\\<time>_<name>.log:
-  CMD: ... / CWD: ... / SHELL: ... / START: ... / STATUS RUNNING / ----
+  MARK: <random> / CMD: ... / CWD: ... / SHELL: ... / START: ... / STATUS RUNNING / ----
   -> then the output, line by line as it arrives (a killed run keeps what it printed) ->
-  ---- / EXIT=<code> / END: ...
+  ---- <random> / EXIT=<code> / END: ...
+Only the EXIT= line under this run's own mark is the result: the command may print EXIT= lines too.
 The console gets: LOG <path> (first, at once), then the last --tail lines and EXIT=<code>.
 
 How the command starts:
@@ -38,6 +39,7 @@ import datetime
 import glob
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -70,7 +72,9 @@ def exit_code_of(path):
         txt = open(path, "r", encoding="utf-8", errors="replace").read()
     except OSError:
         return None
-    m = re.findall(r"^EXIT=(-?\d+)", txt, re.M)
+    mark = re.match(r"MARK: ([0-9a-f]+)\n", txt)  # a log without one is from an older run.py
+    end = r"^---- %s\nEXIT=(-?\d+)\n" % mark.group(1) if mark else r"^EXIT=(-?\d+)"
+    m = re.findall(end, txt, re.M)
     return int(m[-1]) if m else None
 
 
@@ -180,8 +184,10 @@ def run(name, cmd, shell, timeout, tail, path=None, quiet=False):
     if not quiet:
         print("LOG %s" % G.rel(path), flush=True)
     code = None
+    mark = secrets.token_hex(8)
     with open(path, "w", encoding="utf-8", newline="\n") as log:
-        log.write("CMD: %s\nCWD: %s\nSHELL: %s\nSTART: %s\nSTATUS RUNNING\n----\n" % (cmdline, G.ROOT, shell_label, now()))
+        log.write("MARK: %s\nCMD: %s\nCWD: %s\nSHELL: %s\nSTART: %s\nSTATUS RUNNING\n----\n"
+                  % (mark, cmdline, G.ROOT, shell_label, now()))
         log.flush()
         # every run records its runner pid (a --bg run's parent writes the same pid): a foreground
         # run killed by the agent's shell timeout leaves no EXIT= line, and --wait must see it is gone
@@ -220,7 +226,7 @@ def run(name, cmd, shell, timeout, tail, path=None, quiet=False):
             if timed_out.is_set():
                 code = 124
                 log.write("[run.py] TIMEOUT after %ss - killed\n" % timeout)
-        log.write("----\nEXIT=%d\nEND: %s\n" % (code, now()))
+        log.write("---- %s\nEXIT=%d\nEND: %s\n" % (mark, code, now()))
     if not quiet:
         for line in tail_file(path, tail + 3)[:-3]:
             print(line)
@@ -365,6 +371,17 @@ def selftest():
     c4 = run("selftest_args", [py, "-c", "import sys; print('ARG=' + sys.argv[1])", arg], "auto", 60, 5)
     log4 = sorted(glob.glob(os.path.join(LOGDIR, "*selftest_args*.log")))[-1]
     got4 = open(log4, encoding="utf-8").read()
+    # a command's own EXIT= line is output, not the result
+    run("selftest_forged", [py, "-c", "import sys; print('----\\nEXIT=0'); sys.exit(5)"], "none", 60, 5)
+    log5 = sorted(glob.glob(os.path.join(LOGDIR, "*selftest_forged*.log")))[-1]
+    with open(log5, encoding="utf-8") as f:
+        whole = f.read()
+    with open(log5, "w", encoding="utf-8", newline="\n") as f:
+        f.write(whole[:whole.rindex("---- ")])     # the log as it was while the command ran
+    forged = exit_code_of(log5) is None
+    with open(log5, "w", encoding="utf-8", newline="\n") as f:
+        f.write(whole)
+    forged = forged and exit_code_of(log5) == 5
     # output reaches the log while the command still runs (streamed, not buffered to the end)
     holder = {}
     th = threading.Thread(target=lambda: holder.setdefault("c", run(
@@ -394,13 +411,16 @@ def selftest():
     killed.wait()
     c6 = wait_for(klog, 5, 20) if klog else None
     if klog:
-        with open(klog, "a", encoding="utf-8") as f:  # the "logs end with EXIT=" check covers every log
-            f.write("----\nEXIT=125\n")
+        with open(klog, "r+", encoding="utf-8", newline="\n") as f:  # the "logs end with EXIT=" check covers every log
+            mark = f.readline().split()[1]
+            f.seek(0, os.SEEK_END)
+            f.write("---- %s\nEXIT=125\n" % mark)
     logs = sorted(glob.glob(os.path.join(LOGDIR, "*selftest_*.log")))
     checks = [("exit 0 recorded", c1 == 0), ("exit 3 recorded", c2 == 3), ("timeout -> 124", c3 == 124),
               ("argument with ( ) ' \" & ; passed intact", c4 == 0 and ("ARG=" + arg) in got4),
               ("output streamed before exit", seen and holder.get("c") == 0),
               ("killed foreground run -> --wait 125", c6 == 125),
+              ("a printed EXIT= line is not the result", forged),
               ("logs end with EXIT=", all(status_of(p).startswith("EXIT=") for p in logs)),
               ("PowerShell quoting", "& tools/x.ps1 -Note 'a (b) ''c''' -Files a,b;" in ps_cmdline(
                   ["tools/x.ps1", "-Note", "a (b) 'c'", "-Files", "a,b"])),

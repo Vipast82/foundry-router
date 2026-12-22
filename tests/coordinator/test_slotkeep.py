@@ -158,7 +158,11 @@ def test_nothing_runs_on_the_tick_thread_and_one_worker_per_slot(tmp_path, monke
     assert len(started) == 2
     for target, args in started:
         target(*args)
-    assert slotkeep.tick(c, P, start=sync) != [] or True      # collected without raising
+    state = c._slotkeep[P.id]
+    boxes = [st["box"] for st in state.values()]
+    assert len(boxes) == 2 and all("done" in b for b in boxes) and ran["cmd"]
+    slotkeep.tick(c, P, start=lambda target, args: None)      # collected, and asked again
+    assert not any(st.get("box") is b for st in state.values() for b in boxes)
     # a command that blows up leaves a finished, empty result
     box: dict = {}
     monkeypatch.setattr(slotkeep, "read_disk", lambda slot: 1 / 0)

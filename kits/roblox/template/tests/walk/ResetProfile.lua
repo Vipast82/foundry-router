@@ -33,6 +33,10 @@ for name in EnvConfig.Stores do
     if type(format) ~= "string" then
         return "PROFILE NOT EMPTY: Config/Environment.StoreKeys has no row for " .. name
     end
+    if not format:find("{UserId}", 1, true) then
+        -- one entry for all players: it is not this player's to clear
+        return "PROFILE NOT EMPTY: Config/Environment.StoreKeys names no {UserId} for " .. name
+    end
     local key = format:gsub("{UserId}", tostring(userId))
     local ok, err = pcall(function()
         local ds = if kind == "ordered"

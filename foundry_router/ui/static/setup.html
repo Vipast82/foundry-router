@@ -366,6 +366,8 @@ BIND.backends = m => {
   $("#bk-add", m).onclick = e => busy(e.target, async () => {
     const x = t(), name = $("#bk-name", m).value.trim(), url = $("#bk-url", m).value.trim().replace(/\/+$/, "");
     if (!name || !/^https?:\/\//.test(url)) throw new Error("give it a name and an address starting with http:// or https://");
+    if ((await backends()).some(o => o.name === name)
+        && !confirm(`A backend named ${name} exists already. Replace it? Its limits, lane and plan settings are lost.`)) return;
     const keyVal = $("#bk-key", m).value.trim();
     const keyName = x.key || $("#bk-keyvar", m).value.trim().toUpperCase();
     const b = {name, type: x.type, url, priority: 100, ...(x.extra || {})};

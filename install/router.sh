@@ -24,7 +24,11 @@
 #   --port N             web UI / API port (default 11435)
 #   --https | --no-https turn the HTTPS listener for secrets on or off
 #   --restore FILE       restore this backup (asks for its passphrase)
-#   --upgrade            upgrade an installed router to --version (default: newest)
+#   --upgrade            upgrade an installed router to --version (default: newest); its databases
+#                        and settings are copied to <dir>/before-upgrade first, and a version
+#                        that does not start is replaced by the one before. The training
+#                        records (data/training) are not copied: they can be very large
+#   --no-backup          upgrade without that copy (and without going back)
 #   --yes                accept the defaults instead of asking
 #   --no-start           stop before starting the router (for testing)
 # Re-running is safe: config and data are kept.
@@ -32,7 +36,7 @@ set -euo pipefail
 
 REPO="${FOUNDRY_REPO:-https://github.com/Vipast82/foundry-router.git}"   # FOUNDRY_REPO: a fork or a test copy
 DIR=/opt/foundry-router ; VERSION="" ; PORT="" ; HTTPS="" ; RESTORE="" ; UPGRADE=0
-YES=0 ; START=1 ; DIR_SET=0
+YES=0 ; START=1 ; DIR_SET=0 ; BACKUP=1
 while [ $# -gt 0 ]; do
     case "$1" in
         --dir) DIR="$2"; DIR_SET=1; shift 2 ;;
@@ -42,9 +46,10 @@ while [ $# -gt 0 ]; do
         --no-https) HTTPS=0; shift ;;
         --restore) RESTORE="$2"; shift 2 ;;
         --upgrade) UPGRADE=1; shift ;;
+        --no-backup) BACKUP=0; shift ;;
         --yes|-y) YES=1; shift ;;
         --no-start) START=0; shift ;;
-        -h|--help) sed -n '2,31p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,35p' "$0"; exit 0 ;;
         *) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
     esac
 done
@@ -184,9 +189,32 @@ fi
 bold "2/5 Foundry release"
 if [ -z "$VERSION" ]; then
     VERSION=$(git ls-remote --tags --refs "$REPO" 'v*' 2>/dev/null | sed 's#.*refs/tags/v##' \
-              | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+              | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1) || VERSION=""
     [ -n "$VERSION" ] || die "cannot read the releases from $REPO: is there internet access?"
 fi
+# ---- what runs
+KEEP="$DIR/before-upgrade"                    # one copy: the version before, its databases and settings
+RUNS="$DIR/runs-at"                           # the commit and image that last answered: a run that ended
+WAS_AT=$(git -C "$APP" rev-parse HEAD 2>/dev/null || true)       # early may have moved the checkout only
+WAS_IMG=""
+if [ -n "$WAS_AT" ]; then                     # WAS_AT, WAS_IMG: the version an upgrade can go back to
+    P=$(sed -n 's/^FOUNDRY_PORT=//p' "$APP/.env" 2>/dev/null | tail -1 || true)
+    NOW=$(curl -fsS --max-time 5 "http://127.0.0.1:${P:-11435}/health" 2>/dev/null \
+          | sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' || true)
+    WAS_IMG=$(docker inspect -f '{{.Image}}' foundry-router 2>/dev/null || true)
+    if [ -n "$NOW" ] && [ ! -s "$KEEP/needed" ] \
+            && grep -qF "__version__ = \"$NOW\"" "$APP/foundry_router/__init__.py"; then
+        rm -f -- "$KEEP/needed"               # the checked-out version answers: it did start
+    elif [ -e "$KEEP/needed" ]; then          # (with "back" in it: the databases were being put back)
+        die "the last upgrade did not end well, and $KEEP may hold the only good copy of the databases before it: put them back (docs/INSTALL_ROUTER.md, Upgrades), or move that folder away, and run this again. Nothing was changed"
+    elif [ -n "$NOW" ] && AT=$(git -C "$APP" rev-parse -q --verify "refs/tags/v$NOW^{commit}" 2>/dev/null); then
+        WAS_AT=$AT                            # the checkout is ahead of what answers
+    elif [ -s "$RUNS" ] && read -r AT IMG < "$RUNS" && git -C "$APP" cat-file -e "$AT^{commit}" 2>/dev/null; then
+        WAS_AT=$AT WAS_IMG=$IMG
+    fi
+    printf '%s %s\n' "$WAS_AT" "$WAS_IMG" > "$RUNS"
+fi
+# ---- end what runs
 # ---- release fetch
 # v0.181.372 (13/R1): the router takes a release only when its SHA256SUMS is signed by the release
 # key, and only the commit that signed file names (@commit). Checked before anything is checked
@@ -275,21 +303,90 @@ if [ "$START" = 0 ]; then
     exit 0
 fi
 cd "$APP"
-echo "   building the image (a few minutes the first time)…"
-docker compose build -q >"$DIR/build.log" 2>&1 || { tail -20 "$DIR/build.log"; die "the build failed (log: $DIR/build.log)"; }
-ok "image built"
-if [ -n "$RESTORE" ]; then
-    [ -f "$RESTORE" ] || die "no such file: $RESTORE"
+# ---- upgrade
+NOT_KEPT="The training records in $DATA/training are not part of it."
+db_files() { find "$DATA" -maxdepth 1 -type f \( -name '*.sqlite*' -o -name '*.db' -o -name '*.db-*' \); }
+keep_data() {                                 # the router is stopped; 1: no room or not copied
+    local need free
+    need=$(db_files | tr '\n' '\0' | du -ck --files0-from=- 2>/dev/null | tail -1 | cut -f1) || need=0
+    rm -rf -- "$KEEP.new"
+    free=$(df -Pk "$DIR" | awk 'NR == 2 {print $4}')
+    [ "${free:-0}" -gt "$((${need:-0} + 1048576))" ] || { warn "not enough room in $DIR for the copy (about $((${need:-0} / 1048576 + 1)) GB, and 1 GB to spare)"
+        [ ! -d "$KEEP" ] || warn "the copy of the last upgrade, $KEEP, takes $(du -sh "$KEEP" 2>/dev/null | cut -f1): delete it when the router has run well since"
+        return 1; }
+    install -d -m 700 "$KEEP.new" "$KEEP.new/data" "$KEEP.new/config" || return 1
+    db_files | while IFS= read -r f; do cp -a -- "$f" "$KEEP.new/data/" || exit 1; done || return 1
+    cp -a -- "$CONF/." "$KEEP.new/config/" || return 1
+    : > "$KEEP.new/complete"
+    rm -rf -- "$KEEP" && mv -- "$KEEP.new" "$KEEP"      # the last copy goes once this one is whole
+}
+old_version() {                               # the checkout and the image of the version before
+    git -C "$APP" -c advice.detachedHead=false checkout -q "$WAS_AT" || return 1
+    [ "$HAVE_PREV" = 0 ] || docker tag foundry-router:previous foundry-router:latest || return 1
+}
+as_before() {                                 # stopped from outside before the new version ran
+    trap - HUP INT TERM
+    old_version || true
+    docker compose start >/dev/null 2>&1 || true
+    die "stopped: nothing was upgraded, and the router runs as before"
+}
+still_starting() {                            # it runs and never crashed: it may convert its databases
+    [ "$(docker inspect -f '{{.State.Status}}:{{.RestartCount}}' foundry-router 2>/dev/null)" = running:0 ]
+}
+go_back() {                                   # the new version did not start
+    warn "v$VERSION did not start (its last lines: $DIR/upgrade-failed.log): going back to the version before"
+    docker compose logs --no-color --tail 200 >"$DIR/upgrade-failed.log" 2>&1 || true
     docker compose stop -t 30 >/dev/null 2>&1 || true
-    install -d -m 750 -o 1000 -g 1000 "$DATA/restore"
-    install -m 600 -o 1000 -g 1000 "$RESTORE" "$DATA/restore/upload.fbak"
+    [ -f "$KEEP/complete" ] || return 1
+    echo back > "$KEEP/needed" || return 1    # until they are back, an answer proves nothing
+    db_files | while IFS= read -r f; do rm -f -- "$f" || exit 1; done || return 1
+    # file by file: "data/." would give $DATA the copy's own owner and mode, which shut the router out
+    find "$KEEP/data" -maxdepth 1 -type f -exec cp -a -t "$DATA/" -- {} + || return 1
+    cp -a -- "$KEEP/config/." "$CONF/" || return 1
+    : > "$KEEP/needed"
+    old_version && docker compose up -d >/dev/null 2>&1
+}
+[ -z "$RESTORE" ] || [ -f "$RESTORE" ] || die "no such file: $RESTORE"
+HAVE_PREV=0
+# (the same version again: the image and the copy of the version before stay what they are)
+if [ -n "$WAS_AT" ] && [ "$WAS_AT" != "$(git rev-parse HEAD 2>/dev/null || true)" ] \
+        && docker tag "${WAS_IMG:-foundry-router:latest}" foundry-router:previous >/dev/null 2>&1; then HAVE_PREV=1; fi
+CAN_GO_BACK=0
+[ "$UPGRADE" = 0 ] || [ "$BACKUP" = 0 ] || [ -n "$RESTORE" ] || [ "$HAVE_PREV" = 0 ] || CAN_GO_BACK=1
+[ "$UPGRADE" = 0 ] || [ "$CAN_GO_BACK" = 1 ] || warn "no copy of the databases is made, and this run does not go back by itself"
+# ---- end upgrade
+[ "$UPGRADE" = 0 ] || trap as_before HUP INT TERM
+echo "   building the image (a few minutes the first time)…"
+docker compose build -q >"$DIR/build.log" 2>&1 || {
+    tail -20 "$DIR/build.log"
+    [ -z "$WAS_AT" ] || old_version || true
+    die "the build failed (log: $DIR/build.log)"; }
+ok "image built"
+if [ "$CAN_GO_BACK" = 1 ]; then
+    docker compose stop -t 30 >/dev/null 2>&1 || true
+    if ! keep_data; then
+        old_version || true
+        docker compose start >/dev/null 2>&1 || true
+        die "the databases could not be copied, so nothing was upgraded and the router runs as before: free space, or upgrade without the copy (--no-backup)"
+    fi
+    ok "the databases and settings are copied to $KEEP. $NOT_KEPT"
+fi
+trap - HUP INT TERM
+if [ -n "$RESTORE" ]; then
+    # asked first: the router stops only once there is something to restore
     PASS=""
     if [ "$HAVE_TTY" = 1 ]; then read -r -s -p "   Backup passphrase (typing is hidden): " PASS < "$TTY" || true; echo
     else read -r PASS || true; fi   # no terminal: the first line on stdin
     [ -n "$PASS" ] || die "no backup passphrase"
+    WAS_UP=$(docker compose ps -q foundry-router 2>/dev/null || true)
+    docker compose stop -t 30 >/dev/null 2>&1 || true
+    install -d -m 750 -o 1000 -g 1000 "$DATA/restore"
+    install -m 600 -o 1000 -g 1000 "$RESTORE" "$DATA/restore/upload.fbak"
     printf '%s\n' "$PASS" | docker compose run --rm -T --no-deps foundry-router \
         python -m foundry_router.backup restore /data/restore/upload.fbak \
-        || { rm -f "$DATA/restore/upload.fbak"; die "the restore was refused (above)"; }
+        || { rm -f "$DATA/restore/upload.fbak"
+             [ -z "$WAS_UP" ] || docker compose start >/dev/null 2>&1 || true
+             die "the restore was refused (above)${WAS_UP:+: the router was started again as it was}"; }
     PASS=""
     rm -f "$DATA/restore/upload.fbak"
     ok "restore staged: it is put in place as the router starts"
@@ -297,7 +394,10 @@ fi
 
 # -- 5. start -------------------------------------------------------------------------------------
 bold "5/5 start"
-docker compose up -d >/dev/null 2>&1 || die "docker compose up failed: cd $APP && docker compose up"
+UP=1
+[ "$CAN_GO_BACK" = 0 ] || : > "$KEEP/needed"  # until a version answers: whatever ends this run, the next one knows
+docker compose up -d >/dev/null 2>&1 || UP=0
+[ "$UP" = 1 ] || [ "$CAN_GO_BACK" = 1 ] || die "docker compose up failed: cd $APP && docker compose up"
 URL="http://127.0.0.1:$PORT"
 wait_up() {
     for _ in $(seq 1 90); do
@@ -307,7 +407,25 @@ wait_up() {
     done
     return 1
 }
-wait_up || die "the router did not answer within 3 minutes: docker logs foundry-router"
+UP_NOW=0
+[ "$UP" = 0 ] || ! wait_up || UP_NOW=1
+if [ "$UP" = 1 ] && [ "$UP_NOW" = 0 ] && [ "$UPGRADE" = 1 ]; then
+    for _ in 1 2 3 4 5 6 7 8 9; do            # 27 minutes more, while it runs
+        still_starting || break
+        echo "   it is still starting (a new version may convert its databases first)…"
+        if wait_up; then UP_NOW=1; break; fi
+    done
+fi
+if [ "$UP_NOW" = 0 ]; then
+    [ "$CAN_GO_BACK" = 1 ] || die "the router did not answer within 3 minutes: docker logs foundry-router"
+    if go_back && wait_up; then
+        rm -f -- "$KEEP/needed"
+        die "v$VERSION did not start: the router runs v$V again, with its databases as they were (why: $DIR/upgrade-failed.log). $NOT_KEPT"
+    fi
+    die "v$VERSION did not start and going back did not work either: the databases and settings of the version before are in $KEEP (docker logs foundry-router)"
+fi
+rm -f -- "$KEEP/needed"
+[ -z "$WAS_AT" ] || printf '%s %s\n' "$(git rev-parse HEAD)" "$(docker inspect -f '{{.Image}}' foundry-router 2>/dev/null)" > "$DIR/runs-at" || true
 ok "router v$V answers"
 if [ "$HTTPS" = 1 ]; then
     if curl -fsS --max-time 10 -X POST -H 'Content-Type: application/json' \

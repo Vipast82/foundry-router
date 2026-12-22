@@ -13,6 +13,7 @@ CFG fields (register)
   id         bible id = the Model name = the .rbxm stem, e.g. "TWR-CANNON_T2"
   assetId    the Model asset id of the upload (single-asset ids)
   pieces     { { name = "Piece1", assetId = 1234567890 }, ... } for a kit: one child Model per piece, named `name`
+  piecePivot true = one upload with several meshes, each with its origin at its own base (mesh_report.py --piece-pivot)
   keep       true = do not wipe workspace.__RegisterModel first (batch several ids, then export each one by one)
   faceDecal  a Decal asset id; its Image twin is resolved with LoadAsset -> Decal.Texture (used when faceImage is nil)
   faceImage  the IMAGE id (not the Decal id) for the Part named `Face`, e.g. "rbxassetid://1234567890"; nil = no face
@@ -175,6 +176,19 @@ for _, p in ipairs(parts) do
     end
 end
 say(nil, "WELD", ("%d part(s) welded to the PrimaryPart"):format(welded))
+
+-- the pivot the game places the model by: the base centre, within the 5 % of mesh_report.py (a kit's
+-- pieces, and an upload that mesh_report.py read with --piece-pivot, each carry their own: only printed)
+if primary then
+    local cf, size = root:GetBoundingBox()
+    local off = (root:GetPivot().Position - (cf * CFrame.new(0, -size.Y / 2, 0)).Position).Magnitude
+    local slack = math.max(0.05, 0.05 * math.max(size.X, size.Y, size.Z))
+    local ok = nil
+    if not (CFG.pieces or CFG.piecePivot) then
+        ok = off <= slack
+    end
+    say(ok, "PIVOT", ("%.3f studs from the base centre (max %.3f)"):format(off, slack))
+end
 
 local face = root:FindFirstChild("Face", true)
 if CFG.faceDecal and not CFG.faceImage then

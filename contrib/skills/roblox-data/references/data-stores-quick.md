@@ -99,7 +99,7 @@ common features (global updates, `MessageAsync`, mock stores for Studio).
   universe or a different data store name so testing never touches production data.
 
 Complete raw implementation (session lock, autosave, BindToClose, retries):
-[references/raw-datastore.md](references/raw-datastore.md).
+[data-stores-raw-datastore.md](data-stores-raw-datastore.md).
 
 ## Budgets and limits (2026)
 
@@ -184,7 +184,7 @@ print(migrate({ gold = 5, inventory = { "Sword", "Sword" } }))
   global announcements), never as the source of truth. Pair with DataStore/MemoryStore for state.
 - Wrap `SubscribeAsync`/`PublishAsync` in `pcall`; they can fail or yield.
 
-More code (MemoryStore queue matchmaking, cross-server announcement, RTBF): [references/memory-and-messaging.md](references/memory-and-messaging.md).
+More code (MemoryStore queue matchmaking, cross-server announcement, RTBF): [data-stores-memory-and-messaging.md](data-stores-memory-and-messaging.md).
 
 ## Right to be forgotten
 

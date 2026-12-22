@@ -181,7 +181,7 @@ def decode_image_input(value, max_bytes: int, what: str = "image") -> bytes:
 
 
 # kept for older imports; mg_jobs reads structuredContent first and falls back to these
-from .mg_jobs import JOB_ID as _MG_JOB, STATUS as _MG_STATUS  # noqa: E402
+from .mg_jobs import JOB_ID as _MG_JOB, STATUS as _MG_STATUS  # noqa: E402, F401
 _MG_FILE = re.compile(r"^\s*([a-z0-9]+):\s*(https?://\S+)", re.I | re.M)
 _MG_RATIOS = {"1:1": 1.0, "2:3": 2 / 3, "3:2": 1.5, "3:4": 0.75, "4:3": 4 / 3,
               "9:16": 9 / 16, "16:9": 16 / 9, "21:9": 21 / 9}

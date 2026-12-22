@@ -291,7 +291,7 @@ def test_run_script_points_the_tools_at_the_slots_copy():
     s = SB.remote_script("x", 5, 0, ["-b"], library=True)
     assert 'export AU_ASSET_LIBRARY="$HOME/assetlib"' in s
     assert 'ln -sfn "$HOME/assetlib" "$W/C:/Roblox/AssetLibrary"' in s
-    assert 'ln -sfn "$HOME/assetlib" "$W/C:\Roblox\AssetLibrary"' in s
+    assert 'ln -sfn "$HOME/assetlib" "$W/C:\\Roblox\\AssetLibrary"' in s
     # links are made after `git clean` and before the marker, so they are never copied back
     assert s.index("clean -q -fd") < s.index("ln -sfn") < s.index('touch "$M"')
     assert "AU_ASSET_LIBRARY" not in SB.remote_script("x", 5, 0, ["-b"])

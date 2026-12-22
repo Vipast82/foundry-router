@@ -73,13 +73,44 @@ _BAD_ARG = re.compile(r"^(--output(=|$)|--ext-diff$|--exec(=|$)|--exec-path|--up
 # per subcommand: options refused there (a commit never amends or skips hooks; a commit
 # message never comes from a file; grep patterns never come from a file)
 _BAD_FOR = {
-    "commit": re.compile(r"^(--amend$|--no-verify$|-n$|--file(=|$)|-F.|--fixup|--squash)"),
+    "commit": re.compile(r"^(--amend$|--no-verify$|-n$|--file(=|$)|-F.|-t$|--fixup|--squash)"),
     "commit-tree": re.compile(r"^(--file(=|$)|-F.)"),
     "grep": re.compile(r"^(-f|--file(=|$))"),
     "hash-object": re.compile(r"^(-w$|--stdin)"),
+    "ls-files": re.compile(r"^-X$"),
+    "blame": re.compile(r"^-S$"),
     "symbolic-ref": re.compile(r"^(-d$|--delete$)"),
     "update-ref": re.compile(r"^(-d$|--stdin$|--no-deref$|-z$)"),
 }
+# every other long option is allowed by its exact name: git also takes a shortened one
+# (--open-files, --amen), which a list of refused names does not see
+_LONG_OK = frozenset(("--" + w) for w in (
+    "abbrev-ref absolute-git-dir after all author batch batch-check before binary cached check "
+    "color count date diff-filter diff-merges disk-usage empty exclude-standard first-parent "
+    "follow force format full-index git-common-dir git-path grep ignore-all-space "
+    "ignore-cr-at-eol ignore-space-change ignored is-ancestor is-bare-repository "
+    "is-inside-work-tree line-number long max-count max-parents merges message min-parents "
+    "name-only name-status no-abbrev no-color no-commit-id no-edit no-ext-diff no-filters "
+    "no-merges no-overlay no-patch no-renames no-textconv no-walk not numstat objects oneline "
+    "others ours overlay parents patch pathspec-file-nul porcelain quiet raw remerge-diff "
+    "reverse root short show-object-format show-toplevel since stage staged stat tags theirs "
+    "topo-order unified until untracked-files verify").split())
+# and a short one alone, with a number at most (-n30, -U0, -1): in a cluster (-nOcat) the
+# later letters are options of their own
+_SHORT_OK = re.compile(r"^-([A-Zabcdefhilmnopqrstuvwxz]|[nUMC]?\d+|uall|uno)?$")
+_TAKES_MESSAGE = ("commit", "commit-tree", "update-ref")       # -m <text>, whatever it says
+# options that take the argument after them as their value, so git reads that one neither as an
+# option nor as the "--" before the paths. A value that looks like an option is refused.
+_VALUE_LONG = frozenset(("--message", "--author", "--date", "--grep", "--since", "--until", "--after",
+                         "--before", "--max-count", "--diff-filter", "--git-path"))
+_VALUE_LONG_FOR = {s: frozenset(("--format",)) for s in ("for-each-ref", "ls-files", "ls-tree", "cat-file")}
+_VALUE_LONG_FOR["for-each-ref"] |= {"--count"}
+_LOG_VALUES = frozenset(("-n", "-S", "-G", "-L", "-l", "-I"))
+_VALUE_SHORT = {"commit": frozenset(("-C", "-c", "-F", "-t")), "commit-tree": frozenset(("-p", "-F")),
+                "grep": frozenset(("-e", "-f", "-A", "-B", "-C", "-m")), "blame": frozenset(("-L", "-S")),
+                "hash-object": frozenset(("-t",)), "ls-files": frozenset(("-x", "-X")),
+                "log": _LOG_VALUES, "show": _LOG_VALUES, "diff": _LOG_VALUES - {"-n"},
+                "diff-tree": _LOG_VALUES - {"-n"}, "rev-list": _LOG_VALUES}
 _CHECKOUT_OPTS = frozenset(("-q", "--quiet", "-f", "--force", "--ours", "--theirs",
                             "--no-overlay", "--overlay", "--pathspec-from-file=-",
                             "--pathspec-file-nul"))
@@ -93,6 +124,7 @@ MAX_WRITE = 8 * 1024 * 1024
 MAX_GIT_OUT = 32 * 1024 * 1024
 JOBS = ("worktree-add", "worktree-remove", "verify", "store-init", "lune", "toolchain")
 TOOLCHAIN_TIMEOUT_S = 1800
+RUN_LOG_DAYS = 14
 _SUB_RE = {"task": re.compile(r"^[A-Za-z0-9._-]{0,64}$"), "sha": re.compile(r"^[0-9a-f]{0,40}$"),
            "base": re.compile(r"^[0-9a-f]{0,40}$")}
 LUNE_CACHE = "~/.cache/au-lune-spec-cache"     # one folder per lane (slots.SLOT_LUNE_CACHE)
@@ -121,6 +153,11 @@ def _outside(p: str) -> bool:
     return q.startswith("/") or bool(re.match(r"^[A-Za-z]:", q)) or ".." in q.split("/")
 
 
+def _is_git(name: str) -> bool:
+    """`.git`, also as Windows opens it (.GIT, ".git.", .git::$DATA)."""
+    return name.split(":")[0].rstrip(". ").lower() == ".git"
+
+
 def check_git_argv(argv, branch: str = "") -> list:
     """Refuse what the coordinator's Workspace never sends (see the module doc). `branch`:
     the lane's branch, the only ref update-ref may move."""
@@ -130,15 +167,29 @@ def check_git_argv(argv, branch: str = "") -> list:
     if sub not in GIT_ALLOWED:
         raise LaneError(f"git {sub!r} is not allowed on a lane")
     rest = argv[1:]
-    cut = rest.index("--") if "--" in rest else len(rest)
-    opts, paths = rest[:cut], rest[cut + 1:]
     bad_for = _BAD_FOR.get(sub)
-    for i, a in enumerate(opts):
-        if _BAD_ARG.match(a) or (bad_for is not None and bad_for.match(a)):
+    takes = _VALUE_SHORT.get(sub, frozenset()) | _VALUE_LONG_FOR.get(sub, frozenset()) | _VALUE_LONG
+    opts, paths, i = [], [], 0                    # read as git reads them, an option's value with it
+    while i < len(rest):
+        a = rest[i]
+        i += 1
+        if a == "--":
+            paths = rest[i:]
+            break
+        opts.append(a)
+        known = (a.split("=")[0] in _LONG_OK or a == "--pathspec-from-file=-"
+                 if a.startswith("--") else not a.startswith("-") or _SHORT_OK.match(a)
+                 ) or sub in ("checkout", "reset")          # those name theirs below
+        if _BAD_ARG.match(a) or (bad_for is not None and bad_for.match(a)) or not known:
             raise LaneError(f"git {sub} option {a.split('=')[0]!r} is not allowed on a lane")
-        if sub in ("commit", "commit-tree") and a == "-F" and (i + 1 >= len(opts)
-                                                               or opts[i + 1] != "-"):
+        if sub in ("commit", "commit-tree") and a == "-F" and rest[i:i + 1] != ["-"]:
             raise LaneError(f"git {sub} -F reads a file: only -F - (stdin) on a lane")
+        text = a == "-m" and sub in _TAKES_MESSAGE or a == "--message" and sub == "commit"
+        if i < len(rest) and (text or a in takes):
+            if not text and rest[i].startswith("-") and rest[i] != "-":
+                raise LaneError(f"git {sub} {a}: its value starts with -")
+            opts.append(rest[i])
+            i += 1
     pos = [a for a in opts if not a.startswith("-")]
     if sub == "checkout":
         # restores paths only: never a branch switch (`checkout <b>`, `checkout <b> --`,
@@ -172,10 +223,11 @@ def check_git_argv(argv, branch: str = "") -> list:
                 or any(a.startswith("-") for a in args)):
             raise LaneError(f"git update-ref on a lane moves only its own branch "
                             f"({want or 'unknown'})")
-    elif sub == "symbolic-ref" and len(pos) > 1:
+    elif sub == "symbolic-ref" and len(pos + paths) > 1:
         raise LaneError("git symbolic-ref on a lane only reads (it never switches HEAD)")
-    elif sub == "hash-object" and any(_outside(p) for p in pos + paths):
-        raise LaneError("git hash-object on a lane only reads files inside it")
+    elif sub in ("hash-object", "diff") and any(_outside(p) for p in pos + paths):
+        # (two paths, one of them outside: git diff compares files as with --no-index)
+        raise LaneError(f"git {sub} on a lane only reads files inside it")
     return argv
 
 
@@ -260,9 +312,11 @@ class LaneHost:
         r = str(rel or "").replace("\\", "/").strip()
         parts = [x for x in r.split("/") if x not in ("", ".")]
         if not parts or r.startswith("/") or re.match(r"^[A-Za-z]:", r) or ".." in parts \
-                or parts[0] == ".git":
+                or _is_git(parts[0]):
             raise LaneError(f"{rel!r}: not a path inside the lane")
         p = os.path.realpath(os.path.join(wt, *parts))
+        if p.startswith(wt + os.sep) and _is_git(p[len(wt) + 1:].split(os.sep)[0]):
+            raise LaneError(f"{rel!r}: not a path inside the lane")      # .git by another name
         if not (p + os.sep).startswith(wt + os.sep) and p != wt:
             raise LaneError(f"{rel!r}: leads outside the lane")
         return p
@@ -331,6 +385,7 @@ class LaneHost:
         rid = uuid.uuid4().hex[:16]
         log = os.path.join(self.state_dir, "runs", rid + ".log")
         os.makedirs(os.path.dirname(log), exist_ok=True)
+        self._drop_old_logs(os.path.dirname(log))
         run = {"id": rid, "lane": k, "job": job, "state": "running", "rc": None,
                "started": self.clock(), "ended": None, "log": log, "proc": None,
                "cancel": False}
@@ -339,6 +394,19 @@ class LaneHost:
         threading.Thread(target=self._job, args=(run, project, lane, job, args), daemon=True,
                          name=f"lane-job-{rid}").start()
         return {"run_id": rid}
+
+    def _drop_old_logs(self, folder: str) -> None:
+        """Run logs untouched for RUN_LOG_DAYS go; a running job's stays."""
+        with self._lock:
+            live = {r["log"] for r in self._runs.values() if r["state"] == "running"}
+        for name in os.listdir(folder):
+            p = os.path.join(folder, name)
+            try:
+                if name.endswith(".log") and p not in live \
+                        and time.time() - os.path.getmtime(p) > RUN_LOG_DAYS * 86400:
+                    os.remove(p)
+            except OSError:
+                pass
 
     def run_status(self, rid: str, offset: int = 0) -> dict:
         with self._lock:

@@ -46,7 +46,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path, PurePosixPath
-from typing import BinaryIO, Callable, Optional
+from typing import BinaryIO, Optional
 
 log = logging.getLogger(__name__)
 
@@ -235,6 +235,12 @@ def _is_sqlite(p: Path) -> bool:
     return p.suffix in (".sqlite", ".sqlite3", ".db") and p.is_file()
 
 
+def _core(rel, p: Path) -> bool:
+    """What every backup holds: the databases in the data folder itself and the certificate."""
+    return rel.parts[0] == "tls" or \
+        (len(rel.parts) == 1 and p.suffix in (".sqlite", ".sqlite3", ".db"))
+
+
 def _collect(data: Path, include_files: bool) -> list[tuple[str, Path]]:
     """(archive name, source path) for every file to back up; side files are left out."""
     out: list[tuple[str, Path]] = []
@@ -244,8 +250,7 @@ def _collect(data: Path, include_files: bool) -> list[tuple[str, Path]]:
         rel = p.relative_to(data)
         if rel.parts[0] in SKIP_DIRS or p.name.endswith(SIDE_SUFFIXES) or p.name.endswith(".tmp"):
             continue
-        core = (len(rel.parts) == 1 and _is_sqlite(p)) or rel.parts[0] == "tls"
-        if core or include_files:
+        if include_files or _core(rel, p):
             out.append(("data/" + rel.as_posix(), p))
     return out
 
@@ -264,16 +269,27 @@ def _sqlite_copy(src: Path, dst: Path) -> None:
 
 
 class _Hashing(io.RawIOBase):
-    def __init__(self, f: BinaryIO):
+    """Exactly `size` bytes of `f`, hashed: a file that grows meanwhile is cut there, one that
+    got shorter is filled up with zeros (`got` says how much was the file's)."""
+
+    def __init__(self, f: BinaryIO, size: int):
         super().__init__()
         self.f = f
         self.h = hashlib.sha256()
+        self.left = size
+        self.got = 0
+        self.short = False
 
     def readable(self):
         return True
 
     def readinto(self, b) -> int:
-        data = self.f.read(len(b))
+        n = min(len(b), self.left)
+        data = b"" if self.short else self.f.read(n)
+        self.got += len(data)
+        if n and not data:
+            self.short, data = True, bytes(n)
+        self.left -= len(data)
         self.h.update(data)
         b[:len(data)] = data
         return len(data)
@@ -282,7 +298,11 @@ class _Hashing(io.RawIOBase):
 def create(out: BinaryIO, passphrase: str, data: Path, config: Path,
            include_files: bool = False, note: str = "", main_db: str = "foundry.sqlite") -> dict:
     """Write an encrypted backup of `data` (the data folder) and `config` (config.yaml's
-    folder) to `out`. Returns the manifest (names, sizes, hashes; no contents)."""
+    folder) to `out`. Returns the manifest (names, sizes, hashes; no contents).
+
+    With `include_files` the data folder is in use: a file that is gone when its turn comes is
+    left out and named in the manifest's `gone`; one that got shorter while it was read is
+    kept as far as it could be read, with `kept` bytes, and restored at that length."""
     data, config = Path(data), Path(config)
     meta = {"created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "router_version": _version(), "host": socket.gethostname(),
@@ -290,30 +310,40 @@ def create(out: BinaryIO, passphrase: str, data: Path, config: Path,
             "main_db": main_db}
     enc = _EncryptingWriter(out, passphrase, meta)
     files: list[dict] = []
+    gone: list[str] = []
     with tempfile.TemporaryDirectory(prefix="fbak-") as tmp:
         with tarfile.open(fileobj=enc, mode="w|", format=tarfile.PAX_FORMAT) as tar:
-            def add(name: str, path: Path):
+            def add(name: str, f: BinaryIO):
                 ti = tarfile.TarInfo(name)
-                ti.size = path.stat().st_size
-                ti.mtime = int(path.stat().st_mtime)
                 ti.mode = 0o600
-                with open(path, "rb") as f:
-                    hf = _Hashing(f)
+                with f:
+                    st = os.fstat(f.fileno())
+                    ti.size, ti.mtime = st.st_size, int(st.st_mtime)
+                    hf = _Hashing(f, ti.size)
                     tar.addfile(ti, io.BufferedReader(hf))
-                files.append({"path": name, "size": ti.size, "sha256": hf.h.hexdigest()})
+                files.append({"path": name, "size": ti.size, "sha256": hf.h.hexdigest(),
+                              **({"kept": hf.got} if hf.short else {})})
+            snap = Path(tmp) / "snap.sqlite"
             for name, src in _collect(data, include_files):
-                if _is_sqlite(src):
-                    snap = Path(tmp) / "snap.sqlite"
-                    _sqlite_copy(src, snap)
-                    add(name, snap)
-                    snap.unlink()
-                else:
-                    add(name, src)
+                snap.unlink(missing_ok=True)
+                try:
+                    if _is_sqlite(src):
+                        _sqlite_copy(src, snap)
+                        f = open(snap, "rb")
+                    else:
+                        f = open(src, "rb")
+                except (OSError, sqlite3.Error):
+                    if src.exists() or _core(PurePosixPath(name).relative_to("data"), src):
+                        raise
+                    gone.append(name)
+                    continue
+                add(name, f)
             for fn in CONFIG_FILES:
                 p = config / fn
                 if p.is_file():
-                    add("config/" + fn, p)
-            manifest = {**meta, "format": FORMAT, "files": files}
+                    add("config/" + fn, open(p, "rb"))
+            manifest = {**meta, "format": FORMAT, "files": files,
+                        **({"gone": gone} if gone else {})}
             mb = json.dumps(manifest, indent=1).encode("utf-8")
             ti = tarfile.TarInfo("manifest.json")
             ti.size = len(mb)
@@ -394,6 +424,9 @@ def stage(f: BinaryIO, passphrase: str, data: Path) -> dict:
         want = {x["path"]: x["sha256"] for x in manifest.get("files") or []}
         if want != got:
             raise BackupError("the backup's files do not match its manifest", "damaged")
+        for x in manifest.get("files") or []:
+            if "kept" in x:                  # it got shorter while the backup was made
+                os.truncate(work.joinpath(*PurePosixPath(x["path"]).parts), int(x["kept"]))
         main = "data/" + str(manifest.get("main_db") or "foundry.sqlite")
         if main not in got:
             raise BackupError(f"the backup has no main database ({main})", "damaged")
@@ -424,8 +457,17 @@ def summary(manifest: dict) -> dict:
     return {"created": manifest.get("created"), "router_version": manifest.get("router_version"),
             "host": manifest.get("host"), "note": manifest.get("note"),
             "files": len(files), "bytes": sum(int(x.get("size") or 0) for x in files),
+            "gone": len(manifest.get("gone") or []),
+            "cut_short": sum(1 for x in files if "kept" in x),
             "has_secret_store": any(x["path"] == "data/secrets.sqlite" for x in files),
             "has_provider_keys": any(x["path"] == "config/provider-keys.env" for x in files)}
+
+
+def _changed(manifest: dict) -> str:
+    s = summary(manifest)
+    return "".join(f", {s[k]} {words}" for k, words in (
+        ("gone", "deleted before their turn and left out"),
+        ("cut_short", "got shorter while they were read")) if s[k])
 
 
 def staged(data: Path) -> Optional[dict]:
@@ -571,6 +613,7 @@ def apply_pending(data: Path, config: Path) -> Optional[dict]:
     is marked FAILED (not retried at every start) and the error is raised. An attempt that a
     power cut or a kill ended is undone at the next start and tried again, MAX_TRIES in all."""
     data, config = Path(data), Path(config)
+    _sweep(data, 0)
     pend = pending_dir(data)
     tries, done = _continue(data, config)
     if done:
@@ -652,8 +695,15 @@ from starlette.background import BackgroundTask                            # noq
 router = APIRouter()
 A = "/admin/api/backup"
 _downloads: dict[str, tuple[Path, float]] = {}
+_making: set = set()                 # backups being written now
 _dl_lock = threading.Lock()
 DOWNLOAD_TTL = 600
+
+
+def download_dir(data: Path) -> Path:
+    """Backups made for a download, and nothing else: <data>/backups itself holds the ones a
+    person made there with the command line."""
+    return Path(data) / "backups" / "download"
 
 
 def _svc(request: Request):
@@ -669,19 +719,28 @@ def _err(e: BackupError) -> JSONResponse:
                         headers={"Cache-Control": "no-store"})
 
 
-def _sweep() -> None:
+def _sweep(data: Path, ttl: float = DOWNLOAD_TTL) -> None:
+    """Delete the backups nobody can download any more: the expired ones, and those a stopped
+    router left behind (their links are gone)."""
     now = time.time()
     with _dl_lock:
-        for k, (p, exp) in list(_downloads.items()):
+        for k, (_p, exp) in list(_downloads.items()):
             if exp < now:
                 _downloads.pop(k, None)
-                p.unlink(missing_ok=True)
+        keep = _making | {p for p, _exp in _downloads.values()}
+        for p in download_dir(data).glob("*.fbak"):
+            try:
+                if p not in keep and p.stat().st_mtime < now - ttl:
+                    p.unlink()
+            except OSError:
+                continue                 # still being sent (Windows): the next sweep
 
 
 @router.get(A)
 async def backup_status(request: Request):
     svc = _svc(request)
     data, _ = _paths(svc)
+    _sweep(data)
     return {"staged": staged(data), "min_passphrase": MIN_PASSPHRASE,
             "restored": getattr(svc, "restored_from", None), "version": _version()}
 
@@ -703,9 +762,9 @@ async def make_backup(request: Request):
     except Exception:                                            # noqa: BLE001
         body = {}
     data, config = _paths(svc)
-    out_dir = data / "backups"
-    out_dir.mkdir(exist_ok=True)
-    _sweep()
+    out_dir = download_dir(data)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    _sweep(data)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     host = "".join(ch for ch in socket.gethostname() if ch.isalnum() or ch in "-_")[:40] or "router"
     path = out_dir / f"foundry-router-{host}-{stamp}.fbak"
@@ -716,26 +775,32 @@ async def make_backup(request: Request):
             return create(out, str(body.get("passphrase") or ""), data, config,
                           include_files=bool(body.get("include_files")), note=body.get("note") or "",
                           main_db=Path(svc.db.path).name)
+    _making.add(path)
     try:
         manifest = await asyncio.to_thread(run)
+        token = _rand.token_urlsafe(18)
+        with _dl_lock:
+            _downloads[token] = (path, time.time() + DOWNLOAD_TTL)
     except BackupError as e:
         path.unlink(missing_ok=True)
         return _err(e)
     except Exception:
         path.unlink(missing_ok=True)
         raise
-    token = _rand.token_urlsafe(18)
-    with _dl_lock:
-        _downloads[token] = (path, time.time() + DOWNLOAD_TTL)
+    finally:
+        _making.discard(path)
+    timer = threading.Timer(DOWNLOAD_TTL + 5, _sweep, args=(data,))
+    timer.daemon = True
+    timer.start()
     svc.db.log_event("info", "backup", f"backup made ({len(manifest['files'])} files, "
-                     f"{path.stat().st_size} bytes)")
+                     f"{path.stat().st_size} bytes{_changed(manifest)})")
     return {"ok": True, "download": f"{A}/download/{token}", "name": path.name,
             "bytes": path.stat().st_size, **summary(manifest)}
 
 
 @router.get(A + "/download/{token}")
 async def download_backup(request: Request, token: str):
-    _sweep()
+    _sweep(_paths(_svc(request))[0])
     with _dl_lock:
         item = _downloads.pop(token, None)
     if not item:
@@ -847,7 +912,7 @@ def main(argv: Optional[list] = None) -> int:
             fd = os.open(a.file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, "wb") as out:
                 m = create(out, pw, data_dir(), config_path().parent, include_files=a.files)
-            print(f"backup written: {a.file} ({len(m['files'])} files)")
+            print(f"backup written: {a.file} ({len(m['files'])} files{_changed(m)})")
             return 0
         pw = _read_passphrase("backup passphrase: ")
         with open(a.file, "rb") as f:

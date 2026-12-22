@@ -488,6 +488,14 @@ def _own_ranges(P, t: dict, path: str, base: str, head: str, store=None) -> list
     foreign = set(BK.other_sprints(store, P, t, base, head,
                                    [(sha, subj.get(sha, "")) for sha in touching]) or ())
     foreign |= BK.cleared(store, P, t) & set(touching)
+    # the owner's commit from a chat names no sprint: its trailer says so, and the records agree
+    try:
+        from . import prep_queue as PQ
+        claims = BK._claims(P, t, base, head, PQ.messages(store, P.id) if store else ())
+        foreign |= BK.foreign(store, P, t, base, head,
+                              {s: who for s, who in claims.items() if s in touching}) or set()
+    except Exception:                                             # noqa: BLE001
+        pass
     if not foreign:
         return [(base, head)]
     # a merge of this sprint's own that changed the file itself is in no commit's own list
@@ -508,13 +516,13 @@ _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 def changed_lines(ws, path: str, base: str, head: str) -> list[tuple[str, int, str]]:
     """[(sign, line number in its version, text)] of `git diff -U0 base head -- path`."""
     diff = ws.run("diff", "-U0", "--no-color", base, head, "--", path, check=False) or ""
-    out, old_no, new_no = [], 0, 0
+    out, old_no, new_no, body = [], 0, 0, False
     for line in diff.splitlines():
         m = _HUNK.match(line)
         if m:
-            old_no, new_no = int(m.group(1)), int(m.group(3))
+            old_no, new_no, body = int(m.group(1)), int(m.group(3)), True
             continue
-        if line.startswith(("---", "+++", "diff ", "index ")):
+        if not body:            # the file's header (below it, "--- x" is a removed "-- x")
             continue
         if line.startswith("-"):
             out.append(("-", old_no, line[1:]))

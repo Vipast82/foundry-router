@@ -156,7 +156,7 @@ validated, buffer-packed remotes automatically. Adopt them when profiling shows 
 - Don't send countdown ticks every second; send the end time once.
 
 More patterns (request/response with timeouts, state snapshots + deltas, per-frame batching, client
-prediction): [references/patterns.md](references/patterns.md).
+prediction): [networking-patterns.md](networking-patterns.md).
 
 ## Related skills
 

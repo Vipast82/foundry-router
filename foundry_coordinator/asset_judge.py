@@ -504,7 +504,17 @@ def _op(c, key: str, pid: str, tid: str, kind: str):
             c.store.event(pid, tid, "asset_judge_restart_retry", detail={
                 "key": key[:120], "kind": kind})
             return None, True
+        tell_uncertain(c, pid, tid, key)
     return prior, False
+
+
+def tell_uncertain(c, pid: str, tid: str, key: str) -> None:
+    """A judge's call was lost to restarts and is not made again: the owner is told once."""
+    tell, P = getattr(c, "_owner_notice", None), (getattr(c, "projects", None) or {}).get(pid)
+    if callable(tell) and P is not None:
+        tell(P, tid, "judge_call_uncertain", key, f"{tid}: a visual review waits for you",
+             f"A restart cut off a model's look at {tid}, and the paid call is not made again. "
+             "Look at the pictures yourself and approve or reject them in the Control Center.")
 
 
 def _ref_fp(refs: list, notes: str) -> str:

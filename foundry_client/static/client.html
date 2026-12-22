@@ -267,8 +267,22 @@ function renderSettings() {
         : t === "intlist" ? lines(el).map(x => /^\d+$/.test(x) ? Number(x) : x) : t === "json" ? json(el) : el.value.trim());
     }
     try { const r = await api("settings", "PUT", {settings: s2, rev: S.settings && S.settings.rev}); toast(r.note || "Saved"); S.settings = null; await refresh(); }
-    catch (err) { toast(err.message, true); }
+    catch (err) {
+      if (!(err.data && err.data.stale)) { toast(err.message, true); return; }
+      try { await reloadSettings(); toast("The settings changed since this page was opened. They are shown again with your edits: check them and save again", true); }
+      catch (e2) { toast(e2.message, true); }
+    }
   };
+}
+// a control the user changed since it was drawn
+const edited = el => el.type === "checkbox" ? el.checked !== el.defaultChecked
+  : el.tagName === "SELECT" ? el.value !== ([...el.options].find(o => o.defaultSelected) || el.options[0] || {}).value : el.value !== el.defaultValue;
+// the settings as they are now (and their revision), with the edits on this form kept
+async function reloadSettings() {
+  const now = await api("settings");
+  const kept = [...document.querySelectorAll("#sf [name]")].filter(edited).map(el => el.type === "checkbox" ? [el.name, "checked", el.checked] : [el.name, "value", el.value]);
+  S.settings = now; renderSettings();
+  for (const [n, k, v] of kept) { const el = document.getElementsByName(n)[0]; if (el) el[k] = v; }
 }
 
 /* ------------------------------------------------------------------ secrets */
@@ -372,12 +386,14 @@ function progressHtml(events) {
 }
 async function pollJob(paint) {
   clearTimeout(W.timer);
-  let d; try { d = await api("provision/job?offset=" + W.offset); } catch (e) { toast(e.message, true); return; }
+  const again = ms => { if (S.view === "setup" || S.view === "components") W.timer = setTimeout(() => pollJob(paint), ms); };
+  let d; try { d = await api("provision/job?offset=" + W.offset); W.lost = false; }
+  catch (e) { if (!W.lost) toast(e.message, true); W.lost = true; again(5000); return; }   // the client may be starting again
   if (!d.job) { W.job = null; paint(); return; }
   if (!W.job || W.job.id !== d.job.id) { W.events = []; if (W.offset) { W.offset = 0; return pollJob(paint); } }
   W.events.push(...(d.events || [])); if (W.events.length > 3000) W.events = W.events.slice(-3000); W.offset = d.next; W.job = d.job; if (d.doctor) W.doctor = d.doctor;
   paint();
-  if (d.job.state === "running" && (S.view === "setup" || S.view === "components")) W.timer = setTimeout(() => pollJob(paint), 1500);
+  if (d.job.state === "running") again(1500);
 }
 async function renderSetup() {
   const el = $("#v-setup");

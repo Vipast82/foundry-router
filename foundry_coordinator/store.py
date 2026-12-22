@@ -116,6 +116,47 @@ def _uj(v, default=None):
         return default
 
 
+def _shorter(v, n: int):
+    if isinstance(v, str):
+        # an id, a hash or a path is whole or not there: cut, it would be read as another one
+        return v if len(v) <= max(n, 80) else v[:n] + "..."
+    if isinstance(v, list):
+        return [_shorter(x, n) for x in v[:max(1, n // 8)]]
+    if isinstance(v, dict):
+        return {k: _shorter(x, n) for k, x in v.items()}
+    return v
+
+
+def fit_json(text: str, cap: int) -> str:
+    """JSON text of at most `cap` characters that still parses: the long values in it are
+    shortened (a text cut at `cap` is read back as nothing)."""
+    if len(text) <= cap:
+        return text
+    v, n = json.loads(text), cap
+    while n > 8:
+        n //= 2
+        text = json.dumps(_shorter(v, n))
+        if len(text) <= cap:
+            return text
+    out: dict = {}                      # too many keys: the shortest ones are kept
+    for k, x in sorted(v.items(), key=lambda i: len(json.dumps(i))) if isinstance(v, dict) else ():
+        if len(json.dumps({**out, k: x})) > cap:
+            break
+        out[k] = x
+    return json.dumps(out)
+
+
+class _Data(dict):
+    """A task's data as it was read; `raw` is the stored text (a caller may change the dict)."""
+    raw = "{}"
+
+    @classmethod
+    def read(cls, text) -> "_Data":
+        out = cls(_uj(text, {}) or {})
+        out.raw = text or "{}"
+        return out
+
+
 class OwnerLost(RuntimeError):
     """Another coordinator process took this store."""
 
@@ -410,7 +451,7 @@ class Store:
         self.x("INSERT INTO resource_journal (ts, resource, project_id, owner, event, purpose, "
                "detail) VALUES (?,?,?,?,?,?,?)",
                (ts if ts is not None else time.time(), resource, project_id, owner, event,
-                purpose, _j(detail or {})[:4000]))
+                purpose, fit_json(_j(detail or {}), 4000)))
 
     def journal_rows(self, resource: Optional[str] = None, project_id: Optional[str] = None,
                      limit: int = 200) -> list[dict]:
@@ -434,7 +475,7 @@ class Store:
         r = self.q("SELECT * FROM tasks WHERE project_id=? AND task_id=?", (project_id, task_id))
         if not r:
             return None
-        r[0]["data"] = _uj(r[0]["data"], {})
+        r[0]["data"] = _Data.read(r[0]["data"])
         return r[0]
 
     def tasks(self, project_id: Optional[str] = None) -> list[dict]:
@@ -443,7 +484,7 @@ class Store:
         rows = self.q(sql + ("WHERE t.project_id=? " if project_id else "")
                       + "ORDER BY t.project_id, q.position", (project_id,) if project_id else ())
         for r in rows:
-            r["data"] = _uj(r["data"], {})
+            r["data"] = _Data.read(r["data"])
         return rows
 
     def update_task(self, project_id: str, task_id: str, **fields) -> None:
@@ -467,15 +508,24 @@ class Store:
         return data
 
     def transition(self, project_id: str, task_id: str, to: str, evidence: dict,
-                   actor: str = "engine", **fields) -> dict:
+                   actor: str = "engine", data_was: Optional[dict] = None, **fields) -> dict:
         """The only way a task changes state: checked against states.py, the
-        evidence recorded with the transition, in one transaction."""
+        evidence recorded with the transition, in one transaction. `data_was`: the task's
+        data `data` was made from; only the keys that differ are written, so what another
+        writer merged since stays."""
         with self.tx():
             t = self.task(project_id, task_id)
             if t is None:
                 raise S.TransitionError(f"unknown task {project_id}/{task_id}")
             S.check(t["state"], to, evidence)
             upd = dict(fields)
+            if data_was is not None and isinstance(upd.get("data"), dict):
+                was = _uj(getattr(data_was, "raw", None), None)
+                was = data_was if was is None else was
+                new = upd["data"]
+                upd["data"] = {k: v for k, v in t["data"].items() if k in new or k not in was}
+                upd["data"].update((k, v) for k, v in new.items()
+                                   if k not in was or _j(v) != _j(was[k]))
             upd["state"] = to
             if to == S.PAUSED:
                 upd["resume_state"] = evidence["resume_state"]
@@ -502,7 +552,7 @@ class Store:
     def _record(self, project_id, task_id, frm, to, evidence, actor):
         self.x("INSERT INTO transitions (ts, project_id, task_id, from_state, to_state, "
                "evidence, actor) VALUES (?,?,?,?,?,?,?)",
-               (time.time(), project_id, task_id, frm, to, _j(evidence)[:20000], actor))
+               (time.time(), project_id, task_id, frm, to, fit_json(_j(evidence), 20000), actor))
         self.event(project_id, task_id, "transition", state=to,
                    detail={"from": frm, "actor": actor,
                            **{k: v for k, v in evidence.items()
@@ -685,7 +735,7 @@ class Store:
         self.x("INSERT INTO events (event_id, ts, project_id, task_id, session_id, kind, state, "
                "detail) VALUES (?,?,?,?,?,?,?,?)",
                (f"ev-{uuid.uuid4().hex}", time.time(), project_id, task_id, session_id, kind,
-                state, _j(detail or {})[:4000]))
+                state, fit_json(_j(detail or {}), 4000)))
 
     def unpushed_events(self, limit: int = 100) -> list[dict]:
         rows = self.q("SELECT * FROM events WHERE pushed=0 ORDER BY id LIMIT ?", (limit,))

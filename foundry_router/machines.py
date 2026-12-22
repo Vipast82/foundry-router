@@ -281,8 +281,10 @@ class Machines:
                                    "10 minutes", "rate_limited", 429)
 
     def failed(self, addr: str) -> None:
+        now = self.clock()
         with self._lock:
-            self._fails.setdefault(addr, []).append(self.clock())
+            self._fails = {a: xs for a, xs in self._fails.items() if xs and now - xs[-1] < FAIL_WINDOW_S}
+            self._fails.setdefault(addr, []).append(now)
 
     def redeem(self, code: str) -> dict:
         """The machine row for a valid, unused, unexpired code; the code is spent at once."""
@@ -1830,7 +1832,7 @@ async def machine_settings(request: Request):
 async def enroll(request: Request):
     svc = _svc(request)
     cfg = svc.config_store.config
-    addr = _addr()
+    addr = str(getattr(request.client, "host", "") or "")   # never a header the caller wrote
     try:
         svc.machines.fail_check(addr)
         if request.scope.get("scheme") != "https" and not cfg.secrets.allow_http:
@@ -1937,7 +1939,6 @@ async def machine_ready(request: Request):
     if not m or m["kind"] != "slot" or m["slot"] not in (c.get("slots") or []):
         return _err(MachineError("this key is not an enrolled slot", "forbidden", 403))
     win = (m.get("os") or "linux") == "windows"
-    from .secrets_api import slot_settings
     cur: dict = {}
     if win:
         # v0.181.351 (code review): the lanes account's lock needs the stored settings; when
@@ -2226,6 +2227,10 @@ async def workstation_enrollment(request: Request, project: str = "", repo_key: 
         return _err(MachineError(f"this key does not cover project {project!r}: add the project "
                                  "to the workstation on Access → Machines and use its code",
                                  "forbidden", 403))
+    cfg = _cfg(request)
+    if repo_key and request.scope.get("scheme") != "https" and not cfg.secrets.allow_http:
+        return _err(MachineError("this router hands out keys only over HTTPS: use the HTTPS port "
+                                 f"{cfg.secrets.https_port}", "https_only", 403))
     svc.machines.event(m["name"], "repair_read", _addr(), project)
     body = _ws_answer(request, svc, m, project, {}, _addr(), None, repo=bool(repo_key))
     body.update(repair=True, keys_kept=ws_key_names(m["name"]))

@@ -148,5 +148,5 @@ great onboarding and progression milestones and show on players' profiles.
 
 ## Related skills
 
-`roblox-monetization` (offers, pricing), `roblox-data-stores` (streaks, season data),
+`roblox-monetization` (offers, pricing), `roblox-data` (streaks, season data),
 `roblox-open-cloud` (configs/experiments/notifications APIs), `roblox-game-systems`.

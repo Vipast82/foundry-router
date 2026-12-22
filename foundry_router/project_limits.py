@@ -20,7 +20,6 @@ from typing import Optional
 from fastapi.responses import JSONResponse
 
 from . import client_auth
-from .owners import NONE_PROJECT
 
 
 def _cur(cur: Optional[dict]) -> dict:

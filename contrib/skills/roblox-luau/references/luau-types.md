@@ -468,7 +468,7 @@ Attributes apply to functions only and are not user-definable. Status: documente
 
 ### Native codegen (--!native / @native)
 
-Roblox-only compiler feature: server-side scripts compile to machine code instead of bytecode. Covered in full in `roblox-luau-core`; the type-relevant facts:
+Roblox-only compiler feature: server-side scripts compile to machine code instead of bytecode. Covered in full in `luau-core.md`; the type-relevant facts:
 
 - `--!native` at the top of a Script enables it for all functions in the script (top-level scope only if deemed profitable). `@native` above an individual function enables it per function.
 - Enable `--!optimize 2` alongside: `--!native` benefits from aggressive optimization, and the pairing is the common performance idiom.

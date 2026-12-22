@@ -8,7 +8,8 @@
 # the slot's router settings (slot.env's STUDIO_OPEN), else the Studio client's own.
 #   studio-reopen [--wait] [--rojo] [--expect-project <id>]
 #     --wait: accepted for the Linux script's callers (the reopen is always waited for)
-#     --rojo: restart Rojo first (this account's Foundry Client serves the game copy)
+#     --rojo: restart Rojo first (this account's Foundry Client serves the game copy); exit 1
+#     when it did not restart, also with Studio back
 #     --expect-project: refuse (exit 9, "SLOT-GUARD ...") when this slot serves another
 #     project (C:/Foundry/studio-slot/slot.env's SLOT_PROJECT; none set = animaluprising)
 # FOUNDRY_DIR: the Foundry checkout the coordinator keeps current; FOUNDRY_PY: its python;
@@ -37,8 +38,15 @@ fi
 # python never imports from the current folder (the game copy, when slot-checkout calls this)
 export PYTHONPATH="$F" PYTHONIOENCODING=utf-8 PYTHONSAFEPATH=1
 cd "$ROOT" 2>/dev/null || cd /
-if [ "$ROJO" = 1 ]; then
-    timeout 300 "$PY" -m foundry_client restart rojo --force --wait >/dev/null 2>&1 \
-        || echo "studio-reopen: Rojo did not restart (this account's Foundry Client, components.rojo)" >&2
+if [ "$ROJO" = 0 ]; then
+    exec "$PY" -m foundry_client.mcp_relay reopen --task "${FOUNDRY_TASK:-slot}"
 fi
-exec "$PY" -m foundry_client.mcp_relay reopen --task "${FOUNDRY_TASK:-slot}"
+timeout 300 "$PY" -m foundry_client restart rojo --force --wait >/dev/null 2>&1; rojo_rc=$?
+out="$("$PY" -m foundry_client.mcp_relay reopen --task "${FOUNDRY_TASK:-slot}")"; rc=$?
+NO_ROJO="studio-reopen: Rojo did not restart (this account's Foundry Client, components.rojo)"
+# the caller reads the exit code and the last line: why Studio is not back, else that it may
+# show the old copy
+[ "$rojo_rc" = 0 ] || [ "$rc" = 0 ] || echo "$NO_ROJO"
+[ -z "$out" ] || printf '%s\n' "$out"
+if [ "$rojo_rc" != 0 ] && [ "$rc" = 0 ]; then echo "$NO_ROJO"; rc=1; fi
+exit "$rc"

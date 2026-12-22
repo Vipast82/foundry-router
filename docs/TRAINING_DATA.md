@@ -548,7 +548,7 @@ validate DATASET_DIR --target T
 status [--json] | inspect EPISODE | gaps [--project P]
 prefer --project P --chosen EVENT --rejected EVENT --by NAME --note TEXT
 forget EPISODE --reason TEXT [--sources]
-retention | recover | push --foundry-url U [--id NAME]
+retention [--archive DIR] | recover | push --foundry-url U [--id NAME]
 auto --spool DIR [--foundry-url U] [--kilo-url U] [--library DIR] [--no-upload]
 ```
 
@@ -562,10 +562,11 @@ auto --spool DIR [--foundry-url U] [--kilo-url U] [--library DIR] [--no-upload]
 - **Queue failures** are never discarded. A manifest whose processing fails
   stays in the spool with a `curation-failed` gap. Sessions the manifest
   lists but nobody captured are recorded as `session-not-captured`.
-- **Retention.** Run `retention` regularly (Task Scheduler or cron). Raw
-  records older than `raw_days` (default 30) are deleted. Normalized events
-  older than `normalized_days` (default 180) are deleted unless a live
-  episode still needs them for lineage. Foundry prunes its capture file
+- **Retention.** `retention` alone deletes nothing: it counts the raw records
+  older than `raw_days` (default 30) and the normalized events older than
+  `normalized_days` (default 180). With `--archive DIR`, a folder with a copy
+  of the store, it deletes those that the copy holds too, except events a live
+  episode still needs for lineage. Foundry prunes its capture file
   after `retention_days` in its retention loop.
 - **Backup.** Stop ingestion and copy the store directory. It is plain
   SQLite plus files. Treat backups as sensitive as the store (same

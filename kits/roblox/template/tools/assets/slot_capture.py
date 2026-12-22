@@ -21,6 +21,7 @@ import argparse
 import base64
 import json
 import os
+import queue
 import re
 import subprocess
 import sys
@@ -87,18 +88,28 @@ def png_from_result(res):
 def capture(cmd, timeout=90):
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE)
-    err = []
+    err, lines = [], queue.Queue()
     threading.Thread(target=lambda: err.extend(proc.stderr), daemon=True).start()
+
+    def read():
+        for line in proc.stdout:
+            lines.put(line)
+        lines.put(None)                                  # the server closed its output
+
+    threading.Thread(target=read, daemon=True).start()
 
     def send(obj):
         proc.stdin.write((json.dumps(obj) + "\n").encode())
         proc.stdin.flush()
 
     def recv(want, wait):
-        t0 = time.time()
-        while time.time() - t0 < wait:
-            line = proc.stdout.readline()
-            if not line:
+        end = time.monotonic() + wait
+        while True:
+            try:
+                line = lines.get(timeout=max(0, end - time.monotonic()))
+            except queue.Empty:
+                return None
+            if line is None:
                 return None
             try:
                 msg = json.loads(line)
@@ -106,13 +117,12 @@ def capture(cmd, timeout=90):
                 continue
             if msg.get("id") == want:
                 return msg
-        return None
 
     try:
         send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
             "protocolVersion": "2025-03-26", "capabilities": {},
             "clientInfo": {"name": "slot_capture", "version": "1"}}})
-        if not recv(1, 60):
+        if not recv(1, min(60, timeout)):
             return None, "the MCP server did not answer initialize: %s" % (
                 b"".join(err)[-400:].decode("utf-8", "replace"))
         send({"jsonrpc": "2.0", "method": "notifications/initialized"})

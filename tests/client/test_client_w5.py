@@ -387,7 +387,14 @@ def _result(m, name):
     return json.loads((m.requests.root() / "results" / name).read_text(encoding="utf-8"))
 
 
+def _owned(monkeypatch):
+    """The process found on a component's port can be ended (`killed` records it)."""
+    monkeypatch.setattr(C, "port_owner_pid", lambda port: 4242)
+    monkeypatch.setattr(M, "pid_alive", lambda pid: False)
+
+
 def test_reload_kilo_request_waits_for_a_safe_point_then_reports(cfg, monkeypatch, killed):
+    _owned(monkeypatch)
     _health(monkeypatch, lambda port: (True, "up"))
     safe = {"v": (False, "1 session(s) working")}
     monkeypatch.setattr(M, "safe_point", lambda d, g="": safe["v"])
@@ -408,6 +415,7 @@ def test_reload_kilo_request_waits_for_a_safe_point_then_reports(cfg, monkeypatc
 
 
 def test_other_request_kinds_and_bad_ones(cfg, monkeypatch, killed):
+    _owned(monkeypatch)
     cfg["components"]["rojo"].update(enabled=True, path=sys.executable)
     cfg["components"]["coordinator"]["enabled"] = True
     monkeypatch.setattr(C, "rojo_health", lambda port: (True, "up", {"sessionId": "s"}))
@@ -446,6 +454,7 @@ def _gen_ok(**over):
 
 
 def test_apply_kilo_config_runs_the_generator_then_reloads_kilo(cfg, tmp_path, monkeypatch, killed):
+    _owned(monkeypatch)
     (tmp_path / "game" / "kilo.jsonc").write_text(KILO_JSONC, encoding="utf-8")
     proj = tmp_path / "profiles" / "au"
     proj.mkdir()

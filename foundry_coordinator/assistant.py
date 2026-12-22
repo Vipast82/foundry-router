@@ -215,7 +215,7 @@ class Assistant:
         persona = self.persona(P)
         sid = "assistant-" + plan_id
         try:
-            P.foundry.bind(sid, P.id, "_assistant", plan_id, "planner", persona,
+            P.foundry.bind(sid, P.id, "_assistant", plan_id, "coordinator", persona,
                            purpose="", meta={"purpose": "launch_assistant"})
         except Exception:                                        # noqa: BLE001
             pass                                     # unbound is fine where allowed

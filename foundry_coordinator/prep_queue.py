@@ -47,6 +47,7 @@ from typing import Optional
 
 from . import states as S
 from .adapters.git import z_names
+from .procjob import run_tree
 
 KINDS = ("patch", "branch", "script", "merge")   # merge: v0.181.327 (Studio hand edits)
 STATUSES = ("pending", "landed", "already_applied", "failed", "removed")
@@ -479,7 +480,7 @@ def _git(ws: str, *args, env: Optional[dict] = None, timeout: int = 300,
          stdin: Optional[str] = None) -> subprocess.CompletedProcess:
     e = dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never", **(env or {}))
     try:
-        return subprocess.run(["git", "-C", ws, *args], capture_output=True, text=True,
+        return run_tree(["git", "-C", ws, *args], text=True,
                               encoding="utf-8", errors="replace", timeout=timeout, env=e,
                               input=stdin)
     except subprocess.TimeoutExpired:
@@ -775,7 +776,7 @@ def _apply_one(c, P, e: dict, cfg: dict, tmpdir: str) -> tuple[Optional[str], st
     # script: run the command in the workspace, then commit the named paths
     cmd = e["command"].replace("{python}", sys.executable).replace("{workspace}", ws)
     try:
-        r = subprocess.run(cmd, shell=True, cwd=ws, capture_output=True, text=True,
+        r = run_tree(cmd, shell=True, cwd=ws, text=True,
                            encoding="utf-8", errors="replace",
                            timeout=cfg["script_timeout_seconds"],
                            env=_cmd_env())
@@ -907,7 +908,7 @@ def _after_action(c, P, a: str, cfg: dict, batch_id: str) -> str:
     if pre == "run":
         cmd = arg.replace("{python}", sys.executable).replace("{workspace}", ws)
         try:
-            r = subprocess.run(cmd, shell=True, cwd=ws, capture_output=True, text=True,
+            r = run_tree(cmd, shell=True, cwd=ws, text=True,
                                encoding="utf-8", errors="replace",
                                timeout=cfg["script_timeout_seconds"],
                                env=_cmd_env())

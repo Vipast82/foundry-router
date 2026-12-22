@@ -23,7 +23,7 @@ Verify claims against the code (and the engine reference when unsure) — don't 
 - `ProximityPrompt`/`ClickDetector`/`Touched` handlers re-validate distance/state on the server.
 - Gameplay-critical unanchored parts are server-owned.
 
-**Data** (`roblox-data-stores`)
+**Data** (`roblox-data`)
 - Session locking (ProfileStore or equivalent); `UpdateAsync` for read-modify-write; retries with backoff.
 - `BindToClose` flushes saves in parallel; no saves of `Instance`/`Vector3`/mixed tables.
 - Failed loads never overwritten with defaults; player-keyed tables cleared on leave.
@@ -54,7 +54,7 @@ Verify claims against the code (and the engine reference when unsure) — don't 
 **Modern API usage**
 - `task.*`, `*Async` variants, `Raycast`, mover constraints, `PivotTo`, `Animator:LoadAnimation`,
   `TextChatService`, `UIDragDetector`, `workspace` collision-group APIs, `CreatePath`+`ComputeAsync`.
-- Full map of deprecated and superseded members: [references/deprecated-apis.md](references/deprecated-apis.md).
+- Full map of deprecated and superseded members: [code-review-deprecated-apis.md](code-review-deprecated-apis.md).
 
 **Code quality** (`roblox-luau`)
 - `--!strict` with typed public APIs; services via `GetService`; no `_G`/`shared`.

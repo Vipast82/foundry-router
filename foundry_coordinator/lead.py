@@ -1213,11 +1213,14 @@ class LeadManager:
     # ------------------------------------------------------------------ redaction
 
     def _redactor_for(self, project_id: str):
-        R = self._redactors.get(project_id)
-        if R is None:
-            P = (getattr(self.c, "projects", None) or {}).get(project_id)
-            R = _redactor(self._known_secrets(P) if P is not None else set())
-            self._redactors[project_id] = R
+        # kept only for the secrets it was made with: a changed key is hidden from then on (the
+        # old one stays hidden as well, it may be in text written before the change)
+        P = (getattr(self.c, "projects", None) or {}).get(project_id)
+        known = self._known_secrets(P) if P is not None else set()
+        had, R = self._redactors.get(project_id) or (set(), None)
+        if R is None or known - had:
+            R = _redactor(known | had)
+            self._redactors[project_id] = (known | had, R)
         return R
 
     def _red(self, project_id: str, o):
@@ -5067,14 +5070,25 @@ class LeadManager:
 
     # ------------------------------------------------------------------ telemetry
 
+    @staticmethod
+    def _rights(s: dict) -> dict:
+        """What a lead session may do under these settings (lead_permissions,
+        lead_write_permissions), in short words for the page."""
+        if s.get("write_access"):
+            return {"allowed": ["every tool, edits and shell included, within the project's own "
+                                "rules for the lead role"],
+                    "denied": ["bash: " + ", ".join(LEAD_WRITE_BASH_DENY), "question",
+                               "_secrets"]}
+        return {"allowed": ["read", "grep", "glob", "list",
+                            "bash (read-only): " + ", ".join(READ_ONLY_BASH)],
+                "denied": list(WRITE_TOOLS) + [
+                    "bash (anything else, and " + ", ".join(READ_ONLY_BASH_DENY) + ")",
+                    "external_directory", "_secrets"]}
+
     def view(self, P, task_id: str, n_actions: int = 12) -> dict:
         s = self.settings(P)
         out = {"enabled": bool(s["enabled"]), "case": None, "actions": [], "counters": {},
-               "tools": {"allowed": ["read", "grep", "glob", "list",
-                                     "bash (read-only): " + ", ".join(READ_ONLY_BASH)],
-                         "denied": list(WRITE_TOOLS) + [
-                             "bash (anything else, and " + ", ".join(READ_ONLY_BASH_DENY) + ")",
-                             "external_directory", "_secrets"]},
+               "tools": self._rights(s),
                "helpers": [], "served_model": "", "lead_session": "", "persona": s["persona"],
                "expected_models": self._expected(P, s)}
         c = self.active_case(P.id, task_id)

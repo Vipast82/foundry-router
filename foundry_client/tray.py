@@ -6,7 +6,6 @@ import foundry_platform as _plat
 
 import os
 import subprocess
-import sys
 import threading
 import webbrowser
 

@@ -94,7 +94,7 @@ print(totalStack({}, nil), first({ 1, 2 }), rarity, part)
 - Avoid `any` except at trust boundaries (remote payloads, decoded JSON) — validate there, then narrow.
 
 Details: generics, type packs, `read`/`write` properties, user-defined type functions, typing
-OOP classes, and migrating legacy code to strict: [references/type-system.md](references/type-system.md).
+OOP classes, and migrating legacy code to strict: [luau-type-system.md](luau-type-system.md).
 
 ## Modules and require
 
@@ -236,7 +236,7 @@ print(vector.magnitude(v), vector.normalize(v), vector.dot(v, vector.one))
 ```
 
 `buffer` is the right tool for compact network payloads, large grids, and binary serialization.
-Standard-library quick reference: [references/stdlib-cheatsheet.md](references/stdlib-cheatsheet.md).
+Standard-library quick reference: [luau-stdlib-cheatsheet.md](luau-stdlib-cheatsheet.md).
 
 ## Legacy → current (most common mistakes)
 

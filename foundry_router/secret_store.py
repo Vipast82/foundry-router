@@ -389,11 +389,13 @@ class SecretStore:
         g, n = check_group(group), check_name(name)
         f = check_file(file) if file else default_file(n)
         with self._lock:
-            if self._row(g, n):
+            row = self._row(g, n)
+            if not row or row["file"] != f:
+                self._file_free(g, n, f)
+            if row:
                 self.conn.execute("UPDATE secrets SET file=?, description=? WHERE grp=? AND "
                                   "name=?", (f, str(description or "")[:300], g, n))
             else:
-                self._file_free(g, n, f)
                 self.conn.execute("INSERT INTO secrets (grp, name, file, description, "
                                   "created_at) VALUES (?, ?, ?, ?, ?)",
                                   (g, n, f, str(description or "")[:300], self.clock()))

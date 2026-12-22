@@ -719,6 +719,7 @@ if ($StudioFile -eq '') {
     foreach ($l in $studio) { Write-Log $l }
     $studioFail = 0
     $suiteLines = 0
+    $ranLines = 0
     $regressionLines = 0
     $bootPass = 0
     $bootFail = 0
@@ -736,6 +737,7 @@ if ($StudioFile -eq '') {
         if ($l -match '^FAIL: GATE[\[\] ]') { $studioFail += 1 }
         if ($l -match '^SUITE ') { $suiteLines += 1 }
         if ($l -match '^(PASS|FAIL|SKIP): GATE suite ') { $suiteLines += 1 }
+        if ($l -match '^(PASS|FAIL): GATE suite ' -or $l -match '^SUITE .* VERDICT (PASS|FAIL)\b') { $ranLines += 1 }
         if ($l -match '^GATE regression ') { $regressionLines += 1 }
         if ($l -match '^PASS: BOOT counts') { $bootPass += 1 }
         if ($l -match '^FAIL: GATE boot') { $bootFail += 1 }
@@ -743,6 +745,7 @@ if ($StudioFile -eq '') {
     if ($studioFail -gt 0) { $allPass = $false }
     Write-Log "STUDIO LINES: $($studio.Count) lines, $studioFail gate-FAIL verdict lines"
     if ($supersededErrors -gt 0) { Write-Log "INFO: $supersededErrors tool-error FAIL line(s) before the coordinator RETRY marker are superseded by the retried run" }
+    if ($suiteLines -gt 0 -and $ranLines -eq 0) { Write-Log 'INFO: GATE studio lines - nothing ran: every suite is SKIP, so this run proves no suite' }
     if ($Tier -ne 'C') {
         if ($bootPass -lt 2 -or $bootFail -gt 0) {
             Write-Log "VERDICT FAIL: GATE studio lines - the Studio file carries $bootPass boot PASS and $bootFail boot FAIL line(s); a run needs both boot gates green"

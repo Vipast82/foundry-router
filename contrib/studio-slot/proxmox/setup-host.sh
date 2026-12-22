@@ -1283,6 +1283,9 @@ done
 # Access → Machines). Only an AnimalUprising slot whose settings name none keeps AU's LIVE place
 # there, the compose file's default since the first slot, so the live slots change nothing
 if [ -z "$NEVER" ] && [ "$GAME" = AnimalUprising ]; then NEVER=138024886323256; fi
+# the image the container runs stays the one this slot has: foundry-slot update (below) names
+# this release's once it is built, so a build that fails leaves a tag that exists
+OLD_TAG="$(envget "$ROOT" SLOT_IMAGE_TAG || true)" ; OLD_REL="$(envget "$ROOT" SLOT_IMAGE_RELEASE || true)"
 umask 077
 {
     echo "# written by setup-host.sh for $SLOT ($PROJECT) on $(date -u +%FT%TZ); re-run the installer to change it"
@@ -1310,8 +1313,8 @@ umask 077
     echo "SLOT_OPENCODE_PORT=$OPENCODE_PORT"
     echo "SLOT_LANES_ROOT=$LANES_ROOT"
     # the image the container runs: foundry/studio-slot:v<release>, built by foundry-slot update
-    echo "SLOT_IMAGE_TAG=v$VERSION"
-    echo "SLOT_IMAGE_RELEASE=$VERSION"
+    echo "SLOT_IMAGE_TAG=${OLD_TAG:-v$VERSION}"
+    echo "SLOT_IMAGE_RELEASE=${OLD_REL:-$VERSION}"
     # where Foundry and the image come from (a fork or a mirror stays one for later updates)
     echo "FOUNDRY_REPO=$REPO"
     # a slot in its own folder is its own compose project (its own studio-home volume); the

@@ -178,7 +178,7 @@ class Workspace:
             meta, _, path = line.partition("\t")
             parts = meta.split()
             if len(parts) >= 3 and parts[1] == "blob":
-                res.append((path, parts[2]))
+                res.append((unquote(path), parts[2]))
         return res
 
     def diff_files(self, base: str, head: str) -> list[dict]:
@@ -208,10 +208,7 @@ class Workspace:
         for line in out.splitlines():
             if len(line) < 4:
                 continue
-            p = line[3:].strip().strip('"')
-            if " -> " in p:
-                p = p.split(" -> ")[-1]
-            res.append((line[:2], p))
+            res.append((line[:2], unquote(line[3:].strip().split(" -> ")[-1])))
         return res
 
     def file_hash(self, rel: str) -> str:

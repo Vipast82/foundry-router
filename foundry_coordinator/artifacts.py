@@ -50,6 +50,7 @@ import uuid
 import zlib
 from typing import Optional
 
+from . import states as S
 from .profile import matches_any
 from .store import add_column
 
@@ -221,6 +222,14 @@ def _is_junction(p: str) -> bool:
 
 # --------------------------------------------------------------------------- the store
 
+def _put(dest: str, data: bytes) -> None:
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    tmp = dest + f".t{uuid.uuid4().hex[:4]}"
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.replace(tmp, dest)
+
+
 class ArtifactStore:
     def __init__(self, store, state_dir: str, clock=time.time):
         self.store = store
@@ -305,11 +314,14 @@ class ArtifactStore:
         if same and same[-1]["status"] == "current":
             return {"status": "duplicate", "artifact": self._out(same[-1]), "path": rel,
                     "reason": "same bytes as an existing generation"}
-        if same and same[-1]["status"] == "superseded":
+        if same and same[-1]["status"] in ("superseded", "expired"):
             # A -> B -> A: the file went back to earlier bytes. That earlier row
             # becomes the newest generation again and B is superseded, so B's
             # findings never reach the primary for an image that no longer shows.
+            # (an expired row, prune(): its copy is written again)
             back = same[-1]
+            if not os.path.exists(back["store_path"]):
+                _put(back["store_path"], data)
             cur = [p for p in prior if p["status"] == "current"]
             gen = max(p["generation"] for p in prior) + 1
             with self.store.tx():
@@ -329,10 +341,7 @@ class ArtifactStore:
         # is in the row and re-checked on every read
         dest = os.path.join(self._dir(project_id, task_id), sha[:24] + ext)
         if not os.path.exists(dest):
-            tmp = dest + f".t{uuid.uuid4().hex[:4]}"
-            with open(tmp, "wb") as f:
-                f.write(data)
-            os.replace(tmp, dest)
+            _put(dest, data)
         valid = rec.get("valid") or ("unknown" if source != "reference" else "ok")
         aid = f"art-{sha[:12]}-{uuid.uuid4().hex[:4]}"
         gen = (max(p["generation"] for p in prior) + 1) if prior else 1
@@ -424,7 +433,32 @@ class ArtifactStore:
             self.store.x("UPDATE artifacts SET status='expired' WHERE artifact_id=?",
                          (r["artifact_id"],))
             n += 1
+        self._prune_snapshots(cut, project_id)
         return n
+
+    def _prune_snapshots(self, cut: float, project_id: str = "") -> None:
+        """The source snapshots of finished tasks past retention, and the file copies no
+        remaining snapshot names."""
+        old = self.store.q(
+            "SELECT s.snapshot_id, s.project_id FROM source_snapshots s JOIN tasks t ON "
+            "t.project_id=s.project_id AND t.task_id=s.task_id WHERE s.created_ts < ? AND "
+            "t.state IN (?,?)" + (" AND s.project_id=?" if project_id else ""),
+            (cut, *S.TERMINAL, *([project_id] if project_id else [])))
+        with self.store.tx():
+            for r in old:
+                self.store.x("DELETE FROM source_snapshots WHERE snapshot_id=?",
+                             (r["snapshot_id"],))
+        for pid in {r["project_id"] for r in old}:
+            named = {h[:32] for r in self.store.q("SELECT manifest FROM source_snapshots WHERE "
+                                                  "project_id=?", (pid,))
+                     for h in json.loads(r["manifest"] or "{}").values()}
+            bdir = os.path.join(self.state_dir, "snapshots", pid, "blobs")
+            for name in os.listdir(bdir) if os.path.isdir(bdir) else []:
+                if re.fullmatch(r"[0-9a-f]{32}", name) and name not in named:
+                    try:
+                        os.remove(os.path.join(bdir, name))
+                    except OSError:
+                        pass
 
     # -- source snapshots --------------------------------------------------------
 
@@ -483,10 +517,7 @@ class ArtifactStore:
         for h, b in blobs.items():
             dest = os.path.join(bdir, h[:32])
             if not os.path.exists(dest):
-                tmp = dest + f".t{uuid.uuid4().hex[:4]}"
-                with open(tmp, "wb") as f:
-                    f.write(b)
-                os.replace(tmp, dest)
+                _put(dest, b)
         prior = self.store.q("SELECT project_id, task_id, run_id FROM source_snapshots WHERE "
                              "snapshot_id=?", (sid,))
         if prior and (prior[0]["project_id"], prior[0]["task_id"], prior[0]["run_id"]) != \

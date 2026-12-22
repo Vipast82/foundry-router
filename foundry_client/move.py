@@ -425,6 +425,10 @@ def import_(path: str, passphrase: str, root: str, cfg: Optional[dict] = None,
         old = man["paths"]
         rw = Rewriter({old["game"]: game, old["state"]: state, old["profiles"]: L["profiles"],
                        old.get("deploy") or "": L["app"]})
+        from .components import _hb_health
+        if _hb_health(state)[0]:
+            raise MoveError(f"the coordinator of {state} is running: stop the Foundry Client "
+                            f"first (the import replaces its state)")
         res = {"project": project, "from": man["source"], "rewrites": {}}
         # 1. the coordinator's state
         if os.path.exists(os.path.join(state, "coordinator.sqlite")):
@@ -526,7 +530,16 @@ def import_(path: str, passphrase: str, root: str, cfg: Optional[dict] = None,
 
 def _passphrase(stdin: bool, confirm: bool) -> str:
     if stdin:
-        return sys.stdin.readline().rstrip("\r\n")
+        # UTF-8, as the installers send it, whatever this console's code page is
+        raw = getattr(sys.stdin, "buffer", None)
+        if raw is None:
+            return sys.stdin.readline().rstrip("\r\n")
+        line = raw.readline()
+        try:
+            text = line.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = line.decode(sys.stdin.encoding or "utf-8", "surrogateescape")
+        return text.rstrip("\r\n")
     p = getpass.getpass("Export passphrase (12+ characters; typing is hidden): ")
     if confirm and getpass.getpass("Again: ") != p:
         raise MoveError("the two passphrases differ")

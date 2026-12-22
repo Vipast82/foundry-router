@@ -14,7 +14,7 @@ Lock files: <lock dir>/studio.lock and integration.lock. The lock dir is, in thi
 Foundry share one lock).
 A lock is ONE line: "<owner> <ISO time> <SPRINT> <what> pid=<n>". Absent file = free. The trailing
 pid=<n> is the owner's long-lived process: the first ancestor of lock.py that is not a
-shell or the py launcher (the agent / coordinator process), or --owner-pid.
+shell, Python or its launcher (the agent process), or --owner-pid.
 
 acquire: creates the file only if it is absent (atomic), re-reads it to confirm, prints LOCK_OK and exits 0.
 If someone else holds it, it polls every 10 s up to --wait-min minutes (default 0; sessions use 5), then
@@ -42,6 +42,7 @@ NAMES = {"studio": "studio.lock", "integration": "integration.lock"}
 STALE_MIN = 30.0
 SKIP_EXE = {"python.exe", "pythonw.exe", "py.exe", "pyw.exe", "cmd.exe", "pwsh.exe", "powershell.exe",
             "bash.exe", "sh.exe", "conhost.exe", "python3.exe", "uv.exe"}
+SKIP_COMM = {"sh", "bash", "dash", "ash", "zsh", "fish", "busybox", "pwsh", "env", "timeout", "nohup", "setsid", "uv"}
 
 
 def scratch_base():
@@ -98,12 +99,28 @@ def _win_procs():
     return out
 
 
+def _linux_owner():
+    """The first ancestor in /proc that is no shell and no Python; when there is none, the last one
+    below init (which outlives every session)."""
+    pid, last = os.getppid(), 0
+    while pid > 1:
+        with open("/proc/%d/stat" % pid, encoding="utf-8", errors="replace") as f:
+            stat = f.read()
+        comm = stat[stat.index("(") + 1:stat.rindex(")")]
+        if comm in ("systemd", "init"):
+            break
+        if comm not in SKIP_COMM and not comm.startswith("python"):
+            return pid
+        last, pid = pid, int(stat[stat.rindex(")") + 1:].split()[1])
+    return last or os.getppid()
+
+
 def owner_pid():
     """The first ancestor that is not a shell or the Python launcher: the session's agent process
     (the coding client / the coordinator), which lives as long as the session does."""
     try:
         if os.name != "nt":
-            return os.getppid()
+            return _linux_owner()                        # no /proc: the parent, below
         procs = _win_procs()
         pid = procs.get(os.getpid(), (0, ""))[0]
         seen = set()

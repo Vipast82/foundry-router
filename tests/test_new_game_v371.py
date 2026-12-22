@@ -398,7 +398,8 @@ def test_the_page_draws_the_new_parts(tmp_path):
         pytest.skip("node not installed")
     s = (STATIC / "newgame.html").read_text(encoding="utf-8")
     js = s[s.index('"use strict";'):s.index("</script>", s.index('"use strict";'))]
-    js = js.replace("\nload();\n", "\n")
+    js, n = re.subn(r"\nload\(\)[^\n]*\n", "\n", js)
+    assert n == 1
     f = tmp_path / "t.js"
     f.write_text("""
 const document = {addEventListener() {}, querySelector() { return null; }, querySelectorAll() { return []; }};

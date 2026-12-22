@@ -250,7 +250,7 @@ class AutomationStore:
                 doc, base = (copy.deepcopy(dep["doc"]), dep["rev"]) if dep else (D.empty(project), None)
             else:
                 r = self.revision(project, rev)
-                doc, base = r["doc"], r["rev"]
+                doc, base = self._slots_where_they_are(project, r["doc"])[0], r["rev"]
             if guard is not None:
                 guard(self.draft(project, actor)["doc"], doc)
             self._write_draft(project, doc, base, actor)
@@ -302,6 +302,33 @@ class AutomationStore:
         return out
 
     # -- deploy / rollback ---------------------------------------------------------
+
+    def _slots_where_they_are(self, project: str, doc: dict) -> tuple[dict, list]:
+        """An older document with the slots Access → Machines moved since then left where they are
+        (only Assign to moves a slot): (document, the slots kept)."""
+        try:
+            rows = self.db.query("SELECT slot, project FROM machines WHERE kind='slot' AND slot != ''")
+        except Exception as e:                                   # noqa: BLE001
+            if "no such table" not in str(e):     # a store on its own has no machines
+                raise
+            return doc, []
+        at: dict[str, set] = {}
+        for r in rows:
+            at.setdefault(r["slot"], set()).add(str(r["project"] or ""))
+        live = self._latest(project)
+        now = (((live or {}).get("doc") or {}).get("settings") or {}).get("slots") or {}
+        was = (doc.get("settings") or {}).get("slots") or {}
+        gone = [s for s in was if s not in now and s in at and project not in at[s]]
+        back = [s for s in now if s not in was and project in at.get(s, ())]
+        if not gone and not back:
+            return doc, []
+        doc = copy.deepcopy(doc)
+        slots = {**{s: v for s, v in was.items() if s not in gone},
+                 **{s: copy.deepcopy(now[s]) for s in back}}
+        doc.setdefault("settings", {})["slots"] = slots
+        if not slots:
+            doc["settings"].pop("slots")
+        return doc, sorted(gone + back)
 
     def deploy(self, project: str, etag: str, note: str, actor: str, guard=None) -> dict:
         project = check_project(project)
@@ -387,20 +414,30 @@ class AutomationStore:
         reset_draft, for the draft (v0.181.318)."""
         project = check_project(project)
         old = self.revision(project, rev)
-        val = D.validate(old["doc"], project)
-        if not val["ok"]:
-            raise StoreError(f"revision {rev} no longer validates", "invalid", 422,
-                             validation=val)
         with self._lock:
+            doc, kept = self._slots_where_they_are(project, old["doc"])
+            val = D.validate(doc, project)
+            if not val["ok"]:
+                raise StoreError(f"revision {rev} no longer validates", "invalid", 422,
+                                 validation=val)
+            live = self._latest(project)
             if guard is not None:
-                live = self._latest(project)
-                guard(live["doc"] if live else None, old["doc"])
+                guard(live["doc"] if live else None, doc)
                 if reset_draft:
-                    guard(self.draft(project, actor)["doc"], old["doc"])
-            out = self._append(project, old["doc"], actor, note or f"rollback to {rev}",
-                               "rollback", rollback_of=int(rev))
+                    guard(self.draft(project, actor)["doc"], doc)
+            if live and D.canonical(live["doc"]) == D.canonical(doc):
+                # already live: a new revision with the same hash would never be reported applied
+                if reset_draft:
+                    self._write_draft(project, doc, live["rev"], actor)
+                return {"rev": live["rev"], "hash": live["hash"], "ts": live["ts"],
+                        "unchanged": True, "slots_kept": kept}
+            note = note or f"rollback to {rev}"
+            if kept:
+                note += f" (slots kept as assigned now: {', '.join(kept)})"
+            out = self._append(project, doc, actor, note, "rollback", rollback_of=int(rev))
+            out["slots_kept"] = kept
             if reset_draft:
-                self._write_draft(project, old["doc"], out["rev"], actor)
+                self._write_draft(project, doc, out["rev"], actor)
         self._audit(project, actor, "rollback", out["rev"], {"rollback_of": int(rev),
                                                              "note": note})
         return out

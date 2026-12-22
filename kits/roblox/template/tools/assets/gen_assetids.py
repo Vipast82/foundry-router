@@ -71,7 +71,7 @@ ROBLOX_ASSETS = os.path.join(ROOT, "assets", "roblox")  # Rojo: ReplicatedStorag
 MODEL_SNAPSHOTS = os.path.join(ROOT, "assets", "models")  # mcp_push / manual: snapshots of the place's models
 
 # VFX- covers the VFX-TEX-* / VFX-SPR-* particle textures (plain images).
-BIBLE_ID_RE = re.compile(r"^(ICO|UI|BDG|SFX|TWR|EN|CH|PET|BP|GEAR|PRP|ENV|ART|VFX)-[A-Za-z0-9._-]+$")
+BIBLE_ID_RE = re.compile(r"^(ICO|UI|BDG|SFX|MUS|VO|TWR|EN|CH|PET|BP|GEAR|PRP|ENV|ART|VFX)-[A-Za-z0-9._-]+$")
 # ids a 3D model may carry (mirrors Config/Visuals.Categories; BS-/VFX- are models too).
 # + NPC-/EL-/COS-. A tier id `TWR-<NAME>_T<n>` resolves to the base ledger row `TWR-<NAME>`.
 MODEL_ID_RE = re.compile(r"^(EN|BS|TWR|CH|PET|PRP|ENV|GEAR|VFX|NPC|EL|COS)-[A-Za-z0-9._-]+$")
@@ -341,7 +341,10 @@ def build(root=ROOT, ui192_dir=UI192, ledger_path=LEDGER, models_record=MODELS_R
                 % (name, declared[name], counted.get(name, 0)))
 
     # Cross-checks: every emitted id must be `uploaded`, and every rect must name a known sheet.
-    missing_status = sorted(i for i in list(rects) + list(frames) + list(images) if i not in uploaded)
+    sounds = {k: int(v) for k, v in sorted(ids.get("sounds", {}).items()) if v}
+    badges = {k: int(v) for k, v in sorted(ids.get("badges", {}).items()) if v}
+    missing_status = sorted(i for i in list(rects) + list(frames) + list(images) + list(sounds) + list(badges)
+                            if i not in uploaded)
     if missing_status:
         die("ledger does not say 'uploaded' for: %s" % ", ".join(missing_status[:8]))
     orphan = sorted({r["sheet"] for r in rects.values()} - set(sheets))
@@ -352,8 +355,6 @@ def build(root=ROOT, ui192_dir=UI192, ledger_path=LEDGER, models_record=MODELS_R
         if not ident.startswith(("ICO-", "UI-", "ART-", "VFX-TEX-", "VFX-SPR-")):
             die("unexpected prefix for an image entry: %s" % ident)
 
-    sounds = {k: int(v) for k, v in sorted(ids.get("sounds", {}).items()) if v}
-    badges = {k: int(v) for k, v in sorted(ids.get("badges", {}).items()) if v}
     snaps = model_snapshots if models_live_in_place(root) else None  # a Rojo game: never
     models = build_models(load_models_record(models_record), statuses, roblox_assets, snaps)
     return sheets, rects, frames, images, sounds, badges, models

@@ -697,6 +697,14 @@ def fold(rules: list[dict]) -> dict:
             continue
         if isinstance(cur, str):
             cur = {"*": cur}
+        # a glob written after it ("bash*") decides over what it had: moved behind that glob, it
+        # takes the glob's rules along
+        for other in list(obj)[list(obj).index(perm) + 1:]:
+            if wildcard(perm, other):
+                late = obj[other] if isinstance(obj[other], dict) else {"*": obj[other]}
+                for k, v in late.items():
+                    cur.pop(k, None)
+                    cur[k] = v
         cur.pop(pat, None)
         cur[pat] = act
         # a perm whose only pattern is * stays a plain string

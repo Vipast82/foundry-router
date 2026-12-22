@@ -211,6 +211,13 @@ async def login(request: Request):
     if not key:
         raise ControlError("paste a client key with the operator scope", "operator_key_required", 401)
     cfg = request.app.state.services.config_store.config
+    # the pages' own sign-in counts the wrong tries of an address, for both
+    from . import users as U
+    users, tries = U.store(request), (f"a:{U.peer(request)}",)
+    try:
+        mark = users._begin(tries)
+    except U.UserError as e:
+        raise ControlError(str(e), e.code, e.status, **e.extra) from None
     client, _ = client_auth.identify(cfg, {"authorization": f"Bearer {key}"})
     if client is not None:
         from .owners import key_refused
@@ -219,6 +226,7 @@ async def login(request: Request):
             raise ControlError(why, "operator_key_required", 401)
     out = _cc(request).login(key, client,
                              key_ref=_key_ref(request, client["client_id"]) if client else "")
+    users._ok(tries, mark)
     secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
     resp = JSONResponse({k: v for k, v in out.items() if k != "token"})
     resp.set_cookie(COOKIE, out["token"], httponly=True, samesite="strict", secure=secure,

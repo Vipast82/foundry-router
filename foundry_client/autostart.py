@@ -78,8 +78,10 @@ def enable() -> Path:
     root = _root()
     if _plat.is_windows(sys):
         cd = f'cd /d "{root}"\r\n' if root else ""
-        p.write_text(f'@echo off\r\n{cd}start "" {_launch_line()}\r\n', encoding="utf-8",
-                     newline="")
+        body = f'{cd}start "" {_launch_line()}\r\n'
+        # cmd reads the file in the console's code page: UTF-8 from here on for a path beyond ASCII
+        utf8 = "" if body.isascii() else "chcp 65001 >nul\r\n"
+        p.write_text(f"@echo off\r\n{utf8}{body}", encoding="utf-8", newline="")
     else:
         p.write_text("[Desktop Entry]\nType=Application\nName=Foundry Client\n"
                      f"Exec={_launch_line()}\nX-GNOME-Autostart-enabled=true\n"

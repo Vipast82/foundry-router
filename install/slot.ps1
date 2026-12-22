@@ -964,6 +964,16 @@ function Start-SlotLockBeat([string]$Dir, [string]$Key, [int]$Seconds) {
     [void]$beat.BeginInvoke()
     return $beat
 }
+# the slot's client tasks this run stopped to move Foundry: a run that stops before it has
+# started them again starts them in its finally, so a failed upgrade never leaves the slot off
+$StoppedTasks = New-Object System.Collections.ArrayList
+function Start-StoppedTasks {
+    foreach ($t in @($StoppedTasks)) {
+        Start-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue
+        Warn "this run did not finish: the task '$t', stopped for the move, was started again"
+    }
+    $StoppedTasks.Clear()
+}
 function Enter-SlotLock([int]$Wait = 300, [int]$Beat = 60) {
     # v0.181.354 (D62, A-L1): the slot lock foundry-slot reseed and the gate take
     # (<slot root>\.slot.lock.d: an atomic mkdir holding an owner token, as slots.py's
@@ -2907,6 +2917,9 @@ try {
             & $bash -lc "'$fs' idle" | Out-Null
             if ($LASTEXITCODE -ne 0) { Die "the slot is busy (a gate or a reseed runs: its busy marker, or a process of this account; or foundry-slot idle failed): run this again (-Repair) when it is idle. Foundry was not moved" }
             Warn "the Foundry Clients restart now to move Foundry to v${version}: the idle check waits only for gates and reseeds (their busy markers and the slot lock), so a lane session or a Studio MCP session of this slot's owner that runs now is stopped by the restart (run this when the slot is idle)"
+            $lanesRan = "$((Get-ScheduledTask -TaskName "Foundry lanes client" -ErrorAction SilentlyContinue).State)" -eq "Running"
+            # (never an earlier account's: that one stays off)
+            if ($lanesRan -and -not $NoStart -and -not $oldLanesSid) { [void]$StoppedTasks.Add("Foundry lanes client") }
             $null = Stop-SignInClient $venv $lanesAcct.Sid
             Stop-ScheduledTask -TaskName "Foundry lanes client" -ErrorAction SilentlyContinue
             $null = Stop-SignInClient $venv
@@ -2916,6 +2929,7 @@ try {
             if ($oldStudioSid) { $null = Stop-SignInClientOf $venv $oldStudioSid }
             # the Studio account's client runs from the same venv and app: it starts again below
             if ($studio) { $studioStopped = Stop-SignInClientOf $venv $studio.Sid }
+            if ($studioStopped -and -not $oldStudioSid) { [void]$StoppedTasks.Add("Foundry Studio client") }
             $running = $false
             Ok "the running client stopped for the move to v$version (it starts again below)"
         }
@@ -3265,6 +3279,7 @@ try {
     }
     if (-not $NoStart -and ($restart -or -not $running)) {
         Start-ScheduledTask -TaskName "Foundry lanes client"
+        $StoppedTasks.Remove("Foundry lanes client")
         Ok "the lanes account's client started (task 'Foundry lanes client')"
     }
     Ok "$LanesUser's client settings written; it starts at boot (task 'Foundry lanes client')$(if ($studio) { "; Rojo serves $gameCopy" })"
@@ -3364,6 +3379,7 @@ try {
             $tStop = Get-Date
             if ($studioStopped -or (Stop-SignInClientOf $venv $studio.Sid)) {
                 Start-ScheduledTask -TaskName "Foundry Studio client" -ErrorAction SilentlyContinue
+                $StoppedTasks.Remove("Foundry Studio client")
                 for ($i = 0; $i -lt 60; $i++) {
                     if ((Test-Path $relayFile) -and (Get-Item $relayFile).LastWriteTime -gt $tStop) { break }
                     Start-Sleep -Milliseconds 500
@@ -3502,6 +3518,7 @@ try {
     }
 } finally {
     Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+    Start-StoppedTasks
     # v0.181.354 (D62, A-L1): a stop between step 4 and the restarts lets the slot lock go too
     Exit-SlotLock
 }

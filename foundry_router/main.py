@@ -96,6 +96,7 @@ class Services:
             connect=5.0, read=_rt, write=_rt, pool=5.0)))
 
         self.pool = build_pool(cfg, self.http, db)
+        self._pool_lock = asyncio.Lock()
         self.ollama_admin = OllamaAdmin(self.http, self.pool, db)
         self.openai_admin = OpenAIAdmin(self.http, self.pool, db)
         self.registry = ModelRegistry(db)
@@ -421,18 +422,25 @@ class Services:
     # -- live rebuilds used by the admin UI --------------------------------------
 
     async def rebuild_pool(self) -> None:
-        old = self.pool
-        self.pool = build_pool(self.config_store.config, self.http, self.db)
-        self.pool.ledger = self.ledger
-        self.pool.capture = self.capture
-        self.pool.add_state_listener(self._on_pool_change)
-        self.agent.pool = self.pool
-        self.ollama_admin.pool = self.pool
-        self.openai_admin.pool = self.pool
-        self.guardrails.pool_mode = self.config_store.config.backend_pool.mode
-        await old.stop()
-        if os.environ.get("FOUNDRY_DISABLE_BACKGROUND") != "1":
-            await self.pool.start()
+        """The new pool is checked before it is used: until then requests go on in the old one.
+        A backend that does not answer holds this up for POOL_CHECK_SECONDS at most."""
+        async with self._pool_lock:              # two saves at once: the later one's pool stays
+            old = self.pool
+            new = build_pool(self.config_store.config, self.http, self.db)
+            new.ledger = self.ledger
+            new.capture = self.capture
+            new.keep_states(old)
+            if os.environ.get("FOUNDRY_DISABLE_BACKGROUND") != "1":
+                self._pool_check = asyncio.create_task(new.start())
+                await asyncio.wait({self._pool_check}, timeout=POOL_CHECK_SECONDS)
+            new.keep_states(old)             # again: a call may have started meanwhile
+            new.add_state_listener(self._on_pool_change)
+            self.pool = new
+            self.agent.pool = new
+            self.ollama_admin.pool = new
+            self.openai_admin.pool = new
+            self.guardrails.pool_mode = self.config_store.config.backend_pool.mode
+            await old.stop()
         self.register_discovered()
         await self.tool_registry.sync(self.pool)
         await self.populate_context_lengths()
@@ -868,6 +876,7 @@ class Services:
         self.db.close()
 
 
+POOL_CHECK_SECONDS = 20.0      # rebuild_pool(): a backend's own check gives up after 10 to 15
 FIRST_PRUNE_SECONDS = 300      # retention's first run after a start
 
 

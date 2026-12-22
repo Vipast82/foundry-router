@@ -27,8 +27,10 @@ whole body of work needs:
   32,768-token example for 131 of 220 conversations, and the first run left 5,540
   conversations out. `--tools all` keeps every definition (use a larger
   `--max-tokens` with it).
-* **A turn larger than a whole example is shortened in the middle**, with a line
-  saying how many characters were left out, instead of being dropped.
+* **A turn larger than a whole example is shortened in the middle** (its longest
+  text, a message or what a tool call was given), with a line saying how many
+  characters were left out, instead of being dropped. One that cannot be made to
+  fit, and calls that name no session, are counted in the manifest's `skipped`.
 * **Two files per split**, the same examples:
     chat   `{"messages": [...], "tools": [...], "meta": {...}}`  OpenAI-style
            messages with tool calls (TRL, Unsloth, Axolotl)
@@ -206,26 +208,57 @@ def used_tools(messages: list, tools: list) -> list:
     return [t for t in tools if t.get("name") in names]
 
 
-def _shorten(unit: list, over_tokens: int) -> list:
-    """The unit with its longest message cut in the middle by about `over_tokens`."""
-    i = max(range(len(unit)), key=lambda k: len(unit[k].get("content") or ""))
-    text = unit[i].get("content") or ""
-    cut = min(len(text) - 200, int(over_tokens * 3.2) + 400)
-    if cut <= 0:
-        return unit
-    keep = len(text) - cut
-    head, tail = text[:keep * 2 // 3], text[len(text) - keep // 3:]
-    out = list(unit)
-    out[i] = {**unit[i], "content": head + ELIDED.format(n=len(text) - len(head) - len(tail)) + tail}
+def _texts(x, at=()) -> Iterator[tuple]:
+    """(where, text) of every string inside a tool call's arguments."""
+    if isinstance(x, str):
+        yield at, x
+    elif isinstance(x, (dict, list)):
+        for k, v in x.items() if isinstance(x, dict) else enumerate(x):
+            yield from _texts(v, (*at, k))
+
+
+def _put(x, at: tuple, text: str):
+    """`x` with the string at `at` replaced; nothing in `x` itself is changed."""
+    if not at:
+        return text
+    out = dict(x) if isinstance(x, dict) else list(x)
+    out[at[0]] = _put(out[at[0]], at[1:], text)
     return out
 
 
-def pieces(messages: list, tools: list, max_tokens: int, tok=None) -> list:
+def _shorten(unit: list, over_tokens: int) -> list:
+    """The unit with its longest texts cut in the middle by about `over_tokens`: a message, or
+    what a tool call was given (a large file written). A cut text keeps 200 characters."""
+    found = [((i, "content"), m.get("content") or "") for i, m in enumerate(unit)]
+    for i, m in enumerate(unit):
+        for j, tc in enumerate(m.get("tool_calls") or []):
+            found += _texts(tc.get("arguments"), (i, "tool_calls", j, "arguments"))
+    left = over_tokens * 3.2                    # as written in the example, where \n is two
+    for at, text in sorted(found, key=lambda x: -len(x[1])):
+        if len(text) < 300 or left <= 0:        # the mark would be as long as what it replaces
+            break
+        wide = (len(json.dumps(text, ensure_ascii=False)) - 2) / len(text) if len(at) > 2 else 1.0
+        cut = min(len(text) - 200, int(left / wide) + 400)
+        left -= (cut - 100) * wide
+        keep = len(text) - cut
+        head, tail = text[:keep * 2 // 3], text[len(text) - keep // 3:]
+        unit = _put(unit, at, head + ELIDED.format(n=len(text) - len(head) - len(tail)) + tail)
+    return unit
+
+
+def _shortened(m: dict) -> bool:
+    mark = ELIDED.split("{n:,}")[1].strip()
+    return mark in (m.get("content") or "") or any(
+        mark in t for tc in m.get("tool_calls") or [] for _, t in _texts(tc.get("arguments")))
+
+
+def pieces(messages: list, tools: list, max_tokens: int, tok=None,
+           lost: Optional[list] = None) -> list:
     """The conversation as it is when it fits; otherwise consecutive pieces of at
     most max_tokens, cut before a user turn or an assistant turn (never between a
     tool call and its result). A turn too large for a piece of its own is
     shortened in the middle (`_shorten`); nothing is left out for its size unless
-    the system prompt and tools alone fill the example."""
+    the system prompt and tools alone fill the example. Such a turn goes to `lost`."""
     def size(ms):
         return _tokens(_render_chatml(to_chatml(ms, tools)["messages"], tools), tok)[0]
 
@@ -255,13 +288,17 @@ def pieces(messages: list, tools: list, max_tokens: int, tok=None) -> list:
         if piece and any(m["role"] == "assistant" for m in piece):
             out.append(opener() + piece)
         piece = u
-        for _ in range(6):                     # too large even alone: shorten it
+        for _ in range(60):                    # too large even alone: shorten it
             over = size(opener() + piece) - max_tokens
             if over <= 0:
                 break
-            piece = _shorten(piece, over)
+            piece, was = _shorten(piece, over), piece
+            if piece is was:
+                break                          # nothing left in it to cut
         if size(opener() + piece) > max_tokens:
             piece = []                         # the system prompt and tools fill the example
+            if lost is not None:
+                lost.append(u)
     if piece and any(m["role"] == "assistant" for m in piece):
         out.append(opener() + piece)
     return out
@@ -376,6 +413,12 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
     try:
         _find_moved(store, leave_out_clients, leave_out_call)
         for pid in projects:
+            # calls that name no session cannot be put into conversations: they stay in the
+            # store, and the manifest says how many they are
+            n = store.norm.q("SELECT COUNT(*) AS n FROM events WHERE project_id=? AND deleted=0 "
+                             "AND event_type='model_call' AND session_id IS NULL", (pid,))[0]["n"]
+            if n:
+                stats["skipped"]["calls_without_a_session"] += n
             outcome_labels: dict = defaultdict(list)
             for e in store.events(pid, "event_type='router_outcome'"):
                 if e.get("request_id"):
@@ -436,16 +479,19 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
                     # or with all of them
                     cut_tools = ex["tools"] if tools == "all" else []
                     reserve = 0 if tools == "all" else min(max_tokens // 4, 6000)
-                    parts = pieces(ex["messages"], cut_tools, max_tokens - reserve, tok)
+                    lost: list = []
+                    parts = pieces(ex["messages"], cut_tools, max_tokens - reserve, tok, lost)
                     if not parts:
                         stats["skipped"]["system_prompt_fills_the_example"] += 1
                         continue
+                    if lost:
+                        stats["skipped"]["turn_too_large"] += len(lost)
                     if len(parts) > 1:
                         stats["pieces_of_long"] += len(parts)
                     full_tools = ex["tools"]
                     for i, ms in enumerate(parts):
                         ex["tools"] = full_tools if tools == "all" else used_tools(ms, full_tools)
-                        if any(ELIDED.split("{")[0].strip() in (x.get("content") or "") for x in ms):
+                        if any(_shortened(x) for x in ms):
                             stats["shortened"] += 1
                         # anything that still looks like a secret is blanked in place and
                         # the example is kept. Done on the messages BEFORE tool-call

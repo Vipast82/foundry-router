@@ -25,7 +25,7 @@ log = logging.getLogger(__name__)
 
 # Never exported or cleared: holds Meridian / gateway auth tokens.
 # The player walk's list is for its own page only (player_walk.py).
-PRIVATE_TABLES = {"kv", "sqlite_sequence", "walk_rows", "walk_runs", "walk_shots"}
+PRIVATE_TABLES = {"kv", "sqlite_sequence", "walk_rows", "walk_runs", "walk_shots", "walk_log"}
 # Append-only logs: safe to prune by age and to clear. Everything else is
 # configuration or learned state (personas, models, pricing, eval prompts…)
 # — exportable, never cleared from here.

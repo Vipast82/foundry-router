@@ -161,7 +161,7 @@ async def root(request: Request):
 # (clients often "pull" before first use); everything else gets a clear Ollama-
 # shaped error pointing at the dashboard, instead of a bare 404/405.
 def _served_name(svc, name: str) -> bool:
-    return bool(name) and (svc.personas.get(name) is not None
+    return bool(name) and (svc.personas.resolve(name) is not None
                            or svc.pool.backend_info(name) is not None)
 
 
@@ -2515,7 +2515,7 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
                 if info is None:
                     continue
                 v = await svc.guardrails.check_paid_call(m, info, svc.registry.get(m),
-                                                         RequestGuardState(), eff)
+                                                         RequestGuardState(), eff, reserve=False)
                 if v.allowed:
                     lst.append(m)
             return lst
@@ -2582,6 +2582,7 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
             svc, persona, base_convo,
             lambda name: getattr(svc.config_store.config, name, None), logger):
         route_notes.append(_pnote)
+    full_convo = list(base_convo)        # with those blocks, untrimmed: what a fallback is fitted from
     out_cap = _output_cap(svc, persona)
     # Never send more than the model's window (Cline's auto-compact can lag).
     base_convo, _guard_note = _apply_context_guard(svc, persona, model_id, base_convo,
@@ -2635,6 +2636,7 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
     loop_blocks = [0]                  # identical calls blocked inside THIS request
     turn_stats = iv.new_call_stats()   # cache numbers over this request's model calls
     turn_think = ""
+    advice = ""                        # the advisor's answer added to this turn's tool result
 
     def _iv(kind, **kw):
         iv.record(svc.db, conversation_key=conv_key, persona=persona["virtual_name"],
@@ -2671,7 +2673,7 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
                     frontier_model=ans.model if ans else "",
                     prompt_tokens=ans.prompt_tokens if ans else 0,
                     completion_tokens=ans.completion_tokens if ans else 0)
-                at = sup.new[-1].at
+                at, advice = sup.new[-1].at, adv
                 base_convo = list(base_convo)
                 base_convo[at] = ta._append(base_convo[at], adv)
                 if ans:
@@ -3090,10 +3092,23 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
         (e.g. Claude's 200k window). When failover moves to another model (NW-1a: Claude
         and GPT budget-denied, local Qwen with 262k served), fit the client's untrimmed
         history to THAT model's window, so a model with room gets the whole history and
-        a stable prompt prefix instead of a fresh trim (and a full re-read) every turn."""
-        nonlocal base_convo
-        base_convo, _note = _apply_context_guard(svc, persona, mid, client_convo, all_tools,
-                                                 _opts_for(mid), logger, out_cap)
+        a stable prompt prefix instead of a fresh trim (and a full re-read) every turn.
+        It gets what the first model got: the approved rules, the precedent and this turn's
+        assist notes; and a reply limit that fits its own window."""
+        nonlocal base_convo, out_cap
+        cap = _output_cap(svc, persona)
+        base_convo, _note = _apply_context_guard(svc, persona, mid, full_convo, all_tools,
+                                                 _opts_for(mid), logger, cap)
+        if assist_on:
+            again = ta.prepare(base_convo, acfg)
+            base_convo = again.messages
+            if advice and again.supervision.new:
+                at = again.supervision.new[-1].at
+                base_convo = list(base_convo)
+                base_convo[at] = ta._append(base_convo[at], advice)
+        out_cap = _fit_output_cap(svc, persona, mid, base_convo, all_tools, cap)
+        if _cu is not None:
+            _cu.count_call(mid, svc.pool.backend_info(mid) or {})    # it was only checked before
 
     async def _run_with_failover(narrate=None):
         """_run() over the failover list: a model whose backends all fail is
@@ -3810,7 +3825,7 @@ async def generate(request: Request):
     model_name = body.get("model") or ""
     stream = body.get("stream", True)
     prompt = body.get("prompt") or ""
-    persona = svc.personas.get(model_name)
+    persona = svc.personas.resolve(model_name)      # a retired name -> its stand-in, as in chat
     if persona is None and svc.pool.backend_info(model_name) is None:
         return _model_not_found(model_name)
     denied = _client_model_denied(model_name, persona)

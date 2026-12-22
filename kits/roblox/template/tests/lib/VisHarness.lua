@@ -19,7 +19,8 @@ The kit knows nothing about the game's UI, so the game fills the seams once (a c
     Harness.seams.open = function(panel) -> ok, why      "open:<Panel>" pre words
     Harness.seams.closeAll = function() -> ok, why       every panel closed before a row
     Harness.seams.depth = function() -> number           open panels (a prompt row that must open one)
-A trigger whose seam is not set fails with a line that names it.
+A trigger whose seam is not set fails with a line that names it. A row marked `unreachable` passes
+only when the game itself refuses the press: an error, an unset seam or the wrong viewport fails it.
 
 Rows come from Harness.plant(row), or from the game's action matrix when it has one:
 TestLib.ActionMatrix (a module returning { Groups = { "<group>", ... } }) and one
@@ -89,14 +90,15 @@ local function seam(name)
     return fn
 end
 
+-- done, why, broken: broken = an error or a seam that is not set, never an answer of the game
 local function click(name)
     local fn, why = seam("click")
     if fn == nil then
-        return false, why
+        return false, why, true
     end
     local ok, a, b = pcall(fn, name)
     if not ok then
-        return false, a
+        return false, a, true
     end
     if a == false then
         return false, b
@@ -535,22 +537,22 @@ end
 local function pointer(name, ctx)
     local kind, target = string.match(name, "^(%l+):(.+)$")
     if kind == nil then
-        return false, "a pointer trigger reads tap:<target> or drag:<target>"
+        return false, "a pointer trigger reads tap:<target> or drag:<target>", true
     end
     local fn, why = seam("pointer")
     if fn == nil then
-        return false, why
+        return false, why, true
     end
     if kind == "drag" then
         local ok, done, reason = pcall(fn, "drag")
         if not ok then
-            return false, done
+            return false, done, true
         end
         return done ~= false, reason
     end
     local resolver = Harness.targets[target]
     if resolver == nil then
-        return false, "no pointer target " .. target
+        return false, "no pointer target " .. target, true
     end
     local at, gap = resolver(ctx)
     if at == nil then
@@ -562,7 +564,7 @@ local function pointer(name, ctx)
     end
     local ok, done, reason = pcall(fn, kind, point.X, point.Y)
     if not ok then
-        return false, done
+        return false, done, true
     end
     return done ~= false, reason
 end
@@ -584,21 +586,21 @@ end
 local function fire(row, name, ctx)
     local kind = row.trigger.kind
     if kind == "button" then
-        local ok, err = click(name)
+        local ok, err, broken = click(name)
         local deadline = os.clock() + 4
         while not ok and string.find(tostring(err), "button not found", 1, true) and os.clock() < deadline do
             task.wait(0.25)
-            ok, err = click(name)
+            ok, err, broken = click(name)
         end
-        return ok, err
+        return ok, err, broken
     elseif kind == "verb" then
         local fn, why = seam("verb")
         if fn == nil then
-            return false, why
+            return false, why, true
         end
         local ok, live, reason = pcall(fn, name)
         if not ok then
-            return false, live
+            return false, live, true
         end
         return live == true, reason or ("no live handler for the verb " .. name)
     elseif kind == "prompt" then
@@ -620,7 +622,7 @@ local function fire(row, name, ctx)
     elseif kind == "server" then
         return true
     end
-    return false, "no such trigger kind " .. tostring(kind)
+    return false, "no such trigger kind " .. tostring(kind), true
 end
 
 -- THE LEGS -------------------------------------------------------------------------------------
@@ -725,13 +727,13 @@ function Harness.press(id)
         return fail(out, "VIS " .. tostring(id), "press without its before leg")
     end
     local row, quiet = held.row, held.quiet
-    local fired, why = nil, nil
+    local fired, why, broken = nil, nil, nil
     if held.sizeGap ~= nil then
-        why = held.sizeGap
+        why, broken = held.sizeGap, true
     else
-        fired, why = fire(row, held.name, held.ctx)
+        fired, why, broken = fire(row, held.name, held.ctx)
     end
-    if not fired and row.unreachable ~= nil then
+    if not fired and row.unreachable ~= nil and not broken then
         table.insert(
             out,
             string.format(

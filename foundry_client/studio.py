@@ -43,7 +43,6 @@ import calendar
 import json
 import os
 import re
-import sys
 import threading
 import time
 import uuid

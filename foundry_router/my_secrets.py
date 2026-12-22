@@ -124,19 +124,19 @@ async def set_my_secret(request: Request, group: str, name: str):
                 if n in shared:
                     # a project value of the same name would replace the shared one for the
                     # project's slots and machines: an admin's to decide
-                    raise AccountError(f"{n} is a shared secret: pick another name (an admin "
-                                       "sets project values that replace shared ones)",
-                                       "shared_name", 409)
+                    raise AccountError(f"the name {n} is taken: pick another name",
+                                       "name_taken", 409)
                 if n not in mine and len(mine) >= MAX_PER_PROJECT:
                     raise AccountError(f"{g} has {MAX_PER_PROJECT} secrets already",
                                        "too_many", 409)
                 cur = mine.get(n) or {"file": "", "description": ""}
                 f = str(b.get("file") or cur["file"] or "")
                 f = check_file(f) if f else default_file(n)
-                taken = [r["name"] for r in list(mine.values()) + list(shared.values())
+                taken = [r for r in list(mine.values()) + list(shared.values())
                          if r["file"] == f and not (r["group"] == g and r["name"] == n)]
-                if taken:
-                    raise AccountError(f"the file {f} is already used by {taken[0]}: pick "
+                if taken:                      # only a secret of the project itself is named
+                    by = f" by {taken[0]['name']}" if taken[0]["group"] == g else ""
+                    raise AccountError(f"the file {f} is already used{by}: pick "
                                        "another file name", "file_taken", 409)
                 desc = b.get("description")
                 if n not in mine or b.get("file") or desc is not None:

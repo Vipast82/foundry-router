@@ -34,6 +34,7 @@ never overridden silently.
 
 from __future__ import annotations
 
+import contextvars
 import importlib.util
 import json
 import os
@@ -1788,7 +1789,8 @@ Change no code or test file in this session; if one needs changing, stop and rep
                 c = read(log)
                 if c is not None:
                     progress(c)
-        th = threading.Thread(target=loop, daemon=True, name="lune-progress")
+        th = threading.Thread(target=contextvars.copy_context().run, args=(loop,), daemon=True,
+                              name="lune-progress")
         th.start()
         return th
 
@@ -3203,7 +3205,7 @@ def _concurrently(jobs: list) -> list:
     if len(jobs) <= 1:
         return [j() for j in jobs]
     with ThreadPoolExecutor(max_workers=len(jobs)) as ex:
-        futs = [ex.submit(j) for j in jobs]
+        futs = [ex.submit(contextvars.copy_context().run, j) for j in jobs]
         wait(futs)
     return [f.result() for f in futs]
 

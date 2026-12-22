@@ -29,10 +29,10 @@ import gzip
 import json
 import os
 import re
+import sqlite3
 import time
 import uuid
 from pathlib import Path
-from typing import Optional
 
 MAX_EVENTS = 2000                   # per batch
 MAX_BYTES = 32 * 1024 * 1024        # per batch, as JSON
@@ -100,13 +100,29 @@ def waiting(svc) -> dict:
             "oldest": min((f.stat().st_mtime for f in files if f.exists()), default=None)}
 
 
+# the store itself cannot be written now: busy, locked, read-only, I/O, corrupt, full,
+# cannot be opened, not a database
+_STORE_CODES = (5, 6, 8, 10, 11, 13, 14, 26)
+
+
+def _store_fault(e: Exception) -> bool:
+    code = getattr(e, "sqlite_errorcode", None)
+    if code is not None:
+        return code & 0xFF in _STORE_CODES
+    return isinstance(e, sqlite3.DatabaseError) and any(
+        w in str(e).lower() for w in ("locked", "busy", "full", "disk i/o", "malformed", "readonly",
+                                      "unable to open", "not a database"))
+
+
 def ingest(store, d: Path, log=lambda s: None, stop=lambda: False) -> dict:
     """Fold every spooled batch into `store` (the preparation worker's own store).
     A file that cannot be read is renamed .bad and left behind, never retried
-    forever. Returns counts."""
+    forever. A store that cannot be written now (locked, a full disk) is no fault of
+    the batch: it stays in the spool for the next run (`later`). Returns counts."""
     from foundry_training.schema import Event
     fields = set(Event.__dataclass_fields__)
     out = {"files": 0, "events": 0, "new": 0, "bad": 0, "sources": {}}
+    failing = 0                          # in a row: the store itself, so no use going on
     for p in pending(d):
         if stop():
             break
@@ -121,7 +137,15 @@ def ingest(store, d: Path, log=lambda s: None, stop=lambda: False) -> dict:
                 e.setdefault("source_adapter", source)
                 events.append(Event(**e))
             new, _old = store.put_events(events)
+            failing = 0
         except Exception as e:                                    # noqa: BLE001
+            if _store_fault(e):
+                out["later"] = out.get("later", 0) + 1
+                log(f"mirror: {p.name} waits for the next run ({type(e).__name__}: {e})")
+                failing += 1
+                if failing >= 3:
+                    break
+                continue
             out["bad"] += 1
             log(f"mirror: {p.name} could not be folded in ({type(e).__name__}: {e}); kept as .bad")
             try:

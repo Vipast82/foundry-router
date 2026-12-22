@@ -2,8 +2,9 @@
 export/import, and non-secret diagnostic bundles.
 
 History    every saved config.yaml state is a version (raw YAML, so ${VAR}
-           references stay as written), with the top-level sections it
-           changed. Restoring a version is itself a save (so it can be undone)
+           references stay as written; literal secrets are <redacted>, and a
+           restore takes them from the current config), with the top-level
+           sections it changed. Restoring a version is itself a save (so it can be undone)
            and applies what can change live; the rest is listed as "restart
            to apply".
 Snapshots  personas, pause switches, tool and model overrides aren't in
@@ -28,7 +29,6 @@ import os
 import platform
 import re
 import sys
-import time
 import zipfile
 from typing import Any, Optional
 
@@ -39,11 +39,22 @@ from .db import utcnow
 log = logging.getLogger(__name__)
 
 REDACTED = "<redacted>"
-_SECRET_KEY_RE = re.compile(r"(^|_)(api_?key|key|token|secret|password|passwd|credentials?)$", re.I)
+# webhook_url: who knows an ntfy topic's or a chat hook's address may use it
+_SECRET_KEY_RE = re.compile(r"(^|_)(api_?key|key|token|secret|password|passwd|credentials?|"
+                            r"webhook_url)$", re.I)
 _ENV_REF_RE = re.compile(r"^\$\{[A-Za-z_][A-Za-z0-9_]*\}$")
 _SECRET_ENV_RE = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|PASSWD)", re.I)
 _BEARER_RE = re.compile(r"(?i)(bearer\s+|x-api-key[\"':=\s]+)([A-Za-z0-9._\-]{8,})")
 _KEYLIKE_RE = re.compile(r"\b(sk-[A-Za-z0-9_\-]{12,}|sk-ant-[A-Za-z0-9_\-]{12,})\b")
+# secrets inside an address: user:password@, a token as the user of an http address, ?token=...
+# (a ${VAR} stays)
+_URL_SECRETS = (
+    re.compile(r"(://[^/@\s:\"']*:)(?!\$\{\w+\}@)([^/@\s\"']+)(?=@)"),
+    re.compile(r"(https?://)(?!\$\{\w+\}@)([^/@\s:\"']+)(?=@)", re.I),
+    re.compile(r"([?&](?:[\w.-]*[_.-])?(?:api_?key|auth_?key|key|access_?token|token|secret|"
+               r"password|passwd|auth|sig|signature)=)(?!\$\{)([^&#\s\"']+)", re.I))
+ACCESS_SECTIONS = ("clients", "client_auth", "users_auth")    # a restore never changes these
+KEEP_VERSIONS = 500                     # saved config versions kept; older ones go
 
 
 # -- redaction -------------------------------------------------------------------
@@ -69,31 +80,82 @@ def redact(obj: Any) -> Any:
         return out
     if isinstance(obj, list):
         return [redact(v) for v in obj]
+    if isinstance(obj, str) and "://" in obj:
+        for rx in _URL_SECRETS:
+            obj = rx.sub(lambda m: m.group(1) + REDACTED, obj)
     return obj
 
 
-def merge_redacted(new: Any, current: Any) -> Any:
+# what a secret of an entry is sent to
+_ADDRESSES = ("url", "endpoint", "embed_url", "management_url", "webhook_url", "archive_smb_server")
+
+
+def _default(path: str, key: str) -> str:
+    """The address the router uses for an entry of the configuration that names none."""
+    from .config import AppConfig
+    cls: Any = AppConfig
+    for part in re.sub(r"\[[^\]]*\]", "", path).split(".") if path else ():
+        f = getattr(cls, "model_fields", {}).get(part)
+        cls = f.annotation if f else None
+        while cls is not None and not hasattr(cls, "model_fields"):     # list[X], Optional[X]
+            cls = next(iter(getattr(cls, "__args__", ())), None)
+    f = getattr(cls, "model_fields", {}).get(key)
+    return f.default if f is not None and isinstance(f.default, str) else ""
+
+
+def _other_address(new: dict, cur: dict, path: str) -> bool:
+    for k in _ADDRESSES:
+        if k not in new and k not in cur:
+            continue
+        a, c = (str(d[k] or "") if k in d else _default(path, k) for d in (new, cur))
+        if a != REDACTED and a.rstrip("/") not in (c.rstrip("/"), str(redact(c)).rstrip("/")):
+            return True
+    return False
+
+
+def merge_redacted(new: Any, current: Any, lost: Optional[list] = None, path: str = "") -> Any:
     """`new` with every <redacted> value replaced by the value at the same
     path in `current` (list items matched by `name` when they have one), or
-    dropped when there is none."""
+    dropped when there is none (its path is added to `lost`). An address with a
+    <redacted> part comes back only when the rest of it is unchanged; an entry of a
+    list whose own `url` cannot come back stays as it is now, or is left out. An entry with
+    another address than now gets none of the secrets: they were for the address of now."""
     if isinstance(new, dict):
         cur = current if isinstance(current, dict) else {}
+        if _other_address(new, cur, path):
+            cur = {}
         out = {}
         for k, v in new.items():
-            if v == REDACTED:
-                if k in cur and cur[k] != REDACTED:
-                    out[k] = cur[k]
+            at = f"{path}.{k}" if path else str(k)
+            if isinstance(v, str) and REDACTED in v:
+                c = cur.get(k)
+                if isinstance(c, str) and REDACTED not in c and v in (REDACTED, redact(c)):
+                    out[k] = c
+                elif lost is not None:
+                    lost.append(at)
                 continue
-            out[k] = merge_redacted(v, cur.get(k))
+            out[k] = merge_redacted(v, cur.get(k), lost, at)
         return out
     if isinstance(new, list):
         cur = current if isinstance(current, list) else []
         by_name = {c.get("name"): c for c in cur if isinstance(c, dict) and c.get("name")}
         out = []
         for i, v in enumerate(new):
+            if isinstance(v, str) and REDACTED in v:
+                same = [c for c in cur if isinstance(c, str) and REDACTED not in c and redact(c) == v]
+                out += same[:1]
+                if not same and lost is not None:
+                    lost.append(f"{path}[{i}]")
+                continue
             match = by_name.get(v.get("name")) if isinstance(v, dict) and v.get("name") else (
                 cur[i] if i < len(cur) else None)
-            out.append(merge_redacted(v, match))
+            name = v.get("name") if isinstance(v, dict) else None
+            got = merge_redacted(v, match, lost, f"{path}[{name or i}]")
+            if isinstance(got, dict) and "url" in v and "url" not in got:
+                if not (isinstance(match, dict) and match.get("url")):
+                    continue
+                got = copy.deepcopy(match)
+            out.append(got)
         return out
     return new
 
@@ -118,6 +180,10 @@ def secret_values(svc) -> set[str]:
         elif isinstance(o, list):
             for v in o:
                 walk(v)
+        elif isinstance(o, str) and "://" in o:
+            # shorter ones are words that stand elsewhere too
+            vals.update(m.group(2) for rx in _URL_SECRETS for m in rx.finditer(o)
+                        if len(m.group(2)) >= 8)
     walk(svc.config_store.config.model_dump())
     for k, v in os.environ.items():
         if _SECRET_ENV_RE.search(k) and v and len(v) >= 6:
@@ -156,32 +222,50 @@ class ConfigHistory:
         self._source: Optional[str] = None
         svc.config_store.on_saved = getattr(svc.config_store, "on_saved", [])
         svc.config_store.on_saved.append(self._saved)
+        self._clean_old()
         self._record_startup()
 
     def _last(self) -> Optional[dict]:
         return self.db.query_one("SELECT * FROM config_versions ORDER BY id DESC LIMIT 1")
 
+    def _clean_old(self) -> None:
+        """Once: the versions that older releases saved hold their secrets in clear."""
+        if self.db.kv_get("config_versions_clean"):
+            return
+        for r in self.db.query("SELECT id, yaml FROM config_versions"):
+            try:
+                text = _dump(redact(yaml.safe_load(r["yaml"]) or {}))
+            except yaml.YAMLError:
+                continue
+            if text != r["yaml"]:
+                self.db.execute("UPDATE config_versions SET yaml=? WHERE id=?", (text, r["id"]))
+        self.db.kv_set("config_versions_clean", "1")
+
     def _record_startup(self) -> None:
-        raw = self.svc.config_store.raw
-        text = _dump(raw)
+        raw = redact(self.svc.config_store.raw)
         last = self._last()
-        if last is None or last["yaml"] != text:
-            before = yaml.safe_load(last["yaml"]) if last else {}
+        before = redact(yaml.safe_load(last["yaml"]) or {}) if last else {}
+        if last is None or before != raw:
             src = "startup" if last is None else "changed outside Foundry (file edited)"
             notes = getattr(self.svc.config_store, "migration_notes", None)
             if notes:
                 src += " · " + "; ".join(notes)
-            self._insert(src, changed_sections(before or {}, raw), text)
+            self._insert(src, changed_sections(before, raw), raw)
 
-    def _insert(self, source: str, sections: list, text: str) -> int:
-        return self.db.execute("INSERT INTO config_versions (ts, source, sections, yaml) "
-                               "VALUES (?,?,?,?)", (utcnow(), source, json.dumps(sections), text))
+    def _insert(self, source: str, sections: list, raw: dict) -> int:
+        """A version holds no secret, only that one was set (restore() takes it from the config)."""
+        vid = self.db.execute("INSERT INTO config_versions (ts, source, sections, yaml) "
+                              "VALUES (?,?,?,?)", (utcnow(), source, json.dumps(sections),
+                                                   _dump(redact(raw))))
+        self.db.execute("DELETE FROM config_versions WHERE id <= (SELECT id FROM config_versions "
+                        "ORDER BY id DESC LIMIT 1 OFFSET ?)", (KEEP_VERSIONS,))
+        return vid
 
     def _saved(self, before: dict, after: dict) -> None:
         secs = changed_sections(before, after)
         if not secs:
             return
-        self._insert(self._source or "save", secs, _dump(after))
+        self._insert(self._source or "save", secs, after)
 
     def versions(self, limit: int = 50) -> list[dict]:
         rows = self.db.query("SELECT id, ts, source, sections FROM config_versions "
@@ -208,8 +292,23 @@ class ConfigHistory:
         row = self.get(vid)
         if row is None:
             raise KeyError(vid)
-        target = yaml.safe_load(row["yaml"]) or {}
-        return await apply_raw(self.svc, target, source=f"restore of version {vid}")
+        lost: list = []
+        now = self.svc.config_store.raw
+        target = merge_redacted(redact(yaml.safe_load(row["yaml"]) or {}), now, lost)
+        kept = []                       # who may sign in stays as it is: a revoked key stays revoked
+        for k in ACCESS_SECTIONS:
+            if (target.get(k) or None) != (now.get(k) or None):
+                kept.append(k)
+            target.pop(k, None)
+            if k in now:
+                target[k] = copy.deepcopy(now[k])
+        lost = [p for p in lost if not p.startswith(ACCESS_SECTIONS)]
+        out = await apply_raw(self.svc, target, source=f"restore of version {vid}")
+        if kept:
+            out["access_kept"] = kept
+        if lost:                        # not in the config any more: to be entered again
+            out["secrets_missing"] = lost
+        return out
 
 
 async def apply_raw(svc, new_raw: dict, source: str) -> dict:
@@ -413,9 +512,12 @@ async def import_bundle(svc, bundle: dict, sections: list, persona_mode: str = "
     report: dict = {"snapshot": snapshot(svc, "before import")}
     if "config" in sections and isinstance(bundle.get("config"), dict):
         from .config import migrate_raw
+        lost: list = []
         new_raw, notes = migrate_raw(merge_redacted(copy.deepcopy(bundle["config"]),
-                                                    svc.config_store.raw))
+                                                    svc.config_store.raw, lost))
         report["config"] = await apply_raw(svc, new_raw, source="import")
+        if lost:                        # masked in the bundle and not known here
+            report["config"]["secrets_missing"] = lost
         if notes:
             report["config"]["migrated"] = notes
     report.update(import_state(svc, bundle, sections, persona_mode))

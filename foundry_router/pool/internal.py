@@ -344,8 +344,19 @@ class InternalPool(BackendPool):
     # -- lifecycle ----------------------------------------------------------------
 
     async def start(self) -> None:
+        self._health_task = asyncio.create_task(self._health_loop())    # sleeps first
         await self.check_all()  # synchronous first pass so startup has a model map
-        self._health_task = asyncio.create_task(self._health_loop())
+
+    def keep_states(self, old) -> None:
+        """This pool replaces `old`: a backend whose settings are the same keeps its health,
+        breaker, busy count and queue, because the old pool's calls still run on it."""
+        for name, s in self.backends.items():
+            was = (getattr(old, "backends", None) or {}).get(name)
+            if was is None or (was is not s and (was.config is s.config or was.config != s.config)):
+                continue
+            self.backends[name] = was
+            if name in old.gates:
+                self.gates[name] = old.gates[name]
 
     async def stop(self) -> None:
         if self._health_task:

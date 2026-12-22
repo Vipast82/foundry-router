@@ -76,7 +76,7 @@ import foundry_platform as _plat
 from . import states as S
 from .adapters import build_project
 from .engine import Coordinator
-from .profile import ProfileError, find_profiles
+from .profile import ProfileError
 from .store import OwnerLost, Store
 
 
@@ -326,7 +326,7 @@ class _ProcessFiles:
         bg = getattr(self.c, "bg_checks", None)
         if bg is not None:
             try:
-                checks = [f"{j['label']} {j['seconds']} s" for j in bg.running()]
+                checks = [f"{j['label']} {j['seconds']} s" for j in bg.running() + bg.left()]
             except Exception:                                     # noqa: BLE001
                 checks = []
         try:
@@ -388,7 +388,16 @@ _WRITING = {("unblock", None), ("extend-time", None), ("approve", None), ("rejec
             ("tracks", "set-max-agents"), ("frontier", "request"), ("frontier", "return"),
             ("prep", "add"), ("prep", "remove"), ("prep", "move"), ("prep", "run-now"),
             ("orders", "add"), ("orders", "cancel"),
-            ("kit", "upgrade")}                # v0.181.334: --queue adds a Repo change
+            ("kit", "upgrade"),                # v0.181.334: --queue adds a Repo change
+            ("tick", None), ("tracks", "set-slot"), ("tracks", "set-needs"),
+            ("tracks", "bring-home"), ("tracks", "propose"),
+            ("config-pull", None), ("studio-calls", "run"),
+            ("memory", "init"), ("memory", "import-state"), ("memory", "add"),
+            ("memory", "reindex"), ("playbook", "init"), ("playbook", "add"),
+            ("playbook", "reindex"),
+            *(("slot-keep", k) for k in ("push", "save-dirty", "sparse", "repack", "foundry",
+                                         "image", "lane-keys", "upgrade"))}
+# (a new command is entered here, or in the list of reading ones in the tests)
 
 
 def _slot_keep_cmd(c, a) -> int:
@@ -606,7 +615,9 @@ def _writes(a) -> bool:
     cmd = a.cmd
     sub = (getattr(a, "qcmd", None) or getattr(a, "tcmd", None) or getattr(a, "action", None)
            or getattr(a, "pqcmd", None) or getattr(a, "ocmd", None)
-           or getattr(a, "kitcmd", None))
+           or getattr(a, "kitcmd", None) or getattr(a, "mcmd", None)
+           or getattr(a, "pcmd", None) or getattr(a, "sccmd", None) or getattr(a, "kcmd", None)
+           or ("--apply" if getattr(a, "apply", False) else None))
     return (cmd, None) in _WRITING or (cmd, sub) in _WRITING
 
 
@@ -1836,6 +1847,8 @@ def _dispatch(a, c: Coordinator) -> int:
         finally:
             if bridge is not None:
                 bridge.stop()
+            from . import lane_tunnel
+            lane_tunnel.MANAGER.stop()           # no ssh of this process outlives it
             s.release_owner(me)
             if life is not None:
                 life.close()

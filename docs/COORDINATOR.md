@@ -693,15 +693,23 @@ twice, and a run that did not print one of the named lines. A game without the l
 a new player: from an empty profile, on a desktop and on a phone-sized screen, one step of a list
 after the other, with a mouse and a keyboard and nothing else. It answers from pictures of the screen.
 A second reader then gets the step, the inputs and the pictures, but not the player's opinion. A
-step works only when both say so; when they do not agree it counts as not working.
+step works only when both say so. When one says it works and the other that it does not, it counts as
+not working, and the owner decides on the page; how often that happens, and how the owner decided, is
+counted there.
+
+A fault of the harness is no fault of the game: when an input was not made, the second reader cannot
+tell from the pictures, or the walk ended before the other screen of a step for both, the step is "not
+walked". It neither fails nor counts as
+repaired, and it still holds a milestone.
 
 **When.** After `player_walk_every` finished sprints, before a sprint of `player_walk_milestones`, and
 when the owner presses "Walk now". A milestone sprint starts only after a walk that began after its
-turn came and left no Critical or High step broken or not reached. A walk takes Studio and the main
+turn came and left no Critical or High step broken or not walked, or after the owner let it start
+with a reason (Automation -> Player walk). A walk takes Studio and the main
 checkout as a merge gate does: main sprints and merges wait, tracks go on. A new main sprint waits for
 a due walk, for two hours a day of a free main line at most; then the line goes on and the owner is
 told. It ends after `player_walk_minutes`; steps left over, a phone pass that never began included,
-count as not reached. One that cannot run is tried again after 30 minutes, then less often; after
+count as not walked. One that cannot run is tried again after 30 minutes, then less often; after
 three failures in a row, or six hours in which it could not even be tried, the owner is told why.
 
 **Who sees the list.** The admin and the project's owner, on Automation -> Player walk. The router
@@ -720,6 +728,14 @@ owner writes, and what the plans of the sprints finished since the last walk pro
 by the second reader's persona, never by a session that built it. A step from a plan is Medium at
 most, so it holds no milestone until the owner raises it. Other defects the player notices are
 proposals: they count only once the owner takes them.
+
+**What only the owner does.** To remove, reword, lower or switch off a step that is on, and to let a
+milestone start with steps open. Each needs a reason, and the page keeps who, when and why. The
+coordinator and the Lead have no route for it. No sprint is started for a step by itself: the owner
+gives a finding to a sprint and names it at the step. A step that still does not work at two walks
+after that sprint had finished is named in the notice, for the owner to decide how it goes on.
+
+There is no agent session of a walk, so there is no transcript to delete (D74).
 
 **The empty profile.** `player_walk_reset` names a Luau file of the game that empties the test
 player's saved entries under their Studio names and answers `PROFILE EMPTY`. Without it no walk runs.

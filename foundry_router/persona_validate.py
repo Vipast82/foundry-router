@@ -135,7 +135,8 @@ async def _route(run: _Run) -> bool:
     denied = []
     for c in cands:
         v = await svc.guardrails.check_paid_call(c, svc.pool.backend_info(c),
-                                                 svc.registry.get(c), RequestGuardState(), eff)
+                                                 svc.registry.get(c), RequestGuardState(), eff,
+                                                 reserve=False)
         if v.allowed:
             run.add("route", "ok", f"{c}" + (f" on {backend}" if backend else "")
                     + (f" (after {', '.join(denied)} denied)" if denied else ""))

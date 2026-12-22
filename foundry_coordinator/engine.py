@@ -14,9 +14,11 @@ adapter.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
+import sqlite3
 import time
 import uuid
 from typing import Callable, Optional
@@ -42,6 +44,7 @@ from . import scope as scope_rules
 from .store import OwnerLost, Store
 
 REVIEW_ERRORS_BEFORE_BLOCK = 3
+DB_ERRORS_MAX = 5        # this many ticks in a row ending on a database error end the process
 CEILING_FAST_S = 180     # a session over the context ceiling this soon after it started ...
 CEILING_FAST_MAX = 2     # ... this many times in a row: the ceiling is skipped for the task
 REVIEW_MAX_TOKENS_CAP = 16000      # a review cut at max_tokens retries with 2x room up to this
@@ -617,9 +620,15 @@ class Coordinator:
 
     def run(self, poll_seconds: float = 5, max_ticks: Optional[int] = None,
             until_settled: bool = False, owner: str = "") -> None:
-        n = 0
+        n = failed = 0
         while True:
-            acted = self.tick()
+            acted, broken = [], None
+            try:
+                acted = self.tick()
+            except sqlite3.Error as e:
+                # a busy database: the next tick goes on; one that stays broken ends the process
+                broken = e
+                self.log(f"tick ended on a database error: {type(e).__name__}: {e}")
             for a in acted:
                 self.log(a)
             for hook in list(self.after_tick):
@@ -629,13 +638,21 @@ class Coordinator:
                         hook()
                 except Exception as e:                            # noqa: BLE001
                     self.log(f"after-tick hook failed: {type(e).__name__}: {e}")
-            if owner and not self.store.heartbeat(owner):
-                raise OwnerLost(f"another coordinator ({self.store.owner()}) has taken this "
-                                "store; this one stops")
+            try:
+                if owner and not self.store.heartbeat(owner):
+                    raise OwnerLost(f"another coordinator ({self.store.owner()}) has taken this "
+                                    "store; this one stops")
+                settled = until_settled and self.settled()
+            except sqlite3.Error as e:
+                broken = e
+                self.log(f"heartbeat not written: {type(e).__name__}: {e}")
             n += 1
+            failed = failed + 1 if broken else 0
+            if broken and (failed >= DB_ERRORS_MAX or (max_ticks and n >= max_ticks)):
+                raise broken
             if max_ticks and n >= max_ticks:
                 return
-            if until_settled and self.settled():
+            if not broken and settled:
                 return
             time.sleep(poll_seconds)
 
@@ -753,7 +770,6 @@ class Coordinator:
         """Commit the sprint's own tool-written files ([automation] auto_commit_task_files)
         that a session left dirty. True when a commit was made."""
         from .automation import get as auto_get
-        from .profile import matches_any
         from . import bookkeeping as BK
         tid = t["task_id"]
         pats = [str(x).replace("{task}", tid) for x in (auto_get(P, "auto_commit_task_files")
@@ -2484,8 +2500,8 @@ class Coordinator:
                     "open_steps": pending[:12]},
                     verification_id=vid, head_sha=head,
                     next_action="continue BUILD from committed plan",
-                    data={**data, "findings": None, "build_progress": key,
-                          "build_stalls": stalls, "free_retry": True})
+                    data_was=t["data"], data={**data, "findings": None, "build_progress": key,
+                                              "build_stalls": stalls, "free_retry": True})
             self.store.event(pid, tid, "build_progress_stalled", detail={
                 "open_steps": pending[:12], "stalls": stalls, "head": head})
         if fails and self._commit_owner_question(P, t, head, vid, fails):
@@ -2499,7 +2515,8 @@ class Coordinator:
                         for r in fails]))
             return self.store.transition(pid, tid, S.CHANGES_REQUIRED, {
                 "verification_id": vid, "findings": findings},
-                verification_id=vid, head_sha=head, data={**t["data"], "findings": findings})
+                verification_id=vid, head_sha=head, data_was=t["data"],
+                data={**t["data"], "findings": findings})
         if unknown:
             self.store.release(pid, tid)
             return self._stop(P, t, S.BLOCKED, {
@@ -3863,7 +3880,8 @@ class Coordinator:
             return               # B4: the same warm session fixes it (one round, no cold start)
         self.store.transition(P.id, t["task_id"], S.CHANGES_REQUIRED, {
             "review_id": rev["review_id"], "findings": findings, "verdict": "CHANGES_REQUIRED"},
-            review_id=rev["review_id"], data={**t["data"], "findings": findings})
+            review_id=rev["review_id"], data_was=t["data"],
+            data={**t["data"], "findings": findings})
 
     # -- APPROVED / CLOSING ----------------------------------------------------------
 
@@ -3904,6 +3922,7 @@ class Coordinator:
             return self.store.transition(pid, tid, S.AWAITING_HUMAN, {
                 "awaiting": "approval: " + ", ".join(need)},
                 awaiting="approval: " + ", ".join(need),
+                data_was=t["data"],
                 data={**t["data"], "stage": "before_close", "awaiting_kinds": need})
         self.store.transition(pid, tid, S.CLOSING, {"approvals_ok": True}, phase="closeout",
                               next_action="closeout")
@@ -3987,9 +4006,10 @@ class Coordinator:
                 except Exception as e:                            # noqa: BLE001
                     self._release_session(P, t)
                     return self._note(P, t, f"could not start the closeout session: {e}")
-                self.store.update_task(pid, tid, run_id=run_id, sessions=t["sessions"] + 1,
-                                       session_id=sid)
-                self.store.merge_data(pid, tid, closeout_session=sid)
+                with self.store.tx():        # one write: half of it starts a second session
+                    self.store.update_task(pid, tid, run_id=run_id, sessions=t["sessions"] + 1,
+                                           session_id=sid)
+                    self.store.merge_data(pid, tid, closeout_session=sid)
                 return
             if t["data"].get("closeout_done") != sid:
                 s = self._poll(P, t, sid, phase="closeout")
@@ -4153,7 +4173,6 @@ class Coordinator:
         None when it can't); closeout_template_finish(spec, ctx) may return more
         files to commit after the first commit (e.g. done_check output for the
         evidence log), or {"error": why} to hand over to the session."""
-        from . import bookkeeping as BK
         pid, tid = P.id, t["task_id"]
         fn = getattr(P.adapter, "closeout_template", None)
         if not callable(fn) or (P.profile.raw.get("closeout") or {}).get("template") is False:
@@ -4284,7 +4303,7 @@ class Coordinator:
             return self._note(P, t, f"closeout incomplete, retrying with a fresh session: {why[:200]}")
         self.store.release(pid, tid)
         self.store.transition(pid, tid, S.CHANGES_REQUIRED, {
-            "findings": [f"closeout: {why}"], "closeout_id": cid},
+            "findings": [f"closeout: {why}"], "closeout_id": cid}, data_was=t["data"],
             data={**t["data"], "findings": [f"closeout: {why}"], "closeout_session": None,
                   "closeout_done": None, "closeout_attempts": 0})
 
@@ -4426,8 +4445,8 @@ class Coordinator:
                 self.store.revoke_approvals(pid, tid, why)
                 return self.store.transition(pid, tid, S.VERIFYING, {"invalidated": why})
             if not self._approvals_needed(P, t, spec, "before_close", t["reviewed_sha"]):
-                a = self.store.approvals(pid, tid)[-1]
-                return self.store.transition(pid, tid, S.CLOSING, {"approval_id": a["approval_id"]},
+                return self.store.transition(pid, tid, S.CLOSING,
+                                             {"approval_id": self._approval_id(pid, tid)},
                                              phase="closeout")
         elif stage == "after_close":
             if "visual" in (t["data"].get("awaiting_kinds") or []):
@@ -4448,9 +4467,13 @@ class Coordinator:
             if not self._approvals_needed(P, t, spec, "after_close", t["head_sha"]):
                 if self._lc(P, "obligations"):
                     self.obligations.evaluate(P, t, t["head_sha"], phases=("APPROVAL",))
-                a = self.store.approvals(pid, tid)[-1]
                 return self.store.transition(pid, tid, S.COMPLETE, {
-                    "approval_id": a["approval_id"], "closeout_id": t["closeout_id"]})
+                    "approval_id": self._approval_id(pid, tid), "closeout_id": t["closeout_id"]})
+
+    def _approval_id(self, pid: str, tid: str) -> str:
+        """The newest approval; the profile's rule may be gone while the task waited."""
+        rows = self.store.approvals(pid, tid)
+        return rows[-1]["approval_id"] if rows else "none: approval no longer required"
 
     # -- PAUSED --------------------------------------------------------------------------
 
@@ -4535,7 +4558,7 @@ class Coordinator:
                 self.store.update_session(sid, status="prompted", prompt_ts=ts, ended_ts=None)
         return self.store.transition(project_id, task_id, target,
                                      {"resumed": note or f"resumed by {actor}"}, actor=actor,
-                                     data=data)
+                                     data_was=t["data"], data=data)
 
     def hold(self, project_id: str, task_id: str, owner: str, reason: str,
              minutes: float = 0, actor: str = "operator") -> dict:
@@ -4591,7 +4614,7 @@ class Coordinator:
             self._release_session(P, t)
         self.helpers.abort_running(P, task_id, "cancelled", f"task paused: {reason}"[:300])
         return self.store.transition(project_id, task_id, S.PAUSED, {
-            "reason": reason, "resume_state": t["state"]}, actor=actor,
+            "reason": reason, "resume_state": t["state"]}, actor=actor, data_was=t["data"],
             data={**t["data"], "resume_action": "continue" if t["state"] in S.WRITING else None,
                   "resume_session": t["session_id"] if t["state"] in S.WRITING else None})
 
@@ -4735,7 +4758,7 @@ class Coordinator:
                                  "AND task_id=?", (project_id, task_id))[0]["n"]
                 self._lc_backfill(P, t)
             out = self.store.transition(project_id, task_id, S.READY, evidence,
-                                        actor=actor, data=data, **fields)
+                                        actor=actor, data_was=t["data"], data=data, **fields)
             lead = self._lead_any() if case_id else None
             if lead is not None and hasattr(lead, "cancel"):
                 lead.cancel(case_id, f"operator unblock by {actor}: {resolution}"[:300],
@@ -4785,8 +4808,9 @@ class Coordinator:
         t = self.store.task(project_id, task_id)
         f = [f"{approver}: {x}" for x in findings]
         return self.store.transition(project_id, task_id, S.CHANGES_REQUIRED, {"findings": f},
-                                     actor=approver, data={**t["data"], "findings": f,
-                                                           "stage": None, "awaiting_kinds": None})
+                                     actor=approver, data_was=t["data"],
+                                     data={**t["data"], "findings": f,
+                                           "stage": None, "awaiting_kinds": None})
 
     def answer(self, project_id: str, task_id: str, answer: list, actor: str = "operator") -> dict:
         """Answer the coding session's question (or permission request) and let
@@ -4828,7 +4852,7 @@ class Coordinator:
         # a closeout session is polled from CLOSING, an implementation one from IMPLEMENTING
         return self.store.transition(P.id, t["task_id"],
                                      S.CLOSING if back == S.CLOSING else S.IMPLEMENTING,
-                                     evidence, actor=actor, data=data)
+                                     evidence, actor=actor, data_was=t["data"], data=data)
 
     def _question_pending(self, P: Project, t: dict):
         """True while Kilo still holds the task's request, False once it has
@@ -5747,15 +5771,17 @@ class Coordinator:
                 self.store.transition(pid, tid, S.READY, {
                     "resolution": f"readiness re-check passed ({rb.get('cls')} cleared after "
                                   f"{rb.get('checks', 1)} check(s))", "actor": "engine"},
-                    data=rest)
+                    data_was=t["data"], data=rest)
                 return
             n = int(rb.get("checks") or 1) + 1
             back = min(int(rb.get("retry_s") or 120) * (2 ** (n - 1)), 3600)
             text = self._lc_readiness_text(r)
-            self.store.update_task(pid, tid, blocker=text, data={
-                **data, "readiness": r["items"], "blocker_class": r["cls"], "readiness_block": {
-                **r, "since": rb.get("since"), "checks": n, "retry_s": rb.get("retry_s"),
-                "retry_at": (self.clock() + back) if r["auto"] else None}})
+            with self.store.tx():
+                self.store.update_task(pid, tid, blocker=text)
+                self.store.merge_data(pid, tid, readiness=r["items"], blocker_class=r["cls"],
+                                      readiness_block={
+                    **r, "since": rb.get("since"), "checks": n, "retry_s": rb.get("retry_s"),
+                    "retry_at": (self.clock() + back) if r["auto"] else None})
             return
         dw = data.get("decision_wait")
         if not dw:
@@ -6495,9 +6521,11 @@ class Coordinator:
                                            actions=str(rep.get("summary") or ""),
                                            work_files=build.get("work_files"),
                                            checklist=build.get("checklist"))
-                self.recovery.close_repair(P, t, self._lc_attempt_no(P, t), end_rev=head,
+                moved = bool(prev and prev != head)
+                self.recovery.close_repair(P, t, end_rev=head,
                                            diff_files=P.ws.changed_files(prev, head)
-                                           if prev and prev != head else [])
+                                           if moved else [],
+                                           outcome="committed" if moved else "no_change")
             self._lc_safe(P, tid, "mark_session", mark)
 
     # -- VERIFYING: promotion and the submission gate --------------------------------
@@ -7621,12 +7649,16 @@ class Coordinator:
                        + ([op["path"]] if op.get("path") else []),
                        result=f"{op['op']}: started",
                        detail={"op": op, "case_id": cid, "source_revision": rev})
-            try:
-                ok, result, validation = self._lead_op(P, t, case, op, spec, s, actor)
-            except Exception as e:                                # noqa: BLE001
-                ok, result, validation = False, f"{type(e).__name__}: {e}"[:500], {}
-            L._upd(key, status="done" if ok else "failed", result=f"{op['op']}: {result}"[:2000],
-                   validation=validation)
+            # (what only adds to a number is written together with its record: a restart
+            # between the two would add it again)
+            with self.store.tx() if op["op"] in ("extend_budget", "raise_bound") \
+                    else contextlib.nullcontext():
+                try:
+                    ok, result, validation = self._lead_op(P, t, case, op, spec, s, actor)
+                except Exception as e:                            # noqa: BLE001
+                    ok, result, validation = False, f"{type(e).__name__}: {e}"[:500], {}
+                L._upd(key, status="done" if ok else "failed",
+                       result=f"{op['op']}: {result}"[:2000], validation=validation)
             results.append(result)
             if not ok:
                 failures.append(f"{op['op']}: {result}")
@@ -7709,7 +7741,7 @@ class Coordinator:
         """(ok, result, validation) of one delegated operation, checked after."""
         import hashlib
         import shutil
-        from .lead import _match, OPEN_STATES
+        from .lead import _match
         from .obligations import DecisionConflict, DecisionRefused, OPERATOR_ONLY_KINDS
         pid, tid, cid = P.id, t["task_id"], case["case_id"]
         kind = op["op"]
@@ -7908,9 +7940,11 @@ class Coordinator:
                 except (DecisionRefused, DecisionConflict) as e:
                     return False, f"{type(e).__name__}: {e}"[:400], {}
             v = (self.lead.case(cid) or {}).get("validation") or {}
-            prev = list(v.get("approved_test_changes") or [])
+            # the Lead's own approvals: never `approved_test_changes`, which a coordinator
+            # repair takes as the operator's
+            prev = list(v.get("lead_test_changes") or [])
             if path not in prev:
-                self.lead._merge_validation(cid, approved_test_changes=prev + [path])
+                self.lead._merge_validation(cid, lead_test_changes=prev + [path])
             return True, f"test change to {path} recorded as decision {did}; it must still be " \
                          f"made and re-run", {"decision_id": did, "path": path}
         return False, f"unknown operation {kind}", {}

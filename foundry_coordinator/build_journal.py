@@ -384,7 +384,9 @@ def blender_args(cmd: str) -> list:
 def guard_log(ws: str, output: str) -> Optional[dict]:
     """The game's guard runner (tools/guard/run.py) prints `LOG <path>` and keeps the whole run
     in that file (CMD/START, the output, EXIT=, END:). None when the output names no log or the
-    log is unreadable; {"exit": None, ...} while the run has no EXIT= line yet."""
+    log is unreadable; {"exit": None, ...} while the run has no EXIT= line yet. A log whose first
+    line is `MARK: <random>` closes with `---- <random>`: only the EXIT= under it counts. A
+    game's older run.py writes no mark, and its last EXIT= line counts."""
     m = _GUARD_LOG.search(output or "")
     if not m:
         return None
@@ -394,16 +396,21 @@ def guard_log(ws: str, output: str) -> Optional[dict]:
         return None
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
-            text = f.read()[-2_000_000:]
+            text = f.read()
     except OSError:
         return None
-    lines = text.splitlines()
+    m = re.match(r"MARK: ([0-9a-f]+)\n", text)
+    close = f"---- {m.group(1)}" if m else "----"
+    lines = text[-2_000_000:].splitlines()
     out = {"path": rel, "exit": None, "start": None, "end": None, "lines": []}
-    seps = [i for i, ln in enumerate(lines) if ln.strip() == "----"]
+    seps = [i for i, ln in enumerate(lines) if ln.strip() in ("----", close)]
+    ended = not m or bool(seps) and lines[seps[-1]].strip() == close
+    if m and not ended:
+        seps = seps[:1]                  # still running: a `----` in the output closes nothing
     body = lines[seps[0] + 1:seps[-1]] if len(seps) >= 2 else \
         lines[seps[0] + 1:] if seps else lines
     out["lines"] = body
-    for ln in lines:
+    for i, ln in enumerate(lines):
         for key, tag in (("start", "START: "), ("end", "END: ")):
             if ln.startswith(tag):
                 try:
@@ -411,7 +418,7 @@ def guard_log(ws: str, output: str) -> Optional[dict]:
                                                          "%Y-%m-%d %H:%M:%S"))
                 except ValueError:
                     pass
-        if ln.startswith("EXIT="):
+        if ln.startswith("EXIT=") and (not m or ended and i == seps[-1] + 1):
             try:
                 out["exit"] = int(ln[5:].strip())
             except ValueError:

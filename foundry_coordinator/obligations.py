@@ -1249,7 +1249,8 @@ class Obligations:
             "decision_id", (project, task))]
 
     def decisions_block(self, project, task, cap: int = 3000) -> str:
-        """'Authorized decisions' for every prompt of the task (answered, active)."""
+        """'Authorized decisions' for every prompt of the task (answered, active). What does not
+        fit in `cap` is left out from the oldest on."""
         ans = [d for d in self.active_decisions(project, task) if d["status"] == "answered"]
         if not ans:
             return ""
@@ -1257,7 +1258,12 @@ class Obligations:
         for d in ans:
             lines.append(f"- [{d['kind']}] {d['question'][:300]} -> {_j(d['answer'])[:300]} "
                          f"({d['authority']}, {d['decision_id']})")
-        return "\n".join(lines)[:cap]
+        text, n = "\n".join(lines), 0
+        while len(text) > cap and n < len(ans) - 1:
+            n += 1
+            text = "\n".join([lines[0], f"- ({n} older decision(s) left out here; they stand too)",
+                              *lines[1 + n:]])
+        return text[:cap]
 
     # -- budget ledger -------------------------------------------------------------------
 

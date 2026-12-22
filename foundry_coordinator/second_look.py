@@ -125,7 +125,8 @@ def lead_paths(c, P, t: dict) -> set:
     from .lead import lead_self_changed_tests
     for case in lead.cases(P.id, t["task_id"]) or []:
         v = case.get("validation") or {}
-        out |= {str(x).replace("\\", "/") for x in v.get("approved_test_changes") or []}
+        out |= {str(x).replace("\\", "/") for k in ("approved_test_changes", "lead_test_changes")
+                for x in v.get(k) or []}
         rev = str(case.get("source_revision") or "")
         if rev and lead._lead_fixed(case["case_id"]):
             out |= set(lead_self_changed_tests(P, rev))

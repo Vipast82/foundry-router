@@ -252,11 +252,28 @@ def _load_state() -> dict:
 
 
 def _save_state(state: dict) -> None:
+    """Best effort (it only saves a second download): several sessions' adapters share the
+    file, each writes under its own name first, and an error never costs a job its answer."""
     items = sorted(state.items(), key=lambda kv: kv[1].get("t", 0))[-2000:]
-    tmp = str(_state_path()) + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(dict(items), f)
-    os.replace(tmp, _state_path())
+    tmp = ""
+    try:
+        path = str(_state_path())
+        tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(dict(items), f)
+        for left in (4, 3, 2, 1, 0):
+            try:
+                return os.replace(tmp, path)
+            except PermissionError:               # Windows: another session reads it now
+                if not left:
+                    raise
+                time.sleep(0.05)
+    except OSError as e:
+        log(f"saved.json not written: {e}")
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
 
 
 def save_artifacts(cfg, job: dict, save_as, overwrite) -> list:
@@ -479,7 +496,12 @@ def call_tool(cfg, name, args, req_id=None, progress=None) -> dict:
             body["wait_seconds"] = min(25, wait)
             job = http(cfg, "POST", "/media/jobs", body, timeout=120)
             _remember_provenance(str(job.get("job_id") or ""), prov)
-            job = _wait_job(cfg, job, wait - min(25, wait), req_id, progress)
+            try:
+                job = _wait_job(cfg, job, wait - min(25, wait), req_id, progress)
+            except FoundryError as e:              # accepted and paid for: the id is the answer
+                return _error(f"image job {job.get('job_id')} was accepted, but its state could "
+                              f"not be read: {e}. Call image_job_status with this job_id; do "
+                              f"not order the image again.")
             return _result(cfg, job, args, req_id)
         if name == "image_job_status":
             jid = str(args.get("job_id") or "")

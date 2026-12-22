@@ -77,7 +77,7 @@ def test_unsupported_switch_aborts_and_disables(env):
     [ph] = c.frontier.phases("game", "T2")
     assert ph["state"] == "aborted" and "not supported" in ph["end_reason"]
     assert pprompts(env)[-1]["model"] == LOCAL
-    assert c.store.meta("frontier_unsupported")
+    assert c.store.meta("frontier_unsupported:game")
     c.store.x("DELETE FROM primary_phases")
     with pytest.raises(ValueError, match="does not serve"):
         c.frontier.request("game", "T2", "victor", "again")

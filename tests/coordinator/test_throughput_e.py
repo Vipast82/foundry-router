@@ -400,7 +400,7 @@ def test_done_check_is_not_run_again_after_a_restart(repo, monkeypatch):
 def test_the_heartbeat_says_whether_checks_are_running(tmp_path):
     from foundry_coordinator import cli
     beats = []
-    bg = SimpleNamespace(running=lambda: [{"label": "T1 verify", "seconds": 5, "key": ()}])
+    bg = SimpleNamespace(running=lambda: [{"label": "T1 verify", "seconds": 5, "key": ()}], left=lambda: [])
     hb = SimpleNamespace(c=SimpleNamespace(lead=None, bg_checks=bg, _early_reviews={}),
                          _tick_errors=lambda: 0, _last_ts=0, _beat=beats.append,
                          _stop_requested=lambda: False)
@@ -408,7 +408,11 @@ def test_the_heartbeat_says_whether_checks_are_running(tmp_path):
                and "_tick_errors" in vars(v) and "tick" in vars(v))
     cls.tick(hb)
     assert beats[-1]["checks_running"] is True and beats[-1]["checks"] == ["T1 verify 5 s"]
-    hb.c.bg_checks = SimpleNamespace(running=lambda: [])
+    # one that hangs and lost its place still runs: no safe point for a restart
+    hb.c.bg_checks = SimpleNamespace(running=lambda: [], left=lambda: [{"label": "T2 verify", "seconds": 4000}])
+    cls.tick(hb)
+    assert beats[-1]["checks_running"] is True
+    hb.c.bg_checks = SimpleNamespace(running=lambda: [], left=lambda: [])
     cls.tick(hb)
     assert beats[-1]["checks_running"] is False and beats[-1]["checks"] == []
 

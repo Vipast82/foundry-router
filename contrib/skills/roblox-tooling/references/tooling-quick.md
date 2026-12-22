@@ -113,7 +113,7 @@ If the repo has `tsconfig.json`, `package.json` with `roblox-ts` and `@rbxts/typ
 
 `.gitignore`: `*.rbxl.lock`, `*.rbxlx.lock`, `Packages/`, `ServerPackages/`, `sourcemap.json`, build outputs.
 A ready-to-use GitHub Actions workflow (install tools, format check, lint, type-check, build, publish via
-Open Cloud): [references/ci-workflow.md](references/ci-workflow.md).
+Open Cloud): [tooling-ci-workflow.md](tooling-ci-workflow.md).
 
 ## Related skills
 

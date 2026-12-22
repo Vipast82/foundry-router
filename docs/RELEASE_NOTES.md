@@ -1,3 +1,83 @@
+## v0.181.376 - The low findings: smaller faults in the pages, the router, the coordinator, the client, the installers, the benchmark and the Roblox kit
+
+The last list of the review of 2026-12-21. AU's settings, personas, routes and packets do not change.
+
+**Pages.**
+- A number field that holds no number is refused, on the page and in the router: before, a typo could remove a spend cap.
+- A slow save no longer draws into another tab or drops what you typed in other rows, a second click makes no second request, and a sign-in key is asked for once.
+- A secret's mask can never be saved over the secret. A new key is tested only when typed; the saved one goes to the saved address alone.
+
+**Router.**
+- Saved versions of the settings hold no secret, only that one was set, and the newest 500 are kept. Versions that older releases saved still hold theirs until they age out. A restore takes secrets from the current settings and names those to enter again.
+- A restore or an import never gives a saved key to another address than the one it is for; it names the key to enter again.
+- **A restore never changes who may sign in:** client keys and the sign-in settings stay as they are, so a revoked key stays revoked.
+- Wrong keys at the pages' key sign-in count against the address, as wrong passwords do. Repository keys are handed out over HTTPS only. A secret cannot take another one's file name.
+- A slot move that a restart cut in half is finished or put back, moves run one at a time, and the page says when the new coordinator could not be told. A roll-back leaves the slots where they are now.
+- A fallback model gets the same rules, precedent and notes as the first, and a reply limit that fits its own window. A model that was only considered does not count as a call.
+- Saving the backends no longer interrupts requests: the new pool is checked first, and a backend whose settings did not change keeps its state.
+- Links in a chat are fetched only from this router's own address or a host an admin named. Files behind links this router signed come straight from its store.
+- An action taken by a workstation that is gone expires. A failed daily digest is tried again. The activity graph shows the checks of every live coordinator.
+
+**Coordinator.**
+- A database that is busy for a moment costs one tick, no longer the process. Two writers of a sprint's data no longer undo each other, and a long event is shortened so that it can still be read.
+- The Lead's own approval of a test change never counts as the operator's. When the decisions no longer fit in a prompt, the newest stay.
+- A repair too big for its review packet is not reviewed on half of it. A file name with an accent, a removed comment line and half an emoji no longer hide a change or the evidence after them. Quoted text in a change is named as data to the reviewers.
+- "The reviewer could not read it" is told apart from a finding about the game's own permissions.
+- A check of an older commit never shows as the newest one's, and one that hangs keeps its place for an hour at most.
+- A stop that the agent server did not confirm is tried again. ssh tunnels are closed when their slot goes or the coordinator stops. One record the router refuses no longer holds up the others.
+- A picture whose stored copy expired is stored again, and old file copies of finished sprints are deleted.
+- A changed key is hidden from the Lead's texts from then on. Two projects no longer share one research answer or one timer.
+
+**The player walk.**
+- **A fault of Studio, of an input or of a picture is "not walked".** It neither fails a step nor counts as repaired. It still holds a milestone. So does a step for both screens when the walk ended after one of them.
+- **Your word, with a reason.** To remove, reword, lower or switch off a step that is on, and to let a milestone sprint start with steps open. The page keeps who, when and why. The coordinator and the Lead have no route for it.
+- A step that still does not work at two walks after the sprint that was to repair it is named to you, before another sprint tries.
+- When the two readers say the opposite, you decide on the page. How often that happens, and what you decided, is counted there.
+- The kit's profile script refuses a store whose key does not name the player.
+
+**Client and installers.**
+- **An upgrade of the router that does not start goes back by itself.** The databases and settings are copied first, to `/opt/foundry-router/before-upgrade`; without room for the copy nothing is upgraded. The training records are not in the copy. A version still converting its databases is waited for. A run that was broken off is known to the next one, which never replaces the only good copy. `--no-backup` leaves the copy out (docs/INSTALL_ROUTER.md).
+- A tool's download is unpacked beside the old one and swapped in when it is whole, and the unpacked files keep the rights of their folder. A state or secrets file that cannot be read is never saved over.
+- The client's own token file is private from its first byte. After a move to another router the client uses that router's key. Large logs start anew, and a restart says so when it cannot find the process it stopped.
+- The Client page keeps your edits when the settings changed meanwhile.
+- The two companion services keep their token in a file only root reads, and a new install listens on this machine only unless you give an address. Existing installs keep their address and token.
+- The git commands of a lane are read as git reads them: a short form of a refused option, or one placed after another option's value, is refused. The lane's git folder cannot be reached by another spelling of its name.
+- Windows slot scripts: a reopen says when Rojo did not start again, and tasks stopped for a move are started again when the run stops.
+
+**Benchmark, judge and training.**
+- A checker no longer gives the point for a reply that names several exceptions, repeats the value with something else in it, or repeats the whole long text. Past runs are not marked stale: only odd replies score differently.
+- A comparison of two runs leaves out cases that one of them has no score for. A run that stops on an error can be resumed.
+- Model names are blanked for the judge only as whole words, so ordinary text reaches it unchanged. An answer the judge took back when the sides were swapped counts against its calibration.
+- A client can rate its own requests only, and can name the exact one with `request_id`.
+- Power cost counts calls answered on this machine, once while several overlap.
+- A backup survives files that vanish or shrink while it runs and names them. Downloads that nobody fetched are deleted.
+- Training: changed labels make a new dataset, a very large tool call is shortened instead of losing its turn, a locked store keeps its batch for the next run, and an export is blanked with the secrets known now. `retention` deletes old records only when `--archive DIR` names a copy that holds them; without it, it counts.
+
+**Roblox kit 1.7.1 and skills.**
+- A step that waits for a run goes by the run's own mark, never by a line the tool printed.
+- Sounds and badges need their approved ledger row, as pictures and models do. The asset check measures the pivot a model came with.
+- A regression in which no suite ran says so instead of reading as a failure without a verdict. The scripted Studio run shows new console errors; they do not change its verdict.
+- A lock names the agent that holds it on Linux too. The skills' links, names and code samples are corrected.
+- An existing kit game gets it with `foundry-coordinator kit upgrade`.
+
+**Tests.** The release's test run stops when a tool it needs is missing, instead of skipping its tests.
+
+Owner steps:
+1. The router first, then the workstation.
+2. This upgrade of the router still runs the old installer script. The copy and the way back work from the next upgrade on.
+3. A Windows slot gets the changed scripts with `foundry-slot upgrade`.
+
+Known:
+- Saved settings versions of older releases still hold their secrets until they age out.
+- A scheduled `retention` without `--archive` now deletes nothing.
+- A second image adapter process on the same folder can cost one download twice.
+
+Tests through the entry points: each finding has a test at the route, page, command or hook where it showed. The router's upgrade and its way back ran in the installer's own script on Linux and on Windows' Git Bash, with stand-ins for Docker: a version that does not start, a slow one, no room, a run broken off at several points and a second upgrade. No real router was upgraded with it. The player walk ran with stand-ins for Studio and the models. v0.181.376
+
+Independent review (correctness of each part, security, then a check of the fixes; its findings were fixed and tested, not reviewed again). Found and fixed before release, among others: a way back that shut the router out of its own data, a broken-off upgrade that gave up the only good copy, half a walk that marked a step as working, a git option hidden behind another one's value, a saved key that could go to another address, and faults of the game read as faults of the reviewer. v0.181.376
+
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker): 12463 passed, 330 skipped, in 18 min 2 s; six tests failed: four still expected the code of before, one showed an old small fault in the wait for a media job, which is fixed, and one measured speed on a busy machine; the files changed after that run passed (1592). On Windows, in five parts, the test files that name a changed file or use a helper that does: 12369 passed, 93 skipped, with one corrected test (two cases) run again. After these runs only that test file changed. AU's golden test is unchanged. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.376
+
 ## v0.181.375 - A user's own workstation reaches the slots of that user's projects with its own limited key, behind a switch that is off
 
 Nothing changes until an admin turns on **Access -> Machines -> Users' own slot keys**. AU's slots, keys and settings stay as they are.

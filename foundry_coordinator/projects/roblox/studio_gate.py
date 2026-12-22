@@ -612,6 +612,8 @@ def parse_tally(text: str) -> dict:
         verdict = "PASS"
     if any(ln.startswith("FAIL: GATE regression") for ln in lines):
         verdict = "FAIL"
+    if verdict == "UNKNOWN" and any(ln.startswith("SKIP: GATE regression") for ln in lines):
+        verdict = "SKIP"                      # v0.181.376: only off-Studio suites; none ran here
     return {"suites": suites, "verdict": verdict}
 
 
@@ -5297,17 +5299,18 @@ class Gate:
             return None
         return None if r["is_error"] else r["text"].splitlines()
 
-    def console_check(self):
+    def console_check(self, required: bool = True):
         end = self.console_lines()
         if end is None:
-            self.add(check("console.errors", "UNKNOWN", "get_console_output unavailable"))
+            self.add(check("console.errors", "UNKNOWN", "get_console_output unavailable", required=required))
             return
         errs = collections.Counter(ln.strip() for ln in end if CONSOLE_ERR_RE.search(ln))
         base = collections.Counter(ln.strip() for ln in (self.console_base or []) if CONSOLE_ERR_RE.search(ln))
         new = errs - base
         n = sum(new.values())
         self.add(check("console.errors", "PASS" if n == 0 else "FAIL",
-                       "no new console errors" if n == 0 else f"{n} new: " + " | ".join(list(new)[:3])))
+                       "no new console errors" if n == 0 else f"{n} new: " + " | ".join(list(new)[:3]),
+                       required=required))
 
     # ---- verdict ----------------------------------------------------------------
     def finish(self, error: Optional[str] = None, *, evidence: bool = False, meta: str = "") -> dict:
@@ -6029,7 +6032,8 @@ def _record_tally(g: Gate, selection: str, t: dict):
     raw = t.get("raw") or ""
     g.add(check("regression.verdict", t["verdict"],
                 next((ln for ln in raw.splitlines()
-                      if ln.startswith(("PASS: GATE regression", "FAIL: GATE regression"))), raw[:200])))
+                      if ln.startswith(("PASS: GATE regression", "FAIL: GATE regression", "SKIP: GATE regression"))),
+                     raw[:200]), required=t["verdict"] != "SKIP"))
     g.regression = {"selection": selection, "suites": {k: v["verdict"] for k, v in t["suites"].items()},
                     "tally": raw}
 
@@ -6918,6 +6922,7 @@ def _run_calls(a, sprint, run_id, out, official, community, run_cmd) -> int:
         # (Studio closed = an ERROR that leaves the last lines file untouched)
         g.status("preflight", "")
         g.preflight()
+        g.console_base = g.console_lines()
         g.lines = LinesWriter(os.path.join(g.repo, *lines_rel.split("/")))
         g.emit(f"{sprint} scripted Studio run at HEAD {head} (studio_gate calls, run_id "
                f"{run_id or '-'}; executor studio_gate; ASCII-only; provenance "
@@ -7015,6 +7020,9 @@ def _run_calls(a, sprint, run_id, out, official, community, run_cmd) -> int:
         g.lines.raw(g.last_verify_text)
         if post["result"] not in ("PASS", "SKIP"):
             g.emit(f"FAIL: GATE verify POST-PLAY - {one_line(post['detail'], 400)}")
+        # v0.181.376: shown, never the verdict: a game's own steps may log errors on purpose
+        g.console_check(required=False)
+        g.emit(f"NOTE console after the run: {g.checks[-1]['result']} {one_line(g.checks[-1]['detail'], 300)}")
         if exec_rows:
             g.status("tally", "")
             t = g.tally(ctx["sel"], ctx["results"])

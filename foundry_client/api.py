@@ -36,11 +36,10 @@ def load_token() -> str:
             return t
     p.parent.mkdir(parents=True, exist_ok=True)
     t = _rnd.token_urlsafe(32)
-    p.write_text(t, encoding="utf-8")
-    try:
-        os.chmod(p, 0o600)
-    except OSError:
-        pass
+    p.unlink(missing_ok=True)                     # never into a file made with other rights
+    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(t)
     return t
 
 

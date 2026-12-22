@@ -18,7 +18,6 @@ import foundry_platform as _plat
 
 import json
 import os
-import sys
 import tomllib
 import urllib.error
 import urllib.request

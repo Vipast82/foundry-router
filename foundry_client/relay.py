@@ -264,10 +264,21 @@ class Relay:
 
     def tick(self) -> None:
         now = self.clock()
+        self.cfg = getattr(self.mgr, "cfg", None) or self.cfg      # a save replaces mgr.cfg
+        url = str(self.cfg["client"]["backend_url"]).rstrip("/")
+        if url != self.url or "HTTP 401" in self.last_error:      # another router, or a new key
+            self.key = router_key(self.cfg) or (self.key if url == self.url else "")
+        self.url = url
         if now - self.last_beat >= HEARTBEAT_S:
             self.heartbeat()
+        failed = None
         for a in self.claim():
-            self.handle(a)
+            try:
+                self.handle(a)
+            except RelayError as e:              # its report: the other claimed ones still run
+                failed = failed or e
+        if failed:
+            raise failed
         self.last_ok = now
         self.fails = 0
         self.last_error = ""

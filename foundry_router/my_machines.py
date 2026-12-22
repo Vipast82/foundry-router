@@ -80,7 +80,7 @@ def _view(svc, m: dict) -> dict:
     return {"name": m["name"], "project": m.get("project") or "",
             "projects": Machines.projects_of(m), "host": m.get("host") or "",
             "enrolled": bool(m.get("enrolled_ts")), "enrolled_ts": m.get("enrolled_ts"),
-            "code_pending": bool(m.get("code_hash")), "os": m.get("os_name") or "",
+            "code_pending": bool(m.get("code_hash")), "os": m.get("os") or "",
             "note": m.get("note") or ""}
 
 

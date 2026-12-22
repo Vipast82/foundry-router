@@ -258,10 +258,30 @@ def _start(svc) -> dict:
                                        "records": 0}), encoding="utf-8")
     if was == "error":
         _set_early(svc, "1")                      # v0.181.335: the early try after a failure
-    _proc["p"] = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL, cwd=str(Path(__file__).resolve().parent.parent))
+    cmd.append("--secrets-stdin")
+    p = _proc["p"] = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.DEVNULL,
+                                      cwd=str(Path(__file__).resolve().parent.parent))
+    _tell_secrets(svc, getattr(p, "stdin", None))
     training_lock.set_alive("prep", running)
     return status(svc)
+
+
+def _tell_secrets(svc, pipe) -> None:
+    """The secrets the router knows now, for the export's last redaction: through the
+    worker's input, never a file or an argument."""
+    if pipe is None:
+        return
+    try:
+        fn = getattr(getattr(svc, "capture", None), "secrets_fn", None)
+        known = sorted(str(x) for x in (fn() if fn else None) or ())
+    except Exception:                                            # noqa: BLE001
+        known = []                       # as when a call is captured: the patterns still apply
+    try:
+        with pipe:
+            pipe.write(json.dumps(known).encode("utf-8"))
+    except OSError:
+        pass                             # the worker is gone; its status says why
 
 
 LEFT_OUT = """CREATE TABLE IF NOT EXISTS training_users_rows (

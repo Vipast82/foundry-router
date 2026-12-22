@@ -337,7 +337,6 @@ class MCPAggregator:
         the last window, DON'T execute it again — return a firm 'stop polling'
         message. Breaks a client agent tight-polling a status tool while a job is
         still in progress (it can't sleep, so it spins to its own call limit)."""
-        import json as _json
         threshold = getattr(self.svc.config_store.config.mcp_aggregator,
                             "poll_guard_threshold", 0) or 0
         if threshold <= 0:
@@ -362,7 +361,6 @@ class MCPAggregator:
         return None
 
     def _record_call(self, name: str, arguments, result: str) -> None:
-        import json as _json
         threshold = getattr(self.svc.config_store.config.mcp_aggregator,
                             "poll_guard_threshold", 0) or 0
         if threshold <= 0:

@@ -42,7 +42,7 @@ The authoritative list with scopes and per-endpoint rate limits is the Open Clou
 - **Filtering**: `filter` query parameter on list endpoints that support it.
 - **Rate limits**: read the `x-ratelimit-*` response headers; on `429`, back off exponentially with jitter.
   Data store budgets are **shared** between Open Cloud and live game servers — throttle bulk scripts so they
-  don't starve the game (see `roblox-data-stores`).
+  don't starve the game (see `roblox-data`).
 - **Errors**: JSON `{ code, message }`; retry only `429` and `5xx`.
 - **Legacy web APIs** (cookie or unauthenticated IP): after Oct 19, 2026, limits on the badges, datastores,
   game-persistence, inventory, thumbnails, and users APIs drop sharply (often to 100 requests/min). Open Cloud
@@ -124,9 +124,9 @@ Configure in Creator Hub → Account Settings → Webhooks (max 5; for group gam
 Triggers: subscription purchased/renewed/cancelled/refunded/resubscribed, right-to-erasure requests,
 commerce order paid/refunded, **transaction refunded** (Robux refunds/chargebacks of developer products,
 passes, private servers, Paid Access — revoke developer product benefits yourself).
-Verification details and a Node/Python verifier: [references/webhooks.md](references/webhooks.md).
+Verification details and a Node/Python verifier: [open-cloud-webhooks.md](open-cloud-webhooks.md).
 
 ## Related skills
 
-`roblox-data-stores` (budgets, schema), `roblox-tooling` (CI publishing), `roblox-testing` (Luau
+`roblox-data` (budgets, schema), `roblox-tooling` (CI publishing), `roblox-testing` (Luau
 execution tests), `roblox-analytics-liveops` (configs, experiments), `roblox-security` (bans, secrets).

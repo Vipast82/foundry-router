@@ -7,10 +7,10 @@ Structural craft: core loops, tutorials/FTUE, level design, economies, retention
 Sections 1–8 are design guidance; sections 9 and 10 link to Roblox's Today's Picks and Moments posts.
 
 **Scope boundaries (cross-references):**
-- Funnel metrics, discovery algorithms, experiments, LiveOps cadence, monetization packaging → `roblox-growth-design`
-- Persuasion mechanics: first-minute timelines, cognitive effects, reward-schedule detail, pricing psychology, RNG/pity, community loops → `roblox-player-psychology` (reinforcement schedules are covered there; one-line summary in §6 here)
+- Funnel metrics, discovery algorithms, experiments, LiveOps cadence, monetization packaging → `growth.md`
+- Persuasion mechanics: first-minute timelines, cognitive effects, reward-schedule detail, pricing psychology, RNG/pity, community loops → `player-psychology.md` (reinforcement schedules are covered there; one-line summary in §6 here)
 - Juice/particle implementation in Luau → `roblox-animation-vfx`
-- Economy telemetry and dashboards → `roblox-analytics`
+- Economy telemetry and dashboards → `roblox-analytics-liveops` (`analytics.md`)
 
 ---
 
@@ -50,7 +50,7 @@ Published by Department of Play on Unity LevelUp. Core thesis: as a game matures
 
 ### Long-term (D30–D90)
 - **Social comparison**: players stay to see how they stack up: PvP, leaderboards, power rankings.
-- **LiveOps**: fresh content, timed events, seasons to prevent boredom. (Cadence and planning → `roblox-growth-design`.)
+- **LiveOps**: fresh content, timed events, seasons to prevent boredom. (Cadence and planning → `growth.md`.)
 
 ### Terminal (D90+)
 - **Meaningful social interaction**: friendships, clan allegiance, rivalries, not gameplay.
@@ -176,7 +176,7 @@ Players earn more per minute as they progress. A sword costing 100 gold at level
 
 **Case studies:** *Artifact* died partly of economic design; a pure marketplace model let card prices crash within days (a $20 hero card → $0.50), and with no free path to play, churn was near-total. *Hades* runs multiple scarce currencies (Darkness, Keys, Gems, Nectar) and uses "Prophecies" (quests) to nudge players toward untried playstyles before boredom sets in.
 
-Cross-reference: instrument these flows → `roblox-analytics`; monetization packaging and pricing → `roblox-growth-design` and `roblox-player-psychology`.
+Cross-reference: instrument these flows → `roblox-analytics-liveops` (`analytics.md`); monetization packaging and pricing → `growth.md` and `player-psychology.md`.
 
 ---
 
@@ -232,7 +232,7 @@ Cross-reference: instrument these flows → `roblox-analytics`; monetization pac
 
 Ethics line: behavioral design that accelerates the "aha!" and mastery is legitimate; design that *manufactures frustration to sell relief* is the dark pattern. When in doubt, ask "would this still be fun if nothing were for sale?"
 
-**Reinforcement schedules** (fixed/variable ratio, fixed/variable interval, the Skinner-box material underpinning reward pacing) are covered in detail in `roblox-player-psychology`; the one-line version: *variable* schedules produce the strongest repetition and are the mechanism behind loot boxes; handle with the ethics line above.
+**Reinforcement schedules** (fixed/variable ratio, fixed/variable interval, the Skinner-box material underpinning reward pacing) are covered in detail in `player-psychology.md`; the one-line version: *variable* schedules produce the strongest repetition and are the mechanism behind loot boxes; handle with the ethics line above.
 
 ---
 

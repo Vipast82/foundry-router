@@ -1410,6 +1410,7 @@ try {
         $s = Read-Host "The export's passphrase" -AsSecureString
         $pass = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
             [Runtime.InteropServices.Marshal]::SecureStringToBSTR($s))
+        $OutputEncoding = New-Object System.Text.UTF8Encoding($false)    # 5.1 pipes ASCII otherwise
         $pass | & $py -m foundry_client workstation import $Import --root $Root --passphrase-stdin
         $rc = $LASTEXITCODE
         $pass = $null

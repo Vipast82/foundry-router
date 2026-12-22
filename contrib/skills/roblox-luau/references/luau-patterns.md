@@ -59,7 +59,7 @@ Rules:
 - Store mutable state on `self`. Fields on the class table are shared.
 - Prefer composition to metatable inheritance. Inheritance obscures fields, construction, and cleanup, and often produces weak type inference.
 - Give owned resources an explicit `destroy` or equivalent lifecycle only when the object actually owns resources.
-- Share exactly one metatable per type. `__eq` dispatches only when both operands carry the *same* handler — two classes with separate `__eq` handlers silently compare by raw identity. Runtime hook semantics (`__newindex` absent-key interception, `__eq` dispatch, what the table library ignores): see `roblox-luau-core` §7.
+- Share exactly one metatable per type. `__eq` dispatches only when both operands carry the *same* handler — two classes with separate `__eq` handlers silently compare by raw identity. Runtime hook semantics (`__newindex` absent-key interception, `__eq` dispatch, what the table library ignores): see `luau-core.md` §7.
 
 Do not wrap a single table in an object merely to imitate another language.
 
@@ -213,7 +213,7 @@ print(ok2, second)   -- true  HiHi
 - **First-resume arguments are the body's parameters.** There is no pending yield to receive them; only the second and later resumes feed values to earlier `coroutine.yield` calls. Calling `wrap(...)`/`resume(co, ...)` with producer arguments on resume #2 is a classic silent bug: the body never sees them, and the yield receives them instead.
 - **`coroutine.close(co)`** puts a suspended coroutine into the dead state and returns `true` (also `true` for a coroutine that already finished). For a coroutine that stopped on an *error*, it returns `false, message`. Resuming a closed coroutine fails with the ordinary `cannot resume dead coroutine`; there is no separate "closed" state. This is the manual counterpart of `task.cancel` for threads you created yourself — closing cancels the thread without treating the suspension as an error.
 - A coroutine that errored reads `coroutine.status(co) == "dead"`, the same status as one that returned. `resume`'s `false` flag (or `wrap` raising) is the only signal that distinguishes an errored thread from a finished one.
-- Yielding is prohibited inside metamethods regardless of the current thread; see `roblox-luau-core` §11 for the exact boundary behavior.
+- Yielding is prohibited inside metamethods regardless of the current thread; see `luau-core.md` §11 for the exact boundary behavior.
 
 ## 7. Fallible calls without semantic collapse
 
@@ -241,7 +241,7 @@ Retry policy is domain-specific:
 - A write, purchase grant, webhook side effect, or remote action may duplicate work.
 - DataStore budgets, HTTP status, receipt retries, and session ownership have separate contracts.
 
-Route persistence to `roblox-data`, purchases to `roblox-monetization`, web calls to `roblox-cloud`, and client requests to `roblox-networking`.
+Route persistence to `roblox-data`, purchases to `roblox-monetization`, web calls to `roblox-open-cloud` (`open-cloud.md`), and client requests to `roblox-networking`.
 
 Use `xpcall` when a custom error handler or traceback is part of the diagnostic boundary. Do not add it mechanically around every function.
 

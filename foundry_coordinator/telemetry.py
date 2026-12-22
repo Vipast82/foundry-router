@@ -47,8 +47,26 @@ from typing import Callable, Optional
 
 CONTRACT = "foundry.cc.v1"
 BATCH = 400
+BATCH_BYTES = 4_000_000        # ... and this much JSON (pictures travel inline)
+REFUSALS_BEFORE_SPLIT = 3
 MAX_TEXT = 60000
 MAX_TOOL = 20000
+
+
+# an answer about the batch itself (not a lost connection, a missing right or a busy router)
+_REFUSED = re.compile(r"\bHTTP (?:400|413|422|500)\b")
+
+
+def _chunks(obs: list[dict]) -> list[list[dict]]:
+    out, size = [], 0
+    for o in obs:
+        n = len(json.dumps(o, default=str))
+        if not out or len(out[-1]) >= BATCH or size + n > BATCH_BYTES:
+            out.append([])
+            size = 0
+        out[-1].append(o)
+        size += n
+    return out
 
 
 def _strip_ts(v):
@@ -1567,7 +1585,8 @@ class TelemetryBridge:
         self.kilo_ok: dict[str, bool] = {}
         self.kilo_error = ""
         self.kilo_version = ""
-        self._last = {"beat": 0.0, "slow": 0.0, "children": 0.0}
+        self._last = {"beat": 0.0, "slow": 0.0}      # and "children:<project>"
+        self._refused = 0                            # sends in a row the router answered with an error
         self._full_fetch: dict[str, float] = {}
         self._idle_fetched: set[str] = set()
         self._dirty: set[str] = set()
@@ -1715,27 +1734,48 @@ class TelemetryBridge:
             return True
         clean, _ = self.redactor.obj(obs)
         try:
-            for i in range(0, len(clean), BATCH):
-                chunk = clean[i:i + BATCH]
+            for i, chunk in enumerate(_chunks(clean)):
                 # the same chunk re-sent after a failure carries the same id, so a
                 # batch the server already stored is recognized, not re-applied
                 # the send sequence makes a NEW send unique even when a fact
                 # returns to an earlier value (A -> B -> A): it advances only
                 # after a whole send succeeded, so a retry keeps its ids
-                bid = f"{self.boot_id[:12]}-{self.send_seq}.{i // BATCH}-{_h(chunk)}"
-                self.foundry.telemetry({"contract": CONTRACT, "batch_id": bid, "source": {
-                    "id": self.source_id, "kind": "bridge", "version": _version(),
-                    "boot_id": self.boot_id}, "sent_ts": self.clock(), "observations": chunk})
+                self._post(chunk, f"{self.boot_id[:12]}-{self.send_seq}.{i}")
         except Exception as e:                                   # noqa: BLE001
+            self._refused = self._refused + 1 if _REFUSED.search(str(e)) else 0
             self.errors += 1
             self.backoff = min(60.0, max(2.0, self.backoff * 2))
             self.log(f"bridge: Foundry ingest failed ({e}); retrying in {self.backoff:.0f}s")
             return False
         self.send_seq += 1
+        self._refused = 0
         for c in commits:
             c()
         self.backoff = 0.0
         return True
+
+    def _post(self, chunk: list[dict], tag: str) -> None:
+        """Send one batch. After REFUSALS_BEFORE_SPLIT refused sends it goes in halves, and the
+        one observation the router cannot take is left out, so the others arrive. A router that
+        refuses an empty batch too is itself the trouble: nothing is left out then."""
+        try:
+            self.foundry.telemetry({
+                "contract": CONTRACT, "batch_id": f"{tag}-{_h(chunk)}", "source": {
+                    "id": self.source_id, "kind": "bridge", "version": _version(),
+                    "boot_id": self.boot_id}, "sent_ts": self.clock(), "observations": chunk})
+        except Exception as e:                                   # noqa: BLE001
+            if self._refused < REFUSALS_BEFORE_SPLIT or not _REFUSED.search(str(e)):
+                raise
+            if not chunk:
+                raise
+            if len(chunk) == 1:
+                self._post([], f"{tag}-{_h(chunk)}")
+                self.log(f"bridge: one {chunk[0].get('type')} observation left out, the router "
+                         f"refuses it: {e}"[:400])
+                return
+            half = len(chunk) // 2
+            self._post(chunk[:half], tag)
+            self._post(chunk[half:], tag)
 
     # ---------------------------------------------------------------- verified outcomes
 
@@ -2333,7 +2373,7 @@ class TelemetryBridge:
 
         def dir_of(w: dict) -> str:
             return w.get("dir") or d
-        if now - self._last["children"] >= 10:
+        if now - self._last.get(f"children:{pid}", 0.0) >= 10:
             for sid, w in list(watched.items()):
                 if w.get("ended_ts") and sid in self._idle_fetched and sid not in statuses:
                     continue
@@ -2347,7 +2387,7 @@ class TelemetryBridge:
                                            "parent_id": sid, "created_ts": _ms((k.get("time") or {})
                                                                                .get("created"))}
                         watched[kid] = self.watch[kid]
-            self._last["children"] = now
+            self._last[f"children:{pid}"] = now
         with self._lock:
             dirty, self._dirty = set(self._dirty), set()
             refetch = {x for x in self._refetch if x in watched}

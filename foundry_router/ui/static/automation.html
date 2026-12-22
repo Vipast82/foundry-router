@@ -658,26 +658,42 @@ const C1 = {
     if (live.length && ownerMode()) throw new Error("Routes and backends are for admins.");
     for (const c of live.filter(c => c.persona)) if (!c.after.some(x => x.enabled !== false))
       throw new Error(`${c.persona} needs at least one route turned on (an empty list would allow every model).`);
+    if (live.length) {                 // routes are written whole: never over a change made elsewhere
+      const now = (await api("automation/seed")).doc;
+      for (const c of live) {
+        const was = c.persona ? ((S.live.personas || {})[c.persona] || {}).routes || [] : c.before;
+        const is = c.persona ? ((now.personas || {})[c.persona] || {}).routes || [] : ((now.backends || {})[c.backend] || {}).enabled !== false;
+        // (a route's `backend` is worked out from what each backend serves now, so it changes by itself)
+        const own = x => Array.isArray(x) ? x.map(r => [r.model, r.enabled !== false]) : x;
+        if (!same(own(was), own(is))) throw new Error(`${c.persona || c.backend} was changed elsewhere since this page was loaded. Nothing was deployed: reload the page and make your change again.`);
+      }
+    }
+    const did = [];                    // what is live already when a later step fails
+    const step = async (what, f, live = true) => {
+      try { const r = await f(); if (live) did.push(what); return r; }
+      catch (e) { if (did.length) e.message = `${what} failed: ${e.message}. Live already: ${did.join(", ")}. Reload, then deploy the rest.`; e.partial = did.length > 0; throw e; }
+    };
     // versioned documents first: the store validates and refuses a bad draft
     for (const [k, p] of [["proj", S.cfgProject], ["router", "_router"]]) {
       const cur = S.c1[k].draft;
       if (!S.changes.some(c => c.kind === (k === "proj" ? "project" : "router"))) continue;
-      const r = await cfgApi(AP(p) + "/deploy", {method: "POST", body: {etag: cur.etag, note}});
+      const r = await step(k === "proj" ? "the project settings" : "the router settings",
+        () => cfgApi(AP(p) + "/deploy", {method: "POST", body: {etag: cur.etag, note}}));
       if (k === "proj") out.revision = r.rev;
       out.notes.push(...(r.router_notes || []));
       if ((r.restart_needed || []).length) out.notes.push(`Restart the coordinator for: ${r.restart_needed.join(", ")}`);
     }
     // then live routing, after a snapshot that History can restore
     if (live.length) {
-      const snap = await adminApi("snapshots", {method: "POST", body: {reason: `automation page: routes/backends before deploy by ${(S.me || {}).actor || "operator"}${note ? " (" + note + ")" : ""}`}});
+      const snap = await step("the routing snapshot", () => adminApi("snapshots", {method: "POST", body: {reason: `automation page: routes/backends before deploy by ${(S.me || {}).actor || "operator"}${note ? " (" + note + ")" : ""}`}}), false);
       out.snapshot = snap.id;
       for (const c of live) {
         if (c.persona) {
           const routes = c.after;
-          await adminApi("personas", {method: "POST", body: {virtual_name: c.persona,
-            pinned_models: routes.map(x => x.model), model_allowlist: routes.filter(x => x.enabled !== false).map(x => x.model)}});
+          await step(`${c.persona}'s routes`, () => adminApi("personas", {method: "POST", body: {virtual_name: c.persona,
+            pinned_models: routes.map(x => x.model), model_allowlist: routes.filter(x => x.enabled !== false).map(x => x.model)}}));
         } else {
-          await adminApi("backends/enabled", {method: "POST", body: {name: c.backend, enabled: c.after}});
+          await step(`backend ${c.backend}`, () => adminApi("backends/enabled", {method: "POST", body: {name: c.backend, enabled: c.after}}));
         }
       }
     }
@@ -918,7 +934,7 @@ async function openDiff() {
       closeModal(); await reload();
     } catch (e) {
       go.disabled = false;
-      toast(e.code === "etag_mismatch" ? "The draft changed meanwhile. Reload, check it, then deploy again." : e.message, true, 9000);
+      toast(e.code === "etag_mismatch" && !e.partial ? "The draft changed meanwhile. Reload, check it, then deploy again." : e.message, true, 9000);
     }
   };
 }
@@ -957,7 +973,8 @@ async function openHistory() {
   $("#hist-import").onclick = () => openImport();
   for (const b of $$("[data-rollback]")) b.onclick = async () => {
     if (!confirm(`Make revision ${b.dataset.rollback} live again? A new revision is recorded.`)) return;
-    try { await C1.rollback(b.dataset.rollback); toast("Rolled back"); closeModal(); await reload(); } catch (e) { toast(e.message, true); }
+    try { const r = await C1.rollback(b.dataset.rollback), kept = r.slots_kept || [];
+      toast(r.unchanged ? "Nothing changed: these settings are live already" : `Rolled back as revision ${r.rev}${kept.length ? `; slots stay where they are now: ${kept.join(", ")}` : ""}`); closeModal(); await reload(); } catch (e) { toast(e.message, true); }
   };
   for (const b of $$("[data-restore]")) b.onclick = async () => {
     if (!confirm(`Restore the personas from snapshot ${b.dataset.restore}?`)) return;
@@ -2461,7 +2478,7 @@ $("#main").addEventListener("change", e => { const b = e.target.closest("[data-a
    what the last walk saw, and the last walks. For an admin and the project's owner; the
    coordinator reads the list for one walk, building sessions never do. */
 S.pw = {data: null, project: "", edit: null, err: ""};
-const PW_STATUS = {ok: ["ok", "works"], broken: ["bad", "does not work"], unseen: ["warn", "not reached"], new: ["", "not walked yet"]};
+const PW_STATUS = {ok: ["ok", "works"], broken: ["bad", "does not work"], unseen: ["warn", "not walked"], new: ["", "not walked yet"]};
 const PW_SEV = ["critical", "high", "medium", "low"], PW_DEV = ["desktop", "phone", "both"];
 function pwPath(rest = "") { return "player-walk/" + encodeURIComponent(S.pw.project) + rest; }
 function pwForm(r) {
@@ -2474,17 +2491,20 @@ function pwForm(r) {
       <label class="fld" for="pw-severity">When it does not work it is</label><select id="pw-severity">${opts(PW_SEV, r.severity || "medium")}</select>
       <label class="fld" for="pw-sprint">Sprint that repairs it</label><input id="pw-sprint" value="${esc(r.sprint || "")}" maxlength="80" size="14">
       <span class="grow"></span><button class="act" type="button" data-act="pw-cancel">Cancel</button>
-      <button class="act primary" type="button" data-act="pw-save">Save</button></div></div>`;
+      <button class="act primary" type="button" data-act="pw-save">Save</button></div>
+    ${r.id && r.state === "active" ? `<label class="fld" for="pw-reason">Why (needed to change the words or the screen, or to lower the severity; it stays on record)</label><input id="pw-reason" value="${esc(r.reason || "")}" maxlength="500">` : ""}</div>`;
 }
 function pwRow(r) {
   const st = PW_STATUS[r.status] || PW_STATUS.new, id = esc(r.id);
   const shot = r.shot ? ` <a href="/control/api/${esc(pwPath("/shot/" + encodeURIComponent(r.status_run) + "/" + encodeURIComponent(r.id)))}" target="_blank" rel="noopener">picture</a>` : "";
   const waits = r.sprint && r.status !== "ok" ? `<div class="hint" style="margin:0">${esc(r.sprint)} is to repair it; the next walk decides</div>` : "";
+  const fails = r.fails && r.status !== "ok" ? `<div class="hint" style="margin:0">Did not work in ${esc(r.fails)} walk(s) in a row${(r.tries || 0) >= ((S.pw.data || {}).stuck_at || 2) ? `, ${esc(r.tries)} of them after ${esc(r.sprint || "a sprint")} had finished. <b>Decide yourself how it goes on</b> before another sprint tries: another way, other words, or drop it` : ""}.</div>` : "";
+  const split = r.split ? `<div class="row" style="margin:4px 0">The two readers said the opposite. Look at the picture: <button class="act" type="button" data-act="pw-decide" data-id="${id}" data-to="ok">It works</button> <button class="act" type="button" data-act="pw-decide" data-id="${id}" data-to="broken">It does not</button></div>` : "";
   return `<tr><td>${esc(r.text)}<div class="hint" style="margin:0">Must be seen: ${esc(r.expect)}</div>
       <div class="hint" style="margin:0">From: ${esc(r.source || "")}</div></td>
     <td>${esc(r.device)}</td><td>${esc(r.severity)}</td>
     <td>${r.state === "proposed" ? `<span class="pill">proposed</span>` : r.state === "off" ? `<span class="pill">off</span>` : `<span class="pill ${st[0]}">${st[1]}</span>`}${shot}
-      ${r.finding ? `<div class="hint" style="margin:0">${esc(r.finding)}</div>` : ""}${waits}</td>
+      ${r.finding ? `<div class="hint" style="margin:0">${esc(r.finding)}</div>` : ""}${fails}${waits}${split}</td>
     <td style="white-space:nowrap">${r.state === "proposed" ? `<button class="act primary" type="button" data-act="pw-state" data-id="${id}" data-to="active">Take</button> ` : ""}<button class="act" type="button" data-act="pw-edit" data-id="${id}">Edit</button>
       ${r.finding ? `<button class="act" type="button" data-act="pw-copy" data-id="${id}" title="Copies this one finding, to give to the sprint that repairs it">Copy finding</button>` : ""}
       ${r.state === "active" ? `<button class="act" type="button" data-act="pw-state" data-id="${id}" data-to="off">Turn off</button>` : r.state === "off" ? `<button class="act" type="button" data-act="pw-state" data-id="${id}" data-to="active">Turn on</button>` : ""}
@@ -2499,6 +2519,7 @@ async function renderWalk() {
       <button class="act" type="button" data-act="pw-new">New step…</button>
       <button class="act primary" type="button" data-act="pw-ask" title="The game is played as soon as Studio and the main checkout are free">Walk now</button>
       <button class="act" type="button" data-act="pw-refresh">Refresh</button></div>`;
+  const PW_WHAT = {drop: "removed", reword: "reworded", lower: "lowered", off: "turned off", open: "let start", decide: "decided"};
   if (!S.pw.project) { el.innerHTML = head; return; }
   if (!S.pw.data) {
     try { S.pw.data = await api(pwPath()); } catch (e) { el.innerHTML = head + `<p class="hint">${esc(e.message)}</p>`; return; }
@@ -2517,7 +2538,14 @@ async function renderWalk() {
     ${by("proposed").length ? `<h2>Seen by a walk, for you to take or remove</h2>${table(by("proposed"))}` : ""}
     ${by("off").length ? `<h2>Turned off</h2>${table(by("off"))}` : ""}
     <h2>Walks</h2>
-    ${runs.length ? `<table class="jrn"><thead><tr><th>Started</th><th>Commit</th><th>Why</th><th>Result</th></tr></thead><tbody>${runs.map(r => `<tr><td class="mono">${esc(when(r.started))}</td><td class="mono">${esc((r.head || "").slice(0, 12))}</td><td>${esc(r.reason || "")}</td><td>${r.state === "running" ? `<span class="pill">running</span>` : r.state === "error" ? `<span class="pill bad">did not finish</span> ${esc(r.note || "")}` : `${esc((r.counts || {}).ok || 0)} work, ${esc((r.counts || {}).broken || 0)} do not, ${esc((r.counts || {}).unseen || 0)} not reached`}</td></tr>`).join("")}</tbody></table>` : `<p class="hint">No walk yet.</p>`}`;
+    ${runs.length ? `<table class="jrn"><thead><tr><th>Started</th><th>Commit</th><th>Why</th><th>Result</th></tr></thead><tbody>${runs.map(r => `<tr><td class="mono">${esc(when(r.started))}</td><td class="mono">${esc((r.head || "").slice(0, 12))}</td><td>${esc(r.reason || "")}</td><td>${r.state === "running" ? `<span class="pill">running</span>` : r.state === "error" ? `<span class="pill bad">did not finish</span> ${esc(r.note || "")}` : `${esc((r.counts || {}).ok || 0)} work, ${esc((r.counts || {}).broken || 0)} do not, ${esc((r.counts || {}).unseen || 0)} not walked${(r.counts || {}).split ? `, the readers differed on ${esc(r.counts.split)}` : ""}`}</td></tr>`).join("")}</tbody></table>` : `<p class="hint">No walk yet.</p>`}
+    <p class="hint">The two readers said the opposite ${esc((d.readers || {}).split || 0)} time(s) so far. You decided "works" ${esc((d.readers || {}).ok || 0)} time(s) and "does not work" ${esc((d.readers || {}).broken || 0)} time(s).</p>
+    <h2>Let a milestone sprint start anyway</h2>
+    <p class="hint">A milestone sprint waits for a walk and for its Critical and High steps. You can let one start with steps open; the reason stays on record. No agent can do this.</p>
+    <div class="row"><label class="fld" for="pw-open">Sprint</label><input id="pw-open" maxlength="80" size="14" value="${esc(S.pw.open || "")}">
+      <label class="fld" for="pw-why">Why</label><input id="pw-why" maxlength="500" size="40" value="${esc(S.pw.why || "")}">
+      <button class="act" type="button" data-act="pw-open">Let it start</button></div>
+    ${(d.log || []).length ? `<h2>What was changed, and why</h2><table class="jrn"><thead><tr><th>When</th><th>Who</th><th>What</th><th>Why</th></tr></thead><tbody>${d.log.map(r => `<tr><td class="mono">${esc(when(r.ts))}</td><td>${esc(r.who || "")}</td><td>${esc(PW_WHAT[r.what] || r.what)}: ${esc(r.what === "open" ? r.row_id : r.was || "")}${r.now ? ` → ${esc(r.what === "decide" ? (r.now === "ok" ? "works" : "does not work") : r.now)}` : ""}</td><td>${esc(r.reason || "")}</td></tr>`).join("")}</tbody></table>` : ""}`;
 }
 async function walkClick(a, b) {
   const row = ((S.pw.data || {}).rows || []).find(r => r.id === b.dataset.id);
@@ -2530,12 +2558,24 @@ async function walkClick(a, b) {
     else if (a === "pw-ask") { await api(pwPath("/ask"), {method: "POST", body: {}}); toast("Asked. The walk starts when Studio and the main checkout are free."); }
     else if (a === "pw-starter") { await api(pwPath("/rows"), {method: "POST", body: {starter: true}}); S.pw.data = null; }
     else if (a === "pw-remove") {
-      if (!confirm("Remove this step and its result?")) return;
-      await api(pwPath("/rows/" + encodeURIComponent(row.id)), {method: "POST", body: {remove: true}}); S.pw.data = null;
+      const on = row.state === "active", why = on ? prompt("Remove this step and its result? Say why; it stays on record.") : "";
+      if (on ? !(why || "").trim() : !confirm("Remove this step and its result?")) return;
+      await api(pwPath("/rows/" + encodeURIComponent(row.id)), {method: "POST", body: {remove: true, reason: why}}); S.pw.data = null;
     }
-    else if (a === "pw-state") { await api(pwPath("/rows/" + encodeURIComponent(row.id)), {method: "POST", body: {state: b.dataset.to}}); S.pw.data = null; }
+    else if (a === "pw-state") {
+      const why = b.dataset.to === "off" ? prompt("Turn this step off? Say why; it stays on record.") : "";
+      if (b.dataset.to === "off" && !(why || "").trim()) return;
+      await api(pwPath("/rows/" + encodeURIComponent(row.id)), {method: "POST", body: {state: b.dataset.to, reason: why}}); S.pw.data = null;
+    }
+    else if (a === "pw-decide") { await api(pwPath("/rows/" + encodeURIComponent(row.id)), {method: "POST", body: {decide: b.dataset.to}}); S.pw.data = null; }
+    else if (a === "pw-open") {
+      Object.assign(S.pw, {open: $("#pw-open").value, why: $("#pw-why").value});
+      await api(pwPath("/open"), {method: "POST", body: {sprint: S.pw.open, reason: S.pw.why}});
+      Object.assign(S.pw, {data: null, open: "", why: ""}); toast("It may start.");
+    }
     else if (a === "pw-save") {
       const body = {}; for (const k of ["text", "expect", "device", "severity", "sprint"]) body[k] = $("#pw-" + k).value;
+      if ($("#pw-reason")) body.reason = $("#pw-reason").value;
       Object.assign(S.pw.edit, body);                       // a refused save keeps what was typed
       await api(pwPath("/rows" + (S.pw.edit.id ? "/" + encodeURIComponent(S.pw.edit.id) : "")), {method: "POST", body});
       S.pw.edit = null; S.pw.data = null;
@@ -2546,7 +2586,7 @@ async function walkClick(a, b) {
   if (S.pw.edit) $("#pw-text").focus();
 }
 /* what is typed stays when the page is drawn again */
-$("#main").addEventListener("input", e => { const k = (e.target.id || "").startsWith("pw-") && e.target.id.slice(3); if (S.pw.edit && ["text", "expect", "device", "severity", "sprint"].includes(k)) S.pw.edit[k] = e.target.value; });
+$("#main").addEventListener("input", e => { const k = (e.target.id || "").startsWith("pw-") && e.target.id.slice(3); if (S.pw.edit && ["text", "expect", "device", "severity", "sprint", "reason"].includes(k)) S.pw.edit[k] = e.target.value; if (["open", "why"].includes(k)) S.pw[k] = e.target.value; });
 $("#main").addEventListener("change", e => { const b = e.target.closest("[data-act=pw-project]"); if (b) { S.pw = {data: null, project: b.value, edit: null, err: ""}; renderWalk(); } });
 
 

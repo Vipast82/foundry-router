@@ -486,7 +486,7 @@ def test_state_table_conflicts_merge_rows_without_duplicates(tmp_path):
     assert "| M7 | DONE |" in text and "| T9 | DONE |" in text and "<<<<<<<" not in text
     assert text.count("| X |") == 1 and "| X | track view |" in text
     assert g("status", "--porcelain").stdout.strip() == ""
-    assert union_safe("docs\progress\STATE.md") and not union_safe("docs/design/ASSET_LEDGER.md")
+    assert union_safe("docs\\progress\\STATE.md") and not union_safe("docs/design/ASSET_LEDGER.md")
 
 
 def test_a_rebase_that_fails_without_a_conflict_opens_the_decision_not_a_loop(tmp_path):

@@ -239,6 +239,18 @@ def _selected_hash(store, pid: str, kind: str) -> tuple[int, str]:
     return len(rows), h
 
 
+def _same_lines(old: Optional[str], new: str) -> bool:
+    """Whether two data files hold the same examples, in any order. A file that is no longer
+    in the library cannot be compared: then the same episodes count as the same dataset."""
+    def lines(path):
+        with open(path, "rb") as f:
+            return sorted(hashlib.sha256(x).digest() for x in f)
+    try:
+        return lines(old) == lines(new)
+    except (OSError, TypeError):
+        return True
+
+
 def auto_run(pipeline, spool: str, override: Optional[dict] = None, log=print,
              passes: int = 5) -> dict:
     """One automatic run. Never raises for a single project's failure; every
@@ -285,12 +297,14 @@ def auto_run(pipeline, spool: str, override: Optional[dict] = None, log=print,
     # the NEWEST dataset per project/kind/format decides "same episodes" (INDEX
     # is newest first); invalid ones count too, so a failing set isn't re-added
     known: dict = {}
+    newest: dict = {}
     for d in sorted(idx["datasets"], key=lambda d: d.get("created") or "", reverse=True):
         known.setdefault((d["project_id"], d["kind"], d["target"]), d.get("episode_hash"))
+        newest.setdefault((d["project_id"], d["kind"], d["target"]), d.get("data"))
     for c in active:
         st = sets[c.id]
         for kind in st["kinds"]:
-            n, h = _selected_hash(pipeline.store, c.id, kind)
+            n, _h = _selected_hash(pipeline.store, c.id, kind)
             if not n:
                 continue
             targets = ["dpo"] if kind == "preference" else \
@@ -307,8 +321,11 @@ def auto_run(pipeline, spool: str, override: Optional[dict] = None, log=print,
                     continue
                 eh = m.get("lineage", {}).get("episode_ids_hash")
                 src = os.path.join(str(pipeline.store.root), "datasets", m["dataset_id"])
-                if known.get((c.id, kind, target)) == eh or not m["examples"]:
-                    # same episodes as the newest dataset, or nothing usable: no new dataset
+                same = known.get((c.id, kind, target)) == eh and _same_lines(
+                    newest.get((c.id, kind, target)), os.path.join(src, "data.jsonl"))
+                if same or not m["examples"]:
+                    # same episodes with the same labels and text as the newest dataset, or
+                    # nothing usable: no new dataset
                     shutil.rmtree(src, ignore_errors=True)
                     pipeline.store.cur.x("DELETE FROM datasets WHERE dataset_id=?",
                                          (m["dataset_id"],))
@@ -318,6 +335,7 @@ def auto_run(pipeline, spool: str, override: Optional[dict] = None, log=print,
                 entry = lib.publish(m, src)
                 idx["datasets"].append(entry)
                 known[(c.id, kind, target)] = eh
+                newest[(c.id, kind, target)] = entry["data"]
                 report["exports"].append({k: entry[k] for k in (
                     "dataset_id", "project_id", "kind", "target", "examples", "valid", "path")})
                 log(f"dataset {entry['dataset_id']}: {entry['examples']} example(s) -> "

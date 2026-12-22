@@ -42,32 +42,51 @@ def normalize_rating(value: Any) -> Optional[int]:
 def record_feedback(db: Database, rating: int, persona: Optional[str] = None,
                     comment: str = "", message: Optional[str] = None,
                     request_log_id: Optional[int] = None,
-                    source: str = "api") -> dict:
+                    source: str = "api", request_id: Optional[str] = None,
+                    caller: Optional[dict] = None) -> dict:
     """Store one thumbs up/down, best-effort linked to a request_log row.
 
     Link resolution, most-specific first: an explicit request_log_id (the
     router GUI has real ids); else a `message` match against the stored
     summary (clients echo the user prompt); else the newest request for the
     persona. Unlinked feedback is still stored — a data point without full
-    provenance beats a dropped one."""
+    provenance beats a dropped one.
+
+    `request_id` is the answer's own X-Request-Id: only that request is meant, with no
+    fallback. `caller` (client_auth.current()) limits every match to the requests that
+    client made itself; without a key, to those from its address. An address that only a header
+    names (X-Forwarded-For) proves nothing, so then the request must be named by `request_id`."""
     row = None
+    mine, who = "", ()
+    if caller is not None:
+        cid = str(caller.get("client_id") or "anonymous")
+        mine, who = " AND client_id=?", (cid,)
+        if cid == "anonymous":
+            mine, who = mine + " AND COALESCE(client_addr,'')=?", \
+                (cid, str(caller.get("client_addr") or ""))
+            if not request_id and caller.get("peer") \
+                    and str(caller["peer"]) != str(caller.get("client_addr") or ""):
+                mine += " AND 0"
     if request_log_id:
-        row = db.query_one("SELECT * FROM request_log WHERE id=?",
-                           (request_log_id,))
+        row = db.query_one(f"SELECT * FROM request_log WHERE id=?{mine}",
+                           (request_log_id, *who))
+    elif request_id:
+        row = db.query_one(f"SELECT * FROM request_log WHERE request_id=?{mine} "
+                           "ORDER BY id DESC LIMIT 1", (str(request_id), *who))
     elif message:
-        head = (message or "")[:200]
+        head = str(message)[:200]
         if persona:
             row = db.query_one(
-                "SELECT * FROM request_log WHERE summary=? AND persona=? "
-                "ORDER BY id DESC LIMIT 1", (head, persona))
+                f"SELECT * FROM request_log WHERE summary=? AND persona=?{mine} "
+                "ORDER BY id DESC LIMIT 1", (head, persona, *who))
         else:
             row = db.query_one(
-                "SELECT * FROM request_log WHERE summary=? "
-                "ORDER BY id DESC LIMIT 1", (head,))
+                f"SELECT * FROM request_log WHERE summary=?{mine} "
+                "ORDER BY id DESC LIMIT 1", (head, *who))
     elif persona:
         row = db.query_one(
-            "SELECT * FROM request_log WHERE persona=? ORDER BY id DESC LIMIT 1",
-            (persona,))
+            f"SELECT * FROM request_log WHERE persona=?{mine} ORDER BY id DESC LIMIT 1",
+            (persona, *who))
 
     model = None
     if row:

@@ -75,6 +75,7 @@ CLASS_LABELS = {
 MAX_ATTEMPTS = 6
 RETRY_BASE_S = 30
 DIGESTS_KEPT = 30
+DIGEST_RETRY_S = 600
 PARK_STATES = ("BLOCKED", "PARKED")
 # decision kinds an older coordinator (no class field) opens for tooling, budget
 # and infrastructure problems: digest only (decision_policy.PARK_KINDS)
@@ -162,6 +163,7 @@ class AlertService:
         self.post = post
         self.localtime = localtime or (lambda ts: _dt.datetime.fromtimestamp(ts))
         self.started = clock()
+        self._digest_retry = 0.0
         # one sender at a time (the tick, a manual digest, a test): an outbox row
         # is never sent twice
         self._lock = threading.RLock()
@@ -341,7 +343,7 @@ class AlertService:
             headers["Authorization"] = f"Bearer {cfg.webhook_token}"
         if fmt == "ntfy":
             # HTTP headers are latin-1: keep the title readable without breaking
-            headers["Title"] = title.encode("latin-1", "replace").decode("latin-1")[:200]
+            headers["Title"] = " ".join(title.split()).encode("latin-1", "replace").decode("latin-1")[:200]
             headers["Priority"] = {"critical": "urgent", "high": "high",
                                    "info": "default"}.get(severity, "default")
             headers["Tags"] = {"stack_down": "rotating_light", "digest": "newspaper"}.get(
@@ -432,10 +434,16 @@ class AlertService:
         if lt.hour < cfg.digest_hour:
             return None
         day = lt.strftime("%Y-%m-%d")
-        if self._get("digest_day") == day:
+        if self._get("digest_day") == day or now < self._digest_retry:
+            return None
+        try:
+            did = self.build_digest("schedule", "foundry", cfg)["id"]
+        except Exception:                                        # noqa: BLE001
+            self._digest_retry = now + DIGEST_RETRY_S
+            log.exception("the daily digest was not built; tried again in %d s", DIGEST_RETRY_S)
             return None
         self._put("digest_day", day)
-        return self.build_digest("schedule", "foundry", cfg)["id"]
+        return did
 
     def build_digest(self, trigger: str = "manual", actor: str = "",
                      cfg: Optional[AlertsConfig] = None, hours: float = 24) -> dict:

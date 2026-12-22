@@ -131,7 +131,9 @@ class FakeRunner:
     def sha256(self, path):
         return hashlib.sha256(self.files[n(path)]).hexdigest()
 
-    def extract(self, archive, dest, kind, strip=0, members=None):
+    def extract(self, archive, dest, kind, strip=0, members=None, clean=False):
+        if clean:
+            self.remove(dest)
         self.calls.append(["extract", n(archive), n(dest), kind])
         self.files[n(dest) + "/.extracted"] = b""
 
@@ -535,7 +537,7 @@ def test_provision_is_dispatched_before_anything_heavy_is_imported():
                 "__future__", "argparse", "json", "os", "sys", "re", "time", "getpass", "ntpath",
                 "posixpath", "shlex", "subprocess", "tempfile", "typing", "glob", "hashlib",
                 "shutil", "tarfile", "urllib", "zipfile", "dataclasses", "pathlib", "tomllib",
-                "ctypes"}, (f.name, m)
+                "ctypes", "uuid"}, (f.name, m)
 
 
 # ---------------------------------------------------------------------------- review fixes (v0.181.300)

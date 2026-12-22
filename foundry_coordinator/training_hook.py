@@ -206,7 +206,6 @@ def auto_enabled(profile) -> bool:
 def _spawn(cmd: list, log_path: str, env: dict):
     """Start the pipeline detached from the engine (tests replace this)."""
     import subprocess
-    import sys
     kw = {}
     if _plat.is_windows():
         kw["creationflags"] = _plat.CREATE_NO_WINDOW

@@ -18,10 +18,11 @@ tool (web UI); persisted in tool_overrides so it survives future syncs.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 from types import SimpleNamespace
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Optional
 
 from ..db import Database
@@ -29,6 +30,7 @@ from ..registry.models_db import ModelRegistry
 from .mcp_client import MCPManager
 
 log = logging.getLogger(__name__)
+TAKEN_KV = "tools.taken_names"          # ToolRegistry._taken_names()
 
 
 @dataclass
@@ -481,6 +483,18 @@ class ToolRegistry:
         return {r["tool_name"] for r in
                 self.db.query("SELECT tool_name FROM tool_overrides WHERE disabled=1")}
 
+    def _taken_names(self) -> dict[str, dict[str, str]]:
+        """{server: {tool: the server that has the plain name}}, from earlier syncs, without
+        those whose other server is no longer configured."""
+        try:
+            known = json.loads(self.db.kv_get(TAKEN_KV) or "{}")
+        except ValueError:
+            known = {}
+        there = getattr(self.mcp, "servers", None)
+        return {s: kept for s, names in known.items()
+                if (kept := {n: o for n, o in names.items()
+                             if there is None or not o or o in there})}
+
     # -- the sync itself ---------------------------------------------------------------
 
     async def sync(self, pool) -> dict:
@@ -522,10 +536,18 @@ class ToolRegistry:
             manifests = await self.mcp.list_all()
             notes = self._notes()
             new_base: dict[str, str] = {}
+            taken = self._taken_names()
+            before = {s: dict(v) for s, v in taken.items()}
             for server, tools in manifests.items():
                 for t in tools:
                     name = t["name"]
                     if name in new_tools:
+                        # remembered: this tool keeps its longer name while the other server is
+                        # silent, or its override and its grants would be read under another name
+                        if new_tools[name].server != server:
+                            taken.setdefault(server, {})[name] = new_tools[name].server or ""
+                        name = f"{server}_{name}"
+                    elif name in taken.get(server, {}):
                         name = f"{server}_{name}"
                     base = f"[MCP:{server}] {t['description']}"
                     new_base[name] = base
@@ -538,6 +560,9 @@ class ToolRegistry:
                         read_only=t.get("read_only"),
                         destructive=t.get("destructive"),
                         annotations=t.get("annotations"))
+
+            if taken != before:
+                self.db.kv_set(TAKEN_KV, json.dumps(taken))
 
             # 4: diff for the log, then swap atomically
             added = sorted(set(new_tools) - set(self.tools))

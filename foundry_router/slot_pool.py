@@ -102,6 +102,9 @@ CREATE TABLE IF NOT EXISTS slot_moves (
 """
 # v0.181.325: a user's own move (My account): the user it is for; it lands only in their project
 FOR_USER_COL = "ALTER TABLE slot_moves ADD COLUMN for_user TEXT NOT NULL DEFAULT ''"
+# what the slot had before the move wrote anything (JSON: settings, sign-in): a move the router
+# stopped in the middle of is put back from it (_put_back)
+WAS_COL = "ALTER TABLE slot_moves ADD COLUMN was TEXT NOT NULL DEFAULT ''"
 # v0.181.354 (D62, fix): a Windows move whose new slot key the slot can never get (the secret
 # store could not keep it, or the key was turned off instead): kept here (beside the machine
 # row, not in the secret store that failed), bound to the move's sign-in and the key's hash
@@ -152,6 +155,8 @@ def ensure(db) -> None:
         cols = {r["name"] for r in db.query("PRAGMA table_info(slot_moves)")}
         if "for_user" not in cols:
             db.execute(FOR_USER_COL)
+        if "was" not in cols:
+            db.execute(WAS_COL)
         db._slot_moves_for_user = True
     if not getattr(db, "_slot_key_missing", False):
         db.execute(KEY_MISSING_SCHEMA)
@@ -168,10 +173,12 @@ def _now() -> float:
 def moves(db, machine: str = "", limit: int = 20) -> list[dict]:
     ensure(db)
     if machine:
-        return db.query("SELECT * FROM slot_moves WHERE machine=? ORDER BY id DESC LIMIT ?",
+        rows = db.query("SELECT * FROM slot_moves WHERE machine=? ORDER BY id DESC LIMIT ?",
                         (machine, max(1, min(int(limit), 200))))
-    return db.query("SELECT * FROM slot_moves ORDER BY id DESC LIMIT ?",
-                    (max(1, min(int(limit), 200)),))
+    else:
+        rows = db.query("SELECT * FROM slot_moves ORDER BY id DESC LIMIT ?",
+                        (max(1, min(int(limit), 200)),))
+    return [{k: v for k, v in r.items() if k != "was"} for r in rows]
 
 
 def open_move(db, machine: str) -> Optional[dict]:
@@ -359,6 +366,9 @@ def _move_now(svc, m: dict, to_project: str, actor: str, mid: int, force: bool,
     acct: dict = {}
     prev = (str(m.get("roblox_owner") or ""), str(m.get("signin_id") or ""),
             str(m.get("signin_ok") or ""))
+    # kept before the first write (a failure here stops the move with nothing changed)
+    svc.machines.db.execute("UPDATE slot_moves SET was=? WHERE id=?",
+                            (json.dumps({"settings": old, "signin": prev}), mid))
 
     def undo_signin():
         # the move failed: the row says again whose session the slot holds (v0.181.324)
@@ -457,6 +467,8 @@ def _move_now(svc, m: dict, to_project: str, actor: str, mid: int, force: bool,
                                 + ("; sign-out and Roblox sign-in" if need else ""))
     except Exception:                                            # noqa: BLE001
         log.exception("slot %s: slot_assigned for %s not queued", slot, to_project)
+        notes.append(f"{to_project}'s coordinator was NOT told to make the slot ready: press "
+                     "Check again on the slot")
     detail = "; ".join([f"moved to {to_project}"]
                        + ([f"signs out, then {to_owner} signs in to Roblox on the slot "
                            f"desktop"] if need else [])
@@ -1226,12 +1238,66 @@ def host_cleared(svc, name: str) -> None:
         threading.Thread(target=_finish, args=(svc, a, "applied"), daemon=True, name="slot-pool-move").start()
 
 
+def _put_back(svc, mv: dict) -> None:
+    """The router stopped in the middle of this move: the slot is as it was before it, so the move
+    can run again or be given up. Call with _MOVE_LOCK held (no move runs then)."""
+    from .secrets_api import slot_settings
+    was, m = json.loads(mv.get("was") or "null"), svc.machines.get(mv["machine"])
+    a, to, slot = mv["from_project"], mv["to_project"], mv["slot"]
+    if not was or not m or str(m.get("project") or "") not in (a, to):
+        return
+    note = f"Access → Machines: the move of slot {slot} to {to} did not finish"
+    if was["settings"] and not slot_settings(svc, a, slot):
+        svc.automation.put_slot(a, slot, was["settings"], "slot pool", note=note, undo=True)
+    if slot_settings(svc, to, slot):
+        svc.automation.put_slot(to, slot, None, "slot pool", note=note)
+    svc.machines.db.execute("UPDATE machines SET project=?, roblox_owner=?, signin_id=?, "
+                            "signin_ok=? WHERE name=?", (a, *was["signin"], mv["machine"]))
+    svc.machines.set_meta(mv["machine"], projects=[a])
+    if a and mv["machine"] in narrow_keys(svc, m, a, "slot pool"):
+        # its key read the new project already (and may be its owner's)
+        from . import owners as O
+        for n in _give_to_owner(svc, {**m, "owner": ""}, O.project_owner(svc, a), "slot pool"):
+            svc.machines.event(mv["machine"], "slot_put_back", "", n)
+    for r in svc.machines.db.query("SELECT action_id, payload FROM cc_actions WHERE kind='slot_assigned' "
+                                   "AND project_id=? AND status='accepted' AND created_ts>=?",
+                                   (to, mv["created_ts"])):
+        if str(json.loads(r["payload"] or "{}").get("slot") or "") == slot:
+            try:
+                svc.control.cancel_action(r["action_id"], "slot pool", [])
+            except Exception:                                    # noqa: BLE001 (just claimed)
+                log.exception("slot %s: %s was told already that it gets the slot", slot, to)
+
+
+def _stopped(svc, mv: dict) -> dict:
+    """End a move without a release order that the router stopped in the middle of."""
+    if not _MOVE_LOCK.acquire(blocking=False):
+        return mv                                # a move runs now
+    try:
+        db = svc.machines.db
+        row = db.query_one("SELECT * FROM slot_moves WHERE id=? AND state='releasing' AND was != ''",
+                           (mv["id"],))
+        if not row:
+            return mv
+        _put_back(svc, row)
+        _set(db, mv["id"], "failed", "the router stopped in the middle of the move; the slot is back "
+             f"with {mv['from_project'] or 'no project'}: move it again")
+    except Exception:                                            # noqa: BLE001
+        log.exception("slot %s: a move that stopped was not put back", mv["slot"])
+        return mv
+    finally:
+        _MOVE_LOCK.release()
+    return _move_view(svc.machines.db, mv["id"])
+
+
 def settle(svc, mv: Optional[dict]) -> Optional[dict]:
     """End a `releasing` move whose order ended without an `applied` (expired before anyone
     took it, cancelled, or refused) — the report hook is not called on expiry. Returns the
     move as it is now."""
-    if not mv or mv.get("state") != "releasing" or not mv.get("action_id"):
+    if not mv or mv.get("state") != "releasing":
         return mv
+    if not mv.get("action_id"):
+        return _stopped(svc, mv)
     try:
         v = svc.control.action_view(mv["action_id"], with_log=False) or {}
     except Exception:                                            # noqa: BLE001
@@ -1338,11 +1404,18 @@ def force_text(svc, m: dict, to_project: str, host: dict) -> str:
 
 def assign(svc, name: str, to_project: str, actor: str, force: bool = False,
            confirm: str = "", for_user: str = "", from_project: Optional[str] = None) -> dict:
+    """_assign, one at a time: what it checks still holds when it writes."""
+    with _MOVE_LOCK:                  # never beside a move finishing on a report either
+        return _assign(svc, name, to_project, actor, force, confirm, for_user, from_project)
+
+
+def _assign(svc, name: str, to_project: str, actor: str, force: bool, confirm: str,
+            for_user: str, from_project: Optional[str]) -> dict:
     """Start moving the slot machine `name` to `to_project`. `for_user` (a user's own move,
     v0.181.325): the move lands only in a project of that user and only from `from_project`,
     checked again when it finishes."""
     db = svc.machines.db
-    ensure(db)
+    settle(svc, open_move(db, name))  # one that stopped half-way is put back first
     m = svc.machines.get(name)
     if not m:
         raise SlotPoolError(f"no machine {name!r}", "not_found", 404)
@@ -1452,6 +1525,11 @@ def assign(svc, name: str, to_project: str, actor: str, force: bool = False,
 
 
 def cancel(svc, name: str, actor: str) -> dict:
+    with _MOVE_LOCK:                  # a move that finishes now is waited for
+        return _cancel(svc, name, actor)
+
+
+def _cancel(svc, name: str, actor: str) -> dict:
     """Give up an open move while its release order is not yet taken. Once A's coordinator
     has the order, the move waits for its answer (A may already be unbinding tracks).
     v0.181.336: an order A's coordinator queued (it waits for a lock, a gate or a reseed to
@@ -1471,6 +1549,7 @@ def _cancel(svc, name: str, actor: str) -> dict:
         st = str((svc.control.action_view(mv["action_id"], with_log=False) or {})
                  .get("status") or "")
         if str(mv["detail"] or "").startswith(WAITS):       # released already: A gets it back
+            _put_back(svc, mv)
             _set(db, mv["id"], "cancelled", f"cancelled by {actor}")
             _give_back(svc, mv["from_project"], mv["slot"], mv["to_project"], actor)
             return _move_view(db, mv["id"])
@@ -1492,7 +1571,7 @@ def _cancel(svc, name: str, actor: str) -> dict:
 
 def _move_view(db, mid: int) -> Optional[dict]:
     r = db.query_one("SELECT * FROM slot_moves WHERE id=?", (mid,))
-    return dict(r) if r else None
+    return {k: v for k, v in r.items() if k != "was"} if r else None
 
 
 # a move does two settings revisions and a config save: off the request that reported it
@@ -1558,6 +1637,13 @@ def _finish(svc, a: dict, status: str) -> None:
                  f"{mv['from_project']}'s coordinator: {v.get('status_detail') or status}")
             if status == "failed":   # it may have recorded the release before it failed
                 _give_back(svc, mv["from_project"], mv["slot"], mv["to_project"], "slot pool")
+            return
+        try:
+            _put_back(svc, mv)                   # it had started, and the router stopped
+        except Exception as e:                                   # noqa: BLE001
+            log.exception("slot %s: a move that stopped was not put back", mv["slot"])
+            _set(db, mv["id"], "failed", f"it stopped half-way and could not be put back: {e}")
+            _give_back(svc, mv["from_project"], mv["slot"], mv["to_project"], "slot pool")
             return
         m = svc.machines.get(mv["machine"])
         if not m or str(m.get("project") or "") != mv["from_project"]:

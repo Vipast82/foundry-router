@@ -479,7 +479,7 @@ def test_setup_host_builds_from_its_own_checkout_and_switches_only_through_found
     # the switch timer runs as studio and treats "busy, waiting" (3) as fine
     assert "User=$USER_NAME" in t and "SuccessExitStatus=3" in t
     assert "ExecStart=/usr/local/bin/foundry-slot switch-if-idle --root $ROOT --quiet" in t
-    assert 'echo "SLOT_IMAGE_TAG=v$VERSION"' in t
+    assert 'echo "SLOT_IMAGE_TAG=${OLD_TAG:-v$VERSION}"' in t      # the old one until it is built
     # B9: 40 GB free for a new slot, 5 for a repair, an override
     assert 'if [ -n "$ENR_ROOT" ]; then MIN_FREE=5; else MIN_FREE=40; fi' in t
     assert "--min-free-gb <n>" in t

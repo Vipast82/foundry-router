@@ -47,7 +47,7 @@
 --       "SKIP: GATE suite <id> — <reason>", then the regression verdict line. Zero captured
 --       lines => FAIL "no evidence" (SKIP only when the suite's steps are all offstudio);
 --       expectPass == nil (UNKNOWN) => FAIL until the baseline run fills it; a failed boot CALL
---       sinks the regression.
+--       sinks the regression, and one in which every suite is SKIP is "SKIP: GATE regression".
 --
 -- Never edits files; never touches profile data.
 
@@ -947,6 +947,8 @@ function GateRunner.tally(selection, results)
     )
     if bootBad then
         table.insert(out, "FAIL: GATE regression " .. label .. " — boot gate failed (see CALL 1/2 raw output)")
+    elseif failed == 0 and ok == 0 then
+        table.insert(out, "SKIP: GATE regression " .. label .. " — nothing ran: no suite has a result")
     elseif failed == 0 then
         table.insert(out, "PASS: GATE regression " .. label)
     else

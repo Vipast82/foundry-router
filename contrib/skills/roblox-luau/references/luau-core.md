@@ -206,7 +206,7 @@ object:move(2)
 
 A dot does not add `self`. Define and call a function consistently. Constructors and module functions usually use dot syntax; instance methods usually use colon syntax.
 
-Metatable object design and lifecycle belong in `roblox-luau-patterns`.
+Metatable object design and lifecycle belong in `luau-patterns.md`.
 
 ## 7. Strings and patterns
 
@@ -339,7 +339,7 @@ Roblox's engine service for Base64, hashing, and compression: `game:GetService("
 - Array `.map`, `.filter`, `.find(predicate)`, `.push`, and `.length` are not methods on Luau tables.
 - Object property enumeration order is not a portable dictionary-order contract.
 - `try/catch` is not syntax; fallible execution uses `pcall` or `xpcall`, with domain-specific recovery.
-- `async/await` is not syntax. Scheduling and Promise libraries belong in `roblox-luau-patterns`.
+- `async/await` is not syntax. Scheduling and Promise libraries belong in `luau-patterns.md`.
 
 ### Python to Luau
 

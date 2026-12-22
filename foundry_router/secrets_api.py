@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import Optional
 
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
@@ -426,8 +425,10 @@ async def settings(request: Request):
     for k, t in SETTINGS.items():
         if k in b:
             try:
+                if t is bool and not isinstance(b[k], bool):     # "false" is a text, not a no
+                    raise TypeError
                 upd[k] = t(b[k])
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 raise SecretStoreError(f"{k}: expected {t.__name__}", "invalid_setting")
     cur = svc.config_store.config.secrets
     new = cur.model_copy(update=upd)

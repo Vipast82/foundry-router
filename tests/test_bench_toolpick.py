@@ -65,7 +65,7 @@ def test_every_tool_keeps_a_line_however_long_the_catalogue():
     of some cases and then score the model for not finding it."""
     big = [(f"tool_{i}", "x" * 500) for i in range(1500)]
     text, cap = bench._fit_catalogue(big)
-    assert cap >= 0
+    assert cap < 160 and all(len(ln) <= len("tool_1499 - ") + cap for ln in text.splitlines())
     for i in (0, 1, 749, 1499):
         assert f"tool_{i}" in text
     assert len(text) <= int(bench.MAX_PROMPT_TOKENS * 0.6) * 4

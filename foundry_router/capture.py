@@ -966,13 +966,18 @@ class Capture:
             return False
         return True
 
-    def _known_secrets(self) -> set:
+    def _known_secrets(self) -> Optional[set]:
+        """The values to redact. A list that cannot be read now is the last one that could;
+        None when there never was one: then nothing is captured."""
         ts, vals = self._secrets
         if time.time() - ts > 60:
             try:
                 vals = set(self.secrets_fn() or set())
-            except Exception:                                     # noqa: BLE001
-                vals = set()
+            except Exception as e:                                # noqa: BLE001
+                self.errors += 1
+                self.last_error = f"reading the known secrets: {type(e).__name__}"
+                if not ts:
+                    return None
             self._secrets = (time.time(), vals)
         return vals
 
@@ -983,7 +988,10 @@ class Capture:
         from . import client_auth, request_context
         cfg = self.cfg
         c = client_auth.current()
-        body, known = _snapshot(body), self._known_secrets()
+        known = self._known_secrets()
+        if known is None:
+            return None
+        body = _snapshot(body)
         domains = list(cfg.allowed_email_domains or [])
         limit = max(10_000, int(cfg.max_body_bytes or 0) or 4_000_000)
         media = self.store.path.parent / "capture-media"
@@ -1015,6 +1023,8 @@ class Capture:
         return make
 
     def _write(self, row) -> None:
+        if row is None:
+            return
         def failed(e: Exception) -> None:
             self.errors += 1
             self.last_error = f"{type(e).__name__}: {e}"[:300]
@@ -1083,10 +1093,11 @@ class Capture:
             persona = self._persona() if persona is None else persona
             if not self.allowed(backend, persona):
                 return False
-            self._write(self._row(kind, body, backend=backend, model=model, status=status,
-                                  stream=1 if stream else 0, reconstruction="n/a",
-                                  **({"persona": persona} if persona else {})))
-            return True
+            row = self._row(kind, body, backend=backend, model=model, status=status,
+                            stream=1 if stream else 0, reconstruction="n/a",
+                            **({"persona": persona} if persona else {}))
+            self._write(row)
+            return row is not None
         finally:
             _purpose.reset(tok)
 

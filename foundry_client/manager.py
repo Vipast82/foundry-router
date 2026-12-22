@@ -8,7 +8,6 @@ import copy
 import json
 import os
 import subprocess
-import sys
 import threading
 import time
 from pathlib import Path
@@ -24,6 +23,7 @@ from .release_source import SourceList
 from .update import UpdateCheck
 
 BACKOFF = (2, 5, 15, 30, 60, 120)
+LOG_MAX = 20 * 1024 * 1024                    # a bigger log becomes <name>.log.1 at a start
 NO_WINDOW = _plat.NO_WINDOW      # CREATE_NO_WINDOW
 START_GRACE = 90          # seconds a new process may take to become healthy
 STOP_WAIT = 10            # seconds to wait for a killed process to go away
@@ -662,7 +662,13 @@ class Manager:
             pr.next_try = self.clock() + 30
             return
         env = {**os.environ, **s.env, **secrets.env_for(s.secrets)}
-        logf = open(self.log_dir / f"{s.name}.log", "ab", buffering=0)
+        path = self.log_dir / f"{s.name}.log"
+        try:
+            if path.stat().st_size > LOG_MAX:
+                os.replace(path, path.with_name(path.name + ".1"))
+        except OSError:                      # none yet, or a process still writes it
+            pass
+        logf = open(path, "ab", buffering=0)
         logf.write(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} start: {self._show(s.argv)}\n"
                    .encode())
         try:
@@ -704,7 +710,7 @@ class Manager:
                                          f"the client (pid {pid})")
                     self._event(pr.spec.name, pr.restart_result)
                     return False
-            elif pr.spec.owner_pid is None:
+            elif pr.spec.owner_pid is None or self._answers(pr):
                 pr.restart_result = ("it was started outside the client and the client cannot "
                                      "find its process; stop it by hand once")
                 return False
@@ -718,6 +724,12 @@ class Manager:
         pr.state, pr.detail = "stopped", why
         self._event(pr.spec.name, why)
         return True
+
+    def _answers(self, pr: Proc) -> bool:
+        """Is the component still there (its health check, or its port)?"""
+        if pr.spec.health:
+            return self._probe(pr)[0]
+        return bool(pr.spec.port and _components.port_open(pr.spec.port))
 
     @staticmethod
     def _kill_pid(pid: int, p: Optional[subprocess.Popen], tree: bool = True) -> None:

@@ -10,6 +10,7 @@ blocking on writers.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import sqlite3
@@ -808,6 +809,9 @@ class Database:
                     ("idx_request_log_rid", "request_log", "request_id"),
                     ("idx_perf_samples_rid", "perf_samples", "request_id"),
                     ("idx_usage_events_rid", "usage_events", "request_id"),
+                    # Ledger.sessions(): the calls on one backend in the last minutes
+                    ("idx_usage_events_live", "usage_events",
+                     "backend, COALESCE(settled_ts, ts)"),
                     ("idx_request_log_task", "request_log", "project_id, work_task_id"),
                     ("idx_perf_samples_task", "perf_samples", "project_id, work_task_id")):
                 self._conn.execute(f"CREATE INDEX IF NOT EXISTS {name} ON {table}({cols})")
@@ -1160,12 +1164,25 @@ class Database:
         rows = self.query(sql, params)
         return rows[0] if rows else None
 
+    @contextlib.contextmanager
+    def _commit(self):
+        """Commit what the block wrote. A block that fails leaves nothing for the next write to
+        commit; inside a caller's own transaction that is the caller's to decide."""
+        own = not self._conn.in_transaction
+        try:
+            yield
+        except BaseException:
+            if own:
+                self._conn.rollback()
+            raise
+        self._conn.commit()
+
     def execute(self, sql: str, params: Iterable[Any] = ()) -> int:
         t0 = time.monotonic()
         with self._lock:
             t1 = time.monotonic()
-            cur = self._conn.execute(sql, tuple(params))
-            self._conn.commit()
+            with self._commit():
+                cur = self._conn.execute(sql, tuple(params))
             out = cur.lastrowid or cur.rowcount
         self.note_slow(sql, t0, t1)
         return out
@@ -1177,16 +1194,15 @@ class Database:
         t0 = time.monotonic()
         with self._lock:
             t1 = time.monotonic()
-            cur = self._conn.execute(sql, tuple(params))
-            self._conn.commit()
+            with self._commit():
+                cur = self._conn.execute(sql, tuple(params))
             out = cur.rowcount
         self.note_slow(sql, t0, t1)
         return out
 
     def executemany(self, sql: str, seq: Iterable[Iterable[Any]]) -> None:
-        with self._lock:
+        with self._lock, self._commit():        # all rows, or none when one fails
             self._conn.executemany(sql, [tuple(p) for p in seq])
-            self._conn.commit()
 
     # -- kv ----------------------------------------------------------------------
 

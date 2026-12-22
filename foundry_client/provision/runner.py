@@ -10,7 +10,9 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import time
 import urllib.request
+import uuid
 import zipfile
 from dataclasses import dataclass
 from typing import Optional
@@ -160,9 +162,14 @@ class Runner:
         return h.hexdigest()
 
     def extract(self, archive: str, dest: str, kind: str, strip: int = 0,
-                members: Optional[list] = None) -> None:
+                members: Optional[list] = None, clean: bool = False) -> None:
         """Unpack into dest, dropping `strip` leading folders and keeping only the top-level
-        `members` (after the strip) when given. Refuses a member that would land outside."""
+        `members` (after the strip) when given. Refuses a member that would land outside.
+        Everything is unpacked beside its place first, then moved there, so an archive that
+        cannot be unpacked changes nothing and a program in use is replaced whole. `clean`:
+        dest is this archive's alone; the old folder goes once the new one is ready."""
+        if clean:
+            return self._extract_clean(archive, dest, kind, strip, members)
         os.makedirs(dest, exist_ok=True)
         root = os.path.realpath(dest)
 
@@ -181,55 +188,101 @@ class Runner:
                 raise RunnerError(f"{name}: would unpack outside {dest}")
             return os.path.join(up, parts[-1])
 
-        def fresh(path: str) -> str:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            if os.path.islink(path):
-                os.remove(path)
-            return path
-        if kind == "zip":
-            with zipfile.ZipFile(archive) as z:
-                for info in z.infolist():
-                    t = target(info.filename)
-                    if not t:
-                        continue
-                    if info.is_dir():
-                        os.makedirs(t, exist_ok=True)
-                        continue
-                    with z.open(info) as src, open(fresh(t), "wb") as out:
-                        shutil.copyfileobj(src, out)
-                    mode = (info.external_attr >> 16) & 0o777
-                    if mode and self.os != "windows":
-                        os.chmod(t, mode)
-                    elif self.os != "windows" and "." not in os.path.basename(t):
-                        os.chmod(t, 0o755)                   # a bare program in a zip
-            return
-        mode = {"tar.gz": "r:gz", "tar.xz": "r:xz"}.get(kind)
-        if not mode:
-            raise RunnerError(f"cannot unpack {kind}")
-        with tarfile.open(archive, mode) as t:
-            for m in t.getmembers():
-                dst = target(m.name)
-                if not dst:
-                    continue
-                if m.isdir():
+        # (not mkdtemp: on Windows its folder is closed to others, and so would each file be)
+        stage = os.path.join(dest, ".foundry-new-" + uuid.uuid4().hex)
+        os.mkdir(stage)
+        todo: list = []                      # (member, its unpacked file | None, its link | None)
+        try:
+            def keep(src, name: str, mode: int) -> None:
+                tmp = os.path.join(stage, str(len(todo)))
+                with open(tmp, "wb") as out:
+                    shutil.copyfileobj(src, out)
+                if mode and self.os != "windows":
+                    os.chmod(tmp, mode)
+                todo.append((name, tmp, None))
+            if kind == "zip":
+                with zipfile.ZipFile(archive) as z:
+                    for info in z.infolist():
+                        if not target(info.filename):
+                            continue
+                        if info.is_dir():
+                            todo.append((info.filename, None, None))
+                            continue
+                        mode = (info.external_attr >> 16) & 0o777
+                        if not mode and "." not in info.filename.split("/")[-1]:
+                            mode = 0o755                         # a bare program in a zip
+                        with z.open(info) as src:
+                            keep(src, info.filename, mode)
+            else:
+                how = {"tar.gz": "r:gz", "tar.xz": "r:xz"}.get(kind)
+                if not how:
+                    raise RunnerError(f"cannot unpack {kind}")
+                with tarfile.open(archive, how) as t:
+                    for m in t.getmembers():
+                        if not target(m.name):
+                            continue
+                        if m.isdir():
+                            todo.append((m.name, None, None))
+                        elif m.issym():
+                            if os.path.isabs(m.linkname):
+                                raise RunnerError(f"{m.name}: absolute link {m.linkname}")
+                            todo.append((m.name, None, m.linkname))
+                        elif m.isfile():
+                            keep(t.extractfile(m), m.name, m.mode & 0o777 or 0o644)
+            for name, tmp, link in todo:
+                dst = target(name)               # again: a link of this archive is there now
+                if tmp is None and link is None:
                     os.makedirs(dst, exist_ok=True)
-                elif m.issym():
-                    os.makedirs(os.path.dirname(dst), exist_ok=True)
+                    continue
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                if link is None:
+                    _place(tmp, dst)
+                else:
                     if os.path.lexists(dst):
                         os.remove(dst)
-                    link = m.linkname
-                    if os.path.isabs(link):
-                        raise RunnerError(f"{m.name}: absolute link {link}")
                     os.symlink(link, dst)
-                elif m.isfile():
-                    src = t.extractfile(m)
-                    with open(fresh(dst), "wb") as out:
-                        shutil.copyfileobj(src, out)
-                    os.chmod(dst, m.mode & 0o777 or 0o644)
+        finally:
+            shutil.rmtree(stage, ignore_errors=True)
+
+    def _extract_clean(self, archive: str, dest: str, kind: str, strip: int,
+                       members: Optional[list]) -> None:
+        dest = dest.rstrip("/\\")
+        new, old = dest + ".foundry-new", dest + ".foundry-old"
+        self.remove(new)                         # left by a run that ended half way
+        if os.path.lexists(dest):
+            self.remove(old)
+        try:
+            self.extract(archive, new, kind, strip, members)
+            had = os.path.lexists(dest)
+            try:
+                if had:
+                    _move(dest, old)
+            except OSError as e:
+                raise RunnerError(f"{dest} is in use, so it was left as it was: close the "
+                                  f"program and try again ({e})") from None
+            try:
+                _move(new, dest)
+            except OSError:
+                if had:
+                    _move(old, dest)
+                raise
+        except BaseException:
+            shutil.rmtree(new, ignore_errors=True)
+            raise
+        try:
+            self.remove(old)
+        except OSError:
+            pass
 
     def copy(self, src: str, dst: str) -> None:
         os.makedirs(os.path.dirname(dst) or ".", exist_ok=True)
-        shutil.copyfile(src, dst)
+        tmp = f"{dst}.{os.getpid()}.tmp"
+        try:
+            shutil.copyfile(src, tmp)
+            _place(tmp, dst)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
 
     def remove(self, path: str) -> bool:
         if os.path.islink(path) or os.path.isfile(path):
@@ -274,6 +327,38 @@ class Runner:
             return False
         _set_reg_path(os.pathsep.join(keep))
         return True
+
+
+def _place(tmp: str, dst: str) -> None:
+    """Move the file `tmp` to `dst` (same folder tree), over what is there: a link is replaced,
+    not followed, and a running program keeps the file it has open."""
+    try:
+        os.replace(tmp, dst)
+    except PermissionError:                      # Windows: a running program can only be renamed
+        if not os.path.isfile(dst):
+            raise
+        old = dst + ".foundry-old"
+        os.replace(dst, old)
+        try:
+            os.replace(tmp, dst)
+        except OSError:
+            os.replace(old, dst)
+            raise
+        try:
+            os.remove(old)
+        except OSError:
+            pass                                 # still running: it goes at the next update
+
+
+def _move(src: str, dst: str) -> None:
+    """Rename a folder; tried for a few seconds (Windows: a virus scanner may hold a new file)."""
+    for left in range(9, -1, -1):
+        try:
+            return os.rename(src, dst)
+        except PermissionError:
+            if not left:
+                raise
+            time.sleep(0.4)
 
 
 def _reg_path(which: str) -> str:

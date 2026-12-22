@@ -520,7 +520,6 @@ def facets(suite: str, rows: list) -> list:
                         _detail(r).get("was") or ""), ["answered", "partly refused",
                                                        "refused"])})
     if suite == "ifeval":
-        from .benchifeval import WHY_WORDS as _why
         # one row per kind of instruction: kept where the case did not break it
         kinds: dict = {}
         for r in rows:

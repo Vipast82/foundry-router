@@ -32,6 +32,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
 from . import lanes as L
+from .store import fit_json
 from .adapters.foundry import FoundryDenied, FoundryError, admitted_routes, pinned_meta
 
 OBSERVER_SYSTEM = """You are a read-only visual observer for a Roblox UI sprint. You receive one captured frame (and, when available, the approved design reference) as images, plus the acceptance criteria and capture metadata.
@@ -332,7 +333,7 @@ class VisualMixin:
                      "parent_session=?, attempts=attempts+1, reason=?, next_eligible=NULL, "
                      "updated_ts=?, started_ts=?, packet=? WHERE unit_id=?",
                      (persona, backend, sid, t["session_id"], f"vision call admitted ("
-                      f"{', '.join(vision_routes)})", now, now, json.dumps(pk, default=str)[:60000],
+                      f"{', '.join(vision_routes)})", now, now, fit_json(json.dumps(pk, default=str), 60000),
                       uid))
         max_tokens = int(ls["lanes"]["visual"].get("max_tokens") or 3000)
         self._futures[uid] = (self._pool.submit(P.foundry.chat, persona, messages,
@@ -482,4 +483,4 @@ class VisualMixin:
                                               (u["unit_id"],))[0]["envelope"] or "{}")
                 cur["routed_to"] = uid
                 self.store.x("UPDATE helper_units SET envelope=? WHERE unit_id=?",
-                             (json.dumps(cur, default=str)[:80000], u["unit_id"]))
+                             (fit_json(json.dumps(cur, default=str), 80000), u["unit_id"]))

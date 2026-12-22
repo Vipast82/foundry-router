@@ -9,7 +9,7 @@ AU keeps its own repo and its AU adapter shim.
 | Path | What |
 |---|---|
 | `kits/roblox/kit.toml` | Kit name and version. File lists: `rojo_only` (Rojo games only), `asset_pack` (kept with `--assets on`), `verbatim` (copied byte for byte). |
-| `kits/roblox/KIT_VERSION` | The kit version. Read the file for the current one (v0.181.334 made it 1.1.0, v0.181.340 1.2.0, v0.181.341 1.3.0, v0.181.370 1.4.0, v0.181.373 1.6.0, v0.181.374 1.7.0; later releases raise it). |
+| `kits/roblox/KIT_VERSION` | The kit version. Read the file for the current one (v0.181.334 made it 1.1.0, v0.181.340 1.2.0, v0.181.341 1.3.0, v0.181.370 1.4.0, v0.181.373 1.6.0, v0.181.374 1.7.0, v0.181.376 1.7.1; later releases raise it). |
 | `kits/roblox/template/` | The game repo. Every file is neutral; the gate is green on day one with one sample service, three Lune specs (the sample service, the environment rule and the visual harness's VisDiff), one Studio check and one regression row. |
 | (removed in v0.181.340) `kits/roblox/agent_config.template.jsonc` | Nothing ever read it: a game's Kilo or OpenCode config comes from the router's settings (`foundry_coordinator/kilo_config.py`, `agent_config.py`). |
 | `contrib/skills/roblox-fast-lane`, `roblox-runtime-gate`, `roblox-sprint-resume`, `roblox-blender-asset` | The kit's core skills. A track never hides them. |

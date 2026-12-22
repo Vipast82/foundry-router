@@ -33,7 +33,7 @@ from __future__ import annotations
 import logging
 import re
 import time
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Optional
 
 from .config import SubscriptionUsageConfig
@@ -252,6 +252,12 @@ class CliproxyUsage:
             snap["error"] = str(e)[:200]
         self._cache[root] = (time.monotonic(), snap)
         return snap
+
+    def count_call(self, model_id: str, info: Optional[dict]) -> None:
+        """A call that was checked without `reserve` starts now: it counts as in flight."""
+        provider = provider_of(model_id)
+        if provider and self.configured(info) and self.cfg.inflight_pct > 0:
+            self._inflight.setdefault((self._mgmt_root(info), provider), []).append(time.time())
 
     # -- in-flight accounting ---------------------------------------------------
     # A reading moves only when a response completes, so calls admitted since

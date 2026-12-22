@@ -17,6 +17,10 @@ machine, could take that key.
 
 A row counts as working only when the player and a second reader, who is not told what the
 player said, both saw it work. The router keeps the pictures of the last SHOT_RUNS walks.
+
+Only a signed-in owner or admin can drop, reword, lower or switch off a step that is on, or let a
+milestone sprint start with steps open, and each needs a reason that stays in walk_log. The
+coordinator and the Lead have no route for it.
 """
 
 from __future__ import annotations
@@ -52,7 +56,15 @@ DDL = (
     """CREATE TABLE IF NOT EXISTS walk_shots (
       project TEXT, run_id TEXT, row_id TEXT, mime TEXT, blob BLOB,
       PRIMARY KEY (project, run_id, row_id))""",
+    """CREATE TABLE IF NOT EXISTS walk_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT, ts REAL, who TEXT, what TEXT,
+      row_id TEXT, was TEXT, now TEXT, reason TEXT)""",
 )
+# columns of walk_rows since v0.181.376: `fails` walks in a row that saw it broken, `tries` of them
+# after the sprint that was to repair it had finished (`claimed`: it had, at the last result);
+# `split`: the two readers said the opposite and the owner has not decided
+COLUMNS = ("fails", "tries", "claimed", "split")
+STUCK = 2                                        # tries, then the owner decides how it goes on
 DEVICES = ("desktop", "phone", "both")
 SEVERITIES = ("critical", "high", "medium", "low")
 STATES = ("active", "proposed", "off")
@@ -89,6 +101,12 @@ def _db(request: Request):
     if not getattr(svc, "_walk_ddl", False):
         for q in DDL:
             svc.db.execute(q)
+        have = {r["name"] for r in svc.db.query("PRAGMA table_info(walk_rows)")}
+        for k in COLUMNS:
+            if k not in have:
+                svc.db.execute(f"ALTER TABLE walk_rows ADD COLUMN {k} INTEGER DEFAULT 0")
+                if k == "fails":         # what an older release's walk saw broken counts once
+                    svc.db.execute("UPDATE walk_rows SET fails=1 WHERE status='broken'")
         svc._walk_ddl = True
     return svc.db
 
@@ -160,16 +178,34 @@ def add_row(db, project: str, r: dict, by: str) -> str:
     return rid
 
 
+def _log(db, project: str, who: str, what: str, row: str, was: str, now: str, reason: str) -> None:
+    db.execute("INSERT INTO walk_log (project, ts, who, what, row_id, was, now, reason) "
+               "VALUES (?,?,?,?,?,?,?,?)", (project, time.time(), who[:80], what, row, was, now, reason))
+
+
+def _count(db, project: str, rid: str) -> None:
+    """At a walk's end, once: how often each step it judged has failed. One that was not walked
+    keeps its count, so it is neither repaired nor failed again."""
+    db.execute("UPDATE walk_rows SET fails=COALESCE(fails,0)+1, tries=COALESCE(tries,0)+"
+               "COALESCE(claimed,0) WHERE project=? AND status_run=? AND status='broken'", (project, rid))
+    db.execute("UPDATE walk_rows SET fails=0, tries=0 WHERE project=? AND status_run=? AND "
+               "status='ok'", (project, rid))
+
+
 def summary(db, project: str) -> dict:
-    """What the coordinator may ask between walks: numbers, no text."""
+    """What the coordinator may ask between walks: numbers and sprint ids, no text of a step."""
     n = {k: 0 for k in STATUSES}
-    high = 0
+    high = stuck = 0
     for r in rows_of(db, project, "active"):
         n[r["status"] if r["status"] in n else "new"] += 1
         high += r["status"] != "ok" and r["severity"] in HIGH
+        stuck += r["status"] != "ok" and int(r["tries"] or 0) >= STUCK
     last = db.query_one("SELECT run_id, head, ended, state FROM walk_runs WHERE project=? AND "
                         "state='done' ORDER BY ended DESC LIMIT 1", (project,))
-    return {"rows": sum(n.values()), "status": n, "high_open": high,
+    opened = db.query("SELECT DISTINCT row_id AS s FROM walk_log WHERE project=? AND what='open'",
+                      (project,))
+    return {"rows": sum(n.values()), "status": n, "high_open": high, "stuck": stuck,
+            "opened": [r["s"] for r in opened],
             "asked": float(db.kv_get(f"player_walk_ask:{project}") or 0), "last": last or None}
 
 
@@ -190,8 +226,14 @@ async def page(request: Request, project: str):
         rows = rows_of(db, p)
         for r in rows:
             r["shot"] = (r["status_run"], r["id"]) in shots
+        said = {r["now"]: r["n"] for r in db.query(
+            "SELECT now, COUNT(*) AS n FROM walk_log WHERE project=? AND what='decide' GROUP BY now", (p,))}
         return {"project": p, "rows": rows, "runs": runs, "summary": summary(db, p),
-                "on": _on(request, p)}
+                "log": db.query("SELECT ts, who, what, row_id, was, now, reason FROM walk_log WHERE "
+                                "project=? ORDER BY id DESC LIMIT 50", (p,)),
+                "readers": {"split": int(db.kv_get(f"player_walk_split:{p}") or 0),
+                            "ok": said.get("ok", 0), "broken": said.get("broken", 0)},
+                "stuck_at": STUCK, "on": _on(request, p)}
     return await run_in_threadpool(read)
 
 
@@ -227,8 +269,16 @@ def _who(s: dict) -> str:
 @router.post(C + "/{project}/rows/{row}")
 @_guard
 async def change(request: Request, project: str, row: str):
-    _, p = _reader(request, project, True)
+    """{text, expect, device, severity, state, sprint, reason} | {remove, reason} | {decide: ok |
+    broken}. A step that is on is dropped, reworded, lowered or switched off only with a reason."""
+    s, p = _reader(request, project, True)
     b = await _body(request)
+    reason = _text(b.get("reason"), MAX_TEXT, "the reason", False)
+
+    def need(cur: dict) -> None:
+        if cur["state"] == "active" and not reason:
+            raise ControlError("say why: a reason is kept with the change of a step that is on",
+                               "reason_needed")
 
     def write():
         db = _db(request)
@@ -236,8 +286,19 @@ async def change(request: Request, project: str, row: str):
         if not cur:
             raise ControlError("unknown step", "not_found", 404)
         if b.get("remove") is True:
+            need(cur)
+            _log(db, p, _who(s), "drop", row, cur["text"], "", reason)
             db.execute("DELETE FROM walk_rows WHERE project=? AND id=?", (p, row))
             db.execute("DELETE FROM walk_shots WHERE project=? AND row_id=?", (p, row))
+            return {"ok": True}
+        if "decide" in b:                        # the two readers said the opposite: the owner's word
+            word = _word(b.get("decide"), ("ok", "broken"), "")
+            if not cur["split"]:
+                raise ControlError("the two readers do not differ on this step", "not_split", 409)
+            _log(db, p, _who(s), "decide", row, cur["text"], word, reason)
+            db.execute("UPDATE walk_rows SET status=?, split=0, fails=CASE WHEN ?='ok' THEN 0 ELSE "
+                       "fails END, tries=CASE WHEN ?='ok' THEN 0 ELSE tries END WHERE project=? AND "
+                       "id=?", (word, word, word, p, row))
             return {"ok": True}
         new = dict(cur)
         for k, fix in (("text", lambda v: _text(v, MAX_TEXT, "the step")),
@@ -249,12 +310,41 @@ async def change(request: Request, project: str, row: str):
             if k in b:
                 new[k] = fix(b[k])
         # another step than the one that was walked: its old result says nothing about it
-        if (new["text"], new["expect"], new["device"]) != (cur["text"], cur["expect"], cur["device"]):
-            new.update(status="new", finding="", status_run="", status_ts=0)
-        db.execute("UPDATE walk_rows SET text=?, expect=?, device=?, severity=?, state=?, sprint=?, "
-                   "status=?, finding=?, status_run=?, status_ts=? WHERE project=? AND id=?",
-                   (*(new[k] for k in ("text", "expect", "device", "severity", "state", "sprint",
-                                       "status", "finding", "status_run", "status_ts")), p, row))
+        said = ("text", "expect", "device")
+        for what, changed in (
+                ("reword", any(new[k] != cur[k] for k in said)),
+                ("lower", SEVERITIES.index(new["severity"]) > SEVERITIES.index(cur["severity"])),
+                ("off", cur["state"] == "active" and new["state"] != "active")):
+            if changed:
+                need(cur)
+                if cur["state"] == "active":
+                    keys = said if what == "reword" else ("severity",) if what == "lower" else ("state",)
+                    _log(db, p, _who(s), what, row, *(" | ".join(
+                        str(x[k]) for k in dict.fromkeys(("text", *keys))) for x in (cur, new)), reason)
+        if any(new[k] != cur[k] for k in said):
+            new.update(status="new", finding="", status_run="", status_ts=0, fails=0, tries=0, split=0)
+        if new["sprint"] != cur["sprint"]:       # another repair: its tries start here
+            new.update(tries=0, claimed=0)
+        keys = ("text", "expect", "device", "severity", "state", "sprint", "status", "finding",
+                "status_run", "status_ts", *COLUMNS)
+        db.execute(f"UPDATE walk_rows SET {', '.join(k + '=?' for k in keys)} WHERE project=? AND id=?",
+                   (*(new[k] for k in keys), p, row))
+        return {"ok": True}
+    return await run_in_threadpool(write)
+
+
+@router.post(C + "/{project}/open")
+@_guard
+async def open_milestone(request: Request, project: str):
+    """{sprint, reason}: this milestone sprint may start although steps are open or no walk ran."""
+    s, p = _reader(request, project, True)
+    b = await _body(request)
+    sprint, reason = _text(b.get("sprint"), 80, "the sprint"), _text(b.get("reason"), MAX_TEXT, "the reason")
+
+    def write():
+        db = _db(request)
+        left = summary(db, p)["high_open"]
+        _log(db, p, _who(s), "open", sprint, "", f"{left} Critical or High step(s) open", reason)
         return {"ok": True}
     return await run_in_threadpool(write)
 
@@ -312,7 +402,8 @@ async def for_walk(request: Request, project: str = "", run_id: str = ""):
                     add_row(db, p, {"text": t, "expect": e, "device": d, "severity": v,
                                     "source": "every new game"}, "coordinator")
             out["steps"] = [{**{k: r[k] for k in ("id", "text", "expect", "device", "severity",
-                                                  "status")}, "mark": _mark(r)}
+                                                  "status", "sprint")},
+                             "fails": int(r["fails"] or 0), "mark": _mark(r)}
                             for r in rows_of(db, p, "active")]
         return out
     return await run_in_threadpool(read)
@@ -336,11 +427,17 @@ async def run_state(request: Request):
                        "note, counts) VALUES (?,?,?,?,?,0,'running','','{}')",
                        (p, rid, _text(b.get("head"), 64, "head", False),
                         _text(b.get("reason"), 200, "reason", False), now))
-        if state != "running":
+        if state != "running" and db.query_one("SELECT 1 AS x FROM walk_runs WHERE project=? AND "
+                                               "run_id=? AND state='running'", (p, rid)):
+            _count(db, p, rid)
+            split = b.get("split")               # the steps on which the readers said the opposite
+            split = min(split, 1000) if isinstance(split, int) and split > 0 else 0
+            db.kv_set(f"player_walk_split:{p}",
+                      str(int(db.kv_get(f"player_walk_split:{p}") or 0) + split))
             db.execute("UPDATE walk_runs SET state=?, ended=?, note=?, counts=? WHERE project=? "
                        "AND run_id=? AND state='running'", (state, now, _text(str(b.get("note") or "")[:500], 500, "note",
                                                           False),
-                                        json.dumps(summary(db, p)["status"]), p, rid))
+                                        json.dumps({**summary(db, p)["status"], "split": split}), p, rid))
             keep = [r["run_id"] for r in db.query("SELECT run_id FROM walk_runs WHERE project=? "
                                                   "ORDER BY started DESC LIMIT ?", (p, SHOT_RUNS))]
             db.execute("DELETE FROM walk_shots WHERE project=? AND run_id NOT IN (%s)"
@@ -353,8 +450,9 @@ async def run_state(request: Request):
 @router.post(W + "/result")
 @_guard
 async def result(request: Request):
-    """{project, run_id, row, mark, status: ok | broken | unseen, finding, shot: base64}. A step
-    that was changed during the walk takes no result of its old wording."""
+    """{project, run_id, row, mark, status: ok | broken | unseen, finding, shot: base64, split,
+    claimed}. unseen: it was not walked (not reached, or a fault of the harness). A step that was
+    changed during the walk takes no result of its old wording."""
     b = await _body(request)
     p, rid = _coord(request, b.get("project")), str(b.get("run_id") or "")
     status = _word(b.get("status"), STATUSES[1:], "unseen")
@@ -377,10 +475,10 @@ async def result(request: Request):
         cur = db.query_one("SELECT * FROM walk_rows WHERE project=? AND id=?", (p, row))
         if cur is None or (b.get("mark") and b["mark"] != _mark(cur)):
             return {"ok": True, "known": False}
-        n = db.execute_count("UPDATE walk_rows SET status=?, finding=?, status_run=?, status_ts=? "
-                             "WHERE project=? AND id=?",
+        n = db.execute_count("UPDATE walk_rows SET status=?, finding=?, status_run=?, status_ts=?, "
+                             "split=?, claimed=? WHERE project=? AND id=?",
                              (status, str(b.get("finding") or "")[:MAX_FINDING], rid, time.time(),
-                              p, row))
+                              int(b.get("split") is True), int(b.get("claimed") is True), p, row))
         if n and mime:
             db.execute("INSERT OR REPLACE INTO walk_shots (project, run_id, row_id, mime, blob) "
                        "VALUES (?,?,?,?,?)", (p, rid, row, mime, blob))

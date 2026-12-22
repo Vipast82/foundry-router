@@ -19,7 +19,10 @@ plays (studio_walk.py; inside the slot when the main line's Studio is one). The 
 for them are on a thread of the walk's own. The runner ends its play session when this process goes.
 
 A sprint of `player_walk_milestones` starts only after a walk that began after its turn came, with
-no Critical or High step left that does not work.
+no Critical or High step left that does not work, or when the owner opens it with a reason (router).
+
+A fault of the harness (an input Studio did not take, a picture that shows nothing) is no fault of
+the game: that step is "not walked". It neither fails nor counts as repaired.
 """
 
 from __future__ import annotations
@@ -171,6 +174,8 @@ def hold(c, P, t: dict) -> str:
     if not is_milestone(main, tid):
         return ""
     st = _state(c, main)
+    if tid in (st.get("opened") or ()):          # the owner's word, kept by the router
+        return ""
     asks = dict(st.get("milestones") or {})
     if tid not in asks:
         asks[tid] = c.clock()
@@ -201,7 +206,7 @@ def due(c, P, info: dict) -> str:
     fresh = new or int((info.get("status") or {}).get("new") or 0)      # something to look at
     for tid, ts in (st.get("milestones") or {}).items():
         t = c.store.task(P.id, tid)
-        if t and t["state"] == S.READY and not t.get("started_ts") and is_milestone(P, tid) and (
+        if t and tid not in (st.get("opened") or ()) and t["state"] == S.READY and not t.get("started_ts") and is_milestone(P, tid) and (
                 began < float(ts) or (fresh and int(st.get("high_open") or 0))):
             return f"{tid} waits for it"
     every = int(get(P, SETTING + "_every") or 0)
@@ -230,6 +235,9 @@ def tick(c, P) -> None:
             return _cannot(c, P, f"the router did not give the walk's list: {e}")
         if (_state(c, P).get("high_open") or 0) != int(info.get("high_open") or 0):
             _save(c, P, high_open=int(info.get("high_open") or 0))     # the owner changed a step
+        opened = sorted(str(x)[:80] for x in info.get("opened") or [])
+        if opened != (_state(c, P).get("opened") or []):
+            _save(c, P, opened=opened)
         why = due(c, P, info)
         if why:
             _start(c, P, info, why)
@@ -370,7 +378,8 @@ def _start(c, P, info: dict, why: str) -> None:
         player, reader = personas(P)
         st = _state(c, P)
         w = Walk(P, rid, P.ws.head(), why, player, reader, minutes,
-                 plans=_plans(c, P, float(st.get("began") or 0)))
+                 plans=_plans(c, P, float(st.get("began") or 0)),
+                 finished=finished_since(c, P, 0))
         w.began = c.clock()
         w.start(*SC.walk_command(P, TASK, rid, str(get(P, SETTING + "_reset") or ""), minutes, w.head))
     except Exception as e:                                        # noqa: BLE001
@@ -413,14 +422,20 @@ def _watch(c, P, w: "Walk") -> None:
           high_open=int(w.summary.get("high_open") or 0))
     c.store.event(P.id, "", "player_walk", detail={"run_id": w.rid, "head": w.head, "why": w.why, **n})
     c.log(f"{P.id}: player walk {w.rid}: {n['ok']} of {n['steps']} steps work")
-    bad = n["steps"] - n["ok"]
-    if bad:
+    bad, stuck = n["broken"], int(w.summary.get("stuck") or 0)
+    if bad or n["unseen"]:
         c.store.event(P.id, "", "operator_notice", detail={
             "kind": "player_walk", "alert_class": "watch",
-            "title": f"{P.id}: the player walk found {bad} step(s) that do not work",
+            "title": f"{P.id}: the player walk found {bad} step(s) that do not work" if bad else
+                     f"{P.id}: the player walk could not walk {n['unseen']} step(s)",
             "text": f"{n['ok']} of {n['steps']} steps work ({n['broken']} do not, {n['unseen']} were "
-                    f"not reached); {n['fixed']} of the {n['was_broken']} that did not work last time "
-                    "work now. The steps and pictures are on Automation -> Player walk. Building "
+                    f"not walked); {n['fixed']} of the {n['was_broken']} that did not work before "
+                    "work now. "
+                    + (f"{stuck} step(s) still do not work at two walks after the sprint that was to "
+                       "repair them: decide yourself how each goes on, before another sprint tries. "
+                       if stuck else "")
+                    + (f"On {n['split']} the two readers said the opposite: look at the picture and "
+                       "decide. " if n["split"] else "") + "The steps and pictures are on Automation -> Player walk. Building "
                     "sessions do not see them: give one of them the finding it is to fix."})
 
 
@@ -444,9 +459,10 @@ class Walk:
     """One walk, on a thread. It never touches the coordinator's store."""
 
     def __init__(self, P, rid: str, head: str, why: str, player: str, reader: str, minutes: float,
-                 plans=()):
+                 plans=(), finished=()):
         self.pid, self.foundry, self.rid, self.head, self.why = P.id, P.foundry, rid, head, why
         self.player, self.reader, self.minutes, self.plans = player, reader, minutes, list(plans)
+        self.finished = frozenset(finished)
         self.began, self.end_at = 0.0, 0.0
         self.error, self.summary, self.results = "", {}, {}
         self.steps: list = []
@@ -564,7 +580,8 @@ class Walk:
             try:
                 self.summary = self.foundry.walk_post(
                     "run", project=self.pid, run_id=self.rid, state="error" if self.error else "done",
-                    head=self.head, reason=self.why, note=self.error)
+                    head=self.head, reason=self.why, note=self.error,
+                    split=sum(1 for s in self.steps if s.get("split")))
             except Exception as e:                                # noqa: BLE001
                 self.error = self.error or f"the router did not take the walk's end: {e}"[:300]
 
@@ -627,6 +644,8 @@ class Walk:
 
     def _step(self, dev: str, s: dict, now: dict) -> dict:
         shots, did, wrong, verdict, typed = [now], [], 0, None, ""
+        missed: dict = {}                        # inputs that were not made, and none like it since
+        hint = ""
         head = (f"Screen: {dev}, {now['size'][0]} x {now['size'][1]} pixels.\nStep: {s['text']}\n"
                 f"What the player must see: {s['expect']}")
         while verdict is None and len(did) < STEP_ACTS:
@@ -634,6 +653,7 @@ class Walk:
                 verdict = {"result": "not_reached", "why": TIME_OVER}
                 break
             text = head + "\nYour inputs so far:\n" + ("\n".join(did[-12:]) or "(none)")
+            text, hint = text + hint, ""
             if len(did) == STEP_ACTS - 1:
                 text += "\nThis is the last turn for this step: answer finished."
             pics = shots[-2:]
@@ -664,25 +684,41 @@ class Walk:
             if r.get("ok"):
                 now = r
                 shots.append(r)
+                missed.pop(do, None)
+            else:                                # (its reason is for the player alone)
+                missed[do] = str(r.get("error") or "")[:160]
+                hint = f"\nThe last input was not made: {missed[do]}"
         verdict = verdict or {"result": "broken", "why": f"not done after {STEP_ACTS} inputs"}
-        self._keep(dev, s, verdict, shots, did)
+        lost = "an input was not made: " + "; ".join(f"{k} ({v})" for k, v in missed.items()) if missed else ""
+        if lost and verdict["result"] == "broken":
+            verdict = {"result": "not_reached", "why": lost}
+        self._keep(dev, s, verdict, shots, did, lost)
         return now
 
-    def _keep(self, dev: str, s: dict, verdict: dict, shots: list, did: list) -> None:
+    def _keep(self, dev: str, s: dict, verdict: dict, shots: list, did: list, lost: str = "") -> None:
         s.setdefault("seen", []).append(dev)
         why = " ".join(str(verdict.get("why") or verdict.get("saw") or "").split())[:400]
         if verdict["result"] == "not_reached":
-            status, finding = "unseen", f"{dev}: not reached. {why}"
+            status, finding, split = "unseen", f"{dev}: not walked. {why}", False
         else:
             r = self._second(dev, s, shots, did)
             other = " ".join(str(r.get("why") or r.get("saw") or "").split())[:400]
             same = {"works": "ok", "broken": "broken"}.get(r["result"]) if \
                 r["result"] == verdict["result"] else None
-            status = same or "broken"
+            split = not same and r["result"] != "cannot_tell" and not lost
+            status = same or ("broken" if split else "unseen")
             finding = "" if status == "ok" else (
                 f"{dev}: {why} Second reader: {other}" if same else
+                f"{dev}: not walked, {lost or 'the pictures do not show it'}. Player ({verdict['result']}): {why} "
+                f"Second reader: {other}" if not split else
                 f"{dev}: the two readers do not agree, so it counts as not working. Player "
                 f"({verdict['result']}): {why} Second reader ({r['result']}): {other}")
+        s["split"] = bool(s.get("split")) or split
+        s.setdefault("by", []).append("split" if split else status)
+        # half of a step for both screens: it works only once the other one was walked too, and the
+        # owner decides between the readers only when nothing else is wrong
+        half = s["device"] == "both" and len(set(s["seen"])) < len(PHASES)
+        decide = s["split"] and not half and set(s["by"]) <= {"ok", "split"}
         old = self.results.get(s["id"])
         rank = ("ok", "unseen", "broken")
         worst = status if not old else max(status, old[0], key=rank.index)
@@ -691,9 +727,11 @@ class Walk:
         shot = shots[-1]["image"] if shots and (
             not old or rank.index(status) >= rank.index(old[0])) else ""
         self.results[s["id"]] = (worst, text)
+        if half and worst == "ok":
+            worst, text = "unseen", f"{dev}: works. The other screen was not walked."
         self.foundry.walk_post("result", project=self.pid, run_id=self.rid, row=s["id"],
-                               mark=s.get("mark") or "", status=worst,
-                               finding=text, shot=shot if len(shot) * 3 // 4 <= MAX_SHOT else "")
+                               mark=s.get("mark") or "", status=worst, split=decide,
+                               claimed=str(s.get("sprint") or "") in self.finished, finding=text, shot=shot if len(shot) * 3 // 4 <= MAX_SHOT else "")
 
     def _second(self, dev: str, s: dict, shots: list, did: list) -> dict:
         pics = shots[:1] + shots[1:][-(READER_PICTURES - 1):]
@@ -726,11 +764,13 @@ class Walk:
     def numbers(self) -> dict:
         """What may be kept and shown: numbers, no text of a step."""
         now = {k: v[0] for k, v in self.results.items()}
-        was = {s["id"] for s in self.steps if s.get("status") in ("broken", "unseen")} & set(now)
+        # really seen broken, also when a walk since then did not get there
+        was = {s["id"] for s in self.steps if s.get("fails", s.get("status") == "broken")} & set(now)
         vals = list(now.values())
         return {"steps": len(vals), "ok": vals.count("ok"), "broken": vals.count("broken"),
                 "unseen": vals.count("unseen"), "was_broken": len(was),
                 "fixed": sum(1 for i in was if now[i] == "ok"),
+                "split": sum(1 for s in self.steps if s.get("split")),
                 "high_open": int(self.summary.get("high_open") or 0)}
 
 

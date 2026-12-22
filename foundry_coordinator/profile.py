@@ -19,7 +19,6 @@ from __future__ import annotations
 import fnmatch
 import hashlib
 import os
-import re
 import tomllib
 from dataclasses import dataclass, field
 from typing import Any, Optional

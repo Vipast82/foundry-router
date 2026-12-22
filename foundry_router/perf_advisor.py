@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 import logging
 import statistics
-from typing import Any, Optional
+from typing import Optional
 
 from .db import SINCE, since
 
@@ -176,12 +176,15 @@ def _model_rules(model: str, backend: str, rows: list[dict], ctx_len: Optional[i
                  "Set a run label before each change so the Performance tab compares them."],
                 ev, scope))
         elif w50 >= 10000 and (tcp == "loss" or (tcp is None and ladder)):
+            seen = (f"{ladder['share']}% of those waits are almost exactly "
+                    f"{', '.join(ladder['steps'])} — each step double the last." if ladder else
+                    f"{ev['slow requests with 3+ TCP resends']} of the slow ones had packets "
+                    "resent three times or more.")
             out.append(_f(
                 "critical" if share >= 30 else "warning", "network_retransmit",
                 "Requests are delayed on the network before the server gets them",
                 f"Median {_s(w50)} per request passes before the prompt is processed "
-                f"({share}% of all time), and {ladder['share']}% of those waits are almost "
-                f"exactly {', '.join(ladder['steps'])} — each step double the last.",
+                f"({share}% of all time), and " + seen,
                 "Real work takes a spread of times. Waits that only ever come in "
                 "doubling steps (0.2s × 2, × 2, …) are how TCP behaves when packets get "
                 "lost: it resends after 0.2s, then waits twice as long after each further "

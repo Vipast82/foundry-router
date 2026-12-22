@@ -46,7 +46,7 @@ from collections import Counter
 from typing import Optional
 
 from .db import utcnow
-from .semcache import _normalize, _pack, _unpack
+from .semcache import _pack, _unpack
 
 log = logging.getLogger(__name__)
 
