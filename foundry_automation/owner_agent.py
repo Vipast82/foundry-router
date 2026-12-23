@@ -9,7 +9,7 @@ Three entries go into `kilo.jsonc` / `opencode.jsonc` of the user's config folde
 else in the file is touched (comments and formatting stay as they were):
 
   provider.foundry-owner   the router as an OpenAI-compatible provider with one model, the
-                           persona Foundry-Owner (Sonnet, then GPT, then the local model)
+                           persona Foundry-Owner (Sonnet, then GPT)
   mcp.foundry-owner        the router's Owner tools (<router>/mcp/owner), no OAuth
   agent.owner              the agent: its prompt, that model, and what it may do unasked
 

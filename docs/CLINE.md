@@ -457,7 +457,8 @@ the *thinking* and keep the local model for the *edits*:
 1. Give the Plan persona a paid cascade (`local_bias_strength: prefer_paid`,
    `pinned_models` in the order to try, e.g. Claude via Meridian, then GPT via
    [CLIProxyAPI](CLIPROXYAPI.md)). Foundry moves to the next model when one
-   is rate-limited or down, then to local.
+   is rate-limited or down. It goes to a local model only if one is in the persona's
+   list: with "Only these models" set, add your local coder there; without it, pin it last.
 2. Start a **new** Plan task with the failing output and file paths (small
    context: subscription budgets drain fast on 200k-token conversations).
    The big model reads and searches the code with Cline's read-only Plan

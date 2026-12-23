@@ -43,7 +43,7 @@ Hermes Kanban wasn't needed.
 | Requirement | Before | Now |
 |---|---|---|
 | Strict backend/model binding | existing (strict personas, backend pin, placeholder backends) | **changed:** turn-assist frontier helpers (advisor, auditor, escalation advice) are off for strict personas unless `assist.strict_frontier` names them. A strict local persona could otherwise consult a paid frontier model mid-turn. Tested. |
-| Allowlist fall-through to the full pool | existing for *flexible* personas only (brain ranking, blind fallback); strict personas are dispatched direct before those paths | re-audited, tests exist (`test_strict_routing.py`) |
+| Allowlist fall-through to the full pool | gone since v0.181.387: a persona with a model list never answers from outside it, strict or flexible (docs/COMPATIBILITY.md) | tests exist (`test_strict_routing.py`) |
 | Requested persona vs actual backend/model recorded | existing (`served_model`, `served_backend`, response headers) | unchanged; shown per session in the Work tab |
 | Correlation: client, session, task, parent | existing (`x-foundry-*` headers only) | **changed:** Kilo's own `x-session-id` is used as the session; coordinator **work bindings** add project, sprint, run, role, parent session to request log, ledger and budgets |
 | Budgets at account / backend / client / persona / session / helper / request | existing | **changed:** also project, sprint (`work_task`), attempt (`run`), role |

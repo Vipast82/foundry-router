@@ -248,13 +248,13 @@ KILO_REVIEW_PERSONA = {
 
 # v0.181.382: the model behind the Owner agent in Kilo and OpenCode (owner_door.py,
 # docs/OWNER.md). Inserted whole, once, switched off: the owner turns it on when the Owner
-# agent is set up. Claude Sonnet, then GPT, then the local model (no allow-list and no
-# "refuse", so a call both paid models are denied goes to the local one).
+# agent is set up. Claude Sonnet, then GPT. Its pinned route is its model list
+# (persona_list.py, v0.181.387): when neither can answer, the request fails and says so.
 OWNER_SEED_TAG = "foundry-default:owner@1"
 OWNER_PERSONA = {
     "virtual_name": "Foundry-Owner",
     "description": "The Owner agent's model (Kilo's chat panel, OpenCode): runs the factory "
-                   "through the Owner tools. Claude Sonnet, then GPT, then the local model. "
+                   "through the Owner tools. Claude Sonnet, then GPT (its pinned route is its model list). "
                    "Switched off until the Owner agent is set up.",
     "benchmark_category": "coding",
     "local_bias_strength": "prefer_paid",
@@ -623,8 +623,8 @@ class Database:
             ("personas", "output_style", "TEXT"),
             # Hard candidate restriction (JSON list of model ids). Empty/NULL =
             # no restriction (brain picks from all). One id locks the persona to
-            # it; a few ids limit the brain's choice to that set. Filtered in
-            # agent._filter_model_allowlist with a degrade-to-full safety valve.
+            # it; a few ids limit the brain's choice to that set. A persona with
+            # a list never answers from outside it (persona_list.py, v0.181.387).
             ("personas", "model_allowlist", "TEXT"),
             # Per-persona reasoning effort (thinking level). Empty/NULL = fall
             # through to the global agent_brain.reasoning_effort. One of
@@ -914,7 +914,7 @@ class Database:
         self.kv_set("persona_seed_v12_owner", now)
         self.log_event("info", "main",
                        "persona seed v12: " + ("added Foundry-Owner, switched off (claude-sonnet-5-5, "
-                                               "then gpt-6.1-sol, then the local model)"
+                                               "then gpt-6.1-sol)"
                                                if added else "Foundry-Owner already exists; "
                                                "left unchanged"))
 

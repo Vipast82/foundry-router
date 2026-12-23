@@ -179,7 +179,7 @@ bodies, `error.foundry_category` in OpenAI-style ones.
 |---|---|---|
 | `budget` | `budget_denied` | wait for `reset_seconds` / `Retry-After` |
 | `pause` | `paused` | wait for an operator to resume the pause switch |
-| `route` | `route_unavailable`, `queue_timeout` | retry later, or report a blocker |
+| `route` | `route_unavailable`, `queue_timeout`, `list_unavailable` (none of the persona's own models can answer) | retry later, or report a blocker |
 | `config` | `persona_disabled`, `image_persona`, `model_not_allowed` | needs a person |
 | `auth` | `invalid_api_key`, `missing_api_key`, `insufficient_scope` | fix the key |
 
@@ -195,4 +195,4 @@ A strict persona whose only route is paused now answers `paused`, not
 Refusals use standard error objects with a machine-readable `code`:
 `invalid_api_key`, `missing_api_key`, `insufficient_scope`,
 `admin_key_required`, `model_not_allowed`, `route_unavailable`,
-`budget_denied` (HTTP 429).
+`list_unavailable`, `budget_denied` (HTTP 429).

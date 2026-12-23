@@ -48,6 +48,7 @@ DENIAL_CATEGORIES = {
     "optional_deferred": "budget",    # helper policy: optional work over the quota cutoff
     "paused": "pause",
     "route_unavailable": "route", "queue_timeout": "route",
+    "list_unavailable": "route",      # v0.181.387: none of a persona's own models can answer
     "agent_backend_closed": "route",  # v0.181.310: no backend of the project's assignments
     "persona_disabled": "config", "image_persona": "config", "model_not_allowed": "config",
     "invalid_api_key": "auth", "missing_api_key": "auth", "insufficient_scope": "auth",

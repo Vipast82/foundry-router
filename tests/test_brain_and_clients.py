@@ -340,11 +340,15 @@ def test_compat_matrix_answers_and_route_footer(direct, client, who, path, body,
     assert text.endswith("— via local-a @ o1 (local)")
 
 
-def test_route_footer_on_the_brain_path_fallback(direct, client):
+def test_route_footer_on_the_brain_path_fallback(direct, client, monkeypatch):
     """AnythingLLM's normal chat (no tools) goes through the brain path; here
     the brain is unreachable, so the static fallback answers — the footer
     names the worker and no brain."""
     svc = direct.svc
+    # one pool for the facade and the router model's runner, as in a running router (the
+    # fixture swaps the facade's only; v0.181.387 the runner asks its own whether any of a
+    # listed persona's models is there)
+    monkeypatch.setattr(svc.agent, "pool", svc.pool)
     svc.personas.upsert("Chat-Agent", enabled=1, route_footer=1, model_allowlist=["local-a"],
                         pinned_models=["local-a"])
     r = client.post("/api/chat", json={"model": "Chat-Agent", "stream": False,

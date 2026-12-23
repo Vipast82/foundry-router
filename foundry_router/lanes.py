@@ -225,7 +225,12 @@ def divert(svc, persona: Optional[dict], model_id: str, facts: Facts) -> tuple[s
     free local model on the persona's allowlist or a free lane."""
     models = all_models(svc.pool)
     pin = pin_get(facts.conv_key)
-    if pin and pin != model_id and pin in models and _pin_applies(svc, persona, pin):
+    from . import persona_list
+    # a persona with a fixed model list returns to a pinned model only when it is one of its
+    # own (or a lane it was sent to because it is set to leave a busy model: the owner's setting)
+    own = persona_list.on_list(persona, pin) or (
+        bool((persona or {}).get("divert_when_busy")) and lane_cfg(svc, pin) is not None)
+    if pin and pin != model_id and pin in models and own and _pin_applies(svc, persona, pin):
         cfg = lane_cfg(svc, pin)
         if cfg is None or eligible(cfg, facts, pinned=True)[0]:
             return pin, f"this conversation stays on {pin} (pinned to its first model)"
@@ -234,8 +239,10 @@ def divert(svc, persona: Optional[dict], model_id: str, facts: Facts) -> tuple[s
     if not is_local(svc, model_id) or model_free(svc, model_id):
         return model_id, ""
     from .facade.ollama_api import _jl_list
-    allow = [str(a) for a in _jl_list((persona or {}).get("model_allowlist"))]
-    listed = [m for m in models if m in allow and m != model_id and is_local(svc, m)]
+    # the persona's own other local models first (its allow-list, or its pinned route), then
+    # a lane; a persona with no list has no "own" models here, as before
+    listed = [m for m in models if persona_list.has_list(persona) and persona_list.on_list(persona, m)
+              and m != model_id and is_local(svc, m)]
     lanes_ = [m for m in models if m not in listed and m != model_id
               and lane_cfg(svc, m) is not None]
     for m in listed + lanes_:

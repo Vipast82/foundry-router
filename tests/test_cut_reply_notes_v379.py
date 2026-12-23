@@ -117,6 +117,8 @@ def test_the_routed_path_closes_the_block_too(direct, client, monkeypatch, kind)
         def _res(self):
             return ChatResult(content=CODE, prompt_tokens=5, completion_tokens=4, finish_reason="stop")
     direct(Half())
+    # one pool for the facade and the router model's runner, as in a running router
+    monkeypatch.setattr(direct.svc.agent, "pool", direct.svc.pool)
     direct.svc.personas.upsert("Chat-Agent", enabled=1, route_footer=1, model_allowlist=["local-a"],
                                pinned_models=["local-a"])
     if kind != "fallback":                        # the brain cannot be reached here: that is the fallback

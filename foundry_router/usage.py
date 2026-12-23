@@ -1096,7 +1096,7 @@ class RequestLogger:
 
 _TIMEOUT_MARKERS = ("timed out", "timeout", "no output for", "stalled", "readtimeout")
 _DENIED_MARKERS = ("budget", "denied", "paused", "refused", "route_unavailable",
-                   "strict routing", "usage limit")
+                   "strict routing", "usage limit", "model list is fixed")
 
 
 def outcome_of(status: str, error: str = "") -> str:

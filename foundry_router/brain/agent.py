@@ -29,6 +29,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Optional, TypedDict
 
+from .. import persona_list
+
 from langgraph.graph import END, START, StateGraph
 
 from .. import request_context, telemetry
@@ -148,9 +150,25 @@ async def raw_call_tool_rich(mcp, server: str, tool: str, args: dict, **kw):
     return ToolResult([{"type": "text", "text": await mcp.call_tool(server, tool, args)}])
 
 
+def takes_pictures(meta: Optional[dict]) -> bool:
+    """Does this model take pictures? The one test for it, for a registry row or a ranked
+    candidate: what the backend itself reported (`capabilities`, the probe's word) or the
+    `vision` tag (the reference data's, or one set by hand). Every place that routes, steers
+    or attaches a picture asks here (v0.181.387: the steer and the worker's attachment read
+    the tag alone, so a model whose own backend says it sees was passed over when its tags
+    had been edited)."""
+    meta = meta or {}
+    said = [*_as_list(meta.get("capabilities")), *_as_list(meta.get("tags"))]
+    return "vision" in said
+
+
+def _as_list(value) -> list:
+    """A registry field as a list: stored as JSON text, or a list already."""
+    return list(value) if isinstance(value, (list, tuple, set)) else _json_list(value)
+
+
 def _model_has_vision(registry, model_id: str) -> bool:
-    meta = registry.get(model_id) or {}
-    return "vision" in _json_list(meta.get("capabilities")) or "vision" in _json_list(meta.get("tags"))
+    return takes_pictures(registry.get(model_id))
 
 
 def _json_list(value) -> list:
@@ -198,7 +216,9 @@ def _filter_required_tags(ranked: list[dict], persona: Optional[dict]) -> list[d
     if not required:
         return ranked
     def matches(row: dict) -> bool:
-        return any(t in _json_list(row.get("tags")) for t in required)
+        # the tag `vision` is also met by a model whose backend reports that it sees
+        return any(t in _json_list(row.get("tags")) or (t == "vision" and takes_pictures(row))
+                   for t in required)
     matching = [r for r in ranked if matches(r)]
     return matching or ranked
 
@@ -211,11 +231,10 @@ def _filter_model_allowlist(ranked: list[dict], persona: Optional[dict]) -> list
     OR by base name (id without the ':tag'), so 'qwen3.8:27b' in the list also
     admits a 'qwen3.8' row and vice-versa.
 
-    Safety valve (consistent with required_tags/vision/pins): if NONE of the
-    allow-listed models are reachable, the full list survives rather than
-    hard-failing the request — degrade with options, log the miss. This also
-    means a Claude-only plan persona keeps working locally if Meridian is
-    down/exhausted instead of erroring."""
+    v0.181.387: there is no way out of the list. When none of the allow-listed
+    models is among the candidates, the result is empty and the request fails
+    with a message that names the persona (persona_list.py); it used to go on
+    with every other model."""
     allow = _json_list((persona or {}).get("model_allowlist"))
     if not allow:
         return ranked
@@ -226,22 +245,27 @@ def _filter_model_allowlist(ranked: list[dict], persona: Optional[dict]) -> list
             a.split(":")[0] == rid.split(":")[0] for a in allowset)
     matching = [r for r in ranked if permitted(r)]
     if not matching:
-        log.warning("persona %s model_allowlist %s matched no reachable model — "
-                    "using the full candidate list", (persona or {}).get("virtual_name"),
-                    allow)
-    return matching or ranked
+        log.warning("persona %s model_allowlist %s matched no reachable model",
+                    (persona or {}).get("virtual_name"), allow)
+    return matching
 
 
-def _steer_vision_when_images(ranked: list[dict], messages: list[dict]) -> list[dict]:
+def _steer_vision_when_images(ranked: list[dict], messages: list[dict],
+                              persona: Optional[dict] = None) -> list[dict]:
     """When the request actually carries an image, ANY persona's candidates
-    are filtered to vision-tagged models (not just Foundry-Vision) — routing a
+    are filtered to models that take pictures (not just Foundry-Vision) — routing a
     photo to a text-only model is always wrong. Degrades to the full list if
-    no vision-tagged candidate is reachable (the brain's marker still tells it
+    no such candidate is reachable (the brain's marker still tells it
     images exist, so it can say so instead of hallucinating)."""
     if not any(m.get("images") for m in messages if m.get("role") == "user"):
         return ranked
-    matching = [r for r in ranked if "vision" in _json_list(r.get("tags"))]
-    return matching or ranked
+    matching = [r for r in ranked if takes_pictures(r)]
+    if matching or not persona_list.has_list(persona):
+        return matching or ranked
+    # a persona with a fixed list: its own models, or none. One whose backend reported
+    # what it can do, and not pictures, is known not to see; one that reported nothing is
+    # tried as before.
+    return [r for r in ranked if not _as_list(r.get("capabilities"))]
 
 
 def _json_obj(value) -> dict:
@@ -343,14 +367,15 @@ def _prefer_loaded(ranked: list[dict], loaded_ids: set[str]) -> list[dict]:
 
 
 def _mark_user_requested(ranked: list[dict], model_ids: list[str],
-                         registry) -> list[dict]:
+                         registry, persona: Optional[dict] = None) -> list[dict]:
     """Float the user's explicitly-requested models to the very front (above
     pins — the user's own words outrank persona defaults), marked
     _user_requested for the prompt's [REQUESTED BY THE USER] group. A
     requested model that ranking dropped (limit, vision steer, tag filter) is
     recovered from the registry — an explicit request must not vanish because
     a heuristic filtered it."""
-    wanted = [m for m in model_ids if m]
+    # (a persona with a fixed list: only its own models, whoever asks)
+    wanted = [m for m in model_ids if m and persona_list.on_list(persona, m)]
     if not wanted:
         return ranked
     by_id = {r["id"]: r for r in ranked}
@@ -456,6 +481,14 @@ class AgentRunner:
         # <think> line for every wait point and decision — routed requests take
         # longer than a direct model call, and the narration is simultaneously
         # the user's progress indicator and the first debugging artifact.
+        if persona_list.has_list(ctx.persona) and not persona_list.keep(
+                ctx.persona, self.pool.available_models()):
+            # its own models or none (persona_list.py): with none of them reachable there is
+            # nothing for the router model to ask, and its own words are not this persona's
+            msg = persona_list.message(ctx.persona, "none of them is reachable right now")
+            persona_list.record(self.model_registry.db, ctx.persona, msg)
+            yield AgentEvent("error", msg)
+            return
         emit("think", "Analyzing request and checking available backends...")
         system, specs, info = await self._build_context(ctx)
         attached = self._attached_images(ctx)
@@ -604,7 +637,7 @@ class AgentRunner:
                             for m in ctx.messages) // 4
         min_context = approx_tokens + 1024 if approx_tokens > 2000 else None
         ranked = self.model_registry.ranked_for_category(
-            category, list(available.keys()), limit=12,
+            category, **self._own(persona, available),
             blend_tool_calling=has_tools, weights=overrides or None,
             permissive_mode=permissive_mode, min_context=min_context)
         tool_name_for = {t.model_id: t.name for t in self.tool_registry.enabled()
@@ -627,7 +660,7 @@ class AgentRunner:
         # attached image beats any persona default), required-tag filter
         # (Vision), then pins on top. Permissive preference/avoidance is handled
         # inside ranked_for_category (within-tier) so it respects tier order.
-        ranked = _steer_vision_when_images(ranked, ctx.messages)
+        ranked = _steer_vision_when_images(ranked, ctx.messages, persona)
         ranked = _filter_required_tags(ranked, persona)
         ranked = _filter_model_allowlist(ranked, persona)
         ranked = _apply_pins(ranked, persona)
@@ -653,7 +686,7 @@ class AgentRunner:
         if ctx.user_model_request:
             ranked = _mark_user_requested(
                 ranked, ctx.user_model_request.get("model_ids") or [],
-                self.model_registry)
+                self.model_registry, persona)
 
         # Metered spend vs caps rides into the prompt too — without it the
         # brain knows window pressure but not dollar pressure.
@@ -679,7 +712,8 @@ class AgentRunner:
             user_request=ctx.user_model_request, spend_note=spend_note)
         # Snapshot: core tools + this persona's view of the dynamic set. Tool
         # Sync may swap the registry mid-request; this request keeps its list.
-        specs = prompts.CORE_TOOL_SPECS + self.tool_registry.specs_for_persona(persona)
+        specs = prompts.CORE_TOOL_SPECS + self._own_specs(
+            persona, self.tool_registry.specs_for_persona(persona))
         info = {
             "persona_name": (persona or {}).get("virtual_name", "(none)"),
             "category": category,
@@ -885,6 +919,20 @@ class AgentRunner:
             # answer bypassed the worker-model path — that transparency is the
             # difference between a quiet lie and a flagged degradation.
             content = (last.get("content") or "").strip()
+            if self._not_its_own_words(ctx):
+                # a persona with a fixed list is answered by its own models: what one of them
+                # said, when one was asked; never the router model's own words
+                own = flags.get("last_model_result") or flags["last_tool_result"]
+                if own:
+                    emit("think", "The router model answered in its own words; the last result "
+                                  "is sent, as this persona's model list asks.")
+                    ctx.logger.record_guardrail("the router model's own words were not sent: the "
+                                                "last result of the persona's own model is")
+                    emit("answer", own)
+                else:
+                    self._router_words_refused(ctx, emit)
+                flags["finalized"] = True
+                return "end"
             if content:
                 emit("think", "Brain insisted on answering directly — forwarding its "
                               "answer. Note: NOT produced or verified by a worker model.")
@@ -948,6 +996,20 @@ class AgentRunner:
                 emit("think", f"Outcome judge ({judge_desc}): adequate — "
                               f"delivering the local answer. {reasoning}")
             answer = str(args.get("answer") or "")
+            if self._not_its_own_words(ctx):
+                # a persona with a fixed list (persona_list.py): the answer is what one of its
+                # own models said, else what a tool returned; never the router model's own text
+                own = flags.get("last_model_result") or flags["last_tool_result"]
+                if not own:
+                    self._router_words_refused(ctx, emit)
+                    flags["finalized"] = True
+                    return "", True
+                if answer.strip() and not args.get("use_last_result"):
+                    emit("think", "The router model wrote an answer of its own. This persona has a "
+                                  "model list, so what its own model (or a tool) returned is sent.")
+                    ctx.logger.record_guardrail("the router model's own answer was not sent: the "
+                                                "last result of the persona's own model is")
+                answer, args = own, {**args, "use_last_result": False}
             if args.get("use_last_result") or not answer.strip():
                 if flags["last_tool_result"]:
                     emit("think", f"Forwarding the worker's full output verbatim "
@@ -962,6 +1024,11 @@ class AgentRunner:
             return "", True
 
         if name == "ask_user":
+            if self._not_its_own_words(ctx):
+                # a question to the user is the router model's own text too
+                self._router_words_refused(ctx, emit)
+                flags["finalized"] = True
+                return "", True
             question = str(args.get("question") or "Could you clarify what you need?")
             emit("ask_user", question)
             flags["finalized"] = True
@@ -1009,6 +1076,13 @@ class AgentRunner:
             emit("think", f"Tool {name} is no longer available (backend change mid-request).")
             return (f"ERROR: tool {name} is no longer available — its backend went "
                     f"offline or the model was removed. Choose a different model."), False
+
+        if tool.kind == "model" and not persona_list.on_list(ctx.persona, tool.model_id):
+            own = ", ".join(persona_list.fixed(ctx.persona))[:300]
+            emit("think", f"{tool.model_id} is not one of this persona's own models; not asked.")
+            ctx.logger.record_guardrail(f"not on the persona's model list: {tool.model_id}")
+            return (f"DENIED: {tool.model_id} is not on this persona's model list ({own}). "
+                    f"Ask one of its own models."), False
 
         if tool.kind == "model":
             model_id = tool.model_id
@@ -1072,7 +1146,7 @@ class AgentRunner:
             # forgets the flag must not strand the photo.
             images = self._attached_images(ctx)
             if images:
-                is_vision = "vision" in _json_list((meta or {}).get("tags"))
+                is_vision = takes_pictures(meta)
                 if args.get("include_images") or is_vision:
                     emit("think", f"Attaching the user's {len(images)} image(s) "
                                   f"to the worker call.")
@@ -1112,7 +1186,7 @@ class AgentRunner:
             if (_looks_like_refusal(result.content)
                     and (meta or {}).get("content_policy") != "permissive"):
                 category = (ctx.persona or {}).get("benchmark_category") or "general_chat"
-                alt = self._best_permissive(category, exclude=model_id)
+                alt = self._best_permissive(category, exclude=model_id, persona=ctx.persona)
                 if alt is None:
                     emit("think", f"{model_id} declined this request and no permissive "
                                   f"model is reachable — returning its response.")
@@ -1151,6 +1225,7 @@ class AgentRunner:
                               + ("…" if len(result.thinking) > 2000 else ""))
             cost = self._account(ctx, model_id, backend_name, result)
             flags["last_tool_result"] = result.content
+            flags["last_model_result"] = result.content       # what a model said (not a tool's output)
             # Tracked for the outcome judge: only LOCAL answers get judged
             # (escalated answers already cost paid budget — judging them again
             # would spend more to second-guess the expensive tier).
@@ -1505,13 +1580,14 @@ class AgentRunner:
 
     # ------------------------------------------------------ model pickers --
 
-    def _cheapest_claude(self, exclude_level_above: int = 4) -> Optional[str]:
+    def _cheapest_claude(self, exclude_level_above: int = 4,
+                         persona: Optional[dict] = None) -> Optional[str]:
         """Lowest-tier Claude model currently reachable (Haiku first) — the
         'cheapest adequate paid tier' used by Prepare/Check and the paid
         judge. Conservation guardrails still apply at call time."""
         from ..usage import claude_premium_level
         best, best_level = None, 99
-        for model_id in self.pool.available_models():
+        for model_id in persona_list.keep(persona, self.pool.available_models()):
             info = self.pool.backend_info(model_id)
             if not info or info.get("type") != "anthropic-compatible":
                 continue
@@ -1521,12 +1597,12 @@ class AgentRunner:
         return best
 
     def _best_local(self, category: str, exclude: Optional[str] = None,
-                    prefer_measured: bool = False) -> Optional[str]:
+                    prefer_measured: bool = False, persona: Optional[dict] = None) -> Optional[str]:
         """Best local model for a category by registry score. With
         prefer_measured, rows backed by real benchmark numbers outrank
         estimates (pipeline spec: 'real measured coding benchmark score,
         not just tag presence')."""
-        local = [m for m in self.pool.available_models()
+        local = [m for m in persona_list.keep(persona, self.pool.available_models())
                  if m != exclude
                  and (self.pool.backend_info(m) or {}).get("type") == "ollama"]
         if not local:
@@ -1540,13 +1616,15 @@ class AgentRunner:
         ranked.sort(key=key)
         return ranked[0]["id"] if ranked else local[0]
 
-    def _best_permissive(self, category: str, exclude: Optional[str] = None) -> Optional[str]:
+    def _best_permissive(self, category: str, exclude: Optional[str] = None,
+                         persona: Optional[dict] = None) -> Optional[str]:
         """Best-ranked reachable permissive model for the request-level refusal
         fallback — content_policy=permissive, ranked on merit (neutral mode)
-        like everything else, excluding the model that just refused."""
-        available = self.pool.available_models()
+        like everything else, excluding the model that just refused. For a
+        persona with a fixed list: among its own models only."""
+        available = persona_list.keep(persona, self.pool.available_models())
         ranked = self.model_registry.ranked_for_category(
-            category, list(available.keys()), limit=50, per_tier=50)
+            category, list(available), limit=50, per_tier=50)
         for r in ranked:
             if r["id"] != exclude and r.get("content_policy") == "permissive":
                 return r["id"]
@@ -1736,6 +1814,46 @@ class AgentRunner:
 
     # -------------------------------------- worker-side tool calling --
 
+    @staticmethod
+    def _own(persona: Optional[dict], available) -> dict:
+        """What is ranked for a persona, as arguments of `ranked_for_category`: every
+        reachable model and the first twelve of them, or, for a persona with a fixed list
+        (persona_list.py), its own reachable models and all of them: the cut to twelve, five
+        to a tier, must never be what takes a persona's own model off its route."""
+        ids = list(available)
+        if not persona_list.has_list(persona):
+            return {"model_ids": ids, "limit": 12}
+        own = persona_list.keep(persona, ids)
+        return {"model_ids": own, "limit": max(12, len(own)), "per_tier": max(5, len(own))}
+
+    def _not_its_own_words(self, ctx: RequestContext) -> bool:
+        """Is the router model's own text NOT an answer of this persona? True for a persona
+        with a fixed model list that the router model is not on."""
+        return (persona_list.has_list(ctx.persona)
+                and not persona_list.on_list(ctx.persona, getattr(self.brain.cfg, "model", "")))
+
+    def _router_words_refused(self, ctx: RequestContext, emit) -> None:
+        msg = persona_list.message(ctx.persona, "none of them answered (the router model replied in "
+                                   "its own words, and it is not one of them)")
+        ctx.logger.record_guardrail("the router model's own words were not sent: not on the "
+                                    "persona's model list")
+        persona_list.record(self.model_registry.db, ctx.persona, msg)
+        emit("error", msg)
+
+    def _own_specs(self, persona: Optional[dict], specs: list) -> list:
+        """The tool specs without the `ask_<model>` tools of models that are not the
+        persona's own (every spec for a persona with no list)."""
+        if not persona_list.has_list(persona):
+            return specs
+        out = []
+        for sp in specs:
+            name = ((sp.get("function") or sp).get("name") if isinstance(sp, dict) else "") or ""
+            tool = self.tool_registry.get(name)
+            if tool is not None and tool.kind == "model" and not persona_list.on_list(persona, tool.model_id):
+                continue
+            out.append(sp)
+        return out
+
     async def _select_tool_worker(self, ctx: RequestContext, persona: dict,
                                   effective: dict):
         """Select the best worker to own the tool loop — the SAME ranking used
@@ -1748,9 +1866,9 @@ class AgentRunner:
         overrides = _json_obj(persona.get("selection_weights"))
         permissive_mode = "prefer" if persona.get("prefer_permissive") else "neutral"
         ranked = self.model_registry.ranked_for_category(
-            category, list(available.keys()), limit=12, blend_tool_calling=True,
+            category, **self._own(persona, available), blend_tool_calling=True,
             weights=overrides or None, permissive_mode=permissive_mode)
-        ranked = _steer_vision_when_images(ranked, ctx.messages)
+        ranked = _steer_vision_when_images(ranked, ctx.messages, persona)
         ranked = _filter_required_tags(ranked, persona)
         ranked = _filter_model_allowlist(ranked, persona)
         ranked = _apply_pins(ranked, persona)
@@ -1863,10 +1981,10 @@ class AgentRunner:
         available = self.pool.available_models()
         overrides = _json_obj(persona.get("selection_weights"))
         ranked = self.model_registry.ranked_for_category(
-            category, list(available.keys()), limit=12, blend_tool_calling=True,
+            category, **self._own(persona, available), blend_tool_calling=True,
             weights=overrides or None,
             permissive_mode="prefer" if persona.get("prefer_permissive") else "neutral")
-        ranked = _steer_vision_when_images(ranked, ctx.messages)
+        ranked = _steer_vision_when_images(ranked, ctx.messages, persona)
         ranked = _filter_required_tags(ranked, persona)
         ranked = _filter_model_allowlist(ranked, persona)
         ranked = _apply_pins(ranked, persona)
@@ -1938,6 +2056,14 @@ class AgentRunner:
                 break
             yield AgentEvent("think", f"{last_why} — the next model on this persona's "
                                       f"route takes over.")
+        if persona_list.has_list(persona):
+            # its own models or none (persona_list.py): say which persona, and why
+            why = (f"none of them is allowed or working right now ({last_why})" if last_why else
+                   persona_list.why_none(self.pool, self.model_registry, persona, ctx.messages))
+            msg = persona_list.message(persona, why)
+            persona_list.record(self.model_registry.db, persona, msg)
+            yield AgentEvent("error", msg)
+            return
         yield AgentEvent("error", "no model on this persona's route could answer"
                          + (f": {last_why}" if last_why else " (none is reachable)"))
 
@@ -2729,7 +2855,7 @@ class AgentRunner:
 
         # -- Prepare ---------------------------------------------------------
         spec = user_text
-        claude = self._cheapest_claude()
+        claude = self._cheapest_claude(persona=ctx.persona)
         if claude:
             yield AgentEvent("think", f"Prepare: structuring the request via {claude}...")
             try:
@@ -2768,11 +2894,16 @@ class AgentRunner:
                                  "paid execute fallback failed too", str(e))
                     yield_events.append(AgentEvent("answer", UNREACHABLE))
                 return yield_events
+            if persona_list.has_list(ctx.persona):
+                msg = persona_list.message(ctx.persona, persona_list.why_none(
+                    self.pool, self.model_registry, ctx.persona, ctx.messages))
+                persona_list.record(db, ctx.persona, msg)
+                return [AgentEvent("error", msg)]
             db.log_event("error", "pipeline",
                          "no local coder and no Claude tier reachable")
             return [AgentEvent("answer", UNREACHABLE)]
 
-        executor = self._best_local("coding", prefer_measured=True)
+        executor = self._best_local("coding", prefer_measured=True, persona=ctx.persona)
         if executor is None:
             yield AgentEvent("think", "No local coding model reachable — "
                                       "executing on the paid tier directly.")

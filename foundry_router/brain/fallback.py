@@ -58,22 +58,27 @@ def pick_fallback_model(pool, registry: ModelRegistry,
     if not available:
         return None
 
-    # model_allowlist: hard-restrict candidates (base-name tolerant). Empty =
-    # all. If nothing in the allowlist is reachable, fall through to the full set
-    # (degrade with options, same philosophy as the ranking allowlist filter).
-    allow = _jl((persona or {}).get("model_allowlist"))
-    if allow:
-        allowset = set(allow) | {str(a).split(":")[0] for a in allow}
-        picked = [m for m in available
-                  if m in allowset or str(m).split(":")[0] in allowset]
-        if picked:
-            available = picked
+    # A persona with a fixed model list (persona_list.py: its allow-list, else its pinned
+    # route) is answered by its own models or not at all (v0.181.387). None of them
+    # reachable: no pick. It used to go on with every other model.
+    from .. import persona_list
+    if persona_list.has_list(persona):
+        available = persona_list.keep(persona, available)
+        if not available:
+            return None
 
     # Local pins are honored here too (LOCAL only — a paid pin would dodge the
     # guardrails on the blind path).
     for p in _jl((persona or {}).get("pinned_models")):
         if p in available and _is_local(pool.backend_info(p) or {}):
             return p
+    if persona_list.has_list(persona) and not _jl((persona or {}).get("model_allowlist")):
+        # a route of pins and nothing else: its order is its meaning. Local-first as always
+        # (or paid first where the caller allows it), and within each, the pin order.
+        # (a reachable local pin was returned just above)
+        pins = [p for p in _jl((persona or {}).get("pinned_models")) if p in available
+                and not ((registry.get(p) or {}).get("embedding"))]
+        return pins[0] if pins else None
 
     local, remote = [], []
     for model_id in available:
@@ -117,9 +122,16 @@ def fallback_candidates(pool, registry: ModelRegistry, persona: Optional[dict],
     first = pick_fallback_model(pool, registry, persona, user_text)
     if first is None:
         return []
+    from .. import persona_list
+    if persona_list.has_list(persona) and not persona_list._jl((persona or {}).get("model_allowlist")):
+        # a route of pins and nothing else: after the first pick, the rest in pin order
+        up = pool.available_models()
+        rest = [p for p in persona_list.fixed(persona) if p in up and p != first
+                and not ((registry.get(p) or {}).get("embedding"))]
+        return ([first] + rest)[:limit]
     category = (persona or {}).get("benchmark_category") or guess_category(user_text)
     local, remote = [], []
-    for model_id in pool.available_models():
+    for model_id in persona_list.keep(persona, pool.available_models()):
         meta = registry.get(model_id)
         if model_id == first or (meta and meta.get("embedding")):
             continue

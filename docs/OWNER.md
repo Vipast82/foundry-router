@@ -294,7 +294,7 @@ kind: text
 preference: Plain, short sentences in everything written for me.
 approval: Push each gated, tagged release without asking.
 never: Never restart the live stack while a sprint runs.
-decision: 2026-12-22: the Owner's models are Sonnet, then GPT, then local.
+decision: 2026-12-22: sprints that need me run after all the others.
 ```
 
 ## The inbox
@@ -360,8 +360,10 @@ are a label. Only the "done when" is checked, and no model judges anything.
 
 ## The persona `Foundry-Owner`
 
-The model behind the Owner agent. Added once, **switched off**: Claude Sonnet, then GPT, then the
-local model (no allow-list, so a call both paid models are denied goes to the local one). It is an
+The model behind the Owner agent. Added once, **switched off**: Claude Sonnet, then GPT. That
+pinned route is its model list: when neither of the two can answer (not reachable, not allowed
+right now), the request fails and says so; no other model answers in their place. To have a
+local model behind them, add it to the route on the Personas page. It is an
 ordinary persona: change its routes on the Personas page. A persona of that name that exists is
 left as it is, and one you delete is not made again. The client key your Kilo or OpenCode sends for
 model calls must be allowed to use it.
