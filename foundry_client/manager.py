@@ -142,6 +142,7 @@ class Manager:
         self.thread: Optional[threading.Thread] = None
         self.net_thread: Optional[threading.Thread] = None
         self.events: list[dict] = []
+        self._owner_agent_lock = threading.Lock()         # v0.181.383 (owner_agent)
         self.alerts: dict[str, dict] = {}       # things the operator must act on or know
         self.link = RouterLink(lambda: self.cfg["client"]["backend_url"], clock)
         # v0.181.361 (phase 8 R4): the router says where releases come from (GitHub by default)
@@ -926,6 +927,28 @@ class Manager:
             if reload and self.cfg["components"]["kilo"]["enabled"]:
                 result["reload"] = self.restart("kilo")["result"] or "restarted"
         return result
+
+    def owner_agent(self, action: str = "status", kinds=None, router: str = "", path: str = "",
+                    dry_run: bool = False) -> dict:
+        """v0.181.383: the "Owner" agent in the user's own Kilo and OpenCode config
+        (foundry_automation/owner_agent.py). action "status", "write" or "remove". The router
+        is this client's own (client.backend_url) unless another address is given. Nothing
+        here reads or writes a key: the files name the variable FOUNDRY_OWNER_KEY, and this
+        only says whether that variable is set where the client runs."""
+        from foundry_automation import owner_agent as OA
+        router = str(router or "").strip() or str(self.cfg["client"].get("backend_url") or "")
+        if action == "status":
+            return {"ok": True, "router": router, "path": OA.MCP_PATH, "key_env": OA.KEY_ENV,
+                    "key_set": bool(str(os.environ.get(OA.KEY_ENV) or "").strip()),
+                    "programs": [OA.status(k, router, path) for k in OA.KINDS]}
+        with self._owner_agent_lock:                 # two writes at once: one after the other
+            res = OA.run(action, kinds or (), router, path, dry_run=dry_run)
+        if not dry_run:
+            for r in res.get("results") or []:
+                if r.get("ok") and r.get("changed"):
+                    self._event(r["kind"], "Owner agent " + (
+                        "written to " if action == "write" else "removed from ") + r["file"])
+        return res
 
     # ---------------------------------------------------------------- views
 

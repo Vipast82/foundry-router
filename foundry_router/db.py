@@ -274,9 +274,9 @@ OWNER_PERSONA = {
     "capabilities": json.dumps(["text", "tools"]),
     "kind": "chat",
     "client_compat": json.dumps({
-        "Kilo": "the Owner agent, model foundry/Foundry-Owner; the client brings the Owner "
+        "Kilo": "the Owner agent, model foundry-owner/Foundry-Owner; the client brings the Owner "
             "tools itself (the tool server at /mcp/owner).",
-        "OpenCode": "the Owner agent, model foundry/Foundry-Owner.",
+        "OpenCode": "the Owner agent, model foundry-owner/Foundry-Owner.",
     }),
     "enabled": 0,
 }

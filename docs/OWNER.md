@@ -60,20 +60,152 @@ working at the next request.
 
 1. **Foundry-MCP must be on** (the router's main page, Tools, Foundry-MCP). It mounts the address
    when the router starts. If you switch Foundry-MCP on now, restart the router once.
-2. **Make the key.** Access -> Clients & Keys -> new key, for example `owner-agent`: scope `admin`,
-   no projects, no personas. Copy it once.
+2. **Make the key.** Access -> Clients & Keys -> new key, for example `owner-agent`: scopes
+   `admin` and `inference`, no projects, no personas. Copy it once. (`admin` opens the Owner
+   tools; `inference` lets the same key call the model, the persona `Foundry-Owner`.)
 3. **Sign in on the router's page as an admin**: with a key that has the admin scope and is not
    limited to projects, or (while users are on) as a user who is an admin. An operator's sign-in
    can look at the Owner drawer and change nothing.
 4. **Automation -> Chat -> Owner...**: tick "Let an Owner agent use the chat's tools at this
    address", Save. It holds from the next request; no restart.
 5. **Switch the persona on**: Personas -> `Foundry-Owner` (see below).
-6. On your machine, put the key into the environment variable the Owner agent reads. The agent
-   files for Kilo and OpenCode are written by the Foundry Client from v0.181.383 on.
+6. On your machine, put the key into the environment variable `FOUNDRY_OWNER_KEY` and let the
+   Foundry Client write the Owner agent into Kilo and OpenCode: see "The Owner agent in Kilo and
+   OpenCode" below.
 
 The users setting changes none of these steps. With users off, steps 2 and 3 use keys; with users
 on, step 3 can also be your own sign-in, and the key of step 2 must belong to an admin (a key with
 no owner is the first admin's).
+
+## The Owner agent in Kilo and OpenCode
+
+From v0.181.383 the Foundry Client writes an agent called **owner** into your own Kilo config and
+your own OpenCode config. Nothing is written until you ask for it.
+
+**What is written.** Three entries, into `kilo.jsonc` and `opencode.jsonc` of your own config
+folder (`~/.config/kilo` and `~/.config/opencode`; on Windows `C:\Users\<you>\.config\...`;
+`XDG_CONFIG_HOME` moves both). Not into a game's folder: the Owner is not tied to one game, and
+Kilo refuses a key reference in a project's config.
+
+| Entry | What it is |
+| --- | --- |
+| `provider.foundry-owner` | the router as a model provider with one model, the persona `Foundry-Owner` |
+| `mcp.foundry-owner` | the Owner tools at `<the router>/mcp/owner`, OAuth off |
+| `agent.owner` | the agent: its prompt, that model, and what it may do unasked |
+
+Everything else in the file stays as it is, comments and formatting included. A file that is not
+there is made. A file that is not valid, or in which `provider`, `mcp` or `agent` is not an
+object, is left alone and the reason is said. Before a file is changed a copy is put beside it
+(`kilo.jsonc.foundry-owner-<date>-<time>.bak`), with the file's own rights; the last five are
+kept. After the write the file is read again; if it differs, it is put back as it was. A file
+that is a link stays a link: what it points to is edited.
+
+**What the agent may do unasked:** read files, search, keep its to-do list, and call the Owner
+tools that only read: the 34 the router marks read-only. Opening a `.env` file asks; a search can
+still show lines of one, as in both programs' own defaults. **Everything else
+asks you first:** every file edit, every command, fetching a web page, every other tool, and
+every Owner tool that changes something, the drafts too. That is the screen's own question. The
+router's rule stands behind it: a change at the Owner door still waits for a card on the router's
+page unless you ticked its kind there. Do not start the agent with a switch that approves
+everything by itself (OpenCode's `--auto`): then only the router's cards stand between the agent
+and a change, and your files and commands have no question at all.
+
+**The key is never written into a file.** Both entries that need it say
+`{env:FOUNDRY_OWNER_KEY}`, and Kilo and OpenCode put the variable's value in when they read the
+file. Foundry's code looks only at whether the variable is set, and says so; it does not use,
+show or store what it holds. Set it yourself, with the key of step 2: Windows Start, "Edit
+environment variables for your account", New, name `FOUNDRY_OWNER_KEY`, the key as its value.
+(`setx FOUNDRY_OWNER_KEY "<the key>"` in PowerShell does the same, but the line with the key
+then stands in PowerShell's history file.) Windows keeps the variable for your user, readable by
+the programs you start, as every user variable is. Programs that are already open do not see it:
+close and open Visual Studio Code and your terminals once. While the variable is not set both programs send an empty key and the
+router answers 401; Kilo shows the tool server as failed with "401".
+
+**The router's address.** The client's own (`client.backend_url`), or another one you give
+("Use another address…", `--router`). With an `http://` address the key travels unencrypted: fine
+on the home network, and the Owner tools answer only there. An `https://` address works when the
+machine trusts the router's certificate.
+
+**Write, preview, remove.**
+
+- The Foundry Client's page, Status, "Owner agent": tick Kilo, OpenCode or both, then **Preview**
+  (shows what would change, writes nothing), **Write**, or **Remove**.
+- Or, with or without a running client: `foundry-client owner-agent --dry-run`,
+  `foundry-client owner-agent`, `foundry-client owner-agent --remove`; `--kilo` or `--opencode`
+  for one of them, `--router http://host:port` for another address, `--path /x/owner` when the
+  router's Foundry-MCP base path is not `/mcp`.
+
+A preview shows lines of your own file beside Foundry's. Of your own lines only the names are
+shown: every value of yours, and the text of a comment, appears as `***`, because any of them
+can hold a key. When one of Foundry's three names is already in the file with other content, the
+result says that it is replaced.
+
+Kilo and OpenCode each read a `.jsonc` and a `.json` in their folder. Foundry works on the
+`.jsonc`, or on the `.json` when only that is there or when that one already holds Foundry's
+entries.
+
+**Remove** takes Foundry's three entries out again. If nothing else in the file has changed since
+Foundry wrote into it, the file is given back byte for byte as it was before (from Foundry's own
+copy). If you or the program changed the file in between, or another version wrote the entries,
+only the three entries are taken out: everything else keeps its content, an empty `provider`,
+`mcp` or `agent` block goes with them, and the white space around them can differ. A file that
+Foundry made itself is left with its `$schema` line. The result says which of these it was.
+
+The page shows for each program "not written", "written", "partly written", "written for another
+router" (the address in the file is not the one shown: Write would change it, and the question
+before a Write names the address) or "written, differs from this version" (after a release that
+changes the agent, or after a hand edit: press Write again). Kilo reads its own config again by itself. OpenCode reads it when its server
+starts, and its server keeps running in the background: see `opencode service --help` to restart it.
+
+**Using it.**
+
+- Visual Studio Code: open Kilo's chat panel and choose the agent **owner**.
+- OpenCode: start it and choose the agent **owner** (`opencode run --agent owner "..."` for one
+  message).
+- It calls `owner_brief` at the start of a conversation and `owner_inbox` at the start of each
+  later turn. When a change waits it gives you the link to the router's page.
+
+**Checking it without a model call.**
+
+```powershell
+kilo config check
+kilo debug agent owner
+kilo mcp list
+opencode debug agents
+opencode mcp list
+```
+
+`kilo mcp list` and `opencode mcp list` connect to the Owner tools with your key and say
+"connected". OpenCode says "No MCP servers configured" for the first seconds after its server
+has started; ask again.
+
+**Versions.** The form written is the one Kilo 7.8 and OpenCode 2.3 to 2.6 both read (Kilo
+refuses OpenCode 2's own rule lists, and OpenCode 2 still reads this form). Tried with the
+programs themselves: Kilo 7.8.32 and OpenCode 2.3.2 parse the files, show the rules in the order
+written, and connect to the Owner tools. Kilo 7.8.40 and OpenCode 2.5.1 (the versions on the
+slots) were checked against their source and documentation only, not run.
+
+### Trying OpenCode's desktop and phone apps on the home network
+
+Not tried by Foundry's build (no phone there, and no app was installed). To try it yourself:
+
+1. On the PC, in a terminal where `FOUNDRY_OWNER_KEY` is set, start OpenCode's server so the
+   home network can reach it: `opencode serve --hostname 0.0.0.0 --port 4096`. It prints a
+   password for the server (user name `opencode`). Windows asks once whether the program may
+   accept connections: allow it for private networks only.
+2. On the PC, open `http://localhost:4096` in a browser, sign in with that password, choose the
+   agent **owner** and ask "What waits for me?". That is the web screen.
+3. In OpenCode's desktop app, and in its phone app on the same Wi-Fi, connect to the server at
+   `http://<the PC's address>:4096` with that password (where the app asks for a server is
+   the app's own matter and may differ by version). Choose **owner** and ask the same question.
+4. What to look at: does the app connect at all; does the agent's question before a change
+   arrive in the app; does a message typed in one screen show in the other.
+5. Stop the server with Ctrl+C when you are done. While it runs, anyone on the home network who
+   has the password can use the Owner agent, and with it your key.
+
+A message posted to a session from outside did show live on a second attached connection of
+OpenCode 2.3.2 (`POST /api/session/{id}/prompt`, read on `GET /api/event`). The screen itself
+was not watched.
 
 ## What runs at once, and what waits
 
@@ -196,9 +328,16 @@ Full admin, and the door, which never has Full admin, cannot change them at all.
 
 ## Limits of this release
 
-- The router side only. The agent definition for Kilo and OpenCode (prompt, model, reading tools
-  allowed, changing tools and file edits set to ask, the key as an environment variable reference)
-  comes with v0.181.383.
+- No model has called the Owner tools through Kilo or OpenCode in Foundry's own tests: both
+  programs were connected to a router with no model behind it. The first real conversation is
+  yours.
+- The agent's list of tools that only read is the router's list of the same release. With a
+  newer router and an older client a new reading tool asks first; press Write after an upgrade.
+- Kilo keeps its own settings in the same file and may write to it; Foundry finds its entries by
+  their names (`foundry-owner`, `owner`). An agent of your own called `owner` would be replaced:
+  the preview shows it.
+- A bare OpenCode with no provider answers with OpenCode's own hosted model. The agent `owner`
+  is tied to the router's model, but another agent you pick in OpenCode is not.
 - The chat on the router's own page does not have the six `owner_*` tools.
 - The tool list is long (about 75 tools); it costs context in every Owner conversation.
 - No push: a new decision appears at the next `owner_inbox`.

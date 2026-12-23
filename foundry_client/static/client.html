@@ -86,7 +86,7 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt
 let TOKEN = "";
 const WANT_VIEW = (location.hash.match(/[#&]v=(\w+)/) || [])[1] || "";
 try { const m = location.hash.match(/t=([\w-]+)/); if (m) { sessionStorage.setItem("fc-token", m[1]); history.replaceState(null, "", "/"); } TOKEN = sessionStorage.getItem("fc-token") || ""; } catch (e) {}
-const S = {view: "status", status: null, settings: null};
+const S = {view: "status", status: null, settings: null, oa: {kilo: true, opencode: true, router: "", st: null, out: ""}};
 const VIEWS = ["status", "setup", "components", "settings", "secrets", "doctor", "logs"];
 async function api(path, method = "GET", body) {
   const r = await fetch("/api/" + path, {method, headers: {"X-Client-Token": TOKEN, "Content-Type": "application/json"},
@@ -161,8 +161,41 @@ function renderStatus() {
     <div class="dim">Writes the router's role rules into the agent blocks of kilo.jsonc (a backup is kept, the file is checked afterwards) and reloads Kilo at the next safe point.</div>
     <div class="row"><button class="act" data-do="kilo-preview">Preview changes</button><button class="act primary" data-do="kilo-apply">Apply role rules to kilo.jsonc</button></div>
     <pre class="log" id="kilo-out" ${S.kiloOut ? "" : "hidden"}>${esc(S.kiloOut || "")}</pre>
+    ${ownerAgentHtml()}
     <h3 style="margin-top:16px">Recent events</h3><div class="dim">${(st.events || []).slice().reverse().map(e => `${new Date(e.ts * 1000).toLocaleTimeString()} · ${esc(e.component)}: ${esc(e.text)}`).join("<br>") || "none"}</div>`;
 }
+// v0.181.383: the "Owner" agent in this user's own Kilo and OpenCode config (docs/OWNER.md)
+function ownerAgentHtml() {
+  const o = S.oa, st = o.st;
+  const rows = o.err ? `<div class="bad">Could not ask the client: ${esc(o.err)}</div>` : st ? (st.programs || []).map(p => `<div><b>${esc(p.label)}</b>: ${esc(p.state)}${p.error ? ` <span class="bad">${esc(p.error)}</span>` : ""} <span class="dim">${esc(p.file || "")}${p.tools_url ? " · Owner tools at " + esc(p.tools_url) : ""}</span></div>`).join("") : '<div class="dim">checking…</div>';
+  return `<h3 style="margin-top:16px">Owner agent</h3>
+    <div class="dim">An agent called "owner" for Kilo's chat panel in Visual Studio Code and for OpenCode: it reads the factory through the router's Owner tools and asks before every change, file edit and command. Writes three entries into your own Kilo and OpenCode config (not a game's): the router as a provider with the persona Foundry-Owner, the Owner tools, and the agent. A backup of each file is kept; everything else in the file stays as it is. Nothing is written until you press Write.</div>
+    ${rows}
+    <div>Router: <code>${esc(o.router || (st && st.router) || "")}</code> <button class="act" data-do="oa-router">Use another address…</button></div>
+    <div class="${st && !st.key_set ? "warn" : "dim"}">The key is never written into a file. The files name the variable <code>${esc((st && st.key_env) || "FOUNDRY_OWNER_KEY")}</code>; you set it yourself, to a client key with the scopes admin and inference made on the router (Access, Clients &amp; Keys). ${st ? (st.key_set ? "It is set where this client runs." : "It is not set where this client runs; without it the router answers 401.") : ""} Programs that are open read it only after a restart.</div>
+    <div class="row"><label><input type="checkbox" data-oa="kilo" ${o.kilo ? "checked" : ""}> Kilo</label> <label><input type="checkbox" data-oa="opencode" ${o.opencode ? "checked" : ""}> OpenCode</label>
+      <button class="act" data-do="oa-preview">Preview</button><button class="act primary" data-do="oa-write">Write</button><button class="act" data-do="oa-remove">Remove</button></div>
+    <pre class="log" id="oa-out" ${o.out ? "" : "hidden"}>${esc(o.out || "")}</pre>`;
+}
+function ownerAgentText(r) {
+  const lines = [];
+  for (const x of r.results || []) {
+    const name = x.kind === "kilo" ? "Kilo" : "OpenCode";
+    if (x.error) { lines.push(`${name}: ${x.error}`); if (x.backup) lines.push(`  the copy of before: ${x.backup}`); continue; }
+    lines.push(`${name}: ${x.file} ${x.changed ? (x.dry_run ? "would change" : "changed") : "is already as wanted"}`);
+    if (x.backup) lines.push(`  backup: ${x.backup}`);
+    for (const n of x.notes || []) lines.push(`  note: ${n}`);
+    if (x.dry_run && x.diff) lines.push(x.diff.trimEnd());
+  }
+  if (!lines.length && r.error) lines.push(r.error);
+  return lines.join("\n");
+}
+async function ownerAgentStatus() {
+  // on an error nothing is claimed about the files or the key, and the next refresh asks again
+  try { S.oa.st = await api("owner-agent" + (S.oa.router ? "?router=" + encodeURIComponent(S.oa.router) : "")); S.oa.err = ""; } catch (e) { S.oa.st = null; S.oa.err = e.message; }
+  if (S.view === "status") renderStatus();
+}
+$("#v-status").onchange = e => { const c = e.target.closest("input[data-oa]"); if (c) S.oa[c.dataset.oa] = c.checked; };
 $("#v-status").onclick = async e => {
   const al = e.target.closest("button[data-alert]");
   if (al) { try { await api(`alerts/${al.dataset.alert}/dismiss`, "POST", {}); await refresh(); } catch (err) { toast(err.message, true); } return; }
@@ -185,6 +218,28 @@ $("#v-status").onclick = async e => {
     }
     if (d === "update-cancel") { try { await api("update/cancel", "POST", {}); toast("Update cancelled"); } catch (err) { toast(err.message, true); } await refresh(); return; }
     if (d === "update-check") { const u = await api("update/check", "POST", {}); toast(u.error ? "Update check failed: " + u.error : u.available ? "Version " + u.latest + " is available" : "You have the latest version"); await refresh(); return; }
+    if (d === "oa-router") {
+      const v = prompt("The router's address for the Owner agent (http://host:port). Empty: the one this client uses.", S.oa.router || (S.oa.st && S.oa.st.router) || "");
+      if (v !== null) { S.oa.router = v.trim(); await ownerAgentStatus(); }
+      return;
+    }
+    if (d === "oa-preview" || d === "oa-write" || d === "oa-remove") {
+      const action = d.slice(3), o = S.oa;
+      if (!o.kilo && !o.opencode) return toast("Tick Kilo, OpenCode or both", true);
+      const which = [o.kilo ? "Kilo" : "", o.opencode ? "OpenCode" : ""].filter(Boolean).join(" and ");
+      const to = o.router || (o.st && o.st.router) || "";
+      if (action !== "remove" && !to) return toast("The client has not said which router it uses yet. Try again in a moment, or give the address.", true);
+      if (action === "write" && !confirm(`Write the Owner agent for the router ${to} into your own ${which} config? A backup of each file is kept, and nothing else in the file changes.`)) return;
+      if (action === "remove" && !confirm(`Take the Owner agent out of your own ${which} config again? A backup of each file is kept.`)) return;
+      o.out = "working…"; renderStatus();
+      let r;
+      try { r = await api("owner-agent", "POST", {action, kilo: o.kilo, opencode: o.opencode, router: o.router}); }
+      catch (err) { r = err.data && err.data.results ? err.data : {error: err.message}; toast(err.message, true); }
+      o.out = ownerAgentText(r) || "nothing to do";
+      if (r.ok) toast(action === "preview" ? "Preview ready" : r.changed ? (action === "write" ? "Owner agent written" : "Owner agent removed") : "Nothing to change");
+      await ownerAgentStatus();
+      return;
+    }
     if (d === "kilo-preview" || d === "kilo-apply") {
       if (d === "kilo-apply" && !confirm("Rewrite the agent permission blocks in kilo.jsonc from the role rules, then reload Kilo at the next safe point?")) return;
       const out = $("#kilo-out"); out.hidden = false; out.textContent = S.kiloOut = "working…";
@@ -535,6 +590,9 @@ async function renderComponents(fresh) {
 async function refresh() {
   try { S.status = await api("status"); } catch (e) { $("#problems").innerHTML = `<div class="banner bad">${esc(e.message)}${TOKEN ? "" : " — open this page from the tray menu (Open settings)."}</div>`; return; }
   if (!S.settings) { try { S.settings = await api("settings"); } catch (e) {} }
+  // asked again now and then: the command may have written or removed it meanwhile
+  S.oa.n = (S.oa.n || 0) + 1;
+  if ((!S.oa.st || S.oa.n % 5 === 0) && !S.oa.asking) { S.oa.asking = true; ownerAgentStatus().finally(() => { S.oa.asking = false; }); }
   render();
 }
 function render() {

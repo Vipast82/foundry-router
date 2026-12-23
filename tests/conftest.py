@@ -378,6 +378,23 @@ def _no_live_foundry_client(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_kilo_or_opencode_config(tmp_path_factory, monkeypatch):
+    """v0.181.383: the Owner agent writer edits the user's own Kilo and OpenCode config
+    (~/.config/kilo, ~/.config/opencode). No test may read or change the real ones: unless a
+    test points XDG_CONFIG_HOME somewhere itself, the writer looks in an empty folder."""
+    from foundry_automation import owner_agent as OA
+    real = OA.config_dir
+    empty = tmp_path_factory.mktemp("no-agent-config")
+
+    def guarded(kind, env=None, home=None):
+        e = os.environ if env is None else env
+        if home is None and str(e.get("XDG_CONFIG_HOME") or "").strip() in ("", (_REAL_XDG or "").strip()):
+            return empty / kind
+        return real(kind, env, home)
+    monkeypatch.setattr(OA, "config_dir", guarded)
+
+
+@pytest.fixture(autouse=True)
 def _no_live_client_toml(monkeypatch):
     """v0.181.303: a coordinator with no FOUNDRY_OPENCODE_PORT reads this machine's
     client.toml for the OpenCode port (agent_backends.client_opencode_port). No test may

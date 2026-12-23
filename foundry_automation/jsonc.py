@@ -17,6 +17,8 @@ class _P:
         self.s = text
         self.i = 0
         self.spans: dict[tuple, tuple[int, int]] = {}
+        self.keys: dict[tuple, int] = {}          # path -> where its key's opening quote is
+        self.prev: dict[tuple, Optional[int]] = {}  # path -> where the member before it ends
 
     def ws(self) -> None:
         s, n = self.s, len(self.s)
@@ -91,6 +93,7 @@ class _P:
     def obj(self, path: tuple) -> dict:
         self.i += 1
         out: dict = {}
+        last = None                               # the end of the member read before this one
         while True:
             self.ws()
             if self.i < len(self.s) and self.s[self.i] == "}":
@@ -98,12 +101,16 @@ class _P:
                 return out
             if self.i >= len(self.s) or self.s[self.i] != '"':
                 self.err("expected a key")
+            at = self.i
             k = self.string()
             self.ws()
             if self.i >= len(self.s) or self.s[self.i] != ":":
                 self.err("expected ':'")
             self.i += 1
+            self.keys[path + (k,)] = at
+            self.prev[path + (k,)] = last
             out[k] = self.value(path + (k,))
+            last = self.i
             self.ws()
             if self.i < len(self.s) and self.s[self.i] == ",":
                 self.i += 1
@@ -156,9 +163,11 @@ def _dump(value: Any, indent: str) -> str:
     return body.replace("\n", "\n" + indent)
 
 
-def replace_value(text: str, path: tuple, value: Any) -> str:
+def replace_value(text: str, path: tuple, value: Any, keep_trailing_comma: bool = False) -> str:
     """Replace the value at `path` (a tuple of keys). When the last key is
-    missing from its object, it is added as the object's last member."""
+    missing from its object, it is added as the object's last member.
+    keep_trailing_comma (v0.181.383): where the object's last member ended with a comma, the
+    added one does too, so taking it out again (remove_key) gives the text back as it was."""
     data, spans = parse_with_spans(text)
     if path in spans:
         a, b = spans[path]
@@ -172,14 +181,21 @@ def replace_value(text: str, path: tuple, value: Any) -> str:
     close = b - 1                                   # the closing brace
     ind = _indent_at(text, a)
     member_ind = ind + "  "
-    member = f'{member_ind}{json.dumps(path[-1])}: {_dump(value, member_ind)}\n{ind}'
+    keys = list(_get(data, parent))
+    trailing = False
+    if keys and keep_trailing_comma:
+        q = _P(text)
+        q.i = spans[parent + (keys[-1],)][1]
+        q.ws()
+        trailing = text[q.i] == ","
+    member = (f'{member_ind}{json.dumps(path[-1])}: {_dump(value, member_ind)}'
+              f'{"," if trailing else ""}\n{ind}')
     # the closing brace goes on its own line; the new member sits just above it
     k = close
     while k > a + 1 and text[k - 1] in " \t":
         k -= 1
     lead = "" if text[k - 1] == "\n" else "\n"
     out = text[:k] + lead + member + text[close:]
-    keys = list(_get(data, parent))
     if keys:
         # a comma right after the last member's value (before any comment)
         _, end = spans[parent + (keys[-1],)]
@@ -202,3 +218,54 @@ def get(data: Any, path: tuple, default: Optional[Any] = None) -> Any:
         return _get(data, path)
     except (KeyError, IndexError, TypeError):
         return default
+
+
+def remove_key(text: str, path: tuple) -> str:
+    """Take the member at `path` out of its object (v0.181.383): its key, its value, one comma,
+    and its own line when nothing else stands on it (a `//` comment after it on that line goes
+    with it). Everything else, comments included, stays as it was. A path that is not there
+    gives the text back unchanged. Of a key that stands twice in its object the last one goes
+    (the one that counts); call again for the other."""
+    p = _P(text)
+    data = p.value(())
+    p.ws()
+    if p.i != len(text):
+        p.err("trailing content")
+    parent = path[:-1]
+    if not path or path not in p.keys or not isinstance(get(data, parent), dict) \
+            or path[-1] not in get(data, parent):
+        return text
+    start, end = p.keys[path], p.spans[path][1]
+    q = _P(text)
+    q.i = end
+    q.ws()                                            # a comment before its comma goes with it
+    if q.i < len(text) and text[q.i] == ",":
+        end = q.i + 1                                 # its own comma
+    else:
+        # the last member: the comma that ended the one before it goes instead
+        if p.prev.get(path) is not None:
+            q = _P(text)
+            q.i = p.prev[path]
+            q.ws()
+            if q.i < start and text[q.i] == ",":
+                text = text[:q.i] + text[q.i + 1:]
+                start, end = start - 1, end - 1
+    line = text.rfind("\n", 0, start) + 1
+    if not text[line:start].strip(" \t"):
+        # alone on its line(s): the line goes, with a // comment that follows it there
+        j = end
+        while j < len(text) and text[j] in " \t":
+            j += 1
+        if text.startswith("//", j):
+            k = text.find("\n", j)
+            j = len(text) if k < 0 else k
+        if j >= len(text) or text[j] in "\r\n":
+            if text.startswith("\r\n", j):
+                j += 2
+            elif j < len(text):
+                j += 1
+            return text[:line] + text[j:]
+    else:
+        while end < len(text) and text[end] in " \t":
+            end += 1
+    return text[:start] + text[end:]

@@ -293,6 +293,35 @@ def _doctor_platform(as_json: bool) -> int:
     return 0 if d["ok"] else 1
 
 
+def cmd_owner_agent(cfg: dict, a, out=print) -> int:
+    """v0.181.383: edits the files itself, so it needs no running client."""
+    from foundry_automation import owner_agent as OA
+    kinds = [k for k in OA.KINDS if getattr(a, k)] or list(OA.KINDS)
+    router = a.router or str(cfg["client"].get("backend_url") or "")
+    res = OA.run("remove" if a.remove else "write", kinds, router, a.path, dry_run=a.dry_run)
+    for r in res.get("results") or []:
+        name = OA.LABEL[r["kind"]]
+        if r.get("error"):
+            out(f"{name}: {r['error']}")
+            if r.get("backup"):
+                out(f"  the copy of before: {r['backup']}")
+            continue
+        verb = ("would change" if a.dry_run else "changed") if r["changed"] else "is already as wanted"
+        out(f"{name}: {r['file']} {verb}")
+        if r.get("backup"):
+            out(f"  backup: {r['backup']}")
+        for n in r.get("notes") or []:
+            out(f"  note: {n}")
+        if a.dry_run and r.get("diff"):
+            out(r["diff"].rstrip("\n"))
+    if res.get("error") and not res.get("results"):
+        out(res["error"])
+    if not a.remove and res.get("ok"):
+        out(f"The key: set the variable {OA.KEY_ENV} yourself (docs/OWNER.md). It is "
+            + ("set" if res.get("key_set") else "not set") + " in this window.")
+    return 0 if res.get("ok") else 1
+
+
 def main(argv=None) -> int:
     _windowless_streams()
     if getattr(sys, "frozen", False) and not __import__("foundry_platform").is_windows():
@@ -364,6 +393,15 @@ def main(argv=None) -> int:
     k.add_argument("--dry-run", action="store_true")
     k.add_argument("--project", default="")
     k.add_argument("--no-reload", action="store_true", help="do not reload Kilo afterwards")
+    oa = sub.add_parser("owner-agent",
+                        help="write the Owner agent into your own Kilo and OpenCode config "
+                             "(docs/OWNER.md); works without a running client")
+    oa.add_argument("--dry-run", action="store_true", help="show what would change, write nothing")
+    oa.add_argument("--remove", action="store_true", help="take Foundry's own entries out again")
+    oa.add_argument("--kilo", action="store_true", help="only Kilo (default: both)")
+    oa.add_argument("--opencode", action="store_true", help="only OpenCode (default: both)")
+    oa.add_argument("--router", default="", help="the router's address (default: client.backend_url)")
+    oa.add_argument("--path", default="", help="the Owner tools' path on the router (default /mcp/owner)")
     sub.add_parser("import-legacy-secrets")
     a = ap.parse_args(argv or ["run"])
     if a.cmd == "doctor" and getattr(a, "platform", False):
@@ -450,6 +488,8 @@ def main(argv=None) -> int:
         for c in d["checks"]:
             print(f"{c['status'].upper():<5} {c['label']:<30} {c['detail']}")
         return 0 if d["ok"] else 1
+    if a.cmd == "owner-agent":
+        return cmd_owner_agent(cfg, a)
     if a.cmd == "apply-kilo-config":
         try:
             r = _api(cfg, "/api/kilo-config/apply", "POST",

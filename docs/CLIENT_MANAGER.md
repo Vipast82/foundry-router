@@ -85,6 +85,12 @@ those has it but the entry runs a launcher script that loads the key itself (for
 is ok, fail is red, a timeout or a self-loading launcher with no check mode is a warning. The
 launcher's output is never shown and the key is never read. With no key anywhere the row is red.
 
+**Owner agent** (v0.181.383). "Owner agent" on the status page, or `foundry-client owner-agent
+[--dry-run] [--remove] [--kilo] [--opencode] [--router URL] [--path /mcp/owner]`, writes an agent called `owner` into
+your own Kilo and OpenCode config (three entries, a backup first, the key only as
+`{env:FOUNDRY_OWNER_KEY}`), and takes it out again. The command needs no running client.
+See docs/OWNER.md.
+
 **Kilo configuration.** "Apply role rules to kilo.jsonc" on the status page (or
 `foundry-client apply-kilo-config`) runs `foundry-client coordinator kilo-config <project>
 --apply`: the coordinator's generator backs the file up, rewrites only the agent permission

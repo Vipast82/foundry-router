@@ -263,6 +263,32 @@ def create_app(mgr: Manager, token: str, cfg_path: Optional[Path] = None,
             bool((body or {}).get("dry_run")), bool((body or {}).get("reload", True)))
         return JSONResponse(res, status_code=200 if res.get("ok") else 400)
 
+    @app.get("/api/owner-agent")
+    async def owner_agent_get(request: Request):
+        """v0.181.383: is the Owner agent in this user's Kilo and OpenCode config?"""
+        q = request.query_params
+        return await run_in_threadpool(mgr.owner_agent, "status", None,
+                                       str(q.get("router") or ""), str(q.get("path") or ""))
+
+    @app.post("/api/owner-agent")
+    async def owner_agent_post(request: Request):
+        """Preview, write or remove it. A write or a remove keeps a backup of each file."""
+        try:
+            body = await request.json()
+        except ValueError:
+            body = {}
+        body = body if isinstance(body, dict) else {}
+        action = str(body.get("action") or "")
+        if action not in ("preview", "write", "remove"):
+            return JSONResponse({"ok": False, "error": "action must be preview, write or remove"},
+                                status_code=400)
+        kinds = [k for k in ("kilo", "opencode") if body.get(k) is True]
+        res = await run_in_threadpool(
+            mgr.owner_agent, "write" if action == "preview" else action, kinds,
+            str(body.get("router") or ""), str(body.get("path") or ""),
+            action == "preview" or body.get("dry_run") is True)
+        return JSONResponse(res, status_code=200 if res.get("ok") else 400)
+
     def _rev() -> str:
         import hashlib
         return hashlib.sha256(json.dumps(mgr.cfg, sort_keys=True, default=str)
