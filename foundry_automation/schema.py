@@ -240,6 +240,7 @@ HELPER_MODES = ("on_demand", "proactive")
 SCOPE_DEFAULTS = ("deny", "approve")
 BUDGET_MODES = ("normal", "save_claude", "save_all")
 PLAN_CHECK_MODES = ("warn", "block", "off")
+CHECKS_FIRST_MODES = ("off", "trial", "on")
 DEFAULT_SCOPE_RULES = [
     {"name": "gate_runner_boot_and_mounted_rows", "path": "tests/GateRunner.lua",
      "blocks": ["EXPECTED_BOOT", "MOUNTED_TESTS"]},
@@ -355,6 +356,15 @@ AUTOMATION_DEFAULTS: dict = {
     # milestone sprint and on request; its step list is on the router only (Player walk tab)
     # pictures.py: a picture review that ends: the list first, two fix rounds, then the owner
     "picture_review_ends": False,
+    # checks_first.py: a sprint's checks are written, read by someone else and recorded before
+    # its build. trial = every second sprint that could take part. "" = the project's reviewer
+    "checks_first": "off",
+    "checks_first_persona": "",
+    # for a project whose adapter does not know its own checks: which files are a sprint's checks
+    # ({task} / {task_} = the sprint's id), and the command that runs them (it must fail before
+    # the build)
+    "checks_first_files": [],
+    "checks_first_command": [],
     # progress_limits.py: a sprint goes on while it moves; standing still, or at this many building
     # sessions (0 = no ceiling), it asks the owner
     "progress_limits": False,
@@ -579,6 +589,16 @@ def automation_table(path: str, raw) -> dict:
     if out["plan_check"] not in PLAN_CHECK_MODES:
         raise SettingsError(f"{path}: automation.plan_check must be one of {PLAN_CHECK_MODES}",
                             "automation.plan_check")
+    if out["checks_first"] not in CHECKS_FIRST_MODES:
+        raise SettingsError(f"{path}: automation.checks_first must be one of "
+                            f"{CHECKS_FIRST_MODES}", "automation.checks_first")
+    for pat in out["checks_first_files"]:
+        p = str(pat).replace("\\", "/")
+        if not p.strip() or p.startswith("/") or ":" in p or ".." in p.split("/") \
+                or any(ord(ch) < 32 for ch in p):
+            raise SettingsError(f"{path}: automation.checks_first_files holds paths inside the "
+                                f"checkout (no drive, no leading /, no ..): {pat!r}",
+                                "automation.checks_first_files")
     for line in out["count_pins"]:
         parts = [p.strip() for p in line.split("::")]
         bad = len(parts) not in (3, 4) or not all(parts[:3])
@@ -1164,7 +1184,7 @@ _SC_DESC = {
 _AUTO_ENUMS = {"helpers": HELPER_MODES, "scope_unlisted_default": SCOPE_DEFAULTS,
                "ref_views_images": ("ask", "allow"), "budget_mode": BUDGET_MODES,
                "media_gen_3d": ("allow", "all", "deny"),
-               "plan_check": PLAN_CHECK_MODES}
+               "plan_check": PLAN_CHECK_MODES, "checks_first": CHECKS_FIRST_MODES}
 _AUTO_DESC = {
     "helpers": "on_demand: proactive helper lanes are off; a helper starts only when the "
                "primary asks for one and that primary consumes it. proactive: [lanes] apply.",
@@ -1225,6 +1245,33 @@ _AUTO_DESC = {
                            "never split.",
     "split_sprints_persona": "The persona that estimates and splits. Empty: the project's deep "
                              "reviewer, else its reviewer.",
+    "checks_first": "Before a code sprint is built, its first session writes the sprint's checks: "
+                    "one for each acceptance line of the plan, and nothing else. The coordinator "
+                    "looks whether every line has a check and a negative control is there; the "
+                    "reviewer reads them once against the plan, and what it finds goes back once. "
+                    "Then the build starts, told where the checks are. on: every sprint of tier A "
+                    "or B (every tier but C) that has acceptance lines and has not started (not fast-lane sprints, not "
+                    "sprints with a picture approval; a plan line 'Checks first: no' takes one "
+                    "sprint out). trial: every second such sprint, so the two groups can be "
+                    "compared later. off: as before. One more session and one more model call for "
+                    "each sprint that takes part. This version records the checks; it does not yet "
+                    "stop a building session from changing them.",
+    "checks_first_persona": "Who reads a sprint's checks before the build. Empty: the project's "
+                            "reviewer. Never the persona that wrote them.",
+    "checks_first_files": "For 'Checks first': the files that are a sprint's checks, as patterns; "
+                          "{task} is the sprint's id, {task_} the id with _ in place of every "
+                          "character that is not a letter or a digit. The checks session may edit "
+                          "these and nothing else, and they count as the sprint's own files for "
+                          "the rest of the sprint. A Roblox game knows its own (the sprint's check "
+                          "file, the Lune specs its plan lists by name, the test index); what you "
+                          "put here is added.",
+    "checks_first_command": "For 'Checks first' in a project that is not a Roblox game: the command "
+                            "that runs a sprint's new checks, one argument per line ({python}, "
+                            "{task}). It is run before the build, once for each commit of the checks "
+                            "session that the coordinator's own look found in order, and must "
+                            "fail then: any exit code but 0 counts as failing. "
+                            "It has 15 minutes. Empty: the new checks are not run before the "
+                            "build.",
     "picture_review_ends": "Before a sprint with a picture approval starts, the reviewer writes what "
                            "the pictures must show. Round 1 fixes that list and what it finds; the "
                            "next look checks only the list and what the fix broke. After two fix "
@@ -2310,7 +2357,8 @@ FIELDS: list[Field] = [
         since="revamp",
         role_binding="deep_reviewer" if k in ("second_look_persona", "blind_review_persona",
                                               "split_sprints_persona") else
-        "visual_reviewer" if k in ("player_walk_persona", "player_walk_reader") else None)
+        "visual_reviewer" if k in ("player_walk_persona", "player_walk_reader") else
+        "reviewer" if k == "checks_first_persona" else None)
       for k, v in AUTOMATION_DEFAULTS.items()],
     # git ------------------------------------------------------------------------
     F("commit.prefix", "str", "{task}:", "Commit message prefix.", "git", "coordinator.git"),

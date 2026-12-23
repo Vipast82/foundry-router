@@ -30,7 +30,7 @@ from . import handoff
 from . import selfheal
 from . import studio_reserve  # noqa: F401  (registers the studio_reserve hold owner)
 from . import crashguard
-from . import build_journal, pictures, quality, skills_install, slot_clean
+from . import build_journal, checks_first, pictures, quality, skills_install, slot_clean
 from .adapters import Project
 from .adapters.clientset import worker_client_of
 from .adapters.base import (FAIL, PASS, UNKNOWN, SessionState, VerificationResult,
@@ -434,7 +434,8 @@ class Coordinator:
             # 0.147.0: forget background check runs of tasks that left the state
             # they were started in (cancelled, paused, unblocked, head moved on)
             # (a Lead repair candidate's validation: while its case still validates it)
-            want = {"verify": S.VERIFYING, "closeout": S.CLOSING}
+            want = {"verify": S.VERIFYING, "closeout": S.CLOSING,
+                    checks_first.BG_KIND: S.IMPLEMENTING}     # the new checks, run before the build
             from .lead import TRACK_REVIEW_JOB_KIND, VALIDATE_JOB_KIND
             self.bg_checks.drop(lambda k: self.tracks.merger.keeps_check(k) if k[2] == "merge"
                                 else (self.lead is not None and self.lead.keeps_validation(k))
@@ -1195,6 +1196,16 @@ class Coordinator:
                 ctx["assignment"] = out["assignment"]
             lc_extra = out.get("prompt_extra") or ""
             t = self.store.task(pid, tid)
+        # checks first (checks_first.py): the sprint's first session writes its checks
+        try:
+            cf_prompt, cf_state = checks_first.start(
+                self, P, t, spec, findings, base,
+                resumed=pend.get(checks_first.KEY) if pend.get("attempt") == attempt else None)
+        except Exception as e:                                    # noqa: BLE001
+            # the step never stops a sprint: it builds as today, and its record says why
+            self.store.event(pid, tid, "warning", detail={checks_first.KEY: f"{type(e).__name__}: {e}"[:300]})
+            cf_prompt, cf_state = "", {"stage": "skipped", "why": (
+                f"the step could not be prepared ({type(e).__name__})")}
         prompt = (P.adapter.repair_prompt(spec, findings, ctx) if findings
                   else P.adapter.implement_prompt(spec, ctx))
         prompt += self._skills_block(P, tid, spec)
@@ -1208,6 +1219,8 @@ class Coordinator:
         prompt += self._images_brief(P, spec)
         prompt += self._models3d_brief(P, spec)
         prompt += pictures.prompt_section(self, P, t, spec, first=not findings)
+        if not cf_prompt:
+            prompt += checks_first.prompt_section(self, P, t, spec)
         from . import progress_limits
         prompt += progress_limits.other_way(self, P, tid)
         if inter:
@@ -1227,6 +1240,9 @@ class Coordinator:
                        + "\nInspect and finish this work within the approved plan. Prior screenshots "
                        "are not accepted evidence until the required validity and vision checks pass. "
                        "Do not alter backups or unrelated work. Commit only verified task work.\n")
+        if cf_prompt:
+            # nothing of the build's own prompt: this session writes checks and stops
+            prompt = cf_prompt + self._skills_block(P, tid, spec)
         data = dict(t["data"])
         data.pop("pending_start", None)
         data.pop(self.LC_PENDING, None)          # a continuation belongs to its own session
@@ -1239,6 +1255,8 @@ class Coordinator:
         data.update(baseline_dirty=baseline, free_retry=None, findings=findings or None,
                     task_base=data.get("task_base") or base, closeout_session=None,
                     closeout_attempts=0, review_errors=0)
+        if cf_state is not None:
+            data[checks_first.KEY] = cf_state
         data = {k: v for k, v in data.items() if v is not None}
         # self-driving part 1: the last self-repair step is ONE session on the frontier
         # persona; the first start after it claims it (by run id, restart-safe)
@@ -1249,10 +1267,14 @@ class Coordinator:
             data[FRONTIER_KEY] = srf
         else:
             srf = {}
-        self.store.merge_data(pid, tid, pending_start={"run_id": run_id, "attempt": attempt},
-                              **({FRONTIER_KEY: srf} if srf else {}))
+        self.store.merge_data(pid, tid, pending_start={
+            "run_id": run_id, "attempt": attempt,
+            # what checks_first decided for this start: a start that is resumed decides nothing anew
+            **({checks_first.KEY: cf_state} if cf_state is not None else {})},
+            **({FRONTIER_KEY: srf} if srf else {}))
         try:
-            sid = self._start_session(P, tid, spec, "implement", "implementer", run_id, attempt,
+            sid = self._start_session(P, tid, spec, checks_first.PHASE if cf_prompt else "implement",
+                                      "implementer", run_id, attempt,
                                       prompt, meta=self._lc_session_meta(P, base),
                                       lease_key=f"a{attempt}",
                                       **({"persona": str(srf["persona"])} if srf else {}))
@@ -1272,12 +1294,24 @@ class Coordinator:
             _held = ((self.store.task(pid, tid) or {}).get("data") or {}).get(_LEASE)
             if _held:
                 data[_LEASE] = _held
+            if cf_prompt:
+                # this session, no other; and from where it was prompted (a start that was
+                # resumed may be later than the commit it was first decided at)
+                _at = ((self.store.session(sid) or {}).get("data") or {}).get("prompt_head")
+                data[checks_first.KEY] = {**cf_state, "sid": sid, "base": str(_at or cf_state.get("base") or base)}
             self.store.transition(pid, tid, S.IMPLEMENTING, {
                 "session_id": sid, "base_sha": base, "run_id": run_id, "attempt": attempt,
                 "repair": bool(findings)},
                 attempt=attempt, sessions=t["sessions"] + 1, run_id=run_id, session_id=sid,
                 base_sha=base, phase="implement", started_ts=t["started_ts"] or self.clock(),
-                next_action="session working", data=data)
+                next_action="writing the sprint's checks" if cf_prompt else "session working",
+                data=data)
+        if cf_prompt:
+            self.store.event(pid, tid, "checks_session_started", session_id=sid,
+                             detail={"group": (cf_state or {}).get("group") or ""})
+        elif (cf_state or {}).get("ended_early"):
+            self.store.event(pid, tid, "checks_not_agreed", session_id=sid,
+                             detail={"why": str(cf_state.get("why") or "")[:900]})
 
     def _kilo_reload_if_flagged(self, P: Project, tid: str) -> None:
         """A track whose kilo.jsonc changed (set-needs / set-slot: `kilo_reload` in its data):
@@ -1427,6 +1461,11 @@ class Coordinator:
                 except Exception as e:                            # noqa: BLE001
                     self.log(f"{P.id}/{spec.task_id}: session tool trims skipped: {e}")
             rules += [dict(r) for r in self.IMPLEMENTER_DENIES]
+        if phase == checks_first.PHASE and spec is not None:
+            # last: only the check files (the list this start recorded)
+            pend = ((self.store.task(P.id, spec.task_id) or {}).get("data") or {}).get("pending_start") or {}
+            rules = checks_first.rules(self, P, spec, rules,
+                                       checks_first.patterns(pend.get(checks_first.KEY) or {}))
         return rules
 
     def _images_allowed(self, P: Project, spec, role: str) -> bool:
@@ -1519,6 +1558,8 @@ class Coordinator:
         if pictures.looking(t):          # its first model is being looked at: nothing else
             pictures.first_look(self, P, t, {})
             return
+        if checks_first.writing(t):      # the session wrote the sprint's checks: nothing is built yet
+            return checks_first.step(self, P, t, s)
         if self._context_wrapup_prompt(P, t):
             return                       # the stopped session commits and reports first
         # W1.4: commit messages without the task prefix are the coordinator's to fix,
@@ -2188,7 +2229,7 @@ class Coordinator:
                 return None
         if recovery.get("session_id") == sid:
             self.store.merge_data(pid, tid, permission_reply_recovery=None)
-        if phase == "implement" and not s.report and not self._held(
+        if phase == "implement" and not s.report and not checks_first.writing(t) and not self._held(
                 P, t, "an incomplete BUILD handoff"):
             pending_fn = getattr(P.adapter, "pending_build_steps", None)
             nudges = dict(t["data"].get("build_handoff_nudges") or {})
@@ -2814,6 +2855,7 @@ class Coordinator:
         # report); a session edit there is reported below, never a scope FAIL
         from .memory.layout import MEMORY_DIR
         exempt = list(P.adapter.exempt_paths(spec)) + [MEMORY_DIR]
+        exempt += checks_first.own_files(P, t, spec)      # the checks its first session wrote
         out = []
 
         def add(name, ok, detail, required=True):

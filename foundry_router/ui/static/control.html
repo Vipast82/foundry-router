@@ -786,7 +786,9 @@ const PREF_VERSION = 4;
 const SECTIONS_V3 = ["readiness", "checklist", "decisions", "budgets", "evidence", "recovered", "findings"];
 // v4 (coordinator 0.123): the lead recovery case, right after the sprint sections
 const SECTIONS_V4 = ["lead"];
-const SECTIONS = ["identity", ...SECTIONS_V3, ...SECTIONS_V4, "builds", "context", "tokens", "speed", "routes", "mcp", "todo", "helpers",
+// checks first: the sprint's checks, agreed before its build; it stands after the sprint sections
+const SECTIONS_V5 = ["checks"];
+const SECTIONS = ["identity", ...SECTIONS_V3, ...SECTIONS_V5, ...SECTIONS_V4, "builds", "context", "tokens", "speed", "routes", "mcp", "todo", "helpers",
   "capacity", "lanes", "verification", "capabilities", "sessions", "search", "actions"];
 const SECTION_TITLES = {identity: "Identity & state", context: "Context", tokens: "Tokens", speed: "Speed & latency",
   routes: "Models & routes", mcp: "MCP servers", todo: "To-do", helpers: "Helpers",
@@ -794,7 +796,7 @@ const SECTION_TITLES = {identity: "Identity & state", context: "Context", tokens
   capabilities: "Other capabilities", sessions: "Sessions & history", search: "Search", actions: "Operator actions",
   readiness: "Readiness", checklist: "Required work", decisions: "Decisions", budgets: "Budgets",
   evidence: "Evidence", recovered: "Recovered results", findings: "Repeated findings & approach",
-  lead: "Lead recovery", builds: "Build replay"};
+  lead: "Lead recovery", builds: "Build replay", checks: "Checks agreed before the build"};
 // One plain-language line per Inspector section (hover the section title).
 const SECTION_HELP = {identity: "Which task and session this is, and the coordinator's state for it.",
   readiness: "Checks run before a session starts (tools, environment). A failing blocking check stops the task.",
@@ -806,6 +808,7 @@ const SECTION_HELP = {identity: "Which task and session this is, and the coordin
   findings: "Problems that keep coming back, and whether the approach changed.",
   builds: "Every Blender run of this task: the builder script and its diff, the result lines and the renders. Step through the runs to watch the model change.",
   lead: "The Lead manager's recovery case when the task got stuck.",
+  checks: "With 'Checks first' on: the checks the sprint's first session wrote before anything was built, who read them, and the commit they were recorded at. Or why this sprint has none.",
   context: "How full the model's context window is.", tokens: "Tokens read, written and cached by this session.",
   speed: "Generation speed and response latency for this session.", routes: "Which models and backends served this session.",
   mcp: "MCP tool servers the session can use and whether they are up.",
@@ -903,6 +906,12 @@ function migratePrefs(raw) {
     const o = out.sidebar.order;
     const last = Math.max(o.indexOf("identity"), ...SECTIONS_V3.map(x => o.indexOf(x)));
     o.splice(last + 1, 0, ...SECTIONS_V4.filter(x => !o.includes(x)));
+  }
+  if (!out.sidebar.order.includes("checks")) {
+    // a saved layout from before this section: after the sprint sections, not at the bottom
+    const o = out.sidebar.order;
+    const last = Math.max(o.indexOf("identity"), ...SECTIONS_V3.map(x => o.indexOf(x)));
+    o.splice(last + 1, 0, "checks");
   }
   if (!out.sidebar.order.includes("builds")) {
     // v0.168.0: Build replay follows the sprint sections and Lead recovery, not the bottom
@@ -1758,6 +1767,26 @@ function notReported(v, field, what) {
   if (!(v.reported || []).includes(field)) return `<p class="dim">${esc(what)} not reported by this coordinator (sprint management off, or a pre-0.122 bridge).</p>`;
   return "";
 }
+// checks first (coordinator checks_first.py): only what the coordinator recorded
+const CHECKS_STAGE = {writing: ["being written", "info"], revising: ["being changed after a remark", "info"],
+  agreed: ["agreed", "ok"], not_agreed: ["not agreed", "warn"], skipped: ["not for this sprint", ""]};
+function checksFirstHtml(c) {
+  if (!c || !c.stage) return `<p class="dim">Nothing recorded. "Checks first" is off for this game, the sprint started before it was switched on, or the coordinator is older than the setting.</p>`;
+  const [word, cls] = CHECKS_STAGE[c.stage] || [c.stage, ""];
+  const rows = [];
+  if (c.why) rows.push(["Why", esc(c.why)]);
+  if (c.commit) rows.push(["Recorded at commit", `<code>${esc(short(c.commit, 12))}</code>`]);
+  if ((c.files || []).length) rows.push(["Check files", c.files.map(f => `<code>${esc(f)}</code>`).join("<br>")]);
+  if ((c.labels || []).length) rows.push(["Acceptance lines", esc(c.labels.join(", "))]);
+  if (c.answered) rows.push(["Read by", esc(c.reader || "?") + (c.note ? ` <span class="dim">· ${esc(c.note)}</span>` : "")]);
+  else if (c.reader || c.note) rows.push(["Not read", esc(c.note || "no answer") + (c.reader ? ` <span class="dim">· asked: ${esc(c.reader)}</span>` : "")]);
+  if (c.sent_back) rows.push(["Sent back by the coordinator", esc(c.sent_back) + " time(s)"]);
+  if (c.red_first) rows.push(["Run before the build", esc(c.red_first)]);
+  if (c.group) rows.push(["Trial group", esc(c.group === "with" ? "with the step" : "without the step")]);
+  return `<div>${sprintPill(word, cls)}</div>${kv(rows)}`
+    + ((c.remarks || []).length ? `<div class="sub dim">The reader's remarks</div><ul class="list">${c.remarks.map(r => `<li>${esc(r)}</li>`).join("")}</ul>` : "")
+    + (c.stage === "agreed" ? `<div class="src">This version records the checks. It does not yet stop a building session from changing them.</div>` : "");
+}
 function sprintPill(text, cls) { return `<span class="pill ${esc(cls || "")}">${esc(text)}</span>`; }
 // provenance (session / tool call / blob / artifact): collapsed by default
 function provRefs(key, refs) {
@@ -2348,6 +2377,12 @@ const SECTION_RENDER = {
       <ul class="list">${items.map(x => `<li>${x.count >= 2 ? sprintPill("repeated ×" + x.count, "warn") : sprintPill("×" + (x.count || 1))} ${sprintPill(x.class || "?", "")} ${x.check_id ? `<code>${esc(x.check_id)}</code>` : ""} ${x.path ? `<code class="dim">${esc(x.path)}</code>` : ""}
         <div>${esc(x.sample || "")}</div><div class="dim">attempts ${esc(x.first_seen_attempt ?? "?")}–${esc(x.last_seen_attempt ?? "?")} · fp <code>${esc(short(x.fingerprint, 12))}</code>${x.last_strategy ? ` · last strategy: ${esc(x.last_strategy)}` : ""}</div></li>`).join("")}</ul>
       ${reps.length ? `<div class="sub dim">Repair attempts</div><ul class="list">${reps.map(r => `<li><b>attempt ${esc(r.attempt ?? "?")}</b> ${r.outcome ? sprintPill(r.outcome, r.outcome === "verified" || r.outcome === "pass" ? "ok" : "") : ""}<div>${esc(r.strategy || "")}</div>${r.diagnosis ? `<div class="dim">${esc(r.diagnosis)}</div>` : ""}<div class="dim">${esc(r.diff_files || 0)} file(s) changed${r.end_rev ? " · end <code>" + esc(short(r.end_rev, 12)) + "</code>" : ""}</div></li>`).join("")}</ul>` : ""}`;
+  },
+  checks(s) {
+    const {v} = sprintView(s);
+    if (!v) return `<p class="dim">No coordinator task reported.</p>`;
+    if (v.error) return `<div class="errbox">${esc(v.error)}</div>`;
+    return checksFirstHtml(v.checks_first);
   },
   budgets(s) {
     const {v} = sprintView(s);

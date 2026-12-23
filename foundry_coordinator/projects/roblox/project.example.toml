@@ -205,6 +205,7 @@ replay_set = true                            # past reviews to compare personas 
 broken_lines = 3                             # lines per finished sprint broken in a copy: do tests notice?
 second_look = true                           # a lowered test expectation needs a second reviewer
 picture_review_ends = true                   # two picture fix rounds, then the owner decides
+checks_first = "off"                         # off | trial | on: a sprint's checks are written and read before its build
 progress_limits = true                       # a sprint goes on while it moves, else it asks you
 gate_faults = true                           # red Studio rows run once more, unchanged; flips are listed
 player_walk = true                           # a model plays the game as a new player every 25 sprints

@@ -298,6 +298,10 @@ Victor decided on 2026-10-21.
 | `split_sprints_above` | `0` | Source lines. A sprint planned above it is split before its first session (0 = off; see "Smaller sprints"). |
 | `split_sprints_persona` | `""` | The persona that estimates and splits. Empty: the project's deep reviewer, else its reviewer. |
 | `picture_review_ends` | `false` | A picture review ends after two fix rounds; what is left goes to the owner with yes or no. |
+| `checks_first` | `"off"` | `off`, `trial` or `on`. A code sprint's first session writes the sprint's checks; they are read once and recorded before the build (see "Checks first"). |
+| `checks_first_persona` | `""` | Who reads the checks. Empty: the project's reviewer. Never the persona that wrote them. |
+| `checks_first_files` | `[]` | Files that are a sprint's checks, as patterns (`{task}`, `{task_}`). Added to what the project's adapter knows itself. |
+| `checks_first_command` | `[]` | For a project that is not a Roblox game: the command that runs a sprint's new checks. It must fail before the build. |
 | `progress_limits` | `false` | A sprint goes on while it makes progress; when nothing moves, or at the ceiling, it asks the owner. |
 | `progress_ceiling_sessions` | `60` | Building sessions after which a sprint asks the owner even when it still moves (0 = never). |
 | `gate_faults` | `false` | Red Studio rows run once more, unchanged; sync faults are repaired first; flipping checks get an owner. |
@@ -825,6 +829,69 @@ pictures). Events: `player_walk_started`, `player_walk`, `player_walk_failed`. A
 shows how many steps that did not work in one walk work in the next. The runner's half is
 `studio_gate walk` (`projects/roblox/studio_walk.py`), on a Linux slot too. A Windows slot's relay
 passes no mouse or keyboard input, so there is no walk there.
+
+### Checks first (`checks_first.py`)
+
+`[automation] checks_first`: `off` (the default, also for a new Roblox game), `trial` or `on`.
+The plan is docs/plans/CHECKS_FIRST_PLAN.md; this is its part 2. The measurement of its part 1
+has not been run, so nothing says yet whether the step pays for its wait. Leave it off until the
+lock (part 3) is there too: this version records the checks and tells the building session not
+to change them, but nothing stops it yet.
+
+Who takes part: a sprint of tier A or B (every tier but C) whose plan has acceptance lines and of
+which nothing has started. Not: tier C, fast-lane sprints, sprints with a picture approval (their
+pictures have their own list), and a sprint whose plan has the line `Checks first: no` (a reason
+may follow on the line). `trial` takes every second sprint that could take part, in the order they reach the
+step, and records the group of each.
+
+What happens, for a sprint that takes part:
+
+1. Its first session is a **checks session** (the implementer's persona). Its edit tools reach
+   the sprint's check files and nothing else: in a Roblox game the sprint's
+   `tests/checks/<ID>_check.lua`, the Lune specs and negative controls its plan lists by name, and
+   `tests/RegressionIndex.lua`; in another project the files of `checks_first_files`. The list is
+   taken once, when the step starts; a line added to the plan's file list later adds nothing to
+   it. The session writes one check for each acceptance line and names the line's label in it
+   (`C1`; a line without a label of its own is `L<n>`, by its place), adds a negative control, and
+   stops. (A session also has a shell, which the rules do not cover: the next step looks at what
+   it left.)
+2. **The coordinator looks, without a model.** The session committed; it changed only check
+   files and left nothing else changed; every acceptance line is named in what it wrote (the lines
+   it added, not what stood in a file before); a negative control is there; and where the project
+   can run its new checks, they fail now. In a Roblox game those are the new Lune specs, run on
+   the workstation: each new spec must have at least one failing test (a test of something that
+   must stay as it is may pass). In another project it is `checks_first_command`. A run that
+   cannot be made (no `lune`, a checkout on a slot) is recorded as not run and blames nobody.
+   What is wrong goes back into the same session, at most twice.
+3. **One read.** The reviewer's persona (`checks_first_persona`, else the project's reviewer,
+   never the writer) reads the plan and its acceptance lines beside what the checks session
+   wrote and says what is missing or backwards. Its remarks go back into the checks session once; nobody reads a second
+   time. If the reader does not answer in 30 minutes or three tries, the checks stand as they
+   are and the record says so.
+4. **The record** (`tasks.data.checks_first`): the commit, a hash of each check file and of the
+   acceptance lines, and what the test index expects of the sprint's check. Event
+   `checks_agreed`.
+
+Then the building session starts with today's first prompt and a short section that names the
+check files. The step is built never to stop a sprint: when the checks cannot be put right in two
+rounds, the checks session stops blocked, or it ends in any other way before the checks are agreed
+(an error, a lost session), the sprint builds as today and its record says why
+(`checks_not_agreed`).
+
+Cost: one more session and one model call for each sprint that takes part. The checks session
+and the first building session are one implementation attempt (a checks session that fails as any
+session can costs what a failed session costs); the checks session counts as one of the sprint's
+sessions (`max_sessions_per_task`). While the reader is asked, the sprint keeps its checkout, for
+30 minutes at most.
+
+Known in this version: a note the owner queued for the sprint is delivered to its first session,
+which is the checks session; a checks session that fails for a reason of the infrastructure (a
+lost session, a model that is busy) ends the step for that sprint, which then builds as today; a
+Roblox sprint whose checks session adds no Lune spec has nothing to run before the build, and its
+record says "not run".
+
+The sprint's page (control center, section "Checks agreed before the build") shows what was
+recorded: the files, the commit, who read them and their remarks, or why the sprint has none.
 
 ### A picture review that ends (`pictures.py`)
 

@@ -1972,7 +1972,8 @@ class TelemetryBridge:
                                      if k in ("reason", "blocker", "head_sha", "session_id", "run_id",
                                               "attempt", "verdict", "awaiting", "repair", "resumed",
                                               "invalidated", "reviewed_commit_sha", "published",
-                                              "blocker_class", "build_progress")}})
+                                              "blocker_class", "build_progress",
+                                              "checks_first")}})
             if ev.get("build_progress") is True:
                 obs[-1]["evidence"]["open_steps"] = len([x for x in ev.get("open_steps") or []
                                                          if isinstance(x, str)])
@@ -2205,6 +2206,10 @@ class TelemetryBridge:
                                        else rg.get(k)) for k in ("status", "extra_attempts",
                                                                  "persona", "summary")
                                    if rg.get(k) is not None}
+        from . import checks_first as _cf            # the sprint's checks, agreed before its build
+        cfv = _cf.view(t)
+        if cfv:
+            o["checks_first"] = cfv
         try:
             o.update(self._lifecycle(P, t, o["limits"], len(revs)))
         except Exception as e:                                   # noqa: BLE001

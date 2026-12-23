@@ -2798,6 +2798,85 @@ Change no code or test file in this session; if one needs changing, stop and rep
         from . import studio_gate
         return studio_gate.expects_list(text) if path.endswith((".lua", ".luau")) else None
 
+    # -- checks first (checks_first.py): what a sprint's checks are in a Roblox game ---------
+
+    CHECKS_INDEX = "tests/RegressionIndex.lua"
+    _LUNE_CHECK = re.compile(r"^tests/lune/(?:specs|negative)/[A-Za-z0-9_][A-Za-z0-9_.-]*\.luau\Z")
+
+    def acceptance_lines(self, spec: TaskSpec) -> list:
+        """The plan's acceptance lines, one text each, read as the sprint's duties read them."""
+        return _acceptance_items(self._acceptance(spec.task_id, self.plan_text(spec.task_id)))
+
+    def checks_files(self, spec: TaskSpec) -> list:
+        """What the sprint's checks session may edit: its check file, the Lune specs and negative
+        controls its plan lists by name, and the test index."""
+        out = [f"tests/checks/{re.sub(r'[^A-Za-z0-9]', '_', spec.task_id)}_check.lua"]
+        out += [p for p in (str(x).replace("\\", "/") for x in spec.scope) if self._LUNE_CHECK.match(p)]
+        return out + [self.CHECKS_INDEX]
+
+    def checks_prompt(self, spec: TaskSpec) -> str:
+        return ("## In this game\n"
+                "- The sprint's check file is the `tests/checks/..._check.lua` named above. The gate "
+                "runs it in Studio after the build; it is not run now. Each check prints its `PASS:` "
+                "line; put the acceptance line's label into that line.\n"
+                "- What can be tested without Studio goes into the Lune specs the plan lists "
+                "(`tests/lune/specs/*.spec.luau`). Where the coordinator can run the new ones now, "
+                "it does: in each new spec at least one test must fail.\n"
+                f"- Add this sprint's row to `{self.CHECKS_INDEX}` as the comments in that file say. "
+                "Change no other row.\n")
+
+    def checks_index_row(self, spec: TaskSpec, head: str) -> dict | None:
+        """What the test index expects of this sprint's check file at `head`: the row whose
+        `file` is that check (a row's id is the suite's name, not the sprint's). None: no row."""
+        text = self._ws().show_at(head, self.CHECKS_INDEX)
+        rows = self.expectation_rows(self.CHECKS_INDEX, text or "") or {}
+        want = f"checks/{re.sub(r'[^A-Za-z0-9]', '_', spec.task_id)}_check"
+        for rid, row in rows.items():
+            if isinstance(row, dict) and (str((row.get("rest") or {}).get("file") or "") == want
+                                          or rid == spec.task_id):
+                return {"id": rid, **{k: row.get(k) for k in ("expects", "fails", "steps")}}
+        return None
+
+    def checks_red_first(self, spec: TaskSpec, base: str, head: str, files: list) -> list:
+        """The Lune specs the checks session added, run before anything is built. A new spec
+        in which every test passes now proves nothing of this sprint (a spec may also hold
+        tests of what must stay as it is: those pass). Problems as sentences; [] = each new
+        spec has a failing test, as it must. A run that cannot be made is a result row
+        (UNKNOWN), never a problem."""
+        ws = self._ws()
+        new = [p for p in files if p.startswith("tests/lune/specs/") and p.endswith(".spec.luau")
+               and ws.show_at(base, p) is None]
+        name = f"{self.CHECK_PREFIX}.lune_checks_first"
+        if not new:
+            return [VerificationResult(name, UNKNOWN, False, "", "the checks session added no Lune "
+                                       "spec: nothing was run before the build", head)]
+        if str(getattr(self.p, "__dict__", {}).get("lane_host") or ""):
+            return [VerificationResult(name, UNKNOWN, False, "", "the checkout is on a slot: the "
+                                       "new Lune specs were not run before the build", head)]
+        lune = self.cfg.get("lune") or shutil.which("lune")
+        if not lune:
+            return [VerificationResult(name, UNKNOWN, False, "", "lune not on PATH", head)]
+        names = [os.path.basename(p)[:-len(".spec.luau")] for p in new]
+        edir = evidence_dir(self.state_dir, self.p.id, spec.task_id, head)
+        log = self._run_log(edir, name)
+        try:
+            with open(log, "w", encoding="utf-8") as out:
+                procjob.run([lune, "run", "tests/lune/run.luau", "--", *names], cwd=self.p.workspace,
+                            stdout=out, stderr=subprocess.STDOUT, timeout=self._lune_timeout())
+            with open(log, encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return [VerificationResult(name, UNKNOWN, False, "", str(e)[:300], head)]
+        ran = re.findall(r"(?m)^(PASS|FAIL): (\S+) :: ([^\r\n]*)", text)
+        if not ran:
+            return [VerificationResult(name, UNKNOWN, False, log, "the run printed no test line", head)]
+        # the runner's filter takes every spec whose name holds the word: count only the new ones
+        green = [n for n in names if any(s == n for _, s, _ in ran)
+                 and not any(r == "FAIL" and s == n for r, s, _ in ran)]
+        return (["every test of these new Lune specs passes before anything is built, so they "
+                 "test nothing of this sprint: " + ", ".join(green[:12])[:600]
+                 + ". At least one test of each must fail now"] if green else [])
+
     def _is_suite(self, sid: str, spec: TaskSpec) -> bool:
         """2026-10-31 AS-D19: a plan line "suites S1-S4" (labels of merge-owed Studio checks)
         became required suites S1..S4 and the session ran the network suites S01-S04 instead.

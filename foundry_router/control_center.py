@@ -2489,7 +2489,8 @@ class ControlCenter:
     # raw lifecycle lists the task_view already normalizes: the overview and the
     # live feed send task_view only (the /tasks/{p}/{t}/view route has both views)
     RAW_LIFECYCLE_KEYS = ("readiness", "obligations", "evidence", "recovered",
-                          "finding_history", "budgets", "decisions", "memory", "lead")
+                          "finding_history", "budgets", "decisions", "memory", "lead",
+                          "checks_first")
 
     def _with_views(self, r: dict) -> dict:
         r["verification_view"] = self._safe_view(r)
@@ -2500,6 +2501,27 @@ class ControlCenter:
         return r
 
     _OB_DONE = ("verified", "waived", "superseded", "done", "waived_by_human")
+    CHECKS_FIRST_STAGES = ("writing", "revising", "agreed", "not_agreed", "skipped")
+
+    @classmethod
+    def _checks_first_view(cls, v) -> Optional[dict]:
+        """The bridge's `checks_first` for the page: known keys only, each bounded. None when
+        the coordinator reported none (the setting is off, or an older coordinator)."""
+        if not isinstance(v, dict) or not v:
+            return None
+        text = lambda k, n: str(v.get(k) or "")[:n]                                  # noqa: E731
+        many = lambda k, n, each: [str(x)[:each] for x in (v.get(k) if isinstance(v.get(k), list)  # noqa: E731
+                                                          else [])[:n]]
+        stage = text("stage", 20)
+        try:
+            back = max(0, min(9, int(v.get("sent_back") or 0)))
+        except (TypeError, ValueError, OverflowError):
+            back = 0
+        return {"stage": stage if stage in cls.CHECKS_FIRST_STAGES else "", "group": text("group", 10),
+                "answered": v.get("answered") is True,
+                "why": text("why", 400), "commit": text("commit", 64), "files": many("files", 20, 300),
+                "labels": many("labels", 40, 20), "reader": text("reader", 80), "note": text("note", 200),
+                "remarks": many("remarks", 12, 400), "sent_back": back, "red_first": text("red_first", 200)}
 
     def task_view(self, task: dict) -> dict:
         """The v0.122 sprint-management fields the bridge reported, normalized
@@ -2541,6 +2563,8 @@ class ControlCenter:
         eff = (d.get("resume_state") or state) if state == "PAUSED" else state
         return {"reported": reported, "tables": d.get("lifecycle_tables") or [],
                 "blocker_class": d.get("blocker_class"),
+                # checks first: what the coordinator recorded of the sprint's checks (or why none)
+                "checks_first": self._checks_first_view(d.get("checks_first")),
                 # committed partial BUILD progress (not an attempt, not a decision)
                 "build": self._build_continuing(d, eff),
                 # the fast lane's gate / vision batches (v0.130): not Kilo sessions
