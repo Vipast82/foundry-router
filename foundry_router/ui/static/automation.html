@@ -3257,13 +3257,13 @@ async function ownerDoorCount() {
     const note = $("#od-new"); if (note && !$("#drawer").hidden) note.hidden = ids === S.odDrawn;
   } catch (e) { if (e.status === 403) S.odNone = true; /* a sign-in limited to projects has no Owner door */ }
 }
-function ownerCardHtml(c, admin) {
+function ownerCardHtml(c, admin, usersOn) {
   const live = c.status === "pending";
   const res = Object.fromEntries((c.results || []).map(r => [r.id, r]));
   return `<section class="confirm${live ? "" : " done"}" data-od-card="${esc(c.confirm_id)}" aria-label="Owner door card">
     <div class="row" style="margin:0"><b>${live ? "Waits for your OK" : `Card ${esc(c.status)}`}</b><span class="hint" style="margin:0">${esc(c.confirm_id)} · asked with the key ${esc(c.asked_by || "?")} · ${esc(when(c.created_ts))}${c.decided_by ? ` · decided by ${esc(c.decided_by)} ${esc(when(c.decided_ts))}` : ""}</span></div>
     <ul class="ccalls">${(c.calls || []).map(x => `<li><span class="pill ${CLS_PILL[x.class] || ""}">${esc(x.class)}</span> ${esc(x.summary || x.tool)}${res[x.id] ? ` <span class="pill ${res[x.id].ok ? "ok" : "bad"}">${res[x.id].ok ? "done" : "failed"}</span>${res[x.id].ok ? "" : ` <span class="hint">${esc(String(res[x.id].error || ""))}</span>`}` : ""}${live ? previewHtml(x) : ""}</li>`).join("")}</ul>
-    ${live ? `<div class="row" style="margin:6px 0 0"><span class="hint" style="margin:0">${admin ? "The call is checked again when it runs." : "Only an admin can decide this."}</span><span class="grow"></span><button class="act" type="button" data-od-do="decline" ${admin ? "" : "disabled"}>Decline</button><button class="act primary" type="button" data-od-do="confirm" ${admin ? "" : "disabled"}>Run it</button></div>` : ""}
+    ${live ? `<div class="row" style="margin:6px 0 0"><span class="hint" style="margin:0">${!admin ? "Only an admin can decide this." : c.same_key ? `This page is signed in with the key that asked for this. A different sign-in confirms it: another admin key (Access -&gt; Clients &amp; Keys)${usersOn ? ", or your own user sign-in (sign out here first)" : ""}. You can decline it here.` : "The call is checked again when it runs."}</span><span class="grow"></span><button class="act" type="button" data-od-do="decline" ${admin ? "" : "disabled"}>Decline</button><button class="act primary" type="button" data-od-do="confirm" ${admin && !c.same_key ? "" : "disabled"}>Run it</button></div>` : ""}
   </section>`;
 }
 async function openOwnerDoor(keep) {
@@ -3289,8 +3289,8 @@ async function openOwnerDoor(keep) {
     <div class="row"><button class="act" type="button" data-od-audit title="Every call, refusal and decision of the Owner door, as the router logged them">Audit</button><span class="grow"></span><span class="hint" id="od-msg" style="margin:0"></span><button class="act primary" type="button" data-save-owner ${dis}>Save</button></div>
     <h4 style="margin:14px 0 4px">Waiting for your OK</h4>
     <div class="banner warn" id="od-new" hidden style="margin:6px 0">What waits has changed since this list was drawn. <button class="act" type="button" data-od-refresh>Show it</button></div>
-    ${pending.map(c => ownerCardHtml(c, v.admin)).join("") || `<p class="hint">Nothing waits.</p>`}
-    ${done.length ? `<details style="margin:6px 0"><summary class="hint">The last ${done.length} decided</summary>${done.map(c => ownerCardHtml(c, v.admin)).join("")}</details>` : ""}
+    ${pending.map(c => ownerCardHtml(c, v.admin, v.users_on)).join("") || `<p class="hint">Nothing waits.</p>`}
+    ${done.length ? `<details style="margin:6px 0"><summary class="hint">The last ${done.length} decided</summary>${done.map(c => ownerCardHtml(c, v.admin, v.users_on)).join("")}</details>` : ""}
     <h4 style="margin:14px 0 4px">Owner memory</h4>
     <p class="hint">What an Owner conversation reads at its start (the tool <code>owner_brief</code>): how you want things done, standing approvals, things never to do, decisions taken. ${mem.filter(m => m.on).length} of at most ${v.limits.entries} entries are on. Nothing is deleted: an entry is switched off.</p>
     ${Object.entries(v.kinds || {}).map(([k, label]) => { const rows = mem.filter(m => m.kind === k); return rows.length ? `<details open style="margin:4px 0"><summary><b>${esc(label)}</b> <span class="hint">${rows.filter(m => m.on).length} on</span></summary><ul class="ccalls">${rows.map(m => `<li data-od-mem="${m.id}"><span style="${m.on ? "" : "text-decoration:line-through;opacity:.6"}">${esc(m.text)}</span> <span class="hint">${esc(m.by || "")} · ${esc(when(m.updated_ts))}</span> <button class="ic" type="button" data-od-edit title="Change the text" ${dis}>✎</button> <button class="act" type="button" data-od-flip="${m.on ? "off" : "on"}" style="font-size:12px" ${dis}>${m.on ? "Switch off" : "Switch on"}</button></li>`).join("")}</ul></details>` : ""; }).join("") || `<p class="hint">Empty.</p>`}
@@ -3319,9 +3319,10 @@ async function openOwnerDoor(keep) {
   });
   for (const b of $$("[data-od-do]", d)) b.onclick = run(async () => {
     const sec = b.closest("[data-od-card]");
-    for (const x of $$("button", sec)) x.disabled = true;
+    const live = $$("button", sec).filter(x => !x.disabled);      // only these come back after an error
+    for (const x of live) x.disabled = true;
     let out;
-    try { out = await OD.card(sec.dataset.odCard, b.dataset.odDo); } catch (e) { for (const x of $$("button", sec)) x.disabled = false; throw e; }
+    try { out = await OD.card(sec.dataset.odCard, b.dataset.odDo); } catch (e) { for (const x of live) x.disabled = false; throw e; }
     const bad = (out.results || []).filter(r => !r.ok);
     toast(b.dataset.odDo === "decline" ? "Declined; nothing ran." : bad.length ? "It failed; see the card." : "Done.", !!bad.length);
     S.queue = null; await again();

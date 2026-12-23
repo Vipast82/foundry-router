@@ -64,7 +64,8 @@ working at the next request.
    `admin` and `inference`, no projects, no personas. Copy it once. (`admin` opens the Owner
    tools; `inference` lets the same key call the model, the persona `Foundry-Owner`.)
 3. **Sign in on the router's page as an admin**: with a key that has the admin scope and is not
-   limited to projects, or (while users are on) as a user who is an admin. An operator's sign-in
+   limited to projects (not the Owner agent's own key: see "What runs at once, and what waits"),
+   or (while users are on) as a user who is an admin. An operator's sign-in
    can look at the Owner drawer and change nothing.
 4. **Automation -> Chat -> Owner...**: tick "Let an Owner agent use the chat's tools at this
    address", Save. It holds from the next request; no restart.
@@ -227,6 +228,18 @@ Every tool has the class it has in the chat. Its description at the door starts 
 
 A card of the door is decided only in the Owner drawer, by an admin. No chat can decide it, and
 the drawer decides no chat's card.
+
+**A card is confirmed by a different sign-in than the key that asked for it** (v0.181.385). The
+page lets you sign in with a client key. If the page is signed in with the Owner agent's own key,
+the drawer shows that key's cards and lets you decline them, but "Run it" cannot be pressed, and
+the router refuses the confirm and notes it in the audit. Confirm from another sign-in: another
+admin key, or your own user sign-in while users are on. The rule goes by the key's name.
+
+This keeps the drawer's yes apart from the key that asked, and tells you when you signed in with
+the agent's key by habit. It does not limit what that key can do elsewhere: it is an admin key
+(see "Who may come in"). In practice: give the agent the key you made for it alone, and sign in
+on the router's page with your own. If one admin key is all you have, make a second one first
+(Access -> Clients & Keys); cards that wait stay confirmable for 24 hours.
 
 The "auto-run" classes of the chat on the page (Chat -> Settings) do not apply at the door.
 

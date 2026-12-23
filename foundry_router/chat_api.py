@@ -284,7 +284,9 @@ def _owner_view(request: Request, s: dict) -> dict:
             "gateway": proxy_trust.gateway_of(proxy_trust.socket_peer(request)),
             "admin": _admin_of(request, s) is not None,
             "tools": len(OD.offered(eng)), "left_out": list(OD.LEFT_OUT),
-            "cards": OD.drawer_cards(eng),
+            # a card asked under the key this page is signed in with is not this page's to confirm
+            "cards": [{**c, "same_key": OD.same_key(s, str(c.get("asked_by") or ""))}
+                      for c in OD.drawer_cards(eng)],
             "memory": OD.memory(eng.db, every=True), "kinds": OD.KIND_LABEL,
             "limits": {"text": OD.TEXT_MAX, "entries": OD.ENTRIES_MAX}}
 
@@ -342,6 +344,16 @@ async def owner_card(request: Request, card_id: str):
     eng = _eng(request)
     from . import owner_door as OD
     ids = OD.call_ids(eng, card_id)                # 404 for a card that is not the door's
+    asker = OD.asked_by(eng, card_id)
+    if decision == "confirm" and OD.same_key(s, asker):
+        eng._audit(OD.DOOR, "", "refused", s["actor"],
+                   f"card {card_id}: asked under this sign-in's own key, not confirmed by it")
+        users_on = bool(eng.svc.config_store.config.users_auth.enabled)
+        raise ControlError(f"this change was asked for under the key {asker!r}, and this page is "
+                           "signed in with that key. A different sign-in confirms it: another "
+                           "admin key (Access -> Clients & Keys)"
+                           + (", or your own user sign-in (sign out here first)" if users_on else "")
+                           + ". You can decline it here", "same_key", 403)
     if decision == "confirm":
         picked = ids if picked is None else [str(x) for x in picked]
         if not picked or any(x not in ids for x in picked):

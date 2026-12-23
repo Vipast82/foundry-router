@@ -88,7 +88,10 @@ class Door:
             {"enabled": True, **more}))
         return self
 
-    def login(self, key=BOSS):
+    def login(self, key=None):
+        """A page sign-in. By default with the second admin key: a card asked under a key is
+        confirmed by a different sign-in (v0.181.385), and the calls here ask under BOSS."""
+        key = key or BOSS2
         c = TestClient(self.peer)
         r = c.post("/control/api/login", json={"key": key})
         assert r.status_code == 200, r.text
@@ -437,7 +440,7 @@ def test_deciding_needs_the_session_and_its_csrf_token(door):
 def test_no_chat_can_decide_a_card_of_the_door_and_the_door_no_chats_card(door):
     door.on()
     card = door.call("owner_memory_add", kind="never", text="x")["card"]
-    s, h = door.login()                                     # the same key that asked: same actor
+    s, h = door.login(BOSS)                                 # the same key that asked: same actor
     r = s.post(f"/control/api/chat/confirms/{card}", headers=h,
                json={"decision": "confirm", "picked": ["c1"]})
     assert r.status_code == 404 and door.stored() == []
@@ -597,7 +600,7 @@ def test_the_memory_has_a_ceiling(door, monkeypatch):
 
 
 def test_the_memory_on_the_page(door):
-    s, h = door.login()
+    s, h = door.login(BOSS)
     r = s.post("/control/api/chat/owner/memory", headers=h, json={"kind": "never", "text": "No."})
     assert r.status_code == 200 and r.json()["entry"]["by"] == "boss"
     eid = r.json()["entry"]["id"]
@@ -724,7 +727,7 @@ def test_the_settings_are_saved_by_an_admin_and_logged(door):
                     "Owner door switched on; runs at once: decision, memory"]
     events = [e["message"] for e in door.svc.db.query(
         "SELECT message FROM event_log WHERE source='chat' ORDER BY id")]
-    assert any("Owner door switched on" in m and "by boss" in m for m in events)
+    assert any("Owner door switched on" in m and m.rstrip(". ").endswith("by boss2") for m in events), events
     assert s.get("/control/api/chat/owner/audit").json()["audit"][0]["status"] == "owner_door"
 
 
@@ -1232,3 +1235,107 @@ def test_the_page_chat_too_refuses_a_call_that_became_full_admins(door):
     assert r.status_code == 200, r.text
     res = r.json()["results"][0]
     assert not res["ok"] and "Full admin" in res["error"] and ran == []
+
+
+# ------------------------------------------------------------------ v0.181.385: who says yes to a card
+
+def test_a_card_is_confirmed_by_a_different_sign_in_than_the_key_that_asked(door):
+    door.on()
+    card = door.call("owner_memory_add", kind="never", text="Never that.")["card"]       # asked under BOSS
+    same, hs = door.login(BOSS)
+    u = f"/control/api/chat/owner/cards/{card}"
+    r = same.post(u, headers=hs, json={"decision": "confirm"})
+    assert r.status_code == 403 and r.json()["code"] == "same_key", r.text
+    assert "'boss'" in r.json()["error"] and "different sign-in" in r.json()["error"]
+    assert door.stored() == [] and door.call("owner_card", card_id=card)["result"]["status"] == "pending"
+    refused = [a for a in door.audit() if a[0] == "refused"]
+    assert len(refused) == 1 and refused[0][1] == "boss" and card in refused[0][2]
+    assert "Clients & Keys" in r.json()["error"] and "user sign-in" not in r.json()["error"]   # users are off
+    # the drawer says so on the card, for that sign-in only
+    [c] = [c for c in same.get("/control/api/chat/owner").json()["cards"] if c["confirm_id"] == card]
+    assert c["same_key"] is True and c["asked_by"] == "boss"
+    other, ho = door.login(BOSS2)
+    [c] = [c for c in other.get("/control/api/chat/owner").json()["cards"] if c["confirm_id"] == card]
+    assert c["same_key"] is False
+    r = other.post(u, headers=ho, json={"decision": "confirm"})
+    assert r.status_code == 200 and r.json()["status"] == "confirmed" and r.json()["decided_by"] == "boss2"
+    assert door.stored() == [("never", "Never that.", True)]
+
+
+def test_the_key_that_asked_may_take_its_own_card_back(door):
+    door.on()
+    card = door.call("owner_memory_add", kind="never", text="Never that.")["card"]
+    same, hs = door.login(BOSS)
+    r = same.post(f"/control/api/chat/owner/cards/{card}", headers=hs, json={"decision": "decline"})
+    assert r.status_code == 200 and r.json()["status"] == "declined" and door.stored() == []
+
+
+def test_the_rule_is_about_the_key_not_about_a_name(door):
+    """An admin's own user sign-in is a different sign-in, also when the user is called like
+    the key; and a card asked under another key is this key's to confirm."""
+    OD2 = OD
+    assert OD2.same_key({"client_id": "boss", "user_session": False}, "boss") is True
+    assert OD2.same_key({"client_id": "user:boss", "user_session": True}, "boss") is False    # a user called boss
+    assert OD2.same_key({"client_id": "key:boss", "user_session": True}, "boss") is True      # the key, signed in where users do
+    assert OD2.same_key({"client_id": "key:boss2", "user_session": True}, "boss") is False
+    assert OD2.same_key({"client_id": "boss2"}, "boss") is False
+    assert OD2.same_key({"client_id": ""}, "") is False and OD2.same_key({}, "boss") is False
+    door.on()
+    card = door.call("owner_memory_add", key=BOSS2, kind="never", text="x")["card"]      # asked under BOSS2
+    s, h = door.login(BOSS)
+    r = s.post(f"/control/api/chat/owner/cards/{card}", headers=h, json={"decision": "confirm"})
+    assert r.status_code == 200 and r.json()["decided_by"] == "boss"
+    assert OD2.asked_by(door.eng, card) == "boss2" and OD2.asked_by(door.eng, "chc-none") == ""
+
+
+def test_the_drawer_shows_why_run_it_is_not_offered():
+    import pathlib
+    page = (pathlib.Path(OD.__file__).parent / "ui" / "static" / "automation.html").read_text(encoding="utf-8")
+    assert "This page is signed in with the key that asked for this." in page
+    assert "const live = $$(\"button\", sec).filter(x => !x.disabled);" in page      # a failed decline enables nothing new
+    assert 'data-od-do="confirm" ${admin && !c.same_key ? "" : "disabled"}' in page
+    assert 'data-od-do="decline" ${admin ? "" : "disabled"}' in page
+
+
+def test_with_users_on_the_asking_key_cannot_confirm_through_either_sign_in(door):
+    """While users are on a key can also sign in where users do. That is the same key."""
+    from foundry_router import users as U
+    door.on()
+    _people(door)                                                # anna, an admin user
+    door.svc.config_store.save(lambda raw: raw.setdefault("users_auth", {}).update(enabled=True))
+    card = door.call("owner_memory_add", kind="never", text="Never that.")["card"]       # asked under BOSS
+    u = f"/control/api/chat/owner/cards/{card}"
+
+    def signed_in(body):
+        c = TestClient(door.peer, base_url="https://testserver")
+        r = c.post("/auth/login", json=body)
+        assert r.status_code == 200, r.text
+        return c, {"x-foundry-csrf": c.cookies.get(U.HOST_PREFIX + U.CSRF_COOKIE)}
+    k, hk = signed_in({"key": BOSS})                             # the key itself, as a pages sign-in
+    [c] = [c for c in k.get("/control/api/chat/owner").json()["cards"] if c["confirm_id"] == card]
+    assert c["same_key"] is True
+    r = k.post(u, headers=hk, json={"decision": "confirm"})
+    assert r.status_code == 403 and r.json()["code"] == "same_key", r.text
+    assert "your own user sign-in (sign out here first)" in r.json()["error"]            # users are on
+    assert door.stored() == []
+    refused = [a for a in door.audit() if a[0] == "refused"]
+    assert len(refused) == 1 and refused[0][1] == "key:boss" and card in refused[0][2]
+    k2, hk2 = signed_in({"key": BOSS2})                          # another key, signed in the same way
+    assert [c["same_key"] for c in k2.get("/control/api/chat/owner").json()["cards"]] == [False]
+    a, ha = signed_in({"name": "anna", "password": PW})          # an admin's own sign-in
+    [c] = [c for c in a.get("/control/api/chat/owner").json()["cards"] if c["confirm_id"] == card]
+    assert c["same_key"] is False
+    r = a.post(u, headers=ha, json={"decision": "confirm"})
+    assert r.status_code == 200 and r.json()["status"] == "confirmed", r.text
+    assert r.json()["decided_by"] == "user:anna" and door.stored() == [("never", "Never that.", True)]
+
+
+def test_a_key_with_no_name_does_not_open_the_door(door):
+    """The rule above tells sign-ins apart by the key's name, so a key needs one. (Only a
+    config file written by hand can hold a client with an empty name.)"""
+    door.on()
+    door.svc.config_store.save(lambda raw: raw["clients"].append(
+        {"name": "", "key_hash": hash_key("fnd_nameless_key_123456"), "scopes": ["admin"]}))
+    r = door.rpc("tools/list", key="fnd_nameless_key_123456")
+    assert r.status_code == 403 and "has no name" in r.text
+    assert door.rpc("tools/list").status_code == 200

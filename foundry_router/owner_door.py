@@ -134,6 +134,8 @@ def caller(svc, headers: dict, peer: str, through: bool = False) -> tuple[Option
     name = str(c.get("client_id") or "")
     if c.get("internal") or c.get("full_admin_chat") or c.get("lanes_key") or name.startswith("agent:"):
         return None, 403, "this is not an admin's own client key"
+    if not name.strip():                # a card is confirmed by a different sign-in, told by name
+        return None, 403, "this client key has no name; give it one (Access -> Clients & Keys)"
     try:
         from .owners import key_owner_user, key_refused
         if key_owner_user(svc, name) is not None:
@@ -277,6 +279,28 @@ def drawer_cards(eng, decided: int = 5) -> list:
     done = eng.db.query("SELECT * FROM chat_confirms WHERE thread_id=? AND status!='pending' "
                         "ORDER BY created_ts DESC LIMIT ?", (DOOR, decided))
     return rows + [{**eng._confirm_out(r), "asked_by": r["actor"]} for r in done]
+
+
+def asked_by(eng, card_id: str) -> str:
+    """The key a door card was asked under ("" for a card that is not the door's)."""
+    r = eng.db.query_one("SELECT actor FROM chat_confirms WHERE confirm_id=? AND thread_id=?",
+                         (str(card_id or ""), DOOR))
+    return str((r or {}).get("actor") or "")
+
+
+def same_key(s: dict, asker: str) -> bool:
+    """Is this page session signed in with the very key a card was asked under? Such a
+    session may look at the card and decline it, never confirm it: the drawer's yes comes from
+    a different sign-in (another admin key, or an admin's own user sign-in). By the key's name.
+
+    While users are on a key can also sign in where users do; that session is `key:<name>`
+    (users.key_session), a user's own is `user:<name>`, and a user name holds no colon."""
+    cid = str(s.get("client_id") or "")
+    if s.get("user_session"):
+        if not cid.startswith("key:"):
+            return False
+        cid = cid[4:]
+    return bool(asker) and cid == asker
 
 
 def call_ids(eng, card_id: str) -> list:

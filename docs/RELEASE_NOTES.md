@@ -1,3 +1,17 @@
+## v0.181.385 - A change asked through the Owner door is confirmed by a different sign-in than the key that asked
+
+- **A card asked under a key is confirmed by a different sign-in.** A page that is signed in with the very key the Owner agent uses can see that key's cards and decline them. It cannot confirm them: "Run it" cannot be pressed there, and the router refuses the confirm and writes the refusal into the door's audit. Another admin key, or your own user sign-in while users are on, confirms as before. The rule goes by the key's name, and it is about the drawer's yes: the agent's key is still an admin key everywhere else.
+- For you nothing changes if the agent has a key of its own, as docs/OWNER.md asks: you sign in on the router's page as you do today and confirm there. If the agent uses the one key you sign in with, make a second admin key first.
+- The card says why "Run it" cannot be pressed.
+- No setting.
+- A test helper waits as the product does. One test of the upgrade supervisor failed once in the gate of v0.181.384: its helper read the coordinator's heartbeat file at the instant the stand-in coordinator replaced it, which Windows refuses for a moment. The supervisor's own read takes a refused read as "no heartbeat yet" and asks again; the helper now does too. No product change.
+
+Tests: through the drawer's own route: the key that asked is refused with its reason and the refusal is in the audit, the card stays and another admin key confirms it, the asking key declines it; with users on, the key signed in where users sign in is refused too and an admin's own sign-in confirms; the drawer marks the card for that sign-in only. A key with no name does not open the door. The supervisor test file ran with its corrected helper. Not seen in a browser. v0.181.385
+
+Independent review: two passes and a third that read their fixes. The first two asked that the rule cover both ways a key can sign in on the page, and that the documents say exactly what the rule covers; both are in this release, with a test through the real routes. The third pass said ready. What it asked for after that (one sentence of these notes, one more assertion in a test, and that a key with no name does not open the door) was made and not reviewed again. v0.181.385
+
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker): 13,423 passed, 335 skipped, no failure, in 40 min 49 s. On Windows, in two parts, the test files that name a changed file or use a helper that does: 1774 passed, 6 skipped. Both ran on the final tree, with the fixes of every review. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.385
+
 ## v0.181.384 - A sprint's checks can be written and read before its build (switched off)
 
 - **Checks first, the step.** This is part 2 of docs/plans/CHECKS_FIRST_PLAN.md. With `[automation] checks_first` on, a code sprint's first session writes the sprint's checks and nothing else: one check for each acceptance line of the plan, and a negative control. Then the build starts as today, told where the checks are.

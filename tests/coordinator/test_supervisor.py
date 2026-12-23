@@ -125,8 +125,20 @@ class Env:
         return self.heartbeat()["pid"]
 
     def heartbeat(self) -> dict:
-        with open(os.path.join(self.state, "coordinator.heartbeat"), encoding="utf-8") as fh:
-            return json.load(fh)
+        """The stand-in coordinator replaces this file while it runs. On Windows a read that
+        meets the replace is refused for an instant. The supervisor's own read takes that as
+        "no heartbeat yet" and asks again (supervisor.py, `_hb`); this helper now does the same
+        (v0.181.385: it did not, and a test failed on it once in a gate)."""
+        import time as _time
+        path, end = os.path.join(self.state, "coordinator.heartbeat"), _time.monotonic() + 3.0
+        while True:
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    return json.load(fh)
+            except PermissionError:
+                if _time.monotonic() >= end:
+                    raise
+                _time.sleep(0.02)
 
     def pid(self) -> int:
         rec = SV.read_pid_file(os.path.join(self.state, "coordinator.pid"))
