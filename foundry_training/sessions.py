@@ -79,12 +79,13 @@ def _sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def tier_of(outcomes: list, labels: list) -> str:
+def tier_of(outcomes: list, labels: list, rated_down: bool = False) -> str:
     """verified: a positive label and no negative one; failed: a negative label,
-    or the conversation's last call did not end ok; ok: the router saw it end ok;
-    unknown: the router has no record of how it ended."""
+    a thumbs-down (v0.181.387), or the conversation's last call did not end ok;
+    ok: the router saw it end ok, and nobody checked it; unknown: the router has
+    no record of how it ended."""
     names = {l for l in labels if l}
-    if any(n in NEGATIVE_LABELS for n in names):
+    if rated_down or any(n in NEGATIVE_LABELS for n in names):
         return "failed"
     if any(n in POSITIVE_LABELS for n in names):
         return "verified"
@@ -152,8 +153,25 @@ def conversations(store, calls: list) -> list:
     return out
 
 
-def build_example(store, last: dict, inside: list, outcome_labels: dict) -> Optional[dict]:
-    """One conversation as neutral messages with authors, reasoning and labels."""
+def _quality(call: dict, known) -> dict:
+    """How a call ended and was rated: what was stored with it, and what the router's
+    records say now. A call is stored once, so a rating given later is only in the second."""
+    q = dict(call["facts"].get("quality") or {})
+    rid = call.get("request_id")
+    if known is not None and rid:
+        if not q.get("outcome"):
+            q["outcome"] = known.outcome(rid)
+        rating = known.rating(rid)
+        if rating is not None:
+            q["feedback"] = rating
+    return q
+
+
+def build_example(store, last: dict, inside: list, outcome_labels: dict,
+                  known=None) -> Optional[dict]:
+    """One conversation as neutral messages with authors, reasoning and labels.
+    `known` (v0.181.387): the router's own records, asked per request id
+    (foundry_router.training_quality.Known)."""
     f = store.unpack(last["facts"])
     raw = [m for m in (f.get("messages") or []) if isinstance(m, dict)]
     if len(raw) != len(f.get("messages") or []):
@@ -182,10 +200,11 @@ def build_example(store, last: dict, inside: list, outcome_labels: dict) -> Opti
     if not any(m["role"] == "user" for m in msgs):
         return None
     every = [c for _, c in inside] + [last]
-    labels, outcomes = [], []
+    labels, outcomes, rated_down = [], [], False
     for c in every:
-        q = c["facts"].get("quality") or {}
+        q = _quality(c, known)
         outcomes.append(q.get("outcome"))
+        rated_down = rated_down or (q.get("feedback") or 0) < 0
         labels += [l.get("label") for l in (q.get("labels") or [])]
         labels += outcome_labels.get(c.get("request_id") or "", [])
     tools = neutral_tools(f.get("tools"))
@@ -196,7 +215,8 @@ def build_example(store, last: dict, inside: list, outcome_labels: dict) -> Opti
                      "models": dict(models), "backend": last["actual_backend"],
                      "calls": len(every), "first_ts": every[0]["timestamp"],
                      "last_ts": last["timestamp"],
-                     "tier": tier_of(outcomes, labels),
+                     "tier": tier_of(outcomes, labels, rated_down),
+                     "rated_down": rated_down,
                      "labels": sorted({l for l in labels if l}),
                      "open_tool_calls": bool(final.get("tool_calls")),
                      "tags": tags_of(msgs, tools, last["task_id"], f.get("role"))}}
@@ -365,7 +385,7 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
            known_secrets=(), out_root: Optional[str] = None, log=print,
            out_dir: Optional[str] = None, nested: str = "object",
            leave_out_clients=(), leave_out_call=None, hide_projects=(),
-           bench: Optional[dict] = None) -> dict:
+           bench: Optional[dict] = None, known=None) -> dict:
     """Write the keep-everything dataset for `projects`. `tags` / `tiers` narrow
     it only when given (the default is everything).
 
@@ -384,7 +404,9 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
     v0.181.372 (05/T2): a conversation of a group held out for evaluation in the same store, or
     one a bench case was cut from (`bench`: {"conversations": [...], "tasks": [...]}, the
     router's suites), goes into the validation split, never into train, with `heldout` /
-    `in_bench` in its meta. Nothing is left out; the manifest lists their ids."""
+    `in_bench` in its meta. Nothing is left out; the manifest lists their ids.
+
+    `known`: see build_example."""
     from pathlib import Path as _P
 
     from .export import load_tokenizer
@@ -451,7 +473,7 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
                     calls = kept
                 stats["sessions"] += 1
                 for last, inside in conversations(store, calls):
-                    ex = build_example(store, last, inside, outcome_labels)
+                    ex = build_example(store, last, inside, outcome_labels, known)
                     if ex is None:
                         stats["skipped"]["no_user_turn"] += 1
                         continue
@@ -620,7 +642,7 @@ Validation is split by task, so a task is never on both sides.
 |---|---|
 {table(m['models'])}
 
-Also in `meta`: `task_id`, `session_id`, `role`, `persona`, `labels`, `calls`, `tokens`, `piece` / `pieces`.
+Also in `meta`: `task_id`, `session_id`, `role`, `persona`, `labels`, `rated_down`, `calls`, `tokens`, `piece` / `pieces`.
 
 ## Left out
 

@@ -612,6 +612,12 @@ covers the implementer's calls up to that event. The pipeline ingests the labels
 as `router_outcome` events next to the capture records, so a label that arrives
 after a call was ingested still reaches its episode.
 
+The router's own nightly dataset joins the same signal (v0.181.387): `meta.tier` is
+`verified` (a positive label), `ok` (it ended without an error and nobody checked it),
+`failed` (a negative label, a thumbs-down, or it did not end ok) or `unknown`, and
+`meta.rated_down` says whether anyone gave the conversation a thumbs-down. The rating is
+read again for every build, so one given after the call was prepared counts too.
+
 Two curate policy tokens read that signal (`episode.outcome.router`):
 
 - `router_ok`: the session's final call succeeded, nobody rated it down, and no

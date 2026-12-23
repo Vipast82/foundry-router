@@ -28,12 +28,38 @@ from typing import Optional
 PAGE = 200
 
 
-def capture_rows(path: str, after_id: int, pause: float, should_stop, unreadable=None):
+class _RouterDb:
+    """The router's database for this process: read-only, one short read at a time."""
+
+    def __init__(self, conn):
+        self.conn = conn
+
+    def query(self, sql: str, args=()) -> list:
+        return [dict(r) for r in self.conn.execute(sql, tuple(args)).fetchall()]
+
+
+def router_db(path: str) -> Optional[_RouterDb]:
+    """None when there is none, or it is from before requests were rated."""
+    if not path or not os.path.exists(path):
+        return None
+    c = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=30)
+    c.row_factory = sqlite3.Row
+    db = _RouterDb(c)
+    if len(db.query("SELECT name FROM sqlite_master WHERE type='table' AND name IN "
+                    "('request_log', 'response_feedback')")) < 2:
+        c.close()
+        return None
+    return db
+
+
+def capture_rows(path: str, after_id: int, pause: float, should_stop, unreadable=None, db=None):
     """Capture records after `after_id`, oldest first, PAGE at a time: each page is
-    its own short read, so the router's store is never held open for the run."""
+    its own short read, so the router's store is never held open for the run.
+    `db` (v0.181.387): the router's own, for how each call ended and was rated."""
     from foundry_training.blobs import BlobStore
 
     from .client_auth import private
+    from .training_quality import attach
     while not should_stop():
         c = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=30)
         c.row_factory = sqlite3.Row
@@ -64,6 +90,8 @@ def capture_rows(path: str, after_id: int, pause: float, should_stop, unreadable
                 good.append(d)
         finally:
             c.close()
+        if db is not None:
+            attach(db, good)
         for d in good:
             yield d
         after_id = rows[-1]["id"]
@@ -138,7 +166,7 @@ def bench_sources(folder: str) -> dict:
 
 def write_version(store, base: Path, name: str, max_tokens: int, nested: str = "json",
                   today: str = "", leave_out: Optional[dict] = None,
-                  bench: Optional[dict] = None, known_secrets=()) -> dict:
+                  bench: Optional[dict] = None, known_secrets=(), known=None) -> dict:
     """v0.181.297: the dataset as a dated version, base/<yyyy-mm-dd>[.N]/, written
     under a temporary name and renamed when complete; an existing version is never
     written into. A build whose data files are the same as the newest version's is
@@ -159,7 +187,7 @@ def write_version(store, base: Path, name: str, max_tokens: int, nested: str = "
     m = sessions.export(store, list(store.projects()), name=name,
                         max_tokens=max_tokens, out_dir=str(tmp), nested=nested,
                         log=lambda s: None, leave_out_call=test, hide_projects=gone,
-                        bench=bench, known_secrets=known_secrets)
+                        bench=bench, known_secrets=known_secrets, known=known)
     calls = int((m.get("skipped") or {}).get("left_out_user", 0))
     if test is not None and (gone or lo.get("clients") or calls):
         # how much was left out, never whose
@@ -278,8 +306,9 @@ def main(argv=None) -> int:
                 save()
                 yield r
         unreadable: list = []
+        rdb = router_db(a.router_db)
         c = ing.run(key, foundry.records(counted(capture_rows(a.capture, st["from"], a.pause,
-                                                              should_stop, unreadable)),
+                                                              should_stop, unreadable, rdb)),
                                          None, a.unbound),
                     foundry.normalize, cursor_of=lambda rid, payload: payload.get("id") or 0)
         st["new_events"] = c.get("new_events", 0)
@@ -296,8 +325,10 @@ def main(argv=None) -> int:
             return 0
         st["phase"] = "writing the dataset"
         save(True)
+        from foundry_router.training_quality import Known
         m = write_version(store, Path(a.out) / a.name, a.name, a.max_tokens, a.nested,
-                          leave_out=leave_out, bench=bench_sources(a.bench), known_secrets=known)
+                          leave_out=leave_out, bench=bench_sources(a.bench), known_secrets=known,
+                          known=Known(rdb) if rdb is not None else None)
         st.update(state="done", phase="", finished=time.time(),
                   dataset={k: m.get(k) for k in ("path", "sessions", "conversations", "examples",
                                                  "tokens", "tiers", "skipped", "files", "version",

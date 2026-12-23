@@ -1,3 +1,20 @@
+## v0.181.387 - Recall says which past work was checked, keeps every chat apart and drops what was rated down
+
+- **How a chat ended and how it was rated now reach its grade.** The nightly preparation read the calls without either, so every chat that no gate or review had passed was graded "unknown", also one that failed or had a thumbs-down. It now joins the request's outcome, its thumbs and its labels, for calls prepared before this release too. The training dataset's `tier` follows; `meta.rated_down` is new in it.
+- **A thumbs-down anywhere in a chat keeps the chat out of recall,** whatever the setting and also when a gate passed it. An entry that is already in goes out at the next build (every 24 hours unless you changed it, or "Build now"); until that build it can still be found. A thumbs-up does not count as a check. Work that a gate or a review turns down after it was indexed loses its grade the same way.
+- **Every chat has its own entry.** An entry's id was meant to hold the chat's session and did not, so of all chats of one length without a task only one was indexed. The id is now the task, the session and the answer itself. Entries that are in keep their embedding and get the new id at the next build; nothing is embedded again. An older entry whose chat has gone on since, or is no longer in the prepared store, keeps its old id.
+- **The prompt says of each match whether anyone checked it.** The heading said "passed a gate or a review" of every match. It still does when all of them did, word for word, so what the benchmark measured has not changed. With an unchecked one among them, each match says which it is, and the route note and `find_similar_work` say it too.
+- **Changed setting: recall indexes checked work only** (`recall.tiers`: `verified`; it was `verified, ok`). Until now no chat was graded "ok" by the preparation, so "ok" let nothing in; from this release it would let in every chat that ended without an error. A saved `verified, ok` becomes `verified` once, at the first start (config format 6; the old file is kept as config.yaml.v5.bak). To let unchecked chats in, add `ok` back on the Recall card.
+- If the ratings cannot be read, the build stops and says so instead of indexing without them.
+
+Tests: a new file goes the whole way with made-up chats: the capture store, the real preparation worker, the real index build, the prompt. Fourteen of its 15 tests fail on the code before this release. The 189 test files that name recall, sessions, the dataset or the config format ran on Linux (Python 3.13) before this was moved onto v0.181.386: 4,162 passed, 18 skipped, 14 failed. One was a settings test that needed another value now that the default changed; one was the missing entry in these notes; 12 came from library versions in that environment that are not the ones in requirements.txt, and failed there without this change too. All 14 pass with the pinned versions. On v0.181.386 and with the pinned versions, the 60 files that name recall, the dataset, the config format or the standing goals: 1,131 passed, 4 skipped, 1 failed. That one (test_entry_points_v342, the workstation verbs) wants a `foundry` user on the machine and fails there without this change too. v0.181.387
+
+Not run: the recall benchmark (it needs your models), and nothing against a live index. The card's two changed tooltips were not looked at in a browser. v0.181.387
+
+Independent review: none. v0.181.387
+
+Gate: not run. The whole suite has to pass before this lands. v0.181.387
+
 ## v0.181.386 - The owner's standing goals, checked on the router's own timer (switched off)
 
 The first part of phase 2 of the Owner seat (docs/plans/OWNER_SEAT_PLAN.md). Nothing changes until you switch it on: `owner_tools.goals`, in the Owner drawer.

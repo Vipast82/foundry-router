@@ -9,8 +9,10 @@ each request, joined by `request_id`.
                         negative gate_fail, review_changes, vision_changes)
 
 The join is made when records are read (GET /v1/foundry/capture/records, the
-download in the Training tab), never written into the capture store, so a label
-that arrives after the call still reaches the training pipeline on the next read.
+download in the Training tab, the nightly preparation), never written into the
+capture store, so a label that arrives after the call still reaches the training
+pipeline on the next read. The prepared store keeps each call as it was first
+read, so whoever grades from that store also asks `Known` (v0.181.387).
 The pipeline turns it into `outcome.router` on an episode (foundry_training.labels)
 and the curate policy tokens `router_ok` / `router_verified` test it. Which
 model's output may become a training target is still the project's
@@ -157,6 +159,29 @@ def attach(db, rows: list[dict]) -> list[dict]:
         if rl or p or q["labels"]:
             row["quality"] = q
     return rows
+
+
+class Known:
+    """How a request ended and how it was rated, as the router's records say now.
+    `db` answers `.query(sql, args)`. An error is the caller's to see: a rating that
+    cannot be read is not the same as no rating."""
+
+    def __init__(self, db):
+        self.db = db
+        # few requests are rated, so all of them are read at once
+        self._ratings = {r["request_id"]: r["score"] for r in db.query(
+            "SELECT l.request_id, SUM(f.rating) AS score FROM response_feedback f "
+            "JOIN request_log l ON l.id = f.request_log_id "
+            "WHERE COALESCE(l.request_id, '') != '' GROUP BY l.request_id")}
+
+    def rating(self, request_id: str) -> Optional[int]:
+        """The sum of its thumbs, None when nobody rated it."""
+        return self._ratings.get(request_id)
+
+    def outcome(self, request_id: str) -> Optional[str]:
+        rows = self.db.query("SELECT outcome FROM request_log WHERE request_id=? "
+                             "ORDER BY id DESC LIMIT 1", (request_id,))
+        return rows[0]["outcome"] if rows else None
 
 
 def chatml_example(call: dict) -> Optional[dict]:
