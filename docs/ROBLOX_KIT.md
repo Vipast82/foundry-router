@@ -121,6 +121,40 @@ From v0.181.373 a new game also starts with the switches that keep the work movi
 
 What a new game starts with is for new games only. A game that is deployed already keeps its settings, also when a new workstation is enrolled for it. To switch the same things on there, change them in Automation -> Settings.
 
+### The acceptance section of a plan (v0.181.380)
+
+The coordinator reads a plan's acceptance lines from the section `## Acceptance`, `## Acceptance lines` or
+`## Acceptance criteria`. A note in brackets after the heading is fine, as the kit's `plan_new.py` writes it:
+`## Acceptance lines (each = one PASS:/FAIL: line in tests/checks/<id>_check.lua)`. Other words after it make
+another section. The whole section is read, up to 8,000 characters and then up to a whole line; a longer one
+gets a line in the prompt that says the rest is not read. From the lines a sprint gets:
+
+- the acceptance part of the short spec in its prompt and in the review;
+- one duty per item (a bullet with the lines that continue it, or a line of a section without bullets); the
+  review settles an item that names no machine evidence;
+- a required picture for each `.png`, `.jpg`, `.jpeg` or `.webp` file under `docs/evidence/<sprint>/` that a
+  line names;
+- the visual review, when a line says COMPLETE-PENDING-VISUAL-REVIEW.
+
+Before v0.181.380 a heading with a note was not read, and such a sprint had none of these from its lines; and
+only the first 3,000 characters of a section counted. A sprint that an earlier version started is read that way
+for good, so its prompt, its tags and its duties stay what they were. That holds when it is opened again, as
+long as something still says that it started (its duties in the ledger, a start time, an attempt or a session).
+
+`plans_read_before.json` in the coordinator's state folder holds two lists: the sprints read as before, and the
+sprints that v0.181.380 or a later version started. The coordinator puts a sprint on the second list right
+before it writes the first thing of its start. A sprint that has started and is on neither list goes on the
+first: that is looked at each time a coordinator starts (the service or a command) and before each step of a
+sprint in work. So a sprint that an earlier version starts after a step back is read as that version read it.
+(One case is not covered: this version was killed in the moment between listing a sprint and writing its
+start, and the earlier version then started that very sprint.)
+
+Do not delete or edit the file. With a new one, every sprint that has started is read as before, also those
+that this version started. A file that cannot be read keeps the coordinator and its commands from starting,
+with a message that says what to do. When it breaks while the coordinator runs, each sprint in work shows that
+error at its next step and does not go on, and a session that is running is not watched until the file is
+back. `plans_read_before.json.lock` beside it is only the lock of whoever writes the file; it holds nothing.
+
 ## Kit upkeep: kit status and kit upgrade (v0.181.334)
 
 `.foundry/kit.lock` says which kit version the game has, the seed's options and values, and the

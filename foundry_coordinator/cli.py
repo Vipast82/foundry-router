@@ -1362,14 +1362,15 @@ def main(argv=None, clients=None, foundry=None) -> int:
     if why:
         print(f"error: {why}", file=sys.stderr)
         return 2
+    from .plan_reading import Unreadable
     try:
         c = build(a, clients=clients, foundry=foundry)
-    except (ProfileError, ValueError) as e:
+    except (ProfileError, ValueError, Unreadable) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
     try:
         return _dispatch(a, c)
-    except (ValueError, S.TransitionError) as e:
+    except (ValueError, S.TransitionError, Unreadable) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
 

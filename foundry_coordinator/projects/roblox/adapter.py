@@ -53,7 +53,7 @@ from ...adapters.base import (FAIL, PASS, UNKNOWN, EVIDENCE_ITEM_CHARS, TaskSpec
 from ...adapters.git import GitError
 from ...adapters.project import AdapterError, GenericAdapter
 from ...profile import matches_any
-from ... import check_cache, evidence_images, procjob
+from ... import check_cache, evidence_images, plan_reading, procjob
 from . import lune_cache
 
 # a cached Lune PASS counts only when stored under this rule (2: the runner's last summary line
@@ -323,6 +323,14 @@ class RobloxGameAdapter(GenericAdapter):
         d = os.path.join(self.p.workspace, "docs", "progress")
         return sorted(n[:-len("_PLAN.md")] for n in os.listdir(d) if n.endswith("_PLAN.md"))
 
+    def _read_before(self, task_id: str) -> bool:
+        """An earlier version started this sprint: its plan is read as it was then (plan_reading.py)."""
+        return plan_reading.before(self.state_dir, self.p.id, task_id)
+
+    def _acceptance(self, task_id: str, plan: str) -> str:
+        """The plan's acceptance section, read as this sprint started."""
+        return _accept_section(plan, self._read_before(task_id))
+
     def describe(self, task_id: str) -> TaskSpec:
         rel = _plan_rel(task_id)
         if not os.path.isfile(os.path.join(self.p.workspace, rel)):
@@ -444,7 +452,7 @@ class RobloxGameAdapter(GenericAdapter):
         # Tier B alone isn't visual (HK-G2 was tier B and closed DONE).
         visual = (any(s.startswith(f"docs/evidence/{task_id}/") and
                       s.lower().endswith(evidence_images.EXT) for s in scope)
-                  or "COMPLETE-PENDING-VISUAL-REVIEW" in _accept_section(plan)
+                  or "COMPLETE-PENDING-VISUAL-REVIEW" in self._acceptance(task_id, plan)
                   or self._evidence_images(task_id, scope))
         if visual:
             tags.append("visual")
@@ -458,8 +466,10 @@ class RobloxGameAdapter(GenericAdapter):
             # "the A0 entry gate" names a MASTER_ORDER phase, not a sprint
             deps = drop_phase_labels(deps, lambda d: os.path.isfile(os.path.join(
                 self.p.workspace, "docs", "progress", f"{d}_PLAN.md")))
-        goal = _section(plan, "Goal")
-        acceptance = _accept_section(plan)
+        goal = _section(plan, "Goal", self._read_before(task_id))
+        acceptance = self._acceptance(task_id, plan)
+        if not self._read_before(task_id) and len(_accept_body(plan)) > ACCEPT_MOST:
+            acceptance += "\n" + ACCEPT_CUT    # in the prompt and the review; no duty comes of it
         # Team Lead 5: an optional `## Needs` block (studio, blender, audio, images, gpu,
         # backend, none); the engine waits for those services before it starts a session
         from ...services import parse_needs, ref_views_in_text
@@ -2176,7 +2186,7 @@ Change no code or test file in this session; if one needs changing, stop and rep
         globs = [s for s in spec.scope if s.startswith(d + "/") and _is_glob(s)]
         if plan:
             for m in re.finditer(r"docs/evidence/%s/[\w./-]+\.(?:png|jpe?g|webp)" % re.escape(t),
-                                 _accept_section(plan), re.I):
+                                 self._acceptance(t, plan), re.I):
                 if m.group(0) not in required:
                     required.append(m.group(0))
         missing = [r for r in required if r not in present]
@@ -2753,7 +2763,7 @@ Change no code or test file in this session; if one needs changing, stop and rep
         captures = self._required_captures(spec, body)
         tier = spec.data.get("tier") or "A"
         return {"suites": suites, "gate": tier in ("A", "B"), "captures": captures,
-                "acceptance": _accept_section(body), "plan": plan,
+                "acceptance": self._acceptance(t, body), "plan": plan,
                 "lune": bool(re.search(r"\bLUNE\b|\blune\b", wanted))}
 
     def watched_guards(self, spec: TaskSpec, ws=None) -> set:
@@ -2812,7 +2822,7 @@ Change no code or test file in this session; if one needs changing, stop and rep
         out = [s for s in spec.scope if s.startswith(d + "/") and not _is_glob(s)
                and s.lower().endswith(evidence_images.EXT)]
         for m in re.finditer(r"docs/evidence/%s/[\w./-]+\.(?:png|jpe?g|webp)" % re.escape(t),
-                             _accept_section(plan_body), re.I):
+                             self._acceptance(t, plan_body), re.I):
             if m.group(0) not in out:
                 out.append(m.group(0))
         return out
@@ -3755,7 +3765,18 @@ _SUITE_VERB = re.compile(r"(?i)\b(?:re-?run|runs?|ran|execut(?:e|es|ed|ing)|pass
 _SUITE_NEG = re.compile(r"(?i)\b(?:unlike|except|excluding|without|not|no|skip(?:ping|s)?"
                         r"|besides|other\s+than|instead\s+of|vs\.?|versus)\s+(?:the\s+)?"
                         r"(?:suites?\s+)?[`*_]*$")
-_ACCEPT_HEADING = re.compile(r"(?i)^acceptance(?:\s+(?:lines|criteria))?$")
+# "Acceptance", "Acceptance lines" or "Acceptance criteria", alone or with a note in brackets after
+# it ("Acceptance lines (each = one PASS:/FAIL: line in tests/checks/<id>_check.lua)", as the kit's
+# tools/guard/plan_new.py writes it). Other words after it make another heading ("Acceptance tests
+# of the old gate", "Acceptance (old) see below")
+_HEADING_NOTE = r"(?:[ \t]*\([^\n]*\)[ \t]*[.:]?)?[ \t\r]*$"
+# characters of the section: before v0.181.380; now. The review packet shows 12,000 characters of
+# a sprint's text (review.SPEC_CHARS), so more lines than these would be duties no reviewer reads
+ACCEPT_BEFORE, ACCEPT_MOST = 3000, 8000
+ACCEPT_CUT = ("(This acceptance section is longer than 8,000 characters. The lines after this one are not read "
+              "and the sprint does not owe them: split the sprint.)")
+_ACCEPT_HEADING = re.compile(r"(?im)^##[ \t]+acceptance(?:[ \t]+(?:lines|criteria))?" + _HEADING_NOTE)
+_ACCEPT_HEADING_BEFORE = re.compile(r"(?im)^##[ \t]+acceptance(?:[ \t]+(?:lines|criteria))?[ \t]*$")
 # shell tools: a gate / suite / boot verdict is credited only when the command ran a runner
 _SHELL_TOOLS = ("bash", "shell", "powershell", "pwsh", "cmd", "sh")
 _READ_TOOLS = ("read", "grep", "glob", "list", "ls", "view", "webfetch", "codesearch")
@@ -3828,17 +3849,38 @@ def _close_step(plan: str) -> str:
     return _CHECK_PREFIX.sub("", main[-1][1]).strip()[:160] if main else ""
 
 
-def _section(text: str, name: str) -> str:
-    m = re.search(r"^## %s\s*$(.*?)(?=^## |\Z)" % re.escape(name), text, re.M | re.S)
+def _section(text: str, name: str, as_before: bool = False) -> str:
+    """The section '## <name>', alone or with a note in brackets after the name
+    ("## Steps (tick `[x]` as each finishes)"). `as_before`: the heading alone, as before v0.181.380."""
+    m = re.search(r"^## %s(?:\s*$%s)(.*?)(?=^## |\Z)" % (re.escape(name), "" if as_before else "|" + _HEADING_NOTE),
+                  text, re.M | re.S)
     return m.group(1).strip()[:3000] if m else ""
 
 
-def _accept_section(text: str) -> str:
+def _accept_section(text: str, as_before: bool = False) -> str:
     """The acceptance section: '## Acceptance lines', '## Acceptance criteria' or
-    '## Acceptance' (exact heading, any case); the first one present."""
-    m = re.search(r"^##[ \t]+acceptance(?:[ \t]+(?:lines|criteria))?[ \t]*$(.*?)(?=^## |\Z)",
-                  text or "", re.M | re.S | re.I)
-    return m.group(1).strip()[:3000] if m else ""
+    '## Acceptance' (any case), alone or with a note in brackets after it; the first one
+    present. All of it, up to ACCEPT_MOST characters and then up to a whole line: the
+    prompt, the review and the duties read the same lines. `as_before`: as before
+    v0.181.380, for a sprint that an earlier version started: the heading alone, and the
+    first 3000 characters."""
+    body = _accept_body(text, as_before)
+    if as_before:
+        return body[:ACCEPT_BEFORE]
+    if len(body) <= ACCEPT_MOST:
+        return body
+    # it ends at a whole line (half a line would become a duty of its own); the prompt says
+    # that the rest is not read (ACCEPT_CUT)
+    cut = body.rfind("\n", 0, ACCEPT_MOST + 1)
+    return body[:cut if cut > 0 else ACCEPT_MOST].rstrip()
+
+
+def _accept_body(text: str, as_before: bool = False) -> str:
+    m = (_ACCEPT_HEADING_BEFORE if as_before else _ACCEPT_HEADING).search(text or "")
+    if not m:
+        return ""
+    end = re.compile(r"^## ", re.M).search(text, m.end())
+    return text[m.end():end.start() if end else len(text)].strip()
 
 
 def _drop_next(text: str) -> str:

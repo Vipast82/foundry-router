@@ -159,6 +159,9 @@ class Coordinator:
         self.store = store
         self.projects = {p.id: p for p in projects}
         self.state_dir = state_dir
+        from . import plan_reading
+        # v0.181.380: sprints that an earlier version started keep the plan reading they started with
+        plan_reading.freeze(store, state_dir)
         # Team Lead (2026-10-22): the writer cap is the live [automation] max_agents
         # (tracks/manager.py); an explicit --max-writers stays as an override
         self.max_writers_override = max(1, int(max_writers)) if max_writers else None
@@ -670,6 +673,11 @@ class Coordinator:
 
     def _step(self, P: Project, t: dict) -> None:
         st = t["state"]
+        # v0.181.380 (plan_reading.py): which reading of its plan this sprint keeps. One that has
+        # started and is on no list is one of before
+        from . import plan_reading
+        if st != S.QUEUED and st not in S.TERMINAL:
+            plan_reading.known(self.store, self.state_dir, P.id, t["task_id"])
         self._close_session_notes(P, t)
         if self.__dict__.get("_place_checks"):
             from . import autoheal                        # v0.181.336: checks nobody waits for
@@ -710,7 +718,12 @@ class Coordinator:
                 self.store.event(P.id, t["task_id"], "warning",
                                  detail={"helpers": f"{type(e).__name__}: {e}"[:300]})
         if handler:
-            handler(P, t)
+            try:
+                handler(P, t)
+            finally:
+                if st in (S.READY, S.CHANGES_REQUIRED):
+                    # a start that came as far as the new list and then wrote nothing: off it again
+                    plan_reading.settle(self.store, self.state_dir, P.id, t["task_id"])
 
     # -- QUEUED ----------------------------------------------------------------
 
@@ -1158,6 +1171,12 @@ class Coordinator:
                             + ", ".join(own[:8]) + " — check them and commit them")
         ctx = {"attempt": attempt, "run_id": run_id, "base": base}
         lc_extra = ""
+        from . import plan_reading
+        try:
+            plan_reading.starts(self.store, self.state_dir, pid, tid)   # the next lines write the first of its start
+        except Exception:
+            self.store.release(pid, tid)                          # as below: no lock is held across ticks
+            raise
         if self._lc(P):
             # [lifecycle] recover evidence from every earlier session, seed and
             # reconcile obligations, and (for a repair) build one bounded
@@ -6592,6 +6611,8 @@ class Coordinator:
         if not (self._lc(P, "recovery") and self._lc(P, "obligations")
                 and self._lc(P, "evidence")):
             return False
+        from . import plan_reading
+        plan_reading.starts(self.store, self.state_dir, pid, tid)
         self.obligations.seed(P, spec)          # lazily, for a task that predates the ledger
         gate = self.recovery.gate_submission(P, self.store.task(pid, tid), head, self.ledger,
                                              self.obligations, spec=spec,

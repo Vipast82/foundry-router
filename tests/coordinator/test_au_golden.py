@@ -93,6 +93,9 @@ def _adapter(tmp_path, ws, variant: str = ""):
         p.__dict__["track"] = "t1"
     state = tmp_path / ("state-" + (variant or "main"))
     state.mkdir(exist_ok=True)
+    # v0.181.380: these four are sprints of AU's past. An earlier version started them, so they are
+    # read as that version read them (plan_reading.py), and the recorded outputs stay what they were
+    (state / "plans_read_before.json").write_text(json.dumps({"sprints": {p.id: list(TASKS)}}), encoding="utf-8")
     return AnimalUprisingAdapter(p, str(state)), str(state)
 
 

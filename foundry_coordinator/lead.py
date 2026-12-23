@@ -352,6 +352,25 @@ def test_id_ok(tid: str, need_py: bool = True) -> bool:
     return path.endswith(".py") if need_py or "::" in tid else True
 
 
+def shown_duties(rows: list, most: int = 40) -> list:
+    """The duties the Lead is shown, up to `most`. A plan can ask for many pictures and have many
+    acceptance lines (v0.181.380), and the list is cut by rows and then by size: so the pictures
+    stand behind the other duties and the plan's lines last. The suites, the gate, the close and the
+    approval are then never the rows left out; a row says how many pictures and lines are."""
+    kind = lambda r, k: str(r.get("obligation_id") or "").startswith(k)     # noqa: E731
+    lines = [r for r in rows if kind(r, "build.accept.")]
+    shots = [r for r in rows if kind(r, "build.capture.")]
+    other = [r for r in rows if not kind(r, "build.accept.") and not kind(r, "build.capture.")]
+    if len(rows) <= most:
+        return other + shots + lines
+    room = max(0, most - len(other))
+    left = [f"{n} {what}" for n, what in ((len(shots) - min(len(shots), room), "required pictures"),
+                                          (len(lines) - max(0, room - len(shots)), "acceptance lines of the plan"),
+                                          (len(other) - most, "other duties")) if n > 0]
+    return other[:most] + [{"phase": "PLAN", "obligation_id": "more", "status": "not shown", "ready": False,
+                            "title": " and ".join(left)}] + (shots + lines)[:room]
+
+
 def test_edit_directives(text: str, acceptance_globs=(), declared=()) -> list[str]:
     """Assignment lines that tell the primary to change tests / expectations
     (or name an acceptance-test path) while the manifest declares none of
@@ -1924,11 +1943,11 @@ class LeadManager:
             O = self._obligations()
             if not (callable(lc) and lc()) or O is None:
                 return "(lifecycle off: no obligations tracked)"
-            rows = O.checklist(P, tid)
+            rows = shown_duties(O.checklist(P, tid))
             return "\n".join(f"- [{r['phase']}] {r['obligation_id']} {r['status']}"
                              f"{' ready' if r['ready'] else ''}: {_cut(r['title'], 160)}"
                              + (f" | blocking: {_cut(r['blocking_reason'], 300)}"
-                                if r.get("blocking_reason") else "") for r in rows[:40]) \
+                                if r.get("blocking_reason") else "") for r in rows) \
                 or "(no obligations)"
         add("Plan state and BUILD obligations", 5000, obligations_sec)
 
