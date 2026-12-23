@@ -801,10 +801,118 @@ class MCPAggregator:
         app.router.routes.append(Mount(f"{path}/sse/messages", app=self._guarded(
             SimpleNamespace(handle_request=sse.handle_post_message), cfg)))
 
+    # -- the Owner door (v0.181.382, owner_door.py) ---------------------------------
+
+    def _build_owner_server(self):
+        """The operator chat's tools for an Owner agent. Who calls is read from the request
+        the guard let in (never from a session: every request is checked anew)."""
+        import json as _json
+
+        import mcp.types as types
+        from mcp.server.lowlevel import Server
+
+        from .. import owner_door as OD
+        server = Server("foundry-mcp:owner", instructions=OD.INSTRUCTIONS)
+
+        @server.list_tools()
+        async def _list():
+            return OD.mcp_tools(self.svc)
+
+        @server.call_tool(validate_input=False)     # the chat engine's own check is the one
+        async def _call(name: str, arguments: Optional[dict]):
+            req = getattr(server.request_context, "request", None)
+            who = (getattr(req, "scope", None) or {}).get(OD.SCOPE_KEY)
+            if not who:                              # not through the guard: nothing
+                out = {"ok": False, "error": "the Owner tools were not called through their "
+                                              "own address", "code": "refused"}
+            else:
+                out = await OD.call(self.svc, who, name, arguments or {})
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text=_json.dumps(out, default=str))],
+                isError=not out.get("ok"))
+        return server
+
+    def _owner_guard(self, manager):
+        """ASGI: an admin's own client key from the home network, or nothing. The switch, the
+        key and its owner are read at every request, so switching the door off, or revoking
+        the key, holds at once."""
+        from .. import owner_door as OD
+        from .. import proxy_trust
+        said: dict = {}                               # (address, status) -> when it was logged
+
+        async def asgi(scope, receive, send):
+            if scope.get("type") != "http":
+                return
+            headers = {k.decode("latin-1").lower(): v.decode("latin-1")
+                       for k, v in scope.get("headers") or []}
+            from ..users import known_peer
+            # a proxy's headers on a request that no trusted proxy brought: the address is the
+            # proxy's own (the headers as they came, before a trusted proxy's were taken out)
+            came = proxy_trust._headers(scope)
+            if proxy_trust.via_proxy(scope):
+                # ... and behind a trusted one: the caller's own address is the only entry it
+                # adds. A second one that is no trusted proxy is another proxy in front of it
+                # (a tunnel on the home network), and the address is that one's.
+                nets = proxy_trust.networks(self.svc.config_store.config)
+                hops = [proxy_trust._entry(e)
+                        for e in proxy_trust._values(came, b"x-forwarded-for")]
+                through = sum(1 for ip in hops
+                              if ip is None or not any(ip in n for n in nets)) > 1
+            else:
+                through = any(proxy_trust.is_forwarding(k.decode("latin-1").lower())
+                              for k, _ in came)
+            peer = known_peer(scope)
+            who, status, why = OD.caller(self.svc, headers, peer, through)
+            if who is None:
+                if status != 404:                     # one line a minute for an address and a status
+                    now = time.monotonic()
+                    if now - said.get((peer, status), -1e9) >= 60:
+                        if len(said) > 500:
+                            said.clear()
+                        said[(peer, status)] = now
+                        log.warning("foundry-mcp owner: refused %s from %s: %s", status,
+                                    peer or "an unknown address", why)
+                body = json.dumps({"error": "unauthorized" if status == 401 else "refused",
+                                   "message": f"foundry-mcp owner: {why} (no OAuth: turn OAuth "
+                                              "off for this server in the client)"}).encode()
+                hdrs = [(b"content-type", b"application/json")]
+                if status == 401:
+                    hdrs.append((b"www-authenticate", b'Bearer realm="foundry-mcp-owner"'))
+                await send({"type": "http.response.start", "status": status, "headers": hdrs})
+                await send({"type": "http.response.body", "body": body})
+                return
+            who["base"] = OD.base_of(scope, headers)
+            await manager.handle_request({**scope, OD.SCOPE_KEY: who}, receive, send)
+
+        return asgi
+
+    async def _mount_owner(self, app, stack, base: str) -> None:
+        """Mounted whenever Foundry-MCP is on, before the base path (which would take it);
+        while owner_tools.enabled is off it answers 404 to everybody. Stateless, one JSON
+        answer per call: nothing of a caller is kept between requests."""
+        from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
+        from starlette.routing import Mount, Route
+        manager = StreamableHTTPSessionManager(app=self._build_owner_server(), json_response=True,
+                                               stateless=True)
+        await stack.enter_async_context(manager.run())
+        path = f"{base}/owner"
+        guard = self._owner_guard(manager)
+
+        class _App:                                   # Starlette Route takes an ASGI class
+            async def __call__(self, scope, receive, send):
+                await guard(scope, receive, send)
+        # the address without its last slash too: a Mount takes only what lies below it, and
+        # the base path's own Mount would answer {base}/owner with the other tool server
+        app.router.routes.append(Route(path, endpoint=_App()))
+        app.router.routes.append(Mount(path, app=guard))
+        app.state.owner_door_mounted = True
+        log.info("foundry-mcp owner tools mounted: %s", path)
+
     async def start(self, app, stack) -> None:
         """Mount the endpoints and open each session manager's lifespan on
         `stack`. No-op when disabled or when the mcp SDK server side is absent."""
         cfg = self.svc.config_store.config.mcp_aggregator
+        app.state.owner_door_mounted = False
         if not cfg.enabled:
             return
         try:
@@ -835,6 +943,10 @@ class MCPAggregator:
         # swallowed "/mcp/p/<name>" and "/mcp/persona/<name>" and served every
         # tool on them (profile scoping silently did nothing).
         plan = plan[1:] + plan[:1]
+        try:
+            await self._mount_owner(app, stack, base)    # v0.181.382, before the base too
+        except Exception:                                # noqa: BLE001 (the other endpoints stand)
+            log.exception("foundry-mcp owner tools could not be mounted")
         for scope_name, server_filter, path in plan:
             server = (self._build_media_server() if scope_name == "media" else
                       self._build_server(scope_name, server_filter,

@@ -98,7 +98,8 @@ OWN_PREFIX = {
                      "_op(request, mutate=True) on every write (tests/test_route_classes_v316)",
 }
 # Foundry-MCP (facade/mcp_aggregator.py) is mounted at its configured base path when it is on;
-# it checks its own token (mcp_aggregator.token)
+# it checks its own token (mcp_aggregator.token). The Owner door below it ({base}/owner,
+# v0.181.382) never takes that token: owner_door.caller wants an admin's own client key
 MCP_WHY = "Foundry-MCP's own token (mcp_aggregator.token)"
 
 

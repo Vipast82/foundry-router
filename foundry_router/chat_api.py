@@ -240,3 +240,158 @@ async def services(request: Request):
     s = _op(request)
     _not_for_users(s, "the Foundry Client's services")
     return _eng(request).services_view(s["projects"], full=True)
+
+
+# ------------------------------------------------------------------ the Owner door (v0.181.382)
+# owner_door.py: the chat's tools as a tool server for an Owner agent in Kilo or OpenCode. All
+# of it is the whole router's, so a sign-in limited to projects, or a user's, sees none of it;
+# every change here needs a real admin (_admin_of). (The door itself asks more of a key: no
+# limit to personas either.)
+
+O = P + "/owner"
+
+
+def _owner_reader(s: dict) -> dict:
+    _not_for_users(s, "the Owner door")
+    if s["projects"]:
+        raise ControlError("the Owner door is the whole router's; this sign-in is limited to "
+                           "projects", "forbidden", 403)
+    return s
+
+
+def _owner_admin(request: Request, s: dict) -> dict:
+    if _admin_of(request, s) is None:
+        raise ControlError("the Owner door is changed by an admin: sign in as an admin, or with a "
+                           "key that has the admin scope and is not limited to projects",
+                           "admin_only", 403)
+    return s
+
+
+def _owner_view(request: Request, s: dict) -> dict:
+    from . import owner_door as OD
+    from . import proxy_trust
+    eng = _eng(request)
+    svc = eng.svc
+    agg = svc.config_store.config.mcp_aggregator
+    base = (agg.base_path or "/mcp").rstrip("/") or "/mcp"
+    return {"enabled": OD.enabled(svc), "direct_classes": OD.direct_classes(svc),
+            "classes": [{"id": c, "label": CLASS_LABEL[c], "may_be_direct": c in OD.may_be_direct()}
+                        for c in CONFIRM_CLASSES],
+            "foundry_mcp_on": bool(agg.enabled), "path": base + "/owner",
+            "mounted": bool(getattr(request.app.state, "owner_door_mounted", False)),
+            "users_on": bool(svc.config_store.config.users_auth.enabled),
+            # this page came from Docker's gateway address: the door refuses that address
+            "gateway": proxy_trust.gateway_of(proxy_trust.socket_peer(request)),
+            "admin": _admin_of(request, s) is not None,
+            "tools": len(OD.offered(eng)), "left_out": list(OD.LEFT_OUT),
+            "cards": OD.drawer_cards(eng),
+            "memory": OD.memory(eng.db, every=True), "kinds": OD.KIND_LABEL,
+            "limits": {"text": OD.TEXT_MAX, "entries": OD.ENTRIES_MAX}}
+
+
+@router.get(O)
+@_guard
+async def owner_get(request: Request):
+    s = _op(request)
+    return JSONResponse(_owner_view(request, _owner_reader(s)),
+                        headers={"Cache-Control": "no-store"})
+
+
+@router.put(O + "/settings")
+@_guard
+async def owner_settings(request: Request):
+    """{"enabled": bool, "direct_classes": [class]}: either or both."""
+    from . import owner_door as OD
+    s = _op(request, mutate=True)
+    _owner_admin(request, s)
+    b = await _body(request)
+    new: dict = {}
+    if b.get("enabled") is not None:
+        if not isinstance(b["enabled"], bool):
+            raise ChatError("enabled must be true or false")
+        new["enabled"] = b["enabled"]
+    if b.get("direct_classes") is not None:
+        new["direct_classes"] = OD.clean_direct(b["direct_classes"])
+    eng = _eng(request)
+    if new:
+        def mutate(raw):
+            raw.setdefault("owner_tools", {}).update(new)
+        eng.svc.config_store.save(mutate)
+        what = "; ".join(([f"switched {'on' if new['enabled'] else 'off'}"] if "enabled" in new else [])
+                         + ([f"runs at once: {', '.join(new['direct_classes']) or 'nothing'}"]
+                            if "direct_classes" in new else []))
+        eng._audit(OD.DOOR, "", "owner_door", s["actor"], "Owner door " + what)
+        eng.db.log_event("warning" if new.get("enabled") or new.get("direct_classes") else "info",
+                         "chat", f"Owner door {what}, by {s['actor']}")
+    return _owner_view(request, s)
+
+
+@router.post(O + "/cards/{card_id}")
+@_guard
+async def owner_card(request: Request, card_id: str):
+    """{"decision": "confirm"|"decline"}: a change that waits at the Owner door."""
+    s = _op(request, mutate=True)
+    _owner_admin(request, s)
+    b = await _body(request)
+    picked = b.get("picked")
+    if picked is not None and not isinstance(picked, list):
+        raise ChatError("picked must be a list of call ids")
+    decision = b.get("decision")
+    if decision not in ("confirm", "decline"):
+        raise ChatError("decision must be confirm or decline")
+    eng = _eng(request)
+    from . import owner_door as OD
+    ids = OD.call_ids(eng, card_id)                # 404 for a card that is not the door's
+    if decision == "confirm":
+        picked = ids if picked is None else [str(x) for x in picked]
+        if not picked or any(x not in ids for x in picked):
+            raise ChatError("picked must name calls of this card (leave it out for all of them)")
+    out = await eng.decide(card_id, s["actor"], [], list(picked or []) if decision == "confirm" else [],
+                           decision, s["scopes"], door=True)
+    return JSONResponse(out, headers={"Cache-Control": "no-store"})
+
+
+@router.post(O + "/memory")
+@_guard
+async def owner_memory_add(request: Request):
+    """{"kind", "text"}: one entry; or {"import": "kind: text" lines}: all of them or none."""
+    from . import owner_door as OD
+    s = _op(request, mutate=True)
+    _owner_admin(request, s)
+    b = await _body(request)
+    eng = _eng(request)
+    if b.get("import") is not None:
+        out = OD.memory_import(eng.db, b["import"], s["actor"], eng.clock())
+        eng._audit(OD.DOOR, "", "owner_memory", s["actor"],
+                   f"import: {out['added']} added, {out['already_there']} already there")
+    else:
+        r = OD.memory_add(eng.db, b.get("kind"), b.get("text"), s["actor"], eng.clock())
+        out = {"entry": r}
+        eng._audit(OD.DOOR, "", "owner_memory", s["actor"], f"entry {r['id']} added ({r['kind']})")
+    return {**out, "memory": OD.memory(eng.db, every=True)}
+
+
+@router.post(O + "/memory/{entry_id}")
+@_guard
+async def owner_memory_edit(request: Request, entry_id: int):
+    """{"text"?, "kind"?, "on"?}: change one entry, or switch it off or on."""
+    from . import owner_door as OD
+    s = _op(request, mutate=True)
+    _owner_admin(request, s)
+    b = await _body(request)
+    if b.get("on") is not None and not isinstance(b["on"], bool):
+        raise ChatError("on must be true or false")
+    eng = _eng(request)
+    r = OD.memory_edit(eng.db, entry_id, s["actor"], eng.clock(), b.get("text"), b.get("kind"),
+                       b.get("on"))
+    eng._audit(OD.DOOR, "", "owner_memory", s["actor"], f"entry {r['id']} changed"
+               + ("" if b.get("on") is None else f" (switched {'on' if b['on'] else 'off'})"))
+    return {"entry": r, "memory": OD.memory(eng.db, every=True)}
+
+
+@router.get(O + "/audit")
+@_guard
+async def owner_audit(request: Request, limit: int = 200):
+    from . import owner_door as OD
+    _owner_reader(_op(request))
+    return {"audit": _eng(request).audit(OD.DOOR, limit)}

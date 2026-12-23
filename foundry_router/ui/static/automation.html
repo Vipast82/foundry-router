@@ -775,7 +775,12 @@ $("#nav").addEventListener("keydown", e => {
   const n = e.key === "Home" ? 0 : e.key === "End" ? VIEWS.length - 1 : (i + (e.key === "ArrowRight" ? 1 : -1) + VIEWS.length) % VIEWS.length;
   setView(VIEWS[n]); $("#tab-" + VIEWS[n]).focus(); e.preventDefault();
 });
-window.addEventListener("hashchange", () => { const h = location.hash.slice(1); if (h && h !== S.view) setView(h, false); });
+// #owner (v0.181.382): the link an Owner agent gives for a change that waits: the chat, with the Owner door open
+function goHash(h, fallback) {
+  if (h === "owner" && !ownerMode()) { setView("ask", false); openOwnerDoor(); return; }
+  setView(h || fallback, false);
+}
+window.addEventListener("hashchange", () => { const h = location.hash.slice(1); if (h && h !== S.view) goHash(h); });
 function renderView() {
   renderNotes();
   if (S.view === "ask") return renderAsk();          // the chat needs no project document
@@ -3007,7 +3012,7 @@ async function renderAsk() {
     el.innerHTML = `<div class="chat-wrap">
       <aside class="chat-side" aria-label="Chats">
         <div class="row" style="margin:0 0 6px"><button class="act primary" type="button" data-act="ch-new">New chat</button>
-          <span class="grow"></span><button class="act" type="button" data-act="ch-auto" title="Which kinds of change run without a confirm card, and the chat's own model">Settings…</button></div>
+          <span class="grow"></span><button class="act" type="button" data-act="ch-auto" title="Which kinds of change run without a confirm card, and the chat's own model">Settings…</button><button class="act" type="button" data-act="ch-owner" title="The Owner door: the chat's tools for an Owner agent in Kilo or OpenCode, what waits for your OK, and the owner's memory">Owner…</button></div>
         <ul class="chat-threads" id="chat-threads" role="listbox" aria-label="Chat threads"></ul>
       </aside>
       <section class="chat-main">
@@ -3028,6 +3033,7 @@ async function renderAsk() {
     if (!S.chat.thread && S.chat.threads.length) S.chat.thread = S.chat.threads[0].thread_id;
   }
   renderThreadList();
+  ownerDoorCount();
   await renderThread();
 }
 function renderThreadList() {
@@ -3195,6 +3201,7 @@ async function chatClick(e) {
     else if (a === "ch-rename") { const t = prompt("Chat title", (S.chat.view || {}).title || ""); if (t === null) return; await CH.rename(S.chat.thread, t); S.chat.threads = null; await renderAsk(); }
     else if (a === "ch-audit") await openChatAudit();
     else if (a === "ch-auto") await openAutoDrawer();
+    else if (a === "ch-owner") await openOwnerDoor();
     else if (a === "ch-answer") { $("#chat-text").value = b.dataset.opt; $("#chat-form").requestSubmit(); }
     else if (a === "ch-confirm" || a === "ch-decline") {
       const sec = b.closest(".confirm"), cid = sec.dataset.cid;
@@ -3228,6 +3235,107 @@ async function openChatAudit() {
     <p class="hint">Every turn, model call, tool call, refusal and confirmation of this chat, newest first (chat_audit_log). Actions sent to the coordinator or the Foundry Client are also in the <a href="/ui/control">control center</a>'s action log.</p>
     <div style="max-height:60vh;overflow:auto"><table class="q"><thead><tr><th>When</th><th>Event</th><th>Who</th><th>Detail</th></tr></thead><tbody>
     ${rows.map(r => `<tr><td class="mono" style="white-space:nowrap">${esc(when(r.ts))}</td><td><span class="pill ${({failed: "bad", refused: "warn", declined: "warn", applied: "ok", confirmed: "ok"})[r.status] || ""}">${esc(r.status)}</span></td><td>${esc(r.actor || "")}</td><td style="overflow-wrap:anywhere">${esc(r.detail || "")}</td></tr>`).join("") || `<tr><td colspan="4" class="hint">Nothing yet.</td></tr>`}</tbody></table></div>`);
+}
+// ---- the Owner door (v0.181.382, owner_door.py): the chat's tools for an Owner agent in Kilo or OpenCode ----
+const OD = {
+  get: () => api("chat/owner"),
+  save: body => api("chat/owner/settings", {method: "PUT", body}),
+  card: (id, decision) => api("chat/owner/cards/" + encodeURIComponent(id), {method: "POST", body: {decision}}),
+  add: (kind, text) => api("chat/owner/memory", {method: "POST", body: {kind, text}}),
+  imp: text => api("chat/owner/memory", {method: "POST", body: {import: text}}),
+  edit: (id, body) => api("chat/owner/memory/" + encodeURIComponent(id), {method: "POST", body}),
+  audit: () => api("chat/owner/audit"),
+};
+const odIds = cards => (cards || []).filter(c => c.status === "pending").map(c => c.confirm_id).sort().join(",");
+async function ownerDoorCount() {
+  const b = $("[data-act='ch-owner']"); if (!b || S.odNone) return;
+  try {
+    const ids = odIds((await OD.get()).cards), n = ids ? ids.split(",").length : 0;
+    b.textContent = n ? `Owner… (${n} waiting)` : "Owner…";
+    b.classList.toggle("primary", !!n);
+    // a change that arrived while the drawer is open: say so, the reader decides when it redraws
+    const note = $("#od-new"); if (note && !$("#drawer").hidden) note.hidden = ids === S.odDrawn;
+  } catch (e) { if (e.status === 403) S.odNone = true; /* a sign-in limited to projects has no Owner door */ }
+}
+function ownerCardHtml(c, admin) {
+  const live = c.status === "pending";
+  const res = Object.fromEntries((c.results || []).map(r => [r.id, r]));
+  return `<section class="confirm${live ? "" : " done"}" data-od-card="${esc(c.confirm_id)}" aria-label="Owner door card">
+    <div class="row" style="margin:0"><b>${live ? "Waits for your OK" : `Card ${esc(c.status)}`}</b><span class="hint" style="margin:0">${esc(c.confirm_id)} · asked with the key ${esc(c.asked_by || "?")} · ${esc(when(c.created_ts))}${c.decided_by ? ` · decided by ${esc(c.decided_by)} ${esc(when(c.decided_ts))}` : ""}</span></div>
+    <ul class="ccalls">${(c.calls || []).map(x => `<li><span class="pill ${CLS_PILL[x.class] || ""}">${esc(x.class)}</span> ${esc(x.summary || x.tool)}${res[x.id] ? ` <span class="pill ${res[x.id].ok ? "ok" : "bad"}">${res[x.id].ok ? "done" : "failed"}</span>${res[x.id].ok ? "" : ` <span class="hint">${esc(String(res[x.id].error || ""))}</span>`}` : ""}${live ? previewHtml(x) : ""}</li>`).join("")}</ul>
+    ${live ? `<div class="row" style="margin:6px 0 0"><span class="hint" style="margin:0">${admin ? "The call is checked again when it runs." : "Only an admin can decide this."}</span><span class="grow"></span><button class="act" type="button" data-od-do="decline" ${admin ? "" : "disabled"}>Decline</button><button class="act primary" type="button" data-od-do="confirm" ${admin ? "" : "disabled"}>Run it</button></div>` : ""}
+  </section>`;
+}
+async function openOwnerDoor(keep) {
+  let v;
+  try { v = await OD.get(); } catch (e) { return toast(e.message, true); }
+  const d = $("#drawer");
+  if (keep && d.hidden) return;                 // closed while the answer was under way
+  if (d.hidden) _drawerReturn = document.activeElement;
+  const dis = v.admin ? "" : "disabled";
+  const pending = (v.cards || []).filter(c => c.status === "pending"), done = (v.cards || []).filter(c => c.status !== "pending").slice(0, 5);
+  const direct = new Set(v.direct_classes || []);
+  const mem = v.memory || [];
+  d.innerHTML = `<button class="ic x" type="button" data-close-drawer aria-label="Close">✕</button><h3 id="drawer-h">Owner door</h3>
+    <p class="hint">The chat's tools as a tool server for an Owner agent in Kilo's chat panel or OpenCode, on your own machine: address <code>${esc(v.path)}</code> on this router, ${v.tools} tools (Full admin and <code>${esc((v.left_out || []).join(", "))}</code> are not offered). It answers only a client key that has the admin scope, is not limited to projects or personas and is not a user's, and only on the home network. The shared Foundry-MCP token does not open it. How to set it up: docs/OWNER.md.</p>
+    ${v.admin ? "" : `<div class="banner warn" style="margin:6px 0">You can look, but only an admin changes anything here.</div>`}
+    ${v.gateway ? `<div class="banner warn" style="margin:6px 0">This page reached the router from its Docker gateway address (${esc(v.gateway)}). Docker can show every caller as that address, so the Owner tools refuse it. Run the router on the host's network, or put a trusted proxy on its Docker network.</div>` : ""}
+    ${v.foundry_mcp_on && v.mounted ? "" : `<div class="banner warn" style="margin:6px 0"><b>The address is not there yet.</b> ${v.foundry_mcp_on ? "Foundry-MCP was switched on after the router started: restart the router." : "Foundry-MCP is off: switch it on (the router's main page, Tools, Foundry-MCP) and restart the router."} The switch below can be set before that.</div>`}
+    <fieldset><legend>Switch</legend><label class="sw"><input type="checkbox" id="od-on" ${v.enabled ? "checked" : ""} ${dis}><span>Let an Owner agent use the chat's tools at this address</span></label>
+      <p class="hint">Off: the address answers "not found" to everybody. Reads, drafts and previews run at once. Every change waits here for your OK, unless its kind is ticked below.</p></fieldset>
+    <fieldset><legend>Run at once, without a card here</legend>
+      <p class="hint">For a kind you tick, the screen in front of you is the only one that asks (the Owner agent is set to ask before each changing tool). Leave all empty to confirm every change on this page.</p>
+      ${(v.classes || []).map(c => `<label class="sw" style="display:flex;margin:6px 0" title="${esc(c.id)}"><input type="checkbox" data-od-cls="${esc(c.id)}" ${direct.has(c.id) ? "checked" : ""} ${c.may_be_direct ? dis : "disabled"}><span>${esc(c.label)}${c.id === "memory" ? "; here also the owner's memory below" : ""}${c.may_be_direct ? "" : " (always a card here)"}</span></label>`).join("")}</fieldset>
+    <div class="row"><button class="act" type="button" data-od-audit title="Every call, refusal and decision of the Owner door, as the router logged them">Audit</button><span class="grow"></span><span class="hint" id="od-msg" style="margin:0"></span><button class="act primary" type="button" data-save-owner ${dis}>Save</button></div>
+    <h4 style="margin:14px 0 4px">Waiting for your OK</h4>
+    <div class="banner warn" id="od-new" hidden style="margin:6px 0">What waits has changed since this list was drawn. <button class="act" type="button" data-od-refresh>Show it</button></div>
+    ${pending.map(c => ownerCardHtml(c, v.admin)).join("") || `<p class="hint">Nothing waits.</p>`}
+    ${done.length ? `<details style="margin:6px 0"><summary class="hint">The last ${done.length} decided</summary>${done.map(c => ownerCardHtml(c, v.admin)).join("")}</details>` : ""}
+    <h4 style="margin:14px 0 4px">Owner memory</h4>
+    <p class="hint">What an Owner conversation reads at its start (the tool <code>owner_brief</code>): how you want things done, standing approvals, things never to do, decisions taken. ${mem.filter(m => m.on).length} of at most ${v.limits.entries} entries are on. Nothing is deleted: an entry is switched off.</p>
+    ${Object.entries(v.kinds || {}).map(([k, label]) => { const rows = mem.filter(m => m.kind === k); return rows.length ? `<details open style="margin:4px 0"><summary><b>${esc(label)}</b> <span class="hint">${rows.filter(m => m.on).length} on</span></summary><ul class="ccalls">${rows.map(m => `<li data-od-mem="${m.id}"><span style="${m.on ? "" : "text-decoration:line-through;opacity:.6"}">${esc(m.text)}</span> <span class="hint">${esc(m.by || "")} · ${esc(when(m.updated_ts))}</span> <button class="ic" type="button" data-od-edit title="Change the text" ${dis}>✎</button> <button class="act" type="button" data-od-flip="${m.on ? "off" : "on"}" style="font-size:12px" ${dis}>${m.on ? "Switch off" : "Switch on"}</button></li>`).join("")}</ul></details>` : ""; }).join("") || `<p class="hint">Empty.</p>`}
+    <div class="row" style="margin:6px 0"><select id="od-kind" aria-label="Kind" ${dis}>${Object.entries(v.kinds || {}).map(([k, label]) => `<option value="${esc(k)}">${esc(k)}: ${esc(label)}</option>`).join("")}</select>
+      <input type="text" id="od-text" maxlength="${v.limits.text}" placeholder="One entry, in your own words" aria-label="Entry" style="flex:1;min-width:160px" ${dis}><button class="act" type="button" data-od-add ${dis}>Add</button></div>
+    <details style="margin:6px 0"><summary>Import many entries</summary>
+      <p class="hint">One entry per line: <code>kind: text</code>. The kinds: <code>${esc(Object.keys(v.kinds || {}).join(", "))}</code>. Empty lines and lines that start with <code>#</code> are skipped. One line that does not fit refuses the whole import and names the line. An entry that is there already is left alone.</p>
+      <textarea id="od-import" rows="8" style="width:100%;font-family:var(--mono, monospace);font-size:12px" aria-label="Entries to import" placeholder="preference: Plain, short sentences in everything written for me." ${dis}></textarea>
+      <div class="row"><span class="grow"></span><button class="act" type="button" data-od-import ${dis}>Import</button></div></details>`;
+  d.hidden = false; S.odDrawn = odIds(v.cards);
+  $("[data-close-drawer]", d).onclick = closeDrawer;
+  $("[data-od-refresh]", d).onclick = () => openOwnerDoor();
+  // closed while a request ran: it stays closed
+  const again = async msg => { if (msg) toast(msg); if (!d.hidden && $("#od-on", d)) await openOwnerDoor(true); ownerDoorCount(); };
+  const run = fn => async ev => { try { await fn(ev); } catch (e) { toast(e.message, true); } };
+  $("[data-save-owner]", d).onclick = run(async () => {
+    const body = {enabled: $("#od-on", d).checked, direct_classes: $$("[data-od-cls]", d).filter(c => c.checked && !c.disabled).map(c => c.dataset.odCls)};
+    if (body.enabled && !v.enabled && !confirm("Switch the Owner door on? An admin's own client key can then run the chat's tools from the home network.")) return;
+    await OD.save(body); await again("Owner door saved");
+  });
+  $("[data-od-audit]", d).onclick = run(async () => {
+    const rows = (await OD.audit()).audit || [];
+    openModal(`<h3 id="modal-h">Audit · Owner door</h3><p class="hint">Every call, refusal, card and decision of the Owner door, newest first (chat_audit_log, thread owner-door).</p>
+      <div style="max-height:60vh;overflow:auto"><table class="q"><thead><tr><th>When</th><th>Event</th><th>Who</th><th>Detail</th></tr></thead><tbody>
+      ${rows.map(r => `<tr><td class="mono" style="white-space:nowrap">${esc(when(r.ts))}</td><td><span class="pill ${({failed: "bad", refused: "warn", declined: "warn", applied: "ok", confirmed: "ok"})[r.status] || ""}">${esc(r.status)}</span></td><td>${esc(r.actor || "")}</td><td>${esc(r.detail || "")}</td></tr>`).join("") || `<tr><td colspan="4" class="hint">Nothing yet.</td></tr>`}</tbody></table></div>`);
+  });
+  for (const b of $$("[data-od-do]", d)) b.onclick = run(async () => {
+    const sec = b.closest("[data-od-card]");
+    for (const x of $$("button", sec)) x.disabled = true;
+    let out;
+    try { out = await OD.card(sec.dataset.odCard, b.dataset.odDo); } catch (e) { for (const x of $$("button", sec)) x.disabled = false; throw e; }
+    const bad = (out.results || []).filter(r => !r.ok);
+    toast(b.dataset.odDo === "decline" ? "Declined; nothing ran." : bad.length ? "It failed; see the card." : "Done.", !!bad.length);
+    S.queue = null; await again();
+  });
+  $("[data-od-add]", d).onclick = run(async () => { await OD.add($("#od-kind", d).value, $("#od-text", d).value); await again("Added"); });
+  $("#od-text", d).addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); $("[data-od-add]", d).click(); } });
+  $("[data-od-import]", d).onclick = run(async () => { const r = await OD.imp($("#od-import", d).value); await again(`${r.added} added, ${r.already_there} already there`); });
+  for (const b of $$("[data-od-flip]", d)) b.onclick = run(async () => { await OD.edit(b.closest("[data-od-mem]").dataset.odMem, {on: b.dataset.odFlip === "on"}); await again(); });
+  for (const b of $$("[data-od-edit]", d)) b.onclick = run(async () => {
+    const id = b.closest("[data-od-mem]").dataset.odMem, cur = mem.find(m => String(m.id) === id) || {};
+    const t = prompt("Entry text", cur.text || ""); if (t === null || t === cur.text) return;
+    await OD.edit(id, {text: t}); await again("Changed");
+  });
+  ($("#od-on", d) || d).focus();
 }
 async function openAutoDrawer() {
   let s;
@@ -3629,7 +3737,7 @@ async function boot() {
   // settings and rules are per project: the first reported one unless picked
   try { const ov = await api("overview?hours=720"); S.ovProjects = ov.projects || []; } catch (e) { S.ovProjects = []; }
   try { await reload(); } catch (e) { $("#v-" + S.view).innerHTML = `<p class="hint">Could not load the settings: ${esc(e.message)}</p>`; }
-  setView(location.hash.slice(1) || (ownerMode() ? "settings" : "routing"), false);
+  goHash(location.hash.slice(1), ownerMode() ? "settings" : "routing");
   // background refreshes never repaint a view the operator is typing or tabbing in
   const busy = id => $("#" + id).contains(document.activeElement) || !$("#modal").hidden;
   setInterval(async () => { if (document.hidden) return; await refreshUsage(); if (S.view === "routing" && !busy("v-routing")) { renderRouting(); refreshDry(); } }, 60000);
@@ -3641,6 +3749,8 @@ async function boot() {
   setInterval(() => { if (!document.hidden && S.view === "pictures" && !busy("v-pictures")) piReload(() => busy("v-pictures")); }, 30000);
   setInterval(() => { if (!document.hidden && S.view === "services" && !busy("v-services")) { S.svc = null; renderServices(); } }, 20000);
   setInterval(() => { if (!document.hidden && S.view === "memory" && !busy("v-memory") && !S.mem.busy && !S.mem.edit) { S.mem.data = null; renderMemory(); } }, 30000);
+  setInterval(() => { if (!document.hidden && S.view === "ask") ownerDoorCount(); }, 20000);   // v0.181.382: changes that wait at the Owner door
+  window.addEventListener("focus", () => { if (S.view === "ask") ownerDoorCount(); });
 }
 boot();
 </script>

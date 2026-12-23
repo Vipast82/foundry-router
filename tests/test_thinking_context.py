@@ -442,3 +442,32 @@ def test_failover_refits_the_history_for_the_model_that_serves(app, client):
     sent = pool.sent[-1]
     assert len(sent) == len(convo)                       # the whole history fits 'big'
     assert context_guard.estimate(convo, None, "big") > 16384   # it did not fit 'small'
+
+
+def test_no_test_finds_what_another_left_in_the_routers_memory():
+    """tests/conftest.py empties the tables the router keeps between requests before each test
+    (two tests above send the same conversation; whichever ran second found the first one's
+    cut and no "context guard" event). Each name must still be a table of that module."""
+    import importlib
+
+    from tests.conftest import _BETWEEN_REQUESTS
+    assert ("foundry_router.context_guard", "_memos") in _BETWEEN_REQUESTS
+    for mod, name in _BETWEEN_REQUESTS:
+        table = getattr(importlib.import_module(mod), name)
+        assert hasattr(table, "clear") and len(table) == 0, (mod, name)
+    context_guard.memo_for("left-by-this-test")["n"] = 3          # the next test finds none of it
+    # and what a request carries: a persona's thinking level, set outside any request
+    from foundry_router.brain import agent
+    assert agent._REQ in _request_vars_of_conftest() and agent._REQ.get() == {}
+    agent._REQ.set({"effort": "high"})
+
+
+def _request_vars_of_conftest():
+    from tests.conftest import _request_vars
+    return _request_vars()
+
+
+def test_and_the_next_test_starts_empty():
+    from foundry_router.brain import agent
+    assert "left-by-this-test" not in context_guard._memos
+    assert agent._REQ.get() == {}

@@ -251,6 +251,72 @@ def _no_network_by_accident(request):
         pytest.fail("this test reached for the network (mark it network_ok if that is meant): "
                     + "; ".join(seen[:10]), pytrace=False)
 
+# What the router remembers between requests, kept in module-level tables for the life of the
+# process: (module, the table). A worker runs many tests in one process and, with --dist
+# worksteal, in no fixed order, so a test must not find what another one left there.
+_BETWEEN_REQUESTS = (
+    ("foundry_router.context_guard", "_memos"),      # where a conversation was cut
+    ("foundry_router.context_guard", "_ratio"),      # characters per token learned for a model
+    ("foundry_router.client_compaction", "_logged"),  # warned once for a conversation
+    ("foundry_router.client_gap", "_last"),          # when a conversation was last answered
+    ("foundry_router.lanes", "_PINS"),               # the lane a conversation is pinned to
+    ("foundry_router.perf_history", "_cold"),        # prefill rates read from a database once
+    ("foundry_router.rate_limit", "_HITS"),          # who did what in the last minute
+    ("foundry_router.my_usage", "_MINE"),            # a user's figures, kept for a minute
+    ("foundry_router.tool_media", "_REFUSED"),       # what the media server refused
+)
+
+
+_NO_CONTEXT = None
+_REQUEST_VARS = {"modules": -1, "vars": []}
+
+
+def _request_vars() -> list:
+    """Every context variable of the loaded foundry_* modules (what one request carries: its
+    persona's settings, its client, its route). Looked for again when a module was loaded."""
+    import contextvars
+    import sys
+    if len(sys.modules) != _REQUEST_VARS["modules"]:
+        found = {}
+        for name, mod in list(sys.modules.items()):
+            if mod is not None and name.startswith("foundry_"):
+                for v in list(vars(mod).values()):
+                    if isinstance(v, contextvars.ContextVar):
+                        found[id(v)] = v
+        _REQUEST_VARS.update(modules=len(sys.modules), vars=list(found.values()))
+    return _REQUEST_VARS["vars"]
+
+
+@pytest.fixture(autouse=True)
+def _nothing_remembered_from_another_test():
+    """v0.181.382. Two tests of tests/test_thinking_context.py send the same conversation to
+    the same persona and model. The one that ran second in a worker found the cut the first
+    had left (context_guard._memos), so the guard had nothing new to log and the test failed:
+    once on GitHub, then in every repeat. Only modules that are loaded are touched.
+
+    The same for what a request carries in context variables: a test that is no coroutine sets
+    them in the worker's own context, where they stay (tests/test_reasoning_effort.py set a
+    persona's thinking level, and the tests that ran after it in that worker read it). Each
+    is put back to its default; one without a default is left alone."""
+    import contextvars
+    import sys
+    global _NO_CONTEXT
+    for mod, name in _BETWEEN_REQUESTS:
+        m = sys.modules.get(mod)
+        if m is not None:
+            getattr(m, name).clear()
+    if _NO_CONTEXT is None:
+        _NO_CONTEXT = contextvars.Context()
+    for v in _request_vars():
+        try:
+            default = _NO_CONTEXT.run(v.get)
+        except LookupError:
+            continue
+        if v.get() is not default:
+            v.set(default)
+    yield
+
+
 TEST_CONFIG = """
 server: {host: 127.0.0.1, port: 11435}
 agent_brain:

@@ -1731,6 +1731,19 @@ class OperatorChatConfig(BaseModel):
     full_admin_minutes: int = Field(default=60, ge=5, le=720)
 
 
+class OwnerToolsConfig(BaseModel):
+    """v0.181.382, the Owner door (owner_door.py): the operator chat's tools as a tool server
+    at <Foundry-MCP base>/owner, for an Owner agent in Kilo or OpenCode on the owner's own
+    machine. Off by default. It answers an admin's own client key only, on the home network
+    only; the shared Foundry-MCP token does not open it. It needs Foundry-MCP switched on
+    (mcp_aggregator.enabled), which mounts the address; this switch is read at every call."""
+    enabled: bool = False
+    # The classes of change that run at once at the door, with no confirm card on the
+    # router's page (the screen in front of the owner asked first). Empty = every change
+    # waits for a card. `admin` and `router_config` can never be listed (owner_door.py).
+    direct_classes: list[str] = Field(default_factory=list)
+
+
 # the classes that may push an alert (alerts.py); everything else is digest-only
 ALERT_CLASSES = ("product_decision", "user_action", "image_ask", "stack_down",
                  "self_repair_exhausted", "prep_failed", "pause_forgotten", "watch",
@@ -1836,6 +1849,7 @@ class AppConfig(BaseModel):
     perf: PerfConfig = Field(default_factory=PerfConfig)
     health: HealthConfig = Field(default_factory=HealthConfig)
     operator_chat: OperatorChatConfig = Field(default_factory=OperatorChatConfig)
+    owner_tools: OwnerToolsConfig = Field(default_factory=OwnerToolsConfig)
     audio: AudioConfig = Field(default_factory=AudioConfig)
     alerts: AlertsConfig = Field(default_factory=AlertsConfig)
     queue: QueueConfig = Field(default_factory=QueueConfig)

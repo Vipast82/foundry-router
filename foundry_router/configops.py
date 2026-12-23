@@ -332,6 +332,9 @@ async def apply_raw(svc, new_raw: dict, source: str) -> dict:
     there = new_raw.get("secrets") if isinstance(new_raw.get("secrets"), dict) else {}
     access_kept = [f"secrets.{k}" for k in PROXY_KEYS
                    if (there.get(k) or None) != (here.get(k) or None)]
+    # v0.181.382: nor the Owner door's switch and what runs there at once. They are changed in
+    # the drawer, by an admin who is asked; an older version must not open the door again.
+    door_kept = (new_raw.get("owner_tools") or None) != (before.get("owner_tools") or None)
     try:
         def mutate(raw):
             raw.clear()
@@ -344,6 +347,10 @@ async def apply_raw(svc, new_raw: dict, source: str) -> dict:
                 raw["releases"] = copy.deepcopy(before["releases"])
             else:
                 raw.pop("releases", None)
+            if before.get("owner_tools") is not None:
+                raw["owner_tools"] = copy.deepcopy(before["owner_tools"])
+            else:
+                raw.pop("owner_tools", None)
         store.save(mutate)
     finally:
         if hist:
@@ -360,6 +367,10 @@ async def apply_raw(svc, new_raw: dict, source: str) -> dict:
     out = {"sections": secs, "applied": applied, "restart_needed": restart}
     if kept:
         out["releases_kept"] = kept
+    if door_kept:
+        out["owner_tools_kept"] = ("owner_tools: kept as it is (a restore or an import never "
+                                   "changes the Owner door; change it on Automation → Chat → "
+                                   "Owner)")
     if access_kept:
         out["access_kept"] = access_kept
     return out
@@ -369,7 +380,8 @@ async def apply_raw(svc, new_raw: dict, source: str) -> dict:
 _LIVE = {"budgets", "media", "health", "subscription_usage", "clients", "client_auth",
          "persona_profiles", "data_retention", "config_version", "turn_assist",
          "training_capture", "perf", "operator_chat", "helper_policy",
-         "releases"}               # v0.181.357 (R1): release_source.py reads it per call
+         "releases",               # v0.181.357 (R1): release_source.py reads it per call
+         "owner_tools"}            # v0.181.382: owner_door.py reads it at every request
 _RESTART = {"server", "mcp_servers", "agents", "mcp_aggregator", "logging", "registry",
             "tool_sync", "semantic_cache"}
 

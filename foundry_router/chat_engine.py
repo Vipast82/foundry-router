@@ -66,6 +66,9 @@ HISTORY_TURNS = 6                      # verbatim; older turns are summarised
 RESULT_CHARS = 3000                    # a tool result shown to the model, at most
 CONTEXT_CHARS = 6000
 CONFIRM_TTL_S = 24 * 3600
+# v0.181.382: the thread of every card and audit row of the Owner door (owner_door.py). No
+# chat has this id (theirs start with cht-), so no chat on the page can hold or decide them.
+OWNER_DOOR = "owner-door"
 AUTO_CLASSES = ("read", "draft", "preview", "ask")
 CONFIRM_CLASSES = ("deploy", "cutoffs", "persona", "sprint", "decision", "restart", "tracks",
                    "memory", "backend", "router_config", "admin")
@@ -435,6 +438,7 @@ class ChatEngine:
         if "admin_until" not in cols:                # v0.181.360: Full admin, per chat
             self.db.execute("ALTER TABLE chat_threads ADD COLUMN admin_until REAL")
         self.tools: dict[str, Tool] = {}
+        self.door_only: frozenset = frozenset()   # the Owner door's own tools (owner_door.py)
         self._build_catalog()
         self._catalog_text = self._render_catalog()
 
@@ -830,6 +834,8 @@ class ChatEngine:
     def _render_catalog(self) -> str:
         lines = ["Tools (name(args) [class]: what it does):"]
         for t in self.tools.values():
+            if t.name in self.door_only:
+                continue
             a = ", ".join(f"{k}{'' if k in t.required else '?'}: {v.get('type', 'any')}"
                           + (f" in {v['enum']}" if v.get("enum") else "")
                           for k, v in t.args.items())
@@ -980,7 +986,7 @@ class ChatEngine:
         """(clean call, reason-if-dropped). Deterministic: tool exists, args fit
         the schema, project allowed, settings keys allowed."""
         tool = self.tools.get(call.get("tool") or "")
-        if tool is None:
+        if tool is None or (tool.name in self.door_only and ctx.thread_id != OWNER_DOOR):
             return None, f"unknown tool {call.get('tool')!r}"
         if ctx.projects and (tool.cls == "cutoffs" or tool.name in self.router_wide):
             return None, (f"{tool.name} reads or changes the whole router; this sign-in is limited "
@@ -1306,9 +1312,13 @@ class ChatEngine:
 
     async def decide(self, confirm_id: str, actor: str, projects: list, picked: Optional[list],
                      decision: str, scopes: Optional[list] = None,
-                     admin: Optional[dict] = None, fills: Optional[dict] = None) -> dict:
+                     admin: Optional[dict] = None, fills: Optional[dict] = None,
+                     door: bool = False) -> dict:
+        """`door` (v0.181.382): a card of the Owner door, decided on the page by an admin (the
+        caller checked that). Such a card was asked for under a key's name, so the one who
+        decides is somebody else; it never has Full admin, and no chat can decide it."""
         c = self.db.query_one("SELECT * FROM chat_confirms WHERE confirm_id=?", (confirm_id,))
-        if not c or c["actor"] != actor:
+        if not c or (c["thread_id"] == OWNER_DOOR) != bool(door) or (not door and c["actor"] != actor):
             raise ChatError("no such confirm card", "not_found", 404)
         if c["status"] != "pending":
             raise ChatError(f"this card was already {c['status']}", "stale", 409)
@@ -1332,9 +1342,10 @@ class ChatEngine:
                 self.db.execute("UPDATE chat_confirms SET status='declined', decided_ts=?, decided_by=?, "
                                 "picked=? WHERE confirm_id=?", (now, actor, _j([]), confirm_id))
                 self._audit(c["thread_id"], c["turn_id"], "declined", actor, f"card {confirm_id}")
-                self._system_turn(c["thread_id"], actor, f"The operator declined confirm card "
-                                  f"{confirm_id} (" + "; ".join(x["summary"] for x in calls) + ").",
-                                  [], [])
+                if not door:
+                    self._system_turn(c["thread_id"], actor, f"The operator declined confirm card "
+                                      f"{confirm_id} (" + "; ".join(x["summary"] for x in calls)
+                                      + ").", [], [])
                 return self._confirm_out(self.db.query_one(
                     "SELECT * FROM chat_confirms WHERE confirm_id=?", (confirm_id,)))
             want = {str(p) for p in picked}
@@ -1343,10 +1354,12 @@ class ChatEngine:
                 raise ChatError("none of the picked calls is on this card")
             ctx = Ctx(self, actor, list(projects or []), list(scopes or ["operator"]),
                       c["thread_id"], c["turn_id"],
-                      admin=self._admin_now(c["thread_id"], actor, admin))
+                      admin=None if door else self._admin_now(c["thread_id"], actor, admin))
             # both refuse before the card is used up: it can be confirmed again
             if ctx.admin is None and any(x.get("admin_only") for x in run):
-                raise ChatError("this card needs Full admin: turn it on at the top of this chat, "
+                raise ChatError("this card needs Full admin, which the Owner door never has"
+                                if door else
+                                "this card needs Full admin: turn it on at the top of this chat, "
                                 "then confirm again", "full_admin_off", 409)
             typed = {x["id"]: self._typed(x, (fills or {}).get(x["id"])) for x in run}
             results, changes = [], []
@@ -1357,6 +1370,12 @@ class ChatEngine:
                 if clean is None:
                     results.append({"id": x["id"], "tool": x["tool"], "ok": False, "error": why,
                                     "changed": []})
+                    continue
+                if ctx.admin is None and clean.get("admin_only"):
+                    # v0.181.382: it was no Full-admin call when its card was made, and is one now
+                    results.append({"id": x["id"], "tool": x["tool"], "ok": False, "changed": [],
+                                    "error": "this call needs Full admin now" + (
+                                        ", which the Owner door never has" if door else "")})
                     continue
                 clean["id"] = x["id"]
                 ctx.fill = typed[x["id"]]
@@ -1374,7 +1393,8 @@ class ChatEngine:
                 for r in results) + (". Skipped: " + "; ".join(
                     x["summary"] for x in calls if x["id"] not in want) if len(run) < len(calls)
                     else ""))
-            self._system_turn(c["thread_id"], actor, text, results, changes)
+            if not door:
+                self._system_turn(c["thread_id"], actor, text, results, changes)
             out = self._confirm_out(self.db.query_one(
                 "SELECT * FROM chat_confirms WHERE confirm_id=?", (confirm_id,)))
             if ctx.reveals:
@@ -1413,7 +1433,7 @@ class ChatEngine:
     def catalog(self) -> list[dict]:
         classes = self.auto_classes()
         return [{**t.to_json(), "mode": "auto" if t.cls in AUTO_CLASSES or classes.get(t.cls)
-                 else "confirm"} for t in self.tools.values()]
+                 else "confirm"} for t in self.tools.values() if t.name not in self.door_only]
 
     def _add(self, name, description, cls, args=None, required=(), project_arg="", summary=None,
              check=None, force_confirm=None, preview=None, admin_only=None, fills=False):
@@ -2173,6 +2193,8 @@ class ChatEngine:
         # ---- personas, backends, the whole router (chat_router_tools.py) ----
         from . import chat_router_tools
         chat_router_tools.register(self)
+        from . import owner_door            # v0.181.382: the Owner door's own tools
+        owner_door.register(self)
 
         @self._add("ask_operator", "Ask the operator one question and end the turn; options are "
                    "shown as buttons.", "ask", {"text": {"type": "string", "max": 1000},

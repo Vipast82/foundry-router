@@ -246,6 +246,41 @@ KILO_REVIEW_PERSONA = {
     "enabled": 1,
 }
 
+# v0.181.382: the model behind the Owner agent in Kilo and OpenCode (owner_door.py,
+# docs/OWNER.md). Inserted whole, once, switched off: the owner turns it on when the Owner
+# agent is set up. Claude Sonnet, then GPT, then the local model (no allow-list and no
+# "refuse", so a call both paid models are denied goes to the local one).
+OWNER_SEED_TAG = "foundry-default:owner@1"
+OWNER_PERSONA = {
+    "virtual_name": "Foundry-Owner",
+    "description": "The Owner agent's model (Kilo's chat panel, OpenCode): runs the factory "
+                   "through the Owner tools. Claude Sonnet, then GPT, then the local model. "
+                   "Switched off until the Owner agent is set up.",
+    "benchmark_category": "coding",
+    "local_bias_strength": "prefer_paid",
+    "escalation_triggers": json.dumps([]),
+    "preferred_mcp_tools": json.dumps([]),
+    "guardrail_overrides": json.dumps({}),
+    "execution_mode": "direct",
+    "pipeline_check_enabled": 0,
+    "routing": None,
+    "backend": None,
+    "pinned_models": json.dumps(["claude-sonnet-5-5", "gpt-6.1-sol"]),
+    "model_allowlist": json.dumps([]),
+    "fallback_policy": None,
+    "reasoning_effort": "medium",
+    "context_window": 200000,
+    "max_output_tokens": 16384,
+    "capabilities": json.dumps(["text", "tools"]),
+    "kind": "chat",
+    "client_compat": json.dumps({
+        "Kilo": "the Owner agent, model foundry/Foundry-Owner; the client brings the Owner "
+            "tools itself (the tool server at /mcp/owner).",
+        "OpenCode": "the Owner agent, model foundry/Foundry-Owner.",
+    }),
+    "enabled": 0,
+}
+
 # Turn-assist defaults seeded onto claude-cline-act (see _seed_cline_assist).
 CLINE_ACT_ASSIST = {
     # sticky: the persona's own level (constant, cache friendly) until the model is
@@ -859,6 +894,29 @@ class Database:
         self._seed_cline_assist()
         self._seed_cline_sticky()
         self._seed_kilo_review()
+        self._seed_owner()
+
+    def _seed_owner(self) -> None:
+        """v12 (v0.181.382): add the Foundry-Owner persona, complete and switched off, once.
+        INSERT OR IGNORE: a persona of that name that exists is left exactly as it is. Runs
+        once, so one the operator later deletes is not made again."""
+        if self.kv_get("persona_seed_v12_owner"):
+            return
+        now = utcnow()
+        row = dict(OWNER_PERSONA, profile=OWNER_SEED_TAG, created_at=now, updated_at=now)
+        cols = list(row)
+        with self._lock:
+            cur = self._conn.execute(
+                f"INSERT OR IGNORE INTO personas ({','.join(cols)}) "
+                f"VALUES ({','.join('?' * len(cols))})", [row[c] for c in cols])
+            added = cur.rowcount == 1
+            self._conn.commit()
+        self.kv_set("persona_seed_v12_owner", now)
+        self.log_event("info", "main",
+                       "persona seed v12: " + ("added Foundry-Owner, switched off (claude-sonnet-5-5, "
+                                               "then gpt-6.1-sol, then the local model)"
+                                               if added else "Foundry-Owner already exists; "
+                                               "left unchanged"))
 
     def _seed_kilo_review(self) -> None:
         """v11: add the canonical Foundry-Kilo-Review persona, complete, once.

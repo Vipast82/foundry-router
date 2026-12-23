@@ -102,3 +102,7 @@ gate; the next route answers when one fails. It never goes through a persona
 can't break the chat. Empty = the built-in chain: Claude Sonnet, GPT-6.1 Sol,
 the local Qwen, each on the first enabled backend serving it.
 `GET / PUT /control/api/chat/backend` back the settings picker.
+
+**Owner…** (v0.181.382, off by default): the same tools as a tool server for an Owner
+agent in Kilo's chat panel or OpenCode, the changes that wait there for your OK, and the
+owner's memory. See [OWNER.md](OWNER.md).

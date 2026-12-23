@@ -179,6 +179,11 @@ def _operator_chat_src():
     return inspect.getsource(chat_api.put_settings) + inspect.getsource(chat_router_tools.apply_chat_routes)
 
 
+def _owner_tools_src():
+    from foundry_router import chat_api
+    return inspect.getsource(chat_api.owner_settings)
+
+
 def _client_auth_src():
     from foundry_router.ui import setup_routes
     return inspect.getsource(setup_routes.set_client_auth)
@@ -310,6 +315,10 @@ OWNERS = [
     Owner("operator_chat", ("PUT", "/control/api/chat/settings"), [
         Region("automation.html", "$(\"[data-save-auto]\", d).onclick", window=500),
         Region("automation.html", "$$(\"[data-cb-be]\", box)", window=300)], static=_operator_chat_src),
+    # v0.181.382 the Owner door (owner_door.py): Automation -> Chat -> Owner
+    Owner("owner_tools", ("PUT", "/control/api/chat/owner/settings"), [
+        Region("automation.html", "$(\"[data-save-owner]\", d).onclick", window=400)],
+        static=_owner_tools_src),
     Owner("alerts", ("PUT", "/admin/api/alerts/settings"), [
         Region(I, '$("#al-save").onclick', '$("#al-test").onclick')]),
     Owner("queue", ("POST", "/admin/api/setup/queue"), [
