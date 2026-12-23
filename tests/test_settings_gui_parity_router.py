@@ -479,7 +479,7 @@ def _values(ctx: dict) -> dict:
         "code_checks.rules[].kind": "service",
         "code_checks.rules[].url": "http://127.0.0.1:1",
         "code_checks.rules[].languages": ["luau"],
-        "recall.tiers": ["verified"],
+        "recall.tiers": ["verified", "ok"],
         "bench.suite_weights": {"protocol": 2},
         "bench.ladder_thresholds": {"protocol": 60},
         "bench.local_ladders": {"Foundry-Chat": ["qwen-local"]},

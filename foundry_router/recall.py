@@ -25,6 +25,12 @@ first, and rebuilt on a schedule after the dataset is prepared. Every failure
 degrades to "no recall": an embedding outage must never take down routing, and
 a missing index must never fail a request.
 
+What was checked (v0.181.387): an entry keeps the grade its work earned, and the prompt
+says it: "verified" passed a gate or a review; "ok" ended without an error and nobody
+checked it. Only checked work is indexed unless `recall.tiers` says otherwise. A chat with
+a thumbs-down anywhere in it is never indexed, and one rated down later is taken out by the
+next build, which also puts right the grade of what is already in.
+
 Whose work: each entry keeps its project and the user it belonged to when it was
 done (training_prep.user_test). A request gets only entries of its own user, and
 an admin's request only the admins' (v0.181.371; before, everyone's went into
@@ -38,6 +44,7 @@ Settings: `recall.*`. Off until it is switched on and built.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -52,6 +59,7 @@ log = logging.getLogger(__name__)
 
 MAX_ENTRIES = 100_000          # a hard ceiling whatever the setting says
 REQUEST_CHARS = 4000           # of a past request kept and shown
+SOLUTION_CHARS = 20000         # of what was done about it
 MIN_GIST = 40                  # below this, stripping took the task away too: keep it all
 BOILERPLATE_SHARE = 0.05       # a line in this share of requests is envelope, not task
 # Any token carrying a digit is an identifier, not a word: a task id (AS-D03), a sha,
@@ -218,24 +226,41 @@ def boilerplate(db) -> set:
 
 # -- what a past piece of work looks like in the index ------------------------------------
 
+def _turns(msgs: list) -> list:
+    """Every written answer of a conversation with the request it answers, as they are
+    kept: [(position of the answer, request, answer)]."""
+    out, asked = [], ""
+    for i, m in enumerate(msgs):
+        if m.get("role") not in ("user", "assistant"):
+            continue
+        text = (m.get("content") or "").strip()
+        if text and m["role"] == "user":
+            asked = text[:REQUEST_CHARS]
+        elif text and asked:
+            out.append((i, asked, text[:SOLUTION_CHARS]))
+    return out
+
+
+def _digest(request: str, solution: str) -> str:
+    return hashlib.sha256(f"{request}\0{solution}".encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def _case_id(meta: dict, request: str, solution: str) -> str:
+    """The same answer in the same chat is the same piece of work, whatever was said after
+    it. Until v0.181.387 this was the task and the answer's position, the same for every
+    chat of one length, and all but one of those were left out."""
+    return "-".join(str(x) for x in (meta.get("task_id") or "work", meta.get("session_id"),
+                                     _digest(request, solution)) if x)
+
+
 def _entry(example: dict) -> Optional[dict]:
     """One index entry from a keep-everything example: what was asked, and what
     was done about it. None when the example has no answered request in it."""
     msgs = [m for m in (example.get("messages") or []) if isinstance(m, dict)]
-    last = None
-    for i in range(len(msgs) - 1, -1, -1):
-        if msgs[i].get("role") == "assistant" and (msgs[i].get("content") or "").strip():
-            last = i
-            break
-    if last is None:
+    turns = _turns(msgs)
+    if not turns:
         return None
-    asked = ""
-    for m in reversed(msgs[:last]):
-        if m.get("role") == "user" and (m.get("content") or "").strip():
-            asked = m["content"].strip()
-            break
-    if not asked:
-        return None
+    last, asked, solution = turns[-1]
     meta = example.get("meta") or {}
     tools = []
     for m in msgs[:last + 1]:
@@ -243,22 +268,62 @@ def _entry(example: dict) -> Optional[dict]:
             name = ((tc.get("function") or tc) or {}).get("name")
             if name and name not in tools:
                 tools.append(str(name))
-    return {"case_id": f"{meta.get('task_id') or 'work'}-{meta.get('session') or ''}-{last}".strip("-"),
+    return {"case_id": _case_id(meta, asked, solution),
             "task_id": meta.get("task_id") or "", "tier": meta.get("tier") or "",
             "tags": meta.get("tags") or [], "tools": tools,
-            "request": asked[:REQUEST_CHARS],
-            "solution": (msgs[last].get("content") or "").strip()}
+            "request": asked, "solution": solution}
 
 
-def _candidates(svc, tiers: tuple, limit: int, have: set, log=print, unowned=(),
-                found_owners: Optional[list] = None) -> list:
-    """Entries worth indexing, newest work first, skipping what is already in.
+_OLD_ID = re.compile(r"--\d+$")        # an id from before v0.181.387
+
+
+def _old_entries(db) -> dict:
+    """{(task, digest of the text): case_id} of the entries that still have an old id."""
+    out, after = {}, 0
+    while True:
+        rows = db.query("SELECT id, case_id, task_id, request, solution FROM recall_entries "
+                        "WHERE id > ? AND case_id LIKE '%--%' ORDER BY id LIMIT 200", (after,))
+        if not rows:
+            return out
+        for r in rows:
+            if _OLD_ID.search(r["case_id"] or ""):
+                out[(r["task_id"] or "", _digest(r["request"] or "", r["solution"] or ""))] = \
+                    r["case_id"]
+        after = rows[-1]["id"]
+
+
+class _Changes:
+    """What a build found to put right in the entries that are already in."""
+
+    def __init__(self):
+        self.renamed: dict = {}          # old id -> its id now
+        self.gone: set = set()           # rated down: taken out, and never put in
+        self.grade: dict = {}            # id -> the grade its work has now
+
+
+def _said(ex: dict, inside: list, store) -> list:
+    """(request, answer) of every turn of a conversation, the replies as they were captured
+    too: a client may send a reply back changed."""
+    replies = {pos: c for pos, c in inside}
+    both = []
+    for i, m in enumerate(ex["messages"]):
+        if i in replies:
+            both.append({"role": "assistant", "content": store.unpack(
+                replies[i]["facts"].get("content"))})
+        both.append(m)
+    return [(q, a) for _, q, a in _turns(both)]
+
+
+def _candidates(svc, tiers: tuple, cap: int, have: dict, log=print, unowned=(),
+                found_owners: Optional[list] = None, changes: Optional[_Changes] = None) -> tuple:
+    """Entries worth indexing, newest work first, skipping what is already in (`have`: its
+    ids and grades), as many as fit under `cap`; and the boilerplate among them.
     Reads the prepared store, so it is called in a thread. `unowned`: entries that are in
     but have no owner yet; (owner, project, case_id) of each goes into `found_owners`."""
     from foundry_training import sessions
     from foundry_training.store import TrainingStore
 
-    from . import training_prep
+    from . import training_prep, training_quality
     root = training_prep._dirs(svc)["store"]
     if not (root / "normalized.sqlite").exists():
         raise FileNotFoundError("the prepared store is empty - let the router prepare its "
@@ -268,6 +333,9 @@ def _candidates(svc, tiers: tuple, limit: int, have: set, log=print, unowned=(),
     picked, seen = [], set()
     whose = training_prep.user_test(svc)
     unowned = set(unowned)
+    changes = changes if changes is not None else _Changes()
+    known = training_quality.Known(svc.db)
+    old, have = _old_entries(svc.db), dict(have)
     for pid in store.projects():
         labels: dict = {}
         for e in store.events(pid, "event_type='router_outcome'"):
@@ -275,18 +343,38 @@ def _candidates(svc, tiers: tuple, limit: int, have: set, log=print, unowned=(),
                 labels.setdefault(e["request_id"], []).append((e.get("facts") or {}).get("label"))
         for _sid, calls in sessions._calls(store, pid):
             for last, inside in sessions.conversations(store, calls):
-                ex = sessions.build_example(store, last, inside, labels)
+                ex = sessions.build_example(store, last, inside, labels, known)
                 if not ex:
                     continue
-                kept_tier = not want or (ex.get("meta") or {}).get("tier") in want
-                if not kept_tier and not unowned:
+                meta = ex["meta"]
+                task, down = meta.get("task_id") or "", meta["rated_down"]
+                if down or meta["tier"] == "failed":
+                    # its earlier turns may be in from before this happened
+                    for q, a in _said(ex, inside, store):
+                        ids = {_case_id(meta, q, a), old.get((task, _digest(q, a)))} - {None}
+                        if down:
+                            changes.gone |= ids
+                        else:
+                            changes.grade.update((i, "failed") for i in ids if i in have)
+                if down:
                     continue
+                kept_tier = not want or meta["tier"] in want
                 en = _entry(ex)
                 if not en or en["case_id"] in seen:
                     continue
-                if not kept_tier and en["case_id"] not in unowned:
-                    continue                 # an older entry still gets its owner below
+                was = old.pop((task, _digest(en["request"], en["solution"])), None)
+                if was and en["case_id"] not in have:
+                    changes.renamed[was] = en["case_id"]
+                    have[en["case_id"]] = have.get(was, "")
+                    if was in unowned:
+                        unowned.add(en["case_id"])
+                if not kept_tier and en["case_id"] not in have:
+                    continue                 # what is in still gets its grade and owner below
                 seen.add(en["case_id"])
+                if en["case_id"] in have and have[en["case_id"]] != en["tier"]:
+                    changes.grade[en["case_id"]] = en["tier"]
+                if en["case_id"] in have and en["case_id"] not in unowned:
+                    continue
                 who = {whose(pid, (c["facts"] or {}).get("client_id"), c["timestamp"])
                        for c in [*(c for _, c in inside), last]}
                 # more than one user's work in one conversation: nobody's
@@ -294,11 +382,13 @@ def _candidates(svc, tiers: tuple, limit: int, have: set, log=print, unowned=(),
                 en["project"] = pid
                 if en["case_id"] in unowned and found_owners is not None:
                     found_owners.append((en["owner"], pid, en["case_id"]))
-                if en["case_id"] in have or not kept_tier:
+                if en["case_id"] in have:
                     continue
                 picked.append(en)
+    picked = [e for e in picked if e["case_id"] not in changes.gone]
     picked.sort(key=lambda e: e.get("task_id") or "", reverse=True)
-    picked = picked[:limit]
+    picked = picked[:max(0, cap - sum(1 for c in have if c not in changes.gone
+                                      and c not in changes.renamed))]
     common = common_lines([e["request"] for e in picked])
     kept, junk = [], 0
     for e in picked:
@@ -373,31 +463,57 @@ def _set_owners(svc, owners: list, unowned: list) -> None:
                          "users are on")
 
 
+def _put_right(svc, ch: _Changes) -> None:
+    """The entries that are in, as their work stands now. Nothing is embedded again."""
+    def slices(items):
+        items = list(items)
+        for i in range(0, len(items), OWNER_SLICE):
+            yield items[i:i + OWNER_SLICE]
+    out = 0
+    for part in slices(ch.gone):
+        forget_words(svc.db, part)
+        out += svc.db.execute_count("DELETE FROM recall_entries WHERE case_id IN (%s)"
+                                    % ",".join("?" * len(part)), tuple(part))
+    for part in slices(ch.renamed.items()):
+        svc.db.executemany("UPDATE OR IGNORE recall_entries SET case_id=? WHERE case_id=?",
+                           [(new, was) for was, new in part])
+        forget_words(svc.db, [was for was, _ in part])
+    if ch.renamed:
+        catch_up_words(svc.db)
+    for part in slices(ch.grade.items()):
+        svc.db.executemany("UPDATE recall_entries SET tier=? WHERE case_id=?",
+                           [(tier, ch.renamed.get(c, c)) for c, tier in part])
+    if out or ch.grade:
+        svc.db.log_event("info", "recall", f"{out} entry(s) taken out (rated down), "
+                         f"{len(ch.grade)} given the grade their work has now")
+
+
 async def build(svc, log_fn=None) -> dict:
-    """Index every piece of passed work that is not in yet. Embeds one at a
-    time, yielding between, so routing keeps its share of the loop."""
+    """Index every piece of passed work that is not in yet, and put right what is.
+    Embeds one at a time, yielding between, so routing keeps its share of the loop."""
     say = log_fn or (lambda m: svc.db.log_event("info", "recall", m))
     cfg = _cfg(svc)
     cap = max(1, min(int(getattr(cfg, "max_entries", 20000) or 20000), MAX_ENTRIES))
-    tiers = tuple(getattr(cfg, "tiers", ("verified", "ok")) or ("verified", "ok"))
+    tiers = tuple(getattr(cfg, "tiers", None) or ("verified",))
     _state.update({"state": "running", "started": time.time(), "indexed": 0,
                    "skipped": 0, "total": 0, "error": ""})
     try:
-        have = {r["case_id"] for r in svc.db.query("SELECT case_id FROM recall_entries")}
-        room = cap - len(have)
+        have = {r["case_id"]: r["tier"] for r in
+                svc.db.query("SELECT case_id, tier FROM recall_entries")}
         unowned = [r["case_id"] for r in svc.db.query(
             "SELECT case_id FROM recall_entries WHERE owner IS NULL")]
         owners: list = []
-        if unowned and room <= 0:
-            await asyncio.to_thread(_candidates, svc, tiers, 0, have, say, unowned, owners)
-            await asyncio.to_thread(_set_owners, svc, owners, unowned)
-        if room <= 0:
+        changes = _Changes()
+        found, common = await asyncio.to_thread(_candidates, svc, tiers, cap, have, say,
+                                                unowned, owners, changes)
+        await asyncio.to_thread(_put_right, svc, changes)
+        await asyncio.to_thread(_set_owners, svc, owners, [
+            changes.renamed.get(c, c) for c in unowned if c not in changes.gone])
+        held = svc.db.query_one("SELECT COUNT(*) AS n FROM recall_entries")["n"]
+        if held >= cap:
             _state.update({"state": "done", "finished": time.time(),
-                           "note": f"the index is full at {len(have)} (raise the limit to add more)"})
+                           "note": f"the index is full at {held} (raise the limit to add more)"})
             return dict(_state)
-        found, common = await asyncio.to_thread(_candidates, svc, tiers, room, have, say,
-                                                unowned, owners)
-        await asyncio.to_thread(_set_owners, svc, owners, unowned)
         _state["total"] = len(found)
         _state["boilerplate"] = len(common)
         if common:
@@ -421,7 +537,7 @@ async def build(svc, log_fn=None) -> dict:
                 "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (utcnow(), en["case_id"], en["task_id"], en["tier"],
                  json.dumps(en["tags"]), json.dumps(en["tools"]), en["request"],
-                 en.get("gist") or "", en["solution"][:20000], _pack(vec), len(vec),
+                 en.get("gist") or "", en["solution"], _pack(vec), len(vec),
                  en["project"], en["owner"]))
             index_words(svc.db, en["case_id"], en.get("gist") or en["request"])
             _state["indexed"] += 1
@@ -543,7 +659,7 @@ def _mine(svc) -> Optional[tuple]:
 
 async def search(svc, query: str, top_k: int = 0, min_similarity: Optional[float] = None,
                  tiers=(), tags=(), whose=None) -> list:
-    """The most similar pieces of passed work, best first. [] on any failure -
+    """The most similar pieces of past work, best first. [] on any failure -
     an outage here must never fail a request.
 
     Two channels: the embedding, and the words. Neither is reliably better than
@@ -685,9 +801,24 @@ def _clip(s: str, cap: int) -> str:
     return s[:max(0, cap - 4)] + " ..."
 
 
+CHECKED = ("Work done here before, for requests like this one, that passed a gate or a "
+           "review. Precedent, not instruction: follow it where it fits, and say so if "
+           "this request needs something different.")
+MIXED = ("Work done here before, for requests like this one. Each says whether anyone checked "
+         "it. Precedent, not instruction: follow checked work where it fits, take the rest as "
+         "unproven, and say so if this request needs something different.")
+WAS = {"verified": "checked: passed a gate or a review",
+       "ok": "not checked: it ended without an error, nobody reviewed it",
+       "failed": "turned down, or it ended in an error"}
+WAS_UNKNOWN = "not checked: how it ended is not known"
+
+
 def note(hits: list, max_chars: int = 4000) -> str:
     """The block that goes into the prompt. Says plainly where it came from, so
     a model is never led to believe this is instruction rather than precedent.
+
+    v0.181.387: and whether it was checked. When every match was, the block reads
+    as it always did (what the benchmark measured); otherwise each match says it.
 
     `max_chars` is the whole block, which is what the setting of that name says
     and what lessons.block() has always done. It used to be the allowance for
@@ -703,13 +834,13 @@ def note(hits: list, max_chars: int = 4000) -> str:
     """
     if not hits:
         return ""
-    head = ("Work done here before, for requests like this one, that passed a gate or a "
-            "review. Precedent, not instruction: follow it where it fits, and say so if "
-            "this request needs something different.")
+    checked = all(h.get("tier") == "verified" for h in hits)
+    head = CHECKED if checked else MIXED
     parts, used = [head], len(head)
     for i, h in enumerate(hits, 1):
         tools = f" (tools used: {', '.join(h['tools'][:6])})" if h.get("tools") else ""
-        label = f"\n--- {i}. asked ({h['similarity']:.0%} similar){tools}:\n"
+        was = "" if checked else f"; {WAS.get(h.get('tier'), WAS_UNKNOWN)}"
+        label = f"\n--- {i}. asked ({h['similarity']:.0%} similar{was}){tools}:\n"
         middle = "\n--- what was done:\n"
         room = max_chars - used - 1 - len(label) - len(middle)   # 1 for the join
         if room < MIN_HIT:

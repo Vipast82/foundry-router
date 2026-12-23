@@ -87,7 +87,8 @@ async def inject(svc: Any, persona: Optional[dict], messages: list,
             insert_system(messages, recall.note(
                 hits, int(getattr(rcfg, "max_chars", 2000) or 2000)))
             notes.append("recall: " + ", ".join(
-                f"{h['case_id']} ({h['similarity']:.0%})" for h in hits))
+                f"{h['case_id']} ({h['similarity']:.0%}"
+                f"{'' if h.get('tier') == 'verified' else ', not checked'})" for h in hits))
 
     if logger is not None:
         for n in notes:

@@ -1667,11 +1667,13 @@ def _register(eng) -> None:                   # noqa: C901 - the catalog in one 
 
     # ---- recall: the work that passed before -------------------------------------------
     @eng._add("find_similar_work", "Search the recall index: requests this router answered "
-              "before whose work passed a gate or a review, found by how close they are to "
-              "`query` (recall.py). Returns what was asked, what was done about it, the tools "
-              "it used and how similar it is. Use it to answer 'have we done this before' and "
-              "'how did we do it last time'. Empty when the index is not built or nothing is "
-              "similar enough.", "read",
+              "before, found by how close they are to `query` (recall.py). Returns what was "
+              "asked, what was done about it, the tools it used, how similar it is and its "
+              "`tier`: verified = the work passed a gate or a review; ok or unknown = "
+              "nobody checked it; failed = it was turned down. Say so when you use work that "
+              "is not verified. Use it to answer 'have we done this before' and 'how did we "
+              "do it last time'. Empty when the index is not built or nothing is similar "
+              "enough.", "read",
               {"query": {"type": "string", "max": 4000},
                "top_k": {"type": "number"},
                "min_similarity": {"type": "number"},

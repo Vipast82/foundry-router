@@ -1374,7 +1374,9 @@ class RecallConfig(BaseModel):
     (recall.py). Uses the semantic cache's embedding endpoint. Off until it is
     switched on and the index is built; a persona opts in with `recall`."""
     enabled: bool = False
-    tiers: list[str] = Field(default_factory=lambda: ["verified", "ok"])
+    # v0.181.387: "ok" (it ended without an error, nobody checked it) is a choice, not the
+    # default. Until then the nightly preparation graded no chat ok, so none was let in.
+    tiers: list[str] = Field(default_factory=lambda: ["verified"])
     top_k: int = Field(default=3, ge=1, le=20)           # matches put in the prompt
     # An absolute cutoff is the wrong instrument: what counts as similar depends on the
     # embedding model and on how long the documents are. Measured on this router's own
@@ -1950,8 +1952,19 @@ def _m5_higher_tool_steps(raw: dict) -> list[str]:
     return notes
 
 
+def _m6_recall_checked_only(raw: dict) -> list[str]:
+    """v6 (v0.181.387): recall indexes checked work only. Chats that merely ended without
+    an error are graded "ok" from this release on; before, none was, so the shipped
+    ["verified", "ok"] let in checked work only. Only that value is changed."""
+    r = raw.get("recall") if isinstance(raw.get("recall"), dict) else None
+    if r is not None and r.get("tiers") == ["verified", "ok"]:
+        r["tiers"] = ["verified"]
+        return ["recall.tiers verified, ok -> verified (add ok back to let unchecked chats in)"]
+    return []
+
+
 MIGRATIONS = [(2, _m2_stamp), (3, _m3_helper_per_account), (4, _m4_helpers_on_backends),
-              (5, _m5_higher_tool_steps)]
+              (5, _m5_higher_tool_steps), (6, _m6_recall_checked_only)]
 CONFIG_VERSION = MIGRATIONS[-1][0]
 
 
