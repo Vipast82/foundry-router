@@ -439,8 +439,9 @@ settings, the install command and a smoke checklist) are in
    powershell -ExecutionPolicy Bypass -File slot.ps1 -Router http://<router>:11435 -StudioUser <studio account> -LanesUser <lanes account>
    ```
 
-   An https router: `-Router https://<router>:11436 -Fingerprint <SHA-256>`, never a reverse proxy's
-   name ([INSTALL_ROUTER.md](INSTALL_ROUTER.md), section 6).
+   An https router: `-Router https://<router>:11436 -Fingerprint <SHA-256>`, or your DNS name with a
+   trusted certificate and no fingerprint. A stored fingerprint stays until you give another one or
+   `-Fingerprint none` (on Linux `--fingerprint none`): [INSTALL_ROUTER.md](INSTALL_ROUTER.md), section 6.
 3. It installs Git and Python 3.12 (winget, at `install\pins.env`'s versions where winget takes
    one), Node 22 from nodejs.org (the win-x64 zip at `NODE_VERSION`, into `Program Files\nodejs`,
    SHA-256 checked against `NODE_WINDOWS_SHA256` or nodejs.org's `SHASUMS256.txt`; another Node

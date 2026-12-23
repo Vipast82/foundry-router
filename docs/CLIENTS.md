@@ -140,7 +140,8 @@ Two more settings on the Users card, both for while users are on:
 - **Foundry-MCP token:** users cannot be turned on while the aggregator is on with no token.
 
 Behind a reverse proxy the address allow-list and the sign-in limits use the client's own address, once
-the proxy is named as trusted: [INSTALL_ROUTER.md](INSTALL_ROUTER.md), section 6.
+the proxy is named as trusted: [INSTALL_ROUTER.md](INSTALL_ROUTER.md), section 6. Clients and machines
+can use the DNS name with no fingerprint when its certificate is one they trust by themselves.
 
 ## Correlation ids
 

@@ -35,7 +35,8 @@ services:
       AU_ROBLOX_KEY_FILE: "/run/secrets/roblox_open_cloud_key.txt"
       # Secrets come from the Foundry router (Setup → Secrets): slot-secrets pulls this slot's
       # bundle with its own key at start and before every gate run, into /run/secrets (the tmpfs
-      # below). https://<router>:11436 with the HTTPS listener (then set the fingerprint too).
+      # below). https://<router>:11436 with the HTTPS listener (then set the fingerprint too), or
+      # the router's DNS name with a trusted certificate (no fingerprint).
       FOUNDRY_URL: "${FOUNDRY_URL:-http://192.168.0.112:11435}"
       FOUNDRY_TLS_FINGERPRINT: "${FOUNDRY_TLS_FINGERPRINT:-}"
       FOUNDRY_PROJECT: "animaluprising"

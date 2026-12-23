@@ -458,10 +458,11 @@ one_at_a_time() {
 }
 
 router_version() {
-    local url
+    local url k=-k               # -k: http, or a pinned certificate (its own, self-signed)
     url="$(envget FOUNDRY_URL)"
     [ -n "$url" ] || return 0
-    curl -fsS -m 10 -k "${url%/}/health" 2>/dev/null \
+    case "$url" in https://*) [ -n "$(envget FOUNDRY_TLS_FINGERPRINT)" ] || k="" ;; esac
+    curl -fsS -m 10 $k "${url%/}/health" 2>/dev/null \
         | sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' || true
 }
 
@@ -757,13 +758,15 @@ except OSError:
 if not re.fullmatch(r"[\x21-\x7e]+", key):
     key = ""
 ctx = ssl.create_default_context()
-ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE      # compared below instead
+pin = os.environ["FP"].replace(":", "").strip().upper()
+if pin:                         # else the normal check: chain, name, dates
+    ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE  # compared below instead
 try:
     u = urllib.parse.urlsplit(url)
     c = http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=20, context=ctx)
     c.connect()
     got = hashlib.sha256(c.sock.getpeercert(binary_form=True)).hexdigest().upper()
-    if got != os.environ["FP"].replace(":", "").strip().upper():
+    if pin and got != pin:
         # no key is sent and nothing it says counts; GitHub needs no router (as before this list)
         note(f"!!! the router at {url} showed a certificate (SHA-256 {got}) that is not "
              "FOUNDRY_TLS_FINGERPRINT in slot.env: only GitHub is used. Was the certificate made "
@@ -806,10 +809,8 @@ release_source() {              # FROM = the folder the block made and checked, 
         return 0
     fi
     case "$(envget FOUNDRY_URL)" in https://*)
-        if [ -n "$(envget FOUNDRY_TLS_FINGERPRINT)" ]; then
-            list=$(read_sources) || list=""
-            [ -z "$list" ] || trusted=yes
-        fi ;;
+        list=$(read_sources) || list=""     # nothing when the certificate fails its check
+        [ -z "$list" ] || trusted=yes ;;
     esac
     RELDIR=$(mktemp -d) || die "cannot make a temp folder for $TAG"
     trap 'rm -rf "$RELDIR"' EXIT
@@ -821,8 +822,8 @@ repository the installer then clones from. Standard library and git only.
     python release-fetch.py <release> <new folder> <trusted: yes|no>   (the list on stdin)
 
 The list is the `release_sources` of an enrolment or repair answer, or GET
-/v1/foundry/release-source. Trusted = read over https with the router's certificate pinned; else
-only GitHub's default repository in it counts. Exit codes:
+/v1/foundry/release-source. Trusted = read over https with the router's certificate pinned, or
+trusted here; else only GitHub's default repository in it counts. Exit codes:
   0   the folder holds refs/tags/v<release> and refs/heads/main
   10  nothing to do: GitHub's default repository only and no release key (nothing was requested)
   12  stopped: no source, or no signature, could be read now. Try again later
@@ -962,7 +963,8 @@ def sources(doc, trusted):
                 continue
             if not trusted:
                 note("the router names a LAN copy, but its answer did not come over https with its "
-                     "certificate pinned: only GitHub is used (give the router's https address)")
+                     "certificate pinned or trusted: only GitHub is used (give the router's https "
+                     "address)")
                 continue
             user, token = str(e.get("read_user") or ""), str(e.get("read_token") or "")
             if not (re.fullmatch(r"[A-Za-z0-9._-]{1,40}", user)

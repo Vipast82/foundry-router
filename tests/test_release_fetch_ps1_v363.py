@@ -43,7 +43,7 @@ GITHUB_ROW = {"id": "github", "kind": "github", "repo": GH_REPO, "git_url": DEFA
 FORK = "someone/foundry-router"
 FORK_ROW = {**GITHUB_ROW, "repo": FORK, "git_url": f"https://github.com/{FORK}.git"}
 NOTE = ("WARN: the router names a LAN copy, but its answer did not come over https with its certificate "
-        "pinned: only GitHub is used (give the router's https address)")
+        "pinned or trusted: only GitHub is used (give the router's https address)")
 VER = "0.1.2"
 WORK_GONE = "    Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue\n"
 REALGIT = shutil.which("git")
@@ -524,13 +524,15 @@ def _helper(tmp: Path, cmd: str, **env):
 def test_the_pinned_step_writes_the_key_an_older_client_leaves_out(tmp_path):
     out = tmp_path / "o.json"
     low = PIN.replace(":", "").lower()
-    for had, router, fp, want in (({}, "https://r", PIN, PIN), ({}, "https://r", low, PIN), ({"tls_pinned": low}, "https://r", "", PIN),
+    # (v0.181.379: with no fingerprint the client made the normal check, whatever the file says)
+    for had, router, fp, want in (({}, "https://r", PIN, PIN), ({}, "https://r", low, PIN), ({"tls_pinned": low}, "https://r", "", ""),
                                   ({}, "https://r", "", ""), ({"tls_pinned": "junk"}, "https://r", "", ""),
                                   ({"tls_pinned": PIN}, "http://r", "", ""), ({"tls_pinned": PIN}, "http://r", PIN, "")):
         out.write_text(json.dumps({**had, "router": router, "keys": {"a": "b"}}), encoding="utf-8")
         r = _helper(tmp_path, "pinned", ROUTER=router, FINGERPRINT=fp)
         assert r.returncode == 0 and not r.stdout, r.stderr
-        assert json.loads(out.read_text(encoding="utf-8")) == {"router": router, "keys": {"a": "b"}, "tls_pinned": want}
+        assert json.loads(out.read_text(encoding="utf-8")) == {"router": router, "keys": {"a": "b"}, "tls_pinned": want,
+                                                               "tls_trusted": router.startswith("https") and not fp}
     # after each read of the enrolment, before anything uses the file
     t = NEW["workstation"]
     assert t.count('Invoke-Helper @("pinned")') == 2

@@ -52,7 +52,9 @@ LIVE_TRACK_STATES = ("planned", "running", "merging", "failed")
 # v0.181.329: slot-checkout --sync mcp_push and the entrypoint's Rojo loop leave Rojo stopped while the project pushes (plan 11 R1)
 # v0.181.337: slot-checkout and studio-reopen check the project wherever --expect-project stands, and an empty SLOT_PROJECT means animaluprising (D44)
 # v0.181.378: the entrypoint makes the checkout from a copy that keeps the recent history only
-SLOT_IMAGE_RELEASE = "0.181.378"
+# v0.181.379: slot-secrets and the lane agent take an https router with a trusted certificate (no
+# fingerprint), the host's CA list included
+SLOT_IMAGE_RELEASE = "0.181.379"
 DISK_WARN_PCT = 85
 
 

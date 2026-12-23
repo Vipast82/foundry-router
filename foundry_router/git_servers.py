@@ -509,13 +509,16 @@ def install_commands(request: Request, name: str, code: str) -> dict:
         host = f"[{host}]"
     url = f"https://{host}:{cfg.secrets.https_port}" if host else ""
     inst = _github_source(cfg).raw_url(__version__, "install")
-    return {"router_url": url,
-            "proxmox_host": f"curl -fsSLO {inst}/create-git-lxc.sh && bash create-git-lxc.sh",
-            "inside_lxc": (f"apt-get update -qq && apt-get install -y -qq curl && "
-                           f"curl -fsSLO {inst}/git-server.sh && bash git-server.sh install"
-                           + (f" --router {url}" if url else "")),
-            "code": code, "server": name,
-            **({"router_note": proxy_trust.OWN_NOTE} if host == proxy_trust.OWN_ADDRESS else {})}
+
+    def commands(url: str) -> dict:
+        return {"proxmox_host": f"curl -fsSLO {inst}/create-git-lxc.sh && bash create-git-lxc.sh",
+                "inside_lxc": (f"apt-get update -qq && apt-get install -y -qq curl && "
+                               f"curl -fsSLO {inst}/git-server.sh && bash git-server.sh install"
+                               + (f" --router {url}" if url else ""))}
+    return {"router_url": url, **commands(url),
+            "code": code, "server": name, **({"router_note": proxy_trust.OWN_OFF_ONLY} if not cfg.secrets.https_enabled else
+               {"router_note": proxy_trust.OWN_NOTE} if host == proxy_trust.OWN_ADDRESS else {}),
+            **proxy_trust.machine_public(request, cfg, commands, https_only=True)}
 
 
 # ----------------------------------------------------------------------------- the hourly check
@@ -906,7 +909,7 @@ async def enroll(request: Request):
         g.fail_check(addr)
         if not proxy_trust.is_https(request) and not cfg.secrets.allow_http:
             raise GitServerError("this router takes a git server's admin token only over HTTPS: "
-                                 f"use the HTTPS port {cfg.secrets.https_port}", "https_only", 403)
+                                 f"use {proxy_trust.machine_where(cfg, request.app)}", "https_only", 403)
         b = await _body(request)
         code = str(b.get("code") or "")
         row = g.peek(code)

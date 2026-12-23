@@ -121,6 +121,15 @@ class FoundryError(Exception):
         self.status, self.code = status, code
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib would send the key on to wherever a redirect points."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        fp.close()
+        raise urllib.error.URLError("the answer is a redirect, which is not followed (the key would go "
+                                    "there); a reverse proxy's own sign-in must leave out /v1/ and /media/")
+
+
 def http(cfg, method, path, body=None, timeout=90, raw=False):
     url = cfg["foundry_url"] + path
     data = json.dumps(body).encode() if body is not None else None
@@ -131,7 +140,7 @@ def http(cfg, method, path, body=None, timeout=90, raw=False):
     if cfg["api_key"]:
         req.add_header("Authorization", "Bearer " + cfg["api_key"])
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with urllib.request.build_opener(_NoRedirect).open(req, timeout=timeout) as r:
             payload = r.read()
             return (payload, dict(r.headers)) if raw else json.loads(payload or b"{}")
     except urllib.error.HTTPError as e:

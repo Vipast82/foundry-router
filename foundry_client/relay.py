@@ -26,6 +26,8 @@ import urllib.error
 import urllib.request
 from typing import Callable, Optional
 
+from foundry_platform.router_http import open_router
+
 from . import __version__, config, secrets
 from .config import TOGGLE_COMPONENTS
 
@@ -82,7 +84,7 @@ class Relay:
                                      headers={"content-type": "application/json",
                                               "authorization": f"Bearer {self.key}"})
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
+            with open_router(req, timeout) as r:
                 raw = r.read()
                 return json.loads(raw) if raw else {}
         except urllib.error.HTTPError as e:
@@ -102,7 +104,7 @@ class Relay:
         req = urllib.request.Request(self.url + "/v1/foundry/telemetry/machine-specs",
                                      headers={"authorization": f"Bearer {self.key}"})
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
+            with open_router(req, timeout) as r:
                 b = json.loads(r.read() or b"{}")
         except (urllib.error.URLError, TimeoutError, OSError, ValueError):
             return {}

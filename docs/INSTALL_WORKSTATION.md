@@ -31,8 +31,10 @@ There are two ways in, and they do the same steps from the same list of tools
    `FoundryClient run --setup`.
 3. **Step 1, Router:** the router address (e.g. `http://192.168.0.10:11435`), the one-time code,
    and the folder for Foundry's files (Windows `C:\Foundry`; Linux `~/foundry` for a desktop
-   user). An `https://` router first shows its certificate's fingerprint: check it against
-   Access → Secrets → Transport on the router, then press Enrol again. The keys go straight into
+   user). Write `http://` or `https://` with it; a DNS name alone counts as `https://`. Your DNS name with a trusted certificate (`https://foundry.example.com`) asks nothing
+   more. The router's own `https://<router>:11436` first shows its certificate's fingerprint: check
+   it against Access → Secrets → Transport on the router, then press Enrol again. If your DNS name
+   shows one, stop: something is wrong there. The keys go straight into
    the client's secret store (Windows Credential Manager, the Linux keyring, or a mode-600 file);
    the page never shows them.
 4. **Step 2, Components:** a list of every tool with what is installed on this PC and at which
@@ -224,10 +226,15 @@ runs (`setup-host.sh` follows the same rule).
 Foundry's own code comes from GitHub. From v0.181.363 on, when the router's release source is **Both**
 (Fleet → Setup → Releases, [INSTALL_GIT_SERVER.md](INSTALL_GIT_SERVER.md) 7c), it is read from GitHub and
 from the copy on the LAN git server, and the installer stops when the two differ. This needs the router's
-https address with its fingerprint: `--router https://<router>:11436 --fingerprint <SHA-256>`. A machine
+https address: `--router https://<router>:11436 --fingerprint <SHA-256>`, or your DNS name with a trusted
+certificate and no fingerprint ([INSTALL_ROUTER.md](INSTALL_ROUTER.md), section 6). A machine
 enrolled over http uses GitHub only, until it is repaired once with that address. A repair with no
 address uses the https address the machine knows, while that answers. When the client that runs here is
 older than v0.181.363, run the installer once more after it has updated (it says so).
+
+To move a workstation from a pinned address to your DNS name: `--repair --router https://foundry.example.com
+--fingerprint none` (Windows: `-Repair -Router ... -Fingerprint none`). It forgets the fingerprint and changes the
+address in the client's settings and in the projects' files.
 
 `--tools-only` (image builds) installs git, Python and the tools and stops; it takes the
 provisioner from `--source DIR`, the checkout the script is in, or `/opt/foundry-install/src`.
@@ -406,7 +413,8 @@ irm https://raw.githubusercontent.com/Vipast82/foundry-router/v<router version>/
 powershell -ExecutionPolicy Bypass -File workstation.ps1 -Router http://<router>:11435
 ```
 
-- An https router: `-Router https://<router>:11436 -Fingerprint <SHA-256 from Access → Secrets → Transport>`.
+- An https router: `-Router https://<router>:11436 -Fingerprint <SHA-256 from Access → Secrets → Transport>`,
+  or `-Router https://foundry.example.com` alone when your DNS name has a trusted certificate.
 - It installs Git and Python 3.12 with winget when missing (at `install\pins.env`'s versions),
   then the same Python steps as on Linux (`workstation apply` / `profile`) under `C:\Foundry`
   (`-Root`), then the tools with `foundry-client provision` (`-Components`, as above). Keys go to

@@ -2377,8 +2377,10 @@ def key_transport_refusal(svc, project: str, fresh: list) -> str:
     if not http and not unknown:
         return ""
     try:
+        from .proxy_trust import public_url
+        pub = public_url(svc.config_store.config)
         where = (f"the router's HTTPS address (its HTTPS port {int(sec.https_port)})"
-                 if sec is not None and sec.https_enabled else
+                 if sec is not None and sec.https_enabled else pub or
                  "the router's HTTPS address (turn the HTTPS listener on first, Access → Secrets)")
     except Exception:                                            # noqa: BLE001
         where = "the router's HTTPS address"

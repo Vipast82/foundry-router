@@ -30,14 +30,12 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import socket
 import threading
 import time
 import uuid
 from pathlib import Path
 from typing import Callable, Optional
-from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
@@ -215,8 +213,10 @@ class SetupService:
         code = (code or "").strip()
         if not router:
             raise SetupError(400, "the router address is missing (e.g. http://192.168.0.10:11435)")
-        if "://" not in router:
-            router = "http://" + router
+        try:
+            router = workstation.with_scheme(router)
+        except ValueError as e:
+            raise SetupError(400, str(e)) from None
         if not router.startswith(("http://", "https://")):
             raise SetupError(400, "the router address must start with http:// or https://")
         if not code:
@@ -224,16 +224,18 @@ class SetupService:
                                   "workstation on the router)")
         if self.job and self.job.running:
             raise SetupError(409, "a setup step is running; wait for it to finish")
-        if router.startswith("https://") and not fingerprint:
-            got = self.peer_fingerprint(router)
-            raise SetupError(409, "check the router's certificate: is this the fingerprint "
-                                  "Access -> Secrets -> Transport shows on the router? If this is your "
-                                  "reverse proxy's name, stop: use https://<router>:11436. A proxy's "
-                                  "certificate is renewed and this machine would then be cut off.",
-                             fingerprint_needed=got)
         connect = self.connect or workstation._connect               # noqa: SLF001
         try:
-            c = connect(router, fingerprint)
+            try:
+                c = connect(router, fingerprint)
+            except workstation.NotTrusted as e:                  # nothing was sent
+                got = self.peer_fingerprint(router)
+                raise SetupError(409, f"the router's certificate is not trusted on this PC "
+                                      f"({e.reason}). Is this the fingerprint Access -> Secrets -> "
+                                      "Transport shows on the router? If you gave your DNS name, "
+                                      "stop: a trusted certificate asks nothing, so something is "
+                                      "wrong there.",
+                                 fingerprint_needed=got, reason=e.reason) from None
             try:
                 # D28: whose client this PC already runs (the router refuses another user's
                 # code before it is spent, v0.181.323)
@@ -255,6 +257,9 @@ class SetupService:
             data = json.loads(raw or b"{}")
         except ValueError:
             data = {}
+        if 300 <= status < 400:
+            raise SetupError(400, f"no answer from the router: {workstation.REDIRECT}. The code "
+                                  "was not used")
         if status != 200:
             err = data.get("error") or {}
             raise SetupError(400, "the router refused the code: " + (
@@ -264,6 +269,9 @@ class SetupService:
             raise SetupError(400, "this code is not for a workstation (on the router: Access -> "
                                   "Machines -> Add a workstation)")
         data["router"] = router
+        data["tls_pinned"] = fingerprint if router.startswith("https://") else ""
+        data["tls_trusted"] = router.startswith("https://") and not fingerprint
+        data = workstation.keep_address(data)
         if not data.get("router_http") and router.startswith("http://"):
             data["router_http"] = router
         before = self._enrolled()
@@ -283,26 +291,17 @@ class SetupService:
                 "fresh": not before.get("enrolled")}
         _strip_secrets(keep)
         _write_private(self.dir() / ENROLMENT_FILE, keep)
-        cfg = self._cfg()
-        pin = fingerprint.replace(":", "").strip().lower()
-        pinned = RS.host_ok(router) and bool(re.fullmatch(r"[0-9a-f]{64}", pin))
-        was = cfg["client"].get("router_https") or ""
-        if pinned:                               # v0.181.361: where the release sources are read
-            cfg["client"].update(router_https=router, router_fingerprint=pin)
-        elif was and res.get("keys_changed") and not res.get("keys_kept") \
-                and urlsplit(was).hostname != urlsplit(router).hostname:
-            cfg["client"].update(router_https="", router_fingerprint="")    # another router's
+        cfg = self._cfg()                        # with the router's pin as apply() left it
         if keep["fresh"]:
             # nothing starts before the release, the venv and the game are in place: the
             # last setup step switches the stack on
             for n in STACK:
                 cfg["components"][n]["enabled"] = False
-        if keep["fresh"] or (cfg["client"].get("router_https") or "") != was or pinned:
             config.save(cfg, self.cfg_path)
         self.mgr.reload(cfg)
         sl = getattr(self.mgr, "release_sources", None)
-        if pinned and sl:
-            sl.seed(data.get("release_sources"))
+        if sl and (data["tls_pinned"] or data["tls_trusted"]):
+            sl.seed(data.get("release_sources"), router)
         self._rows = None
         m = self.manifest()
         return {"ok": True, "machine": data.get("machine"), "project": data.get("project"),

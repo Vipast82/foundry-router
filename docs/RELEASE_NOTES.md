@@ -1,3 +1,44 @@
+## v0.181.379 - New machines take only the recent history of a game, evidence pictures can be WebP, and machines can use your own https name
+
+### Recent history on new machines
+
+- **A new workstation** clones the game with all its commits but only today's files, when another workstation already holds the whole history. Git fetches an old file when it is opened. `--full-copy` (Linux), `-FullCopy` (Windows) or the tick in the setup wizard takes everything.
+- **A new slot** gets the last `slot_history_days` (21) of the history, or more when an open sprint started earlier. Existing machines and slots stay as they are.
+- **Fleet says which machine holds the whole history**, and warns when none does. It looks at every workstation of the project.
+- **Once a week git reads the whole copy** at the lowest priority and says what is missing or damaged (`full_copy_check_days`, 7; 0 turns it off). It changes nothing.
+- "Run this build again" also works on a slot with a shortened history.
+
+### Evidence pictures as lossless WebP
+
+- **A game can write its new evidence pictures as WebP** with `picture_format = "webp"` under `[gate]`. They are smaller and show exactly the same picture. New games from the kit (1.7.2) do; a game without the line keeps PNG, and old pictures stay as they are.
+- A reviewer model still gets PNG or JPEG. A picture that cannot be read is named and not sent.
+
+### Your own https name for machines
+
+- **Workstations, slots and git servers can use your DNS name** through your reverse proxy, without a fingerprint. They check the certificate as a browser does: who signed it, the name and the dates. A renewed certificate changes nothing.
+- **A fingerprint still decides alone.** A machine that has one keeps it, also after an update.
+- **When the check fails, nothing is sent.** The installer shows the reason and the fingerprint and asks. Unattended, it stops. If it asks at your DNS name, something is wrong: say no.
+- **The install commands come in two kinds** when both proxy fields are filled in: through your DNS name, and in your own network.
+- **The router's own HTTPS port may stay off.** On the page opened through your proxy you can turn users on with machines set up, and refuse plain HTTP for secrets.
+- **To move a machine that has a fingerprint,** update it, then run its installer with the new address and `--fingerprint none` (docs/INSTALL_ROUTER.md, section 6). Then only a trusted certificate counts.
+- **Your own certificate authority** works when the machine's system trusts it. A Linux slot needs the new image for that.
+- **A name typed without `https://`** is taken as https, and so is any address with port 443 or 11436. A home name alone (`router.lan`), or a public name with another port, is asked about. An IP address, a single word and every address with port 11435 are as before.
+- **No key follows a redirect.** A machine whose router address answers with another address stops and says so. A sign-in page on your proxy must leave out the paths machines use (section 6).
+- The setup wizard lets Windows fetch a public authority before it says that a certificate is not trusted. A junction that enrols again keeps its fingerprint. The command for a git server says when the router's HTTPS port is off.
+- **Turning the router's HTTPS port off** names the machines that use it, also when your proxy calls that port, and saves only after you confirm. It is refused while it is the only way to sign in.
+
+### Small
+
+- A chat reply that is cut at its output limit now says so under the answer, in plain text. It names a tool call only when one was cut, there is no stray `<think>`, and the route line no longer lands inside the code. This needs the route line to be on; without it the note stays in the reasoning, as before.
+
+The scripts of Windows slots, the slot image and the kit changed. Fleet names slots that need them; the update is the usual one. AU's personas, routes, packets and pictures do not change; the weekly check of its full copy is new.
+
+Tests: the recent history with the real git, the real slot scripts and a git server on throwaway repositories, on Linux and on Windows; the weekly check once on a real copy of 57 GB (read only, 13 minutes, no fault). The certificates against small servers with certificates of a throwaway authority: trusted, wrong name, out of date, changed between two calls, and a proxy that redirects. Not tried on a real proxy, a new container or a real slot. v0.181.379
+
+Independent review: the recent history and WebP in two passes, the certificates in two passes for security. Everything they rated high or medium is fixed in this release, each with a test. The fixes after the last pass of each were tested, not reviewed again. v0.181.379
+
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker): 12973 passed, 335 skipped, in 33 min 24 s. On Windows, in four parts, the test files that name a changed file or use a helper that does: 11612 passed, 91 skipped, with one corrected test (two cases) run again. After these runs only that test file changed; it passed on Linux too. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.379
+
 ## v0.181.378 - An idle Studio slot cleans itself up, and the router works behind your own reverse proxy
 
 ### The clean-up of an idle slot
@@ -11,7 +52,7 @@
 - **What a slot answers is checked** like any input: full commit ids only, limits on what it may send, ordinary file names in what is saved, and no commit goes into the slot's copy that the slot's checkouts did not send in full. It sends only what your machine lacks.
 - **The backup files belong together.** `slot-saves/<slot>` holds them, with a list beside each. A new one holds only new commits, and each is checked by its hash before it counts. When 40 GB are full, move the slot's whole folder; the next clean-up starts a new one.
 - **The status board** says when a slot was cleaned and how much that freed, or at which step it stopped and why. After a failed step the slot works as before; it is tried again a day later, with a notice to the Lead.
-- **Settings** (project settings, Automation): `slot_cleanup` (on) and `slot_history_days` (21). To choose the moment of the first clean-up, turn the first one off before the update. By hand: `slot-keep <project> clean --slot <id> --yes`.
+- **Settings** (project settings, Automation): `slot_cleanup` (on) and `slot_history_days` (21). To choose the moment of the first clean-up, turn the first one off when the router is updated and before Foundry starts on your PC (an older router does not have the switch). By hand: `slot-keep <project> clean --slot <id> --yes`.
 - **A user's own slots** are cleaned by that user's coordinator and saved on their machine. The slot's host needs this release's scripts once: `setup-host.sh --repair`.
 - The slot image changed (its start script reads a shortened history). Fleet names slots with an older image; the image update is the usual one.
 - A script edited by hand in Studio keeps its "accept" and "merge" answers when it was last pushed before the slot's history starts.

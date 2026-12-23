@@ -668,6 +668,8 @@ def test_a_refused_slot_move_names_the_routers_own_port(env):
     assert "HTTPS port 11436" in before
     _set(env)
     assert key_transport_refusal(env["svc"], "g", beat) == before
+    env["svc"].config_store.save(lambda raw: raw["secrets"].update(https_enabled=False))
+    assert PUBLIC in key_transport_refusal(env["svc"], "g", beat)      # that port is off
 
 
 # ------------------------------------------------------------------------------ install commands
@@ -685,7 +687,7 @@ def _installs(c):
 
 
 @pytest.mark.parametrize("https_only,local", [(True, False), (False, False), (False, True)])
-def test_the_proxy_settings_change_no_install_command(env, monkeypatch, https_only, local):
+def test_the_proxy_settings_keep_the_commands_for_the_routers_own_port(env, monkeypatch, https_only, local):
     from foundry_router import release_source as RS
     from tests.test_machines import _deployed
     _deployed(env["app"])
@@ -707,19 +709,32 @@ def test_the_proxy_settings_change_no_install_command(env, monkeypatch, https_on
     before = commands()
     for proxies, public in (([], PUBLIC), (PROXY, ""), (PROXY, PUBLIC)):
         _set(env, proxies, public)
-        assert commands() == before
+        now = commands()
+        both = [x.pop("public", None) for x in now.values()]
+        assert now == before and all(both) is (proxies == PROXY and public == PUBLIC)
+        for x in both:                    # v0.181.379: the DNS name's commands beside them
+            assert not x or (x["router_url"] == PUBLIC and x["first"] is False)
     text = json.dumps(before)
     assert "https://testserver:11436 -Fingerprint AA:BB" in text or not (https_only or local)
     assert "router_note" not in text and P.OWN_ADDRESS not in text
 
 
-def test_a_page_opened_through_the_proxy_never_names_the_proxy_to_a_machine(env):
+def test_a_page_opened_through_the_proxy_shows_both_ways(env):
+    """v0.181.379: the DNS name's commands carry no fingerprint and come first here; the router's
+    own port keeps its fingerprint and never gets the proxy's name."""
     from tests.test_machines import _deployed
     _deployed(env["app"])
     env["svc"].config_store.save(lambda raw: raw.setdefault("secrets", {}).update(https_enabled=True))
     env["app"].state.tls = {"port": 11436, "fingerprint": "AA:BB"}
     _set(env)
     out = _installs(_from(env, PROXY, {**H, **FWD}))
+    for k in out:
+        pub = out[k].pop("public")
+        assert pub["router_url"] == PUBLIC and pub["first"] is True
+        assert pub["inside_lxc"].endswith(f" --router {PUBLIC}")
+        assert "ingerprint" not in json.dumps(pub) and "router_note" not in pub
+        assert k == "git" or pub["windows"].endswith(f" -Router {PUBLIC}")
+        assert pub["proxmox_host"] == out[k]["proxmox_host"]
     text = json.dumps(out)
     assert "example.com" not in text and "testserver" not in text and PROXY not in text
     own = f"https://{P.OWN_ADDRESS}:11436"
@@ -980,20 +995,133 @@ def test_users_wait_for_the_restart_the_proxy_needs(env):
     assert _from(env, PROXY, {**H, **FWD}).post(url, json=on).status_code == 200
 
 
-def test_the_proxys_https_is_enough_for_users_but_not_for_machines(env):
+SLOT_PULL = "/v1/foundry/secrets/bundle?project=animaluprising&slot=slot-2"
+
+
+def test_the_proxys_https_is_enough_for_users_with_machines_too(env):
     from tests.test_machines import _add, _deployed
     _admin(env)
-    _set(env)
+    _set(env, public="")
     url, on = "/admin/api/config/users_auth", {"enabled": True}
+    page = _from(env, PROXY, {**H, **FWD})
     m = _said(_from(env, "192.168.0.50", H).post(url, json=on))
     assert "listener is not running" in m and "through your reverse proxy" in m
     _deployed(env["app"])
-    assert _add(_from(env, PROXY, {**H, **FWD})).status_code == 200
-    m = _said(_from(env, PROXY, {**H, **FWD}).post(url, json=on))
-    assert "1 machine is set up" in m and "own HTTPS address" in m
-    assert env["c"].request("DELETE", "/admin/api/machines/slot-2", headers=H).status_code == 200
-    assert _from(env, PROXY, {**H, **FWD}).post(url, json=on).status_code == 200
+    code = _add(page).json()["code"]
+    # no public address: the machines that need https have none
+    m = _said(page.post(url, json=on))
+    assert "1 machine is set up" in m and "public address" in m and "HTTPS listener" in m
+    _set(env)
+    # a machine on plain http, enrolled before: its key works the same after users are on
+    old = _from(env, "192.168.0.60")
+    key = old.post("/v1/foundry/enroll", json={"code": code, "hostname": "s2"}).json()["key"]
+    assert env["c"].post("/admin/api/secrets/init", json={"passphrase": PASS}, headers=H).status_code == 200
+    auth = {"Authorization": f"Bearer {key}"}
+    chat = {"Authorization": "Bearer " + CHAT}
+
+    def works():
+        return [old.get(SLOT_PULL, headers=auth).status_code,
+                old.post("/v1/foundry/secrets/ready", headers=auth).status_code,
+                old.get("/v1/models", headers=chat).status_code]
+    assert works() == [200, 200, 200]
+    # still refused on the router's own address, over plain http
+    assert "listener is not running" in _said(_from(env, "192.168.0.50", H).post(url, json=on))
+    assert page.post(url, json=on).status_code == 200
+    assert works() == [200, 200, 200]
     assert _login(_from(env, PROXY, FWD)).status_code == 200
+    r = _login(_from(env, "192.168.0.50"))
+    assert r.status_code == 403 and PUBLIC in r.text                    # and says where to go
+    # and one that enrols now, by either address
+    for name, ip, c in (("slot-3", "192.168.0.53", _from(env, PROXY, FWD)),
+                        ("slot-4", "192.168.0.54", _from(env, "192.168.0.61"))):
+        r = _add(page, slot=name, ip=ip)
+        assert r.status_code == 200, r.text
+        r = c.post("/v1/foundry/enroll", json={"code": r.json()["code"], "hostname": name})
+        assert r.status_code == 200, r.text
+
+
+def test_users_go_on_without_machines_and_without_a_public_address(env):
+    _admin(env)
+    _set(env, public="")
+    assert _from(env, PROXY, {**H, **FWD}).post(
+        "/admin/api/config/users_auth", json={"enabled": True}).status_code == 200
+
+
+def _http(env):
+    return env["svc"].config_store.config.secrets.allow_http
+
+
+def test_plain_http_is_refused_without_the_listener_when_the_dns_name_works(env):
+    off = {"allow_http": False}
+    page = _from(env, PROXY, {**H, **FWD})
+    assert "turn the HTTPS listener on" in _said(page.post(SETTINGS, json=off), 400)
+    _set(env, public="")
+    assert "turn the HTTPS listener on" in _said(page.post(SETTINGS, json=off), 400)
+    _set(env)
+    # only from the page opened through the proxy over https: that proves it works
+    for who in (_from(env, "192.168.0.50", H), env["c"], _from(env, "192.168.0.50", {**H, **FWD}),
+                _from(env, PROXY, {**H, **FWD, "X-Forwarded-Proto": "http"})):
+        assert PUBLIC in _said(who.post(SETTINGS, json=off, headers=H), 400)
+    # and not while the setting it needs is taken away or moved in the same save
+    assert page.post(SETTINGS, json={**off, "public_url": ""}).status_code == 400
+    assert page.post(SETTINGS, json={**off, "trusted_proxies": "192.0.2.10"}).status_code == 400
+    assert _http(env) is True
+    assert page.post(SETTINGS, json=off).status_code == 200 and _http(env) is False
+    # from here the proxy cannot be taken away without another way; other settings still save
+    for body in ({"trusted_proxies": []}, {"public_url": ""}):
+        assert "turn the HTTPS listener on" in _said(page.post(SETTINGS, json=body), 400)
+    lan = _from(env, "192.168.0.50", H)
+    assert lan.post(SETTINGS, json={"pull_log_days": 9}).status_code == 200
+    # the refusals name what is open, never the port nothing listens on
+    r = lan.post("/v1/foundry/enroll", json={"code": "x"})
+    assert PUBLIC in _said(r, 403) and "11436" not in _said(r, 403)
+    r = lan.post("/admin/api/secrets/init", json={"passphrase": PASS})
+    assert PUBLIC in _said(r, 403) and "11436" not in _said(r, 403)
+    assert page.post("/admin/api/secrets/init", json={"passphrase": PASS}).status_code == 200
+    # the way back is always open
+    assert lan.post(SETTINGS, json={"allow_http": True}).status_code == 200 and _http(env) is True
+
+
+def test_a_proxy_that_waits_for_a_restart_does_not_count_for_refusing_http(env):
+    _set(env)
+    env["app"].state.proxy_headers = True
+    r = _from(env, PROXY, {**H, **FWD}).post(SETTINGS, json={"allow_http": False})
+    assert r.status_code == 400 and _http(env) is True
+
+
+def test_a_machine_that_reads_secrets_over_http_is_not_cut_off(env):
+    from tests.test_machines import _add, _deployed
+    _deployed(env["app"])
+    env["c"].post("/admin/api/secrets/init", json={"passphrase": PASS}, headers=H)
+    _set(env)
+    page, off = _from(env, PROXY, {**H, **FWD}), {"allow_http": False}
+    lan = _from(env, "192.168.0.60")
+    key = lan.post("/v1/foundry/enroll", json={"code": _add(page).json()["code"]}).json()["key"]
+    auth = {"Authorization": f"Bearer {key}"}
+    assert lan.get(SLOT_PULL, headers=auth).status_code == 200
+    r = page.post(SETTINGS, json=off)
+    assert r.json()["error"]["code"] == "machines_on_http"
+    assert "slot-2" in _said(r) and PUBLIC in _said(r) and _http(env) is True
+    # moved to the DNS name: its next pull comes through the proxy
+    assert _from(env, PROXY, FWD).get(SLOT_PULL, headers=auth).status_code == 200
+    assert page.post(SETTINGS, json=off).status_code == 200 and _http(env) is False
+    assert lan.get(SLOT_PULL, headers=auth).status_code == 403
+    # with the router's own listener on, saving it is as before: no such check
+    page.post(SETTINGS, json={"allow_http": True})
+    assert lan.get(SLOT_PULL, headers=auth).status_code == 200
+    assert page.post(SETTINGS, json={**off, "https_enabled": True}).status_code == 200
+
+
+def test_the_commands_say_when_the_routers_own_port_is_off(env):
+    from tests.test_machines import _add, _deployed
+    _deployed(env["app"])
+    _set(env)
+    page = _from(env, PROXY, {**H, **FWD})
+    assert page.post(SETTINGS, json={"allow_http": False}).status_code == 200
+    i = _add(page).json()["install"]
+    assert i["router_note"] == P.OWN_OFF and i["public"]["router_url"] == PUBLIC
+    g = page.post("/admin/api/git-servers", json={"name": "git-1"}).json()["install"]
+    assert g["router_note"] == P.OWN_OFF and g["public"]["router_url"] == PUBLIC
 
 
 def test_without_a_proxy_the_https_rule_reads_as_before(env):
@@ -1100,21 +1228,20 @@ def test_ipv6_tries_are_counted_by_network(env):
         assert type(e.value).__name__ == err
 
 
-SENTENCE = ("If this is your reverse proxy's name, stop: use https://<router>:11436.",
-            "A proxy's certificate is renewed and this machine would then be cut off.")
+SENTENCE = ("does not trust it by itself", "If you gave your DNS name, stop: a trusted certificate")
 
 
-def test_the_installers_say_not_to_use_the_proxys_name():
+def test_the_installers_say_what_a_question_means():
     for f in ("install/workstation.sh", "install/git-server.sh", "install/create-git-lxc.sh",
               "install/create-workstation-lxc.sh", "install/workstation.ps1",
               "contrib/studio-slot/proxmox/setup-host.sh",
               "contrib/studio-slot/proxmox/create-slot-lxc.sh"):
         t = (ROOT / f).read_text(encoding="utf-8")
         ask = t.index("Transport shows?")
-        assert all(ask - 400 < t.index(x) < ask for x in SENTENCE), f
+        assert all(ask - 600 < t.rindex(x, 0, ask) for x in SENTENCE), f
     for f in ("foundry_client/setup_api.py", "foundry_client/static/client.html"):
         t = re.sub(r'"\s*\n\s*"', "", (ROOT / f).read_text(encoding="utf-8"))
-        assert "this machine would then be cut off" in t, f
+        assert "a trusted certificate asks nothing" in t and "cut off" not in t, f
 
 
 @pytest.mark.skipif(not shutil.which("bash"), reason="needs bash")
@@ -1138,9 +1265,12 @@ def _page():
 
 def test_every_page_with_an_install_command_shows_the_note():
     ui = ROOT / "foundry_router" / "ui" / "static"
-    for f, n in (("index.html", 2), ("account.html", 2), ("newgame.html", 1)):
+    # v0.181.379: one function a page, for both ways
+    for f, fn, n in (("index.html", "installWays(", 3), ("account.html", "ways(", 3),
+                     ("newgame.html", "", 1)):
         t = (ui / f).read_text(encoding="utf-8")
-        assert len(re.findall(r"\$\{i\.router_note \?", t)) == n, f
+        assert len(re.findall(r"i\.router_note \?", t)) == 1, f
+        assert t.count(fn) >= n and "hrough your DNS name" in t.replace("THROUGH YOUR DNS NAME", "hrough your DNS name"), f
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="needs node")
@@ -1205,8 +1335,7 @@ const api = async (p, o) => { if (o) sent = o.body; return D; };
     assert out["body"]["public_url"] == "https://a.example"
     assert "the address to fill in" not in out["one"] and "do not fill it in" in out["one"]
     for x in ("one", "two", "three"):
-        assert "do not use the public address" in out[x]
-        assert "name the router's own address" in out[x] and "Set them up through" not in out[x]
+        assert "Machines can be set up through it too" in out[x]
         assert out[x].index('id="sx-public"') < out[x].index('id="sx-save"')
         assert out[x].count('id="sx-save"') == 1
     assert "sx-unsure" in out["two"] and "sx-unsure" not in out["one"]

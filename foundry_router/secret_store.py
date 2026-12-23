@@ -163,6 +163,9 @@ class SecretStore:
                 ciphertext BLOB NOT NULL, nonce BLOB NOT NULL, key_id TEXT NOT NULL,
                 made_at REAL NOT NULL);
         """)
+        cols = {r[1] for r in self.conn.execute("PRAGMA table_info(secret_pulls)")}
+        if "via" not in cols:                 # v0.181.379: "own" TLS listener or "proxy"
+            self.conn.execute("ALTER TABLE secret_pulls ADD COLUMN via TEXT")
         if new and os.name != "nt":
             try:
                 os.chmod(self.path.parent, 0o700)
@@ -701,15 +704,16 @@ class SecretStore:
     # ------------------------------------------------------------------ audit
 
     def record_pull(self, client: str, addr: str, agent: str, transport: str, project: str,
-                    slot: str, served: list[dict], outcome: str, detail: str = "") -> None:
+                    slot: str, served: list[dict], outcome: str, detail: str = "",
+                    via: str = "") -> None:
         now = self.clock()
         names = [f"{s['group']}/{s['name']}" for s in served]
         with self._lock:
             self.conn.execute(
                 "INSERT INTO secret_pulls (ts, client, addr, agent, transport, project, slot, "
-                "names, outcome, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "names, outcome, detail, via) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (now, client[:80], addr[:80], agent[:160], transport[:10], project[:40],
-                 slot[:40], json.dumps(names), outcome[:20], detail[:300]))
+                 slot[:40], json.dumps(names), outcome[:20], detail[:300], via[:10]))
             if outcome in ("ok", "unchanged"):
                 for s in served:
                     self.conn.execute("UPDATE secrets SET last_pulled_at=?, last_pulled_by=?, "
@@ -720,6 +724,18 @@ class SecretStore:
         with self._lock:
             return self.conn.execute("SELECT 1 FROM secret_pulls WHERE client=? AND outcome IN "
                                      "('ok', 'unchanged') LIMIT 1", (client,)).fetchone() is not None
+
+    def pullers(self, way: str) -> list[str]:
+        """The clients whose newest answered pull came this way: "http", "own" (the router's own
+        HTTPS listener; an https pull from before the way was kept counts too) or "proxy"."""
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT client, transport, via, MAX(id) FROM secret_pulls WHERE outcome IN "
+                "('ok', 'unchanged') AND transport IN ('http', 'https') GROUP BY client "
+                "ORDER BY client").fetchall()
+        # "own" and "http" both: a proxy on the listener that says its caller used plain http
+        return [r["client"] for r in rows if way == (r["via"] or "own" if r["transport"] == "https"
+                                                     else "http") or way == r["via"]]
 
     def pulls(self, limit: int = 100, client: str = "", project: str = "") -> list[dict]:
         q, args = "SELECT * FROM secret_pulls WHERE 1=1", []

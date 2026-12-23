@@ -11,8 +11,9 @@ does (install/slot.ps1's helper, `lanes-key`):
 - The router and its pinned certificate fingerprint come from <slot-root>/slot.env
   (FOUNDRY_URL, FOUNDRY_TLS_FINGERPRINT, the last line of each, read as slot-secrets reads
   them), or, when slot.env names no router, from <slot-root>/slot.json (router, fingerprint).
-  An https router needs its fingerprint (the certificate's SHA-256 must match it); an http
-  router is allowed (D63: the key then travels in clear on the LAN).
+  With a fingerprint the certificate's SHA-256 must match it. An https router without one must
+  pass this machine's normal check (chain, name, dates). An http router is allowed (D63: the key
+  then travels in clear on the LAN).
 - The slot key is <slot-root>/slot-key.txt (--key-file in its place).
 - POST /v1/foundry/secrets/lanes-key with the slot key. The answer's key is written to --out
   only when it looks like a client key (^[A-Za-z0-9_-]{20,200}$), in a new file (never over
@@ -21,7 +22,7 @@ does (install/slot.ps1's helper, `lanes-key`):
 - Neither key is ever printed. One line says what happened.
 
 Exit codes: 0 written, 1 the router refused, did not answer or gave no client key, 2 not
-configured (no router, no slot key, an https router without a fingerprint, --out already there).
+configured (no router, no slot key, a fingerprint that is none, --out already there).
 Standard library only.
 """
 
@@ -115,10 +116,9 @@ class PinnedHTTPS(http.client.HTTPSConnection):
 def _conn(url: str, fingerprint: str, timeout: float):
     u = urllib.parse.urlsplit(url.rstrip("/"))
     if u.scheme == "https":
-        if not fingerprint:
-            raise NotConfigured("an https router needs its certificate's fingerprint "
-                                "(FOUNDRY_TLS_FINGERPRINT in slot.env): run install\\slot.ps1 "
-                                "on this slot again")
+        if not fingerprint:                      # the normal check, before the key is sent
+            return http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=timeout,
+                                               context=ssl.create_default_context()), u
         if not re.fullmatch(r"[0-9A-Fa-f]{64}", fingerprint.replace(":", "")):
             raise NotConfigured("the router's fingerprint in slot.env is not a SHA-256: run "
                                 "install\\slot.ps1 on this slot again")

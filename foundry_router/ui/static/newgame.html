@@ -231,11 +231,17 @@ function bindDone(r) {
     const m = $("#dw-m"), os = $("#dw-os").value; m.className = "msg"; m.textContent = "Making..."; wg.disabled = true;
     try {
       const x = await call("/auth/me/machines", {method: "POST", body: {name: $("#dw-name").value.trim(), project: r.project, os}});
-      const i = x.install || {};
+      // the router's own port, and its DNS name when it has one (first when this page is open
+      // through it)
+      const i = x.install || {}, cmd = w => `<div class="cmd">${esc(os === "linux" ? w.inside_lxc : w.windows)}</div>`;
+      const own = cmd(i) + (i.router_note ? `<p class="hint">${esc(i.router_note)}</p>` : "");
+      const lanes = i.public ? [`<p class="hint">Through your DNS name (no fingerprint is needed; if the installer asks about one here, stop):</p>${cmd(i.public)}`,
+                                `<p class="hint">In your own network:</p>${own}`] : [own];
+      if (i.public && !i.public.first) lanes.reverse();
       m.className = "msg ok"; m.textContent = "Code made. It works once.";
       $("#dw-out").innerHTML = `<div>Code: <b>${esc(x.code)}</b> <span class="hint">(until ${esc(x.code_expires)}; a new one is on My account)</span></div>
         <p class="hint">${os === "linux" ? "On that machine, as root:" : "In PowerShell on that PC, as yourself (not as administrator):"}</p>
-        <div class="cmd">${esc(os === "linux" ? i.inside_lxc : i.windows)}</div>${i.router_note ? `<p class="hint">${esc(i.router_note)}</p>` : ""}`;
+        ${lanes.join("")}`;
     } catch (e) { m.className = "msg bad"; m.textContent = e.message; wg.disabled = false; }
   };
 }

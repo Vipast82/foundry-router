@@ -91,7 +91,31 @@ if [ -n "$LOW" ]; then
 fi
 read -r -p "Foundry router address (e.g. http://192.168.0.10:11435): " ROUTER
 [ -n "$ROUTER" ] || die "no router address"
-ROUTER="${ROUTER%/}"; case "$ROUTER" in http://*|https://*) ;; *) ROUTER="http://$ROUTER" ;; esac
+with_scheme() {                 # with_scheme <address>: with its scheme, or 1 = the person must say which
+    # Ports 443 and 11436, and a DNS name alone, are https: a code must never go to a public name in
+    # clear. An IP address, a single name (router), a home-only name (router.lan) with a port and the
+    # router's plain port 11435 stay http, as before. A home-only name alone, or a public name with
+    # another port, can be either: asked for, never guessed
+    local a="$1" h n
+    case "$a" in http://*|https://*) printf '%s' "$a"; return 0 ;; esac
+    h="${a%%/*}"; h="${h,,}"; n="${h%%:*}"
+    case "$h" in
+        *:443|*:11436) printf 'https://%s' "$a"; return 0 ;;
+        \[*|*:11435) ;;
+        *.*) if [[ "$n" =~ [^0-9.] ]]; then
+                 case "${n%.}" in
+                     *.lan|*.local|*.home|*.internal|*.localdomain|*.localhost|*.home.arpa)
+                         [ "$h" != "$n" ] || return 1 ;;
+                     *)  [ "$h" = "$n" ] || return 1
+                         printf 'https://%s' "$a"; return 0 ;;
+                 esac
+             fi ;;
+    esac
+    printf 'http://%s' "$a"
+}
+ROUTER="${ROUTER%/}"
+NAMED="$ROUTER"
+ROUTER="$(with_scheme "$NAMED")" || die "$NAMED: write http:// or https:// before it (for example https://$NAMED)"
 read -r -s -p "Enrollment code from Access → Machines (typing is hidden): " CODE; echo
 [ -n "$CODE" ] || die "no enrollment code"
 
@@ -105,14 +129,19 @@ if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     die "the router's release is not a release number (n.n.n): ${VERSION//[![:print:]]/?}"
 fi
 ok "router v$VERSION"
-FP=""
-if [[ "$ROUTER" == https://* ]]; then
+# is an https router's certificate one this host trusts by itself (chain, name, dates)? Else why
+# not, in $TLS_WHY. Sends nothing but a GET /health (-q: no option from a ~/.curlrc)
+TLS_WHY=""
+router_trusted() { TLS_WHY=$(curl -q -sS -m 15 -o /dev/null "$1/health" 2>&1) && return 0; TLS_WHY="${TLS_WHY%%$'\n'*}"; return 1; }
+FP=""                           # stays empty when the certificate is trusted: nothing is asked or pinned
+if [[ "$ROUTER" == https://* ]] && ! router_trusted "$ROUTER"; then
     hp="${ROUTER#https://}"; hp="${hp%%/*}"
     case "$hp" in *:*) ;; *) hp="$hp:443" ;; esac
     FP=$(echo | openssl s_client -connect "$hp" 2>/dev/null | openssl x509 -noout -fingerprint -sha256 | cut -d= -f2)
     echo "   router certificate SHA-256: $FP"
-    echo "   If this is your reverse proxy's name, stop: use https://<router>:11436."
-    echo "   A proxy's certificate is renewed and this machine would then be cut off."
+    echo "   This host does not trust it by itself (${TLS_WHY})."
+    echo "   If you gave your DNS name, stop: a trusted certificate asks nothing, so something is"
+    echo "   wrong there."
     [ "$(ask "Same as Access → Secrets → Transport shows? y/n" "n")" = y ] || die "stopped: certificate not confirmed"
 fi
 # v0.181.356 (sums): the downloaded installer is checked against the release's SHA256SUMS

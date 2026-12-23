@@ -174,7 +174,7 @@ VIEWS.start = () => {
   const r = W.restored, st = W.staged_restore;
   const plainWarn = location.protocol === "http:" && !W.https.allow_http
     ? `<div class="card"><span class="pill bad">HTTPS only</span> This router takes passphrases and keys only over HTTPS: open
-        <code>https://${esc(location.hostname)}:${esc(W.https.port)}/ui/setup</code>.</div>` : "";
+        <code>${esc(!W.https.enabled && W.https.public || `https://${location.hostname}:${W.https.port}`)}/ui/setup</code>.</div>` : "";
   return `<h2>Welcome</h2>
     <p class="hint">This wizard sets up the router in order. Each step is also in the full UI, so you can skip any step and come back later.</p>
     ${plainWarn}

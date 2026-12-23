@@ -93,7 +93,8 @@ _NO_WINDOW = _plat.NO_WINDOW
 # v0.181.367: its push check names the slot's own place to the gate runner
 # v0.181.376: studio-reopen says when Rojo did not restart; an option without its value ends; the
 # installer starts again what it stopped
-WINDOWS_SCRIPTS_RELEASE = "0.181.376"
+# v0.181.379: an https router with a trusted certificate needs no fingerprint (the installer, slot keys)
+WINDOWS_SCRIPTS_RELEASE = "0.181.379"
 REPAIR_HINT = ("run install\\slot.ps1 -Repair on it as its administrator when it is idle "
                "(with -StudioUser again if it runs Studio gates)")
 # v0.181.355 (slot upgrade): with [automation] slot_auto_upgrade on, an idle remote Windows slot

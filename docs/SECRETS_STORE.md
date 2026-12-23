@@ -120,17 +120,24 @@ Every answer, refusals included, is in the pull log.
   app over TLS.
   - The router makes a self-signed certificate once (`<data>/tls/`, key mode 600), and the page
     shows its SHA-256 fingerprint.
-  - Clients pin that fingerprint (`FOUNDRY_TLS_FINGERPRINT`); there is no CA.
+  - Clients pin that fingerprint (`FOUNDRY_TLS_FINGERPRINT`); there is no CA. With no fingerprint the
+    certificate must be one the machine trusts by itself, else nothing is sent.
   - **Restart the router** after turning it on or changing the port.
   - The router's `docker-compose.yml` publishes the port (`FOUNDRY_TLS_PORT`, default 11436).
 - With HTTP off, every secret value travels only over HTTPS. Open the Secrets page itself on
   `https://<router>:11436/ui` to set values or unlock. Plain HTTP can't be turned off until the
-  HTTPS listener is on.
+  HTTPS listener is on, or a trusted reverse proxy with a public address is in use. Without the listener,
+  save it on the page opened through the proxy; the router then refuses while a key's last pull was over
+  plain HTTP, and names it.
 - **Behind a reverse proxy** (`trusted_proxies`, `public_url`, both empty by default): a request that
   comes through the trusted proxy counts as HTTPS when the proxy says so (`X-Forwarded-Proto`), and the
   pull log shows the address the proxy reports. The same header from anybody else changes nothing.
-  Machines keep to the router's own address; the proxy's name is for browsers.
+  Machines can use the DNS name without a fingerprint when its certificate is a trusted one, or
+  `https://<router>:11436` with the fingerprint as before.
   How to set it up: [INSTALL_ROUTER.md](INSTALL_ROUTER.md), section 6.
+- **Switching the listener off, or changing its port,** cuts off the machines that read their secrets there. The
+  pull log keeps which way each pull came (the listener or the proxy), so the page names those machines and
+  saves only after you confirm it (`"confirm": true` in the request).
 
 ## Slots (contrib/studio-slot)
 
@@ -140,7 +147,7 @@ run:
 | Env (not secrets) | |
 |---|---|
 | `FOUNDRY_URL` | `http://<router>:11435` or `https://<router>:11436` |
-| `FOUNDRY_TLS_FINGERPRINT` | required with https; a mismatch stops before the request is sent |
+| `FOUNDRY_TLS_FINGERPRINT` | with https: a mismatch stops before the request is sent. Empty: the certificate must be one the machine trusts by itself |
 | `FOUNDRY_PROJECT`, `FOUNDRY_SLOT` | what to ask for |
 | `FOUNDRY_SLOT_KEY_FILE` | the slot's key, a read-only mounted file (`/run/slot-key/slot-key.txt`) |
 | `FOUNDRY_SECRETS_DIR` | `/run/secrets`, a **tmpfs**. It refuses to write to a disk-backed folder |

@@ -162,7 +162,7 @@ def test_every_read_host_is_guarded():
 def _tls_run(tmp_path, api, cmd="repair"):
     run = tmp_path / "run.py"
     run.write_text(
-        "import http.client, json, runpy, sys\n"
+        "import http.client, json, runpy, ssl, sys\n"
         "REQS = sys.argv[1]\n"
         "class Sock:\n"
         "    def getpeercert(self, binary_form=False): return b'cert-bytes'\n"
@@ -171,8 +171,11 @@ def _tls_run(tmp_path, api, cmd="repair"):
         "    def read(self): return json.dumps({'kind': 'slot', 'machine': 'm1', 'project': 'p', 'slot': 's1',\n"
         "                                       'router_version': '0.181.355', 'key': 'K' * 30}).encode()\n"
         "class Conn:\n"
-        "    def __init__(self, *a, **k): self.sock = Sock()\n"
-        "    def connect(self): pass\n"
+        "    def __init__(self, *a, **k): self.sock, self.ctx = Sock(), k['context']\n"
+        "    def close(self): pass\n"
+        "    def connect(self):\n"                    # a self-signed certificate (v0.181.379)
+        "        if self.ctx.check_hostname:\n"
+        "            e = ssl.SSLCertVerificationError(1, 'x'); e.verify_message = 'self-signed'; raise e\n"
         "    def request(self, *a, **k): open(REQS, 'a').write('request\\n')\n"
         "    def getresponse(self): return Resp()\n"
         "http.client.HTTPSConnection = Conn\n"

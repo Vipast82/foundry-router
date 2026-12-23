@@ -72,6 +72,7 @@ case "$*" in
     *"workstation fetch"*) shift 4; exec "$REAL_PY" "$STUB_DIR/fetch.py" "$@" ;;
     *"workstation apply"*) /usr/bin/cp "$6" "$STUB_DIR/applied.json"; exec /usr/bin/cat "$STUB_DIR/summary" ;;
     *"workstation profile"*) echo '{"written": []}' ;;
+    *"workstation move-router"*) echo '{"changed": ["client.toml"], "left": ["/x/other.jsonc"]}' ;;
 esac
 '''
 # `workstation fetch` with the client's own connection (foundry_client.workstation._connect)
@@ -840,6 +841,10 @@ def test_fs_golden_commands_and_text(host, case):
         assert r.rc == 3 and r.cmds() == fs_lines() and r.lan == []
         assert git(host.root / "image-src", "rev-parse", "HEAD") == host.commit
         got.append((r.plain(r.out), r.plain(r.err)))
+    if case == "no fingerprint":              # v0.181.379: the normal check, which this one fails
+        said = got[1][1].splitlines()
+        assert [x for x in said if "could not be read" in x and "certificate" in x]
+        got[1] = (got[1][0], "".join(x + "\n" for x in said if "could not be read" not in x))
     assert got[0] == got[1]
     asked = [p for p, _h in r.tls]
     assert asked == ([] if case in ("http", "no fingerprint") else ["/v1/foundry/release-source"])

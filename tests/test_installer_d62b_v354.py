@@ -196,7 +196,7 @@ def test_the_certificate_question_is_on_the_console_not_on_captured_stdout(tmp_p
     api = _helper(tmp_path, script)
     run = tmp_path / "run.py"
     run.write_text(
-        f"import http.client, json, runpy, sys\nKIND = {kind!r}\n"
+        f"import http.client, json, runpy, ssl, sys\nKIND = {kind!r}\n"
         "class Sock:\n"
         "    def getpeercert(self, binary_form=False): return b'cert-bytes'\n"
         "class Resp:\n"
@@ -204,8 +204,11 @@ def test_the_certificate_question_is_on_the_console_not_on_captured_stdout(tmp_p
         "    def read(self): return json.dumps({'kind': KIND, 'machine': 'm1', 'project': 'p', 'slot': 's1',\n"
         "                                       'router_version': '0.181.354', 'key': 'K' * 30}).encode()\n"
         "class Conn:\n"
-        "    def __init__(self, *a, **k): self.sock = Sock()\n"
-        "    def connect(self): pass\n"
+        "    def __init__(self, *a, **k): self.sock, self.ctx = Sock(), k['context']\n"
+        "    def close(self): pass\n"
+        "    def connect(self):\n"                    # a self-signed certificate (v0.181.379)
+        "        if self.ctx.check_hostname:\n"
+        "            e = ssl.SSLCertVerificationError(1, 'x'); e.verify_message = 'self-signed'; raise e\n"
         "    def request(self, *a, **k): pass\n"
         "    def getresponse(self): return Resp()\n"
         "http.client.HTTPSConnection = Conn\n"
@@ -344,7 +347,7 @@ $slotJson = $env:SJ
 $keyFile = Join-Path $env:TEMP 'no-such-key-354.txt'
 $Repair = $false
 $Router = $env:OPT_ROUTER
-$Fingerprint = ''
+$Fingerprint = $env:OPT_FP
 $LanesUser = $env:OPT_LANES
 $lanesAcct = $null
 if ($LanesUser) { $lanesAcct = Get-StudioAccount $LanesUser '-LanesUser' }
@@ -354,7 +357,8 @@ $prevLanes = ''; $oldLanesSid = ''; $prevStudio = ''; $oldStudioSid = ''
 """)
     tail = ('[Console]::Out.WriteLine("R router=$Router fp=$Fingerprint lanes=$LanesUser lanesSid=$($lanesAcct.Sid) '
             'prevLanes=$prevLanes prevStudio=$prevStudio oldStudio=$oldStudioSid")\n')
-    text = HEAD + _fn("Format-Shown") + _fn("Read-SlotJson") + _fn("Get-StudioChange") + stubs + blk + tail
+    text = HEAD + _fn("Format-Shown") + _fn("Read-SlotJson") + _fn("Get-StudioChange") + _fn("Update-RootCertificates") + \
+        _fn("Add-Scheme") + stubs + blk + tail
 
     def run(sj: dict | None, **opt):
         f = tmp_path / "slot.json"
@@ -363,7 +367,8 @@ $prevLanes = ''; $oldLanesSid = ''; $prevStudio = ''; $oldStudioSid = ''
         if sj is not None:
             f.write_text(json.dumps(sj), encoding="utf-8")
         env = {"SJ": str(f), "OPT_ROUTER": opt.get("router", ""), "OPT_LANES": opt.get("lanes", ""),
-               "OPT_STUDIO": opt.get("studio", ""), "FROM_CLIENT": opt.get("client", "")}
+               "OPT_STUDIO": opt.get("studio", ""), "FROM_CLIENT": opt.get("client", ""),
+               "OPT_FP": opt.get("fp", "")}
         r = _run_ps(shell, tmp_path, text, env)
         lines = r.stdout.strip().splitlines()
         return (lines[-1] if lines else "") + "", r
@@ -377,6 +382,9 @@ $prevLanes = ''; $oldLanesSid = ''; $prevStudio = ''; $oldStudioSid = ''
     # an option of this run wins; the same Studio account named again: nothing to take away
     last, r = run(sj, router="https://10.0.0.2:11436", studio="olds")
     assert last.startswith("R router=https://10.0.0.2:11436 ") and last.endswith("prevStudio= oldStudio="), r.stdout
+    # v0.181.379: -Fingerprint none forgets the stored one
+    last, r = run(sj, studio="olds", fp="none")
+    assert last.startswith("R router=http://10.0.0.1:11435 fp= lanes="), r.stdout + r.stderr
     # no -StudioUser: the recorded one goes
     last, r = run(sj)
     assert last.endswith(f"prevStudio=olds oldStudio={STUDIO}"), r.stdout

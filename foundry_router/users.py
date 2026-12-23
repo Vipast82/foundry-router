@@ -24,8 +24,8 @@ Only an admin user may use the admin pages. A `user` gets their own pages (My ac
 Roblox game page) and the control center for the projects they own (owners and data filters,
 v0.181.316 onward).
 
-Turning users on needs an enabled admin user with a password, and the HTTPS listener (or the
-HTTP switch). Turning the HTTPS listener on is a router restart, an owner step.
+Turning users on needs an enabled admin user with a password, and the HTTPS listener, a trusted
+reverse proxy this page is open through over https, or the HTTP switch. Turning the HTTPS listener on is a router restart, an owner step.
 """
 
 from __future__ import annotations
@@ -1338,13 +1338,15 @@ async def save_settings(request: Request):
                                     + (", or do this on the page opened over HTTPS through your "
                                        "reverse proxy" if proxy_trust.trusting(request) else ""),
                                     "https_needed", 409)
-                # the proxy's HTTPS is for browsers: a machine is set up on the router's own
+                # machines sign in with keys, not here: those on plain http go on as before, and
+                # those that need https must have an address for it
                 n = _machine_count(svc)
-                if n:
+                if n and not proxy_trust.public_url(_cfg(request), request.app):
                     raise UserError(f"{n} machine{'s are' if n > 1 else ' is'} set up on this "
-                                    "router, and machines use the router's own HTTPS address, not "
-                                    "the reverse proxy's: turn the HTTPS listener on first (Access "
-                                    "→ Secrets, then restart the router)", "https_needed", 409)
+                                    "router, and it has no HTTPS address for them: fill in the "
+                                    "public address (Access → Secrets → Transport), or turn the "
+                                    "HTTPS listener on there and restart the router",
+                                    "https_needed", 409)
             agg = _cfg(request).mcp_aggregator
             if agg.enabled and not str(agg.token or "").strip():
                 # v0.181.338 (D51): an empty Foundry-MCP token leaves /mcp open to the LAN,

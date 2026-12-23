@@ -338,7 +338,10 @@ def test_the_slots_container_stays_closed_off_from_its_host():
     assert set(main["build"]) == {"context", "args"}
     root, game = "${SLOT_ROOT:-/srv/studio-slot}", "${SLOT_GAME:-AnimalUprising}.git"
     assert main["volumes"] == ["studio-home:/home/studio", f"{root}/{game}:/work/{game[:-4]}:ro",
-                               f"{root}/foundry:/opt/foundry:ro", f"{root}/slot-key:/run/slot-key:ro"]
+                               f"{root}/foundry:/opt/foundry:ro", f"{root}/slot-key:/run/slot-key:ro",
+                               # v0.181.379: the host's list of trusted authorities, read only. The
+                               # folder holds public certificates; keys are in /etc/ssl/private
+                               "/etc/ssl/certs:/run/host-certs:ro"]
     assert gpu == {"devices": ["/dev/dri:/dev/dri"]}
     # the lanes' store: slot-access.py refuses a slot that has it
     assert set(lanes) == {"ports", "environment", "volumes"} and lanes["volumes"] == [

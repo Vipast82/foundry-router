@@ -248,23 +248,23 @@ def test_fetch_check_says_whether_this_machine_is_enrolled(tmp_path, capsys):
 
 def test_an_https_router_must_match_the_fingerprint(monkeypatch):
     import http.client
+    import ssl
+    monkeypatch.setattr(ssl.SSLCertVerificationError, "verify_message", "self-signed", raising=False)
+
+    monkeypatch.setattr(W, "_windows_roots", lambda url: None)      # no request of Windows' own
 
     class FakeSock:
         def getpeercert(self, binary_form=True):
             return b"cert"
 
-    class FakeHTTPS:
-        def __init__(self, *a, **k):
-            self.sock = FakeSock()
-            self.closed = False
-
-        def connect(self):
+        def close(self):
             pass
 
-        def close(self):
-            self.closed = True
-
-    monkeypatch.setattr(http.client, "HTTPSConnection", FakeHTTPS)
+    def connect(self):
+        if self._context.check_hostname:               # a self-signed certificate
+            raise ssl.SSLCertVerificationError(1, "self-signed")
+        self.sock = FakeSock()
+    monkeypatch.setattr(http.client.HTTPSConnection, "connect", connect)
     import hashlib
     good = hashlib.sha256(b"cert").hexdigest().upper()
     assert W._connect("https://r.test:11436", ":".join(good[i:i + 2] for i in range(0, 64, 2)))

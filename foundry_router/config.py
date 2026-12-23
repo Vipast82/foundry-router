@@ -861,7 +861,7 @@ class SecretsConfig(BaseModel):
     """The central secret store (secret_store.py, Access → Secrets). Values never
     live here: only how they may travel."""
     # Serve secret traffic (pulls, value writes, unlock) over plain HTTP too.
-    # Off = HTTPS only (needs https_enabled).
+    # Off = HTTPS only (needs https_enabled, or trusted_proxies with public_url).
     allow_http: bool = True
     # A second, HTTPS-only listener with a self-signed certificate the router
     # makes (<data>/tls/); its SHA-256 fingerprint is shown on Access → Secrets and
@@ -874,7 +874,7 @@ class SecretsConfig(BaseModel):
     # X-Forwarded-Proto and X-Forwarded-For count. Empty = nobody.
     trusted_proxies: list[str] = Field(default_factory=list)
     # The https address browsers reach the router at through that proxy; used only while one is
-    # trusted. Machines are set up on the router's own address.
+    # trusted. A machine set up on it checks that name's certificate the normal way.
     public_url: str = ""
     # Raise a control-center alert when a key is given the secrets scope and on
     # a key's first pull (always on while the web UI is unprotected).
@@ -1158,7 +1158,7 @@ class UsersAuthConfig(BaseModel):
     the pages keep using an admin key and nothing changes."""
     # Turn signing in on: /admin needs a session or an admin-scoped key, pages show /ui/login.
     enabled: bool = False
-    # Take passwords over plain HTTP too (off: sign-in only over the HTTPS listener, D12).
+    # Take passwords over plain HTTP too (off: sign-in only over HTTPS, D12).
     allow_http_login: bool = False
     # How long a session lasts.
     session_hours: float = Field(default=12, ge=0.25, le=24 * 30)

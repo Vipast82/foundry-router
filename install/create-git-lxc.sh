@@ -63,26 +63,36 @@ read -r -p "NAS folder for the nightly backups as the LXC will see it (Enter = s
 bold "checking the router"
 hp="${ROUTER#https://}"; hp="${hp%%/*}"
 case "$hp" in *:*) ;; *) hp="$hp:443" ;; esac
-FP=$(echo | openssl s_client -connect "$hp" 2>/dev/null | openssl x509 -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2 || true)
-[ -n "$FP" ] || die "cannot read the router's certificate at $hp"
-echo "   router certificate SHA-256: $FP"
-echo "   If this is your reverse proxy's name, stop: use https://<router>:11436."
-echo "   A proxy's certificate is renewed and this machine would then be cut off."
-[ "$(ask "Same as Access → Secrets → Transport shows? y/n" "n")" = y ] || die "stopped: certificate not confirmed"
-# the version names the release to download: read it only with the confirmed certificate pinned
+# is an https router's certificate one this host trusts by itself (chain, name, dates)? Else why
+# not, in $TLS_WHY. Sends nothing but a GET /health (-q: no option from a ~/.curlrc)
+TLS_WHY=""
+router_trusted() { TLS_WHY=$(curl -q -sS -m 15 -o /dev/null "$1/health" 2>&1) && return 0; TLS_WHY="${TLS_WHY%%$'\n'*}"; return 1; }
+FP=""                           # stays empty when the certificate is trusted: nothing is asked or pinned
+if ! router_trusted "$ROUTER"; then
+    FP=$(echo | openssl s_client -connect "$hp" 2>/dev/null | openssl x509 -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2 || true)
+    [ -n "$FP" ] || die "cannot read the router's certificate at $hp"
+    echo "   router certificate SHA-256: $FP"
+    echo "   This host does not trust it by itself (${TLS_WHY})."
+    echo "   If you gave your DNS name, stop: a trusted certificate asks nothing, so something is"
+    echo "   wrong there."
+    [ "$(ask "Same as Access → Secrets → Transport shows? y/n" "n")" = y ] || die "stopped: certificate not confirmed"
+fi
+# the version names the release to download: read it only over the trusted or confirmed certificate
 VERSION=$(python3 - "$hp" "$FP" <<'PY' || true
 import hashlib, http.client, json, ssl, sys
 host, _, port = sys.argv[1].rpartition(":")
-ctx = ssl.create_default_context(); ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE
+ctx, fp = ssl.create_default_context(), sys.argv[2].replace(":", "").upper()
+if fp:
+    ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE
 c = http.client.HTTPSConnection(host.strip("[]"), int(port), timeout=15, context=ctx)
 c.connect()
-if hashlib.sha256(c.sock.getpeercert(binary_form=True)).hexdigest().upper() != sys.argv[2].replace(":", "").upper():
+if fp and hashlib.sha256(c.sock.getpeercert(binary_form=True)).hexdigest().upper() != fp:
     sys.exit(1)
 c.request("GET", "/health")
 print(json.loads(c.getresponse().read() or b"{}").get("version", ""))
 PY
 )
-[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "cannot read the router's version at $ROUTER (with the certificate pinned)"
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "cannot read the router's version at $ROUTER (with its certificate checked)"
 ok "router v$VERSION"
 # ---- release signature (phase 8, D66): the release key (v0.181.365); never taken from the environment
 RELEASE_SIGNERS='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIERk8LVDH+fvBkYNt88uG1WJ9ZsQt5TZmqnfEM69L84V foundry-release'
@@ -225,9 +235,10 @@ ok "container $CTID is up"
 bold "running the git server installer inside it"
 pct push "$CTID" "$SETUP" /root/git-server.sh
 EXTRA=()
-[ -n "$BACKUP_DIR" ] && EXTRA=(--backup-dir "$BACKUP_DIR")
+[ -n "$FP" ] && EXTRA=(--fingerprint "$FP")
+[ -n "$BACKUP_DIR" ] && EXTRA+=(--backup-dir "$BACKUP_DIR")
 printf '%s\n' "$CODE" | pct exec "$CTID" -- bash /root/git-server.sh install \
-    --router "$ROUTER" --fingerprint "$FP" --admin "$ADMIN" --code-stdin "${EXTRA[@]}"
+    --router "$ROUTER" --admin "$ADMIN" --code-stdin "${EXTRA[@]}"
 CODE=""
 echo
 echo "Container $CTID ($NAME) runs the git server. Proxmox: it starts at boot (onboot=1)."

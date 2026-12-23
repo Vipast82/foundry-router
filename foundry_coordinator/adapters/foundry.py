@@ -16,6 +16,8 @@ import urllib.parse
 import urllib.request
 from typing import Optional
 
+from foundry_platform.router_http import Redirected, open_router
+
 
 
 def strict_schema(schema):
@@ -91,7 +93,7 @@ class FoundryClient:
         for k, v in (headers or {}).items():
             req.add_header(k, v)
         try:
-            with urllib.request.urlopen(req, timeout=timeout or self.timeout) as r:
+            with open_router(req, timeout or self.timeout) as r:
                 raw = r.read()
                 return (json.loads(raw) if raw else {}), dict(r.headers)
         except urllib.error.HTTPError as e:
@@ -199,7 +201,7 @@ class FoundryClient:
         if self.key:
             req.add_header("authorization", f"Bearer {self.key}")
         try:
-            with urllib.request.urlopen(req, timeout=20) as r:
+            with open_router(req, 20) as r:
                 raw = r.read()
                 data = json.loads(raw) if raw else {}
         except urllib.error.HTTPError as e:
@@ -215,6 +217,8 @@ class FoundryClient:
                        or "")
             msg = str((err.get("message") if isinstance(err, dict) else err) or "")
             raise FoundryError(f"GET {path}: HTTP {e.code} {code} {msg[:300]}") from None
+        except Redirected as e:                # an address to put right, not a router that is away
+            raise FoundryError(f"GET {path}: {e}") from None
         except (urllib.error.URLError, TimeoutError, ConnectionError):
             return None
         except (ValueError, http.client.HTTPException, OSError) as e:
@@ -236,7 +240,7 @@ class FoundryClient:
         if etag:
             req.add_header("if-none-match", f'"{etag}"')
         try:
-            with urllib.request.urlopen(req, timeout=20) as r:
+            with open_router(req, 20) as r:
                 raw = r.read()
                 data = json.loads(raw) if raw else {}
         except urllib.error.HTTPError as e:

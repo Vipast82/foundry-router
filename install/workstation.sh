@@ -44,7 +44,10 @@
 #   --router URL          the router (default: asks; an enrolled machine: its client.toml's)
 #   --code-stdin          read the enrollment code from stdin (non-interactive; an empty line
 #                         on an enrolled machine = repair)
-#   --fingerprint SHA256  the router's HTTPS certificate (an https router)
+#   --fingerprint SHA256  the router's HTTPS certificate (an https router with its own
+#                         certificate; without it, one this machine trusts by itself is needed,
+#                         as a DNS name with a public certificate has, else it asks). "none", with
+#                         --router https://<name>: forget the stored one and move this machine there
 #   --root DIR            where everything lives (default /srv/foundry)
 #   --repair              no code: repair / upgrade with this machine's enrolment
 #   --reenrol             ask for a code even on an enrolled machine (fresh keys)
@@ -114,6 +117,14 @@ while [ $# -gt 0 ]; do
         *) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
     esac
 done
+# v0.181.379: "none" = this machine moves to a router address with a trusted certificate: the stored
+# fingerprint is forgotten and its files follow the address (workstation move-router, below)
+MOVE=0 ; NO_PIN=0 ; CHECK_TXT=""
+if [ "$FINGERPRINT" = none ]; then
+    FINGERPRINT="" ; MOVE=1 ; NO_PIN=1      # and only the normal check decides: nothing is asked
+    [ -n "$ROUTER" ] || { echo "--fingerprint none goes with your router's DNS name: --router https://<name>" >&2; exit 1; }
+fi
+export NO_PIN
 case "$STORE" in file|auto|keyring) ;; *) echo "--secret-store: file, auto or keyring" >&2; exit 2 ;; esac
 if [ "$MODE" = uninstall ]; then
     if [ -z "$UN_STATE" ] || [ -z "$UN_GAME" ]; then
@@ -309,6 +320,7 @@ if [ "$TOOLS_ONLY" = 0 ]; then          # --tools-only (an image build) needs no
 if id "$USER_NAME" >/dev/null 2>&1 && [ -x "$FPY" ]; then
     HOME_DIR=$(getent passwd "$USER_NAME" | cut -d: -f6)
     if ENROLLED_TXT=$(cd "$ROOT" && as_user "$FPY" -m foundry_client workstation fetch --check 2>/dev/null); then
+        CHECK_TXT="$ENROLLED_TXT"
         IN_SERVICE=1                    # v0.181.312: in service (a re-enrolment too): specs only warn
         if [ "$MODE" = enrol ]; then
             ENROLLED_TXT=""
@@ -342,7 +354,33 @@ fi
 if [ -z "$ROUTER" ]; then ask ROUTER "Foundry router address (e.g. http://192.168.0.10:11435)" ""; ROUTER_FROM=given; fi
 [ -n "$ROUTER" ] || die "no router address (--router http://<router>:11435)"
 ROUTER="${ROUTER%/}"
-case "$ROUTER" in http://*|https://*) ;; *) ROUTER="http://$ROUTER" ;; esac
+with_scheme() {                 # with_scheme <address>: with its scheme, or 1 = the person must say which
+    # Ports 443 and 11436, and a DNS name alone, are https: a code must never go to a public name in
+    # clear. An IP address, a single name (router), a home-only name (router.lan) with a port and the
+    # router's plain port 11435 stay http, as before. A home-only name alone, or a public name with
+    # another port, can be either: asked for, never guessed
+    local a="$1" h n
+    case "$a" in http://*|https://*) printf '%s' "$a"; return 0 ;; esac
+    h="${a%%/*}"; h="${h,,}"; n="${h%%:*}"
+    case "$h" in
+        *:443|*:11436) printf 'https://%s' "$a"; return 0 ;;
+        \[*|*:11435) ;;
+        *.*) if [[ "$n" =~ [^0-9.] ]]; then
+                 case "${n%.}" in
+                     *.lan|*.local|*.home|*.internal|*.localdomain|*.localhost|*.home.arpa)
+                         [ "$h" != "$n" ] || return 1 ;;
+                     *)  [ "$h" = "$n" ] || return 1
+                         printf 'https://%s' "$a"; return 0 ;;
+                 esac
+             fi ;;
+    esac
+    printf 'http://%s' "$a"
+}
+NAMED="$ROUTER"
+ROUTER="$(with_scheme "$NAMED")" || die "$NAMED: write http:// or https:// before it (for example https://$NAMED)"
+if [ "$MOVE" = 1 ]; then
+    case "$ROUTER" in https://*) ;; *) die "--fingerprint none goes with your router's DNS name: --router https://<name>" ;; esac
+fi
 case "$ROUTER" in https://*) ;; *)
     [ -z "$FINGERPRINT" ] || warn "--fingerprint counts only with the router's https address (--router https://<router>:11436): not used" ;;
 esac
@@ -707,26 +745,55 @@ def _owner_fields():
     except OSError:
         enrolled = False
     return {"machine_owner": had, "has_client": enrolled}
+def http_said(status):
+    # nothing here follows a redirect
+    return (f"HTTP {status}, a redirect and not the router's own answer. Does your reverse proxy ask for "
+            "its own sign-in? It must leave out the paths that machines use (docs/INSTALL_ROUTER.md, "
+            "section 6)" if 300 <= status < 400 else f"HTTP {status}")
+def conn(router, fp):
+    # (connection, the certificate to pin or "", trusted by the normal check)
+    u = urllib.parse.urlsplit(router)
+    if u.scheme != "https":
+        return http.client.HTTPConnection(u.hostname, u.port or 80, timeout=30), "", False
+    bad = ""
+    if not fp:
+        # no fingerprint: this machine's normal check (chain, name, dates). Passed: go on, nothing
+        # is asked and nothing pinned. Only a certificate that fails it is shown and asked about
+        c = http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=30,
+                                        context=ssl.create_default_context())
+        try:
+            c.connect()
+            return c, "", True
+        except ssl.SSLCertVerificationError as e:
+            c.close()
+            bad = e.verify_message or str(e)
+            if os.environ.get("NO_PIN") == "1":     # --fingerprint none: this check alone decides
+                sys.exit("\n✗ the router's certificate is not trusted here (" + bad + "): stopped, nothing sent. "
+                         "With --fingerprint none only a trusted certificate counts: is the address your "
+                         "DNS name, and its certificate in date")
+    ctx = ssl.create_default_context(); ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE
+    c = http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=30, context=ctx)
+    c.connect()
+    got = hashlib.sha256(c.sock.getpeercert(binary_form=True)).hexdigest().upper()
+    got = ":".join(got[i:i + 2] for i in range(0, len(got), 2))
+    if fp and fp.replace(":", "").upper() != got.replace(":", ""):
+        sys.exit(f"\n✗ the router's certificate is {got}, not the one expected: stopped")
+    if not fp:
+        print(f"   router certificate SHA-256: {got}")
+        print(f"   This machine does not trust it by itself ({bad}).")
+        print("   If you gave your DNS name, stop: a trusted certificate asks nothing, so something is\n   wrong there.")
+        try:
+            yes = input("   Same as Access → Secrets → Transport shows? [y/N] ").strip().lower() == "y"
+        except EOFError:                     # nobody to ask (--code-stdin)
+            yes = False
+        if not yes:
+            sys.exit("\n✗ stopped: certificate not confirmed")
+    return c, got, False
 cmd = sys.argv[1]
 if cmd == "enroll":
     router, out, fp = os.environ["ROUTER"], os.environ["OUT"], os.environ.get("FINGERPRINT", "")
-    u = urllib.parse.urlsplit(router)
     try:
-        if u.scheme == "https":
-            ctx = ssl.create_default_context(); ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE
-            c = http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=30, context=ctx)
-            c.connect()
-            got = hashlib.sha256(c.sock.getpeercert(binary_form=True)).hexdigest().upper()
-            got = ":".join(got[i:i + 2] for i in range(0, len(got), 2))
-            if fp and fp.replace(":", "").upper() != got.replace(":", ""):
-                sys.exit(f"\n✗ the router's certificate is {got}, not the one expected: stopped")
-            if not fp:
-                print(f"   router certificate SHA-256: {got}")
-                print("   If this is your reverse proxy's name, stop: use https://<router>:11436.\n   A proxy's certificate is renewed and this machine would then be cut off.")
-                if input("   Same as Access → Secrets → Transport shows? [y/N] ").strip().lower() != "y":
-                    sys.exit("\n✗ stopped: certificate not confirmed")
-        else:
-            c, got = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=30), ""
+        c, got, trusted = conn(router, fp)
         c.request("POST", "/v1/foundry/enroll",
                   json.dumps({"code": os.environ["CODE"], "hostname": socket.gethostname(),
                               **_owner_fields()}),
@@ -741,12 +808,13 @@ if cmd == "enroll":
     if r.status != 200:
         e = data.get("error") or {}
         sys.exit("\n✗ the router refused the code: "
-                 + ((e.get("message") if isinstance(e, dict) else str(e)) or f"HTTP {r.status}"))
+                 + ((e.get("message") if isinstance(e, dict) else str(e)) or http_said(r.status)))
     if data.get("kind") != "workstation":
         sys.exit("\n✗ this code is for a Studio slot, not a workstation (use setup-host.sh)")
-    # tls_pinned: the certificate this answer was read with, compared or confirmed ("" over http)
-    data["router"], data["tls_pinned"] = router, got
-    data.setdefault("router_http", router if u.scheme == "http" else "")
+    # tls_pinned: the certificate this answer was read with, compared or confirmed ("" over http);
+    # tls_trusted: the normal check passed. Both always over what the router sent
+    data["router"], data["tls_pinned"], data["tls_trusted"] = router, got, trusted
+    data.setdefault("router_http", router if router.startswith("http://") else "")
     fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
         json.dump(data, f)
@@ -754,14 +822,16 @@ if cmd == "enroll":
     print(f"   ✓ {'project added' if kept else 'enrolled'}: {data['machine']} for {data['project']}; "
           f"router v{data['router_version']}" + (f" (keys kept: {len(kept)})" if kept else ""))
 elif cmd == "pinned":     # pinned <router> <fingerprint>: tls_pinned of a repair answer
-    # `workstation fetch` compares an https router with the fingerprint, else it fails; an
-    # older client does not write which one. Nothing the router sent counts over plain http
+    # `workstation fetch` compares an https router with the fingerprint, or (none given) makes the
+    # normal check, else it fails; an older client does not write which one. Nothing the router
+    # sent counts over plain http
     with open(os.environ["OUT"], encoding="utf-8") as f:
         d = json.load(f)
     fp = sys.argv[3].replace(":", "").strip().upper()
-    if not sys.argv[2].startswith("https://"):
+    d["tls_trusted"] = sys.argv[2].startswith("https://") and not fp
+    if not sys.argv[2].startswith("https://") or not fp:
         d["tls_pinned"] = ""
-    elif fp:
+    else:
         d["tls_pinned"] = ":".join(fp[i:i + 2] for i in range(0, len(fp), 2))
     with open(os.environ["OUT"], "w", encoding="utf-8") as f:
         json.dump(d, f)
@@ -799,6 +869,8 @@ else
     FOUNDRY_CLIENT_CONFIG="${FOUNDRY_CLIENT_CONFIG:-$HOME_DIR/.config/foundry-client/client.toml}" \
         CODE="$CODE" ROUTER="$ROUTER" FINGERPRINT="$FINGERPRINT" OUT="$ENROLL" rpy "$API" enroll
     umask 022
+    # one confirmed just now is pinned from here on (root's record, the Studio slot installer)
+    [ -n "$FINGERPRINT" ] || FINGERPRINT="$(py get tls_pinned)"
 fi
 CODE=""
 [ "$REPAIR" = 1 ] || give_enroll
@@ -814,7 +886,7 @@ ORIGIN="$REPO"
 release_source() {
     local rc=0 trusted=no
     [ -z "${FOUNDRY_REPO:-}" ] || return 0
-    [ -z "$(py get tls_pinned)" ] || trusted=yes
+    if [ -n "$(py get tls_pinned)" ] || [ "$(py get tls_trusted)" = True ]; then trusted=yes; fi
     as_user tee "$WORK/release-fetch.py" >/dev/null <<'RELEASE_FETCH'
 # ---- release fetch (phase 8 R5b): the same text in every installer (install/release-fetch.py)
 """Foundry at one release from the router's release sources, read and checked, in a bare
@@ -823,8 +895,8 @@ repository the installer then clones from. Standard library and git only.
     python release-fetch.py <release> <new folder> <trusted: yes|no>   (the list on stdin)
 
 The list is the `release_sources` of an enrolment or repair answer, or GET
-/v1/foundry/release-source. Trusted = read over https with the router's certificate pinned; else
-only GitHub's default repository in it counts. Exit codes:
+/v1/foundry/release-source. Trusted = read over https with the router's certificate pinned, or
+trusted here; else only GitHub's default repository in it counts. Exit codes:
   0   the folder holds refs/tags/v<release> and refs/heads/main
   10  nothing to do: GitHub's default repository only and no release key (nothing was requested)
   12  stopped: no source, or no signature, could be read now. Try again later
@@ -964,7 +1036,8 @@ def sources(doc, trusted):
                 continue
             if not trusted:
                 note("the router names a LAN copy, but its answer did not come over https with its "
-                     "certificate pinned: only GitHub is used (give the router's https address)")
+                     "certificate pinned or trusted: only GitHub is used (give the router's https "
+                     "address)")
                 continue
             user, token = str(e.get("read_user") or ""), str(e.get("read_token") or "")
             if not (re.fullmatch(r"[A-Za-z0-9._-]{1,40}", user)
@@ -1292,6 +1365,18 @@ PROFILE=$(cd "$ROOT" && as_user "$FPY" -m foundry_client workstation profile --e
 ok "project.toml and kilo.jsonc ($(echo "$PROFILE" | rpy -c 'import json,sys; w=json.load(sys.stdin)["written"]; print("written: " + ", ".join(w) if w else "kept as they were")'))"
 echo "$PROFILE" | rpy -c 'import json,sys; [print("   ! " + p) for p in json.load(sys.stdin).get("problems") or []]'
 case " $CLIENTS " in *" opencode "*) ok "coding client: OpenCode (components.opencode on; opencode.jsonc)" ;; esac
+if [ "$MOVE" = 1 ]; then
+    # the address it had: the apply step above fills the new one in over the client's default
+    OLD_AT=$(echo "$CHECK_TXT" | rpy -c 'import json,sys; print(json.load(sys.stdin).get("backend_url",""))' 2>/dev/null || true)
+    if MOVED=$(cd "$ROOT" && as_user "$FPY" -m foundry_client workstation move-router --router "$ROUTER" --root "$ROOT" \
+            ${OLD_AT:+--old "$OLD_AT"}); then
+        KEYS_CHANGED=1                         # a running client starts again with the new address
+        ok "this machine uses $ROUTER from now on, and keeps no fingerprint"
+        echo "$MOVED" | rpy -c 'import json,sys; [print("   ! " + p + " names another router address: look at it by hand") for p in json.load(sys.stdin)["left"]]'
+    else
+        warn "this machine still uses its old address: run this installer again with the same options"
+    fi
+fi
 if [ "$TOOLS" = 1 ]; then
     # the release's install/components.toml: machine-wide steps as root (apt, /usr/local,
     # /opt), then the per-user ones (the game's rokit.toml tools, Studio plugins) as $USER_NAME
@@ -1405,7 +1490,7 @@ uctl "$FPY" -m foundry_client install-service >/dev/null || die "could not insta
 if [ "$WAS_ACTIVE" = 1 ] && [ "$KEYS_CHANGED" = 1 ]; then
     # (re-)enrolled: the old keys are revoked; the client and everything it started (the
     # coordinator, Kilo, OpenCode) start again with the new ones
-    uctl systemctl --user restart foundry-client.service && ok "the running client restarted with the new keys" \
+    uctl systemctl --user restart foundry-client.service && ok "the running client restarted with the new settings" \
         || warn "could not restart the client: systemctl --user restart foundry-client (as $USER_NAME)"
 fi
 up=0

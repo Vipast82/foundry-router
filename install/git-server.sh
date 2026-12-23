@@ -11,6 +11,9 @@
 #       Installs Forgejo, makes the admin user (its first password is shown once), enrols with a
 #       code from the router's Access → Git servers, and sets up the nightly backup and the
 #       status report. Run it again to repair or to enrol again with a new code.
+#       Without --fingerprint (and with none stored) the router's certificate must be one this
+#       machine trusts by itself, as a DNS name with a public certificate has; else it asks.
+#       --fingerprint none forgets the stored one.
 #   git-server.sh update [--forgejo-version <X.Y.Z>]
 #       A backup first, then the newest Forgejo release (or the version given), and this
 #       script from the router's release. From v0.181.359 it also raises Forgejo's [attachment]
@@ -30,7 +33,7 @@
 # router's report token.
 set -euo pipefail
 
-VERSION="0.181.378"                          # this script's Foundry release
+VERSION="0.181.379"                          # this script's Foundry release
 STATE=/etc/foundry-git                       # git.env (settings), router.env (0600)
 WORK=/var/lib/forgejo                        # Forgejo's WORK_PATH
 CONF=/etc/forgejo/app.ini
@@ -201,8 +204,9 @@ as_git() { runuser -u "$GIT_USER" -- "$@"; }
 fj() { as_git "$BIN" --config "$CONF" --work-path "$WORK" "$@"; }
 
 # ---------------------------------------------------------------- the router helper (python3)
-# One small helper for every call to the router: the certificate pinned (or shown and confirmed
-# once), the code and tokens passed on stdin or in a 0600 file, never on the command line.
+# One small helper for every call to the router: the certificate pinned (given, or shown and
+# confirmed once), or with none pinned checked the normal way (chain, name, dates); the code and
+# tokens passed on stdin or in a 0600 file, never on the command line.
 API="$RUNDIR/router-api.py"
 write_api() {
     mkdir -p "$RUNDIR"; chmod 700 "$RUNDIR"
@@ -213,13 +217,23 @@ def conn(router, fp):
     u = urllib.parse.urlsplit(router)
     if u.scheme != "https":
         sys.exit("✗ the router's address must be its HTTPS one (https://<router>:<https port>)")
-    ctx = ssl.create_default_context(); ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE
+    ctx = ssl.create_default_context()
+    if not fp:
+        c = http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=30, context=ctx)
+        try:
+            c.connect()
+        except ssl.SSLCertVerificationError as e:
+            sys.exit(f"✗ the router's certificate is not trusted here ({e.verify_message or e}), and "
+                     "none is pinned: stopped")
+        return c, ""
+    ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE
     c = http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=30, context=ctx)
     c.connect()
     got = hashlib.sha256(c.sock.getpeercert(binary_form=True)).hexdigest().upper()
-    if not fp or fp.replace(":", "").upper() != got:
+    if fp.replace(":", "").upper() != got:
         c.close()
-        sys.exit("✗ the router's certificate is not the one pinned: stopped")
+        sys.exit("✗ the router's certificate is not the one pinned: stopped. (For your DNS name with a "
+                 "trusted certificate: git-server.sh install --fingerprint none forgets it)")
     return c, got
 
 def call(c, method, path, body=None, token=""):
@@ -235,9 +249,15 @@ def call(c, method, path, body=None, token=""):
         data = {}
     return r.status, data
 
+def http_said(status):
+    # nothing here follows a redirect
+    return (f"HTTP {status}, a redirect and not the router's own answer. Does your reverse proxy ask for "
+            "its own sign-in? It must leave out the paths that machines use (docs/INSTALL_ROUTER.md, "
+            "section 6)" if 300 <= status < 400 else f"HTTP {status}")
+
 def why(status, data):
     e = data.get("error") or {}
-    return (e.get("message") if isinstance(e, dict) else str(e)) or f"HTTP {status}"
+    return (e.get("message") if isinstance(e, dict) else str(e)) or http_said(status)
 
 def save(path, text):
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -274,7 +294,7 @@ elif cmd == "report":
         vals[k] = v
     body = json.loads(sys.stdin.read() or "{}")
     try:
-        c, _ = conn(vals["FOUNDRY_URL"], vals.get("FOUNDRY_TLS_FINGERPRINT") or "x")
+        c, _ = conn(vals["FOUNDRY_URL"], vals.get("FOUNDRY_TLS_FINGERPRINT") or "")
         st, data = call(c, "POST", "/v1/foundry/git-server/status", body,
                         token=vals["FOUNDRY_REPORT_TOKEN"])
     except (OSError, KeyError) as e:
@@ -287,12 +307,12 @@ elif cmd == "report":
         subprocess.run(["systemctl", "start", "--no-block", "foundry-git-backup.service"],
                        check=False)
         print("the router asked for a new backup: started")
-elif cmd == "version":                       # the router's version, its certificate pinned
+elif cmd == "version":                       # the router's version, its certificate checked
     vals = {}
     for line in open(os.environ["OUT"]):
         k, _, v = line.strip().partition("=")
         vals[k] = v
-    c, _ = conn(vals["FOUNDRY_URL"], vals.get("FOUNDRY_TLS_FINGERPRINT") or "x")
+    c, _ = conn(vals["FOUNDRY_URL"], vals.get("FOUNDRY_TLS_FINGERPRINT") or "")
     st, data = call(c, "GET", "/health")
     print(str(data.get("version") or "") if st == 200 else "")
 elif cmd == "fingerprint":                   # fingerprint <pem>: SHA-256 of its DER
@@ -336,6 +356,10 @@ fj_installed() {                             # the installed Forgejo's version (
     "$BIN" --version 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "version") {split($(i + 1), a, "+"); print a[1]; exit}}'
 }
 
+# is the router's certificate one this machine trusts by itself (chain, name, dates)? Else why not,
+# in $TLS_WHY. Sends nothing but a GET /health (-q: no option from a ~/.curlrc)
+TLS_WHY=""
+router_trusted() { TLS_WHY=$(curl -q -sS -m 15 -o /dev/null "$1/health" 2>&1) && return 0; TLS_WHY="${TLS_WHY%%$'\n'*}"; return 1; }
 router_fp() {                                # router_fp <https://host[:port]>: its certificate's SHA-256
     local hp="${1#https://}"; hp="${hp%%/*}"
     case "$hp" in *:*) ;; *) hp="$hp:443" ;; esac
@@ -813,10 +837,11 @@ do_install() {
     ROUTER="${ROUTER%/}"
     case "$ROUTER" in https://*) ;; http://*) die "the git server enrols over HTTPS only: use the router's HTTPS address (Access → Secrets → Transport)" ;;
         *) ROUTER="https://$ROUTER" ;; esac
-    [ -n "$FINGERPRINT" ] || FINGERPRINT="$(envget "$STATE/router.env" FOUNDRY_TLS_FINGERPRINT)"
+    local no_pin=0
+    if [ "$FINGERPRINT" = none ]; then FINGERPRINT=""; no_pin=1    # the stored one is forgotten; nothing is asked
+    elif [ -z "$FINGERPRINT" ]; then FINGERPRINT="$(envget "$STATE/router.env" FOUNDRY_TLS_FINGERPRINT)"; fi
     FINGERPRINT="$(printf '%s' "$FINGERPRINT" | tr -d ': ' | tr '[:lower:]' '[:upper:]')"
     [ -z "$FINGERPRINT" ] || [[ "$FINGERPRINT" =~ ^[0-9A-F]{64}$ ]] || bad "--fingerprint: the router certificate's SHA-256 (64 hex characters)"
-    [ -n "$FINGERPRINT" ] || [ "$CODE_STDIN" = 0 ] || bad "--code-stdin needs --fingerprint (the router certificate's SHA-256)"
     local code=""
     if [ "$CODE_STDIN" = 1 ]; then read -r code || true
     else read -r -s -p "Enrollment code from Access → Git servers (typing is hidden): " code || true; echo; fi
@@ -827,12 +852,16 @@ do_install() {
     DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git git-lfs curl openssl python3 \
         sqlite3 unzip openssh-client ca-certificates >/dev/null
     ok "git, git-lfs, openssl, sqlite3, python3"
-    if [ -z "$FINGERPRINT" ]; then
+    # (here, not earlier: a new machine has curl and the list of trusted authorities only now)
+    if [ -z "$FINGERPRINT" ] && ! router_trusted "$ROUTER"; then
+        [ "$no_pin" = 0 ] || die "the router's certificate is not trusted here (${TLS_WHY}). With --fingerprint none only a trusted certificate counts: is the address your DNS name, and its certificate in date?"
+        [ "$CODE_STDIN" = 0 ] || bad "--code-stdin needs --fingerprint (the router certificate's SHA-256): this machine does not trust it by itself (${TLS_WHY})"
         FINGERPRINT="$(router_fp "$ROUTER" || true)"
         [ -n "$FINGERPRINT" ] || die "cannot read the router's certificate at $ROUTER"
         say "   router certificate SHA-256: $(printf '%s' "$FINGERPRINT" | sed 's/../&:/g; s/:$//')"
-        say "   If this is your reverse proxy's name, stop: use https://<router>:11436."
-        say "   A proxy's certificate is renewed and this machine would then be cut off."
+        say "   This machine does not trust it by itself (${TLS_WHY})."
+        say "   If you gave your DNS name, stop: a trusted certificate asks nothing, so something is"
+        say "   wrong there."
         local yn=""
         read -r -p "   Same as Access → Secrets → Transport shows? [y/N] " yn || true
         [ "$yn" = y ] || [ "$yn" = Y ] || die "stopped: the router's certificate was not confirmed"

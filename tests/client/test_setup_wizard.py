@@ -9,7 +9,7 @@ import sys
 import pytest
 from fastapi.testclient import TestClient
 
-from foundry_client import api, config, secrets, setup_api as SA
+from foundry_client import api, config, secrets, setup_api as SA, workstation
 from foundry_client import doctor as D
 from foundry_client.manager import Manager
 from foundry_client.provision.runner import Result
@@ -102,6 +102,8 @@ def env(tmp_path, monkeypatch):
     sent, answer, lifted = [], [200, dict(ENROL)], []
 
     def connect(router, fp):
+        if router.startswith("https://") and not fp:         # as the client's own connection
+            raise workstation.NotTrusted("self-signed certificate")
         return FakeConn(answer, sent)
 
     def elevate(ids, action, emit):

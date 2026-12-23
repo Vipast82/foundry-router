@@ -50,19 +50,35 @@ def log(msg: str) -> None:
     print(f"slot-keys: {msg}", file=sys.stderr, flush=True)
 
 
+class PinnedHTTPS(http.client.HTTPSConnection):
+    """HTTPS to a self-signed router: no CA check, the certificate's SHA-256 must match. On every
+    connect: http.client connects again by itself after an answer with "Connection: close"."""
+
+    def __init__(self, host, port, fingerprint: str, timeout: float):
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        super().__init__(host, port, timeout=timeout, context=ctx)
+        self.want = fingerprint.replace(":", "").strip().lower()
+
+    def connect(self):
+        super().connect()
+        der = self.sock.getpeercert(binary_form=True) or b""
+        if hashlib.sha256(der).hexdigest() != self.want:
+            self.close()
+            raise OSError("the router's certificate does not match the slot's fingerprint")
+
+
 def connect(router: str, fp: str):
     u = urllib.parse.urlsplit(router)
     if u.scheme != "https":
         return http.client.HTTPConnection(u.hostname, u.port or 80, timeout=20)
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE          # pinned below instead (a self-signed router cert)
-    c = http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=20, context=ctx)
+    if fp:
+        c = PinnedHTTPS(u.hostname, u.port or 443, fp, 20)
+    else:                                    # the normal check (chain, name, dates)
+        c = http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=20,
+                                        context=ssl.create_default_context())
     c.connect()
-    got = hashlib.sha256(c.sock.getpeercert(binary_form=True)).hexdigest().upper()
-    if not fp or fp.replace(":", "").upper() != got:
-        c.close()
-        raise OSError("the router's certificate does not match the slot's fingerprint")
     return c
 
 

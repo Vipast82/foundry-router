@@ -280,16 +280,47 @@ def public_host(cfg, app=None) -> str:
 # in a command: the reader puts the router's address there; .invalid is a name nobody can have
 OWN_ADDRESS = "ROUTER-ADDRESS.invalid"
 OWN_NOTE = ("This page is open through your reverse proxy, so the router cannot see its own address "
-            f"here. In the commands, write the router's own address on your network in place of "
-            f"{OWN_ADDRESS}, not the proxy's name: a proxy's certificate is renewed, and the machine "
-            "would then be cut off.")
+            f"here. In these commands, write the router's own address on your network in place of "
+            f"{OWN_ADDRESS}, not your DNS name: they use the router's own port.")
+
+
+OWN_OFF = ("This router's HTTPS port is off and it hands out keys over HTTPS only, so this way does not "
+           "work now: use your DNS name, or turn the HTTPS listener on (Access → Secrets → "
+           "Transport, then restart the router).")
+
+
+# the same for a git server on a router without a public address
+OWN_OFF_ONLY = ("This router's HTTPS port is off and a git server enrols over HTTPS only: turn the HTTPS "
+                "listener on first (Access → Secrets → Transport, then restart the router).")
+
+
+def machine_where(cfg, app=None) -> str:
+    """Where a machine refused over plain HTTP should go: the router's own HTTPS port, or the
+    public address while that port is off (what is open, never a port nothing listens on)."""
+    url = "" if cfg.secrets.https_enabled else public_url(cfg, app)
+    return url or f"the HTTPS port {cfg.secrets.https_port}"
 
 
 def machine_host(request, cfg, host: str) -> str:
-    """The host a machine's commands name: `host`, which this page came in on, or OWN_ADDRESS
-    when that is the proxy's. Machines are set up on the router's own address."""
+    """The host in the commands for the router's own port: `host`, which this page came in on, or
+    OWN_ADDRESS when that is the proxy's."""
     public = urlsplit(str(cfg.secrets.public_url or "")).hostname or ""
     return OWN_ADDRESS if via_proxy(request) or (public and host.lower() == public) else host
+
+
+def machine_public(request, cfg, commands, https_only: bool = False) -> dict:
+    """{"public": the commands through the public address, "first": is this page open through
+    it}; {} while no proxy is in use or no public address is set. `commands(url)`: the set for
+    that address. No fingerprint goes with it: the proxy's certificate is renewed, and the
+    installers check it the normal way (chain, name, dates). `https_only`: these machines never use
+    plain http, whatever the settings allow."""
+    url = public_url(cfg, request.app)
+    if not url:
+        return {}
+    out = {"public": {"router_url": url, **commands(url), "first": own_origin(request) == url}}
+    if not cfg.secrets.https_enabled and (https_only or not cfg.secrets.allow_http):
+        out["router_note"] = OWN_OFF
+    return out
 
 
 # ------------------------------------------------------------------------------ one request
@@ -433,6 +464,12 @@ def via_proxy(request_or_scope) -> bool:
 def said_https(request_or_scope) -> bool:
     """It came through a trusted proxy, and that proxy says https."""
     return via_proxy(request_or_scope) and _info(request_or_scope).get("https") is True
+
+
+def own_tls(request_or_scope) -> bool:
+    """It came in on the router's own HTTPS port, whatever a proxy said: a trusted proxy may call
+    that port as well, and then needs it just like a machine that does."""
+    return asked(request_or_scope)["scheme"] in ("https", "wss")
 
 
 def client_unknown(request_or_scope) -> bool:

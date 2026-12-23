@@ -14,7 +14,8 @@
          change), settings, pull log. No route returns a value.
 
 Transport (Victor 2026-10-31): `secrets.allow_http` off = pulls, value writes and
-passphrase entry only over the HTTPS listener (`secrets.https_enabled`).
+passphrase entry only over the HTTPS listener (`secrets.https_enabled`) or a trusted
+reverse proxy that says https (proxy_trust.py).
 The admin key is optional (`client_auth.protect_admin`). While it is off, the
 page shows a warning, and new secret access raises an alert
 (`secrets.alert_on_new_access`).
@@ -65,6 +66,8 @@ def _need_transport(request: Request) -> None:
         pub = proxy_trust.public_url(_cfg(request), request.app)
         if pub and not request.url.path.startswith("/v1/"):       # a machine keeps to the port
             where = f"{pub} or the HTTPS port {sec.https_port}" if sec.https_enabled else pub
+        elif pub and not sec.https_enabled:
+            where = pub                                  # that port is off
         raise SecretStoreError(f"this router serves secrets only over HTTPS: use {where}",
                                "https_only", 403)
 
@@ -144,10 +147,12 @@ async def pull_bundle(request: Request, project: str = "", slot: str = ""):
     addr = str(c.get("client_addr") or "")
     agent = str(c.get("user_agent") or "")
     tr = _transport(request)
+    via = "own" if proxy_trust.own_tls(request) else "proxy" if proxy_trust.said_https(request) else ""
     project, slot = str(project or "").strip(), str(slot or "").strip()
 
     def refuse(e: SecretStoreError):
-        store.record_pull(who, addr, agent, tr, project, slot, [], "refused", f"{e.code}: {e}")
+        store.record_pull(who, addr, agent, tr, project, slot, [], "refused", f"{e.code}: {e}",
+                          via)
         return _err(e)
 
     try:
@@ -215,7 +220,7 @@ async def pull_bundle(request: Request, project: str = "", slot: str = ""):
                        f"{'/' + slot if slot else ''}) at {addr or 'an unknown address'}, but "
                        "the store is locked (the router restarted). Unlock it on Access → "
                        "Secrets. Slots keep the files they pulled last until then.", project)
-            store.record_pull(who, addr, agent, tr, project, slot, [], "locked", e.code)
+            store.record_pull(who, addr, agent, tr, project, slot, [], "locked", e.code, via)
             return _err(e)
         # no passphrase was ever set, so there are no values: the slot still gets its settings
         # (a LOCKED store answers 503 above, so slots keep their files)
@@ -223,9 +228,9 @@ async def pull_bundle(request: Request, project: str = "", slot: str = ""):
     etag = _etag(served, config)
     first = not store.has_pulled(who)
     if (request.headers.get("if-none-match") or "").strip() == etag:
-        store.record_pull(who, addr, agent, tr, project, slot, served, "unchanged")
+        store.record_pull(who, addr, agent, tr, project, slot, served, "unchanged", via=via)
         return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "no-store"})
-    store.record_pull(who, addr, agent, tr, project, slot, served, "ok")
+    store.record_pull(who, addr, agent, tr, project, slot, served, "ok", via=via)
     if first and _cfg(request).secrets.alert_on_new_access:
         _alert(request, f"secrets_first_pull:{who}", "secrets_access", "info",
                f"{who} pulled secrets for the first time",
@@ -471,6 +476,100 @@ def _proxy_lockout(request: Request, cfg, sec) -> None:
                                "listener on and restart the router first", "https_needed", 409)
 
 
+def _last_pulled(request: Request, cfg, way: str) -> str:
+    """The enabled keys whose newest pull came this way (SecretStore.pullers), for a sentence."""
+    keys = {c.name for c in cfg.clients or [] if c.enabled}
+    late = [n for n in _store(request).pullers(way) if n in keys]
+    return ", ".join(late[:5]) + (f" and {len(late) - 5} more" if len(late) > 5 else "")
+
+
+def _listener_users(request: Request, cfg, sec, confirmed: bool) -> None:
+    """Refuse to switch the router's own HTTPS listener off, or to move its port, under machines that
+    read their secrets there, until an admin confirms it. Such a machine is set up on that address
+    (most with its fingerprint) and does not find another by itself. The same when this page itself
+    came in there: it is open on that port, or the reverse proxy calls it."""
+    cur = cfg.secrets
+    if confirmed or not cur.https_enabled or (sec.https_enabled and sec.https_port == cur.https_port):
+        return
+    late, here = _last_pulled(request, cfg, "own"), proxy_trust.own_tls(request)
+    if here and proxy_trust.via_proxy(request):
+        raise SecretStoreError(
+            f"This page came in through your reverse proxy, which calls the router's own HTTPS port "
+            f"{cur.https_port}: your DNS name would stop working for browsers and machines. Let the "
+            f"proxy call {_other_port(cfg, sec)} first, or save this again with a confirmation",
+            "machines_on_listener", 409)
+    if here and not late:
+        raise SecretStoreError(f"This page is open on the router's own HTTPS port {cur.https_port} and "
+                               f"would not open there again. The router's other address is "
+                               f"{_other_port(cfg, sec)}. Save this again with a confirmation",
+                               "machines_on_listener", 409)
+    if late:
+        new = cfg.model_copy(update={"secrets": sec})
+        to = f"port {sec.https_port}" if sec.https_enabled else \
+            proxy_trust.public_url(new, request.app) or "another address of this router"
+        raise SecretStoreError(f"{late} last read secrets over the router's own HTTPS port "
+                               f"{cur.https_port} and would be cut off. Move those machines to {to} "
+                               "first (run their installer again with that address; when it is your "
+                               "reverse proxy that calls this port, change the proxy), or save this "
+                               "again with a confirmation", "machines_on_listener", 409)
+
+
+def _other_port(cfg, sec) -> str:
+    """What the reverse proxy, or this page, uses instead of the listener's port of now."""
+    return f"port {sec.https_port} (after the restart)" if sec.https_enabled else \
+        f"the router's plain port {cfg.server.port}"
+
+
+def _sign_in_way(request: Request, cfg, sec) -> None:
+    """Refuse to switch the listener off while it is the only way to sign in. Without it a page
+    through the trusted proxy must do, and this request must be one that does not use the
+    listener's port itself: that proves it works."""
+    ua = cfg.users_auth
+    if not ua.enabled or ua.allow_http_login or not cfg.secrets.https_enabled or sec.https_enabled:
+        return
+    seen = proxy_trust.seen_as(request, cfg.model_copy(update={"secrets": sec}))
+    if seen["via"] and seen["https"] and proxy_trust.said_https(request) \
+            and not proxy_trust.own_tls(request):
+        return
+    raise SecretStoreError("nobody could sign in any more: users are on and signing in over HTTP is "
+                           "off, so this router needs HTTPS. Allow sign-in over HTTP first (Access → "
+                           "Users), or save this on a page opened through a trusted reverse proxy "
+                           f"that calls the router's plain port {cfg.server.port}", "https_needed", 409)
+
+
+def _https_way(request: Request, cfg, sec) -> None:
+    """Refuse a save after which plain HTTP is refused and nothing serves HTTPS. Without the
+    router's own listener the public address must do, and this request must come through it: that
+    proves it works. A key that still reads its secrets over plain HTTP would be cut off."""
+    if sec.allow_http or sec.https_enabled:
+        return
+    cur, new = cfg.secrets, cfg.model_copy(update={"secrets": sec})
+    pub = proxy_trust.public_url(new, request.app)
+    if not pub:
+        raise SecretStoreError("turn the HTTPS listener on before refusing plain HTTP (or have a "
+                               "trusted reverse proxy and a public address in use)",
+                               "invalid_setting")
+    if all(getattr(sec, k) == getattr(cur, k)
+           for k in ("allow_http", "https_enabled", "trusted_proxies", "public_url")):
+        return
+    seen = proxy_trust.seen_as(request, new)
+    if not (seen["via"] and seen["https"]) or not proxy_trust.said_https(request):
+        raise SecretStoreError("the HTTPS listener is off, so secrets would travel through your "
+                               f"reverse proxy only: open this page on {pub} and save it there, or "
+                               "turn the HTTPS listener on", "invalid_setting")
+    if proxy_trust.own_tls(request):
+        raise SecretStoreError("your reverse proxy calls the router's own HTTPS port, which is then "
+                               f"off: nothing would serve HTTPS. Let it call the plain port "
+                               f"{cfg.server.port} first, then save this again, or leave the HTTPS "
+                               "listener on", "invalid_setting")
+    late = _last_pulled(request, cfg, "http")
+    if late:
+        raise SecretStoreError(f"{late} last read secrets over plain HTTP and "
+                               "would be cut off. Give each of those machines the router address "
+                               f"{pub} and let it read its secrets once, or turn a key that is not "
+                               "used any more off (Access → Clients & Keys)", "machines_on_http", 409)
+
+
 @router.post(A + "/settings")
 @_guard
 async def settings(request: Request):
@@ -488,9 +587,9 @@ async def settings(request: Request):
     upd.update(_proxy_settings(request, b))
     cur = svc.config_store.config.secrets
     new = cur.model_copy(update=upd)
-    if not new.allow_http and not new.https_enabled:
-        raise SecretStoreError("turn the HTTPS listener on before refusing plain HTTP",
-                               "invalid_setting")
+    _https_way(request, svc.config_store.config, new)
+    _sign_in_way(request, svc.config_store.config, new)
+    _listener_users(request, svc.config_store.config, new, b.get("confirm") is True)
     from .config import SecretsConfig
     try:
         SecretsConfig(**new.model_dump())

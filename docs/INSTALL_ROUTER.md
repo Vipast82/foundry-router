@@ -174,12 +174,8 @@ going back:
 You can reach the router at a name of your own, for example `https://foundry.example.com`, through a
 reverse proxy that ends HTTPS and passes the requests on. The router's own ports keep working beside it.
 
-- **The name is for browsers in this release.** Workstations, slots and git servers are set up on the
-  router's own address: the install commands on Access → Machines and Access → Git servers name it, as
-  without a proxy. An installer that wants HTTPS takes `https://<router>:11436` (with the HTTPS listener
-  on), and shows the router's own certificate, whose fingerprint is on the Transport page. Never give an
-  installer the proxy's name: a machine keeps to the one certificate it was given, the proxy's is
-  renewed every few weeks or months, and the machine would then be cut off.
+- **Workstations, slots and git servers can use the name too** (from v0.181.379), when its certificate is
+  one that computers trust by themselves. See "Machines and certificates" below.
 - **Before the router can be reached from outside your network, turn users on** (Access → Users), or put a
   sign-in on the proxy. Without either, anybody who finds the name has your admin pages.
 
@@ -188,7 +184,7 @@ Fill in both fields on **Access → Secrets → Transport**, as an admin:
 | Field | What to write |
 |---|---|
 | trusted proxy address | the address the proxy calls the router from, e.g. `192.0.2.10`. Open the page through the proxy: it shows that address. A network may be at most `/24` (IPv6: `/64`) |
-| public address | `https://foundry.example.com`, with a port when it is not 443, and no path. The host name check, the origin check and links use it, while a trusted proxy is set |
+| public address | `https://foundry.example.com`, with a port when it is not 443, and no path. The host name check, the origin check, links and the install commands use it, while a trusted proxy is set |
 
 Both are empty by default, and then nothing changes. When the page asks for it, restart the router once;
 until then neither is used. (With users on they work at once.) Do that before you turn users on through
@@ -267,7 +263,8 @@ large uploads: Traefik stops a request that takes over 60 seconds to come in.
   any other machine change nothing, and `X-Forwarded-Host` from it neither. Trust the proxy alone, not
   the network your computers are on.
 - The way from the proxy to the router is plain HTTP, and passwords and keys travel on it. Keep both on
-  one machine or on a network you trust, or let the proxy call the router's HTTPS port.
+  one machine or on a network you trust, or let the proxy call the router's HTTPS port. Then the DNS name
+  needs the HTTPS listener too: leave it on. The page asks, or refuses, when you switch it off.
 - **A router in Docker** (the usual install) can see every client as Docker's gateway, for example
   `172.18.0.1`. Trusting that address would trust everybody, so the page refuses it. When the page shows
   the gateway instead of your proxy, put the proxy on the router's Docker network and use the proxy
@@ -285,16 +282,97 @@ large uploads: Traefik stops a request that takes over 60 seconds to come in.
   proxy the host's network (`network_mode: host`) when it is wrong.
 - A program on the proxy's own machine that calls the router directly, without these headers, is treated
   as before.
-- **Install commands** name the router's own address, as without a proxy. On a page opened through the proxy
-  the router cannot see that address, so the commands say `ROUTER-ADDRESS.invalid`, a name that never
-  resolves: write the router's address on your network there. An installer that gets an https address
-  without a fingerprint shows the certificate it finds and asks about it: it must be the one on the
-  Transport page. The question also says not to use a proxy's name; the Windows slot installer (`slot.ps1`) has no such note yet.
-- **Users and the HTTPS listener.** With no machine on the router, users can be turned on through the proxy
-  over HTTPS while the router's own HTTPS listener is off. With machines the listener must be on, as before.
+- **Install commands** come in two kinds when both fields are filled in: **through your DNS name**, without
+  a fingerprint, and **in your own network**, for the router's own port. The one for the way you opened the
+  page comes first. On a page opened through the proxy the router cannot see its own address, so the second
+  kind says `ROUTER-ADDRESS.invalid`, a name that never resolves: write the router's address on your
+  network there.
+- **Your DNS name is enough; the router's own HTTPS listener may stay off,** when the proxy calls the plain port. Do both of these on a page you
+  opened through the proxy:
+  - **Turn users on.** When machines are set up on this router, the public address must be filled in.
+    Machines that use plain HTTP go on as before: they have keys and do not sign in.
+  - **Refuse plain HTTP for secrets.** This cuts off a machine that still reads its secrets over plain HTTP,
+    so the page refuses it and names those machines. Give them the public address first.
+- The router uses no websockets, so the proxy needs no setting for them.
 - Wrong sign-in tries are counted per address, a global IPv6 address by its `/64`
   network: devices with global IPv6 addresses in one `/64` (usually everybody in one home) share a count.
   A device's local IPv6 address (`fe80::`, `fc00::/7`) counts by itself.
+
+**The address, with or without `https://`**
+
+Write the whole address, with `http://` or `https://`. When you leave that out, the installers and the
+client's Setup page decide like this, so that a one-time code does not go over plain HTTP to a public name by mistake:
+
+| You type | It becomes |
+|---|---|
+| `foundry.example.com` (a DNS name alone), or any address with port 443 or 11436 | `https://` |
+| `192.168.0.10`, `localhost`, `router` (an IP address or a single name) | `http://`, as before |
+| any address with port 11435, and an IP address, a single name or a home name (`router.lan`) with another port | `http://`, as before |
+| a home name alone: it ends in `.lan`, `.local`, `.home`, `.internal`, `.localdomain`, `.localhost` or `.home.arpa` | nothing: it stops and asks you to write which |
+| a DNS name with another port, `foundry.example.com:8443` | nothing: it stops and asks you to write which |
+
+**A sign-in on the proxy itself** (Authelia, Authentik, basic auth and the like)
+
+Machines have a key and cannot pass such a sign-in. Leave these paths out of it, or machines cannot use the
+name:
+
+| Path | Who uses it |
+|---|---|
+| `/health` | the installers, and checks that the router answers |
+| `/v1/` | workstations, slots, git servers, and apps that speak the OpenAI or Anthropic way |
+| `/media/` | pictures, sound and video, also the links in chats |
+| `/mcp` | tools: Foundry-MCP and `/mcp/media` |
+| `/api/` | only apps that speak the Ollama way |
+
+On these paths the router then checks the key by itself. So turn users on, or make keys required
+(Access → Clients & Keys), before you leave them out. Keep `/ui`, `/admin` and `/auth/` behind the sign-in.
+Machines follow no redirect: they stop and say so, because the key would go to where it points.
+
+### Machines and certificates
+
+There are two ways for a machine to know that it talks to your router.
+
+| Address | What the machine checks |
+|---|---|
+| your DNS name, `https://foundry.example.com` | the certificate, as a browser does: signed by an authority this machine trusts, made for this name, and in date. Nothing is asked and no fingerprint is stored, so a renewed certificate changes nothing |
+| the router's own port, `https://<router>:11436` | the fingerprint. The router made this certificate itself, so no machine trusts it alone. You give the fingerprint, or the installer shows it and asks |
+
+- **A fingerprint decides alone.** When one is given or stored, only that certificate counts, trusted or not.
+  Machines that have one keep it, also after an update.
+- **No fingerprint and the check fails:** the installer says why, shows the fingerprint and asks. Say no when
+  you gave your DNS name: a trusted certificate asks nothing, so something is wrong. Without somebody to
+  answer it stops. Nothing is sent before the answer, no code and no key.
+- **A pinned machine stays pinned.** The fingerprint comes from you or from the machine's own settings, never
+  from what the router answers. A repair, or a project more, through your DNS name leaves it as it is. Only
+  a new enrolment of a workstation with another router takes the old router's fingerprint away.
+- **To move a pinned machine to your DNS name,** update it to v0.181.379 or later first (older programs cannot
+  do without a fingerprint). Then run its installer again with the new address and `--fingerprint none`: that
+  forgets the stored one. Then only a trusted certificate counts: when the check fails, the installer stops and
+  asks nothing. A git server also needs a new code (Access → Git servers); the others need none.
+
+  | Machine | Command |
+  |---|---|
+  | workstation, Linux | `workstation.sh --repair --router https://foundry.example.com --fingerprint none` |
+  | workstation, Windows | `workstation.ps1 -Repair -Router https://foundry.example.com -Fingerprint none` |
+  | Studio slot, also one on a workstation | `setup-host.sh --repair --router https://foundry.example.com --fingerprint none`, Windows: `slot.ps1 -Repair -Router https://foundry.example.com -Fingerprint none` |
+  | git server | `git-server.sh install --router https://foundry.example.com --fingerprint none` |
+
+  On a workstation this changes the address in the client's settings and in each project's `project.toml`,
+  `kilo.jsonc`, `opencode.jsonc` and media settings, and restarts a running client. Only
+  the old address is replaced; a file that still names another router address is listed, and you change that
+  one yourself.
+- **Before you switch the router's HTTPS listener off, or change its port, move the machines that use it.** The
+  page names the machines whose last read of the secrets came over it and asks before it saves. A git
+  server is not in that list: Fleet shows it as offline when it was cut off.
+- **A certificate authority of your own** works when the machine's system trusts it. On Debian and Ubuntu put
+  its certificate in `/usr/local/share/ca-certificates/` (the name ends in `.crt`) and run
+  `update-ca-certificates`, inside a new container too. On Windows add it to the trusted root authorities. A
+  Studio slot's container uses its host's list. Kilo and OpenCode have a list of their own: on a workstation
+  set `NODE_EXTRA_CA_CERTS` to the authority's file for them.
+- **Windows gets some public authorities only when it first needs them.** The installers and the Foundry
+  Client's Setup page let Windows ask for the address once before they give up. No code or key goes with that.
+- The Foundry Client uses Windows' own list, and on Linux the system's (`/etc/ssl/certs`). On a Linux that
+  keeps it elsewhere, start the client with `SSL_CERT_FILE` set to the list's file.
 
 ## Troubleshooting
 
@@ -306,5 +384,7 @@ large uploads: Traefik stops a request that takes over 60 seconds to come in.
 | "this backup is from router vX, newer than this router" | `router.sh --upgrade --version X`, then restore |
 | the wizard does not open | it opens only on a new router; the **Setup** button in the full UI opens it any time |
 | "sign in over HTTPS" at the public address | the proxy's address is not the trusted one, or it does not send `X-Forwarded-Proto: https`: Access → Secrets → Transport shows what the router sees (section 6) |
+| "a redirect to …, which is not followed" | the address must be `https://`, or the proxy asks for its own sign-in on a path that machines use (section 6) |
+| "write http:// or https:// before it" | a home name alone, or a DNS name with a port of its own, can be either: write the whole address (section 6) |
 | "the reverse proxy did not say which address this one comes from" | the proxy does not send `X-Forwarded-For` (section 6) |
 | a restore went wrong | the replaced files are in `data/restore/previous/`: stop the router, copy them back, start it |

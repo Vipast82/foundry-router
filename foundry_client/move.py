@@ -549,6 +549,7 @@ def _passphrase(stdin: bool, confirm: bool) -> str:
 def _release_via_router(cfg: dict) -> Callable[[str], dict]:
     def call(project: str) -> dict:
         import urllib.request
+        from foundry_platform.router_http import open_router
         from . import secrets
         key = secrets.get("FOUNDRY_COORDINATOR_KEY") or ""
         body = json.dumps({"project": project, "name": socket.gethostname(),
@@ -557,7 +558,7 @@ def _release_via_router(cfg: dict) -> Callable[[str], dict]:
             cfg["client"]["backend_url"].rstrip("/") + "/v1/foundry/control/workstation-active",
             data=body, method="POST", headers={"Content-Type": "application/json",
                                                "Authorization": "Bearer " + key})
-        with urllib.request.urlopen(req, timeout=20) as r:
+        with open_router(req, 20) as r:
             return json.loads(r.read() or b"{}")
     return call
 

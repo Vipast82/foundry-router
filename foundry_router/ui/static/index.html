@@ -6110,36 +6110,49 @@ function bindCopy(root) {
   root.querySelectorAll("[data-copy]").forEach(b => b.onclick = () => navigator.clipboard.writeText(b.dataset.copy)
     .then(() => toast("Copied"), () => toast("Select and copy it", true)));
 }
+// the ways to reach this router that its commands offer: its own port, and (a trusted proxy with
+// a public address) the DNS name, first only when this page is open through it. `one(i)`: the HTML
+// of one way's commands
+function installWays(i, one) {
+  const note = i.router_note ? `<p><span class="pill warn">first</span> ${esc(i.router_note)}</p>` : "";
+  if (!i.public) return note + one(i);
+  const pub = `<h4>Through your DNS name</h4>
+      <p class="hint">For a machine anywhere. No fingerprint is needed: the machine checks the name's certificate itself, and keeps working when the certificate is renewed. If it asks about a fingerprint here, something is wrong: stop.</p>
+      ${one({...i, router_fingerprint: "", ...i.public})}`;
+  const own = `<h4>In your own network</h4>
+      <p class="hint">Straight to the router's own port, without the proxy.</p>${note}${one(i)}`;
+  return i.public.first ? pub + own : own + pub;
+}
 // what to run where with a new enrollment code; `os` "windows" shows the Windows command
 // (install-commands key "windows", from routers that have it), else the Linux ones
 function installHtml(r, os) {
-  const i = r.install || {}, kind = (r.machine || {}).kind;
+  const kind = (r.machine || {}).kind;
   const when = ts => ts ? esc(_tsText(ts)) : "";
-  // v0.181.363: with Both in effect the address is the https one, and this is its certificate
-  const fp = i.router_fingerprint ? ` Its certificate's SHA-256, to compare: <code>${esc(i.router_fingerprint)}</code>.` : "";
   const pre = c => `<pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(c)}</pre><div class="row">${copyBtn(c)}</div>`;
-  let cmds;
-  if (os === "windows" && i.windows) {
-    const list = typeof i.windows === "string" ? [["", i.windows]] : Object.entries(i.windows);
-    cmds = `<h4>On the Windows machine</h4>
-      <p class="hint">In PowerShell, run as administrator. It asks for the router address (<code>${esc(i.router_url || "")}</code>) and this code.${fp}</p>
-      ${list.map(([k, c]) => (k ? `<p class="hint">${esc(k.replace(/_/g, " "))}:</p>` : "") + pre(String(c))).join("")}`;
-  } else if (os === "windows") {
-    cmds = `<h4>On the Windows machine</h4>
-      <p class="hint">This router does not list a Windows command yet. On the Windows machine, run
-      <code>${kind === "workstation" ? "install\\workstation.ps1" : "install\\slot.ps1"}</code> from the Foundry release that matches this router
-      (in PowerShell, as administrator), and give it the router address (<code>${esc(i.router_url || "")}</code>) and this code.</p>`;
-  } else {
-    cmds = `<h4>Easiest: create the LXC and install in one go</h4>
-      <p class="hint">In the Proxmox <b>host</b> shell (Datacenter → node → Shell). It asks for the IP, sizes, the router address (<code>${esc(i.router_url || "")}</code>) and this code.${fp}</p>
-      ${pre(i.proxmox_host || "")}
-      <h4>Or: an LXC / Debian 13 machine you made yourself</h4>
-      <p class="hint">As root inside it (needs nesting + keyctl on Proxmox).</p>
-      ${pre(i.inside_lxc || "")}`;
-  }
+  const cmds = installWays(r.install || {}, i => {
+    // v0.181.363: with Both in effect the address is the https one, and this is its certificate
+    const fp = i.router_fingerprint ? ` Its certificate's SHA-256, to compare: <code>${esc(i.router_fingerprint)}</code>.` : "";
+    if (os === "windows" && i.windows) {
+      const list = typeof i.windows === "string" ? [["", i.windows]] : Object.entries(i.windows);
+      return `<h4>On the Windows machine</h4>
+        <p class="hint">In PowerShell, run as administrator. It asks for the router address (<code>${esc(i.router_url || "")}</code>) and this code.${fp}</p>
+        ${list.map(([k, c]) => (k ? `<p class="hint">${esc(k.replace(/_/g, " "))}:</p>` : "") + pre(String(c))).join("")}`;
+    } else if (os === "windows") {
+      return `<h4>On the Windows machine</h4>
+        <p class="hint">This router does not list a Windows command yet. On the Windows machine, run
+        <code>${kind === "workstation" ? "install\\workstation.ps1" : "install\\slot.ps1"}</code> from the Foundry release that matches this router
+        (in PowerShell, as administrator), and give it the router address (<code>${esc(i.router_url || "")}</code>) and this code.</p>`;
+    } else {
+      return `<h4>Easiest: create the LXC and install in one go</h4>
+        <p class="hint">In the Proxmox <b>host</b> shell (Datacenter → node → Shell). It asks for the IP, sizes, the router address (<code>${esc(i.router_url || "")}</code>) and this code.${fp}</p>
+        ${pre(i.proxmox_host || "")}
+        <h4>Or: an LXC / Debian 13 machine you made yourself</h4>
+        <p class="hint">As root inside it (needs nesting + keyctl on Proxmox).</p>
+        ${pre(i.inside_lxc || "")}`;
+    }
+  });
   return `<p>Enrollment code (works once, until ${when(r.code_expires)}):</p>
     <div class="row"><code style="font-size:20px;letter-spacing:1px">${esc(r.code)}</code> ${copyBtn(r.code)}</div>
-    ${i.router_note ? `<p><span class="pill warn">fill in the address</span> ${esc(i.router_note)}</p>` : ""}
     ${cmds}
     <p class="hint">${kind === "workstation"
       ? "The installer stores the keys, clones Foundry and the game, starts the Foundry Client as a service and runs doctor. With a Studio here it also builds the Studio container (20-40 min) and prints how to sign Studio in once. From then on, on that machine: <code>foundry-workstation update | repair | status | uninstall</code>. Moving the work over: docs/INSTALL_WORKSTATION.md."
@@ -6759,7 +6772,7 @@ async function tabSecrets() {
       router can make a client key with the secrets scope and pull these values. You get an alert when a key gets secrets access or pulls for the
       first time. Turn on “protect the web UI” on Access → Clients &amp; Keys to require your admin key.</div>`;
   const httpNote = d.transport === "http" && !s.allow_http ? `<div class="card"><span class="pill bad">HTTPS only</span> This page is open over plain HTTP,
-      which this router refuses for secret values. Open it on ${px.public ? `<code>${esc(px.public)}</code> or ` : ""}the HTTPS port${tls ? " " + esc(tls.port) : ""} to set values or unlock.</div>` : "";
+      which this router refuses for secret values. Open it on ${[px.public ? `<code>${esc(px.public)}</code>` : "", tls || !px.public ? `the HTTPS port${tls ? " " + esc(tls.port) : ""}` : ""].filter(Boolean).join(" or ")} to set values or unlock.</div>` : "";
   const groups = d.groups;
   const rows = d.secrets.map(x => `<tr>
       <td class="nw"><b>${esc(x.name)}</b><div class="hint">${esc(x.description || "")}</div></td>
@@ -6796,7 +6809,7 @@ async function tabSecrets() {
     <div class="card"><h3>Keys with the secrets scope</h3>
       ${keys ? `<div class="tscroll"><table><tr><th>key</th><th>enabled</th><th>groups</th><th>names</th><th>slots</th></tr>${keys}</table></div>` : '<p class="hint">None yet. Make one on Access → Clients &amp; Keys with the “slot” preset.</p>'}</div>
     <div class="card"><h3>Transport</h3>
-      <div class="row"><label title="Serve secret values (pulls, setting a value, the passphrase) over plain HTTP too. Off = HTTPS only."><input type="checkbox" id="sx-http" ${s.allow_http ? "checked" : ""}> allow plain HTTP for secrets</label>
+      <div class="row"><label title="Serve secret values (pulls, setting a value, the passphrase) over plain HTTP too. Off = HTTPS only: the listener, or a trusted reverse proxy with a public address (then save this on the page opened through it)."><input type="checkbox" id="sx-http" ${s.allow_http ? "checked" : ""}> allow plain HTTP for secrets</label>
         <label title="A second, HTTPS-only port with a self-signed certificate the router makes. Clients pin its fingerprint. Restart the router after changing this."><input type="checkbox" id="sx-https" ${s.https_enabled ? "checked" : ""}> HTTPS listener</label>
         <label>port</label><input type="number" id="sx-port" min="1" max="65535" value="${esc(s.https_port)}" style="width:90px"></div>
       <div class="row"><label title="Days of pull log kept (0 = forever)">pull log days</label><input type="number" id="sx-days" min="0" max="3650" value="${esc(s.pull_log_days)}" style="width:90px">
@@ -6807,7 +6820,7 @@ async function tabSecrets() {
         Before the router can be reached from outside, turn users on (Access → Users) or protect the page at the proxy.</p>
       <div class="row"><label for="sx-proxy" title="Only requests from this address may say they came over HTTPS, and for whom. Use the proxy's own address, or a small network (at most /24, or /64 for IPv6). Separate more than one with commas. Empty = nobody.">trusted proxy address</label>
         <input id="sx-proxy" style="min-width:240px" value="${esc((s.trusted_proxies || []).join(", "))}" placeholder="e.g. 192.0.2.10">
-        <label for="sx-public" title="The HTTPS address people open in a browser to reach this router through the proxy. It is used for the host name check, the origin check and links, and only while a trusted proxy is set. Machines do not use it.">public address</label>
+        <label for="sx-public" title="The HTTPS address people open in a browser to reach this router through the proxy. It is used for the host name check, the origin check and links, and only while a trusted proxy is set. Machines can be set up through it too.">public address</label>
         <input id="sx-public" style="min-width:280px" value="${esc(s.public_url || "")}" placeholder="https://foundry.example.com"></div>
       <p class="hint" id="sx-from">${px.hidden ? `This request came through a proxy whose own address the router cannot show until it restarts with this setting. For a proxy on the router's own machine it is <code>127.0.0.1</code>.`
           : `This request reached the router from <code>${esc(px.socket_address || "?")}</code>` + (px.via
@@ -6822,8 +6835,8 @@ async function tabSecrets() {
         Put the proxy on the router's Docker network with a fixed address and use that one, or run the router with the host's network.</p>` : ""}
       ${(px.unsure_gateways || []).length ? `<p class="hint" id="sx-unsure"><span class="pill warn">check this</span> The router cannot tell whether ${px.unsure_gateways.map(g => `<code>${esc(g)}</code>`).join(", ")} is Docker's gateway.
         If it is, Docker can show every client as that address, and trusting it would trust everybody. Trust it only when it is your proxy.</p>` : ""}
-      <p class="hint" id="sx-machines"><b>Workstations, slots and git servers do not use the public address.</b> The install commands (Access → Machines, Access → Git servers) name the router's own address. Never give an installer the proxy's name:
-        a machine keeps to the one certificate it was given, and a proxy's certificate is renewed, so the machine would then be cut off. When an installer shows a certificate, it must be the one below. In this release the proxy's name is for browsers.</p>
+      <p class="hint" id="sx-machines"><b>Workstations, slots and git servers can use the public address</b>, when the proxy's certificate is one they trust (a public one, for example Let's Encrypt). They check it the normal way, so a renewed one is fine: give no fingerprint with it.
+        In your own network they can still go straight to <code>https://&lt;router&gt;:${esc(s.https_port)}</code> with the fingerprint below (turn the HTTPS listener on for that). A machine that has a fingerprint keeps to that one certificate.</p>
       <div class="row"><button class="act primary" id="sx-save">Save</button></div>
       <p class="hint">This page: <b>${esc(d.transport.toUpperCase())}</b>.
         ${tls ? `HTTPS port ${esc(tls.port)} ${tls.listening ? pill("listening", "ok") : pill("not running: restart the router", "warn")}
@@ -6853,11 +6866,13 @@ async function tabSecrets() {
   };
   $("#sx-add").onclick = () => after(api("secrets/define", {method: "POST", body: {group: val("sx-g").trim(),
     name: val("sx-n").trim(), file: val("sx-f").trim(), description: val("sx-desc")}}));
-  $("#sx-save").onclick = () => api("secrets/settings", {method: "POST", body: {allow_http: $("#sx-http").checked,
+  const saveTransport = $("#sx-save").onclick = (_e, confirmed) => api("secrets/settings", {method: "POST", body: {allow_http: $("#sx-http").checked,
     https_enabled: $("#sx-https").checked, https_port: Number(val("sx-port")), pull_log_days: Number(val("sx-days")),
     alert_on_new_access: $("#sx-alert").checked,
-    trusted_proxies: val("sx-proxy").split(/[,\s]+/).filter(Boolean), public_url: val("sx-public").trim()}})
-    .then(r => { toast(r.note || "Saved", !!r.restart_needed); render(); }).catch(e => toast(e.message, true));
+    trusted_proxies: val("sx-proxy").split(/[,\s]+/).filter(Boolean), public_url: val("sx-public").trim(),
+    ...(confirmed ? {confirm: true} : {})}})
+    .then(r => { toast(r.note || "Saved", !!r.restart_needed); render(); })
+    .catch(e => { if (!confirmed && ((e.body || {}).error || {}).code === "machines_on_listener" && confirm(e.message + "\n\nSave it anyway? What uses that port is cut off when the router restarts.")) return saveTransport(null, true); toast(e.message, true); });
   const path = gn => gn.split("/").map(encodeURIComponent).join("/");
   document.querySelectorAll("[data-sx-set]").forEach(b => b.onclick = () => {
     const gn = b.dataset.sxSet;
@@ -7072,9 +7087,9 @@ async function tabUsers() {
         <code>/ui/login</code>, a session is an HttpOnly cookie, and only an <b>admin</b> user reaches the admin pages. A
         <b>user</b> gets My account (their keys, machines and slots), the New Roblox game page and the control center for the projects they own. Turning it on needs an admin user with a password (below)
         and the HTTPS listener (Access → Secrets → Transport, then a router restart), unless you allow sign-in over HTTP.
-        A trusted reverse proxy that this page is open through over HTTPS does as well, while no machine is set up on this router.</p>
+        A trusted reverse proxy that this page is open through over HTTPS does as well; when machines are set up on this router, the public address must be filled in too.</p>
       <div class="row"><label class="sw"><input type="checkbox" id="ua-enabled"${st.enabled ? " checked" : ""}>Users on</label>
-        <label class="sw" title="Off: passwords only over the HTTPS listener (port ${esc(st.https_port)})"><input type="checkbox" id="ua-http"${st.allow_http_login ? " checked" : ""}>Allow sign-in over HTTP</label>
+        <label class="sw" title="Off: passwords only over HTTPS (the listener on port ${esc(st.https_port)}, or a trusted reverse proxy)"><input type="checkbox" id="ua-http"${st.allow_http_login ? " checked" : ""}>Allow sign-in over HTTP</label>
         <label for="ua-hours">session hours</label><input type="number" id="ua-hours" min="0.25" max="720" step="0.25" value="${esc(st.session_hours)}" style="width:80px">
         ${st.restart_needed ? '<span class="pill warn" title="Until the router restarts, a local proxy\'s forwarding headers are still believed">restart the router to finish</span>' : ""}
         <span class="hint">HTTPS listener: ${st.https_running ? `running (port ${esc(st.https_port)})` : st.https_enabled ? "on, not running yet (restart the router)" : "off"}</span></div>
@@ -7255,15 +7270,13 @@ async function tabGitServers() {
     ${(d.events || []).length ? `<details class="card"><summary><b>Events</b></summary><table>${d.events.map(e => `<tr><td class="nw hint">${esc(_tsText(e.ts))}</td><td>${esc(e.server)}</td><td>${esc(e.event)}</td><td class="hint">${esc(e.detail)} ${esc(e.addr)}</td></tr>`).join("")}</table></details>` : ""}`;
   const m = $("#main");
   const showCode = (title, r) => {
-    const i = r.install || {};
     const pre = c => `<pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(c)}</pre><div class="row">${copyBtn(c)}</div>`;
     bindCopy(openModal(title, `<p>Enrollment code (works once, until ${esc(_tsText(r.code_expires))}):</p>
       <div class="row"><code style="font-size:20px;letter-spacing:1px">${esc(r.code)}</code> ${copyBtn(r.code)}</div>
-      ${i.router_note ? `<p><span class="pill warn">fill in the address</span> ${esc(i.router_note)}</p>` : ""}
-      <h4>Easiest: create the LXC and install in one go</h4>
+      ${installWays(r.install || {}, i => `<h4>Easiest: create the LXC and install in one go</h4>
       <p class="hint">In the Proxmox <b>host</b> shell. It asks for the IP, sizes, the router's HTTPS address (<code>${esc(i.router_url || "")}</code>) and this code.</p>
       ${pre(i.proxmox_host || "")}
-      <h4>Or: a Debian 13 LXC you made yourself</h4><p class="hint">As root inside it.</p>${pre(i.inside_lxc || "")}
+      <h4>Or: a Debian 13 LXC you made yourself</h4><p class="hint">As root inside it.</p>${pre(i.inside_lxc || "")}`)}
       <p class="hint">The installer installs Forgejo (LAN only, HTTPS with its own certificate, registration closed), makes the admin user (it shows its
         first password once), enrols here, and sets up the nightly backup and the status report. On the server afterwards:
         <code>git-server.sh update | backup | restore | status</code>.</p>`));

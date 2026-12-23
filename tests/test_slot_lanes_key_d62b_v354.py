@@ -149,10 +149,11 @@ def test_https_pins_the_routers_certificate(app, client, served, tmp_path):
     r = _run(root2, out)
     assert r.returncode == 1 and "does not match FOUNDRY_TLS_FINGERPRINT" in r.stderr, r.stderr
     assert not out.exists() and _lanes_client(app).key_hash == hash_key(k2)
-    # https without a fingerprint: not configured (never a key over an unchecked certificate)
+    # https without a fingerprint: this machine's normal check, which a self-signed one fails
+    # (never a key over an unchecked certificate)
     root3 = _slot_root(tmp_path, key, url=served["https"], name="nofp")
     r = _run(root3, out)
-    assert r.returncode == 2 and "needs its certificate's fingerprint" in r.stderr, r.stderr
+    assert r.returncode == 1 and "CERTIFICATE_VERIFY_FAILED" in r.stderr, r.stderr
     assert not out.exists() and _lanes_client(app).key_hash == hash_key(k2)
 
 
@@ -168,7 +169,7 @@ def test_slot_json_names_the_router_when_slot_env_does_not(app, client, served, 
     root2 = _slot_root(tmp_path, key, url=served["https"], name="mixed",
                        slot_json={"router": served["https"], "fingerprint": served["fp"]})
     r = _run(root2, tmp_path / "k2.txt")
-    assert r.returncode == 2 and "needs its certificate's fingerprint" in r.stderr, r.stderr
+    assert r.returncode == 1 and "CERTIFICATE_VERIFY_FAILED" in r.stderr, r.stderr
 
 
 def test_a_refused_or_missing_slot_key_writes_nothing(app, client, served, tmp_path):

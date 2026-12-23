@@ -71,19 +71,35 @@ def env_file(path: str) -> dict:
     return out
 
 
+class PinnedHTTPS(http.client.HTTPSConnection):
+    """HTTPS to a self-signed router: no CA check, the certificate's SHA-256 must match. On every
+    connect: http.client connects again by itself after an answer with "Connection: close"."""
+
+    def __init__(self, host, port, fingerprint: str, timeout: float):
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        super().__init__(host, port, timeout=timeout, context=ctx)
+        self.want = fingerprint.replace(":", "").strip().lower()
+
+    def connect(self):
+        super().connect()
+        der = self.sock.getpeercert(binary_form=True) or b""
+        if hashlib.sha256(der).hexdigest() != self.want:
+            self.close()
+            raise OSError("the router's certificate does not match FOUNDRY_TLS_FINGERPRINT")
+
+
 def connect(router: str, fp: str):
     u = urllib.parse.urlsplit(router)
     if u.scheme != "https":
         return http.client.HTTPConnection(u.hostname, u.port or 80, timeout=20)
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE          # pinned below instead (a self-signed router cert)
-    c = http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=20, context=ctx)
+    if fp:
+        c = PinnedHTTPS(u.hostname, u.port or 443, fp, 20)
+    else:                                    # the normal check (chain, name, dates)
+        c = http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=20,
+                                        context=ssl.create_default_context())
     c.connect()
-    got = hashlib.sha256(c.sock.getpeercert(binary_form=True)).hexdigest().upper()
-    if not fp or fp.replace(":", "").upper() != got:
-        c.close()
-        raise OSError("the router's certificate does not match FOUNDRY_TLS_FINGERPRINT")
     return c
 
 
@@ -502,7 +518,7 @@ def main(argv=None) -> int:
     global ROOT
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--router", default="")
-    ap.add_argument("--fingerprint", default="")
+    ap.add_argument("--fingerprint", default=None)       # "" = none, whatever slot.env holds
     ap.add_argument("--key-file", default="")
     ap.add_argument("--user", default="studio")
     # several slots on one host: each has its own folder (/srv/studio-slot/<slot>, setup-host.sh)
@@ -513,7 +529,7 @@ def main(argv=None) -> int:
     a.key_file = a.key_file or f"{ROOT}/slot-key/slot-key.txt"
     conf = env_file(f"{ROOT}/slot.env")
     router = a.router or conf.get("FOUNDRY_URL", "")
-    fp = a.fingerprint or conf.get("FOUNDRY_TLS_FINGERPRINT", "")
+    fp = conf.get("FOUNDRY_TLS_FINGERPRINT", "") if a.fingerprint is None else a.fingerprint
     if not router:
         log(f"no router address (FOUNDRY_URL in {ROOT}/slot.env): nothing to do")
         return 2

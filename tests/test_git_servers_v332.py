@@ -624,7 +624,7 @@ def test_the_installer_backup_and_restore_are_safe():
 
 def test_the_lxc_script_reads_the_version_pinned_and_checks_it():
     s = _sh("create-git-lxc.sh")
-    i, j = s.index("certificate not confirmed"), s.index("/health")
-    assert i < j                              # read only after the certificate was confirmed
+    i, j = s.index("certificate not confirmed"), s.index("VERSION=$(")
+    assert i < j                              # read only after the certificate was checked
     assert '[[ "$VERSION" =~ ^[0-9]+\\.[0-9]+\\.[0-9]+$ ]]' in s
     assert "FOUNDRY_LOCAL_INSTALLER" in s and 'trap \'rm -f "$SETUP"\' EXIT' in s

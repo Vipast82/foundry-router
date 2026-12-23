@@ -163,14 +163,16 @@ def test_install_commands_pick_windows_or_linux_in_the_page(tmp_path):
     """Run the page's own installHtml in node: a Windows machine gets the "windows" command
     (a string or a table of them), and a router without one says what to run instead."""
     s = _read(STATIC / "index.html")
-    fn = _between(s, "function installHtml(r, os)", "function showInstallCode(")
+    fn = _between(s, "function installWays(i, one)", "function showInstallCode(")
     js = ("const esc = s => String(s ?? '').replace(/[&<>\"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;'}[c]));\n"
           "const _tsText = v => String(v);\nconst copyBtn = t => '[copy]';\n" + fn +
           "\nconst base = {code: 'FNDR-AAAA-BBBB-CCCC', code_expires: 1, machine: {kind: 'slot'}, install: {router_url: 'http://r:8000', proxmox_host: 'bash create-slot-lxc.sh', inside_lxc: 'bash setup-host.sh'}};\n"
           "const out = {linux: installHtml(base, 'linux'),"
           " win: installHtml({...base, install: {...base.install, windows: 'pwsh slot.ps1 -Code X'}}, 'windows'),"
           " wintab: installHtml({...base, install: {...base.install, windows: {slot_ps1: 'pwsh a.ps1'}}}, 'windows'),"
-          " winnone: installHtml(base, 'windows')};\nconsole.log(JSON.stringify(out));\n")
+          " winnone: installHtml(base, 'windows'),"
+          " both: ['', 1].map(first => installHtml({...base, install: {...base.install, router_fingerprint: 'AA:BB',"
+          " public: {router_url: 'https://foundry.example.com', proxmox_host: 'x', inside_lxc: 'bash dns.sh', first}}}, 'linux'))};\nconsole.log(JSON.stringify(out));\n")
     p = tmp_path / "inst.js"
     p.write_text(js, encoding="utf-8")
     r = subprocess.run(["node", str(p)], capture_output=True, text=True, encoding="utf-8", timeout=60)
@@ -180,6 +182,12 @@ def test_install_commands_pick_windows_or_linux_in_the_page(tmp_path):
     assert "pwsh slot.ps1 -Code X" in out["win"] and "setup-host.sh" not in out["win"]
     assert "pwsh a.ps1" in out["wintab"] and "slot ps1" in out["wintab"]
     assert "install\\slot.ps1" in out["winnone"] and "setup-host.sh" not in out["winnone"]
+    # v0.181.379: both ways, the DNS name first only when the page is open through it
+    assert "DNS name" not in out["linux"]
+    for html, first in zip(out["both"], (False, True)):
+        a, b = html.index("Through your DNS name"), html.index("In your own network")
+        assert (a < b) is first and (html.index("dns.sh") < html.index("setup-host.sh")) is first
+        assert "AA:BB" not in (html[a:b] if first else html[a:])
 
 
 NODE_STUBS = r"""

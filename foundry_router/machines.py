@@ -742,8 +742,9 @@ def _install_commands(request: Request, m: dict, code: str) -> dict:
     src = release_source.github_source(cfg)
     raw = src.raw_url(__version__, "contrib/studio-slot/proxmox")
     inst = src.raw_url(__version__, "install")
-    windows = _windows_command(request, inst, "workstation.ps1" if m.get("kind") == "workstation"
-                               else "slot.ps1", url)
+    ws = m.get("kind") == "workstation"
+    script = "workstation.ps1" if ws else "slot.ps1"
+    windows = _windows_command(request, inst, script, url)
     args = f" --router {url}" if url else ""
     tls = _tls(request)
     fp = ""
@@ -754,25 +755,24 @@ def _install_commands(request: Request, m: dict, code: str) -> dict:
     more = {"router_fingerprint": fp} if fp else {}
     if asks:
         more["router_note"] = proxy_trust.OWN_NOTE
-    if m.get("kind") == "workstation":
+
+    def commands(args: str, windows: str) -> dict:
+        if ws:
+            return {
+                "proxmox_host": f"curl -fsSLO {inst}/create-workstation-lxc.sh && "
+                                "bash create-workstation-lxc.sh",
+                "inside_lxc": (f"apt-get update -qq && apt-get install -y -qq curl && "
+                               f"curl -fsSLO {inst}/workstation.sh && bash workstation.sh" + args),
+                "windows": windows}
         return {
-            "router_url": url, **more,
-            "proxmox_host": f"curl -fsSLO {inst}/create-workstation-lxc.sh && "
-                            "bash create-workstation-lxc.sh",
+            "proxmox_host": f"curl -fsSLO {raw}/create-slot-lxc.sh && bash create-slot-lxc.sh"
+                            + _slot_spec_args(request),
             "inside_lxc": (f"apt-get update -qq && apt-get install -y -qq curl && "
-                           f"curl -fsSLO {inst}/workstation.sh && bash workstation.sh" + args),
-            "windows": windows,
-            "code": code,
-        }
-    return {
-        "router_url": url, **more,
-        "proxmox_host": f"curl -fsSLO {raw}/create-slot-lxc.sh && bash create-slot-lxc.sh"
-                        + _slot_spec_args(request),
-        "inside_lxc": (f"apt-get update -qq && apt-get install -y -qq curl && "
-                       f"curl -fsSLO {raw}/setup-host.sh && bash setup-host.sh" + args),
-        "windows": windows,
-        "code": code,
-    }
+                           f"curl -fsSLO {raw}/setup-host.sh && bash setup-host.sh" + args),
+            "windows": windows}
+    return {"router_url": url, **more, **commands(args, windows), "code": code,
+            **proxy_trust.machine_public(request, cfg, lambda at: commands(
+                f" --router {at}", _windows_run(inst, script, at)))}
 
 
 SLOT_SPEC_ARGS = (("slot", "min_cores", "--min-cores", 6), ("slot", "min_ram_gb", "--min-ram-gb", 16),
@@ -815,6 +815,10 @@ def _windows_command(request: Request, inst: str, script: str, url: str) -> str:
     if tls["enabled"] and (pin or not tls["allow_http"]) and url:
         host = url.split("://", 1)[-1].rsplit(":", 1)[0]
         router, fp = f"https://{host}:{tls['port']}", tls["fingerprint"]
+    return _windows_run(inst, script, router, fp)
+
+
+def _windows_run(inst: str, script: str, router: str, fp: str = "") -> str:
     run = f"powershell -ExecutionPolicy Bypass -File {script}"
     run += f" -Router {router}" if router else ""
     run += f" -Fingerprint {fp}" if fp else ""
@@ -1849,8 +1853,8 @@ async def enroll(request: Request):
     try:
         svc.machines.fail_check(addr)
         if not proxy_trust.is_https(request) and not cfg.secrets.allow_http:
-            raise MachineError("this router hands out keys only over HTTPS: use the HTTPS port "
-                               f"{cfg.secrets.https_port}", "https_only", 403)
+            raise MachineError("this router hands out keys only over HTTPS: use "
+                               f"{proxy_trust.machine_where(cfg, request.app)}", "https_only", 403)
         b = await _body(request)
         seen = svc.machines.peek(str(b.get("code") or ""))
         if seen and seen.get("kind") == "workstation":
@@ -2242,8 +2246,8 @@ async def workstation_enrollment(request: Request, project: str = "", repo_key: 
                                  "forbidden", 403))
     cfg = _cfg(request)
     if repo_key and not proxy_trust.is_https(request) and not cfg.secrets.allow_http:
-        return _err(MachineError("this router hands out keys only over HTTPS: use the HTTPS port "
-                                 f"{cfg.secrets.https_port}", "https_only", 403))
+        return _err(MachineError("this router hands out keys only over HTTPS: use "
+                                 f"{proxy_trust.machine_where(cfg, request.app)}", "https_only", 403))
     svc.machines.event(m["name"], "repair_read", _addr(), project)
     body = _ws_answer(request, svc, m, project, {}, _addr(), None, repo=bool(repo_key))
     body.update(repair=True, keys_kept=ws_key_names(m["name"]))
@@ -2446,8 +2450,8 @@ async def slot_lanes_key(request: Request):
     try:
         m = _slot_caller(svc)
         if not proxy_trust.is_https(request) and not cfg.secrets.allow_http:
-            raise MachineError("this router hands out keys only over HTTPS: use the HTTPS port "
-                               f"{cfg.secrets.https_port}", "https_only", 403)
+            raise MachineError("this router hands out keys only over HTTPS: use "
+                               f"{proxy_trust.machine_where(cfg, request.app)}", "https_only", 403)
         if (m.get("os") or "linux") != "windows":
             raise MachineError("only a Windows slot has a lanes key (a Linux slot's lanes run "
                                "in its container)", "not_windows", 409)

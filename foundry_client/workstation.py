@@ -30,7 +30,9 @@ import json
 import os
 import re
 import secrets as _random
+import subprocess
 import sys
+import tempfile
 import tomllib
 from pathlib import Path
 from typing import Optional
@@ -123,10 +125,30 @@ def client_settings(enr: dict, L: dict, secret_store: str = "auto",
     }
 
 
+# v0.181.379, what an enrolment or repair answer may change about the router's certificate. A pin
+# comes from this side only: the fingerprint someone gave or confirmed, or the stored one
+# (`tls_pinned`); `tls_trusted` says that the normal check passed (chain, name, dates). Whoever
+# reads an answer writes both over whatever the router sent. An answer read without a pin, through
+# a reverse proxy or over http, never sets, changes or drops a stored pin; only a new enrolment
+# with another router does (follow_router). An address checked the normal way stays https.
+
+def keep_address(enr: dict) -> dict:
+    """An answer read at a trusted https address: that address is the one to keep, whatever the
+    router names (it would name plain http when it does not know the proxy)."""
+    at, said = str(enr.get("router") or "").rstrip("/"), str(enr.get("router_http") or "")
+    if enr.get("tls_trusted") is not True or not at.startswith("https://") or said == at:
+        return enr
+    kilo = json.dumps(enr.get("kilo_provider") or {})
+    if said:
+        kilo = kilo.replace(json.dumps(said.rstrip("/"))[1:-1], json.dumps(at)[1:-1])
+    return {**enr, "router_http": at, "kilo_provider": json.loads(kilo)}
+
+
 def https_router(enr: dict) -> dict:
     """v0.181.363 (R5b): the router's https address and its certificate's SHA-256, when this answer
     was read over https with that certificate pinned (`tls_pinned`, written by the installers):
-    where the client reads the release sources (release_source.py). Else {}."""
+    where the client reads the release sources (release_source.py). Else {}: with a trusted
+    certificate it reads them at the router's address itself."""
     from .release_source import host_ok
     url = str(enr.get("router") or "").rstrip("/")
     pin = str(enr.get("tls_pinned") or "").replace(":", "").strip().lower()
@@ -135,18 +157,24 @@ def https_router(enr: dict) -> dict:
     return {"router_https": url, "router_fingerprint": pin}
 
 
+def _hex(fp) -> str:
+    return str(fp or "").replace(":", "").strip().lower()
+
+
 def follow_router(cfg: dict, enr: dict) -> None:
     """The two values in step with the router that answered now (as Setup does): the pinned https
-    address it was read at; none when this machine was enrolled (all keys new) over http with another
-    router than the one they name. A repair or another project over http leaves them: the same router often has two
-    names (its http address is an IP, its https one a host name)."""
+    address it was read at; none when this machine was enrolled (all keys new) without a pin with
+    another router than the one they name. A repair or another project leaves them: the same router
+    often has two names (its http address is an IP, its https one a host name, or the proxy's). So
+    does an answer that names the pinned certificate as its own: the same router, another way."""
     import urllib.parse
     got, cl = https_router(enr), cfg["client"]
     host = urllib.parse.urlsplit(str(enr.get("router") or "")).hostname
     was = urllib.parse.urlsplit(str(cl.get("router_https") or "")).hostname
     if got:
         cl.update(got)
-    elif enr.get("keys") and not enr.get("keys_kept") and was and host and was != host:
+    elif enr.get("keys") and not enr.get("keys_kept") and was and host and was != host \
+            and _hex((enr.get("tls") or {}).get("fingerprint")) != _hex(cl.get("router_fingerprint")):
         cl.update(router_https="", router_fingerprint="")
 
 
@@ -758,26 +786,94 @@ def pinned_router(cfg_path: Optional[Path] = None) -> dict:
     return got
 
 
+class NotTrusted(OSError):
+    """An https router whose certificate failed the normal check, and no fingerprint was given:
+    nothing was sent. `reason`: why, in OpenSSL's words."""
+
+    def __init__(self, reason: str):
+        self.reason = reason
+        super().__init__(f"the router's certificate is not trusted here ({reason}) and no "
+                         "--fingerprint was given (Access → Secrets → Transport shows it)")
+
+
+# an address that sends a machine elsewhere is not the router's own answer (nothing follows it)
+REDIRECT = ("the address answered with a redirect. Does your reverse proxy ask for its own sign-in? It "
+            "must leave out the paths that machines use (docs/INSTALL_ROUTER.md, section 6)")
+# names a home router gives out: plain http and https are both usual there
+HOME_NAMES = (".lan", ".local", ".home", ".internal", ".localdomain", ".localhost", ".home.arpa")
+
+
+def with_scheme(address: str) -> str:
+    """A router address with its scheme, as the installers read it (with_scheme / Add-Scheme): ports
+    443 and 11436, and a DNS name alone, are https, so a code never goes to a public name in clear;
+    an IP address, a single name, a home-only name (router.lan) with a port and the router's plain
+    port 11435 stay http. ValueError: a home-only name alone, or a public name with another port,
+    can be either."""
+    if "://" in address:
+        return address
+    h = address.split("/")[0].lower()
+    if h.endswith((":443", ":11436")):
+        return "https://" + address
+    name = h.split(":")[0]
+    if not h.startswith("[") and not h.endswith(":11435") and "." in name and re.search(r"[^0-9.]", name):
+        home = name.rstrip(".").endswith(HOME_NAMES)
+        if home == (h == name):
+            raise ValueError(f"write http:// or https:// before {address} (for example https://{address})")
+        if not home:
+            return "https://" + address
+    return "http://" + address
+
+
+def _windows_roots(router: str) -> None:
+    """Windows fetches a public root certificate the first time one of its own programs meets it, and
+    Python sees only those that are there: one request of Windows' own, as the installers make
+    (Update-RootCertificates). It carries nothing, and its answer is not used."""
+    if not _plat.is_windows():
+        return
+    exe = os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "System32", "WindowsPowerShell",
+                       "v1.0", "powershell.exe")
+    try:
+        subprocess.run([exe, "-NoProfile", "-NonInteractive", "-Command",
+                        "try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 10 -MaximumRedirection 0 "
+                        "$env:FOUNDRY_URL_TO_ASK | Out-Null } catch { }"],
+                       env={**os.environ, "FOUNDRY_URL_TO_ASK": router.rstrip("/") + "/health"},
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=25,
+                       creationflags=_plat.NO_WINDOW)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def _connect(router: str, fingerprint: str = "", timeout: float = 30):
-    """An http(s) connection to the router; https is pinned to the certificate fingerprint
-    (a self-signed router certificate), as the installers' own enrolment does."""
-    import hashlib
+    """An http(s) connection to the router, as the installers' own enrolment makes it. A
+    fingerprint decides alone (the router's self-signed certificate). Without one an https
+    certificate must pass this system's normal check: chain, host name and dates. Every
+    connection it makes is checked, not only the first."""
     import http.client
     import ssl
     import urllib.parse
     u = urllib.parse.urlsplit(router)
     if u.scheme != "https":
         return http.client.HTTPConnection(u.hostname, u.port or 80, timeout=timeout)
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE                 # pinned below instead
-    c = http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=timeout, context=ctx)
+    if not fingerprint:
+        for last in (False, True):
+            c = http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=timeout,
+                                            context=ssl.create_default_context())
+            try:
+                c.connect()
+                return c
+            except ssl.SSLCertVerificationError as e:
+                c.close()
+                if last or not _plat.is_windows():
+                    raise NotTrusted(str(e.verify_message or e)) from None
+            _windows_roots(router)                  # then once more, with a fresh context
+    from .slot_lanes_key import PinnedHTTPS
+
+    class Pinned(PinnedHTTPS):
+        def mismatch(self, got: str) -> Exception:
+            return OSError("the router's certificate does not match --fingerprint "
+                           "(Access → Secrets → Transport shows it)")
+    c = Pinned(u.hostname, u.port or 443, fingerprint, timeout)
     c.connect()
-    got = hashlib.sha256(c.sock.getpeercert(binary_form=True)).hexdigest().upper()
-    if not fingerprint or fingerprint.replace(":", "").upper() != got:
-        c.close()
-        raise OSError("the router's certificate does not match --fingerprint "
-                      "(Access → Secrets → Transport shows it)")
     return c
 
 
@@ -812,14 +908,17 @@ def fetch(out: str, router: str = "", fingerprint: str = "", project: str = "",
         data = json.loads(raw or b"{}")
     except ValueError:
         data = {}
+    if 300 <= r.status < 400:
+        raise RuntimeError(REDIRECT)
     if r.status != 200:
         e = data.get("error") or {}
         raise RuntimeError("the router refused: " + ((e.get("message") if isinstance(e, dict)
                                                        else str(e)) or f"HTTP {r.status}"))
     u = urllib.parse.urlsplit(router)
     data["router"] = router
-    # the certificate this answer was read over (_connect checked it), "" over http
+    # how the certificate this answer was read over was checked (_connect); neither over http
     data["tls_pinned"] = fingerprint if u.scheme == "https" else ""
+    data["tls_trusted"] = u.scheme == "https" and not fingerprint
     if not data.get("router_http") and u.scheme == "http":
         data["router_http"] = router
     data["keys"] = {}
@@ -827,6 +926,76 @@ def fetch(out: str, router: str = "", fingerprint: str = "", project: str = "",
     return {"machine": data.get("machine"), "project": data.get("project"),
             "router_version": data.get("router_version"), "projects": data.get("projects") or [],
             "coding_clients": coding_clients(data)}
+
+
+def _router_addresses(text: str, toml: bool) -> set:
+    """The router addresses a project's file names, scheme://host:port: the coordinator's [foundry]
+    url, the media adapter's foundry_url, the Foundry provider's baseURL, and anything on one of the
+    router's two ports. Other programs' addresses are none."""
+    found = re.findall(r"https?://[^/\s\"']+:1143[56](?![\w.:-])", text)
+    if toml:
+        try:
+            found.append(str((tomllib.loads(text).get("foundry") or {}).get("url") or ""))
+        except (tomllib.TOMLDecodeError, AttributeError):
+            pass
+    else:
+        found += re.findall(r'"foundry_url"\s*:\s*"([^"]+)"', text)
+        found += re.findall(r'"foundry"\s*:\s*\{.*?"baseURL"\s*:\s*"([^"]+)"', text, re.S)
+    return {m.group(0).lower() for m in (re.match(r"https?://[^/\s]+", x) for x in found) if m}
+
+
+def move_router(router: str, root: str = DEFAULT_ROOT, cfg_path: Optional[Path] = None,
+                old: tuple = ()) -> dict:
+    """This workstation at another address of its router, one with a trusted certificate: the
+    installer's `--router <address> --fingerprint none`, after the router took this machine's own
+    key there. Only a person asks for it, never an answer. client.toml (the pinned address and its
+    fingerprint go) and, in the files that name the old address, that address and nothing else.
+    `old`: addresses this machine had before the installer's apply step (which fills in the new one
+    where the client had its default, http://127.0.0.1:11435 on the router's own PC).
+    {changed, left}: `left` still name another router address, for the person to look at."""
+    from . import config
+    router = str(router or "").strip().rstrip("/")
+    if not router.startswith("https://"):
+        raise ValueError("the new address must be an https one with a trusted certificate")
+    cfg = config.load(cfg_path)
+    cl, ws = cfg["client"], cfg.get("workspace") or {}
+    old = [x for x in {str(x or "").rstrip("/") for x in
+                       (cl.get("backend_url"), cl.get("router_https"), *old)} if x and x != router]
+    want = {"backend_url": router, "router_https": "", "router_fingerprint": ""}
+    out: dict = {"changed": [], "left": []}
+    files = [Path(root) / "config" / "foundry-media.json"]
+    for name, p in sorted((ws.get("projects") or {}).items()):
+        kilo = str(p.get("kilo_config") or str(p.get("game") or "") + "/kilo.jsonc")
+        files += [Path(str(ws.get("profiles") or "")) / name / "project.toml", Path(kilo),
+                  Path(kilo).with_name("opencode.jsonc"),
+                  Path(root) / "config" / f"foundry-media-{name}.json"]
+    # the files first: stopped half way, the settings still name the old address and it runs again
+    for f in dict.fromkeys(files):
+        try:
+            text = f.read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        new = text
+        for x in old:                               # never a part of a longer address
+            new = re.sub(re.escape(x) + r"(?![\w.:-])", lambda _m: router, new)
+        if new != text:
+            real = os.path.realpath(f)              # a link stays a link
+            fd, tmp = tempfile.mkstemp(prefix=".moving-", dir=os.path.dirname(real))
+            try:                                    # 0600 until it has the old file's rights
+                with os.fdopen(fd, "wb") as out_file:
+                    out_file.write(new.encode("utf-8"))
+                os.chmod(tmp, os.stat(real).st_mode & 0o777)
+                os.replace(tmp, real)
+            except BaseException:
+                os.unlink(tmp)
+                raise
+            out["changed"].append(str(f))
+        if _router_addresses(new, f.suffix == ".toml") - {router.lower()}:
+            out["left"].append(str(f))
+    if any(cl.get(k) != v for k, v in want.items()):
+        cl.update(want)
+        out["changed"].insert(0, str(config.save(cfg, cfg_path)))
+    return out
 
 
 def _client_api(path: str, method: str = "GET", body=None, timeout: float = 30):
@@ -935,6 +1104,11 @@ def main(argv: list[str]) -> int:
     a4 = sub.add_parser("update", help="move the deploy checkout to a release the client's own "
                                        "way (Update now)")
     a4.add_argument("--tag", required=True)
+    mv = sub.add_parser("move-router", help="this workstation at its router's https address with a "
+                                            "trusted certificate; the stored fingerprint goes")
+    mv.add_argument("--router", required=True)
+    mv.add_argument("--root", default=DEFAULT_ROOT)
+    mv.add_argument("--old", action="append", default=[], help="an address this machine had before")
     sub.add_parser("restart", help="restart the running client and its key-holding components "
                                    "(after a re-enrolment)")
     a5 = sub.add_parser("settings", help="merge an installer's client.toml values (a JSON file, "
@@ -973,7 +1147,7 @@ def main(argv: list[str]) -> int:
     a = ap.parse_args(argv)
     if a.cmd in ("apply", "profile"):
         with open(a.enrollment, encoding="utf-8") as f:
-            enr = json.load(f)
+            enr = keep_address(json.load(f))
         try:
             res = apply(enr, a.root, a.secret_store) if a.cmd == "apply" \
                 else write_profile(enr, a.root)
@@ -1020,6 +1194,13 @@ def main(argv: list[str]) -> int:
             changed = True
         print(json.dumps({**out, "changed": changed}))
         return 10 if a.report_change and changed else 0
+    if a.cmd == "move-router":
+        try:
+            print(json.dumps(move_router(a.router, a.root, old=a.old)))
+        except (OSError, ValueError) as ex:
+            print(f"error: {ex}", file=sys.stderr)
+            return 4
+        return 0
     if a.cmd in ("update", "restart"):
         try:
             res = update(a.tag) if a.cmd == "update" else restart_with_new_keys()

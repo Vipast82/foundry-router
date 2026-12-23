@@ -71,7 +71,11 @@ def _posix(p) -> str:
 TOOLS = ("awk", "sort", "tail", "head", "grep", "seq", "cut", "dirname", "cp", "mktemp", "rm",
          "cat", "tr", "nproc", "sha256sum", "cmp")
 
+# STUB_TLS=60: this host does not trust the router's certificate (v0.181.379)
 CURL = r'''#!/usr/bin/bash
+if [ "$1" = -q ] && [ "${STUB_TLS:-0}" != 0 ]; then
+    echo "curl: ($STUB_TLS) SSL certificate problem: self-signed certificate" >&2; echo more >&2; exit "$STUB_TLS"
+fi
 out=""; url=""
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -266,7 +270,7 @@ def test_a_matching_installer_is_pushed_and_run(tmp_path, kind):
 @pytest.mark.parametrize("kind", sorted(SCRIPTS))
 def test_a_star_line_and_upper_case_hex_match_and_https_still_asks_for_the_certificate(tmp_path, kind):
     _script, repo, _base = SCRIPTS[kind]
-    r = _run(tmp_path, kind, sums=f"{GOOD.upper()} *{repo}\r\n", router="https://192.168.0.10:8443")
+    r = _run(tmp_path, kind, sums=f"{GOOD.upper()} *{repo}\r\n", router="https://192.168.0.10:8443", STUB_TLS="60")
     assert r.rc == 0, r.text
     assert "matches its published SHA-256" in r.out
     assert "openssl [s_client]" in r.log and "[--fingerprint] [AB:CD:EF]" in r.log
@@ -615,7 +619,7 @@ def test_every_script_the_router_tells_you_to_download_is_in_the_sums():
         for var, name in re.findall(r"\{(inst|raw)\}/([\w.-]+)", t):
             shown.add(("install/" if var == "inst" else "contrib/studio-slot/proxmox/") + name)
     m = (ROOT / "foundry_router" / "machines.py").read_text(encoding="utf-8")
-    assert '_windows_command(request, inst, "workstation.ps1" if' in m and 'else "slot.ps1"' in m
+    assert 'script = "workstation.ps1" if ws else "slot.ps1"' in m
     shown |= {"install/workstation.ps1", "install/slot.ps1"}
     assert {"install/create-workstation-lxc.sh", "contrib/studio-slot/proxmox/create-slot-lxc.sh",
             "install/create-git-lxc.sh"} <= shown, shown

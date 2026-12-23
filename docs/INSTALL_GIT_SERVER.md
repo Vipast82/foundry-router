@@ -15,8 +15,9 @@ Code: `install/create-git-lxc.sh`, `install/git-server.sh`, `foundry_router/git_
   router's version (`raw.githubusercontent.com/.../v<router version>/install/`) and check it
   against that release's `SHA256SUMS`. A release that is deployed but not pushed (or whose release
   files are not up yet) cannot be installed: push it first, then wait about half an hour.
-- **The router's HTTPS listener is on** (Access → Secrets → Transport). The git server enrols
-  over HTTPS only, and the router takes the admin token only over HTTPS.
+- **The router has HTTPS:** its HTTPS listener is on (Access → Secrets → Transport), or you use its DNS
+  name through a trusted reverse proxy. The git server enrols over HTTPS only, and the router takes the
+  admin token only over HTTPS.
 - **The secret store is unlocked** (Access → Secrets). With it locked the enrolment is refused,
   and the code still works.
 - **Optional: a NAS folder for the nightly backups**, mounted in the LXC. It can be set later.
@@ -54,15 +55,15 @@ It asks the following; Enter accepts the default shown:
 | disk | 200 GB (it warns under 100 GB) |
 | memory | 4096 MB |
 | cores | 2 |
-| the router's HTTPS address | none: type it, e.g. `https://192.168.0.10:11436` |
+| the router's HTTPS address | none: type it, e.g. `https://192.168.0.10:11436`, or your DNS name with a trusted certificate |
 | the enrollment code | typing is hidden |
 | Forgejo admin user name | `victor` |
 | NAS folder for the nightly backups, as the LXC sees it | none (set it later) |
 
 It then:
-- reads the router's certificate and shows its SHA-256: answer `y` only when it matches Access →
-  Secrets → Transport;
-- reads the router's version with that certificate pinned, downloads `git-server.sh` of that
+- checks the router's certificate. One this host trusts by itself (your DNS name) asks nothing. Else it
+  shows the SHA-256: answer `y` only when it matches Access → Secrets → Transport;
+- reads the router's version with the certificate checked that way, downloads `git-server.sh` of that
   release and checks it against `SHA256SUMS` (it stops when the sums cannot be read;
   `FOUNDRY_ALLOW_UNVERIFIED=1` runs it anyway, an unchecked script as root on the Proxmox
   host: never set it outside a test; `FOUNDRY_LOCAL_INSTALLER=1` uses the copy beside it, for
@@ -110,8 +111,8 @@ Options of `git-server.sh install`:
 | Option | What |
 |---|---|
 | `--router https://<router>:<https port>` | the router (kept for later runs) |
-| `--fingerprint <SHA-256>` | the router certificate's SHA-256, instead of confirming it by hand |
-| `--code-stdin` | read the code from stdin (needs `--fingerprint`) |
+| `--fingerprint <SHA-256>` | the router certificate's SHA-256, instead of confirming it by hand. `none` forgets the stored one |
+| `--code-stdin` | read the code from stdin (needs `--fingerprint`, or a certificate this machine trusts by itself) |
 | `--admin <name>` | the Forgejo admin (default `victor`) |
 | `--http-port <n>`, `--ssh-port <n>` | default 3000 and 2222 |
 | `--backup-dir <folder>` | the NAS folder for the backups |
@@ -341,7 +342,8 @@ in Forgejo the same way.
 | "...is not signed, or its signature could not be read" | the release files are not up yet (they come about half an hour after the tag), or the release's signing failed: docs/RELEASE_SIGNING.md, "When the signing fails" |
 | "cannot download git-server.sh for v..." or "cannot read v...'s SHA256SUMS" | the release is not pushed, or its files are not up yet: push it, wait half an hour, run again |
 | "the git server enrols over HTTPS only" | use the router's HTTPS address (Access → Secrets → Transport) |
-| "the router's certificate is not the one pinned" | the fingerprint does not match the router: check Access → Secrets → Transport. A reverse proxy's name does not work here: use `https://<router>:11436` ([INSTALL_ROUTER.md](INSTALL_ROUTER.md), section 6) |
+| "the router's certificate is not the one pinned" | the fingerprint does not match the router: check Access → Secrets → Transport. To use your DNS name with a trusted certificate instead, run `install --router https://foundry.example.com --fingerprint none` ([INSTALL_ROUTER.md](INSTALL_ROUTER.md), section 6) |
+| "the router's certificate is not trusted here" | no fingerprint is stored, and this machine does not trust the certificate (the reason stands in brackets). Is the proxy's certificate renewed, and is the address the DNS name it is made for? |
 | "the router refused the enrolment: ...secret store is locked" | unlock it on Access → Secrets and run again (the code still works) |
 | "unknown, used or expired enrollment code" | **New code (install again)** on the server's card |
 | "not enrolled (Forgejo runs; ...)" | fix the reason and run `install` again, with a new code if it was spent. The token made for that try stays in Forgejo: remove it (section 8) |

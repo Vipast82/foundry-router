@@ -220,7 +220,7 @@ async function loadSecrets() {
   $("#secrets").innerHTML = rows.join("") || `<tr><td colspan="5" class="hint">${SE.projects.length ? "No secrets yet." : "You have no projects yet."}</td></tr>`;
   fill("#se-proj", SE.projects.map(p => p.project));
   if (SE.store !== "unlocked") say("#m-secrets", "The router's secret store is " + SE.store + ": values cannot be saved until an admin unlocks it.", true);
-  else if (!SE.https) say("#m-secrets", "Values are saved over HTTPS only: open this page on the router's HTTPS port.", true);
+  else if (!SE.https) say("#m-secrets", "Values are saved over HTTPS only: open this page over HTTPS.", true);
 }
 const SHARED_TEXT = {ok: "ok", tight: "tight (near their limits)", unknown: "unknown (not read yet)"};
 async function loadUsage() {
@@ -290,13 +290,22 @@ async function loadMachines() {
     `<option value="" disabled selected>no project is yours yet</option>`;
   if (MY.projects.includes(keep)) sel.value = keep;
 }
+// the commands for the router's own port, and those for its DNS name when it has one (first when
+// this page is open through it)
+function ways(i, one) {
+  const own = one(i) + (i.router_note ? "\n\n" + i.router_note : "");
+  if (!i.public) return own;
+  const a = `THROUGH YOUR DNS NAME (no fingerprint is needed; if the installer asks about one here, stop)\n\n${one(i.public)}`;
+  const b = `IN YOUR OWN NETWORK\n\n${own}`;
+  return i.public.first ? `${a}\n\n\n${b}` : `${b}\n\n\n${a}`;
+}
 function showCode(r) {
-  const i = r.install || {}, box = $("#mc-once"); box.hidden = false;
-  box.textContent = `Code: ${r.code} (until ${r.code_expires})\n\nWindows, in PowerShell as yourself (not as administrator):\n${i.windows || ""}\n\nLinux (Debian or Ubuntu), as root:\n${i.inside_lxc || ""}\n\nThe installer asks for the code.${i.router_note ? "\n\n" + i.router_note : ""}`;
+  const box = $("#mc-once"); box.hidden = false;
+  box.textContent = `Code: ${r.code} (until ${r.code_expires})\n\n` + ways(r.install || {}, i => `Windows, in PowerShell as yourself (not as administrator):\n${i.windows || ""}\n\nLinux (Debian or Ubuntu), as root:\n${i.inside_lxc || ""}`) + "\n\nThe installer asks for the code.";
 }
 function showSlotCode(r) {
-  const i = r.install || {}, box = $("#sl-once"); box.hidden = false;
-  box.textContent = `Code: ${r.code} (until ${r.code_expires})\n\nOn a Proxmox host, as root (makes the container):\n${i.proxmox_host || ""}\n\nOr inside a Debian 13 machine, as root:\n${i.inside_lxc || ""}\n\nThe installer asks for the code.${i.router_note ? "\n\n" + i.router_note : ""}`;
+  const box = $("#sl-once"), two = (r.install || {}).public; box.hidden = false;
+  box.textContent = `Code: ${r.code} (until ${r.code_expires})\n\n` + ways(r.install || {}, i => `On a Proxmox host, as root (makes the container${two ? "; it asks for the router's address: " + i.router_url : ""}):\n${i.proxmox_host || ""}\n\nOr inside a Debian 13 machine, as root:\n${i.inside_lxc || ""}`) + "\n\nThe installer asks for the code.";
 }
 $("#f-slot").addEventListener("submit", async e => {
   e.preventDefault();

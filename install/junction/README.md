@@ -34,7 +34,9 @@ and `doctor --platform`. Run it again to repair or upgrade: an installed junctio
 1. On Access → Machines, Add a Studio slot `studio-main` (this machine's IP, the TEST place): it
    shows a one-time code.
 2. `docker compose run --rm junction studio-enrol --router http://<router>:11435` and give it the
-   code: the slot's key, the router address (and an https router's fingerprint) go into the
+   code (an https router: `--fingerprint <SHA-256>` too, unless the container trusts its certificate
+   by itself; a stored fingerprint stays until you give another one or `--fingerprint none`): the
+   slot's key, the router address and the fingerprint go into the
    `junction-data` volume (`/srv/foundry/studio-main/`, mode 600, read by the Studio container);
    nothing is copied by hand.
 3. Set `STUDIO_MAIN_OPEN` to the TEST place's `roblox-studio:` link.

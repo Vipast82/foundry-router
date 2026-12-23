@@ -5,8 +5,8 @@ repository the installer then clones from. Standard library and git only.
     python release-fetch.py <release> <new folder> <trusted: yes|no>   (the list on stdin)
 
 The list is the `release_sources` of an enrolment or repair answer, or GET
-/v1/foundry/release-source. Trusted = read over https with the router's certificate pinned; else
-only GitHub's default repository in it counts. Exit codes:
+/v1/foundry/release-source. Trusted = read over https with the router's certificate pinned, or
+trusted here; else only GitHub's default repository in it counts. Exit codes:
   0   the folder holds refs/tags/v<release> and refs/heads/main
   10  nothing to do: GitHub's default repository only and no release key (nothing was requested)
   12  stopped: no source, or no signature, could be read now. Try again later
@@ -146,7 +146,8 @@ def sources(doc, trusted):
                 continue
             if not trusted:
                 note("the router names a LAN copy, but its answer did not come over https with its "
-                     "certificate pinned: only GitHub is used (give the router's https address)")
+                     "certificate pinned or trusted: only GitHub is used (give the router's https "
+                     "address)")
                 continue
             user, token = str(e.get("read_user") or ""), str(e.get("read_token") or "")
             if not (re.fullmatch(r"[A-Za-z0-9._-]{1,40}", user)

@@ -62,7 +62,8 @@ def _add_git(client):
 
 def _without_code(install: dict, code: str) -> dict:
     assert install["code"] == code
-    return {k: v for k, v in install.items() if k != "code"}
+    # the note beside them (a git server while the HTTPS port is off, v0.181.379) is no command
+    return {k: v for k, v in install.items() if k not in ("code", "router_note")}
 
 
 # ----------------------------------------------------------------------------- golden (v0.181.356)

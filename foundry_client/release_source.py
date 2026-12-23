@@ -4,16 +4,17 @@ The router says it (GET /v1/foundry/release-source, contract foundry.release-sou
 a copy on the LAN's git server (Forgejo), or both. While the list is GitHub's default repository
 only, the client's requests and git commands are the ones it always made (`plain`).
 
-    SourceList.refresh()   read the router's list (an open route). Over the pinned https address
-                           this client's router key goes with it (v0.181.363): the router gives
-                           the LAN copy's read account only to a caller with a key. Never else
+    SourceList.refresh()   read the router's list (an open route). Over https with the certificate
+                           pinned, or trusted by this PC, this client's router key goes with it
+                           (v0.181.363): the router gives the LAN copy's read account only to a
+                           caller with a key. Never else
     SourceList.sources()   what to use now: client.update_repo when it is not the default, else
                            the read or saved list, else GitHub
     SourceList.note        "" or why part of the list is not used
 
 Trust: a source other than GitHub's default repository counts only when the list came from the
 router's https address with its certificate pinned (client.router_https and router_fingerprint),
-an https router with a certificate this PC trusts, or an enrolment answer read over pinned https.
+an https router with a certificate this PC trusts, or an enrolment answer read over either.
 Such a list is kept in release-sources.json, in the client's settings folder (this user's own),
 for when the router is down. From plain http everything else is dropped with a note, a router on
 this machine included: while it is down, any local account can answer on its port.
@@ -248,7 +249,8 @@ class _PinnedRouter(PinnedHTTPS):
 def read_list(url: str, fingerprint: str = "", key: str = "") -> tuple:
     """(status, document or None, error) of the router's list. No redirect is followed (an https
     router must not send us to plain http); status 0 = no answer. With a fingerprint the router's
-    certificate must be that one, else PinMismatch; only then `key` is sent, after that check."""
+    certificate must be that one, else PinMismatch; without one it must pass this PC's normal check.
+    `key` is sent only over https, after that check."""
     if fingerprint:
         u = urllib.parse.urlsplit(url)
         c = _PinnedRouter(u.hostname, u.port or 443, fingerprint, LIST_TIMEOUT)
@@ -269,6 +271,8 @@ def read_list(url: str, fingerprint: str = "", key: str = "") -> tuple:
         if _loopback(urllib.parse.urlsplit(url).hostname or ""):
             handlers.append(urllib.request.ProxyHandler({}))  # never this machine through a proxy
         req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
+        if key and url.lower().startswith("https://"):
+            req.add_header("Authorization", "Bearer " + key)
         with urllib.request.build_opener(*handlers).open(req, timeout=LIST_TIMEOUT) as r:
             raw = _drain(r, time.monotonic() + LIST_TIMEOUT)
             return r.status, json.loads(raw), ""
@@ -452,11 +456,11 @@ class SourceList:
         router, pin = self._router()
         why = ""
         try:
-            key = self._key() if pin else ""
-            status, doc, err = self.get(router + ROUTE, *([pin] if pin else []),
+            key = self._key() if pin or trusted_router(router) else ""
+            status, doc, err = self.get(router + ROUTE, *([pin] if pin or key else []),
                                         *([key] if key else []))
             if key and status == 401:            # a key this router does not know: as without one
-                status, doc, err = self.get(router + ROUTE, pin)
+                status, doc, err = self.get(router + ROUTE, *([pin] if pin else []))
             if pin and status not in (200, 404):
                 why = f"the router's https address {router} did not answer ({err})"
         except PinMismatch as e:
@@ -486,11 +490,13 @@ class SourceList:
             return ""
         return key if re.fullmatch(r"[\x21-\x7e]{1,500}", key) else ""
 
-    def seed(self, doc) -> None:
-        """The enrolment answer's list, read over the pinned https address this client now has:
-        used (with the LAN copy's read account) until the router is read again."""
+    def seed(self, doc, at: str = "") -> None:
+        """The enrolment answer's list, read over https at the address this client now has (its
+        certificate pinned or trusted): used (with the LAN copy's read account) until the router is
+        read again. `at`: where it was read; another address than this client's own is left out."""
         router, pin = self._router()
-        got = parse(doc, True)[0] if pin else []
+        ok = (pin or trusted_router(router)) and at.rstrip("/") in ("", router)
+        got = parse(doc, True)[0] if ok else []
         if got:
             with self.lock:
                 self._save(router, got)

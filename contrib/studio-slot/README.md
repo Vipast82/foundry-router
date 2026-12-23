@@ -34,7 +34,8 @@ Set up once:
      mini PC: `/srv/studio-slot/slot-key/slot-key.txt`, mode 600, owner 1000).
 2. `FOUNDRY_URL` in `docker-compose.yml` points at the router (`http://192.168.0.112:11435`). With
    the router's HTTPS listener, use `https://...:11436` and set `FOUNDRY_TLS_FINGERPRINT` to the
-   fingerprint the Secrets page shows.
+   fingerprint the Secrets page shows. With the router's DNS name and a trusted certificate, use
+   `https://foundry.example.com` and leave the fingerprint empty.
 3. `docker compose up -d --build`, then check:
    `docker exec studio-slot-poc slot-secrets --status` (names and dates only).
 

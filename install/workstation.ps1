@@ -55,7 +55,9 @@
 param(
     [string]$Router = "",
     [string]$CodeFile = "",
-    [string]$Fingerprint = "",         # an https router's certificate SHA-256 (self-signed)
+    [string]$Fingerprint = "",         # an https router's certificate SHA-256 (self-signed); empty = it must
+                                       # be one this PC trusts; "none" = forget the stored one and
+                                       # move this PC to -Router (your router's DNS name)
     [string]$Root = "C:\Foundry",
     [string]$Repo = "https://github.com/Vipast82/foundry-router.git",
     [ValidateSet("auto", "keyring", "file")][string]$SecretStore = "keyring",
@@ -82,6 +84,22 @@ function Say([string]$t) { Write-Host "`n== $t" -ForegroundColor White }
 function Ok([string]$t) { Write-Host "   OK  $t" -ForegroundColor Green }
 function Warn([string]$t) { Write-Host "   !   $t" -ForegroundColor Yellow }
 function Die([string]$t) { Write-Host "`nX $t" -ForegroundColor Red; exit 1 }
+# the address with its scheme, "" = the person must say which (as the shell installers' with_scheme):
+# ports 443 and 11436, and a DNS name alone, are https, so a code never goes to a public name in clear;
+# an IP address, a single name, a home-only name (router.lan) with a port and the router's plain port
+# 11435 stay http; a home-only name alone, or a public name with another port, is asked about
+function Add-Scheme([string]$Address) {
+    if ($Address -match '^https?://') { return $Address }
+    $h = ($Address -split '/')[0].ToLowerInvariant()
+    if ($h -match ':(443|11436)$') { return "https://$Address" }
+    $n = ($h -split ':')[0]
+    if ($h -notmatch '^\[|:11435$' -and $n -match '\.' -and $n -match '[^0-9.]') {
+        $local = $n.TrimEnd('.') -match '\.(lan|local|home|internal|localdomain|localhost|home\.arpa)$'
+        if ($local -eq ($h -eq $n)) { return "" }
+        if (-not $local) { return "https://$Address" }
+    }
+    return "http://$Address"
+}
 # a value from elsewhere, shown: printable ASCII only, cut at 80 (as slot.ps1)
 function Format-Shown([string]$t) { $s = $t -replace '[^\x20-\x7e]', '?'; if ($s.Length -gt 80) { $s = $s.Substring(0, 80) + "..." }; return $s }
 function Test-Exit([string]$What, [switch]$Soft) {
@@ -327,8 +345,8 @@ function Read-ReleaseSources([string]$Release, [string]$List, [bool]$Trusted, [s
     # read and checked by install\release-fetch.py ($ReleaseFetch) into this run's private
     # folder ($work). Returns that repository's file:// address for git, or "" when there is
     # nothing to do (GitHub's default repository only and no release key pinned: $Repo is used as
-    # before). $Trusted: the answer was read over https with the router's certificate pinned or
-    # confirmed in this run. Anything else stops the run here: exit 1, or 12 under -Unattended
+    # before). $Trusted: the answer was read over https with the router's certificate pinned,
+    # confirmed in this run, or trusted. Anything else stops the run here: exit 1, or 12 under -Unattended
     # when trying again later may help (the slot's upgrade waits, as for an unread SHA256SUMS).
     # $Left: what this run changed before, said on a stop. The list may hold a read token: it
     # goes to the program's standard input only, never into an argument, a file or a message
@@ -580,13 +598,36 @@ $Pins = @{
 Read-Pins (Join-Path $PSScriptRoot "pins.env") $Pins
 
 # the enrolment call in Python, as workstation.sh makes it: an https router is pinned to
-# -Fingerprint (PowerShell 5.1 cannot pin a self-signed certificate). Values never printed.
+# -Fingerprint (PowerShell 5.1 cannot pin a self-signed certificate); without one its certificate
+# must pass the normal check, or is asked about. Values never printed.
 $Helper = @'
 import hashlib, http.client, json, os, socket, ssl, sys, urllib.parse
-def conn(router, fp):
+def http_said(status):
+    # nothing here follows a redirect
+    return (f"HTTP {status}, a redirect and not the router's own answer. Does your reverse proxy ask for "
+            "its own sign-in? It must leave out the paths that machines use (docs/INSTALL_ROUTER.md, "
+            "section 6)" if 300 <= status < 400 else f"HTTP {status}")
+def conn(router, fp, ask=True):
+    # (connection, the certificate to pin or "", trusted by the normal check)
     u = urllib.parse.urlsplit(router)
     if u.scheme != "https":
-        return http.client.HTTPConnection(u.hostname, u.port or 80, timeout=30), ""
+        return http.client.HTTPConnection(u.hostname, u.port or 80, timeout=30), "", False
+    bad = ""
+    if not fp:
+        # no fingerprint: this machine's normal check (chain, name, dates). Passed: go on, nothing
+        # is asked and nothing pinned. Only a certificate that fails it is shown and asked about
+        c = http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=30,
+                                        context=ssl.create_default_context())
+        try:
+            c.connect()
+            return c, "", True
+        except ssl.SSLCertVerificationError as e:
+            c.close()
+            bad = e.verify_message or str(e)
+            if os.environ.get("NO_PIN") == "1":     # -Fingerprint none: this check alone decides
+                sys.exit("X the router's certificate is not trusted here (" + bad + "): stopped, nothing sent. "
+                         "With -Fingerprint none only a trusted certificate counts: is the address your "
+                         "DNS name, and its certificate in date")
     ctx = ssl.create_default_context(); ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE
     c = http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=30, context=ctx)
     c.connect()
@@ -594,17 +635,20 @@ def conn(router, fp):
     got = ":".join(got[i:i + 2] for i in range(0, len(got), 2))
     if fp and fp.replace(":", "").upper() != got.replace(":", ""):
         sys.exit(f"X the router's certificate is {got}, not the one expected: stopped")
+    if not fp and not ask:
+        sys.exit(f"the router's certificate is not trusted here ({bad})")
     if not fp:
         # v0.181.365: on the console (stderr), never on stdout, which Invoke-Helper captures: the
         # question and the fingerprint are seen before an answer is read (slot.ps1 does the same)
         sys.stderr.write(f"   router certificate SHA-256: {got}\n"
-                         "   If this is your reverse proxy's name, stop: use https://<router>:11436.\n"
-                         "   A proxy's certificate is renewed and this machine would then be cut off.\n"
+                         f"   This PC does not trust it by itself ({bad}).\n"
+                         "   If you gave your DNS name, stop: a trusted certificate asks nothing,\n"
+                         "   so something is wrong there.\n"
                          "   Same as Access -> Secrets -> Transport shows? [y/N] ")
         sys.stderr.flush()
         if sys.stdin.readline().strip().lower() != "y":
             sys.exit("X stopped: certificate not confirmed")
-    return c, got
+    return c, got, False
 def _owner_fields():
     # D28 (v0.181.323): whose Foundry client this PC already runs, so the router refuses
     # another user's code before it is spent (the same file foundry_client writes)
@@ -627,7 +671,7 @@ cmd = sys.argv[1]
 router, fp, out = os.environ.get("ROUTER", ""), os.environ.get("FINGERPRINT", ""), os.environ.get("OUT", "")
 if cmd == "health":
     try:
-        c, _ = conn(router, (fp or "x") if router.startswith("https") else "")
+        c, _, _ = conn(router, fp, ask=False)
         c.request("GET", "/health"); d = json.loads(c.getresponse().read() or b"{}")
         print(d.get("version") or "")
     except (OSError, ValueError, SystemExit):
@@ -649,7 +693,7 @@ elif cmd == "release":
         print("")
 elif cmd == "enroll":
     try:
-        c, pinned = conn(router, fp)
+        c, pinned, trusted = conn(router, fp)
         c.request("POST", "/v1/foundry/enroll",
                   json.dumps({"code": os.environ["CODE"], "hostname": socket.gethostname(),
                               **_owner_fields()}),
@@ -664,11 +708,12 @@ elif cmd == "enroll":
     if r.status != 200:
         e = d.get("error") or {}
         sys.exit("X the router refused the code: "
-                 + ((e.get("message") if isinstance(e, dict) else str(e)) or f"HTTP {r.status}"))
+                 + ((e.get("message") if isinstance(e, dict) else str(e)) or http_said(r.status)))
     if d.get("kind") != "workstation":
         sys.exit("X that code is not for a workstation (Add a workstation)")
-    # v0.181.363 (R5b, as slot.ps1): the certificate pinned or confirmed in this run, "" over http
-    d["router"], d["tls_pinned"] = router, pinned
+    # v0.181.363 (R5b, as slot.ps1): the certificate pinned or confirmed in this run, "" over http.
+    # v0.181.379: tls_trusted, the normal check passed. Both always over what the router sent
+    d["router"], d["tls_pinned"], d["tls_trusted"] = router, pinned, trusted
     if not d.get("router_http") and router.startswith("http://"):
         d["router_http"] = router
     with open(out, "w", encoding="utf-8") as f:
@@ -678,12 +723,13 @@ elif cmd == "enroll":
           f"router v{d['router_version']}")
 elif cmd == "pinned":
     # v0.181.363 (R5b): tls_pinned of an answer read by `workstation fetch`, which an older
-    # client does not write. fetch reads https only with the certificate pinned; over http
-    # nothing is pinned, whatever the answer says
+    # client does not write. fetch reads https only with the certificate pinned, or (no
+    # fingerprint) trusted; over http neither, whatever the answer says
     d = json.load(open(out, encoding="utf-8"))
-    h = (fp or str(d.get("tls_pinned") or "")).replace(":", "").upper()
+    h = fp.replace(":", "").strip().upper()
     ok = router.startswith("https://") and len(h) == 64 and set(h) <= set("0123456789ABCDEF")
     d["tls_pinned"] = ":".join(h[i:i + 2] for i in range(0, 64, 2)) if ok else ""
+    d["tls_trusted"] = router.startswith("https://") and not h
     with open(out, "w", encoding="utf-8") as f:
         json.dump(d, f)
 elif cmd == "get":
@@ -703,8 +749,8 @@ repository the installer then clones from. Standard library and git only.
     python release-fetch.py <release> <new folder> <trusted: yes|no>   (the list on stdin)
 
 The list is the `release_sources` of an enrolment or repair answer, or GET
-/v1/foundry/release-source. Trusted = read over https with the router's certificate pinned; else
-only GitHub's default repository in it counts. Exit codes:
+/v1/foundry/release-source. Trusted = read over https with the router's certificate pinned, or
+trusted here; else only GitHub's default repository in it counts. Exit codes:
   0   the folder holds refs/tags/v<release> and refs/heads/main
   10  nothing to do: GitHub's default repository only and no release key (nothing was requested)
   12  stopped: no source, or no signature, could be read now. Try again later
@@ -844,7 +890,8 @@ def sources(doc, trusted):
                 continue
             if not trusted:
                 note("the router names a LAN copy, but its answer did not come over https with its "
-                     "certificate pinned: only GitHub is used (give the router's https address)")
+                     "certificate pinned or trusted: only GitHub is used (give the router's https "
+                     "address)")
                 continue
             user, token = str(e.get("read_user") or ""), str(e.get("read_token") or "")
             if not (re.fullmatch(r"[A-Za-z0-9._-]{1,40}", user)
@@ -1134,6 +1181,7 @@ if ($Import -and -not (Test-Path $Import)) { Die "-Import: no file $Import" }
 if (Test-Path -LiteralPath $Root) { Protect-Root $Root }
 # an enrolment already here (client.toml and its coordinator key): repair / upgrade needs no code
 $enrolled = $null
+$chk = $null
 $inService = $false                    # v0.181.312: a machine already in service (re-enrolled too)
 if (Test-Path $py) {
     $chk = & $py -m foundry_client workstation fetch --check
@@ -1144,6 +1192,14 @@ if (Test-Path $py) {
     $global:LASTEXITCODE = 0
 }
 if ($Repair -and -not $enrolled) { Die "-Repair: this machine is not enrolled yet (run it with a code)" }
+# v0.181.379: "none" = this PC moves to a router address with a trusted certificate: the stored
+# fingerprint is forgotten and its files follow the address (workstation move-router, below)
+$noPin = $Fingerprint -eq "none"       # and only the normal check decides: nothing is asked
+$move = $noPin
+if ($move) {
+    if ((Add-Scheme $Router) -notlike "https://*") { Die "-Fingerprint none goes with your router's DNS name: -Router https://<name>" }
+    $Fingerprint = ""
+}
 # the pinned https address it knows (only when that answered just now), else as before
 if (-not $Router -and -not $Fingerprint -and $enrolled -and $enrolled.router_https) {
     $Router = [string]$enrolled.router_https; $Fingerprint = [string]$enrolled.router_fingerprint
@@ -1152,7 +1208,8 @@ if (-not $Router -and $enrolled) { $Router = [string]$enrolled.backend_url }
 if (-not $Router) { $Router = Read-Host "Foundry router address (e.g. http://192.168.0.10:11435)" }
 if (-not $Router) { Die "no router address (-Router http://<router>:11435)" }
 $Router = $Router.TrimEnd("/")
-if ($Router -notmatch "^https?://") { $Router = "http://$Router" }
+$named = $Router; $Router = Add-Scheme $named
+if (-not $Router) { Die "${named}: write http:// or https:// before it (for example https://$named)" }
 if ($Fingerprint -and $Router -notlike "https://*") { Warn "-Fingerprint counts only with the router's https address (-Router https://<router>:11436): not used" }
 
 # ------------------------------------------------------------------------------ 1. bootstrap
@@ -1193,12 +1250,22 @@ $api = Join-Path $work "api.py"
 $enrollFile = Join-Path $work "enroll.json"
 function Invoke-Helper([string[]]$HelperArgs) {
     $env:ROUTER = $Router; $env:FINGERPRINT = $Fingerprint; $env:OUT = $enrollFile
+    $env:NO_PIN = $(if ($noPin) { "1" } else { "" })
     $out = & py -3.12 $api @HelperArgs
     $code = $LASTEXITCODE
-    Remove-Item Env:ROUTER, Env:FINGERPRINT, Env:OUT -ErrorAction SilentlyContinue
+    Remove-Item Env:ROUTER, Env:FINGERPRINT, Env:OUT, Env:NO_PIN -ErrorAction SilentlyContinue
     $global:LASTEXITCODE = $code
     return $out
 }
+
+# v0.181.379: Windows fetches a public root certificate the first time one of its own programs meets
+# it, and Python sees only the roots that are there. So one request of Windows's own to the router
+# before its certificate is checked the normal way (no -Fingerprint). Its answer is not used
+function Update-RootCertificates {
+    if ($Fingerprint -or $Router -notlike "https://*") { return }
+    try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 10 -MaximumRedirection 0 "$Router/health" | Out-Null } catch { }
+}
+Update-RootCertificates
 
 try {
     # this installer must match the router's release (as workstation.sh): the router's own copy
@@ -1293,7 +1360,8 @@ try {
         if ($repoGiven) { return $Repo }
         $list = [string](Invoke-Helper @("get", "release_sources"))
         Test-Exit "reading the router's release sources"
-        $from = Read-ReleaseSources $version $list ([bool][string](Invoke-Helper @("get", "tls_pinned"))) $left
+        $trusted = [bool][string](Invoke-Helper @("get", "tls_pinned")) -or [string](Invoke-Helper @("get", "tls_trusted")) -eq "True"
+        $from = Read-ReleaseSources $version $list $trusted $left
         if ($from) { return $from }
         return $Repo
     }
@@ -1398,6 +1466,19 @@ try {
     foreach ($pr in @($prof.problems)) { if ($pr) { Warn $pr } }
     if (@($summary.coding_clients) -contains "opencode") { Ok "coding client: OpenCode (components.opencode on; opencode.jsonc)" }
 
+    $moved = $false
+    if ($move) {
+        # the address it had: the apply step above fills the new one in over the client's default
+        $oldArgs = @()
+        if ($chk) { $o = [string]($chk | ConvertFrom-Json).backend_url; if ($o) { $oldArgs = @("--old", $o) } }
+        $mv = & $py -m foundry_client workstation move-router --router $Router --root $Root @oldArgs
+        if ($LASTEXITCODE -eq 0) {
+            $moved = $true
+            Ok "this PC uses $Router from now on, and keeps no fingerprint"
+            foreach ($f in @((($mv -join "`n") | ConvertFrom-Json).left)) { if ($f) { Warn "$f names another router address: look at it by hand" } }
+        } else { Warn "this PC still uses its old address: run this installer again with the same options"; $global:LASTEXITCODE = 0 }
+    }
+
     # ------------------------------------------------------------------------------- 4. tools
     Say "4/5 the tools (install\components.toml)"
     if (-not $SkipTools) {
@@ -1455,12 +1536,12 @@ if ($AtBoot) {
     & $py -m foundry_client install-autostart | Out-Null
     Test-Exit "install-autostart" -Soft
 }
-if ($running -and $summary.keys_changed) {
+if ($running -and ($summary.keys_changed -or $moved)) {
     # (re-)enrolled: the old keys are revoked; the client and the coordinator, Kilo and OpenCode
     # it started come back with the new ones
     & $py -m foundry_client workstation restart | Out-Null
     Test-Exit "restarting the running client" -Soft
-    Ok "the running client restarted with the new keys"
+    Ok "the running client restarted with the new settings"
 } elseif (-not $running -and -not $NoStart) {
     Start-Process -FilePath (Join-Path $venv "Scripts\pythonw.exe") -ArgumentList "-m", "foundry_client", "run" -WorkingDirectory $app
 }
