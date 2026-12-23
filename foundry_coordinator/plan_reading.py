@@ -31,8 +31,21 @@ STARTED = (("SELECT DISTINCT project_id, task_id FROM obligations", ""),
            # a start that failed after its session had its prompt wrote nothing else
            ("SELECT DISTINCT project_id, task_id FROM sessions", "role = 'implementer'"))
 LOCK_WAIT_S = 10.0
+_here = threading.local()
 _seen: dict = {}
 _lock = threading.RLock()
+
+
+@contextlib.contextmanager
+def as_today():
+    """Inside it this thread reads every plan as a sprint that starts today. For a question about
+    what would happen now (the replay set's builds); never around anything that fills a sprint's
+    duties or starts its session."""
+    _here.n = getattr(_here, "n", 0) + 1
+    try:
+        yield
+    finally:
+        _here.n -= 1
 
 
 class Unreadable(RuntimeError):
@@ -220,6 +233,6 @@ def settle(store, state_dir: str, project_id: str, task_id: str) -> None:
 
 def before(state_dir: str, project_id: str, task_id: str) -> bool:
     """True: an earlier version started this sprint, and it is read as it was then."""
-    if not state_dir:
+    if not state_dir or getattr(_here, "n", 0):
         return False
     return _on(_load(_path(state_dir)), str(project_id), str(task_id)) == "sprints"

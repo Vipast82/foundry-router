@@ -112,8 +112,8 @@ EDITS_KINDS = ("studio_edits_answer",)
 # as a Repo change (it lands at a safe point through the game's hooks; nothing is pushed)
 KIT_KINDS = ("kit_status", "kit_upgrade")
 # v0.181.374 (replayset.py): the Quality tab's replay set, an admin's. replay {op: collect |
-# start | stop | case, ...}: start {mode review|build, now {persona, rules?}, new {...}};
-# case {case_id, state on|off}
+# start | stop | case | label, ...}: start {mode review|build|checks, now {persona, rules?}, new {...}}
+# (checks: new {judge?}); case {case_id, state on|off}; label {run_id, case_id, n, label yes|no}
 REPLAY_KINDS = ("replay",)
 REPLAY_FEATURE = "replay_set"
 KIT_FEATURE = "kit"
@@ -873,6 +873,9 @@ class ControlChannel:
                 said = replayset.stop(self.c, P, f"stopped by {actor}")
             elif op == "case":
                 said = replayset.set_case(self.c, P, str(p.get("case_id") or ""), str(p.get("state") or ""))
+            elif op == "label":
+                said = replayset.set_label(self.c, P, str(p.get("run_id") or ""), str(p.get("case_id") or ""),
+                                           p.get("n"), str(p.get("label") or ""))
             else:
                 raise ValueError(f"unknown op {op!r}")
         except ValueError as e:

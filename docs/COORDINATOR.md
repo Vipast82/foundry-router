@@ -943,6 +943,52 @@ budget is used up, when the project is paused or while the router does not answe
 is kept meanwhile. It stops when one side fails six times in a row, or when the switch goes off. Sprints
 whose files are too big for one answer are left out of "who builds". Only an admin starts or stops one.
 
+**Checks agreed before the build** (v0.181.381, the third thing to compare; docs/plans/CHECKS_FIRST_PLAN.md,
+part 1). It asks of the game's own past: would it have helped to agree on the checks before the code was
+written? One side builds each case as "who builds" does. For the other:
+
+1. the builder gets the sprint's plan and nothing else, and writes the checks the finished work must pass (at
+   most 30). The plan is the sprint's plan file as it was before its first commit, whole (up to 60,000
+   characters): no tick and no note of the work that followed. A project without plan files, or a plan that
+   came with the sprint itself, gives the short spec the build gets; a case whose stored start is
+   not a commit before its work (a track that was rebased and opened again) is left out, in `build` too,
+   because at that start stand the finished files. The row says how many lists came from
+   which;
+2. the project's reviewer reads them against the same text and adds what is missing, once (at most 10);
+3. for a case with a known fault a judge persona gets the list and the faults the review found later (up to
+   five), and says whether a check on that list, run as written, would have failed on one. The judge is the
+   project's deep reviewer, or its reviewer; the form can name another persona. It is never the builder.
+   A project without a deep reviewer has its reviewer judge lists it read itself, and the row says so;
+4. the build gets the agreed list in its prompt. The reviewer that judges the two builds is not told of it.
+
+The row of the run shows the two build sides with their difference and its margin, how many checks a list has
+and how many of them the reader added, and the tokens: of one build with and without the checks, of all lists
+and of the judge.
+
+The judge is a model, so its share is not taken on trust, and it is not shown at first. When the comparison
+has ended, "Label the judge's answers" under the table shows the lists it judged (up to 24, four at a time, in
+an order that says nothing of its answer), each with the checks and the faults exactly as the judge got them.
+You answer the same question. Your answer cannot be changed, because the judge's answer shows with it. After 8
+answers (or all, when fewer lists were judged) the row says the share of fault cases whose list names the fault,
+give or take twice its standard error, and how many of your answers the judge agreed with. Before that the
+coordinator sends that share to nobody.
+
+What is paid for is kept. A call that fails is asked again alone: the builder's list stays when the reader
+fails, the agreed list and the judge's answer stay when the build fails, and the build stays when its review
+fails. A list, a reader's or a judge's answer that cannot be read is asked once more at once. A judge that
+fails or cannot be read leaves the list without an answer (the row counts them) and takes no build with it; a
+judge at a usage limit is waited for. Six lists in a row without an answer of the judge stop the comparison:
+the builds are not paid to the end for a judge that never answers. A stop keeps the lists that are agreed and
+asks nothing more. The block for your labels stands under every ended comparison on the page that still
+has lists to label, and under the three newest whose lists are all labelled.
+
+Both builds read the plan as a sprint is told today (with its acceptance lines, also where the heading has a
+note), so a case from before v0.181.380 is not built with less than a new sprint would get. "Who builds"
+reads it that way too from this version on: for a sprint that started before v0.181.380 its result is not
+comparable with one of an earlier version. It costs, for each case and time, two calls for the side as
+today, four for the side with the checks, and one more for a case with a known fault. The builder and the
+reader are never the same persona.
+
 ### Short rules (`docs/rules/short/`)
 
 `[automation] short_rules` (off). A game made from kit 1.7.0 or newer has a short version of its two

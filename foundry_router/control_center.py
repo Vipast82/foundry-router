@@ -317,7 +317,7 @@ KIT_FEATURE = "kit"
 # admin's: it may ask any persona, many times
 REPLAY_ACTIONS = ("replay",)
 REPLAY_FEATURE = "replay_set"
-REPLAY_OPS = ("collect", "start", "stop", "case")
+REPLAY_OPS = ("collect", "start", "stop", "case", "label")
 PREP_LIMITED_FEATURE = "prep_limited"
 ORDER_KINDS = ("keep_going", "pause_all", "claude_agents")
 ORDER_ID_RE = re.compile(r"^so-[0-9a-f]{10}$")
@@ -3890,6 +3890,12 @@ class ControlCenter:
                 raise ControlError(f"op must be one of {', '.join(REPLAY_OPS)}")
             if op == "case":
                 return {"op": op, "case_id": _s(body.get("case_id"), 40), "state": _s(body.get("state"), 5)}
+            if op == "label":            # the owner's answer to the judge's question about one agreed list
+                n, label = body.get("n"), _s(body.get("label"), 5)
+                if isinstance(n, bool) or not isinstance(n, int) or not 0 <= n < 100 or label not in ("yes", "no"):
+                    raise ControlError("label must be yes or no, for the list n of a case")
+                return {"op": op, "run_id": _s(body.get("run_id"), 40), "case_id": _s(body.get("case_id"), 40),
+                        "n": n, "label": label}
             if op != "start":
                 return {"op": op}
             sides = {}
@@ -3898,6 +3904,8 @@ class ControlCenter:
                 if not isinstance(v, dict):
                     raise ControlError(f"{k} must be {{persona, rules}}")
                 sides[k] = {"persona": _s(v.get("persona"), 120).strip(), "rules": _s(v.get("rules"), 10) or "full"}
+            if _s(body.get("mode"), 10) == "checks":             # who judges the agreed lists; empty: the project's own
+                sides["new"]["judge"] = _s(body["new"].get("judge"), 120).strip()
             return {"op": op, "mode": _s(body.get("mode"), 10), **sides}
         if kind in ("prep_remove", "prep_reorder"):
             eid = _s(body.get("id"), 20)
@@ -4354,19 +4362,46 @@ class ControlCenter:
         obj = lambda x: x if isinstance(x, dict) else {}           # noqa: E731
         num = lambda v: (round(float(v), 1) if isinstance(v, (int, float))   # noqa: E731
                          and not isinstance(v, bool) and abs(v) < 1e15 else None)
-        side = lambda x: {k: _s(obj(x).get(k), 120) for k in ("persona", "rules")}   # noqa: E731
+        side = lambda x: {**{k: _s(obj(x).get(k), 120) for k in ("persona", "rules")},   # noqa: E731
+                          **({"checks": True, **{k: _s(obj(x).get(k), 120) for k in ("reader", "judge")}}
+                             if obj(x).get("checks") is True else {})}
+        flag = lambda v: v if isinstance(v, bool) else None       # noqa: E731
+
+        def lists(x) -> dict:
+            """Mode checks: the agreed lists and what the judge said of them."""
+            x = obj(x)
+            enough = x.get("enough") is True
+            return {**{k: num(x.get(k)) for k in ("lists", "lines", "added", "tokens", "judge_tokens", "from_plan", "judged",
+                                                  "of", "no_judge", "labelled", "need")}, "enough": enough,
+                    # what the judge said of the lists comes only with the owner's labels
+                    **({k: num(x.get(k)) for k in ("named", "margin", "agree")} if enough else {})}
+
+        def sample(x) -> dict:
+            """The judged lists the owner labels, as the judge was given them (40 checks of 400
+            characters, 5 faults whole); what the judge said comes only with a label."""
+            x = obj(x)
+            who = lambda y: {**{k: _s(y.get(k), 200) for k in ("case_id", "task_id")}, "n": num(y.get("n"))}   # noqa: E731
+            return {"left": num(x.get("left")),
+                    "next": [{**who(y), "checks": [_s(c, 400) for c in some(y.get("checks"))[:40]],
+                              "faults": [_s(f, 4000) for f in some(y.get("faults"))[:5]]} for y in rows(x.get("next"))[:4]],
+                    "done": [{**who(y), "label": _s(y.get("label"), 3), "named": flag(y.get("named")),
+                              "line": num(y.get("line")), "why": _s(y.get("why"), 400), "check": _s(y.get("check"), 400)}
+                             for y in rows(x.get("done"))[:24] if y.get("label") in ("yes", "no")]}
         two = lambda x: {k: num(obj(x).get(k)) for k in ("now", "new")}   # noqa: E731
         part = lambda x: {k: num(obj(x).get(k)) for k in ("of", "now", "new", "diff", "margin")}   # noqa: E731
 
         def outcome(x) -> dict:
             x = obj(x)
             return {**part(x), "says": _s(x.get("says"), 40), "fault": part(x.get("fault")), "clean": part(x.get("clean")),
-                    "errors": two(x.get("errors")), "tokens": two(x.get("tokens")),
+                    "errors": two(x.get("errors")), "tokens": two(x.get("tokens")), "each": two(x.get("each")),
+                    **({"list": lists(x["list"])} if isinstance(x.get("list"), dict) else {}),
                     "models": {k: [_s(m, 120) for m in some(obj(x.get("models")).get(k))[:5]] for k in ("now", "new")},
                     "answers": [num(n) for n in some(x.get("answers"))[:2]]}
         return {"on": bool(r.get("on")), "error": _s(r.get("error"), 200),
                 **{k: num(r.get(k)) for k in ("collecting", "left_out", "times")},
                 "rules": [_s(x, 10) for x in some(r.get("rules"))[:4]],
+                # what this coordinator can compare; one of before v0.181.381 says nothing: its two
+                "modes": [_s(x, 10) for x in some(r.get("modes"))[:6]] or ["review", "build"],
                 "personas": {k: _s(obj(r.get("personas")).get(k), 120) for k in ("reviewer", "implementer")},
                 "cases": [{**{k: _s(x.get(k), 200) for k in ("case_id", "task_id", "kind", "title", "state")},
                            "sha": _s(x.get("sha"), 12), "chars": num(x.get("chars")),
@@ -4374,7 +4409,9 @@ class ControlCenter:
                 "runs": [{**{k: _s(x.get(k), 300) for k in ("run_id", "mode", "grader", "state", "note")},
                           **{k: num(x.get(k)) for k in ("times", "cases", "started", "ended")},
                           "now_side": side(x.get("now_side")), "new_side": side(x.get("new_side")),
-                          "result": outcome(x.get("result"))} for x in rows(r.get("runs"))[:8]]}
+                          "result": outcome(x.get("result")),
+                          **({"sample": sample(x["sample"])} if isinstance(x.get("sample"), dict) else {})}
+                         for x in rows(r.get("runs"))[:8]]}
 
     def models_served(self, limit: int = 100) -> dict:
         """{requests, served: {model: n}, fallbacks} over the last `limit` requests the
@@ -4990,6 +5027,8 @@ class ControlCenter:
             return f"land repo changes in {tid} at the next safe point (retry failed)"
         if kind == "replay":
             return f"replay set: {p.get('op')}" + (
+                f" (checks agreed before the build, built by {p['now']['persona'] or 'its own builder'})"
+                if p.get("op") == "start" and p.get("mode") == "checks" else
                 f" ({p.get('mode')}: {p['now']['persona'] or 'as now'} against {p['new']['persona'] or 'as now'})"
                 if p.get("op") == "start" else "") + f" ({tid})"
         if kind == "kit_status":

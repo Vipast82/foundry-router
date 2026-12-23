@@ -1,7 +1,7 @@
 # Checks first: agree what "done" means before the build
 
 Plan of 2026-12-22. Victor asked for it the same day ("Yes, plan it") and answered its decisions the same day (at the
-end). Approved to build: part 0 and part 1. Parts 2 to 5 wait for the result of part 1. Part 0 is built (v0.181.380).
+end). Approved to build: part 0 and part 1. Parts 2 to 5 wait for the result of part 1. Part 0 is built (v0.181.380). Part 1 is built (v0.181.381) and has not been run: it waits for Foundry on the workstation.
 
 ## The rule
 
