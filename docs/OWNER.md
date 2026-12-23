@@ -19,7 +19,8 @@ It ships switched off. Nothing changes for an installation that does not switch 
   requests.
 - **Tools:** every tool of the operator chat except `ask_operator` (the agent asks you itself) and
   `admin_call`, plus six of its own: `owner_brief`, `owner_inbox`, `owner_memory`,
-  `owner_memory_add`, `owner_memory_edit`, `owner_card`.
+  `owner_memory_add`, `owner_memory_edit`, `owner_card`. While standing goals are switched on
+  (below) there are three more: `owner_goals`, `owner_goal_add`, `owner_goal_close`.
 - **Full admin is not there.** Users, client keys, secrets, sign-in, machines and MCP connections
   stay in the chat on the router's own page, with Full admin on. A call that needs Full admin is
   refused at the door.
@@ -319,7 +320,43 @@ answer says how many are not. Approvals and stopped sprints are those of sprints
 the last week, as on the page; of the new alerts the newest 40 are looked at. A part that cannot
 be read is named, and the rest is still listed.
 
+A goal that was reached is listed too, until you close it (see "Standing goals").
+
 This is pull only: nothing is pushed into an open screen yet (phase 2 of the plan).
+
+## Standing goals
+
+Switched off by default (`owner_tools.goals`; the Owner drawer, "Standing goals"). A goal is
+your own words plus a "done when" that the router can read from its own records. Your words
+are a label. Only the "done when" is checked, and no model judges anything.
+
+| done when | what the router looks at |
+| --- | --- |
+| `sprints_complete` | the sprints you name, in one project, are all COMPLETE. A cancelled sprint never counts, and the goal says so: it cannot be reached as written. A sprint the router has not seen yet is named as such. |
+| `queue_empty` | every sprint the router knows for the project is COMPLETE or CANCELLED, and there is at least one. The router knows a sprint once the coordinator has reported it, and never forgets one: an old sprint left blocked or failed keeps this goal open until it is cancelled, and planned sprints the coordinator has not reported yet do not count. |
+| `by_hand` | nothing. The goal is a note that stands until you close it. |
+
+- **The check** runs on the router's own timer, about once a minute, and only looks when a
+  sprint changed since its last look. It reads the control center's sprint table, which the
+  coordinator fills. It asks no model and sends nothing anywhere. With the coordinator off,
+  nothing changes and nothing is reached.
+- **Reached** goals are marked, written to the router's event log, and listed in `owner_inbox`
+  and in the drawer until you close them. A goal that holds already when it is added is
+  reached at once. A sprint that goes back afterwards does not reopen
+  the goal: you were told. Nothing is pushed to a phone or a screen in this release.
+- **The tools:** `owner_goals` reads them (and is part of `owner_brief`). `owner_goal_add` and
+  `owner_goal_close` are changes of the class "memory": each waits for your OK as a card,
+  unless you ticked that class under "Run at once". With that class ticked the agent adds and
+  closes goals at once; a reached goal stays in the event log, and the closed goal stays
+  listed with who closed it. The same three things are in the drawer.
+- At most 40 goals stand at once; a goal names at most 40 sprints and holds 300 characters.
+  Nothing is deleted: a goal is closed, and the last ten closed ones stay listed.
+- Goals are the whole router's, like the owner's memory: one list, not one per project.
+- The goals switch is its own: with goals on and the door off, the check still runs and the
+  drawer still adds and closes goals; only the agent's tools need the door.
+- After the upgrade to v0.181.386, press **Write** again in the Foundry Client: the Owner
+  agent's list of tools that only read has one more name, `owner_goals`, and the client shows
+  the written entry as differing until you do. Until then the agent asks before reading goals.
 
 ## The persona `Foundry-Owner`
 
@@ -335,8 +372,9 @@ model calls must be allowed to use it.
 | --- | --- | --- |
 | `owner_tools.enabled` | off | Automation -> Chat -> Owner... |
 | `owner_tools.direct_classes` | none | the same drawer, "Run at once, without a card here" |
+| `owner_tools.goals` | off | the same drawer, "Standing goals" |
 
-Both are saved by an admin only and apply at the next request. No chat changes them without
+All are saved by an admin only and apply at the next request. No chat changes them without
 Full admin, and the door, which never has Full admin, cannot change them at all.
 
 ## Limits of this release
@@ -351,7 +389,7 @@ Full admin, and the door, which never has Full admin, cannot change them at all.
   the preview shows it.
 - A bare OpenCode with no provider answers with OpenCode's own hosted model. The agent `owner`
   is tied to the router's model, but another agent you pick in OpenCode is not.
-- The chat on the router's own page does not have the six `owner_*` tools.
+- The chat on the router's own page does not have the `owner_*` tools.
 - The tool list is long (about 75 tools); it costs context in every Owner conversation.
 - No push: a new decision appears at the next `owner_inbox`.
 - The router knows a proxy by the headers it adds. A forwarder on the router's own machine that

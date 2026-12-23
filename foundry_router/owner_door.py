@@ -167,8 +167,14 @@ def base_of(scope, headers: dict) -> str:
 
 # ---------------------------------------------------------------------------- the tools
 
+GOAL_TOOLS = ("owner_goals", "owner_goal_add", "owner_goal_close")
+
+
 def offered(eng) -> list:
-    return [t for t in eng.tools.values() if t.name not in LEFT_OUT]
+    """The catalog at the door. The goal tools are listed only while goals are switched on."""
+    from . import owner_goals
+    hide = LEFT_OUT if owner_goals.on(eng.svc) else (*LEFT_OUT, *GOAL_TOOLS)
+    return [t for t in eng.tools.values() if t.name not in hide]
 
 
 _JSON = {"string": "string", "boolean": "boolean", "integer": "integer", "number": "number",
@@ -331,8 +337,10 @@ def card(eng, card_id: str) -> dict:
 # ---------------------------------------------------------------------------- the owner's memory
 
 def ensure(db) -> None:
+    from . import owner_goals
     for sql in SCHEMA:
         db.execute(sql)
+    owner_goals.ensure(db)
 
 
 def _row(r: dict) -> dict:
@@ -575,6 +583,15 @@ async def inbox(svc, projects: Optional[list] = None) -> dict:
              "id": a.get("alert_id"), "severity": a.get("severity"),
              "text": _s(a.get("title"), 200) + (": " + _s(a.get("detail"), 200) if a.get("detail") else ""),
              "since_ts": a.get("created_ts"), "answer_with": ON_THE_PAGE})
+    from . import owner_goals
+    if owner_goals.on(svc) and not projects:        # goals are the whole router's
+        try:
+            for g in owner_goals.reached(svc.db):
+                add({"kind": "goal", "project": g.get("project") or None, "id": str(g["id"]),
+                     "text": f"goal reached: {_s(g['text'], 300)} ({g['progress'].get('says') or 'done'})",
+                     "since_ts": g.get("done_ts"), "answer_with": "owner_goal_close"})
+        except Exception:                                        # noqa: BLE001
+            unread.append("goals")
     counts: dict = {}
     shown: list = []
     for x in items:                     # every kind keeps its place: at most 25 of one kind
@@ -601,7 +618,17 @@ async def brief(svc) -> dict:
         box = await inbox(svc)
     except Exception as e:                                       # noqa: BLE001 (the memory stands)
         box = {"error": f"the inbox could not be read: {type(e).__name__}: {str(e)[:160]}"}
-    return {"memory": memory_view(eng.db), "inbox": box, "projects": projects,
+    from . import owner_goals
+    more: dict = {}
+    if owner_goals.on(svc):
+        try:
+            more["goals"] = [{**{k: g[k] for k in ("id", "text", "state", "project", "done_when_says")},
+                              "stands": {k: g["progress"][k] for k in ("says", "met", "of")
+                                         if k in g["progress"]}}
+                             for g in owner_goals.goals(eng.db)]
+        except Exception as e:                                   # noqa: BLE001 (the rest stands)
+            more["goals"] = {"error": f"the goals could not be read: {type(e).__name__}: {str(e)[:160]}"}
+    return {"memory": memory_view(eng.db), **more, "inbox": box, "projects": projects,
             "how_changes_go": {"at_once": [*AUTO_CLASSES, *direct_classes(svc)],
                                "wait_for_the_owner_on_the_page": [
                                    c for c in CONFIRM_CLASSES if c not in direct_classes(svc)]}}
@@ -624,8 +651,8 @@ def register(eng) -> None:
 
     @eng._add("owner_inbox", "Everything that waits for the owner right now, across projects: open "
               "decisions, questions and permission requests of a session, approvals, sprints stopped "
-              "on a person, slot sign-ins, Studio hand edits, alerts, and changes that wait for "
-              "their OK on the router's page. Each item names the tool that answers it, or says it "
+              "on a person, slot sign-ins, Studio hand edits, alerts, standing goals that were "
+              "reached, and changes that wait for their OK on the router's page. Each item names the tool that answers it, or says it "
               "is answered on the page.", "read")
     async def owner_inbox(ctx: Ctx, a: dict):
         return await inbox(ctx.svc, ctx.projects)
@@ -663,6 +690,54 @@ def register(eng) -> None:
               {"card_id": {"type": "string", "max": 40}}, ("card_id",))
     async def owner_card(ctx: Ctx, a: dict):
         return card(eng, a["card_id"])
+
+    from . import owner_goals as OG
+
+    @eng._add("owner_goals", "The owner's standing goals: what they want reached, how each is "
+              "checked, and where it stands. The router checks them by itself about once a minute; "
+              "a reached goal waits in owner_inbox until the owner closes it. all=true also lists "
+              "the last closed ones.", "read", {"all": {"type": "boolean"}})
+    async def owner_goals(ctx: Ctx, a: dict):
+        OG.need_on(ctx.svc)
+        return {"goals": OG.goals(eng.db, bool(a.get("all"))),
+                "done_when": {c: OG.CHECK_SAYS[c] for c in OG.CHECKS}}
+
+    def _goal_problem(a: dict, ctx: Ctx) -> str:
+        def go():
+            OG.need_on(ctx.svc)
+            OG.clean(eng.db, a.get("text"), a.get("done_when"), a.get("project"), a.get("sprints"))
+        return _problem(go)
+
+    @eng._add("owner_goal_add", "Add a standing goal, in the owner's own words, with how the router "
+              "can tell it is reached. done_when: sprints_complete (give project and sprints), "
+              "queue_empty (give project: every sprint of it complete or cancelled), or by_hand "
+              "(no check; the owner closes it). The words are a label; only done_when is checked, "
+              "and no model judges it.", "memory",
+              {"text": {"type": "string", "max": OG.TEXT_MAX},
+               "done_when": {"type": "string", "enum": list(OG.CHECKS)},
+               "project": {"type": "string", "max": 64},
+               "sprints": {"type": "array", "items": {"type": "string"}, "max_items": OG.SPRINTS_MAX}},
+              ("text", "done_when"),
+              summary=lambda a: f"standing goal: {_s(a.get('text'), 200)} (done when: {a.get('done_when')}"
+                                + (f", {a.get('project')}" if a.get("project") else "")
+                                + (": " + ", ".join(map(str, (a.get("sprints") or [])[:12]))
+                                   if isinstance(a.get("sprints"), list) and a.get("sprints") else "") + ")",
+              check=_goal_problem)
+    async def owner_goal_add(ctx: Ctx, a: dict):
+        OG.need_on(ctx.svc)
+        r = OG.add(eng.db, a.get("text"), a.get("done_when"), a.get("project"), a.get("sprints"),
+                   ctx.actor, eng.clock())
+        return {"result": r, "changed": [f"goal {r['id']} added"]}
+
+    @eng._add("owner_goal_close", "Close a standing goal: the owner has seen it reached, or no "
+              "longer wants it. Nothing is deleted.", "memory",
+              {"id": {"type": "integer"}, "why": {"type": "string", "max": OG.WHY_MAX}}, ("id",),
+              summary=lambda a: f"close goal {a.get('id')}" + (f": {_s(a.get('why'), 160)}" if a.get("why") else ""),
+              check=lambda a, ctx: _problem(lambda: (OG.need_on(ctx.svc), OG.standing(eng.db, a.get("id")))))
+    async def owner_goal_close(ctx: Ctx, a: dict):
+        OG.need_on(ctx.svc)
+        r = OG.close(eng.db, a.get("id"), a.get("why"), ctx.actor, eng.clock())
+        return {"result": r, "changed": [f"goal {r['id']} closed"]}
 
     eng.door_only = frozenset(set(eng.tools) - before)
     eng.router_wide = frozenset(set(eng.router_wide) | eng.door_only)

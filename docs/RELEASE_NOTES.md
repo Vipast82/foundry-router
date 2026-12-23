@@ -1,3 +1,20 @@
+## v0.181.386 - The owner's standing goals, checked on the router's own timer (switched off)
+
+The first part of phase 2 of the Owner seat (docs/plans/OWNER_SEAT_PLAN.md). Nothing changes until you switch it on: `owner_tools.goals`, in the Owner drawer.
+
+- **A standing goal** is your own words plus a "done when" the router can read from its own records: the sprints you name are all complete, every sprint of a project is complete or cancelled, or "closed by me". Your words are a label; no model judges them.
+- **The timed check** is its own step on the router's timer, about once a minute. It looks only when a sprint changed since its last look, reads the control center's sprint table, asks no model and sends nothing. A reached goal is marked, logged, and waits in the Owner's inbox and in the drawer until you close it.
+- **At the Owner door:** `owner_goals` (reads), `owner_goal_add` and `owner_goal_close` (changes of the class "memory", so each waits for your OK unless you ticked that class). They are listed only while goals are on. `owner_brief` carries the goals.
+- **In the drawer:** the switch, the list with where each goal stands, a form to add one, a button to close one.
+- Not in this release: nothing is pushed to a screen or a phone, and "a release was pushed" is not a "done when" yet. Both come with the owner server.
+- After this upgrade, press Write again in the Foundry Client (whether or not you use goals): the Owner agent's list of reading tools has one more name, so the client shows the written entry as differing from this version until you do.
+
+Tests: through the door's own address, the page's own routes and the function the router's timer calls, with sprints sent in as the coordinator sends them: off by default and then nothing is offered, checked or listed; a goal is a change that waits for a card unless its class is ticked; what is refused and why; named sprints complete, a cancelled sprint, a goal that holds already, every sprint of a project finished, a goal closed by hand; the check looks only when a sprint moved, writes none of the control center's tables and goes nowhere on the network; a goal that cannot be read does not stop the others and is read again; a goal closed while the check ran is not called reached; the drawer's switch, list and form. Not seen in a browser, and no real coordinator fed it. v0.181.386
+
+Independent review: two passes (correctness and security; tests, page and wording) and a third that read their fixes. The first two asked for a bounded read of the feed, an honest log line, a close that makes no card for a goal that is not there, and several tests that proved too little; all of it is in this release. The third pass said ready; the two things it still asked for (a goal that could not be read is read again at the next look, one more test) were made and not reviewed again. v0.181.386
+
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker): 13,443 passed, 335 skipped, no failure, in 36 min 39 s. On Windows, in two parts, the 221 test files that name a changed file or use a helper that does: 4884 passed, 6 skipped. Both ran on the final tree, with the fixes of every review. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.386
+
 ## v0.181.385 - A change asked through the Owner door is confirmed by a different sign-in than the key that asked
 
 - **A card asked under a key is confirmed by a different sign-in.** A page that is signed in with the very key the Owner agent uses can see that key's cards and decline them. It cannot confirm them: "Run it" cannot be pressed there, and the router refuses the confirm and writes the refusal into the door's audit. Another admin key, or your own user sign-in while users are on, confirms as before. The rule goes by the key's name, and it is about the drawer's yes: the agent's key is still an admin key everywhere else.

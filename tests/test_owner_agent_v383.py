@@ -62,6 +62,8 @@ def test_the_reading_tools_are_the_routers_own_list(tmp_path):
     from tests.test_owner_door_v382 import _app
     app = _app(tmp_path)
     with TestClient(app):
+        # the whole catalog: the goal tools are listed only while goals are on
+        app.state.services.config_store.save(lambda raw: raw.setdefault("owner_tools", {}).update(goals=True))
         tools = OD.mcp_tools(app.state.services)
         cls = {t.name: t.cls for t in OD.offered(app.state.services.chat)}
     read_only = sorted(t.name for t in tools if t.annotations.readOnlyHint)

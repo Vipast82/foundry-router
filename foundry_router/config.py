@@ -1742,6 +1742,10 @@ class OwnerToolsConfig(BaseModel):
     # router's page (the screen in front of the owner asked first). Empty = every change
     # waits for a card. `admin` and `router_config` can never be listed (owner_door.py).
     direct_classes: list[str] = Field(default_factory=list)
+    # v0.181.386, standing goals (owner_goals.py): the owner's goals with a "done when" the
+    # router checks by itself on its own timer, with no model. Off = the goal tools are not
+    # offered and the timed check does nothing.
+    goals: bool = False
 
 
 # the classes that may push an alert (alerts.py); everything else is digest-only

@@ -278,7 +278,7 @@ def test_the_catalog_without_full_admin_and_with_each_tools_class(door):
     door.on()
     tools = door.tools()
     eng = door.eng
-    assert set(tools) == set(eng.tools) - {"ask_operator", "admin_call"}
+    assert set(tools) == set(eng.tools) - {"ask_operator", "admin_call"} - set(OD.GOAL_TOOLS)   # goals: off
     assert {"owner_brief", "owner_inbox", "owner_memory", "owner_memory_add", "owner_memory_edit",
             "owner_card"} <= set(tools)
     for name, t in tools.items():
@@ -305,7 +305,7 @@ def test_tools_that_are_not_offered_cannot_be_called(door):
 def test_the_chat_on_the_page_does_not_get_the_doors_own_tools(door):
     eng = door.eng
     assert eng.door_only == {"owner_brief", "owner_inbox", "owner_memory", "owner_memory_add",
-                             "owner_memory_edit", "owner_card"}
+                             "owner_memory_edit", "owner_card", *OD.GOAL_TOOLS}
     assert not {t["name"] for t in eng.catalog()} & eng.door_only
     assert "owner_" not in eng._catalog_text
     s, h = door.login()
@@ -706,7 +706,8 @@ def test_the_settings_are_saved_by_an_admin_and_logged(door):
     v = s.get("/control/api/chat/owner").json()
     assert v["enabled"] is False and v["direct_classes"] == [] and v["admin"] is True
     assert v["path"] == "/mcp/owner" and v["foundry_mcp_on"] and v["mounted"] and not v["users_on"]
-    assert v["tools"] == len(door.eng.tools) - 2 and v["left_out"] == ["ask_operator", "admin_call"]
+    assert v["tools"] == len(door.eng.tools) - 2 - len(OD.GOAL_TOOLS)       # the goal tools: off
+    assert v["left_out"] == ["ask_operator", "admin_call"]
     assert {c["id"] for c in v["classes"] if not c["may_be_direct"]} == {"admin", "router_config"}
     r = s.put("/control/api/chat/owner/settings", headers=h,
               json={"enabled": True, "direct_classes": ["memory", "decision"]})

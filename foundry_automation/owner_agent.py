@@ -69,7 +69,7 @@ READ_TOOLS = (
     "get_chat_backend", "get_cutoffs", "get_overview", "get_persona", "get_queue",
     "get_revisions", "get_router_config", "get_settings", "get_stack", "get_usage", "kb_search",
     "list_admin_endpoints", "list_pending", "list_personas", "memory_search", "memory_summary",
-    "owner_brief", "owner_card", "owner_inbox", "owner_memory", "performance_report",
+    "owner_brief", "owner_card", "owner_goals", "owner_inbox", "owner_memory", "performance_report",
     "preview_role_rules", "preview_settings", "read_install_guide", "research_status",
     "search_settings", "services_status", "test_role_path", "track_status",
 )

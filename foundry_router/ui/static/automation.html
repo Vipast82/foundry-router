@@ -3245,7 +3245,18 @@ const OD = {
   imp: text => api("chat/owner/memory", {method: "POST", body: {import: text}}),
   edit: (id, body) => api("chat/owner/memory/" + encodeURIComponent(id), {method: "POST", body}),
   audit: () => api("chat/owner/audit"),
+  goalAdd: body => api("chat/owner/goals", {method: "POST", body}),
+  goalClose: (id, why) => api("chat/owner/goals/" + encodeURIComponent(id) + "/close", {method: "POST", body: {why}}),
 };
+// one standing goal in the Owner drawer (owner_goals.py); every value is escaped
+function ownerGoalHtml(g, dis) {
+  const p = g.progress || {}, closed = g.state === "closed";
+  const pill = g.state === "done" ? `<span class="pill ok">reached</span>` : closed ? `<span class="pill">closed</span>` : `<span class="pill warn">open</span>`;
+  return `<li data-od-goal="${esc(String(g.id))}">${pill} <b>${esc(g.text)}</b>
+    <div class="hint" style="margin:2px 0">${g.project ? esc(g.project) + " · " : ""}done when ${esc(g.done_when_says || g.done_when || "")}${(g.sprints || []).length ? ": " + esc(g.sprints.join(", ")) : ""}</div>
+    <div class="hint" style="margin:2px 0">${esc(p.says || "")}${g.checked_ts ? " · looked at " + esc(when(g.checked_ts)) : ""}${closed ? " · closed by " + esc(g.closed_by || "") + (g.closed_why ? ": " + esc(g.closed_why) : "") : ""}</div>
+    ${closed ? "" : `<button class="act" type="button" data-od-goal-close style="font-size:12px" ${dis}>${g.state === "done" ? "Seen, close it" : "Close goal"}</button>`}</li>`;
+}
 const odIds = cards => (cards || []).filter(c => c.status === "pending").map(c => c.confirm_id).sort().join(",");
 async function ownerDoorCount() {
   const b = $("[data-act='ch-owner']"); if (!b || S.odNone) return;
@@ -3276,6 +3287,7 @@ async function openOwnerDoor(keep) {
   const pending = (v.cards || []).filter(c => c.status === "pending"), done = (v.cards || []).filter(c => c.status !== "pending").slice(0, 5);
   const direct = new Set(v.direct_classes || []);
   const mem = v.memory || [];
+  const G = v.goals || {}, goals = G.goals || [];
   d.innerHTML = `<button class="ic x" type="button" data-close-drawer aria-label="Close">✕</button><h3 id="drawer-h">Owner door</h3>
     <p class="hint">The chat's tools as a tool server for an Owner agent in Kilo's chat panel or OpenCode, on your own machine: address <code>${esc(v.path)}</code> on this router, ${v.tools} tools (Full admin and <code>${esc((v.left_out || []).join(", "))}</code> are not offered). It answers only a client key that has the admin scope, is not limited to projects or personas and is not a user's, and only on the home network. The shared Foundry-MCP token does not open it. How to set it up: docs/OWNER.md.</p>
     ${v.admin ? "" : `<div class="banner warn" style="margin:6px 0">You can look, but only an admin changes anything here.</div>`}
@@ -3285,12 +3297,20 @@ async function openOwnerDoor(keep) {
       <p class="hint">Off: the address answers "not found" to everybody. Reads, drafts and previews run at once. Every change waits here for your OK, unless its kind is ticked below.</p></fieldset>
     <fieldset><legend>Run at once, without a card here</legend>
       <p class="hint">For a kind you tick, the screen in front of you is the only one that asks (the Owner agent is set to ask before each changing tool). Leave all empty to confirm every change on this page.</p>
-      ${(v.classes || []).map(c => `<label class="sw" style="display:flex;margin:6px 0" title="${esc(c.id)}"><input type="checkbox" data-od-cls="${esc(c.id)}" ${direct.has(c.id) ? "checked" : ""} ${c.may_be_direct ? dis : "disabled"}><span>${esc(c.label)}${c.id === "memory" ? "; here also the owner's memory below" : ""}${c.may_be_direct ? "" : " (always a card here)"}</span></label>`).join("")}</fieldset>
+      ${(v.classes || []).map(c => `<label class="sw" style="display:flex;margin:6px 0" title="${esc(c.id)}"><input type="checkbox" data-od-cls="${esc(c.id)}" ${direct.has(c.id) ? "checked" : ""} ${c.may_be_direct ? dis : "disabled"}><span>${esc(c.label)}${c.id === "memory" ? "; here also the owner's memory below, and adding or closing a standing goal" : ""}${c.may_be_direct ? "" : " (always a card here)"}</span></label>`).join("")}</fieldset>
+    <fieldset><legend>Standing goals</legend><label class="sw"><input type="checkbox" id="od-goals" ${G.on ? "checked" : ""} ${dis}><span>Keep standing goals and check them on the router's own timer</span></label>
+      <p class="hint">A goal is your own words plus a "done when" the router can read from its own records: named sprints complete, a project's sprints all finished, or closed by you. The router looks about once a minute, and only when a sprint changed. No model is asked and nothing is sent anywhere: a reached goal waits in the Owner's inbox and in the list below until you close it.</p></fieldset>
     <div class="row"><button class="act" type="button" data-od-audit title="Every call, refusal and decision of the Owner door, as the router logged them">Audit</button><span class="grow"></span><span class="hint" id="od-msg" style="margin:0"></span><button class="act primary" type="button" data-save-owner ${dis}>Save</button></div>
     <h4 style="margin:14px 0 4px">Waiting for your OK</h4>
     <div class="banner warn" id="od-new" hidden style="margin:6px 0">What waits has changed since this list was drawn. <button class="act" type="button" data-od-refresh>Show it</button></div>
     ${pending.map(c => ownerCardHtml(c, v.admin, v.users_on)).join("") || `<p class="hint">Nothing waits.</p>`}
     ${done.length ? `<details style="margin:6px 0"><summary class="hint">The last ${done.length} decided</summary>${done.map(c => ownerCardHtml(c, v.admin, v.users_on)).join("")}</details>` : ""}
+    ${G.on ? `<h4 style="margin:14px 0 4px">Standing goals</h4>
+    <ul class="ccalls">${goals.map(g => ownerGoalHtml(g, dis)).join("") || `<li class="hint">None yet.</li>`}</ul>
+    <div class="row" style="margin:6px 0;flex-wrap:wrap"><input type="text" id="og-text" maxlength="${(G.limits || {}).text || 300}" placeholder="The goal, in your own words" aria-label="Goal" style="flex:1;min-width:200px" ${dis}>
+      <select id="og-when" aria-label="Done when" ${dis}>${(G.checks || []).map(c => `<option value="${esc(c.id)}">done when ${esc(c.says)}</option>`).join("")}</select>
+      <select id="og-project" aria-label="Project" ${dis}><option value="">(no project)</option>${(G.projects || []).map(p => `<option value="${esc(p)}">${esc(p)}</option>`).join("")}</select>
+      <input type="text" id="og-sprints" placeholder="Sprint ids, comma separated" aria-label="Sprint ids" style="min-width:200px" ${dis}><button class="act" type="button" data-od-goal-add ${dis}>Add goal</button></div>` : ""}
     <h4 style="margin:14px 0 4px">Owner memory</h4>
     <p class="hint">What an Owner conversation reads at its start (the tool <code>owner_brief</code>): how you want things done, standing approvals, things never to do, decisions taken. ${mem.filter(m => m.on).length} of at most ${v.limits.entries} entries are on. Nothing is deleted: an entry is switched off.</p>
     ${Object.entries(v.kinds || {}).map(([k, label]) => { const rows = mem.filter(m => m.kind === k); return rows.length ? `<details open style="margin:4px 0"><summary><b>${esc(label)}</b> <span class="hint">${rows.filter(m => m.on).length} on</span></summary><ul class="ccalls">${rows.map(m => `<li data-od-mem="${m.id}"><span style="${m.on ? "" : "text-decoration:line-through;opacity:.6"}">${esc(m.text)}</span> <span class="hint">${esc(m.by || "")} · ${esc(when(m.updated_ts))}</span> <button class="ic" type="button" data-od-edit title="Change the text" ${dis}>✎</button> <button class="act" type="button" data-od-flip="${m.on ? "off" : "on"}" style="font-size:12px" ${dis}>${m.on ? "Switch off" : "Switch on"}</button></li>`).join("")}</ul></details>` : ""; }).join("") || `<p class="hint">Empty.</p>`}
@@ -3307,7 +3327,7 @@ async function openOwnerDoor(keep) {
   const again = async msg => { if (msg) toast(msg); if (!d.hidden && $("#od-on", d)) await openOwnerDoor(true); ownerDoorCount(); };
   const run = fn => async ev => { try { await fn(ev); } catch (e) { toast(e.message, true); } };
   $("[data-save-owner]", d).onclick = run(async () => {
-    const body = {enabled: $("#od-on", d).checked, direct_classes: $$("[data-od-cls]", d).filter(c => c.checked && !c.disabled).map(c => c.dataset.odCls)};
+    const body = {enabled: $("#od-on", d).checked, goals: $("#od-goals", d).checked, direct_classes: $$("[data-od-cls]", d).filter(c => c.checked && !c.disabled).map(c => c.dataset.odCls)};
     if (body.enabled && !v.enabled && !confirm("Switch the Owner door on? An admin's own client key can then run the chat's tools from the home network.")) return;
     await OD.save(body); await again("Owner door saved");
   });
@@ -3327,6 +3347,20 @@ async function openOwnerDoor(keep) {
     toast(b.dataset.odDo === "decline" ? "Declined; nothing ran." : bad.length ? "It failed; see the card." : "Done.", !!bad.length);
     S.queue = null; await again();
   });
+  if ($("[data-od-goal-add]", d)) {
+    const whenSel = $("#og-when", d), spr = $("#og-sprints", d);
+    const fit = () => { spr.hidden = whenSel.value !== "sprints_complete"; };
+    whenSel.onchange = fit; fit();
+    $("[data-od-goal-add]", d).onclick = run(async () => {
+      const body = {text: $("#og-text", d).value, done_when: whenSel.value, project: $("#og-project", d).value};
+      if (whenSel.value === "sprints_complete") body.sprints = spr.value.split(",").map(x => x.trim()).filter(Boolean);
+      await OD.goalAdd(body); await again("Goal added");
+    });
+    for (const b of $$("[data-od-goal-close]", d)) b.onclick = run(async () => {
+      const why = prompt("Close this goal? A word on why (optional):", ""); if (why === null) return;
+      await OD.goalClose(b.closest("[data-od-goal]").dataset.odGoal, why); await again("Goal closed");
+    });
+  }
   $("[data-od-add]", d).onclick = run(async () => { await OD.add($("#od-kind", d).value, $("#od-text", d).value); await again("Added"); });
   $("#od-text", d).addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); $("[data-od-add]", d).click(); } });
   $("[data-od-import]", d).onclick = run(async () => { const r = await OD.imp($("#od-import", d).value); await again(`${r.added} added, ${r.already_there} already there`); });

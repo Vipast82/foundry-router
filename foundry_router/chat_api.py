@@ -269,6 +269,7 @@ def _owner_admin(request: Request, s: dict) -> dict:
 
 def _owner_view(request: Request, s: dict) -> dict:
     from . import owner_door as OD
+    from . import owner_goals as OG
     from . import proxy_trust
     eng = _eng(request)
     svc = eng.svc
@@ -288,6 +289,7 @@ def _owner_view(request: Request, s: dict) -> dict:
             "cards": [{**c, "same_key": OD.same_key(s, str(c.get("asked_by") or ""))}
                       for c in OD.drawer_cards(eng)],
             "memory": OD.memory(eng.db, every=True), "kinds": OD.KIND_LABEL,
+            "goals": OG.view(svc),
             "limits": {"text": OD.TEXT_MAX, "entries": OD.ENTRIES_MAX}}
 
 
@@ -302,7 +304,7 @@ async def owner_get(request: Request):
 @router.put(O + "/settings")
 @_guard
 async def owner_settings(request: Request):
-    """{"enabled": bool, "direct_classes": [class]}: either or both."""
+    """{"enabled": bool, "direct_classes": [class], "goals": bool}: any of them."""
     from . import owner_door as OD
     s = _op(request, mutate=True)
     _owner_admin(request, s)
@@ -314,6 +316,10 @@ async def owner_settings(request: Request):
         new["enabled"] = b["enabled"]
     if b.get("direct_classes") is not None:
         new["direct_classes"] = OD.clean_direct(b["direct_classes"])
+    if b.get("goals") is not None:
+        if not isinstance(b["goals"], bool):
+            raise ChatError("goals must be true or false")
+        new["goals"] = b["goals"]
     eng = _eng(request)
     if new:
         def mutate(raw):
@@ -321,7 +327,9 @@ async def owner_settings(request: Request):
         eng.svc.config_store.save(mutate)
         what = "; ".join(([f"switched {'on' if new['enabled'] else 'off'}"] if "enabled" in new else [])
                          + ([f"runs at once: {', '.join(new['direct_classes']) or 'nothing'}"]
-                            if "direct_classes" in new else []))
+                            if "direct_classes" in new else [])
+                         + ([f"standing goals switched {'on' if new['goals'] else 'off'}"]
+                            if "goals" in new else []))
         eng._audit(OD.DOOR, "", "owner_door", s["actor"], "Owner door " + what)
         eng.db.log_event("warning" if new.get("enabled") or new.get("direct_classes") else "info",
                          "chat", f"Owner door {what}, by {s['actor']}")
@@ -361,6 +369,39 @@ async def owner_card(request: Request, card_id: str):
     out = await eng.decide(card_id, s["actor"], [], list(picked or []) if decision == "confirm" else [],
                            decision, s["scopes"], door=True)
     return JSONResponse(out, headers={"Cache-Control": "no-store"})
+
+
+@router.post(O + "/goals")
+@_guard
+async def owner_goal_add(request: Request):
+    """{"text", "done_when", "project"?, "sprints"?}: one standing goal (owner_goals.py)."""
+    from . import owner_door as OD
+    from . import owner_goals as OG
+    s = _op(request, mutate=True)
+    _owner_admin(request, s)
+    b = await _body(request)
+    eng = _eng(request)
+    OG.need_on(eng.svc)
+    r = OG.add(eng.db, b.get("text"), b.get("done_when"), b.get("project"), b.get("sprints"),
+               s["actor"], eng.clock())
+    eng._audit(OD.DOOR, "", "owner_goal", s["actor"], f"goal {r['id']} added ({r['done_when']})")
+    return {"goal": r, "goals": OG.view(eng.svc)}
+
+
+@router.post(O + "/goals/{goal_id}/close")
+@_guard
+async def owner_goal_close(request: Request, goal_id: int):
+    """{"why"?}: close one goal. Nothing is deleted."""
+    from . import owner_door as OD
+    from . import owner_goals as OG
+    s = _op(request, mutate=True)
+    _owner_admin(request, s)
+    b = await _body(request)
+    eng = _eng(request)
+    OG.need_on(eng.svc)
+    r = OG.close(eng.db, goal_id, b.get("why"), s["actor"], eng.clock())
+    eng._audit(OD.DOOR, "", "owner_goal", s["actor"], f"goal {r['id']} closed")
+    return {"goal": r, "goals": OG.view(eng.svc)}
 
 
 @router.post(O + "/memory")

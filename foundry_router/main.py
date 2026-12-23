@@ -558,6 +558,14 @@ class Services:
         while True:
             try:
                 await asyncio.to_thread(self.control.watchdog)
+                if n % 4 == 0:
+                    # v0.181.386: the owner's standing goals. Its own step, before the alerts
+                    # (a webhook that hangs holds what comes after it); no model, no network.
+                    try:
+                        from . import owner_goals
+                        await asyncio.to_thread(owner_goals.tick, self)
+                    except Exception:
+                        log.exception("the goals check failed")
                 try:
                     await asyncio.to_thread(self.alerts.tick)
                 except Exception:
