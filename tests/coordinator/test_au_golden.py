@@ -8,7 +8,7 @@ infra checks, the studio_gate `calls --dry-run` plans and the effective [animalu
 settings. The move must keep every one byte-identical, so AU's live sprints see no change.
 
 The fixture is a `git clone --shared` of the AU repository at a pinned commit (read only,
-never written). Skipped when the AU repository is not on this machine.
+never written). Skipped unless AU_REPO names a checkout that has the pinned commit.
 
 Record again (only on purpose, never to make a red test green):
     AU_GOLDEN_RECORD=1 python -m pytest tests/coordinator/test_au_golden.py -n 0

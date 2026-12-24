@@ -2,7 +2,10 @@
 backends, and a brain endpoint pointing at a guaranteed-refused port — which
 is exactly what the brain-unreachable fallback tests need."""
 
+import itertools
+import json
 import os
+import sys
 
 os.environ["FOUNDRY_DISABLE_BACKGROUND"] = "1"  # before any app import
 # no background training runs from coordinator tests (tests opt in explicitly)
@@ -430,7 +433,8 @@ def _guards_before_any_fixture(tmp_path_factory):
     mp.setattr(SM, "global_kilo_paths", lambda: [])
     mp.setattr(slot_clean, "_on", lambda P: False)
     mp.setattr(full_copy, "_days", lambda P: 0.0)
-    yield
+    _more_guards(mp, base / "run")                # v0.181.392
+    yield base
     mp.undo()        # (this patcher's own patches; not a test's `monkeypatch`)
 
 
@@ -440,7 +444,10 @@ def _no_real_home_for_the_repo_key(tmp_path_factory, monkeypatch):
     key where git finds them (~/.git-credentials, ~/.ssh) and takes the user's own home when
     it is given none. Here the two functions that write them get an empty folder in place of
     the real home; a test that passes a home of its own keeps it."""
-    from foundry_client import workstation as WS
+    try:
+        from foundry_client import workstation as WS
+    except ImportError:              # the client's extra is not installed: nothing to guard
+        return
     made = []
 
     def empty() -> str:
@@ -457,7 +464,10 @@ def _no_probe_of_this_machines_ports(monkeypatch):
     are taken, by connecting to them. With a Foundry running on the test machine the answer, and
     the ports it then writes, differed. Here every port is free, unless a test says otherwise
     (tests/test_ports_v314.py)."""
-    from foundry_client import ports
+    try:
+        from foundry_client import ports
+    except ImportError:              # the client's extra is not installed: nothing to guard
+        return
     monkeypatch.setattr(ports, "busy_for_us", lambda port: False)
 
 
@@ -469,6 +479,223 @@ def _no_live_coordinator_state(tmp_path_factory, monkeypatch):
     command line with no --state read that heartbeat. Here the variable names an empty folder,
     unless a test sets it itself."""
     monkeypatch.setenv("FOUNDRY_COORD_STATE", str(tmp_path_factory.mktemp("no-coordinator-state")))
+
+
+# ---- v0.181.392: seven more places of the machine the suite runs on -------------------------
+
+_PLACES = ("FOUNDRY_DATA_DIR", "FOUNDRY_BLENDER_DIR", "AU_LOCK_DIR", "GAME_LOCK_DIR")
+_LAUNCHERS = ("FOUNDRY_MCP_OFFICIAL", "FOUNDRY_MCP_COMMUNITY")
+_NO_LAUNCHER = json.dumps([sys.executable, "-c", "raise SystemExit(1)"])
+_TEST_NO = itertools.count(1)
+# the ports a Foundry on the machine listens on by default: the client, Kilo and the range its
+# console scans, OpenCode, Rojo and the push bridge, the router (http and https), a local
+# model, Blender
+_USUAL_PORTS = {47811, 4096, 4120, 34872, 34873, 11435, 11436, 8080, 9876} | set(range(4097, 4117))
+_REAL: dict = {}        # what the guards stand in for, as it was when the run began
+
+
+def _reals() -> dict:
+    """Taken once, before a guard is set: the run-wide fixture asks first."""
+    if not _REAL:
+        import urllib.request
+        from foundry_coordinator import infra, slot_ssh
+        from foundry_coordinator.projects.roblox import adapter as RA
+        from foundry_coordinator.projects.roblox import studio_gate as SG
+        try:
+            from pathlib import Path
+            from foundry_client import config as CC
+            # the user's own config folder in every form it can take: as the variables are
+            # set now, and under the real home as each system spells it (a test may take
+            # the variable away, or stand in for the other system)
+            own = {CC.config_dir(), Path.home() / "AppData" / "Roaming" / "FoundryClient",
+                   Path.home() / ".config" / CC.APP_ID}
+            _REAL.update(config_dir=CC.config_dir,
+                         users_config={os.path.normcase(str(p)) for p in own})
+        except ImportError:          # the client's extra is not installed: no client store
+            _REAL.update(config_dir=None, users_config=set())
+        _REAL.update(
+                     ssh_options=slot_ssh.ssh_options, check_endpoint=infra.check_endpoint,
+                     run_doctor=SG.run_doctor,
+                     rojo_check=RA.RobloxGameAdapter._rojo_check, rojo_answers=SG.rojo_answers,
+                     urlopen=urllib.request.urlopen)
+    return _REAL
+
+
+def _places(mp, base) -> None:
+    """The variables that name a folder or a program, pointed away from the machine's own:
+    the router's data folder (else /data on the current drive), the Blender drop-ins (else
+    ~/.foundry-blender, with the locks live Blender jobs share), the folder of the game's
+    studio.lock (else the game's own scratch folder), and the coordinator's two Studio MCP
+    servers (else Studio's own mcp.bat and an npx download). The folders are not made here:
+    what needs one makes it. The program is one that ends at once with an error."""
+    for name in _PLACES:
+        mp.setenv(name, str(base / name.lower()))
+    for name in _LAUNCHERS:
+        mp.setenv(name, _NO_LAUNCHER)
+
+
+def _no_winners(mp) -> None:
+    """Variables of the shell the run was started from that would win over a guard: another
+    game's <PREFIX>_LOCK_DIR, the client's config file, a client secret."""
+    for name in list(os.environ):
+        if (name.endswith("_LOCK_DIR") and name not in _PLACES) or \
+                name == "FOUNDRY_CLIENT_CONFIG" or name.startswith("FOUNDRY_CLIENT_SECRET_"):
+            mp.delenv(name, raising=False)
+
+
+def _guard_secret_store(mp, folder) -> None:
+    """The Foundry Client keeps its keys in the operating system's keyring when there is one
+    (client.secret_store = auto), else in secrets.json beside client.toml. No test may read
+    or write either of the user's own: there is no keyring, the store is the file, and a
+    config folder that would be the user's own is `folder`. A test of the keyring gives its
+    own stand-in (secrets._kr or secrets._os_keyring)."""
+    real = _reals()
+    if real["config_dir"] is None:
+        return
+    from foundry_client import config as CC
+    from foundry_client import secrets as CS
+    mp.setattr(CS, "_os_keyring", lambda: None)
+    mp.setitem(CS._mode, "store", "auto")
+    mp.setitem(CS._mode, "file", "")
+
+    def guarded():
+        got = real["config_dir"]()
+        return folder / "FoundryClient" if os.path.normcase(str(got)) in real["users_config"] else got
+    mp.setattr(CC, "config_dir", guarded)
+
+
+def _under_the_real_ssh_folder(path: str) -> bool:
+    mine = os.path.join(os.path.expanduser("~"), ".ssh").replace("\\", "/").rstrip("/") + "/"
+    path = str(path).replace("\\", "/")
+    if os.name == "nt":
+        mine, path = mine.lower(), path.lower()
+    return path.startswith(mine)
+
+
+def _guard_ssh_keys(mp) -> None:
+    """The ssh options for a slot offer the user's own keys (~/.ssh/id_*) after Foundry's. No
+    test may hand a real private key to an ssh command: the options leave out every key under
+    the real ~/.ssh. A test that makes a home of its own keeps its keys."""
+    from foundry_coordinator import slot_ssh
+    real = _reals()["ssh_options"]
+
+    def guarded(host, *a, **kw):
+        out = list(real(host, *a, **kw))
+        if not _is_the_real_home(os.path.expanduser("~")):
+            return out
+        kept, i = [], 0
+        while i < len(out):
+            if out[i] == "-i" and i + 1 < len(out) and _under_the_real_ssh_folder(out[i + 1]):
+                i += 2
+                continue
+            kept.append(out[i])
+            i += 1
+        return kept
+    mp.setattr(slot_ssh, "ssh_options", guarded)
+
+
+def _may_be_asked(host, port) -> bool:
+    """On this machine and off Foundry's usual ports: where a test's own stand-in listens."""
+    try:
+        port = int(port or 0)
+    except (TypeError, ValueError):
+        return False
+    return str(host or "").lower() in ("127.0.0.1", "localhost", "::1") and \
+        port > 0 and port not in _USUAL_PORTS
+
+
+def _guard_endpoints(mp) -> None:
+    """The endpoints a project lists in [automation] preflight_endpoints and the router's
+    health address (infra.check_endpoint), and a Roblox project's own question whether Rojo
+    answers, asked in three places: the adapter's check, the gate runner's rojo_answers and
+    its doctor. No test may depend on a Rojo, a Kilo, a local model or a router that runs
+    on this machine or on the network: an endpoint is asked only where a test's own
+    stand-in can be (_may_be_asked); any other counts as not reachable. The Rojo questions
+    are also asked when the test has put its own stand-in in place of urlopen."""
+    import urllib.request
+    from urllib.parse import urlparse
+    from foundry_coordinator import infra
+    from foundry_coordinator.projects.roblox import adapter as RA
+    from foundry_coordinator.projects.roblox import studio_gate as SG
+    real = _reals()
+
+    def check_endpoint(url, *a, **kw):
+        try:
+            u = urlparse(str(url))
+            host, port = u.hostname, u.port
+        except ValueError:
+            host, port = "", 0
+        if _may_be_asked(host, port):
+            return real["check_endpoint"](url, *a, **kw)
+        return "no live services in tests"
+
+    def rojo_may_be_asked(repo) -> bool:
+        if urllib.request.urlopen is not real["urlopen"]:
+            return True
+        try:
+            return _may_be_asked("127.0.0.1", SG.rojo_port(repo))
+        except Exception:                                         # noqa: BLE001
+            return False
+
+    def rojo_check(self):
+        if rojo_may_be_asked(self.p.workspace):
+            return real["rojo_check"](self)
+        return {"name": "rojo", "ok": False,
+                "detail": "rojo serve not reachable: no live services in tests"}
+
+    def rojo_answers(repo):
+        return real["rojo_answers"](repo) if rojo_may_be_asked(repo) else False
+
+    def run_doctor(repo, *a, **kw):
+        if rojo_may_be_asked(repo):
+            return real["run_doctor"](repo, *a, **kw)
+
+        def refused(*x, **y):
+            raise OSError("no live services in tests")
+        with pytest.MonkeyPatch.context() as m:       # for this one run of the doctor
+            m.setattr(urllib.request, "urlopen", refused)
+            return real["run_doctor"](repo, *a, **kw)
+    mp.setattr(infra, "check_endpoint", check_endpoint)
+    mp.setattr(RA.RobloxGameAdapter, "_rojo_check", rojo_check)
+    mp.setattr(SG, "rojo_answers", rojo_answers)
+    mp.setattr(SG, "run_doctor", run_doctor)
+
+
+def _more_guards(mp, base) -> None:
+    """All of them for the whole run (a module fixture runs before a test's own guards)."""
+    _reals()
+    _no_winners(mp)
+    _places(mp, base)
+    _guard_secret_store(mp, base)
+    _guard_ssh_keys(mp)
+    _guard_endpoints(mp)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_folders_or_launchers(_guards_before_any_fixture, monkeypatch):
+    """v0.181.392: see _places. Every test gets folders of its own, so a lock one test leaves
+    is not the next test's. A test that wants one of the defaults takes the variable away
+    (monkeypatch.delenv), and one that wants its own sets it."""
+    _places(monkeypatch, _guards_before_any_fixture / f"t{next(_TEST_NO)}")
+
+
+@pytest.fixture(autouse=True)
+def _no_real_secret_store(_guards_before_any_fixture, monkeypatch):
+    """v0.181.392: see _guard_secret_store. Every test starts with the store on auto, no
+    secrets file named, and an empty config folder of its own."""
+    _guard_secret_store(monkeypatch, _guards_before_any_fixture / f"client{next(_TEST_NO)}")
+
+
+@pytest.fixture(autouse=True)
+def _no_real_ssh_keys(monkeypatch):
+    """v0.181.392: see _guard_ssh_keys."""
+    _guard_ssh_keys(monkeypatch)
+
+
+@pytest.fixture(autouse=True)
+def _no_probe_of_live_endpoints(monkeypatch):
+    """v0.181.392: see _guard_endpoints."""
+    _guard_endpoints(monkeypatch)
 
 
 @pytest.fixture(autouse=True)

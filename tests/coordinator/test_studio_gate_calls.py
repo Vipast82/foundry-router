@@ -168,13 +168,15 @@ def test_select_gate_ports_gate_ps1_d3_subset_and_suites():
     assert last == 9 and disp[("S46", 2)] == 5 and disp[("S04", 1)] == 9
 
 
-REAL_REPO = os.environ.get("AU_INDEX_REPO") or next(
-    (p for p in ("C:/Roblox/_scratch/lc-studio", "C:/Roblox/AnimalUprising")
-     if os.path.isdir(p)), "C:/Roblox/_scratch/lc-studio")
+# v0.181.392: only the checkout AU_INDEX_REPO (or AU_REPO) names; with neither the test is
+# skipped and no git runs at collection.
+REAL_REPO = os.environ.get("AU_INDEX_REPO") or os.environ.get("AU_REPO") or ""
 REAL_REV = "fec207b4"
 
 
 def _real_index():
+    if not REAL_REPO:
+        return None
     try:
         p = subprocess.run(["git", "-C", REAL_REPO, "show", f"{REAL_REV}:tests/RegressionIndex.lua"],
                            capture_output=True, timeout=30)
@@ -183,7 +185,8 @@ def _real_index():
     return p.stdout.decode("utf-8") if p.returncode == 0 else None
 
 
-@pytest.mark.skipif(_real_index() is None, reason="AU checkout at fec207b4 not available")
+@pytest.mark.skipif(_real_index() is None,
+                    reason="no AU checkout at fec207b4 named by AU_INDEX_REPO or AU_REPO")
 def test_real_index_full_is_69_rows_331_calls_like_gate_ps1():
     """gate.ps1's NEXT preview for GF-GATE1 full at fec207b4: 69 rows / 331 step CALLs
     (CALL 333 incl. boot); S17 (players = 2) is the one manual row."""

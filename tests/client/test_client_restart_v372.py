@@ -44,6 +44,7 @@ def _started_here(pid: int, repo) -> bool:
 
 def test_only_a_process_from_the_tests_own_folder_counts_as_started_here(tmp_path):
     """This process runs from the repo, not from tmp_path; a pid that is nobody is nobody's."""
+    pytest.importorskip("psutil")        # (without it nothing counts, so nothing is ended)
     assert _started_here(os.getpid(), os.getcwd()) is True
     assert _started_here(os.getpid(), tmp_path / "elsewhere") is False
     assert _started_here(0x7FFFFFF0, os.getcwd()) is False

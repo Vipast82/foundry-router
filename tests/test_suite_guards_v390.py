@@ -25,10 +25,9 @@ def _undo_calls(path: Path) -> list:
     `<something>.undo()` call, any other use of an `.undo` attribute (handed to a finalizer,
     say), and `getattr(x, "undo")`. A patch of one's own belongs in a `with ... context()`, also
     for a `pytest.MonkeyPatch()` made by hand, so nothing in tests/ needs the word."""
-    try:
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-    except SyntaxError:
-        return []
+    # utf-8-sig: Python reads a file that starts with a byte order mark, so the check does
+    # too; a file that does not parse is not passed over (the suite could not import it)
+    tree = ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(path))
     out = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute) and node.attr == "undo":
@@ -66,6 +65,13 @@ def test_the_check_sees_the_call_it_forbids(tmp_path):
                     "    request.addfinalizer(monkeypatch.undo)\n    getattr(mp, 'undo')()\n",
                     encoding="utf-8")
     assert _undo_calls(more) == [3, 4, 5]
+    marked = tmp_path / "test_z.py"                     # saved with a byte order mark
+    marked.write_bytes(b"\xef\xbb\xbf" + bad.read_bytes())
+    assert _undo_calls(marked) == [3]
+    broken = tmp_path / "test_w.py"
+    broken.write_text("def test_a(:\n", encoding="utf-8")
+    with pytest.raises(SyntaxError):
+        _undo_calls(broken)
 
 
 def test_the_guards_this_is_about_are_there():
@@ -148,14 +154,28 @@ def test_the_repo_key_never_goes_to_the_real_home(tmp_path, monkeypatch):
     assert seen == [("hosts", str(inside))]
 
 
-def test_a_fresh_set_up_finds_every_usual_port_free(monkeypatch):
-    """The answer is the guard's: nothing connects to a port of this machine to give it."""
-    from foundry_client import ports
+def test_a_fresh_set_up_finds_every_usual_port_free(monkeypatch, tmp_path):
+    """The answer is the guard's: nothing connects to a port of this machine to give it,
+    also not when a workstation is set up from nothing, which is where the question is
+    asked."""
+    from foundry_client import config, ports, secrets
+    from foundry_client import workstation as W
+    from tests.test_workstation_client import _enr
 
     def probed(*a, **kw):
         raise AssertionError("a port of this machine was probed")
     monkeypatch.setattr(ports, "in_use", probed)
     assert ports.busy_for_us(4096) is False and ports.busy_for_us(47811) is False
+    # the set-up stores the workstation's keys beside its client.toml: a folder of this test
+    for name in ("APPDATA", "XDG_CONFIG_HOME"):
+        monkeypatch.setenv(name, str(tmp_path / "cfg"))
+    cfgp = tmp_path / "client.toml"
+    W.apply(_enr(), root=str(tmp_path / "srv"), secret_store="file",
+            home=str(tmp_path / "home"), cfg_path=cfgp)
+    c = config.load(cfgp)                                    # the usual ports, unasked
+    assert c["client"]["api_port"] == ports.DEFAULTS["client"]
+    assert secrets.get("FOUNDRY_COORDINATOR_KEY") == "fnd_coord"
+    assert [p.name for p in (tmp_path / "cfg").rglob("secrets.json")] == ["secrets.json"]
 
 
 @pytest.fixture(scope="module")

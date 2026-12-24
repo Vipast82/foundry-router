@@ -1,8 +1,10 @@
 """AnimalUprising adapter against the real project (read-only).
 
 Needs a clone of the AnimalUprising repository with history, named by AU_REPO; skipped
-otherwise. Everything runs in a throwaway `git clone --shared` so the clone is never
-written to."""
+otherwise. Most tests work in a throwaway `git clone --shared`. Two read the named checkout
+itself and run its own guard tools from it (the plan as the task source, the audit of a
+Kilo transcript), so AU_REPO must name a copy made for tests, never a checkout that sprints
+work in."""
 
 import os
 import shutil
