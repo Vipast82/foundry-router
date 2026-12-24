@@ -126,6 +126,11 @@ def situation(t: dict, raw: Optional[dict] = None, decisions: Optional[list] = N
         if t.get("pause_until"):
             return _sit("PAUSED", f"Paused until {_clock(t.get('pause_until'))} (budget reset)",
                         COORD, t.get("pause_reason"))
+        if hold.get("kept") == "off":
+            # v0.181.391: a crash guard's hold that retry_after_upgrade = false keeps
+            return _sit("HELD", "Held by the crash guard: resume it yourself "
+                        "(retry_after_upgrade is off)", HUMAN,
+                        hold.get("reason") or t.get("pause_reason"))
         if owner and owner not in ("victor", "operator") and not hold.get("actor") == "victor":
             kind, _, ref = owner.partition(":")
             what = {"task": f"until {ref.split('/')[-1]} finishes",

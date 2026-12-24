@@ -21,8 +21,9 @@ of it lives in memory.
                     The same step twice in a row (LIMIT) raises one alert naming the step,
                     its label and its last command; a task's step is also skipped: the task
                     is held (owner crash_guard:<release>), so the loop ends. The hold is
-                    released when another release runs, or by hand (resume). A start with
-                    no leftover mark ends the streak.
+                    released when another release runs (with [automation]
+                    retry_after_upgrade on, in a project that is not paused), or by hand
+                    (resume). A start with no leftover mark ends the streak.
 
 A pass of the engine's own cannot be skipped: for those the alert is the whole answer.
 """
@@ -206,8 +207,9 @@ def _judge(c, left) -> Optional[dict]:
             if t and t["state"] not in S.TERMINAL and t["state"] != S.PAUSED:
                 c.hold(pid, tid, f"{OWNER_KIND}:{_version()}",
                        f"the coordinator restarted {n} times in a row inside this sprint's "
-                       f"{left.get('state') or 'step'}; held until another release runs or "
-                       f"it is resumed by hand", actor="crash_guard")
+                       f"{left.get('state') or 'step'}; held until another release runs "
+                       f"(with retry_after_upgrade on and the project not paused) or it is "
+                       f"resumed by hand", actor="crash_guard")
                 held = tid
         except Exception as e:                                   # noqa: BLE001
             held = ""
@@ -217,8 +219,9 @@ def _judge(c, left) -> Optional[dict]:
             f"running {left.get('seconds')} s"
             + (f" under '{left['label']}'" if left.get("label") else " with no keep-alive cover")
             + (f"; last command: {left['command']}" if left.get("command") else "")
-            + ". " + (f"{held} is held so the loop ends: it goes on when another release runs, "
-                      f"or resume it by hand." if held else
+            + ". " + (f"{held} is held so the loop ends: it goes on when another release runs "
+                      f"(with retry_after_upgrade on and the project not paused), or resume "
+                      f"it by hand." if held else
                       "That step is the coordinator's own and cannot be skipped: it needs a "
                       "fix or it will restart again."))
     c.store.event(home, tid, "operator_notice",

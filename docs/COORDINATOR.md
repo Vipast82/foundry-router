@@ -316,6 +316,7 @@ Victor decided on 2026-10-21.
 | `slot_history_days` | `21` | Days of history a slot keeps when the clean-up shortens it (at least 1), never less than back to the start of every open sprint. |
 | `slot_cleanup_evidence` | `false` | On: the clean-up also leaves finished sprints' files under `docs/evidence` out of a slot's checkout. Off: every file stays, and a checkout that was thinned before is made whole again. |
 | `slot_tool_sources` | `[]` | Tool sources (owner/repo, as `rokit.toml` writes them) a slot may install from beside the ones it has used. See "The tools a slot installs" under Slot upkeep. |
+| `retry_after_upgrade` | `true` | When a new release starts running: a blocked sprint whose open Lead case is of the class coordinator has that case cancelled and is tried once on the new code, and a sprint the crash guard held under the old release goes on. Off: neither is done; the case takes its usual route, and the held sprint waits until you resume it (the board says so, and one notice of the kind `hold_kept` is raised). Neither is done while the project is paused; both are when it goes on. `self_heal_rerun_after_upgrade` and `self_heal_reverify_fixed` are other rules with switches of their own. |
 | `full_copy_check_days` | `7` | How often git reads the whole history of the game on the machine that holds the full copy (see "Which machine holds the whole history"). `0` = never. |
 | `slot_auto_fill` | `false` | A free Studio slot starts work by itself (see "Keeping the slots busy"). Off = the status board only says what would start. |
 | `slot_auto_fill_minutes` | `5` | A slot must have been free this long before something is started on it. |
@@ -424,8 +425,9 @@ At the next start a leftover file is the step the last process died in. It count
 it had gone 90 seconds without keep-alive cover (a hang the client restarts; a covered long
 verify cut short by a deploy does not count). The same step twice in a row raises one
 alert (class `watch`) with the step, the label and the command, and a task's step is
-skipped: the task is held (owner `crash_guard:<release>`) until another release runs or it
-is resumed by hand. A pass of the coordinator's own cannot be skipped; the alert says so.
+skipped: the task is held (owner `crash_guard:<release>`) until another release runs (with
+`self_heal` and `retry_after_upgrade` on, in a project that is not paused) or it is resumed
+by hand. A pass of the coordinator's own cannot be skipped; the alert says so.
 Events: `crash_guard_seen`, notice `crash_loop`.
 
 When the router stops answering the control channel for 20 seconds or more and then

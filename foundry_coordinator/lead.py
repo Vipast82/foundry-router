@@ -1179,6 +1179,30 @@ class _ReviewJournal:
 
 # -- the manager -----------------------------------------------------------------------------
 
+def upgrade_held_back(c, P) -> str:
+    """Why a new release does not act by itself on this project's stopped sprints
+    (v0.181.391), or "" when it may: "off" with [automation] retry_after_upgrade off,
+    "paused" while the project is paused, "unread" when the pause cannot be read (whoever
+    asks does so again at its next pass). Nothing is marked as done when it is held back, so
+    it acts once the reason is gone. A setting that cannot be read counts as on, its
+    default."""
+    try:
+        from .automation import get as auto_get
+        if auto_get(P, "retry_after_upgrade") is False:
+            return "off"
+    except Exception:                                             # noqa: BLE001
+        pass
+    try:
+        proj = c.store.project(P.id)
+    except Exception:                                             # noqa: BLE001
+        return "unread"
+    return "paused" if proj and proj.get("paused") else ""
+
+
+def upgrade_acts(c, P) -> bool:
+    return not upgrade_held_back(c, P)
+
+
 class LeadManager:
     def __init__(self, coordinator, clock=None, repair_factory=None):
         """repair_factory(P, settings) -> a RepairWorkspace-like object (tests);
@@ -2989,6 +3013,15 @@ class LeadManager:
         now = self.clock()
         st = case["state"]
         since = float(case.get("state_ts") or case.get("updated_ts") or now)
+        # v0.181.391: asked before the time limits. No step runs while the project is paused
+        # or the coordinator is down, and the limits go on counting: a pause or a stop that
+        # outlasted them would turn the one retry on the new code into an escalation. Past
+        # its time a case is retried with a call still in flight too: the escalation would
+        # end that call as well.
+        late = st in ("DIAGNOSING", "REPAIRING", "DEFERRED") and \
+            now > float(case.get("deadline_ts") or 0)
+        if self.retry_after_upgrade(P, t, case, past_its_time=late):
+            return self.case(case["case_id"])
         if st in ("DIAGNOSING", "REPAIRING", "DEFERRED", "UPGRADING") and \
                 now > float(case.get("deadline_ts") or 0):
             return self._escalate_bound(P, t, case, "minutes")
@@ -2996,15 +3029,14 @@ class LeadManager:
             return self._escalate_bound(P, t, case, "upgrade_minutes")
         if st == "RESUMING" and now - since > float(s["max_resuming_minutes"]) * 60:
             return self._escalate_bound(P, t, case, "resuming_minutes")
-        if self.retry_after_upgrade(P, t, case):
-            return self.case(case["case_id"])
         fn = {"DIAGNOSING": self._diagnosing, "REPAIRING": self._repairing,
               "UPGRADING": self._upgrading, "DEFERRED": self._deferred,
               "NEEDS_VICTOR": self._needs_victor, "RESUMING": lambda P, t, c, s: c}[st]
         return fn(P, t, case, s)
 
     def retry_after_upgrade(self, P, t: Optional[dict], case: dict,
-                            started: Optional[float] = None) -> bool:
+                            started: Optional[float] = None,
+                            past_its_time: bool = False) -> bool:
         """2026-10-29: four cases classified "coordinator" (gate -Files, review packet,
         unmounted check) sat DEFERRED for an hour after the coordinator was upgraded with
         their fixes; their repair sessions kept ending on infrastructure. A coordinator
@@ -3015,6 +3047,8 @@ class LeadManager:
         so a plain restart gave a stopped sprint a new budget each time."""
         if str(case.get("classification") or "") != "coordinator":
             return False
+        if not upgrade_acts(self.c, P):
+            return False                     # switched off, or the project is paused
         if started is None:
             from .selfheal import _running_version, note_version
             seen = note_version(self.c)
@@ -3028,8 +3062,9 @@ class LeadManager:
         if t is None or t.get("state") != "BLOCKED":
             return False
         try:
-            if any(a.get("status") == "started" for a in self.actions(case["case_id"])):
-                return False
+            if not past_its_time and any(a.get("status") == "started"
+                                         for a in self.actions(case["case_id"])):
+                return False         # (past its time, cancel() below ends that call)
         except Exception:                                        # noqa: BLE001
             return False
         why = ("the coordinator was upgraded after this coordinator-class case opened; the "

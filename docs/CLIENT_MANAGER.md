@@ -49,6 +49,20 @@ can still be a session: its case is open, and the session it names, when it name
 recorded as over (a session with no record counts: it may be at work). A case that closes,
 by being resolved, cancelled or superseded, settles its own calls, so none is left "started".
 
+**A coordinator on another release than its checkout.** "Restart client" takes up the
+components that run already, so after the checkout moved, the coordinator can still be the
+code of before. The coordinator's card says so ("It runs v…; the checkout it starts from
+holds v…") with a button that restarts it: at a safe point when the coordinator's safe
+restart is on, at once when it is off, and the button says which. The versions come from the
+coordinator's heartbeat (one of the last ten minutes, from a process that is alive) and from
+the files of the tree a coordinator started now would run: the deploy checkout for an
+installed client with its venv; for a source install the deploy checkout when it holds the
+packages, else the client's own tree. An installed client with no such venv runs the code it
+was built with, and its card says nothing. Nothing
+is shown while a restart is pending or the client updates itself. While the heartbeat is
+fresh, the coordinator's command line refuses to write from a checkout of another release
+unless it is forced.
+
 **Settings.** `client.unhealthy_restart_seconds` (default 300, 0 = never): a component that
 stays unhealthy this long is restarted (at a safe point for Kilo and the coordinator).
 `client.safe_restart_max_wait_minutes` (default 60): a safe-point restart that has waited this

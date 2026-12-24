@@ -134,10 +134,27 @@ def stack_argv(cfg: dict) -> list:
 def deploy_version(cfg: dict) -> str:
     """__version__ in the deploy checkout's working tree ('' when there is none)."""
     deploy = expand((cfg.get("workspace") or {}).get("deploy") or "")
-    if not deploy:
-        return ""
+    return tree_version(deploy) if deploy else ""
+
+
+def launch_version(cfg: dict) -> str:
+    """__version__ in the tree a coordinator started now would run (v0.181.391). An
+    installed manager with its venv (manager_python): the deploy checkout; with no such
+    venv: '', it runs the code it was built with, which no checkout moves. A source
+    install starts it with the deploy checkout as its working folder, so a checkout that
+    holds the packages is the code that runs; else this client's own tree."""
+    if frozen():
+        return deploy_version(cfg) if manager_python(cfg) else ""
+    deploy = expand((cfg.get("workspace") or {}).get("deploy") or "")
+    if deploy and os.path.isdir(os.path.join(deploy, "foundry_client")):
+        return tree_version(deploy)
+    return tree_version(str(Path(__file__).resolve().parent.parent))
+
+
+def tree_version(root: str) -> str:
+    """__version__ as the files under `root` say it now ('' when they do not)."""
     try:
-        with open(os.path.join(deploy, "foundry_router", "__init__.py"), encoding="utf-8") as f:
+        with open(os.path.join(root, "foundry_router", "__init__.py"), encoding="utf-8") as f:
             for line in f:
                 if line.startswith("__version__"):
                     return line.split("=", 1)[1].strip().strip("\"'")
@@ -584,6 +601,50 @@ def _hb_health(state: str) -> tuple[bool, str]:
         return False, f"heartbeat {int(age)} s ago, but its process (pid {pid}) has ended"
     busy = _heartbeat_busy(state)
     return age < 90, f"heartbeat {int(age)} s ago" + (f"; busy: {busy}" if busy else "")
+
+
+HEARTBEAT_FRESH_S = 600.0        # as the command line's own guard: an older one says nothing
+
+
+def _plain_version(v) -> str:
+    return str(v or "").strip().lstrip("vV")
+
+
+def heartbeat_version(state_dir: str) -> str:
+    """The Foundry release the running coordinator wrote into its heartbeat ('' when there is
+    no heartbeat, it names none, it is older than HEARTBEAT_FRESH_S, or its process has
+    ended)."""
+    p = Path(expand(state_dir)) / "coordinator.heartbeat"
+    try:
+        hb = json.loads(_plat.read_shared(str(p)))
+        if not isinstance(hb, dict) or \
+                time.time() - float(hb.get("ts") or 0) >= HEARTBEAT_FRESH_S:
+            return ""
+        pid = int(hb.get("pid") or 0)
+    except (OSError, ValueError, TypeError):
+        return ""
+    if not pid or not pid_alive(pid):
+        return ""
+    v = hb.get("release") or hb.get("version")
+    return _plain_version(v) if isinstance(v, str) else ""
+
+
+def other_version(cfg: dict) -> dict:
+    """v0.181.391: the coordinator that runs is another release than the tree it starts from
+    holds now (the client took up a coordinator that was running already, after the checkout
+    moved). {} when they are the same or one of them cannot be told."""
+    state = str((cfg.get("client") or {}).get("state_dir") or "")
+    if not state:
+        return {}
+    try:
+        running, checkout = heartbeat_version(state), _plain_version(launch_version(cfg))
+    except Exception:                                             # noqa: BLE001
+        return {}
+    if not running or not checkout or running == checkout:
+        return {}
+    return {"running": running, "checkout": checkout,
+            "text": f"It runs v{running}; the checkout it starts from holds v{checkout}. "
+                    "That code runs only after a restart."}
 
 
 def _heartbeat_busy(state_dir: str) -> str:

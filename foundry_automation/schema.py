@@ -519,6 +519,9 @@ AUTOMATION_DEFAULTS: dict = {
     "self_heal_unowned_pause_hours": 12,
     "self_heal_reverify_fixed": True,
     "self_heal_rerun_after_upgrade": True,
+    # v0.181.391 (lead.py retry_after_upgrade, selfheal.holds): what a new release does by
+    # itself to sprints that were stopped under the old one
+    "retry_after_upgrade": True,
 }
 _SCOPE_RULE_KEYS = {"name", "path", "lines", "blocks", "json_paths_in_plan", "reason"}
 
@@ -1645,6 +1648,15 @@ _AUTO_DESC = {
     "self_heal_reverify_fixed": "A BLOCKED task whose blocker a newer running release fixes "
                                 "(selfheal.FIXED_SIGNATURES) is re-verified once, with no "
                                 "attempt charged.",
+    "retry_after_upgrade": "When a new release starts running: a blocked sprint whose open "
+                           "Lead case is of the class coordinator has that case cancelled and "
+                           "is tried once on the new code, and a sprint the crash guard held "
+                           "under the old release goes on. Off: neither is done; the case "
+                           "takes its usual route, and the held sprint waits until you resume "
+                           "it. Neither is done while the project is paused; both are when it "
+                           "goes on. self_heal_rerun_after_upgrade and "
+                           "self_heal_reverify_fixed are other rules with switches of their "
+                           "own.",
     "self_heal_rerun_after_upgrade": "When a new release starts running, a sprint that was "
                                      "stopped by tooling under the older one (a tooling stop "
                                      "class, or the review refusing a diff it could not fit) "

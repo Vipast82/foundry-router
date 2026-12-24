@@ -114,6 +114,8 @@ function compCard(c) {
       <div class="dim">${c.pid ? "pid " + c.pid + " · up " + fmtUp(c.uptime_s) : ""}${c.restarts ? " · " + c.restarts + " restart(s)" : ""}${rojo}</div>
       ${c.last_exit && c.state !== "running" ? `<div class="dim">last exit: ${esc(c.last_exit)}</div>` : ""}
       ${c.problem && c.enabled ? `<div class="bad">${esc(c.problem)}</div>` : ""}
+      ${c.other_version && c.other_version.text ? `<div class="bad">${esc(c.other_version.text)}
+        <button class="act" data-do="restart" data-c="${c.name}">${c.other_version.safe ? "Restart at a safe point" : "Restart now"}</button></div>` : ""}
       ${c.restart_result && c.restart_result.startsWith("failed") ? `<div class="bad">restart ${esc(c.restart_result)}</div>` : ""}
       ${c.pending_restart ? `<div class="dim">restart pending (${esc(c.pending_restart)}${c.pending_for_s ? ", " + fmtUp(c.pending_for_s) : ""})${c.pending_reason ? ": " + esc(c.pending_reason) : ""}
         <button class="act" data-do="cancel-restart" data-c="${c.name}">Cancel</button></div>` : ""}

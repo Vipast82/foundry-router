@@ -953,6 +953,7 @@ class Manager:
     # ---------------------------------------------------------------- views
 
     def status(self, name: Optional[str] = None) -> dict:
+        ov = self._other_version_read()                  # files: read before the lock
         with self.lock:
             def one(n):
                 pr = self.procs[n]
@@ -968,7 +969,8 @@ class Manager:
                         "pending_for_s": round(self.clock() - pr.pending_since)
                         if pr.pending_restart else 0,
                         "last_exit": pr.last_exit if pr.want else "",
-                        "restart_result": pr.restart_result, "info": pr.info}
+                        "restart_result": pr.restart_result, "info": pr.info,
+                        "other_version": self._other_version(n, pr, ov)}
             if name:
                 return one(name)
             comps = [one(n) for n in self.order()]
@@ -981,6 +983,34 @@ class Manager:
                     "events": self.events[-30:], "alerts": list(self.alerts.values()),
                     "router": self.link.snapshot(), "update": self.update.snapshot(),
                     "self_update": self._self_update()}
+
+    OTHER_VERSION_EVERY_S = 5.0
+
+    def _other_version_read(self) -> dict:
+        """components.other_version, read at most every OTHER_VERSION_EVERY_S (the page asks
+        every few seconds) and not at all while the client updates itself: the checkout
+        moves then and the updater restarts the coordinator itself. Never raises."""
+        now = time.monotonic()
+        got = self.__dict__.get("_ov")
+        if got and now - got[0] < self.OTHER_VERSION_EVERY_S:
+            return got[1]
+        try:
+            ov = {} if self._self_update().get("running") else \
+                _components.other_version(self.cfg)
+        except Exception:                                         # noqa: BLE001
+            ov = {}
+        self.__dict__["_ov"] = (now, ov)
+        return ov
+
+    @staticmethod
+    def _other_version(name: str, pr, ov: dict) -> dict:
+        """The coordinator's row: it runs another release than its checkout holds
+        (v0.181.391). Only while it runs and no restart is pending already. `safe`: its
+        restart waits for a safe point (the button says which)."""
+        if name != "coordinator" or not ov or pr.pending_restart or \
+                pr.state not in ("running", "unhealthy"):
+            return {}
+        return {**ov, "safe": bool(pr.spec.safe_restart)}
 
     def _self_update(self) -> dict:
         try:
