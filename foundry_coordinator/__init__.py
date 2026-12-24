@@ -20,7 +20,7 @@ repository, Kilo and Roblox Studio without installing anything.
 
 import os as _os
 
-__version__ = "0.181.389"
+__version__ = "0.181.390"
 
 # every git this process and its children run (the gate runner, the merge steps) sees the real
 # commits, never one shown in place of another: adapters/git.py REAL_OBJECTS

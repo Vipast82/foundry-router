@@ -996,7 +996,7 @@ release of a trained model.
 ## Sources
 
 Research reports with full source lists, in the shared notes folder
-`C:\Users\shock\AppData\Roaming\Claude\side-session-notes\local_504c6f4f-4dbe-48c5-b953-c79fb30ffd7a\`:
+`C:\Users\owner\AppData\Roaming\Claude\side-session-notes\local_504c6f4f-4dbe-48c5-b953-c79fb30ffd7a\`:
 `UI_REFERENCE_TEARDOWN.md` (reference games, phone and controller patterns),
 `UI_TOOLING_FEASIBILITY.md` (React-luau, stories, capture, device simulator, VirtualInput,
 StudioTestService, Open Cloud, CLI), `AU_UI_AUDIT.md` (screens, contracts, carry-over, tests,

@@ -306,34 +306,25 @@ def test_moved_sessions_and_the_kept_session_reads(env):              # noqa: F8
         return real(st, x, c, top)
     TP._SESSIONS.clear()                                          # as after a restart
     import pytest
-    mp = pytest.MonkeyPatch()
-    try:
+    with pytest.MonkeyPatch.context() as mp:
         mp.setattr(TP, "_read_span", spy)
         TP.left_out_rows(svc, lo)
-    finally:
-        mp.undo()
     assert seen and all(s >= ids[1] for s in seen), seen
     # a kept read whose noted row is another (a restored store) is read again
     svc.db.execute("UPDATE training_session_reads SET fp_uid = 'another'")
     TP._SESSIONS.clear()
     seen.clear()
-    mp = pytest.MonkeyPatch()
-    try:
+    with pytest.MonkeyPatch.context() as mp:
         mp.setattr(TP, "_read_span", spy)
         TP.left_out_rows(svc, lo)
-    finally:
-        mp.undo()
     assert seen and all(s == 0 for s in seen), seen
     # a kept read past the store's newest row (a replaced store) is read again
     svc.db.execute("UPDATE training_session_reads SET to_id = to_id + 1000000")
     TP._SESSIONS.clear()
     seen.clear()
-    mp = pytest.MonkeyPatch()
-    try:
+    with pytest.MonkeyPatch.context() as mp:
         mp.setattr(TP, "_read_span", spy)
         TP.left_out_rows(svc, lo)
-    finally:
-        mp.undo()
     assert seen and all(s == 0 for s in seen), seen
 
 

@@ -117,7 +117,7 @@ raised` (a FAIL check, no retry), not a tool UNKNOWN.
 Run once, then `doctor` before every sprint.
 
 **Python.** Run the module from a Foundry-Router checkout (the live
-coordinator uses `C:\Users\shock\foundry-deploy`). Standard library only.
+coordinator uses `C:\Users\owner\foundry-deploy`). Standard library only.
 
 **Both MCP servers**, connected to the same Studio at once:
 

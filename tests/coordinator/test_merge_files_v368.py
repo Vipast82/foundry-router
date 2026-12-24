@@ -58,12 +58,13 @@ def test_git_that_cannot_say_is_a_fault_not_a_pass(tmp_path, monkeypatch):
 
     def bad(*a, **k):
         raise GitError("git timed out")
-    monkeypatch.setattr(P.ws, "changed_files", bad)
-    for _ in range(4):
-        c.tick()
-    row = c.store.track("game", "blender")
-    assert row["state"] != "merged" and (row["data"].get("gate") or {}).get("result") != "PASS"
-    monkeypatch.undo()                                           # git answers again
+    with monkeypatch.context() as m:
+        m.setattr(P.ws, "changed_files", bad)
+        for _ in range(4):
+            c.tick()
+        row = c.store.track("game", "blender")
+        assert row["state"] != "merged" and (row["data"].get("gate") or {}).get("result") != "PASS"
+    # git answers again
     clock.t += 7200
     assert run_until(c, lambda: c.store.track("game", "blender")["state"] == "merged", limit=12)
     assert c.store.track("game", "blender")["data"]["merged_files"] == ["art/b.txt"]

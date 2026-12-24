@@ -164,11 +164,11 @@ def test_a_repair_too_big_for_the_packet_is_not_reviewed(ws, router, monkeypatch
     path = _committed(ws, router)
     f = ReviewFoundry("APPROVED")
     kw = dict(case_id="case-r", lead_persona="Lead", reviewer_persona="Reviewer", project_id="p1")
-    monkeypatch.setattr(repair, "DIFF_CHARS", 40)
-    r = ws.review(ReviewP(f), path, **kw)
-    assert not r["approved"] and r["verdict"] == "INVALID" and "smaller" in r["error"]
-    assert f.calls == []
-    monkeypatch.undo()
+    with monkeypatch.context() as m:
+        m.setattr(repair, "DIFF_CHARS", 40)
+        r = ws.review(ReviewP(f), path, **kw)
+        assert not r["approved"] and r["verdict"] == "INVALID" and "smaller" in r["error"]
+        assert f.calls == []
     assert ws.review(ReviewP(f), path, **kw)["approved"]
 
 
@@ -494,9 +494,9 @@ def test_a_model_switch_refused_once_is_tried_again_after_a_release(tmp_path, mo
                                                {"enabled": True, "persona": "F"})
     assert "served by another" in why()
     assert "served by another" not in why("other")
-    monkeypatch.setattr(frontier, "__version__", "9.9.9")
-    assert "served by another" not in why()
-    monkeypatch.undo()
+    with monkeypatch.context() as m:
+        m.setattr(frontier, "__version__", "9.9.9")
+        assert "served by another" not in why()
     now[0] += 90000
     assert "served by another" not in why()
 

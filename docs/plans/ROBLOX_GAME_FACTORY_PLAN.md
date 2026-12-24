@@ -1487,5 +1487,5 @@ AU names the `animal ?uprising` grep does not catch (all phase 1):
 Hardcoded AU identifiers the kit must read from `game.toml` or settings: LIVE universe 10756541570,
 TEST universe 10772507751, TEST place 77417134434265, AU live place 138024886323256 (slot
 never-publish), `C:\Roblox\_secrets\roblox_open_cloud_key.txt`, `C:\Roblox\_scratch`,
-`C:\Roblox\AssetLibrary`, `C:\Users\shock\.rokit\bin`, the `AU_` env prefix, LAN IPs in `kilo.jsonc`,
+`C:\Roblox\AssetLibrary`, `C:\Users\owner\.rokit\bin`, the `AU_` env prefix, LAN IPs in `kilo.jsonc`,
 Rojo port 34872, "Victor" in tool flags.

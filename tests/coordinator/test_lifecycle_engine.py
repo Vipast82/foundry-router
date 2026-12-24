@@ -980,12 +980,12 @@ def test_a_failure_before_the_session_releases_every_lock(tmp_path, monkeypatch)
 
     def boom(*a, **kw):
         raise RuntimeError("seed failed")
-    monkeypatch.setattr(c.obligations, "seed", boom)
-    c.tick()
-    t = c.store.task("game", "T1")
-    assert t["state"] == S.READY and "seed failed" in t["next_action"]
-    assert [lk for lk in c.store.locks() if lk["task_id"] == "T1"] == []
-    monkeypatch.undo()
+    with monkeypatch.context() as m:
+        m.setattr(c.obligations, "seed", boom)
+        c.tick()
+        t = c.store.task("game", "T1")
+        assert t["state"] == S.READY and "seed failed" in t["next_action"]
+        assert [lk for lk in c.store.locks() if lk["task_id"] == "T1"] == []
     assert run_until(c, lambda: _state(c) == S.COMPLETE)
 
 

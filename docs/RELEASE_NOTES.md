@@ -1,3 +1,15 @@
+## v0.181.390 - Tests only: no test takes the suite's guards away or looks at the coordinator on the test machine
+
+- **No test calls `monkeypatch.undo()`.** The suite's guards (no live Foundry Client, no live services, no real client.toml, no real Kilo or OpenCode config, no slot clean-up) are autouse fixtures that patch through the test's own `monkeypatch`, so that call takes them away for the rest of the test. The tests that used it keep their own patches in `with monkeypatch.context()`, and `tests/test_suite_guards_v390.py` fails when a test file uses `.undo` at all.
+- **A new guard: no test looks in the coordinator's state folder of the machine it runs on.** `FOUNDRY_COORD_STATE` names an empty folder for every test that does not set it itself, so the command line, the slot keys and the Blender runs never read or write `~/.foundry-coordinator` in a test.
+- **More guards:** a test that enrols a workstation with the user's own home folder, or with none, has the repo key and the pinned host key written into an empty folder; a fresh set-up finds every usual port free without asking the machine; and one fixture ends only the stand-in process it started. Six guards hold from the first fixture of a run on, since two module fixtures tick a coordinator before the per-test guards exist: the coordinator's state folder, the client's config folder, the client's OpenCode port, the global Kilo paths, the slot clean-up and the weekly copy. The two test files that used the game's own checkout by its usual path now run only when `AU_REPO` names a checkout.
+- Example names in tests and in the documents.
+- No product code changes; the version is the only change outside `tests/` and `docs/`.
+
+Tests: every file under tests/ is read as a syntax tree for a call or a use of a patcher's undo, and that check is tried on files that have one. The command line with no state folder ends in the guard's empty one. The two functions that write a repo key and a pinned host key get an empty folder in place of the user's own home in eight spellings of it (eleven on Windows), and a test's own home as it is; stand-ins take what they would be given, so nothing is written. A fresh set-up is told that every usual port is free without a connection being made. A module fixture finds the six run-wide values. The Setup wizard's tests ran on Windows with the time stamp of the user's git credentials file the same before and after. The two test files of the game's checkout did not run: no test machine names one with AU_REPO. v0.181.390
+Independent review: two passes (the guards and their tests; a search for what a test can still reach on the machine it runs on) and a re-read of their fixes. The first asked for a patcher made by hand to be covered too, and for wording. The second asked for four more guards (the user's home folder for a workstation's repo key, the machine's ports, the fixtures that run before a test's own, the game's checkout) and for one fixture to end only its own process. The re-read asked for the guard on both functions that write, a test of it that writes nothing, and tests that the port guard and the run-wide guard act. All of it is in this release. The re-read's fixes were not reviewed again. v0.181.390
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker): 13,607 passed, 335 skipped, no failure, in 37 min 49 s. On Windows first the guards' own test file with the Setup wizard's (34 passed, 0 skipped), then, in two parts, the 70 test files that name a changed file or use a helper that does: 2507 passed, 23 skipped. The whole suite was not run on Windows for this release. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.390
+
 ## v0.181.389 - Fewer false alarms and idle seats for a running project; each Claude model gets the thinking it takes
 
 - **A sprint that waits for its own Studio run is not counted against `max_agents`.** It keeps its writer slot, and another sprint may start meanwhile. When the run is back its session goes on at once, so for a while more sessions than `max_agents` can be at work, by at most the number of runs that came back; no new sprint starts until the count is under `max_agents` again, on whatever seat (with `max_agents` 1 the main checkout's next sprint also waits for a track that started during a gate). The caps on Claude sessions and on the GPU hold as before.
@@ -12666,7 +12678,7 @@ still loaded.
   - `mcp_stdio`: the official server, Studio's own `mcp.bat`, exists only on Windows. Elsewhere
     it now says so ("no Roblox Studio on this machine") instead of starting `cmd.exe`; W2 gives
     Linux its Studio container.
-  - The CLI's version guard no longer names the hard-coded `C:\Users\shock\foundry-deploy`. The
+  - The CLI's version guard no longer names the hard-coded `C:\Users\owner\foundry-deploy`. The
     coordinator's heartbeat records its own code folder (`root`), and the guard says "run it
     from <that folder>".
 - **CI:** `.github/workflows/tests-linux.yml` runs the suite on Ubuntu 24.04, weekly and on
@@ -14538,7 +14550,7 @@ Plan: `reports/SELF_DRIVING_PLAN.md`.
 - **Holds (part 2).** `Coordinator.hold(project, task, owner, reason, minutes)` /
   `release_hold`, and `pause --owner/--minutes`.
 - **CLI version guard.** Writing commands refuse when the CLI's code is another version than
-  the running coordinator ("run it from C:\Users\shock\foundry-deploy", or `--force`).
+  the running coordinator ("run it from C:\Users\owner\foundry-deploy", or `--force`).
 - **Repo changes queue (part 3):** `prep_queue.py`, the `prep add|list|remove|move|run-now|status`
   CLI, and Automation → Repo changes in the UI.
   - Patches, branches and scripts land on the main checkout at a safe point.
@@ -16664,7 +16676,7 @@ the Scene Analysis beta check in `doctor`.
 sizes and the `ui` regression at HEAD on the workstation (lead session).
 
 **Deploy**
-- **Coordinator** (workstation, `C:\Users\shock\foundry-deploy`, tag with
+- **Coordinator** (workstation, `C:\Users\owner\foundry-deploy`, tag with
   `deploy_release.ps1`), then restart it. The live `project.toml` needs
   `[fast_lane]` enabled with the task ids, `[approval] visual_model = true`,
   and the new role overrides. Nothing changes for other tasks.
@@ -16834,7 +16846,7 @@ for exactly one session and crosses the repeat guard once.
   primary remains the default game writer. Every other feature was already
   enabled.
 - **The live coordinator runs from a separate deploy checkout**
-  (`C:\Users\shock\foundry-deploy`), pinned to a release tag. Deploys use
+  (`C:\Users\owner\foundry-deploy`), pinned to a release tag. Deploys use
   `config\workstation\deploy_release.ps1 -Tag vX.Y.Z`, which:
   - checks out the tag and copies the live profile;
   - waits for a safe point and backs up;

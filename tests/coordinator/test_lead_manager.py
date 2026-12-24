@@ -1235,7 +1235,7 @@ def test_lead_permissions_confine_the_lead_to_the_workspace(env):
     P.profile.client["permissions"] = {"external_directory": {"C:/Users/*": "allow"}}
     rules = lead_permissions(P, P.adapter.describe("T1"))
     assert is_read_only(rules)
-    assert kilo_decision(rules, "external_directory", "C:/Users/shock/secret") == "deny"
+    assert kilo_decision(rules, "external_directory", "C:/Users/owner/secret") == "deny"
     for perm in ("read", "grep", "glob", "list"):
         assert kilo_decision(rules, perm, "C:/state/_secrets/kilo.json") == "deny"
     assert kilo_decision(rules, "bash", "cat ../_secrets/kilo.json") == "deny"

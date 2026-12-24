@@ -377,6 +377,100 @@ def _no_live_foundry_client(tmp_path_factory, monkeypatch):
     monkeypatch.setattr(client_api, "config_dir", guarded)
 
 
+_REAL_HOME = os.path.realpath(os.path.expanduser("~"))
+
+
+def _is_the_real_home(home) -> bool:
+    """`home` is the home folder of the user who runs the suite, however it is spelled: none
+    given, "~", another case, a trailing separator, a short name, a link to it."""
+    path = os.path.expanduser(str(home or "~"))
+    try:
+        if os.path.samefile(path, _REAL_HOME):
+            return True
+    except OSError:
+        pass
+    return os.path.normcase(os.path.realpath(path)) == os.path.normcase(_REAL_HOME)
+
+
+class _HomeGuard:
+    """Stands in for a function that writes under `home` (its second argument): the real home
+    becomes an empty folder, made when first needed; any other home is passed on as it is."""
+
+    def __init__(self, real, empty):
+        self.real, self.empty = real, empty
+
+    def __call__(self, enr, home, *a, **kw):
+        if _is_the_real_home(home):
+            home = self.empty()
+        return self.real(enr, home, *a, **kw)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _guards_before_any_fixture(tmp_path_factory):
+    """v0.181.390: a module- or session-scoped fixture is set up before the function-scoped
+    guards below exist, and two such fixtures tick a real coordinator. The guards that are plain
+    values are therefore also set once for the whole run, with a patcher of their own."""
+    mp = pytest.MonkeyPatch()
+    base = tmp_path_factory.mktemp("run-guards")
+    (base / "coordinator-state").mkdir()
+    mp.setenv("FOUNDRY_COORD_STATE", str(base / "coordinator-state"))
+    from foundry_coordinator import client_api
+    real = client_api.config_dir
+
+    def guarded():
+        if os.environ.get("APPDATA") == _REAL_APPDATA and \
+                os.environ.get("XDG_CONFIG_HOME") == _REAL_XDG:
+            return base / "FoundryClient"
+        return real()
+    mp.setattr(client_api, "config_dir", guarded)
+    from foundry_automation import agent_backends as AB
+    from foundry_automation import service_map as SM
+    from foundry_coordinator import full_copy, slot_clean
+    mp.setattr(AB, "client_opencode_port", lambda path=None: 0)
+    mp.setattr(SM, "global_kilo_paths", lambda: [])
+    mp.setattr(slot_clean, "_on", lambda P: False)
+    mp.setattr(full_copy, "_days", lambda P: 0.0)
+    yield
+    mp.undo()        # (this patcher's own patches; not a test's `monkeypatch`)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_home_for_the_repo_key(tmp_path_factory, monkeypatch):
+    """v0.181.390: the workstation enrolment writes the game's repo key and the pinned host
+    key where git finds them (~/.git-credentials, ~/.ssh) and takes the user's own home when
+    it is given none. Here the two functions that write them get an empty folder in place of
+    the real home; a test that passes a home of its own keeps it."""
+    from foundry_client import workstation as WS
+    made = []
+
+    def empty() -> str:
+        if not made:
+            made.append(str(tmp_path_factory.mktemp("no-home")))
+        return made[0]
+    for name in ("_repo_key", "known_hosts"):
+        monkeypatch.setattr(WS, name, _HomeGuard(getattr(WS, name), empty))
+
+
+@pytest.fixture(autouse=True)
+def _no_probe_of_this_machines_ports(monkeypatch):
+    """v0.181.390: a fresh workstation set-up asks which of the client's and Kilo's usual ports
+    are taken, by connecting to them. With a Foundry running on the test machine the answer, and
+    the ports it then writes, differed. Here every port is free, unless a test says otherwise
+    (tests/test_ports_v314.py)."""
+    from foundry_client import ports
+    monkeypatch.setattr(ports, "busy_for_us", lambda port: False)
+
+
+@pytest.fixture(autouse=True)
+def _no_live_coordinator_state(tmp_path_factory, monkeypatch):
+    """v0.181.390: the coordinator's command line, its slot keys and its Blender runs look in
+    $FOUNDRY_COORD_STATE, else in ~/.foundry-coordinator: the state folder of the coordinator
+    that runs on this machine (its heartbeat, its database, its keys). A test that calls the
+    command line with no --state read that heartbeat. Here the variable names an empty folder,
+    unless a test sets it itself."""
+    monkeypatch.setenv("FOUNDRY_COORD_STATE", str(tmp_path_factory.mktemp("no-coordinator-state")))
+
+
 @pytest.fixture(autouse=True)
 def _no_real_kilo_or_opencode_config(tmp_path_factory, monkeypatch):
     """v0.181.383: the Owner agent writer edits the user's own Kilo and OpenCode config

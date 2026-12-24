@@ -1235,10 +1235,10 @@ its needs allow (see `docs/CLIENT_MANAGER.md` for the map and the Kilo assumptio
    ```
 4. **Environment for the coordinator:**
    ```powershell
-   $env:FOUNDRY_COORD_PROFILES = "C:\Users\shock\OneDrive\Documents\ClaudeCode\Foundry-Router\foundry_coordinator\projects"
+   $env:FOUNDRY_COORD_PROFILES = "C:\Users\owner\OneDrive\Documents\ClaudeCode\Foundry-Router\foundry_coordinator\projects"
    $env:FOUNDRY_COORDINATOR_KEY = "<the coordinator key>"
    $env:KILO_SERVER_PASSWORD = "<same password>"
-   cd C:\Users\shock\OneDrive\Documents\ClaudeCode\Foundry-Router
+   cd C:\Users\owner\OneDrive\Documents\ClaudeCode\Foundry-Router
    py -3 -m foundry_coordinator doctor animaluprising
    ```
    `doctor` is read-only. It checks the profile, the task source, git, Kilo

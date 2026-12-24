@@ -26,10 +26,10 @@ import pytest
 from foundry_coordinator.profile import load
 from tests.coordinator.helpers import GIT_ENV
 
-AU = os.environ.get("AU_REPO") or next(
-    (p for p in ("C:/Roblox/AnimalUprising", "/home/user/animaluprising")
-     if os.path.isfile(os.path.join(p, "tools", "guard", "done_check.py"))),
-    "/home/user/animaluprising")
+# v0.181.390: only the checkout AU_REPO names. These tests clone it and run its own guard
+# tools; with no AU_REPO they found the game's working checkout on the machine by its usual
+# path, where the game's sprints are at work.
+AU = os.environ.get("AU_REPO") or "/nonexistent/animaluprising"
 PIN = "5e57ad505ae708ce7471cf12d74041cd00a26dc2"      # AU master on 2026-12-13
 _AU_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "foundry_coordinator", "projects",
                        "animaluprising")

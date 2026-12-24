@@ -1,8 +1,8 @@
 """AnimalUprising adapter against the real project (read-only).
 
-Needs a clone of the AnimalUprising repository with history (AU_REPO, default
-/home/user/animaluprising); skipped otherwise. Everything runs in a throwaway
-`git clone --shared` so the real clone is never written to."""
+Needs a clone of the AnimalUprising repository with history, named by AU_REPO; skipped
+otherwise. Everything runs in a throwaway `git clone --shared` so the clone is never
+written to."""
 
 import os
 import shutil
@@ -14,12 +14,10 @@ from foundry_coordinator.adapters.base import FAIL, PASS
 from foundry_coordinator.profile import load
 from tests.coordinator.helpers import GIT_ENV
 
-# the operator's own checkout on the workstation, when there is one (read and
-# cloned with --shared, never written to)
-AU = os.environ.get("AU_REPO") or next(
-    (p for p in ("C:/Roblox/AnimalUprising", "/home/user/animaluprising")
-     if os.path.isfile(os.path.join(p, "tools", "guard", "done_check.py"))),
-    "/home/user/animaluprising")
+# v0.181.390: only the checkout AU_REPO names. These tests clone it and run its own guard
+# tools; with no AU_REPO they found the game's working checkout on the machine by its usual
+# path, where the game's sprints are at work.
+AU = os.environ.get("AU_REPO") or "/nonexistent/animaluprising"
 _AU_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "foundry_coordinator", "projects",
                        "animaluprising")
 # the local profile (git-ignored) when present, else the committed example

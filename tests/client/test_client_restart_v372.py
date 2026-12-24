@@ -29,6 +29,26 @@ http.server.HTTPServer(("127.0.0.1", int(os.environ["FC_PORT"])), H).serve_forev
 """
 
 
+def _started_here(pid: int, repo) -> bool:
+    """Is the port's owner the stand-in client this test's helper started (it runs from the
+    test's own checkout)? Whatever else holds the port by now is not this test's to end."""
+    try:
+        import psutil
+        p = psutil.Process(pid)
+        where = os.path.normcase(os.path.abspath(str(repo)))
+        return os.path.normcase(os.path.abspath(p.cwd())) == where or \
+            any(where in os.path.normcase(str(x)) for x in p.cmdline())
+    except Exception:                                             # noqa: BLE001
+        return False
+
+
+def test_only_a_process_from_the_tests_own_folder_counts_as_started_here(tmp_path):
+    """This process runs from the repo, not from tmp_path; a pid that is nobody is nobody's."""
+    assert _started_here(os.getpid(), os.getcwd()) is True
+    assert _started_here(os.getpid(), tmp_path / "elsewhere") is False
+    assert _started_here(0x7FFFFFF0, os.getcwd()) is False
+
+
 def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -73,7 +93,7 @@ def stack(tmp_path, monkeypatch):
     yield repo, go, body
     from foundry_client.probe import port_owner_pid
     pid = port_owner_pid(port)
-    if pid:
+    if pid and _started_here(pid, repo):
         try:
             os.kill(pid, 9)
         except OSError:
