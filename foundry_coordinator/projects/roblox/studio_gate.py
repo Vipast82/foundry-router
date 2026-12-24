@@ -232,7 +232,7 @@ def bridge_limits(src: str, port_open: Optional[Callable] = None) -> Optional[st
     code = strip_luau_comments(src)
     if re.search(r"\bio\.(?:read|open|file)\s*\(", code):
         return ("it reads the host filesystem through io.* - Studio has no io library and the "
-                "runner serves only tests/ from HEAD (run it with its host io shim per its header)")
+                "runner sends only the check file from HEAD (run it with its host io shim per its header)")
     tool = re.search(r"tools[/\\][\w./\\-]+\.py", src)
     for p in sorted({int(x) for x in re.findall(r"127\.0\.0\.1:(\d{2,5})", code)}):
         if not port_open(p):
@@ -1883,11 +1883,13 @@ local function __gateFormat(file, res)
 end
 '''
 
+# 2026-12-23: the check file's source rides in the call (__SRC__, filled by Gate.run_bridge).
+# Studio 0.751 refused the HttpService request a bridge suite made to 127.0.0.1 from MCP-run
+# code ("Request to private/reserved IP addresses is not allowed"; a host name needs the MCP
+# HTTP allowlist), so every bridge suite failed pass=0 fail=1 (S08, S11, S26, S33, S37, S38).
 BRIDGE = BRIDGE_FORMAT + r'''
-local HttpService = game:GetService("HttpService")
 local file = __FILE__
-local okGet, src = pcall(function() return HttpService:GetAsync("http://127.0.0.1:__PORT__/tests/" .. file) end)
-if not okGet then return "FAIL: GATE bridge " .. file .. " — the runner's repo bridge did not answer: " .. tostring(src) end
+local src = __SRC__
 if __REBOOT__ then
     local okSL, SL = pcall(function() return require(game:GetService("ServerScriptService"):WaitForChild("Server"):WaitForChild("ServiceLoader")) end)
     if okSL and type(SL) == "table" and SL.HeartbeatConn == nil and SL.Boot then SL:Boot() end
@@ -4053,8 +4055,8 @@ class Gate:
                                           "does not execute: " + ", ".join(idle))
                 studio = [p for p in studio if p not in idle]
         # 2026-10-29 GF-SAVE1: a bridge suite's file (loader = "bridge", e.g. S05_check) is
-        # served to Studio from HEAD by the runner's bridge, never mounted: Studio's loaded
-        # copy does not matter, so it is never "not mounted anywhere"
+        # sent to Studio from HEAD by the runner (inside the call since v0.181.393), never
+        # mounted: Studio's loaded copy does not matter, so it is never "not mounted anywhere"
         bridged = {f"tests/{e.get('file')}.lua" for e in (self.index or {}).get("entries") or []
                    if isinstance(e, dict) and e.get("file") and is_bridge_entry(e)}
         served = [p for p in studio if p in bridged]
@@ -5267,22 +5269,31 @@ class Gate:
         if not f:
             return f"{BRIDGE_LIMIT}: the CALL line names no file", True
         if c["vm"] == "client":
-            return f"{BRIDGE_LIMIT} {f}: client-VM bridge suites need HttpService (client VM has none)", True
+            return (f"{BRIDGE_LIMIT} {f}: the runner runs a bridge suite in the server VM or the "
+                    f"Edit VM only; it has no client-VM path"), True
         body = self.bridge.content(f"/tests/{f}")
         if body is None:
             return f"{BRIDGE_LIMIT} {f}: tests/{f} is not in HEAD", True
-        why = bridge_limits(body.decode("utf-8", "replace"))
+        try:
+            source = body.decode("utf-8")
+        except UnicodeDecodeError:       # sent as text now: it must be text as it stands
+            return f"{BRIDGE_LIMIT} {f}: tests/{f} is not UTF-8 text", True
+        why = bridge_limits(source)
         if why:
             return f"{BRIDGE_LIMIT} {f}: {why}", True
         stem = os.path.splitext(os.path.basename(f))[0]
         handoff, clear, why = self._bridge_handoff(stem)
         if why:
             return f"{BRIDGE_LIMIT} {f}: {why}", True
-        port = self.bridge.start()
-        code = fill(BRIDGE, file=luau_long(f), port=str(port),
-                    reboot="false" if stem in NO_REBOOT_BRIDGE or c["vm"] == "edit" else "true",
-                    prefix=luau_long(BRIDGE_PREFIX), suffix=luau_long(BRIDGE_SUFFIX),
-                    handoff_clear=clear, handoff=handoff)
+        # the template is filled in two halves around the source: the file name alone in
+        # the first, the other blanks in the second, with the handed-over files last. So
+        # neither the name, the source nor a handed-over file is read as a blank.
+        before_src, after_src = BRIDGE.split("__SRC__")
+        code = before_src.replace("__FILE__", luau_long(f)) + luau_long(source) + fill(
+            after_src,
+            reboot="false" if stem in NO_REBOOT_BRIDGE or c["vm"] == "edit" else "true",
+            prefix=luau_long(BRIDGE_PREFIX), suffix=luau_long(BRIDGE_SUFFIX),
+            handoff_clear=clear, handoff=handoff)
         label = f"CALL {c['n']} bridge {f}"
         before = self.console_lines()
         if c["vm"] == "edit":

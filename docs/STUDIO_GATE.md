@@ -65,7 +65,7 @@ The CALL plan is executed exactly as `GateRunner` prints it:
 | `vm=server` | community `eval_server_runtime` |
 | `vm=client` | community `eval_client_runtime` |
 | `vm=edit` | official `execute_luau`, datamodel Edit |
-| `MANUAL (bridge)` in the server VM | serves the repo's committed test files on the runner's repo bridge (`127.0.0.1`, the bridge port below: 34873 unless set), loads the suite through `HttpService:GetAsync` into a temporary ModuleScript, `require`s it through community `execute_luau target="server"`. Re-boots `ServiceLoader` first if `HeartbeatConn == nil`, except for `S11_5_boot_check` (never manufacture a boot) and `S20_check` (its runbook runs it on the never-booted eval cache; a re-booted set has no generated map). The source runs as a function body with `print` captured, so a script that only prints its lines, a module that returns its report, and a module that returns a function (called for the report, S44) all work; a crash keeps the lines printed before it and names the error and traceback, and a dependency that fails to load gets its console error attached. Values a runbook hands over on `_G` (S33: `S33_ABILITY_SOURCE` = AbilityService at HEAD) are set right before the `require`. |
+| `MANUAL (bridge)` in the server VM | reads the suite's file from the commit under test and sends its text inside the call (v0.181.393: no `HttpService` request; Studio 0.751 refused the one a bridge suite made to `127.0.0.1`), loads it into a temporary ModuleScript, `require`s it through community `execute_luau target="server"`. Re-boots `ServiceLoader` first if `HeartbeatConn == nil`, except for `S11_5_boot_check` (never manufacture a boot) and `S20_check` (its runbook runs it on the never-booted eval cache; a re-booted set has no generated map). The source runs as a function body with `print` captured, so a script that only prints its lines, a module that returns its report, and a module that returns a function (called for the report, S44) all work; a crash keeps the lines printed before it and names the error and traceback, and a dependency that fails to load gets its console error attached. Values a runbook hands over on `_G` (S33: `S33_ABILITY_SOURCE` = AbilityService at HEAD) are set right before the `require`. |
 | `MANUAL (bridge)` in the Edit VM | the same wrapper through official `execute_luau` (Edit), no re-boot |
 | bridge the runner cannot run | `UNKNOWN` with the reason, never sent, never retried: a suite that reads the host filesystem through `io.*` (S00), or needs a host runner on a `127.0.0.1` port that is not listening (S05 `:8431`, S13.6 `:8436`) |
 | bridge whose every `FAIL:` line says the session shape is missing | `UNKNOWN` (the raw lines stay in the tally): "Needs a 2-client playtest", "needs a Studio PLAY session", "verified in play session", "needs a live client" |
@@ -143,7 +143,7 @@ counts a pending reply as done.
   substring of the Studio name; the place file may be named after a restore);
 - Edit mode (no playtest running) and not minimised;
 - `StarterGui.ShowDevelopmentGui = true`;
-- Game Settings → Security → Allow HTTP Requests on (the bridge needs it);
+- Game Settings → Security → Allow HTTP Requests on (the source push of `mcp_push` needs it);
 - the five custom devices `AU_1920x1080`, `AU_1366x768`, `AU_1024x768`,
   `AU_844x390`, `AU_390x844` (PixelDensity 96). `doctor` creates missing ones.
 - Scene Analysis beta on (File → Beta Features) for the planned leak check.
@@ -732,7 +732,8 @@ READY`, or a `GATE <ID> STARTED|RUNNING|NONE|ERROR|BUSY ...` line.
 - **Play-VM require cache.** Official `execute_luau` (Server) has a separate
   require cache, so play-VM checks go through the community eval tools
   (HK-G2), as before.
-- **Bridge suites in the client VM** have no HttpService path and are
+- **Bridge suites in the client VM** are not run (the runner runs a bridge
+  suite in the server VM or the Edit VM only) and are
   recorded `UNKNOWN`, which keeps a gate red if the suite is required.
 - **No touch or gamepad injection.** VirtualInput has neither, and the runner
   uses no mouse clicks either. Checks are functional only: named

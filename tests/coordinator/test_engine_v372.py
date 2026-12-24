@@ -132,6 +132,114 @@ def test_the_reviewer_sees_every_difference_not_only_the_named_files(env):  # no
     assert "nothing to check" in e["P"].foundry.chats[-1]["packet"]
 
 
+def _approved_without_a_test_run(packet, findings=(), verdict="APPROVED", repairs=()):
+    """The reviewer's answer crfix8 got on 2026-12-23: APPROVED, and an honest list of what
+    a diff-only packet cannot show."""
+    d = json.loads(conflict_review(packet, verdict, findings=findings, repairs=repairs))
+    d["missing_evidence"] = ["No Lune or Studio run at the reviewed commit was supplied",
+                             "Files that merged automatically without conflict are not shown"]
+    return json.dumps(d)
+
+
+def _a_finding(severity, message):
+    return {"severity": severity, "file": "src/a.txt", "line": 1, "message": message}
+
+
+def test_an_approval_that_only_lacks_a_test_run_still_merges(env):  # noqa: F811
+    """2026-12-23 crfix8: the reviewer approved the Lead's resolution twice (info findings
+    only) and named the test run it was never given; validate() made that CHANGES_REQUIRED
+    and the finished sprint's track was dropped. The merge's own checks come after."""
+    e = env
+    e["P"].foundry.reviewer = lambda packet: _approved_without_a_test_run(
+        packet, findings=[{"severity": "info", "file": "src/a.txt", "line": 1,
+                           "message": "both lines are kept"}])
+    row = conflicting_track(e)
+    tick(e)
+    assert wait_for(e, lambda: e["prompts"])
+    resolve_and_commit(row["worktree"])
+    finish_session(e, 0)
+    assert wait_for(e, lambda: track(e)["state"] == "merged", limit=120), track(e)["data"]
+    assert len(e["prompts"]) == 1                                  # no second repair round
+    text = open(os.path.join(e["root"], "src", "a.txt")).read()
+    assert "master: guard" in text and "track: fast path" in text
+    case_ = e["lm"].case(track(e)["data"]["lead_repaired"]["case_id"])
+    rev = [a for a in e["lm"].actions(case_["case_id"]) if a["kind"] == "track_repair_review"]
+    assert rev and rev[-1]["status"] == "done" and rev[-1]["result"] == "APPROVED"
+    # what the reviewer could not see stays on the record, apart from its findings
+    assert any("No Lune or Studio run" in x for x in rev[-1]["detail"]["missing_evidence"])
+    assert not any("No Lune or Studio run" in x for x in rev[-1]["detail"]["findings"])
+
+
+def test_an_approval_with_a_minor_finding_and_no_test_run_merges_too(env):  # noqa: F811
+    e = env
+    e["P"].foundry.reviewer = lambda packet: _approved_without_a_test_run(
+        packet, findings=[_a_finding("minor", "the two lines could be one")])
+    row = conflicting_track(e)
+    tick(e)
+    assert wait_for(e, lambda: e["prompts"])
+    resolve_and_commit(row["worktree"])
+    finish_session(e, 0)
+    assert wait_for(e, lambda: track(e)["state"] == "merged", limit=120), track(e)["data"]
+    assert len(e["prompts"]) == 1
+
+
+@pytest.mark.parametrize("verdict, findings, repairs, word", [
+    # an approval that also asks for a repair
+    ("APPROVED", [("info", "both lines are kept")], ["put the guard back"], "put the guard back"),
+    # the reviewer's own no, with nothing above a minor finding
+    ("CHANGES_REQUIRED", [("minor", "a comment went missing")], [], "a comment went missing"),
+])
+def test_an_answer_that_is_no_plain_approval_is_sent_back(env, verdict, findings, repairs, word):  # noqa: F811,E501
+    """Only an APPROVED that lacks nothing but evidence is lifted. The Lead is sent what it
+    can repair, not the list of what the reviewer was not shown."""
+    e = env
+    e["P"].foundry.reviewer = lambda packet: _approved_without_a_test_run(
+        packet, findings=[_a_finding(*f) for f in findings], verdict=verdict, repairs=repairs)
+    row = conflicting_track(e)
+    tick(e)
+    assert wait_for(e, lambda: e["prompts"])
+    resolve_and_commit(row["worktree"])
+    finish_session(e, 0)
+    assert wait_for(e, lambda: len(e["prompts"]) == 2)            # sent back for a repair
+    assert track(e)["state"] == "merging"
+    assert "track" not in open(os.path.join(e["root"], "src", "a.txt")).read()   # main untouched
+    again = e["prompts"][1][1]
+    assert word in again and "No Lune or Studio run" not in again
+
+
+def test_a_blocked_answer_stays_blocked_whatever_it_says_it_lacks(env):  # noqa: F811
+    e = env
+    e["P"].foundry.reviewer = lambda packet: _approved_without_a_test_run(packet, verdict="BLOCKED")
+    row = conflicting_track(e)
+    tick(e)
+    assert wait_for(e, lambda: e["prompts"])
+    resolve_and_commit(row["worktree"])
+    finish_session(e, 0)
+    assert wait_for(e, lambda: repaired(e) == "failed")
+    assert len(e["prompts"]) == 1 and track(e)["state"] == "merging"
+    assert "track" not in open(os.path.join(e["root"], "src", "a.txt")).read()
+
+
+def test_an_approval_with_a_blocking_finding_is_still_no_approval(env):  # noqa: F811
+    e = env
+    e["P"].foundry.reviewer = lambda packet: _approved_without_a_test_run(
+        packet, findings=[{"severity": "major", "file": "src/a.txt", "line": 1,
+                           "message": "main's guard is gone"}])
+    row = conflicting_track(e)
+    wt = row["worktree"]
+    tick(e)
+    assert wait_for(e, lambda: e["prompts"])
+    git(wt, "checkout", "--ours", "src/a.txt")                    # only the track's side
+    git(wt, "add", "src/a.txt")
+    git(wt, "commit", "-q", "--no-edit")
+    finish_session(e, 0)
+    assert wait_for(e, lambda: len(e["prompts"]) == 2)            # sent back for a repair
+    assert track(e)["state"] == "merging"
+    # nothing reached main: it still holds only its own line
+    assert "track" not in open(os.path.join(e["root"], "src", "a.txt")).read()
+    assert "main's guard is gone" in e["prompts"][1][1]
+
+
 def test_a_repair_that_drops_a_side_is_sent_back_once_then_a_person_decides(env):  # noqa: F811
     e = env
     e["P"].foundry.reviewer = lambda packet: conflict_review(

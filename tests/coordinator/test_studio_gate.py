@@ -452,7 +452,7 @@ def regression_rules(extra_off=(), extra_comm=()):
         {"tool": "eval_server_runtime", "match": "S.prep", "text": "PASS: prep"},
         {"tool": "eval_server_runtime", "match": "S.seed", "text": ENV_ARRAY},
         {"tool": "eval_client_runtime", "match": "clientCorrections1", "text": "PASS: corr"},
-        {"tool": "execute_luau", "match": "GetAsync", "text": ENV_BRIDGE},
+        {"tool": "execute_luau", "match": "__GateBridge_", "text": ENV_BRIDGE},
     ]
     return official, community
 
@@ -484,17 +484,20 @@ def test_regression_per_suite_playtests_boot_setup_and_tally(fakes, repo):
     # one fresh playtest per suite that needs one: S28 (bridge, alone), S49, then S46 LAST
     assert [c["args"]["action"] for c in log if c["tool"] == "solo_playtest"] == ["start", "stop"] * 3
     assert sum("WaitForChild(\"GateRunner\")).boot()" in x for x in codes if "ServerScriptService" in x) == 3
-    order = [i for i, x in enumerate(codes) if "GetAsync" in x or "S.prep" in x or "S.seed" in x
+    order = [i for i, x in enumerate(codes) if "__GateBridge_" in x or "S.prep" in x or "S.seed" in x
              or "setupServer" in x]
-    assert ["GetAsync" in codes[order[0]], "S.prep" in codes[order[1]], "S.seed" in codes[order[2]],
+    assert ["__GateBridge_" in codes[order[0]], "S.prep" in codes[order[1]], "S.seed" in codes[order[2]],
             "setupServer" in codes[order[3]]] == [True] * 4
     i4 = codes.index(next(x for x in codes if "setupServer" in x))
     assert "clientFog" in codes[i4 + 1]                                       # tight pair back-to-back
     dyn = next(x for x in codes if "clientCorrections1" in x)
     assert "clientCorrections1(77)" in dyn                                    # S49's own seed, not S46's 99
-    bridge = next(c for c in log if "GetAsync" in c["args"].get("code", ""))
+    bridge = next(c for c in log if "__GateBridge_" in c["args"].get("code", ""))
     assert bridge["kind"] == "community" and bridge["args"]["target"] == "server"
     assert "if true then" in bridge["args"]["code"]                            # re-Boot guard on
+    # v0.181.393: the committed check file's text is in the call itself
+    assert "local src = [[\nreturn 'PASS: c1']]\n" in bridge["args"]["code"]
+    assert "__SRC__" not in bridge["args"]["code"] and "GetAsync" not in bridge["args"]["code"]
     edit = next(c for c in log if "S.src" in c["args"].get("code", ""))
     assert edit["kind"] == "official" and edit["args"]["datamodel_type"] == "Edit"
     code = tally_code(calls)
@@ -585,7 +588,7 @@ def test_assertion_fail_is_never_retried(fakes, repo):
 
 def test_empty_bridge_reply_uses_console_lines_or_fails(fakes, repo):
     set_rules, calls = fakes
-    off, comm = regression_rules(extra_comm=[{"tool": "execute_luau", "match": "GetAsync", "text": ENV_BRIDGE_EMPTY}])
+    off, comm = regression_rules(extra_comm=[{"tool": "execute_luau", "match": "__GateBridge_", "text": ENV_BRIDGE_EMPTY}])
     set_rules(off, comm)
     rc, out, v = run_regression(repo, "R6")
     assert rc == 1
@@ -1040,6 +1043,7 @@ def test_bridge_payload_wraps_hands_over_and_skips_reboot_where_the_runbook_says
     for code in (s33, s20, s30):
         assert G.BRIDGE_PREFIX in code and G.BRIDGE_SUFFIX in code
         assert "return __gateFormat(file, res)" in code and "__PREFIX__" not in code
+        assert 'local src = [[\nprint("PASS: x")]]\n' in code and "__SRC__" not in code
 
 
 def test_runner_lock_refuses_a_second_runner(repo):
@@ -1581,3 +1585,58 @@ def test_a_docs_only_commit_keeps_the_host_half_verdicts(tmp_path):
     c3 = git("rev-parse", "HEAD")
     problem, _ = G.calls_preconditions(r, "X", c3)
     assert problem and "must pass at the current HEAD" in problem
+
+
+def test_a_bridge_suites_source_rides_in_the_call_not_over_http(repo):
+    """2026-12-23: Studio 0.751 refused the HttpService request a bridge suite made to
+    127.0.0.1 from MCP-run code ("Request to private/reserved IP addresses is not allowed"),
+    so every bridge suite failed pass=0 fail=1 on the slots. The check file's text, as
+    committed, is part of the call now, whatever it holds, and no server is started."""
+    assert "GetAsync" not in G.BRIDGE and 'GetService("HttpService")' not in G.BRIDGE
+    assert G.BRIDGE.count("__SRC__") == 1
+    odd = ('\n-- an empty first line, a long-bracket end, and text like the runner\'s own blanks\n'
+           'local s = "]] __SRC__ __PREFIX__ __HANDOFF__ __FILE__"\n'
+           'return "PASS: odd " .. #s\n')
+    (repo / "tests" / "S30_check.lua").write_bytes(odd.encode("utf-8"))
+    (repo / "tests" / "S31_check.lua").write_bytes(b"return 'PASS: \xff'")       # no UTF-8 text
+    commit(repo, "suites")
+    (repo / "tests" / "S30_check.lua").write_text(
+        "return 'FAIL: the working tree, not the commit'", encoding="utf-8")
+    g = G.Gate(str(repo), "U1", "regression", create_dir=False)
+    sent = {}
+
+    def fake_call(label, payload, fn):
+        sent["server"] = payload
+        return "PASS: odd", False
+
+    def fake_edit(code, label, timeout):
+        sent["edit"] = code
+        return "PASS: odd", False
+    g._call, g.edit, g.console_lines = fake_call, fake_edit, lambda: []
+    try:
+        assert g.run_bridge({"n": 3, "file": "S30_check.lua", "vm": "server"}) == ("PASS: odd", False)
+        g.run_bridge({"n": 4, "file": "S30_check.lua", "vm": "edit"})
+        bad = g.run_bridge({"n": 5, "file": "S31_check.lua", "vm": "server"})
+        client = g.run_bridge({"n": 6, "file": "S30_check.lua", "vm": "client"})
+        assert g.bridge.httpd is None                     # no server of the runner's was started
+    finally:
+        g.close()
+    for code in (sent["server"], sent["edit"]):
+        assert "local src = [=[\n" + odd + "]=]\n" in code   # the committed text, whole
+        assert "the working tree" not in code and "GetAsync" not in code
+        # every blank of the template is filled; the ones left are the check file's own text
+        assert code.count("__SRC__") == 1 and code.count("__PREFIX__") == 1
+        assert code.count("__HANDOFF__") == 1 and code.count("__FILE__") == 1
+    assert "if true then" in sent["server"] and "if false then" in sent["edit"]
+    assert bad == (f"{G.BRIDGE_LIMIT} S31_check.lua: tests/S31_check.lua is not UTF-8 text", True)
+    assert client[1] is True and "in the server VM or the Edit VM only" in client[0]
+    # a file name that holds one of the template's blanks stays a name
+    (repo / "tests" / "S__PREFIX__x.lua").write_text("return 'PASS: named'", encoding="utf-8")
+    commit(repo, "an odd name")
+    g = G.Gate(str(repo), "U1", "regression", create_dir=False)
+    g._call, g.console_lines = fake_call, lambda: []
+    try:
+        g.run_bridge({"n": 7, "file": "S__PREFIX__x.lua", "vm": "server"})
+    finally:
+        g.close()
+    assert "local file = [[\nS__PREFIX__x.lua]]\nlocal src = [[\nreturn 'PASS: named']]\n" in sent["server"]

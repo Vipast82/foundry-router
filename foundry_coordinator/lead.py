@@ -3779,7 +3779,8 @@ class LeadManager:
 
     def _track_review(self, P, case: dict, tr: dict, head: str, s: dict) -> Optional[dict]:
         """The independent review of a resolved conflict, bound to its commit, as a background
-        job; None while it runs. {approved, verdict, findings, persona, error}. Without this the
+        job; None while it runs. {approved, verdict, findings, repairs, missing_evidence,
+        persona, error}. Without this the
         only reader of an AI's resolution was the gate's tests, which it may have edited."""
         from . import review as R
         reviewer = self._track_reviewer(P, s)
@@ -3817,8 +3818,23 @@ class LeadManager:
                 session_id=f"lead-track-review-{cid}-{head[:12]}", schema=R.SCHEMA,
                 max_tokens=8000)
             v = R.validate(text, project_id=P.id, task_id=cid, head_sha=head, scope=files)
-            return {"approved": v["verdict"] == "APPROVED", "verdict": v["verdict"],
+            verdict = v["verdict"]
+            # This packet is a diff and nothing else, by design. _track_verify has looked at
+            # the commit's shape before this review; the merge gate runs after it (with
+            # merge_test_first off, main has moved by then, as after any approved resolution).
+            # validate() turns "APPROVED with missing evidence" into CHANGES_REQUIRED, which is
+            # right for a sprint review and wrong here: a reviewer who says "no Lune run was
+            # supplied" names what this packet never holds. 2026-12-23 crfix8: approved twice,
+            # info findings only, dropped twice, and the finished sprint did not merge. Only
+            # that one reason is lifted: the reviewer itself said APPROVED, it listed missing
+            # evidence, and it has no blocker or major finding and asks for no repair.
+            blocking = [f for f in v["findings"] if f["severity"] in ("blocker", "major")]
+            if verdict == "CHANGES_REQUIRED" and v.get("said") == "APPROVED" \
+                    and v["missing_evidence"] and not blocking and not v["required_repairs"]:
+                verdict = "APPROVED"
+            return {"approved": verdict == "APPROVED", "verdict": verdict,
                     "findings": v["findings"], "repairs": v["required_repairs"],
+                    "missing_evidence": v["missing_evidence"],
                     "persona": reviewer, "served_model": (meta or {}).get("served_model"),
                     "error": ""}
 
@@ -4053,11 +4069,15 @@ class LeadManager:
             notes = [f"{f.get('severity')} {f.get('file') or ''}: {f.get('message') or ''}"[:600]
                      for f in rev.get("findings") or []] + \
                     [f"repair: {x}"[:600] for x in rev.get("repairs") or []]
+            # what the reviewer was not shown is for the record only: the Lead cannot repair
+            # it, so it is not among the findings a next round is asked to repair
             self._act(case, "track_repair_review", repo="game",
                       status="done" if rev["approved"] else "failed",
                       result=rev["verdict"] or rev["error"],
                       detail={"head": head, "round": n, "reviewer": rev["persona"],
                               "served_model": rev.get("served_model"), "findings": notes[:20],
+                              "missing_evidence": [str(x)[:600] for x in
+                                                   (rev.get("missing_evidence") or [])[:20]],
                               "error": rev["error"]})
             if not rev["approved"]:
                 if rev["verdict"] == "CHANGES_REQUIRED" and n < TRACK_REVIEW_ROUNDS:

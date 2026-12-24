@@ -96,7 +96,7 @@ def rules(ids, index=INDEX, extra_off=(), extra_comm=(), verify=VERIFY_OK):
          "text": json.dumps({"ok": True, "bridge": "ok", "result": json.dumps(
              ["PASS: seed", json.dumps({"unitId": 77})]), "output": []})},
         {"tool": "eval_client_runtime", "match": "clientCorrections1", "text": "PASS: corr"},
-        {"tool": "execute_luau", "match": "GetAsync", "text": ENV_BRIDGE},
+        {"tool": "execute_luau", "match": "__GateBridge_", "text": ENV_BRIDGE},
     ]
     return official, community
 
@@ -569,7 +569,7 @@ def test_a_bridge_the_runner_cannot_run_is_unknown_not_fail(fakes, repo, monkeyp
         "S46": "PASS", "S49": "PASS", "S45": "PASS", "S04": "SKIP"}
     chk = next(c for c in v["checks"] if c["id"] == "regression.call3")
     assert chk["result"] == "UNKNOWN" and why in chk["detail"]
-    assert not any("GetAsync" in c["args"].get("code", "") for c in calls())    # never sent
+    assert not any("__GateBridge_" in c["args"].get("code", "") for c in calls())    # never sent
     assert starts(calls) == 3                                                    # no retry
     assert re.search(r"^FAIL: GATE call 3 not runner-executable - .*" + re.escape(why[:20]),
                      lines_of(repo, "BL"), re.M)
@@ -582,7 +582,7 @@ def test_suite_fail_lines_that_only_say_the_session_shape_is_missing_are_unknown
     gap = json.dumps({"returnValue": "FAIL: c1 - Needs a 2-client playtest (got 1 player)\n"
                                      "FAIL: c2 - Needs a 2-client playtest (got 1 player)",
                       "success": True, "output": []})
-    off, comm = rules(UI, extra_comm=[{"tool": "execute_luau", "match": "GetAsync", "text": gap}])
+    off, comm = rules(UI, extra_comm=[{"tool": "execute_luau", "match": "__GateBridge_", "text": gap}])
     set_rules(off, comm)
     host_half(repo, "CG")
     rc, out = run_calls(repo, "CG", "--regression", "subset:ui")
@@ -591,7 +591,7 @@ def test_suite_fail_lines_that_only_say_the_session_shape_is_missing_are_unknown
     assert "session shape" in next(c for c in v["checks"] if c["id"] == "regression.call3")["detail"]
     real = json.dumps({"returnValue": "FAIL: c1 - Needs a 2-client playtest (got 1 player)\n"
                                       "FAIL: c2 - hp 0 want 5", "success": True, "output": []})
-    off, comm = rules(UI, extra_comm=[{"tool": "execute_luau", "match": "GetAsync", "text": real}])
+    off, comm = rules(UI, extra_comm=[{"tool": "execute_luau", "match": "__GateBridge_", "text": real}])
     set_rules(off, comm)
     host_half(repo, "CR")
     # --rerun all: CG's red S28 at this HEAD would make it PRE-EXISTING for CR (v0.157.40)
@@ -612,7 +612,7 @@ def test_session_shape_fail_lines_the_suite_pins_as_designed_fails_are_not_a_gap
                                      "FAIL: c2 - Needs a 2-client playtest (got 1 player)",
                       "success": True, "output": []})
     off, comm = rules(UI, index=index,
-                      extra_comm=[{"tool": "execute_luau", "match": "GetAsync", "text": gap}])
+                      extra_comm=[{"tool": "execute_luau", "match": "__GateBridge_", "text": gap}])
     set_rules(off, comm)
     host_half(repo, "DF")
     rc, out = run_calls(repo, "DF", "--regression", "subset:ui")
@@ -758,7 +758,7 @@ def test_another_sprints_red_row_is_pre_existing_and_never_fails_the_run(fakes, 
     PRE-EXISTING (a SKIP line, not run, not a failure) and its finish can pass."""
     set_rules, calls = fakes
     gap = json.dumps({"returnValue": "FAIL: c1 - hp 0 want 5", "success": True, "output": []})
-    off, comm = rules(UI, extra_comm=[{"tool": "execute_luau", "match": "GetAsync", "text": gap}])
+    off, comm = rules(UI, extra_comm=[{"tool": "execute_luau", "match": "__GateBridge_", "text": gap}])
     set_rules(off, comm)
     host_half(repo, "CG")
     run_calls(repo, "CG", "--regression", "subset:ui")
