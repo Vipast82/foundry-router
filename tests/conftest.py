@@ -5,6 +5,7 @@ is exactly what the brain-unreachable fallback tests need."""
 import itertools
 import json
 import os
+import re
 import sys
 
 os.environ["FOUNDRY_DISABLE_BACKGROUND"] = "1"  # before any app import
@@ -492,6 +493,9 @@ _TEST_NO = itertools.count(1)
 # model, Blender
 _USUAL_PORTS = {47811, 4096, 4120, 34872, 34873, 11435, 11436, 8080, 9876} | set(range(4097, 4117))
 _REAL: dict = {}        # what the guards stand in for, as it was when the run began
+# v0.181.394: set here, as a shell that starts the run might; the run-wide guards take it away
+# with the others (_no_winners), and a test looks that it is gone
+os.environ["FOUNDRY_CLIENT_SECRET_GUARD_CANARY"] = "set before the run's guards"
 
 
 def _reals() -> dict:
@@ -669,6 +673,7 @@ def _more_guards(mp, base) -> None:
     _guard_secret_store(mp, base)
     _guard_ssh_keys(mp)
     _guard_endpoints(mp)
+    _guard_ssh_starts(mp, base)                   # v0.181.394
 
 
 @pytest.fixture(autouse=True)
@@ -696,6 +701,255 @@ def _no_real_ssh_keys(monkeypatch):
 def _no_probe_of_live_endpoints(monkeypatch):
     """v0.181.392: see _guard_endpoints."""
     _guard_endpoints(monkeypatch)
+
+
+# ---- v0.181.394: no test starts ssh towards a real host --------------------------------------
+
+# the options of each program that take a value (ssh(1), scp(1), sftp(1))
+_SSH_OPTIONS = {"ssh": set("BbcDEeFIiJLlmOoPpQRSWw"), "scp": set("cDFiJloPSX"),
+                "sftp": set("BbcDFiJloPRSsX")}
+_LOOPBACK = ("127.0.0.1", "localhost", "::1")
+# [user@]host:path as scp and sftp write a remote file
+_REMOTE_FILE = re.compile(r"^(?:[^@/\\:]+@)?(\[[^\]]+\]|[^:/\\\[\]]+):")
+_REFUSED: list = []                                   # what was refused since the last look
+_SSH = {"roots": [], "gate": ""}
+
+# What git gets as its ssh for the run: a program that starts the stand-in the test has set for
+# git (the repository's core.sshCommand, or GIT_SSH) and refuses anything else.
+_SSH_GATE = r"""
+import json, os, shlex, subprocess, sys
+ROOTS = json.loads(%(roots)r)
+def under(p):
+    p = os.path.normcase(os.path.realpath(p))
+    me = os.path.normcase(os.path.realpath(__file__))              # never this program itself
+    return p != me and os.path.isfile(p) and any(p.startswith(r) for r in ROOTS)
+def stand_in(words):
+    if not words:
+        return False
+    if os.path.dirname(words[0]) and under(words[0]):
+        return True
+    name = os.path.basename(words[0].replace("\\", "/")).lower()
+    rest = [w for w in words[1:] if not w.startswith("-")]
+    return name.startswith(("python", "sh", "bash")) and name.split(".")[0] != "ssh" and \
+        bool(rest) and under(rest[0])
+def main():
+    wants = [[os.environ["GIT_SSH"]]] if os.environ.get("GIT_SSH") else []
+    r = subprocess.run(["git", "config", "--get", "core.sshCommand"], capture_output=True, text=True)
+    if r.returncode == 0 and r.stdout.strip():
+        wants.insert(0, shlex.split(r.stdout.strip()))
+    for words in wants[:1]:
+        if stand_in(words):
+            return subprocess.call(words + sys.argv[1:])
+    sys.stderr.write("no ssh towards another machine in tests\n")
+    return 255
+if __name__ == "__main__":
+    sys.exit(main())
+"""
+
+
+def _program_name(word) -> str:
+    name = os.path.basename(str(word or "").replace("\\", "/")).lower()
+    for ext in (".exe", ".cmd", ".bat", ".com"):
+        if name.endswith(ext):
+            name = name[:-len(ext)]
+    return name
+
+
+def _a_tests_own_file(path) -> bool:
+    real = os.path.normcase(os.path.realpath(str(path)))
+    return os.path.isfile(real) and any(real.startswith(root) for root in _SSH["roots"])
+
+
+def _is_a_stand_in(words, env=None) -> bool:
+    """The command is a program a test made, under the run's own temp folders, or an
+    interpreter given such a file. A bare name is looked up on the child's PATH, except on
+    Windows, which starts what it finds itself (the system folders come first there)."""
+    import shutil
+    if not words:
+        return False
+    first = str(words[0])
+    if os.path.dirname(first):
+        if _a_tests_own_file(first):
+            return True
+    elif os.name != "nt":
+        found = shutil.which(first, path=(os.environ if env is None else env).get("PATH", os.defpath))
+        if found and _a_tests_own_file(found):
+            return True
+    if _program_name(first).startswith("python") or _program_name(first) in ("sh", "bash"):
+        rest = [str(w) for w in words[1:] if not str(w).startswith("-")]
+        return bool(rest) and _a_tests_own_file(rest[0])
+    return False
+
+
+def _host_of(word: str) -> str:
+    """[user@]host[:port], or [user@][v6 address][:port], without user and port."""
+    host = word.rsplit("@", 1)[-1]
+    if host.startswith("["):
+        host = host[1:].split("]", 1)[0]
+    elif host.count(":") == 1:
+        host = host.split(":", 1)[0]
+    return host.lower()
+
+
+def _ssh_hosts(name: str, args: list) -> list:
+    """The hosts an ssh, scp or sftp command line names: its own, a jump host, and one that
+    an option puts in its place."""
+    words, out, i = [], [], 0
+    while i < len(args):
+        a = str(args[i])
+        i += 1
+        if name == "ssh" and words and not a.startswith("-"):
+            break                                       # the rest is the remote command
+        if a == "--":
+            words += [str(x) for x in args[i:]]
+            break
+        if not a.startswith("-") or len(a) < 2:
+            words.append(a)
+            continue
+        for at, letter in enumerate(a[1:], 1):
+            if letter in _SSH_OPTIONS[name]:            # its value: the rest, or the next word
+                value = a[at + 1:]
+                if not value and i < len(args):
+                    value = str(args[i])
+                    i += 1
+                key, val = (re.split(r"\s*=\s*|\s+", value.strip(), maxsplit=1) + [""])[:2]
+                key, val = key.lower(), val.strip().strip('"')
+                if letter == "J" or (letter == "o" and key == "proxyjump"):
+                    out += [_host_of(h) for h in (value if letter == "J" else val).split(",")
+                            if h.strip().lower() != "none"]
+                elif letter == "o" and key == "hostname":
+                    out.append(_host_of(val.strip()))
+                elif letter == "o" and key == "proxycommand" and val.strip().lower() != "none":
+                    out.append("(a proxy command)")
+                break
+    if name == "ssh":
+        for w in words[:1]:
+            out.append(_host_of(w.split("://", 1)[1].split("/", 1)[0] if w.startswith("ssh://") else w))
+        return out
+    for w in words:
+        if w.startswith(("scp://", "sftp://")):
+            out.append(_host_of(w.split("://", 1)[1].split("/", 1)[0]))
+        elif os.name == "nt" and len(w) > 1 and w[1] == ":" and w[0].isalpha():
+            continue                                    # C:\a.txt, a local file
+        elif (m := _REMOTE_FILE.match(w)):
+            out.append(_host_of(w[:m.end() - 1]))
+        elif name == "sftp" and "/" not in w and "\\" not in w:
+            out.append(_host_of(w))                     # sftp [user@]host
+    return out
+
+
+def _words(args) -> list:
+    """A command as Popen takes it, as words; [] for one this guard does not read."""
+    import shlex
+    if isinstance(args, (str, bytes, os.PathLike)):
+        try:
+            args = [w.strip('"') for w in shlex.split(os.fsdecode(args), posix=os.name != "nt")]
+        except ValueError:
+            return []
+    if not isinstance(args, (list, tuple)):
+        return []
+    return [os.fsdecode(a) if isinstance(a, (bytes, os.PathLike)) else str(a) for a in args]
+
+
+def _ssh_refusal(args, env=None) -> str:
+    """Why this command may not be started from a test, or "": an ssh, scp or sftp that is no
+    test's own program and names a host other than this machine, installed here or not."""
+    words = _words(args)
+    name = _program_name(words[0]) if words else ""
+    if name not in _SSH_OPTIONS or _is_a_stand_in(words, env):
+        return ""
+    far = [h for h in _ssh_hosts(name, words[1:]) if h not in _LOOPBACK]
+    if not far:
+        return ""
+    return (f"a test started {name} towards {', '.join(far)}: no test may reach another machine. "
+            f"Give the product a stand-in for the call (tests/test_suite_guards_v394.py says how).")
+
+
+def _git_env(args, env):
+    """The environment a git command gets. A GIT_SSH_COMMAND that names a stand-in, in the
+    environment or as `-c core.sshCommand=`, is kept; in every other case it is the gate
+    (_SSH_GATE). The environment as it came when nothing changes."""
+    import shlex
+    words = _words(args)
+    if not words or _program_name(words[0]) != "git":
+        return env
+    base = dict(os.environ if env is None else env)
+
+    def is_ours(cmd) -> bool:
+        try:
+            return _is_a_stand_in(shlex.split(str(cmd)), base)
+        except ValueError:
+            return False
+    have = base.get("GIT_SSH_COMMAND") or ""
+    if have and have != _SSH["gate"] and is_ours(have):
+        return env
+    given = [w.partition("=")[2] for flag, w in zip(words, words[1:])
+             if flag == "-c" and w.lower().startswith("core.sshcommand=")]
+    want = given[-1] if given and is_ours(given[-1]) else _SSH["gate"]
+    if have == want:
+        return env
+    base["GIT_SSH_COMMAND"] = want
+    return base
+
+
+def _the_callers() -> str:
+    """The last places of this repository on the way to a start, the nearest first."""
+    import traceback
+    root = os.path.normcase(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    here = [f"{os.path.relpath(f.filename, root)}:{f.lineno}" for f in traceback.extract_stack()
+            if os.path.normcase(os.path.abspath(f.filename)).startswith(root + os.sep)
+            and os.path.basename(f.filename) != "conftest.py"]
+    return ", ".join(x.replace(os.sep, "/") for x in here[:-6:-1])
+
+
+def _guard_ssh_starts(mp, base) -> None:
+    """Every process the suite's own Python starts through subprocess (asyncio's too) goes past
+    this: an ssh, scp or sftp towards another machine is not started (AssertionError, and the
+    test fails even when the product swallows that), and git gets an ssh that refuses unless a
+    test has set a stand-in for it. What a shell command line, a started script or another
+    program starts itself is not seen here; git started that way has the refusing ssh when it
+    was handed the environment of the run."""
+    import subprocess
+    import tempfile
+    # base is <this worker's temp folder>/run-guards0/run
+    _SSH["roots"] = sorted({os.path.normcase(os.path.realpath(str(p))) + os.sep
+                            for p in (base.parent.parent, tempfile.gettempdir())})
+    script = base / "ssh_gate.py"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text(_SSH_GATE % {"roots": json.dumps(_SSH["roots"])}, encoding="utf-8")
+    _SSH["gate"] = '"{}" "{}"'.format(sys.executable.replace("\\", "/"),
+                                      str(script).replace("\\", "/"))
+    mp.setenv("GIT_SSH_COMMAND", _SSH["gate"])
+    mp.delenv("GIT_SSH", raising=False)
+    real = subprocess.Popen.__init__
+
+    def _ssh_popen_init(self, args, *a, **kw):
+        why = _ssh_refusal(args, kw.get("env"))
+        if why:
+            _REFUSED.append(f"{why} [{os.environ.get('PYTEST_CURRENT_TEST') or 'outside a test'}; "
+                            f"started at {_the_callers()}]")
+            raise AssertionError(why)
+        if len(a) < 10:                                  # (env is the 11th positional)
+            kw["env"] = _git_env(args, kw.get("env"))
+        real(self, args, *a, **kw)
+    mp.setattr(subprocess.Popen, "__init__", _ssh_popen_init)
+
+
+def _refusals_fail() -> None:
+    if _REFUSED:
+        why = "; ".join(dict.fromkeys(_REFUSED))
+        del _REFUSED[:]
+        pytest.fail(why)
+
+
+@pytest.fixture(autouse=True)
+def _no_ssh_towards_a_real_host():
+    """v0.181.394: see _guard_ssh_starts (set for the whole run). A refusal the product
+    swallowed fails the test at its end; one from between two tests fails the next one, and
+    its text names where it was."""
+    _refusals_fail()
+    yield
+    _refusals_fail()
 
 
 @pytest.fixture(autouse=True)

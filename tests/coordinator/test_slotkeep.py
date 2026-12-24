@@ -22,7 +22,7 @@ def world(tmp_path, monkeypatch, pct=84, version=__version__, push_rc=0):
     c, P, clk = game(tmp_path)
     P.profile.raw["slots"] = {
         "slot-1": {"container": "au-slot-1"},
-        "slot-3": {"container": "au-slot-3", "host": "studio@192.168.0.117"}}
+        "slot-3": {"container": "au-slot-3", "host": "studio@192.0.2.117"}}
     ran = {"cmd": [], "push": []}
 
     def run(argv, timeout=60.0, stdout=None):
@@ -41,7 +41,24 @@ def world(tmp_path, monkeypatch, pct=84, version=__version__, push_rc=0):
         return subprocess.CompletedProcess(args, push_rc, stdout=b"" if push_rc == 0 else b"denied")
     monkeypatch.setattr(slotkeep, "_run", run)
     monkeypatch.setattr(SL, "_git", git)
+    _host_commands_go_to(monkeypatch, run)
     return c, P, clk, ran
+
+
+def _host_commands_go_to(monkeypatch, run):
+    """What slots.py itself starts on the slot's host (the Foundry checkout after a push) goes to
+    the same stand-in as slotkeep's own commands (v0.181.394)."""
+    import types
+
+    def sp_run(argv, **kw):
+        if argv[0] == "git":                          # this machine's own checkout, only read
+            return subprocess.run(argv, **kw)
+        rc, out = run(argv)
+        return subprocess.CompletedProcess(argv, rc, stdout=out.encode(), stderr=b"")
+    fake = types.ModuleType("subprocess")             # slots.py's own, not every module's
+    fake.__dict__.update(subprocess.__dict__)
+    fake.run = sp_run
+    monkeypatch.setattr(SL, "subprocess", fake)
 
 
 def sync(target, args):
@@ -64,7 +81,7 @@ def rounds(c, P, clk, n=1):
 
 def test_parse_df_and_the_bare_path():
     assert slotkeep.parse_df(DF) == {"pct": 84, "free_gb": 34.9, "total_gb": 219.0}
-    assert slotkeep.parse_df("ssh: connect to host 192.168.0.117 port 22: timed out") is None
+    assert slotkeep.parse_df("ssh: connect to host 192.0.2.117 port 22: timed out") is None
     assert slotkeep.bare_path({"au_push_url": "ssh://studio@h/srv/studio-slot/AnimalUprising.git"}) \
         == "/srv/studio-slot/AnimalUprising.git"
     assert slotkeep.bare_path({}) == ""
@@ -108,7 +125,7 @@ def test_an_idle_remote_slot_gets_the_main_branch_every_few_hours(tmp_path, monk
     assert args[:3] == ["push", "-q", "--force"] and args[-1] == "a" * 40 + ":refs/heads/slot/_keep"
     # v0.181.306: the game's own mirror (this test project's id is "game"; AU's stays
     # AnimalUprising.git)
-    assert args[3:5] == ["--", "ssh://studio@192.168.0.117/srv/studio-slot/game.git"]
+    assert args[3:5] == ["--", "ssh://studio@192.0.2.117/srv/studio-slot/game.git"]
     [e] = events(c, "slot_kept_fresh")
     assert e["slot"] == "slot-3" and e["head"] == "a" * 12 and "while it was idle" in e["text"]
     # not again until slot_keep_fresh_hours have passed
@@ -305,14 +322,7 @@ def world2(tmp_path, monkeypatch, version=__version__, image=IMAGE_OUT, checkout
         return inner(argv, timeout, stdout)
     monkeypatch.setattr(slotkeep, "_run", run)
 
-    def sp_run(argv, **kw):                         # slots.push_foundry's host checkout
-        rc, out = run(argv)
-        return subprocess.CompletedProcess(argv, rc, stdout=out.encode(), stderr=b"")
-    import types
-    fake = types.ModuleType("subprocess")             # slots.py's own, not every module's
-    fake.__dict__.update(subprocess.__dict__)
-    fake.run = sp_run
-    monkeypatch.setattr(SL, "subprocess", fake)
+    _host_commands_go_to(monkeypatch, run)
     monkeypatch.setattr(SL, "foundry_snapshot", lambda root: ("cafe" * 10, ""))
     return c, P, clk, ran
 
@@ -325,7 +335,7 @@ def test_the_image_a_slot_runs_is_read_and_reaches_the_board_and_the_heartbeat(t
     assert slotkeep.parse_image("IMAGE_ID=sha256:x\nIMAGE_RELEASE=<no value>\n")["image"] == ""
     assert slotkeep.parse_image("Error: No such object: studio-slot") == {}
     s = SL.configured(type("P", (), {"raw": {"slots": {"slot-3": {
-        "container": "au-slot-3", "host": "studio@192.168.0.117"}}}})())["slot-3"]
+        "container": "au-slot-3", "host": "studio@192.0.2.117"}}}})())["slot-3"]
     script = slotkeep.image_script(s)
     assert "docker inspect -f '{{.Image}}' au-slot-3" in script
     assert '{{index .Config.Labels "org.foundry.release"}}' in script
@@ -355,7 +365,7 @@ def test_an_idle_slot_with_an_older_foundry_gets_the_deployed_one(tmp_path, monk
     c, P, clk, ran = world2(tmp_path, monkeypatch, version="0.181.276")
     rounds(c, P, clk)
     deploy = [a for a in ran["push"] if a[-1].endswith(":refs/heads/deploy")]
-    assert deploy and deploy[0][3] == "ssh://studio@192.168.0.117/srv/studio-slot/foundry.git"
+    assert deploy and deploy[0][3] == "ssh://studio@192.0.2.117/srv/studio-slot/foundry.git"
     co = [l for l in ran["cmd"] if "checkout -q --force --detach FETCH_HEAD" in l]
     # the host checks again that nothing runs there before the checkout moves
     assert co and "slot-busy.*" in co[0] and "pgrep -f" in co[0] and "exit 75" in co[0]
@@ -451,7 +461,7 @@ def test_a_coordinator_removes_only_its_own_lease(tmp_path, monkeypatch):
     assert slotkeep.owner_id("game") != a                   # the standby junction: another owner
     seen = []
     monkeypatch.setattr(slotkeep, "_run", lambda argv, timeout=60.0, stdout=None: (seen.append(" ".join(argv)), (0, ""))[1])
-    slot = {"id": "slot-3", "host": "studio@192.168.0.117", "container": "studio-slot",
+    slot = {"id": "slot-3", "host": "studio@192.0.2.117", "container": "studio-slot",
             "foundry_host_dir": "/srv/studio-slot/foundry"}
     assert slotkeep.lease(slot, True, "game holds slot-3", a)
     assert slotkeep.lease(slot, False, "", b)

@@ -31,7 +31,7 @@ def slot(env):                                                         # noqa: F
     for p in ("animaluprising", "sonsgame"):
         _deploy(SimpleNamespace(state=SimpleNamespace(services=svc)), p, {"test_place_id": 333})
     r = c.post("/admin/api/machines", headers=H, json={
-        "kind": "slot", "project": "sonsgame", "slot": "slot-7", "ip": "192.168.0.57", "place_id": 333})
+        "kind": "slot", "project": "sonsgame", "slot": "slot-7", "ip": "192.0.2.57", "place_id": 333})
     assert r.status_code == 200, r.text
 
     def add(raw):
@@ -222,7 +222,7 @@ def test_a_slot_host_of_the_users_own(slot):
     assert r.status_code == 409 and r.json()["error"]["code"] == "off"
     switch(slot)
     assert c.post("/auth/me/slots", json=body).status_code == 403             # no CSRF token
-    for bad, code in (({"project": "animaluprising"}, "not_yours"), ({"ip": "192.168.0.57", "name": "x"}, "")):
+    for bad, code in (({"project": "animaluprising"}, "not_yours"), ({"ip": "192.0.2.57", "name": "x"}, "")):
         r = c.post("/auth/me/slots", json={**body, **bad}, headers=csrf)
         assert (r.status_code == 403) if code else r.status_code in (200, 409), r.text
     r = c.post("/auth/me/slots", json=body, headers=csrf)
@@ -245,9 +245,9 @@ def test_a_slot_host_of_the_users_own(slot):
 
 # ------------------------------------------------------------------------------ coordinator
 
-REMOTE = {"id": "slot-7", "host": "studio@192.168.0.57", "container": "studio-slot-7", "ssh": ["ssh"],
-          "au_push_url": "ssh://studio@192.168.0.57/srv/studio-slot/sonsgame.git",
-          "foundry_push_url": "ssh://studio@192.168.0.57/srv/studio-slot/foundry.git",
+REMOTE = {"id": "slot-7", "host": "studio@192.0.2.57", "container": "studio-slot-7", "ssh": ["ssh"],
+          "au_push_url": "ssh://studio@192.0.2.57/srv/studio-slot/sonsgame.git",
+          "foundry_push_url": "ssh://studio@192.0.2.57/srv/studio-slot/foundry.git",
           "foundry_host_dir": "/srv/studio-slot/foundry"}
 
 
@@ -441,10 +441,21 @@ def test_a_push_of_another_coordinator_in_between_is_tried_again(state, monkeypa
 def test_a_gate_says_why_the_host_refuses(state, monkeypatch):
     from foundry_coordinator import slots as SL
     monkeypatch.setattr(SL, "_git", lambda *a, **k: SimpleNamespace(
-        returncode=128, stdout=b"studio@192.168.0.57: Permission denied (publickey)."))
+        returncode=128, stdout=b"studio@192.0.2.57: Permission denied (publickey)."))
+    # v0.181.394: the push also asks what the host's copy names (git ls-remote) and may run a
+    # command on the host; both get a stand-in, as the push itself has, so nothing is started
+    asked = []
+
+    def refused(cwd, *args, **k):
+        asked.append(args[0])
+        raise ValueError("git ls-remote: studio@192.0.2.57: Permission denied (publickey).")
+    monkeypatch.setattr(SL, "_quiet", refused)
+    monkeypatch.setattr(SL.subprocess, "run", lambda argv, *a, **k: asked.append(argv[0]) or SimpleNamespace(
+        returncode=255, stdout=b"", stderr=b"Permission denied (publickey)."))
     state(limited=True)
     ok, why = SL.push_sources(REMOTE, ".", "S1", "HEAD")
     assert not ok and "does not allow this PC's own key" in why
+    assert "ls-remote" in asked                                 # the stand-ins are on its path
     ok, why = SL.push_foundry(REMOTE)
     assert not ok and "does not allow this PC's own key" in why
     state()
