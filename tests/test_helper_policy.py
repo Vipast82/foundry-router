@@ -647,3 +647,50 @@ def test_auth_failure_never_falls_back(app):
     fake.meridian_usage.snap["fetch_error"] = "anthropic usage HTTP 401 unauthorized"
     clock[0] += 60
     assert run(gate.evaluate("meridian", "claude-sonnet-5-5"))["state"] == UNKNOWN
+
+
+# ------------------------------------------------------------------ v0.181.389
+
+def _second_backend(fake, **kw):
+    cfg = BackendConfig(**{"name": "meridian-2", "type": "anthropic-api", "url": "http://mer/",
+                           "subscription": True, **kw})
+    fake.pool.backends[cfg.name] = SimpleNamespace(config=cfg)
+    return cfg
+
+
+def test_a_subscription_backend_is_judged_by_the_reading_at_its_address(app):
+    """A second backend in front of the same Meridian has no usage source of its own."""
+    gate, fake, clock = make_gate(app, decision_cache_seconds=0)
+    meridian_companion(fake, 16, 45, fetched=clock[0])
+    _second_backend(fake)
+    d = run(gate.evaluate("meridian-2", "claude-sonnet-5-5"))
+    first = run(gate.evaluate("meridian", "claude-sonnet-5-5"))
+    assert d["state"] == ADMIT and first["state"] == ADMIT
+    assert "(read through meridian: the same address)" in d["source"]
+    assert [a["windows"] for a in d["accounts"]] == [a["windows"] for a in first["accounts"]]
+    # the same reading decides both: at the cutoff neither is admitted
+    meridian_companion(fake, 99, 45, fetched=clock[0])
+    assert run(gate.evaluate("meridian-2", "claude-sonnet-5-5"))["state"] == \
+        run(gate.evaluate("meridian", "claude-sonnet-5-5"))["state"] != ADMIT
+
+
+def test_claudes_windows_judge_no_other_model(app):
+    gate, fake, clock = make_gate(app, decision_cache_seconds=0)
+    meridian_companion(fake, 16, 45, fetched=clock[0])
+    _second_backend(fake, type="openai-compatible")
+    d = run(gate.evaluate("meridian-2", "gpt-6.1-sol"))
+    assert d["state"] == UNKNOWN and "no backend at the same address has one" in json.dumps(d)
+    assert run(gate.evaluate("meridian-2", "claude-sonnet-5-5"))["state"] == ADMIT
+
+
+def test_a_subscription_backend_with_no_reading_at_its_address_says_so(app):
+    gate, fake, clock = make_gate(app, decision_cache_seconds=0)
+    meridian_companion(fake, 16, 45, fetched=clock[0])
+    _second_backend(fake, url="http://elsewhere:3456")
+    d = run(gate.evaluate("meridian-2", "claude-sonnet-5-5"))
+    assert d["state"] == UNKNOWN
+    assert "no backend at the same address has one" in json.dumps(d)
+    # the page says what such a backend gets
+    from pathlib import Path
+    page = (Path(__file__).resolve().parents[1] / "foundry_router/ui/static/index.html").read_text(encoding="utf-8")
+    assert "Its usage is read through a Meridian or CLIProxyAPI backend at the same address" in page

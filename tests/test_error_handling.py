@@ -179,3 +179,74 @@ async def test_dispatch_worker_records_exhaustion(tmp_path):
         await runner._dispatch_worker("claude-haiku-4-5", "hello")
     snap = await usage.snapshot("http://m")
     assert snap["available"] is False and "OBSERVED" in snap["note"]
+
+
+# ------------------------------------------------------------------ v0.181.389
+
+async def test_a_rate_limited_usage_endpoint_is_left_alone_for_a_while(tmp_path, monkeypatch):
+    """After "too many requests" the next read waits 2 minutes, then 5, then 10, and a good
+    reading or the page's Refresh ends the wait."""
+    import foundry_router.usage as U
+    now = [1000.0]
+    monkeypatch.setattr(U.time, "monotonic", lambda: now[0])
+    answers, asked = [], []
+
+    class HTTP:
+        async def get(self, url, headers=None, timeout=None):
+            asked.append(now[0])
+            status = answers.pop(0) if answers else 200
+
+            class R:
+                def raise_for_status(self):
+                    if status != 200:
+                        raise RuntimeError(f"Client error '{status} Too Many Requests' for url")
+
+                def json(self):
+                    return {"buckets": [{"type": "five_hour", "utilization": 0.2, "resetsAt": None}]}
+            return R()
+    usage = MeridianUsage(MeridianConfig(), HTTP(), Database(tmp_path / "u.sqlite"))
+    answers[:] = [429, 429, 429, 429]
+    snap = await usage.snapshot("http://m")
+    assert "429" in snap["fetch_error"] and snap["retry_in_s"] == 120 and "next read in 2 min" in snap["note"]
+    for step in (31, 60, 28):                       # 119 s: not asked again
+        now[0] += step
+        assert (await usage.snapshot("http://m"))["retry_in_s"] == 120
+    assert len(asked) == 1
+    now[0] += 2
+    assert (await usage.snapshot("http://m"))["retry_in_s"] == 300 and len(asked) == 2
+    now[0] += 299
+    await usage.snapshot("http://m")
+    assert len(asked) == 2
+    now[0] += 2
+    assert (await usage.snapshot("http://m"))["retry_in_s"] == 600 and len(asked) == 3
+    now[0] += 601
+    assert (await usage.snapshot("http://m"))["retry_in_s"] == 600 and len(asked) == 4   # no longer
+    # the router's own refreshes do not end the wait; the page's Refresh reads at once
+    usage.clear_cache()
+    assert (await usage.snapshot("http://m"))["retry_in_s"] == 600 and len(asked) == 4
+    usage.clear_cache(limited=True)
+    snap = await usage.snapshot("http://m")
+    assert len(asked) == 5 and snap.get("fetch_error") is None and snap["worst_used"] == 0.2
+    # a good reading ends it: the next read comes after the usual 30 seconds, and a new limit
+    # starts at 2 minutes again
+    now[0] += 31
+    answers[:] = [429]
+    assert (await usage.snapshot("http://m"))["retry_in_s"] == 120 and len(asked) == 6
+
+
+async def test_another_failure_of_the_usage_endpoint_is_read_again_as_before(tmp_path, monkeypatch):
+    import foundry_router.usage as U
+    now = [1000.0]
+    monkeypatch.setattr(U.time, "monotonic", lambda: now[0])
+    asked = []
+
+    class HTTP:
+        async def get(self, url, headers=None, timeout=None):
+            asked.append(now[0])
+            raise RuntimeError("Server error '503 Service Unavailable' for url")
+    usage = MeridianUsage(MeridianConfig(), HTTP(), Database(tmp_path / "u2.sqlite"))
+    snap = await usage.snapshot("http://m")
+    assert "503" in snap["fetch_error"] and "retry_in_s" not in snap
+    now[0] += 31
+    await usage.snapshot("http://m")
+    assert len(asked) == 2

@@ -221,6 +221,14 @@ fails preservation. New or task-owned uncommitted closeout files still fail CLEA
   one Studio-free track sprint (a worktree, no Studio or Rojo) run beside the
   main sprint; its Studio checks run at merge time. A value set from the chat or
   CLI survives a restart, but a later edit of the profile's own value wins.
+  A sprint whose session waits for the Studio run it asked for (the run is under way, or it
+  waits for Studio or a slot) keeps its writer slot and is not counted against `max_agents`:
+  another sprint may start meanwhile. When the run is back its session goes on at once, so
+  for a while more sessions than `max_agents` can be at work, by at most the number of runs
+  that came back, and no new sprint starts until the count is under `max_agents` again (the
+  cap is by count, whatever seat is free; with `max_agents` 1 the main checkout's next sprint
+  also waits for a track that started during a gate). The
+  caps on Claude sessions and on the GPU are their own locks and hold as before.
 - **Throughput (audit 2026-10-28, E).** The paid review call runs on the review
   pool, not the tick (a note says "code review in flight"; an answer within
   `inline_check_wait_s` is applied in the same tick). While Lune runs, the review
@@ -306,6 +314,7 @@ Victor decided on 2026-10-21.
 | `slot_disk_alert_pct` | `80` | Alert once a day per slot when its disk is this full (read every ten minutes, in the background). `0` = no alert. |
 | `slot_cleanup` | `true` | An idle remote slot is cleaned up once a day and after a sprint on it ended (see "The clean-up of an idle slot"). Off = nothing is removed. |
 | `slot_history_days` | `21` | Days of history a slot keeps when the clean-up shortens it (at least 1), never less than back to the start of every open sprint. |
+| `slot_cleanup_evidence` | `false` | On: the clean-up also leaves finished sprints' files under `docs/evidence` out of a slot's checkout. Off: every file stays, and a checkout that was thinned before is made whole again. |
 | `slot_tool_sources` | `[]` | Tool sources (owner/repo, as `rokit.toml` writes them) a slot may install from beside the ones it has used. See "The tools a slot installs" under Slot upkeep. |
 | `full_copy_check_days` | `7` | How often git reads the whole history of the game on the machine that holds the full copy (see "Which machine holds the whole history"). `0` = never. |
 | `slot_auto_fill` | `false` | A free Studio slot starts work by itself (see "Keeping the slots busy"). Off = the status board only says what would start. |
@@ -566,7 +575,8 @@ holds a NUL byte.
 
 With `slot_cleanup` on, the coordinator cleans up a remote slot (Linux or Windows) by itself:
 once a day, and after a sprint on it ended (at most once an hour). Only while no lane is bound
-to it, nothing holds it, and its host says that nothing runs there. The first slot of a project
+to it, nothing holds it, its host says that nothing runs there, and the project is not paused
+(a clean-up asked for by hand runs also while it is paused). The first slot of a project
 is cleaned alone; the others follow a day later. One slot at a time.
 
 The steps, in this order. **The first that fails ends it**: the slot stays usable, and the status
@@ -578,7 +588,7 @@ board says which step it was and why.
 | `save` | copies every changed or untracked file of every checkout to `<state>/slot-saves/<slot>/<time>/` on this machine and checks the copy by number, size and hash; a file already saved is not sent again |
 | `prove` | every commit on the slot is on this machine with all its history; those that the main branch here does not hold go into a backup file first, also the ones of a sprint's branch, which may go one day (`commits.bundle`, read back before it counts; a later file holds the new commits only, and `commits.txt` beside it names the files to read first). Also the ones nothing on the slot leads to any more: a branch that was pushed over, a dropped stash |
 | `branches` | removes `slot/<sprint>` of finished sprints and `blender/<worktree>` of worktrees that are gone; never `slot/_keep`, never an open sprint's |
-| `evidence` | the checkouts drop `docs/evidence`, except the open sprints' folders; a gate gets its own sprint's folder back |
+| `evidence` | with `slot_cleanup_evidence` on: every checkout but the lanes' is set to leave finished sprints' folders under `docs/evidence` off the disk (they stay in git; an open sprint's folder and every changed file stay). Off (the default): nothing is left out, and a checkout that was thinned before gets its files back; when they cannot come back (a full disk) the clean-up goes on with its other steps and the board says so |
 | `scratch` | empties `.plan/tmp` and `tmp` **without saving them** (git ignores both), except the open sprints' files, the recent gate results whose passes a later gate may carry, and a git repository made in there |
 | `pack` | makes the copy with the shorter history beside the old one and has git check it; nothing of the old one has changed yet |
 | `cut` | tells the checkouts where the history ends, then puts the checked copy in place and removes the old one |
@@ -673,7 +683,7 @@ session's persona raises one alert per session and route: "FIN-5 is being served
 strata/qwen3.8-flash, route 3 of 3 of Foundry-Kilo-Implementer; expected
 meridian/claude-sonnet-5-5", followed by what the router says about each route above it. A
 persona whose first route is the local model is expected to run there and is never
-reported. Switch: `served_model_alert`.
+reported. Switch: `served_model_alert`. A route is known by its model: the first model served under another backend's name (a second connection to the same provider) is the first route, and a lower model under another backend's name is told with its own place on the list.
 
 **Waiting instead of running on the local model.** With `pause_when_paid_models_out` on, a
 sprint whose persona starts on a paid model does not start while every paid route of that
@@ -1042,6 +1052,15 @@ command line, a track's merge batch, the automatic run during verification) end 
 always did. This has no switch. What it changes for a session: after its run the slot may be
 at another lane's commit, so the result it gets tells it not to take in-Studio steps on the
 slot by hand and to ask for the gate again, which takes the slot and puts it at its HEAD.
+
+**A run that ends during a pause.** A paused project starts nothing and prompts no one. A
+Studio run that a session asked for and that was under way is still read: its lines are
+committed, its slot is given back as above, and its result waits in the sprint's data
+until the project goes on; the session then gets it once (event
+`studio_calls_result_waits`). A result that waited for a session that is no longer the
+sprint's is dropped; one that cannot be sent is tried again at every look (one warning) and
+dropped with a warning after a week. A run that ends in an error of the tooling during a pause stops its
+sprint as at any other time (the sprint is blocked and gives up its locks); no result waits.
 
 ### The replay set (`replayset.py`)
 

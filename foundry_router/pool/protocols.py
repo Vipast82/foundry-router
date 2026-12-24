@@ -1535,7 +1535,8 @@ class AnthropicProtocol(BaseProtocol):
         in) a derived x-session-affinity, so Meridian resumes the same Claude
         session — warm prompt cache and the model's own previous turns.
       * Effort goes out as output_config.effort (Meridian maps it onto the
-        SDK's --effort), next to the budgeted `thinking` block.
+        SDK's --effort) to every model that takes it, next to the `thinking` block the
+        model takes (thinking.claude_thinking_for: adaptive, or a budget up to 4.5).
       * Refusals / exhausted accounts arrive as an `event: error` frame INSIDE
         an HTTP-200 stream — raised as ProtocolError so failover, exhaustion
         detection and the client all see it instead of an empty reply.
@@ -1696,15 +1697,18 @@ class AnthropicProtocol(BaseProtocol):
         if opts.get("stop"):
             stops = opts["stop"] if isinstance(opts["stop"], list) else [opts["stop"]]
             payload["stop_sequences"] = [str(x) for x in stops][:4]
-        # Extended thinking (Claude via Meridian): a level -> budget_tokens block.
+        # Thinking (Claude via Meridian). v0.181.389: the block is the one the MODEL takes:
+        # adaptive for every current model, a budget only for the models up to 4.5 (a budget
+        # sent to a current model is refused by it with a 400).
+        # Extended thinking: a level -> budget_tokens block.
         # Anthropic forbids a custom temperature/top_k while thinking is enabled
         # and requires max_tokens > budget_tokens, so this both raises max_tokens
         # and skips the sampling overrides below. The same level also goes out
         # as output_config.effort — the control current Claude models (and
         # Meridian's SDK --effort) actually use.
         from .. import thinking as _thinking
-        think_block = _thinking.claude_thinking(think, max_tokens)
-        effort = _thinking.claude_effort(think)
+        think_block = _thinking.claude_thinking_for(model, think, max_tokens)
+        effort = _thinking.claude_effort(think) if _thinking.claude_takes_effort(model) else None
         if effort:
             payload["output_config"] = {"effort": effort}
         if think_block is not None:
@@ -1908,8 +1912,9 @@ class AnthropicAPIProtocol(AnthropicProtocol):
       * prompt caching: a breakpoint on the last system block (covers tools +
         system) and top-level automatic caching for the growing conversation,
         both with the backend's `cache_ttl` ("1h" survives a Studio gate wait);
-      * thinking is adaptive (the 5.5 models reject a budget_tokens block); depth
-        is `output_config.effort`;
+      * thinking is the block the model takes, as on the Meridian path (adaptive for
+        every current model; a budget for the models up to 4.5, which refuse adaptive);
+        depth is `output_config.effort` where the model takes it;
       * no temperature / top_p / top_k (rejected by the current API) and no forced
         tool_choice (rejected on the 5.5 models: degraded to auto).
     """
@@ -1924,8 +1929,6 @@ class AnthropicAPIProtocol(AnthropicProtocol):
 
     def _payload(self, model, messages, tools, options, max_tokens, think, fmt) -> dict:
         p = super()._payload(model, messages, tools, options, max_tokens, think, fmt)
-        if "thinking" in p:
-            p["thinking"] = {"type": "adaptive"}
         for k in ("temperature", "top_p", "top_k"):
             p.pop(k, None)
         tc = p.get("tool_choice")

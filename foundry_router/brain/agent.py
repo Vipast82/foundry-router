@@ -712,7 +712,14 @@ class AgentRunner:
             user_request=ctx.user_model_request, spend_note=spend_note)
         # Snapshot: core tools + this persona's view of the dynamic set. Tool
         # Sync may swap the registry mid-request; this request keeps its list.
-        specs = prompts.CORE_TOOL_SPECS + self._own_specs(
+        core = prompts.CORE_TOOL_SPECS
+        if self._not_its_own_words(ctx):
+            # its own question would not be sent (see ask_user below): it is not offered one,
+            # so an unclear request goes to one of the persona's models instead
+            core = [sp for sp in core
+                    if ((sp.get("function") or sp).get("name") if isinstance(sp, dict) else "")
+                    != "ask_user"]
+        specs = core + self._own_specs(
             persona, self.tool_registry.specs_for_persona(persona))
         info = {
             "persona_name": (persona or {}).get("virtual_name", "(none)"),
@@ -999,11 +1006,18 @@ class AgentRunner:
             if self._not_its_own_words(ctx):
                 # a persona with a fixed list (persona_list.py): the answer is what one of its
                 # own models said, else what a tool returned; never the router model's own text
-                own = flags.get("last_model_result") or flags["last_tool_result"]
+                # (asked to forward the last result: that one, also when it is a tool's and a
+                # model spoke before it; else the model's words come first)
+                forward = bool(args.get("use_last_result")) and bool(flags["last_tool_result"])
+                own = ((flags["last_tool_result"] if forward else "")
+                       or flags.get("last_model_result") or flags["last_tool_result"])
                 if not own:
                     self._router_words_refused(ctx, emit)
                     flags["finalized"] = True
                     return "", True
+                if forward:
+                    emit("think", f"Forwarding the worker's full output verbatim "
+                                  f"({len(own)} chars).")
                 if answer.strip() and not args.get("use_last_result"):
                     emit("think", "The router model wrote an answer of its own. This persona has a "
                                   "model list, so what its own model (or a tool) returned is sent.")
@@ -1025,8 +1039,22 @@ class AgentRunner:
 
         if name == "ask_user":
             if self._not_its_own_words(ctx):
-                # a question to the user is the router model's own text too
-                self._router_words_refused(ctx, emit)
+                # a question to the user is the router model's own text too: what one of the
+                # persona's models said (else what a tool returned) is the answer, and only
+                # with neither does the request fail
+                own = flags.get("last_model_result") or flags["last_tool_result"]
+                if not own:
+                    self._router_words_refused(ctx, emit)
+                    flags["finalized"] = True
+                    return "", True
+                emit("think", "The router model asked a question of its own. This persona has a "
+                              "model list, so what its own model (or a tool) returned is sent.")
+                ctx.logger.record_guardrail("the router model's own question was not sent: the "
+                                            "last result of the persona's own model is")
+                final = str(own).strip() or "(empty answer)"
+                if (ctx.persona or {}).get("expose_tool_trail"):
+                    final += _tool_trail_footer(flags["tool_trail"])
+                emit("answer", final)
                 flags["finalized"] = True
                 return "", True
             question = str(args.get("question") or "Could you clarify what you need?")

@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import sys
 import time
 from datetime import datetime, timezone
@@ -403,9 +404,16 @@ class MeridianUsage:
         # of the exhausted buckets. While the source keeps serving that exact
         # reading, it's ignored (the window evidently isn't exhausted).
         self._contradicted: dict[str, tuple] = {}
+        self._limited_n: dict[str, int] = {}             # base_url -> 429 answers in a row
+        self._limited_until: dict[str, tuple] = {}       # base_url -> (deadline, what it said)
 
-    def clear_cache(self) -> None:
+    def clear_cache(self, limited: bool = False) -> None:
+        """Read again at the next look. `limited` (a person's own ask: "Refresh token" on the
+        Meridian panel, or signing in again there) also ends a wait after a 429; the router's
+        own refreshes leave that wait alone."""
         self._cache.clear()
+        if limited:
+            self._limited_until.clear()
 
     # -- oauth staleness alert (edge-triggered) -------------------------------
 
@@ -516,11 +524,32 @@ class MeridianUsage:
                         f"(quota endpoint reports no data); backing off ~{minutes} "
                         f"min or until a Claude call succeeds"}
 
+    # After the usage endpoint answered "too many requests" it is left alone for this long
+    # before the next read: 2 minutes, then 5, then 10 (v0.181.389). Before, the next read came
+    # 30 seconds later, every time, so a limited endpoint was asked again and again and the last
+    # good reading grew too old to use.
+    LIMITED_WAITS_S = (120, 300, 600)
+
     async def snapshot(self, base_url: str, api_key: Optional[str] = None) -> dict:
+        now = time.monotonic()
+        held = self._limited_until.get(base_url)
+        if held and now < held[0]:
+            # still asked to wait: what it said then, whatever dropped the cache meanwhile
+            return self._decorate(base_url, held[1])
         cached = self._cache.get(base_url)
-        if cached and time.monotonic() - cached[0] < 30:
+        if cached and now - cached[0] < 30:
             return self._decorate(base_url, cached[1])
         snap = await self._fetch(base_url, api_key)
+        if re.search(r"\b429\b", str(snap.get("fetch_error") or "")):
+            n = self._limited_n[base_url] = self._limited_n.get(base_url, 0) + 1
+            wait = self.LIMITED_WAITS_S[min(n, len(self.LIMITED_WAITS_S)) - 1]
+            snap = {**snap, "retry_in_s": wait,
+                    "note": f"the usage endpoint asked to wait (HTTP 429); next read in "
+                            f"{wait // 60} min"}
+            self._limited_until[base_url] = (time.monotonic() + wait, snap)
+        else:
+            self._limited_n.pop(base_url, None)
+            self._limited_until.pop(base_url, None)
         self._cache[base_url] = (time.monotonic(), snap)
         return self._decorate(base_url, snap)
 

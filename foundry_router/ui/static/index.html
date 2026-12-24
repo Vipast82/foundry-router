@@ -1942,7 +1942,7 @@ const BE_FIELDS = [
   {s: "Lane for short jobs", key: "lane_allow_tools", label: "requests with tools allowed", t: "check"},
   {s: "Lane for short jobs", key: "lane_thinking", label: "thinking on", t: "check"},
   {s: "Subscription and plan limits", key: "subscription", label: "this is a paid subscription, not a local server", t: "check",
-   kinds: ["openai", "llamacpp", "vllm", "unsloth"], hint: "Its models then count as paid for the guardrails."},
+   kinds: ["openai", "llamacpp", "vllm", "unsloth"], hint: "Its models then count as paid for the guardrails. Its usage is read through a Meridian or CLIProxyAPI backend at the same address when there is one (a Meridian reading for Claude models only). With none it has no usage reading, and optional work is not admitted on it."},
   {s: "Subscription and plan limits", key: "call_budget_5h", label: "calls per 5 hours", t: "int", ph: "no cap",
    kinds: ["openai", "llamacpp", "vllm", "unsloth", "cliproxyapi", "meridian"]},
   {s: "Subscription and plan limits", key: "call_budget_daily", label: "calls per day", t: "int", ph: "no cap",

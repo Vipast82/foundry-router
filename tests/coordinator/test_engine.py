@@ -1132,17 +1132,17 @@ def test_a_session_end_gives_back_an_idle_studio_slot_lock(game):
     P = c.projects["game"]
     t = c.store.task("game", "T1")
     assert c.store.acquire(["slot:slot-1", "writer:0"], "game", "T1") is None
-    orig = c.studio_calls.active
+    orig = c.studio_calls.running
     try:
-        c.studio_calls.active = lambda P, tid: True             # its gate still runs: keep it
+        c.studio_calls.running = lambda P, tid: True             # its gate still runs: keep it
         c._release_session(P, t)
         assert "slot:slot-1" in c.store.holds("game", "T1")
         assert "writer:0" not in c.store.holds("game", "T1")
-        c.studio_calls.active = lambda P, tid: False            # the gate is over: give it back
+        c.studio_calls.running = lambda P, tid: False            # the gate is over: give it back
         c._release_session(P, t)
         assert "slot:slot-1" not in c.store.holds("game", "T1")
     finally:
-        c.studio_calls.active = orig
+        c.studio_calls.running = orig
 
 
 def test_a_close_takes_no_blender_unit_and_lets_go_of_a_held_slot(game):
@@ -1180,12 +1180,12 @@ def test_close_locks_drop_blender_and_give_back_held_units_and_idle_slots(game):
     P = c.projects["game"]
     t = c.store.task("game", "T1")
     c.store.acquire(["blender#2", "slot:slot-1", "writer:0"], "game", "T1")
-    orig = c.studio_calls.active
+    orig = c.studio_calls.running
     try:
-        c.studio_calls.active = lambda P, tid: False
+        c.studio_calls.running = lambda P, tid: False
         out = c._close_locks(P, t, ["workspace:x", "blender", "blender#3", "writer:0"])
     finally:
-        c.studio_calls.active = orig
+        c.studio_calls.running = orig
     assert out == ["workspace:x", "writer:0"]
     assert c.store.holds("game", "T1") == ["writer:0"]
     src = open(os.path.join(os.path.dirname(engine_mod.__file__), "engine.py"), encoding="utf-8").read()

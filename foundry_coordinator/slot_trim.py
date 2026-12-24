@@ -684,10 +684,21 @@ def is_open(name: str, ids: list) -> bool:
 
 def box_sparse(q: dict) -> dict:
     """The checkouts without old evidence: the tracked files stay in git, only their copies on the
-    disk go. An open sprint's own stay, and so does every file somebody changed."""
+    disk go. An open sprint's own stay, and so does every file somebody changed. With `whole`
+    nothing is left out, and a checkout that was thinned before is made whole again."""
     done = []
     for path, kind in checkouts(q["all"]):
-        if kind == "lanes" or not git(path, "ls-tree", "HEAD", EVIDENCE, rcs=None).strip():
+        if kind == "lanes":
+            continue
+        if q.get("whole"):
+            # v0.181.389: the project keeps its evidence on the slot (a spec may read any of
+            # it): a checkout an earlier clean-up thinned gets its files back
+            if git(path, "config", "--get", "core.sparseCheckout", rcs=None).strip() == "true":
+                with alone(path):
+                    git(path, "sparse-checkout", "disable")
+                done.append(path)
+            continue
+        if not git(path, "ls-tree", "HEAD", EVIDENCE, rcs=None).strip():
             continue
         want = ["/*", f"!/{EVIDENCE}/"] + [f"/{EVIDENCE}/{i}/" for i in sorted(q["open"])]
         with alone(path):

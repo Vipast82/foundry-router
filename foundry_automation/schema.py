@@ -390,6 +390,8 @@ AUTOMATION_DEFAULTS: dict = {
     # v0.181.378 (slot_clean.py): an idle slot's old files, branches and history
     "slot_cleanup": True,
     "slot_history_days": 21,
+    # v0.181.389: the clean-up leaves finished sprints' evidence files out of a slot's checkout
+    "slot_cleanup_evidence": False,
     # v0.181.388 (slot-checkout): tool sources the owner allows on the slots
     "slot_tool_sources": [],
     # v0.181.379 (full_copy.py): the machine with the whole history has git read it again
@@ -1401,6 +1403,13 @@ _AUTO_DESC = {
                          "it stands on names it. A tool from a new source stops the slot's "
                          "checkout (the gate says which source) until you add the source here. "
                          "An entry that is not owner/repo is ignored.",
+    "slot_cleanup_evidence": "On: the slot clean-up also leaves the files under docs/evidence "
+                             "of finished sprints out of a slot's checkout (they stay in git; an "
+                             "open sprint's own folder stays on the disk). This saves the most "
+                             "disk, and a check that reads another sprint's evidence, or a "
+                             "shared folder under docs/evidence, does not find it on the slot. "
+                             "Off (the default): every file stays, and a checkout that was "
+                             "thinned before is made whole again at the next gate or clean-up.",
     "slot_history_days": "How many days of history a slot keeps when slot_cleanup shortens it "
                          "(at least 1), and how much a new slot starts with. Never less than "
                          "back to the start of every open sprint. The slot's disk needs room for the new copy beside the old "

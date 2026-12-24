@@ -525,6 +525,7 @@ def blender_refusal(slot: Optional[dict]) -> str:
 
 _TOOL_SOURCE = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
 TOOLS_ENV = "FOUNDRY_SLOT_TOOL_SOURCES"
+EVIDENCE_ENV = "FOUNDRY_SLOT_EVIDENCE"
 
 
 def tool_sources(value) -> str:
@@ -970,12 +971,21 @@ def history_ready(slot: dict, checkout: str, task: str = "") -> str:
     if not source or not checkout:
         return ""
     own = f"/docs/evidence/{task}/" if _TASK_RE.fullmatch(task or "") else ""
-    r = _docker(slot, f"""CO={shlex.quote(checkout)}; SRC={shlex.quote(source)}; OWN={shlex.quote(own)}
+    # v0.181.389: unless the project leaves old evidence out on purpose (studio_calls.
+    # slot_evidence_env), a checkout that was thinned is made whole before the gate reads it
+    whole = "0" if os.environ.get(EVIDENCE_ENV, "") == "out" else "1"
+    r = _docker(slot, f"""CO={shlex.quote(checkout)}; SRC={shlex.quote(source)}; OWN={shlex.quote(own)}; WHOLE={whole}
 {SHARE_FN}{EDGE_FN}if [ -s "$SRC/shallow" ]; then
     [ -d "$CO/.git" ] || au_new "$CO" "$SRC" || exit 1
     au_edge "$CO" "$SRC" || exit 1
 fi
-[ -n "$OWN" ] && [ "$(git -C "$CO" config --get core.sparseCheckout 2>/dev/null)" = true ] || exit 0
+[ "$(git -C "$CO" config --get core.sparseCheckout 2>/dev/null)" = true ] || exit 0
+if [ "$WHOLE" = 1 ]; then
+    echo "slot: the checkout gets back the evidence files an earlier clean-up left out"
+    git -C "$CO" sparse-checkout disable || exit 1
+    exit 0
+fi
+[ -n "$OWN" ] || exit 0
 git -C "$CO" sparse-checkout list | grep -qxF -- "$OWN" || echo "$OWN" | git -C "$CO" sparse-checkout add --stdin
 """, timeout=1800)
     said = (r.stdout or b"").decode("utf-8", "replace").strip()[-400:]

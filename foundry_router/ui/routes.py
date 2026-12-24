@@ -2626,7 +2626,7 @@ async def meridian_refresh(request: Request):
     for s in getattr(svc.pool, "backends_of_type", lambda t: [])("anthropic-compatible"):
         res = await refresh_token_direct(svc, s.config.url, s.config.api_key)
         out.append({"backend": s.config.name, **res})
-    svc.meridian_usage.clear_cache()
+    svc.meridian_usage.clear_cache(limited=True)      # a person asked: read now
     return {"backends": out}
 
 
@@ -2664,7 +2664,7 @@ async def meridian_reauth_complete(request: Request):
     if res.get("configured") is False:
         return JSONResponse({"error": "auth companion service not configured"},
                             status_code=400)
-    svc.meridian_usage.clear_cache()
+    svc.meridian_usage.clear_cache(limited=True)      # a person signed in again: read now
     return res
 
 

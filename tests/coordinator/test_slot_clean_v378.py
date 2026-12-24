@@ -36,7 +36,9 @@ def lab(tmp_path, monkeypatch):
 def job(lab, tmp_path, **more) -> dict:
     return {"project": "game", "workspace": str(lab.ws), "branch": "main", "state_dir": str(tmp_path / "state"),
             "owner": "ws-game", "now": NOW, "stamp": "20261222-120000", "days": 21, "open": [], "finished": [],
-            "blender": ["ws"], "store": "", "limits": {"worth": 1000, "spare": 0, "grace": 0}, **more}
+            "blender": ["ws"], "store": "", "limits": {"worth": 1000, "spare": 0, "grace": 0},
+            "evidence": True,           # v0.181.389: these are the tests of a project that leaves it out
+            **more}
 
 
 def clean(lab, tmp_path, ok=True, **more) -> dict:
@@ -145,8 +147,9 @@ def test_the_cut_never_passes_the_start_of_an_open_sprint(lab, tmp_path):
 
 
 @pytest.mark.parametrize("base,when", [(0, 0), (10, 9), (40, 39), (55, 1)])
-def test_a_branch_is_pushed_whenever_it_started(lab, tmp_path, base, when):
+def test_a_branch_is_pushed_whenever_it_started(lab, tmp_path, base, when, monkeypatch):
     """On the newest commit, inside the window, from before the cut, and an old one with new work."""
+    monkeypatch.setenv(SL.EVIDENCE_ENV, "out")        # the project leaves old evidence out
     co = lab.checkout()
     clean(lab, tmp_path)
     c = lab.branch("late", lab.at(base), NOW - when * DAY + 60)
@@ -198,7 +201,8 @@ def test_a_missing_checkout_is_made_and_borrows(lab, tmp_path):
     assert T.size_of(str(lab.co / ".git" / "objects")) < 5000
 
 
-def test_a_sprints_own_evidence_comes_back_before_its_gate(lab, tmp_path):
+def test_a_sprints_own_evidence_comes_back_before_its_gate(lab, tmp_path, monkeypatch):
+    monkeypatch.setenv(SL.EVIDENCE_ENV, "out")        # the project leaves old evidence out
     co = lab.checkout()
     clean(lab, tmp_path)
     c = lab.branch("ev", "main", NOW, {"docs/evidence/EV-1/a.png": b"x", "docs/evidence/EV-10/a.png": b"x"})
@@ -1494,3 +1498,111 @@ def test_a_merge_with_one_side_partly_there_does_not_stop_it(lab, tmp_path):
     box = clean(lab, tmp_path, stamp="20270110-120000", now=NOW + 15 * DAY)
     assert box["gaps"] >= 1 and T.have(str(read_back(lab, tmp_path, "20270110-120000")), [m]) == {m}
     whole(lab, co)
+
+
+# ------------------------------------------------------------------ v0.181.389
+
+def test_a_paused_project_cleans_no_slot_by_itself(tmp_path, monkeypatch):
+    c, P, clk, asked, plan = world(tmp_path, monkeypatch)
+    c.store.set_project_paused(P.id, True, "operator")
+    spin(c, P, clk, 700)
+    spin(c, P, clk, 90000)
+    assert asked == [] and not c.store.locks()
+    slot = {**SL.configured(P.profile)["slot-1"], "id": "slot-1"}
+    assert SC.refusal(c, P, "slot-1", slot) == "the project is paused"
+    assert SC.refusal(c, P, "slot-1", slot, by_hand=True) == ""      # the owner's own clean-up runs
+    c.store.set_project_paused(P.id, False, "operator")
+    spin(c, P, clk, 700)
+    assert [a[0] for a in asked] == ["slot-1"]
+
+
+def _evidence_names(co):
+    d = co / "docs" / "evidence"
+    return sorted(p.name for p in d.iterdir()) if d.exists() else []
+
+
+def test_by_default_the_clean_up_leaves_every_evidence_file_on_the_slot(lab, tmp_path):
+    """v0.181.389: a check may read any sprint's evidence, so nothing of it is left out unless
+    the project says so."""
+    co = lab.checkout()
+    before = _evidence_names(co)
+    assert before
+    box = clean(lab, tmp_path, evidence=False)
+    assert _evidence_names(co) == before and box["evidence"] == "kept"
+    assert git(co, "config", "--get", "core.sparseCheckout", rc=None).strip() != "true"
+    assert git(co, "status", "--porcelain") == ""
+
+
+def test_a_checkout_that_was_thinned_is_whole_again_after_the_next_clean_up(lab, tmp_path):
+    co = lab.checkout()
+    before = _evidence_names(co)
+    assert clean(lab, tmp_path)["evidence"] == "left out" and _evidence_names(co) == []
+    box = clean(lab, tmp_path, evidence=False)
+    assert box["evidence"] == "whole again" and _evidence_names(co) == before
+    assert git(co, "status", "--porcelain") == ""
+    assert clean(lab, tmp_path, evidence=False)["evidence"] == "kept"
+
+
+def test_a_gate_finds_all_evidence_also_right_after_an_upgrade(lab, tmp_path, monkeypatch):
+    """The slot was thinned by a release before this one: the gate makes its checkout whole
+    before it reads it, without waiting for the next clean-up."""
+    monkeypatch.delenv(SL.EVIDENCE_ENV, raising=False)
+    co = lab.checkout()
+    before = _evidence_names(co)
+    clean(lab, tmp_path)
+    assert _evidence_names(co) == []
+    said = SL.history_ready(lab.slot, lab._p(co), "S30")
+    assert "gets back the evidence files" in said and _evidence_names(co) == before
+    assert SL.history_ready(lab.slot, lab._p(co), "S30") == ""           # once
+
+
+def test_the_evidence_setting_reaches_the_clean_up_and_the_gate(tmp_path, monkeypatch):
+    from foundry_automation import schema
+    from foundry_coordinator import studio_calls
+    assert schema.AUTOMATION_DEFAULTS["slot_cleanup_evidence"] is False
+    assert schema._AUTO_DESC["slot_cleanup_evidence"] and schema.find_field("automation.slot_cleanup_evidence") is not None
+    c, P, clk, asked, plan = world(tmp_path, monkeypatch)
+    slot = {**SL.configured(P.profile)["slot-1"], "id": "slot-1"}
+    assert SC.job_for(c, P, "slot-1", slot)["evidence"] is False
+    assert studio_calls.slot_evidence_env(P, slot) == {}
+    P.profile.raw.setdefault("automation", {})["slot_cleanup_evidence"] = True
+    automation._CACHE.clear()                       # the profile changed under the cached table
+    assert SC.job_for(c, P, "slot-1", slot)["evidence"] is True
+    assert studio_calls.slot_evidence_env(P, slot) == {SL.EVIDENCE_ENV: "out"}
+    assert studio_calls.slot_evidence_env(P, None) == {}
+
+
+def test_the_evidence_setting_is_saved_and_comes_back(client):
+    hdr = {"X-Foundry-Automation": "1", "X-Foundry-Actor": "a"}
+    url = "/admin/api/automation/projects/animaluprising/"
+    d = client.get(url + "draft").json()
+    d["doc"].setdefault("settings", {}).setdefault("automation", {}).update(slot_cleanup_evidence=True)
+    r = client.put(url + "draft", json={"doc": d["doc"], "etag": d["etag"]}, headers=hdr)
+    assert r.status_code == 200, r.text
+    assert client.get(url + "draft").json()["doc"]["settings"]["automation"]["slot_cleanup_evidence"] is True
+
+
+def test_a_checkout_that_cannot_get_its_files_back_does_not_end_the_clean_up(lab, tmp_path, monkeypatch):
+    """A thinned slot with a full disk: the steps that free disk still run."""
+    lab.checkout()
+    real = SC.ask
+
+    def ask(slot, side, op, *a, **q):
+        if op == "sparse" and q.get("whole"):
+            raise SC.Stop("no space left on device")
+        return real(slot, side, op, *a, **q)
+    monkeypatch.setattr(SC, "ask", ask)
+    box = clean(lab, tmp_path, evidence=False)
+    assert box["ok"] is True and box["evidence"] == "not made whole: no space left on device"
+    # the board says it
+    said = SC.words({**box, "at": NOW}, NOW)
+    assert "its evidence files are not made whole: no space left on device" in said
+    assert "evidence files" not in SC.words({**box, "evidence": "kept", "at": NOW}, NOW)
+    assert box.get("cut_done") or box.get("cut_skipped") or box["step"] == "check"
+
+    def busy(slot, side, op, *a, **q):
+        if op == "sparse":
+            raise SC.Stop("a gate runs", busy=True)
+        return real(slot, side, op, *a, **q)
+    monkeypatch.setattr(SC, "ask", busy)
+    assert clean(lab, tmp_path, ok=False, evidence=False)["busy"]

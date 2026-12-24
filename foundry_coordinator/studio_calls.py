@@ -59,6 +59,8 @@ from .adapters.git import GitError
 from .autoheal import pid_alive
 
 KEY = "studio_calls"
+UNDELIVERED = "studio_calls_undelivered"     # task data: a result that waits out a pause
+UNDELIVERED_MAX_S = 7 * 86400                # a result that cannot be sent is dropped after this
 GATE_DIR = ".plan/tmp/gate"
 PIPELINE_FILE = "calls_pipeline.json"
 ROUTER_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -428,6 +430,19 @@ def slot_tools_env(P, slot) -> dict:
     except Exception:                                             # noqa: BLE001
         words = ""
     return {SL.TOOLS_ENV: words} if words and slot is not None else {}
+
+
+def slot_evidence_env(P, slot) -> dict:
+    """v0.181.389: "out" for a project whose slot clean-up leaves old evidence out of the slot's
+    checkout ([automation] slot_cleanup_evidence), for the gate's own process. Without it the
+    gate makes a thinned checkout whole before it runs."""
+    from . import slots as SL
+    from .automation import get as auto_get
+    try:
+        out = bool(auto_get(P, "slot_cleanup_evidence"))
+    except Exception:                                             # noqa: BLE001
+        out = False
+    return {SL.EVIDENCE_ENV: "out"} if out and slot is not None else {}
 
 
 def _flags_of(a) -> list:
@@ -938,7 +953,39 @@ class StudioCalls:
 
     def active(self, P, tid: str) -> bool:
         d = self._d(P, tid)
+        return bool(d.get("run") or d.get("pending") or self._undelivered(P, tid))
+
+    def running(self, P, tid: str) -> bool:
+        """A run is under way or waits to start (Studio or a slot is in use, or about to be).
+        Not a result that waits out a pause: its run is over and its slot was given back."""
+        d = self._d(P, tid)
         return bool(d.get("run") or d.get("pending"))
+
+    # ---------------------------------------------------------------- a paused project
+    def _undelivered(self, P, tid: str) -> dict:
+        """A result that was read while the project was paused and waits for its session."""
+        t = self.store.task(P.id, tid) or {}
+        if t.get("state") != S.IMPLEMENTING:
+            return {}                    # nobody will fetch it: it holds nothing (abort drops it)
+        und = (t.get("data") or {}).get(UNDELIVERED)
+        return und if isinstance(und, dict) and und.get("text") else {}
+
+    def while_paused(self, P, t: dict, s=None) -> None:
+        """The project is paused and the session is idle: a run the session asked for, and
+        that is under way, is still read. When it is over its lines are committed, its slot is
+        given back as after any run, and the result waits for the session until the project
+        goes on (v0.181.389: a finished run kept its Studio slot for as long as the pause
+        lasted). Nothing is started and no prompt is sent. Never raises."""
+        try:
+            run = self._d(P, t["task_id"]).get("run")
+            if run and not (run.get("auto") or run.get("cli") or run.get("track")):
+                self._poll(P, t, s, run)
+        except Exception as e:                                    # noqa: BLE001
+            try:
+                self.c.log(f"{P.id}/{t.get('task_id')}: the run was not read while paused: "
+                           f"{type(e).__name__}: {e}")
+            except Exception:                                     # noqa: BLE001
+                pass
 
     # ---------------------------------------------------------------- session requests
     def on_request(self, P, t: dict, s, req: dict) -> bool:
@@ -984,6 +1031,42 @@ class StudioCalls:
         running one (consumed when done). Returns the outcome once consumed."""
         tid = t["task_id"]
         d = self._d(P, tid)
+        und = self._undelivered(P, tid)
+        if und and not d.get("run"):
+            # a result read while the project was paused: its session gets it now, once
+            if self.c._held(P, t, "scripted Studio gate result"):
+                return None
+            sid = t.get("session_id") or ""
+            if und.get("session") != sid:
+                self.store.merge_data(P.id, tid, **{UNDELIVERED: None})     # not this session's
+                return None
+            key = str(und.get("key") or "studio-calls:waited")
+            sent, why = False, ""
+            try:
+                # (the engine's own send, not _prompt: a pause that lands right now must not
+                # store the text a second time and then have it cleared here)
+                sent = bool(self.c._prompt_primary(P, t, str(und["text"]), key))
+            except Exception as e:                                # noqa: BLE001
+                why = f"{type(e).__name__}: {e}"[:300]
+            # a send that was journaled counts as made, also when this process could not see its
+            # end (a crash during the send, a store that was busy after it): the engine never
+            # sends a journaled prompt twice, and the session's turn is read as usual. A send
+            # that did not happen leaves no journal row and is tried again.
+            if sent or self.store.op(f"deliver:{P.id}:{tid}:{sid}:{key}"):
+                self.store.merge_data(P.id, tid, **{UNDELIVERED: None})
+            elif self.clock() - float(und.get("since") or self.clock()) > UNDELIVERED_MAX_S:
+                # it could not be sent for a week: dropped, and said
+                self.store.merge_data(P.id, tid, **{UNDELIVERED: None})
+                self.store.event(P.id, tid, "warning", session_id=sid, detail={
+                    "studio_calls": "a result that waited out a pause could not be sent for a "
+                                    "week and was dropped"})
+            elif why and not und.get("warned"):
+                # said once, then tried again at every look
+                self.store.merge_data(P.id, tid, **{UNDELIVERED: {**und, "warned": True}})
+                self.store.event(P.id, tid, "warning", session_id=sid, detail={
+                    "studio_calls": f"a result that waited out a pause could not be sent yet ({why}); "
+                                    "it is tried again"})
+            return None
         if d.get("run"):
             return self._poll(P, t, s, d["run"])
         if d.get("pending"):
@@ -1140,7 +1223,7 @@ class StudioCalls:
         if slot is not None:
             env.update({"FOUNDRY_SLOT_PROJECT": P.id, **slot_place_env(P, slot),
                         **slot_account_env(P, slot), **slot_history_env(self.c, P, slot),
-                        **slot_tools_env(P, slot)})
+                        **slot_tools_env(P, slot), **slot_evidence_env(P, slot)})
         kw = ({"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | _NO_WINDOW}
               if _plat.is_windows() else {"start_new_session": True})
         return cmd, env, ROUTER_ROOT, kw
@@ -1374,6 +1457,7 @@ class StudioCalls:
                 env.update(slot_account_env(P, self._slot(P)))
                 env.update(slot_history_env(self.c, P, self._slot(P)))
                 env.update(slot_tools_env(P, self._slot(P)))
+                env.update(slot_evidence_env(P, self._slot(P)))
             # v0.181.370: the stored results this run may use (gate_results.py)
             proc = self._spawn(cmd, log, run_id, env,
                                results=GR.allowed(self.store, P, tid, slot=self._slot(P) is not None))
@@ -1578,6 +1662,11 @@ class StudioCalls:
             d.pop("run", None)
             d.pop("pending", None)
             self._save(P, tid, d)
+        try:
+            if ((self.store.task(P.id, tid) or {}).get("data") or {}).get(UNDELIVERED):
+                self.store.merge_data(P.id, tid, **{UNDELIVERED: None})    # a result that waited
+        except Exception:                                         # noqa: BLE001
+            pass
 
     # ---------------------------------------------------------------- consume
     def _calls_verdict(self, P, tid: str, run: dict, pj: Optional[dict] = None) -> Optional[dict]:
@@ -1973,8 +2062,19 @@ class StudioCalls:
 
     def _prompt(self, P, t: dict, text: str, key: str) -> bool:
         tid = t["task_id"]
-        if not t.get("session_id") or self.c._held(P, t, "scripted Studio gate result"):
+        if not t.get("session_id"):
             return False
+        if self.c._held(P, t, "scripted Studio gate result"):
+            if (self.store.task(P.id, tid) or t).get("state") != S.IMPLEMENTING:
+                return False             # (a run during verification: as before, not sent)
+            # v0.181.389: kept for the session until the project goes on (tick sends it);
+            # True = handled, as for a prompt that was sent
+            self.store.merge_data(P.id, tid, **{UNDELIVERED: {
+                "key": key, "text": text, "session": t.get("session_id") or "",
+                "since": self.clock()}})
+            self.store.event(P.id, tid, "studio_calls_result_waits",
+                             session_id=t.get("session_id") or "", detail={"key": key})
+            return True
         try:
             return bool(self.c._prompt_primary(P, t, text, key))
         except Exception as e:                                    # noqa: BLE001

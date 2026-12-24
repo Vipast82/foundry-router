@@ -206,3 +206,33 @@ def test_the_settings_are_typed_in_the_schema_and_the_pause_ships_off():
     for k, default in (("served_model_alert", True), ("pause_when_paid_models_out", False)):
         assert schema.find_field(f"automation.{k}") is not None and schema._AUTO_DESC[k]
         assert schema.AUTOMATION_DEFAULTS[k] is default
+
+
+# ------------------------------------------------------------------ v0.181.389
+
+def test_the_first_model_under_another_backend_name_is_not_a_lower_model(tmp_path):
+    """One provider reached through two connections: the persona's first model, served under
+    the other connection's name, is the first route."""
+    router = Router(served=[{"backend": "meridian-adaptive", "model": ROUTES[0]["model"]},
+                            ROUTES[0], {"model": ROUTES[0]["model"]}], ans=admission())
+    c, P, clk = working(tmp_path, router)
+    assert modelwatch.sweep(c, P) == [] and notices(c, "lower_model") == []
+
+
+def test_a_lower_model_under_another_backend_name_is_told_with_its_own_rank(tmp_path):
+    router = Router(served=[ROUTES[0], {"backend": "chatgpt-2", "model": ROUTES[1]["model"]}],
+                    ans=admission(claude=(100.0, 1500)))
+    c, P, clk = working(tmp_path, router)
+    [a] = modelwatch.sweep(c, P)
+    assert a["served"] == ["chatgpt-2/gpt-6.1-sol"] and (a["rank"], a["of"]) == (2, 3)
+    assert "route 2 of 3 of" in a["text"] and "is not on" not in a["text"]
+    assert "meridian/claude-sonnet-5-5: " in a["text"]           # the route above it, as before
+    assert "chatgpt/gpt-6.1-sol: " not in a["text"]              # not its own route
+
+
+def test_a_model_no_route_names_is_still_not_on_the_list(tmp_path):
+    router = Router(served=[ROUTES[0], {"backend": "meridian", "model": "claude-haiku-5-5"}],
+                    ans=admission())
+    c, P, clk = working(tmp_path, router)
+    [a] = modelwatch.sweep(c, P)
+    assert a["rank"] == 0 and "a route that is not on" in a["text"]

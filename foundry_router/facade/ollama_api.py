@@ -559,6 +559,23 @@ def persona_meta(svc, persona: dict) -> dict:
             "validation": validation.get("status"), "limit_sources": sources}
 
 
+def _failover_event(svc, asked: str, failed: str, why: str, nxt: str) -> None:
+    """One line in the event log when a model did not answer and the next one is asked
+    (v0.181.389). A model that REFUSED the request (HTTP 400, 413, 422: something in
+    what was sent) is said as that, since the same request will be refused again; before, the
+    next model answered and only the request's own record showed it."""
+    try:
+        from ..pool.internal import refused_request
+        refused = refused_request(why)
+        svc.db.log_event(
+            "warning", "routing",
+            f"{asked}: {failed} " + ("refused the request" if refused else "did not answer")
+            + f"; {nxt} is asked instead",
+            detail=str(why or "")[:600])
+    except Exception:                                             # noqa: BLE001 (never the request)
+        pass
+
+
 def strict_chain(persona) -> list[str]:
     """A strict persona's whole ordered chain (pins that are allowlisted, then
     the rest of the allowlist), reachable or not."""
@@ -1222,9 +1239,21 @@ async def _own_next(svc, persona, denied: str, user_text: str, eff) -> "str | No
     or a paid one the guardrail allows), after `denied` was refused. None: there is none."""
     try:
         rest = (await _failover_list(svc, persona, denied, user_text, eff, limit=6))[1:]
-    except Exception:                                             # noqa: BLE001
+    except Exception as e:                                        # noqa: BLE001
+        log.warning("the next own model of %s could not be looked for: %s: %s",
+                    (persona or {}).get("virtual_name"), type(e).__name__, e)
         rest = []
-    return rest[0] if rest else None
+    if not rest:
+        return None
+    try:
+        # it was only looked at (no reservation): count it as a call in flight, as the
+        # ordinary failover does for the model it goes on with
+        cu = getattr(svc, "cliproxy_usage", None)
+        if cu is not None:
+            cu.count_call(rest[0], svc.pool.backend_info(rest[0]) or {})
+    except Exception:                                             # noqa: BLE001
+        pass
+    return rest[0]
 
 
 def _list_refusal(svc, persona, logger, messages=None, denials=None, why: str = ""):
@@ -3212,6 +3241,7 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
             if i:
                 logger.record_guardrail(f"failover: {prev} failed ({str(last)[:120]}) "
                                         f"-> {mid}")
+                _failover_event(svc, model_name, prev, str(last), mid)
                 if narrate:
                     why = str(last).split(": ", 1)[-1][:160] if last else ""
                     narrate(f"⚠️ {prev} failed" + (f" ({why})" if why else "")
@@ -3292,6 +3322,7 @@ async def _direct_dispatch_chat(svc, persona, model_name, messages, client_tools
                     break
                 if attempt:
                     logger.record_guardrail(f"failover: {model_id} failed ({fail_reason}) -> {mid}")
+                    _failover_event(svc, model_name, model_id, fail_reason, mid)
                     yield tr.chat_chunk(model_name, "", done=False,
                                         thinking=f"⚠️ {model_id} failed"
                                                  + (f" ({fail_reason})" if fail_reason else "")

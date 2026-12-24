@@ -54,6 +54,20 @@ def test_the_request_is_what_the_current_api_accepts_with_router_placed_caching(
     assert seen[0]["body"]["cache_control"]["ttl"] == "5m" and "system" not in seen[0]["body"]
 
 
+def test_a_model_that_refuses_adaptive_thinking_gets_its_budget_on_the_api_too():
+    """v0.181.389: the 4.5 models take a budget and refuse the adaptive block."""
+    seen = []
+    asyncio.run(_proto(seen).chat("claude-haiku-4-5-20251001", [{"role": "user", "content": "x"}],
+                                  think="medium"))
+    assert seen[0]["body"]["thinking"] == {"type": "enabled", "budget_tokens": 8192}
+    assert "output_config" not in seen[0]["body"]
+    seen.clear()
+    asyncio.run(_proto(seen).chat("claude-opus-5-6", [{"role": "user", "content": "x"}],
+                                  think="medium"))
+    assert seen[0]["body"]["thinking"] == {"type": "adaptive"}
+    assert seen[0]["body"]["output_config"]["effort"] == "medium"
+
+
 def test_config_metering_and_menus_treat_it_as_paid_claude_not_a_subscription():
     b = BackendConfig(name="anthropic", type="anthropic-api", url="https://api.anthropic.com")
     assert b.cache_ttl == "1h" and b.is_subscription is False

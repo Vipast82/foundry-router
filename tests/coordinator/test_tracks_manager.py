@@ -489,3 +489,72 @@ def test_a_slotless_studio_track_takes_the_workstation_studio_rows():
     assert f(prof, {**base, "needs": ["studio", "blender"],
                     "data": {"slot": "slot-1"}})["resources"] == ["blender"]
     assert f(prof, {**base, "needs": ["blender"], "data": {}})["resources"] == ["blender"]
+
+
+# ------------------------------------------------------------------ v0.181.389
+
+def test_a_sprint_that_waits_in_its_gate_is_not_counted_against_the_cap(tmp_path):
+    c, P, _ = env(tmp_path)                                    # max_agents = 1
+    row = c.tracks.create(P, "blender", ["B1"])
+    TP = c.tracks.track_project(P, row)
+    for tid in ("T1", "B1", "A1"):
+        c.approve("game", tid, [], "operator")
+    assert c.store.acquire(["writer:0"], "game", "T1") is None
+    c.store.update_task("game", "T1", state=S.IMPLEMENTING)
+    b1 = c.store.task("game", "B1")
+    assert c.tracks.agents_running() == 1 and list(c.tracks.writer_slots(TP)) == []
+    assert c._acquire(TP, b1, [], writer=True) == {"resource": "writer"}
+    # T1's session asks for its Studio run and waits for it (for Studio, or for the run)
+    for waits in ({"pending": {"kind": "gate"}}, {"run": {"pid": 1}}):
+        c.store.merge_data("game", "T1", studio_calls=waits)
+        assert c.tracks.waiting_in_a_gate() == 1 and c.tracks.agents_running() == 0
+        assert list(c.tracks.writer_slots(TP)) == [1] and list(c.tracks.writer_slots(P)) == [0, 1]
+    assert c.tracks.status(P)["waiting_in_a_gate"] == 1
+    assert c._acquire(TP, b1, [], writer=True) is None         # B1 starts meanwhile
+    assert "writer:1" in c.store.holds("game", "B1")
+    # the run is back: T1 goes on with the seat it kept; both count, and no third one starts
+    c.store.merge_data("game", "T1", studio_calls={})
+    assert c.tracks.waiting_in_a_gate() == 0 and c.tracks.agents_running() == 2
+    assert "writer:0" in c.store.holds("game", "T1")
+    a1 = c.store.task("game", "A1")
+    assert c._acquire(P, a1, [], writer=True) == {"resource": "writer"}
+    assert "max_agents 1" in (c.store.task("game", "A1")["next_action"] or "")
+
+
+def test_only_a_working_sprints_own_run_counts_as_waiting_in_a_gate(tmp_path):
+    c, P, _ = env(tmp_path)
+    c.approve("game", "T1", [], "operator")
+    assert c.store.acquire(["writer:0"], "game", "T1") is None
+    c.store.merge_data("game", "T1", studio_calls={"run": {"pid": 1}})
+    for state in (S.VERIFYING, S.BLOCKED, S.REVIEWING):       # a record left from before
+        c.store.update_task("game", "T1", state=state)
+        assert c.tracks.waiting_in_a_gate() == 0 and c.tracks.agents_running() == 1
+    c.store.update_task("game", "T1", state=S.IMPLEMENTING)
+    assert c.tracks.waiting_in_a_gate() == 1
+    c.store.release("game", "T1", ["writer:0"])               # no seat held: nothing to lend
+    assert c.tracks.waiting_in_a_gate() == 0 and c.tracks.agents_running() == 0
+
+
+def test_the_cap_is_by_count_also_after_seats_past_it_were_taken(tmp_path):
+    """Two sprints at work is the cap. A waits in its gate, C starts on a seat past the cap,
+    A's run comes back, B ends: A and C are at work, so D does not start on B's seat."""
+    c, P, _ = env(tmp_path, extra="\n[automation]\nmax_agents = 2\n")
+    for tid in ("T1", "A1", "X1", "B1"):
+        c.approve("game", tid, [], "operator")
+    assert c.store.acquire(["writer:0"], "game", "T1") is None          # A
+    assert c.store.acquire(["writer:1"], "game", "A1") is None          # B
+    c.store.update_task("game", "T1", state=S.IMPLEMENTING)
+    c.store.update_task("game", "A1", state=S.IMPLEMENTING)
+    x1 = c.store.task("game", "X1")
+    assert c._acquire(P, x1, [], writer=True) == {"resource": "writer"}
+    c.store.merge_data("game", "T1", studio_calls={"run": {"pid": 1}})  # A waits in its gate
+    assert c._acquire(P, x1, [], writer=True) is None                   # C takes a third seat
+    assert "writer:2" in c.store.holds("game", "X1")
+    c.store.merge_data("game", "T1", studio_calls={})                   # A's run is back
+    assert c.tracks.agents_running() == 3
+    c.store.release("game", "A1", ["writer:1"])                         # B ends
+    assert c.tracks.agents_running() == 2 and list(c.tracks.writer_slots(P)) == []
+    b1 = c.store.task("game", "B1")
+    assert c._acquire(P, b1, [], writer=True) == {"resource": "writer"}  # D waits
+    c.store.release("game", "X1", ["writer:2"])                         # C ends: one seat again
+    assert c._acquire(P, b1, [], writer=True) is None

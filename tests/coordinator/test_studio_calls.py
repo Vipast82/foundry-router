@@ -1289,3 +1289,164 @@ def test_a_second_run_of_red_rows_and_a_run_at_another_head_keep_the_frames_rule
     assert lock in e.c.store.holds("game", "T1") and asked == []
     assert calls._free_idle_slot(P, t, run, {"calls_head": "f" * 40}) is True  # the verdict's own head is read
     assert asked == ["f" * 40]
+
+
+# ------------------------------------------------------------------ v0.181.389
+
+def test_a_run_that_ends_while_the_project_is_paused_is_read_and_its_result_waits(env, monkeypatch):
+    """A paused project starts nothing and prompts no one, and a run that was under way is
+    still read: its lines are committed, its slot is given back, and the session gets the
+    result when the project goes on."""
+    from foundry_coordinator import slots as SL
+    from foundry_coordinator import studio_calls as M
+    slot = {**SL.DEFAULTS, "id": "slot-1", "container": "studio-slot-1"}
+    lock = SL.lock_name(slot)
+    e = env([{"result": "FAIL", "sleep": 0.3}, {"result": "PASS"}])
+    P, calls = e.c.projects["game"], e.c.studio_calls
+    t = drive(e, lambda t: bool(sc(e).get("run")))               # the run is under way
+    assert not e.c._acquire(P, t, [lock])
+    real = calls._free_idle_slot
+
+    def on_a_slot(P_, t_, run_, outcome_=None):
+        with monkeypatch.context() as m:           # (its own patch only)
+            m.setattr(calls, "_slot", lambda P__: slot)
+            return real(P_, t_, run_, outcome_)
+    monkeypatch.setattr(calls, "_free_idle_slot", on_a_slot)
+    e.c.store.set_project_paused("game", True, "operator")
+    n = len(e.client.log)
+    drive(e, lambda t: not sc(e).get("run"))
+    assert events(e, "studio_calls_done") and len(e.client.log) == n     # read, and no prompt
+    assert lock not in e.c.store.holds("game", "T1")                    # its slot is free
+    assert len(events(e, "slot_released_after_run")) == 1
+    waits = task(e)["data"][M.UNDELIVERED]
+    assert "GATE T1 FAIL" in waits["text"] and len(events(e, "studio_calls_result_waits")) == 1
+    assert calls.active(P, "T1")
+    for _ in range(5):
+        e.c.tick()
+        e.now[0] += 5.0
+    assert len(e.client.log) == n and task(e)["state"] == "IMPLEMENTING"  # nothing moved
+    assert not sc(e).get("run") and not sc(e).get("pending")             # and nothing was started
+    e.c.store.set_project_paused("game", False, "operator")
+    drive(e, lambda t: len(e.client.log) > n)
+    assert len(e.client.log) == n + 1 and "GATE T1 FAIL" in e.client.log[-1][1]
+    assert M.UNDELIVERED not in task(e)["data"]
+    assert M.SLOT_FREED.strip() in e.client.log[-1][1]
+
+
+def test_a_result_that_waited_is_not_sent_to_another_session(env):
+    from foundry_coordinator import studio_calls as M
+    e = env([{"result": "PASS"}])
+    P, calls = e.c.projects["game"], e.c.studio_calls
+    t = drive(e, lambda t: bool(t.get("session_id")))
+    e.c.store.merge_data("game", "T1", **{M.UNDELIVERED: {
+        "key": "studio-calls:old", "text": "GATE T1 FAIL (an older session's)", "session": "gone"}})
+    n = len(e.client.log)
+    assert calls.active(P, "T1")
+    calls.tick(P, task(e))
+    assert M.UNDELIVERED not in task(e)["data"]
+    assert not any("an older session's" in x[1] for x in e.client.log[n:])
+
+
+def test_a_result_that_waited_goes_with_a_cancelled_sprint(env):
+    """It must not keep the sprint "active" for the checks that ask (landing, slot release)."""
+    from foundry_coordinator import studio_calls as M
+    e = env([{"result": "PASS"}])
+    P, calls = e.c.projects["game"], e.c.studio_calls
+    drive(e, lambda t: bool(t.get("session_id")))
+    e.c.store.merge_data("game", "T1", **{M.UNDELIVERED: {
+        "key": "studio-calls:x", "text": "GATE T1 FAIL", "session": task(e)["session_id"]}})
+    assert calls.active(P, "T1")
+    calls.abort(P, "T1", "cancelled")
+    assert M.UNDELIVERED not in task(e)["data"] and not calls.active(P, "T1")
+    # and one that is left in the data of a sprint that is no longer being built holds nothing
+    e.c.store.merge_data("game", "T1", **{M.UNDELIVERED: {
+        "key": "studio-calls:x", "text": "GATE T1 FAIL", "session": "s"}})
+    e.c.store.update_task("game", "T1", state="BLOCKED")
+    assert not calls.active(P, "T1")
+
+
+def test_a_result_is_kept_only_for_a_sprint_that_is_being_built(env):
+    """A run during verification: its prompt is not sent while paused, as before, and not kept."""
+    from foundry_coordinator import studio_calls as M
+    e = env([{"result": "PASS"}])
+    P, calls = e.c.projects["game"], e.c.studio_calls
+    t = drive(e, lambda t: bool(t.get("session_id")))
+    e.c.store.set_project_paused("game", True, "operator")
+    e.c.store.update_task("game", "T1", state="VERIFYING")
+    assert calls._prompt(P, task(e), "text", "studio-calls:k") is False
+    assert M.UNDELIVERED not in task(e)["data"]
+    e.c.store.update_task("game", "T1", state="IMPLEMENTING")
+    assert calls._prompt(P, task(e), "text", "studio-calls:k") is True
+    assert task(e)["data"][M.UNDELIVERED]["text"] == "text"
+
+
+def test_a_result_that_could_not_be_sent_after_the_pause_is_kept_for_the_next_try(env, monkeypatch):
+    from foundry_coordinator import studio_calls as M
+    e = env([{"result": "PASS"}])
+    P, calls = e.c.projects["game"], e.c.studio_calls
+    drive(e, lambda t: bool(t.get("session_id")))
+    sid = task(e)["session_id"]
+    e.c.store.merge_data("game", "T1", **{M.UNDELIVERED: {
+        "key": "studio-calls:w", "text": "GATE T1 FAIL (waited)", "session": sid, "since": e.now[0]}})
+    sent = []
+    monkeypatch.setattr(e.c, "_prompt_primary", lambda P_, t_, text, key: (_ for _ in ()).throw(
+        RuntimeError("the agent server is away")))
+    calls.tick(P, task(e))
+    assert task(e)["data"][M.UNDELIVERED]["text"] == "GATE T1 FAIL (waited)"   # still there
+    monkeypatch.setattr(e.c, "_prompt_primary", lambda P_, t_, text, key: sent.append(text) or True)
+    calls.tick(P, task(e))
+    assert sent == ["GATE T1 FAIL (waited)"] and M.UNDELIVERED not in task(e)["data"]
+
+
+def test_a_send_that_was_journaled_counts_as_made(env, monkeypatch):
+    """The coordinator stopped during the send, or its store was busy right after it: the
+    engine never sends a journaled prompt twice, so the waiting text goes and the session's
+    turn is read as usual (it would otherwise hold the sprint for a week)."""
+    from foundry_coordinator import studio_calls as M
+    e = env([{"result": "PASS"}])
+    P, calls = e.c.projects["game"], e.c.studio_calls
+    drive(e, lambda t: bool(t.get("session_id")))
+    sid = task(e)["session_id"]
+    e.c.store.merge_data("game", "T1", **{M.UNDELIVERED: {
+        "key": "studio-calls:j", "text": "GATE T1 FAIL (waited)", "session": sid, "since": e.now[0]}})
+    assert e.c.store.op_begin(f"deliver:game:T1:{sid}:studio-calls:j", "game", "T1",
+                              "helper_delivery") is None          # journaled, its end unknown
+    n = len(e.client.log)
+    calls.tick(P, task(e))
+    assert M.UNDELIVERED not in task(e)["data"] and not calls.active(P, "T1")
+    assert len(e.client.log) == n                                # and not sent a second time
+
+
+def test_a_result_that_cannot_be_sent_is_said_once_and_dropped_after_a_week(env, monkeypatch):
+    from foundry_coordinator import studio_calls as M
+    e = env([{"result": "PASS"}])
+    P, calls = e.c.projects["game"], e.c.studio_calls
+    drive(e, lambda t: bool(t.get("session_id")))
+    sid = task(e)["session_id"]
+    e.c.store.merge_data("game", "T1", **{M.UNDELIVERED: {
+        "key": "studio-calls:w", "text": "GATE T1 FAIL (waited)", "session": sid, "since": e.now[0]}})
+    monkeypatch.setattr(e.c, "_prompt_primary", lambda P_, t_, text, key: (_ for _ in ()).throw(
+        RuntimeError("the agent server is away")))
+
+    def warnings():
+        return [x for x in events(e, "warning") if "waited out a pause" in str(x.get("detail"))]
+    for _ in range(4):
+        calls.tick(P, task(e))
+    assert len(warnings()) == 1 and task(e)["data"][M.UNDELIVERED]["warned"] is True
+    e.now[0] += M.UNDELIVERED_MAX_S + 60
+    calls.tick(P, task(e))
+    assert M.UNDELIVERED not in task(e)["data"] and len(warnings()) == 2
+    assert "for a week and was dropped" in str(warnings()[-1].get("detail"))
+
+
+def test_a_slot_that_was_given_back_is_not_called_busy_while_its_result_waits(env):
+    """`active` keeps the sprint's step for the result; whoever asks about Studio or the slot
+    asks `running`."""
+    from foundry_coordinator import studio_calls as M
+    e = env([{"result": "PASS"}])
+    P, calls = e.c.projects["game"], e.c.studio_calls
+    drive(e, lambda t: bool(t.get("session_id")))
+    e.c.store.merge_data("game", "T1", **{M.UNDELIVERED: {
+        "key": "studio-calls:w", "text": "x", "session": task(e)["session_id"], "since": e.now[0]}})
+    assert calls.active(P, "T1") and not calls.running(P, "T1")
+    assert e.c._idle_slot_lock(P, "T1", "slot:slot-1") is True

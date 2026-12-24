@@ -69,7 +69,7 @@ async def test_meridian_headers_effort_and_session_affinity():
     r = _SEEN[-1]
     body = json.loads(r.content)
     assert body["output_config"] == {"effort": "high"}
-    assert body["thinking"]["type"] == "enabled"
+    assert body["thinking"]["type"] == "adaptive"
     assert r.headers["x-meridian-profile"] == "victor"
     assert r.headers["x-meridian-agent"] == "opencode"
     assert r.headers["x-meridian-source"] == "foundry-router"

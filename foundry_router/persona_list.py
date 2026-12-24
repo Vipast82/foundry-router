@@ -9,8 +9,9 @@ log records it. A persona without a list is routed as before.
 Every place that picks or changes the model of a request asks here, on every path (main
 model, router model, direct). What stays the owner's own choice, because it is a setting he
 switched on for a persona, is named in docs/COMPATIBILITY.md ("A persona's fixed model
-list"): a lane taken while the model is busy, a move to a paid model while the local one is
-busy for a persona with pins and no allow-list, a review model, a helper.
+list"): a lane taken while the model is busy, a review model, a helper. A move to a paid
+model while the local one is busy stays on the list: a paid model of the allow-list, or of the
+pinned route when there is no allow-list.
 """
 from __future__ import annotations
 

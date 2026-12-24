@@ -776,6 +776,11 @@ def _rerun(c, P, t: dict, why: str, mark: dict, ref: str,
 def upgrade_reruns(c, P) -> list[dict]:
     if not _setting(P, "self_heal_rerun_after_upgrade"):
         return []
+    proj = c.store.project(P.id)
+    if proj and proj.get("paused"):
+        # v0.181.389: a paused project moves no sprint. Nothing is marked as done, so the
+        # reruns come with the first look after it goes on
+        return []
     reg = note_version(c)
     v = _running_version()
     if len(reg) < 2 or v not in reg:
@@ -1049,7 +1054,7 @@ def studio_owner(c, P) -> str:
                 continue                 # its Studio is its slot's, never the workstation's
         except Exception:                                         # noqa: BLE001
             pass
-        if c.studio_calls.active(P, tid):
+        if c.studio_calls.running(P, tid):
             return f"{tid} has a scripted Studio run queued or running"
         if (t.get("data") or {}).get("recovery_case") and c._lead_writer_open(P, tid):
             return f"{tid}'s Lead has a write-access call in flight"

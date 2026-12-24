@@ -458,3 +458,34 @@ def test_live_stream_fails_over_before_output(app, client):
 def test_failover_path_is_actually_exercised(app, client):
     _, pool, _ = _run_persona(app, client, stream=False)
     assert pool.calls == ["local-a", "local-b"]
+
+
+# ------------------------------------------------------------------ v0.181.389
+
+def _routing_events(svc):
+    return svc.db.query("SELECT level, message, detail FROM event_log WHERE source='routing' "
+                        "ORDER BY id")
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_model_that_did_not_answer_is_in_the_event_log(app, client, stream):
+    svc, pool, r = _run_persona(app, client, stream=stream, direct_stream=stream)
+    assert pool.calls == ["local-a", "local-b"]
+    ev = _routing_events(svc)
+    assert len(ev) == 1 and ev[0]["level"] == "warning"
+    assert ev[0]["message"].endswith(": local-a did not answer; local-b is asked instead")
+
+
+def test_a_refused_request_is_said_as_refused(app):
+    import foundry_router.facade.ollama_api as oa
+    svc = app.state.services
+    oa._failover_event(svc, "Foundry-Kilo-Lead", "claude-opus-5-6",
+                       "meridian: HTTP 400 thinking: this model requires adaptive thinking",
+                       "gpt-6.1-sol")
+    oa._failover_event(svc, "Foundry-Kilo-Lead", "claude-opus-5-6", "meridian: HTTP 503", "gpt-6.1-sol")
+    ev = _routing_events(svc)
+    assert ev[0]["message"] == ("Foundry-Kilo-Lead: claude-opus-5-6 refused the request; "
+                                "gpt-6.1-sol is asked instead")
+    assert "requires adaptive thinking" in ev[0]["detail"]
+    assert ev[1]["message"].startswith("Foundry-Kilo-Lead: claude-opus-5-6 did not answer;")
+

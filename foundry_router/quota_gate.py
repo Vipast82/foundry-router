@@ -57,6 +57,36 @@ def redact_account(label: str) -> str:
     return (s[:3] + "***") if len(s) > 4 else (s or "account")
 
 
+def _address(url: str) -> str:
+    """scheme://host:port of a backend's url, lower case (the path is not part of it)."""
+    from urllib.parse import urlsplit
+    try:
+        u = urlsplit(str(url or "").strip())
+        return f"{u.scheme}://{u.netloc}".lower() if u.scheme and u.netloc else ""
+    except ValueError:
+        return ""
+
+
+def _claude_model(model: str) -> bool:
+    m = str(model or "").lower()
+    return any(w in m for w in ("claude", "sonnet", "opus", "haiku", "fable", "mythos"))
+
+
+def _same_address(backends: dict, cfg):
+    """Another backend at cfg's address whose usage can be read (Meridian, CLIProxyAPI), or
+    None. The first by name, so the answer does not move between calls."""
+    mine = _address(cfg.url)
+    if not mine:
+        return None
+    for name in sorted(backends):
+        c = getattr(backends[name], "config", None)
+        if c is None or c.name == cfg.name or _address(c.url) != mine:
+            continue
+        if c.type == "anthropic-compatible" or c.effective_flavor == "cliproxyapi":
+            return c
+    return None
+
+
 class QuotaGate:
     def __init__(self, svc, clock=time.time):
         self.svc = svc
@@ -285,7 +315,28 @@ class QuotaGate:
             elif cfg.effective_flavor == "cliproxyapi":
                 src = await self._cliproxy_windows(cfg, info, model, now)
             elif cfg.is_subscription:
-                src = {"error": "subscription backend without a quota source", "accounts": []}
+                # v0.181.389: a subscription backend with no usage source of its own (say a
+                # second backend in front of the same Meridian) is judged by the reading of
+                # the backend at the same address that has one
+                other = _same_address(backends, cfg)
+                if other is not None and other.type == "anthropic-compatible" \
+                        and not _claude_model(model):
+                    other = None                 # Claude's windows say nothing about another model
+                if other is not None and other.type == "anthropic-compatible":
+                    src = await self._meridian_windows(other, model, now)
+                    src = {**src, "source": f"{src.get('source') or 'usage'} (read through "
+                                            f"{other.name}: the same address)"}
+                elif other is not None:
+                    src = await self._cliproxy_windows(other, {
+                        "name": other.name, "flavor": other.effective_flavor, "url": other.url,
+                        "management_key": other.management_key,
+                        "management_url": other.management_url,
+                        "usage_limit_pct": other.usage_limit_pct}, model, now)
+                    src = {**src, "source": f"{src.get('source') or 'usage'} (read through "
+                                            f"{other.name}: the same address)"}
+                else:
+                    src = {"error": "subscription backend without a quota source (no backend "
+                                    "at the same address has one)", "accounts": []}
             elif is_paid(cfg):
                 out.update(state=BLOCKED, reason="metered paid API: optional work never uses it")
                 self._cache[key] = (now, out)

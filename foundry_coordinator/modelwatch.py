@@ -192,6 +192,18 @@ def sweep(c, P) -> list:
     return out
 
 
+def _rank(r: dict, routes: list, names: list) -> int:
+    """Which of the persona's routes served this call: 1 = the first, 0 = none of them. A
+    route is known by its model; the backend's name only tells two routes of one model apart.
+    (v0.181.389: the same model under another backend name, such as a second connection to
+    one provider, was reported as a route that is not on the list.)"""
+    n = _name(r)
+    if n in names:
+        return names.index(n) + 1
+    model = r.get("model")
+    return next((i + 1 for i, x in enumerate(routes) if x.get("model") == model), 0)
+
+
 def check_served(c, P, t: dict) -> Optional[dict]:
     pid, tid, sid = P.id, t["task_id"], str(t["session_id"])
     sess = c.store.session(sid) or {}
@@ -212,9 +224,9 @@ def check_served(c, P, t: dict) -> Optional[dict]:
     lower = []
     for r in used:
         n = _name(r)
-        if n == _name(first) or r.get("model") == first["model"] and not r.get("backend"):
+        rank = _rank(r, routes, names)
+        if rank == 1:
             continue
-        rank = names.index(n) + 1 if n in names else 0
         key = f"{sid}|{n}"
         if now - float(seen.get(key) or -1e18) < ALERT_AGAIN_S:
             continue
@@ -227,7 +239,7 @@ def check_served(c, P, t: dict) -> Optional[dict]:
     ans = admission(c, P, persona)
     if ans:
         by = {_name(r): r for r in ans.get("routes") or [] if isinstance(r, dict)}
-        stop = names.index(worst["route"]) if worst["route"] in names else len(names)
+        stop = worst["rank"] - 1 if worst["rank"] else len(names)
         above = "; ".join(f"{n}: {by[n].get('state')} ({str(by[n].get('reason') or '')[:120]})"
                           for n in names[:stop] if n in by)
     where = (f"route {worst['rank']} of {len(routes)} of {persona}" if worst["rank"]

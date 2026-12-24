@@ -195,9 +195,44 @@ async def test_anthropic_emits_thinking_block_and_drops_temperature():
     await proto.chat("claude-opus-5", [{"role": "user", "content": "design this"}],
                      options={"temperature": 0.7}, max_tokens=4096, think="high")
     p = client.payload
-    assert p["thinking"] == {"type": "enabled", "budget_tokens": 16384}
-    assert p["max_tokens"] == 4096 + 16384        # budget added on top
+    # v0.181.389: a current model takes the adaptive block; its depth is the effort
+    assert p["thinking"] == {"type": "adaptive"} and p["output_config"] == {"effort": "high"}
+    assert p["max_tokens"] == 4096 + 16384        # the same room for thinking on top
     assert "temperature" not in p                 # forbidden while thinking on
+    # a model up to 4.5 thinks against a budget, as before
+    await proto.chat("claude-haiku-4-5-20251001", [{"role": "user", "content": "design this"}],
+                     options={"temperature": 0.7}, max_tokens=4096, think="high")
+    p = client.payload
+    assert p["thinking"] == {"type": "enabled", "budget_tokens": 16384}
+    assert p["max_tokens"] == 4096 + 16384 and "temperature" not in p
+    assert "output_config" not in p               # Haiku 4.5 takes no effort level
+    await proto.chat("claude-opus-4-5-20251101", [{"role": "user", "content": "design this"}],
+                     max_tokens=4096, think="high")
+    p = client.payload                            # Opus 4.5: a budget and the effort level
+    assert p["thinking"]["type"] == "enabled" and p["output_config"] == {"effort": "high"}
+
+
+def test_which_claude_models_think_against_a_budget():
+    """The table "Thinking types by model" of Anthropic's thinking configuration page: a
+    budget only up to 4.5; adaptive from 4.6 on (4.6 takes both, 4.7 and later refuse a
+    budget); the 4.5 models refuse adaptive."""
+    budget = ["claude-haiku-4-5-20251001", "claude-opus-4-5-20251101", "claude-sonnet-4-5",
+              "claude-opus-4-1-20250805", "claude-opus-4-20250514", "claude-3-7-sonnet-20250219",
+              "meridian/claude-haiku-4-5"]
+    adaptive = ["claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5", "claude-sonnet-5-5",
+                "claude-haiku-5-5", "claude-opus-5", "claude-sonnet-5", "claude-opus-4-8",
+                "claude-opus-4-7", "claude-opus-4-6", "claude-sonnet-4-6", "claude-fable-5-2",
+                "claude-mythos-5-1", "meridian-adaptive/claude-opus-5-6", "sonnet", "opus[1m]", ""]
+    assert [m for m in budget if not thinking.claude_takes_budget(m)] == []
+    assert [m for m in adaptive if thinking.claude_takes_budget(m)] == []
+    assert thinking.claude_thinking_for("claude-opus-5-6", "high", 4096) == ({"type": "adaptive"}, 20480)
+    assert thinking.claude_thinking_for("claude-opus-4-5-20251101", "low", 4096) == (
+        {"type": "enabled", "budget_tokens": 2048}, 4096 + 2048)
+    for off in (None, False, "nonsense"):
+        assert thinking.claude_thinking_for("claude-opus-5-6", off, 4096) is None
+    # the effort level: every adaptive model, and of the budget models Opus 4.5 alone
+    assert [m for m in adaptive if not thinking.claude_takes_effort(m)] == []
+    assert [m for m in budget if thinking.claude_takes_effort(m)] == ["claude-opus-4-5-20251101"]
 
 
 async def test_anthropic_no_think_keeps_temperature():

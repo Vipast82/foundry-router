@@ -1655,7 +1655,10 @@ class Coordinator:
             return
         if self._held(P, t, "the idle session's next step"):
             # the turn finished; its handoff (helper delivery, frontier turn,
-            # continuation, verification -> review) runs when the project resumes
+            # continuation, verification -> review) runs when the project resumes.
+            # A Studio run the session asked for is still read: its slot is given back
+            # and its result waits for the session (studio_calls.while_paused)
+            self.studio_calls.while_paused(P, t, s)
             return
         pid, tid = P.id, t["task_id"]
         if self.studio_calls.active(P, tid):
@@ -8967,10 +8970,13 @@ class Coordinator:
                 self._note(P, t, f"waiting for a writer slot: a track needs max_agents 2 or "
                                  f"more (now {cap}; the main checkout counts first)")
             else:
+                lent = self.tracks.waiting_in_a_gate()
                 self._note(P, t, "waiting for a writer slot (held by "
                                  + (", ".join(f"{l['project_id']}/{l['task_id']}" for l in busy)
                                     or "no one")
-                                 + f"; max_agents {cap})")
+                                 + f"; max_agents {cap}"
+                                 + (f"; not counted: {lent} waiting in a gate" if lent else "")
+                                 + ")")
             return {"resource": "writer"}
         self._journal_locks(P, t, [r for r in resources if r not in before], "acquire")
         return None
@@ -9056,7 +9062,7 @@ class Coordinator:
         if not str(res).startswith("slot:"):
             return False
         try:
-            return not self.studio_calls.active(P, tid)
+            return not self.studio_calls.running(P, tid)
         except Exception:                                         # noqa: BLE001
             return False
 

@@ -187,7 +187,7 @@ def check(c, P, slot: str) -> list[str]:
             why.append(f"track {row.get('name')} has unfinished work ({', '.join(live[:5])})")
         for tid in sprints:
             try:
-                busy = bool(calls is not None and calls.active(P, tid))
+                busy = bool(calls is not None and getattr(calls, "running", calls.active)(P, tid))
             except Exception:                                     # noqa: BLE001
                 busy = False
             if busy:
