@@ -222,13 +222,24 @@ fails preservation. New or task-owned uncommitted closeout files still fail CLEA
   main sprint; its Studio checks run at merge time. A value set from the chat or
   CLI survives a restart, but a later edit of the profile's own value wins.
   A sprint whose session waits for the Studio run it asked for (the run is under way, or it
-  waits for Studio or a slot) keeps its writer slot and is not counted against `max_agents`:
+  waits for Studio or a slot) keeps its writer slot and is counted like any other. With
+  `max_agents_skip_gate_waits = true` (off by default; the setting of the sprint's own
+  project) it is not counted while it waits:
   another sprint may start meanwhile. When the run is back its session goes on at once, so
   for a while more sessions than `max_agents` can be at work, by at most the number of runs
-  that came back, and no new sprint starts until the count is under `max_agents` again (the
-  cap is by count, whatever seat is free; with `max_agents` 1 the main checkout's next sprint
-  also waits for a track that started during a gate). The
-  caps on Claude sessions and on the GPU are their own locks and hold as before.
+  that came back (with `max_agents` 1 the main checkout's next sprint also waits for a track
+  that started during a gate). In both positions the cap is by count, whatever seat is free:
+  no sprint's session takes a new seat, neither a new sprint's nor the next one of a sprint
+  already begun (a seat is given back at the end of every session), until the count is under
+  `max_agents`. So the
+  setting can be changed while sprints are at work: switched off with more at work than
+  `max_agents`, no session is stopped. When `max_agents` is lowered to the number at work or
+  below it, by hand or by the budget mode "save all", a sprint waits even if a lower seat is
+  free, the main checkout's included; v0.181.388 could start it. The seat of a session that
+  idles in a paused project counts as well.
+  The caps on Claude sessions and on the GPU are their own locks, and the router's agent
+  assignments their own count; all are the same either way.
+  (v0.181.389 to v0.181.394 did not count such a sprint and had no setting for it.)
 - **Throughput (audit 2026-10-28, E).** The paid review call runs on the review
   pool, not the tick (a note says "code review in flight"; an answer within
   `inline_check_wait_s` is applied in the same tick). While Lune runs, the review
@@ -318,6 +329,7 @@ Victor decided on 2026-10-21.
 | `slot_tool_sources` | `[]` | Tool sources (owner/repo, as `rokit.toml` writes them) a slot may install from beside the ones it has used. See "The tools a slot installs" under Slot upkeep. |
 | `retry_after_upgrade` | `true` | When a new release starts running: a blocked sprint whose open Lead case is of the class coordinator has that case cancelled and is tried once on the new code, and a sprint the crash guard held under the old release goes on. Off: neither is done; the case takes its usual route, and the held sprint waits until you resume it (the board says so, and one notice of the kind `hold_kept` is raised). Neither is done while the project is paused; both are when it goes on. `self_heal_rerun_after_upgrade` and `self_heal_reverify_fixed` are other rules with switches of their own. |
 | `full_copy_check_days` | `7` | How often git reads the whole history of the game on the machine that holds the full copy (see "Which machine holds the whole history"). `0` = never. |
+| `max_agents_skip_gate_waits` | `false` | On: a sprint that waits for the Studio run it asked for is not counted against `max_agents`, so another may start meanwhile; when the run is back more sprints than `max_agents` can be at work for a while. Off: it is counted like any other. Changing it stops no session at work. |
 | `slot_auto_fill` | `false` | A free Studio slot starts work by itself (see "Keeping the slots busy"). Off = the status board only says what would start. |
 | `slot_auto_fill_minutes` | `5` | A slot must have been free this long before something is started on it. |
 | `order_deps_early` | `false` | With `slot_auto_fill`: a sprint may start before a dependency its plan marks `(order)`, when nothing else is ready and the two plans share no file. |

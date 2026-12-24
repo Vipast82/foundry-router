@@ -12,6 +12,7 @@ import os
 
 import pytest
 
+from foundry_coordinator import automation
 from foundry_coordinator import states as S
 from foundry_coordinator.automation import get as auto_get
 from foundry_coordinator.tracks.manager import TrackError
@@ -493,8 +494,12 @@ def test_a_slotless_studio_track_takes_the_workstation_studio_rows():
 
 # ------------------------------------------------------------------ v0.181.389
 
+SKIP = "max_agents_skip_gate_waits"                            # v0.181.395: off by default
+
+
 def test_a_sprint_that_waits_in_its_gate_is_not_counted_against_the_cap(tmp_path):
     c, P, _ = env(tmp_path)                                    # max_agents = 1
+    automation.set_live(P, SKIP, True)
     row = c.tracks.create(P, "blender", ["B1"])
     TP = c.tracks.track_project(P, row)
     for tid in ("T1", "B1", "A1"):
@@ -523,6 +528,7 @@ def test_a_sprint_that_waits_in_its_gate_is_not_counted_against_the_cap(tmp_path
 
 def test_only_a_working_sprints_own_run_counts_as_waiting_in_a_gate(tmp_path):
     c, P, _ = env(tmp_path)
+    automation.set_live(P, SKIP, True)
     c.approve("game", "T1", [], "operator")
     assert c.store.acquire(["writer:0"], "game", "T1") is None
     c.store.merge_data("game", "T1", studio_calls={"run": {"pid": 1}})
@@ -538,7 +544,7 @@ def test_only_a_working_sprints_own_run_counts_as_waiting_in_a_gate(tmp_path):
 def test_the_cap_is_by_count_also_after_seats_past_it_were_taken(tmp_path):
     """Two sprints at work is the cap. A waits in its gate, C starts on a seat past the cap,
     A's run comes back, B ends: A and C are at work, so D does not start on B's seat."""
-    c, P, _ = env(tmp_path, extra="\n[automation]\nmax_agents = 2\n")
+    c, P, _ = env(tmp_path, extra="\n[automation]\nmax_agents = 2\nmax_agents_skip_gate_waits = true\n")
     for tid in ("T1", "A1", "X1", "B1"):
         c.approve("game", tid, [], "operator")
     assert c.store.acquire(["writer:0"], "game", "T1") is None          # A
@@ -558,3 +564,167 @@ def test_the_cap_is_by_count_also_after_seats_past_it_were_taken(tmp_path):
     assert c._acquire(P, b1, [], writer=True) == {"resource": "writer"}  # D waits
     c.store.release("game", "X1", ["writer:2"])                         # C ends: one seat again
     assert c._acquire(P, b1, [], writer=True) is None
+
+
+# ------------------------------------------------------------------ v0.181.395
+
+def _two_at_work_one_in_its_gate(c, P):
+    """max_agents 2: T1 (seat 0) waits for its Studio run, A1 (seat 1) is at work."""
+    for tid in ("T1", "A1", "X1", "B1"):
+        c.approve("game", tid, [], "operator")
+    for i, tid in enumerate(("T1", "A1")):
+        assert c.store.acquire([f"writer:{i}"], "game", tid) is None
+        c.store.update_task("game", tid, state=S.IMPLEMENTING)
+    c.store.merge_data("game", "T1", studio_calls={"run": {"pid": 1}})
+
+
+def test_by_default_a_sprint_that_waits_in_its_gate_is_counted_and_keeps_its_seat(tmp_path):
+    """As up to v0.181.388: every place that asks gives the same answer."""
+    from foundry_coordinator import slotfill
+    c, P, _ = env(tmp_path, extra="\n[automation]\nmax_agents = 2\n")
+    assert c.tracks.setting(P, SKIP) is False
+    _two_at_work_one_in_its_gate(c, P)
+    st = c.tracks.status(P)
+    assert (st["agents_running"], st["waiting_in_a_gate"]) == (2, 0)
+    assert c.tracks.agents_running() == 2 and list(c.tracks.writer_slots(P)) == []
+    x1 = c.store.task("game", "X1")
+    assert c._acquire(P, x1, [], writer=True) == {"resource": "writer"}
+    note = c.store.task("game", "X1")["next_action"]
+    assert "max_agents 2" in note and "not counted" not in note
+    row = c.tracks.create(P, "blender", ["B1"])
+    TP = c.tracks.track_project(P, row)
+    assert list(c.tracks.writer_slots(TP)) == []
+    assert c._acquire(TP, c.store.task("game", "B1"), [], writer=True) == {"resource": "writer"}
+    # the slot auto-fill asks the same count
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(slotfill, "free_slots", lambda c, P: ["slot-1"])
+        assert slotfill.state(c, P)["why"] == "max_agents 2 is in use"
+    # a sprint that ends frees a seat, as ever; the waiting one still has its own
+    c.store.release("game", "A1", ["writer:1"])
+    assert list(c.tracks.writer_slots(P)) == [0, 1] and list(c.tracks.writer_slots(TP)) == [1]
+    assert c._acquire(P, x1, [], writer=True) is None
+    assert "writer:1" in c.store.holds("game", "X1") and "writer:0" in c.store.holds("game", "T1")
+
+
+def test_switched_on_while_a_sprint_waits_lets_the_next_one_start(tmp_path):
+    from foundry_coordinator import slotfill
+    c, P, _ = env(tmp_path, extra="\n[automation]\nmax_agents = 2\n")
+    _two_at_work_one_in_its_gate(c, P)
+    x1 = c.store.task("game", "X1")
+    assert c._acquire(P, x1, [], writer=True) == {"resource": "writer"}
+    automation.set_live(P, SKIP, True)
+    st = c.tracks.status(P)
+    assert (st["agents_running"], st["waiting_in_a_gate"]) == (1, 1)
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(slotfill, "free_slots", lambda c, P: ["slot-1"])
+        why = slotfill.state(c, P)["why"]
+        assert "is in use" not in why and not why.startswith("not read")
+    assert c._acquire(P, x1, [], writer=True) is None
+    assert "writer:2" in c.store.holds("game", "X1")
+    assert c._acquire(P, c.store.task("game", "B1"), [], writer=True) == {"resource": "writer"}
+    assert "not counted: 1 waiting in a gate" in c.store.task("game", "B1")["next_action"]
+
+
+def test_switched_off_over_the_cap_stops_nothing_and_starts_nothing_until_under_it(tmp_path):
+    c, P, _ = env(tmp_path, extra="\n[automation]\nmax_agents = 2\nmax_agents_skip_gate_waits = true\n")
+    _two_at_work_one_in_its_gate(c, P)
+    x1, b1 = c.store.task("game", "X1"), c.store.task("game", "B1")
+    assert c._acquire(P, x1, [], writer=True) is None                   # a third one, past the cap
+    c.store.update_task("game", "X1", state=S.IMPLEMENTING)
+    automation.set_live(P, SKIP, False)
+    # all three keep their seats and their state, and a seat already held is not asked again
+    assert c.tracks.agents_running() == 3 and c.tracks.status(P)["waiting_in_a_gate"] == 0
+    for tid, seat in (("T1", 0), ("A1", 1), ("X1", 2)):
+        assert f"writer:{seat}" in c.store.holds("game", tid)
+        assert c.store.task("game", tid)["state"] == S.IMPLEMENTING
+        assert c._acquire(P, c.store.task("game", tid), [], writer=True) is None
+    assert c._acquire(P, b1, [], writer=True) == {"resource": "writer"}
+    c.store.release("game", "A1", ["writer:1"])                         # two left: still the cap,
+    assert list(c.tracks.writer_slots(P)) == []                         # though seat 1 is free
+    assert c._acquire(P, b1, [], writer=True) == {"resource": "writer"}
+    c.store.release("game", "T1", ["writer:0"])                         # one left, on seat 2
+    assert c.tracks.agents_running() == 1 and c._acquire(P, b1, [], writer=True) is None
+    assert "writer:0" in c.store.holds("game", "B1") and list(c.tracks.writer_slots(P)) == []
+
+
+def test_a_cap_lowered_to_the_number_at_work_holds_the_main_checkout_too(tmp_path):
+    """With the setting off all along: the one place where the count differs from v0.181.388."""
+    c, P, _ = env(tmp_path, extra="\n[automation]\nmax_agents = 3\n")
+    for tid in ("T1", "A1", "X1"):
+        c.approve("game", tid, [], "operator")
+    for i, tid in ((1, "A1"), (2, "X1")):
+        assert c.store.acquire([f"writer:{i}"], "game", tid) is None
+    t1 = c.store.task("game", "T1")
+    assert list(c.tracks.writer_slots(P)) == [0, 1, 2]
+    automation.set_live(P, "max_agents", 2)
+    assert list(c.tracks.writer_slots(P)) == []                 # seat 0 is free, the count is not
+    assert c._acquire(P, t1, [], writer=True) == {"resource": "writer"}
+    c.store.release("game", "X1", ["writer:2"])
+    assert c._acquire(P, t1, [], writer=True) is None and "writer:0" in c.store.holds("game", "T1")
+
+
+def test_a_tracks_own_sprint_that_waits_is_judged_by_the_main_projects_setting(tmp_path):
+    c, P, _ = env(tmp_path, extra="\n[automation]\nmax_agents = 2\n")
+    row = c.tracks.create(P, "blender", ["B1"])
+    TP = c.tracks.track_project(P, row)
+    c.approve("game", "B1", [], "operator")
+    assert c._acquire(TP, c.store.task("game", "B1"), [], writer=True) is None
+    c.store.update_task("game", "B1", state=S.IMPLEMENTING)
+    c.store.merge_data("game", "B1", studio_calls={"pending": {"kind": "gate"}})
+    assert c.tracks.waiting_in_a_gate() == 0 and c.tracks.agents_running() == 1
+    automation.set_live(P, SKIP, True)
+    assert c.tracks.waiting_in_a_gate() == 1 and c.tracks.agents_running() == 0
+
+
+def test_each_sprint_is_counted_by_its_own_projects_setting_and_unread_is_off(tmp_path):
+    c, P, _ = env(tmp_path, extra="\n[automation]\nmax_agents = 2\nmax_agents_skip_gate_waits = true\n")
+    _two_at_work_one_in_its_gate(c, P)
+    assert c.tracks.waiting_in_a_gate() == 1
+    c.store.x("UPDATE locks SET project_id='gone' WHERE resource='writer:0'")   # no such project here
+    assert c.tracks.waiting_in_a_gate() == 0 and c.tracks.agents_running() == 2
+    c.store.x("UPDATE locks SET project_id='game' WHERE resource='writer:0'")
+    with pytest.MonkeyPatch.context() as m:
+        def broken(P, key):
+            raise ValueError("the profile cannot be read")
+        m.setattr(c.tracks, "setting", broken)
+        assert c.tracks.waiting_in_a_gate() == 0
+    assert c.tracks.waiting_in_a_gate() == 1
+
+
+def test_two_projects_with_different_settings_are_counted_each_by_its_own(tmp_path):
+    from types import SimpleNamespace
+    c, P, _ = env(tmp_path, extra="\n[automation]\nmax_agents = 2\n")
+    _two_at_work_one_in_its_gate(c, P)
+    other = SimpleNamespace(id="other", profile=SimpleNamespace(raw={"automation": {SKIP: True}}))
+    c.projects["other"] = other
+    real = c.store.task
+    waits = {"state": S.IMPLEMENTING, "data": {"studio_calls": {"run": {"pid": 2}}}}
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(c.store, "task", lambda pid, tid: waits if pid == "other" else real(pid, tid))
+        c.store.x("INSERT INTO locks (resource, project_id, task_id, acquired_ts) VALUES ('writer:5','other','O1',1)")
+        assert c.tracks.waiting_in_a_gate() == 1 and c.tracks.agents_running() == 2     # only the other's
+        automation.set_live(P, SKIP, True)
+        assert c.tracks.waiting_in_a_gate() == 2 and c.tracks.agents_running() == 1
+        other.profile.raw = {"automation": {SKIP: False}}
+        automation._CACHE.clear()
+        assert c.tracks.waiting_in_a_gate() == 1                                        # only this one's
+
+
+def test_the_counting_setting_has_its_field_and_is_saved_through_the_pages_route(client):
+    from foundry_automation import schema
+    assert schema.AUTOMATION_DEFAULTS[SKIP] is False
+    assert "more sprints than" in schema._AUTO_DESC[SKIP] and schema.find_field(f"automation.{SKIP}") is not None
+    hdr = {"X-Foundry-Automation": "1", "X-Foundry-Actor": "a"}
+    url = "/admin/api/automation/projects/animaluprising/"
+    d = client.get(url + "draft").json()
+    assert not ((d["doc"].get("settings") or {}).get("automation") or {}).get(SKIP)
+    d["doc"].setdefault("settings", {}).setdefault("automation", {})[SKIP] = True
+    r = client.put(url + "draft", json={"doc": d["doc"], "etag": d["etag"]}, headers=hdr)
+    assert r.status_code == 200, r.text
+    doc = client.get(url + "draft").json()["doc"]
+    assert doc["settings"]["automation"][SKIP] is True
+    ok = client.post(url + "validate", json={"doc": doc}, headers=hdr).json()
+    assert not [e for e in ok["errors"] if SKIP in json.dumps(e)]
+    doc["settings"]["automation"][SKIP] = "sometimes"
+    bad = client.post(url + "validate", json={"doc": doc}, headers=hdr).json()
+    assert bad["ok"] is False and [e for e in bad["errors"] if SKIP in json.dumps(e)]

@@ -466,6 +466,8 @@ AUTOMATION_DEFAULTS: dict = {
     "review_beside_checks": True,
     # Team Lead tracks (2026-10-22): parallel sprints on git worktrees
     "max_agents": 1,
+    # v0.181.395: a sprint that waits for its own Studio run is not counted against max_agents
+    "max_agents_skip_gate_waits": False,
     "studio_idle_minutes": 10,
     "studio_track_max_minutes": 45,
     # 2026-11-13 BOT-1 / TT-1: a studio.lock whose task no longer needs it is kept while the
@@ -1572,6 +1574,18 @@ _AUTO_DESC = {
                   "beside the main sprint; its Studio checks run at merge time in the "
                   "main checkout. Live; a profile value wins over an older chat/CLI value "
                   "set while the profile said something else.",
+    "max_agents_skip_gate_waits": "How sprints are counted against max_agents. Off: a sprint "
+                                  "that waits for the Studio run it asked for is counted like "
+                                  "any other, so its seat stays taken while it waits. On: "
+                                  "it is not counted while it waits, and another sprint may "
+                                  "start in the meantime. When the run is back the first "
+                                  "sprint goes on at once, so for a while more sprints than "
+                                  "max_agents can be at work. Changing this stops nothing that "
+                                  "is at work, but no sprint's session takes a new seat, neither "
+                                  "a new sprint's nor the next one of a sprint already begun, until the count "
+                                  "is under max_agents again. The limits on Claude sessions, "
+                                  "on the GPU and of the router's agent assignments are the "
+                                  "same either way.",
     "studio_idle_minutes": "A track's merge gate may take Studio only after the main sprint "
                            "has not used it for this long.",
     "studio_track_max_minutes": "Longest Studio lease of a track's merge gate (one run; never "

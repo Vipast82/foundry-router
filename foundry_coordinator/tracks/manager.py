@@ -240,29 +240,46 @@ class TrackManager:
         lent = self.waiting_in_a_gate()
         if self.agents_running(lent) >= self.max_agents():
             # by count, not by seat number: a sprint that took a seat past the cap while
-            # another waited in its gate is counted too once that one is back at work
+            # another waited in its gate is counted too once that one is back at work, or
+            # once max_agents_skip_gate_waits is switched off
             return range(0)
         n = self.max_agents() + lent
         return range(1, n) if self.is_track(P) else range(0, n)
 
     def agents_running(self, lent: Optional[int] = None) -> int:
-        """Sprints that hold a writer seat and whose session can be at work now."""
+        """Sprints counted against max_agents: every one that holds a writer seat, less those
+        that wait in their gate where the project does not count them (waiting_in_a_gate)."""
         held = len([l for l in self.store.locks() if l["resource"].startswith("writer:")])
         return max(0, held - (self.waiting_in_a_gate() if lent is None else lent))
 
+    def _skips_gate_waits(self, pid: str) -> bool:
+        """[automation] max_agents_skip_gate_waits of the project; what cannot be read is off."""
+        P = self.c.projects.get(pid)
+        try:
+            return P is not None and self.setting(P, "max_agents_skip_gate_waits") is True
+        except Exception:                                         # noqa: BLE001
+            return False
+
     def waiting_in_a_gate(self) -> int:
-        """Writer seats held by a sprint whose session waits for the Studio run it asked for
-        (the run is under way, or it waits for Studio or a slot). Such a session does no work
-        until the run is back, so its seat is not counted against max_agents and another
-        sprint may start meanwhile (v0.181.389). The sprint keeps its seat: when its run is
-        back it goes on at once, so for a while more than max_agents sessions can be at work,
-        by at most the number of runs that came back; no new sprint starts until the count is
-        under max_agents again (writer_slots gives no seat while it is not). With max_agents 1
-        that also holds for the main checkout: its next sprint waits for a track that started
-        during a gate."""
+        """Writer seats that are not counted against max_agents because their sprint waits
+        for the Studio run its session asked for (the run is under way, or it waits for
+        Studio or a slot). 0 unless the sprint's own project has [automation]
+        max_agents_skip_gate_waits on (v0.181.395, off by default): with it off such a sprint
+        is counted like any other. The one place that reads the setting: writer_slots,
+        agents_running, slotfill, the status and the engine's notes all ask here.
+
+        With it on another sprint may start meanwhile (v0.181.389). The waiting sprint keeps
+        its seat: when its run is back it goes on at once, so for a while more than max_agents
+        sessions can be at work, by at most the number of runs that came back; no new sprint
+        starts until the count is under max_agents again (writer_slots gives no seat while it
+        is not). That also makes a change of the setting safe: switched off with more sprints
+        at work than max_agents, nothing is stopped and nothing new starts until the count is
+        under it. With max_agents 1 the main checkout's next sprint too waits for a track that
+        started during a gate."""
         n = 0
         for l in self.store.locks():
-            if not l["resource"].startswith("writer:"):
+            if not l["resource"].startswith("writer:") or \
+                    not self._skips_gate_waits(l["project_id"]):
                 continue
             try:
                 t = self.store.task(l["project_id"], l["task_id"]) or {}
