@@ -145,8 +145,14 @@ mapping keep their existing behavior.
 One reviewer per attempt (`roles.reviewer`, or `roles.deep_reviewer` when a
 task tag matches `review.deep_when`). No duplicate reviews from several
 models. The packet holds the task text and scope, the commits, the diff
-(capped), the verification results with evidence pointers and the project's
-extra evidence. The result must be JSON with `sprint_id`,
+(capped), the verification results with evidence pointers, the project's
+extra evidence and the operator instructions that were delivered for the
+sprint (known secrets, token shapes and e-mail addresses taken out; they
+go to the reviewer's provider with the rest). The system message names the ids of
+those instructions, so a copy elsewhere in the packet does not count as
+one. The notes the coordinator writes when a sprint is unblocked or
+allowed to go on, and answers to its questions, are not among them. The
+result must be JSON with `sprint_id`,
 `reviewed_commit_sha`, `verdict` (APPROVED | CHANGES_REQUIRED | BLOCKED),
 `findings` (severity, file, line, message), `evidence_inspected`,
 `missing_evidence`, `required_repairs` and `residual_risks`. It is rejected

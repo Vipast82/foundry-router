@@ -340,6 +340,32 @@ def _redactor(known):
         return _FallbackRedactor(known)
 
 
+def known_secrets(P) -> set:
+    """The secret values the project's profile names by variable, so that none is written down
+    or sent on."""
+    out = set()
+
+    def walk(o):
+        if isinstance(o, dict):
+            for k, v in o.items():
+                if str(k).endswith("_env") and isinstance(v, str) and v:
+                    out.add(os.environ.get(v, ""))
+                walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v)
+    walk(getattr(getattr(P, "profile", None), "raw", None) or {})
+    for obj in (getattr(P, "foundry", None),):
+        out.add(str(getattr(obj, "key", "") or ""))
+    return {s for s in out if s and len(s) >= 6}
+
+
+def redacted(P, text: str) -> str:
+    """`text` without the project's known secrets and common token shapes; raises when that
+    cannot be done. Works with the Lead manager off."""
+    return _redactor(known_secrets(P)).text(str(text or ""))
+
+
 def test_id_ok(tid: str, need_py: bool = True) -> bool:
     """A pytest id the repair gate may run: `safe/rel/path.py[::node]` (or, for
     a broader suite, a safe relative directory), never an option."""
@@ -1905,21 +1931,7 @@ class LeadManager:
     # ------------------------------------------------------------------ dossier
 
     def _known_secrets(self, P) -> set:
-        out = set()
-
-        def walk(o):
-            if isinstance(o, dict):
-                for k, v in o.items():
-                    if str(k).endswith("_env") and isinstance(v, str) and v:
-                        out.add(os.environ.get(v, ""))
-                    walk(v)
-            elif isinstance(o, list):
-                for v in o:
-                    walk(v)
-        walk(getattr(getattr(P, "profile", None), "raw", None) or {})
-        for obj in (getattr(P, "foundry", None),):
-            out.add(str(getattr(obj, "key", "") or ""))
-        return {s for s in out if s and len(s) >= 6}
+        return known_secrets(P)
 
     def redact(self, P, text: str) -> str:
         return _redactor(self._known_secrets(P)).text(text or "")

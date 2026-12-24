@@ -48,7 +48,7 @@ def _fake_check(text):
 # -- GLB hand-back ------------------------------------------------------------------------
 
 def test_a_3d_result_picks_the_game_glb_and_the_picture_never_the_detailed_mesh():
-    hosts = {"192.168.0.115"}
+    hosts = {"192.0.2.115"}
     assert tool_media.pick_urls([CHECK], hosts) == [
         f"{MG}/game/3d/robot_3d_960e2ad5.glb", f"{MG}/game/image/robot_3d_picture_dea386d7.png"]
     assert tool_media.detail_links([CHECK], hosts) == [
@@ -308,7 +308,7 @@ def test_the_3d_settings_are_saved_from_the_admin_page(svc, client):
 # -- the test button takes new tools and schemas in -----------------------------------------
 
 def test_testing_a_server_syncs_its_tools_and_reports_schema_changes(svc, client):
-    svc.mcp.servers["mg"] = MCPServerConfig(name="mg", url="http://192.168.0.115:8190/mcp")
+    svc.mcp.servers["mg"] = MCPServerConfig(name="mg", url="http://192.0.2.115:8190/mcp")
     schema_v1 = {"type": "object", "properties": {"library": {"enum": ["game", "personal"]}}}
     schema_v2 = {"type": "object", "properties": {"library": {"enum": ["game", "personal"]},
                                                   "change_picture": {"type": "string"}}}
@@ -333,12 +333,13 @@ def test_testing_a_server_syncs_its_tools_and_reports_schema_changes(svc, client
         svc.mcp.list_tools, svc.mcp.list_all = old
         svc.mcp.servers.pop("mg", None)
         client.post("/admin/api/tools/sync")
+        assert svc.mcp.asked == ["*"]                   # the sync asked the stand-in, no server
 
 
 # -- a server's own usage notes ------------------------------------------------------------
 
 def test_server_instructions_reach_the_system_prompt_only_when_switched_on(svc, client, monkeypatch):
-    svc.mcp.servers["mg"] = MCPServerConfig(name="mg", url="http://192.168.0.115:8190/mcp")
+    svc.mcp.servers["mg"] = MCPServerConfig(name="mg", url="http://192.0.2.115:8190/mcp")
     svc.mcp.instructions["mg"] = "Every generate tool queues a job. Never call media_check_job in a loop."
     td = ToolDef(name="mg_make", kind="mcp", description="make", parameters={"type": "object"},
                  server="mg", mcp_tool="mg_make")
@@ -363,7 +364,7 @@ def test_server_instructions_reach_the_system_prompt_only_when_switched_on(svc, 
 
 
 def test_the_instructions_switch_is_saved_and_kept_from_the_connection_form(svc, client):
-    body = {"name": "mgx", "url": "http://192.168.0.115:8190/mcp", "pass_instructions": True}
+    body = {"name": "mgx", "url": "http://192.0.2.115:8190/mcp", "pass_instructions": True}
     try:
         assert client.post("/admin/api/mcp_servers", json=body).status_code == 200
         cfg = next(s for s in svc.config_store.config.mcp_servers if s.name == "mgx")
@@ -372,6 +373,7 @@ def test_the_instructions_switch_is_saved_and_kept_from_the_connection_form(svc,
         client.post("/admin/api/mcp_servers", json={"name": "mgx", "url": body["url"]})
         cfg = next(s for s in svc.config_store.config.mcp_servers if s.name == "mgx")
         assert cfg.pass_instructions is True
+        assert svc.mcp.asked and set(svc.mcp.asked) == {"*"}       # each save syncs: the stand-in
     finally:
         client.post("/admin/api/mcp_servers/delete", json={"name": "mgx"})
     from pathlib import Path

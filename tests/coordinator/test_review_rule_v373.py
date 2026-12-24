@@ -81,7 +81,7 @@ def test_off_the_same_review_sends_it_back_and_the_words_are_as_before(tmp_path)
     c, P, f, seen = world(tmp_path, lambda p, n: said(p, "CHANGES_REQUIRED", PAPER) if n == 1 else review_json(p),
                           "review_product_only = false", write_ok("src/a.txt"))
     assert run_until(c, lambda: len(seen) >= 1 and state(c) in (S.CHANGES_REQUIRED, S.IMPLEMENTING))
-    assert f.asked[0][1] == R.SYSTEM and f.asked[0][2]["schema"] == R.SCHEMA
+    assert (f.asked[0][1], f.asked[0][2]["schema"]) == R.with_operator_ids((R.SYSTEM, R.SCHEMA), [])
     assert c.store.reviews("game", "T1")[0]["verdict"] == "CHANGES_REQUIRED"
     assert not kinds(c, "blind_review") and not kinds(c, "review_paper_only")
 

@@ -3399,6 +3399,11 @@ class Coordinator:
         mem_note = "" if blind == "replay" else self._memory_review_note(P, spec)
         if mem_note:
             dnotes.append(mem_note)
+        # a replay case is an old commit: a message delivered after it could give its fault away
+        op_msgs, op_note = ([], "") if blind == "replay" else \
+            self._review_operator_messages(P, tid, blind)
+        if op_note:
+            dnotes.append(op_note)
         if self.tracks.studio_less(P):
             # 0.145.3: a track has no Studio; its gate log and Studio checks belong to
             # the merge gate, so the reviewer is told and never asks for them
@@ -3418,7 +3423,17 @@ class Coordinator:
             dnotes.append(f"{len(rv_left)} file(s) changed only by other sprints' commits in "
                           f"this range are not this sprint's work and are left out: "
                           + ", ".join(rv_left[:20]) + (" ..." if len(rv_left) > 20 else ""))
-        packet, info = R.build_packet(
+
+        def build(**kw) -> tuple:
+            """The packet; the operator messages give way first when it does not fit, before
+            the review is split or the sprint is blocked for it."""
+            got = R.build_packet(operator_messages=op_msgs, **kw)
+            for chars in (1500, 0) if op_msgs else ():
+                if not got[1]["insufficient"]:
+                    break
+                got = R.build_packet(operator_messages=op_msgs, operator_chars=chars, **kw)
+            return got
+        packet, info = build(
             project_id=pid, task_id=tid, title=spec.title, spec=spec.spec, scope=spec.scope,
             base=dbase, head=head, commits=rv_commits, verification=ver,
             files=rv_files, patch=lambda rel: self._review_patch(P, rv_mixed, dbase, head, rel),
@@ -3440,7 +3455,7 @@ class Coordinator:
                          "only when every part is. Judge the files shown; a concern that "
                          "depends on a file you cannot see goes in residual_risks, not in a "
                          "CHANGES_REQUIRED finding.")
-                packet, info = R.build_packet(
+                packet, info = build(
                     project_id=pid, task_id=tid, title=spec.title, spec=spec.spec,
                     scope=spec.scope, base=dbase, head=head, commits=rv_commits,
                     verification=ver, files=part_files,
@@ -3476,12 +3491,13 @@ class Coordinator:
                        "code_bytes": cov["code_bytes"], "partial": cov["partial"][:50],
                        "omitted": cov["omitted"][:50], "evidence": cov["evidence"][:30],
                        "incremental_from": dbase if dbase != base else None,
-                       "early": bool(early)}
+                       "early": bool(early), "operator_messages": info["operator_ids"]}
         if split:
             meta_packet["split"] = {"part": split[1] + 1, "of": split[2], "files": len(split[3])}
         rsid = f"review-{t['run_id']}-{'b-' + blind[-12:] if blind else n}"
         prep = {"key": key, "rsid": rsid, "role": role, "persona": persona, "packet": packet,
-                "words": review_rule.words(P), "rule": review_rule.on(P),
+                "words": R.with_operator_ids(review_rule.words(P), info["operator_ids"]),
+                "rule": review_rule.on(P),
                 "max_tokens": budget["max_tokens"], "meta_packet": meta_packet, "head": head,
                 "scope": spec.scope}
         try:
@@ -3705,6 +3721,31 @@ class Coordinator:
             self.store.event(pid, tid, "early_review_discarded", detail={
                 "head": head, "in_flight": dropped, "reviews": marked, "why": why[:300]})
         return bool(dropped or marked)
+
+    def _review_operator_messages(self, P: Project, tid: str, blind: str = "") -> tuple[list, str]:
+        """(the operator messages delivered for this task, a packet note when they could not
+        be read). Left out: the notes the coordinator writes itself ("internal:", when a
+        sprint is unblocked or allowed to go on), and for a blind second look what was sent
+        after the review it checks, which may speak of it. The texts leave for the reviewer's
+        provider, so known secrets and token shapes are taken out first (lead.redacted); when
+        that fails, no text is sent."""
+        from .lead import redacted
+        pid = P.id
+        try:
+            rows = [m for m in self.store.operator_messages()
+                    if m["project_id"] == pid and m["task_id"] == tid
+                    and m["status"] == "delivered"
+                    and not str(m["action_id"] or "").startswith("internal:")]
+            if blind and rows:
+                first = [r for r in self.store.reviews(pid, tid) if r["review_id"] == blind]
+                until = float(first[0]["ts"] or 0) if first else 0.0
+                rows = [m for m in rows if float(m["created_ts"] or 0) < until]
+            return [{**m, "text": redacted(P, m["text"])} for m in rows], ""
+        except Exception as e:                                    # noqa: BLE001 (context only)
+            self.log(f"{pid}/{tid}: operator messages not read for the review: "
+                     f"{type(e).__name__}: {e}")
+            return [], ("the coordinator's delivered operator instructions could not be read for "
+                        "this packet; whether any were given is unknown here")
 
     def _review_own_changes(self, P: Project, tid: str, base: str, head: str) -> tuple:
         """(commits, diff files, left-out paths) for the review packet: base..head without
