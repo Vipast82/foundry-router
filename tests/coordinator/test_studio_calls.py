@@ -1177,3 +1177,115 @@ def test_preflight_is_never_asked_while_the_switch_is_off(env, monkeypatch):
                         lambda *a, **k: asked.append(a) or ("ok", ""))
     drive(e, lambda t: bool(sc(e).get("run")))
     assert asked == []
+
+
+# ---------------------------------------------------------------- a slot is given back after a run
+
+def test_the_slot_is_given_back_when_a_run_a_session_asked_for_is_over(env, monkeypatch):
+    from foundry_coordinator import slots as SL
+    slot = {**SL.DEFAULTS, "id": "slot-1", "container": "studio-slot-1"}
+    lock = SL.lock_name(slot)
+    e = env([{"result": "FAIL", "sleep": 0.3}, {"result": "PASS"}])
+    P, calls = e.c.projects["game"], e.c.studio_calls
+    t = drive(e, lambda t: bool(sc(e).get("run")))               # the run is under way (on the workstation here)
+    run = dict(sc(e)["run"])
+    # the same run, seen as a slot's: the sprint holds the slot's lock while it runs
+    monkeypatch.setattr(calls, "_slot", lambda P_: slot)
+    assert not e.c._acquire(P, t, [lock])                        # taken (a true answer means: wait)
+    assert lock in e.c.store.holds("game", "T1")
+    monkeypatch.setattr(calls, "_run_captures", lambda P_, tid, r: [])
+    assert calls._free_idle_slot(P, t, run) is True
+    assert lock not in e.c.store.holds("game", "T1")
+    [ev] = events(e, "slot_released_after_run")
+    assert json.loads(ev["detail"]) == {"slot": lock, "run_id": run["run_id"]}
+    # the lock is gone already (the session ended meanwhile, or it was given back before):
+    # nothing breaks and nothing is said twice
+    assert calls._free_idle_slot(P, t, run) is False
+    assert len(events(e, "slot_released_after_run")) == 1
+    # the sprint's next run asks for the slot again, as any run does
+    assert lock in calls._run_locks(P)
+
+
+def test_a_run_that_took_frames_keeps_its_slot(env, monkeypatch):
+    from foundry_coordinator import slots as SL
+    slot = {**SL.DEFAULTS, "id": "slot-1", "container": "studio-slot-1"}
+    lock = SL.lock_name(slot)
+    e = env([{"result": "PASS", "sleep": 0.3}])
+    P, calls = e.c.projects["game"], e.c.studio_calls
+    t = drive(e, lambda t: bool(sc(e).get("run")))
+    run = dict(sc(e)["run"])
+    monkeypatch.setattr(calls, "_slot", lambda P_: slot)
+    e.c._acquire(P, t, [lock])
+    monkeypatch.setattr(calls, "_run_captures", lambda P_, tid, r: ["docs/evidence/T1/shot.png"])
+    assert calls._free_idle_slot(P, t, run) is False
+    assert lock in e.c.store.holds("game", "T1") and not events(e, "slot_released_after_run")
+
+
+def test_on_the_workstation_nothing_is_given_back_and_a_fault_is_never_the_runs(env, monkeypatch):
+    e = env([{"result": "PASS", "sleep": 0.3}])
+    P, calls = e.c.projects["game"], e.c.studio_calls
+    t = drive(e, lambda t: bool(sc(e).get("run")))
+    run = dict(sc(e)["run"])
+    held = sorted(e.c.store.holds("game", "T1"))
+    assert calls._free_idle_slot(P, t, run) is False             # no slot: the workstation's own Studio
+    assert sorted(e.c.store.holds("game", "T1")) == held
+    from foundry_coordinator import slots as SL
+
+    def boom(*a, **k):
+        raise RuntimeError("the store is busy")
+    # (its own patches only: monkeypatch.undo() would also take away the suite's guards)
+    with monkeypatch.context() as m:
+        m.setattr(calls, "_slot", lambda P_: {**SL.DEFAULTS, "id": "slot-1"})
+        m.setattr(e.c.store, "holds", boom)
+        assert calls._free_idle_slot(P, t, run) is False         # said in the log, never raised
+    # and the run itself ends as it always did
+    t = drive(e, lambda t: any("GATE T1 PASS" in x for _, x in e.client.log))
+    assert sc(e)["last"]["result"] == "PASS"
+
+
+def test_the_end_of_a_real_run_gives_the_slot_back_and_tells_the_session(env, monkeypatch):
+    """Through the run's own end: the helper is called there, before the session is prompted,
+    and the prompt says that the slot may have moved. (The run itself is the workstation's
+    fake pipeline; the slot is put in for the helper alone.)"""
+    from foundry_coordinator import slots as SL
+    from foundry_coordinator import studio_calls as M
+    slot = {**SL.DEFAULTS, "id": "slot-1", "container": "studio-slot-1"}
+    lock = SL.lock_name(slot)
+    e = env([{"result": "FAIL", "sleep": 0.3}, {"result": "PASS"}])
+    P, calls = e.c.projects["game"], e.c.studio_calls
+    t = drive(e, lambda t: bool(sc(e).get("run")))
+    assert not e.c._acquire(P, t, [lock])
+    real, seen = calls._free_idle_slot, []
+
+    def on_a_slot(P_, t_, run_, outcome_=None):
+        # (its own patch only: monkeypatch.undo() would also take away the suite's guards)
+        with monkeypatch.context() as m:
+            m.setattr(calls, "_slot", lambda P__: slot)
+            seen.append((len(e.client.log), real(P_, t_, run_, outcome_)))
+        return seen[-1][1]
+    monkeypatch.setattr(calls, "_free_idle_slot", on_a_slot)
+    n = len(e.client.log)
+    drive(e, lambda t: len(e.client.log) > n)
+    assert seen and seen[0] == (n, True)                         # given back before the prompt went out
+    assert lock not in e.c.store.holds("game", "T1") and len(events(e, "slot_released_after_run")) == 1
+    text = e.client.log[-1][1]
+    assert "GATE T1 FAIL" in text and "The Studio slot this run used is free for other lanes now" in text
+    assert "ask for the gate again" in text and M.SLOT_FREED.strip() in text
+
+
+def test_a_second_run_of_red_rows_and_a_run_at_another_head_keep_the_frames_rule(env, monkeypatch):
+    from foundry_coordinator import slots as SL
+    slot = {**SL.DEFAULTS, "id": "slot-1", "container": "studio-slot-1"}
+    lock = SL.lock_name(slot)
+    e = env([{"result": "PASS", "sleep": 0.3}])
+    P, calls = e.c.projects["game"], e.c.studio_calls
+    t = drive(e, lambda t: bool(sc(e).get("run")))
+    run = dict(sc(e)["run"])
+    monkeypatch.setattr(calls, "_slot", lambda P_: slot)
+    e.c._acquire(P, t, [lock])
+    asked = []
+    monkeypatch.setattr(calls, "_run_captures", lambda P_, tid, r: asked.append(r["head"]) or [])
+    assert calls._free_idle_slot(P, t, {**run, "again": True}) is False        # a second run of red rows
+    assert lock in e.c.store.holds("game", "T1") and asked == []
+    assert calls._free_idle_slot(P, t, run, {"calls_head": "f" * 40}) is True  # the verdict's own head is read
+    assert asked == ["f" * 40]

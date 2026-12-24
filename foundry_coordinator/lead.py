@@ -1758,6 +1758,7 @@ class LeadManager:
             for r in self.store.q(open_sql, (P.id, tid, *OPEN_STATES)):
                 old = self.case(r["case_id"])
                 self._cancel_upgrade(old, "the case was superseded")
+                self._settle_calls(old["case_id"], "the case was superseded")
                 self._withdraw_escalation(old, "superseded by a new blocker")
                 self._save(old["case_id"], state="CANCELLED",
                            outcome=f"superseded: new fingerprint {fp}")
@@ -2252,6 +2253,14 @@ class LeadManager:
                               reconciled_create=True)["detail"]
         if not sid:
             self._upd(key, create_sent=True)
+            try:
+                # v0.181.388: the persona's context limit in the client's config follows the
+                # router before the session is made (the Lead's context guard reads that file)
+                follow = getattr(self.c, "_limits_follow_router", None)
+                if callable(follow):
+                    follow(P, t["task_id"], persona)
+            except Exception:                                    # noqa: BLE001 (never the start)
+                pass
             try:
                 sid = client.start_session(
                     directory=directory, title=f"{marker} {title}"[:120], persona=persona,
@@ -4887,6 +4896,7 @@ class LeadManager:
         c = self.case(case_id)
         if c and c["state"] in OPEN_STATES:
             self._end_case_sessions(None, c, "case_resolved")
+            self._settle_calls(case_id, "the case was resolved")
             self._withdraw_escalation(c, f"the case was resolved: {outcome}")
             self._act(c, "resolve", result=outcome[:500], actor=actor)
             out = self._save(case_id, state="RESOLVED", outcome=outcome[:500])
@@ -4923,11 +4933,28 @@ class LeadManager:
             if P is not None:
                 self._abort_sessions(P, c, reason)
             self._end_case_sessions(P, c, "case_cancelled")
+            self._settle_calls(case_id, "the case was cancelled")
             self._cancel_upgrade(c, reason)
             self._withdraw_escalation(c, reason)
             self._act(c, "cancel", result=reason[:500], actor=actor)
             return self._save(case_id, state="CANCELLED", outcome=f"cancelled: {reason}"[:500])
         return c
+
+    def _settle_calls(self, case_id: str, why: str) -> None:
+        """A case that closes leaves no call of its own "started": every lead call, repair
+        session and track repair still open is settled as failed. (v0.181.388: such a row
+        outlived its case and counted as a lead session in flight for ever; _abort_sessions
+        settles only the latest row of a kind, and only when the project is known.)"""
+        try:
+            self.store.x(
+                "UPDATE recovery_actions SET status='failed', result=? WHERE case_id=? AND "
+                "kind IN ('lead_call','repair_session',?) AND status IN ('started','uncertain')",
+                (f"closed with its case: {why}"[:500], case_id, TRACK_REPAIR_KIND))
+        except Exception as e:                                    # noqa: BLE001 (the case still closes)
+            try:
+                self.c.log(f"lead: the calls of case {case_id} could not be settled: {type(e).__name__}: {e}")
+            except Exception:                                     # noqa: BLE001
+                pass
 
     def _cancel_upgrade(self, case: dict, reason: str) -> Optional[str]:
         """An upgrade request the supervisor has not started yet is cancelled

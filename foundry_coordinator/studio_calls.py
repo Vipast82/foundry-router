@@ -153,6 +153,13 @@ def foreign_uncommitted(P, task_id: str, text: str) -> list:
             and not _allowed_by_rule(P, task_id, p)]
 
 
+# said to a session whose Studio slot was given back when its run ended (_free_idle_slot)
+SLOT_FREED = ("\n\nThe Studio slot this run used is free for other lanes now, so it may be at "
+              "another sprint's commit when you next look. Do not take in-Studio steps on it by "
+              "hand: ask for the gate again (the same block), which takes the slot and puts it at "
+              "your HEAD.\n")
+
+
 def own_files_stop(P, task_id: str, text: str) -> bool:
     """A stop over the sprint's own files, which its session fixes (no Lead case)."""
     return any(m in str(text or "") for m in OWN_FILE_MARKERS) \
@@ -409,6 +416,18 @@ def slot_history_env(c, P, slot) -> dict:
     has no store. An environment value as above."""
     from .slotkeep import history_from
     return {"FOUNDRY_SLOT_HISTORY_FROM": str(int(history_from(c, P)))} if str((slot or {}).get("host") or "").strip() else {}
+
+
+def slot_tools_env(P, slot) -> dict:
+    """v0.181.388: the tool sources the owner allows on the slots, for the gate's own process
+    (slots.TOOLS_ENV). Nothing when the project names none."""
+    from . import slots as SL
+    from .automation import get as auto_get
+    try:
+        words = SL.tool_sources(auto_get(P, "slot_tool_sources"))
+    except Exception:                                             # noqa: BLE001
+        words = ""
+    return {SL.TOOLS_ENV: words} if words and slot is not None else {}
 
 
 def _flags_of(a) -> list:
@@ -1120,7 +1139,8 @@ class StudioCalls:
                                             if os.environ.get("PYTHONPATH") else "")}
         if slot is not None:
             env.update({"FOUNDRY_SLOT_PROJECT": P.id, **slot_place_env(P, slot),
-                        **slot_account_env(P, slot), **slot_history_env(self.c, P, slot)})
+                        **slot_account_env(P, slot), **slot_history_env(self.c, P, slot),
+                        **slot_tools_env(P, slot)})
         kw = ({"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | _NO_WINDOW}
               if _plat.is_windows() else {"start_new_session": True})
         return cmd, env, ROUTER_ROOT, kw
@@ -1353,6 +1373,7 @@ class StudioCalls:
                 env.update(slot_place_env(P, self._slot(P)))
                 env.update(slot_account_env(P, self._slot(P)))
                 env.update(slot_history_env(self.c, P, self._slot(P)))
+                env.update(slot_tools_env(P, self._slot(P)))
             # v0.181.370: the stored results this run may use (gate_results.py)
             proc = self._spawn(cmd, log, run_id, env,
                                results=GR.allowed(self.store, P, tid, slot=self._slot(P) is not None))
@@ -1783,11 +1804,13 @@ class StudioCalls:
         if result == "ERROR":
             if self._files_stop(P, self.store.task(P.id, tid) or t, outcome, run,
                                 "The scripted bot matches did not run: "):
+                self._free_idle_slot(P, t, run)   # the session goes on writing: the slot is free
                 return outcome
             # Studio gone, stale sources, a hung runner: BLOCKED with the reason (auto-heal /
             # the lead), as a gate's tooling error; finished runs keep their reports
             return self._tooling(P, t, outcome, run, f"scripted bot matches: "
                                  f"{outcome['error'] or 'ERROR'}") or outcome
+        freed = self._free_idle_slot(P, t, run, outcome)
         cur = self.store.task(P.id, tid) or t
         if cur.get("session_id"):
             head_txt = ""
@@ -1796,7 +1819,8 @@ class StudioCalls:
                     P.adapter.describe(tid), f"the scripted bot matches {result}") + "\n\n"
             except Exception:                                     # noqa: BLE001
                 pass
-            outcome["sent"] = self._prompt(P, cur, head_txt + bots_prompt_text(tid, outcome),
+            outcome["sent"] = self._prompt(P, cur, head_txt + bots_prompt_text(tid, outcome)
+                                           + (SLOT_FREED if freed else ""),
                                            f"studio-calls:{run['run_id']}")
         return outcome
 
@@ -1848,6 +1872,7 @@ class StudioCalls:
                 return outcome
             cur = self.store.task(P.id, tid) or t
             if self._files_stop(P, cur, outcome, run, "The scripted Studio gate did not run: "):
+                self._free_idle_slot(P, t, run)   # the session goes on writing: the slot is free
                 return outcome
             return self._tooling(P, t, outcome, run, f"scripted Studio gate: {outcome['error']}"
                                  or "scripted Studio gate ERROR") or outcome
@@ -1928,6 +1953,7 @@ class StudioCalls:
             return self._after_cli(P, t, outcome, v)
         if run.get("auto"):
             return self._after_verify(P, t, outcome, v)
+        freed = self._free_idle_slot(P, t, run, outcome)
         cur = self.store.task(P.id, tid) or t
         if cur.get("session_id"):
             spec = None
@@ -1940,7 +1966,8 @@ class StudioCalls:
                 head_txt = P.adapter.continue_prompt(
                     spec, f"the scripted Studio gate {result} at {run['head'][:12]}") + "\n\n"
             outcome["sent"] = self._prompt(
-                P, cur, head_txt + text + progress_limits.other_way(self.c, P, tid),
+                P, cur, head_txt + text + (SLOT_FREED if freed else "")
+                + progress_limits.other_way(self.c, P, tid),
                 f"studio-calls:{run['run_id']}")
         return outcome
 
@@ -2007,6 +2034,45 @@ class StudioCalls:
         self.c._stop(P, cur, S.BLOCKED, ev,
                      cls="studio_calls_error", blocker=why[:500])
         return outcome
+
+    def _free_idle_slot(self, P, t: dict, run: dict, outcome: Optional[dict] = None) -> bool:
+        """A run on a Studio slot that a session asked for is over: the slot is given back now
+        and not at the session's end (the session's next request takes it again in _start,
+        and waits there if another lane has it). v0.181.388. Three lanes shared one slot, and
+        only the lane that had run a gate could work: the other two waited an hour for the
+        slot while that lane's session wrote code.
+
+        A run that took frames keeps the slot as before: its session may still fetch files
+        from the slot that the next lane's checkout would remove. True = the slot was given
+        back. Never raises: a slot that could not be given back is given back at the
+        session's end, as before."""
+        try:
+            slot = self._slot(P)
+            if slot is None:
+                return False
+            tid = t["task_id"]
+            # the frames are in the verdict this run wrote: at the head its calls ran at (after
+            # a docs-only move that is not run["head"]); a second run of red rows holds only
+            # that run's frames, so it keeps the slot
+            at = str((outcome or {}).get("calls_head") or run.get("calls_head") or run.get("head") or "")
+            if run.get("again") or self._run_captures(P, tid, {**run, "head": at}):
+                return False
+            from . import slots
+            name = slots.lock_name(slot)
+            if name not in self.c.store.holds(P.id, tid):
+                return False                       # gone already: nothing to give back
+            self.c.store.release(P.id, tid, [name])
+            self.c._journal_locks(P, self.store.task(P.id, tid) or t, [name], "release")
+            self.store.event(P.id, tid, "slot_released_after_run", detail={
+                "slot": name, "run_id": run.get("run_id") or ""})
+            return True
+        except Exception as e:                                    # noqa: BLE001
+            try:
+                self.c.log(f"{P.id}/{t.get('task_id')}: the slot was not given back after the run: "
+                           f"{type(e).__name__}: {e}")
+            except Exception:                                     # noqa: BLE001
+                pass
+            return False
 
     # ---------------------------------------------------------------- no-session paths
     def _after_cli(self, P, t: dict, outcome: dict, v=None) -> dict:

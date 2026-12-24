@@ -11,6 +11,12 @@ output reserve), read from the Kilo config the session runs with
   running-session stop  min(Red, usable - 24k): the coordinator stops a BUSY session there,
                         asks it to commit and report, then hands off (engine _context_guard)
 
+The file is what the coding client itself runs with, so the thresholds are read from the
+file. The file follows the router (`follow_router`, v0.181.388): before a session starts, the
+persona's `limit` in the project's config is set to what the router serves when the two
+differ. Nothing else writes that value, so an older one is never put back. (A config that said
+200,000 while the router served far more made sessions hand off every few minutes.)
+
 A fixed number (context_ceiling_tokens, context_threshold) is used only when the window
 is unknown. The local Qwen persona (262,144 / 32,768) has 229,376 usable tokens: handoff
 ~217.9k, Amber ~172k, Red ~206k. A 200k Claude persona (200,000 / 8,192): 191,808 usable,
@@ -59,6 +65,79 @@ def model_limits(P, persona: str) -> Optional[tuple[int, int]]:
                 except (TypeError, ValueError):
                     return None
     return None
+
+
+ROUTER_CACHE_S = 600.0
+_ROUTER: dict = {}             # (project id, persona) -> (asked at, limits or None)
+
+
+def router_limits(P, persona: str, clock=time.time) -> Optional[dict]:
+    """{context, output} of `persona` as the router serves it, asked at most every ten
+    minutes. None: no router, an older router, or it knows no window."""
+    foundry = getattr(P, "foundry", None)
+    fn = getattr(foundry, "persona_limits", None)
+    if not persona or not callable(fn):
+        return None
+    key, now = (getattr(P, "id", ""), persona), clock()
+    hit = _ROUTER.get(key)
+    if hit and now - hit[0] < ROUTER_CACHE_S:
+        return hit[1]
+    try:
+        lim = fn(persona)
+    except Exception:                                             # noqa: BLE001 (the file stands)
+        return hit[1] if hit else None
+    lim = lim if isinstance(lim, dict) and int(lim.get("context") or 0) > 0 else None
+    _ROUTER[key] = (now, lim)
+    return lim
+
+
+def follow_router(P, persona: str, clock=time.time) -> Optional[dict]:
+    """Set the persona's `limit` in the project's coding-client config to what the router
+    serves, when the file names the persona and the two differ. Returns {"path", "context":
+    [old, new], "output": [old, new]} when the file was written, else None. Everything
+    outside that `limit` stays as it is, comments included. The output cap is changed only
+    when the router gives one."""
+    lim = router_limits(P, persona, clock)
+    if not lim:
+        return None
+    from foundry_automation import jsonc
+    from .kilo_config import kilo_path
+    try:
+        path = kilo_path(P.profile)
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        data = jsonc.parse(text)
+    except (OSError, ValueError, jsonc.JsoncError):
+        return None
+    new, was = text, None
+    for prov, block in ((data or {}).get("provider") or {}).items():
+        m = ((block or {}).get("models") or {}).get(persona) if isinstance(block, dict) else None
+        old = (m or {}).get("limit") if isinstance(m, dict) else None
+        if not isinstance(old, dict):
+            continue                                # the file sets no limit here: none is added
+        want = {**old, "context": int(lim["context"])}
+        if int(lim.get("output") or 0) > 0:
+            want["output"] = int(lim["output"])
+        if want == old:
+            continue
+        new = jsonc.replace_value(new, ("provider", prov, "models", persona, "limit"), want)
+        was = was or {"path": path, "context": [old.get("context"), want["context"]],
+                      "output": [old.get("output"), want.get("output")]}
+    if was is None or new == text:
+        return None
+    jsonc.parse(new)                                # never write a file that does not read back
+    tmp = path + ".limits.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="") as f:
+            f.write(new)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):                     # the replace did not happen: leave nothing
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+    return was
 
 
 def usable(P, persona: str) -> Optional[int]:

@@ -1171,13 +1171,15 @@ def _reseed_work(slot: dict, project: str, workspace: str, branch: str, box: dic
         rc, out = SK._run(SL.exec_argv(slot, [SL.checkout_cmd(slot), "slot/_keep",
                                               "--expect-project",
                                               re.sub(r"[^A-Za-z0-9_.-]", "", project)[:64]]
-                                       + (["--sync", "mcp_push"] if push else [])),
+                                       + (["--sync", "mcp_push"] if push else [])
+                                       + (["--tool-sources", box["tool_sources"]]
+                                          if box.get("tool_sources") else [])),
                           timeout=(max(STEP_TIMEOUT_S["checkout"],
                                        _num(slot.get("checkout_timeout_s")) + 300)
                                    if slot.get("os") == "windows" else STEP_TIMEOUT_S["checkout"]))
         if rc != 0 or "SLOT-CHECKOUT" not in out:
-            box["error"] = "slot-checkout: " + _host_error(rc, out, slot,
-                                                           script=SL.checkout_cmd(slot))
+            box["error"] = "slot-checkout: " + (SL.tools_refusal(out) or _host_error(
+                rc, out, slot, script=SL.checkout_cmd(slot)))
             return
         # an image older than v0.181.329 serves Rojo whatever it is asked: its doctor checks Rojo
         push = push and "(sync mcp_push)" in out
@@ -1562,6 +1564,11 @@ def tick(c, P, start=None) -> list:
                 box["place_ids"] = slot_place_env(P, slot).get("FOUNDRY_GATE_PLACE_IDS") or ""
             from .slotkeep import history_from
             box["history_from"] = history_from(c, P)         # its copy is empty: how far back it goes
+            from .automation import get as _auto_get
+            try:                                             # v0.181.388: the owner's allowed tool sources
+                box["tool_sources"] = SL.tool_sources(_auto_get(P, "slot_tool_sources"))
+            except Exception:                                # noqa: BLE001
+                box["tool_sources"] = ""
             args = (slot, P.id, P.profile.workspace, P.profile.branch, box)
             if start is not None:
                 start(_reseed_work, args)

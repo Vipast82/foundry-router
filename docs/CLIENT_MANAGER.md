@@ -43,6 +43,12 @@ bundled.
 
 ## Watchdog, requests and checks (workstream W5)
 
+A safe point is a moment when nothing of the coordinator's is working: no session of an active
+sprint, no gate runner, and no Lead or repair call in flight. A Lead call counts only while it
+can still be a session: its case is open, and the session it names, when it names one, is not
+recorded as over (a session with no record counts: it may be at work). A case that closes,
+by being resolved, cancelled or superseded, settles its own calls, so none is left "started".
+
 **Settings.** `client.unhealthy_restart_seconds` (default 300, 0 = never): a component that
 stays unhealthy this long is restarted (at a safe point for Kilo and the coordinator).
 `client.safe_restart_max_wait_minutes` (default 60): a safe-point restart that has waited this

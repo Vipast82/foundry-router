@@ -253,6 +253,22 @@ async def persona_route_info(name: str, request: Request, client: str = ""):
     p = svc.personas.get(name)
     res = {"name": name, "exists": p is not None, "enabled": bool(p and p.get("enabled")),
            "strict": False, "routes": [], "client_allowed": False, "client": "", "reason": ""}
+    if p is not None:
+        # v0.181.388: the window and output cap a session of this persona runs with (what
+        # /api/show and /v1/models say), so a coordinator can keep its coding client's
+        # config in step with the router
+        # Only where the figure is the persona's own: a strict persona (the lowest window of
+        # its whole chain, from the registry) or one with a context window set. For any other
+        # persona the window is the largest among the models reachable right now, which moves
+        # when a backend goes away and comes back; a config file must not follow that.
+        try:
+            from .ollama_api import persona_meta
+            m = persona_meta(svc, p)
+            fixed = bool(m.get("strict")) or int(p.get("context_window") or 0) > 0
+            res["limits"] = ({"context": m.get("context_length"),
+                              "output": m.get("max_output_tokens")} if fixed else None)
+        except Exception:                                         # noqa: BLE001
+            res["limits"] = None
     if client:
         c = next((c for c in svc.config_store.config.clients or [] if c.name == client), None)
         res["client"] = client

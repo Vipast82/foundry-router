@@ -1313,6 +1313,113 @@ class Coordinator:
             self.store.event(pid, tid, "checks_not_agreed", session_id=sid,
                              detail={"why": str(cf_state.get("why") or "")[:900]})
 
+    def _limits_follow_router(self, P: Project, tid: str, persona: str) -> None:
+        """Before a session starts: the persona's context limit in the project's coding-client
+        config is set to what the router serves (context_window.follow_router). The client
+        reads its config when it opens a folder, so its instance for this checkout is dropped
+        once: at once when no other session works in the folder, else before the first later
+        session that finds it free (a reload would end the sessions that run there). A track's
+        file is made from the main checkout's, so the main file is set too (its reload waits
+        for a session there). A lane on another machine is left alone: its file is not here.
+        A failure is an event and never blocks the start. v0.181.388."""
+        row = getattr(P.profile, "__dict__", {}).get("_track_row") or {}
+        if str((row.get("data") or {}).get("host") or ""):
+            return
+        self._limits_one(P, tid, persona, reload=True)
+        if self.tracks.is_track(P):
+            main = self.projects.get(P.id)
+            if main is not None and main is not P:
+                self._limits_one(main, tid, persona, reload=False)
+
+    def _limits_one(self, P: Project, tid: str, persona: str, reload: bool) -> None:
+        from . import context_window
+        try:
+            done = context_window.follow_router(P, persona)
+        except Exception as e:                                    # noqa: BLE001
+            self.store.event(P.id, tid, "warning", detail={
+                "context_limit": f"{type(e).__name__}: {e}"[:300], "persona": persona})
+            return
+        owed_key = "limits_reload:" + P.id + ":" + os.path.normcase(
+            os.path.realpath(P.profile.workspace))
+        try:
+            owed = bool(done) or self.store.meta(owed_key) == "1"
+        except Exception:                                         # noqa: BLE001
+            owed = bool(done)
+        if not owed:
+            return
+        dispose = getattr(P.client, "dispose", None)
+        here = self._sessions_in_folder(P) if reload else 0
+        reloaded, why = False, ""
+        if dispose is None:
+            why = "this client has no reload"
+        elif not reload:
+            why = "the next session in this folder"
+        elif here:
+            why = f"{here} session(s) work in this folder"
+        else:
+            try:
+                reloaded = dispose(P.profile.workspace) is not False
+                if not reloaded:
+                    why = "the client did not take the reload"
+            except Exception as e:                                # noqa: BLE001
+                why = f"{type(e).__name__}: {e}"[:300]
+        try:
+            self.store.set_meta(owed_key, "" if (reloaded or dispose is None) else "1")
+        except Exception:                                         # noqa: BLE001
+            pass
+        if done:
+            self.store.event(P.id, tid, "context_limit_updated", detail={
+                "persona": persona, "context": done["context"], "output": done["output"],
+                "file": os.path.basename(done["path"]), "reloaded": reloaded,
+                "reload_waits": why})
+        elif reloaded:
+            self.store.event(P.id, tid, "context_limit_reloaded", detail={"persona": persona})
+
+    def _sessions_in_folder(self, P: Project) -> int:
+        """Sessions of this project that are at work in this checkout's folder now. A session
+        whose folder was not recorded counts as here. A Lead's or a helper's session stays
+        "created" in the store for as long as it works, so those count, unless the row can
+        no longer be a session at work: a helper that never ran in the coding client (client
+        `foundry-direct`), a subagent of the coding client whose parent session has ended
+        (nothing ends a subagent's own row; a helper unit's row is ended by the helpers), or
+        a row made more than a day ago."""
+        want = os.path.normcase(os.path.realpath(P.profile.workspace))
+        n = 0
+        try:
+            rows = self.store.q(
+                "SELECT session_id, role, status, client, created_ts, data FROM sessions "
+                "WHERE project_id=? AND ended_ts IS NULL AND status NOT IN ('ended','aborted') "
+                "AND (status != 'created' OR role IN ('lead','helper'))", (P.id,))
+        except Exception:                                         # noqa: BLE001
+            return 1                                # it cannot be told: no reload now
+        from .config_pull import LIVE_SESSION_MAX_AGE_S
+        horizon = time.time() - LIVE_SESSION_MAX_AGE_S      # (created_ts is wall-clock time)
+        for r in rows:
+            try:
+                d = json.loads(r.get("data") or "{}") or {}
+            except (TypeError, ValueError):
+                d = {}
+            d = d if isinstance(d, dict) else {}
+            if r.get("status") == "created":
+                if str(r.get("client") or "") == "foundry-direct":
+                    continue
+                if float(r.get("created_ts") or 0) < horizon:
+                    continue
+                parent = str(d.get("parent") or "")
+                # (a helper unit also names a parent, and goes on working after its parent's
+                # session has ended: it counts until its own row is ended)
+                if parent and r.get("role") == "helper" and not d.get("unit"):
+                    try:
+                        up = self.store.session(parent) or {}
+                    except Exception:                             # noqa: BLE001
+                        up = {}
+                    if up and (up.get("status") in ("ended", "aborted") or up.get("ended_ts")):
+                        continue
+            folder = str(d.get("directory") or "")
+            if not folder or os.path.normcase(os.path.realpath(folder)) == want:
+                n += 1
+        return n
+
     def _kilo_reload_if_flagged(self, P: Project, tid: str) -> None:
         """A track whose kilo.jsonc changed (set-needs / set-slot: `kilo_reload` in its data):
         drop Kilo's instance for its worktree once, so this new session reads the new file.
@@ -1360,6 +1467,7 @@ class Coordinator:
         res = (existing or {}).get("result") or {}
         sid = res.get("session_id")
         if not sid:
+            self._limits_follow_router(P, tid, persona)
             self._kilo_reload_if_flagged(P, tid)
             sid = P.client.start_session(
                 directory=directory, title=f"{P.id} {tid} {phase} #{attempt}", persona=persona,
@@ -3754,7 +3862,9 @@ class Coordinator:
         fn = getattr(P.foundry, "persona_limits", None)
         if callable(fn):
             try:
-                lim = fn(persona) or {}
+                # (v0.181.388: the Foundry client has this now; asked at most every ten minutes)
+                from . import context_window
+                lim = context_window.router_limits(P, persona) or {}
                 ctx = lim.get("context") or lim.get("context_window")
                 if ctx:
                     return ({"context": ctx, "output": lim.get("output")

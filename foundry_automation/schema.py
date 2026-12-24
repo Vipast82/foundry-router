@@ -390,6 +390,8 @@ AUTOMATION_DEFAULTS: dict = {
     # v0.181.378 (slot_clean.py): an idle slot's old files, branches and history
     "slot_cleanup": True,
     "slot_history_days": 21,
+    # v0.181.388 (slot-checkout): tool sources the owner allows on the slots
+    "slot_tool_sources": [],
     # v0.181.379 (full_copy.py): the machine with the whole history has git read it again
     "full_copy_check_days": 7,
     # v0.181.355 (slot upgrade): an idle Windows slot whose scripts are behind runs its
@@ -1392,6 +1394,13 @@ _AUTO_DESC = {
                     "the slot. Nothing is removed from this machine or from the project's git server. A step that fails ends "
                     "it, leaves the slot usable and is told on the status board. Off = nothing "
                     "is removed.",
+    "slot_tool_sources": "Tool sources (owner/repo, as rokit.toml writes them, e.g. "
+                         "lune-org/lune) a slot may install from beside the ones it has used. A "
+                         "slot installs the tools the game's rokit.toml pins by itself, at any "
+                         "version, when it has installed from that source before or the commit "
+                         "it stands on names it. A tool from a new source stops the slot's "
+                         "checkout (the gate says which source) until you add the source here. "
+                         "An entry that is not owner/repo is ignored.",
     "slot_history_days": "How many days of history a slot keeps when slot_cleanup shortens it "
                          "(at least 1), and how much a new slot starts with. Never less than "
                          "back to the start of every open sprint. The slot's disk needs room for the new copy beside the old "

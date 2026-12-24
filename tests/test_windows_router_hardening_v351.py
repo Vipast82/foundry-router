@@ -670,10 +670,10 @@ def test_a_windows_ready_whose_settings_cannot_be_read_stores_nothing(app, clien
 
     def broken(project):
         raise RuntimeError("database is locked")
-    monkeypatch.setattr(svc.automation, "deployed", broken)
-    r = client.post(READY, headers=h, json={"lanes_user": "otherlanes"})
-    assert r.status_code == 503 and r.json()["error"]["code"] == "unavailable", r.text
-    monkeypatch.undo()
+    with monkeypatch.context() as m:
+        m.setattr(svc.automation, "deployed", broken)
+        r = client.post(READY, headers=h, json={"lanes_user": "otherlanes"})
+        assert r.status_code == 503 and r.json()["error"]["code"] == "unavailable", r.text
     assert _slot(app)["lanes_user"] == "slotlanes"
 
 
@@ -696,8 +696,8 @@ def test_a_windows_ready_reads_the_settings_once(app, client, monkeypatch):
     could fail as {} (no lanes account yet)."""
     h = _windows(app, client)
     from foundry_router import secrets_api
-    monkeypatch.setattr(secrets_api, "slot_settings", lambda *a, **k: {})
-    r = client.post(READY, headers=h, json={"lanes_user": "otherlanes"})
-    assert r.status_code == 409 and r.json()["error"]["code"] == "lanes_user_locked", r.text
-    monkeypatch.undo()
+    with monkeypatch.context() as m:
+        m.setattr(secrets_api, "slot_settings", lambda *a, **k: {})
+        r = client.post(READY, headers=h, json={"lanes_user": "otherlanes"})
+        assert r.status_code == 409 and r.json()["error"]["code"] == "lanes_user_locked", r.text
     assert _slot(app)["lanes_user"] == "slotlanes"

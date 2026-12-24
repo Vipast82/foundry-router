@@ -174,6 +174,27 @@ and session level (docs/BUDGETS.md). The coordinator's own limits come on
 top: `max_attempts`, `max_sessions_per_task`, `max_review_calls`,
 `max_task_minutes`, `session_timeout_minutes`.
 
+**A session's context limit follows the router.** The coding client hands a session off when
+it nears the limit its config names for the persona (`provider.<id>.models.<persona>.limit`), and
+the coordinator's own handoff reads the same file. Before the coordinator starts a sprint's
+session or a Lead's (not a helper's), it asks the router for the persona's window and output cap
+(at most every ten minutes) and sets the file's value when the two differ (event
+`context_limit_updated`). The router gives a figure for a strict persona and for one with a
+context window set; for any other persona the window moves with the backends that are up, and
+the file is left alone. Nothing else writes that value,
+so an older one does not come back. The client reads its config when it opens a folder, so its
+instance for that checkout is dropped once: at once when no other session works in the folder,
+else before the first later session that finds it free (`context_limit_reloaded`). A track's
+file is made from the main checkout's, so both are set. A file that names no limit for the
+persona gets none, an older router that gives no figure changes nothing, and a lane on another
+machine is not covered.
+
+**A track's first checkout.** `tracks start` gives `git worktree add` an hour (the first
+checkout of a game with many gigabytes of files takes minutes). A folder that is there already, from a start
+that was cut short, is taken only when its checkout is whole: on the track's branch, with no
+index lock, and with no tracked file missing from the folder. A folder with nothing but missing files is
+finished first. Anything else is refused with what to do, and no track is recorded.
+
 ### Locks, isolation, fairness
 
 Existing work blocks a task by default. To resume an explicitly approved handoff,
@@ -285,6 +306,7 @@ Victor decided on 2026-10-21.
 | `slot_disk_alert_pct` | `80` | Alert once a day per slot when its disk is this full (read every ten minutes, in the background). `0` = no alert. |
 | `slot_cleanup` | `true` | An idle remote slot is cleaned up once a day and after a sprint on it ended (see "The clean-up of an idle slot"). Off = nothing is removed. |
 | `slot_history_days` | `21` | Days of history a slot keeps when the clean-up shortens it (at least 1), never less than back to the start of every open sprint. |
+| `slot_tool_sources` | `[]` | Tool sources (owner/repo, as `rokit.toml` writes them) a slot may install from beside the ones it has used. See "The tools a slot installs" under Slot upkeep. |
 | `full_copy_check_days` | `7` | How often git reads the whole history of the game on the machine that holds the full copy (see "Which machine holds the whole history"). `0` = never. |
 | `slot_auto_fill` | `false` | A free Studio slot starts work by itself (see "Keeping the slots busy"). Off = the status board only says what would start. |
 | `slot_auto_fill_minutes` | `5` | A slot must have been free this long before something is started on it. |
@@ -517,6 +539,28 @@ outside the code packages (state, notes) are never sent; the gate's push line co
 | `sparse --yes` | `save-dirty` for the Blender checkouts, then set them to a sparse checkout without `docs/evidence` |
 | `repack --yes` | `git gc` on the slot's bare copy |
 | `clean --slot ID --yes` | the clean-up below on one idle slot now, step by step on the screen |
+
+**The tools a slot installs.** A slot's checkout installs the tools the game's `rokit.toml` pins
+whenever that list differs from what the slot last installed: on its first checkout, and on every
+later move to a commit whose list is another one. A tool from a source (owner/repo) the slot has
+installed from before, or that the commit it stands on names, installs by itself at any version.
+A tool from a new source waits for the owner: the checkout is refused before anything on the slot
+changes, the gate fails with the source's name, and the slot stays on its commit. Add the source
+to `slot_tool_sources` on the project's settings page and the next gate installs it; from then on
+the slot has used that source. The file is read strictly when a commit changes it: it may hold
+comments, the `[tools]` heading and lines `name = "owner/repo@version"`; a commit that makes it
+anything else, or that changes a tool list in a game that holds another one Rokit reads
+(`aftman.toml`, `foreman.toml`), is refused until the commit is put right (no setting lifts
+that), so nothing is installed unseen. A tool list that a
+commit does not touch is not asked about. A slot's first checkout of a game has nothing to
+compare with and installs what its commit pins (a new slot gets that commit from the reseed).
+The record of used sources is the slot's own, for whatever game it serves. A slot from before v0.181.388 has no record of
+what it installed: its next checkout looks at the tools, and a look that fails while the list
+did not move is a note in the gate's output, not a failed gate (the look is tried again at the
+next move). A tool list whose file name is not in small letters (`Rokit.toml`) is refused at
+every move after the slot's first checkout, also when the commit did not touch it: a disk
+that does not tell the cases apart would hand it to Rokit unseen. So is a `rokit.toml` that
+holds a NUL byte.
 
 ### The clean-up of an idle slot (`slot_clean.py`)
 
@@ -987,6 +1031,17 @@ finished sprint stood still, by cause, with the setting on or off.
 Events: `studio_calls_sync_retry`, `studio_calls_again`, `studio_calls_again_failed`,
 `gate_row_flipped`, `gate_row_steady`, `gate_rows_changed_code` (red, then green at other code). The measure is the share of red gate streaks that ended with
 no change of the game; it is counted with `quality_records` too.
+
+**A Studio slot is given back after a run.** When a run that a session asked for is over (a
+gate, or bot matches) and it ran on a Studio slot, the coordinator gives the slot's lock back
+at once, not at the session's end (event `slot_released_after_run`). The session's next run
+takes the slot again and waits if another lane has it. A run that took frames keeps the slot:
+its session may still fetch files from it; so does a second run of red rows. A run that
+stopped because of the sprint's own files gives the slot back too. Runs without a session (the
+command line, a track's merge batch, the automatic run during verification) end as they
+always did. This has no switch. What it changes for a session: after its run the slot may be
+at another lane's commit, so the result it gets tells it not to take in-Studio steps on the
+slot by hand and to ask for the gate again, which takes the slot and puts it at its HEAD.
 
 ### The replay set (`replayset.py`)
 

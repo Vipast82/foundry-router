@@ -274,6 +274,23 @@ class FoundryClient:
             f"/v1/foundry/personas/{urllib.parse.quote(persona, safe='')}/routes",
             {"client": client} if client else None)
 
+    def persona_limits(self, persona: str) -> Optional[dict]:
+        """{context, output}: the persona's window and output cap as the router serves them
+        (v0.181.388). None when the router is older, unreachable, or knows no window."""
+        info = self.persona_info(persona) or {}
+        lim = info.get("limits")
+        try:
+            ctx = int((lim or {}).get("context") or 0)
+        except (TypeError, ValueError):
+            ctx = 0
+        if ctx <= 0:
+            return None
+        try:
+            out = int((lim or {}).get("output") or 0)
+        except (TypeError, ValueError):
+            out = 0
+        return {"context": ctx, "output": out}
+
     # -- the player walk (router: player_walk.py; coordinator: walk.py) -------------------
 
     def walk_info(self, project_id: str, run_id: str = "") -> dict:

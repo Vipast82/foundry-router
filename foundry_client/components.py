@@ -260,15 +260,62 @@ def safe_point(state_dir: str, game_dir: str = "") -> tuple[bool, str]:
     return (not busy), ("safe" if not busy else "; ".join(busy))
 
 
+_CASE_CLOSED = ("RESOLVED", "CANCELLED")
+_SESSION_OVER = ("ended", "aborted")
+
+
 def _lead_busy(c) -> list[str]:
     """Lead / repair sessions in flight (the lead edits a BLOCKED task, so the task
-    state alone never shows it)."""
+    state alone never shows it).
+
+    v0.181.388: a started row counts only while it can still be a session: its case is
+    open, and the session it names, when it names one, is not recorded as over. A row left
+    behind by a case that was cancelled weeks ago counted as "1 lead session in flight" for
+    ever, so no safe point ever came and every restart had to be forced."""
     try:
-        n = c.execute("SELECT count(*) FROM recovery_actions WHERE kind IN "
-                      "('lead_call','repair_session') AND status='started'").fetchone()[0]
+        rows = c.execute("SELECT case_id, detail FROM recovery_actions WHERE kind IN "
+                         "('lead_call','repair_session') AND status='started'").fetchall()
     except sqlite3.Error:
-        return []                                   # no lead tables: no lead
+        try:                                        # an older table without `detail`
+            rows = [(r[0], None) for r in c.execute(
+                "SELECT case_id FROM recovery_actions WHERE kind IN "
+                "('lead_call','repair_session') AND status='started'").fetchall()]
+        except sqlite3.Error:
+            return []                               # no lead tables: no lead
+    n = sum(1 for case_id, detail in rows
+            if not _case_closed(c, case_id) and not _session_over(c, detail))
     return [f"{n} lead session(s) in flight"] if n else []
+
+
+def _case_closed(c, case_id) -> bool:
+    """Is the row's case resolved, cancelled or gone? (No cases table: it cannot be told, so
+    the row counts, as before.)"""
+    try:
+        r = c.execute("SELECT state FROM recovery_cases WHERE case_id=?", (case_id,)).fetchone()
+    except sqlite3.Error:
+        return False
+    return r is None or str(r[0] or "") in _CASE_CLOSED
+
+
+def _session_over(c, detail) -> bool:
+    """Does the row name a session whose record says it is over? A row that names none (the
+    call is still being made) is not over, and neither is one whose session has no record: a
+    session taken up again after a restart can be at work without one, and the coordinator
+    never removes a record."""
+    try:
+        sid = str((json.loads(detail or "{}") or {}).get("session_id") or "")
+    except (ValueError, TypeError, AttributeError):
+        sid = ""
+    if not sid:
+        return False
+    try:
+        r = c.execute("SELECT status, ended_ts FROM sessions WHERE session_id=?", (sid,)).fetchone()
+    except sqlite3.Error:
+        try:
+            r = c.execute("SELECT status, NULL FROM sessions WHERE session_id=?", (sid,)).fetchone()
+        except sqlite3.Error:
+            return False
+    return r is not None and (str(r[0] or "") in _SESSION_OVER or bool(r[1]))
 
 
 def _runner_busy(c) -> list[str]:
