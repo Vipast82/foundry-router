@@ -5433,8 +5433,8 @@ function _connectHelp(preset, name, key, ep) {
       pre(`"provider": { "foundry": { "options": {\n  "baseURL": "${ep.openai}",\n  "apiKey": "${k}" } } }`),
     coordinator: `<p><b>Coordinator</b> (on the machine that runs <code>python -m foundry_coordinator</code>): the
       profile's <code>[foundry] key_env</code> names the variable (default <code>FOUNDRY_COORDINATOR_KEY</code>),
-      and <code>url</code> is <code>${esc(ep.foundry)}</code>. Windows:</p>` + pre(`setx FOUNDRY_COORDINATOR_KEY "${k}"`) +
-      `<p class="hint">Open a new terminal afterwards. Linux/macOS: <code>export FOUNDRY_COORDINATOR_KEY=…</code></p>`,
+      and <code>url</code> is <code>${esc(ep.foundry)}</code>. With the Foundry Client: its page → Secrets, name <code>FOUNDRY_COORDINATOR_KEY</code>; only the coordinator gets it.</p>
+      <p class="hint">Without the client, set the variable in the terminal that starts the coordinator, for that terminal only. Windows: <code>$env:FOUNDRY_COORDINATOR_KEY = "…"</code>. Linux/macOS: <code>export FOUNDRY_COORDINATOR_KEY=…</code></p>`,
     training: `<p><b>Training pipeline</b>: set <code>FOUNDRY_TRAINING_KEY</code> where <code>python -m foundry_training</code> runs.</p>` +
       pre(`setx FOUNDRY_TRAINING_KEY "${k}"`),
     admin: `<p><b>Admin key</b>: needed only if "Protect the web UI" is on. The UI asks for it once per browser.</p>`,

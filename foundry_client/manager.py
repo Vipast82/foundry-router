@@ -13,10 +13,11 @@ import time
 from pathlib import Path
 from typing import Callable, Optional
 
+from foundry_platform import keys as KEYS
 from . import __version__, secrets
 from . import components as _components
 from .components import (Spec, build, kilo_config_path, project_ids, safe_point, stack_argv)
-from .config import COMPONENTS, config_path, expand, validate
+from .config import COMPONENTS, OWNER_KEY, config_path, expand, validate
 from .link import RouterLink
 from .probe import pid_alive
 from .release_source import SourceList
@@ -659,10 +660,15 @@ class Manager:
         missing = [k for k in s.secrets if not secrets.get(k)]
         if missing:
             pr.state, pr.detail = "error", "missing secret(s): " + ", ".join(missing) + \
-                " (set them in Settings)"
+                " (set them on the Secrets tab)"
             pr.next_try = self.clock() + 30
             return
-        env = {**os.environ, **s.env, **secrets.env_for(s.secrets)}
+        # v0.181.398: a component gets the keys it declares and those its own config names, not
+        # every key this user has set; the log says which were left out (names, never a value)
+        keep = _components.keys_from_the_user(self.cfg, s.name)
+        env = {**KEYS.without(keep=keep), **s.env, **secrets.env_for(s.secrets)}
+        env = {k: env[k] for k in KEYS.but(env, OWNER_KEY)}     # also when old settings name it
+        left = sorted(k for k in os.environ if KEYS.is_key(k) and k not in env)
         path = self.log_dir / f"{s.name}.log"
         try:
             if path.stat().st_size > LOG_MAX:
@@ -672,6 +678,9 @@ class Manager:
         logf = open(path, "ab", buffering=0)
         logf.write(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} start: {self._show(s.argv)}\n"
                    .encode())
+        if left:
+            logf.write(("=== not passed on (this component does not name them): "
+                        + ", ".join(left) + "\n").encode())
         try:
             pr.p = self.popen(s.argv, cwd=s.cwd or None, env=env, stdout=logf,
                               stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
@@ -897,7 +906,7 @@ class Manager:
                 expand(cfg["workspace"]["profiles"]), "kilo-config", project, "--path", path]
         if not dry_run:
             argv.append("--apply")
-        env = {**os.environ, **secrets.env_for(cfg["components"]["coordinator"].get("secrets") or [])}
+        env = {**KEYS.without(), **secrets.env_for(cfg["components"]["coordinator"].get("secrets") or [])}
         try:
             r = self.run(argv, capture_output=True, text=True, timeout=120, env=env,
                          cwd=expand(cfg["workspace"]["deploy"]) or None, creationflags=NO_WINDOW)

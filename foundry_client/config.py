@@ -16,8 +16,11 @@ from typing import Any
 import tomli_w
 
 from foundry_automation.agent_backends import OPENCODE, OPENCODE_LEGACY_PORT
+from foundry_platform import keys as KEYS
 
 from . import APP_ID
+
+OWNER_KEY = "FOUNDRY_OWNER_KEY"      # owner_agent.py KEY_ENV: for a program the owner starts
 
 # "opencode" (v0.181.247): an OpenCode server beside Kilo, off by default (agent_backends.py)
 COMPONENTS = ("kilo", "opencode", "coordinator", "supervisor", "rojo", "blender", "acestep-music",
@@ -218,6 +221,10 @@ def validate(cfg: dict) -> list[str]:
         for k in ("args", "secrets"):
             if k in comp and not (isinstance(comp[k], list) and all(isinstance(x, str) for x in comp[k])):
                 errs.append(f"components.{name}.{k} must be a list of strings")
+        named = comp.get("secrets") if isinstance(comp.get("secrets"), list) else []
+        if any(not KEYS.but([str(x)], OWNER_KEY) for x in named):
+            errs.append(f"components.{name}.secrets names {OWNER_KEY}: that key is for a program "
+                        "the owner starts (docs/OWNER.md), no component gets it")
         if "env" in comp and not (isinstance(comp["env"], dict)
                                   and all(isinstance(v, str) for v in comp["env"].values())):
             errs.append(f"components.{name}.env must map names to strings")

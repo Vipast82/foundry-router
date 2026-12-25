@@ -119,7 +119,10 @@ show or store what it holds. Set it yourself, with the key of step 2: Windows St
 environment variables for your account", New, name `FOUNDRY_OWNER_KEY`, the key as its value.
 (`setx FOUNDRY_OWNER_KEY "<the key>"` in PowerShell does the same, but the line with the key
 then stands in PowerShell's history file.) Windows keeps the variable for your user, readable by
-the programs you start, as every user variable is. Programs that are already open do not see it:
+the programs you start, as every user variable is. The Foundry Client does not pass it on: its own
+Kilo and OpenCode servers, where the coordinator's sessions run, start without it, and those
+sessions may not call the Owner tools. Use the Owner agent in the Kilo panel of Visual Studio
+Code or from a terminal. Programs that are already open do not see the variable:
 close and open Visual Studio Code and your terminals once. While the variable is not set both programs send an empty key and the
 router answers 401; Kilo shows the tool server as failed with "401".
 

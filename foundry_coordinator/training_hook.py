@@ -22,6 +22,7 @@ Capture failure policy (`[training.capture] on_failure`):
 
 from __future__ import annotations
 import foundry_platform as _plat
+from foundry_platform import keys as KEYS
 
 import json
 import os
@@ -231,7 +232,7 @@ def launch_auto(store, P, t: dict, state_dir: str) -> bool:
     if a.get("store"):
         cmd += ["--store", os.path.expanduser(str(a["store"]))]
     cmd += ["auto", "--spool", spool]
-    env = dict(os.environ)
+    env = {**os.environ, **KEYS.held()}     # the import reads the sessions with the same keys
     try:
         _spawn(cmd, os.path.join(spool, "auto.log"), env)
     except Exception as e:                                        # noqa: BLE001

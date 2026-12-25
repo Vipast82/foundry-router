@@ -49,6 +49,24 @@ can still be a session: its case is open, and the session it names, when it name
 recorded as over (a session with no record counts: it may be at work). A case that closes,
 by being resolved, cancelled or superseded, settles its own calls, so none is left "started".
 
+**Which keys a component gets.** A component starts with the environment of the client, less the
+Foundry, Kilo and OpenCode keys set there (a name with KEY, TOKEN, PASSWORD or SECRET in it), and
+with the secrets it declares under `components.<name>.secrets`. Of the keys set as variables of
+the user it also gets:
+
+- Kilo and OpenCode: their own (`KILO_...`, `OPENCODE_...`), those their config files name as
+  `{env:NAME}` (the project's, its `.kilo` or `.opencode` folder, the user's, and what `KILO_CONFIG`, `KILO_CONFIG_DIR` and `KILO_CONFIG_CONTENT`, or the same with `OPENCODE_`, point to or hold), and `FOUNDRY_KEY`
+  when one of these files has the media adapter;
+- the coordinator and the upgrade supervisor: those the coordinator declares, those the project
+  profiles name (`key_env`, `password_env` and the like), and `FOUNDRY_COORDINATOR_KEY`,
+  `FOUNDRY_TRAINING_KEY`, `KILO_SERVER_PASSWORD` and `OPENCODE_SERVER_PASSWORD`.
+
+No component gets the Owner agent's key. The start line in the component's log is followed by the
+names that were not passed on, and the Doctor lists the ones no component gets. When a component
+needs one of them: add the name to the component's keys under Settings
+and store the value on the Secrets tab. A declared key with no stored value keeps the component from
+starting. A config file that names another key counts from the component's next start.
+
 **A coordinator on another release than its checkout.** "Restart client" takes up the
 components that run already, so after the checkout moved, the coordinator can still be the
 code of before. The coordinator's card says so ("It runs v…; the checkout it starts from
@@ -97,7 +115,7 @@ counts paid review calls in flight; a restart repeats such a call.
 old `[components.media]` table is dropped from `client.toml` on load (the previous file is kept
 as `client.toml.before-migration`). The Doctor checks that `kilo.jsonc` has a `foundry-media`
 entry whose script exists and that `FOUNDRY_KEY` reaches Kilo (entry environment, the Kilo
-component's secrets, the user environment, or the adapter's `foundry-media.json`). When none of
+component's secrets, the user environment, which is passed on for this adapter, or the adapter's `foundry-media.json`). When none of
 those has it but the entry runs a launcher script that loads the key itself (for example
 `config/workstation/start_media_adapter.ps1`, which reads the DPAPI file
 `~/.foundry-coordinator/media-credential.xml`), the Doctor runs the launcher's own check mode

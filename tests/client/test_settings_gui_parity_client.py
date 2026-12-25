@@ -37,8 +37,6 @@ PKG = ROOT / "foundry_client"
 EXEMPT = {
     "client.update_repo": "the release source the self-update installs from; a page that "
                           "can change it can point updates at any repository",
-    "components.*.secrets": "which keyring secrets go into a component's environment: a code "
-                            "contract (the secret values are set on the Secrets tab)",
     "components.*.after": "start order between components: a code contract, not a preference",
 }
 

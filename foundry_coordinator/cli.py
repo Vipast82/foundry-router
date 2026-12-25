@@ -72,6 +72,7 @@ import threading
 import time
 
 import foundry_platform as _plat
+from foundry_platform import keys as KEYS
 
 from . import states as S
 from .adapters import build_project
@@ -869,7 +870,7 @@ def _bridge(c: Coordinator, a):
     tel = (getattr(P0.profile, "raw", None) or {}).get("telemetry")
     key = ""
     if isinstance(tel, dict) and tel.get("key_env"):
-        key = os.environ.get(tel["key_env"], "")
+        key = KEYS.get(tel["key_env"])
     key = key or P0.profile.secret(P0.profile.foundry, "key")
     f = FoundryClient(P0.profile.foundry["url"], key=key, timeout=30)
     return TelemetryBridge(list(c.projects.values()), c.store.path, f,
@@ -1712,6 +1713,12 @@ def _tracks(c: Coordinator, a) -> int:
     return 0
 
 
+def _hold_keys(c: Coordinator) -> None:
+    """v0.181.398: the coordinator's own keys stay in its memory; a check, a hook, a gate script
+    or a command it starts gets an environment without them."""
+    KEYS.hold(n for P in c.projects.values() for n in P.profile.key_names())
+
+
 def _dispatch(a, c: Coordinator) -> int:
     s = c.store
     if a.cmd == "doctor":
@@ -1784,6 +1791,7 @@ def _dispatch(a, c: Coordinator) -> int:
         # database; the claim refuses it
         me = s.claim_owner()
         try:
+            _hold_keys(c)
             for line in c.tick():
                 print(line)
         finally:
@@ -1791,6 +1799,7 @@ def _dispatch(a, c: Coordinator) -> int:
         return 0
     if a.cmd == "run":
         me = s.claim_owner(force=a.force)
+        _hold_keys(c)
         _tell_start(c)
         bridge = None
         if a.control:

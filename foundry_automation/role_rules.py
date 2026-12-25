@@ -115,6 +115,7 @@ STUDIO_NEVER_ALWAYS = ("*manage_monetization", "*upload_image", "*insert_asset",
                        # v0.181.303 (Victor): the official server's submit_feedback sends
                        # text to Roblox from the creator's account; no session sends it
                        "*submit_feedback")
+OWNER_TOOLS = ("foundry-owner_*", "foundry_owner_*")
 STUDIO_NEVER = STUDIO_NEVER_ALWAYS[:3] + STUDIO_SCRIPT_WRITE + STUDIO_NEVER_ALWAYS[3:]
 # the only role the manual mode lifts STUDIO_SCRIPT_WRITE for
 MANUAL_SYNC_ROLES = ("implementer",)
@@ -140,7 +141,9 @@ _SECRET_BASH = ("*_secrets*", "*credential*", "*.foundry-coordinator*",
                 "* .env", "* .env.*", "* .env *", "*/.env", "*/.env.*", "*/.env *",
                 "*\\.env", "*\\.env.*", "*\\.env *",
                 "env", "printenv*", "set", "export", "*$env:*", "*$Env:*", "*$ENV:*",
-                "*Env:*", "*env:*", "*FOUNDRY_COORDINATOR_KEY*", "*KILO_SERVER_PASSWORD*")
+                "*Env:*", "*env:*", "*FOUNDRY_COORDINATOR_KEY*", "*KILO_SERVER_PASSWORD*",
+                "*OPENCODE_SERVER_PASSWORD*", "*FOUNDRY_KEY*", "*FOUNDRY_CLIENT_KEY*",
+                "*FOUNDRY_OWNER_KEY*", "*FOUNDRY_MCP_TOKEN*", "*FOUNDRY_TRAINING_KEY*")
 # git: every push (2026-10-27, Victor: the coordinator pushes master, always; sessions
 # never push, CLOSE included; tracks never push, the merge stage publishes), force,
 # ref deletion, tag push / deletion, history rewrites, hook bypasses.
@@ -187,6 +190,11 @@ def _hard() -> list[dict]:
                            "Studio script edits are never allowed: scripts change through "
                            "git (only [animaluprising] studio_sync = \"manual\" lets the "
                            "implementer copy committed code into Studio)"})
+    # v0.181.398: the Owner tools are for the agent the owner starts, never for a session of a
+    # coordinator (both spellings a program may give the server's name)
+    for pat in OWNER_TOOLS:
+        out.append({"permission": pat, "pattern": "*", "action": "deny",
+                    "why": "the Owner tools are for the owner's own agent only"})
     return out
 
 
@@ -420,7 +428,7 @@ def validate(role_rules: Any, where: str = "role_rules") -> tuple[list[dict], li
                 err(f"{base}.extra[{i}]", "must be {permission, pattern, action: allow|ask|deny}")
             elif r.get("action") != "deny" and (
                     (r["permission"], r.get("pattern", "*")) in hard or
-                    any(wildcard(r["permission"], n) for n in STUDIO_NEVER)):
+                    any(wildcard(r["permission"], n) for n in STUDIO_NEVER + OWNER_TOOLS)):
                 warn(f"{base}.extra[{i}]", "always denied (hard deny)", "hard_deny_overrides")
     return errors, warnings
 

@@ -49,6 +49,7 @@ import time
 import uuid
 from typing import Any, Optional
 
+from foundry_platform import keys as KEYS
 from .adapters.foundry import FoundryError
 from .adapters.clientset import for_role, worker_client_of
 from .obligations import clause_negated, directive_violations, is_model_actor, migrate_schema
@@ -349,7 +350,7 @@ def known_secrets(P) -> set:
         if isinstance(o, dict):
             for k, v in o.items():
                 if str(k).endswith("_env") and isinstance(v, str) and v:
-                    out.add(os.environ.get(v, ""))
+                    out.add(KEYS.get(v))
                 walk(v)
         elif isinstance(o, list):
             for v in o:

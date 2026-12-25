@@ -46,7 +46,8 @@ Safety built in:
   the agent to poll with `image_job_status`. Asking again for an image already
   saved returns the existing file.
 - **No secrets in config files**: the key comes from `FOUNDRY_KEY` (Windows:
-  a user environment variable; Linux: a 0600 key file read by the launcher).
+  a user environment variable, which the Foundry Client passes on to a Kilo or OpenCode whose
+  config has this adapter; Linux: a 0600 key file read by the launcher).
 
 ## Install: Windows
 

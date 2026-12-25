@@ -52,6 +52,7 @@ import uuid
 from typing import Callable, Optional
 
 import foundry_platform as _plat
+from foundry_platform import keys as KEYS
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")          # tracks/manager.py NAME_RE
 PROJECT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -293,7 +294,7 @@ class LaneHost:
         argv = check_git_argv(argv, branch=str(row.get("branch") or ""))
         extra = {k: str(v) for k, v in (env or {}).items() if env_allowed(k)}
         # the real commits, never one a session showed in place of another (git replace, grafts)
-        e = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never",
+        e = {**KEYS.without(), "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never",
              "GIT_NO_REPLACE_OBJECTS": "1",
              "GIT_GRAFT_FILE": os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                             "no-grafts"), **extra}
@@ -506,13 +507,13 @@ class LaneHost:
         if run["cancel"]:
             return 130
         extra = {k: str(v) for k, v in (env or {}).items() if env_allowed(k)}
-        base = base_env if base_env is not None else os.environ
+        base = KEYS.without(base_env)          # v0.181.398: what it starts needs no key of the agent's
         try:
             # its own process group, so a cancel or a timeout ends everything it started
             # (a check's test runner, rokit's downloads), not only this child
             p = subprocess.Popen(argv, cwd=cwd, stdout=log, stderr=subprocess.STDOUT,
                                  stdin=subprocess.DEVNULL,
-                                 env={**base, **extra} if (extra or base_env is not None) else None,
+                                 env={**base, **extra},
                                  **_plat.group_kw())
         except FileNotFoundError as e:
             log.write(f"LANE command not found: {e}\n".encode("utf-8"))
@@ -682,7 +683,7 @@ class LaneHost:
             r = subprocess.run(["git", "-C", store, "rev-parse", "--verify", "-q",
                                 f"refs/heads/{branch}"], capture_output=True, text=True,
                                encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
-                               timeout=60, **_plat.no_window_kw())
+                               timeout=60, env=KEYS.without(), **_plat.no_window_kw())
             if r.returncode == 0 and r.stdout.strip() == base:
                 self._sub(["git", "-C", store, "update-ref", "-d", f"refs/heads/{branch}", base],
                           clean, log, timeout=60)

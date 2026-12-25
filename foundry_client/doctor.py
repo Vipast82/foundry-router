@@ -3,6 +3,7 @@ answers {id, label, status, detail}; status is ok | warn | fail | info (info = o
 not set up)."""
 from __future__ import annotations
 import foundry_platform as _plat
+from foundry_platform import keys as KEYS
 from foundry_platform import winacl
 
 import os
@@ -11,11 +12,11 @@ import subprocess
 import sys
 
 from . import secrets
-from .components import (kilo_config_path, kilo_health, port_open, project_ids)
+from .components import (ADAPTER_MARKERS, keys_from_the_user, kilo_config_path, kilo_health,
+                         port_open, project_ids)
 from .config import expand
 from .probe import NO_WINDOW, port_owner_pid
 
-ADAPTER_MARKERS = ("foundry_media_mcp", "foundry-media")
 SCRIPT_EXTS = (".py", ".ps1", ".cmd", ".bat", ".sh")
 LAUNCHER_CHECK_TIMEOUT = 30
 
@@ -147,6 +148,17 @@ def run(mgr) -> dict:
     checks.append(_c("secrets", "Secrets", "fail" if miss else "ok",
                      ("missing: " + ", ".join(miss) + " (Secrets tab)") if miss else
                      (", ".join(needed) + " present") if needed else "none needed"))
+
+    # v0.181.398: keys set as variables of the user that no component gets (names only)
+    mine = {k for k in os.environ if KEYS.is_key(k) and not k.startswith("FOUNDRY_CLIENT_SECRET_")}
+    for n, c in comps.items():
+        if c["enabled"]:
+            mine = KEYS.but(mine, *(c.get("secrets") or []), *keys_from_the_user(cfg, n))
+    if mine:
+        checks.append(_c("user_keys", "Keys of the user", "info",
+                         "no component gets " + ", ".join(sorted(mine)) + ". That is right for a key "
+                         "of another program; when a component needs one, add the name to its keys "
+                         "(Settings) and store the value (Secrets tab)"))
 
     # Kilo reachability with the password
     if comps["kilo"]["enabled"]:
@@ -318,7 +330,7 @@ def _adapter_check(mcp: dict, cfg: dict) -> dict:
     env = (e.get("environment") or e.get("env") or {}) if isinstance(e, dict) else {}
     key_note, warn = "", ""
     if argv and not problems and not _key_available(argv, env, cfg):
-        verdict, note = _launcher_self_check(argv, env)
+        verdict, note = _launcher_self_check(argv, env, keys_from_the_user(cfg, "kilo"))
         if verdict == "ok":
             key_note = note
         elif verdict == "warn":
@@ -347,13 +359,15 @@ def _argv(e) -> list:
 
 def _key_available(argv: list, env: dict, cfg: dict) -> bool:
     """Kilo spawns the adapter, which inherits Kilo's environment. The key can come from the
-    entry's own environment, from the client (a Kilo secret), from the user's environment, or
-    from the adapter's foundry-media.json."""
-    if env.get("FOUNDRY_KEY") or os.environ.get("FOUNDRY_KEY"):
+    entry's own environment, from the client (a Kilo secret), from the user's environment
+    (which the client passes on to a Kilo whose config has the adapter), or from the adapter's
+    foundry-media.json."""
+    passed = "FOUNDRY_KEY" in keys_from_the_user(cfg, "kilo")
+    if env.get("FOUNDRY_KEY") or (passed and os.environ.get("FOUNDRY_KEY")):
         return True
     if "FOUNDRY_KEY" in (cfg["components"]["kilo"].get("secrets") or [])             and secrets.status(["FOUNDRY_KEY"]).get("FOUNDRY_KEY"):
         return True
-    if _user_env_has_key():
+    if passed and _user_env_has_key():
         return True
     for a in argv:
         f = os.path.join(os.path.dirname(expand(a)), "foundry-media.json")
@@ -391,7 +405,7 @@ _SETS_KEY = re.compile(r"FOUNDRY_KEY['\"]?\]?\s*=(?!=)", re.I)
 _PS_CHECK = re.compile(r"\[switch\]\s*\$Check\b", re.I)
 
 
-def _launcher_self_check(argv: list, env: dict) -> tuple:
+def _launcher_self_check(argv: list, env: dict, keep=()) -> tuple:
     """For an entry whose launcher script provides the key itself, run the launcher's own check
     mode (-Check for a PowerShell script with a [switch]$Check, --check otherwise) and trust its
     exit code. Returns (verdict, note): ok | warn | fail, or ("", "") when the launcher neither
@@ -415,7 +429,8 @@ def _launcher_self_check(argv: list, env: dict) -> tuple:
             return "warn", (f"{base} loads FOUNDRY_KEY itself but has no check mode, so the "
                             "Doctor cannot confirm it works")
         return "", ""
-    run_env = {**os.environ, **{str(k): str(v) for k, v in (env or {}).items()}}
+    # the environment Kilo would hand it (v0.181.398): `keep` are the keys that reach Kilo
+    run_env = {**KEYS.without(keep=keep), **{str(k): str(v) for k, v in (env or {}).items()}}
     try:
         r = subprocess.run([expand(a) for a in argv] + [flag], env=run_env, capture_output=True,
                            text=True, timeout=LAUNCHER_CHECK_TIMEOUT,

@@ -2,9 +2,11 @@
 whether a restart must wait for a safe point (no live coding session)."""
 from __future__ import annotations
 import foundry_platform as _plat
+from foundry_platform import keys as KEYS
 
 import json
 import os
+import re
 import shutil
 import socket
 import sqlite3
@@ -939,6 +941,73 @@ def kilo_config_path(cfg: dict, project: str = "") -> str:
     ws = project_workspace(cfg, project)
     return expand(ws.get("kilo_config") or "") or (
         os.path.join(expand(ws["game"]), "kilo.jsonc") if ws.get("game") else "")
+
+
+_ENV_REF = re.compile(r"\{env:([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+# what the coordinator and the training import read when a profile names no variable
+_COORDINATOR_KEYS = ("FOUNDRY_COORDINATOR_KEY", "FOUNDRY_TRAINING_KEY", "KILO_SERVER_PASSWORD",
+                     "OPENCODE_SERVER_PASSWORD")
+# an entry of the media adapter in a Kilo or OpenCode config: it reads FOUNDRY_KEY from the
+# environment it inherits, so no {env:...} names it
+ADAPTER_MARKERS = ("foundry_media_mcp", "foundry-media")
+
+
+def keys_from_the_user(cfg: dict, name: str) -> set:
+    """The keys a component may still take from this user's own variables, by name, beside the
+    secrets it declares (v0.181.398). Never the Owner agent's, which is for a program the owner
+    starts.
+
+    Kilo and OpenCode: their own (KILO_..., OPENCODE_...), those their config files name as
+    {env:NAME}, in the projects and in the user's own folder, and FOUNDRY_KEY when one of these
+    files has the media adapter. The coordinator and the upgrade supervisor: those the
+    coordinator declares, those the project profiles name, and its defaults."""
+    from foundry_automation import owner_agent as OA
+    comps = cfg.get("components") or {}
+    if name in ("coordinator", "supervisor"):
+        out = {*_COORDINATOR_KEYS, *((comps.get("coordinator") or {}).get("secrets") or [])}
+        root = expand((cfg.get("workspace") or {}).get("profiles") or "")
+        for f in (sorted(Path(root).glob("*/project.toml")) if root else []):
+            out |= KEYS.named(_toml(f))
+        return KEYS.but(out, OA.KEY_ENV)
+    if name not in ("kilo", "opencode"):
+        return set()
+    env = {**os.environ, **((comps.get(name) or {}).get("env") or {})}
+    files = [OA.config_dir(name, env) / f for f in OA.FILES[name]]
+    pre = name.upper()
+    if env.get(f"{pre}_CONFIG"):
+        files.append(Path(expand(env[f"{pre}_CONFIG"])))
+    if env.get(f"{pre}_CONFIG_DIR"):
+        files += [Path(expand(env[f"{pre}_CONFIG_DIR"])) / f for f in OA.FILES[name]]
+    for pid in ["", *((cfg.get("workspace") or {}).get("projects") or {})]:
+        try:
+            kilo = kilo_config_path(cfg, pid)
+        except Exception:                                         # noqa: BLE001
+            continue
+        if kilo:
+            here = Path(kilo).parent
+            files += [Path(kilo)] + [d / f for d in (here, here / f".{name}") for f in OA.FILES[name]]
+    out = {k for k in os.environ if k.upper().startswith(name.upper() + "_")}
+    texts = [str(env.get(f"{pre}_CONFIG_CONTENT") or "")]
+    for f in files:
+        try:
+            texts.append(f.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            continue
+    for text in texts:
+        out |= set(_ENV_REF.findall(text))
+        if any(m in text.lower() for m in ADAPTER_MARKERS):
+            out.add("FOUNDRY_KEY")
+    return KEYS.but(out, OA.KEY_ENV)
+
+
+def _toml(f: Path) -> dict:
+    import tomllib
+    try:
+        return tomllib.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
 
 
 def _q(x: str) -> str:

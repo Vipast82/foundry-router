@@ -235,6 +235,7 @@ def test_a_big_component_log_starts_anew_and_the_last_one_is_kept(tmp_path, monk
     monkeypatch.setattr(manager.Manager, "_event", lambda *a: None)
     m = manager.Manager.__new__(manager.Manager)
     m.log_dir, m.clock, m._show = tmp_path, time.time, " ".join
+    m.cfg = {}                                               # v0.181.398: read at a launch
     m.popen = lambda argv, **k: types.SimpleNamespace(pid=1)
     spec = types.SimpleNamespace(name="kilo", problem="", secrets=[], env={}, argv=["kilo"], cwd="")
     log = tmp_path / "kilo.log"

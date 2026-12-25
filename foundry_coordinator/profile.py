@@ -23,6 +23,7 @@ import tomllib
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from foundry_platform import keys as KEYS
 from foundry_automation.profile_checks import (allowed_dirs, approval_rules, client_tables,
                                                plain_tables, verify_checks)
 from foundry_automation.schema import (  # noqa: F401  (re-exported; the shared schema)
@@ -241,9 +242,14 @@ class Profile:
         return p == root or p.startswith(root + os.sep)
 
     def secret(self, section: dict, key: str) -> str:
-        """Read a secret from the environment variable a profile names."""
-        name = section.get(key + "_env") or ""
-        return os.environ.get(name, "") if name else ""
+        """Read a secret from the environment variable a profile names (a running coordinator
+        holds it in memory: foundry_platform/keys.py)."""
+        return KEYS.get(section.get(key + "_env") or "")
+
+    def key_names(self) -> set:
+        """Every variable this profile names as a secret: the values of its `*_env` settings
+        that are a password, a key or a token."""
+        return KEYS.named(self.raw or {})
 
 
 def _walk_secrets(d: Any, where: str = "") -> list[str]:

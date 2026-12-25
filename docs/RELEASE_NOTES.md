@@ -1,3 +1,16 @@
+## v0.181.398 - Components, checks and tools get the keys they name
+
+- **The Foundry Client starts a component with the keys it declares** (its `secrets`, now a field on the Settings page). Of the keys set as variables of the user, Kilo and OpenCode get their own, those their config files name as `{env:NAME}`, and `FOUNDRY_KEY` for the media adapter; the coordinator and the upgrade supervisor get those the project profiles name and the usual four (docs/CLIENT_MANAGER.md). The component's log names the keys that were not passed on, never a value, and the Doctor lists those no component gets.
+- **The coordinator keeps its own keys in memory.** The checks, hooks, gate scripts and commands it starts get an environment without them, while it runs and for a single `tick`. The training import gets them.
+- **The lane agent of a slot and the Studio relay** start git, Lune, the tools and the Studio servers without keys.
+- **The Owner tools are denied to the sessions a coordinator runs.** The Owner agent works in the Kilo panel of the editor, and in Kilo and OpenCode started from a terminal. No component gets its key, and the settings refuse it as one.
+- **On the update:** a key kept only as a variable of the user, under a name that no config file and no profile holds, no longer reaches a component. The Doctor row "Keys of the user" shows the names that no enabled component gets; add such a name to the component's keys and store the value on the Secrets tab. A command of the project that needs a key loads it from its own file or store.
+- The page says how to give the coordinator its key without a variable for every program.
+
+Tests: which variable names hold a key; what each component, a check of a project, the training import, the lane agent and a Studio server started by the relay find in their environment, with made-up values, through the client's and the coordinator's own functions; config files of Kilo and OpenCode in each place that counts; a profile's own names; the log and the Doctor name keys and show no value; the settings page has the field for every component. No component was started for real and no key of a real installation was read. v0.181.398
+Independent review: two passes (does it do what it says; who still needs a key and loses it), and two more reads of the answers to their points. One check of the settings (a value that is no list) and two tests changed after the last read. v0.181.398
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker, two workers): 13814 passed, 337 skipped, in 73 min 26 s. On Windows the 410 test files that name a changed file or use a helper that does: 9405 passed, 98 skipped, and one failure in an older test that built its manager without settings; the test was corrected and its file passed. The whole suite was not run on Windows for this release. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.398
+
 ## v0.181.397 - The router's dataset no longer fills its disk: one version a day, only with room for it, and the archive has its turn
 
 - **Records other machines send are taken in when they arrive, and no dataset version is written for them.** A full version is written at most every `prep_hours`, counted from the last build. A run that only takes records in and fails, or is interrupted, does not count as a build.

@@ -292,6 +292,19 @@ def _request_vars() -> list:
 
 
 @pytest.fixture(autouse=True)
+def _keys_back_after_a_test(monkeypatch):
+    """v0.181.398: a coordinator's `run` and `tick` move the keys of their process out of its
+    environment (foundry_platform/keys.py). A test that ticks one does it to this worker: what
+    was there comes back, and nothing stays in the module's memory."""
+    from foundry_platform import keys as K
+    monkeypatch.setattr(K, "_HELD", {})
+    had = {k: v for k, v in os.environ.items() if K.is_key(k)}
+    yield
+    for k, v in had.items():
+        os.environ.setdefault(k, v)
+
+
+@pytest.fixture(autouse=True)
 def _nothing_remembered_from_another_test():
     """v0.181.382. Two tests of tests/test_thinking_context.py send the same conversation to
     the same persona and model. The one that ran second in a worker found the cut the first
