@@ -113,7 +113,15 @@ def own_work(c, P, t: dict, base: str, head: str) -> dict:
     merges = BK._merge_edits(P, t, base, head, c.store, skip)
     if merges is None:
         raise ValueError("git cannot say what the sprint's merges changed")
-    return {"skip": skip, "merges": merges, "lead": lead_paths(c, P, t)}
+    # checks first: a check file that was agreed before the build is not "the sprint's own" any
+    # more. What the sprint's commits lowered in it AFTER it was agreed is looked at (what the
+    # checks session did while it wrote them is not, and neither is a change that was asked
+    # for and agreed: the file is agreed again at that commit).
+    from . import checks_first, checks_lock
+    st = checks_first.state(t)
+    agreed = {p: checks_lock.commit_of(st, p) for p in checks_lock.held(t)}
+    return {"skip": skip, "merges": merges, "lead": lead_paths(c, P, t),
+            "agreed": {p: at for p, at in agreed.items() if at}}
 
 
 def lead_paths(c, P, t: dict) -> set:
@@ -164,20 +172,37 @@ def scan(P, tid: str, base: str, head: str, work: dict) -> dict:
     from .repair import is_test_path
     ws, log, merges, lead = P.ws, own_log(P.ws, base, head, work["skip"]), work["merges"], work["lead"]
     paths = {f for _, files in [*log, *merges.items()] for f in files}
+    agreed = work.get("agreed") or {}
     items: list = []
-    for path in sorted(p for p in paths if is_test_path(p) or p in lead):
-        pairs = changes_of(ws, path, log, merges)
-        if path in lead:                          # what it lowered in the sprint's own new checks
-            pairs += [x for x in changes_of(ws, path, log, {}, each=True) if x not in pairs]
+    for path in sorted(p for p in paths if is_test_path(p) or p in lead or p in agreed):
+        how = path in lead
+        if path in agreed and not how:            # only what came after it was agreed
+            later = [e for e in log if path in e[1] and e[0] != agreed[path]
+                     and _is_after(ws, agreed[path], e[0])]
+            pairs, how = changes_of(ws, path, later, {}, each=True), AGREED
+        else:
+            pairs = changes_of(ws, path, log, merges)
+            if path in lead:                      # what it lowered in the sprint's own new checks
+                pairs += [x for x in changes_of(ws, path, log, {}, each=True) if x not in pairs]
         now = _show(ws, head, path)
         fn = _index_changes if _rows(P, path, now or "") is not None else _file_changes
-        items += fn(P, tid, path, pairs, now, path in lead)
+        items += fn(P, tid, path, pairs, now, how)
     seen: list = []
     for i in items:
         if i not in seen:
             seen.append(i)
     return {"items": [x for i in seen for x in _parts(i)], "why": reasons(ws, seen, log, merges),
             "plan": plan_of(P, tid, log, merges, head) if seen else {}}
+
+
+AGREED = "agreed"             # for `by_lead`: the file was agreed before the build (checks_lock.py)
+
+
+def _is_after(ws, at: str, sha: str) -> bool:
+    try:
+        return bool(ws.is_ancestor(at, sha))
+    except Exception:                                             # noqa: BLE001 (then it is looked at)
+        return True
 
 
 def _parts(item: dict) -> list:
@@ -205,7 +230,8 @@ def _file_changes(P, tid: str, path: str, pairs: list, now, by_lead: bool) -> li
         if b is None:
             what = "the file is deleted"
         elif by_lead and (lost or dropped or not made):
-            what = "the Lead changed it or approved the change"
+            what = ("it was agreed before the build, and a later commit of the sprint changed it"
+                    if by_lead == AGREED else "the Lead changed it or approved the change")
         elif path.endswith(".py"):
             what = "; ".join(x.split(": ", 1)[-1] for x in test_expectation_changes(path, a, b))
         elif not made and not names_sprint(path, tid):

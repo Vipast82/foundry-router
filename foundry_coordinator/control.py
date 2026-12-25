@@ -1424,6 +1424,11 @@ class ControlChannel:
         if p.get("via") == "chat" and (self.c.obligations.decision(did) or {}).get("kind") == progress_limits.KIND:
             return self._report(a, "rejected", f"{a['task_id']}: " + progress_limits.ONLY_YOU.format(did),
                                 {"decision_id": did})
+        from . import checks_lock
+        if p.get("via") == "chat" and checks_lock.is_mine(self.c.obligations.decision(did) or {}):
+            # its question holds a session's own words: never answered by a chat for the owner
+            return self._report(a, "rejected", f"{a['task_id']}: " + checks_lock.ONLY_YOU.format(did),
+                                {"decision_id": did})
         try:
             res = self.c.decision_answer(a["project_id"], a["task_id"], did,
                                          p.get("answer"), option=p.get("option") or "",

@@ -27,8 +27,11 @@ def writes(text=GOOD, path=CHECK, msg="T1: checks"):
     return lambda ctx: {"writes": {path: text}, "commit": msg, "final": DONE}
 
 
-def world(tmp_path, mode="on", spec=SPEC, checks=None, remarks=(), extra="", task=None, tasks=None):
-    """checks: what the checks session does at each of its turns (the last one repeats)."""
+def world(tmp_path, mode="on", spec=SPEC, checks=None, remarks=(), extra="", task=None, tasks=None,
+          builds=None, judge=()):
+    """checks: what the checks session does at each of its turns (the last one repeats).
+    builds: the same for the building sessions (default: one file written and committed).
+    judge: the answers to a request to change an agreed check (checks_lock.py)."""
     rows = tasks or [{"id": "T1", "title": "The shop", "spec": spec, "scope": ["src/**"], "tier": "A",
                       **(task or {})}]
     root, _ = make_repo(tmp_path, "game", rows)
@@ -39,8 +42,15 @@ def world(tmp_path, mode="on", spec=SPEC, checks=None, remarks=(), extra="", tas
     turns, seen = list(checks or [writes()]), []
     w = type("W", (), {})()
     w.read, w.remarks = [], list(remarks)
+    w.judged, w.judge = [], list(judge)
 
     def reply(packet):
+        if isinstance(packet, str) and "## The request of the building session" in packet:
+            w.judged.append(packet)
+            r = w.judge[min(len(w.judged), len(w.judge)) - 1] if w.judge else {"answer": "no", "why": "no"}
+            if isinstance(r, Exception):
+                raise r
+            return r if isinstance(r, str) else json.dumps(r)
         if isinstance(packet, str) and "## The checks" in packet:
             w.read.append(packet)
             r = w.remarks[min(len(w.read), len(w.remarks)) - 1] if w.remarks else []
@@ -55,6 +65,9 @@ def world(tmp_path, mode="on", spec=SPEC, checks=None, remarks=(), extra="", tas
         if ctx["phase"] == "checks":
             n = sum(1 for t, p, _ in seen if p == "checks" and t == ctx["task_id"])
             return turns[min(n, len(turns)) - 1](ctx)
+        if builds and ctx["phase"] == "implement":
+            n = sum(1 for t, p, _ in seen if p == "implement" and t == ctx["task_id"])
+            return builds[min(n, len(builds)) - 1](ctx)
         return write_ok("src/a.txt", f"OK {ctx['task_id']}")(ctx)
     now = [1e6]
     c = coordinator(tmp_path, [pf], {"game": script}, {"game": f}, clock=lambda: now[0])
@@ -145,7 +158,7 @@ def test_the_checks_session_may_edit_the_check_files_and_nothing_else(tmp_path):
         for other in ("src/a.txt", "src/deep/b.lua", "tasks.json", "docs/x.md", "tests/checks/T2_check.txt",
                       "../outside.txt", "tests/checks/../../src/a.txt"):
             assert decide(rules, perm, other)[0] == "deny", (perm, other)
-    # the building session's rules are the ones it has today
+    # the building session edits the sprint's files as today (the agreed checks: test_checks_lock.py)
     build = session_of(w, "implement")["permissions"]
     assert decide(build, "edit", "src/a.txt")[0] == "allow"
 
@@ -444,7 +457,8 @@ def test_labels_and_lines():
 
 def test_a_checks_session_that_fails_is_not_followed_by_a_build_taken_for_one(tmp_path):
     """Its record stayed "writing", and the building session that came next was handed to the
-    step: told to take its work back."""
+    step: told to take its work back. (A checks session that ended for a reason that costs no
+    attempt is started once more; both end the same way here.)"""
     w = world(tmp_path, checks=[lambda ctx: {"error": "provider returned error: 500 upstream"}])
     w.c.approve("game", "T1", [], "victor")
 
@@ -453,10 +467,12 @@ def test_a_checks_session_that_fails_is_not_followed_by_a_build_taken_for_one(tm
         return state(w) == S.COMPLETE
     assert run_until(w.c, done, 80), w.c.store.task("game", "T1")["next_action"]
     t = w.c.store.task("game", "T1")
-    assert phases(w)[0] == "checks" and set(phases(w)[1:]) == {"implement"}
+    first = phases(w).index("implement")
+    assert set(phases(w)[:first]) == {"checks"} and first == 2    # the lost session, and its one second try
+    assert set(phases(w)[first:]) == {"implement"}
     got = st(w)
     assert got["stage"] == "not_agreed" and got["why"] == "the checks session ended before the checks were agreed"
-    for _, phase, prompt in w.seen[1:]:
+    for _, phase, prompt in w.seen[first:]:
         assert "Take your changes to them back" not in prompt and "write its checks" not in prompt
     assert not kinds(w, "checks_sent_back") and not kinds(w, "checks_agreed") and not w.read
     assert [e["why"] for e in kinds(w, "checks_not_agreed")] == [got["why"]]      # said once, when the build starts

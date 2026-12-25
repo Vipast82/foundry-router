@@ -30,7 +30,7 @@ from . import handoff
 from . import selfheal
 from . import studio_reserve  # noqa: F401  (registers the studio_reserve hold owner)
 from . import crashguard
-from . import build_journal, checks_first, pictures, quality, skills_install, slot_clean
+from . import build_journal, checks_first, checks_lock, pictures, quality, skills_install, slot_clean
 from .adapters import Project
 from .adapters.clientset import worker_client_of
 from .adapters.base import (FAIL, PASS, UNKNOWN, SessionState, VerificationResult,
@@ -1204,8 +1204,15 @@ class Coordinator:
         except Exception as e:                                    # noqa: BLE001
             # the step never stops a sprint: it builds as today, and its record says why
             self.store.event(pid, tid, "warning", detail={checks_first.KEY: f"{type(e).__name__}: {e}"[:300]})
-            cf_prompt, cf_state = "", {"stage": "skipped", "why": (
-                f"the step could not be prepared ({type(e).__name__})")}
+            _was = checks_first.state(t)
+            if _was.get("stage") in ("agreed", checks_first.CHANGING):
+                # checks that were agreed stay agreed: a start that could not be prepared never
+                # takes the lock away
+                cf_prompt, cf_state = "", checks_lock.not_made(_was, "the change could not be prepared")
+            else:
+                cf_prompt, cf_state = "", {"stage": "skipped", "why": (
+                    f"the step could not be prepared ({type(e).__name__})")}
+        cf_event = cf_state.pop("change_event", None) if isinstance(cf_state, dict) else None
         prompt = (P.adapter.repair_prompt(spec, findings, ctx) if findings
                   else P.adapter.implement_prompt(spec, ctx))
         prompt += self._skills_block(P, tid, spec)
@@ -1220,7 +1227,18 @@ class Coordinator:
         prompt += self._models3d_brief(P, spec)
         prompt += pictures.prompt_section(self, P, t, spec, first=not findings)
         if not cf_prompt:
-            prompt += checks_first.prompt_section(self, P, t, spec)
+            # the record as this start decided it (a change session that ended early is "agreed"
+            # again here, before anything is stored)
+            _t = t if cf_state is None else {**t, "data": {**(t.get("data") or {}), checks_first.KEY: cf_state}}
+            prompt += checks_first.prompt_section(self, P, _t, spec)
+            # what the owner queued went into a checks session: told to the build once. Read
+            # against the stored record: a start that is tried again tells it again (the record
+            # of a start that did not happen has marked nothing).
+            _notes, _ids = checks_first.owner_notes(self, P, t)
+            if _notes:
+                prompt += _notes
+                cf_state = {**checks_first.state(_t),
+                            "notes_told": [*(checks_first.state(t).get("notes_told") or []), *_ids][-50:]}
         from . import progress_limits
         prompt += progress_limits.other_way(self, P, tid)
         if inter:
@@ -1246,8 +1264,9 @@ class Coordinator:
         data = dict(t["data"])
         data.pop("pending_start", None)
         data.pop(self.LC_PENDING, None)          # a continuation belongs to its own session
-        if data.get("lead_assignment"):
+        if data.get("lead_assignment") and not cf_prompt:
             # [lead_manager] a lead assignment rides in exactly one session start
+            # (a building one: a checks session leaves it for the build)
             data["lead_assignment_used"] = {**data.pop("lead_assignment"), "run_id": run_id}
         if before_task is None:
             data["task_baseline_dirty"] = sorted(p for _, p in dirty if p not in adopted)
@@ -1262,7 +1281,7 @@ class Coordinator:
         # persona; the first start after it claims it (by run id, restart-safe)
         from .decision_policy import FRONTIER_KEY
         srf = dict(data.get(FRONTIER_KEY) or {})
-        if srf.get("persona") and srf.get("run_id") in (None, "", run_id):
+        if not cf_prompt and srf.get("persona") and srf.get("run_id") in (None, "", run_id):
             srf["run_id"] = run_id
             data[FRONTIER_KEY] = srf
         else:
@@ -1298,20 +1317,29 @@ class Coordinator:
                 # this session, no other; and from where it was prompted (a start that was
                 # resumed may be later than the commit it was first decided at)
                 _at = ((self.store.session(sid) or {}).get("data") or {}).get("prompt_head")
-                data[checks_first.KEY] = {**cf_state, "sid": sid, "base": str(_at or cf_state.get("base") or base)}
+                # (a change session counts from this start, never from the first checks session)
+                _from = base if cf_state.get("stage") == checks_first.CHANGING else cf_state.get("base") or base
+                data[checks_first.KEY] = checks_first.started(cf_state, sid, str(_at or _from))
             self.store.transition(pid, tid, S.IMPLEMENTING, {
                 "session_id": sid, "base_sha": base, "run_id": run_id, "attempt": attempt,
                 "repair": bool(findings)},
                 attempt=attempt, sessions=t["sessions"] + 1, run_id=run_id, session_id=sid,
                 base_sha=base, phase="implement", started_ts=t["started_ts"] or self.clock(),
-                next_action="writing the sprint's checks" if cf_prompt else "session working",
+                next_action=("session working" if not cf_prompt else "changing one agreed check"
+                             if (cf_state or {}).get("stage") == checks_first.CHANGING
+                             else "writing the sprint's checks"),
                 data=data)
         if cf_prompt:
             self.store.event(pid, tid, "checks_session_started", session_id=sid,
-                             detail={"group": (cf_state or {}).get("group") or ""})
+                             detail={"group": (cf_state or {}).get("group") or "",
+                                     **({"retry": True} if (cf_state or {}).get("retried") else {}),
+                                     **({"change": (cf_state.get("change") or {}).get("n")}
+                                        if (cf_state or {}).get("stage") == checks_first.CHANGING else {})})
         elif (cf_state or {}).get("ended_early"):
             self.store.event(pid, tid, "checks_not_agreed", session_id=sid,
                              detail={"why": str(cf_state.get("why") or "")[:900]})
+        if cf_event:
+            self.store.event(pid, tid, "check_changed", session_id=sid, detail=cf_event)
 
     def _limits_follow_router(self, P: Project, tid: str, persona: str) -> None:
         """Before a session starts: the persona's context limit in the project's coding-client
@@ -1513,11 +1541,13 @@ class Coordinator:
                 self.frontier.on_new_session(P, tid)
             prompt, notes = self._with_operator_notes(P.id, tid, prompt, "",
                                                       memory_for=sid)
+            # (not into a checks session: what a helper proposed is for the build)
             units = (self.helpers.proposals_for(P.id, tid, sid, run_id=run_id)
-                     if role == "implementer" and self.helpers.enabled(P) else [])
+                     if role == "implementer" and phase != checks_first.PHASE
+                     and self.helpers.enabled(P) else [])
             if units:
                 prompt += "\n\n" + self.helpers.integration_prompt(units)
-            if role == "implementer" and self.helpers.enabled(P):
+            if role == "implementer" and phase != checks_first.PHASE and self.helpers.enabled(P):
                 prompt += "\n" + self.helpers.request_guidance(P)
                 note, hu = self.helpers.lanes.handoff_note(P, tid)
                 if note:
@@ -1569,11 +1599,17 @@ class Coordinator:
                 except Exception as e:                            # noqa: BLE001
                     self.log(f"{P.id}/{spec.task_id}: session tool trims skipped: {e}")
             rules += [dict(r) for r in self.IMPLEMENTER_DENIES]
+            if phase != checks_first.PHASE and spec is not None:
+                # the lock (checks_lock.py): the agreed check files, after the scope's allows.
+                # The record as this start decided it, when it decided one.
+                _row = self.store.task(P.id, spec.task_id) or {}
+                _pend = ((_row.get("data") or {}).get("pending_start") or {}).get(checks_first.KEY)
+                rules += checks_lock.rules(P, {"data": {checks_first.KEY: _pend}} if _pend else _row)
         if phase == checks_first.PHASE and spec is not None:
             # last: only the check files (the list this start recorded)
             pend = ((self.store.task(P.id, spec.task_id) or {}).get("data") or {}).get("pending_start") or {}
             rules = checks_first.rules(self, P, spec, rules,
-                                       checks_first.patterns(pend.get(checks_first.KEY) or {}))
+                                       checks_first.session_patterns(pend.get(checks_first.KEY) or {}))
         return rules
 
     def _images_allowed(self, P: Project, spec, role: str) -> bool:
@@ -1738,6 +1774,16 @@ class Coordinator:
             self.helpers.measure_git(P, tid)
         if self.helpers.enabled(P) and rep.get("helper_feedback"):
             self.helpers.record_feedback(P, self.store.task(pid, tid), rep)
+        try:
+            # the lock: a request to change an agreed check is answered before anything else
+            asked = checks_lock.on_idle(self, P, self.store.task(pid, tid), s, rep)
+        except Exception as e:                                    # noqa: BLE001 (the report stands)
+            self.store.event(pid, tid, "warning", detail={checks_lock.CHECK: f"{type(e).__name__}: {e}"[:300]})
+            asked = None
+        if asked:
+            if studio_req:
+                self._memory_notes(P, t, s)
+            return
         if self._scope_requests(P, tid, s, rep):
             if studio_req:
                 self._memory_notes(P, t, s)
@@ -2945,7 +2991,8 @@ class Coordinator:
                             sorted(spec.scope), bool(data.get("findings")),
                             data.get("task_baseline_dirty"), data.get("scope_grants"),
                             sorted(BK.cleared(self.store, P, t)),
-                            self.fast_lane.on(P, spec.task_id)], default=str)
+                            self.fast_lane.on(P, spec.task_id),
+                            *([checks_lock.cache_key(t)] if checks_lock.cache_key(t) else [])], default=str)
         return hashlib.sha256(body.encode()).hexdigest()
 
     def _generic_checks_uncached(self, P: Project, t: dict, spec, head: str, phase: str,
@@ -2978,6 +3025,12 @@ class Coordinator:
                                  f"(history rewritten)")
             return out
         add("history", PASS, f"{base[:12]} is an ancestor of {head[:12]}")
+        try:
+            lock = checks_lock.findings(P, t, spec, head)        # None: nothing is held
+        except Exception as e:                                    # noqa: BLE001
+            lock = [f"{checks_lock.NOT_COMPARED} ({type(e).__name__})"]
+        if lock is not None:
+            add(checks_lock.CHECK, FAIL if lock else PASS, checks_lock.say(t, lock))
         commits = P.ws.commits(base, head)
         # [fast_lane]: the studio gate re-verifies every revision itself, and a repair whose
         # findings were coordinator-side (UI-D1 attempt 5, build.gate) has nothing to commit
@@ -7237,6 +7290,15 @@ class Coordinator:
             else:
                 typed = {"strategy": text, "option": option} if text else {"option": option}
         value = typed if typed is not None else (text or option)
+        if checks_lock.is_mine(d):
+            # the choice counts, whatever was typed beside it; and one of the two is chosen
+            # (a typed "yes" would be read as "keep" and spend the owner's one decision)
+            _one = re.compile(rf"\s*({checks_lock.ALLOW}|{checks_lock.KEEP})\b", re.I)
+            picked = option if _one.match(option or "") else text if _one.match(text) else ""
+            if not picked:
+                raise ValueError(f"choose \"{checks_lock.ALLOW}\" or \"{checks_lock.KEEP}\"; what you "
+                                 "want to add can stand beside it")
+            value = {"option": picked, **({"note": text} if text and text != picked else {})}
         if value in ("", None, {}):
             raise ValueError("an answer or an option is required")
         import inspect

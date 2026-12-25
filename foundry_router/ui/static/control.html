@@ -1769,7 +1769,16 @@ function notReported(v, field, what) {
 }
 // checks first (coordinator checks_first.py): only what the coordinator recorded
 const CHECKS_STAGE = {writing: ["being written", "info"], revising: ["being changed after a remark", "info"],
-  agreed: ["agreed", "ok"], not_agreed: ["not agreed", "warn"], skipped: ["not for this sprint", ""]};
+  agreed: ["agreed", "ok"], not_agreed: ["not agreed", "warn"], skipped: ["not for this sprint", ""],
+  changing: ["one check is being changed as agreed", "info"]};
+// one request of a building session to change an agreed check (checks_lock.py); all escaped
+function checkChangeHtml(r) {
+  const ans = r.answer === "yes" ? sprintPill("yes", "ok") : r.answer === "no" ? sprintPill("no", "warn") : sprintPill("waiting", "info");
+  return `<li>${ans} <b>${esc(r.n)}.</b> <code>${esc(r.file)}</code>${r.check ? " · " + esc(r.check) : ""}
+    <div class="dim">Wrong: ${esc(r.wrong)}</div><div class="dim">Should say: ${esc(r.should)}</div>
+    ${r.answer ? `<div>${esc(r.who || "?")}: ${esc(r.why)}</div>` : ""}
+    ${r.answer === "yes" ? `<div class="dim">${r.changed ? "The check was changed and recorded again." : esc(r.change_note || (r.changed === false ? "The change was not made." : "The change is being made."))}</div>` : ""}</li>`;
+}
 function checksFirstHtml(c) {
   if (!c || !c.stage) return `<p class="dim">Nothing recorded. "Checks first" is off for this game, the sprint started before it was switched on, or the coordinator is older than the setting.</p>`;
   const [word, cls] = CHECKS_STAGE[c.stage] || [c.stage, ""];
@@ -1781,11 +1790,14 @@ function checksFirstHtml(c) {
   if (c.answered) rows.push(["Read by", esc(c.reader || "?") + (c.note ? ` <span class="dim">· ${esc(c.note)}</span>` : "")]);
   else if (c.reader || c.note) rows.push(["Not read", esc(c.note || "no answer") + (c.reader ? ` <span class="dim">· asked: ${esc(c.reader)}</span>` : "")]);
   if (c.sent_back) rows.push(["Sent back by the coordinator", esc(c.sent_back) + " time(s)"]);
+  if (c.retried) rows.push(["Checks session", "started a second time (the first ended without costing an attempt)"]);
   if (c.red_first) rows.push(["Run before the build", esc(c.red_first)]);
   if (c.group) rows.push(["Trial group", esc(c.group === "with" ? "with the step" : "without the step")]);
   return `<div>${sprintPill(word, cls)}</div>${kv(rows)}`
     + ((c.remarks || []).length ? `<div class="sub dim">The reader's remarks</div><ul class="list">${c.remarks.map(r => `<li>${esc(r)}</li>`).join("")}</ul>` : "")
-    + (c.stage === "agreed" ? `<div class="src">This version records the checks. It does not yet stop a building session from changing them.</div>` : "");
+    + ((c.requests || []).length ? `<div class="sub dim">Requests to change an agreed check</div><ul class="list">${c.requests.map(checkChangeHtml).join("")}</ul>` : "")
+    + (c.stage !== "agreed" && c.stage !== "changing" ? "" : c.locked ? `<div class="src">The building session cannot edit these files with its edit tools (the test index stays editable), and the coordinator compares them with the agreed text when a session's work is verified. Adding checks is allowed.</div>`
+      : `<div class="src">This coordinator is an older version: it records the checks and does not stop a building session from changing them.</div>`);
 }
 function sprintPill(text, cls) { return `<span class="pill ${esc(cls || "")}">${esc(text)}</span>`; }
 // provenance (session / tool call / blob / artifact): collapsed by default

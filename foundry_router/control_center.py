@@ -2501,7 +2501,7 @@ class ControlCenter:
         return r
 
     _OB_DONE = ("verified", "waived", "superseded", "done", "waived_by_human")
-    CHECKS_FIRST_STAGES = ("writing", "revising", "agreed", "not_agreed", "skipped")
+    CHECKS_FIRST_STAGES = ("writing", "revising", "agreed", "not_agreed", "skipped", "changing")
 
     @classmethod
     def _checks_first_view(cls, v) -> Optional[dict]:
@@ -2517,8 +2517,25 @@ class ControlCenter:
             back = max(0, min(9, int(v.get("sent_back") or 0)))
         except (TypeError, ValueError, OverflowError):
             back = 0
+        reqs = []
+        for r in (v.get("requests") if isinstance(v.get("requests"), list) else [])[:6]:
+            if isinstance(r, dict):
+                cut = lambda k, n: str(r.get(k) or "")[:n]                           # noqa: E731
+                try:
+                    n = max(0, min(99, int(r.get("n") or 0)))
+                except (TypeError, ValueError, OverflowError):
+                    n = 0
+                ans = cut("answer", 5)
+                reqs.append({"n": n, "file": cut("file", 300), "check": cut("check", 600),
+                             "wrong": cut("wrong", 600), "should": cut("should", 600),
+                             "answer": ans if ans in ("yes", "no") else "", "who": cut("who", 80),
+                             "why": cut("why", 600),
+                             # True: made; False: agreed and not made; None: not there yet
+                             "changed": r.get("changed") if isinstance(r.get("changed"), bool) else None,
+                             "change_note": cut("change_note", 200)})
         return {"stage": stage if stage in cls.CHECKS_FIRST_STAGES else "", "group": text("group", 10),
-                "answered": v.get("answered") is True,
+                "answered": v.get("answered") is True, "locked": v.get("locked") is True,
+                "retried": v.get("retried") is True, "requests": reqs,
                 "why": text("why", 400), "commit": text("commit", 64), "files": many("files", 20, 300),
                 "labels": many("labels", 40, 20), "reader": text("reader", 80), "note": text("note", 200),
                 "remarks": many("remarks", 12, 400), "sent_back": back, "red_first": text("red_first", 200)}

@@ -1,3 +1,19 @@
+## v0.181.400 - Checks first: a building session is held to the agreed checks (switched off)
+
+Part 3 of docs/plans/CHECKS_FIRST_PLAN.md, the lock. It acts only for a sprint whose checks were agreed, so only where `checks_first` is `trial` or `on`; that setting stays off by default. The measurement of part 1 has still not been run.
+
+- **The session's rules.** After the checks are agreed, the building session's edit tools are denied the agreed check files (not the test index, where the build adds its own rows). A shell command is not stopped by a rule, so:
+- **When a session's work is verified** the coordinator compares each agreed file at the session's commit with the agreed text (`coordinator.checks_lock`). Adding checks is allowed. A changed, moved or removed line of an agreed check, or a removed file, sends the sprint back with the way to put the agreed text back. Of the test index the sprint's own row is held: it may expect more passes, never fewer.
+- **The second look**, where it is on, no longer treats an agreed check file as the sprint's own for what is changed in it after it was agreed.
+- **A check that is wrong** is not worked around: the session ends its turn with a `CHECK_CHANGE_REQUEST` block. One model call decides, by a persona that wrote nothing for the sprint and is not the Lead's. Yes: the session ends, a checks session changes that one file, the record takes the file again, and a new session builds on. No: the reason goes back and the same session builds on. A request is put to somebody only while the agreed files are exactly as agreed and committed. Two requests a sprint; the third is a decision for you, answered on the control center's page, and the sprint waits for it; after that one, further requests are refused. Each request that is put to somebody, and its answer, is an event and is on the sprint's page.
+- **What it does not do** is in docs/COORDINATOR.md: it compares lines and takes the changed file as it is after a yes; it does not judge what a change means.
+- **A checks session that is lost or meets a busy model** before the checks were read is started once more, then the sprint builds without the step. A note you queued for the sprint reaches the building session as well as the checks session.
+- No new setting.
+
+Tests: the lock through the coordinator's own functions on small git repositories: which files it holds, what a change of one leads to, the owner's answer, a start that is resumed, the files put back; the check step before a build; the page's route and its texts. Everything with the switch on, and that with it off nothing is held. No agent built anything under the lock and no real project was used. v0.181.400
+Independent review: two passes, then three more reads, each of the answers to the one before. After the change was moved onto v0.181.399 one reviewer read it again and then the answers to that read. v0.181.400
+Gate: the whole suite on Linux (Ubuntu 24.04, Python 3.12, PowerShell 7, Chrome and Node, in Docker, two workers): 13885 passed, 337 skipped, in 71 min 43 s. On Windows the 191 test files that name a changed file or use a helper that does: 4643 passed, 5 skipped. The whole suite was not run on Windows for this release. Gate venv C:/t/gvenv, mcp 1.30.0. v0.181.400
+
 ## v0.181.399 - An Owner key: it asks, an admin confirms
 
 - **A new kind of client key, with the scope `owner`.** It opens the Owner tools (`/mcp/owner`) and, with `inference`, the model. It signs in nowhere, reaches no admin address, and has at most `inference` and `media` beside it: the router makes no other mix, and the door and both sign-ins refuse one. Make one under Access, Clients & Keys, Add a client, for: owner.

@@ -1263,8 +1263,11 @@ _AUTO_DESC = {
                     "sprints with a picture approval; a plan line 'Checks first: no' takes one "
                     "sprint out). trial: every second such sprint, so the two groups can be "
                     "compared later. off: as before. One more session and one more model call for "
-                    "each sprint that takes part. This version records the checks; it does not yet "
-                    "stop a building session from changing them.",
+                    "each sprint that takes part. After the checks are agreed the building session "
+                    "cannot edit them with its edit tools, they are compared with the agreed text "
+                    "when a session's work is verified (adding is allowed), and a session that finds one wrong asks for "
+                    "a change: one more model call for each request, and for one that is "
+                    "agreed a short checks session and one more building session.",
     "checks_first_persona": "Who reads a sprint's checks before the build. Empty: the project's "
                             "reviewer. Never the persona that wrote them.",
     "checks_first_files": "For 'Checks first': the files that are a sprint's checks, as patterns; "

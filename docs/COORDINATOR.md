@@ -907,10 +907,9 @@ passes no mouse or keyboard input, so there is no walk there.
 ### Checks first (`checks_first.py`)
 
 `[automation] checks_first`: `off` (the default, also for a new Roblox game), `trial` or `on`.
-The plan is docs/plans/CHECKS_FIRST_PLAN.md; this is its part 2. The measurement of its part 1
-has not been run, so nothing says yet whether the step pays for its wait. Leave it off until the
-lock (part 3) is there too: this version records the checks and tells the building session not
-to change them, but nothing stops it yet.
+The plan is docs/plans/CHECKS_FIRST_PLAN.md; this is its part 2 (the step) and its part 3 (the
+lock, below). The measurement of its part 1 has not been run, so nothing says yet whether the
+step pays for its wait.
 
 Who takes part: a sprint of tier A or B (every tier but C) whose plan has acceptance lines and of
 which nothing has started. Not: tier C, fast-lane sprints, sprints with a picture approval (their
@@ -949,8 +948,8 @@ What happens, for a sprint that takes part:
 Then the building session starts with today's first prompt and a short section that names the
 check files. The step is built never to stop a sprint: when the checks cannot be put right in two
 rounds, the checks session stops blocked, or it ends in any other way before the checks are agreed
-(an error, a lost session), the sprint builds as today and its record says why
-(`checks_not_agreed`).
+(an error, or a lost session after its one second try), the sprint builds as today and its
+record says why (`checks_not_agreed`).
 
 Cost: one more session and one model call for each sprint that takes part. The checks session
 and the first building session are one implementation attempt (a checks session that fails as any
@@ -958,14 +957,89 @@ session can costs what a failed session costs); the checks session counts as one
 sessions (`max_sessions_per_task`). While the reader is asked, the sprint keeps its checkout, for
 30 minutes at most.
 
-Known in this version: a note the owner queued for the sprint is delivered to its first session,
-which is the checks session; a checks session that fails for a reason of the infrastructure (a
-lost session, a model that is busy) ends the step for that sprint, which then builds as today; a
-Roblox sprint whose checks session adds no Lune spec has nothing to run before the build, and its
-record says "not run".
+A checks session that ended before the checks were read, for a reason that costs the sprint no
+attempt (a lost session, a model that is busy), is started once more; if that one ends the same way, the sprint builds as
+today. A note the owner queued for the sprint is delivered into the next session that starts,
+which can be a checks session; the building session after it is told it again, once, under its
+own heading, whether or not the checks were agreed (a note written for one session only stays
+that session's). Known in
+this version: a Roblox sprint whose checks session adds no Lune spec has nothing to run before
+the build, and its record says "not run".
+
+**The lock (`checks_lock.py`).** From the record on, a building session is held to the agreed
+checks in three places:
+
+1. **Its rules.** The edit tools are denied the agreed check files (after the scope's own
+   rules; the last rule that matches wins). The test index is left editable: the build adds its
+   own rows there. A session adds its own checks in new files. The rules stop the edit tools,
+   not a shell command.
+2. **When a session's work is verified**, as one row of the coordinator's own checks
+   (`coordinator.checks_lock`): each agreed file at the session's commit against the agreed
+   text. Adding is allowed: new lines, new functions, new files. A line of an agreed check
+   that is gone, changed or moved is a finding, and so is a removed file. Of the test index
+   only the sprint's own row is held: it must still be there, expect no fewer passes, name no
+   fewer steps and allow no more designed failures. The finding sends the sprint back like any
+   failed check, names the commit each file was agreed at, and says how to put the text back.
+3. **The second look** (`second_look`, when it is on): an agreed check file no longer counts
+   as "a check the sprint made itself". What a commit of the sprint lowered in it after it was
+   agreed is looked at; what the checks session did while it wrote the checks is not.
+
+**When an agreed check is wrong**, the building session does not work around it. It commits
+what it has and ends its turn with a block in its report:
+
+    ```CHECK_CHANGE_REQUEST
+    {"file": "tests/...", "check": "which one", "wrong": "what is wrong", "should": "what it should say"}
+    ```
+
+One model call decides, by a persona that wrote nothing for this sprint and is not the Lead's
+(`checks_first_persona`, else the reviewer, else the deep reviewer; never a persona one of the
+sprint's checks or building sessions ran under, a helper's, or the Lead's `[lead_manager] persona`). It sees the
+plan's acceptance lines, the file as agreed and the request.
+
+A request is put to somebody only while every agreed check file is exactly as agreed and
+committed (of the test index: while the sprint's own row is as agreed). A session that has
+touched one of them, even by adding a line, is told to put it back and ask again; after two
+such tellings its report is handled like any report. This is because a yes takes the file as
+it then is: nothing of the session's own may be in it.
+
+- **Yes:** the building session ends. A checks session makes the change; its edit tools reach
+  that one file only. The record takes that file again as it then is, and a new building
+  session goes on, told what became of the request. A change left uncommitted is asked for
+  once; if it is still not committed, the agreed text is put back and the check stands. A
+  change session that was lost: what it had committed to the file is taken, the rest is
+  dropped. A change that was agreed and not made may be asked for again.
+- **No:** the reason goes back into the same session, which builds on.
+- No answer in 30 minutes or three tries, nobody to ask, or a plan whose acceptance lines are
+  no longer the ones the checks were agreed against, is a no: the check stands.
+- A sprint has two such requests. The third is a decision for the owner (kind
+  `expectation_change`: allow, or keep the check). It is answered on the control center's
+  page, not from a chat, because its question holds the session's own words. While it waits,
+  the sprint keeps its checkout and its session; nothing times it out. The owner chooses one
+  of the two; a typed answer that names neither is not taken. After that one, the next request is
+  refused without asking anybody, and further ones are not recorded.
+
+Cost: a request is one model call. A yes is also one checks session and one more building
+session, both counted in `max_sessions_per_task`; neither costs an implementation attempt.
+Events: `check_change_asked`, `check_change_answered`, `check_changed`.
+
+What the lock does not do:
+
+- It compares lines. A line added to an agreed file can still switch a check off (an early
+  return, a comment opener, a skip). The second look and the reviewer are what reads that.
+- After a yes it takes the whole file as the change session left it. Nobody reads whether that
+  session changed only what was asked; it runs on the implementer's persona. The second look,
+  when it is on, reads what later commits lower in the file, not the agreed change itself.
+- It does not hold a Lead's own write session to the rules (the row still compares its commit),
+  and a change another sprint's merge brings to an agreed file is found at the next
+  verification of this sprint.
+- Switching `checks_first` off does not release a sprint whose checks are agreed already: the
+  lock follows the record.
+- It reads git and the files in the checkout. A git hook or a filter set up inside the
+  checkout by a session with a shell could still change what a commit holds.
 
 The sprint's page (control center, section "Checks agreed before the build") shows what was
-recorded: the files, the commit, who read them and their remarks, or why the sprint has none.
+recorded: the files, the commit, who read them and their remarks, each request to change a check
+with its answer, or why the sprint has none.
 
 ### A picture review that ends (`pictures.py`)
 

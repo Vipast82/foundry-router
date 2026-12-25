@@ -31,8 +31,16 @@ cannot be agreed the sprint builds as today and its record says why: the step ne
 sprint. One implementation attempt covers the checks session and the first building session
 (a checks session that fails like any session costs what a failed session costs).
 
-Not here yet: enforcing the record (the lock, part 3), what "done" asks for (part 4), and the
-trial's figures (part 5; `trial` already picks every second sprint and stores its group).
+The record is enforced by the lock (checks_lock.py, part 3): the building session cannot edit
+the agreed files, they are compared with the record when a session's work is verified, and a
+session that finds an agreed check wrong asks for a change instead of working around it.
+
+A checks session that ended for a reason that costs the sprint no attempt (a lost session, a
+busy model) is started once more. What the owner queued for the sprint reached the checks
+session; the first building session is told it too.
+
+Not here yet: what "done" asks for (part 4), and the trial's figures (part 5; `trial` already
+picks every second sprint and stores its group).
 """
 
 from __future__ import annotations
@@ -57,6 +65,8 @@ REMARKS_MAX, REMARK_CHARS = 12, 400
 LINES_MAX, LINE_CHARS = 40, 600
 FILE_CHARS, PACKET_CHARS = 24000, 60000
 WRITING = ("writing", "revising")       # stages in which the checks session is the sprint's session
+CHANGING = "changing"                   # a checks session makes one agreed change (checks_lock.py)
+NOTES_MAX, NOTE_CHARS = 5, 2000         # the owner's queued notes that the build is told again
 OPT_OUT = re.compile(r"^[ \t]*(?:[-*][ \t]*)?(?:\*\*)?Checks first(?:\*\*)?[ \t]*:[ \t]*(?:\*\*[ \t]*)?"
                      r"no\b[ \t]*(.*)$", re.M | re.I)
 BG_KIND = "checks-first"                # the background run of the new checks (engine.tick keeps it)
@@ -99,7 +109,8 @@ def writing(t: dict) -> bool:
     """The sprint's running session is its checks session (that very session: a building
     session that follows a checks session which broke off is never taken for one)."""
     st = state(t)
-    return st.get("stage") in WRITING and bool(st.get("sid")) and st.get("sid") == (t or {}).get("session_id")
+    return (st.get("stage") in (*WRITING, CHANGING) and bool(st.get("sid"))
+            and st.get("sid") == (t or {}).get("session_id"))
 
 
 def agreed(t: dict) -> bool:
@@ -187,7 +198,28 @@ def own_files(P, t: dict, spec) -> list:
     whatever its plan's file list says (the scope check asks). The list is the one recorded
     when the step started."""
     st = state(t)
-    return patterns(st) if st.get("stage") in (*WRITING, "agreed", "not_agreed") else []
+    return patterns(st) if st.get("stage") in (*WRITING, CHANGING, "agreed", "not_agreed") else []
+
+
+def session_patterns(st: dict) -> list:
+    """What this checks session may edit: the sprint's check files, or, when it makes one
+    agreed change, that one file."""
+    if st.get("stage") == CHANGING:
+        from . import checks_lock
+        req = checks_lock.wanted(st)
+        return [req["file"]] if req else []
+    return patterns(st)
+
+
+def started(st: dict, sid: str, at: str) -> dict:
+    """The record once the checks session exists: this session and no other, and from where it
+    was prompted. A second try of the checks session keeps the first one's start (what the
+    first one committed is the sprint's checks too); a change session keeps the record's."""
+    if st.get("stage") == CHANGING:
+        return {**st, "sid": sid, "sids": [*(st.get("sids") or []), sid][-8:],
+                "change": {**(st.get("change") or {}), "base": at}}
+    keep = st.get("retried") and st.get("base")
+    return {**st, "sid": sid, "sids": [*(st.get("sids") or []), sid][-8:], "base": st["base"] if keep else at}
 
 
 def is_check(path: str, pats: list) -> bool:
@@ -243,9 +275,21 @@ def start(c, P, t: dict, spec, findings: list, base: str, resumed: Optional[dict
     A sprint whose checks session ended without the checks being agreed (it failed, was lost,
     was stopped) builds as today, and its record says so."""
     st = state(t)
+    from . import checks_lock
+    if st.get("stage") == CHANGING or (st.get("stage") == "agreed" and st.get("change")):
+        # an agreed change of one check: its own short session, then the build goes on
+        return checks_lock.start(c, P, t, spec, st, ended=st.get("stage") == CHANGING, resumed=resumed)
     if st.get("stage") in WRITING:
-        return "", {**{k: v for k, v in st.items() if k not in ("again", "tries", "problems")},
-                    "stage": "not_agreed", "at": c.clock(), "ended_early": True,
+        clean = {k: v for k, v in st.items() if k not in ("again", "tries", "problems")}
+        if (t.get("data") or {}).get("free_retry") and not st.get("retried") and not st.get("read"):
+            # it ended for a reason that cost the sprint nothing (a lost session, a busy model):
+            # once more, before the step gives up for this sprint
+            # the first try's read is over too: its answer was about the first try's files
+            MC.of(c).done((P.id, t["task_id"], "checks-first-read"))
+            clean.pop("read_since", None)
+            return prompt(P, spec, patterns(st)), {**clean, "stage": "writing", "retried": 1,
+                                                   "sent_back": 0, "since": c.clock()}
+        return "", {**clean, "stage": "not_agreed", "at": c.clock(), "ended_early": True,
                     "why": "the checks session ended before the checks were agreed"}
     if isinstance(resumed, dict) and resumed.get("stage"):
         return (prompt(P, spec, patterns(resumed)) if resumed["stage"] == "writing" else ""), dict(resumed)
@@ -622,6 +666,9 @@ def step(c, P, t: dict, s) -> None:
     the sprint on to its building session."""
     pid, tid = P.id, t["task_id"]
     st = state(t)
+    if st.get("stage") == CHANGING:
+        from . import checks_lock
+        return checks_lock.step(c, P, t, s)
     spec = P.adapter.describe(tid)
     c._reword_commits(P, t)
     head = P.ws.head()
@@ -683,7 +730,7 @@ def _sha(text: str) -> str:
 
 
 def record(c, P, t: dict, spec, st: dict, head: str) -> dict:
-    """What part 3 will hold the building session to."""
+    """What the lock (checks_lock.py) holds the building session to."""
     pats = patterns(st)
     mine = sorted(p for p in _changed(P, st, head) if is_check(p, pats) and P.ws.show_at(head, p) is not None)
     if not mine:
@@ -735,15 +782,47 @@ def prompt_section(c, P, t: dict, spec) -> str:
     st = state(t)
     if st.get("stage") != "agreed":
         return ""
+    from . import checks_lock
     names = "\n".join(f"- `{p}`" for p in sorted(st.get("files") or {}))
     read = (" and read by someone else" if st.get("answered") else "")
     return ("\n## This sprint's checks are written\nThey were written before the build"
             f"{read} (commit {str(st.get('commit') or '')[:12]}):\n{names}\n"
             "The sprint is not done before they pass; the gate and the review come after, as "
             "always. Build until they pass. Do not change or remove what is in them, and do not "
-            "lower an expected count; you may add checks. If one of them is wrong, do not work "
+            "lower an expected count; you may add checks in files of your own. If one of them is wrong, do not work "
             "around it: say in your report which check, what is wrong with it and what it should "
-            "say.\n")
+            "say.\n" + checks_lock.prompt_section(t))
+
+
+def owner_notes(c, P, t: dict) -> tuple:
+    """(a prompt section, the ids of its notes). What the owner queued for the sprint is
+    delivered into the next session that starts, and that can be a checks session (the first
+    one, or one that makes an agreed change). The building session that follows is told it
+    again, once per note, whether or not the checks were agreed. Only notes for the sprint:
+    one written for a single session stays that session's. ("", []) = nothing to tell."""
+    st = state(t)
+    sids = {str(x) for x in (st.get("sids") or [st.get("sid")]) if x}
+    told = {str(x) for x in (st.get("notes_told") or [])}
+    if not sids:
+        return "", []
+    try:
+        rows = c.store.q("SELECT * FROM operator_messages WHERE project_id=? AND task_id=? AND "
+                         "status='delivered' AND scope='task' ORDER BY created_ts", (P.id, t["task_id"]))
+        rows = [m for m in rows if str(m.get("delivered_session") or "") in sids
+                and str(m.get("msg_id")) not in told]
+    except Exception:                                             # noqa: BLE001
+        return "", []
+    if not rows:
+        return "", []
+    rows = rows[-NOTES_MAX:]
+    import time
+    body = "\n\n".join(
+        f"[{m.get('actor')}, {time.strftime('%Y-%m-%d %H:%M', time.localtime(m.get('created_ts') or 0))}]"
+        f"\n{str(m.get('text') or '')[:NOTE_CHARS]}" for m in rows)
+    return ("\n## Operator instructions (given to the session that wrote this sprint's checks)\n"
+            "They hold for the build too, within the task's approved scope and rules; they do "
+            "not authorize new scope, skipped checks or changed routing.\n\n" + body + "\n",
+            [str(m.get("msg_id")) for m in rows])
 
 
 def view(t: dict) -> Optional[dict]:
@@ -757,5 +836,9 @@ def view(t: dict) -> Optional[dict]:
            "reader": str(st.get("reader") or "")[:80], "note": str(st.get("note") or "")[:200],
            "answered": bool(st.get("answered")),
            "remarks": [str(x)[:REMARK_CHARS] for x in (st.get("remarks") or [])[:REMARKS_MAX]],
-           "sent_back": int(st.get("sent_back") or 0), "red_first": str(st.get("red_first") or "")[:200]}
+           "sent_back": int(st.get("sent_back") or 0), "red_first": str(st.get("red_first") or "")[:200],
+           "retried": bool(st.get("retried"))}
+    from . import checks_lock
+    out["requests"] = checks_lock.view(st)
+    out["locked"] = st.get("stage") in ("agreed", CHANGING)      # this coordinator holds a session to them
     return {k: v for k, v in out.items() if v not in ("", [], 0, False)}
