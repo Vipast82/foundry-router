@@ -207,7 +207,7 @@ def test_a_project_moved_away_makes_no_keys_and_revoke_then_remove(menv):
     assert c.post("/auth/me/machines/son-pc/remove", headers=h).status_code == 200
     assert not svc.machines.get("son-pc")
     assert not [x for x in svc.config_store.config.clients if x.name.startswith("son-pc")]
-    assert client_auth.USERS_KEY_DROPS == ("admin",)
+    assert client_auth.USERS_KEY_DROPS == ("admin", "owner")
 
 
 def test_a_code_dies_when_the_machine_changes_hands_or_is_revoked(menv):

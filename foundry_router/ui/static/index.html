@@ -5438,6 +5438,8 @@ function _connectHelp(preset, name, key, ep) {
     training: `<p><b>Training pipeline</b>: set <code>FOUNDRY_TRAINING_KEY</code> where <code>python -m foundry_training</code> runs.</p>` +
       pre(`setx FOUNDRY_TRAINING_KEY "${k}"`),
     admin: `<p><b>Admin key</b>: needed only if "Protect the web UI" is on. The UI asks for it once per browser.</p>`,
+    owner: `<p><b>The Owner agent</b> (Kilo or OpenCode on your own machine; docs/OWNER.md): the key goes into the variable
+      <code>FOUNDRY_OWNER_KEY</code> of your account, then the Foundry Client's page writes the agent. It reads with the chat's tools and asks for changes; you confirm them on the Automation page. It signs in nowhere and confirms nothing.</p>`,
   }[preset] || "";
   return how + generic;
 }
@@ -5568,7 +5570,7 @@ async function tabClients() {
         <label title="secrets scope: only these Studio slots">only slots</label><input id="nc-slots" placeholder="e.g. slot-1">
         <label title="secrets scope: only these secret names">only secret names</label><input id="nc-snames" placeholder="all of its groups"></div>
       ${ps.roles ? `<p class="hint">Persona allowlist by coordinator role: ${Object.entries(ps.roles).map(([r, n]) => `<b>${esc(r)}</b> → <code>${esc(n)}</code>`).join(" · ")}. ${esc(ps.roles_note || "")} Legacy aliases (Foundry-Kilo-Sonnet, -Opus…) don't authorize these ids.</p>` : ""}
-      <p class="hint">Scopes: <b>inference</b> chat/models · <b>media</b> image jobs · <b>orchestration</b> coordinator bindings, training capture and control-center actions · <b>telemetry</b> the workstation bridge · <b>operator</b> a person using the control center · <b>secrets</b> a Studio slot or machine pulling its keys (Access → Secrets) · <b>admin</b> this web UI's API.</p></div>
+      <p class="hint">Scopes: <b>inference</b> chat/models · <b>media</b> image jobs · <b>orchestration</b> coordinator bindings, training capture and control-center actions · <b>telemetry</b> the workstation bridge · <b>operator</b> a person using the control center · <b>secrets</b> a Studio slot or machine pulling its keys (Access → Secrets) · <b>admin</b> this web UI's API · <b>owner</b> the Owner agent: it reads and asks, an admin confirms on the Automation page (goes with inference and media only).</p></div>
     <div class="card"><h3>Keys that matched no client</h3>
       <p class="hint">A program sending a key Foundry doesn't know (since restart; only a fingerprint is kept, never the key). Usually a placeholder or an old key in that program's API-key field: make a client above and paste its key there.</p>
       ${rej ? `<div class="tscroll"><table><tr><th>fingerprint</th><th>looks like</th><th>requests</th><th>result</th><th>last path</th><th>from</th><th>last</th></tr>${rej}</table></div><div class="row"><button class="act" id="rej-clear">Clear list</button></div>` : '<p class="hint">None.</p>'}</div>

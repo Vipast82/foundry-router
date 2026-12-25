@@ -822,7 +822,7 @@ class ClientConfig(BaseModel):
     key_hash: Optional[str] = None
     key_hint: Optional[str] = None
     scopes: list[Literal["inference", "media", "admin", "orchestration", "telemetry",
-                         "operator", "secrets"]] = Field(default_factory=lambda: ["inference"])
+                         "operator", "secrets", "owner"]] = Field(default_factory=lambda: ["inference"])
     # Optional: only these coordinator projects (control center, telemetry,
     # operator actions). Empty = every project. For the `secrets` scope empty
     # means the `shared` group only (secrets_api.py).
@@ -1734,14 +1734,11 @@ class OperatorChatConfig(BaseModel):
 class OwnerToolsConfig(BaseModel):
     """v0.181.382, the Owner door (owner_door.py): the operator chat's tools as a tool server
     at <Foundry-MCP base>/owner, for an Owner agent in Kilo or OpenCode on the owner's own
-    machine. Off by default. It answers an admin's own client key only, on the home network
-    only; the shared Foundry-MCP token does not open it. It needs Foundry-MCP switched on
+    machine. Off by default. It answers an Owner key only (a client key with the scope owner),
+    on the home network only, and every change waits for a card on the router's page; the shared
+    Foundry-MCP token does not open it. It needs Foundry-MCP switched on
     (mcp_aggregator.enabled), which mounts the address; this switch is read at every call."""
     enabled: bool = False
-    # The classes of change that run at once at the door, with no confirm card on the
-    # router's page (the screen in front of the owner asked first). Empty = every change
-    # waits for a card. `admin` and `router_config` can never be listed (owner_door.py).
-    direct_classes: list[str] = Field(default_factory=list)
     # v0.181.386, standing goals (owner_goals.py): the owner's goals with a "done when" the
     # router checks by itself on its own timer, with no model. Off = the goal tools are not
     # offered and the timed check does nothing.

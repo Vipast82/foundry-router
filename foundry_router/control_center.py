@@ -3248,6 +3248,9 @@ class ControlCenter:
         if not client or not ({"operator", "admin"} & set(client.get("scopes") or [])):
             raise ControlError("the control center needs a client key with the operator (or "
                                "admin) scope", "operator_key_required", 401)
+        if "owner" in client["scopes"]:                          # v0.181.399: it only asks
+            raise ControlError("an Owner key opens the Owner tools only; sign in with another key",
+                               "operator_key_required", 401)
         token = secrets.token_urlsafe(32)
         csrf = secrets.token_urlsafe(24)
         now = self.clock()

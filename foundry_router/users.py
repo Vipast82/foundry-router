@@ -614,7 +614,7 @@ class Users:
     def key_session(self, client: dict, addr: str, hours: float) -> dict:
         """A sign-in with an admin-scoped client key (plan 10.2: a name and password, or an
         API key). Keys have no owner before 4.2, so the session is the key's own."""
-        if "admin" not in (client.get("scopes") or []):
+        if "admin" not in (client.get("scopes") or []) or "owner" in client["scopes"]:
             raise UserError("sign in with a key needs an admin-scoped key", "admin_key_required", 403)
         fp = self._key_fp(client["client_id"])
         if not fp:

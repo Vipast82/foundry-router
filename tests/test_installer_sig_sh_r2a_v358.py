@@ -51,9 +51,9 @@ CHECKED = {
     "gsrv": "install/git-server.sh",
 }
 KINDS = sorted(SCRIPTS)
-SIGS_FROM = "0.181.400"            # what a pinned copy here says
-REL = "0.181.400"                  # a release that needs a signature (== SIGS_FROM)
-BEFORE = "0.181.399"               # a release before SIGS_FROM
+SIGS_FROM = "0.181.9400"            # what a pinned copy here says
+REL = "0.181.9400"                  # a release that needs a signature (== SIGS_FROM)
+BEFORE = "0.181.9399"               # a release before SIGS_FROM
 SUMS_URL = "https://github.com/Vipast82/foundry-router/releases/download/v{rv}/SHA256SUMS"
 BLOCK_START = "# ---- release signature"
 BLOCK_END = "# ---- end release signature\n"
@@ -498,13 +498,13 @@ def test_a_signed_sums_for_another_release_or_file_stops(tmp_path, keys, kind):
     base = sums_for(kind, signed_lines=False)
     line = "v{rv}'s SHA256SUMS is signed for another release or file".format(rv=REL)
     cases = {
-        "another release": base + b"@release  0.181.401\n@file  SHA256SUMS\n",
-        "older release": base + b"@release  0.181.399\n@file  SHA256SUMS\n",
+        "another release": base + b"@release  0.181.9401\n@file  SHA256SUMS\n",
+        "older release": base + b"@release  0.181.9399\n@file  SHA256SUMS\n",
         "no @release": base + b"@file  SHA256SUMS\n",
         "no @file": base + f"@release  {REL}\n".encode(),
         "another file": base + f"@release  {REL}\n@file  ASSETS.SHA256SUMS\n".encode(),
         "neither": base,
-        "two @release lines": base + f"@release  {REL}\n@release  0.181.401\n@file  SHA256SUMS\n".encode(),
+        "two @release lines": base + f"@release  {REL}\n@release  0.181.9401\n@file  SHA256SUMS\n".encode(),
         # the same line twice also stops, as in the router and the ps1 check (code review)
         "the same @release twice": base + f"@release  {REL}\n@release  {REL}\n@file  SHA256SUMS\n".encode(),
         "the same @file twice": base + f"@release  {REL}\n@file  SHA256SUMS\n@file  SHA256SUMS\n".encode(),

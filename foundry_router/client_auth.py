@@ -18,6 +18,8 @@ in the logs and budgets) and its scopes decide what it may reach:
   operator   the coordinator control center (/control/api/*): a person signs in
              once with this key and gets an HttpOnly session; the key is never
              kept by the browser (control_api.py). admin also works.
+  owner      <Foundry-MCP base>/owner (owner_door.py): the Owner agent's tools. Such a key
+             asks and never confirms; beside it only inference and media are allowed.
 
 `client_auth.mode`:
   optional (default) — keyless requests pass as client "anonymous" (so Cline's
@@ -488,6 +490,10 @@ class ClientAuthMiddleware:
             elif client is not None and need not in client["scopes"]:
                 problem = _deny(403, f"client {client['client_id']!r} has no {need} access",
                                 "insufficient_scope")
+        elif need == "admin" and client is not None and "owner" in client["scopes"]:
+            # v0.181.399: an Owner key asks at the Owner door; an admin decides on the page
+            problem = _deny(403, "an Owner key opens the Owner tools only, never the admin API",
+                            "owner_key")
         elif need == "admin" and protect_admin:
             if client is None and users_on:
                 problem = _deny(401, "sign in first (/ui/login)", "login_required")
@@ -569,7 +575,7 @@ def _cookie_client(scope, headers: dict) -> Optional[dict]:
 # the scopes a key given to a user who is not an admin loses while users are on (v0.181.317).
 # v0.181.323: only admin; the orchestration and telemetry routes keep to the user's projects
 # (project_limits, v0.181.322), so a user's own enrolled workstation reports and coordinates
-USERS_KEY_DROPS = ("admin",)
+USERS_KEY_DROPS = ("admin", "owner")
 _BINDING_FIELDS = ("session_id", "project_id", "run_id", "role", "work_task_id",
                    "parent_task_id", "purpose")
 

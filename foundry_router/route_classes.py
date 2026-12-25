@@ -99,7 +99,7 @@ OWN_PREFIX = {
 }
 # Foundry-MCP (facade/mcp_aggregator.py) is mounted at its configured base path when it is on;
 # it checks its own token (mcp_aggregator.token). The Owner door below it ({base}/owner,
-# v0.181.382) never takes that token: owner_door.caller wants an admin's own client key
+# v0.181.382) never takes that token: owner_door.caller wants an Owner key (scope owner)
 MCP_WHY = "Foundry-MCP's own token (mcp_aggregator.token)"
 
 

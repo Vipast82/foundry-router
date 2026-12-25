@@ -81,6 +81,7 @@ client_auth:
 | `inference` | Ollama `/api/*` and OpenAI `/v1/*` chat, completions, responses, embeddings, model lists |
 | `media` | `/v1/images/*`, `/v1/audio/*`, `/media/*`, `/mcp/media` (image jobs, artifacts, speech; see docs/MEDIA.md, docs/CLIENT_COMPAT.md §6) |
 | `admin` | `/admin/*` (the web UI's API; the `/ui` page shell itself is static) |
+| `owner` | the Owner tools (`/mcp/owner`, docs/OWNER.md) and nothing else: it reads and asks, an admin confirms on the Automation page. A key with it has at most `inference` and `media` beside it, and opens no other `/mcp` address (v0.181.399) |
 | `orchestration` | `/v1/foundry/work/*`: a development coordinator's session bindings, task state and events (docs/COORDINATOR.md) |
 
 - **Sending the key:** `Authorization: Bearer <key>` (OpenAI clients: Kilo,

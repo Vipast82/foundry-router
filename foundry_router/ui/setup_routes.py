@@ -24,7 +24,8 @@ from ..kilo_roles import CANONICAL, COORDINATOR_DIRECT_ROLES, coordinator_role_g
 router = APIRouter()
 
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,39}$")
-SCOPES = ("inference", "media", "admin", "orchestration", "telemetry", "operator", "secrets")
+SCOPES = ("inference", "media", "admin", "orchestration", "telemetry", "operator", "secrets",
+          "owner")
 # What each kind of client usually needs, offered as presets in the UI.
 PRESETS = {
     "cline": {"scopes": ["inference"], "note": "Cline (VS Code), OpenAI-compatible provider"},
@@ -47,6 +48,9 @@ PRESETS = {
     "training": {"scopes": ["orchestration"], "note": "foundry_training pipeline (FOUNDRY_TRAINING_KEY)"},
     "admin": {"scopes": ["admin"], "note": "web UI admin key (needed if the UI is protected)"},
     "operator": {"scopes": ["operator"], "note": "a person using the coordinator control center"},
+    # v0.181.399: the Owner agent's key (owner_door.py): it asks, an admin confirms on the page
+    "owner": {"scopes": ["owner", "inference"], "personas": ["Foundry-Owner"],
+              "note": "the Owner agent in Kilo or OpenCode (FOUNDRY_OWNER_KEY)"},
     "bridge": {"scopes": ["telemetry"], "note": "workstation telemetry bridge "
                                                 "(python -m foundry_coordinator bridge)"},
     # one key per Studio slot / machine: it pulls only its own bundle (Access → Secrets)
@@ -106,7 +110,8 @@ def _view(c, usage: dict, seen: dict, live: Optional[set] = None) -> dict:
 
 
 def _admins(clients, exclude: str = "") -> list:
-    return [c for c in clients if c.enabled and "admin" in c.scopes and c.name != exclude
+    return [c for c in clients if c.enabled and "admin" in c.scopes and "owner" not in c.scopes
+            and c.name != exclude
             and (c.key or c.key_hash)]
 
 
@@ -162,6 +167,8 @@ def _clean_scopes(v) -> list:
     scopes = [s for s in (v or []) if s in SCOPES]
     if not scopes:
         raise ValueError("pick at least one scope")
+    from ..owner_door import scopes_ok
+    scopes_ok(scopes)
     return scopes
 
 

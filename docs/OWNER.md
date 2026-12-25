@@ -40,9 +40,10 @@ All of these must hold, and each is read anew at every request:
    one of the router's trusted proxies (Access -> Secrets) is refused, because its address would
    be the proxy's own. So is one that came through a trusted proxy with a second proxy in front
    of it.
-4. It carries a Foundry client key, as `Authorization: Bearer <key>`, that
-   - has the **admin** scope,
-   - is **not limited to projects or personas**,
+4. It carries an **Owner key**, as `Authorization: Bearer <key>`: a Foundry client key that
+   - has the scope **owner** (v0.181.399), and beside it at most `inference` and `media`. A key
+     with another scope, `admin` included, is refused with a sentence that says how to make one,
+   - is **not limited to projects**,
    - is not a user's key: a key given to a user who is not an admin never opens the door, with
      users on or off, and neither does the key of a user who is switched off,
    - is switched on.
@@ -52,20 +53,25 @@ A refused request is in the router's log (one line a minute for an address), not
 The shared Foundry-MCP token (`mcp_aggregator.token`) does **not** open the Owner door. That token
 is handed to other programs (Claude apps, AnythingLLM, Open WebUI). It still opens `/mcp` as before.
 
-Whoever holds such a key can do what the operator chat can do. Treat it like the admin key it is:
-make one key for the Owner agent alone, keep it in an environment variable on your own machine,
-never in a file, and revoke it on Access -> Clients & Keys when in doubt. A revoked key stops
-working at the next request.
+**An Owner key can ask, and nothing else.** With it the agent reads what the door shows, makes
+drafts and previews, uses the model, and puts changes in front of you as cards. The router takes it
+for no sign-in (the Automation page, the main page), for no admin address and not at the ordinary
+Foundry-MCP address (when that has a token, or while users are on), so it confirms no card and sends no order. That is about the key: on a router whose pages ask for
+no key, a program on your network needs none to change settings. So switch on "Protect the web UI"
+(CLIENTS.md) or users before you give an agent the Owner tools. A confirmed change runs with the
+rights of the admin who confirmed it. Make one key for the Owner agent alone, keep it in an
+environment variable on your own machine, never in a file, and revoke it on Access -> Clients & Keys
+when in doubt. A revoked key stops working at the next request.
 
 ## Switching it on
 
 1. **Foundry-MCP must be on** (the router's main page, Tools, Foundry-MCP). It mounts the address
    when the router starts. If you switch Foundry-MCP on now, restart the router once.
-2. **Make the key.** Access -> Clients & Keys -> new key, for example `owner-agent`: scopes
-   `admin` and `inference`, no projects, no personas. Copy it once. (`admin` opens the Owner
-   tools; `inference` lets the same key call the model, the persona `Foundry-Owner`.)
+2. **Make the key.** Access -> Clients & Keys -> Add a client, for: **owner**. That fills in the
+   scopes `owner` and `inference` and the persona `Foundry-Owner`. Copy the key once. (`owner`
+   opens the Owner tools; `inference` lets the same key call the model.)
 3. **Sign in on the router's page as an admin**: with a key that has the admin scope and is not
-   limited to projects (not the Owner agent's own key: see "What runs at once, and what waits"),
+   limited to projects (the Owner agent's own key cannot sign in),
    or (while users are on) as a user who is an admin. An operator's sign-in
    can look at the Owner drawer and change nothing.
 4. **Automation -> Chat -> Owner...**: tick "Let an Owner agent use the chat's tools at this
@@ -108,7 +114,7 @@ still show lines of one, as in both programs' own defaults. **Everything else
 asks you first:** every file edit, every command, fetching a web page, every other tool, and
 every Owner tool that changes something, the drafts too. That is the screen's own question. The
 router's rule stands behind it: a change at the Owner door still waits for a card on the router's
-page unless you ticked its kind there. Do not start the agent with a switch that approves
+page. Do not start the agent with a switch that approves
 everything by itself (OpenCode's `--auto`): then only the router's cards stand between the agent
 and a change, and your files and commands have no question at all.
 
@@ -216,34 +222,28 @@ was not watched.
 
 Every tool has the class it has in the chat. Its description at the door starts with it.
 
-- **read, draft, preview:** run at once.
+- **read, draft, preview:** run at once. The reads include the router's own pages of status and
+  settings, with secrets taken out. A project has one settings draft, shared with the Automation
+  page: the agent's draft calls change that one.
 - **Every other class** (deploy, cutoffs, persona, sprint, decision, restart, tracks, memory,
   backend, router settings, admin) changes something. The call makes a **card** and the reply says
   so: nothing has changed yet, with the card's id and the link `<the router>/ui/automation#owner`. That link
   opens the Owner drawer, where an admin confirms or declines. The call is checked again when it
-  runs. A card waits 24 hours. The agent reads what became of it with `owner_card`. At most 50
+  runs. The card shows the whole call, every changed setting of a deploy with its full value, and
+every step of a sprint plan. A deploy runs only the draft its card showed: when the draft changed
+since, nothing is deployed and the agent asks again. A card waits 24 hours. The agent reads what became of it with `owner_card`. At most 50
   changes wait at once; the next one is refused until some are decided. The drawer shows every
   card that waits, and says so when one arrives while it is open.
-- **Run at once, without a card** (`owner_tools.direct_classes`, empty by default): a class you
-  tick in the Owner drawer runs at the door at once. The idea: the Owner agent is set to *ask
-  before each changing tool*, so the screen in front of you has asked already. Tick a class only
-  when your agent really asks. `admin` and router settings can never be ticked. A call a tool
-  marks as "always a card" stays a card.
+
+Before v0.181.399 kinds of change could be ticked to run at once here
+(`owner_tools.direct_classes`). That list is gone: the Owner key only asks. A value left in
+`config.yaml` has no effect.
 
 A card of the door is decided only in the Owner drawer, by an admin. No chat can decide it, and
-the drawer decides no chat's card.
-
-**A card is confirmed by a different sign-in than the key that asked for it** (v0.181.385). The
-page lets you sign in with a client key. If the page is signed in with the Owner agent's own key,
-the drawer shows that key's cards and lets you decline them, but "Run it" cannot be pressed, and
-the router refuses the confirm and notes it in the audit. Confirm from another sign-in: another
-admin key, or your own user sign-in while users are on. The rule goes by the key's name.
-
-This keeps the drawer's yes apart from the key that asked, and tells you when you signed in with
-the agent's key by habit. It does not limit what that key can do elsewhere: it is an admin key
-(see "Who may come in"). In practice: give the agent the key you made for it alone, and sign in
-on the router's page with your own. If one admin key is all you have, make a second one first
-(Access -> Clients & Keys); cards that wait stay confirmable for 24 hours.
+the drawer decides no chat's card. The Owner key cannot sign in to the page, so the yes always
+comes from another sign-in: an admin key, or your own user sign-in while users are on. A card that
+was asked for under an admin key before v0.181.399 is still confirmed by a different sign-in than
+that key.
 
 The "auto-run" classes of the chat on the page (Chat -> Settings) do not apply at the door.
 
@@ -252,7 +252,7 @@ The "auto-run" classes of the chat on the page (Chat -> Settings) do not apply a
 Every call, refusal, card and decision of the door is in the chat's audit log under the name of
 the key that called (or of the admin who decided), in the thread `owner-door`: Owner drawer ->
 Audit. Actions sent to the coordinator or the Foundry Client are also in the control center's
-action log, as from the chat. Switching the door on or off, and a change of the ticked classes, is
+action log, as from the chat. Switching the door or the standing goals on or off is
 in the router's event log too.
 
 ## The owner's memory
@@ -271,7 +271,7 @@ should hold from now on. Four kinds:
   project memory of a game (that stays in the game's repository).
 - Edit it in the Owner drawer: add, change the text, switch an entry off or on. Nothing is deleted.
 - The agent adds or changes an entry with `owner_memory_add` / `owner_memory_edit` (class
-  `memory`: a card, unless ticked).
+  `memory`: a card).
 - At most 500 characters per entry and 300 entries switched on.
 
 ### The import box
@@ -348,10 +348,10 @@ are a label. Only the "done when" is checked, and no model judges anything.
   reached at once. A sprint that goes back afterwards does not reopen
   the goal: you were told. Nothing is pushed to a phone or a screen in this release.
 - **The tools:** `owner_goals` reads them (and is part of `owner_brief`). `owner_goal_add` and
-  `owner_goal_close` are changes of the class "memory": each waits for your OK as a card,
-  unless you ticked that class under "Run at once". With that class ticked the agent adds and
-  closes goals at once; a reached goal stays in the event log, and the closed goal stays
-  listed with who closed it. The same three things are in the drawer.
+  `owner_goal_close` are changes of the class "memory": each waits for your OK as a card.
+  A reached goal stays in the event log, and the closed goal stays listed with who closed it.
+  The same three things are in the drawer.
+- A goal that stands already, or one too many, is refused when it is asked for; no card is made.
 - At most 40 goals stand at once; a goal names at most 40 sprints and holds 300 characters.
   Nothing is deleted: a goal is closed, and the last ten closed ones stay listed.
 - Goals are the whole router's, like the owner's memory: one list, not one per project.
@@ -376,7 +376,6 @@ model calls must be allowed to use it.
 | setting | default | where |
 | --- | --- | --- |
 | `owner_tools.enabled` | off | Automation -> Chat -> Owner... |
-| `owner_tools.direct_classes` | none | the same drawer, "Run at once, without a card here" |
 | `owner_tools.goals` | off | the same drawer, "Standing goals" |
 
 All are saved by an admin only and apply at the next request. No chat changes them without

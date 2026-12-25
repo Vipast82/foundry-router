@@ -22,7 +22,7 @@ from tests.test_installer_sig_sh_r2a_v358 import SSHKG, Keys
 
 ROOT = Path(__file__).resolve().parents[1]
 BLOCK = ROOT / "install" / "release-fetch.py"
-REL, OLD = "0.181.400", "0.181.399"
+REL, OLD = "0.181.9400", "0.181.9399"
 SHELLS = ("install/workstation.sh", "contrib/studio-slot/proxmox/setup-host.sh",
           "contrib/studio-slot/proxmox/foundry-slot.sh")
 needs_keygen = pytest.mark.skipif(not SSHKG, reason="no ssh-keygen")
@@ -53,7 +53,7 @@ def git(repo, *args, env=None) -> str:
 
 
 def make_work(folder: Path, files: dict | None = None) -> Path:
-    """main: v0.181.399, v0.181.400 (an annotated tag), then one commit more."""
+    """main: v0.181.9399, v0.181.9400 (an annotated tag), then one commit more."""
     subprocess.run(["git", "init", "-q", "-b", "main", str(folder)], check=True)
     for path, text in (files or {}).items():
         (folder / path).parent.mkdir(parents=True, exist_ok=True)
@@ -240,7 +240,7 @@ def test_a_lan_entry_with_unusable_values_is_left_out(world, change):
     r.nothing()
 
 
-@pytest.mark.parametrize("rel", ["main", "0.181", "0.181.400\n", "../x", "--all", "v0.181.400",
+@pytest.mark.parametrize("rel", ["main", "0.181", "0.181.9400\n", "../x", "--all", "v0.181.9400",
                                  "0.181.\u0664", ""])
 def test_a_release_that_is_no_number_stops(world, rel):
     r = world.run(world.doc("github", "local"), rel=rel)
@@ -426,8 +426,8 @@ def test_the_lan_copy_alone_with_the_release_keys_signature(world, keys):
 
 def lines_for(commit: str) -> dict:
     ok = sums(commit)
-    return {"another release": [ok[0], "@release  0.181.399", *ok[2:]],
-            "no release": [ok[0], *ok[2:]], "two releases": [*ok, "@release  0.181.399"],
+    return {"another release": [ok[0], "@release  0.181.9399", *ok[2:]],
+            "no release": [ok[0], *ok[2:]], "two releases": [*ok, "@release  0.181.9399"],
             "the release twice": [*ok, ok[1]],
             "another file": [*ok[:2], "@file  ASSETS.SHA256SUMS", ok[3]],
             "no file": [*ok[:2], ok[3]],
@@ -467,16 +467,16 @@ def test_unverified_by_hand_never_opens_the_lan_copy_alone(world, keys):
     allow = {"FOUNDRY_ALLOW_UNVERIFIED": "1"}
     world.run(world.doc("local", "github"), **allow).stopped(12, "counts alone only")
     world.run(world.doc("local"), signers=keys.release, **allow).stopped(12, "HTTP 404")
-    world.run(world.doc("local"), signers=keys.release, since="0.181.401", **allow).stopped(
+    world.run(world.doc("local"), signers=keys.release, since="0.181.9401", **allow).stopped(
         12, "counts alone only")
 
 
 def test_a_release_before_the_first_signed_one_stops(world, keys):
     for order in (("github",), ("github", "local"), ("local",)):
-        r = world.run(world.doc(*order), signers=keys.release, since="0.181.401")
-        r.stopped(1, "older than v0.181.401, the first signed release")
+        r = world.run(world.doc(*order), signers=keys.release, since="0.181.9401")
+        r.stopped(1, "older than v0.181.9401, the first signed release")
         assert not r.gh and not r.lan
-    r = world.run(world.doc("github", "local"), signers=keys.release, since="0.181.401",
+    r = world.run(world.doc("github", "local"), signers=keys.release, since="0.181.9401",
                   FOUNDRY_ALLOW_UNVERIFIED="1")
     r.got()
     assert "NOT VERIFIED" in r.out
@@ -521,7 +521,7 @@ def test_the_lan_copy_alone_has_no_tag_object_of_its_own(world, keys):
 
 def test_a_release_before_the_first_signed_one_says_so(world, keys):
     world.gh.fail = 503
-    r = world.run(world.doc("github", "local"), signers=keys.release, since="0.181.500",
+    r = world.run(world.doc("github", "local"), signers=keys.release, since="0.181.9500",
                   FOUNDRY_ALLOW_UNVERIFIED="1")
     r.stopped(12, "older than the first signed release")
 

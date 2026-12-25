@@ -236,6 +236,11 @@ def _json_block(text: str) -> str:
     return t[i:j + 1] if i >= 0 and j > i else t
 
 
+def _mark(doc: dict, rev: int) -> str:
+    """A draft's content and the deployed revision it is compared with, as one short text."""
+    return f"{D.doc_hash(doc)}@{rev}"
+
+
 def _settings_first(changes: list, cap: int = 60) -> list:
     """Diff rows for a card: settings before role rules (a first deploy adds
     dozens of default role-rule rows), at most `cap`."""
@@ -333,6 +338,7 @@ class Ctx:
     admin: Optional[dict] = None
     fill: dict = field(default_factory=dict)     # what the admin typed on the card, one call
     reveals: list = field(default_factory=list)  # answers shown once to the admin, never stored
+    draft_etag: str = ""                      # v0.181.399: the draft a confirmed deploy is for
 
     @property
     def svc(self):
@@ -1269,17 +1275,29 @@ class ChatEngine:
             tool = self.tools.get(call["tool"])
             if tool is not None and tool.preview is not None:
                 return tool.preview(a, ctx) or {}
+            every = 10 ** 6 if ctx.thread_id == OWNER_DOOR else 60    # a door card shows all rows
             if call["tool"] == "deploy_settings":
                 st = self.svc.automation
+                shown = self._draft_mark(a["project"])["mark"]        # read before the diff
                 d = st.diff(a["project"])
                 v = st.validate(a["project"])
-                return {"changes": _settings_first(d["changes"]),
+                return {"changes": _settings_first(d["changes"], every), "draft": shown,
                         "restart_needed": v.get("restart_needed") or [], "valid": v.get("ok")}
             if call["tool"] == "rollback_settings":
                 st = self.svc.automation
                 return {"changes": _settings_first(D.diff(
                     st._resolve(a["project"], "deployed"),
-                    st.revision(a["project"], int(a["rev"]))["doc"]))}
+                    st.revision(a["project"], int(a["rev"]))["doc"]), every),
+                    "note": "The open draft is replaced by that revision. Slots stay assigned as "
+                            "they are now."}
+            if call["tool"] == "run_sprint_steps":
+                plan = self._stored_plan("assistant_plan", a["project"], a["plan_id"]) or {}
+                want = a.get("steps")
+                return {"steps": [{"n": i, **s} for i, s in enumerate(plan.get("steps") or [])
+                                  if isinstance(s, dict) and (want is None or i in want)],
+                        "warnings": plan.get("warnings") or []}
+            if call["tool"] == "answer_question":
+                return {"question": self._question_text(a["project"], a["task_id"], a["request_id"])}
             if call["tool"] == "answer_decision":
                 d = self._find_decision(a["project"], a["task_id"], a["decision_id"])
                 return {"question": d.get("question"), "options": d.get("options")}
@@ -1292,13 +1310,13 @@ class ChatEngine:
                 return {"current": cutoffs.view(self.svc)}
             if call["tool"] == "track_start" and a.get("plan_id"):
                 # the plan card: the proposal the coordinator returned for this plan_id
-                for r in self.db.query("SELECT result FROM cc_actions WHERE kind='tracks_propose' "
-                                       "AND status='applied' AND project_id=? ORDER BY "
-                                       "created_ts DESC LIMIT 20", (a["project"],)):
-                    plan = _uj(r.get("result"), {}) or {}
-                    if plan.get("plan_id") == a["plan_id"]:
-                        return {"plan": {k: plan.get(k) for k in ("plan_id", "agents", "max_agents",
-                                                                  "main", "tracks", "notes")}}
+                plan = self._stored_plan("tracks_propose", a["project"], a["plan_id"])
+                if plan is not None:
+                    out = {k: plan.get(k) for k in ("plan_id", "agents", "max_agents", "main",
+                                                    "tracks", "notes")}
+                    if a.get("names"):                            # only the ones that would start
+                        out["tracks"] = [t for t in out["tracks"] or [] if t.get("name") in a["names"]]
+                    return {"plan": out}
                 return {"note": f"no proposal {a['plan_id']} found; propose_tracks again"}
             if call["tool"] in ("track_stop", "track_merge", "set_max_agents"):
                 v = self.svc.control.tracks_view([], a["project"])
@@ -1309,6 +1327,65 @@ class ChatEngine:
         except Exception as e:                                   # noqa: BLE001
             return {"note": f"no preview: {str(e)[:120]}"}
         return {}
+
+    def _draft_mark(self, project: str) -> dict:
+        """{etag, mark}: the draft as it is now, and what a deploy card was made for (the
+        draft's content and the revision its diff was taken against)."""
+        st = self.svc.automation
+        dr, dep = st.draft(project), st.deployed(project)
+        return {"etag": dr["etag"], "mark": _mark(dr["doc"], dep["rev"] if dep else 0)}
+
+    def _stored_plan(self, kind: str, project: str, plan_id: str) -> Optional[dict]:
+        """The proposal the coordinator returned for this plan_id (it runs what it stored):
+        `kind` assistant_plan (steps on the queue) or tracks_propose (parallel tracks)."""
+        for r in self.db.query("SELECT result FROM cc_actions WHERE kind=? AND status='applied' AND "
+                               "project_id=? ORDER BY created_ts DESC LIMIT 500", (kind, project)):
+            plan = _uj(r.get("result"), {}) or {}
+            if plan.get("plan_id") == plan_id:
+                return plan
+        return None
+
+    def _plan_problem(self, a: dict) -> str:
+        """Why the steps of a plan cannot run as a card would show them ("" = they can). The
+        coordinator drops a wait for a sprint that is not queued, so a step that waits for a
+        sprint another step queues runs together with that step or not at all."""
+        plan = self._stored_plan("assistant_plan", a["project"], a["plan_id"])
+        if plan is None:
+            return f"no plan {a['plan_id']!r} is known for {a['project']}; plan_sprint_steps makes one"
+        steps = [s for s in plan.get("steps") or [] if isinstance(s, dict)]
+        if a.get("steps") is None:
+            return ""
+        if not all(type(i) is int for i in a["steps"]):          # as the control center asks
+            return "steps must be step numbers of the plan, from 0"
+        want = set(a["steps"])
+        if not want or not want <= set(range(len(steps))):
+            return f"steps must be step numbers of the plan, 0 to {len(steps) - 1}"
+        queues = {s.get("task_id"): i for i, s in enumerate(steps) if s.get("kind") in ("queue_approve", "reopen")}
+        for i in sorted(want):
+            for d in steps[i].get("deps") or []:
+                if d in queues and queues[d] < i and queues[d] not in want:
+                    return (f"step {i} waits for {d}, which step {queues[d]} queues: run both, or "
+                            "plan again")
+        return ""
+
+    def _tracks_problem(self, a: dict) -> str:
+        """Why a proposal's tracks cannot start as a card would show them ("" = they can)."""
+        if not a.get("plan_id"):
+            return ""
+        plan = self._stored_plan("tracks_propose", a["project"], a["plan_id"])
+        if plan is None:
+            return f"no proposal {a['plan_id']!r} is known for {a['project']}; propose_tracks makes one"
+        have = [t.get("name") for t in plan.get("tracks") or []]
+        lost = [str(n) for n in a.get("names") or [] if n not in have]
+        return (f"the proposal has no track {', '.join(lost)[:120]}; it has: "
+                f"{', '.join(map(str, have))}") if lost else ""
+
+    def _question_text(self, project: str, task_id: str, request_id: str) -> str:
+        for p in self.svc.control.overview([project], hours=24 * 30).get("pending") or []:
+            if p.get("request_id") == request_id and p.get("task_id") == task_id:
+                qs = (p.get("data") or {}).get("questions") or []
+                return "\n".join(str(q.get("question") if isinstance(q, dict) else q) for q in qs)
+        return f"(question {request_id} is not among the open ones)"
 
     async def decide(self, confirm_id: str, actor: str, projects: list, picked: Optional[list],
                      decision: str, scopes: Optional[list] = None,
@@ -1363,10 +1440,20 @@ class ChatEngine:
                                 "then confirm again", "full_admin_off", 409)
             typed = {x["id"]: self._typed(x, (fills or {}).get(x["id"])) for x in run}
             results, changes = [], []
+            own: dict = {}             # project -> the draft as a call of this card left it
             for i, x in enumerate(calls):
                 if x["id"] not in want:
                     continue
                 clean, why = self.validate_call(x, ctx)          # the world may have moved
+                if clean and x["tool"] == "deploy_settings":
+                    # v0.181.399: a deploy runs the draft its card showed, no other
+                    now_is = self._draft_mark(clean["args"]["project"])
+                    ctx.draft_etag = now_is["etag"]
+                    if now_is["mark"] != own.get(clean["args"]["project"],
+                                                 (x.get("preview") or {}).get("draft")):
+                        clean, why = None, (
+                            "the draft changed after this card was made: nothing was deployed. "
+                            "Ask for the deploy again to see what it holds now")
                 if clean is None:
                     results.append({"id": x["id"], "tool": x["tool"], "ok": False, "error": why,
                                     "changed": []})
@@ -1380,6 +1467,11 @@ class ChatEngine:
                 clean["id"] = x["id"]
                 ctx.fill = typed[x["id"]]
                 r = await self._execute(clean, ctx, f"{confirm_id}-{i + 1}")
+                if r["ok"] and clean["tool"] in ("deploy_settings", "rollback_settings"):
+                    # what that call itself left, not the draft as it is by now: somebody may
+                    # have written to it while the call was still at work
+                    p, rev = clean["args"]["project"], r["result"]["rev"]
+                    own[p] = _mark(self.svc.automation.revision(p, rev)["doc"], rev)
                 results.append({k: v for k, v in r.items() if k != "call"})
                 changes += r.get("changed") or []
             self.db.execute("UPDATE chat_confirms SET status='confirmed', decided_ts=?, decided_by=?, "
@@ -1708,7 +1800,7 @@ class ChatEngine:
         async def deploy_settings(ctx: Ctx, a: dict):
             st = eng.svc.automation
             dr = st.draft(a["project"], ctx.store_actor)
-            out = st.deploy(a["project"], dr["etag"], a.get("note") or "operator chat",
+            out = st.deploy(a["project"], ctx.draft_etag or dr["etag"], a.get("note") or "operator chat",
                             ctx.store_actor)
             notes = []
             if a["project"] == ROUTER_DOC and not out.get("unchanged"):
@@ -1828,7 +1920,8 @@ class ChatEngine:
                               "steps": {"type": "array", "max_items": 20}},
                    ("project", "plan_id"), "project",
                    lambda a: f"run plan {a.get('plan_id')} on {a.get('project')}"
-                   + (f" (steps {a['steps']})" if a.get("steps") is not None else ""))
+                   + (f" (steps {a['steps']})" if a.get("steps") is not None else ""),
+                   check=lambda a, ctx: eng._plan_problem(a))
         async def run_sprint_steps(ctx: Ctx, a: dict):
             body = {"kind": "assistant_run", "project_id": a["project"], "plan_id": a["plan_id"],
                     "idempotency_key": f"chat:{ctx.thread_id}:{ctx.turn_id}:{ctx.call_id}"}
@@ -2029,7 +2122,8 @@ class ChatEngine:
                               + (f" ({', '.join(map(str, a['names']))})" if a.get("names") else "")
                               if a.get("plan_id") else
                               f"start track {a.get('name')} on {a.get('project')}: "
-                              + " -> ".join(map(str, a.get("sprints") or []))))
+                              + " -> ".join(map(str, a.get("sprints") or []))),
+                   check=lambda a, ctx: eng._tracks_problem(a))
         async def track_start(ctx: Ctx, a: dict):
             body = {k: a[k] for k in ("plan_id", "names", "name", "sprints", "needs") if a.get(k)}
             if not body.get("plan_id") and not (body.get("name") and body.get("sprints")):

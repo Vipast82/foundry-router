@@ -18,15 +18,15 @@ The global config, not a game's folder: the Owner is not tied to one game, and K
 
 The key is never written. Both entries that need it say `{env:FOUNDRY_OWNER_KEY}`, which Kilo
 and OpenCode fill in from the environment of the program that reads the file. You make the
-key on the router (Access, Clients & Keys: scopes admin and inference, no projects, no
-personas) and set the variable yourself. Unset, both programs send an empty key and the
+key on the router (Access, Clients & Keys, Add a client, for: owner) and set the variable
+yourself. Unset, both programs send an empty key and the
 router answers 401.
 
 What the agent may do unasked: read files, search, keep its to-do list, and call the Owner
 tools that only read (READ_TOOLS, the router's own list). Everything else asks first: file
 edits, the shell, fetching a web page, every other tool of any tool server, and every Owner
 tool that changes something. Whatever the agent's screen answers, a change at the Owner door
-still waits for a card on the router's page unless its kind is ticked there.
+still waits for a card on the router's page.
 
 The form is the one Kilo 7.8 and OpenCode 2.3 to 2.6 both read (`agent.<name>.permission` as
 an object, `mcp.<name>` with `type`, `enabled`, `headers`): Kilo refuses OpenCode 2's own

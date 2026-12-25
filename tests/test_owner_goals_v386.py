@@ -19,13 +19,13 @@ def sprint(door, tid, state):
 
 
 def goals_on(door, **more):
-    return door.on(goals=True, direct_classes=["memory"], **more)
+    return door.on(goals=True, **more)
 
 
 def add(door, **a):
-    out = door.call("owner_goal_add", **a)
-    assert out.get("ok"), out
-    return out["result"]
+    r = door.yes(door.call("owner_goal_add", **a))               # confirmed on the page
+    assert r["ok"], r
+    return r["result"]
 
 
 # ------------------------------------------------------------------ it ships switched off
@@ -55,7 +55,7 @@ def test_the_tools_are_offered_only_while_goals_are_on(door):
     tools = door.tools()
     assert set(OD.GOAL_TOOLS) <= set(tools)
     assert tools["owner_goals"]["description"].startswith("[read]")
-    assert tools["owner_goal_add"]["description"].startswith("[memory: changes something, runs at once]")
+    assert tools["owner_goal_add"]["description"].startswith("[memory: changes something, waits for the owner's OK")
     assert tools["owner_goal_add"]["inputSchema"]["properties"]["sprints"]["maxItems"] == OG.SPRINTS_MAX
     door.on(goals=False)
     assert not set(OD.GOAL_TOOLS) & set(door.tools())
@@ -63,8 +63,8 @@ def test_the_tools_are_offered_only_while_goals_are_on(door):
     assert not set(OD.GOAL_TOOLS) - door.eng.door_only
 
 
-def test_adding_a_goal_is_a_change_and_waits_for_a_card_unless_the_class_is_ticked(door):
-    door.on(goals=True)                                          # no class ticked
+def test_adding_a_goal_is_a_change_and_waits_for_a_card(door):
+    door.on(goals=True)
     sprint(door, "T-1", "IMPLEMENTING")
     out = door.call("owner_goal_add", text="Ship the shop", done_when="sprints_complete",
                     project="proj", sprints=["T-1"])
@@ -121,9 +121,13 @@ def test_what_is_refused_and_why(door):
     out = door.call("owner_goal_add", text="Ship the shop", done_when="sprints_complete",
                     project="proj", sprints=["T-1", "T-2"])
     assert not out.get("ok") and "stands already" in str(out)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(OG, "OPEN_MAX", 1)
+        out = door.call("owner_goal_add", text="One too many", done_when="by_hand")
+        assert not out.get("ok") and "at most 1 goals stand" in str(out)
     out = door.call("owner_goal_close", id=999)
     assert not out.get("ok") and "no goal" in str(out)
-    assert door.eng.db.query("SELECT * FROM chat_confirms") == []        # refused before any card
+    assert len(door.eng.db.query("SELECT * FROM chat_confirms")) == 1    # the one confirmed; none for a refusal
     # the page's own route has no engine in front of it: the module's own limits answer
     s, h = door.login()
     for body, said in (
@@ -186,8 +190,8 @@ def test_named_sprints_complete_is_seen_by_the_timed_check_and_waits_in_the_inbo
     assert OG.tick(door.svc) == {"skipped": "no open goal"}
     assert [x["state"] for x in OG.goals(door.eng.db)] == ["done"]
     assert door.call("owner_inbox")["result"]["counts"]["goal"] == 1
-    done = door.call("owner_goal_close", id=g["id"], why="seen")["result"]
-    assert done["state"] == "closed" and done["closed_by"] == "boss" and done["closed_why"] == "seen"
+    done = door.yes(door.call("owner_goal_close", id=g["id"], why="seen"))["result"]
+    assert done["state"] == "closed" and done["closed_by"] == "boss2" and done["closed_why"] == "seen"
     assert door.call("owner_inbox")["result"]["counts"].get("goal") is None
     assert door.call("owner_goals")["result"]["goals"] == []
     assert [x["id"] for x in door.call("owner_goals", all=True)["result"]["goals"]] == [g["id"]]
@@ -393,7 +397,6 @@ def test_the_drawer_has_the_switch_the_list_and_the_form():
     page = (ROOT / "foundry_router" / "ui" / "static" / "automation.html").read_text(encoding="utf-8")
     for s in ('id="od-goals"', "goals: $(\"#od-goals\", d).checked", "function ownerGoalHtml(g, dis)",
               "data-od-goal-add", "data-od-goal-close", 'api("chat/owner/goals"', '"Close goal"',
-              "and adding or closing a standing goal",
               "No model is asked and nothing is sent anywhere"):
         assert s in page, s
     fn = page[page.index("function ownerGoalHtml"):page.index("const odIds")]

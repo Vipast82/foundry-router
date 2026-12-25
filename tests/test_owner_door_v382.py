@@ -1,8 +1,8 @@
 """v0.181.382, the Owner door (owner_door.py): the operator chat's tools as a tool server at
 <Foundry-MCP base>/owner for an Owner agent in Kilo or OpenCode.
 
-Who may come in (an admin's own client key, from the home network, while the switch is on),
-what runs at once and what waits for a card on the router's page, who may decide such a card,
+Who may come in (an Owner key, from the home network, while the switch is on), what runs at
+once and what waits for a card on the router's page, who may decide such a card,
 that Full admin is never there, the owner's memory and its import box, the inbox, the settings
 and the Foundry-Owner persona. Every test goes through the address or the page's own routes."""
 import json
@@ -16,6 +16,7 @@ from foundry_router.client_keys import hash_key
 from tests.test_chat_engine import FakeModel, call, reply
 from tests.test_control_center import COORD, COORD_KEY, ingest, question, task_obs
 
+ASK = "fnd_owner382_asker_key_abcdefg"                 # the Owner agent's key (v0.181.399)
 BOSS = "fnd_owner382_boss_key_abcdefgh"
 BOSS2 = "fnd_owner382_boss2_key_abcdefg"
 LIMITED = "fnd_owner382_limited_key_abcde"
@@ -36,6 +37,7 @@ mcp_aggregator: {{enabled: {agg}, token: "{token}"}}
 clients:
   - {{name: boss, key_hash: "{boss}", scopes: [admin, operator], enabled: true}}
   - {{name: boss2, key_hash: "{boss2}", scopes: [admin], enabled: true}}
+  - {{name: asker, key_hash: "{ask}", scopes: [owner, inference], personas: [Foundry-Owner], enabled: true}}
   - {{name: limited, key_hash: "{limited}", scopes: [admin], projects: [proj], enabled: true}}
   - {{name: personas, key_hash: "{personas}", scopes: [admin], personas: [Foundry-Chat], enabled: true}}
   - {{name: victor-op, key_hash: "{operator}", scopes: [operator], enabled: true}}
@@ -62,7 +64,7 @@ class Door:
         self.svc = app.state.services
         self.eng = self.svc.chat
 
-    def rpc(self, method, params=None, key=BOSS, headers=None):
+    def rpc(self, method, params=None, key=ASK, headers=None):
         h = {"Accept": "application/json, text/event-stream"}
         if key:
             h["Authorization"] = "Bearer " + key
@@ -70,12 +72,12 @@ class Door:
         return self.c.post("/mcp/owner/", headers=h, json={
             "jsonrpc": "2.0", "id": 1, "method": method, **({"params": params} if params else {})})
 
-    def tools(self, key=BOSS):
+    def tools(self, key=ASK):
         r = self.rpc("tools/list", key=key)
         assert r.status_code == 200, r.text
         return {t["name"]: t for t in r.json()["result"]["tools"]}
 
-    def call(self, name, key=BOSS, **args):
+    def call(self, name, key=ASK, **args):
         r = self.rpc("tools/call", {"name": name, "arguments": args}, key=key)
         assert r.status_code == 200, r.text
         res = r.json()["result"]
@@ -89,13 +91,20 @@ class Door:
         return self
 
     def login(self, key=None):
-        """A page sign-in. By default with the second admin key: a card asked under a key is
-        confirmed by a different sign-in (v0.181.385), and the calls here ask under BOSS."""
+        """A page sign-in, by default with the second admin key."""
         key = key or BOSS2
         c = TestClient(self.peer)
         r = c.post("/control/api/login", json={"key": key})
         assert r.status_code == 200, r.text
         return c, {"x-foundry-csrf": r.json()["csrf"]}
+
+    def yes(self, out, key=None):
+        """The card of `out` (a call that waits) confirmed on the page: the call's own result."""
+        assert out.get("waiting") is True, out
+        s, h = self.login(key)
+        r = s.post(f"/control/api/chat/owner/cards/{out['card']}", headers=h, json={"decision": "confirm"})
+        assert r.status_code == 200, r.text
+        return r.json()["results"][0]
 
     def audit(self):
         return [(r["status"], r["actor"], r["detail"]) for r in self.eng.audit(OWNER_DOOR)]
@@ -106,7 +115,7 @@ class Door:
 
 def _app(tmp_path, agg="true"):
     cfg = tmp_path / "config.yaml"
-    cfg.write_text(CONFIG.format(agg=agg, token=TOKEN, boss=hash_key(BOSS), boss2=hash_key(BOSS2),
+    cfg.write_text(CONFIG.format(agg=agg, token=TOKEN, ask=hash_key(ASK), boss=hash_key(BOSS), boss2=hash_key(BOSS2),
                                  limited=hash_key(LIMITED), personas=hash_key(PERSONAS),
                                  operator=hash_key(OPERATOR), kilo=hash_key(KILO),
                                  coord=hash_key(COORD_KEY)), encoding="utf-8")
@@ -126,8 +135,8 @@ def door(tmp_path):
 
 def test_it_ships_off_and_answers_nobody(door):
     cfg = door.svc.config_store.config.owner_tools
-    assert cfg.enabled is False and cfg.direct_classes == []
-    for key in (BOSS, None, TOKEN):
+    assert cfg.enabled is False
+    for key in (ASK, BOSS, None, TOKEN):
         r = door.rpc("tools/list", key=key)
         assert r.status_code == 404 and "switched off" in r.json()["message"], r.text
     assert door.audit() == []
@@ -142,12 +151,12 @@ def test_the_address_without_its_last_slash_is_the_doors_too(door):
             h["Authorization"] = "Bearer " + key
         return door.c.post(path, headers=h, json={"jsonrpc": "2.0", "id": 1, "method": method})
     for path in ("/mcp/owner", "/mcp/owner/"):
-        for key in (BOSS, TOKEN, None):
+        for key in (ASK, TOKEN, None):
             r = post(path, key)
             assert r.status_code == 404 and "switched off" in r.json()["message"], (path, r.text)
     door.on()
     for path in ("/mcp/owner", "/mcp/owner/"):
-        r = post(path, BOSS)
+        r = post(path, ASK)
         assert r.status_code == 200, (path, r.text)
         assert "owner_brief" in {t["name"] for t in r.json()["result"]["tools"]}
         assert post(path, TOKEN).status_code == 401 and post(path, None).status_code == 401
@@ -172,27 +181,27 @@ def test_without_foundry_mcp_the_address_is_not_there(tmp_path):
 
 # ------------------------------------------------------------------ who may come in
 
-def test_an_admins_own_key_from_the_home_network_comes_in(door):
+def test_an_owner_key_from_the_home_network_comes_in(door):
     door.on()
     r = door.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
                                 "clientInfo": {"name": "t", "version": "1"}})
     assert r.status_code == 200, r.text
     assert "owner_brief" in r.json()["result"]["instructions"]
     assert "owner_brief" in door.tools()
-    assert "owner_brief" in door.tools(BOSS2)            # the admin scope alone is enough
     for addr in ("127.0.0.1", "10.1.2.3", "::1", "::ffff:192.168.0.9", "fd00::5"):
         door.peer.addr = addr
         assert door.rpc("tools/list").status_code == 200, addr
 
 
 @pytest.mark.parametrize("key,status,word", [
-    (None, 401, "send an admin's own Foundry client key"),
+    (None, 401, "send the Owner key"),
     ("not-a-key-at-all-123456", 401, "not a client key"),
     (TOKEN, 401, "shared Foundry-MCP token does not open"),
-    (OPERATOR, 403, "no admin scope"),
-    (KILO, 403, "no admin scope"),
-    (LIMITED, 403, "limited to projects or personas"),
-    (PERSONAS, 403, "limited to projects or personas"),
+    (OPERATOR, 403, "is not an Owner key; make one"),
+    (KILO, 403, "is not an Owner key; make one"),
+    (LIMITED, 403, "is not an Owner key; make one"),
+    (BOSS, 403, "Add a client, for: owner"),
+    (BOSS2, 403, "set it as FOUNDRY_OWNER_KEY"),
 ])
 def test_every_other_caller_is_refused(door, key, status, word):
     door.on()
@@ -237,7 +246,7 @@ def test_the_routers_own_inside_callers_are_not_an_admins_key(door):
               {INTERNAL_ADMIN_HEADER: INTERNAL_ADMIN_TOKEN, INTERNAL_ACTOR_HEADER: "boss"},
               {INTERNAL_HEADER: INTERNAL_TOKEN}):
         r = door.rpc("tools/list", key=None, headers=h)
-        assert r.status_code == 403 and "not an admin's own client key" in r.json()["message"]
+        assert r.status_code == 403 and "not an Owner key" in r.json()["message"]
 
 
 def test_a_users_key_and_a_refused_key_stay_out(door, monkeypatch):
@@ -246,7 +255,7 @@ def test_a_users_key_and_a_refused_key_stay_out(door, monkeypatch):
     monkeypatch.setattr(owners, "key_owner_user", lambda svc, name: {"name": "son", "role": "user",
                                                                      "enabled": True})
     r = door.rpc("tools/list")
-    assert r.status_code == 403 and "a user's key is never an admin's" in r.json()["message"]
+    assert r.status_code == 403 and "a user's key does not open" in r.json()["message"]
     monkeypatch.setattr(owners, "key_owner_user", lambda svc, name: None)
     monkeypatch.setattr(owners, "key_refused", lambda svc, name, on=None: "its owner is switched off")
     r = door.rpc("tools/list")
@@ -262,8 +271,10 @@ def test_the_switch_and_the_key_are_read_at_every_call(door):
     door.on()
     assert door.call("get_overview")["ok"]
     door.svc.config_store.save(lambda raw: [c.update(enabled=False) for c in raw["clients"]
-                                            if c["name"] == "boss"])
+                                            if c["name"] == "asker"])
     assert door.rpc("tools/call", {"name": "get_overview", "arguments": {}}).status_code == 401
+    door.svc.config_store.save(lambda raw: [c.update(scopes=["owner"]) for c in raw["clients"]
+                                            if c["name"] == "boss2"])
     assert door.call("get_overview", key=BOSS2)["ok"]
     door.svc.config_store.save(lambda raw: [c.update(scopes=["operator"]) for c in raw["clients"]
                                             if c["name"] == "boss2"])
@@ -289,13 +300,10 @@ def test_the_catalog_without_full_admin_and_with_each_tools_class(door):
         assert t["annotations"]["readOnlyHint"] is (cls in ("read", "preview")), name
         if cls not in ("read", "draft", "preview"):
             assert "waits for the owner's OK on the router's page" in t["description"], name
-    door.on(direct_classes=["memory"])
-    assert "runs at once" in door.tools()["owner_memory_add"]["description"]
-    assert "waits for the owner's OK" in door.tools()["deploy_settings"]["description"]
 
 
 def test_tools_that_are_not_offered_cannot_be_called(door):
-    door.on(direct_classes=["admin", "router_config", "memory"])     # a hand edit of the file
+    door.on()
     for name in ("admin_call", "ask_operator", "no_such_tool"):
         out = door.call(name, method="POST", path="/admin/api/users", text="x")
         assert not out["ok"] and out["code"] == "unknown_tool"
@@ -326,7 +334,7 @@ def test_a_read_runs_at_once_and_is_in_the_audit_under_the_keys_name(door):
     assert out["ok"] and "projects" in out["result"]
     out = door.call("list_personas")                         # a whole-router read
     assert out["ok"], out
-    assert [(s, a) for s, a, _ in door.audit()] == [("read", "boss"), ("read", "boss")]
+    assert [(s, a) for s, a, _ in door.audit()] == [("read", "asker"), ("read", "asker")]
     assert not door.eng.db.query("SELECT 1 FROM chat_confirms")
 
 
@@ -339,8 +347,8 @@ def test_a_change_waits_as_a_card_and_the_reply_says_where(door):
     assert "Nothing has changed yet" in out["say"]
     assert door.stored() == []
     row = door.eng.db.query_one("SELECT * FROM chat_confirms WHERE confirm_id=?", (out["card"],))
-    assert (row["thread_id"], row["actor"], row["status"]) == (OWNER_DOOR, "boss", "pending")
-    assert door.audit()[0][0] == "proposed" and door.audit()[0][1] == "boss"
+    assert (row["thread_id"], row["actor"], row["status"]) == (OWNER_DOOR, "asker", "pending")
+    assert door.audit()[0][0] == "proposed" and door.audit()[0][1] == "asker"
     got = door.call("owner_card", card_id=out["card"])["result"]
     assert got["status"] == "pending" and got["calls"][0]["tool"] == "owner_memory_add"
 
@@ -348,10 +356,10 @@ def test_a_change_waits_as_a_card_and_the_reply_says_where(door):
 def test_the_card_is_confirmed_on_the_page_by_an_admin_and_runs_once(door):
     door.on()
     card = door.call("owner_memory_add", kind="approval", text="Push tagged releases.")["card"]
-    s, h = door.login(BOSS2)                                 # another admin than the key that asked
+    s, h = door.login(BOSS2)
     v = s.get("/control/api/chat/owner").json()
     assert [c["confirm_id"] for c in v["cards"] if c["status"] == "pending"] == [card]
-    assert v["cards"][0]["asked_by"] == "boss"
+    assert v["cards"][0]["asked_by"] == "asker"
     r = s.post(f"/control/api/chat/owner/cards/{card}", headers=h, json={"decision": "confirm"})
     assert r.status_code == 200, r.text
     assert r.json()["status"] == "confirmed" and r.json()["results"][0]["ok"]
@@ -440,7 +448,8 @@ def test_deciding_needs_the_session_and_its_csrf_token(door):
 def test_no_chat_can_decide_a_card_of_the_door_and_the_door_no_chats_card(door):
     door.on()
     card = door.call("owner_memory_add", kind="never", text="x")["card"]
-    s, h = door.login(BOSS)                                 # the same key that asked: same actor
+    door.eng.db.execute("UPDATE chat_confirms SET actor='boss'")      # as if this sign-in had asked
+    s, h = door.login(BOSS)
     r = s.post(f"/control/api/chat/confirms/{card}", headers=h,
                json={"decision": "confirm", "picked": ["c1"]})
     assert r.status_code == 404 and door.stored() == []
@@ -456,31 +465,21 @@ def test_no_chat_can_decide_a_card_of_the_door_and_the_door_no_chats_card(door):
     assert s.get(f"/control/api/chat/audit?thread={OWNER_DOOR}").status_code == 404
 
 
-# ------------------------------------------------------------------ classes that run at once
+# ------------------------------------------------------------------ every change waits
 
-def test_a_listed_class_runs_at_once_and_the_others_still_wait(door):
-    door.on(direct_classes=["memory"])
+def test_a_list_of_kinds_left_in_the_config_makes_nothing_run_at_once(door):
+    """owner_tools.direct_classes, until v0.181.398."""
+    door.on(direct_classes=["memory", "cutoffs", "sprint"])
+    assert not hasattr(door.svc.config_store.config.owner_tools, "direct_classes")
     out = door.call("owner_memory_add", kind="decision", text="Owner model: Sonnet, GPT, local.")
-    assert out["ok"] and "waiting" not in out and out["changed"]
-    assert door.stored() == [("decision", "Owner model: Sonnet, GPT, local.", True)]
-    assert door.audit()[0][:2] == ("applied", "boss")
-    out = door.call("set_cutoffs", claude=50)
-    assert out["waiting"] and out["class"] == "cutoffs"
-
-
-def test_admin_and_router_settings_are_never_direct(door):
-    door.on(direct_classes=["admin", "router_config", "memory", "no-such-class"])
-    assert OD.direct_classes(door.svc) == ["memory"]
+    assert out["waiting"] and door.stored() == []
+    assert door.call("set_cutoffs", claude=50)["class"] == "cutoffs"
     out = door.call("set_router_config", changes={"semantic_cache.enabled": False})
     assert out["ok"] and out["waiting"] and out["class"] == "router_config"
-    for bad in (["admin"], ["router_config"], ["nope"], "memory", [1]):
-        with pytest.raises(ChatError):
-            OD.clean_direct(bad)
-    assert OD.clean_direct(["tracks", "memory", "memory"]) == ["tracks", "memory"]
 
 
 def test_what_only_full_admin_reaches_is_refused_not_carded(door):
-    door.on(direct_classes=["memory"])
+    door.on()
     ran = []
 
     @door.eng._add("x_admin_only", "A tool only Full admin may call.", "memory",
@@ -488,7 +487,7 @@ def test_what_only_full_admin_reaches_is_refused_not_carded(door):
     async def x_admin_only(ctx, a):
         ran.append(a)
         return {"result": "ran"}
-    out = door.call("x_admin_only", text="x")                # its class runs at once here
+    out = door.call("x_admin_only", text="x")
     assert not out["ok"] and out["code"] == "full_admin_only"
     assert out["error"].endswith("http://testserver/ui/automation#owner")
     # the chat's own rules refuse these two before that (v0.181.360)
@@ -502,7 +501,7 @@ def test_what_only_full_admin_reaches_is_refused_not_carded(door):
 
 
 def test_a_bad_call_is_refused_by_the_chats_own_check(door):
-    door.on(direct_classes=["memory"])
+    door.on()
     for args, word in (({"kind": "sometimes", "text": "x"}, "kind"),
                        ({"kind": "never"}, "text"),
                        ({"kind": "never", "text": "x" * 501}, "text")):
@@ -687,15 +686,15 @@ def test_the_inbox_folds_alerts_and_lists_sprints_stopped_on_a_person(door):
 
 
 def test_the_brief_is_the_memory_the_inbox_and_the_projects(door):
-    door.on(direct_classes=["tracks"])
+    door.on()
     OD.memory_import(door.eng.db, "never: No.\napproval: Yes.", "victor", door.eng.clock())
     ingest(door.c, task_obs(state="IMPLEMENTING"), headers=COORD)
     b = door.call("owner_brief")["result"]
     assert list(b["memory"]) == ["approval", "never"]
     assert b["memory"]["never"]["entries"][0]["text"] == "No."
     assert b["inbox"]["waiting"] == 0 and "projects" in b["projects"]
-    assert b["how_changes_go"]["at_once"] == ["read", "draft", "preview", "ask", "tracks"]
-    assert "tracks" not in b["how_changes_go"]["wait_for_the_owner_on_the_page"]
+    assert b["how_changes_go"]["at_once"] == ["read", "draft", "preview", "ask"]
+    assert "tracks" in b["how_changes_go"]["wait_for_the_owner_on_the_page"]
     assert "admin" in b["how_changes_go"]["wait_for_the_owner_on_the_page"]
 
 
@@ -704,28 +703,22 @@ def test_the_brief_is_the_memory_the_inbox_and_the_projects(door):
 def test_the_settings_are_saved_by_an_admin_and_logged(door):
     s, h = door.login()
     v = s.get("/control/api/chat/owner").json()
-    assert v["enabled"] is False and v["direct_classes"] == [] and v["admin"] is True
+    assert v["enabled"] is False and v["keys"] == ["asker"] and v["admin"] is True
     assert v["path"] == "/mcp/owner" and v["foundry_mcp_on"] and v["mounted"] and not v["users_on"]
     assert v["tools"] == len(door.eng.tools) - 2 - len(OD.GOAL_TOOLS)       # the goal tools: off
     assert v["left_out"] == ["ask_operator", "admin_call"]
-    assert {c["id"] for c in v["classes"] if not c["may_be_direct"]} == {"admin", "router_config"}
     r = s.put("/control/api/chat/owner/settings", headers=h,
-              json={"enabled": True, "direct_classes": ["memory", "decision"]})
+              json={"enabled": True, "direct_classes": ["memory", "decision"]})      # an older page
     assert r.status_code == 200, r.text
-    assert r.json()["enabled"] and r.json()["direct_classes"] == ["decision", "memory"]
-    assert door.svc.config_store.raw["owner_tools"] == {"enabled": True,
-                                                        "direct_classes": ["decision", "memory"]}
+    assert r.json()["enabled"] and "direct_classes" not in r.json()
+    assert door.svc.config_store.raw["owner_tools"] == {"enabled": True}
     assert door.rpc("tools/list").status_code == 200         # live, no restart
-    r = s.put("/control/api/chat/owner/settings", headers=h, json={"direct_classes": []})
-    assert r.json()["enabled"] is True and r.json()["direct_classes"] == []
-    for bad in ({"enabled": "yes"}, {"direct_classes": ["admin"]}, {"direct_classes": "memory"},
-                {"direct_classes": ["router_config"]}, {"direct_classes": ["nope"]}):
+    for bad in ({"enabled": "yes"}, {"goals": 1}):
         r = s.put("/control/api/chat/owner/settings", headers=h, json=bad)
         assert r.status_code == 400, bad
-    assert door.svc.config_store.raw["owner_tools"] == {"enabled": True, "direct_classes": []}
+    assert door.svc.config_store.raw["owner_tools"] == {"enabled": True}
     said = [a[2] for a in door.audit() if a[0] == "owner_door"]
-    assert said == ["Owner door runs at once: nothing",
-                    "Owner door switched on; runs at once: decision, memory"]
+    assert said == ["Owner door switched on"]
     events = [e["message"] for e in door.svc.db.query(
         "SELECT message FROM event_log WHERE source='chat' ORDER BY id")]
     assert any("Owner door switched on" in m and m.rstrip(". ").endswith("by boss2") for m in events), events
@@ -749,7 +742,7 @@ def test_the_page_has_the_owner_drawer_and_opens_it_from_the_link():
         encoding="utf-8")
     for piece in ('data-act="ch-owner"', "async function openOwnerDoor(keep)", 'h === "owner"',
                   'api("chat/owner/settings", {method: "PUT", body})', "data-save-owner",
-                  "data-od-import", "data-od-do", 'id="od-on"', "data-od-cls",
+                  "data-od-import", "data-od-do", 'id="od-on"', "v.keys || []",
                   # a card that arrives while the drawer is open, and a drawer closed meanwhile
                   'id="od-new" hidden', "data-od-refresh", "note.hidden = ids === S.odDrawn",
                   "if (keep && d.hidden) return;", "await openOwnerDoor(true)", "S.odNone",
@@ -781,23 +774,23 @@ def test_the_doors_settings_are_not_the_chats_to_write(door):
     """An operator's chat could switch the door on and tick kinds through set_router_config.
     Without Full admin no chat writes owner_tools, and the door has no Full admin."""
     from foundry_router.chat_router_tools import config_reason
-    for path, value in (("owner_tools.enabled", True), ("owner_tools.direct_classes", ["sprint"]),
+    for path, value in (("owner_tools.enabled", True), ("owner_tools.goals", True),
                         ("owner_tools", {"enabled": True})):
         assert config_reason(path, value) == "a setting only an admin changes"
     assert config_reason("operator_chat.max_tool_calls", 20) == ""           # an ordinary one
     s, h = door.login(OPERATOR)
     t = s.post("/control/api/chat/threads", headers=h, json={}).json()["thread_id"]
     door.eng._model_fn = FakeModel(reply("", [call("set_router_config", changes={
-        "owner_tools.enabled": True, "owner_tools.direct_classes": ["deploy", "sprint"]})]),
+        "owner_tools.enabled": True, "owner_tools.goals": True})]),
         reply("no"))
     out = s.post(f"/control/api/chat/threads/{t}/turns", headers=h, json={"text": "go"}).json()
     assert out["confirm"] is None and not out["results"]
     assert "Full admin" in out["refused"][0]["reason"], out["refused"]
     assert OD.enabled(door.svc) is False
     door.on()
-    out = door.call("set_router_config", changes={"owner_tools.direct_classes": ["sprint"]})
+    out = door.call("set_router_config", changes={"owner_tools.goals": True})
     assert not out["ok"] and out["code"] == "refused" and "Full admin" in out["error"]
-    assert OD.direct_classes(door.svc) == []
+    assert door.svc.config_store.raw["owner_tools"] == {"enabled": True}
     assert not door.eng.db.query("SELECT 1 FROM chat_confirms")
     # and a change of it applies at the next request, so no restart is asked for
     from foundry_router.configops import _LIVE
@@ -852,20 +845,20 @@ def test_through_a_trusted_proxy_the_address_it_reports_counts(door):
     assert door.rpc("tools/list").status_code == 200
 
 
-def test_a_lanes_key_and_an_agents_token_are_no_admins_key(door, monkeypatch):
+def test_a_lanes_key_and_an_agents_token_are_no_owner_key(door, monkeypatch):
     from foundry_router import client_auth
     door.on()
-    for c in ({"client_id": "slot4-lanes", "scopes": ["admin"], "lanes_key": True},
-              {"client_id": "agent:helper", "scopes": ["admin"]},
-              {"client_id": "boss", "scopes": ["admin"], "full_admin_chat": True}):
+    for c in ({"client_id": "slot4-lanes", "scopes": ["owner"], "lanes_key": True},
+              {"client_id": "agent:helper", "scopes": ["owner"]},
+              {"client_id": "asker", "scopes": ["owner"], "full_admin_chat": True}):
         monkeypatch.setattr(client_auth, "identify", lambda cfg, headers, *a, c=c, **k: (c, True))
         r = door.rpc("tools/list", key="x")                      # at the address itself
         assert r.status_code in (401, 403) and "result" not in r.text, (c, r.text)
         # and the door's own rule, whatever stands in front of it
         who, status, why = OD.caller(door.svc, {"authorization": "Bearer x"}, HOME)
-        assert who is None and status == 403 and "not an admin's own client key" in why, c
+        assert who is None and status == 403 and "not an Owner key" in why, c
     monkeypatch.setattr(client_auth, "identify", lambda cfg, headers, *a, **k: ({
-        "client_id": "boss", "scopes": ["admin"]}, True))
+        "client_id": "asker", "scopes": ["owner"]}, True))
     assert door.rpc("tools/list", key="x").status_code == 200
 
 
@@ -903,11 +896,14 @@ def test_whose_key_it_is_with_users_off_and_on(door, users_on):
     from foundry_router import owners as O
     door.on()
     _people(door)
+    door.svc.config_store.save(lambda raw: [c.update(scopes=["owner"]) for c in raw["clients"]
+                                            if c["name"] == "boss2"])
     _owner_of(door, "boss2", "ben")
     if users_on:
         door.svc.config_store.save(lambda raw: raw.setdefault("users_auth", {}).update(enabled=True))
     assert bool(door.svc.config_store.config.users_auth.enabled) is users_on
-    assert door.rpc("tools/list", key=BOSS).status_code == 200           # nobody's: the first admin's
+    assert door.rpc("tools/list", key=ASK).status_code == 200            # nobody's: the first admin's
+    assert door.rpc("tools/list", key=BOSS).status_code == 403
     r = door.rpc("tools/list", key=BOSS2)
     assert r.status_code == 403 and "user" in r.json()["message"], r.text
     out = door.rpc("tools/call", {"name": "owner_memory_add", "arguments": {
@@ -923,7 +919,7 @@ def test_whose_key_it_is_with_users_off_and_on(door, users_on):
     assert door.rpc("tools/list", key=TOKEN).status_code == 401
     assert door.rpc("tools/list", key=OPERATOR).status_code == 403
     door.peer.addr = "8.8.8.8"
-    assert door.rpc("tools/list", key=BOSS).status_code in (401, 403)
+    assert door.rpc("tools/list", key=ASK).status_code in (401, 403)
 
 
 def test_an_approval_is_answered_on_the_page_not_by_a_tool(door):
@@ -1184,9 +1180,9 @@ def test_a_restore_or_an_import_never_opens_or_shuts_the_door(door):
         lambda raw: raw["guardrails"].__setitem__("max_steps_per_request", n))
     steps(5)
     v_before = svc.config_history.versions()[0]["id"]            # no owner_tools at all
-    door.on(direct_classes=["sprint"])
+    door.on(goals=True)
     steps(7)
-    v_on = svc.config_history.versions()[0]["id"]                # on, sprints at once
+    v_on = svc.config_history.versions()[0]["id"]                # on, with goals
     svc.config_store.save(lambda raw: raw.__setitem__("owner_tools", {"enabled": False}))
     r = door.c.post(f"/admin/api/config/versions/{v_on}/restore", headers=hb)
     assert r.status_code == 200, r.text
@@ -1202,12 +1198,12 @@ def test_a_restore_or_an_import_never_opens_or_shuts_the_door(door):
     assert OD.enabled(svc) is True and door.rpc("tools/list").status_code == 200
     # an import
     bundle = door.c.get("/admin/api/export", headers=hb).json()
-    bundle["config"]["owner_tools"] = {"enabled": True, "direct_classes": ["deploy", "sprint"]}
+    bundle["config"]["owner_tools"] = {"enabled": True, "goals": True}
     bundle["config"]["guardrails"]["max_steps_per_request"] = 9
     r = door.c.post("/admin/api/import", headers=hb, json={"bundle": bundle, "sections": ["config"]})
     assert r.status_code == 200 and "owner_tools_kept" in r.json()["config"], r.text
     assert svc.config_store.raw["guardrails"]["max_steps_per_request"] == 9
-    assert OD.direct_classes(svc) == []
+    assert svc.config_store.config.owner_tools.goals is False
     # nothing to keep: nothing said
     r = door.c.post(f"/admin/api/config/versions/{svc.config_history.versions()[0]['id']}/restore",
                     headers=hb)
@@ -1241,8 +1237,10 @@ def test_the_page_chat_too_refuses_a_call_that_became_full_admins(door):
 # ------------------------------------------------------------------ v0.181.385: who says yes to a card
 
 def test_a_card_is_confirmed_by_a_different_sign_in_than_the_key_that_asked(door):
+    """A card from before v0.181.399 can carry an admin key's name."""
     door.on()
-    card = door.call("owner_memory_add", kind="never", text="Never that.")["card"]       # asked under BOSS
+    card = door.call("owner_memory_add", kind="never", text="Never that.")["card"]
+    door.eng.db.execute("UPDATE chat_confirms SET actor='boss'")
     same, hs = door.login(BOSS)
     u = f"/control/api/chat/owner/cards/{card}"
     r = same.post(u, headers=hs, json={"decision": "confirm"})
@@ -1266,6 +1264,7 @@ def test_a_card_is_confirmed_by_a_different_sign_in_than_the_key_that_asked(door
 def test_the_key_that_asked_may_take_its_own_card_back(door):
     door.on()
     card = door.call("owner_memory_add", kind="never", text="Never that.")["card"]
+    door.eng.db.execute("UPDATE chat_confirms SET actor='boss'")
     same, hs = door.login(BOSS)
     r = same.post(f"/control/api/chat/owner/cards/{card}", headers=hs, json={"decision": "decline"})
     assert r.status_code == 200 and r.json()["status"] == "declined" and door.stored() == []
@@ -1282,11 +1281,11 @@ def test_the_rule_is_about_the_key_not_about_a_name(door):
     assert OD2.same_key({"client_id": "boss2"}, "boss") is False
     assert OD2.same_key({"client_id": ""}, "") is False and OD2.same_key({}, "boss") is False
     door.on()
-    card = door.call("owner_memory_add", key=BOSS2, kind="never", text="x")["card"]      # asked under BOSS2
+    card = door.call("owner_memory_add", kind="never", text="x")["card"]
     s, h = door.login(BOSS)
     r = s.post(f"/control/api/chat/owner/cards/{card}", headers=h, json={"decision": "confirm"})
     assert r.status_code == 200 and r.json()["decided_by"] == "boss"
-    assert OD2.asked_by(door.eng, card) == "boss2" and OD2.asked_by(door.eng, "chc-none") == ""
+    assert OD2.asked_by(door.eng, card) == "asker" and OD2.asked_by(door.eng, "chc-none") == ""
 
 
 def test_the_drawer_shows_why_run_it_is_not_offered():
@@ -1304,7 +1303,8 @@ def test_with_users_on_the_asking_key_cannot_confirm_through_either_sign_in(door
     door.on()
     _people(door)                                                # anna, an admin user
     door.svc.config_store.save(lambda raw: raw.setdefault("users_auth", {}).update(enabled=True))
-    card = door.call("owner_memory_add", kind="never", text="Never that.")["card"]       # asked under BOSS
+    card = door.call("owner_memory_add", kind="never", text="Never that.")["card"]
+    door.eng.db.execute("UPDATE chat_confirms SET actor='boss'")             # as before v0.181.399
     u = f"/control/api/chat/owner/cards/{card}"
 
     def signed_in(body):
@@ -1336,7 +1336,7 @@ def test_a_key_with_no_name_does_not_open_the_door(door):
     config file written by hand can hold a client with an empty name.)"""
     door.on()
     door.svc.config_store.save(lambda raw: raw["clients"].append(
-        {"name": "", "key_hash": hash_key("fnd_nameless_key_123456"), "scopes": ["admin"]}))
+        {"name": "", "key_hash": hash_key("fnd_nameless_key_123456"), "scopes": ["owner"]}))
     r = door.rpc("tools/list", key="fnd_nameless_key_123456")
     assert r.status_code == 403 and "has no name" in r.text
     assert door.rpc("tools/list").status_code == 200

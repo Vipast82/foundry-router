@@ -332,7 +332,7 @@ async def apply_raw(svc, new_raw: dict, source: str) -> dict:
     there = new_raw.get("secrets") if isinstance(new_raw.get("secrets"), dict) else {}
     access_kept = [f"secrets.{k}" for k in PROXY_KEYS
                    if (there.get(k) or None) != (here.get(k) or None)]
-    # v0.181.382: nor the Owner door's switch and what runs there at once. They are changed in
+    # v0.181.382: nor the Owner door's switch and its goals. They are changed in
     # the drawer, by an admin who is asked; an older version must not open the door again.
     door_kept = (new_raw.get("owner_tools") or None) != (before.get("owner_tools") or None)
     try:

@@ -903,13 +903,19 @@ function short(v) {
   const s = typeof v === "string" ? v : JSON.stringify(v);
   return s.length > 400 ? s.slice(0, 400) + "…" : s;
 }
+// the whole value, for a card that must show all of what it will do. Marks that change how a
+// text reads without being seen themselves are written out
+const plainly = s => String(s).replace(/[\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, c => "\\u" + c.charCodeAt(0).toString(16));
+const whole = v => v === null || v === undefined ? "—" : plainly(typeof v === "string" ? v : JSON.stringify(v));
 // one collapsible group per settings table, role or routing area; small groups open
-function diffGroups(ch, tag) {
+function diffGroups(ch, tag, full) {
+  const val = full ? whole : short;
+  const was = c => "before" in c ? c.before : c.from, is = c => "after" in c ? c.after : c.to;   // the store's rows say from and to
   const key = c => c.live ? "routing (live)" : c.kind === "router" ? "backend cutoffs" : c.path.startsWith("role_rules.") ? c.path.split(".").slice(0, 2).join(".") : c.path.split(".")[0];
   const groups = {};
   for (const c of ch) (groups[key(c)] = groups[key(c)] || []).push(c);
-  const row = c => `<li><div class="p">${esc(c.path)}${tag(c)}${c.apply === "restart" ? ` <span class="pill warn">restart needed</span>` : c.apply === "next_session" ? ` <span class="pill info">next session</span>` : ""}</div><div class="b">− ${esc(short(c.before))}</div><div class="a">+ ${esc(short(c.after))}</div></li>`;
-  return `<div class="diff-groups" style="max-height:56vh;overflow:auto">${Object.entries(groups).map(([g, cs]) => `<details ${cs.length <= 5 ? "open" : ""} style="margin:4px 0"><summary><b>${esc(g)}</b> <span class="hint" style="margin:0">${cs.length} change${cs.length === 1 ? "" : "s"}${cs.some(c => c.apply === "restart") ? " · restart needed" : ""}</span></summary><ul class="diff" style="max-height:none;margin-top:4px">${cs.map(row).join("")}</ul></details>`).join("")}</div>`;
+  const row = c => `<li><div class="p">${esc(c.path)}${tag(c)}${c.apply === "restart" ? ` <span class="pill warn">restart needed</span>` : c.apply === "next_session" ? ` <span class="pill info">next session</span>` : ""}</div><div class="b">− ${esc(val(was(c)))}</div><div class="a">+ ${esc(val(is(c)))}</div></li>`;
+  return `<div class="diff-groups" style="max-height:56vh;overflow:auto">${Object.entries(groups).map(([g, cs]) => `<details ${full || cs.length <= 5 ? "open" : ""} style="margin:4px 0"><summary><b>${esc(g)}</b> <span class="hint" style="margin:0">${cs.length} change${cs.length === 1 ? "" : "s"}${cs.some(c => c.apply === "restart") ? " · restart needed" : ""}</span></summary><ul class="diff" style="max-height:none;margin-top:4px">${cs.map(row).join("")}</ul></details>`).join("")}</div>`;
 }
 async function openDiff() {
   await flushDraft();
@@ -3123,9 +3129,9 @@ function turnHtml(t, cards) {
   out += `<div class="hint" style="margin:4px 0 0">${esc(t.served_model || "")}${t.model_calls ? ` · ${t.model_calls} model call${t.model_calls === 1 ? "" : "s"}` : ""}${(t.prompt_tokens || t.completion_tokens) ? ` · ${t.prompt_tokens}+${t.completion_tokens} tokens` : ""}</div>`;
   return out + `</div></div>`;
 }
-function previewHtml(c) {
+function previewHtml(c, full) {
   const p = c.preview || {};
-  if (p.changes) return `<div class="prev">${p.changes.length ? diffGroups(p.changes, () => "") : `<span class="hint">no changes against the deployed revision</span>`}${(p.restart_needed || []).length ? `<div class="banner warn" style="margin:4px 0"><b>Restart needed</b> for: ${esc(p.restart_needed.join(", "))}</div>` : ""}${p.valid === false ? `<div class="banner bad" style="margin:4px 0">The draft does not validate; the deploy will be refused.</div>` : ""}</div>`;
+  if (p.changes) return `<div class="prev">${p.changes.length ? diffGroups(p.changes, () => "", full) : `<span class="hint">no changes against the deployed revision</span>`}${(p.restart_needed || []).length ? `<div class="banner warn" style="margin:4px 0"><b>Restart needed</b> for: ${esc(p.restart_needed.join(", "))}</div>` : ""}${p.valid === false ? `<div class="banner bad" style="margin:4px 0">The draft does not validate; the deploy will be refused.</div>` : ""}${p.note ? `<div class="hint">${esc(p.note)}</div>` : ""}</div>`;
   if (p.question) return `<div class="prev"><div style="white-space:pre-wrap">${esc(p.question)}</div>${(p.options || []).length ? `<div class="hint">options: ${esc(p.options.join(", "))}</div>` : ""}</div>`;
   if (p.stack) return `<div class="prev hint">${p.stack.client === "none attached" ? "No Foundry Client is attached: the action will be refused." : `client ${esc(p.stack.client)}${p.stack.fresh === false ? " (stale)" : ""}: ${(p.stack.components || []).map(x => `${esc(x.name)} ${esc(x.state || "")}`).join(", ")}`}</div>`;
   if (p.current) return `<div class="prev hint">now: ${esc(short(p.current))}</div>`;
@@ -3143,6 +3149,8 @@ function previewHtml(c) {
   if (p.rows) parts.push(p.rows.length ? `<table class="q" style="margin:4px 0"><tbody>${p.rows.map(f => `<tr><td class="mono">${esc(f.path)}</td><td>${esc(short(f.before))} → <b>${esc(short(f.after))}</b></td></tr>`).join("")}</tbody></table>` : `<div class="hint">Nothing differs from what is stored.</div>`);
   if (p.request && c.tool !== "admin_call") parts.push(`<div class="hint mono">${esc(p.request)}${p.body !== undefined && p.body !== null ? " " + esc(short(p.body)) : ""}</div>`);
   if (p.models) parts.push(list("models:", p.models));
+  if (p.plan) parts.push(`<pre class="full">${esc(plainly(JSON.stringify(p.plan, null, 1)))}</pre>`);
+  if (p.steps) parts.push(`<div class="hint" style="margin:2px 0"><b>${p.steps.length} step${p.steps.length === 1 ? "" : "s"}:</b></div><ol class="steps">${p.steps.map(s => `<li value="${Number(s.n)}"><b>${esc(plainly(s.kind))}</b> ${esc(plainly(s.task_id || ""))}${(s.deps || []).length ? ` after ${esc(plainly(s.deps.join(", ")))}` : ""}${s.note ? `<div>note: ${esc(plainly(s.note))}</div>` : ""}${s.why ? `<div class="hint" style="margin:0">${esc(plainly(s.why))}</div>` : ""}</li>`).join("")}</ol>`);
   if (p.clients_to_allow && p.clients_to_allow.length) parts.push(`<div class="hint">client keys that must allow it: ${esc(p.clients_to_allow.join(", "))}</div>`);
   if (p.after) parts.push(list("now:", p.now) + list("after:", p.after));
   if (p.note) parts.push(`<div class="hint">${esc(p.note)}</div>`);
@@ -3273,7 +3281,7 @@ function ownerCardHtml(c, admin, usersOn) {
   const res = Object.fromEntries((c.results || []).map(r => [r.id, r]));
   return `<section class="confirm${live ? "" : " done"}" data-od-card="${esc(c.confirm_id)}" aria-label="Owner door card">
     <div class="row" style="margin:0"><b>${live ? "Waits for your OK" : `Card ${esc(c.status)}`}</b><span class="hint" style="margin:0">${esc(c.confirm_id)} · asked with the key ${esc(c.asked_by || "?")} · ${esc(when(c.created_ts))}${c.decided_by ? ` · decided by ${esc(c.decided_by)} ${esc(when(c.decided_ts))}` : ""}</span></div>
-    <ul class="ccalls">${(c.calls || []).map(x => `<li><span class="pill ${CLS_PILL[x.class] || ""}">${esc(x.class)}</span> ${esc(x.summary || x.tool)}${res[x.id] ? ` <span class="pill ${res[x.id].ok ? "ok" : "bad"}">${res[x.id].ok ? "done" : "failed"}</span>${res[x.id].ok ? "" : ` <span class="hint">${esc(String(res[x.id].error || ""))}</span>`}` : ""}${live ? previewHtml(x) : ""}</li>`).join("")}</ul>
+    <ul class="ccalls">${(c.calls || []).map(x => `<li><span class="pill ${CLS_PILL[x.class] || ""}">${esc(x.class)}</span> ${esc(x.summary || x.tool)}${res[x.id] ? ` <span class="pill ${res[x.id].ok ? "ok" : "bad"}">${res[x.id].ok ? "done" : "failed"}</span>${res[x.id].ok ? "" : ` <span class="hint">${esc(String(res[x.id].error || ""))}</span>`}` : ""}${live ? `<pre class="full">${esc(plainly(JSON.stringify(x.args || {}, null, 1)))}</pre>${previewHtml(x, true)}` : ""}</li>`).join("")}</ul>
     ${live ? `<div class="row" style="margin:6px 0 0"><span class="hint" style="margin:0">${!admin ? "Only an admin can decide this." : c.same_key ? `This page is signed in with the key that asked for this. A different sign-in confirms it: another admin key (Access -&gt; Clients &amp; Keys)${usersOn ? ", or your own user sign-in (sign out here first)" : ""}. You can decline it here.` : "The call is checked again when it runs."}</span><span class="grow"></span><button class="act" type="button" data-od-do="decline" ${admin ? "" : "disabled"}>Decline</button><button class="act primary" type="button" data-od-do="confirm" ${admin && !c.same_key ? "" : "disabled"}>Run it</button></div>` : ""}
   </section>`;
 }
@@ -3285,19 +3293,16 @@ async function openOwnerDoor(keep) {
   if (d.hidden) _drawerReturn = document.activeElement;
   const dis = v.admin ? "" : "disabled";
   const pending = (v.cards || []).filter(c => c.status === "pending"), done = (v.cards || []).filter(c => c.status !== "pending").slice(0, 5);
-  const direct = new Set(v.direct_classes || []);
   const mem = v.memory || [];
   const G = v.goals || {}, goals = G.goals || [];
   d.innerHTML = `<button class="ic x" type="button" data-close-drawer aria-label="Close">✕</button><h3 id="drawer-h">Owner door</h3>
-    <p class="hint">The chat's tools as a tool server for an Owner agent in Kilo's chat panel or OpenCode, on your own machine: address <code>${esc(v.path)}</code> on this router, ${v.tools} tools (Full admin and <code>${esc((v.left_out || []).join(", "))}</code> are not offered). It answers only a client key that has the admin scope, is not limited to projects or personas and is not a user's, and only on the home network. The shared Foundry-MCP token does not open it. How to set it up: docs/OWNER.md.</p>
+    <p class="hint">The chat's tools as a tool server for an Owner agent in Kilo's chat panel or OpenCode, on your own machine: address <code>${esc(v.path)}</code> on this router, ${v.tools} tools (Full admin and <code>${esc((v.left_out || []).join(", "))}</code> are not offered). It answers only an Owner key (Access, Clients &amp; Keys, Add a client, for: owner), and only on the home network. Such a key can ask and use the model; it opens no other page and confirms nothing. The shared Foundry-MCP token does not open it. How to set it up: docs/OWNER.md.</p>
     ${v.admin ? "" : `<div class="banner warn" style="margin:6px 0">You can look, but only an admin changes anything here.</div>`}
     ${v.gateway ? `<div class="banner warn" style="margin:6px 0">This page reached the router from its Docker gateway address (${esc(v.gateway)}). Docker can show every caller as that address, so the Owner tools refuse it. Run the router on the host's network, or put a trusted proxy on its Docker network.</div>` : ""}
     ${v.foundry_mcp_on && v.mounted ? "" : `<div class="banner warn" style="margin:6px 0"><b>The address is not there yet.</b> ${v.foundry_mcp_on ? "Foundry-MCP was switched on after the router started: restart the router." : "Foundry-MCP is off: switch it on (the router's main page, Tools, Foundry-MCP) and restart the router."} The switch below can be set before that.</div>`}
     <fieldset><legend>Switch</legend><label class="sw"><input type="checkbox" id="od-on" ${v.enabled ? "checked" : ""} ${dis}><span>Let an Owner agent use the chat's tools at this address</span></label>
-      <p class="hint">Off: the address answers "not found" to everybody. Reads, drafts and previews run at once. Every change waits here for your OK, unless its kind is ticked below.</p></fieldset>
-    <fieldset><legend>Run at once, without a card here</legend>
-      <p class="hint">For a kind you tick, the screen in front of you is the only one that asks (the Owner agent is set to ask before each changing tool). Leave all empty to confirm every change on this page.</p>
-      ${(v.classes || []).map(c => `<label class="sw" style="display:flex;margin:6px 0" title="${esc(c.id)}"><input type="checkbox" data-od-cls="${esc(c.id)}" ${direct.has(c.id) ? "checked" : ""} ${c.may_be_direct ? dis : "disabled"}><span>${esc(c.label)}${c.id === "memory" ? "; here also the owner's memory below, and adding or closing a standing goal" : ""}${c.may_be_direct ? "" : " (always a card here)"}</span></label>`).join("")}</fieldset>
+      <p class="hint">Off: the address answers "not found" to everybody. Reads, drafts and previews run at once. Every change waits here for your OK.</p>
+      <p class="hint">${(v.keys || []).length ? `Keys that open it: ${v.keys.map(k => `<code>${esc(k)}</code>`).join(", ")}` : "No Owner key exists yet. Make one: the router's main page, Access, Clients &amp; Keys, Add a client, for: owner."}</p></fieldset>
     <fieldset><legend>Standing goals</legend><label class="sw"><input type="checkbox" id="od-goals" ${G.on ? "checked" : ""} ${dis}><span>Keep standing goals and check them on the router's own timer</span></label>
       <p class="hint">A goal is your own words plus a "done when" the router can read from its own records: named sprints complete, a project's sprints all finished, or closed by you. The router looks about once a minute, and only when a sprint changed. No model is asked and nothing is sent anywhere: a reached goal waits in the Owner's inbox and in the list below until you close it.</p></fieldset>
     <div class="row"><button class="act" type="button" data-od-audit title="Every call, refusal and decision of the Owner door, as the router logged them">Audit</button><span class="grow"></span><span class="hint" id="od-msg" style="margin:0"></span><button class="act primary" type="button" data-save-owner ${dis}>Save</button></div>
@@ -3327,8 +3332,8 @@ async function openOwnerDoor(keep) {
   const again = async msg => { if (msg) toast(msg); if (!d.hidden && $("#od-on", d)) await openOwnerDoor(true); ownerDoorCount(); };
   const run = fn => async ev => { try { await fn(ev); } catch (e) { toast(e.message, true); } };
   $("[data-save-owner]", d).onclick = run(async () => {
-    const body = {enabled: $("#od-on", d).checked, goals: $("#od-goals", d).checked, direct_classes: $$("[data-od-cls]", d).filter(c => c.checked && !c.disabled).map(c => c.dataset.odCls)};
-    if (body.enabled && !v.enabled && !confirm("Switch the Owner door on? An admin's own client key can then run the chat's tools from the home network.")) return;
+    const body = {enabled: $("#od-on", d).checked, goals: $("#od-goals", d).checked};
+    if (body.enabled && !v.enabled && !confirm("Switch the Owner door on? An Owner key can then read with the chat's tools, and ask for changes, from the home network.")) return;
     await OD.save(body); await again("Owner door saved");
   });
   $("[data-od-audit]", d).onclick = run(async () => {

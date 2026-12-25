@@ -185,16 +185,22 @@ def reached(db) -> list:
     return [_out(r) for r in db.query("SELECT * FROM owner_goals WHERE state='done' ORDER BY id")]
 
 
-def add(db, text: Any, check: Any, project: Any, sprints: Any, by: str, now: float) -> dict:
+def addable(db, text: Any, check: Any, project: Any, sprints: Any) -> tuple[str, str, dict]:
+    """clean(), and the goal is not there yet and has room: (text, project, done_when).
+    Asked when a goal is asked for too, so no card is made for one that could not be added."""
     text, project, when = clean(db, text, check, project, sprints)
     n = db.query_one("SELECT COUNT(*) AS n FROM owner_goals WHERE state IN ('open','done')")["n"]
     if n >= OPEN_MAX:
         raise ChatError(f"at most {OPEN_MAX} goals stand at once ({n} now); close some first")
-    blob = json.dumps(when, sort_keys=True)
     if db.query_one("SELECT id FROM owner_goals WHERE state IN ('open','done') AND text=? AND "
-                    "project=? AND done_when=?", (text, project, blob)):
+                    "project=? AND done_when=?", (text, project, json.dumps(when, sort_keys=True))):
         raise ChatError("this goal stands already", "duplicate", 409)
-    m = measure(db, project, when)
+    return text, project, when
+
+
+def add(db, text: Any, check: Any, project: Any, sprints: Any, by: str, now: float) -> dict:
+    text, project, when = addable(db, text, check, project, sprints)
+    blob, m = json.dumps(when, sort_keys=True), measure(db, project, when)
     db.execute("INSERT INTO owner_goals (text, project, done_when, state, progress, mark, created_ts, "
                "by_who, checked_ts, changed_ts, done_ts) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                (text, project, blob, "done" if m["done"] else "open", json.dumps(m), _mark(m), now,

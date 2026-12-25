@@ -111,6 +111,8 @@ class MCPAggregator:
                 scopes -= set(client_auth.USERS_KEY_DROPS)     # a user's key is never admin
         except Exception:                                        # noqa: BLE001
             scopes -= set(client_auth.USERS_KEY_DROPS)
+        if "owner" in (c.get("scopes") or []):      # v0.181.399: its tools are at {base}/owner
+            return None, "an Owner key opens the Owner tools only (this address with /owner)"
         if not scopes & {"inference", "admin"}:
             return None, "this key has neither the inference nor the admin scope"
         try:
@@ -833,7 +835,7 @@ class MCPAggregator:
         return server
 
     def _owner_guard(self, manager):
-        """ASGI: an admin's own client key from the home network, or nothing. The switch, the
+        """ASGI: an Owner key from the home network, or nothing. The switch, the
         key and its owner are read at every request, so switching the door off, or revoking
         the key, holds at once."""
         from .. import owner_door as OD

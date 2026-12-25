@@ -330,8 +330,8 @@ _MODEL_FROM = re.compile(r"^\s*FROM\s+(\S+)", re.I | re.M)
 # Meridian key goes to base + quota_path; the 3D page runs that script on the router's own
 # address; chat attachments and all model traffic go to the other two addresses; how long Full
 # admin lasts is an admin's. a2a and mcp_aggregator offer personas and tools to the network:
-# their routes need Full admin too. owner_tools (v0.181.382) opens the chat's tools to an agent
-# and says which changes run there without a card: an admin's, on the page's own Owner drawer
+# their routes need Full admin too. owner_tools (v0.181.382) opens the chat's tools to an agent:
+# an admin's, on the page's own Owner drawer
 _ADMIN_SETTINGS = ("meridian.quota_path", "media.model_viewer_url", "media.attachments_upload_url",
                    "media.public_base_url", "media.tool_fetch_hosts",
                    "media.attachments_fetch_hosts", "audio.fetch_hosts",

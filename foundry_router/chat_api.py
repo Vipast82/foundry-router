@@ -245,8 +245,7 @@ async def services(request: Request):
 # ------------------------------------------------------------------ the Owner door (v0.181.382)
 # owner_door.py: the chat's tools as a tool server for an Owner agent in Kilo or OpenCode. All
 # of it is the whole router's, so a sign-in limited to projects, or a user's, sees none of it;
-# every change here needs a real admin (_admin_of). (The door itself asks more of a key: no
-# limit to personas either.)
+# every change here needs a real admin (_admin_of). The door itself takes an Owner key only.
 
 O = P + "/owner"
 
@@ -275,9 +274,7 @@ def _owner_view(request: Request, s: dict) -> dict:
     svc = eng.svc
     agg = svc.config_store.config.mcp_aggregator
     base = (agg.base_path or "/mcp").rstrip("/") or "/mcp"
-    return {"enabled": OD.enabled(svc), "direct_classes": OD.direct_classes(svc),
-            "classes": [{"id": c, "label": CLASS_LABEL[c], "may_be_direct": c in OD.may_be_direct()}
-                        for c in CONFIRM_CLASSES],
+    return {"enabled": OD.enabled(svc), "keys": OD.keys(svc),
             "foundry_mcp_on": bool(agg.enabled), "path": base + "/owner",
             "mounted": bool(getattr(request.app.state, "owner_door_mounted", False)),
             "users_on": bool(svc.config_store.config.users_auth.enabled),
@@ -304,7 +301,7 @@ async def owner_get(request: Request):
 @router.put(O + "/settings")
 @_guard
 async def owner_settings(request: Request):
-    """{"enabled": bool, "direct_classes": [class], "goals": bool}: any of them."""
+    """{"enabled": bool, "goals": bool}: any of them."""
     from . import owner_door as OD
     s = _op(request, mutate=True)
     _owner_admin(request, s)
@@ -314,8 +311,6 @@ async def owner_settings(request: Request):
         if not isinstance(b["enabled"], bool):
             raise ChatError("enabled must be true or false")
         new["enabled"] = b["enabled"]
-    if b.get("direct_classes") is not None:
-        new["direct_classes"] = OD.clean_direct(b["direct_classes"])
     if b.get("goals") is not None:
         if not isinstance(b["goals"], bool):
             raise ChatError("goals must be true or false")
@@ -326,12 +321,10 @@ async def owner_settings(request: Request):
             raw.setdefault("owner_tools", {}).update(new)
         eng.svc.config_store.save(mutate)
         what = "; ".join(([f"switched {'on' if new['enabled'] else 'off'}"] if "enabled" in new else [])
-                         + ([f"runs at once: {', '.join(new['direct_classes']) or 'nothing'}"]
-                            if "direct_classes" in new else [])
                          + ([f"standing goals switched {'on' if new['goals'] else 'off'}"]
                             if "goals" in new else []))
         eng._audit(OD.DOOR, "", "owner_door", s["actor"], "Owner door " + what)
-        eng.db.log_event("warning" if new.get("enabled") or new.get("direct_classes") else "info",
+        eng.db.log_event("warning" if new.get("enabled") else "info",
                          "chat", f"Owner door {what}, by {s['actor']}")
     return _owner_view(request, s)
 
