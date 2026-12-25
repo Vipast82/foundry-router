@@ -391,10 +391,22 @@ back and matched. `foundry_router/training_vault.py` has the details.
   (`<yyyy-mm-dd>[.N]`, `LATEST` names the newest). A build identical to the
   newest is not kept. The router keeps `prep_keep_versions` versions and removes
   an older one only when every file of it is verified on the archive.
+- Records other machines send are taken in at the next hourly pass. A full version is
+  written at most every `prep_hours`, and only with room for one the size of the newest,
+  a tenth more, and 2 GB (v0.181.397). A build that does not fit is held: the page and
+  one alert say why, and records are taken in while 1 GB is free. The worker looks again
+  before it writes and while it writes, and stops when less than 1 GB is left.
+- When the archive copy is due, the hourly pass runs it before the dataset worker; when it is
+  due at every pass, the two take turns. "Prepare now" does not wait for it. On a low disk
+  (`data_retention.warn_free_gb`, `warn_used_pct`) with more versions than
+  `prep_keep_versions` it runs an hour after the last copy, six after a failed one, and a
+  build waits for it (not with `archive_hours` 0, on demand only).
+- The temporary folder of a build that never finished is removed at the hourly pass, when
+  no build runs and nothing was written there for an hour.
 - The archive run and the dataset worker never run at the same time
   (`training_lock.py`), so the prepared snapshot's four files are one moment.
 - Alerts (kind `training`, pushed as the "training" class): archive copy failed,
-  dataset build failed, capture write errors, clean-up failed, records from other
+  dataset build failed, a build held for lack of room, capture write errors, clean-up failed, records from other
   machines waiting longer than `alert_spool_hours`, a batch that could not be read
   (kept as `.bad`), retention held, and an archive copy for a prune failing.
 - The router's dataset writes `tools` and `meta` as JSON strings (`nested="json"`),

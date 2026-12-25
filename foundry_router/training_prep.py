@@ -19,13 +19,17 @@ archive. The worker never runs while the archive copies (training_lock.py).
 
 The work is done by a separate low-priority process (training_prep_worker.py);
 this module starts it, reads its status file, stops it, and decides when it is
-due. Settings (training_capture.*): `prep_hours` (0 = never on its own),
+due. A run takes in what waits (records of other machines, new captured calls); a full
+version is written at most every `prep_hours`, only with room for it, and after the archive
+has had its turn (v0.181.397). Settings (training_capture.*): `prep_hours` (0 = never on its own),
 `prep_max_tokens`, `prep_unbound_project`.
 """
 
 from __future__ import annotations
 
 import json
+import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -34,6 +38,7 @@ from pathlib import Path
 from typing import Optional
 
 NAME = "all-sessions"
+WRITING = "writing the dataset"      # the worker's phase while a version is written
 FILES = ("train.jsonl", "validation.jsonl", "train.text.jsonl", "validation.text.jsonl",
          "README.md", "manifest.json")
 _proc: dict = {"p": None}
@@ -140,54 +145,244 @@ def _set_early(svc, v: str) -> None:
         pass
 
 
-def due(svc, now: Optional[float] = None) -> bool:
+# v0.181.397: what a run may need on the router's disk
+MARGIN = 2 * 1024 ** 3               # left free beside a new version
+TAKE_IN_ROOM = 1024 ** 3             # taking records in only: the prepared store grows a little
+UNFINISHED_AGE_S = 3600.0            # an unfinished folder nothing has written to for this long
+_UNFINISHED = re.compile(r"^\.\d{4}-\d{2}-\d{2}\.tmp-\d+-\d+$")      # write_version's own names
+
+
+def _size(folder: Path) -> int:
+    n = 0
+    for f in folder.rglob("*"):
+        try:
+            n += f.stat().st_size if f.is_file() else 0
+        except OSError:
+            pass
+    return n
+
+
+def _free_at(p: Path) -> Optional[int]:
+    """Bytes free where `p` lies (or will lie); None when that cannot be read."""
+    while not p.exists() and p != p.parent:
+        p = p.parent
+    try:
+        return shutil.disk_usage(p).free
+    except OSError:
+        return None
+
+
+def _free(svc) -> Optional[int]:
+    return _free_at(_dirs(svc)["root"])
+
+
+def needs(base: Path, last: Optional[dict] = None) -> int:
+    """Room a build wants: one version the size of the newest, a tenth more, and a margin.
+    With no version there, the size the last one had (`last`: the status' dataset); with
+    nothing to go by the margin alone, and the worker watches the disk while it writes."""
+    vs = versions(base)
+    size = _size(vs[-1] if vs else base)
+    if not vs:                      # (the pointer file LATEST may still be there)
+        files = (last or {}).get("files")
+        size = max(size, sum(int(n) for n in files.values()) if isinstance(files, dict) else 0)
+    return MARGIN + int(size * 1.1)
+
+
+def no_room_at(base: Path, last: Optional[dict] = None) -> str:
+    """Why a version would not fit into `base`, or ''."""
+    free, need = _free_at(base), needs(base, last)
+    if free is None or free >= need:
+        return ""
+    return (f"no new dataset version is written: it needs {need / 1e9:.1f} GB on the router and "
+            f"{free / 1e9:.1f} GB are free")
+
+
+def no_room(svc) -> str:
+    return no_room_at(_dirs(svc)["out"] / NAME, status(svc)["run"].get("dataset"))
+
+
+def tidy(svc, now: Optional[float] = None, mine: bool = False) -> list:
+    """Remove the folders of builds that never finished (a killed worker leaves its temporary
+    one). Only write_version's own names, only while no build runs, and only when nothing has
+    been written there for UNFINISHED_AGE_S: the worker of an earlier router process may still
+    be at it. Finished versions and everything else stay. The names removed."""
+    from . import training_lock
+    if running() or (not mine and training_lock.holder()):
+        return []
+    now, out, freed = now or time.time(), [], 0
+    try:
+        found = [d for d in (_dirs(svc)["out"] / NAME).iterdir() if _UNFINISHED.match(d.name)]
+    except OSError:
+        return []
+    for d in found:
+        try:
+            if d.is_symlink() or not d.is_dir():
+                continue
+            last = max([d.stat().st_mtime] + [f.stat().st_mtime for f in d.rglob("*")])
+            if now - last < UNFINISHED_AGE_S:
+                continue
+            size = _size(d)
+            shutil.rmtree(d)
+        except OSError:
+            continue
+        out.append(d.name)
+        freed += size
+    if out:
+        try:
+            svc.db.log_event("info", "training", f"{len(out)} unfinished dataset folder(s) removed "
+                                                 f"from the router, {freed / 1e9:.1f} GB")
+        except Exception:                                         # noqa: BLE001
+            pass
+    return out
+
+
+def _killed(run: dict) -> bool:
+    """The worker went away while it wrote a version (status() reads that as "stopped")."""
+    return run.get("state") == "stopped" and run.get("phase") == WRITING
+
+
+def _built(svc, run: dict) -> float:
+    """When a version was last built. A status from before v0.181.397 has no `built`: then the
+    end of a good run, else the newest version's own time."""
+    t = float(run.get("built") or 0)
+    if t or "tried" in run:
+        return t
+    if run.get("state") == "done":
+        return float(run.get("finished") or 0)
+    vs = versions(_dirs(svc)["out"] / NAME)
+    try:
+        return vs[-1].stat().st_mtime if vs else 0.0
+    except OSError:
+        return 0.0
+
+
+def _build_error(run: dict) -> bool:
+    """A build ended in an error. A run that only took records in is not one (`building`; a
+    status from before v0.181.397 has no such field and was always a build)."""
+    return run.get("state") == "error" and run.get("building") is not False
+
+
+def _tried(run: dict) -> float:
+    """When a build was last tried."""
+    t = float(run.get("tried") or 0)
+    if _build_error(run):
+        t = max(t, float(run.get("error_ts") or run.get("finished") or 0))
+    elif _killed(run):
+        t = max(t, float(run.get("at") or run.get("started") or 0))
+    return t
+
+
+def _failed(svc, run: dict) -> bool:
+    """The last build that was tried gave no version."""
+    return _build_error(run) or _killed(run) or \
+        float(run.get("tried") or 0) > _built(svc, run)
+
+
+def _ended(run: dict) -> float:
+    """When the last run was last heard of, however it ended."""
+    return max(float(run.get(k) or 0) for k in ("finished", "error_ts", "at", "started"))
+
+
+def _older_first(svc) -> str:
+    """The disk is low while older versions wait to leave for the archive: they go first.
+    Not with an archive that copies on demand only: nothing would come of the wait."""
+    from . import storage, training_archive
+    cfg = _cfg(svc)
+    keep = max(1, int(getattr(cfg, "prep_keep_versions", 3) or 3))
+    n = len(versions(_dirs(svc)["out"] / NAME))
+    if n <= keep or training_archive.destination(svc) is None or \
+            not getattr(cfg, "archive_datasets", True) or \
+            int(getattr(cfg, "archive_hours", 24) or 0) <= 0:
+        return ""
+    low = storage.low_now(svc)
+    return (f"{low}: {n - keep} older dataset version(s) go to the archive before a new one is "
+            "written") if low else ""
+
+
+def plan(svc, now: Optional[float] = None) -> dict:
+    """What the hourly pass does (v0.181.397): {"go", "build", "held", "known"}. Two things that
+    were one: taking records in (from other machines, or what an interrupted run left) whenever
+    some wait, and writing a full version, at most every `prep_hours`. `held`: why a build that
+    is due is not made. `known` False: it could not be looked at now."""
+    now = now or time.time()
+    out = {"go": False, "build": False, "held": "", "known": False}
     hours = int(getattr(_cfg(svc), "prep_hours", 24) or 0)
-    if hours <= 0 or running():
-        return False
-    from . import storage, training_lock
+    if hours <= 0:                          # only by hand: nothing is held back
+        return {**out, "known": True}
+    if running():
+        return out
+    from . import storage, training_archive, training_lock
     if storage.touches_training():          # v0.181.282: a store is being shrunk
-        return False
-    if training_lock.holder() == "archive":  # v0.181.297: the archive is copying the stores
-        return False
+        return out
     try:
         if not Path(svc.capture.store.path).exists():
-            return False
+            return out
     except Exception:                                             # noqa: BLE001
-        return False
+        return out
     s = status(svc)
-    run = s["run"]
-    if run.get("state") == "stopped":
-        return True                                               # unfinished: carry on
-    early = _early_used(svc)
-    if run.get("state") == "done" and early:
+    run, early = s["run"], _early_used(svc)
+    failed, tried = _failed(svc, run), _tried(run)
+    if run.get("state") == "done" and early and not failed:
         _set_early(svc, "")                       # a good build: the next failure gets its try
-    if run.get("state") == "error" and not early:
-        # v0.181.335: a failed build tries once more soon (the next hourly pass at least
-        # ERROR_RETRY_S after it), then keeps the usual schedule; it waited prep_hours before.
-        # One early try per run of failures: _start marks it when the worker starts
-        at = float(run.get("error_ts") or 0)
-        if at and (now or time.time()) - at >= ERROR_RETRY_S:
-            return True
-    if (s.get("mirror") or {}).get("waiting", {}).get("files"):
-        return True                            # another machine sent records: take them in
-    return (now or time.time()) - float(run.get("finished") or 0) >= hours * 3600
+    # v0.181.335: a failed build tries once more soon (the next hourly pass at least
+    # ERROR_RETRY_S after it), then keeps the usual schedule. One early try per run of
+    # failures: _start marks it when the worker starts
+    build = (failed and not early and tried > 0 and now - tried >= ERROR_RETRY_S) or \
+        now - max(tried, _built(svc, run)) >= hours * 3600
+    take_in = run.get("state") == "stopped" or \
+        bool((s.get("mirror") or {}).get("waiting", {}).get("files"))
+    out["known"] = True
+    if not (build or take_in):
+        return out
+    if build:
+        out["held"] = _older_first(svc) or no_room(svc)
+        build = not out["held"]
+    if training_lock.holder() == "archive":  # v0.181.297: the archive is copying the stores
+        return out
+    try:
+        # the archive has its turn first, once: a run here would make it wait again. When it is
+        # due at every pass (a short interval, a copy that frees nothing) the two take turns
+        if training_archive.due(svc, now) and \
+                float(training_archive.last(svc).get("finished") or 0) <= _ended(run):
+            return out
+    except Exception:                                             # noqa: BLE001
+        pass
+    free = _free(svc)
+    if free is not None and free < TAKE_IN_ROOM:
+        out["held"] = out["held"] or f"only {free / 1e9:.1f} GB free on the router: nothing is taken in"
+        return out
+    out.update(build=build, go=build or take_in)
+    return out
+
+
+def due(svc, now: Optional[float] = None) -> bool:
+    return plan(svc, now)["go"]
+
+
+def page(svc) -> dict:
+    """status() for the page, with why a build that is due is held and whether the last one
+    that was tried gave no version."""
+    s = status(svc)
+    return {**s, "held": plan(svc)["held"],
+            "failed": s["run"].get("state") != "running" and _failed(svc, s["run"])}
 
 
 _START_LOCK = threading.Lock()      # v0.181.340: one start at a time (both run in threads)
 
 
-def start(svc) -> dict:
+def start(svc, build: bool = True) -> dict:
+    """Start the worker. `build` False: it takes records in and writes no version."""
     if not _START_LOCK.acquire(blocking=False):
         return status(svc)              # another start is reading the leave-out list
     try:
         if running():
             return status(svc)
-        return _start_one(svc)
+        return _start_one(svc, build)
     finally:
         _START_LOCK.release()
 
 
-def _start_one(svc) -> dict:
+def _start_one(svc, build: bool = True) -> dict:
     from . import training_lock
     # v0.181.297: never beside the archive copy (training_lock.py); the hold lasts as long
     # as the worker's process does
@@ -195,13 +390,18 @@ def _start_one(svc) -> dict:
         return {**status(svc), "refused": "the archive is copying the training stores; the "
                                           "dataset is built when it has finished"}
     try:
-        return _start(svc)
+        tidy(svc, mine=True)
+        why = no_room(svc) if build else ""
+        if why:
+            training_lock.release("prep")
+            return {**status(svc), "refused": why}
+        return _start(svc, build)
     except BaseException:
         training_lock.release("prep")
         raise
 
 
-def _start(svc) -> dict:
+def _start(svc, build: bool = True) -> dict:
     from . import training_lock
     d = _dirs(svc)
     d["root"].mkdir(parents=True, exist_ok=True)
@@ -218,6 +418,8 @@ def _start(svc) -> dict:
            "--unbound", str(getattr(cfg, "prep_unbound_project", "chat") or "chat"),
            "--name", NAME, "--max-tokens", str(int(getattr(cfg, "prep_max_tokens", 32768) or 32768))]
     cmd += ["--nested", "json"]              # v0.181.297: tools / meta as JSON strings
+    if not build:
+        cmd.append("--take-in-only")
     cmd += ["--bench", str(Path(svc.capture.data_dir) / "bench")]   # v0.181.372 (05/T2)
     try:
         lo = leave_out(svc)                  # v0.181.326 (D15)
@@ -235,11 +437,12 @@ def _start(svc) -> dict:
                 prev = prev if isinstance(prev, dict) else {}
             except (OSError, ValueError):
                 prev = {}
-            if prev.get("state") == "error":
+            if build and _failed(svc, prev):
                 _set_early(svc, "1")              # v0.181.335: this was the early try
-            d["status"].write_text(json.dumps({**{k: prev[k] for k in ("finished", "dataset")
+            d["status"].write_text(json.dumps({**{k: prev[k] for k in ("finished", "dataset", "built", "tried")
                                                   if k in prev},
                                                "state": "error", "phase": "", "error": why,
+                                               "building": build,
                                                "error_ts": time.time()}),
                                    encoding="utf-8")
         except OSError:
@@ -250,13 +453,16 @@ def _start(svc) -> dict:
                                                       "clients", "moved") if k in lo}),
                        encoding="utf-8")
     cmd += ["--leave-out", str(lo_file)]
-    try:
-        was = json.loads(d["status"].read_text(encoding="utf-8")).get("state")
-    except (OSError, ValueError, AttributeError):
-        was = ""
-    d["status"].write_text(json.dumps({"state": "running", "phase": "starting", "started": time.time(),
-                                       "records": 0}), encoding="utf-8")
-    if was == "error":
+    prev = status(svc)["run"]
+    failed = _failed(svc, prev)
+    now = time.time()
+    # the worker carries these on: a run that only takes records in builds nothing
+    kept = {"built": _built(svc, prev), "tried": now if build else _tried(prev), "building": build}
+    if prev.get("dataset"):
+        kept["dataset"] = prev["dataset"]
+    d["status"].write_text(json.dumps({"state": "running", "phase": "starting", "started": now,
+                                       "records": 0, **kept}), encoding="utf-8")
+    if failed and build:
         _set_early(svc, "1")                      # v0.181.335: the early try after a failure
     cmd.append("--secrets-stdin")
     p = _proc["p"] = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,

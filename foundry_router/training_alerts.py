@@ -90,7 +90,13 @@ def check(svc, now: float = 0.0) -> dict:
     # the dataset worker
     try:
         run = (training_prep.status(svc) or {}).get("run") or {}
-        if run.get("state") == "error":
+        if run.get("state") == "error" and run.get("building") is False:
+            out["prep"] = "error"          # v0.181.397: a run that writes no version
+            raise_(svc, "training:prep_error", "high", "Taking in training records failed",
+                   f"The dataset worker stopped with: {run.get('error') or 'an error'}. The "
+                   "records stay where they are, in the capture store and in the spool; the next "
+                   "run carries on from where this one stopped.")
+        elif run.get("state") == "error":
             out["prep"] = "error"
             raise_(svc, "training:prep_error", "high", "Training dataset build failed",
                    f"The dataset worker stopped with: {run.get('error') or 'an error'}. The capture "
@@ -99,11 +105,35 @@ def check(svc, now: float = 0.0) -> dict:
                        if training_prep._early_used(svc) else
                        "It tries once more on the next hourly pass at least 30 minutes after "
                        "the failure, then on the usual schedule (Training → Dataset)."))
+        elif training_prep._failed(svc, run):
+            # v0.181.397: the last build gave no version (it was interrupted, or failed before
+            # the runs that only took records in); told once its early try is used too
+            if run.get("state") != "running" and training_prep._early_used(svc):
+                out["prep"] = "error"
+                raise_(svc, "training:prep_error", "high", "Training dataset build did not finish",
+                       "The last build of a dataset version was interrupted or failed, and so did "
+                       "the second try. Records are still taken in; a version is tried again on "
+                       "the usual schedule (Training → Dataset).")
         elif run.get("state") == "done":
             out["prep"] = "ok"
-            resolve(svc, "training:prep_error", "the dataset was built")
+            resolve(svc, "training:prep_error", "the dataset worker finished its last run")
     except Exception:                                             # noqa: BLE001
         log.exception("training alerts: dataset check failed")
+
+    # a build that is due and does not fit (v0.181.397)
+    try:
+        todo = training_prep.plan(svc, now)
+        held = todo["held"]
+        if held:
+            out["prep_held"] = held
+            raise_(svc, "training:prep_held", "warning", "No new training dataset version is written",
+                   held[:1].upper() + held[1:] + ". Records are still taken in while 1 GB is free; below that they "
+                   "wait where they are. Free space on the router's disk, or see that the archive copy runs "
+                   "(Logs -> Training -> Archive).")
+        elif todo["known"]:
+            resolve(svc, "training:prep_held", "a dataset version can be written again")
+    except Exception:                                             # noqa: BLE001
+        log.exception("training alerts: room check failed")
 
     # capture writes and the clean-up
     try:

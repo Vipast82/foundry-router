@@ -207,6 +207,14 @@ def low(cfg, d: dict) -> str:
     return ""
 
 
+def low_now(svc) -> str:
+    """low() for the disk as it is now; '' when it cannot be read."""
+    try:
+        return low(svc.config_store.config.data_retention, disk(svc))
+    except Exception:                                             # noqa: BLE001
+        return ""
+
+
 def report(svc, refresh: bool = False) -> dict:
     cfg = svc.config_store.config.data_retention
     d = disk(svc)

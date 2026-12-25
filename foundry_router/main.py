@@ -695,10 +695,14 @@ class Services:
                 log.exception("storage check failed")
             try:
                 from . import training_prep
-                if training_prep.due(self):
+                # v0.181.397: folders of builds that never finished go first; then records
+                # are taken in, and a version is written when one is due and fits
+                await asyncio.to_thread(training_prep.tidy, self)
+                todo = await asyncio.to_thread(training_prep.plan, self)
+                if todo["go"]:
                     # its own process; v0.181.340: off the loop (the leave-out list reads
                     # the captured rows of the users' sessions first)
-                    await asyncio.to_thread(training_prep.start, self)
+                    await asyncio.to_thread(training_prep.start, self, todo["build"])
             except Exception:
                 log.exception("training dataset preparation check failed")
             try:

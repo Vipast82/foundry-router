@@ -1658,7 +1658,7 @@ async def training_view(request: Request, project: str = "", status: str = "",
     return {"capture": cap, "pipelines": pipes, "owners": names,
             "project_owners": {str(k): whose({"project_id": k}) for p in pipes
                                for k in list(p.get("projects") or {})} if names else {},
-            "prep": await asyncio.to_thread(training_prep.status, svc),
+            "prep": await asyncio.to_thread(training_prep.page, svc),
             "archive": await asyncio.to_thread(training_archive.status, svc),
             # v0.181.295: hybrid and max_chars too, which recall.status leaves out (the
             # page showed 2000 for max_chars and a save wrote it back over the real 4000)

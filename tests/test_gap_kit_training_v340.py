@@ -383,7 +383,7 @@ def test_one_dataset_start_at_a_time(env, monkeypatch):                  # noqa:
     svc = env["svc"]
     gate, inside, calls = threading.Event(), threading.Event(), []
 
-    def slow(svc):
+    def slow(svc, build=True):
         calls.append(1)
         inside.set()
         gate.wait(5)

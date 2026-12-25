@@ -136,6 +136,23 @@ def bench_sources(folder: str) -> dict:
     return {"conversations": sorted(conv), "tasks": sorted(tasks)}
 
 
+def _watch(base: Path, every: float = 2.0):
+    """v0.181.397: called after each session of an export; ends it before the disk is full
+    (the calls that come in meanwhile are written to the same one)."""
+    from foundry_router import training_prep
+    seen = [0.0]
+
+    def tick():
+        if time.monotonic() - seen[0] < every:
+            return
+        seen[0] = time.monotonic()
+        free = training_prep._free_at(base)
+        if free is not None and free < training_prep.TAKE_IN_ROOM:
+            raise OSError(f"stopped while the version was written: only {free / 1e9:.1f} GB were "
+                          "left on the router's disk")
+    return tick
+
+
 def write_version(store, base: Path, name: str, max_tokens: int, nested: str = "json",
                   today: str = "", leave_out: Optional[dict] = None,
                   bench: Optional[dict] = None, known_secrets=()) -> dict:
@@ -156,33 +173,37 @@ def write_version(store, base: Path, name: str, max_tokens: int, nested: str = "
     gone = set(lo.get("projects") or [])
     # v0.181.331 (D43): each call is tested against the time a user owned its project or key
     test = training_prep.span_test(lo)
-    m = sessions.export(store, list(store.projects()), name=name,
-                        max_tokens=max_tokens, out_dir=str(tmp), nested=nested,
-                        log=lambda s: None, leave_out_call=test, hide_projects=gone,
-                        bench=bench, known_secrets=known_secrets)
-    calls = int((m.get("skipped") or {}).get("left_out_user", 0))
-    if test is not None and (gone or lo.get("clients") or calls):
-        # how much was left out, never whose
-        m["left_out"] = {"projects": len(gone & set(store.projects())),
-                         "keys": len(lo.get("clients") or []), "calls": calls}
-    prev = training_prep.versions(base)
-    if prev:
-        try:
-            old = json.loads((prev[-1] / "manifest.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            old = {}
-        same = ("sha256", "max_tokens", "nested_fields", "reasoning_included", "tools")
-        if old.get("sha256") and all(old.get(k) == m.get(k) for k in same):
-            shutil.rmtree(tmp, ignore_errors=True)     # our own temporary copy of the same data
-            return {**old, "path": str(prev[-1]), "version": prev[-1].name, "unchanged": True}
-    n, final = 1, base / day
-    while final.exists():
-        n += 1
-        final = base / f"{day}.{n}"
-    m["version"] = final.name
-    with open(tmp / "manifest.json", "w", encoding="utf-8") as f:
-        json.dump({k: v for k, v in m.items() if k != "path"}, f, indent=2)
-    os.rename(tmp, final)
+    try:
+        m = sessions.export(store, list(store.projects()), name=name,
+                            max_tokens=max_tokens, out_dir=str(tmp), nested=nested,
+                            log=lambda s: None, leave_out_call=test, hide_projects=gone,
+                            bench=bench, known_secrets=known_secrets, tick=_watch(base))
+        calls = int((m.get("skipped") or {}).get("left_out_user", 0))
+        if test is not None and (gone or lo.get("clients") or calls):
+            # how much was left out, never whose
+            m["left_out"] = {"projects": len(gone & set(store.projects())),
+                             "keys": len(lo.get("clients") or []), "calls": calls}
+        prev = training_prep.versions(base)
+        if prev:
+            try:
+                old = json.loads((prev[-1] / "manifest.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                old = {}
+            same = ("sha256", "max_tokens", "nested_fields", "reasoning_included", "tools")
+            if old.get("sha256") and all(old.get(k) == m.get(k) for k in same):
+                shutil.rmtree(tmp, ignore_errors=True)     # our own temporary copy of the same data
+                return {**old, "path": str(prev[-1]), "version": prev[-1].name, "unchanged": True}
+        n, final = 1, base / day
+        while final.exists():
+            n += 1
+            final = base / f"{day}.{n}"
+        m["version"] = final.name
+        with open(tmp / "manifest.json", "w", encoding="utf-8") as f:
+            json.dump({k: v for k, v in m.items() if k != "path"}, f, indent=2)
+        os.rename(tmp, final)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)         # unfinished, and our own: a full disk gets it back
+        raise
     latest_tmp = base / f".{training_prep.LATEST}.tmp"
     latest_tmp.write_text(final.name, encoding="utf-8")
     os.replace(latest_tmp, base / training_prep.LATEST)
@@ -207,6 +228,8 @@ def main(argv=None) -> int:
     ap.add_argument("--bench", default="", help="folder of the router's bench suites")
     ap.add_argument("--leave-out", default="",
                     help="JSON file {projects, clients} the dataset leaves out (D15)")
+    ap.add_argument("--take-in-only", action="store_true",
+                    help="read what is new into the store and write no dataset version")
     ap.add_argument("--secrets-stdin", action="store_true",
                     help="read a JSON list of known secrets to blank from standard input")
     a = ap.parse_args(argv)
@@ -221,7 +244,12 @@ def main(argv=None) -> int:
     status_path = Path(a.status)
     stop_file = status_path.parent / "prep.stop"
     st = {"state": "running", "phase": "reading", "started": time.time(), "pid": os.getpid(),
-          "records": 0, "new_events": 0, "error": ""}
+          "records": 0, "new_events": 0, "error": "", "building": not a.take_in_only}
+    try:                                   # what the router wrote down about the last build
+        was = json.loads(status_path.read_text(encoding="utf-8"))
+        st.update({k: was[k] for k in ("built", "tried", "dataset") if k in was})
+    except (OSError, ValueError, TypeError):
+        pass
     last_write = [0.0]
 
     def save(force=False):
@@ -294,11 +322,20 @@ def main(argv=None) -> int:
             st.update(state="stopped", phase="", finished=time.time())
             save(True)
             return 0
-        st["phase"] = "writing the dataset"
+        if a.take_in_only:
+            st.update(state="done", phase="", finished=time.time(), took_in_only=True)
+            save(True)
+            return 0
+        from foundry_router import training_prep
+        # what was just taken in used room too
+        why = training_prep.no_room_at(Path(a.out) / a.name, st.get("dataset"))
+        if why:
+            raise OSError(why)
+        st["phase"] = training_prep.WRITING
         save(True)
         m = write_version(store, Path(a.out) / a.name, a.name, a.max_tokens, a.nested,
                           leave_out=leave_out, bench=bench_sources(a.bench), known_secrets=known)
-        st.update(state="done", phase="", finished=time.time(),
+        st.update(state="done", phase="", finished=time.time(), built=time.time(),
                   dataset={k: m.get(k) for k in ("path", "sessions", "conversations", "examples",
                                                  "tokens", "tiers", "skipped", "files", "version",
                                                  "unchanged")})

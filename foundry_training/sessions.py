@@ -365,7 +365,7 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
            known_secrets=(), out_root: Optional[str] = None, log=print,
            out_dir: Optional[str] = None, nested: str = "object",
            leave_out_clients=(), leave_out_call=None, hide_projects=(),
-           bench: Optional[dict] = None) -> dict:
+           bench: Optional[dict] = None, tick=None) -> dict:
     """Write the keep-everything dataset for `projects`. `tags` / `tiers` narrow
     it only when given (the default is everything).
 
@@ -384,7 +384,9 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
     v0.181.372 (05/T2): a conversation of a group held out for evaluation in the same store, or
     one a bench case was cut from (`bench`: {"conversations": [...], "tasks": [...]}, the
     router's suites), goes into the validation split, never into train, with `heldout` /
-    `in_bench` in its meta. Nothing is left out; the manifest lists their ids."""
+    `in_bench` in its meta. Nothing is left out; the manifest lists their ids.
+
+    `tick` (v0.181.397) is called after each session; what it raises ends the export."""
     from pathlib import Path as _P
 
     from .export import load_tokenizer
@@ -522,6 +524,8 @@ def export(store, projects: list, name: str = "", max_tokens: int = 32768,
                             stats["tags"][t] += 1
                         for mdl, k in meta["models"].items():
                             stats["models"][mdl] += k
+                if tick is not None:
+                    tick()
                 if stats["sessions"] % 200 == 0:
                     log(f"  {stats['sessions']:,} sessions, {sum(stats['examples'].values()):,} examples")
     finally:

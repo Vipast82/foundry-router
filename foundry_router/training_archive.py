@@ -426,6 +426,11 @@ def init(svc) -> dict:
     return {"ok": True, "where": d.describe(), **got}
 
 
+# v0.181.397: a low disk does not wait for `archive_hours` while older dataset versions could
+# leave: an hour after a clean run, six after one that failed
+LOW_S, LOW_RETRY_S = 3600.0, 6 * 3600.0
+
+
 def due(svc, now: Optional[float] = None) -> bool:
     hours = int(getattr(_cfg(svc), "archive_hours", 24) or 0)
     if destination(svc) is None or hours <= 0 or _state.get("state") == "running":
@@ -436,7 +441,12 @@ def due(svc, now: Optional[float] = None) -> bool:
     # v0.181.297: never beside the dataset worker (training_lock.py)
     if training_prep.running() or training_lock.holder() == "prep":
         return False
-    return (now or time.time()) - float(last(svc).get("finished") or 0) >= hours * 3600
+    was = last(svc)
+    since = (now or time.time()) - float(was.get("finished") or 0)
+    if since >= hours * 3600:
+        return True
+    return since >= (LOW_RETRY_S if was.get("errors") else LOW_S) and \
+        bool(training_prep._older_first(svc))
 
 
 def test(svc) -> dict:
@@ -738,10 +748,16 @@ def run(svc) -> dict:
             if getattr(cfg, "archive_datasets", True) and cap is not None:
                 _state["phase"] = "datasets"
                 src = Path(cap.data_dir) / "training" / "datasets"
+                gone = []
                 try:
+                    # v0.181.397: before the copy too: what is verified there already leaves
+                    # also when a later file cannot be copied
+                    gone = _prune_versions(svc, vault, src)
+                    if gone:
+                        out["datasets"] = {"files": 0, "bytes": 0, "versions_removed_locally": gone}
                     n, b = _copy_datasets(svc, d, src, vault)
                     out["datasets"] = {"files": n, "bytes": b}
-                    gone = _prune_versions(svc, vault, src)
+                    gone = gone + _prune_versions(svc, vault, src)
                     if gone:
                         out["datasets"]["versions_removed_locally"] = gone
                 except OSError as e:
